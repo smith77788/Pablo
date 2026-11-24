@@ -241,7 +241,17 @@ function _dkRender() {
       '<div class="kpi-card"><div class="kpi-val" style="' + (_DK.reminders_7d ? 'color:var(--orange)' : '') + '">' +
         num(_DK.reminders_7d || 0) + '</div><div class="kpi-lbl">Напоминаний 7 дн</div></div>' +
     '</div>';
-  body.innerHTML = '<div class="dk-board">' + cols.map(function (col) {
+  // Поиск по доске (_dkMatch) фильтрует только ЗАГРУЖЕННЫЕ карточки: при
+  // многих сделках нужный клиент может лежать за пределами первой страницы
+  // колонки, и доска молча покажет «Не подходит под отбор», будто его нет.
+  // Честно предупреждаем и зовём подгрузить глубже — как с «найдено среди
+  // загруженных» в других списках.
+  const anyMore = cols.some(function (c) { return c.has_more || c.deals_has_more; });
+  const searchNote = (_dkFiltering() && anyMore)
+    ? '<div style="margin:0 16px 8px;padding:8px 12px;background:var(--bg2);border-left:3px solid var(--orange,#f59e0b);border-radius:8px;font-size:12px;line-height:1.4">' +
+      'Поиск идёт по загруженным карточкам. Если клиента не видно — нажмите «Показать ещё» в колонке, чтобы искать глубже.</div>'
+    : '';
+  body.innerHTML = searchNote + '<div class="dk-board">' + cols.map(function (col) {
     col.deals = col.deals || [];
     const cards = col.cards.filter(function (c) { return _dkMatch(c, false); });
     const deals = col.deals.filter(function (d) { return _dkMatch(d, true); });
