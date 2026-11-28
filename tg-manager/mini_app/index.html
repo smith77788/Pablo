@@ -4101,7 +4101,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <div class="field"><label>Новый username (без @) *</label><input type="text" id="apUsername" placeholder="username" class="inp"></div>
     </div>
     <div id="apF-reset2fa">
-      <div class="field"><label>Текущий пароль 2FA *</label><input type="text" id="apResetCurPass" placeholder="действующий пароль" class="inp"></div>
+      <div class="field"><label>Текущий пароль 2FA *</label><input type="password" id="apResetCurPass" placeholder="действующий пароль" class="inp"></div>
     </div>
     <div id="apF-privacy">
       <div class="field"><label>Что настраиваем</label>
@@ -4128,8 +4128,8 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <div class="field"><label>Ссылка на изображение *</label><input type="text" id="apAvatar" placeholder="https://…" class="inp"><button type="button" class="btn btn-s" style="margin-top:6px;width:100%;font-size:13px;padding:8px" onclick="pickMediaInto('apAvatar', this, 'image/*')">📎 Загрузить с устройства</button></div>
     </div>
     <div id="apF-2fa">
-      <div class="field"><label>Новый пароль 2FA *</label><input type="text" id="apNewPass" class="inp"></div>
-      <div class="field"><label>Текущий пароль (если уже стоит)</label><input type="text" id="apCurPass" class="inp"></div>
+      <div class="field"><label>Новый пароль 2FA *</label><input type="password" id="apNewPass" class="inp"></div>
+      <div class="field"><label>Текущий пароль (если уже стоит)</label><input type="password" id="apCurPass" class="inp"></div>
       <div class="field"><label>Подсказка</label><input type="text" id="apHint" class="inp"></div>
     </div>
     <div class="field-err" id="apErr"></div>
@@ -23597,7 +23597,8 @@ async function ownSafewordClear() {
 
 async function openDevices() {
   push('s-devices');
-  txt('devBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('devBody', '<div style="padding:12px 16px" id="ownerTelegramGuard"></div><div id="devPanelBody"><div class="spin-wrap"><div class="spin"></div></div></div>');
+  loadOwnerTelegramGuard();
   try {
     const [d, s, g, w] = await Promise.all([
       api('/api/miniapp/devices'),
@@ -23641,8 +23642,8 @@ async function openDevices() {
       }
     }
     html += '</div>';
-    txt('devBody', html);
-  } catch(e) { txt('devBody', errHtml(errRu(e), 'openDevices()')); }
+    txt('devPanelBody', html);
+  } catch(e) { txt('devPanelBody', errHtml(errRu(e), 'openDevices()')); }
 }
 
 async function revokeDevice(id) {
@@ -38695,6 +38696,7 @@ function renderAudSegChart(segments) {
 <script src="screens/integrations.js"></script>
 <script src="screens/mailboxes.js"></script>
 <script src="screens/accounts_list.js"></script>
+<script src="screens/owner_telegram.js"></script>
 <script src="screens/bots_list.js"></script>
 <script src="screens/bot_detail.js"></script>
 <script src="screens/bot_settings.js"></script>

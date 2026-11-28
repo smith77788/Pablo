@@ -1122,6 +1122,13 @@ async def _process_bot(
             # вовлечённость, выход — отписка (негатив двигает в «потерян»).
             cm = upd.get("chat_member")
             if cm:
+                if main_bot and bot_row and bot_row.get("added_by"):
+                    try:
+                        await _ben.notify_member_join(
+                            pool, main_bot, int(bot_row["added_by"]), bot_id=bot_id,
+                            update=cm, via_bot=bot_row.get("username") or "")
+                    except Exception:
+                        log_exc_swallow(log, f"auto_responder: новый участник bot={bot_id}")
                 _cuid, _csig, _cwho = chat_member_signal(cm)
                 if _cuid:
                     await _vl_signal(_cuid, _csig,

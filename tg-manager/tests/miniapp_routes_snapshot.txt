@@ -301,6 +301,7 @@ GET /api/miniapp/organism/pulse
 GET /api/miniapp/owner/guard
 GET /api/miniapp/owner/safeword
 GET /api/miniapp/owner/sessions
+GET /api/miniapp/owner/telegram
 GET /api/miniapp/parser/audience
 GET /api/miniapp/parser/audience/export
 GET /api/miniapp/parser/runs
@@ -681,6 +682,7 @@ HEAD /api/miniapp/organism/pulse
 HEAD /api/miniapp/owner/guard
 HEAD /api/miniapp/owner/safeword
 HEAD /api/miniapp/owner/sessions
+HEAD /api/miniapp/owner/telegram
 HEAD /api/miniapp/parser/audience
 HEAD /api/miniapp/parser/audience/export
 HEAD /api/miniapp/parser/runs
@@ -1114,6 +1116,8 @@ POST /api/miniapp/owner/guard/set
 POST /api/miniapp/owner/guard/verify
 POST /api/miniapp/owner/safeword
 POST /api/miniapp/owner/sessions/revoke
+POST /api/miniapp/owner/telegram/session/close
+POST /api/miniapp/owner/telegram/session/trust
 POST /api/miniapp/pair
 POST /api/miniapp/pair/exchange
 POST /api/miniapp/parser/submit

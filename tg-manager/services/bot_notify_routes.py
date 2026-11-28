@@ -18,9 +18,10 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
-EVENTS = ("start", "join_request")
+EVENTS = ("start", "join_request", "join")
 EVENT_LABELS = {"start": "Запуск бота (новые и вернувшиеся)",
-                "join_request": "Заявки на вступление"}
+                "join_request": "Заявки на вступление",
+                "join": "Новые участники каналов и групп"}
 MAX_ROUTES = 50
 NAME_MAX = 60
 

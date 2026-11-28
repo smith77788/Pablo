@@ -240,6 +240,8 @@ def _main_menu_kb(live: dict | None = None):
     rows.append(1)
     kb.button(text="🗄 Хранилище диалогов", callback_data=VaultCb(a="how"))
     rows.append(1)
+    kb.button(text="📡 Канал новых пользователей", callback_data=BmCb(action="notify_destinations"))
+    rows.append(1)
     secs = [s for s in CORE if s.key != "overview"]
     for sec in secs:
         kb.button(text=f"{sec.emoji} {sec.title}", callback_data=BmCb(action="section", sub=sec.key))
@@ -3171,6 +3173,7 @@ async def _get_or_create_notif(
 
 def _notif_kb(row: asyncpg.Record) -> object:
     kb = InlineKeyboardBuilder()
+    kb.button(text="📡 Куда приходят новые пользователи", callback_data=BmCb(action="notify_destinations"))
     for field in _NOTIF_LABELS:
         icon = "✅" if _notif_on(row, field) else "❌"
         kb.button(
@@ -3197,7 +3200,7 @@ def _notif_kb(row: asyncpg.Record) -> object:
                 kb.button(text=f"{mark}{a:02d}–{b:02d}",
                           callback_data=BmCb(action="notif_quiet", sub=f"{a}-{b}"))
     kb.button(text="◀️ Назад", callback_data=BmCb(action="settings"))
-    n = len(_NOTIF_LABELS) + 1 + (1 if q else 0)
+    n = len(_NOTIF_LABELS) + 2 + (1 if q else 0)
     kb.adjust(*([1] * n), *([3] if q and q["on"] else []), 1)
     return kb.as_markup()
 
