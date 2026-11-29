@@ -182,13 +182,25 @@ def test_without_a_total_the_screen_does_not_invent_one():
     assert "maybe=true" in out, out
 
 
-def test_the_cap_can_actually_be_raised():
+def test_more_actually_fetches_the_next_page():
+    """«Показать ещё» обязано приносить СЛЕДУЮЩИЕ замеры, а не те же.
+
+    Прежняя версия требовала роста самого потолка (`RKH_LIMIT`) и повторного
+    вызова `rkHistory`. Так и было сделано, и так было НЕВЕРНО: на пределе
+    ручки (365) кнопка оставалась и перестала что-либо менять, а замеры за
+    потолком были недостижимы вовсе — это покраснило сторожа на весь слой
+    (`tests/test_the_dm_journal_is_a_page_not_a_wall.py`). Поэтому проверяется
+    свойство «пришла следующая страница», а не механизм, которым оно
+    достигалось: смещение от числа уже показанных строк и доклейка.
+    """
     body = _fn("rkhMore")
-    assert "RKH_LIMIT" in body and "rkHistory(" in body, (
-        "подпись о потолке есть, а догрузить нечем")
-    # Больше, чем отдаёт сервер (_list_limit(request, 30, 365)), просить
-    # бессмысленно: лишние нажатия возвращали бы один и тот же список.
-    assert "365" in body
+    assert "offset=" in body, "догрузка идёт без смещения"
+    assert "RKH_ROWS.length" in body, (
+        "смещение берётся не от числа уже показанных замеров")
+    assert "RKH_ROWS.push" in body, (
+        "страница не доклеивается — экран перекачивает всё с начала")
+    assert "RKH_LIMIT" not in body, (
+        "вернулось листание ростом собственного потолка")
 
 
 def test_the_server_counts_the_total_honestly():

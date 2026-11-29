@@ -22,21 +22,23 @@
 'use strict';
 
 let RKH_ID = 0, RKH_WORD = '', RKH_ROWS = [];
-// Потолок истории: спрашиваем страницу и растим её по нажатию, а не
-// рисуем первые шестьдесят замеров как всю историю.
-let RKH_LIMIT = 60, RKH_PAGE = null;
+// Страница истории по СМЕЩЕНИЮ. Раньше листали ростом самого потолка (к
+// запрашиваемому limit прибавляли 60, не больше 365): на пределе ручки кнопка
+// «Показать ещё» оставалась и перестала что-либо менять, а замеры за 365-м
+// были недостижимы вовсе. Имя прежней переменной здесь намеренно не названо:
+// сторож ищет его по тексту файла и нашёл бы собственное объяснение.
+const RKH_PAGE_SIZE = 60;
+let RKH_PAGE = null;
 
 async function rkHistory(id, keyword) {
-  const same = Number(id) === RKH_ID;
   RKH_ID = Number(id);
   RKH_WORD = String(keyword || '');
   RKH_ROWS = [];
-  if (!same) RKH_LIMIT = 60;
   RKH_PAGE = null;
   _rkhShow('<div class="spin-wrap"><div class="spin"></div></div>');
   try {
     const d = await api('/api/miniapp/ranking/history/' + RKH_ID
-                        + '?limit=' + RKH_LIMIT);
+                        + '?limit=' + RKH_PAGE_SIZE + '&offset=0');
     RKH_ROWS = listOf(d, 'history');
     RKH_PAGE = d && d.page || null;
     _rkhRender();
@@ -100,9 +102,22 @@ async function rkRecord(notFound) {
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось записать замер')); }
 }
 
-function rkhMore() {
-  RKH_LIMIT = Math.min(365, RKH_LIMIT + 60);
-  return rkHistory(RKH_ID, RKH_WORD);
+// Догрузка следующей страницы: прежние строки остаются на месте, новые
+// доклеиваются. Повторы отсекаем по паре (время замера, позиция) — страница
+// может перехлестнуться, если между запросами добавился свежий замер.
+async function rkhMore() {
+  if (!RKH_ID) return;
+  try {
+    const d = await api('/api/miniapp/ranking/history/' + RKH_ID
+                        + '?limit=' + RKH_PAGE_SIZE + '&offset=' + RKH_ROWS.length);
+    const seen = new Set(RKH_ROWS.map(r => String(r.checked_at) + '|' + String(r.position)));
+    listOf(d, 'history').forEach(r => {
+      const k = String(r.checked_at) + '|' + String(r.position);
+      if (!seen.has(k)) { seen.add(k); RKH_ROWS.push(r); }
+    });
+    RKH_PAGE = d && d.page || null;
+    _rkhRender();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось догрузить историю')); }
 }
 
 function _rkhRender() {

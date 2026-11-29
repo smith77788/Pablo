@@ -1519,6 +1519,57 @@ def _admin_ids() -> set[int]:
     return {int(x.strip()) for x in raw.split(",") if x.strip().isdigit()}
 
 
+# Когда по этой паре (номер, раздел) последний раз писали в журнал нарушений.
+# Нужно, чтобы отказ нельзя было превратить в наполнение таблицы: закрытых
+# разделов немного, а запросов к ним может быть сколько угодно.
+_SEC_SEEN: dict[tuple[int, str], float] = {}
+_SEC_THROTTLE_S = 60.0
+_ADMIN_DENIED_RU = "Раздел только для владельца платформы"
+# Тип нарушения владелец читает словами, а не ключом вроде
+# `unauthorized_admin_access`.
+_SEC_ATTEMPT_RU = {
+    "unauthorized_admin_access": "Попытка войти в закрытый раздел",
+    "invalid_token": "Недействительный пропуск",
+    "suspicious_activity": "Подозрительная активность",
+}
+
+
+async def deny_admin(pool, request, uid: int | None, what: str):
+    """Отказ в закрытом разделе: ОДИН ответ и ОДНА запись в журнал.
+
+    Раньше отказов было пять разных текстов (включая английское «Forbidden»,
+    которого владелец не понимает), а записи не было нигде: функция
+    `db.log_security_violation` существовала, и её не звал никто — то есть
+    попытки зайти в админские разделы не оставляли следа вообще.
+
+    Запись не является ценой отказа: отказ возвращается всегда, даже если
+    журнал недоступен (сама `log_security_violation` fail-soft). Повторы по
+    одной паре (номер, раздел) прижаты окном в минуту — иначе отказ сам стал
+    бы способом набить таблицу.
+    """
+    try:
+        import time as _time
+        key = (int(uid or 0), str(what))
+        now = _time.monotonic()
+        last = _SEC_SEEN.get(key, 0.0)
+        if now - last >= _SEC_THROTTLE_S:
+            _SEC_SEEN[key] = now
+            from database.db import log_security_violation
+            ip = ""
+            try:
+                ip = (request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+                      or (request.remote or ""))
+            except Exception:
+                ip = ""
+            await log_security_violation(
+                pool, int(uid or 0), "unauthorized_admin_access",
+                {"section": str(what), "path": str(getattr(request, "path", ""))},
+                ip or None)
+    except Exception:
+        log.debug("deny_admin journal uid=%s what=%s", uid, what, exc_info=True)
+    return _err(_ADMIN_DENIED_RU, 403)
+
+
 def _is_admin(uid: int | None) -> bool:
     if not uid:
         return False
@@ -3779,7 +3830,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         if not _is_admin(uid):
-            return _err("Только для администраторов платформы", 403)
+            return await deny_admin(pool, request, uid, "platform_users")
         rows = await _safe_fetch(pool,
             """SELECT user_id, username, first_name,
                       COALESCE(current_plan,'free') AS plan,
@@ -3800,7 +3851,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         if not _is_admin(uid):
-            return _err("Только для администраторов платформы", 403)
+            return await deny_admin(pool, request, uid, "platform_users")
         rows = await _safe_fetch(pool,
             """SELECT user_id, username, first_name,
                       COALESCE(current_plan,'free') AS plan,
@@ -5032,7 +5083,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         elif kind == "admin_broadcast":
             # Тот же набор, что admin_broadcast: живым людям, кроме забаненных.
             if not _is_admin(uid):
-                return _err("Раздел только для владельца платформы", 403)
+                return await deny_admin(pool, request, uid, "audience_admin_broadcast")
             total = await _safe_count(pool,
                 "SELECT COUNT(*) FROM platform_users "
                 "WHERE COALESCE(is_banned, false) = false")
@@ -6109,6 +6160,343 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             })
         except Exception:
             log.exception("referral_overview_detail uid=%d", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
+    # ── Выплата заработанной комиссии ─────────────────────────────────────────
+    #
+    # Комиссия за рефералов начислялась (`commission_ledger`), тир считался,
+    # экран показывал «заработано $N» — а получить эти деньги было НЕЛЬЗЯ:
+    # `payout_requests` писала одна функция (`db.create_payout_request`),
+    # которую не звал НИКТО, и не читал её никто вовсе. То есть вся программа
+    # заканчивалась числом на экране.
+
+    _PAYOUT_MIN_USD = 10.0
+    _PAYOUT_METHODS = {
+        "usdt_trc20": "USDT (TRC-20)",
+        "ton": "TON",
+    }
+    _PAYOUT_STATUS_RU = {
+        "pending": "Ждёт рассмотрения",
+        "approved": "Одобрена, выплата готовится",
+        "paid": "Выплачена",
+        "rejected": "Отклонена",
+    }
+
+    async def _payout_balance(uid: int) -> dict:
+        """Сколько можно запросить сейчас.
+
+        Доступно = начисленная и ещё не выплаченная комиссия МИНУС суммы,
+        которые уже висят в заявках ('pending'/'approved'). Без этого вычета
+        одну и ту же комиссию можно было бы запросить дважды.
+        """
+        earned = await _safe_count(
+            pool,
+            "SELECT COALESCE(SUM(commission_usd),0) FROM commission_ledger "
+            "WHERE referrer_id=$1 AND status='pending'", uid) or 0
+        paid = await _safe_count(
+            pool,
+            "SELECT COALESCE(SUM(commission_usd),0) FROM commission_ledger "
+            "WHERE referrer_id=$1 AND status='paid'", uid) or 0
+        held = await _safe_count(
+            pool,
+            "SELECT COALESCE(SUM(amount_usd),0) FROM payout_requests "
+            "WHERE user_id=$1 AND status IN ('pending','approved')", uid) or 0
+        avail = max(0.0, float(earned) - float(held))
+        return {"earned": float(earned), "paid_out": float(paid),
+                "on_hold": float(held), "available": round(avail, 4),
+                "min_usd": _PAYOUT_MIN_USD,
+                "methods": [{"key": k, "label": v}
+                            for k, v in _PAYOUT_METHODS.items()]}
+
+    async def referral_payouts(request: web.Request) -> web.Response:
+        """Свои заявки на выплату и доступная сумма."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            limit = _list_limit(request, 20, 200)
+            offset = _list_offset(request)
+            total = await _safe_count(
+                pool, "SELECT COUNT(*) FROM payout_requests WHERE user_id=$1", uid)
+            rows = await _safe_fetch(
+                pool,
+                """SELECT id, amount_usd, method, wallet, status, admin_note,
+                          created_at, processed_at
+                     FROM payout_requests WHERE user_id=$1
+                 ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3""",
+                uid, limit, offset)
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["amount_usd"] = float(d["amount_usd"] or 0)
+                d["status_ru"] = _PAYOUT_STATUS_RU.get(d["status"], d["status"])
+                d["method_ru"] = _PAYOUT_METHODS.get(d["method"], d["method"])
+                for k in ("created_at", "processed_at"):
+                    if d.get(k):
+                        d[k] = d[k].isoformat()
+                out.append(d)
+            return _json_resp({
+                "balance": await _payout_balance(uid),
+                "requests": out,
+                "total": total,
+                "page": _page_meta(offset, limit, len(out), total),
+            })
+        except Exception:
+            log.exception("referral_payouts uid=%d", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
+    async def referral_payout_create(request: web.Request) -> web.Response:
+        """Заявка на выплату комиссии.
+
+        Денег этот путь не двигает: он заводит заявку, которую владелец
+        платформы потом одобряет или отклоняет. Поэтому проверки здесь — про
+        честность суммы, а не про перевод.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception as exc:
+            return bad_body_response(request, exc) or _err(_BAD_BODY, 400)
+        if not isinstance(body, dict):
+            return _err(_BAD_BODY, 400)
+        method = str(body.get("method") or "usdt_trc20").strip().lower()
+        if method not in _PAYOUT_METHODS:
+            return _err("Такого способа выплаты нет", 400)
+        wallet = str(body.get("wallet") or "").strip()
+        if not (10 <= len(wallet) <= 120) or any(c.isspace() for c in wallet):
+            return _err("Укажите кошелёк: от 10 до 120 символов, без пробелов", 400)
+        try:
+            amount = round(float(body.get("amount_usd") or 0), 4)
+        except (TypeError, ValueError):
+            return _err("Сумма должна быть числом", 400)
+        try:
+            bal = await _payout_balance(uid)
+        except Exception:
+            log.exception("referral_payout_create balance uid=%d", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        if amount <= 0:
+            amount = bal["available"]
+        if amount < _PAYOUT_MIN_USD:
+            return _err(f"Минимальная выплата — ${_PAYOUT_MIN_USD:.0f}", 400)
+        if amount > bal["available"]:
+            return _err(
+                f"Доступно к выплате ${bal['available']:.2f}"
+                + (f", ещё ${bal['on_hold']:.2f} уже в заявках"
+                   if bal["on_hold"] else ""), 400)
+        # Одна заявка в работе: вторая по тем же деньгам — это путаница и для
+        # владельца платформы, и для того, кто её завёл.
+        open_row = await _safe_fetchrow(
+            pool,
+            "SELECT id FROM payout_requests WHERE user_id=$1 "
+            "AND status IN ('pending','approved') ORDER BY id LIMIT 1", uid)
+        if open_row:
+            return _err("Одна заявка уже в работе — дождитесь ответа по ней", 409)
+        try:
+            from database.db import create_payout_request
+            req_id = await create_payout_request(pool, uid, amount, method, wallet)
+        except Exception:
+            log.exception("referral_payout_create uid=%d", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, "id": req_id, "amount_usd": amount,
+                           "status": "pending",
+                           "status_ru": _PAYOUT_STATUS_RU["pending"],
+                           "balance": await _payout_balance(uid)})
+
+    async def admin_payouts(request: web.Request) -> web.Response:
+        """Входящие заявки на выплату — для владельца платформы."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        if not _is_admin(uid):
+            return await deny_admin(pool, request, uid, "payouts")
+        try:
+            st = (request.query.get("status") or "").strip().lower()
+            args: list = []
+            where = ""
+            if st in _PAYOUT_STATUS_RU:
+                args.append(st)
+                where = " WHERE status=$1"
+            limit = _list_limit(request, 50, 500)
+            offset = _list_offset(request)
+            total = await _safe_count(
+                pool, f"SELECT COUNT(*) FROM payout_requests{where}", *args)
+            rows = await _safe_fetch(
+                pool,
+                f"""SELECT p.id, p.user_id, p.amount_usd, p.method, p.wallet,
+                           p.status, p.admin_note, p.created_at, p.processed_at,
+                           u.username, u.first_name
+                      FROM payout_requests p
+                 LEFT JOIN platform_users u ON u.user_id = p.user_id{where}
+                  ORDER BY (p.status='pending') DESC, p.created_at DESC, p.id DESC
+                     LIMIT ${len(args) + 1} OFFSET ${len(args) + 2}""",
+                *args, limit, offset)
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["amount_usd"] = float(d["amount_usd"] or 0)
+                d["status_ru"] = _PAYOUT_STATUS_RU.get(d["status"], d["status"])
+                d["method_ru"] = _PAYOUT_METHODS.get(d["method"], d["method"])
+                for k in ("created_at", "processed_at"):
+                    if d.get(k):
+                        d[k] = d[k].isoformat()
+                out.append(d)
+            waiting = await _safe_count(
+                pool, "SELECT COALESCE(SUM(amount_usd),0) FROM payout_requests "
+                      "WHERE status IN ('pending','approved')") or 0
+            return _json_resp({"requests": out, "total": total,
+                               "waiting_usd": float(waiting),
+                               "status": st,
+                               "page": _page_meta(offset, limit, len(out), total)})
+        except Exception:
+            log.exception("admin_payouts uid=%d", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
+    async def admin_payout_decide(request: web.Request) -> web.Response:
+        """Решение по заявке: одобрить, отклонить или отметить выплаченной.
+
+        «Выплачено» — единственное действие, которое двигает деньги в журнале
+        комиссии, поэтому оно идёт ОДНОЙ транзакцией и захватом строки:
+        `WHERE status IN ('pending','approved')`. Повторное нажатие (или два
+        окна) не спишет комиссию дважды — захват вернёт пусто.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        if not _is_admin(uid):
+            return await deny_admin(pool, request, uid, "payouts")
+        try:
+            req_id = int(request.match_info["req_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор заявки", 400)
+        try:
+            body = await request.json()
+        except Exception as exc:
+            return bad_body_response(request, exc) or _err(_BAD_BODY, 400)
+        if not isinstance(body, dict):
+            return _err(_BAD_BODY, 400)
+        action = str(body.get("action") or "").strip().lower()
+        if action not in ("approve", "reject", "paid"):
+            return _err("Неизвестное действие по заявке", 400)
+        note = str(body.get("note") or "").strip()[:500] or None
+        if action == "reject" and not note:
+            return _err("Напишите причину отказа — её увидит получатель", 400)
+        try:
+            if action in ("approve", "reject"):
+                target = "approved" if action == "approve" else "rejected"
+                row = await _safe_fetchrow(
+                    pool,
+                    """UPDATE payout_requests SET status=$2, admin_note=$3,
+                           processed_at=NOW()
+                         WHERE id=$1 AND status='pending'
+                     RETURNING id, user_id, amount_usd, status""",
+                    req_id, target, note)
+                if not row:
+                    return _err("Заявка уже рассмотрена или не найдена", 409)
+            else:
+                async with pool.acquire() as conn:
+                    async with conn.transaction():
+                        row = await conn.fetchrow(
+                            """UPDATE payout_requests SET status='paid',
+                                   admin_note=COALESCE($2, admin_note),
+                                   processed_at=NOW()
+                                 WHERE id=$1 AND status IN ('pending','approved')
+                             RETURNING id, user_id, amount_usd, status""",
+                            req_id, note)
+                        if not row:
+                            return _err("Заявка уже закрыта или не найдена", 409)
+                        # Гасим начисления получателя по одному, от старых к
+                        # новым, и только пока их сумма НЕ превышает выплату:
+                        # пограничное начисление остаётся непогашенным, то есть
+                        # ошибка всегда в пользу получателя.
+                        await conn.execute(
+                            """WITH ranked AS (
+                                   SELECT id, SUM(commission_usd)
+                                          OVER (ORDER BY created_at, id) AS running
+                                     FROM commission_ledger
+                                    WHERE referrer_id=$1 AND status='pending'
+                               )
+                               UPDATE commission_ledger c
+                                  SET status='paid', paid_at=NOW()
+                                 FROM ranked r
+                                WHERE c.id = r.id AND r.running <= $2""",
+                            int(row["user_id"]), float(row["amount_usd"] or 0))
+            try:
+                from database.db import log_admin_action
+                await log_admin_action(
+                    pool, uid, f"payout_{action}", int(row["user_id"]),
+                    {"request_id": req_id,
+                     "amount_usd": float(row["amount_usd"] or 0)})
+            except Exception:
+                log.debug("payout admin log failed req=%s", req_id)
+            return _json_resp({"ok": True, "id": req_id, "status": row["status"],
+                               "status_ru": _PAYOUT_STATUS_RU.get(row["status"],
+                                                                  row["status"])})
+        except Exception:
+            log.exception("admin_payout_decide uid=%d req=%s", uid, req_id)
+            return _err(_INTERNAL_ERROR, 500)
+
+    async def admin_security_log(request: web.Request) -> web.Response:
+        """Журнал попыток зайти в закрытый раздел — для владельца платформы.
+
+        Таблица `security_violations` писалась… никем: функция записи была, её
+        не звал ни один путь, а читать её было нечем. Попытки доступа к
+        админским разделам не оставляли следа, то есть «кто и куда стучался»
+        владелец узнать не мог вовсе.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        if not _is_admin(uid):
+            return await deny_admin(pool, request, uid, "security_log")
+        try:
+            limit = _list_limit(request, 50, 500)
+            offset = _list_offset(request)
+            total = await _safe_count(
+                pool, "SELECT COUNT(*) FROM security_violations")
+            rows = await _safe_fetch(
+                pool,
+                """SELECT v.id, v.user_id, v.attempt_type, v.details,
+                          v.ip_address, v.created_at,
+                          u.username, u.first_name
+                     FROM security_violations v
+                LEFT JOIN platform_users u ON u.user_id = v.user_id
+                 ORDER BY v.created_at DESC, v.id DESC
+                    LIMIT $1 OFFSET $2""",
+                limit, offset)
+            by_type = await _safe_fetch(
+                pool,
+                "SELECT attempt_type, COUNT(*) AS n FROM security_violations "
+                "GROUP BY attempt_type ORDER BY n DESC LIMIT 10")
+            out = []
+            for r in rows:
+                d = dict(r)
+                # asyncpg отдаёт jsonb СТРОКОЙ — разбираем, иначе экран покажет
+                # сырой текст с кавычками (класс ошибок из CLAUDE.md).
+                raw = d.get("details")
+                if isinstance(raw, str):
+                    try:
+                        d["details"] = json.loads(raw)
+                    except Exception:
+                        d["details"] = {}
+                elif not isinstance(raw, dict):
+                    d["details"] = {}
+                d["attempt_ru"] = _SEC_ATTEMPT_RU.get(d["attempt_type"],
+                                                      d["attempt_type"])
+                if d.get("created_at"):
+                    d["created_at"] = d["created_at"].isoformat()
+                out.append(d)
+            return _json_resp({
+                "violations": out, "total": total,
+                "by_type": [{"attempt_type": b["attempt_type"],
+                             "attempt_ru": _SEC_ATTEMPT_RU.get(b["attempt_type"],
+                                                               b["attempt_type"]),
+                             "n": int(b["n"])} for b in by_type],
+                "page": _page_meta(offset, limit, len(out), total),
+            })
+        except Exception:
+            log.exception("admin_security_log uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
 
     # ── AI Memory ─────────────────────────────────────────────────────────────
@@ -10645,6 +11033,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.router.add_post("/api/miniapp/osint_search", osint_search_submit)
     # Referral
     app.router.add_get("/api/miniapp/referral/detail", referral_overview_detail)
+    app.router.add_get("/api/miniapp/referral/payouts", referral_payouts)
+    app.router.add_post("/api/miniapp/referral/payout", referral_payout_create)
+    app.router.add_get("/api/miniapp/admin/payouts", admin_payouts)
+    app.router.add_post("/api/miniapp/admin/payouts/{req_id}", admin_payout_decide)
+    app.router.add_get("/api/miniapp/admin/security", admin_security_log)
     # AI Memory
     # Nodes Hub
     app.router.add_get("/api/miniapp/nodes", nodes_list)

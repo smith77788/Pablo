@@ -151,16 +151,29 @@ def _classify(prev: Optional[int], cur: Optional[int]) -> Optional[str]:
 
 
 async def get_position_history(pool: asyncpg.Pool, owner_id: int,
-                               keyword_id: int, limit: int = 30) -> list:
+                               keyword_id: int, limit: int = 30,
+                               offset: int = 0) -> list:
+    """Страница истории замеров по СМЕЩЕНИЮ.
+
+    Смещение появилось не для красоты: экран листал историю ростом самого
+    потолка (`limit += 60`, не больше 365). На пределе ручки кнопка «Показать
+    ещё» оставалась и переставала что-либо менять, а замеры за потолком были
+    недостижимы вовсе. Стережёт это
+    tests/test_the_dm_journal_is_a_page_not_a_wall.py.
+
+    `sr.id DESC` в сортировке — не украшение: двух замеров в одну и ту же
+    секунду достаточно, чтобы порядок равных `checked_at` Postgres не обещал, и
+    тогда страницы по смещению начали бы повторять и терять строки.
+    """
     try:
         rows = await pool.fetch(
             """SELECT sr.position, sr.checked_at
                  FROM search_rankings sr
                  JOIN tracked_keywords tk ON tk.id = sr.keyword_id
                 WHERE sr.keyword_id = $1 AND tk.owner_id = $2
-                ORDER BY sr.checked_at DESC
-                LIMIT $3""",
-            int(keyword_id), owner_id, int(limit))
+                ORDER BY sr.checked_at DESC, sr.id DESC
+                LIMIT $3 OFFSET $4""",
+            int(keyword_id), owner_id, int(limit), max(0, int(offset)))
         return [dict(r) for r in rows]
     except Exception as e:
         log.warning("get_position_history error: %s", e)
