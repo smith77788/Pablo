@@ -106,8 +106,10 @@ async def create_template(pool: asyncpg.Pool, owner_id: int, name: str,
             json.dumps(nodes or []), json.dumps(edges or []))
         return {'ok': True, 'id': row['id']}
     except Exception as e:
+        # Текст исключения базы владельцу не показываем: ответ уходит на
+        # экран «Схемы и экземпляры» как есть, а владелец читает по-русски.
         log.warning("create_template error: %s", e)
-        return {'ok': False, 'error': str(e)}
+        return {'ok': False, 'error': 'Не удалось создать схему — повторите позже'}
 
 
 async def get_templates(pool: asyncpg.Pool, owner_id: int) -> list:
@@ -131,7 +133,7 @@ async def delete_template(pool: asyncpg.Pool, owner_id: int, template_id: int) -
         return {'ok': True}
     except Exception as e:
         log.warning("delete_template error: %s", e)
-        return {'ok': False, 'error': str(e)}
+        return {'ok': False, 'error': 'Не удалось удалить схему — повторите позже'}
 
 
 async def create_instance(pool: asyncpg.Pool, owner_id: int, template_id: int,
@@ -142,7 +144,7 @@ async def create_instance(pool: asyncpg.Pool, owner_id: int, template_id: int,
             'SELECT * FROM network_templates WHERE id = $1 AND owner_id = $2',
             template_id, owner_id)
         if not template:
-            return {'ok': False, 'error': 'Template not found'}
+            return {'ok': False, 'error': 'Схема не найдена'}
 
         row = await pool.fetchrow(
             '''INSERT INTO network_instances (owner_id, template_id, name, nodes, edges)
@@ -153,7 +155,8 @@ async def create_instance(pool: asyncpg.Pool, owner_id: int, template_id: int,
         return {'ok': True, 'id': row['id']}
     except Exception as e:
         log.warning("create_instance error: %s", e)
-        return {'ok': False, 'error': str(e)}
+        return {'ok': False,
+                'error': 'Не удалось создать экземпляр — повторите позже'}
 
 
 async def get_instances(pool: asyncpg.Pool, owner_id: int) -> list:

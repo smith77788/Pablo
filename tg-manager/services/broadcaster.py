@@ -990,9 +990,12 @@ async def mass_broadcast_with_scheduling(
 
     text = validate_string(text, max_len=4096, required=True) or ""
     if not text:
-        return {"ok": False, "error": "Empty message text"}
+        # Эти отказы доезжают до экрана владельца как есть
+        # (`mini_app_broadcast`: `_err(result.get("error"), 400)`), а
+        # владелец читает по-русски.
+        return {"ok": False, "error": "Текст сообщения пустой"}
     if check_sql_suspicious(text):
-        return {"ok": False, "error": "Invalid characters in message text"}
+        return {"ok": False, "error": "Недопустимые символы в тексте сообщения"}
 
     bot_row = await pool.fetchrow(
         "SELECT bot_id, token, username FROM managed_bots "
@@ -1000,17 +1003,12 @@ async def mass_broadcast_with_scheduling(
         bot_id, owner_id,
     )
     if not bot_row:
-        return {"ok": False, "error": "Bot not found"}
+        return {"ok": False, "error": "Бот не найден"}
 
     segment = (schedule.get("segment") or "all")
-    _seg_sql = {
-        "active_7d": " AND last_seen >= now() - interval '7 days'",
-        "active_30d": " AND last_seen >= now() - interval '30 days'",
-        # Спящие: ДНК аудитории советует реактивационную рассылку, а выбрать
-        # эту аудиторию было нечем. Порог 14 дней — тот же, по которому
-        # audience_dna считает churn_risk_pct.
-        "inactive_14d": " AND (last_seen IS NULL OR last_seen < now() - interval '14 days')",
-    }.get(segment, "")
+    # Общий список условий, а не своя копия: иначе «Спящие» в расписании и
+    # «Спящие» в отправке — две разные аудитории.
+    _seg_sql = BROADCAST_SEGMENTS.get(segment, "")
 
     # safe_count: сегментный фильтр по last_seen может ссылаться на колонку,
     # которой ещё нет при миграционном лаге — тогда COUNT падает UndefinedColumn.
@@ -1068,7 +1066,11 @@ async def mass_broadcast_with_scheduling(
             # Отказ постановки (тариф, предохранитель) не должен оставлять
             # запись, которую поднимет старт процесса — см. abandon_unstarted.
             await abandon_unstarted(pool, broadcast_id)
-            return {"ok": False, "error": str(exc)[:200]}
+            # Текст исключения — английский и про внутренности; владельцу
+            # нужна причина на его языке, а разбор лежит в журнале выше.
+            return {"ok": False,
+                    "error": "Не удалось поставить рассылку в очередь — "
+                             "повторите позже"}
     else:
         label = f"⏰ {label}"
         from services import operation_bus
@@ -1348,7 +1350,7 @@ async def get_broadcast_analytics(
     Возвращает сводку по рассылке с проверкой владения.
     """
     if broadcast_id <= 0 or owner_id <= 0:
-        return {"ok": False, "error": "Invalid parameters"}
+        return {"ok": False, "error": "Неверные параметры запроса"}
     row = await pool.fetchrow(
         """SELECT b.id, b.bot_id, b.message_text, b.status,
                   b.sent_count, b.failed_count, b.total_users, b.created_at,
@@ -1360,7 +1362,7 @@ async def get_broadcast_analytics(
         broadcast_id, owner_id,
     )
     if not row:
-        return {"ok": False, "error": "Broadcast not found"}
+        return {"ok": False, "error": "Рассылка не найдена"}
 
     delivery_log = await pool.fetch(
         # В broadcast_delivery_log колонка называется delivered_at; sent_at нет,

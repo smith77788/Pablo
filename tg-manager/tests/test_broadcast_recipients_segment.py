@@ -27,9 +27,16 @@ def test_recipients_uses_segment_sql_and_owner_check():
                   SRC, re.DOTALL)
     assert m, "broadcast_recipients не найден"
     body = m.group(1)
-    # тот же сегментный SQL, что в create_broadcast
-    assert "active_7d" in body and "interval '7 days'" in body
-    assert "active_30d" in body and "interval '30 days'" in body
+    # Тот же сегментный SQL, что у создания рассылки и у исполнителя — и это
+    # теперь ОДИН список на всех (`broadcaster.BROADCAST_SEGMENTS`). До
+    # 29.11.2026 условия были списаны в четыре места, и тест сверял тексты
+    # копий; после сведения в одно место копии в обработчике нет, и проверять
+    # надо, что он зовёт общий список, а сам список держит нужные сегменты.
+    assert "_BROADCAST_SEGMENTS.get(segment" in body, (
+        "предпросмотр снова считает сегмент своим условием")
+    from services.broadcaster import BROADCAST_SEGMENTS
+    assert "interval '7 days'" in BROADCAST_SEGMENTS["active_7d"]
+    assert "interval '30 days'" in BROADCAST_SEGMENTS["active_30d"]
     # владение ботом проверяется
     assert "added_by=$2" in body
     # считает bot_users с фильтром сегмента

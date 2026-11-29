@@ -49,11 +49,29 @@ def _flat(text: str) -> str:
 
 # ── отправка ─────────────────────────────────────────────────────────────────
 
-def test_broadcast_executor_skips_suspects():
-    from services import op_worker
+def _send_sql() -> str:
+    """Запрос, которым исполнитель рассылки отбирает адресатов.
 
-    src = inspect.getsource(op_worker._exec_run_broadcast)
-    sel = src[src.index("FROM bot_users"):]
+    29.11.2026 запрос уехал из `op_worker._exec_run_broadcast` в общую дверь
+    `broadcaster.broadcast_audience_ids` — её же зовёт A/B-рассылка, которая
+    раньше выбирала между «взять всех» и «списать условие себе». Тест,
+    читавший тело исполнителя, упал на `ValueError: substring not found`, то
+    есть сломался на УЛУЧШЕНИИ: это ровно тот случай из CLAUDE.md, когда код
+    уехал в одно место, а измеритель остался смотреть на прежнее. Проверяем
+    дверь и то, что исполнитель именно её и зовёт.
+    """
+    from services import broadcaster, op_worker
+
+    exec_src = inspect.getsource(op_worker._exec_run_broadcast)
+    assert "broadcast_audience_ids(" in exec_src, (
+        "исполнитель рассылки больше не зовёт общую дверь отбора адресатов — "
+        "проверьте, откуда он берёт аудиторию и что она отсекает накрученных")
+    src = inspect.getsource(broadcaster.broadcast_audience_ids)
+    return src[src.index("FROM bot_users"):]
+
+
+def test_broadcast_executor_skips_suspects():
+    sel = _send_sql()
     assert "suspect" in sel[:400], (
         "исполнитель рассылки шлёт накрученным — защита flood_guard не "
         "работает там, где она и нужна:\n" + sel[:400])
@@ -108,12 +126,11 @@ def test_direct_messages_skip_suspects():
 
 def test_promised_total_matches_what_is_sent():
     """Счётчик и отправка должны считать одно и то же множество."""
-    from services import broadcaster, op_worker
+    from services import broadcaster
 
     cnt = inspect.getsource(broadcaster.mass_broadcast_with_scheduling)
     cnt = _flat(cnt[cnt.index("COUNT(*) FROM bot_users"):][:300])
-    send = inspect.getsource(op_worker._exec_run_broadcast)
-    send = _flat(send[send.index("FROM bot_users"):][:300])
+    send = _flat(_send_sql()[:300])
     for cond in ("is_active", "is_blocked", "suspect"):
         assert cond in cnt, f"счётчик не учитывает {cond}: {cnt}"
         assert cond in send, f"отправка не учитывает {cond}: {send}"

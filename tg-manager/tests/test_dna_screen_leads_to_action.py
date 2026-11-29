@@ -44,38 +44,67 @@ def _fn(name: str) -> str:
     raise AssertionError(name)
 
 
-# Словарь сегментов продублирован в четырёх местах; здесь — где именно.
-# Отправка рассылки и предпросмотр получателей уехали из монолита мини-аппа в
-# services/mini_app_broadcast.py (16.10.2026). Путь важен: тест сверяет копии
-# между собой, и файл, которого он не читает, молча выпадает из сверки.
-SEG_FILES = {
-    "services/mini_app_broadcast.py": 2,  # отправка рассылки + предпросмотр получателей
-    "services/broadcaster.py": 1,
-    "services/op_worker.py": 1,
-}
+# Условия сегментов аудитории были ПРОДУБЛИРОВАНЫ: по копии в расписании
+# рассылки и в общей двери (`services/broadcaster.py`), по копии в отправке и в
+# предпросмотре получателей (`services/mini_app_broadcast.py`), плюс четвёртый
+# список тех же ключей кортежем в проверке A/B-рассылки. Пока копии совпадали
+# слово в слово, тест сверял их между собой — и это была единственная защита от
+# того, что «Спящие» в предпросмотре и «Спящие» в отправке окажутся разными
+# аудиториями.
+#
+# 29.11.2026 копии сведены в одну: определение живёт в
+# `broadcaster.BROADCAST_SEGMENTS`, остальные его импортируют. Поэтому правило
+# изменилось по сути: сверять больше нечего, надо следить, чтобы вторая копия
+# не появилась снова. Исполнитель операций (`services/op_worker.py`) приехал к
+# этому раньше остальных — он импортировал общий список ещё до этой правки, и
+# прежняя версия теста требовала от него СВОЮ копию, то есть краснела на
+# улучшении.
+SEG_HOME = "services/broadcaster.py"
+SEG_USERS = ("services/op_worker.py", "services/mini_app_broadcast.py")
+# Форма определения: ключ сегмента -> кусок SQL с условием.
+SEG_BLOCK = re.compile(r'\{\s*\n\s*"active_7d":.*?\n\s*\}', re.S)
 
 
-def test_segment_maps_stay_in_sync():
-    """Один и тот же словарь сегментов продублирован — ключи обязаны совпадать."""
-    keysets = []
-    for rel, expected_copies in SEG_FILES.items():
+def test_the_segment_conditions_live_in_exactly_one_place():
+    """Вторая копия означает, что «Спящие» станут двумя аудиториями."""
+    home = _src(SEG_HOME)
+    blocks = SEG_BLOCK.findall(home)
+    assert len(blocks) == 1, (
+        f"{SEG_HOME}: определений словаря сегментов {len(blocks)}, ждём одно")
+    assert "BROADCAST_SEGMENTS = {" in home, "общее имя пропало"
+    keys = frozenset(re.findall(r'"(\w+)":\s*" AND', blocks[0]))
+    assert keys == {"active_7d", "active_30d", "inactive_14d"}, sorted(keys)
+    for rel in SEG_USERS:
         src = _src(rel)
-        blocks = re.findall(r'\{\s*\n\s*"active_7d":.*?\n\s*\}', src, re.S)
-        assert len(blocks) == expected_copies, \
-            f"{rel}: копий словаря сегментов {len(blocks)}, ожидалось {expected_copies}"
-        for b in blocks:
-            keysets.append((rel, frozenset(re.findall(r'"(\w+)":\s*" AND', b))))
-    assert keysets, "не нашёл ни одного словаря сегментов"
-    first = keysets[0][1]
-    for rel, ks in keysets:
-        assert ks == first, (
-            f"{rel}: набор сегментов разошёлся — экран предложит сегмент, "
-            f"который операция проигнорирует: {sorted(ks ^ first)}")
+        assert not SEG_BLOCK.findall(src), (
+            f"{rel}: словарь сегментов списан себе заново — сводите его к "
+            f"{SEG_HOME}")
+        assert "BROADCAST_SEGMENTS" in src, (
+            f"{rel}: общий список не импортируется, а сегменты где-то берутся")
 
 
-def test_sleeping_segment_exists_everywhere():
-    for rel in SEG_FILES:
-        assert "inactive_14d" in _src(rel), f"{rel}: нет сегмента спящих"
+def test_the_detector_would_see_a_second_copy():
+    """Пробник: мерка обязана находить копию, а не только отсутствие её."""
+    copy = ('x = {\n    "active_7d": " AND a",\n    "active_30d": " AND b",\n'
+            '    "inactive_14d": " AND c",\n}')
+    assert SEG_BLOCK.findall(copy), "мерка не видит заведомую копию"
+    assert not SEG_BLOCK.findall('cond = BROADCAST_SEGMENTS.get(segment, "")')
+
+
+def test_no_segment_key_is_listed_by_hand_next_to_the_shared_map():
+    """Список ключей кортежем — та же вторая копия, только незаметная.
+
+    Проверка A/B-рассылки писала `("all", "active_7d", "active_30d",
+    "inactive_14d")` руками: добавленный в общий словарь сегмент такая проверка
+    отбивала бы как «неизвестный», то есть новый сегмент работал бы везде,
+    кроме A/B.
+    """
+    src = _src("services/mini_app_broadcast.py")
+    assert '"active_30d", "inactive_14d")' not in src, (
+        "ключи сегментов снова перечислены руками — сверяйте с общим словарём")
+
+
+def test_the_sleeping_segment_can_be_chosen_in_the_form():
     assert 'value="inactive_14d"' in HTML, "сегмент спящих нельзя выбрать в форме"
 
 

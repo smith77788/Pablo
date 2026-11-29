@@ -2588,34 +2588,14 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <div class="mgmt-tile-lbl">Уведомления</div>
         <div class="mgmt-tile-val" id="m-notif-cnt"></div>
       </div>
-      <div class="mgmt-tile" onclick="openDiagnostics()">
-        <div class="mgmt-tile-ico">🩺</div>
-        <div class="mgmt-tile-lbl">Диагностика</div>
-        <div class="mgmt-tile-val"></div>
-      </div>
-      <div class="mgmt-tile" onclick="openNetSchemes()">
-        <div class="mgmt-tile-ico">🧩</div>
-        <div class="mgmt-tile-lbl">Схемы и экземпляры</div>
-        <div class="mgmt-tile-val"></div>
-      </div>
-      <div class="mgmt-tile" onclick="openMpMarket()">
-        <div class="mgmt-tile-ico">🛒</div>
-        <div class="mgmt-tile-lbl">Услуги и поставщики</div>
-        <div class="mgmt-tile-val"></div>
-      </div>
-      <div class="mgmt-tile" onclick="openHostMarket()">
-        <div class="mgmt-tile-ico">🖥</div>
-        <div class="mgmt-tile-lbl">Серверы и прокси</div>
+      <div class="mgmt-tile" onclick="openFindAll('')">
+        <div class="mgmt-tile-ico">🔍</div>
+        <div class="mgmt-tile-lbl">Поиск по своему</div>
         <div class="mgmt-tile-val"></div>
       </div>
       <div class="mgmt-tile" onclick="openActionLog()">
         <div class="mgmt-tile-ico">🧾</div>
         <div class="mgmt-tile-lbl">Журнал действий</div>
-        <div class="mgmt-tile-val"></div>
-      </div>
-      <div class="mgmt-tile" onclick="openFindAll('')">
-        <div class="mgmt-tile-ico">🔍</div>
-        <div class="mgmt-tile-lbl">Поиск по своему</div>
         <div class="mgmt-tile-val"></div>
       </div>
     </div>
@@ -2798,6 +2778,11 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <div class="mgmt-tile-lbl">Массовые жалобы</div>
         <div class="mgmt-tile-val"></div>
       </div>
+      <div class="mgmt-tile" onclick="openNetSchemes()">
+        <div class="mgmt-tile-ico">🧩</div>
+        <div class="mgmt-tile-lbl">Схемы и экземпляры</div>
+        <div class="mgmt-tile-val"></div>
+      </div>
     </div>
 
     <!-- 💰 Продажи — состав раздела: services/task_sections.py -->
@@ -2833,6 +2818,11 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <div class="mgmt-tile" onclick="openReferral()">
         <div class="mgmt-tile-ico">🤝</div>
         <div class="mgmt-tile-lbl">Реферальная программа</div>
+        <div class="mgmt-tile-val"></div>
+      </div>
+      <div class="mgmt-tile" onclick="openMpMarket()">
+        <div class="mgmt-tile-ico">🛒</div>
+        <div class="mgmt-tile-lbl">Услуги и поставщики</div>
         <div class="mgmt-tile-val"></div>
       </div>
     </div>
@@ -2903,6 +2893,11 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <div class="mgmt-tile-ico">❤️</div>
         <div class="mgmt-tile-lbl">Здоровье</div>
         <div class="mgmt-tile-val" id="m-health-val"></div>
+      </div>
+      <div class="mgmt-tile" onclick="openHostMarket()">
+        <div class="mgmt-tile-ico">🖥</div>
+        <div class="mgmt-tile-lbl">Серверы и прокси</div>
+        <div class="mgmt-tile-val"></div>
       </div>
     </div>
 
@@ -8310,16 +8305,20 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   </div>
 </div>
 
-<!-- Диагностика: screens/diagnostics.js — accounts/health, circuit_breaker,
-     analytics/realtime, sys_health. Пять ручек отвечали на вопрос «почему
-     ничего не происходит», и ни к одной не было кнопки: владелец видел
-     остановленную очередь и не мог узнать, что это предохранитель. -->
+<!-- Состояние системы: screens/diagnostics.js — accounts/health,
+     circuit_breaker, analytics/realtime, sys_health. Четыре ручки отвечали на
+     вопрос «почему ничего не происходит», и ни к одной не было кнопки:
+     владелец видел остановленную очередь и не мог узнать, что это
+     предохранитель. Вкладка модуля «Здоровье», а не своя плитка: отдельная
+     плитка с именем «Диагностика» была бы третьим экраном под этим названием
+     (есть вкладка «Диагностика» и «Диагностика флота»). -->
 <div class="screen" id="s-diagnostics" data-reload="loadDiagnostics">
   <div class="hdr">
     <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
-    <div class="hdr-title">🩺 Диагностика</div>
+    <div class="hdr-title">❤️ Здоровье</div>
     <div class="hdr-meta"><button class="btn btn-s" style="padding:7px 12px;font-size:13px" onclick="loadDiagnostics()">Обновить</button></div>
   </div>
+  <div class="filter-chips mod-tabs" data-module="health" data-tab="sys" role="tablist" aria-label="Вкладки модуля «Здоровье»"></div>
   <div class="sub-sb">
     <div id="dgBody"></div>
   </div>
@@ -11476,6 +11475,12 @@ const SCREEN_MODULES = {
       {key:'accounts', label:'📱 Аккаунты',       sid:'s-health',      open: () => openHealth()},
       {key:'infra',    label:'🏥 Инфраструктура', sid:'s-infrahealth', open: () => openInfraHealth()},
       {key:'diag',     label:'🩺 Диагностика',    sid:'s-diag',        open: () => openDiag()},
+      // Четвёртая вкладка, а не четвёртая плитка: «Диагностика» уже есть и у
+      // этого модуля, и у флота, и имя «Диагностика» на отдельной плитке
+      // означало бы третий экран с тем же названием и неизвестно каким
+      // содержимым. Этот отвечает на другой вопрос — что именно сейчас
+      // происходит в системе (предохранитель, пульс флота, живая активность).
+      {key:'sys',      label:'⚙️ Состояние системы', sid:'s-diagnostics', open: () => openDiagnostics()},
     ],
   },
   // «Авто-воронки» и «Воркфлоу» были двумя плитками, а воронка — тот же

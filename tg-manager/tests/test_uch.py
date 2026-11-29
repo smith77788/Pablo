@@ -1197,7 +1197,8 @@ class TestBroadcasterSecurity:
         pool = FakePool(fetch_row=None, fetch_rows=[])
         result = await get_broadcast_analytics(pool, 123, 999)
         assert result["ok"] is False
-        assert "not found" in result["error"].lower()
+        # Отказ доезжает до экрана владельца, значит по-русски.
+        assert "не найдена" in result["error"].lower()
 
     @pytest.mark.asyncio
     async def test_broadcaster_access_check_wrong_owner(self):

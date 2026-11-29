@@ -1897,7 +1897,7 @@ class TestNetworkBuilder:
         pool = FakePool(fetch_row=None)
         result = await create_instance(pool, 123, 999, "Instance 1")
         assert result["ok"] is False
-        assert "not found" in result["error"].lower()
+        assert "не найдена" in result["error"].lower()
 
     @pytest.mark.asyncio
     async def test_network_stats(self):
@@ -2090,7 +2090,7 @@ class TestMassMessaging:
             pool, 123, 999, "Hello!", {}
         )
         assert result["ok"] is False
-        assert "Bot not found" in result["error"]
+        assert result["error"] == "Бот не найден"
 
     @pytest.mark.asyncio
     async def test_broadcast_schedule_suspicious_text(self):
@@ -2108,7 +2108,8 @@ class TestMassMessaging:
         pool = FakePool()
         result = await ab_test_broadcast(pool, 123, 1, [])
         assert result["ok"] is False
-        assert "variants" in result["error"].lower()
+        # Отказ доезжает до экрана владельца как есть, значит по-русски.
+        assert "варианты" in result["error"].lower()
 
     @pytest.mark.asyncio
     async def test_ab_test_too_many_variants(self):
@@ -2117,7 +2118,7 @@ class TestMassMessaging:
         variants = [{"text": f"msg{i}", "weight": 1} for i in range(15)]
         result = await ab_test_broadcast(pool, 123, 1, variants)
         assert result["ok"] is False
-        assert "Max 10" in result["error"]
+        assert "не больше десяти" in result["error"]
 
     @pytest.mark.asyncio
     async def test_ab_test_bot_not_found(self):
@@ -2127,7 +2128,7 @@ class TestMassMessaging:
             pool, 123, 999, [{"text": "A", "weight": 1}]
         )
         assert result["ok"] is False
-        assert "Bot not found" in result["error"]
+        assert result["error"] == "Бот не найден"
 
     @pytest.mark.asyncio
     async def test_ab_test_no_subscribers(self):
@@ -2135,13 +2136,13 @@ class TestMassMessaging:
         pool = FakePool(
             fetch_row={"bot_id": 1, "token": "tok", "username": "testbot"},
         )
-        with patch("services.broadcaster.db") as mock_db:
-            mock_db.get_audience_user_ids = AsyncMock(return_value=[])
-            result = await ab_test_broadcast(
-                pool, 123, 1, [{"text": "A", "weight": 1}]
-            )
+        # Аудиторию A/B берёт общей дверью `broadcast_audience_ids`, а она
+        # ходит в pool.fetch: пустой FakePool и означает «подписчиков нет».
+        result = await ab_test_broadcast(
+            pool, 123, 1, [{"text": "A", "weight": 1}]
+        )
         assert result["ok"] is False
-        assert "No active subscribers" in result["error"]
+        assert "нет активных подписчиков" in result["error"]
 
     @pytest.mark.asyncio
     async def test_ab_test_success(self):
@@ -2149,18 +2150,17 @@ class TestMassMessaging:
         pool = FakePool(
             fetch_row={"id": 10, "bot_id": 1, "token": "tok", "username": "testbot"},
             fetch_val=20,
+            # `broadcast_audience_ids` читает адресатов через pool.fetch —
+            # стенд отдаёт сто подписчиков строками, как настоящая база.
+            fetch_rows=[{"user_id": i} for i in range(1, 101)],
         )
-        with patch("services.broadcaster.db") as mock_db:
-            mock_db.get_audience_user_ids = AsyncMock(
-                return_value=list(range(1, 101))
+        with patch("services.broadcaster.check_sql_suspicious", return_value=False):
+            result = await ab_test_broadcast(
+                pool, 123, 1, [
+                    {"text": "Variant A", "weight": 1},
+                    {"text": "Variant B", "weight": 1},
+                ]
             )
-            with patch("services.broadcaster.check_sql_suspicious", return_value=False):
-                result = await ab_test_broadcast(
-                    pool, 123, 1, [
-                        {"text": "Variant A", "weight": 1},
-                        {"text": "Variant B", "weight": 1},
-                    ]
-                )
         assert result["ok"] is True
         assert result["total_users"] == 100
         assert len(result["broadcasts"]) >= 1
@@ -2194,7 +2194,7 @@ class TestMassMessaging:
         pool = FakePool(fetch_row=None)
         result = await get_broadcast_analytics(pool, 123, 999)
         assert result["ok"] is False
-        assert "not found" in result["error"].lower()
+        assert "не найдена" in result["error"].lower()
 
     @pytest.mark.asyncio
     async def test_broadcast_analytics_zero_total(self):

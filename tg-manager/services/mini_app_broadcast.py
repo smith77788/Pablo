@@ -33,6 +33,14 @@ from aiohttp import web
 from services import operation_bus as _obus
 
 
+# Условия сегментов аудитории живут В ОДНОМ месте
+# (`broadcaster.BROADCAST_SEGMENTS`). Здесь их было две копии, а рядом —
+# третий список тех же ключей кортежем в проверке A/B-рассылки: это
+# значило, что «Спящие» в предпросмотре, в отправке и в A/B могли
+# разойтись и стать тремя разными аудиториями.
+from services.broadcaster import BROADCAST_SEGMENTS as _BROADCAST_SEGMENTS
+
+
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты рассылок, CRM и кампаний."""
     from services.mini_app_api import (
@@ -68,14 +76,7 @@ def setup_routes(app: web.Application, pool) -> None:
         silent = bool(body.get("silent"))
         # Сегмент аудитории: all | active_7d | active_30d
         segment = validate_string(body.get("segment") or "all", max_len=20) or "all"
-        _seg_sql = {
-            "active_7d": " AND last_seen >= now() - interval '7 days'",
-            "active_30d": " AND last_seen >= now() - interval '30 days'",
-            # Спящие: ДНК аудитории советует реактивационную рассылку, а выбрать
-            # эту аудиторию было нечем. Порог 14 дней — тот же, по которому
-            # audience_dna считает churn_risk_pct.
-            "inactive_14d": " AND (last_seen IS NULL OR last_seen < now() - interval '14 days')",
-        }.get(segment, "")
+        _seg_sql = _BROADCAST_SEGMENTS.get(segment, "")
         # Инлайн-кнопки (необязательно): [{text, url}] — валидируем и ограничиваем.
         buttons = []
         for b in (body.get("buttons") or [])[:10]:
@@ -199,14 +200,7 @@ def setup_routes(app: web.Application, pool) -> None:
         if not bot_id:
             return _err("Нужен идентификатор бота", 400)
         segment = validate_string(request.rel_url.query.get("segment") or "all", max_len=20) or "all"
-        _seg_sql = {
-            "active_7d": " AND last_seen >= now() - interval '7 days'",
-            "active_30d": " AND last_seen >= now() - interval '30 days'",
-            # Спящие: ДНК аудитории советует реактивационную рассылку, а выбрать
-            # эту аудиторию было нечем. Порог 14 дней — тот же, по которому
-            # audience_dna считает churn_risk_pct.
-            "inactive_14d": " AND (last_seen IS NULL OR last_seen < now() - interval '14 days')",
-        }.get(segment, "")
+        _seg_sql = _BROADCAST_SEGMENTS.get(segment, "")
         # Владение ботом обязательно (иначе можно посчитать чужую аудиторию).
         owns = await _safe_fetchrow(pool,
             "SELECT 1 FROM managed_bots WHERE bot_id=$1 AND added_by=$2 AND is_active=TRUE",
@@ -258,7 +252,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if not isinstance(v, dict) or not v.get("text"):
                 return _err("У каждого варианта должен быть текст")
         segment = str(body.get("segment") or "all")
-        if segment not in ("all", "active_7d", "active_30d", "inactive_14d"):
+        if segment != "all" and segment not in _BROADCAST_SEGMENTS:
             return _err("Неизвестный сегмент аудитории")
         buttons = body.get("buttons") if isinstance(body.get("buttons"), list) else None
         try:
@@ -292,7 +286,7 @@ def setup_routes(app: web.Application, pool) -> None:
             result = await get_broadcast_analytics(pool, uid, bc_id)
             if result.get("ok"):
                 return _json_resp(result)
-            return _err(result.get("error", "Not found"), 404)
+            return _err(result.get("error") or "Рассылка не найдена", 404)
         except Exception:
             log.exception("broadcast_analytics uid=%d bc=%d", uid, bc_id)
             return _err("Не удалось получить аналитику", 500)
