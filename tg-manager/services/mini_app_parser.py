@@ -642,6 +642,46 @@ def setup_routes(app: web.Application, pool) -> None:
         return web.Response(text=body, content_type=ctype, charset="utf-8",
             headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
+    async def parsed_audience_delete(request: web.Request) -> web.Response:
+        """Удалить аудиторию ОДНОГО прогона парсинга.
+
+        Неудачный разбор (не та группа, не тот режим) оставался в
+        `parsed_audiences` навсегда: убрать его было нечем ни с экрана, ни из
+        бота — `parser.delete_audience` была написана и не вызывалась ни
+        откуда. А аудитория эта не просто лежит: по ней считаются цели инвайта
+        и рассылки ЛС, то есть мусорный прогон молча портил выбор аудитории у
+        каждой следующей массовой операции.
+
+        Удаление необратимо, поэтому: только по конкретному run_id (не
+        «почистить всё»), только свой прогон, и экран спрашивает подтверждение
+        с числом строк.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверное тело запроса", 400)
+        run_id = validate_integer(body.get("run_id"), min_val=1,
+                                  max_val=2 ** 31 - 1)
+        if not run_id:
+            return _err("Укажите прогон парсинга", 400)
+        own = await _safe_fetchrow(
+            pool, "SELECT status FROM parser_runs WHERE id=$1 AND owner_id=$2",
+            run_id, uid)
+        if not own:
+            return _err("Прогон парсинга не найден", 404)
+        if (own["status"] or "") in ("running", "pending"):
+            return _err("Прогон ещё идёт — дождитесь его конца или отмените", 409)
+        try:
+            from services import parser as _parser
+            removed = await _parser.delete_audience(pool, uid, run_id=run_id)
+        except Exception:
+            log.exception("parsed_audience_delete uid=%d run=%d", uid, run_id)
+            return _err("Не удалось удалить аудиторию прогона", 500)
+        return _json_resp({"ok": True, "removed": int(removed or 0)})
+
     async def submit_parse_job(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -724,6 +764,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/parser/audience", parsed_audience)
     app.router.add_get("/api/miniapp/parser/audience/export", parsed_audience_export)
     app.router.add_post("/api/miniapp/parser/submit", submit_parse_job)
+    app.router.add_post("/api/miniapp/parser/audience/delete", parsed_audience_delete)
     app.router.add_get("/api/miniapp/mesh/tasks", mesh_tasks)
     app.router.add_post("/api/miniapp/mesh/task", mesh_task_create)
     app.router.add_post("/api/miniapp/mesh/task/{task_id}/drop", mesh_task_drop)

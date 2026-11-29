@@ -26493,6 +26493,17 @@ async def _exec_self_promo_blast(
     }
 
 
+def _phone_target(phone) -> str:
+    """Номер в том виде, в котором он лежит в `operation_log.target`.
+
+    Одна дверь на запись и на чтение: разойдись они, возобновление считало бы
+    закрытые номера неизвестными и проверяло бы их второй раз. Голые цифры
+    журнал пытается опознать как id аккаунта владельца, поэтому «+».
+    """
+    p = str(phone or "").strip()
+    return ("+" + p) if p.isdigit() else p
+
+
 async def _exec_phone_check(
     pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
 ) -> dict:
@@ -26530,6 +26541,27 @@ async def _exec_phone_check(
     acc_row = _claimed[0]
 
     acc = dict(acc_row)
+    # Повтор операции (авто после FloodWait или ручной) запускает исполнителя
+    # заново со всем списком. Для ImportContacts это не «лишняя работа», а
+    # вторая самая баноопасная серия запросов тем же аккаунтом по номерам, про
+    # которые ответ уже получен. Закрытые вопросы берём общей дверью:
+    # `settled_targets` отбирает 'ok' (есть в Telegram) и 'skip' (нет) — и
+    # фейлится ЗАКРЫТО, то есть сбой чтения уводит операцию на обычный повтор,
+    # а не выдаёт «ничего не проверено».
+    _closed = await settled_targets(pool, op_id)
+    _all = list(phones)
+    phones = [p for p in _all if _phone_target(p) not in _closed]
+    already = len(_all) - len(phones)
+    if already:
+        await _safe_execute(
+            pool,
+            "UPDATE operation_queue SET done_items=LEAST($2, total_items) "
+            "WHERE id=$1", op_id, already)
+    if not phones:
+        return {"status": "done", "total": len(_all), "registered": 0,
+                "not_registered": 0, "errors": 0,
+                "summary": (f"📱 Все {len(_all)} номеров уже проверены в прошлый "
+                            "прогон · поимённый список — в логе операции")}
     total = len(phones)
     registered = 0
     not_registered = 0
@@ -26537,26 +26569,75 @@ async def _exec_phone_check(
 
     # Process in batches of 25 (Telegram limit)
     batch_size = 25
+    _JQ = ("INSERT INTO operation_log(op_id, step_num, target, status, message) "
+           "VALUES($1,$2,$3,$4,$5)")
     for i in range(0, total, batch_size):
         if await _is_cancelled(pool, op_id):
             break
         batch = phones[i:i + batch_size]
+        # Поимённый результат, а не только счётчик. Смысл проверки — УЗНАТЬ
+        # НОМЕРА, а операция отдавала «✅ 120 зарегистрированы» и ничего
+        # больше: какие именно сто двадцать — владелец не мог выяснить нигде.
+        # В боте список есть (там чекер зовут напрямую и отдают CSV), а через
+        # операцию доезжало одно число, то есть мини-апп терял сам ответ.
+        # Пишем в тот же журнал, который читают «Журнал действий» и карточка
+        # операции, одной пачкой на партию (построчно — двадцать пять обходов
+        # базы на каждую партию).
+        rows: list[tuple] = []
         try:
             results = await _pce.check_phones_batch(acc["session_str"], acc, batch)
             for r in results:
+                _ph = _phone_target(r.get("phone"))
                 if r.get("registered") is True:
                     registered += 1
+                    _who = " · ".join(x for x in (
+                        ("@" + str(r["username"])) if r.get("username") else "",
+                        str(r.get("first_name") or ""),
+                        "Premium" if r.get("premium") else "",
+                    ) if x)
+                    rows.append((
+                        op_id, registered + not_registered + errors, _ph, "ok",
+                        ("Есть в Telegram" + (" — " + _who if _who else ""))[:500]))
                 elif r.get("registered") is False:
                     not_registered += 1
+                    # 'skipped', а не 'error': «номера нет в Telegram» — это
+                    # ОТВЕТ проверки, а не её сбой, и отбор по исходу в журнале
+                    # не должен считать такие строки неудачами.
+                    # 'skip', а не 'error' и не своё слово: это тот же
+                    # исход, который читает общая дверь возобновления
+                    # (`settled_targets` отбирает 'ok' и 'skip').
+                    rows.append((
+                        op_id, registered + not_registered + errors, _ph,
+                        "skip", "В Telegram не найден"))
                 else:
                     errors += 1
+                    rows.append((
+                        op_id, registered + not_registered + errors, _ph,
+                        "error", "Telegram не ответил по этому номеру"))
         except Exception as exc:
             log.warning("_exec_phone_check batch error: %s", exc)
             errors += len(batch)
+            # Партия не состоялась — но номера в ней есть, и без строк журнала
+            # они выглядели бы как непроверенные без всякой причины. Текст
+            # владельцу — только русский: `exc` уходит в лог выше.
+            for _ph in batch:
+                rows.append((
+                    op_id, registered + not_registered + errors,
+                    _phone_target(_ph),
+                    "error", "Партию не удалось проверить — повторите позже"))
+        if rows:
+            await _journal_writemany(
+                pool, _JQ, rows,
+                log_ctx=f" op={op_id}", where="phone_check")
 
+        # Прогресс считается НОМЕРАМИ, а не партиями. total_items — это число
+        # номеров (`phone_check_submit`: total_items=len(phones)), а здесь
+        # прибавлялась единица за партию из двадцати пяти: двести номеров
+        # доходили до «8 из 200», и завершённая операция показывала 4 %.
         await _safe_execute(
-                pool,
-            "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id
+            pool,
+            "UPDATE operation_queue SET done_items=LEAST(done_items+$2, total_items) "
+            "WHERE id=$1", op_id, len(batch)
         )
         if i + batch_size < total:
             await asyncio.sleep(3)  # Anti-flood
@@ -26567,7 +26648,12 @@ async def _exec_phone_check(
         "registered": registered,
         "not_registered": not_registered,
         "errors": errors,
-        "summary": f"📱 Проверено {total} номеров: ✅ {registered} зарегистрированы, ❌ {not_registered} нет" + (f", ⚠️ {errors} ошибок" if errors else ""),
+        "already": already,
+        "summary": (f"📱 Проверено {total} номеров: ✅ {registered} зарегистрированы, "
+                    f"❌ {not_registered} нет"
+                    + (f", ⚠️ {errors} ошибок" if errors else "")
+                    + (f" · ещё {already} были проверены раньше" if already else "")
+                    + " · поимённый список — в логе операции"),
     }
 
 

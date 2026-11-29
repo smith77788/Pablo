@@ -16390,7 +16390,16 @@ function _opLogShownTotal() {
   const c = OPLOG_COUNTS || {};
   return (c[OPLOG_FILTER] != null) ? c[OPLOG_FILTER] : OPLOG_ROWS.length;
 }
-function _opLogOk(st) { return String(st||'').toLowerCase() === 'ok'; }
+// «Пропущено» — это ОТВЕТ, а не сбой, и красным его красить нельзя.
+// Проверка номеров пишет «В Telegram не найден» как skipped, и половина
+// честного результата выглядела бы как половина операции в ошибках.
+function _opLogBadge(st) {
+  const k = String(st||'').toLowerCase();
+  if (k === 'ok') return 'b-gr';
+  if (k === 'started') return 'b-bl';
+  if (k === 'skipped' || k === 'skip') return 'b-gy';
+  return 'b-rd';
+}
 // Статус в логе пишет воркер, и пишет по-английски. Показывать владельцу
 // «failed» нельзя — переводим известные, неизвестный оставляем как есть, чтобы
 // не спрятать то, чего мы не поняли.
@@ -16421,7 +16430,7 @@ function renderOpLog() {
     el.innerHTML = OPLOG_ROWS.length
       ? OPLOG_ROWS.map((l,i)=>`<div class="row" style="cursor:pointer" role="button" tabindex="0" onclick="openOpLogRow(${i})"><div class="row-body">
           <div class="row-name">${esc(l.target||'')}</div>
-          <div class="row-val" style="white-space:normal">${esc((l.message||'').replace(/\n/g,'; ')).substring(0,160)}${(l.message||'').length>160?'…':''} <span class="badge ${l.status==='started'?'b-bl':_opLogOk(l.status)?'b-gr':'b-rd'}">${esc(_opLogStRu(l.status))}</span></div>
+          <div class="row-val" style="white-space:normal">${esc((l.message||'').replace(/\n/g,'; ')).substring(0,160)}${(l.message||'').length>160?'…':''} <span class="badge ${_opLogBadge(l.status)}">${esc(_opLogStRu(l.status))}</span></div>
         </div><div class="row-right"><span class="chev">›</span></div></div>`).join('')
       : `<div style="padding:14px;font-size:13px;color:var(--hint);text-align:center">${OPLOG_Q ? 'По этому поиску записей нет.' : 'По этому срезу записей нет.'}</div>`;
   }
@@ -16442,7 +16451,7 @@ function openOpLogRow(i) {
   bg.innerHTML = '<div class="modal">'
     + '<div class="modal-title" style="word-break:break-word">' + esc(l.target || 'Цель') + '</div>'
     + '<div style="margin-bottom:10px;font-size:12px;color:var(--hint)">'
-    + '<span class="badge ' + (l.status === 'started' ? 'b-bl' : _opLogOk(l.status) ? 'b-gr' : 'b-rd') + '">' + esc(_opLogStRu(l.status)) + '</span>'
+    + '<span class="badge ' + _opLogBadge(l.status) + '">' + esc(_opLogStRu(l.status)) + '</span>'
     + (l.step_num != null ? ' · шаг ' + esc(String(l.step_num)) : '')
     + (when ? ' · ' + esc(when) : '') + '</div>'
     + '<div style="white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.5;max-height:55vh;overflow-y:auto">'
@@ -16462,7 +16471,7 @@ function renderOpLogChips() {
   // OPLOG_TOTAL приходит с сервера уже с учётом поиска — чип «Все» и список
   // считают один и тот же набор.
   const defs = [['', 'Все', OPLOG_TOTAL], ['ok', '🟢 Успешно', c.ok || 0]];
-  bad.forEach(k => defs.push([k, (k === 'started' ? '🔵 ' : '🔴 ') + _opLogStRu(k), c[k] || 0]));
+  bad.forEach(k => defs.push([k, (k === 'started' ? '🔵 ' : (k === 'skipped' || k === 'skip') ? '⚪ ' : '🔴 ') + _opLogStRu(k), c[k] || 0]));
   // Срез, за которым никого нет, не показываем: обещание без содержания.
   const vis = defs.filter(([k,,n]) => k === '' || n > 0);
   if (vis.length <= 1) { box.style.display='none'; box.innerHTML=''; return; }
@@ -30082,7 +30091,7 @@ async function openShield() {
 // ── Разведка рекламы ─────────────────────────────────────
 // Экран: KPI и вкладки здесь, списки и карточки — screens/ad_intel.js.
 // Состояние экрана — глобальное (классические скрипты делят область).
-let _adi = {tab:'channels', q:'', sort:'', niche:'', kind:'', clean:false, erid:false, days:0, offset:0};
+let _adi = {tab:'channels', q:'', sort:'', niche:'', kind:'', clean:false, erid:false, days:0, budget:0, offset:0};
 let _adiSearchT = null;
 function openAdIntelModal(prefill) {
   document.getElementById('adIntelCh').value = prefill ? String(prefill) : '';
@@ -30773,6 +30782,7 @@ async function loadParserRuns(keep) {
           <button class="btn btn-s" style="flex:0 0 auto;padding:6px 10px;font-size:12px" onclick="startInviteFromParse(${r.id})">➕ В инвайт</button>
           <button class="btn btn-s" style="flex:0 0 auto;padding:6px 10px;font-size:12px" onclick="showParserRunAudience(${r.id})">👥 Люди</button>`:''}
           ${r.status!=='running'&&r.status!=='pending'?`<button class="btn btn-s" style="flex:0 0 auto;padding:6px 10px;font-size:12px" onclick="repeatParserRun(${r.id})" title="Запустить ещё раз с тем же источником">🔁 Повторить</button>`:''}
+          ${r.status!=='running'&&r.status!=='pending'&&r.total_saved>0?`<button class="btn btn-s" style="flex:0 0 auto;padding:6px 10px;font-size:12px" onclick="dropParseAudience(${r.id},${Number(r.total_saved)||0})" title="Убрать собранных этим прогоном людей из аудитории">🗑 Убрать аудиторию</button>`:''}
         </div>
       </div>
     `).join('') + moreBtn(runs.length, prTotal, 'loadParserRunsMore()'));
@@ -30783,6 +30793,21 @@ async function loadParserRuns(keep) {
       : runs.filter(r=>r.status==='done').reduce((s,r)=>s+r.total_saved,0);
     txt('m-parser-cnt', num(savedAll)+' спарсено');
   } catch(e) { txt('parserRunList', errHtml(errRu(e), 'loadParserRuns()')); }
+}
+// Убрать аудиторию неудачного прогона. Собранные люди не просто лежат: по
+// `parsed_audiences` считаются цели инвайта и рассылки ЛС, то есть разбор не
+// той группы молча портил выбор аудитории каждой следующей массовой операции,
+// а убрать его было нечем — ни на экране, ни в боте.
+async function dropParseAudience(runId, saved) {
+  const n = Number(saved) || 0;
+  if (!(await askConfirm('Убрать из аудитории ' + num(n) + ' человек, собранных этим прогоном?'
+      + ' Запись о самом прогоне останется, людей вернёт только повторный разбор.'))) return;
+  try {
+    const d = await api('/api/miniapp/parser/audience/delete',
+      {method:'POST', body: JSON.stringify({run_id: Number(runId)})});
+    toast('🗑 Убрано из аудитории: ' + num((d && d.removed) || 0));
+    await loadParserRuns();
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось убрать аудиторию')); }
 }
 let AUD_FILTERS = {premium:false, with_username:false, not_bot:false, active:false, with_phone:false};
 let AUD_SOURCE = '';
@@ -33246,6 +33271,65 @@ function physToggle(id) {
   if (el) el.style.display = el.style.display === 'none' ? '' : 'none';
 }
 function physSetFilter(f) { PHYS_FILTER = f; physRender(); }
+// Телеметрия аккаунта за сутки: ЧТО он делал и где поймал лимит Telegram.
+// Ручка `/api/miniapp/physics/{account_id}/telemetry` была написана и не
+// вызывалась НИ ОТКУДА: экран показывал одно число «Действий за сутки», а из
+// чего оно сложилось и почему аккаунт в риске — не показывал нигде, хотя
+// именно за этим на вкладку и приходят. Мерка дверей её не ловила: она
+// сверяет путь до первой `{`, а префикс `/api/miniapp/physics` на фронте
+// есть — его зовёт сам список.
+const PHYS_OUTCOME_RU = {done:'Успешно', success:'Успешно', ok:'Успешно',
+  failed:'Ошибка', error:'Ошибка', fail:'Ошибка', cancelled:'Отменено',
+  flood_wait:'Лимит Telegram', requeue:'Отложено', partial:'Частично',
+  skipped:'Пропущено', timeout:'Таймаут'};
+function _physOutcomeRu(o) {
+  const k = String(o||'').toLowerCase();
+  return PHYS_OUTCOME_RU[k] || (o || '—');
+}
+function _physOutcomeColor(o) {
+  const k = String(o||'').toLowerCase();
+  if (k === 'done' || k === 'success' || k === 'ok') return 'var(--green)';
+  if (k === 'flood_wait' || k === 'partial' || k === 'requeue') return 'var(--orange,#f59e0b)';
+  if (k === 'cancelled' || k === 'skipped') return 'var(--hint)';
+  return 'var(--red)';
+}
+async function physTelemetry(id) {
+  const box = document.getElementById('phxt-' + id);
+  if (!box) return;
+  if (box.dataset.loaded) {
+    box.style.display = box.style.display === 'none' ? '' : 'none';
+    return;
+  }
+  box.style.display = '';
+  box.innerHTML = '<div style="font-size:12px;color:var(--hint);padding:6px 0">Загружаю…</div>';
+  try {
+    const rows = await api('/api/miniapp/physics/' + Number(id) + '/telemetry');
+    const list = Array.isArray(rows) ? rows : [];
+    box.dataset.loaded = '1';
+    if (!list.length) {
+      box.innerHTML = '<div style="font-size:12px;color:var(--hint);padding:6px 0">'
+        + 'За сутки этот аккаунт не участвовал ни в одной операции.</div>';
+      return;
+    }
+    box.innerHTML = '<div style="font-size:11px;color:var(--hint);margin:8px 0 4px">'
+      + 'Чем занимался за 24 часа</div>' + list.map(function (t) {
+      const nm = MASS_OP_LABELS[t.op_type] || esc(t.op_type || '—');
+      const fl = Number(t.avg_flood) || 0, du = Number(t.avg_dur) || 0;
+      const extra = [
+        fl >= 1 ? 'пауза по лимиту ' + _opDuration(Math.round(fl)) : '',
+        du >= 1000 ? 'в среднем ' + _opDuration(Math.round(du / 1000)) : ''
+      ].filter(Boolean).join(' · ');
+      return '<div style="display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:4px 0;border-top:1px solid var(--bg2)">'
+        + '<span>' + nm + '<span style="color:' + _physOutcomeColor(t.outcome) + '"> · '
+        + esc(_physOutcomeRu(t.outcome)) + '</span>'
+        + (extra ? '<div style="color:var(--hint);font-size:11px">' + esc(extra) + '</div>' : '')
+        + '</span><b>' + num(t.cnt || 0) + '</b></div>';
+    }).join('');
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e, 'Не удалось загрузить телеметрию'),
+                            'physTelemetry(' + Number(id) + ')');
+  }
+}
 async function physicsRecalc() {
   const btn = document.getElementById('physicsRecalcBtn');
   if (btn) { btn.disabled = true; btn.textContent = 'Считаю…'; }
@@ -33305,7 +33389,11 @@ function physRender() {
         <div id="phx-${id}" style="display:none;flex-basis:100%;padding:6px 4px 2px" onclick="event.stopPropagation()">
           ${detail}
           <div style="font-size:11px;color:var(--hint);margin-top:6px">Действий за сутки: ${num(r.ops_24h||0)} · пересчитано ${r.computed_at?ago(r.computed_at):'—'}</div>
-          <button class="btn btn-s" style="margin-top:8px;font-size:12px;padding:6px 10px" onclick="openAccount(${id})">Открыть аккаунт ›</button>
+          <div id="phxt-${id}" style="display:none"></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
+            <button class="btn btn-s" style="font-size:12px;padding:6px 10px" onclick="physTelemetry(${id})">📊 Чем занимался за сутки</button>
+            <button class="btn btn-s" style="font-size:12px;padding:6px 10px" onclick="openAccount(${id})">Открыть аккаунт ›</button>
+          </div>
         </div>
       </div>`;
   }).join(''));
