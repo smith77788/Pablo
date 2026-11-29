@@ -13,7 +13,7 @@
 'use strict';
 
 let AL_ROWS = [], AL_PAGE = null, AL_OFFSET = 0, AL_LOADING = false,
-    AL_VERDICT = '', AL_QUERY = '', AL_MEMBERS = null;
+    AL_VERDICT = '', AL_QUERY = '', AL_MEMBERS = null, AL_MEMBERS_TOTAL = null;
 const AL_LIMIT = 50;
 
 const AL_VERDICTS = [
@@ -56,12 +56,14 @@ async function loadActionLog(more) {
 
 async function loadActionLogTeam() {
   try {
-    const d = await api('/api/miniapp/team/members');
+    const d = await api('/api/miniapp/team/members?limit=200');
     AL_MEMBERS = listOf(d, 'members');
+    AL_MEMBERS_TOTAL = (d && d.total != null) ? Number(d.total) : AL_MEMBERS.length;
   } catch (e) {
     // Команда — дополнение к журналу, а не он сам: её сбой не должен
     // стирать уже показанные строки. Пустой список и молчание.
     AL_MEMBERS = [];
+    AL_MEMBERS_TOTAL = 0;
   }
   _alRenderTeam();
 }
@@ -171,7 +173,13 @@ function _alRenderTeam() {
   if (!box) return;
   const m = AL_MEMBERS || [];
   if (!m.length) { box.innerHTML = ''; return; }
-  box.innerHTML = `<div class="sec">👥 Кто работает в пространстве</div><div class="lst">` +
+  // Состав команды — это управление доступом: участник, не попавший в
+  // ответ, доступ сохраняет, а владелец его не видит. Потолок назван.
+  const total = (AL_MEMBERS_TOTAL != null) ? AL_MEMBERS_TOTAL : m.length;
+  const cut = total > m.length
+    ? `<div style="padding:2px 16px 8px;font-size:11px;color:var(--hint)">Показано ${num(m.length)} из ${num(total)} — остальных видно в настройках пространства</div>`
+    : '';
+  box.innerHTML = `<div class="sec">👥 Кто работает в пространстве · ${num(total)}</div>` + cut + `<div class="lst">` +
     m.map(p => {
       const name = String(p.display_name || p.username || p.user_id || '');
       const role = String(p.role || '');

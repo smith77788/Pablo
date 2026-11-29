@@ -450,7 +450,7 @@ function iaReset() {
 
 // ── Топология ───────────────────────────────────────────────────────────────
 let TOPO = {accounts: [], bots: [], q: '', view: 'accounts', open: {},
-            botActive: {}};
+            botActive: {}, nodesCut: 0};
 
 async function openTopology() {
   push('s-topology');
@@ -474,9 +474,18 @@ async function openTopology() {
     // работает», поэтому значок ставится только по явному false.
     const [links, nodes] = await Promise.all([
       api('/api/miniapp/topology/links'),
-      api('/api/miniapp/topology/nodes').catch(() => null),
+      // Потолок узлов был 50 на вид, молча: у владельца с шестьюдесятью
+      // ботами десять последних на карте не существовали, в том числе
+      // ВЫКЛЮЧЕННЫЕ — обрезка гасила ровно то предупреждение, ради которого
+      // узлы и запрашиваются. Просим просторный потолок и запоминаем, полон
+      // ли ответ: о необрезанном остатке мы не знаем ничего, и молчать об
+      // этом значит выдавать «не знаем» за «работает».
+      api('/api/miniapp/topology/nodes?limit=1000').catch(() => null),
     ]);
     TOPO.botActive = {};
+    TOPO.nodesCut = 0;
+    const _np = nodes && nodes.page;
+    if (_np && _np.has_more && _np.total != null) TOPO.nodesCut = Math.max(0, _np.total - _np.shown);
     listOf(nodes || {}, 'nodes').forEach(n => {
       if (n && n.type === 'bot' && typeof n.active === 'boolean') {
         TOPO.botActive[String(n.id).replace(/^bot_/, '')] = n.active;
@@ -534,6 +543,10 @@ function _topoInsights() {
   if (offBots.length) html += row('🔌', 'Выключенные боты',
     `${num(offBots.length)} ${plural(offBots.length, 'бот', 'бота', 'ботов')} — рассылки и сценарии по ним не идут`,
     true, "topoView('bots')");
+  // Узлы приехали обрезанными — значит про остаток мы не знаем, включены они
+  // или нет. Это надо сказать, а не считать остаток рабочим.
+  if (TOPO.nodesCut > 0) html += row('❔', 'Состояние части сети неизвестно',
+    `${num(TOPO.nodesCut)} ${plural(TOPO.nodesCut, 'узел', 'узла', 'узлов')} не поместились в ответ — выключенные среди них не отмечены`);
   if (TOPO.orphans > 0) html += row('🧩', 'Каналы без аккаунта-владельца',
     `${num(TOPO.orphans)} — их аккаунт удалён из флота, управлять ими сейчас нечем`, true, "goTab('channels')");
   html += '</div>';

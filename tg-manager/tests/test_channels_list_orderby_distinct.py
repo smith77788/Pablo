@@ -100,6 +100,67 @@ def _sql_expressions() -> list[tuple[str, int, str]]:
     return out
 
 
+def _split_top(expr: str) -> list[str]:
+    """Разбить список по запятым ВЕРХНЕГО уровня.
+
+    Наивный `split(",")` рвёт ключ-функцию: у `DISTINCT ON (op_type,
+    COALESCE(label, ''))` он давал три ключа вместо двух, и правило объявляло
+    сломанным заведомо верный запрос (`ORDER BY op_type, COALESCE(label, ''),
+    id DESC`). Тот самый случай из CLAUDE.md: сначала проверяется измеритель.
+    """
+    out, depth, cur = [], 0, ""
+    for ch in expr:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if ch == "," and depth == 0:
+            out.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        out.append(cur.strip())
+    return out
+
+
+_DIRECTION = re.compile(r"\s+(?:asc|desc)\b|\s+nulls\s+(?:first|last)\b")
+
+
+def _distinct_on(low: str) -> str | None:
+    r"""Содержимое скобок `DISTINCT ON (…)` со СЧЁТОМ скобок.
+
+    `\(([^)]*)\)` обрезает ключ-функцию на её собственной закрывающей скобке:
+    из `(op_type, COALESCE(label, ''))` получалось `(op_type, COALESCE(label,`
+    — и правило сравнивало обрывок.
+    """
+    m = re.search(r"distinct\s+on\s*\(", low)
+    if not m:
+        return None
+    depth, start = 0, m.end() - 1
+    for i in range(start, len(low)):
+        if low[i] == "(":
+            depth += 1
+        elif low[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return low[start + 1:i]
+    return None
+
+
+def _norm_key(expr: str) -> str:
+    """Ключ сортировки/различения в сравнимом виде: без направления и пробелов."""
+    e = " ".join(expr.lower().split())
+    e = _DIRECTION.sub("", e)
+    e = re.sub(r"\s*([(),])\s*", r"\1", e).strip()
+    return e.split(".")[-1] if "(" not in e else e
+
+
+def _order_exprs(low: str) -> list[str]:
+    m = re.search(r"\border\s+by\s+(.*?)(?=\blimit\b|\boffset\b|$)", low, re.S)
+    return [_norm_key(p) for p in _split_top(m.group(1))] if m else []
+
+
 def _order_cols(low: str) -> list[str]:
     m = re.search(r"\border\s+by\s+(.*?)(?=\blimit\b|\boffset\b|$)", low, re.S)
     if not m:
@@ -128,11 +189,11 @@ def test_distinct_on_is_ordered_by_its_own_keys_first():
     bad = []
     for fname, line, text in _sql_expressions():
         low = " ".join(text.lower().split())
-        m = re.search(r"distinct\s+on\s*\(([^)]*)\)", low)
-        if not m:
+        inner = _distinct_on(low)
+        if inner is None:
             continue
-        keys = [c.strip().split(".")[-1] for c in m.group(1).split(",") if c.strip()]
-        head = _order_cols(low)[:len(keys)]
+        keys = [_norm_key(c) for c in _split_top(inner) if c.strip()]
+        head = _order_exprs(low)[:len(keys)]
         if head != keys:
             bad.append(f"{fname}:{line}: DISTINCT ON ({', '.join(keys)}), "
                        f"а ORDER BY начинается с {head or '—'}")
@@ -208,3 +269,28 @@ def test_postgres_accepts_the_queries_the_handler_sends():
     assert not broken, (
         "Postgres не принял запрос ручки каналов — в бою `_safe_fetch` "
         "проглотит это и отдаст пустой список:\n  " + "\n  ".join(broken))
+
+
+def test_the_rule_is_not_fooled_by_a_function_key():
+    """Проба мерки на ключе-функции: оба исхода, на заведомых примерах.
+
+    29.11.2026 правило покраснело на верном запросе `planner_candidates`
+    (`DISTINCT ON (op_type, COALESCE(label, '')) … ORDER BY op_type,
+    COALESCE(label, ''), id DESC`): разбор рвал ключ по запятой ВНУТРИ
+    `COALESCE`. Чинить надо было мерку.
+    """
+    def head_matches(sql: str) -> bool:
+        low = " ".join(sql.lower().split())
+        inner = _distinct_on(low)
+        assert inner is not None, sql
+        keys = [_norm_key(c) for c in _split_top(inner) if c.strip()]
+        return _order_exprs(low)[:len(keys)] == keys
+
+    good = ("SELECT DISTINCT ON (op_type, COALESCE(label, '')) id FROM q "
+            "ORDER BY op_type, COALESCE(label, ''), id DESC")
+    bad = ("SELECT DISTINCT ON (op_type, COALESCE(label, '')) id FROM q "
+           "ORDER BY id DESC")
+    assert head_matches(good), "мерка снова рвёт ключ-функцию по запятой"
+    assert not head_matches(bad), "мерка перестала видеть настоящую ошибку"
+    # направление сортировки ключу не мешает
+    assert head_matches("SELECT DISTINCT ON (a) b FROM t ORDER BY a DESC NULLS LAST, b")
