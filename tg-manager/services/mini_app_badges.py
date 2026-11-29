@@ -29,14 +29,21 @@ log = logging.getLogger(__name__)
 # Аккаунты, с которыми надо что-то делать: заблокированные, в спамблоке и
 # простаивающие из-за мёртвого прокси (сам аккаунт цел — чинить надо прокси).
 # Кулдаун сюда НЕ входит: он проходит сам, и значок о нём — ложная тревога.
+# Само условие — отдельной строкой, потому что по нему обязаны совпадать ДВА
+# места: число на значке вкладки и срез списка аккаунтов, который этот значок
+# открывает (`filter=attention` в services/mini_app_accounts.py). Значок,
+# обещающий «3 требуют внимания», и список из двух — это и есть жалоба
+# владельца «значок есть, а внутри ничего, что ему соответствовало бы».
+ACCOUNTS_ATTENTION_SQL = """
+(COALESCE(acc_status,'ok') IN ('banned','spamblock','deactivated','session_expired')
+ OR (proxy_id IS NOT NULL AND EXISTS (
+       SELECT 1 FROM user_proxies p
+        WHERE p.id = tg_accounts.proxy_id AND p.is_alive IS FALSE)))
+"""
+
 _ACCOUNTS_SQL = """
 SELECT COUNT(*) FROM tg_accounts
- WHERE owner_id = $1
-   AND (COALESCE(acc_status,'ok') IN ('banned','spamblock','deactivated','session_expired')
-        OR (proxy_id IS NOT NULL AND EXISTS (
-              SELECT 1 FROM user_proxies p
-               WHERE p.id = tg_accounts.proxy_id AND p.is_alive IS FALSE)))
-"""
+ WHERE owner_id = $1 AND """ + ACCOUNTS_ATTENTION_SQL
 
 # Рассылки в работе: 'pending' поднимает докатка при старте процесса, 'running'
 # идёт прямо сейчас — и то и другое означает «сообщения ещё уходят».

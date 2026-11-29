@@ -179,7 +179,8 @@ def _first_when(item: dict) -> str:
 
 
 def setup_routes(app: web.Application, pool) -> None:
-    from services.mini_app_api import _err, _get_uid, _json_resp, log
+    from services.mini_app_api import (_err, _get_uid, _json_resp, _list_limit,
+                                       _page_meta, log)
     from services import op_status as _ops
     from services import operation_bus as _obus
 
@@ -210,6 +211,14 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         now = _dt.datetime.now(_dt.timezone.utc)
+        # Потолок «Последних запусков» просит экран, а не запрос: раньше здесь
+        # стояло ровно тридцать строк молча — владелец с сотней прошедших
+        # запусков видел тридцать и читал их как «всё, что было».
+        limit = _list_limit(request, HISTORY_LIMIT, 300)
+        # Сколько строк тянем из каждого источника. Выборка смешанная (впереди
+        # и прошедшее в одном запросе), поэтому берём с запасом и ниже честно
+        # сознаёмся, если запас кончился: тогда итог не называем.
+        row_cap = max(200, limit * 4)
         upcoming: list[dict] = []
         history: list[dict] = []
         try:
@@ -227,7 +236,7 @@ def setup_routes(app: web.Application, pool) -> None:
                       AND (sb.status IN ('pending', 'processing')
                            OR sb.execute_at >= now() - make_interval(days => $2))
                     ORDER BY sb.execute_at DESC
-                    LIMIT 200""", uid, HISTORY_DAYS)
+                    LIMIT $3""", uid, HISTORY_DAYS, row_cap)
         except Exception:
             log.exception("planner_list: рассылки uid=%s", uid)
             return _err("Не удалось загрузить запланированное", 500)
@@ -253,7 +262,7 @@ def setup_routes(app: web.Application, pool) -> None:
                              >= now() - make_interval(days => $2))
                       )
                     ORDER BY id DESC
-                    LIMIT 200""", uid, HISTORY_DAYS)
+                    LIMIT $3""", uid, HISTORY_DAYS, row_cap)
         except Exception:
             log.exception("planner_list: операции uid=%s", uid)
             return _err("Не удалось загрузить запланированное", 500)
@@ -263,7 +272,11 @@ def setup_routes(app: web.Application, pool) -> None:
 
         upcoming.sort(key=_first_when)
         history.sort(key=lambda i: i.get("when") or "", reverse=True)
-        history = history[:HISTORY_LIMIT]
+        # Если хоть один источник упёрся в запас — итог неизвестен, и `None`
+        # честнее выдуманного числа: UI.more тогда пишет только показанное.
+        truncated = len(b_rows) >= row_cap or len(o_rows) >= row_cap
+        hist_total = None if truncated else len(history)
+        history = history[:limit]
         day_end = now + _dt.timedelta(hours=24)
         next_24h = sum(1 for i in upcoming
                        if i.get("when") and i["status"] in ("pending", "scheduled")
@@ -271,6 +284,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({
             "upcoming": upcoming,
             "history": history,
+            "page": _page_meta(0, limit, len(history), hist_total),
             "counts": {
                 "upcoming": len(upcoming),
                 "recurring": sum(1 for i in upcoming if i["repeat_min"] > 0),
@@ -405,6 +419,8 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        limit = _list_limit(request, 30, 200)
+        row_cap = max(100, limit * 3)
         try:
             rows = await pool.fetch(
                 """SELECT DISTINCT ON (op_type, COALESCE(label, ''))
@@ -414,7 +430,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     WHERE owner_id = $1 AND op_type = ANY($2::text[])
                       AND status IN ('done', 'partial')
                     ORDER BY op_type, COALESCE(label, ''), id DESC
-                    LIMIT 100""", uid, sorted(_recurring_ok()))
+                    LIMIT $3""", uid, sorted(_recurring_ok()), row_cap)
         except Exception:
             log.exception("planner_candidates uid=%s", uid)
             return _err("Не удалось загрузить операции", 500)
@@ -430,7 +446,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 "finished_at": _iso(r["finished_at"]),
             })
         items.sort(key=lambda i: i["finished_at"] or "", reverse=True)
-        return _json_resp({"items": items[:30]})
+        total = None if len(rows) >= row_cap else len(items)
+        shown = items[:limit]
+        return _json_resp({"items": shown,
+                           "page": _page_meta(0, limit, len(shown), total)})
 
     async def planner_schedule_operation(request: web.Request) -> web.Response:
         """POST /api/miniapp/planner/operation/{id}/schedule — та же работа по расписанию.
