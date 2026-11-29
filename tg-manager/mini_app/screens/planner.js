@@ -239,11 +239,31 @@ function _plForm({title, sub, text, when, repeat, repeatOpts, btn}) {
   return `<div class="modal-title">${esc(title)}</div>
     ${sub ? `<div style="font-size:13px;color:var(--hint);margin:-4px 0 10px">${esc(sub)}</div>` : ''}
     ${text !== undefined ? `<div class="field"><label>Текст сообщения</label><textarea id="plText" rows="5" maxlength="4096">${esc(text)}</textarea></div>` : ''}
-    <div class="field"><label>Дата и время (по вашим часам)</label><input type="datetime-local" id="plWhen" value="${esc(when)}"></div>
+    <div class="field"><label>Дата и время (по вашим часам)</label><input type="datetime-local" id="plWhen" value="${esc(when)}">
+      <div class="preset-row" style="margin-top:6px">
+        <span class="chip" role="button" tabindex="0" onclick="plQuickWhen('h1')">Через час</span>
+        <span class="chip" role="button" tabindex="0" onclick="plQuickWhen('eve')">Сегодня 19:00</span>
+        <span class="chip" role="button" tabindex="0" onclick="plQuickWhen('tom')">Завтра 10:00</span>
+        <span class="chip" role="button" tabindex="0" onclick="plQuickWhen('week')">Через неделю</span>
+      </div></div>
     <div class="field"><label>Повтор</label>${_plRepeatSelect(repeatOpts, repeat)}
       <div class="field-note">Повторяемое действие само ставит следующий запуск. Снять повтор можно в любой момент.</div></div>
     <div class="field-err" id="plErr"></div>
     <button class="btn btn-p" data-main id="plBtn" onclick="plSave()" style="width:100%">${esc(btn)}</button>`;
+}
+
+// Быстрые пресеты времени: datetime-local на телефоне набирать муторно, а
+// рассылки чаще всего ставят «через час», «на вечер», «на завтра утром» или
+// «через неделю». Заполняют то же поле #plWhen локальным временем устройства.
+function plQuickWhen(kind) {
+  const d = new Date();
+  if (kind === 'h1') { d.setHours(d.getHours() + 1); d.setSeconds(0, 0); }
+  else if (kind === 'eve') { d.setHours(19, 0, 0, 0); if (d <= new Date()) d.setDate(d.getDate() + 1); }
+  else if (kind === 'tom') { d.setDate(d.getDate() + 1); d.setHours(10, 0, 0, 0); }
+  else if (kind === 'week') { d.setDate(d.getDate() + 7); d.setHours(10, 0, 0, 0); }
+  else return;
+  const el = document.getElementById('plWhen');
+  if (el) el.value = toLocalInput(d);
 }
 
 function _plDefaultWhen() {
