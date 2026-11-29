@@ -68,7 +68,9 @@ function _nrRenderList() {
         <div class="li-sub">→ ${esc(r.chat_title || String(r.chat_id))} · ${esc(bots)}</div>
         <div class="li-sub">${esc(events)}${r.mute_dm ? ' · без лички' : ''}</div>
         ${r.last_error ? `<div class="li-sub" style="color:var(--red)">⚠️ ${esc(r.last_error)}</div>` : ''}
-      </div><span class="chev">›</span></div>`;
+      </div>
+      <button class="btn btn-s" style="flex:0 0 auto;padding:6px 10px;font-size:12px;margin-right:4px" title="${r.enabled ? 'Поставить на паузу' : 'Включить'}" onclick="event.stopPropagation();nrouteQuickToggle(${Number(r.id)}, this)">${r.enabled ? '⏸' : '▶'}</button>
+      <span class="chev">›</span></div>`;
   }).join('');
   _nrModal(`<div class="modal-title">📡 Каналы уведомлений</div>
     <div style="font-size:13px;color:var(--hint);line-height:1.45;margin-bottom:8px">Отдельный канал на каждую сеть проектов: выберите ботов и события — уведомления о них придут в этот канал.</div>
@@ -148,6 +150,23 @@ function nrouteToggleEvent(k, on) {
   const s = new Set(_nrEdit.events || []);
   if (on) s.add(k); else s.delete(k);
   _nrEdit.events = [...s];
+}
+
+// Пауза/включение прямо из списка: раньше, чтобы временно заглушить канал,
+// надо было открыть его, снять галочку «Включён» и сохранить. Шлём тот же
+// маршрут с перевёрнутым флагом в ту же ручку сохранения (upsert по id).
+async function nrouteQuickToggle(id, btn) {
+  const r = (_nrData?.routes || []).find(x => Number(x.id) === Number(id));
+  if (!r) return;
+  if (btn) btn.disabled = true;
+  try {
+    await api('/api/miniapp/notify_routes', {method: 'POST', body: JSON.stringify(Object.assign({}, r, {enabled: !r.enabled}))});
+    toast(r.enabled ? '⏸ Канал на паузе' : '📡 Канал включён');
+    await _nrLoad();
+  } catch (e) {
+    toast('⚠️ ' + errRu(e, 'Не удалось изменить'));
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function nrouteSave(btn) {
