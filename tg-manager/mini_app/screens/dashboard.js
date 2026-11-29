@@ -15,6 +15,9 @@
 'use strict';
 
 let _udTabCur = 'infra';
+// Последний ответ аналитики — чтобы «Скопировать сводку» собрала текст из тех
+// же чисел, что на экране, без повторного запроса.
+let _UD_ANALYTICS = null;
 
 function _udEnsureScreen() {
   let el = document.getElementById('s-uni-dash');
@@ -133,6 +136,7 @@ async function _udLoad() {
     } else if (_udTabCur === 'analytics') {
       const rng = _udRange();
       const d = await api('/api/miniapp/dashboard_realtime?range=' + rng);
+      _UD_ANALYTICS = d;
       body.innerHTML = _udRangeRow(rng) + _udRenderAnalytics(d, rng);
     }
   } catch (e) {
@@ -321,7 +325,46 @@ function _udRenderAnalytics(d, rng) {
       '</div>'));
   }
 
-  return chips + pulseCard + charts + topCard + extra.join('') + actCard;
+  // «Скопировать сводку» — цифры аналитики текстом, чтобы вставить в отчёт
+  // или чат, не переписывая вручную. Как «📋 Отчёт» в воронке сделок.
+  const copyBar = '<div style="margin:0 0 10px"><button class="btn btn-s" style="width:100%" ' +
+    'onclick="udCopyAnalytics()">📋 Скопировать сводку</button></div>';
+
+  return chips + copyBar + pulseCard + charts + topCard + extra.join('') + actCard;
+}
+
+// Текстовая сводка аналитики из последнего ответа — по валютам ничего не
+// складываем, здесь только счётчики и топ каналов.
+function udAnalyticsText(d, rng) {
+  d = d || {};
+  const days = _udDays(rng || '7d');
+  const g = d.growth_7d || 0;
+  const lines = [
+    '📈 Аналитика · ' + days + ' дней',
+    '',
+    '👥 Подписчики: ' + _udNum(d.total_subscribers),
+    '📡 Каналы: ' + _udNum(d.total_channels),
+    '📝 Посты: ' + _udNum(d.total_posts),
+    '📱 Аккаунты: ' + _udNum(d.total_accounts),
+    '📈 Рост 7д: ' + (g > 0 ? '+' : '') + _udNum(g),
+  ];
+  const h = d.account_health || {};
+  if ((h.healthy || 0) + (h.at_risk || 0) + (h.quarantine || 0) > 0) {
+    lines.push('', '❤️ Здоровье: ✅ ' + _udNum(h.healthy) + ' · ⚠️ ' + _udNum(h.at_risk) + ' · ⛔ ' + _udNum(h.quarantine));
+  }
+  const tc = d.top_channels || [];
+  if (tc.length) {
+    lines.push('', '🏆 Топ каналов:');
+    tc.slice(0, 5).forEach(function (c, i) {
+      lines.push((i + 1) + '. ' + (c.name || c.username || c.title || '—') + ' — ' + _udNum(c.subscribers || c.value || 0));
+    });
+  }
+  return lines.join('\n');
+}
+
+function udCopyAnalytics() {
+  if (!_UD_ANALYTICS) { toast('⚠️ Сводка ещё не загружена'); return; }
+  copyToClipboard(udAnalyticsText(_UD_ANALYTICS, _udRange()), '📋 Сводка аналитики скопирована');
 }
 
 // ── Вкладка «Все разделы» — запуск детальных экранов ────────────────────────
