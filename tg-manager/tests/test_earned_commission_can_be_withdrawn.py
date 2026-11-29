@@ -131,7 +131,11 @@ def test_incoming_requests_are_admin_only():
                        ("admin_payout_decide", DECIDE)):
         code = _code(body)
         assert "_is_admin(uid)" in code, f"{name} открыта не только администратору"
-        assert "403" in code, f"{name} не отказывает с 403"
+        # Сам 403 отдаёт общая дверь отказа (deny_admin): она же пишет в журнал
+        # нарушений. Требовать здесь текст «403» значило бы требовать, чтобы
+        # отказ формировался на месте — ровно то, от чего дверь и избавляет.
+        assert "deny_admin(pool, request, uid" in code, (
+            f"{name} отказывает не общей дверью")
 
 
 def test_own_requests_are_scoped_by_uid():
