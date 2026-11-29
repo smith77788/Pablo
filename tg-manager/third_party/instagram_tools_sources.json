@@ -1,0 +1,16 @@
+{
+  "instagram-agent-skill": {
+    "url": "https://github.com/Jakeschincariol/instagram-agent-skill",
+    "commit": "d03c56bb598be770c60b201f94237e5d1a4268a6",
+    "license": "MIT",
+    "adapted": ["skills/ig-caption/caption.py", "skills/ig-reel/beats.py", "skills/ig-viral/swipe.py", "skills/ig-audit/SKILL.md", "skills/ig-reply/SKILL.md", "skills/ig-dm/SKILL.md"],
+    "changes": "Локальные русские проверки и расчёты: Unicode, валидация, отсутствие автоматической правки текста; без англоязычных оценок и обещаний вирусности."
+  },
+  "sherlock": {
+    "url": "https://github.com/sherlock-project/sherlock",
+    "commit": "c588d7c8b476df9f9c84912a05d1430fb8cdcdae",
+    "license": "MIT",
+    "adapted": ["sherlock_project/resources/data.json"],
+    "changes": "12 прямых шаблонов публичных ссылок; без движка поиска, сторонних probes, запросов, проверки существования или установления владельца."
+  }
+}

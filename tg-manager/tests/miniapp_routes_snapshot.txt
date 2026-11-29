@@ -1048,6 +1048,7 @@ POST /api/miniapp/infra/pools/rename
 POST /api/miniapp/infra_health/anomaly/{anomaly_id}/resolve
 POST /api/miniapp/infra_health/mute/{anomaly_type}
 POST /api/miniapp/infra_health/resolve_all
+POST /api/miniapp/instagram/tools
 POST /api/miniapp/invite/grant_admin
 POST /api/miniapp/invite/join_all
 POST /api/miniapp/invite/parse_file
@@ -1212,6 +1213,7 @@ POST /api/miniapp/strike/launch
 POST /api/miniapp/template
 POST /api/miniapp/transport/ipv6
 POST /api/miniapp/uch/ai
+POST /api/miniapp/uch/ai/run
 POST /api/miniapp/uch/bulk/delete
 POST /api/miniapp/uch/bulk/exclude
 POST /api/miniapp/uch/bulk/favorite

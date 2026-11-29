@@ -10780,6 +10780,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # ── Прокси ───────────────────────────────────────────────────────────────
     mini_app_proxies.setup_routes(app, pool)
     mini_app_uch.setup_routes(app, pool)
+    from services import mini_app_contact_agent
+    mini_app_contact_agent.setup_routes(app, pool)
+    from services import mini_app_instagram_tools
+    mini_app_instagram_tools.setup_routes(app, pool)
     mini_app_bots.setup_routes(app, pool)
     from services import mini_app_bot_settings
     mini_app_bot_settings.setup_routes(app, pool)

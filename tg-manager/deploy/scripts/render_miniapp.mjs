@@ -57,6 +57,17 @@ const browser = await chromium.launch(_LAUNCH);
 // недорогие Android. MINIAPP_WIDTH позволяет прогнать обход по обеим.
 const VW = Number(process.env.MINIAPP_WIDTH) || 390;
 const ctx = await browser.newContext({ viewport: { width: VW, height: 844 }, deviceScaleFactor: sweepMode ? 1 : 2 });
+// Локальный eval не должен обращаться к внешним сервисам даже через img/script.
+const localOrigin = process.env.MINIAPP_LOCAL_ORIGIN || '';
+if (localOrigin && !/^http:\/\/127\.0\.0\.1:[0-9]+$/.test(localOrigin)) {
+  throw new Error('MINIAPP_LOCAL_ORIGIN должен быть loopback HTTP origin');
+}
+await ctx.route(/^https?:\/\//, route => {
+  if (localOrigin && new URL(route.request().url()).origin === localOrigin) {
+    return route.continue();
+  }
+  return route.abort();
+});
 const page = await ctx.newPage();
 // MINIAPP_THEME=light|dark — какой темой «клиента Telegram» открыть приложение.
 // Приложение красится по WebApp.colorScheme и themeParams, поэтому заглушка
@@ -701,7 +712,7 @@ page.on('framenavigated', (fr) => {
   navs.push(String(fr.url()).slice(-80));
 });
 const root = path.resolve(process.cwd(), 'mini_app/index.html');
-await page.goto('file://' + root, { waitUntil: 'load', timeout: 20000 });
+await page.goto(localOrigin ? localOrigin + '/index.html' : 'file://' + root, { waitUntil: 'load', timeout: 20000 });
 await page.waitForTimeout(1200);
 navWatch = true;   // первая загрузка — не навигация обхода, её не считаем
 
@@ -1920,7 +1931,27 @@ if (sweepMode) {
       + ` этих мест; проверять каждое вручную): ${hints.length}`);
     hints.forEach(h => console.log('  ' + h));
   }
-  if (report.length) process.exitCode = 1;
+  // Негодная мерка важнее находки: 1 прежде перетирала уже выставленную 2.
+  if (report.length && process.exitCode !== 2) process.exitCode = 1;
+  if (process.env.MINIAPP_REPORT) {
+    const scrub = s => s.replace(/(Bearer\s+)\S+/gi, '$1[REDACTED]')
+      .replace(/((?:token|password|secret|initData)["']?\s*[:=]\s*["']?)[^\s,;"']+/gi, '$1[REDACTED]')
+      .replace(/((?:authorization|cookie|set-cookie)\s*[:=]\s*)[^\n|]+/gi, '$1[REDACTED]')
+      .replace(/\b\d{6,12}:[A-Za-z0-9_-]{30,}\b/g, '[REDACTED]');
+    fs.writeFileSync(process.env.MINIAPP_REPORT, JSON.stringify({
+      schema: 1,
+      status: process.exitCode === 2 ? 'invalid' : report.length ? 'findings' : 'clean',
+      mode: failEnMode ? 'fail-en' : failMode ? 'fail' : emptyMode ? 'empty' : 'fat',
+      width: VW, theme: process.env.MINIAPP_THEME || 'dark',
+      credentials: 'synthetic-only',
+      coverage: { seen: [...seen].sort(), total: total.length, missed,
+                  torn, seedDead, unopened: mute, scrollStuck },
+      // Только синтетические данные; дополнительно маскируем случайный
+      // credential-shaped текст ошибки перед сохранением артефакта.
+      findings: report.map(scrub),
+      hints: hints.map(scrub),
+    }, null, 2) + '\n');
+  }
 } else {
   if (tab !== 'home') {
     await page.evaluate((t) => { if (typeof navGo === 'function') navGo(t, null); else if (typeof goTab === 'function') goTab(t); }, tab);

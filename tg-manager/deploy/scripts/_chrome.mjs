@@ -37,6 +37,9 @@ export async function chromiumOf() {
 export const CHROME = process.env.CHROME_BIN || [
   '/opt/pw-browsers/chromium-1194/chrome-linux/chrome',
   '/opt/pw-browsers/chromium/chrome-linux/chrome',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+  '/usr/bin/google-chrome',
 ].find(p => { try { fs.accessSync(p); return true; } catch { return false; } });
 
 // Готовые аргументы для chromium.launch(): пустой объект, если путь не нашёлся,
