@@ -48,6 +48,20 @@ SORTS: dict[str, dict[str, tuple[str, str, str]]] = {
         "added": ("added_at", "DESC", "Дата добавления"),
         "role": ("CASE WHEN is_creator THEN 0 WHEN is_admin THEN 1 ELSE 2 END", "ASC", "Сначала мои"),
     },
+    # Конкуренты: экран даёт выбор «новые / по размеру / по росту», и до
+    # 29.11.2026 он сортировал ЗАГРУЖЕННУЮ страницу (50 строк) — то есть
+    # «самый большой» был самым большим среди первых пятидесяти, а не среди
+    # всех. Порядок считается здесь, как у остальных списков.
+    "competitors": {
+        "default": ("created_at DESC", "", "Сначала новые"),
+        "new": ("created_at", "DESC", "Сначала новые"),
+        "big": ("last_members", "DESC", "По размеру"),
+        # Рост считается только там, где есть оба замера: без прошлого замера
+        # «рост» был бы нулём и такой канал встал бы в середину, как будто он
+        # измерен. NULLS LAST ставит неизмеренных в конец.
+        "grow": ("(CASE WHEN last_members IS NOT NULL AND prev_members IS NOT NULL "
+                 "THEN last_members - prev_members END)", "DESC", "По росту"),
+    },
     "proxies": {
         "default": ("created_at DESC", "", "Сначала новые"),
         "alive": ("CASE WHEN is_alive IS FALSE THEN 0 WHEN is_alive IS NULL THEN 1 ELSE 2 END",

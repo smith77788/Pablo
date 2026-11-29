@@ -17122,17 +17122,25 @@ function openCompetitors() {
 // на нём растущий limit превращался в стену — кнопка «Показать ещё» оставалась
 // (итог честный и больше показанного), а нажатие уже ничего не добавляло.
 // Имена с CMPT_: COMP_* в этом файле занято экраном «Соответствие».
-let CMPT_ROWS = [], CMPT_OFFSET = 0;
+let CMPT_ROWS = [], CMPT_OFFSET = 0, CMPT_SORT = 'new';
+// Сортировку считает СЕРВЕР. Раньше выбор «по размеру / по росту»
+// переупорядочивал загруженную страницу (50 строк): «самый большой» был самым
+// большим среди первых пятидесяти, а не среди всех конкурентов, и при листании
+// порядок смешивался со следующей страницей. Ключ уходит в `?sort=`, и из
+// адреса в SQL попадает только ключ из белого списка (services/list_sort.py).
 async function loadCompetitors(more) {
-  CMPT_OFFSET = more ? CMPT_ROWS.length : 0;
+  const sort = (document.getElementById('compSort')||{}).value || 'new';
+  // Смена порядка — это новый список, а не продолжение прежнего: иначе в
+  // начале остались бы строки, отобранные прошлым порядком.
+  if (!more || sort !== CMPT_SORT) { CMPT_ROWS = []; CMPT_OFFSET = 0; }
+  else { CMPT_OFFSET = CMPT_ROWS.length; }
+  CMPT_SORT = sort;
   try {
-    const d = await api('/api/miniapp/competitors?limit=50&offset='+CMPT_OFFSET);
+    const d = await api('/api/miniapp/competitors?limit=50&offset='+CMPT_OFFSET
+                        + '&sort=' + encodeURIComponent(sort));
     const page = listOf(d,'competitors');
     CMPT_ROWS = CMPT_OFFSET ? CMPT_ROWS.concat(page) : page;
-    const sort = (document.getElementById('compSort')||{}).value || 'new';
-    const _grow = c => (c.last_members!=null && c.prev_members!=null) ? c.last_members - c.prev_members : -Infinity;
-    const items = sort==='new' ? CMPT_ROWS : CMPT_ROWS.slice().sort((a,b) =>
-      sort==='big' ? (b.last_members??-1) - (a.last_members??-1) : _grow(b) - _grow(a));
+    const items = CMPT_ROWS;
     const total = totalOf(d, items);
     // Плитка называет ВСЁ число, а не длину показанной страницы.
     txt('m-comp-cnt', total ? total+' конкурентов' : 'Нет');
@@ -18476,12 +18484,23 @@ async function loadProxies() {
     txt('m-proxy-cnt', totalProxies ? totalProxies+' прокси' : 'Нет прокси');
     _renderProxyKpi(d, totalProxies);
     if (!items.length) { txt('proxyList', empty('🌐','Нет прокси','Добавьте SOCKS5/HTTP прокси',{label:'➕ Добавить прокси',fn:'openProxyModal()'})); return; }
-    const backupCount = items.filter(p=>p.is_backup).length;
+    // Числа на кнопках — ПО ВСЕМУ парку (d.counts считает их запросом), а не
+    // по загруженной странице. Раньше три `items.filter(...)` считали по
+    // странице, и у владельца с парком больше потолка (ручка отдаёт максимум
+    // 1000) кнопка «Переселить с мёртвых» могла вообще не показаться при
+    // живых мёртвых прокси: её видимость стоит на этих же числах. Если
+    // агрегат недоступен (лаг миграции — сервер тогда отдаёт только total),
+    // честно падаем на страницу.
+    const _pc = (d && d.counts) || {};
+    const backupCount = _pc.backup != null ? Number(_pc.backup)
+      : items.filter(p=>p.is_backup).length;
     // Переселение показываем, только когда есть куда и откуда: failover умеет
     // лишь прокси, помеченные резервными, и у пользователя без резерва
     // аккаунты с мёртвого прокси просто стояли.
-    const deadCount = items.filter(p=>p.is_alive===false).length;
-    const liveCount = items.filter(p=>p.is_alive!==false).length;
+    const deadCount = _pc.dead != null ? Number(_pc.dead)
+      : items.filter(p=>p.is_alive===false).length;
+    const liveCount = _pc.alive != null ? Number(_pc.alive)
+      : items.filter(p=>p.is_alive!==false).length;
     const failoverBar = `<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
         <button class="btn btn-p" style="flex:1 1 45%" onclick="runProxyFailover()">🛟 Failover (резерв: ${backupCount})</button>
         ${(deadCount&&liveCount)?`<button class="btn btn-s" style="flex:1 1 45%" onclick="evacuateDeadProxies()">🚚 Переселить с мёртвых (${deadCount})</button>`:''}

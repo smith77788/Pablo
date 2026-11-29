@@ -144,17 +144,6 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("ranking_history uid=%s", uid)
             return _err("Не удалось загрузить историю позиций", 500)
 
-    async def ranking_positions(request: web.Request) -> web.Response:
-        uid = _get_uid(request)
-        if not uid: return _err("Unauthorized", 401)
-        try:
-            from services.ranking_engine import get_all_positions
-            positions = await get_all_positions(pool, uid)
-            return _json_resp({'positions': positions})
-        except Exception:
-            log.exception("ranking_positions uid=%s", uid)
-            return _err("Не удалось загрузить текущие позиции", 500)
-
     async def ranking_keywords(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
@@ -212,28 +201,6 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             log.exception("ranking_overview uid=%s", uid)
             return _err("Не удалось загрузить сводку по позициям", 500)
-
-    async def ranking_alerts(request: web.Request) -> web.Response:
-        uid = _get_uid(request)
-        if not uid: return _err("Unauthorized", 401)
-        try:
-            from services.ranking_engine import get_alerts
-            alerts = await get_alerts(pool, uid)
-            return _json_resp({'alerts': alerts})
-        except Exception:
-            log.exception("ranking_alerts uid=%s", uid)
-            return _err("Не удалось загрузить оповещения о позициях", 500)
-
-    async def ranking_stats(request: web.Request) -> web.Response:
-        uid = _get_uid(request)
-        if not uid: return _err("Unauthorized", 401)
-        try:
-            from services.ranking_engine import get_ranking_stats
-            stats = await get_ranking_stats(pool, uid)
-            return _json_resp(stats)
-        except Exception:
-            log.exception("ranking_stats uid=%s", uid)
-            return _err("Не удалось загрузить статистику позиций", 500)
 
     async def ranking_check_now(request: web.Request) -> web.Response:
         """Проверить позиции бота сейчас — то же, что кнопка в боте.
@@ -296,16 +263,18 @@ def setup_routes(app: web.Application, pool) -> None:
                            "checked": len(results)})
 
     app.router.add_post("/api/miniapp/ranking/check", ranking_check_now)
-    app.router.add_post("/api/miniapp/ranking/track", ranking_track)
     app.router.add_post("/api/miniapp/ranking/untrack", ranking_untrack)
     app.router.add_post("/api/miniapp/ranking/record", ranking_record)
     app.router.add_get("/api/miniapp/ranking/history/{keyword_id}", ranking_history)
-    app.router.add_get("/api/miniapp/ranking/positions", ranking_positions)
+    # 29.11.2026 удалены четыре пути без двери: GET /ranking/positions,
+    # /ranking/alerts, /ranking/stats (каждый — подмножество свода, который
+    # экран и читает) и POST /ranking/track (алиас того же обработчика, что
+    # POST /ranking/keywords). Ни один экран не звал их НИ РАЗУ за всю
+    # историю репозитория (проверено `git log -S`), то есть и кэш мини-аппа
+    # в Telegram их не спросит.
     app.router.add_get("/api/miniapp/ranking", ranking_overview)
     app.router.add_get("/api/miniapp/ranking/keywords", ranking_keywords)
     # Фронт добавляет ключ POST-ом на этот же путь. Маршрута не было вовсе:
     # кнопка «Добавить» отвечала 405, и экран нельзя было наполнить.
     app.router.add_post("/api/miniapp/ranking/keywords", ranking_track)
-    app.router.add_get("/api/miniapp/ranking/alerts", ranking_alerts)
-    app.router.add_get("/api/miniapp/ranking/stats", ranking_stats)
     app.router.add_post("/api/miniapp/ranking/reopt_setting", reopt_setting)

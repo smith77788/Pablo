@@ -8515,15 +8515,26 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        # Порядок — общей дверью (`list_sort`), а не текстом из запроса: из
+        # адреса в SQL попадает только ключ из белого списка. Экран сортировал
+        # загруженную страницу, то есть «самый большой» был самым большим среди
+        # первых пятидесяти.
+        from services import list_sort
+        limit = _list_limit(request, 50, 1000)
+        offset = _list_offset(request)
+        _order = list_sort.order_by("competitors", request.query.get("sort"),
+                                    request.query.get("dir"))
         rows = await _safe_fetch(pool,
-            """SELECT id, username, label, channel_id, last_members, prev_members,
+            f"""SELECT id, username, label, channel_id, last_members, prev_members,
                       last_checked, created_at
                FROM competitors WHERE owner_id=$1
-               ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3""",
-            uid, _list_limit(request, 50, 1000), _list_offset(request))
+               ORDER BY {_order}, id DESC LIMIT $2 OFFSET $3""",
+            uid, limit, offset)
         total = await _safe_count(pool,
             "SELECT COUNT(*) FROM competitors WHERE owner_id=$1", uid)
-        return _json_resp({"competitors": rows, "total": total})
+        return _json_resp({"competitors": rows, "total": total,
+                           "sorts": list_sort.options("competitors"),
+                           "page": _page_meta(offset, limit, len(rows), total)})
 
     async def add_competitor(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -11771,25 +11782,15 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             log.exception("team_audit")
             return _err(_INTERNAL_ERROR, 500)
 
-    async def user_activity_log(request: web.Request) -> web.Response:
-        uid = _get_uid(request)
-        if not uid: return _err("Unauthorized", 401)
-        try:
-            rows = await pool.fetch(
-                """SELECT ol.target, ol.status, ol.message, ol.created_at, oq.op_type
-                   FROM operation_log ol
-                   JOIN operation_queue oq ON oq.id = ol.op_id
-                   WHERE oq.owner_id = $1
-                   ORDER BY ol.created_at DESC LIMIT 50""",
-                uid
-            )
-            return _json_resp({"log": [dict(r) for r in rows]})
-        except Exception:
-            log.exception("user_activity_log")
-            return _err(_INTERNAL_ERROR, 500)
-
     app.router.add_get("/api/miniapp/team/audit", team_audit)
-    app.router.add_get("/api/miniapp/my_activity", user_activity_log)
+    # `/api/miniapp/my_activity` удалён 29.11.2026. Он отдавал последние
+    # 50 строк журнала операций без смещения и без итога, то есть выдавал
+    # страницу за весь журнал, и к нему не вело ни одной двери: экран
+    # «Журнал действий» ходит в `/api/miniapp/audit` — тот страницами и с
+    # честным итогом. Ни один экран не звал его НИ РАЗУ за всю историю
+    # репозитория (проверено `git log -S`), поэтому и кэш мини-аппа в
+    # Telegram его не спросит. Удалён, а не оставлен «на будущее»: удобный
+    # мёртвый дубль ждёт, пока его выберут вместо живого.
 
     # ── Unified Contacts Hub ──────────────────────────────────────────────────
 
