@@ -103,111 +103,26 @@ async def _connect(client) -> None:
         raise last
 
 
-class ReportTargetUnresolvable(Exception):
-    """Цель жалобы невозможно разрешить этим аккаунтом — с понятной причиной.
-
-    Несётся наверх в report_peer и становится честным ok=False с русским
-    текстом (а не сырым английским «Cannot find any entity …»). retryable
-    говорит, имеет ли смысл повтор другим/тем же аккаунтом.
-    """
-
-    def __init__(self, message: str, *, retryable: bool = False) -> None:
-        super().__init__(message)
-        self.user_message = message
-        self.retryable = retryable
-
-
-async def _resolve_invite_entity(client, invite_hash: str):
-    """Разрешить приватную инвайт-ссылку (t.me/+HASH, /joinchat/HASH) в сущность.
-
-    get_entity по голой ссылке/`+HASH` НЕ резолвит приватную группу — Telegram
-    отвечает «Cannot find any entity», и операция жалобы падала на каждом
-    аккаунте. Приватную группу нельзя отрепортить, не состоя в ней (у превью
-    ChatInvite нет access_hash), поэтому:
-      * вступаем через ImportChatInviteRequest — ответ содержит сам чат;
-      * если аккаунт УЖЕ состоит (ImportChatInvite падает) — берём чат через
-        CheckChatInviteRequest (ChatInviteAlready/Peek несут .chat);
-      * если это лишь превью (не состоим и вступить нельзя — ссылка требует
-        одобрения, исчерпана или закрыта) — поднимаем понятную ошибку, а не
-        сырой стектрейс.
-    """
-    from telethon.tl.functions.messages import (
-        CheckChatInviteRequest,
-        ImportChatInviteRequest,
-    )
-
-    try:
-        res = await asyncio.wait_for(
-            client(ImportChatInviteRequest(hash=invite_hash)), timeout=_ACTION_TIMEOUT)
-        chats = getattr(res, "chats", None)
-        if chats:
-            return chats[0]
-    except FloodWaitError:
-        raise
-    except Exception as exc:
-        # ImportChatInvite падает и когда аккаунт уже в группе — это не ошибка,
-        # а штатный путь к CheckChatInvite. Но сначала отсекаем окончательные
-        # отказы ссылки, чтобы не выдавать их как «внутренняя ошибка».
-        up = str(exc).upper()
-        if "INVITE_HASH_EXPIRED" in up or "INVITE_HASH_INVALID" in up:
-            raise ReportTargetUnresolvable(
-                "Инвайт-ссылка недействительна или просрочена — жалоба невозможна",
-                retryable=False)
-        if "INVITE_REQUEST_SENT" in up:
-            raise ReportTargetUnresolvable(
-                "Группа закрыта и требует одобрения на вступление — жалоба "
-                "по ссылке невозможна", retryable=False)
-
-    # Уже состоим или ImportChatInvite не дал чат — пробуем CheckChatInvite.
-    try:
-        check = await asyncio.wait_for(
-            client(CheckChatInviteRequest(hash=invite_hash)), timeout=_ACTION_TIMEOUT)
-    except FloodWaitError:
-        raise
-    except Exception as exc:
-        up = str(exc).upper()
-        if "INVITE_HASH_EXPIRED" in up or "INVITE_HASH_INVALID" in up:
-            raise ReportTargetUnresolvable(
-                "Инвайт-ссылка недействительна или просрочена — жалоба невозможна",
-                retryable=False)
-        raise ReportTargetUnresolvable(
-            "Не удалось разобрать инвайт-ссылку этим аккаунтом", retryable=True)
-
-    chat = getattr(check, "chat", None)
-    if chat is not None:
-        return chat
-    # ChatInvite (превью) без .chat — аккаунт не состоит и вступить не вышло.
-    raise ReportTargetUnresolvable(
-        "Аккаунт не состоит в приватной группе, а вступить по ссылке не удалось "
-        "— жалоба по этой группе этим аккаунтом невозможна", retryable=False)
+# Общее ядро разрешения цели — ОДНО место на весь продукт (massовая жалоба и
+# Strike). Класс ошибки берём оттуда же и ре-экспортируем под прежним именем,
+# чтобы внешние импорты reporter_engine.ReportTargetUnresolvable не сломались.
+from services.report_target import (  # noqa: E402
+    ReportTargetUnresolvable,
+    resolve_report_target,
+)
 
 
 async def _resolve_peer(client, target_ref):
-    """Устойчиво разрешить цель жалобы в сущность/InputPeer.
+    """Устойчиво разрешить цель жалобы в сущность/InputPeer — через общее ядро.
 
-    Приватные инвайт-ссылки (t.me/+HASH, /joinchat/HASH, tg://join?invite=HASH)
-    резолвятся отдельным путём (_resolve_invite_entity): по голой ссылке
-    get_entity их НЕ находит, и операция падала с «Cannot find any entity».
-
-    Для публичных целей: get_input_entity отвечает из кэша без сетевого запроса,
-    когда аккаунт цель уже видел; на промахе уходим в полное get_entity, которое
-    РЕЗОЛВИТ не виденные раньше @username/ссылки по ResolveUsername. FloodWait
-    пробрасываем — его переждёт верх.
+    Разбор @username / t.me-ссылок / приватных инвайтов (t.me/+HASH,
+    joinchat/HASH) живёт в services.report_target и общий со Strike: по голой
+    ссылке get_entity приватную группу НЕ находит, и массовая жалоба падала с
+    «Cannot find any entity». FloodWait пробрасываем — его переждёт верх.
     """
-    from services.account_manager import normalize_telegram_join_ref
-
-    ref_kind, ref_value = normalize_telegram_join_ref(target_ref)
-    if ref_kind == "invite" and ref_value:
-        return await _resolve_invite_entity(client, ref_value)
-
-    try:
-        return await asyncio.wait_for(
-            client.get_input_entity(target_ref), timeout=_ACTION_TIMEOUT)
-    except FloodWaitError:
-        raise
-    except Exception:
-        return await asyncio.wait_for(
-            client.get_entity(target_ref), timeout=_ACTION_TIMEOUT)
+    entity, _joined = await resolve_report_target(
+        client, target_ref, timeout=_ACTION_TIMEOUT)
+    return entity
 
 
 async def _report_call(client, request):
