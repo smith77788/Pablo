@@ -286,6 +286,19 @@ async def cb_dm_target_bot(
     await _edit(callback, "🤖 Выберите бот (откуда брать подписчиков):", kb.as_markup())
 
 
+async def _owns_bot(pool: asyncpg.Pool, owner_id: int, bot_id) -> bool:
+    """Бот принадлежит пользователю. Без этой проверки подделанная кнопка с
+    чужим bot_id показывала размер и когорты чужой аудитории (исполнитель
+    кампании свой IDOR-фильтр держит, но экран выбора — нет)."""
+    try:
+        return bool(await pool.fetchval(
+            "SELECT 1 FROM managed_bots WHERE bot_id=$1 AND added_by=$2",
+            int(bot_id), int(owner_id)))
+    except Exception:
+        log_exc_swallow(log, "dm_campaigns: проверка владельца бота")
+        return False
+
+
 @router.callback_query(DmCb.filter(F.action == "target_bot_id"))
 async def cb_dm_target_bot_selected(
     callback: CallbackQuery,
@@ -293,8 +306,11 @@ async def cb_dm_target_bot_selected(
     state: FSMContext,
     pool: asyncpg.Pool,
 ) -> None:
-    await safe_answer(callback)
     bot_id = callback_data.campaign_id
+    if not await _owns_bot(pool, callback.from_user.id, bot_id):
+        await callback.answer("Бот не найден", show_alert=True)
+        return
+    await safe_answer(callback)
     await state.update_data(dm_target_id=bot_id)
     await _show_dm_preview(callback, state, pool)
 
@@ -352,8 +368,11 @@ async def cb_dm_target_cohort_pick(
     pool: asyncpg.Pool,
 ) -> None:
     """Step 2: pick cohort type (hot/warm/cold/lost)."""
-    await safe_answer(callback)
     bot_id = callback_data.campaign_id
+    if not await _owns_bot(pool, callback.from_user.id, bot_id):
+        await callback.answer("Бот не найден", show_alert=True)
+        return
+    await safe_answer(callback)
     await state.update_data(dm_target_type="cohort", dm_target_id=bot_id)
 
     # Count each cohort size
