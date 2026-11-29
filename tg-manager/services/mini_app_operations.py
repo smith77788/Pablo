@@ -169,6 +169,15 @@ def setup_routes(app: web.Application, pool) -> None:
         # него фильтр по приостановленным молча отдавал ВСЮ очередь — человек
         # видел список и считал, что паузы не было. Неизвестный статус тоже не
         # глотаем: молча проигнорированный фильтр читается как сломанный фильтр.
+        # Срез «в работе» — ровно то, что считает значок вкладки «Разделы»
+        # (pending + running в services/mini_app_badges.py). Без него значок
+        # «1» вёл бы либо в «Работают», либо в «Ожидают», то есть мог открыть
+        # пустой список и выглядеть как поломка.
+        if status_filter == "active":
+            status_filter = ""
+            active_only = True
+        else:
+            active_only = False
         if status_filter:
             if status_filter not in OPERATION_STATUSES:
                 return _err(
@@ -283,6 +292,8 @@ def setup_routes(app: web.Application, pool) -> None:
         if days:
             _wargs.append(days)
             _where += f" AND oq.created_at >= now() - make_interval(days => ${len(_wargs)})"
+        if active_only:
+            _where += " AND oq.status IN ('pending','running')"
         if status_filter:
             _wargs.append(status_filter)
             _where += f" AND oq.status=${len(_wargs)}"

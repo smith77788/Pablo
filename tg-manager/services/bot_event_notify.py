@@ -213,6 +213,49 @@ def join_event(cjr: dict) -> dict:
     }
 
 
+def member_join_event(update: dict) -> dict | None:
+    """A real non-member→member transition; invitations/promotions are not joins."""
+    def member(value):
+        if not isinstance(value, dict):
+            return False
+        status = value.get("status")
+        return status in {"member", "administrator", "creator"} or (
+            status == "restricted" and value.get("is_member") is True)
+
+    if not isinstance(update, dict):
+        return None
+    before, after = update.get("old_chat_member"), update.get("new_chat_member")
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return None
+    if before.get("status") not in {"member", "administrator", "creator", "restricted", "left", "kicked"}:
+        return None
+    if member(before) or not member(after):
+        return None
+    user = after.get("user") or {}
+    try:
+        user_id = int(user.get("id") or 0)
+        chat_id = int((update.get("chat") or {}).get("id") or 0)
+        date = int(update.get("date") or 0)
+    except (TypeError, ValueError):
+        return None
+    if user_id <= 0 or not chat_id or date <= 0 or user.get("is_bot"):
+        return None
+    return {"user_id": user_id, "who": _who(user), "date": date}
+
+
+def member_join_note(chat: dict, events: list[dict], via_bot: str = "") -> str:
+    names = ", ".join(event["who"] for event in events[:NAMES_MAX])
+    more = f" и ещё {len(events) - NAMES_MAX}" if len(events) > NAMES_MAX else ""
+    if len(events) == 1:
+        text = f"👤 <b>Новый участник</b> {names} вступил в {chat_label(chat)}"
+    else:
+        text = (f"👥 <b>Новых участников: {len(events)}</b> в {chat_label(chat)}"
+                f"\n{names}{more}")
+    if via_bot:
+        text += f"\n<i>через бота @{html.escape(via_bot.lstrip('@'))}</i>"
+    return text
+
+
 def chat_label(chat: dict | None) -> str:
     chat = chat or {}
     title = (chat.get("title") or "").strip()
@@ -379,5 +422,41 @@ async def notify_start(pool, main_bot, owner_id: int, *, bot_id: int,
             return
         await db.notify_if_enabled(
             pool, main_bot, owner_id, "new_user", text, dedup_key=dedup_key(key))
+
+    submit(key, event, _send)
+
+
+async def notify_member_join(pool, main_bot, owner_id: int, *, bot_id: int,
+                             update: dict, via_bot: str = "") -> None:
+    """Route actual joins separately from pending requests, retaining DM fallback."""
+    from database import db
+
+    event = member_join_event(update)
+    if not event or not owner_id or main_bot is None:
+        return
+    chat = update.get("chat") or {}
+    key = f"member_join:{int(owner_id)}:{int(bot_id)}:{int(chat['id'])}"
+
+    async def _send(batch: list[dict]) -> None:
+        unique = []
+        claimed = []
+        for item in batch:
+            fingerprint = f"{key}:{item['user_id']}:{item['date']}"
+            if await db.notify_dedup_ok(pool, owner_id, fingerprint, 86400):
+                unique.append(item)
+                claimed.append(fingerprint)
+        if not unique:
+            return
+        try:
+            text = member_join_note(chat, unique, via_bot)
+            if await _routes.deliver(pool, main_bot, owner_id, bot_id=bot_id,
+                                     event="join", text=text):
+                return
+            await db.notify_if_enabled(pool, main_bot, owner_id, "new_user", text,
+                                       dedup_key=dedup_key(key))
+        except Exception:
+            for fingerprint in claimed:
+                await db.notify_dedup_forget(pool, owner_id, fingerprint)
+            raise
 
     submit(key, event, _send)

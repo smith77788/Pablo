@@ -44,6 +44,10 @@ _PER_USER_CAP = 200
 # Сколько держим взятую строку, пока идёт отправка. Упавший процесс отдаёт её
 # соседу через этот срок.
 _CLAIM_S = 300
+# Разнос отправок ОДНОМУ получателю внутри прохода. Telegram держит ~1 сообщение
+# в секунду на чат; слать весь батч подряд одному владельцу — снова упереться в
+# лимит (429 → перенос → затяжка). Разные получатели паузой не разделяются.
+_PER_USER_SEND_GAP_S = 1.1
 
 _DELAYED_NOTE = "⏳ <i>Отчёт задержался: Telegram не принял его вовремя.</i>\n\n"
 
@@ -161,8 +165,18 @@ async def deliver_once(pool, bot) -> int:
         log_exc_swallow(log, "notify_outbox: очередь не прочиталась")
         return 0
     delivered = 0
+    _last_to_user: dict[int, float] = {}  # когда в этом проходе слали этому uid
     for r in rows:
         rid, uid, pref = int(r["id"]), int(r["user_id"]), r["pref"] or ""
+        # Под лимит Telegram на чат: если этому владельцу только что слали в этом
+        # же проходе, выдержим паузу — иначе весь его батч словит 429 и уедет в
+        # перенос. На первого для uid паузы нет, разных uid не тормозим.
+        _prev = _last_to_user.get(uid)
+        if _prev is not None:
+            _gap = _PER_USER_SEND_GAP_S - (asyncio.get_running_loop().time() - _prev)
+            if _gap > 0:
+                await asyncio.sleep(_gap)
+        _last_to_user[uid] = asyncio.get_running_loop().time()
         try:
             await _send(bot, uid, r["text"], _markup_from_text(r["reply_markup"]))
         except Exception as exc:

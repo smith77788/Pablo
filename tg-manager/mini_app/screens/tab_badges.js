@@ -1,0 +1,148 @@
+// ── Живые значки на вкладках (screens/tab_badges.js) ───────────────────────
+// Нижние вкладки были статичны: ни «Итоги», ни «Аккаунты», ни «Сообщения» не
+// говорили, что там что-то изменилось. Узнать, не ограничили ли аккаунт и не
+// идёт ли рассылка, можно было только открыв экраны по очереди — а зайдя в
+// приложение, владелец хочет знать ровно одно: есть ли где-то то, с чем надо
+// что-то делать.
+//
+// Числа берутся ОДНОЙ ручкой на весь таббар (`/api/miniapp/badges`): значки
+// обновляются вместе, поэтому три запроса означали бы три круга по сети на
+// каждое обновление. Ноль значит «нечего показать» — значок прячется, а не
+// показывает нуль: «0» на вкладке читается как сообщение, которого нет.
+'use strict';
+
+// Счётчик → вкладка, на которой он висит. Операции лежат в «Разделах».
+const TAB_BADGE_OF = {
+  notifications: 't-home',
+  accounts: 't-accounts',
+  broadcasts: 't-broadcasts',
+  operations: 't-more',
+};
+const TAB_BADGE_EVERY = 60e3;   // как часто спрашиваем сами
+let _tabBadgeAt = 0;
+
+// Последние числа — чтобы экран мог сказать, ОТКУДА его значок.
+let TAB_BADGE_COUNTS = {};
+
+// Что стоит за каждым значком и куда он ведёт. Значок без этого — красная
+// цифра, которой внутри раздела не соответствует ничего: владелец читает её
+// как поломку («нажал Разделы, там 1, а там ничего нет»). Текст называет
+// причину, кнопка открывает ровно те строки, которые эту цифру и дали.
+const TAB_BADGE_SOURCE = {
+  operations: {
+    slot: 'badgeSrc-more', icon: '⚙️',
+    text: n => 'В работе ' + n + ' ' + plural(n, 'операция', 'операции', 'операций'),
+    hint: 'Пока операция идёт, цифра держится: это не непрочитанное, а работа.',
+    cta: 'Открыть операции', fn: 'badgeGoOperations()',
+  },
+  accounts: {
+    slot: 'badgeSrc-accounts', icon: '📱',
+    text: n => n + ' ' + plural(n, 'аккаунт требует', 'аккаунта требуют', 'аккаунтов требуют') + ' внимания',
+    hint: 'Бан, спамблок, слетевшая сессия или мёртвый прокси — пока не почините, цифра держится.',
+    cta: 'Показать их', fn: 'badgeGoAccounts()',
+  },
+  broadcasts: {
+    slot: 'badgeSrc-broadcasts', icon: '📢',
+    text: n => 'Идёт ' + n + ' ' + plural(n, 'рассылка', 'рассылки', 'рассылок'),
+    hint: 'Цифра погаснет сама, когда рассылки закончатся.',
+    cta: 'Открыть рассылки', fn: 'badgeGoBroadcasts()',
+  },
+};
+
+// Куда ведёт каждая полоса. Срез аккаунтов — тот же, которым считан значок
+// (filter=attention на сервере), иначе список покажет не тех, кого обещала
+// цифра.
+function badgeGoOperations() {
+  // opsGo открывает очередь сразу на срезе. 'active' = pending+running — ровно
+  // то, что посчитал значок; отдельного чипа с таким срезом нет, и это честнее
+  // чипа «Работают», который показал бы меньше, чем обещала цифра.
+  if (typeof opsGo === 'function') opsGo('active');
+  else goTab('more');
+}
+function badgeGoAccounts() {
+  if (typeof healthGoAccounts === 'function') healthGoAccounts('attention');
+}
+function badgeGoBroadcasts() {
+  goTab('broadcasts');
+  if (typeof loadBroadcasts === 'function') loadBroadcasts();
+}
+
+// Полоса-источник на экране, которому принадлежит значок.
+function renderBadgeSource(key, n) {
+  const src = TAB_BADGE_SOURCE[key];
+  if (!src) return;
+  const box = document.getElementById(src.slot);
+  if (!box) return;
+  const num = Number(n) || 0;
+  if (!num) { box.innerHTML = ''; return; }
+  box.innerHTML = '<div class="badge-src" role="status">'
+    + '<span class="badge-src-ico" aria-hidden="true">' + src.icon + '</span>'
+    + '<span class="badge-src-body"><b>' + esc(src.text(num)) + '</b>'
+    + '<span class="badge-src-hint">' + esc(src.hint) + '</span></span>'
+    + '<button class="btn btn-s badge-src-btn" onclick="' + src.fn + '">'
+    + esc(src.cta) + '</button></div>';
+}
+
+function setTabBadge(key, n) {
+  const tab = document.getElementById(TAB_BADGE_OF[key] || '');
+  if (!tab) return;
+  let el = tab.querySelector('.tab-badge');
+  if (!el) {
+    el = document.createElement('span');
+    el.className = 'tab-badge';
+    tab.appendChild(el);
+  }
+  const num = Number(n) || 0;
+  el.textContent = num > 99 ? '99+' : String(num);
+  el.style.display = num ? '' : 'none';
+  // Вкладка со значком обязана называть его вслух: иначе человек со
+  // скринридером слышит «Аккаунты», а не «Аккаунты, 3 требуют внимания».
+  tab.setAttribute('aria-label', (tab.querySelector('.tab-lbl')
+    ? tab.querySelector('.tab-lbl').textContent : key)
+    + (num ? ', требуют внимания: ' + num : ''));
+}
+
+async function refreshTabBadges(force) {
+  if (!force && Date.now() - _tabBadgeAt < TAB_BADGE_EVERY) return;
+  _tabBadgeAt = Date.now();
+  try {
+    const d = await api('/api/miniapp/badges');
+    TAB_BADGE_COUNTS = d || {};
+    Object.keys(TAB_BADGE_OF).forEach(k => {
+      setTabBadge(k, d[k]);
+      renderBadgeSource(k, d[k]);
+    });
+    // Колокольчик на главном экране показывает то же число, что вкладка
+    // «Итоги», и берёт его из этого же ответа: второй запрос ради одного
+    // числа — это второй круг по сети на каждое обновление.
+    if (typeof setNotifBadge === 'function') setNotifBadge(Number(d.notifications) || 0);
+    // Плашка «идёт операция» берёт своё из этого же ответа и просит следующий
+    // чаще, пока работа идёт (screens/op_live_bar.js).
+    if (typeof renderOpLiveBar === 'function') {
+      renderOpLiveBar(d.op);
+      if (typeof opLiveBarTick === 'function') opLiveBarTick();
+    }
+  } catch (_) {
+    // Значок — украшение: молчим и пробуем в следующий раз.
+    _tabBadgeAt = 0;
+  }
+}
+
+function tabBadgesInit() {
+  if (tabBadgesInit.done) return;
+  tabBadgesInit.done = true;
+  refreshTabBadges(true);
+  setInterval(() => refreshTabBadges(true), TAB_BADGE_EVERY);
+  // Возврат в приложение — главный момент, когда числа устарели: телефон
+  // держал мини-апп в фоне, пока операции шли.
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshTabBadges(true);
+  });
+  window.addEventListener('online', () => refreshTabBadges(true));
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', tabBadgesInit);
+} else {
+  tabBadgesInit();
+}

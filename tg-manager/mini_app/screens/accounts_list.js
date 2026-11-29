@@ -63,9 +63,55 @@ async function reauthAccount(id) {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
+// Кэшируем только НЕОТФИЛЬТРОВАННУЮ первую страницу: показать из кэша срез
+// («спамблок», поиск по номеру) значило бы показать не то, что выбрано сейчас.
+function _accUnfiltered() {
+  return !ACC_SEARCH && (!ACC_FILTER || ACC_FILTER === 'all') && !ACC_STAGE_FILTER
+    && !ACC_POOL_FILTER && !ACC_GEO_FILTER && !ACC_TAG_FILTER;
+}
+
+// Вход владельца в Infragram относится ко всему приложению, не к строке флота.
+async function loadAccOwnerSessions() {
+  const box = document.getElementById('accOwnerSessions');
+  const status = document.getElementById('accOwnerSessionsStatus');
+  if (!box || !status) return;
+  const sequence = (Number(box.dataset.request) || 0) + 1;
+  box.dataset.request = String(sequence);
+  status.textContent = 'Проверка входов…';
+  try {
+    const data = await api('/api/miniapp/owner/sessions');
+    if (box.dataset.request !== String(sequence)) return;
+    if (!Array.isArray(data.sessions)) throw new Error('Недоступно');
+    const live = data.sessions.filter(session => !session.revoked);
+    const count = data.tracked ? live.filter(session => !session.current).length : live.length;
+    const prefix = data.sessions.length >= Number(data.limit || 50) ? 'не менее ' : '';
+    status.textContent = data.tracked
+      ? 'Других незавершённых входов: ' + prefix + count + '. Проверьте устройства.'
+      : 'Незавершённых входов: ' + prefix + count + '. Текущий вход не распознан.';
+  } catch (error) {
+    if (box.dataset.request !== String(sequence)) return;
+    status.textContent = 'Не удалось проверить входы. Обновите проверку или откройте список входов.';
+  }
+
+}
+
 async function loadAccounts() {
+  loadAccOwnerSessions();
   fleetToolsInit('accounts');
   loadAccTags();
+  // Экран открывается последними данными, а не спиннером: ответ по сотне
+  // аккаунтов со статистикой идёт секунды, и всё это время список был пуст.
+  // Кэш называет себя полоской «показаны последние данные» (ux_kit.uxStale).
+  if (_accUnfiltered() && !CUR_ACCS.length) {
+    const c = getCached('infragram_cache_accounts');
+    if (c && (c.accounts || []).length) {
+      CUR_ACCS = c.accounts;
+      ACC_OFFSET = CUR_ACCS.length;
+      updateAccKpi(CUR_ACCS, c.stats);
+      renderAccounts(CUR_ACCS);
+      if (typeof uxStale === 'function') uxStale('accList', true);
+    }
+  }
   // Accounts and channels load independently — one failure doesn't break the other
   api(_accQuery(0)).then(ad => {
     catalogResourceMenus.account = ad.resource_menu === true;
@@ -81,7 +127,16 @@ async function loadAccounts() {
     renderStageChips(ad.stats && ad.stats.by_stage);
     renderAccounts(CUR_ACCS);
     renderLoadMore(ad.page);
+    if (typeof uxStale === 'function') uxStale('accList', false);
+    if (_accUnfiltered()) {
+      setCache('infragram_cache_accounts',
+               {accounts: CUR_ACCS.slice(0, 60), stats: ad.stats});
+    }
   }).catch(e => {
+    if (typeof uxStale === 'function') uxStale('accList', false);
+    // Кэш уже на экране — затирать его ошибкой нельзя: показанные строки
+    // честнее пустоты, а про обрыв скажет полоска «нет сети».
+    if (CUR_ACCS.length) { toast('⚠️ ' + errRu(e, 'Не удалось обновить список')); return; }
     document.getElementById('accList').innerHTML=errHtml(errRu(e),'loadAccounts()');
   });
   loadAccSurvival();
@@ -110,6 +165,7 @@ async function loadAccounts() {
 // Перезагрузить срез с сервера (offset=0). Серверная фильтрация — срез считается
 // по ВСЕЙ таблице, не по загруженным 100.
 async function reloadAccounts() {
+  loadAccOwnerSessions();
   try {
     const ad = await api(_accQuery(0));
     catalogResourceMenus.account = ad.resource_menu === true;

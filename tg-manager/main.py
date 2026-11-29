@@ -71,6 +71,7 @@ from bot.handlers import channel_ops as channel_ops_handler
 from bot.handlers import admin as admin_handler
 from bot.handlers import admin_users as admin_users_handler
 from bot.handlers import botmother_menu as bm_handler
+from bot.handlers import notify_channel_setup as notify_channel_handler
 from bot.handlers import bot_factory as bot_factory_handler
 from bot.handlers import group_factory as group_factory_handler
 from bot.handlers import mass_ops as mass_ops_handler
@@ -562,6 +563,7 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.message.middleware(latency_middleware)
     dp.callback_query.middleware(latency_middleware)
 
+    dp.include_router(notify_channel_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
@@ -1584,6 +1586,8 @@ async def main() -> None:
         # Session Health Monitor — проверка сессий каждые 6 часов
         from services.account_manager import run_session_health_monitor
         _spawn(_resilient("session_health_monitor", run_session_health_monitor, pool, bot))
+        from services.owner_telegram_guard import run_watch as run_owner_telegram_watch
+        _spawn(_resilient("owner_telegram_watch", run_owner_telegram_watch, pool, bot))
         # Запасной ключ: поднять аккаунт, чей основной сеанс умер (session_watch).
         from services.session_watch import run_reserve_keeper
         _spawn(_resilient("reserve_keeper", run_reserve_keeper, pool, bot))
