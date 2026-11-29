@@ -84,7 +84,7 @@ function _csRender() {
         style="flex:1;min-height:36px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:var(--radius);padding:6px 8px;font-size:13px">
       <button class="btn btn-s" onclick="csSaveUsername(this)">Сохранить</button>
     </div>
-    <div style="font-size:12px;color:var(--hint);margin-bottom:8px">${s.username ? '🌐 Публичный: t.me/' + esc(s.username) : '🔒 Частный: вход только по ссылке-приглашению'}</div>`;
+    <div style="font-size:12px;color:var(--hint);margin-bottom:8px">${s.username ? '🌐 Публичный: <span role="button" tabindex="0" style="color:var(--accent);cursor:pointer" onclick="openTgUser(\'' + escJs(s.username) + '\')">t.me/' + esc(s.username) + ' ✈️</span>' : '🔒 Частный: вход только по ссылке-приглашению'}</div>`;
 
   html += `<div class="sec" style="margin:8px 0 0">Основное</div>`;
   if (!g) {
