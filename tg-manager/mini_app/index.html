@@ -8572,6 +8572,14 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <div class="preset-row" id="bcastPresetRow"></div>
       <textarea id="bcastText" rows="5" maxlength="4096" placeholder="Введите текст…"></textarea>
       <div class="field-note"><span id="bcastLen">0</span>/4096 · <span id="bcastRecip">0 получателей</span> · <a href="#" onclick="pickTplInto('bcastText','bcastLen');return false" style="color:var(--accent)">📝 Из шаблона</a> · <a href="#" onclick="saveTextAsTpl('bcastText');return false" style="color:var(--accent)">💾 В шаблоны</a></div>
+      <div class="field-note" style="margin-top:4px">Подстановки — бот заменит на данные получателя у каждого:</div>
+      <div class="preset-row" style="margin-top:4px">
+        <span class="chip" role="button" tabindex="0" onclick="insTok('bcastText','FIRST_NAME')">Имя</span>
+        <span class="chip" role="button" tabindex="0" onclick="insTok('bcastText','USERNAME')">Ник</span>
+        <span class="chip" role="button" tabindex="0" onclick="insTok('bcastText','BOT_NAME')">Бот</span>
+        <span class="chip" role="button" tabindex="0" onclick="insTok('bcastText','DATE')">Дата</span>
+        <span class="chip" role="button" tabindex="0" onclick="insTok('bcastText','TIME')">Время</span>
+      </div>
     </div>
     <div class="field">
       <label>Второй вариант текста — A/B-тест (необязательно)</label>
@@ -13404,11 +13412,13 @@ function editAr(id) {
   put('arFromHour', r.active_from_hour); put('arToHour', r.active_to_hour);
   toggleArKw();
 }
-// Вставка подстановки {{TOKEN}} в текст авто-ответа по позиции курсора.
-// Сервер (auto_responder._render_text) заменит её на имя/ник/бота/дату/время
-// получателя при ответе; раньше про эти подстановки в UI не было ни слова.
-function arInsertToken(tok) {
-  const el = document.getElementById('arText');
+// Вставка подстановки {{TOKEN}} в поле по позиции курсора. Сервер
+// (broadcaster/auto_responder → replace_placeholders) заменит её на имя/ник/
+// бота/дату/время получателя при отправке; раньше про эти подстановки в UI не
+// было ни слова. Общий помощник — чтобы форма рассылки и авто-ответа не плодили
+// свои копии.
+function insTok(elId, tok) {
+  const el = document.getElementById(elId);
   if (!el) return;
   const t = '{{' + tok + '}}';
   const s = (el.selectionStart != null) ? el.selectionStart : el.value.length;
@@ -13417,7 +13427,9 @@ function arInsertToken(tok) {
   const pos = s + t.length;
   el.focus();
   try { el.setSelectionRange(pos, pos); } catch (_) {}
+  if (elId === 'bcastText') { const l = document.getElementById('bcastLen'); if (l) l.textContent = String(el.value.length); }
 }
+function arInsertToken(tok) { insTok('arText', tok); }
 
 function openArModal() {
   AR_SAVE_BOT = CUR_BOT?.id;

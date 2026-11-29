@@ -18,10 +18,12 @@ def test_auto_reply_form_offers_placeholder_chips():
 
 
 def test_insert_token_wraps_and_targets_the_reply_field():
-    m = re.search(r"\nfunction arInsertToken\([\s\S]*?\n}\n", HTML)
-    assert m, "arInsertToken not found"
+    # arInsertToken делегирует общему помощнику insTok, нацеливая его на поле ответа
+    assert "function arInsertToken(tok) { insTok('arText', tok); }" in HTML
+    m = re.search(r"\nfunction insTok\(elId, tok\)[\s\S]*?\n}\n", HTML)
+    assert m, "insTok not found"
     body = m.group(0)
-    assert "getElementById('arText')" in body
+    assert "getElementById(elId)" in body
     # оборачивает ключ в {{ }} и вставляет по позиции курсора
     assert "'{{' + tok + '}}'" in body
     assert "selectionStart" in body and "selectionEnd" in body
