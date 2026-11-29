@@ -55,7 +55,7 @@ SUBSYSTEMS = {
         "action_log.js", "s-actionlog", "openActionLog",
         ["/api/miniapp/audit", "/api/miniapp/team/members"],
     ),
-    "Диагностика": (
+    "Состояние системы": (
         "diagnostics.js", "s-diagnostics", "openDiagnostics",
         ["/api/miniapp/accounts/health", "/api/miniapp/circuit_breaker",
          "/api/miniapp/analytics/realtime", "/api/miniapp/sys_health"],
