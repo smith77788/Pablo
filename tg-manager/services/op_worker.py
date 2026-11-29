@@ -20751,11 +20751,15 @@ async def _exec_contacts_import(
         # цикле событий они останавливали бы весь процесс — бот, мини-апп и
         # остальные операции. Поэтому в поток.
         rows = await asyncio.to_thread(_fi.parse_contacts, filename, data)
-    except Exception:
+    except Exception as exc:
+        from services.document_reader import Unsupported
+        if isinstance(exc, Unsupported):
+            return {"status": "failed", "summary": f"⚠️ Файл не прочитан: {exc}."}
         log.exception("contacts_import op=%d parse owner=%s", op_id, owner_id)
         return {"status": "failed",
-                "summary": "⚠️ Не удалось разобрать файл. Поддерживаются CSV, "
-                           "Excel (.xlsx), vCard (.vcf) и текст со списком номеров."}
+                "summary": "⚠️ Не удалось разобрать файл. Поддерживаются Excel "
+                           "(.xlsx, все листы), CSV, OpenOffice (.ods), vCard, Word, "
+                           "PDF, HTML, JSON, SQLite, текст и архив .zip с ними."}
     if not rows:
         return {"status": "done", "ok": 0, "failed": 0,
                 "summary": "📥 В файле не нашлось ни телефонов, ни имён — "

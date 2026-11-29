@@ -7088,8 +7088,8 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <textarea id="massInviteImport" rows="4" placeholder="@username&#10;123456789&#10;+79991234567" oninput="massInviteListPreview()"></textarea>
         <div class="field-note">По одному на строку. Телефон — с «+» или 11+ цифр (напр. 79991234567); иначе @username или ID</div>
         <div style="margin-top:6px">
-          <input type="file" id="massInviteFile" accept=".txt,.csv,.xlsx,.db,.sqlite,.sqlite3" style="display:none" onchange="uploadInviteFile()">
-          <button class="btn btn-s" style="width:100%" onclick="document.getElementById('massInviteFile').click()">📎 Загрузить файлом (.txt / .csv / .xlsx / .db)</button>
+          <input type="file" id="massInviteFile" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls,.ods,.vcf,.docx,.odt,.pdf,.json,.html,.htm,.rtf,.zip,.db,.sqlite,.sqlite3" style="display:none" onchange="uploadInviteFile()">
+          <button class="btn btn-s" style="width:100%" onclick="document.getElementById('massInviteFile').click()">📎 Загрузить файлом (Excel, CSV, текст, Word, PDF, .db, архив)</button>
         </div>
         <div id="massInviteListPreview" style="font-size:12px;margin-top:4px;padding:0 2px"></div>
       </div>
@@ -23216,7 +23216,7 @@ function importContactsFile() {
   if (!inp) {
     inp = document.createElement('input');
     inp.type = 'file'; inp.id = '_contactsImportInput';
-    inp.accept = '.csv,.tsv,.txt,.xlsx,.xls,.vcf';
+    inp.accept = '.csv,.tsv,.txt,.xlsx,.xlsm,.xls,.ods,.vcf,.docx,.odt,.pdf,.json,.html,.htm,.rtf,.zip,.db,.sqlite,.sqlite3';
     inp.style.display = 'none';
     inp.onchange = () => _doImportContacts(inp);
     document.body.appendChild(inp);
