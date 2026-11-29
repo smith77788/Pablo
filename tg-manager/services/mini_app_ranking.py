@@ -21,7 +21,7 @@ def setup_routes(app: web.Application, pool) -> None:
     # импорт сверху дал бы цикл. К моменту вызова mini_app_api уже загружен.
     from services.mini_app_api import (
         _BAD_BODY, _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit,
-        _page_meta, log, bad_body_response,
+        _page_meta, log, bad_body_response, _list_offset,
     )
     from services.security import validate_integer
 
@@ -130,15 +130,16 @@ def setup_routes(app: web.Application, pool) -> None:
         if not kw_id:
             return _err("Неверный идентификатор ключевого слова", 400)
         limit = _list_limit(request, 30, 365)
+        offset = _list_offset(request)
         try:
             from services.ranking_engine import (count_position_history,
                                                   get_position_history)
-            history = await get_position_history(pool, uid, kw_id, limit)
+            history = await get_position_history(pool, uid, kw_id, limit, offset)
             # Потолок обязан быть назван: экран истории показывает последние
             # замеры, и без итога «30 из 200» выглядит как все двести.
             total = await count_position_history(pool, uid, kw_id)
             return _json_resp({'history': history,
-                               'page': _page_meta(0, limit, len(history), total)})
+                               'page': _page_meta(offset, limit, len(history), total)})
         except Exception:
             log.exception("ranking_history uid=%s", uid)
             return _err("Не удалось загрузить историю позиций", 500)

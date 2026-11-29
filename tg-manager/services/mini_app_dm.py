@@ -244,6 +244,18 @@ def setup_routes(app: web.Application, pool) -> None:
         )
         # Разбивка по аккаунтам: так виден аккаунт, который сыпет ошибками,
         # пока остальные работают — иначе это тонет в общем счётчике.
+        #
+        # Сортировка СНАЧАЛА по сбоям, и это не вкусовщина. Раньше стояло
+        # `ORDER BY sent DESC LIMIT 50`: аккаунт, у которого не ушло НИЧЕГО
+        # (sent=0, failed=200), оказывался в самом конце и на флоте больше
+        # пятидесяти не попадал в ответ вовсе. То есть ровно тот аккаунт, ради
+        # которого разбивку и открывают, был единственным, которого она не
+        # показывала. Комментарий обещал обратное — проверять надо запрос.
+        acc_total = await _safe_count(
+            pool,
+            "SELECT COUNT(DISTINCT account_id) FROM dm_campaign_log WHERE campaign_id=$1",
+            campaign_id,
+        )
         by_account = await _safe_fetch(
             pool,
             """SELECT l.account_id,
@@ -254,7 +266,7 @@ def setup_routes(app: web.Application, pool) -> None:
             LEFT JOIN tg_accounts a ON a.id = l.account_id
                 WHERE l.campaign_id=$1
              GROUP BY l.account_id, a.first_name, a.phone
-             ORDER BY sent DESC NULLS LAST
+             ORDER BY failed DESC, sent DESC, l.account_id
                 LIMIT 50""",
             campaign_id,
         )
@@ -294,6 +306,11 @@ def setup_routes(app: web.Application, pool) -> None:
             "campaign": dict(row),
             "by_status": by_status,
             "by_account": by_account,
+            # Сколько аккаунтов участвовало всего: разбивка обрезана
+            # пятьюдесятью, и экран обязан сказать об этом, а не выдавать
+            # страницу за весь флот.
+            "accounts_total": acc_total,
+            "accounts_shown": len(by_account),
             "top_errors": top_errors,
             "recent": recent,
         })

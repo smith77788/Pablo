@@ -44,29 +44,33 @@ def _fn(name: str) -> str:
 
 
 def _code(body: str) -> str:
-    """Тело без докстринга и комментариев: проза — не код.
+    """Код без ПЕРВОГО докстринга и без комментариев.
 
-    Мерка, которая ищет число в целом тексте функции, находит его в примере
-    внутри докстринга и объявляет находку на пустом месте.
+    Первая версия вырезала все строки с тройными кавычками — и съедала SQL,
+    который в этом слое пишут ровно так. Проверка на захват строки по статусу
+    покраснела на коде, где захват есть. Докстринг у функции один и стоит
+    первым: этого достаточно, и SQL остаётся на месте.
     """
-    out, in_doc = [], False
-    for ln in body.splitlines():
-        t = ln.strip()
-        if t.startswith("#"):
-            continue
-        q = t.count('"""')
-        if in_doc:
-            if q:
-                in_doc = False
-            continue
-        if q == 1:
-            in_doc = True
-            continue
-        if q >= 2:
-            continue
-        out.append(ln)
-    return "\n".join(out)
-
+    lines = [ln for ln in body.splitlines() if not ln.lstrip().startswith("#")]
+    out, i = [], 0
+    # Пропускаем объявление (оно может занимать несколько строк) и докстринг.
+    while i < len(lines) and not lines[i].rstrip().endswith(":"):
+        out.append(lines[i])
+        i += 1
+    if i < len(lines):
+        out.append(lines[i])
+        i += 1
+    while i < len(lines) and not lines[i].strip():
+        out.append(lines[i])
+        i += 1
+    if i < len(lines) and lines[i].lstrip().startswith('"""'):
+        first = lines[i].strip()
+        i += 1
+        if not (first.endswith('"""') and len(first) > 3):
+            while i < len(lines) and '"""' not in lines[i]:
+                i += 1
+            i += 1
+    return "\n".join(out + lines[i:])
 
 def _opt_fn(name: str) -> str:
     """Тело функции оптимизатора — по отступу, а не по следующему `async def`."""
