@@ -4020,10 +4020,21 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             acc_count = 0
 
         # Подбор аккаунтов как в боте: активные, без кулдауна, по trust_score.
+        # Статус — по допуску (`account_clearance`): спам-блок и прогрев
+        # годятся для просмотров, реакций, вступления и стартов ботов, а
+        # потерянные аккаунты не занимают места в «N лучших».
+        from services import account_clearance as _clear
+
+        _boost_cls = _clear.op_class_for({
+            "views": "boost_views", "reactions": "boost_reactions",
+            "stories": "boost_stories", "subscribers": "boost_subscribers",
+            "bot_starts": "boost_bot_starts"}[btype])
         rows = await _safe_fetch(pool,
             "SELECT id FROM tg_accounts "
             "WHERE owner_id=$1 AND is_active=TRUE AND session_str IS NOT NULL "
             "AND (cooldown_until IS NULL OR cooldown_until < NOW()) "
+            "AND COALESCE(acc_status, 'active') NOT IN ("
+            + _clear.sql_excluded_statuses(_boost_cls) + ") "
             "ORDER BY trust_score DESC NULLS LAST LIMIT $2",
             uid, acc_count if acc_count > 0 else 1000)
         account_ids = [r["id"] for r in (rows or [])]

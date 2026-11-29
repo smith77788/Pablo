@@ -4954,9 +4954,14 @@ async def check_account_status_full(
                     # папкам «Временный/Вечный спамблок». Старые потребители читают
                     # status/reason и его не замечают (аддитивно, контракт цел).
                     kind = classify_spambot_restriction(reply_text)
+                    from services.account_clearance import spambot_limits_public_groups
                     return {
                         "status": "spamblock",
                         "spamblock_kind": kind,
+                        # Расширенный спам-блок: закрыты ещё и публичные группы.
+                        # Допуск (account_clearance) по нему не пускает аккаунт
+                        # писать в группы, а просмотр и реакции оставляет.
+                        "public_groups_limited": spambot_limits_public_groups(reply_text),
                         # Полный ответ: дата снятия у временного блока стоит
                         # в конце текста, за обрезкой `reason`.
                         "spambot_reply": reply_text[:1000],

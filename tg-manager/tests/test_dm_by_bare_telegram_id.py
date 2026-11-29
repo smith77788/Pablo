@@ -180,7 +180,7 @@ def _dm(monkeypatch):
             return {"ok": True}
         return {"error": account_manager.PEER_UNRESOLVED_TEXT, "peer_unresolved": True}
 
-    async def _select(pool, owner_id, include_ids=None, min_trust_score=0.0):
+    async def _select(pool, owner_id, include_ids=None, min_trust_score=0.0, **_kw):
         return [{"id": 11, "session_str": "s"}, {"id": 12, "session_str": "s"}]
 
     async def _claim(ids):

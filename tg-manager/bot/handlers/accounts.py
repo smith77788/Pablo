@@ -1499,6 +1499,20 @@ async def cb_view_account(
     if tg_id:
         lines.append(f"Telegram ID: <code>{tg_id}</code>")
     lines.append(f"Статус: {_display_acc_status_label(acc)}")
+    # Допуск: ограниченный аккаунт (спам-блок, карантин, прогрев, заморозка)
+    # не выбывает из всех операций — карточка говорит, что ему можно.
+    try:
+        from services import account_clearance as _clear
+
+        _conds = (await _clear.conditions_for_accounts(pool, [dict(acc)])).get(
+            int(callback_data.acc_id))
+        if _conds and _conds != [_clear.C_HEALTHY]:
+            lines.append("")
+            lines.append("🛡 <b>Что можно этому аккаунту</b>")
+            lines.append(escape(_clear.describe_text(_conds)))
+    except Exception:
+        log_exc_swallow(
+            log, f"accounts: допуск не посчитан acc_id={callback_data.acc_id}")
     lines.append("")
     lines.append(trust_line)
     lines.append(health_score_line)

@@ -75,7 +75,7 @@ def _dm(monkeypatch):
         sent.append(username)
         return {"ok": True}
 
-    async def _select(pool, owner_id, include_ids=None, min_trust_score=0.0):
+    async def _select(pool, owner_id, include_ids=None, min_trust_score=0.0, **_kw):
         return [{"id": 11, "session_str": "s", "first_name": "A", "phone": "+1"}]
 
     async def _claim(ids):
