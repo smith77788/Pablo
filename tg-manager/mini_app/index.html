@@ -6933,6 +6933,12 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <div class="field">
         <label>Запустить позже (необязательно)</label>
         <input type="datetime-local" id="ucWhen" class="inp" style="width:100%;box-sizing:border-box">
+        <div class="preset-row" style="margin-top:6px">
+          <span class="chip" role="button" tabindex="0" onclick="dtQuick('ucWhen','h1')">Через час</span>
+          <span class="chip" role="button" tabindex="0" onclick="dtQuick('ucWhen','eve')">Сегодня 19:00</span>
+          <span class="chip" role="button" tabindex="0" onclick="dtQuick('ucWhen','tom')">Завтра 10:00</span>
+          <span class="chip" role="button" tabindex="0" onclick="dtQuick('ucWhen','week')">Через неделю</span>
+        </div>
         <div class="field-note">Пусто — запуск сразу</div>
       </div>
     </div>
@@ -8771,6 +8777,12 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div class="field">
       <label>Дата и время (по вашим часам)</label>
       <input type="datetime-local" id="schDate">
+      <div class="preset-row" style="margin-top:6px">
+        <span class="chip" role="button" tabindex="0" onclick="dtQuick('schDate','h1')">Через час</span>
+        <span class="chip" role="button" tabindex="0" onclick="dtQuick('schDate','eve')">Сегодня 19:00</span>
+        <span class="chip" role="button" tabindex="0" onclick="dtQuick('schDate','tom')">Завтра 10:00</span>
+        <span class="chip" role="button" tabindex="0" onclick="dtQuick('schDate','week')">Через неделю</span>
+      </div>
       <div class="field-note">Время вашего устройства — пересчитывать в UTC не нужно</div>
     </div>
     <div class="field">
