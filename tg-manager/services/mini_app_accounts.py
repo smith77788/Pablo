@@ -102,6 +102,12 @@ def setup_routes(app: web.Application, pool) -> None:
                 "proxy_id IS NOT NULL AND EXISTS ("
                 "SELECT 1 FROM user_proxies p WHERE p.id = tg_accounts.proxy_id "
                 "AND p.is_alive IS FALSE)")
+        elif flt == "attention":
+            # Ровно то, что считает значок вкладки «Аккаунты»: условие берём
+            # ИЗ НЕГО, а не переписываем рядом — иначе значок и список начнут
+            # расходиться, и число на вкладке станет необъяснимым.
+            from services.mini_app_badges import ACCOUNTS_ATTENTION_SQL
+            clauses.append(ACCOUNTS_ATTENTION_SQL)
         elif flt == "low_trust":
             # Тот же порог, что у плитки «Низкий траст» на экране «Здоровье».
             clauses.append(_LOW_TRUST_SQL)

@@ -174,3 +174,15 @@
 .mb-form > label{margin-top:var(--ui-s3)}
 .mb-form > label:first-child{margin-top:0}
 .mb-form > .btn{margin-top:var(--ui-s3)}
+
+/* Полоса «откуда этот значок» (screens/tab_badges.js): красная цифра на
+   вкладке обязана называть свою причину и вести к тем строкам, которые её
+   дали. */
+.badge-src{display:flex;gap:var(--ui-s2);align-items:flex-start;margin:0 0 var(--ui-s3);
+           padding:var(--ui-s2) var(--ui-s3);background:var(--ui-surface);
+           border:1px solid var(--ui-line);border-left:3px solid var(--ui-warn);
+           border-radius:var(--ui-r)}
+.badge-src-ico{font-size:18px;line-height:1.3;flex:0 0 auto}
+.badge-src-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;font-size:var(--ui-fs-sm)}
+.badge-src-hint{font-size:var(--ui-fs-xs);color:var(--ui-muted);line-height:1.4}
+.badge-src-btn{flex:0 0 auto;align-self:center;white-space:nowrap}

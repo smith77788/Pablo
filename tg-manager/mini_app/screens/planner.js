@@ -10,6 +10,9 @@
 // services/mini_app_planner.py; запускают по-прежнему scheduler.py и op_worker.
 
 let _PL_DATA = null;
+// Сколько прошедших запусков просим у сервера. Экран рос из «тридцати
+// последних», и тридцать из ста выглядели ровно как сто из ста.
+let _PL_LIMIT = 0;
 let _PL_FORM = null;
 
 const PL_REPEAT = [
@@ -60,7 +63,7 @@ async function plLoad() {
   if (!body) return;
   if (!_PL_DATA) body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    _PL_DATA = await api('/api/miniapp/planner');
+    _PL_DATA = await api('/api/miniapp/planner' + (_PL_LIMIT ? '?limit=' + _PL_LIMIT : ''));
     body.innerHTML = _plRender(_PL_DATA);
   } catch (e) {
     body.innerHTML = errHtml(errRu(e, 'Не удалось загрузить запланированное'), retryCall('plLoad'));
@@ -184,9 +187,21 @@ function _plRender(d) {
     });
   }
   if (hist.length) {
-    h += `<div class="sec" style="margin-top:12px">Последние запуски</div><div class="lst">${hist.map(it => _plRow(it, true)).join('')}</div>`;
+    const pg = d.page || null;
+    h += `<div class="sec" style="margin-top:12px">Последние запуски</div><div class="lst">${hist.map(it => _plRow(it, true)).join('')}</div>`
+      + UI.more({shown: hist.length, total: pg ? pg.total : null,
+                 maybeMore: !!(pg && pg.has_more), fn: 'plHistMore()',
+                 allLabel: 'Показаны все запуски за две недели'});
   }
   return h;
+}
+
+// «Загрузить ещё» для истории: сервер отдаёт её одним куском (две выборки
+// сливаются и сортируются по времени), поэтому просим больший потолок, а не
+// следующее окно по OFFSET — иначе строки на стыке повторялись бы.
+async function plHistMore() {
+  _PL_LIMIT = (_PL_LIMIT || 30) + 30;
+  await plLoad();
 }
 
 function _plFind(k, id) {
@@ -289,16 +304,26 @@ function plNewBroadcast(botId) {
   }));
 }
 
+let _PL_PICK_LIMIT = 0;
+async function plPickMore() {
+  _PL_PICK_LIMIT = (_PL_PICK_LIMIT || 30) + 30;
+  await plPickOp();
+}
+
 async function plPickOp() {
   _plShow('<div class="modal-title">🔁 Какую операцию повторять?</div><div id="plPick"><div class="spin-wrap"><div class="spin"></div></div></div>');
   try {
-    const d = await api('/api/miniapp/planner/candidates');
+    const d = await api('/api/miniapp/planner/candidates?limit=' + (_PL_PICK_LIMIT || 30));
     const items = d.items || [];
+    const pg = d.page || null;
     const box = document.getElementById('plPick');
     if (!box) return;
     box.innerHTML = items.length ? '<div class="lst">' + items.map(o =>
       `<div class="li" role="button" tabindex="0" onclick="plNewOp(${Number(o.id)})"><div class="ava ava-orange">⚙️</div><div class="li-body"><div class="li-name">${esc(o.title || opRu(o.op_type))}</div><div class="li-sub">${esc((o.text || '').substring(0, 70) || opRu(o.op_type))}${o.finished_at ? ' · ' + esc(ago(o.finished_at)) : ''}</div></div><span class="chev">›</span></div>`
-    ).join('') + '</div>' : '<div style="font-size:13px;color:var(--hint);padding:6px 0">Пока нечего повторять: здесь появятся завершённые публикации, рассылки и проверки флота.</div>';
+    ).join('') + '</div>' + UI.more({shown: items.length, total: pg ? pg.total : null,
+        maybeMore: !!(pg && pg.has_more), fn: 'plPickMore()',
+        allLabel: 'Показано всё, что можно повторять'})
+      : '<div style="font-size:13px;color:var(--hint);padding:6px 0">Пока нечего повторять: здесь появятся завершённые публикации, рассылки и проверки флота.</div>';
   } catch (e) {
     const box = document.getElementById('plPick');
     if (box) box.innerHTML = errHtml(errRu(e, 'Не удалось загрузить операции'), retryCall('plPickOp'));

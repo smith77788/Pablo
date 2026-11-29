@@ -21,6 +21,68 @@ const TAB_BADGE_OF = {
 const TAB_BADGE_EVERY = 60e3;   // как часто спрашиваем сами
 let _tabBadgeAt = 0;
 
+// Последние числа — чтобы экран мог сказать, ОТКУДА его значок.
+let TAB_BADGE_COUNTS = {};
+
+// Что стоит за каждым значком и куда он ведёт. Значок без этого — красная
+// цифра, которой внутри раздела не соответствует ничего: владелец читает её
+// как поломку («нажал Разделы, там 1, а там ничего нет»). Текст называет
+// причину, кнопка открывает ровно те строки, которые эту цифру и дали.
+const TAB_BADGE_SOURCE = {
+  operations: {
+    slot: 'badgeSrc-more', icon: '⚙️',
+    text: n => 'В работе ' + n + ' ' + plural(n, 'операция', 'операции', 'операций'),
+    hint: 'Пока операция идёт, цифра держится: это не непрочитанное, а работа.',
+    cta: 'Открыть операции', fn: 'badgeGoOperations()',
+  },
+  accounts: {
+    slot: 'badgeSrc-accounts', icon: '📱',
+    text: n => n + ' ' + plural(n, 'аккаунт требует', 'аккаунта требуют', 'аккаунтов требуют') + ' внимания',
+    hint: 'Бан, спамблок, слетевшая сессия или мёртвый прокси — пока не почините, цифра держится.',
+    cta: 'Показать их', fn: 'badgeGoAccounts()',
+  },
+  broadcasts: {
+    slot: 'badgeSrc-broadcasts', icon: '📢',
+    text: n => 'Идёт ' + n + ' ' + plural(n, 'рассылка', 'рассылки', 'рассылок'),
+    hint: 'Цифра погаснет сама, когда рассылки закончатся.',
+    cta: 'Открыть рассылки', fn: 'badgeGoBroadcasts()',
+  },
+};
+
+// Куда ведёт каждая полоса. Срез аккаунтов — тот же, которым считан значок
+// (filter=attention на сервере), иначе список покажет не тех, кого обещала
+// цифра.
+function badgeGoOperations() {
+  // opsGo открывает очередь сразу на срезе. 'active' = pending+running — ровно
+  // то, что посчитал значок; отдельного чипа с таким срезом нет, и это честнее
+  // чипа «Работают», который показал бы меньше, чем обещала цифра.
+  if (typeof opsGo === 'function') opsGo('active');
+  else goTab('more');
+}
+function badgeGoAccounts() {
+  if (typeof healthGoAccounts === 'function') healthGoAccounts('attention');
+}
+function badgeGoBroadcasts() {
+  goTab('broadcasts');
+  if (typeof loadBroadcasts === 'function') loadBroadcasts();
+}
+
+// Полоса-источник на экране, которому принадлежит значок.
+function renderBadgeSource(key, n) {
+  const src = TAB_BADGE_SOURCE[key];
+  if (!src) return;
+  const box = document.getElementById(src.slot);
+  if (!box) return;
+  const num = Number(n) || 0;
+  if (!num) { box.innerHTML = ''; return; }
+  box.innerHTML = '<div class="badge-src" role="status">'
+    + '<span class="badge-src-ico" aria-hidden="true">' + src.icon + '</span>'
+    + '<span class="badge-src-body"><b>' + esc(src.text(num)) + '</b>'
+    + '<span class="badge-src-hint">' + esc(src.hint) + '</span></span>'
+    + '<button class="btn btn-s badge-src-btn" onclick="' + src.fn + '">'
+    + esc(src.cta) + '</button></div>';
+}
+
 function setTabBadge(key, n) {
   const tab = document.getElementById(TAB_BADGE_OF[key] || '');
   if (!tab) return;
@@ -45,7 +107,11 @@ async function refreshTabBadges(force) {
   _tabBadgeAt = Date.now();
   try {
     const d = await api('/api/miniapp/badges');
-    Object.keys(TAB_BADGE_OF).forEach(k => setTabBadge(k, d[k]));
+    TAB_BADGE_COUNTS = d || {};
+    Object.keys(TAB_BADGE_OF).forEach(k => {
+      setTabBadge(k, d[k]);
+      renderBadgeSource(k, d[k]);
+    });
     // Колокольчик на главном экране показывает то же число, что вкладка
     // «Итоги», и берёт его из этого же ответа: второй запрос ради одного
     // числа — это второй круг по сети на каждое обновление.

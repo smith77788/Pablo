@@ -1824,6 +1824,8 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     </div>
   </div>
   <div class="sb">
+    <!-- Откуда красная цифра на вкладке «Аккаунты» (screens/tab_badges.js). -->
+    <div id="badgeSrc-accounts"></div>
     <div class="copilot-wrap" style="display:none;margin:0 0 10px">
       <div class="sec-row" style="margin:0 0 8px"><div class="sec" style="margin:0">🧭 Что делать дальше</div><span class="sec-btn" onclick="loadNextActions(true)">Обновить</span></div>
       <div class="copilot-list"></div>
@@ -2303,6 +2305,8 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:13px" onclick="openBcastPick()">+ Создать</button></div>
   </div>
   <div class="sb">
+    <!-- Откуда красная цифра на вкладке «Сообщения» (screens/tab_badges.js). -->
+    <div id="badgeSrc-broadcasts"></div>
     <div class="copilot-wrap" style="display:none;margin:0 0 10px">
       <div class="sec-row" style="margin:0 0 8px"><div class="sec" style="margin:0">🧭 Что делать дальше</div><span class="sec-btn" onclick="loadNextActions(true)">Обновить</span></div>
       <div class="copilot-list"></div>
@@ -2521,6 +2525,10 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 <div class="screen" id="s-more">
   <div class="hdr"><div class="hdr-burger" onclick="openDrawer()" role="button" tabindex="0" aria-label="Меню">☰</div><div class="hdr-title">🧭 Разделы</div></div>
   <div class="sb">
+    <!-- Откуда красная цифра на этой вкладке. Без этой строки значок «1»
+         ничего о себе не говорил: внутри раздела не было НИЧЕГО, что ему
+         соответствовало бы, и владелец читал его как поломку. -->
+    <div id="badgeSrc-more"></div>
 
     <!-- Статус аккаунта -->
     <div class="acc-status-bar">
@@ -15615,7 +15623,11 @@ let OPS_FILTER = null;
 // op_status.TERMINAL, то есть в OPERATION_STATUSES.
 const OPS_STATUS_LABELS = {pending:'ожидают', running:'работают', paused:'пауза',
                            done:'готово', partial:'недоведены',
-                           failed:'ошибки', cancelled:'отменены'};
+                           failed:'ошибки', cancelled:'отменены',
+                           // Срез значка вкладки «Разделы»: ожидают + работают.
+                           // Без подписи пустой список объяснялся бы сырым
+                           // ключом «по фильтру «active»».
+                           active:'в работе'};
 function OPS_STATUS_RU(s) { return OPS_STATUS_LABELS[s] || s; }
 let OPS_PROJECT_ID = null;
 function openOps(projectId, projectName) {

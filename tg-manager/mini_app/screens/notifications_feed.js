@@ -77,6 +77,10 @@ async function nfReadAll() {
     const r = await api('/api/miniapp/notifications/read',
       { method: 'POST', body: JSON.stringify({ all: true }) });
     setNotifBadge(r.unread || 0);
+    // И значок вкладки: он берёт число отдельной ручкой раз в минуту, поэтому
+    // без этой строки «1» на «Итогах» висел ещё до минуты ПОСЛЕ того, как всё
+    // прочитано. Владелец читает это как «значки не пропадают».
+    if (typeof refreshTabBadges === 'function') refreshTabBadges(true);
     toast('✅ Всё прочитано');
     loadNotificationsFeed();
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не получилось')); }
@@ -90,6 +94,7 @@ async function nfRead(id) {
       { method: 'POST', body: JSON.stringify({ ids: [id] }) });
     row.unread = false;
     setNotifBadge(r.unread || 0);
+    if (typeof refreshTabBadges === 'function') refreshTabBadges(true);
     _nfRender(r.unread || 0);
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не получилось')); }
 }
