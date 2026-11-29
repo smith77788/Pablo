@@ -89,6 +89,14 @@ async function openInbox(waiting) {
       '<div class="seg-opt' + (_ibWaiting ? '' : ' on') + '" role="button" tabindex="0" onclick="openInbox(false)">Все · ' + num(d.total || 0) + '</div>' +
       '<div class="seg-opt' + (_ibWaiting ? ' on' : '') + '" role="button" tabindex="0" onclick="openInbox(true)">⏳ Ждут ответа · ' + num(d.waiting || 0) + '</div>' +
       '</div>';
+    // «Прочитать все» — одной кнопкой снять счётчик непрочитанного со всех
+    // разговоров, как в Хранилище (vaultReadAll). Раньше каждый приходилось
+    // открывать по одному. Ручка та же, что при открытии разговора.
+    const _ibUnread = _ibRows.filter(function (t) { return Number(t.unread) > 0; });
+    if (_ibUnread.length > 1) {
+      out += '<div style="margin:0 16px 8px"><button class="btn btn-s" style="width:100%" onclick="inboxReadAll()">' +
+        '👁 Прочитать все · ' + num(_ibUnread.length) + '</button></div>';
+    }
     if (_ibRows.length > 5) {
       out += '<div style="margin:0 16px 8px"><input id="ibSearch" class="inp" type="search" ' +
         'placeholder="🔍 Имя, ник или текст" value="' + esc(_ibQuery) + '" oninput="inboxFilter(this.value)" style="width:100%"></div>';
@@ -130,6 +138,22 @@ async function openInbox(waiting) {
   } catch (e) {
     body.innerHTML = errHtml(errRu(e), 'openInbox()');
   }
+}
+
+// «Прочитать все» — снять счётчик непрочитанного со всех разговоров разом,
+// как vaultReadAll в Хранилище. Ручка та же, что при открытии разговора
+// (POST …/read), поэтому обратимо на стороне Telegram как обычное чтение.
+async function inboxReadAll() {
+  const ids = (_ibRows || []).filter(function (t) { return Number(t.unread) > 0; })
+    .map(function (t) { return t.peer_user_id; });
+  if (!ids.length) return;
+  let ok = 0, bad = 0;
+  for (const pid of ids) {
+    try { await api('/api/miniapp/inbox/' + pid + '/read', {method: 'POST'}); ok++; }
+    catch (e) { bad++; }
+  }
+  toast(bad ? '👁 Прочитано: ' + ok + ', не получилось: ' + bad : '👁 Прочитано: ' + ok);
+  try { await openInbox(_ibWaiting); } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось обновить список')); }
 }
 
 async function openInboxThread(i) {
