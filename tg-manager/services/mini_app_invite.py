@@ -241,7 +241,10 @@ def setup_routes(app: web.Application, pool) -> None:
             # десятки секунд). На цикле событий это замораживало ВЕСЬ процесс:
             # бот, мини-апп и исполнитель операций всех клиентов. В поток.
             text = await asyncio.to_thread(extract_text, filename, data)
-        except Exception:
+        except Exception as exc:
+            from services.document_reader import Unsupported
+            if isinstance(exc, Unsupported):
+                return _err("Файл не прочитан: " + str(exc), 400)
             return _err("Не удалось прочитать файл (формат не поддержан или повреждён)", 400)
         from services.mass_inviter_engine import split_invite_targets
         user_refs, phones = await asyncio.to_thread(split_invite_targets, text)

@@ -595,7 +595,7 @@ async def cb_src_manual(callback: CallbackQuery, state: FSMContext) -> None:
         callback,
         "✏️ Введите @username или user_id через запятую или с новой строки:\n\n"
         "<code>@user1, @user2\n123456789\n@user3</code>\n\n"
-        "📎 Или пришлите <b>файлом</b>: .txt, .csv, .xlsx или база .db (SQLite). "
+        "📎 Или пришлите <b>файлом</b>: Excel, CSV, текст, Word, PDF, JSON, база .db или архив .zip. "
         "Ограничение на объём снято — приму хоть десятки тысяч.",
         _cancel_kb(),
     )
@@ -609,7 +609,7 @@ async def msg_inviter_manual(
     refs = parse_user_refs(message.text or "")
     if not refs:
         await message.answer("⚠️ Не удалось распознать пользователей. Введите @username "
-                             "или числовые ID — либо пришлите файл .txt/.csv/.xlsx/.db.", reply_markup=cancel_kb())
+                             "или числовые ID — либо пришлите файл (Excel, CSV, текст, Word, PDF, .db, .zip).", reply_markup=cancel_kb())
         return
     await _accept_refs(message, state, pool, refs, phones=False)
 
@@ -637,7 +637,7 @@ async def cb_src_phones(callback: CallbackQuery, state: FSMContext) -> None:
         callback,
         "📱 Введите номера телефонов через запятую или с новой строки:\n\n"
         "<code>+79991234567\n+7 999 123 45 67\n89991234567</code>\n\n"
-        "📎 Или пришлите <b>файлом</b>: .txt, .csv, .xlsx или база .db (SQLite). "
+        "📎 Или пришлите <b>файлом</b>: Excel, CSV, текст, Word, PDF, JSON, база .db или архив .zip. "
         "Ограничение на объём снято.",
         _cancel_kb(),
     )
@@ -651,7 +651,7 @@ async def msg_inviter_phones(
     phones = parse_phones(message.text or "")
     if not phones:
         await message.answer("⚠️ Не удалось распознать номера. Формат +79991234567 — "
-                             "либо пришлите файл .txt/.csv/.xlsx/.db.",
+                             "либо пришлите файл (Excel, CSV, текст, Word, PDF, .db, .zip).",
                              reply_markup=_cancel_kb())
         return
     await _accept_refs(message, state, pool, phones, phones=True)

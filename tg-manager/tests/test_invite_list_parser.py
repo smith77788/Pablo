@@ -22,7 +22,9 @@ def test_txt_phones():
     data = b"+79991234567\n8 999 111 22 33\n+1 202 555 0143"
     phones = ilp.parse_invite_file("nums.txt", data, mode="phones")
     assert "+79991234567" in phones
-    assert "+89991112233" in phones
+    # «8 999 …» — российский номер через восьмёрку: в инвайт он уходит
+    # как +7…, а не «+8999…» (такой страны нет, номер не находился никогда).
+    assert "+79991112233" in phones and "+89991112233" not in phones
     assert len(phones) == 3
 
 
