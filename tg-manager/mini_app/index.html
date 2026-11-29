@@ -27000,21 +27000,38 @@ async function openStarsExp(expId) {
     txt('sxTitle','⭐ '+(e.name||'Тест цены'));
     _SX_CUR = e;
     const pct = x => (x*100).toFixed(1).replace('.',',')+'%';
-    const arm = (price, imp, conv, rev, cr, isWin) => `
+    // Счёт идёт по ЛЮДЯМ, когда журнал событий есть: человек, зашедший за
+    // покупкой пять раз, давал ветке пять «испытаний», и порог брался быстрее
+    // правды. Для тестов старше журнала сервер отдаёт basis='views' — тогда
+    // показываем прежние счётчики показов и говорим об этом прямо.
+    const byPeople = (v.basis||'views') === 'people';
+    const arm = (letter, price, isWin) => {
+      const base = byPeople ? (v['people_'+letter]||0) : (e['impressions_'+letter]||0);
+      const hit  = byPeople ? (v['buyers_'+letter]||0) : (e['conversions_'+letter]||0);
+      const rev  = byPeople ? (v['stars_'+letter]||0) : (e['revenue_'+letter]||0);
+      const cr   = v['cr_'+letter]||0;
+      const seen = byPeople
+        ? `Увидели ${num(base)} ${plural(base,'человек','человека','человек')} · купили ${num(hit)} · покупают ${pct(cr)}`
+        : `Показана ${num(base)} ${plural(base,'раз','раза','раз')} · купили ${num(hit)} · покупают ${pct(cr)}`;
+      return `
       <div class="li"><div class="li-body">
         <div class="li-name">${isWin?'🏆 ':''}Цена ⭐${num(price)}</div>
-        <div class="li-sub wrap">Показана ${num(imp)} ${plural(imp,'раз','раза','раз')} · купили ${num(conv)} · покупают ${pct(cr)}</div>
+        <div class="li-sub wrap">${seen}</div>
         <div class="li-sub wrap">Принесла ⭐${num(rev)}</div>
       </div></div>`;
+    };
     let h = `<div style="padding:12px 16px">
       <div class="li"><div class="li-body">
         <div class="li-name">${STARS_STATUS[e.status]||esc(e.status||'')}</div>
         <div class="li-sub wrap">Что продаём: ${esc(STARS_CTYPE_RU[e.content_type]||e.content_type||'—')} · создан ${ago(e.created_at)}</div>
       </div></div>
       <div class="sec">Варианты цены</div><div class="lst">
-      ${arm(e.price_a, e.impressions_a||0, e.conversions_a||0, e.revenue_a||0, v.cr_a||0, (e.winner||'')==='a')}
-      ${arm(e.price_b, e.impressions_b||0, e.conversions_b||0, e.revenue_b||0, v.cr_b||0, (e.winner||'')==='b')}
+      ${arm('a', e.price_a, (e.winner||'')==='a')}
+      ${arm('b', e.price_b, (e.winner||'')==='b')}
       </div>
+      <div class="li-sub wrap" style="padding:2px 4px 0">${byPeople
+        ? 'Считаем по людям: повторные заходы одного человека — один голос.'
+        : 'Этот тест старше журнала по людям, поэтому счёт идёт по показам: один человек мог увидеть цену несколько раз.'}</div>
       <div class="sec">Можно ли уже верить</div>`;
     if (e.winner) {
       h += `<div class="li" style="background:var(--bg-green-16);border-radius:10px"><div class="li-body">
@@ -27024,7 +27041,7 @@ async function openStarsExp(expId) {
     } else if (!v.enough_data) {
       h += `<div class="li" style="background:var(--bg2);border-radius:10px"><div class="li-body">
         <div class="li-name">⏳ Данных пока мало</div>
-        <div class="li-sub wrap">Вывод делается от ${num(v.min_impressions||100)} показов на каждую цену. Не хватает: ${num(v.need_a||0)} по первой и ${num(v.need_b||0)} по второй.</div>
+        <div class="li-sub wrap">Вывод делается от ${num(v.min_impressions||v.need_per_arm||100)} ${byPeople?'человек':'показов'} на каждую цену. Не хватает: ${num(v.need_a||0)} по первой и ${num(v.need_b||0)} по второй.</div>
       </div></div>`;
     } else if (v.confident) {
       h += `<div class="li tap" style="background:var(--bg-green-16);border-radius:10px" onclick="evaluateStarsExp(${expId})" role="button" tabindex="0"><div class="li-body">
@@ -27034,7 +27051,7 @@ async function openStarsExp(expId) {
     } else {
       h += `<div class="li" style="background:var(--bg2);border-radius:10px"><div class="li-body">
         <div class="li-name">🤝 Цены идут вровень</div>
-        <div class="li-sub wrap">Показов хватает, но разница укладывается в случайность (вероятность совпадения ${(v.p_value*100).toFixed(1).replace('.',',')}%). Пусть тест поработает ещё.</div>
+        <div class="li-sub wrap">${byPeople?'Людей':'Показов'} хватает, но разница укладывается в случайность (вероятность совпадения ${(v.p_value*100).toFixed(1).replace('.',',')}%). Пусть тест поработает ещё.</div>
       </div></div>`;
     }
     if (recs.length) {
