@@ -8639,6 +8639,14 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div class="field">
       <label>Текст ответа</label>
       <textarea id="arText" rows="4" maxlength="4096" placeholder="Сообщение которое отправит бот…"></textarea>
+      <div class="field-note">Подстановки — бот заменит на данные получателя при ответе:</div>
+      <div class="preset-row" style="margin-top:4px">
+        <span class="chip" role="button" tabindex="0" onclick="arInsertToken('FIRST_NAME')">Имя</span>
+        <span class="chip" role="button" tabindex="0" onclick="arInsertToken('USERNAME')">Ник</span>
+        <span class="chip" role="button" tabindex="0" onclick="arInsertToken('BOT_NAME')">Бот</span>
+        <span class="chip" role="button" tabindex="0" onclick="arInsertToken('DATE')">Дата</span>
+        <span class="chip" role="button" tabindex="0" onclick="arInsertToken('TIME')">Время</span>
+      </div>
     </div>
     <div class="field">
       <label>Кнопки под ответом (необязательно)</label>
@@ -13396,6 +13404,21 @@ function editAr(id) {
   put('arFromHour', r.active_from_hour); put('arToHour', r.active_to_hour);
   toggleArKw();
 }
+// Вставка подстановки {{TOKEN}} в текст авто-ответа по позиции курсора.
+// Сервер (auto_responder._render_text) заменит её на имя/ник/бота/дату/время
+// получателя при ответе; раньше про эти подстановки в UI не было ни слова.
+function arInsertToken(tok) {
+  const el = document.getElementById('arText');
+  if (!el) return;
+  const t = '{{' + tok + '}}';
+  const s = (el.selectionStart != null) ? el.selectionStart : el.value.length;
+  const e = (el.selectionEnd != null) ? el.selectionEnd : el.value.length;
+  el.value = el.value.slice(0, s) + t + el.value.slice(e);
+  const pos = s + t.length;
+  el.focus();
+  try { el.setSelectionRange(pos, pos); } catch (_) {}
+}
+
 function openArModal() {
   AR_SAVE_BOT = CUR_BOT?.id;
   openArModal.editId = null;
