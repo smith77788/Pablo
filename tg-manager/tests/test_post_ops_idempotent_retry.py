@@ -181,7 +181,7 @@ class _AccPool(_FakePool):
 
 @pytest.fixture
 def _accounts(monkeypatch):
-    async def _select(pool, owner_id, include_ids=None, min_trust_score=0.0):
+    async def _select(pool, owner_id, include_ids=None, min_trust_score=0.0, **_kw):
         return [{"id": 11, "session_str": "s1", "first_name": "A", "phone": "+1"},
                 {"id": 12, "session_str": "s2", "first_name": "B", "phone": "+2"}]
 

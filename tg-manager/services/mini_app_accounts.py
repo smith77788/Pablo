@@ -452,6 +452,19 @@ def setup_routes(app: web.Application, pool) -> None:
                 verdict = await _verdict.for_account(pool, uid, dict(acc))
             except Exception as _e:
                 log.debug("account_detail verdict owner=%s acc=%s: %s", uid, acc_id, _e)
+        # Допуск: что этому аккаунту можно в его состоянии. Ограниченный
+        # аккаунт (спам-блок, карантин, прогрев, заморозка) не выбывает из
+        # всех операций: безопасные — просмотр, реакции, вступление, выход —
+        # он выполняет, и карточка говорит это прямо, а не только «ограничен».
+        clearance = None
+        try:
+            from services import account_clearance as _clear
+
+            _conds = (await _clear.conditions_for_accounts(pool, [dict(acc)])).get(int(acc_id))
+            if _conds:
+                clearance = _clear.describe(_conds)
+        except Exception as _e:
+            log.debug("account_detail clearance acc=%s: %s", acc_id, _e)
         # Прокси/IP аккаунта — ЧЕРЕЗ ЧТО он выходит в сеть. Пользователь должен
         # видеть свой реальный IP и уникален ли он. Транспорт (account_manager):
         # свой прокси (уник. IP 1:1) → свой IPv6 → CF-relay (ОБЩИЙ IP) → прямое.
@@ -543,6 +556,7 @@ def setup_routes(app: web.Application, pool) -> None:
             "recent_ops": recent_ops,
             "health": health,
             "verdict": verdict,
+            "clearance": clearance,
             "transport": transport,
             "security": security,
         })

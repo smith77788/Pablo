@@ -187,6 +187,7 @@ async def select_all_active(
     respect_daily_budget: bool = False,
     respect_quarantine: bool = True,
     geo_country: str | None = None,
+    op_class: str | None = None,
 ) -> list[asyncpg.Record]:
     """Вернуть все активные аккаунты (аналог _get_active_accounts, но с опцией фильтра cooldown).
 
@@ -199,7 +200,15 @@ async def select_all_active(
     respect_quarantine: исключить аккаунты под карантином риск-пульса. False —
         только для ЗАГРУЗКИ (наполнения пула сессий), где отбор делается при
         раздаче, а не здесь; для действия всегда True.
+    op_class: класс операции по риску (`account_clearance.OP_*`). Не задан —
+        берётся из `action_type`; не размечен и он — прежнее поведение.
+        Размеченный класс пускает в работу ограниченные аккаунты там, где их
+        состояние это позволяет: спам-блок — в просмотры, реакции, вступление
+        и выход; карантин — в тихие действия; прогрев закрыт для рискованных.
     """
+    from services import account_clearance as _clear
+
+    _cls = op_class if op_class is not None else _clear.op_class_for(action_type)
     conditions = ["a.owner_id=$1", "a.is_active=TRUE", "a.session_str IS NOT NULL",
                   # Мёртвые по статусу не годятся для действия. Раньше bulk-
                   # исполнители несли этот фильтр каждый у себя; после переноса
@@ -209,8 +218,14 @@ async def select_all_active(
                   # (`account_status.DEAD_STATUSES`), иначе он разъезжается с
                   # риск-пульсом и экраном флота: так `spamblock` однажды уже
                   # считался «здоровым» на щитке.
+                  #
+                  # Под размеченный класс операции набор сужается допуском
+                  # (`account_clearance`): спам-блок годится для просмотров и
+                  # реакций, но не для ЛС. Потерянные и отозванные не берёт
+                  # ни один класс.
                   "COALESCE(a.acc_status, 'active') NOT IN ("
-                  + _acc_status.sql_dead_list() + ")"]
+                  + (_clear.sql_excluded_statuses(_cls) if _cls is not None
+                     else _acc_status.sql_dead_list()) + ")"]
     params: list = [owner_id]
 
     if respect_cooldown:
@@ -307,7 +322,9 @@ async def select_all_active(
     # там, где их собственный фильтр пропускал флот целиком).
     #
     # Fail-open, как и сам пульс: ошибка проверки никого не держит.
-    if respect_quarantine and rows:
+    # Тихие операции (просмотр, реакция, вступление, выход) карантин не
+    # держит: они и есть то «отлёживание», которое аккаунту нужно.
+    if respect_quarantine and rows and not _clear.quarantine_allows(_cls):
         try:
             from services import infra_memory as _infra_mem
 
@@ -329,6 +346,15 @@ async def select_all_active(
                     )
         except Exception:
             log.debug("select_all_active: quarantine filter failed", exc_info=True)
+
+    # Сообщения в группах: аккаунт со спам-блоком годится, пока Telegram не
+    # закрыл ему ещё и публичные группы — такой признак держит допуск.
+    if _cls == _clear.OP_GROUP_MESSAGE and rows:
+        _sb = [int(r["id"]) for r in rows if str(r["acc_status"] or "") == "spamblock"]
+        if _sb:
+            _glim = await _clear.groups_limited_accounts(pool, _sb)
+            if _glim:
+                rows = [r for r in rows if int(r["id"]) not in _glim]
 
     if respect_daily_budget and rows:
         try:

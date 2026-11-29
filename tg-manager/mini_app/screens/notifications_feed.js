@@ -125,16 +125,18 @@ function _nfRender(unread) {
   // строк «2 часа назад / вчера / 12 ноября» сливаются в одну стену.
   let _day = '';
   txt('nfList', NF_ROWS.map(it => {
-    const when = it.created_at ? ago(it.created_at) : '';
+    // Живая строка — состояние, а не событие: «2 минуты назад» под идущим
+    // процентом владелец читает как «операция встала».
+    const when = it.live ? 'идёт сейчас' : (it.created_at ? ago(it.created_at) : '');
     const day = nfDayLabel(it.created_at);
-    const sep = day && day !== _day ? `<div class="nav-cat">${esc(day)}</div>` : '';
+    const sep = (!it.live && day && day !== _day) ? `<div class="nav-cat">${esc(day)}</div>` : '';
     _day = day || _day;
     return sep + `<div class="li" style="display:block;padding:11px 14px${it.unread ? ';background:var(--bg3)' : ''}" ` +
       `onclick="nfRead(${it.id})">
       <div style="display:flex;align-items:center;gap:10px">
         <div class="ava">${esc(it.icon)}</div>
         <div class="li-body">
-          <div class="li-name">${it.unread ? '<span style="color:var(--accent)">● </span>' : ''}${esc(it.title)}</div>
+          <div class="li-name">${it.live ? '<span class="nf-live">●</span> ' : (it.unread ? '<span style="color:var(--accent)">● </span>' : '')}${esc(it.title)}</div>
           <div class="li-sub">${esc(it.kind)} · ${esc(when)}</div>
         </div>
       </div>

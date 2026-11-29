@@ -79,7 +79,13 @@ async function ownerTelegramAction(index, action) {
   if (status) status.textContent = 'Выполняем действие в Telegram…';
   try {
     const body = action === 'trust' ? {hash:session.hash, trust} : {hash:session.hash};
-    const result = await api('/api/miniapp/owner/telegram/session/'+action, {method:'POST', body:JSON.stringify(body)});
+    // Путь пишем целиком, а не склейкой: ручку, собранную из куска строки,
+    // не видит проверка «у каждой ручки есть дверь» — она читала этот экран
+    // как «бэкенд приехал, нажать нечем».
+    const url = action === 'trust'
+      ? '/api/miniapp/owner/telegram/session/trust'
+      : '/api/miniapp/owner/telegram/session/close';
+    const result = await api(url, {method:'POST', body:JSON.stringify(body)});
     if (result && result.ok === false) throw new Error(result.error || 'Telegram не выполнил действие');
     toast(action === 'close' ? 'Сеанс Telegram завершён' : 'Доверие устройству обновлено');
     await loadOwnerTelegramGuard();

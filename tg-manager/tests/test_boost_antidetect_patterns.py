@@ -74,7 +74,7 @@ def test_reactions_spread_across_accounts_not_all_same():
          patch.object(op_worker, "_claim_available_accounts",
                       AsyncMock(side_effect=lambda op_id, accs, owner: accs)), \
          patch.object(op_worker, "_filter_quarantined_accounts",
-                      AsyncMock(side_effect=lambda pool, op_id, accs: (accs, 0))), \
+                      AsyncMock(side_effect=lambda pool, op_id, accs, **kw: (accs, 0))), \
          patch.object(op_worker, "completed_targets", AsyncMock(return_value=set())), \
          patch.object(op_worker, "_is_cancelled", AsyncMock(return_value=False)), \
          patch.object(op_worker, "_record_boost_flood", AsyncMock()), \
@@ -100,7 +100,7 @@ def test_reactions_explicit_emoji_respected():
          patch.object(op_worker, "_claim_available_accounts",
                       AsyncMock(side_effect=lambda op_id, accs, owner: accs)), \
          patch.object(op_worker, "_filter_quarantined_accounts",
-                      AsyncMock(side_effect=lambda pool, op_id, accs: (accs, 0))), \
+                      AsyncMock(side_effect=lambda pool, op_id, accs, **kw: (accs, 0))), \
          patch.object(op_worker, "completed_targets", AsyncMock(return_value=set())), \
          patch.object(op_worker, "_is_cancelled", AsyncMock(return_value=False)), \
          patch.object(op_worker, "_record_boost_flood", AsyncMock()), \

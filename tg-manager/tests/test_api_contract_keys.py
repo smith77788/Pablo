@@ -87,7 +87,14 @@ def _handler_keys(api_src: str, fn: str):
                 depth -= 1
             elif depth == 1 and km.group(1):
                 keys.add(km.group(1))
-    dynamic = bool(re.search(r"dict\(r\)|dict\(row\)|\*\*|for r in rows", body))
+    # «Ответ собран не здесь» — тоже динамический (29.11.2026). Хендлер
+    # `_json_resp(await guard.inspect_owner(...))` отдаёт словарь, собранный в
+    # другом модуле: разбор тела видит только ключи ветки ошибки и объявлял
+    # рабочий экран читающим то, чего бэкенд «не отдаёт». Пробник ниже держит
+    # это свойство: мерка, которая смотрит сквозь вызов, не умеет, а врать
+    # про чужой словарь не должна.
+    forwarded = bool(re.search(r"_json_resp\(\s*(?!\{)", body))
+    dynamic = bool(re.search(r"dict\(r\)|dict\(row\)|\*\*|for r in rows", body)) or forwarded
     return keys, dynamic
 
 
@@ -141,3 +148,30 @@ def test_frontend_reads_only_keys_backend_returns():
         "фронт читает ключи, которых нет в ответе (молчаливо нулевые плитки/пустые "
         "виджеты):\n  " + "\n  ".join(problems)
     )
+
+
+def test_a_forwarded_response_is_not_read_as_a_closed_shape():
+    """Пробник на заведомо больном примере.
+
+    Хендлер, который отдаёт словарь из другого модуля, не раскрывает свои
+    ключи разбору тела. Если считать такой ответ закрытой формой, проверка
+    объявит ошибкой любое чтение его полей — именно это и произошло с
+    `/api/miniapp/owner/telegram`.
+    """
+    src = (
+        "    async def probe_forward(request):\n"
+        "        if not uid:\n"
+        "            return _json_resp({'error': 'x', 'code': 1}, status=401)\n"
+        "        return _json_resp(await guard.inspect_owner(pool, uid))\n"
+        "    app.router.add_get('/api/miniapp/probe/forward', probe_forward)\n"
+    )
+    keys, dynamic = _handler_keys(src, "probe_forward")
+    assert dynamic is True, (keys, dynamic)
+
+    closed = (
+        "    async def probe_closed(request):\n"
+        "        return _json_resp({'items': [], 'total': 0})\n"
+        "    app.router.add_get('/api/miniapp/probe/closed', probe_closed)\n"
+    )
+    keys, dynamic = _handler_keys(closed, "probe_closed")
+    assert dynamic is False and keys == {"items", "total"}, (keys, dynamic)

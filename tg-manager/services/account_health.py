@@ -509,7 +509,7 @@ async def _run_spambot_check_cycle(pool: asyncpg.Pool) -> None:
     # Важно: JOIN user_proxies для получения proxy_url — иначе проверка идёт
     # без прокси и вызывает AUTH_KEY collision.
     accounts = await pool.fetch(
-        """SELECT a.id, a.session_str, a.phone, a.first_name, a.username,
+        """SELECT a.id, a.owner_id, a.session_str, a.phone, a.first_name, a.username,
                   a.device_model, a.system_version, a.app_version,
                   a.proxy_id, p.proxy_url, p.geo_country
            FROM tg_accounts a
@@ -616,6 +616,17 @@ async def _spambot_check_one(pool: asyncpg.Pool, acc, check_account_status_full)
                 acc["id"],
             )
             log.warning("account_health: spamblock detected acc=%d", acc["id"])
+            if result.get("public_groups_limited"):
+                try:
+                    from services import account_clearance as _clear
+
+                    _owner = dict(acc).get("owner_id")
+                    if _owner:
+                        await _clear.record_groups_limited(
+                            pool, int(_owner), int(acc["id"]), source="spambot")
+                except Exception:
+                    log_exc_swallow(log, "account_health: признак закрытых групп acc=%d",
+                                    acc["id"])
         elif status in ("banned", "deactivated", "session_expired") and auth_error:
             # Деактивируем только при явном auth_error от Telegram
             await pool.execute(
