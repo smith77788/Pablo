@@ -186,3 +186,18 @@
 .badge-src-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;font-size:var(--ui-fs-sm)}
 .badge-src-hint{font-size:var(--ui-fs-xs);color:var(--ui-muted);line-height:1.4}
 .badge-src-btn{flex:0 0 auto;align-self:center;white-space:nowrap}
+
+/* Живое уведомление: строка, которая обновляется на месте, пока дело идёт
+   (прогресс операции, schema_v388). Пульс отличает её от прочитанной
+   истории — без него «Операция #929 — 40%» выглядит как событие в прошлом. */
+.nf-live {
+  color: var(--accent);
+  animation: nf-pulse 1.6s ease-in-out infinite;
+}
+@keyframes nf-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nf-live { animation: none; }
+}

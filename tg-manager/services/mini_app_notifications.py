@@ -127,7 +127,8 @@ def setup_routes(app: web.Application, pool) -> None:
             # +1 строка сверх страницы — честный признак «есть ещё» без второго
             # COUNT по всей ленте.
             rows = await pool.fetch(
-                f"SELECT id, pref, text, created_at, read_at, link FROM notification_feed "
+                f"SELECT id, pref, text, created_at, read_at, link, live_key "
+                f"FROM notification_feed "
                 f"WHERE {cond} ORDER BY created_at DESC, id DESC "
                 f"LIMIT ${len(args) + 1} OFFSET ${len(args) + 2}",
                 *args, limit + 1, offset)
@@ -153,6 +154,12 @@ def setup_routes(app: web.Application, pool) -> None:
                 # Куда ведёт уведомление: «Операция #412 завершена» открывает
                 # саму операцию, а не оставляет владельца искать её руками.
                 "link": safe_link(r["link"]),
+                # Живая строка (schema_v388) — дело, которое идёт ПРЯМО
+                # СЕЙЧАС: прогресс операции. Она обновляется на месте, и
+                # экран обязан показать её как состояние, а не как событие в
+                # прошлом: «2 минуты назад» под живым процентом читается как
+                # «операция встала».
+                "live": bool(r["live_key"]),
             })
         return _json_resp({
             "items": items,
