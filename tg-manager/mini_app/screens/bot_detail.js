@@ -503,6 +503,7 @@ async function openBotStats(botId, botName) {
   try {
     const d = await api('/api/miniapp/bot/'+botId+'/stats');
     BSTATS_SUBS = d.aud_total||0;
+    window._bstatsLast = d;  // для «Скопировать сводку» — те же числа, что на экране
     // Четырнадцать чисел, из которых не нажималось ни одно: «Воронок 3» — а
     // каких, «Рассылок 12» — а чем кончились. Каждое число ведёт туда, где
     // стоит то, что оно посчитало.
@@ -546,11 +547,37 @@ async function openBotStats(botId, botName) {
       + dRow('Новых диалогов за 24ч', num(d.relay_today), 'bstatsGo("relay")')
       + dRow('Завершили воронку', num(d.funnel_completed)+' ('+compl+'%)', 'bstatsGo("funnels")')
       + dRow('Покинули воронку', num(d.funnel_dropped||0), 'bstatsGo("funnels")')
-      + dRow('Рост за 7 дней', '+'+num(d.aud_week), 'bstatsGo("subs")'));
+      + dRow('Рост за 7 дней', '+'+num(d.aud_week), 'bstatsGo("subs")')
+      + '<div style="margin-top:10px"><button class="btn btn-s" style="width:100%" onclick="botStatsCopy()">📋 Скопировать сводку</button></div>');
   } catch(e) {
     txt('bstatsChart', ''); txt('bstatsDetails', '');
     txt('bstatsGrid', `<div style="grid-column:1/-1">${errHtml(errRu(e), `openBotStats(${Number(botId)}, ${JSON.stringify(String(botName||''))})`)}</div>`);
   }
+}
+
+// Сводка статистики бота текстом — переслать или вставить в отчёт, не
+// переписывая цифры с экрана. Как «Скопировать сводку» в дашборде.
+function botStatsText(d, name) {
+  d = d || {};
+  const compl = d.funnel_total_subs ? Math.round(d.funnel_completed / d.funnel_total_subs * 100) : 0;
+  return [
+    '📊 Статистика бота' + (name ? ' ' + name : ''),
+    '',
+    '👥 Аудитория: ' + num(d.aud_total || 0),
+    '➕ Новых за 24ч: ' + num(d.aud_today || 0),
+    '📈 Рост за 7 дней: +' + num(d.aud_week || 0),
+    '📢 Рассылок: ' + num(d.broadcasts_total || 0) + ' · отправлено ' + num(d.broadcasts_sent || 0),
+    '💬 Диалогов: ' + num(d.relay_sessions || 0) + ' · входящих ' + num(d.msg_in || 0) + ' · исходящих ' + num(d.msg_out || 0),
+    '🔄 Воронок: ' + num(d.active_funnels || 0) + ' · в них ' + num(d.funnel_users || 0) +
+      ' · завершили ' + num(d.funnel_completed || 0) + ' (' + compl + '%)',
+    '🤖 Авто-ответов: ' + num(d.active_replies || 0),
+  ].join('\n');
+}
+
+function botStatsCopy() {
+  const d = window._bstatsLast;
+  if (!d) { toast('⚠️ Статистика ещё не загружена'); return; }
+  copyToClipboard(botStatsText(d, BSTATS_BOT_NAME), '📋 Сводка статистики скопирована');
 }
 
 // Применить рекомендацию по переоптимизации бота (имя/краткое описание) в один клик
