@@ -2390,7 +2390,13 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <option value="active_7d">Активным за 7 дней</option>
       <option value="active_30d">Активным за 30 дней</option>
     </select></div>
-    <div class="field"><label>Дата и время</label><input type="datetime-local" id="bs-datetime" class="inp"></div>
+    <div class="field"><label>Дата и время</label><input type="datetime-local" id="bs-datetime" class="inp">
+      <div class="preset-row" style="margin-top:6px">
+        <span class="chip" role="button" tabindex="0" onclick="dtQuick('bs-datetime','h1')">Через час</span>
+        <span class="chip" role="button" tabindex="0" onclick="dtQuick('bs-datetime','eve')">Сегодня 19:00</span>
+        <span class="chip" role="button" tabindex="0" onclick="dtQuick('bs-datetime','tom')">Завтра 10:00</span>
+        <span class="chip" role="button" tabindex="0" onclick="dtQuick('bs-datetime','week')">Через неделю</span>
+      </div></div>
     <div class="field"><label>Повтор</label><select id="bs-repeat" class="sel">
       <option value="once">Однократно</option>
       <option value="daily">Ежедневно</option>
@@ -19391,6 +19397,23 @@ function openBcScheduleModal() {
   // смещения (для UTC+3 — на 3 часа в прошлое).
   document.getElementById('bs-datetime').value = toLocalInput(now);
   document.getElementById('mo-bc-schedule').classList.add('show');
+}
+
+// Быстрые пресеты времени для любого <input datetime-local>: datetime-local на
+// телефоне набирать муторно, а планируют почти всегда «через час», «на вечер»,
+// «на завтра утром» или «через неделю». Кладёт в поля локальное время
+// устройства (вечер не уходит в прошлое). Общий помощник — чтобы разные формы
+// не плодили свои копии логики.
+function dtQuick(elId, kind) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  const d = new Date();
+  if (kind === 'h1') { d.setHours(d.getHours() + 1); d.setSeconds(0, 0); }
+  else if (kind === 'eve') { d.setHours(19, 0, 0, 0); if (d <= new Date()) d.setDate(d.getDate() + 1); }
+  else if (kind === 'tom') { d.setDate(d.getDate() + 1); d.setHours(10, 0, 0, 0); }
+  else if (kind === 'week') { d.setDate(d.getDate() + 7); d.setHours(10, 0, 0, 0); }
+  else return;
+  el.value = toLocalInput(d);
 }
 async function submitBcSchedule() {
   const errEl = document.getElementById('bs-err');
