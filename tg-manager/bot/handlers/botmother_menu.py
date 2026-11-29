@@ -827,7 +827,57 @@ async def _section_live(pool: asyncpg.Pool, uid: int, key: str) -> tuple[str, li
         return line, buttons
     if key == "messages":
         return await _messages_live(pool, uid)
+    if key == "audience":
+        return await _audience_live(pool, uid)
     return "", []
+
+
+async def _audience_live(pool: asyncpg.Pool, uid: int) -> tuple[str, list]:
+    """Раздел «Аудитория»: сколько людей собрано, идёт ли сбор, и следующий шаг.
+
+    Собранная база раньше лежала за «Парсер → История запусков», а от неё до
+    инвайта — ещё один выбор той же базы из списка. Теперь последний удачный
+    сбор — кнопка «📨 Пригласить собранных» прямо на экране раздела.
+    """
+    row = await pool.fetchrow(
+        """WITH last AS (
+               SELECT id, source_ref, total_saved FROM parser_runs
+               WHERE owner_id=$1 AND status='done' AND total_saved > 0
+               ORDER BY finished_at DESC NULLS LAST, id DESC LIMIT 1)
+           SELECT (SELECT COUNT(DISTINCT tg_user_id) FROM parsed_audiences
+                   WHERE owner_id=$1) AS people,
+                  (SELECT COUNT(*) FROM parser_runs WHERE owner_id=$1
+                   AND status IN ('pending','running')) AS running,
+                  (SELECT id FROM last) AS last_run_id,
+                  (SELECT source_ref FROM last) AS last_source,
+                  (SELECT total_saved FROM last) AS last_saved""",
+        uid,
+    )
+    people = int(row["people"] or 0) if row else 0
+    running = int(row["running"] or 0) if row else 0
+    buttons: list = []
+    if running:
+        buttons.append((f"🔄 Идёт сбор аудитории: {running}", ParserCb(action="runs")))
+    if not people and not running:
+        return (
+            "\n\n<i>Базы пока нет — соберите участников канала или группы, "
+            "и их можно будет пригласить или написать им.</i>",
+            [("👥 Собрать первую аудиторию", ParserCb(action="menu"))],
+        )
+    last_id = row["last_run_id"] if row else None
+    if last_id:
+        src = str(row["last_source"] or "").strip()
+        if src and not src.startswith("@") and not src.lstrip("-").isdigit():
+            src = "@" + src
+        if len(src) > 22:
+            src = src[:21] + "…"
+        saved = num_ru(int(row["last_saved"] or 0))
+        label = f"📨 Пригласить собранных из {src}: {saved}" if src else f"📨 Пригласить собранных: {saved}"
+        buttons.append((label, InviterCb(action="from_run", item=str(last_id))))
+    parts = [f"{num_ru(people)} {plural(people, 'человек', 'человека', 'человек')} в базе"]
+    if running:
+        parts.append(f"🔄 {running} {plural(running, 'сбор', 'сбора', 'сборов')} идёт")
+    return "\n\n<i>Сейчас: " + " · ".join(parts) + "</i>", buttons
 
 
 async def _messages_live(pool: asyncpg.Pool, uid: int) -> tuple[str, list]:
