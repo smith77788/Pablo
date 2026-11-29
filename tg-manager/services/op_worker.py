@@ -1537,6 +1537,7 @@ _DEAD_ACC_STATUSES = tuple(sorted(_acc_status.DEAD_STATUSES))
 
 async def _single_account_parked(
     pool: "asyncpg.Pool", acc_id: int, *, summary_key: bool = False,
+    op_class: str | None = None,
 ) -> dict | None:
     """Проверить, можно ли вообще брать этот аккаунт; иначе — готовый отказ.
 
@@ -1558,6 +1559,9 @@ async def _single_account_parked(
     понятной причиной: ждать нечего.
 
     `summary_key=True` — для прологов, которые отдают текст в `summary`.
+    `op_class` — класс операции по риску (`account_clearance`): спам-блок и
+    заморозка не останавливают то, что Telegram им разрешает (выйти из чатов,
+    прочитать диалоги, почистить контакты), а отказ называет причину словами.
     Fail-open: сбой чтения не отказывает в операции.
     """
     _st = ""
@@ -1578,8 +1582,17 @@ async def _single_account_parked(
         return None
 
     if _st in _DEAD_ACC_STATUSES:
-        _text = (f"Аккаунт в состоянии «{_st}» — операция остановлена, "
-                 f"чтобы не работать мёртвой сессией")
+        from services import account_clearance as _clear
+
+        _ok, _why = _clear.check(_clear.conditions_of(_st), op_class)
+        if _ok:
+            _st = ""
+    if _st in _DEAD_ACC_STATUSES:
+        _text = (f"Аккаунт в состоянии «{_acc_status.ru_label(_st)}» — операция "
+                 f"остановлена, чтобы не работать мёртвой сессией")
+        if op_class is not None and _st in _acc_status.RESTRICTED_STATUSES:
+            _text = (f"Аккаунт в состоянии «{_acc_status.ru_label(_st)}»: {_why}. "
+                     f"Операция остановлена, чтобы не нарваться на новое ограничение")
         return {"status": "failed", "ok": 0, "failed": 0,
                 ("summary" if summary_key else "reason"): _text,
                 "reason": _text}
@@ -2614,7 +2627,7 @@ def is_account_in_use(acc_id: int) -> bool:
 
 
 async def _claim_single_account(
-    pool: asyncpg.Pool, owner_id: int, params: dict
+    pool: asyncpg.Pool, owner_id: int, params: dict, *, op_class: str | None = None,
 ) -> "tuple[dict | None, dict | None]":
     """Достать аккаунт одиночной операции и АТОМАРНО захватить его под сессию.
 
@@ -2648,7 +2661,8 @@ async def _claim_single_account(
     # которым всё равно нельзя работать. Эти операции делают десятки записывающих
     # вызовов (выход из чатов, чистка ЛС и контактов), то есть внутрь окна паузы
     # уходил бы не один запрос, а серия.
-    _parked = await _single_account_parked(pool, int(acc["id"]), summary_key=True)
+    _parked = await _single_account_parked(
+        pool, int(acc["id"]), summary_key=True, op_class=op_class)
     if _parked:
         return None, _parked
     if not await try_claim_account(int(acc["id"])):
@@ -15013,7 +15027,7 @@ async def _exec_bulk_dm_adhoc(
                 "summary": f"🚫 Все {_opt_out_skipped} получателей в реестре «не писать» — отправлять некому"}
 
     rows = await resource_selector.select_all_active(
-        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0)
+        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="dm")
     active_accounts = [dict(r) for r in rows]
     if not active_accounts:
         return {"status": "failed", "reason": "Нет активных аккаунтов"}
@@ -15558,7 +15572,7 @@ async def _exec_bulk_post_to_channel(
         return {"status": "failed", "reason": "Неверный формат: укажите @PostBot и один код"}
 
     rows = await resource_selector.select_all_active(
-        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0)
+        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="channel_post")
     accounts = [dict(r) for r in rows]
     if not accounts:
         return {"status": "failed", "reason": "Аккаунты не найдены или неактивны"}
@@ -15816,7 +15830,7 @@ async def _exec_bulk_update_profile(
         return {"status": "failed", "reason": "Не указано field, value или account_ids"}
 
     rows = await resource_selector.select_all_active(
-        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0)
+        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="profile")
     accounts = [dict(r) for r in rows]
     if not accounts:
         return {"status": "failed", "reason": "Аккаунты не найдены или неактивны"}
@@ -19494,7 +19508,7 @@ async def _exec_boost_views(
         return {"status": "failed", "summary": "⚠️ Неполные параметры boost_views"}
 
     accounts = await resource_selector.select_all_active(
-        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0)
+        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="read")
     if not accounts:
         return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
 
@@ -19509,7 +19523,8 @@ async def _exec_boost_views(
 
     # Anti-detection (#7): отсеять аккаунты в карантине ПЕРЕД действием — действие
     # с флагнутого (флуд/ограничение) аккаунта = быстрый бан. Общий гейт, fail-open.
-    accounts, _ = await _filter_quarantined_accounts(pool, op_id, accounts)
+    accounts, _ = await _filter_quarantined_accounts(
+        pool, op_id, accounts, op_class="read")
     # Суточный лимит: просмотр — риск-действие; исчерпавшие бюджет не участвуют.
     accounts, _skip_fresh = await _filter_unwarmed_fresh_accounts(pool, op_id, accounts)
     accounts, _skip_budget = await _filter_over_budget_accounts(pool, op_id, accounts)
@@ -19626,7 +19641,7 @@ async def _exec_boost_reactions(
         return {"status": "failed", "summary": "⚠️ Неполные параметры boost_reactions"}
 
     accounts = await resource_selector.select_all_active(
-        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0)
+        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="react")
     if not accounts:
         return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
 
@@ -19641,7 +19656,8 @@ async def _exec_boost_reactions(
 
     # Anti-detection (#7): отсеять аккаунты в карантине ПЕРЕД действием — действие
     # с флагнутого (флуд/ограничение) аккаунта = быстрый бан. Общий гейт, fail-open.
-    accounts, _ = await _filter_quarantined_accounts(pool, op_id, accounts)
+    accounts, _ = await _filter_quarantined_accounts(
+        pool, op_id, accounts, op_class="react")
     # Суточный лимит: реакция — риск-действие; исчерпавшие бюджет не участвуют.
     accounts, _skip_fresh = await _filter_unwarmed_fresh_accounts(pool, op_id, accounts)
     accounts, _skip_budget = await _filter_over_budget_accounts(pool, op_id, accounts)
@@ -19749,7 +19765,7 @@ async def _exec_boost_stories(
         return {"status": "failed", "summary": "⚠️ Неполные параметры boost_stories"}
 
     accounts = await resource_selector.select_all_active(
-        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0)
+        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="read")
     if not accounts:
         return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
 
@@ -19763,7 +19779,8 @@ async def _exec_boost_stories(
                 "summary": "⏳ Все аккаунты заняты другими операциями — попробуйте позже"}
 
     # Anti-detection (#7): отсеять аккаунты в карантине ПЕРЕД действием, fail-open.
-    accounts, _ = await _filter_quarantined_accounts(pool, op_id, accounts)
+    accounts, _ = await _filter_quarantined_accounts(
+        pool, op_id, accounts, op_class="read")
 
     # Идемпотентность повтора. Повтор запускает исполнителя заново с
     # done_items=0 — после сетевого сбоя (_maybe_requeue), после сброса
@@ -19836,15 +19853,24 @@ async def _exec_boost_stories(
 
 
 async def _filter_quarantined_accounts(
-    pool: asyncpg.Pool, op_id: int, accounts: list
+    pool: asyncpg.Pool, op_id: int, accounts: list, *, op_class: str | None = None,
 ) -> tuple[list, int]:
     """Отсеять аккаунты под риск-пульсом (is_account_quarantined) ПЕРЕД действием.
+
+    `op_class` — класс операции по риску (`account_clearance`). Тихим
+    операциям (просмотр, реакция, вступление, выход) карантин не мешает: это
+    ровно то «отлёживание», которое аккаунту после ограничения и нужно, и они
+    не ведут к новым ограничениям. Для них фильтр ничего не отсеивает.
 
     Возвращает (оставшиеся_аккаунты, пропущено_шт). Fail-open: если ВСЕ в карантине —
     возвращаем исходный список (лучше рискнуть, чем обнулить операцию); ошибка проверки
     тоже не блокирует ядро. Общий гейт для boost/action-исполнителей по реальным
     аккаунтам — действие с флагнутого аккаунта = быстрый бан.
     """
+    from services import account_clearance as _clear
+
+    if _clear.quarantine_allows(op_class):
+        return accounts, 0
     try:
         # ОДИН запрос на весь список, а не по запросу на аккаунт: гейт стоит
         # перед каждой массовой операцией, и на флоте в 200 аккаунтов поштучная
@@ -20132,7 +20158,7 @@ async def _exec_boost_subscribers(
         return {"status": "failed", "summary": "⚠️ Неполные параметры boost_subscribers"}
 
     accounts = await resource_selector.select_all_active(
-        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0)
+        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="join")
     if not accounts:
         return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
 
@@ -20154,7 +20180,8 @@ async def _exec_boost_subscribers(
                 "summary": f"⚠️ Нет Premium-аккаунтов среди выбранных ({skipped_premium} пропущено)",
             }
         # Риск-пульс: вступление с флагнутого аккаунта = быстрый бан. Отсеиваем (fail-open).
-        accounts, skipped_quar = await _filter_quarantined_accounts(pool, op_id, accounts)
+        accounts, skipped_quar = await _filter_quarantined_accounts(
+        pool, op_id, accounts, op_class="join")
         if skipped_premium or skipped_quar:
             # total_items учитывало все выбранные аккаунты; часть отсеяна фильтрами
             # (Premium/риск-пульс) — подгоняем, иначе прогресс-бар не дойдёт до 100%.
@@ -20280,7 +20307,7 @@ async def _exec_boost_bot_starts(
         return {"status": "failed", "summary": "⚠️ Неполные параметры boost_bot_starts"}
 
     accounts = await resource_selector.select_all_active(
-        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0)
+        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="bot_start")
     if not accounts:
         return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
 
@@ -21447,7 +21474,7 @@ async def _exec_mass_invite(
     accounts = await resource_selector.select_all_active(
         pool, owner_id, include_ids=[int(_i) for _i in account_ids],
         min_trust_score=0.0, respect_cooldown=not _include_risky,
-        respect_quarantine=not _include_risky)
+        respect_quarantine=not _include_risky, op_class="invite")
     if not accounts:
         return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
 
@@ -24132,7 +24159,7 @@ async def _exec_bulk_set_profile(
     account_ids = [int(i) for i in (params.get("account_ids") or [])]
 
     accounts = await resource_selector.select_all_active(
-        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0)
+        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="profile")
     if not accounts:
         return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
     # Порядок прогона — порядок выбора на экране: по нему раздаются аватары из
@@ -24402,7 +24429,7 @@ async def _exec_mass_report(
     _force = bool(params.get("force"))
     accounts = await resource_selector.select_all_active(
         pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0,
-        respect_cooldown=not _force, respect_quarantine=not _force)
+        respect_cooldown=not _force, respect_quarantine=not _force, op_class="report")
     if not accounts:
         return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
 
@@ -24735,7 +24762,7 @@ async def _exec_ai_comment(
         return {"status": "failed", "summary": "⚠️ Контент заблокирован политикой платформы"}
 
     accounts = await resource_selector.select_all_active(
-        pool, owner_id, action_type="comment", respect_cooldown=True)
+        pool, owner_id, action_type="comment", respect_cooldown=True, op_class="group_message")
     if not accounts:
         return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
 
@@ -24869,7 +24896,8 @@ async def _exec_niche_scan(
     if not accounts:
         return {"status": "failed",
                 "summary": "⚠️ Нет свободного аккаунта для поиска — добавьте или разгрузите флот"}
-    accounts, _ = await _filter_quarantined_accounts(pool, op_id, accounts)
+    accounts, _ = await _filter_quarantined_accounts(
+        pool, op_id, accounts, op_class="read")
     if not accounts:
         return {"status": "requeue", "summary": "⏳ Аккаунты на карантине — повторим позже"}
     # Захват через _claim_available_accounts: он привязывает аккаунт к op_id,
@@ -24964,7 +24992,7 @@ async def _exec_niche_presence(
         return {"status": "failed", "summary": "⚠️ Контент заблокирован политикой платформы"}
 
     accounts = await resource_selector.select_all_active(
-        pool, owner_id, action_type="comment", respect_cooldown=True)
+        pool, owner_id, action_type="comment", respect_cooldown=True, op_class="group_message")
     if not accounts:
         return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
     accounts = await _claim_available_accounts(op_id, accounts, owner_id)
@@ -26581,7 +26609,8 @@ async def _exec_gift_scan(
     # выкинул бы аккаунты с NULL-доверием (см. _exec_ad_intel_scan).
     try:
         from services import resource_selector as _rsel
-        accounts = await _rsel.select_all_active(pool, owner_id, action_type="default")
+        accounts = await _rsel.select_all_active(pool, owner_id, action_type="default",
+                                              op_class="read")
     except Exception as exc:
         return {"status": "failed", "summary": f"⚠️ Ошибка получения аккаунтов: {exc}"}
 
@@ -26671,7 +26700,8 @@ async def _exec_report_peer(
     try:
         from services import resource_selector as _rsel
         accounts = (await _rsel.select_all_active(
-            pool, owner_id, action_type="default"))[:acc_count]
+            pool, owner_id, action_type="default",
+            op_class="report"))[:acc_count]
     except Exception as exc:
         return {"status": "failed", "summary": f"⚠️ Ошибка получения аккаунтов: {exc}"}
 
@@ -26893,7 +26923,7 @@ async def _exec_leave_all_chats(
     from services import account_cleaner as _ac
 
     opts = _cleaner_opts(params)
-    acc, err = await _claim_single_account(pool, owner_id, params)
+    acc, err = await _claim_single_account(pool, owner_id, params, op_class="leave")
     if err:
         return err
     account_id = int(acc["id"])
@@ -26955,7 +26985,7 @@ async def _exec_read_all_dialogs(
     """
     from services import account_manager
 
-    acc, err = await _claim_single_account(pool, owner_id, params)
+    acc, err = await _claim_single_account(pool, owner_id, params, op_class="read")
     if err:
         return err
     account_id = int(acc["id"])
@@ -27015,7 +27045,7 @@ async def _exec_delete_private_dialogs(
     from services import account_cleaner as _ac
 
     opts = _cleaner_opts(params)
-    acc, err = await _claim_single_account(pool, owner_id, params)
+    acc, err = await _claim_single_account(pool, owner_id, params, op_class="cleanup")
     if err:
         return err
     account_id = int(acc["id"])
@@ -27077,7 +27107,7 @@ async def _exec_delete_contacts(
 
     opts = _cleaner_opts(params)
 
-    acc, err = await _claim_single_account(pool, owner_id, params)
+    acc, err = await _claim_single_account(pool, owner_id, params, op_class="cleanup")
     if err:
         return err
     account_id = int(acc["id"])
