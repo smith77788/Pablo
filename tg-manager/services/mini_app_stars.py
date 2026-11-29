@@ -17,10 +17,13 @@
 брала то, чего не показал предпросмотр) и `_own_stars_exp` (эксперимент
 принадлежит владельцу).
 
-`MIN_IMPRESSIONS_FOR_WINNER` импортируется из `services.stars_optimizer` под
-тем же именем `_STARS_MIN_IMPRESSIONS`: порог показов, ниже которого
-победителя объявлять нельзя, считает оптимизатор, а не экран. Второго
-источника правды здесь не появляется — это держит
+Вывод по A/B-опыту цены здесь НЕ считается: его отдаёт одна дверь
+`stars_optimizer.experiment_verdict` (только чтение), и карточка опыта просто
+пересылает её ответ владельцу. Раньше вывод считали оба — движок своим кодом и
+этот обработчик своим, — и расходились молча: экран обещал вывод по своей
+планке показов, пока движок считал по своей. Порог
+`MIN_IMPRESSIONS_FOR_WINNER` поэтому остаётся в оптимизаторе и сюда не
+импортируется. Второго источника правды здесь не появляется — это держит
 `tests/test_stars_experiment_is_readable.py`.
 
 Поведение при переносе не менялось: тела обработчиков и строки регистрации
@@ -33,7 +36,6 @@ import re
 from aiohttp import web
 
 from services import operation_bus as _obus
-from services.stars_optimizer import MIN_IMPRESSIONS_FOR_WINNER as _STARS_MIN_IMPRESSIONS
 
 
 def setup_routes(app: web.Application, pool) -> None:
@@ -378,10 +380,11 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Тест не найден", 404)
         try:
             from services import stars_optimizer as _so
-            imp_a, imp_b = int(row["impressions_a"] or 0), int(row["impressions_b"] or 0)
-            conv_a, conv_b = int(row["conversions_a"] or 0), int(row["conversions_b"] or 0)
-            p_val = _so._chi_square_p(conv_a, imp_a, conv_b, imp_b)
-            enough = imp_a >= _STARS_MIN_IMPRESSIONS and imp_b >= _STARS_MIN_IMPRESSIONS
+            # Вывод берём ОДНОЙ дверью (`experiment_verdict`), а не считаем
+            # своим кодом: вывод считался здесь и в движке по отдельности, и
+            # экран мог говорить «показов хватает», пока движок считал иначе.
+            # Дверь только читает — закрывает опыт кнопка «подвести итог».
+            verdict = await _so.experiment_verdict(pool, row)
             exp = dict(row)
             for key in ("created_at", "completed_at"):
                 if exp.get(key):
@@ -393,16 +396,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 log.debug("stars recommendations failed exp=%s", exp_id)
             return _json_resp({
                 "experiment": exp,
-                "verdict": {
-                    "cr_a": (conv_a / imp_a) if imp_a else 0.0,
-                    "cr_b": (conv_b / imp_b) if imp_b else 0.0,
-                    "p_value": p_val,
-                    "enough_data": enough,
-                    "confident": bool(enough and p_val < 0.05),
-                    "min_impressions": _STARS_MIN_IMPRESSIONS,
-                    "need_a": max(0, _STARS_MIN_IMPRESSIONS - imp_a),
-                    "need_b": max(0, _STARS_MIN_IMPRESSIONS - imp_b),
-                },
+                # min_impressions оставлен прежним ключом: его читает уже
+                # выпущенный экран, а кэш мини-аппа в Telegram живёт долго.
+                "verdict": {**verdict,
+                            "min_impressions": verdict.get("need_per_arm")},
                 "recommendations": recs,
             })
         except Exception:

@@ -43,6 +43,38 @@ def _fn(name: str) -> str:
     raise AssertionError(name)
 
 
+def _code(body: str) -> str:
+    """Тело без докстринга и комментариев: проза — не код.
+
+    Мерка, которая ищет число в целом тексте функции, находит его в примере
+    внутри докстринга и объявляет находку на пустом месте.
+    """
+    out, in_doc = [], False
+    for ln in body.splitlines():
+        t = ln.strip()
+        if t.startswith("#"):
+            continue
+        q = t.count('"""')
+        if in_doc:
+            if q:
+                in_doc = False
+            continue
+        if q == 1:
+            in_doc = True
+            continue
+        if q >= 2:
+            continue
+        out.append(ln)
+    return "\n".join(out)
+
+
+def _opt_fn(name: str) -> str:
+    """Тело функции оптимизатора — по отступу, а не по следующему `async def`."""
+    i = OPT.index(f"async def {name}(")
+    m = re.search(r"\n(?=\S)", OPT[i:])
+    return OPT[i:i + m.start()] if m else OPT[i:]
+
+
 def _handler(name: str) -> str:
     i = API.index(f"async def {name}(request")
     j = API.index("\n    async def ", i + 10)
@@ -57,11 +89,26 @@ def test_routes_exist():
 
 
 def test_detail_returns_the_verdict_not_just_counters():
+    """В ответе карточки есть достоверность — откуда бы она ни считалась.
+
+    Прежняя версия искала поля и `_chi_square_p` В ТЕЛЕ обработчика. Когда
+    вывод переехал в одну дверь движка (`experiment_verdict`), обработчик стал
+    пересылать её ответ целиком (`{**verdict}`), полей в его тексте не
+    осталось — и мерка покраснела на правильном коде. Проверять надо поля
+    ОТВЕТА: где их считают, дело второе.
+    """
     h = _handler("stars_experiment_detail")
+    m = re.search(r"=\s*await\s+_so\.(\w+)\(", h)
+    assert m and m.group(1) == "experiment_verdict", (
+        "карточка берёт вывод не общей дверью движка")
+    assert "**verdict" in h, "ответ движка не пересылается целиком"
+    door = _opt_fn("experiment_verdict")
     for key in ("p_value", "enough_data", "confident", "need_a", "need_b",
-                "min_impressions"):
-        assert f'"{key}"' in h, f"в ответе нет поля {key} — верить проценту нельзя"
-    assert "_chi_square_p" in h, "достоверность не считается"
+                "need_per_arm"):
+        assert f'"{key}"' in door, f"в ответе нет поля {key} — верить проценту нельзя"
+    assert "_chi_square_p" in door, "достоверность не считается"
+    assert '"min_impressions"' in h, (
+        "выпущенный экран читает min_impressions — ключ нельзя убирать молча")
 
 
 def test_detail_is_read_only():
@@ -81,19 +128,29 @@ def test_every_handler_is_scoped_to_the_owner():
     assert "owner_id=$2" in d, "удаление не скоупится по владельцу"
 
 
-def test_threshold_is_shared_with_the_engine():
+def test_threshold_lives_in_one_place_only():
+    """Порог называет ОДИН файл — движок; слой API своего числа не знает.
+
+    Прежняя версия требовала обратного: чтобы слой API импортировал порог и
+    упоминал его «не менее четырёх раз». Это пинило способ, а не свойство, и
+    после переноса расчёта в движок мерка краснела на коде, у которого второго
+    источника правды нет ВООБЩЕ — то есть ровно на том, чего она добивалась.
+    """
     assert "MIN_IMPRESSIONS_FOR_WINNER = 100" in OPT
-    assert re.search(r"imp_a >= MIN_IMPRESSIONS_FOR_WINNER", OPT), (
+    assert re.search(r"base_a >= MIN_IMPRESSIONS_FOR_WINNER", OPT), (
         "движок считает порог своим числом — разъедется с экраном")
-    assert "MIN_IMPRESSIONS_FOR_WINNER as _STARS_MIN_IMPRESSIONS" in API
-    h = _handler("stars_experiment_detail")
-    # Порог упоминается в карточке четыре раза (хватает ли данных и сколько не
-    # хватает по каждой цене) — и каждый раз именем из движка, не числом.
-    code = "\n".join(ln for ln in h.splitlines()
-                     if not ln.lstrip().startswith("#") and '"""' not in ln
-                     and "·" not in ln)
-    assert code.count("_STARS_MIN_IMPRESSIONS") >= 4, (
-        "порог вшит в экран числом вместо импорта из движка")
+    # В слое API порога нет: он приходит в ответе двери движка. Ищем ИМПОРТ и
+    # прежний псевдоним, а не само имя: имя стоит в докстринге
+    # `mini_app_stars.py`, который объясняет, почему порога здесь нет, — и
+    # проверка на голое имя краснела бы на собственном объяснении.
+    assert "import MIN_IMPRESSIONS_FOR_WINNER" not in API, (
+        "порог снова импортирован в слой API — второй источник правды")
+    assert "_STARS_MIN_IMPRESSIONS" not in API, "вернулся псевдоним порога"
+    # По КОДУ обработчика, без докстринга и комментариев: в докстринге стоит
+    # пример строки «B:⭐100 CR8%», и проверка по целому тексту краснела бы на
+    # собственном примере.
+    assert "100" not in _code(_handler("stars_experiment_detail")), (
+        "порог вшит в карточку числом")
 
 
 def test_list_row_opens_the_experiment():
@@ -139,3 +196,60 @@ def test_empty_state_offers_the_action():
     i = f.index("Тестов цены ещё не было")
     assert "openStarsExpModal()" in f[i:i + 400], (
         "пустой экран не предлагает создать тест")
+
+def test_screen_counts_people_when_the_journal_has_them():
+    """Экран печатает ЛЮДЕЙ, а не показы, и называет основание вывода.
+
+    Повторные заходы одного человека давали ветке несколько «испытаний».
+    Сервер теперь отдаёт `basis`, `people_*`, `buyers_*`, `stars_*`; экран
+    обязан их читать, иначе честный счёт останется в ответе ручки.
+    """
+    f = _fn("openStarsExp")
+    assert "v.basis" in f, "экран не смотрит, на чём стоит вывод"
+    for key in ("'people_'", "'buyers_'", "'stars_'"):
+        assert key in f, f"числа по людям ({key}) на экран не доходят"
+    assert "Увидели" in f and "человек" in f, "счёт по людям не назван словами"
+    assert "старше журнала" in f, (
+        "откат на показы не объяснён — владелец не поймёт, что считалось")
+
+
+def test_the_arm_row_prints_people_not_views():
+    """Стенд: та же строка варианта, запущенная на заведомых числах.
+
+    Проверка по тексту сказала бы только, что ключи упомянуты. Здесь строка
+    собирается настоящим кодом экрана: при `basis='people'` в ней обязаны
+    стоять ЛЮДИ (20), а не показы (400).
+    """
+    import json
+    import subprocess
+
+    f = _fn("openStarsExp")
+    i = f.index("const byPeople")
+    j = f.index("};", f.index("const arm ="))
+    code = f[i:j + 2]
+    # Шаблон собирается заменой, а не %-форматированием: в самом стенде есть
+    # `n%100` для русского склонения, и `%` сломал бы формат.
+    vp = json.dumps({"basis": "people", "people_a": 20, "buyers_a": 4,
+                     "stars_a": 200, "cr_a": 0.2})
+    vv = json.dumps({"basis": "views", "cr_a": 0.2})
+    ee = json.dumps({"impressions_a": 400, "conversions_a": 80, "revenue_a": 999})
+    stand = """
+      const num = n => String(n);
+      const plural = (n,a,b,c) => (n%10===1&&n%100!==11)?a:((n%10>=2&&n%10<=4&&(n%100<10||n%100>=20))?b:c);
+      const pct = x => (x*100).toFixed(1).replace('.',',')+'%';
+      function render(v, e) {
+      __ARM__
+      return arm('a', 50, false);
+      }
+      console.log(JSON.stringify([render(__VP__, __EE__), render(__VV__, __EE__)]));
+    """.replace("__ARM__", code).replace("__VP__", vp).replace("__VV__", vv
+    ).replace("__EE__", ee)
+    out = subprocess.run(["node", "-e", stand], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    people, views = json.loads(out.stdout)
+    assert "Увидели 20 человек" in people, people
+    assert "купили 4" in people and "400" not in people, (
+        f"в счёте по людям остались показы: {people}")
+    assert "200" in people, "принесённые звёзды берутся не из журнала по людям"
+    assert "Показана 400 раз" in views, views
+    assert "купили 80" in views and "999" in views, views

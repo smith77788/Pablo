@@ -155,50 +155,97 @@ def _norm_cdf(z: float) -> float:
 MIN_IMPRESSIONS_FOR_WINNER = 100
 
 
-async def evaluate_experiment(pool: asyncpg.Pool, experiment_id: int) -> dict:
-    """
-    Compute conversion rates and statistical significance for the experiment.
-    Returns dict with: cr_a, cr_b, p_value, winner (or None), updated.
-    Declares winner if p < 0.05 and each arm has >= 100 impressions.
-    """
-    row = await pool.fetchrow(
-        "SELECT * FROM stars_experiments WHERE id = $1", experiment_id
-    )
-    if not row:
-        return {"error": "Опыт не найден"}
+async def people_stats(pool: asyncpg.Pool, experiment_id: int) -> dict:
+    """Опыт в ЛЮДЯХ, а не в показах: `stars_events` по уникальным user_id.
 
+    Зачем: счётчики на `stars_experiments` считают КАЖДЫЙ показ цены. Человек,
+    зашедший за покупкой пять раз, даёт пять «испытаний» одной ветке — а вывод
+    об опыте (хи-квадрат) требует независимых испытаний и считает людей.
+    Повторные заходы у вариантов распределены неравномерно по определению: за
+    тем, кто уже решился, цена показывается снова. То есть победитель
+    объявлялся по числу, которое зависит от того, сколько раз один и тот же
+    человек открыл экран, а по этому выводу владелец МЕНЯЕТ цену.
+
+    Таблица `stars_events` писалась с schema_v118 и не читалась НИ ОДНИМ
+    путём: в ней уже лежит и user_id, и тип события, то есть данные для
+    честного ответа собирались и выбрасывались.
+
+    Пустой ответ (нули) — это и «опыт старше таблицы», и «показов ещё не
+    было»; различать их здесь не нужно: вызывающий в обоих случаях обязан
+    откатиться на счётчики и сказать об этом владельцу.
+    """
+    rows = await pool.fetch(
+        """SELECT variant,
+                  COUNT(DISTINCT user_id) FILTER (WHERE event_type='impression')
+                      AS people,
+                  COUNT(DISTINCT user_id) FILTER (WHERE event_type='conversion')
+                      AS buyers,
+                  COALESCE(SUM(stars_amount) FILTER (WHERE event_type='conversion'), 0)
+                      AS stars
+             FROM stars_events WHERE experiment_id = $1
+            GROUP BY variant""",
+        experiment_id,
+    )
+    out = {"people_a": 0, "people_b": 0, "buyers_a": 0, "buyers_b": 0,
+           "stars_a": 0, "stars_b": 0}
+    for r in rows:
+        v = (r["variant"] or "").lower()
+        if v not in ("a", "b"):
+            continue
+        out[f"people_{v}"] = int(r["people"] or 0)
+        out[f"buyers_{v}"] = int(r["buyers"] or 0)
+        out[f"stars_{v}"] = int(r["stars"] or 0)
+    return out
+
+
+async def experiment_verdict(pool: asyncpg.Pool, row) -> dict:
+    """Вывод по опыту БЕЗ записи: одна дверь на бота, движок и мини-апп.
+
+    Вывод считался в двух местах своим кодом: `evaluate_experiment` (движок и
+    бот) и обработчик карточки опыта в мини-аппе. Два счёта одного правила
+    расходятся молча — и расходились: экран говорил «показов хватает» по своей
+    планке, пока движок считал по своей. Читающему экрану при этом нельзя
+    звать `evaluate_experiment`: она ПИШЕТ (значимость, а то и закрытие
+    опыта), то есть простое открытие карточки закрывало бы тест.
+
+    `row` — строка `stars_experiments`; берём её у вызывающего, чтобы не
+    перечитывать.
+    """
+    experiment_id = int(row["id"])
     imp_a = row["impressions_a"]
     imp_b = row["impressions_b"]
     conv_a = row["conversions_a"]
     conv_b = row["conversions_b"]
 
-    cr_a = conv_a / imp_a if imp_a else 0.0
-    cr_b = conv_b / imp_b if imp_b else 0.0
-    p_val = _chi_square_p(conv_a, imp_a, conv_b, imp_b)
+    try:
+        people = await people_stats(pool, experiment_id)
+    except Exception as exc:
+        # Журнал событий недоступен — считаем по счётчикам и скажем об этом,
+        # а не падаем: вывод по показам хуже вывода по людям, но лучше, чем
+        # пустой экран.
+        log.warning("stars people_stats exp=%s: %s", experiment_id, exc)
+        people = {"people_a": 0, "people_b": 0, "buyers_a": 0, "buyers_b": 0,
+                  "stars_a": 0, "stars_b": 0}
 
+    basis = "people" if (people["people_a"] + people["people_b"]) > 0 else "views"
+    if basis == "people":
+        base_a, base_b = people["people_a"], people["people_b"]
+        hit_a, hit_b = people["buyers_a"], people["buyers_b"]
+    else:
+        base_a, base_b = imp_a, imp_b
+        hit_a, hit_b = conv_a, conv_b
+
+    cr_a = hit_a / base_a if base_a else 0.0
+    cr_b = hit_b / base_b if base_b else 0.0
+    p_val = _chi_square_p(hit_a, base_a, hit_b, base_b)
+
+    enough = (base_a >= MIN_IMPRESSIONS_FOR_WINNER
+              and base_b >= MIN_IMPRESSIONS_FOR_WINNER)
     winner = None
     completed = False
-
-    if (imp_a >= MIN_IMPRESSIONS_FOR_WINNER
-            and imp_b >= MIN_IMPRESSIONS_FOR_WINNER and p_val < 0.05):
+    if enough and p_val < 0.05:
         winner = "a" if cr_a >= cr_b else "b"
         completed = True
-
-    # Update DB
-    if completed:
-        await pool.execute(
-            """
-            UPDATE stars_experiments
-            SET significance = $2, winner = $3, status = 'completed', completed_at = NOW()
-            WHERE id = $1
-            """,
-            experiment_id, p_val, winner,
-        )
-    else:
-        await pool.execute(
-            "UPDATE stars_experiments SET significance = $2 WHERE id = $1",
-            experiment_id, p_val,
-        )
 
     return {
         "experiment_id": experiment_id,
@@ -211,7 +258,49 @@ async def evaluate_experiment(pool: asyncpg.Pool, experiment_id: int) -> dict:
         "p_value": p_val,
         "winner": winner,
         "completed": completed,
+        # На чём стоит вывод: 'people' — уникальные люди из stars_events,
+        # 'views' — старые счётчики показов (опыт старше журнала событий).
+        "basis": basis,
+        "base_a": base_a,
+        "base_b": base_b,
+        "hit_a": hit_a,
+        "hit_b": hit_b,
+        "enough_data": bool(enough),
+        "confident": bool(enough and p_val < 0.05),
+        "need_per_arm": MIN_IMPRESSIONS_FOR_WINNER,
+        "need_a": max(0, MIN_IMPRESSIONS_FOR_WINNER - base_a),
+        "need_b": max(0, MIN_IMPRESSIONS_FOR_WINNER - base_b),
+        **people,
     }
+
+
+async def evaluate_experiment(pool: asyncpg.Pool, experiment_id: int) -> dict:
+    """Тот же вывод, но ЗАПИСАННЫЙ: значимость, а при уверенности — закрытие.
+
+    Зовут её движок и кнопка «подвести итог», не чтение экрана.
+    """
+    row = await pool.fetchrow(
+        "SELECT * FROM stars_experiments WHERE id = $1", experiment_id
+    )
+    if not row:
+        return {"error": "Опыт не найден"}
+    out = await experiment_verdict(pool, row)
+    if out.get("completed"):
+        await pool.execute(
+            """
+            UPDATE stars_experiments
+            SET significance = $2, winner = $3, status = 'completed',
+                completed_at = NOW()
+            WHERE id = $1
+            """,
+            experiment_id, out["p_value"], out["winner"],
+        )
+    else:
+        await pool.execute(
+            "UPDATE stars_experiments SET significance = $2 WHERE id = $1",
+            experiment_id, out["p_value"],
+        )
+    return out
 
 
 # ── Recommendations ───────────────────────────────────────────────────────────
