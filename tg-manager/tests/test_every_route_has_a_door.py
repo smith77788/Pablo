@@ -37,38 +37,33 @@ import pathlib
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 # Ручки, у которых двери нет СЕЙЧАС. Список не оправдание, а опись: он
-# фиксирует долг и не даёт ему расти. Группы — причины, которые видны из кода.
-#
-# `mp/*` (11) и `host_server/*` (9) — внешние API: витрина провайдеров по
-# ключам и аренда хост-серверов. Экранов у них нет, и решение «строить, удалить
-# или оставить» за владельцем; вопрос ему задан.
-#
-# `network/*` (7) и `ranking/*` (6) — старые двойники живых семейств:
-# `networks/*` и голого `/api/miniapp/ranking` соответственно. Фронт ходит в
-# живые. Дублирующий набор остался от переписывания экранов.
-#
-# `admin/*`, `cloud/set-paid`, `sys_health`, `circuit_breaker`, `audit`,
-# `topology/nodes`, `analytics/realtime` — служебные/админские.
-#
-# Остальные — одиночные ручки без экрана: `broadcast/ab_test`, `channel_factory/submit`,
-# `workflow/create`, `team/members`, `team/audit`, `my_activity`,
-# `accounts/health`, `audience/analyze/{bot_id}`, `audience/segment/{bot_id}`.
+# фиксирует долг и не даёт ему расти. Причина у каждой записи своя и стоит
+# рядом с ней; групповые пояснения, описывавшие полсотни записей разом,
+# устарели раньше самих записей и удалены 29.11.2026 — опись в девять строк
+# объясняется построчно.
 _KNOWN_DOORLESS = frozenset({
-    "/api/miniapp/audience/analyze/{bot_id}",
-    "/api/miniapp/audience/segment/{bot_id}",
+    # Заявка на канал из «фабрики каналов»: экран фабрики заводит каналы сам,
+    # через операцию, а эта ручка — заявка на модерацию, которой в продукте
+    # нет ни одного шага. Решение «строить или удалить» за владельцем.
     "/api/miniapp/channel_factory/submit",
+    # Пометить облачный тариф оплаченным: платёж подтверждает сервер, с экрана
+    # такой переключатель был бы бесплатным «включить платное».
     "/api/miniapp/cloud/set-paid",
     # Срез того же журнала (последние 50 шагов) — экран «Журнал действий»
     # зовёт /api/miniapp/audit: он страницами и с честным итогом.
     "/api/miniapp/my_activity",
+    # Четыре среза свода: /api/miniapp/ranking отдаёт ключи, позиции, историю
+    # и оповещения одним ответом, и экран «Рейтинг» ходит туда. Слово ставится
+    # на слежение POST-ом на тот же голый путь, а не через /track.
     "/api/miniapp/ranking/alerts",
-    "/api/miniapp/ranking/history/{keyword_id}",
     "/api/miniapp/ranking/positions",
-    "/api/miniapp/ranking/record",
     "/api/miniapp/ranking/stats",
     "/api/miniapp/ranking/track",
+    # Журнал действий команды — у владельца платформы, не у владельца кабинета.
     "/api/miniapp/team/audit",
-    "/api/miniapp/topology/nodes",
+    # Беднее живого POST /api/miniapp/workflows (тот умеет шаблон, тексты и
+    # привязку бота); экран ходит в живой. Кандидат на удаление вместе с
+    # тестами, которые его помнят.
     "/api/miniapp/workflow/create",
 })
 

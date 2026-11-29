@@ -125,8 +125,11 @@ async def record_position(pool: asyncpg.Pool, owner_id: int, keyword_id: int,
                 prev, position, alert)
         return {"ok": True, "previous_position": prev, "alert": alert}
     except Exception as e:
+        # Текст исключения базы владельцу не показываем: эта строка уходит в
+        # `error` ответа ручки и печатается на экране, а владелец читает
+        # по-русски.
         log.warning("record_position error: %s", e)
-        return {"ok": False, "error": str(e)}
+        return {"ok": False, "error": "Не удалось записать замер позиции"}
 
 
 def _classify(prev: Optional[int], cur: Optional[int]) -> Optional[str]:
@@ -162,6 +165,26 @@ async def get_position_history(pool: asyncpg.Pool, owner_id: int,
     except Exception as e:
         log.warning("get_position_history error: %s", e)
         return []
+
+
+async def count_position_history(pool: asyncpg.Pool, owner_id: int,
+                                keyword_id: int) -> Optional[int]:
+    """Сколько всего замеров у слова. None — счёт не удался.
+
+    Нужен не для красоты: история отдаётся с потолком, и экран обязан сказать,
+    сколько замеров осталось за ним. Без итога тридцать строк из двухсот
+    выглядят ровно как двести из двухсот. None честнее нуля: ноль означал бы
+    «замеров нет», то есть неправду на сбое базы.
+    """
+    try:
+        return int(await pool.fetchval(
+            """SELECT COUNT(*) FROM search_rankings sr
+                 JOIN tracked_keywords tk ON tk.id = sr.keyword_id
+                WHERE sr.keyword_id = $1 AND tk.owner_id = $2""",
+            int(keyword_id), owner_id) or 0)
+    except Exception as e:
+        log.warning("count_position_history error: %s", e)
+        return None
 
 
 async def get_history_for_all(pool: asyncpg.Pool, owner_id: int,

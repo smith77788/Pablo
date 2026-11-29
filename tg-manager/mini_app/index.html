@@ -4753,6 +4753,22 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   </div>
 </div>
 
+<!-- Аудитория по ботам: screens/audience_per_bot.js,
+     /api/miniapp/audience/analyze/{bot_id} + /audience/segment/{bot_id}.
+     Обе ручки считали удержание, часы пика и сегменты по одному боту, и их
+     не звал никто: на экране были только средние по всем ботам. -->
+<div class="screen" id="s-audience-bot">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">👥 Аналитика аудитории</div>
+    <div class="hdr-meta"><button class="btn btn-s" style="padding:7px 12px;font-size:13px" onclick="loadAudiencePerBot()">Обновить</button></div>
+  </div>
+  <div class="filter-chips mod-tabs" data-module="audience" data-tab="perbot" role="tablist" aria-label="Вкладки модуля «Аналитика аудитории»"></div>
+  <div class="sub-sb">
+    <div id="apbBody"></div>
+  </div>
+</div>
+
 <!-- ══════════════════════ AUDIENCE DNA — DETAIL ══════════════════════ -->
 <div class="screen" id="s-dna-detail">
   <div class="hdr">
@@ -11485,6 +11501,10 @@ const SCREEN_MODULES = {
     tabs: [
       {key:'segments', label:'👥 Сегменты и активность', sid:'s-audience-analytics', open: () => openAudienceAnalytics()},
       {key:'dna',      label:'🧬 ДНК аудитории',        sid:'s-dna',                open: () => openAudienceDna()},
+      // Третья вкладка: те же вопросы, но по ОДНОМУ боту. Общая сводка
+      // складывает всех ботов, и владелец с пятью не мог сказать, какой
+      // держит людей, а какой теряет.
+      {key:'perbot',   label:'🤖 По ботам',              sid:'s-audience-bot',       open: () => openAudiencePerBot()},
     ],
   },
   // «Щит» бережёт аккаунты, «Проверка ограничений» — свои каналы, чаты и
@@ -37112,6 +37132,7 @@ function renderRankingList(kw) {
         <span class="badge ${pc}">${posStr}</span>
         <span style="font-size:11px;color:${trendColor}">${trend}</span>
       </div>
+      <span class="icon-tap" onclick="rkHistory(${Number(k.id)},'${escJs(k.keyword)}')" role="button" tabindex="0" aria-label="История позиций и запись замера" title="История позиций · записать замер">📈</span>
       <span class="icon-tap" onclick="untrackRankingKeyword(${Number(k.id)},this)" role="button" tabindex="0" aria-label="Снять слово с отслеживания" title="Снять с отслеживания">🗑</span>
     </div>`;
   }).join(''));
@@ -38866,6 +38887,10 @@ function renderAudSegChart(segments) {
 <script src="screens/mp_market.js"></script>
 <script src="screens/net_schemes.js"></script>
 <script src="screens/diagnostics.js"></script>
+<script src="screens/audience_per_bot.js"></script>
+<!-- История позиций слова и ручная запись замера:
+     screens/ranking_history.js — ranking/history/{id} + ranking/record. -->
+<script src="screens/ranking_history.js"></script>
 <script src="screens/ux_kit.js"></script>
 <script src="screens/tab_badges.js"></script>
 <script src="screens/find_all.js"></script>
