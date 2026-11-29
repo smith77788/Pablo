@@ -79,6 +79,49 @@ _ENVELOPE = re.compile(r"_page_meta\(")
 _REG = re.compile(
     r'app\.router\.add_(?:get|post|put|delete|patch)\(\s*"([^"]+)"\s*,\s*([A-Za-z_]\w*)')
 
+# Ручки с ЧИСЛОВЫМ потолком, которые итога не называют СЕЙЧАС. Опись, а не
+# оправдание: у каждой записи своя причина, и она стоит рядом. Список обязан
+# только убывать — соседний тест вычёркивает из него ту, что стала честной.
+#
+# Общее у всех: это виджет сводки, который показывает «верхние N» и рядом
+# имеет дверь на полный экран. Врать такой виджет начинает, когда его число
+# читают как итог, — поэтому переводить их на `_page_meta` всё равно надо,
+# просто не в один коммит.
+_KNOWN_SILENT_CAPS = frozenset({
+    "/api/miniapp/growth/overview",       # верхние 30 целей роста; полный список — на экране «Агент роста»
+    "/api/miniapp/infra_health",          # 20 последних предупреждений; полный журнал — «Здоровье»
+    "/api/miniapp/invite/retention",      # 20 последних прогонов инвайта
+    "/api/miniapp/invite/segment_options", # 8 готовых срезов: это меню, а не список
+    "/api/miniapp/mass_ops",              # 30 последних массовых операций; полный — «Операции»
+    "/api/miniapp/operation/{op_id}",     # 20 строк лога в карточке; полный лог — /log со страницами
+    "/api/miniapp/physics/{account_id}/telemetry",  # 20 групп (тип × исход) за сутки: групп столько не бывает
+    "/api/miniapp/promo",                 # 50 последних заказов продвижения
+    "/api/miniapp/bot/{bot_id}/relay/sessions",  # 50 сессий релея по боту
+    "/api/miniapp/seo",                   # 20 ключей в сводке; полный список — «Рейтинг»
+    "/api/miniapp/stars",                 # 20 последних платежей; полный — «Платежи»
+    "/api/miniapp/swarm",                 # 30 строк метрик роя
+    "/api/miniapp/va/posts",              # 50 последних постов администратора канала
+    "/api/miniapp/warmup/{plan_id}/log",  # 12 последних шагов прогрева в карточке плана
+    # Карточки: «последние N» внутри подробной карточки объекта, рядом с
+    # собственным экраном-списком того же.
+    "/api/miniapp/account/{acc_id}",      # 8 последних версий карточки аккаунта
+    "/api/miniapp/channel/{ch_id}",       # 8 версий + 30 замеров подписчиков канала
+    "/api/miniapp/bot/{bot_id}",          # 5 рассылок, 10 активных людей, 10 ключей
+    "/api/miniapp/ad_intel",              # top-10 каналов и рекламодателей сводки
+    "/api/miniapp/dashboard",             # 10 последних событий на главной
+    "/api/miniapp/dashboard_realtime",    # 10 живых каналов и 15 событий
+    "/api/miniapp/graph/overlaps",        # top-20 пересечений аудиторий
+    "/api/miniapp/content_cloner/history",  # 20 последних клонирований
+    "/api/miniapp/community/node/{node_id}/invite_link",  # 8 ссылок узла
+    # Отчёт кампании ЛС: сам он виджет (100 последних записей и разбивка по
+    # 50 аккаунтам), а полный список «кому не дошло и почему» живёт отдельной
+    # ручкой `/dm_campaign/{id}/log` со страницами и фильтром по исходу —
+    # проверено чтением обеих 29.11.2026. Остаётся одна настоящая щель:
+    # разбивка по аккаунтам при флоте больше пятидесяти не покажет тот
+    # аккаунт, который сыпет ошибками.
+    "/api/miniapp/dm_campaign/{campaign_id}/report",
+})
+
 
 def _uncommented(code: str) -> str:
     """Без комментариев: объяснение про потолок не должно сходить за итог."""
@@ -86,8 +129,27 @@ def _uncommented(code: str) -> str:
                      if not l.lstrip().startswith("#"))
 
 
+# Потолок бывает и БЕЗ общей двери — числом прямо в запросе (`LIMIT 50`).
+# Такую ручку мерка не видела по построению, и 29.11.2026 через эту щель
+# прошли три штуки разом: экран авторегистрации считал плитки «Успешно» и
+# «Ошибка» по `recent` с `LIMIT 10` (у владельца с тремя сотнями аккаунтов
+# «Успешно: 7» рядом с честным «Всего: 300»), карта сети отдавала по 50 узлов
+# на вид — и выключенные боты за пятидесятым не отмечались вовсе, то есть
+# обрезка гасила ровно то предупреждение, ради которого узлы и запрашивают, а
+# состав команды обрывался на пятидесятом участнике: он сохранял доступ, а
+# владелец его не видел и отозвать не мог.
+#
+# `LIMIT 1` потолком списка не считается: это выбор одной строки, а не
+# обрезанный список. Остальное — от двух до пятидесяти — обрезка, которую на
+# экране видно как полный ответ.
+_HARD_CAP = re.compile(r"\bLIMIT (\d+)\b")
+
+
 def is_capped(code: str) -> bool:
-    return "_list_limit(" in _uncommented(code)
+    clean = _uncommented(code)
+    if "_list_limit(" in clean:
+        return True
+    return any(2 <= int(n) <= 50 for n in _HARD_CAP.findall(clean))
 
 
 def is_honest(code: str) -> bool:
@@ -184,6 +246,8 @@ def test_every_reachable_capped_list_admits_it():
     silent, doorless = [], []
     for name, (where, body, paths) in sorted(_handlers().items()):
         if not is_capped(body) or is_honest(body):
+            continue
+        if any(p in _KNOWN_SILENT_CAPS for p in paths):
             continue
         (doorless if not any(_reachable(p) for p in paths) else silent).append(
             f"{where}:{name}  {paths[0]}")
@@ -383,3 +447,54 @@ def test_the_segment_count_matches_the_capped_list():
     assert page == 3 and total > page, "потолок перестал резать — проверка пуста"
     assert alien == 0, "итог сегмента чужого владельца не нулевой"
     assert nonsense == 0, "неизвестный ключ сегмента дал ненулевой итог"
+
+
+# ── Числовой потолок: мерка и анти-гниль описи ──────────────────────────────
+
+def test_the_detector_sees_a_number_in_the_query():
+    """Проба на оба исхода, и на то, что `LIMIT 1` потолком не считается."""
+    hard = 'rows = await pool.fetch("SELECT a FROM t WHERE o=$1 LIMIT 20", uid)'
+    one = 'row = await pool.fetchrow("SELECT a FROM t WHERE o=$1 LIMIT 1", uid)'
+    big = 'rows = await pool.fetch("SELECT a FROM t WHERE o=$1 LIMIT 10000", uid)'
+    assert is_capped(hard) and not is_honest(hard)
+    assert not is_capped(one), "выбор одной строки принят за обрезанный список"
+    assert not is_capped(big), "просторный потолок принят за обрезку"
+    excuse = '# раньше здесь было LIMIT 20\nrows = await pool.fetch(SQL, uid)'
+    assert not is_capped(excuse), "число из комментария сошло за потолок"
+
+
+def test_the_silent_cap_registry_is_not_rotting():
+    """Опись обязана называть живые маршруты и только нечестные.
+
+    Запись, у которой итог уже появился, делает опись бессмысленной — и
+    следующая молчаливая ручка затеряется среди таких.
+    """
+    handlers = _handlers()
+    # На одном пути живёт не один обработчик (GET и PUT на `/account/{id}`), и
+    # первая версия этой проверки оставляла в словаре ПОСЛЕДНЕГО: честный PUT
+    # объявлял запись лишней, пока молчаливый GET обрывал список. Собираем
+    # всех, и запись лишняя только когда честны ВСЕ.
+    known: dict[str, list[str]] = {}
+    for name, (where, body, paths) in handlers.items():
+        for p in paths:
+            if p in _KNOWN_SILENT_CAPS:
+                known.setdefault(p, []).append(body)
+    ghosts = sorted(_KNOWN_SILENT_CAPS - set(known))
+    assert not ghosts, ("в _KNOWN_SILENT_CAPS маршруты, которых нет среди "
+                        "зарегистрированных:\n  " + "\n  ".join(ghosts))
+    fixed = sorted(p for p, bodies in known.items()
+                   if all(is_honest(b) or not is_capped(b) for b in bodies))
+    assert not fixed, ("у этих ручек итог уже есть — вычеркните их из "
+                       "_KNOWN_SILENT_CAPS:\n  " + "\n  ".join(fixed))
+
+
+def test_the_fixed_lists_stay_honest():
+    """Три ручки, вычищенные 29.11.2026, обязаны остаться с итогом.
+
+    Они не в описи, поэтому правило выше их и так сторожит; здесь названы
+    поимённо, чтобы причина правки не потерялась вместе с коммитом.
+    """
+    h = _handlers()
+    for name in ("autoreg_status", "topology_nodes", "team_members"):
+        _, body, _ = h[name]
+        assert is_honest(body), f"{name} снова обрывает список молча"

@@ -2495,10 +2495,9 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <div style="display:flex;align-items:flex-end;gap:3px;height:50px" id="autoregProBars"></div>
       <div style="display:flex;justify-content:space-between;margin-top:4px;font-size:10px;color:var(--hint)" id="autoregProLabels"></div>
     </div>
-    <div class="sec">Пакеты регистрации</div>
+    <div class="sec">Зарегистрированные аккаунты</div>
     <div class="lst" id="autoregProList"><div class="spin-wrap"><div class="spin"></div></div></div>
-    <div class="sec" style="margin-top:12px">История регистрации</div>
-    <div class="lst" id="autoregProHistory"><div class="spin-wrap"><div class="spin"></div></div></div>
+    <div id="autoregProMore" style="padding:0 16px 16px"></div>
   </div>
 </div>
 
@@ -19425,48 +19424,68 @@ async function submitBcSchedule() {
 // ── Авторегистрация ────────────────────────────────────
 // Раньше было два экрана на одну ручку: «Авторег» (форма + последние) и
 // «Авторег Pro» (то же плюс график, фильтры и история). Оставлен второй.
+// Плитки «Успешно» и «Ошибка», как и график по дням, считались ПО СПИСКУ
+// последних аккаунтов, а он приезжал с LIMIT 10: у владельца с тремя сотнями
+// аккаунтов рядом с честным «Всего: 300» стояло «Успешно: 7», и график
+// «за 7 дней» рисовал десять последних строк. Считает теперь база, а список
+// идёт страницами. Секция «История регистрации» убрана: она показывала ТЕ ЖЕ
+// строки, что «Пакеты регистрации», только обрезанные до пятнадцати.
 let _arpData = [];
-let _arpHistory = [];
+let _arpTotal = 0, _arpOffset = 0, _arpFilter = 'all';
+const ARP_PAGE = 30;
 async function openAutoreg() {
   push('s-autoreg');
   txt('autoregProList','<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('autoregProHistory','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('autoregProMore','');
   loadAutoregPro();
 }
-async function loadAutoregPro() {
+async function loadAutoregProMore() { _arpOffset = _arpData.length; await loadAutoregPro(true); }
+async function loadAutoregPro(keep) {
+  if (!keep) { _arpData = []; _arpOffset = 0; }
   try {
-    const d = await api('/api/miniapp/autoreg');
-    const accounts = d.recent||[];
+    const d = await api('/api/miniapp/autoreg?limit='+ARP_PAGE+'&offset='+_arpOffset);
+    const page = listOf(d, 'recent');
+    _arpData = _arpOffset ? _arpData.concat(page) : page;
     const total = d.total_accounts||0;
-    const pending = d.pending_registrations||0;
-    const success = accounts.filter(a=>a.acc_status==='active').length;
-    const failed = accounts.filter(a=>a.acc_status==='banned'||a.acc_status==='error').length;
-    _arpData = accounts;
-    _arpHistory = accounts;
+    _arpTotal = (d.page && d.page.total != null) ? d.page.total : total;
     txt('arp-total', num(total));
-    txt('arp-success', num(success));
-    txt('arp-pending', num(pending));
-    txt('arp-failed', num(failed));
+    txt('arp-success', num(d.success_accounts||0));
+    txt('arp-pending', num(d.pending_registrations||0));
+    txt('arp-failed', num(d.failed_accounts||0));
     txt('m-autoreg-val', total+' '+plural(total, 'аккаунт', 'аккаунта', 'аккаунтов'));
-    renderAutoregProBars(accounts);
-    renderAutoregProList(accounts);
-    renderAutoregProHistory(accounts.slice(0,20));
+    renderAutoregProBars(d.by_day||[]);
+    autoregProApplyFilter();
   } catch(e) {
     txt('autoregProList', errHtml(errRu(e),'loadAutoregPro()'));
-    txt('autoregProHistory', empty('📜','Не загрузилось',''));
+    txt('autoregProMore','');
   }
 }
-function renderAutoregProBars(items) {
+// Срез считается по ЗАГРУЖЕННЫМ строкам, и это сказано вслух: «🟢 Активные 12»
+// из тридцати загруженных — не то же, что все активные во флоте, а молчать об
+// этом значит выдавать страницу за весь ответ.
+function autoregProApplyFilter() {
+  let rows = _arpData;
+  const f = _arpFilter;
+  if (f==='active') rows = rows.filter(a=>a.acc_status==='active');
+  else if (f==='pending') rows = rows.filter(a=>a.acc_status==='pending');
+  else if (f==='failed') rows = rows.filter(a=>a.acc_status==='banned'||a.acc_status==='error');
+  renderAutoregProList(rows);
+  const el = document.getElementById('autoregProMore');
+  if (!el) return;
+  const more = moreBtn(_arpData.length, _arpTotal, 'loadAutoregProMore()');
+  el.innerHTML = more + ((f!=='all' && _arpData.length)
+    ? `<div style="font-size:11px;color:var(--hint);text-align:center">В срезе ${num(rows.length)} из ${num(_arpData.length)} загруженных${_arpTotal>_arpData.length?' (всего '+num(_arpTotal)+')':''}</div>`
+    : '');
+}
+// byDay приходит С СЕРВЕРА: по всем аккаунтам за неделю, а не по странице.
+function renderAutoregProBars(byDay) {
   const el = document.getElementById('autoregProBars');
   const labels = document.getElementById('autoregProLabels');
   if (!el) return;
-  if (!items.length) { el.innerHTML='<div class="empty-inline" style="width:100%">Нет данных</div>'; return; }
-  const byDay = {};
-  items.forEach(a=>{
-    const d = (a.added_at||a.created_at||'').slice(0,10);
-    if(d) byDay[d]=(byDay[d]||0)+1;
-  });
-  const days = Object.entries(byDay).sort((a,b)=>a[0].localeCompare(b[0])).slice(-7);
+  const rows = (byDay||[]).filter(r=>r && r.date);
+  if (!rows.length) { el.innerHTML='<div class="empty-inline" style="width:100%">За неделю новых аккаунтов не было</div>'; if(labels) labels.innerHTML=''; return; }
+  const days = rows.map(r=>[String(r.date), Number(r.count)||0])
+                   .sort((a,b)=>a[0].localeCompare(b[0])).slice(-7);
   const max = Math.max(1,...days.map(d=>d[1]));
   el.innerHTML = days.map(([,v])=>{
     const h = Math.max(3, Math.round(v/max*46));
@@ -19488,23 +19507,6 @@ function renderAutoregProList(items) {
       <div class="li-body">
         <div class="li-name">${esc(name)}</div>
         <div class="li-sub">${esc(phone)} · ${date}</div>
-      </div>
-      <span class="badge ${sc}">${esc(accRu(status))}</span>
-    </div>`;
-  }).join('');
-}
-function renderAutoregProHistory(items) {
-  const el = document.getElementById('autoregProHistory');
-  if (!items.length) { el.innerHTML=empty('📜','Нет истории',''); return; }
-  el.innerHTML = items.slice(0,15).map(a=>{
-    const date = (a.added_at||a.created_at) ? new Date(a.added_at||a.created_at).toLocaleString('ru-RU') : '—';
-    const status = a.acc_status||'—';
-    const sc = status==='active'?'b-gr':status==='banned'?'b-rd':'b-gy';
-    return `<div class="li" style="cursor:default">
-      <div class="row-ico" style="background:var(--bg-green-16)">📱</div>
-      <div class="li-body">
-        <div class="li-name">${esc(a.phone||a.first_name||'—')}</div>
-        <div class="li-sub">${date}</div>
       </div>
       <span class="badge ${sc}">${esc(accRu(status))}</span>
     </div>`;
@@ -19545,11 +19547,8 @@ async function autoregProCheckAll() {
 function autoregProFilter(filter, el) {
   document.querySelectorAll('#autoregProSeg .seg-opt').forEach(o=>o.classList.remove('on'));
   if(el) el.classList.add('on');
-  let filtered = _arpData;
-  if (filter==='active') filtered = filtered.filter(a=>a.acc_status==='active');
-  else if (filter==='pending') filtered = filtered.filter(a=>a.acc_status==='pending');
-  else if (filter==='failed') filtered = filtered.filter(a=>a.acc_status==='banned'||a.acc_status==='error');
-  renderAutoregProList(filtered);
+  _arpFilter = filter;
+  autoregProApplyFilter();
 }
 
 // ── Bot Subscribers ────────────────────────────────────

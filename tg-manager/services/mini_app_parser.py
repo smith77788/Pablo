@@ -36,7 +36,8 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты парсинга, сетки, топологии и пульса."""
     from services.mini_app_api import (
         _INTERNAL_ERROR, _csv_resp, _err, _get_uid, _json_resp, _list_limit,
-        _list_offset, _owner_ru, _safe_count, _safe_fetch, _safe_fetchrow, log,
+        _list_offset, _owner_ru, _page_meta, _safe_count, _safe_fetch,
+        _safe_fetchrow, log,
     )
     from services.security import validate_integer
 
@@ -736,22 +737,44 @@ def setup_routes(app: web.Application, pool) -> None:
             # миграциях) → узлы-каналы в топологии всегда были пусты. DISTINCT ON
             # (channel_id): один канал может вестись несколькими аккаунтами (строка
             # на acc_id) — иначе в графе дубли-узлы. Активность по факту наличия.
+            # Потолок был 50 на каждый вид, молча. Карта при этом называется
+            # картой СЕТИ, и по ней судят об инфраструктуре: у владельца с
+            # шестьюдесятью ботами десять последних на карте не существовали
+            # вовсе — в том числе ВЫКЛЮЧЕННЫЕ, которых эта ручка и помечает
+            # («выключен · рассылки и сценарии по нему не идут»). То есть
+            # обрезка гасила ровно то предупреждение, ради которого ручку
+            # зовут. Теперь потолок просторный, по просьбе экрана выше, и
+            # честный итог рядом.
+            limit = _list_limit(request, 300, 1000)
             channels = await pool.fetch(
                 "SELECT DISTINCT ON (channel_id) channel_id AS id, username, title "
-                "FROM managed_channels WHERE owner_id=$1 ORDER BY channel_id LIMIT 50",
-                uid,
+                "FROM managed_channels WHERE owner_id=$1 ORDER BY channel_id LIMIT $2",
+                uid, limit,
             )
             # managed_bots скоупится по added_by, НЕ owner_id (такой колонки нет) —
             # прежний owner_id=$1 валил эндпоинт 500.
             bots = await pool.fetch(
-                "SELECT bot_id, username, first_name, is_active FROM managed_bots WHERE added_by=$1 LIMIT 50", uid
+                "SELECT bot_id, username, first_name, is_active FROM managed_bots "
+                "WHERE added_by=$1 ORDER BY bot_id LIMIT $2", uid, limit
             )
+            ch_total = await _safe_count(
+                pool, "SELECT COUNT(DISTINCT channel_id) FROM managed_channels "
+                      "WHERE owner_id=$1", uid)
+            bot_total = await _safe_count(
+                pool, "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1", uid)
             nodes = []
             for ch in channels:
                 nodes.append({"id": f"ch_{ch['id']}", "type": "channel", "name": ch['username'] or ch['title'] or f"#{ch['id']}", "active": True})
             for b in bots:
                 nodes.append({"id": f"bot_{b['bot_id']}", "type": "bot", "name": f"@{b['username']}" if b['username'] else b['first_name'] or f"#{b['bot_id']}", "active": b['is_active']})
-            return _json_resp({"nodes": nodes})
+            return _json_resp({
+                "nodes": nodes,
+                "total": int(ch_total or 0) + int(bot_total or 0),
+                "channels_total": int(ch_total or 0),
+                "bots_total": int(bot_total or 0),
+                "page": _page_meta(0, limit * 2, len(nodes),
+                                   int(ch_total or 0) + int(bot_total or 0)),
+            })
         except Exception:
             log.exception("topology_nodes")
             return _err(_INTERNAL_ERROR, 500)
