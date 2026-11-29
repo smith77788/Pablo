@@ -22,7 +22,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import provider_marketplace as _mp
     from services.mini_app_api import (
         _INTERNAL_ERROR, _err, _get_uid, _is_admin, _json_resp, _list_limit,
-        _list_offset, int_field, log,
+        _list_offset, _page_meta, int_field, log,
     )
 
     async def _mp_owned_provider(uid, pid):
@@ -210,11 +210,20 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         q = request.query
         try:
+            limit = _list_limit(request, 50, 200)
+            offset = _list_offset(request)
+            cat = q.get("category") or None
+            kind = q.get("kind") or None
+            needle = q.get("q") or None
             items = await _mp.browse_catalog(
-                pool, category=q.get("category") or None,
-                resource_kind=q.get("kind") or None, q=q.get("q") or None,
-                limit=_list_limit(request, 50, 200), offset=_list_offset(request))
-            return _json_resp({"items": items})
+                pool, category=cat, resource_kind=kind, q=needle,
+                limit=limit, offset=offset)
+            total = await _mp.count_catalog(
+                pool, category=cat, resource_kind=kind, q=needle)
+            return _json_resp({
+                "items": items,
+                "page": _page_meta(offset, limit, len(items), total),
+            })
         except Exception:
             log.exception("mp_catalog uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)

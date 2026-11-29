@@ -275,9 +275,18 @@ async def list_market(
     viewer_id: int | None = None,
     kind: str | None = None,
     limit: int = 50,
+    offset: int = 0,
 ) -> list[dict]:
-    """Витрина ЧУЖИХ активных предложений (viewer видит не свои)."""
+    """Витрина ЧУЖИХ активных предложений (viewer видит не свои).
+
+    Страницами, а не одним потолком: пока витрину никто не показывал,
+    `limit=50` ничего не стоил, но экран выдал бы пятьдесят предложений из
+    любого числа как «всё, что есть». Добивка `o.id DESC` обязательна —
+    порядок внутри одинакового `created_at` Postgres не обещает, и страницы
+    повторяли бы одно предложение, теряя другое.
+    """
     limit = max(1, min(200, int(limit or 50)))
+    offset = max(0, int(offset or 0))
     conds = ["o.is_active=TRUE"]
     args: list = []
     if viewer_id is not None:
@@ -287,16 +296,37 @@ async def list_market(
         args.append(_norm_kind(kind))
         conds.append(f"o.kind = ${len(args)}")
     args.append(limit)
+    args.append(offset)
     rows = await pool.fetch(
         f"""SELECT o.id, o.owner_id, o.kind, o.title, o.description, o.specs,
                    o.region, o.price_usd, o.period, o.allow_device_compute, o.created_at
             FROM host_offerings o
             WHERE {' AND '.join(conds)}
-            ORDER BY o.created_at DESC
-            LIMIT ${len(args)}""",
+            ORDER BY o.created_at DESC, o.id DESC
+            LIMIT ${len(args) - 1} OFFSET ${len(args)}""",
         *args,
     )
     return [dict(r) for r in rows]
+
+
+async def count_market(
+    pool: asyncpg.Pool, *, viewer_id: int | None = None, kind: str | None = None
+) -> int:
+    """Сколько всего чужих активных предложений — для честного итога страницы."""
+    conds = ["is_active=TRUE"]
+    args: list = []
+    if viewer_id is not None:
+        args.append(viewer_id)
+        conds.append(f"owner_id <> ${len(args)}")
+    if kind:
+        args.append(_norm_kind(kind))
+        conds.append(f"kind = ${len(args)}")
+    try:
+        return int(await pool.fetchval(
+            f"SELECT COUNT(*) FROM host_offerings WHERE {' AND '.join(conds)}", *args) or 0)
+    except Exception:
+        log.warning("count_market: итог не посчитан", exc_info=True)
+        return 0
 
 
 async def my_offerings(pool: asyncpg.Pool, owner_id: int) -> list[dict]:
