@@ -1591,8 +1591,8 @@ async def _single_account_parked(
         if _ok:
             _st = ""
     if _st in _DEAD_ACC_STATUSES:
-        _text = (f"Аккаунт в состоянии «{_acc_status.ru_label(_st)}» — операция "
-                 f"остановлена, чтобы не работать мёртвой сессией")
+        _text = (f"Аккаунт в состоянии «{_st}» — операция остановлена, "
+                 f"чтобы не работать мёртвой сессией")
         if op_class is not None and _st in _acc_status.RESTRICTED_STATUSES:
             _text = (f"Аккаунт в состоянии «{_acc_status.ru_label(_st)}»: {_why}. "
                      f"Операция остановлена, чтобы не нарваться на новое ограничение")
@@ -19518,7 +19518,8 @@ async def _exec_boost_views(
     accounts = await resource_selector.select_all_active(
         pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="read")
     if not accounts:
-        return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
+        return {"status": "failed", "summary": await _no_accounts_summary(
+            pool, owner_id, "read", account_ids)}
 
     # Захват под живые сессии: без него операция подключала бы аккаунты,
     # которые в этот момент ведут другую операцию или прогрев — две сессии
@@ -19651,7 +19652,8 @@ async def _exec_boost_reactions(
     accounts = await resource_selector.select_all_active(
         pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="react")
     if not accounts:
-        return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
+        return {"status": "failed", "summary": await _no_accounts_summary(
+            pool, owner_id, "react", account_ids)}
 
     # Захват под живые сессии: без него операция подключала бы аккаунты,
     # которые в этот момент ведут другую операцию или прогрев — две сессии
@@ -19775,7 +19777,8 @@ async def _exec_boost_stories(
     accounts = await resource_selector.select_all_active(
         pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="read")
     if not accounts:
-        return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
+        return {"status": "failed", "summary": await _no_accounts_summary(
+            pool, owner_id, "read", account_ids)}
 
     # Захват под живые сессии: без него операция подключала бы аккаунты,
     # которые в этот момент ведут другую операцию или прогрев — две сессии
@@ -19858,6 +19861,23 @@ async def _exec_boost_stories(
         + (f"\n⚠️ Ошибок: {fail_count}" if fail_count else "")
     )
     return {"status": "done", "ok": ok_count, "failed": fail_count, "summary": summary}
+
+
+async def _no_accounts_summary(pool, owner_id: int, op_class: str | None,
+                               include_ids=None) -> str:
+    """«Нет доступных аккаунтов» — и почему: сколько аккаунтов какой состояние
+    не пустило в операцию этого класса (`account_clearance`). Без причины
+    владелец видел пустой отказ, хотя аккаунты у него есть — просто их
+    состояние эту операцию не позволяет."""
+    base = "⚠️ Нет доступных аккаунтов"
+    try:
+        from services import account_clearance as _clear
+
+        why = await _clear.explain_unavailable(pool, owner_id, op_class, include_ids)
+    except Exception:
+        log_exc_swallow(log, "op_worker: объяснение отказа по аккаунтам не собрано")
+        why = ""
+    return base + ("\n" + why if why else "")
 
 
 async def _filter_quarantined_accounts(
@@ -20168,7 +20188,8 @@ async def _exec_boost_subscribers(
     accounts = await resource_selector.select_all_active(
         pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="join")
     if not accounts:
-        return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
+        return {"status": "failed", "summary": await _no_accounts_summary(
+            pool, owner_id, "join", account_ids)}
 
     # Отказной захват: каждый аккаунт работает своей живой сессией. Без захвата
     # он мог параллельно вести другую операцию → две сессии на одном auth-key.
@@ -20317,7 +20338,8 @@ async def _exec_boost_bot_starts(
     accounts = await resource_selector.select_all_active(
         pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="bot_start")
     if not accounts:
-        return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
+        return {"status": "failed", "summary": await _no_accounts_summary(
+            pool, owner_id, "bot_start", account_ids)}
 
     # Отказной захват: каждый аккаунт работает своей живой сессией. Без захвата
     # он мог параллельно вести другую операцию → две сессии на одном auth-key.
@@ -21484,7 +21506,8 @@ async def _exec_mass_invite(
         min_trust_score=0.0, respect_cooldown=not _include_risky,
         respect_quarantine=not _include_risky, op_class="invite")
     if not accounts:
-        return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
+        return {"status": "failed", "summary": await _no_accounts_summary(
+            pool, owner_id, "invite", account_ids)}
 
     # Учёт задействования аккаунтов — чтобы честно объяснить «выбрал 28, работали 20»
     # (класс багов #4: молчаливый итог). _selected — сколько отобрано; _quarantined_n —
@@ -24169,7 +24192,8 @@ async def _exec_bulk_set_profile(
     accounts = await resource_selector.select_all_active(
         pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="profile")
     if not accounts:
-        return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
+        return {"status": "failed", "summary": await _no_accounts_summary(
+            pool, owner_id, "profile", account_ids)}
     # Порядок прогона — порядок выбора на экране: по нему раздаются аватары из
     # набора и номера {n} в юзернейме, и повтор раздаёт их так же.
     _order = {aid: i for i, aid in enumerate(account_ids)}
@@ -24439,7 +24463,8 @@ async def _exec_mass_report(
         pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0,
         respect_cooldown=not _force, respect_quarantine=not _force, op_class="report")
     if not accounts:
-        return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
+        return {"status": "failed", "summary": await _no_accounts_summary(
+            pool, owner_id, "report", account_ids)}
 
     # Захват под живые сессии: без него операция подключала бы аккаунты,
     # которые в этот момент ведут другую операцию или прогрев — две сессии
@@ -24753,6 +24778,7 @@ async def _exec_ai_comment(
     """
     from services import ai_comment_engine, account_manager, content_safety, persona_voice
     from services.growth_agent_settings import comment_settings
+    from services import account_clearance as _clear
 
     channels = [str(c).strip() for c in (params.get("channels") or []) if str(c).strip()]
     niche = (params.get("niche") or "").strip()
@@ -24772,7 +24798,8 @@ async def _exec_ai_comment(
     accounts = await resource_selector.select_all_active(
         pool, owner_id, action_type="comment", respect_cooldown=True, op_class="group_message")
     if not accounts:
-        return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
+        return {"status": "failed", "summary": await _no_accounts_summary(
+            pool, owner_id, "group_message", None)}
 
     # Захват под живые сессии: без него операция подключала бы аккаунты,
     # которые в этот момент ведут другую операцию или прогрев — две сессии
@@ -24866,6 +24893,16 @@ async def _exec_ai_comment(
                     "VALUES($1,$2,$3,'error',$4)", op_id, idx, ref, err[:200])
                 if "FloodWait" in err or "flood" in err.lower():
                     await _pause_watching_for_cancel(pool, op_id, 30, "ai_comment_flood")
+                # Спам-блок, которому Telegram закрыл ещё и публичные группы:
+                # запоминаем признак (допуск больше не пустит аккаунт писать в
+                # группы) и убираем его из ротации этого прогона — каждая
+                # следующая попытка была бы тем же отказом.
+                if (str(acc.get("acc_status") or "") == "spamblock"
+                        and _clear.is_public_groups_ban_error(err)):
+                    await _clear.record_groups_limited(
+                        pool, owner_id, int(acc["id"]), source="ai_comment")
+                    if len(accounts) > 1:
+                        accounts = [a for a in accounts if int(a["id"]) != int(acc["id"])]
         except Exception as exc:
             fail_count += 1
             log.warning("ai_comment op=%d ref=%s: %s", op_id, ref, exc)
@@ -25002,7 +25039,8 @@ async def _exec_niche_presence(
     accounts = await resource_selector.select_all_active(
         pool, owner_id, action_type="comment", respect_cooldown=True, op_class="group_message")
     if not accounts:
-        return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
+        return {"status": "failed", "summary": await _no_accounts_summary(
+            pool, owner_id, "group_message", None)}
     accounts = await _claim_available_accounts(op_id, accounts, owner_id)
     if not accounts:
         return {"status": "requeue", "summary": "⏳ Все аккаунты заняты — повторим позже"}

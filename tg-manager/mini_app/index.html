@@ -14348,6 +14348,23 @@ async function checkAccPublicChannelCapacity(accId, button) {
   }
 }
 
+// Допуск аккаунта: что ему можно в его состоянии (services/account_clearance).
+// Ограниченный аккаунт (спам-блок, карантин, прогрев, заморозка) не выбывает
+// из всех операций — безопасные он выполняет, и карточка говорит это прямо.
+function accClearanceHtml(c) {
+  if (!c || !c.limited) return '';
+  const can = (c.can||[]).map(x=>esc(x.label)).join(', ');
+  const cannot = (c.cannot||[]).map(x=>esc(x.label)).join(', ');
+  const why = (c.conditions||[]).map(x=>x.why).filter(Boolean).map(esc).join('; ');
+  return `<div class="acc-clearance" style="margin:8px 14px 0;padding:12px;border-radius:12px;background:rgba(96,165,250,.10);font-size:13px;line-height:1.45;color:var(--hint)">
+    <b>🛡 Что можно этому аккаунту</b><br>
+    ${can?`<span style="color:var(--green)">✅ Можно: ${can}</span><br>`:''}
+    ${cannot?`<span>⛔ Нельзя: ${cannot}</span><br>`:''}
+    ${why?`<span style="opacity:.8">${why}</span><br>`:''}
+    <span style="opacity:.8">${esc(c.note||'')}</span>
+  </div>`;
+}
+
 function buildAccDetail(d) {
   const a = d.account||{};
   const caps = d.capabilities||{};
@@ -14565,6 +14582,7 @@ function buildAccDetail(d) {
       <div class="profile-badges">${statusBadge}</div>
     </div>
     ${healthBanner}
+    ${accClearanceHtml(d.clearance)}
     ${transportRow}
 
     <div style="display:flex;gap:8px;padding:0 0 6px;flex-wrap:wrap">

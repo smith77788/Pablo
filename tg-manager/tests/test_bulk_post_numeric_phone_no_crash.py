@@ -28,7 +28,7 @@ def _run(coro):
 
 @pytest.fixture
 def _accounts_numeric_phone(monkeypatch):
-    async def _select(pool, owner_id, include_ids=None, min_trust_score=0.0):
+    async def _select(pool, owner_id, include_ids=None, min_trust_score=0.0, **_kw):
         # второй аккаунт без first_name и с ЧИСЛОВЫМ phone — ровно прод-случай
         return [{"id": 11, "session_str": "s1", "first_name": "A", "phone": "+1"},
                 {"id": 12, "session_str": "s2", "first_name": None, "phone": 79990001122}]
