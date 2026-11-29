@@ -12,3 +12,9 @@ docs/AUDIT_LEDGER.md
 # Пакеты node для deploy/scripts/render_miniapp.mjs (playwright) — ставятся
 # локально при проверке экранов, в репозиторий не едут.
 node_modules/
+
+# Поставляемый офлайн-каталог населённых пунктов.
+!services/data/
+services/data/*
+!services/data/geo/
+!services/data/geo/**

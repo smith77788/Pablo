@@ -143,8 +143,10 @@ async def _ask(complete: Complete, system: str, user: str) -> str:
         raise AiBusy(e.retry_at) from e
     except ChannelAdminError:
         raise
+    except spintax_ai.SpintaxServiceError as e:
+        raise ChannelAdminError(str(e)) from e
     except Exception as e:
-        raise ChannelAdminError(f"ИИ не ответил: {str(e)[:200]}") from e
+        raise ChannelAdminError(f"ИИ не ответил: {spintax_ai.explain_error(e)}") from e
 
 
 # ── Чистые функции ───────────────────────────────────────────────────────────
@@ -2708,14 +2710,20 @@ async def _fail(pool, bot, admin: dict, reason: str, *, retry_in: timedelta) -> 
     recently = alerted and alerted > datetime.now(timezone.utc) - timedelta(hours=12)
     if streak >= _ALERT_AFTER_FAILS and bot is not None and not recently:
         ch = await channel_row(pool, owner_id, channel_id) or {}
+        advice = (
+            "Я повторю попытку позже. Если сбой повторяется, администратору Infragram "
+            "нужно проверить доступные модели и подключение ИИ."
+            if reason.startswith("ИИ ") else
+            "Я продолжу пробовать сам. Если причина в правах аккаунта или в самом "
+            "аккаунте, без вас это не исправить."
+        )
         try:
             await bot.send_message(
                 owner_id,
                 f"🧠 <b>Администратор канала «{html.escape(ch.get('title') or str(channel_id))}»</b> "
                 f"не может работать уже {streak} раза подряд.\n\n"
                 f"Причина: {html.escape(reason[:400])}\n\n"
-                "Я продолжу пробовать сам. Если причина в правах аккаунта или в самом "
-                "аккаунте, без вас это не исправить.",
+                + advice,
                 parse_mode="HTML",
             )
             await pool.execute(

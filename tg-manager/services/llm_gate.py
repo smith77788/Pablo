@@ -24,6 +24,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import time
@@ -293,4 +294,27 @@ async def active_pauses() -> list[dict]:
     await _refresh(force=True)
     now = _now()
     return [{"key": k, "until": v[0].isoformat(), "reason": v[1]}
-            for k, v in sorted(_cool().items()) if v[0] > now]
+            for k, v in sorted(_cool().items())
+            if v[0] > now and not k.startswith("retired:")]
+
+
+def retirement_scope(provider) -> str:
+    """Смена адреса/ключа/тарифа разрешает снова проверить доступность модели."""
+    material = provider.base_url.rstrip("/") + "\0" + provider.api_key
+    return hashlib.sha256(material.encode()).hexdigest()[:24]
+
+
+async def model_retired(provider: str, model: str, *, scope: str = "") -> bool:
+    """Провайдер уже отверг модель: не тратить запросы каждого канала повторно."""
+    await _refresh()
+    return _until(f"retired:{scope}:{provider}/{model}") is not None
+
+
+async def note_retired(provider: str, model: str, *, scope: str = "") -> None:
+    """Отдельно от квот: снятая модель не превращает ИИ в паузу по лимиту.
+
+    Запись переживает перезапуск и видна другим процессам. Через месяц разрешаем
+    перепроверку: доступность может различаться между тарифами провайдера.
+    """
+    await _set(f"retired:{scope}:{provider}/{model}", _now() + timedelta(days=30),
+               "модель недоступна у провайдера")

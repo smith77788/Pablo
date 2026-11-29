@@ -757,17 +757,24 @@ def setup_routes(app: web.Application, pool) -> None:
 
         # ── Гео: пресет (страны/города мира) ИЛИ свой список городов ИЛИ страны.
         from services.geo_data import (
-            GEO_PRESETS, parse_custom_geo_list, enrich_geo_list, filter_preset_cities,
+            GEO_PRESETS, parse_custom_geo_list, enrich_geo_list,
         )
         geo_preset = (body.get("geo_preset") or "").strip()
         custom_cities = (body.get("custom_cities") or "").strip()
         countries = body.get("countries") or []
-        preset_cities = body.get("preset_cities") or []  # выбранное подмножество городов пресета
+        preset_cities = body.get("preset_cities")  # выбранное подмножество городов пресета
         geo_list: list = []
         geo_source = ""
         if geo_preset and geo_preset in GEO_PRESETS:
-            # Пустой preset_cities → весь пресет; иначе — только отмеченные города.
-            geo_list = filter_preset_cities(geo_preset, preset_cities)
+            from services.geo_selection import resolve_selection
+            try:
+                import asyncio
+                geo_list = await asyncio.to_thread(
+                    resolve_selection, geo_preset, preset_cities,
+                    explicit=True,
+                )
+            except ValueError as exc:
+                return _err(str(exc), 400)
             geo_source = geo_preset
         elif custom_cities:
             geo_list = parse_custom_geo_list(custom_cities)

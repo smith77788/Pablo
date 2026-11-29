@@ -49,6 +49,7 @@ _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 16384, 8, 1
 
 # Опасные действия: ключ → как назвать его владельцу в сигнале.
 DANGEROUS = {
+    "login_code": "просмотр кода входа Telegram",
     "export_session": "экспорт строки сессии аккаунта",
     "reveal_twofa": "показ сохранённых паролей 2FA",
     "account_delete": "удаление аккаунта",
@@ -240,22 +241,23 @@ async def verify_and_confirm(pool, owner_id: int, sid: str | None, pin: str) -> 
         if sid:
             await pool.execute(
                 "UPDATE owner_sessions SET pin_ok_until = now() + make_interval(mins => $2) "
-                "WHERE owner_id=$1 AND sid=$3", int(owner_id), CONFIRM_MINUTES, sid)
+                "WHERE owner_id=$1 AND sid=$3 AND revoked_at IS NULL", int(owner_id), CONFIRM_MINUTES, sid)
     except Exception as exc:
         log.warning("owner_guard.verify_and_confirm owner=%s: %s", owner_id, exc)
         return {"ok": False, "error": "Не удалось подтвердить — попробуйте снова"}
     return {"ok": True}
 
 
-async def guard_dangerous(pool, owner_id: int, sid: str | None) -> dict:
+async def guard_dangerous(pool, owner_id: int, sid: str | None, *, mandatory: bool = False) -> dict:
     """Пускать ли опасное действие. → {allowed, need_pin, locked_until?}.
 
     Кода нет — пускаем (по желанию): {allowed: True, need_pin: False}.
     Код есть и сеанс подтверждён в окне — пускаем. Иначе — need_pin.
+    mandatory=True запрещает доступ без кода, включая сбой чтения состояния.
     """
     st = await get_state(pool, owner_id)
     if not st.get("has_pin"):
-        return {"allowed": True, "need_pin": False}
+        return {"allowed": not mandatory, "need_pin": mandatory}
     if is_locked(st.get("locked_until")):
         return {"allowed": False, "need_pin": True, "locked_until": st.get("locked_until")}
     ok = False
@@ -263,7 +265,7 @@ async def guard_dangerous(pool, owner_id: int, sid: str | None) -> dict:
         try:
             ok = bool(await pool.fetchval(
                 "SELECT pin_ok_until > now() FROM owner_sessions "
-                "WHERE owner_id=$1 AND sid=$2", int(owner_id), sid))
+                "WHERE owner_id=$1 AND sid=$2 AND revoked_at IS NULL", int(owner_id), sid))
         except Exception as exc:
             log.warning("owner_guard.guard_dangerous owner=%s: %s", owner_id, exc)
     return {"allowed": ok, "need_pin": not ok}

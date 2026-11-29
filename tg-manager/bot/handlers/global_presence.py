@@ -5,11 +5,13 @@ from services.security import safe_csv_writer  # выгрузка без фор�
 
 import asyncio
 import html
+import hashlib
 import logging
 import random
 
 import asyncpg
 from aiogram import F, Router
+from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -1086,88 +1088,182 @@ async def cb_gp_avatar_preview(
 # ── Step 5: Geo Selection ──────────────────────────────────────────────────
 
 
-async def _show_geo_step(callback: CallbackQuery, state: FSMContext) -> None:
+_GEO_PAGE_SIZE = 12
+_GEO_MAX_SELECTION = 500
+_GEO_SEARCH_STATE = "GlobalPresenceFSM:searching_geo"
+
+
+async def _show_geo_step(callback: CallbackQuery, state: FSMContext, page: int = 0) -> None:
+    presets = list(GEO_PRESETS.items())
+    page = max(0, min(page, (len(presets) - 1) // _GEO_PAGE_SIZE))
     kb = InlineKeyboardBuilder()
-    for key, preset in GEO_PRESETS.items():
-        kb.button(
-            text=f"{preset['label']} ({preset['count']})",
-            callback_data=GeoPresenceCb(action="geo", item=key),
-        )
-    kb.button(
-        text="✏️ Ввести города вручную", callback_data=GeoPresenceCb(action="geo_custom")
-    )
+    for key, preset in presets[page * _GEO_PAGE_SIZE:(page + 1) * _GEO_PAGE_SIZE]:
+        kb.button(text=f"{preset['label']} ({preset['count']})",
+                  callback_data=GeoPresenceCb(action="geo", item=key))
+    if page:
+        kb.button(text="⬅️ Страны", callback_data=GeoPresenceCb(action="geo_page", page=page - 1))
+    if (page + 1) * _GEO_PAGE_SIZE < len(presets):
+        kb.button(text="Страны ➡️", callback_data=GeoPresenceCb(action="geo_page", page=page + 1))
+    kb.button(text="✏️ Ввести города вручную", callback_data=GeoPresenceCb(action="geo_custom"))
     kb.button(text="◀️ Назад", callback_data=GeoPresenceCb(action="back_to_uname"))
     kb.button(text="❌ Отмена", callback_data=GeoPresenceCb(action="cancel"))
     kb.adjust(1)
-    await _edit(
-        callback,
-        "🌍 <b>Гео-сеть — фабрика присутствия</b>\n\n"
-        "<b>Шаг 5/8 — География</b>\n"
-        "Выберите пресет или введите города вручную:",
-        markup=kb.as_markup(),
-    )
+    await _edit(callback, "🌍 <b>Шаг 5/8 — География</b>\n\n"
+                f"Выберите подборку или страну. Страница {page + 1}/{(len(presets) - 1) // _GEO_PAGE_SIZE + 1}.\n"
+                "Затем найдите и отметьте нужные города.", markup=kb.as_markup())
 
 
-@router.callback_query(
-    GeoPresenceCb.filter(F.action == "geo"), GlobalPresenceFSM.choosing_geo
-)
-async def cb_gp_geo_preset(
-    callback: CallbackQuery,
-    callback_data: GeoPresenceCb,
-    state: FSMContext,
-    pool: asyncpg.Pool,
-) -> None:
-    preset_key = callback_data.item or ""
-    preset = GEO_PRESETS.get(preset_key)
-    if not preset:
-        await callback.answer("Пресет не найден", show_alert=True)
+@router.callback_query(GeoPresenceCb.filter(F.action == "geo_page"), GlobalPresenceFSM.choosing_geo)
+async def cb_gp_geo_page(callback: CallbackQuery, callback_data: GeoPresenceCb, state: FSMContext) -> None:
+    await _show_geo_step(callback, state, callback_data.page)
+
+
+def _geo_city_token(city: dict) -> str:
+    identity = str(city.get("city_id") or city.get("city_slug") or "")
+    return hashlib.sha256(identity.encode()).hexdigest()[:16]
+
+
+async def _geo_city_view(state: FSMContext, page: int = 0) -> tuple[str, object]:
+    from services.geo_data import query_preset_cities
+    sd = await state.get_data()
+    key = sd.get("geo_preset", "")
+    result = await asyncio.to_thread(query_preset_cities, key,
+        search=sd.get("geo_search", ""), min_population=sd.get("geo_min_population", 0),
+        offset=max(0, page) * _GEO_PAGE_SIZE, limit=_GEO_PAGE_SIZE)
+    cities = result["cities"]
+    selected = sd.get("geo_list") or []
+    ids = {c.get("city_id") or c.get("city_slug") for c in selected}
+    await state.update_data(geo_page=page, geo_page_cities=cities)
+    kb = InlineKeyboardBuilder()
+    for city in cities:
+        checked = (city.get("city_id") or city.get("city_slug")) in ids
+        label = city.get("city_native") or city.get("city") or "Город"
+        region = city.get("region_native") or city.get("region")
+        if region:
+            label += f" · {region}"
+        kb.button(text=f"{'✅' if checked else '▫️'} {label}"[:100],
+                  callback_data=GeoPresenceCb(action="city_pick", item=_geo_city_token(city), page=page))
+    if page:
+        kb.button(text="⬅️ Города", callback_data=GeoPresenceCb(action="city_page", page=page - 1))
+    if result.get("next_offset") is not None:
+        kb.button(text="Города ➡️", callback_data=GeoPresenceCb(action="city_page", page=page + 1))
+    kb.button(text="🔎 Найти город или регион", callback_data=GeoPresenceCb(action="city_search"))
+    kb.button(text="👥 Размер города", callback_data=GeoPresenceCb(action="city_size"))
+    if 0 < result["total"] <= _GEO_MAX_SELECTION:
+        kb.button(text=f"✅ Выбрать все найденные ({result['total']})", callback_data=GeoPresenceCb(action="city_all"))
+    kb.button(text=f"Продолжить ({len(selected)}) ➡️", callback_data=GeoPresenceCb(action="city_done"))
+    kb.button(text="🧹 Сбросить выбор", callback_data=GeoPresenceCb(action="city_clear"))
+    kb.button(text="◀️ Страны и подборки", callback_data=GeoPresenceCb(action="back_to_geo"))
+    kb.adjust(1)
+    search = html.escape(sd.get("geo_search", "") or "без поиска")
+    minimum = sd.get("geo_min_population", 0)
+    text = (f"🌍 <b>{html.escape(GEO_PRESETS[key]['label'])}</b>\n"
+            f"Найдено: <b>{result['total']}</b> · выбрано: <b>{len(selected)}</b>\n"
+            f"Поиск: {search} · население от {num_ru(minimum)}\n\n"
+            "Отметьте города. Поиск понимает названия городов и регионов. "
+            "Выбор сохраняется при смене поиска и страниц.\n"
+            "За один проект можно выбрать до 500 городов. "
+            "Города без данных о населении видны при пороге 0.")
+    return text, kb.as_markup()
+
+
+async def _show_geo_cities(callback: CallbackQuery, state: FSMContext, page: int = 0) -> None:
+    text, markup = await _geo_city_view(state, page)
+    await _edit(callback, text, markup=markup)
+
+
+@router.callback_query(GeoPresenceCb.filter(F.action == "geo"), GlobalPresenceFSM.choosing_geo)
+async def cb_gp_geo_preset(callback: CallbackQuery, callback_data: GeoPresenceCb,
+                           state: FSMContext, pool: asyncpg.Pool) -> None:
+    key = callback_data.item or ""
+    if key not in GEO_PRESETS:
+        await callback.answer("Подборка не найдена", show_alert=True)
         return
-    await safe_answer(callback)
-    await state.update_data(geo_preset=preset_key, geo_list=preset["cities"])
-    # Если для городов пресета есть данные о населении — предложить фильтр
-    # «города > N» (сценарий «все города с населением >50 000»). Иначе сразу далее.
-    from services.geo_data import city_population
-    if any(city_population(c.get("city_slug", "")) for c in preset["cities"]):
+    await state.update_data(geo_preset=key, geo_list=[], geo_search="", geo_min_population=0)
+    await _show_geo_cities(callback, state)
+
+
+@router.callback_query(GeoPresenceCb.filter(
+        (F.action == "city_page") | (F.action == "city_pick") | (F.action == "city_clear")
+        | (F.action == "city_all") | (F.action == "city_done")
+        | (F.action == "city_search") | (F.action == "city_size")
+    ), GlobalPresenceFSM.choosing_geo)
+async def cb_gp_city_select(callback: CallbackQuery, callback_data: GeoPresenceCb,
+                            state: FSMContext, pool: asyncpg.Pool) -> None:
+    sd = await state.get_data()
+    action = callback_data.action
+    selected = list(sd.get("geo_list") or [])
+    if action == "city_search":
+        await state.set_state(_GEO_SEARCH_STATE)
+        await _edit(callback, "🔎 Введите название города или региона.\n"
+                    "Отправьте «все», чтобы убрать поиск.", markup=_cancel_kb())
+        return
+    if action == "city_size":
         await _show_pop_filter_step(callback, state)
         return
-    await state.set_state(GlobalPresenceFSM.choosing_accounts)
-    await _show_accounts_step(callback, state, pool, page=0)
+    if action == "city_done":
+        if not selected:
+            await callback.answer("Сначала выберите хотя бы один город", show_alert=True)
+            return
+        await state.set_state(GlobalPresenceFSM.choosing_accounts)
+        await _show_accounts_step(callback, state, pool, page=0)
+        return
+    if action == "city_clear":
+        selected = []
+    elif action == "city_pick":
+        try:
+            city = next(c for c in sd["geo_page_cities"] if _geo_city_token(c) == callback_data.item)
+        except (StopIteration, KeyError):
+            await callback.answer("Страница устарела — откройте её заново", show_alert=True)
+            return
+        ident = city.get("city_id") or city.get("city_slug")
+        if any((c.get("city_id") or c.get("city_slug")) == ident for c in selected):
+            selected = [c for c in selected if (c.get("city_id") or c.get("city_slug")) != ident]
+        elif len(selected) >= _GEO_MAX_SELECTION:
+            await callback.answer("Уже выбрано 500 городов. Уберите лишние.", show_alert=True)
+            return
+        else:
+            selected.append(city)
+    elif action == "city_all":
+        from services.geo_data import query_preset_cities
+        result = await asyncio.to_thread(query_preset_cities, sd["geo_preset"],
+            search=sd.get("geo_search", ""), min_population=sd.get("geo_min_population", 0),
+            limit=_GEO_MAX_SELECTION)
+        merged = {(c.get("city_id") or c.get("city_slug")): c for c in selected + result["cities"]}
+        if result["total"] > _GEO_MAX_SELECTION or len(merged) > _GEO_MAX_SELECTION:
+            await callback.answer(f"Найдено {result['total']} городов. Уточните поиск: максимум 500.", show_alert=True)
+            return
+        selected = list(merged.values())
+    await state.update_data(geo_list=selected)
+    await _show_geo_cities(callback, state, callback_data.page if action == "city_page" else sd.get("geo_page", 0))
+
+
+@router.message(StateFilter(_GEO_SEARCH_STATE), F.text)
+async def msg_gp_geo_search(message: Message, state: FSMContext) -> None:
+    search = (message.text or "").strip()[:120]
+    await state.update_data(geo_search="" if search.casefold() == "все" else search)
+    await state.set_state(GlobalPresenceFSM.choosing_geo)
+    text, markup = await _geo_city_view(state)
+    await _reply(message, text, markup)
 
 
 async def _show_pop_filter_step(callback: CallbackQuery, state: FSMContext) -> None:
     """Фильтр по населению для пресета с данными о населении."""
-    from services.geo_data import filter_by_population
     sd = await state.get_data()
     preset = GEO_PRESETS.get(sd.get("geo_preset", ""), {})
-    cities = preset.get("cities", [])
-    thresholds = [
-        ("Все города", 0),
-        ("> 1 млн", 1_000_000),
-        ("> 500 тыс", 500_000),
-        ("> 100 тыс", 100_000),
-        ("> 50 тыс", 50_000),
-    ]
+    thresholds = [("Все города", 0), ("От 1 млн", 1_000_000), ("От 500 тыс", 500_000),
+                  ("От 100 тыс", 100_000), ("От 50 тыс", 50_000), ("От 10 тыс", 10_000), ("От 1 тыс", 1_000)]
     kb = InlineKeyboardBuilder()
-    for label, thr in thresholds:
-        n = len(filter_by_population(cities, thr)) if thr else len(cities)
-        if thr and n == 0:
-            continue  # не показываем пустые пороги
-        kb.button(
-            text=f"{label} ({n})",
-            callback_data=GeoPresenceCb(action="pop", item=str(thr)),
-        )
-    # Выбор по федеральным округам (дерево ФО→регион→город) — если данные есть.
-    from services.geo_data import federal_district, city_districts
-    if any(federal_district(c.get("region", "")) for c in cities):
-        kb.button(text="🗂 По федеральным округам", callback_data=GeoPresenceCb(action="districts"))
-    # Разбить крупные города на внутригородские районы (4-й уровень дерева).
-    _splittable = [c for c in cities if city_districts(c.get("city_slug", ""))]
-    if _splittable:
-        _names = ", ".join(c.get("city", "") for c in _splittable[:3])
-        kb.button(
-            text=f"🏘 Разбить на районы ({_names})",
-            callback_data=GeoPresenceCb(action="split_dist"),
-        )
+    for label, threshold in thresholds:
+        kb.button(text=label,
+                  callback_data=GeoPresenceCb(action="pop", item=str(threshold)))
+    cities = sd.get("geo_list") or []
+    if 0 < len(cities) <= _GEO_MAX_SELECTION:
+        from services.geo_data import federal_district, city_districts
+        if any(federal_district(c.get("region", "")) for c in cities):
+            kb.button(text="🗂 ФО среди выбранных городов", callback_data=GeoPresenceCb(action="districts"))
+        if any(city_districts(c.get("city_slug", "")) for c in cities):
+            kb.button(text="🏘 Разбить выбранные на районы", callback_data=GeoPresenceCb(action="split_dist"))
     kb.button(text="◀️ Назад", callback_data=GeoPresenceCb(action="back_to_geo"))
     kb.button(text="❌ Отмена", callback_data=GeoPresenceCb(action="cancel"))
     kb.adjust(1)
@@ -1176,8 +1272,11 @@ async def _show_pop_filter_step(callback: CallbackQuery, state: FSMContext) -> N
         "🌍 <b>Гео-сеть — фабрика присутствия</b>\n\n"
         f"<b>Шаг 5/8 — Уточнение географии</b>\n"
         f"Пресет: <b>{html.escape(preset.get('label', ''))}</b>\n\n"
-        "Отфильтровать по размеру города или выбрать федеральный округ? "
-        "Города без данных о населении остаются только в «Все города».",
+        "Укажите минимальное население для списка городов. "
+        "Города без данных о населении остаются только в «Все города».\n\n"
+        f"Выбрано городов: <b>{len(cities)}</b>. "
+        "Федеральные округа и разбиение на районы применяются только к выбранным городам. "
+        "Сначала отметьте нужные города в каталоге.",
         markup=kb.as_markup(),
     )
 
@@ -1191,8 +1290,10 @@ def _sorted_districts(cities: list[dict]) -> list[str]:
 async def _show_district_step(callback: CallbackQuery, state: FSMContext) -> None:
     from services.geo_data import group_by_federal_district
     sd = await state.get_data()
-    preset = GEO_PRESETS.get(sd.get("geo_preset", ""), {})
-    cities = preset.get("cities", [])
+    cities = sd.get("geo_list") or []
+    if not cities or len(cities) > _GEO_MAX_SELECTION:
+        await callback.answer("Сначала выберите от 1 до 500 городов в каталоге", show_alert=True)
+        return
     tree = group_by_federal_district(cities)
     districts = sorted(tree.keys())
     kb = InlineKeyboardBuilder()
@@ -1206,7 +1307,7 @@ async def _show_district_step(callback: CallbackQuery, state: FSMContext) -> Non
         callback,
         "🌍 <b>Гео-сеть — фабрика присутствия</b>\n\n"
         "<b>Шаг 5/8 — Федеральный округ</b>\n\n"
-        "Выберите округ — в проект войдут все его города:",
+        "Выберите округ — останутся только отмеченные вами города этого округа:",
         markup=kb.as_markup(),
     )
 
@@ -1229,22 +1330,28 @@ async def cb_gp_district_pick(
     pool: asyncpg.Pool,
 ) -> None:
     await safe_answer(callback)
-    from services.geo_data import federal_district
+    from services.geo_data import group_by_federal_district
     sd = await state.get_data()
-    preset = GEO_PRESETS.get(sd.get("geo_preset", ""), {})
-    cities = preset.get("cities", [])
-    districts = _sorted_districts(cities)
+    cities = sd.get("geo_list") or []
+    if not cities or len(cities) > _GEO_MAX_SELECTION:
+        await callback.answer("Сначала выберите от 1 до 500 городов в каталоге", show_alert=True)
+        return
+    tree = group_by_federal_district(cities)
+    districts = sorted(tree)
     try:
-        picked = districts[int(callback_data.item or -1)]
+        index = int(callback_data.item or -1)
+        if index < 0:
+            raise IndexError
+        picked = districts[index]
     except (TypeError, ValueError, IndexError):
         await callback.answer("Округ не найден", show_alert=True)
         return
-    filtered = [
-        c for c in cities
-        if (federal_district(c.get("region", "")) or c.get("region")) == picked
-    ]
+    filtered = [c for region in tree[picked].values() for c in region]
     if not filtered:
         await callback.answer("В округе нет городов", show_alert=True)
+        return
+    if len(filtered) > _GEO_MAX_SELECTION:
+        await callback.answer("Больше 500 городов. Уточните поиск или выберите города вручную.", show_alert=True)
         return
     await state.update_data(geo_list=filtered)
     await state.set_state(GlobalPresenceFSM.choosing_accounts)
@@ -1268,17 +1375,22 @@ async def cb_gp_split_districts(
     state: FSMContext,
     pool: asyncpg.Pool,
 ) -> None:
-    """Развернуть крупные города текущего пресета во внутригородские районы."""
+    """Развернуть только выбранные города во внутригородские районы."""
     await safe_answer(callback)
     from services.geo_data import expand_city_to_districts
     sd = await state.get_data()
-    preset = GEO_PRESETS.get(sd.get("geo_preset", ""), {})
-    cities = preset.get("cities", [])
+    cities = sd.get("geo_list") or []
+    if not cities or len(cities) > _GEO_MAX_SELECTION:
+        await callback.answer("Сначала выберите от 1 до 500 городов в каталоге", show_alert=True)
+        return
     expanded: list[dict] = []
     for c in cities:
         expanded.extend(expand_city_to_districts(c))
     if not expanded:
         await callback.answer("Нет городов для разбиения", show_alert=True)
+        return
+    if len(expanded) > _GEO_MAX_SELECTION:
+        await callback.answer("Больше 500 городов. Уточните поиск или выберите города вручную.", show_alert=True)
         return
     await state.update_data(geo_list=expanded)
     await state.set_state(GlobalPresenceFSM.choosing_accounts)
@@ -1299,18 +1411,8 @@ async def cb_gp_pop_filter(
         thr = int(callback_data.item or 0)
     except (TypeError, ValueError):
         thr = 0
-    sd = await state.get_data()
-    preset = GEO_PRESETS.get(sd.get("geo_preset", ""), {})
-    cities = preset.get("cities", [])
-    if thr > 0:
-        from services.geo_data import filter_by_population
-        cities = filter_by_population(cities, thr)
-    if not cities:
-        await callback.answer("Нет городов под этот порог", show_alert=True)
-        return
-    await state.update_data(geo_list=cities)
-    await state.set_state(GlobalPresenceFSM.choosing_accounts)
-    await _show_accounts_step(callback, state, pool, page=0)
+    await state.update_data(geo_min_population=max(0, thr))
+    await _show_geo_cities(callback, state)
 
 
 @router.callback_query(
@@ -2256,6 +2358,15 @@ async def cb_gp_launch(
             callback,
             "❌ <b>Не удалось собрать объекты плана</b>\n\n"
             "Проверьте географию и структуру и попробуйте снова.",
+        )
+        return
+
+    from services.geo_va_link import MAX_GEO_TARGETS
+    if len(targets) > MAX_GEO_TARGETS:
+        await _edit(
+            callback,
+            f"❌ В одном плане не более {MAX_GEO_TARGETS} ресурсов. "
+            "Уменьшите число городов или элементов структуры.",
         )
         return
 

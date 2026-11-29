@@ -37,7 +37,7 @@ def test_strips_comments_but_keeps_look_alikes():
     assert "хвост" not in out and "блок" not in out and "// c" not in out
     assert "'https://x.org//a'" in out
     assert "/\\/\\/[a/]+/g" in out and "4 / 2 / 1" in out
-    assert "`a // не комментарий ${{k: '//'}.k + `в${1}`} /* и это */`" in out
+    assert "`a // не комментарий ${{k:'//'}.k + `в${1}`} /* и это */`" in out
     assert "return /re/.test(y)" in out
     assert "\n\n" not in out and not out.startswith(" ")
 
@@ -105,6 +105,8 @@ def test_syntax_tree_is_unchanged(tmp_path):
     for f in sorted(glob.glob(os.path.join(ROOT, "mini_app", "screens", "*.js"))):
         s = open(f, encoding="utf-8").read()
         pairs.append((os.path.basename(f), s, mm.strip_js(s)))
+    edge = "let a = 1, b = 2; a < ! --b; a + ++b; const f = (x) => ({x: x ? .3 : .4}); a = /a/.test('a');"
+    pairs.append(("operator-boundaries", edge, mm.strip_js(edge)))
     data = tmp_path / "pairs.json"
     data.write_text(json.dumps(pairs), encoding="utf-8")
     proc = subprocess.run(["node", "-e", _CHECK, ts, str(data)],
@@ -238,8 +240,9 @@ def test_service_worker_waits_for_the_first_minutes():
 
 
 def test_delimiter_spacing_preserves_literals_operators_and_line_breaks():
-    source = "const f = ( x ) => { return [ x , 2 ]; }; a + ++b; return\r value; const s = ' a , b ';"
+    source = "const f = ( x ) => { return [ x , 2 ]; }; a + ++b; a < ! --b; return\r value; const s = ' a , b ';"
     result = mm.strip_js(source)
-    assert "(x) => {return [x,2];};" in result
+    assert "(x)=> {return [x,2];};" in result
     assert "a + ++b" in result and "return\r value" in result
+    assert "a < ! --b" in result
     assert "' a , b '" in result

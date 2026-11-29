@@ -1041,6 +1041,12 @@ def setup_routes(app: web.Application, pool) -> None:
             "FROM tg_accounts WHERE id=$1 AND owner_id=$2 AND is_active=TRUE", acc_id, uid)
         if not acc or not acc.get("session_str"):
             return _err("Аккаунт недоступен", 400)
+        from services import owner_guard
+        if not await owner_guard.has_pin(pool, uid):
+            return _json_resp({"error": "Сначала настройте код Infragram в разделе «Мои входы»", "need_pin_setup": True}, status=403)
+        denied = await require_owner_pin(request, pool, uid, mandatory=True)
+        if denied is not None:
+            return denied
         try:
             from services import profile_setter_engine as pse
             # Таймаут на инлайн-коннект — иначе зависание → edge 502/520.
@@ -1052,7 +1058,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 # (services/account_alarm) не будет тревожить об этом коде.
                 from services import account_alarm as _alarm
                 await _alarm.note_code_read(pool, uid, acc_id)
-                return _json_resp({"ok": True, "code": res["code"]})
+                alert_owner_drain(pool, uid, "login_code", f"Аккаунт #{acc_id}")
+                response = _json_resp({"ok": True, "code": res["code"]})
+                response.headers["Cache-Control"] = "no-store, private"
+                return response
             return _err(res.get("error") or "Код не найден", 404)
         except asyncio.TimeoutError:
             return _err("Аккаунт не ответил за 30с — проверьте прокси/сессию", 400)

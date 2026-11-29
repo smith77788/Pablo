@@ -12,7 +12,7 @@ import logging
 import os
 
 from services import llm_gate
-from services.ai_providers import configured_providers
+from services.ai_providers import configured_providers, normalize_models
 from services.logger import log_exc_swallow
 from services.spintax_service import SpintaxServiceError
 
@@ -28,7 +28,7 @@ _SPIN_PREFERRED_MODELS: dict[str, str] = {
         "meta-llama/llama-3.3-70b-instruct:free,"
         "google/gemini-2.0-flash-exp:free"
     ),
-    "groq": "llama-3.3-70b-versatile",
+    "groq": "openai/gpt-oss-120b",
     "gemini": "gemini-2.0-flash",
 }
 
@@ -53,7 +53,7 @@ def models_for(provider) -> list[str]:
         raw = _SPIN_PREFERRED_MODELS.get(provider.name, "")
     preferred = [m.strip() for m in raw.split(",") if m.strip()]
     # запасные модели провайдера, которых ещё нет в списке
-    return preferred + [m for m in provider.models if m not in preferred]
+    return normalize_models(provider.name, preferred + provider.models)
 
 
 async def complete(system: str, user: str) -> str:
@@ -107,12 +107,25 @@ async def complete(system: str, user: str) -> str:
     failures: list[tuple[str, str]] = []
     for provider in providers:
         client = AsyncOpenAI(api_key=provider.api_key, base_url=provider.base_url, timeout=45.0)
+        scope = llm_gate.retirement_scope(provider)
         tried: list[str] = []
         models = list(models_for(provider))
         discovered = False
-        while models:
+        had_retired = False
+        while models or (had_retired and not discovered):
+            if not models:
+                discovered = True
+                models = await _live_models(client, provider.name, excluded=tried, scope=scope)
+                if not models:
+                    break
             model = models.pop(0)
+            if model in tried:
+                continue
             tried.append(model)
+            if await llm_gate.model_retired(provider.name, model, scope=scope):
+                had_retired = True
+                failures.append((f"{provider.name}/{model}", _GONE))
+                continue
             until = await llm_gate.blocked_until(provider.name, model)
             if until:
                 paused.append(until)
@@ -144,18 +157,16 @@ async def complete(system: str, user: str) -> str:
                 else:
                     await llm_gate.note_call(provider.name, ok=False)
                 reason = explain_error(exc)
+                if reason == _GONE:
+                    had_retired = True
+                    await llm_gate.note_retired(provider.name, model, scope=scope)
                 failures.append((f"{provider.name}/{model}", reason))
                 log.warning("ИИ: %s/%s не ответил — %s", provider.name, model, reason)
-            # Бесплатные модели OpenRouter снимают без предупреждения, и зашитый
-            # список целиком превращается в «404 No endpoints found». Когда
-            # заготовленные кончились, а хоть одна оказалась снятой, берём
-            # живые бесплатные модели прямо из каталога провайдера.
-            if (not models and not discovered and provider.name == "openrouter"
-                    and any(r == _GONE for _, r in failures)):
-                discovered = True
-                models = [m for m in await _live_free_models(client) if m not in tried]
+    # Снятые варианты не участвуют в решении о квоте действующих моделей.
+    # Это важно и на первом отказе, и при пропуске уже запомненной модели.
+    live_failures = [(m, r) for m, r in failures if r != _GONE]
     if paused and all(r in ("превышен лимит запросов", "на счёте нет средств")
-                      for _, r in failures):
+                      for _, r in live_failures):
         # Ни одна модель не отказала по иной причине: всё упёрлось в лимиты —
         # это пауза до сброса, а не поломка.
         raise AiPaused(min(paused))
@@ -169,9 +180,11 @@ _CUT = "ответ оборван по лимиту длины"
 def explain_error(exc: Exception) -> str:
     """Ошибка провайдера → короткая причина по-русски (для журнала и экрана)."""
     status = getattr(exc, "status_code", None)
-    text = str(exc).lower()
+    text = (str(exc) + " " + str(getattr(exc, "body", "") or "")).lower()
     if status == 404 or "no endpoints found" in text or "model_not_found" in text \
-            or "does not exist" in text:
+            or "does not exist" in text or "decommission" in text \
+            or "no longer available" in text or "unknown model" in text \
+            or "invalid model" in text:
         return _GONE
     if status == 401 or "invalid api key" in text or "unauthorized" in text:
         return "ключ не принят"
@@ -183,7 +196,11 @@ def explain_error(exc: Exception) -> str:
         return "не ответила вовремя"
     if isinstance(status, int) and status >= 500:
         return "сбой на стороне провайдера"
-    return "ошибка: " + str(exc)[:80]
+    if status == 403:
+        return "доступ к модели запрещён"
+    if status == 400:
+        return "провайдер отклонил запрос"
+    return "не удалось получить ответ от провайдера"
 
 
 def summarize_failures(failures: list[tuple[str, str]]) -> str:
@@ -198,10 +215,12 @@ def summarize_failures(failures: list[tuple[str, str]]) -> str:
         shown = ", ".join(models[:3]) + (f" и ещё {len(models) - 3}" if len(models) > 3 else "")
         parts.append(f"{reason}: {shown}")
     return (f"ИИ не ответил — перепробовано моделей: {len(failures)}. "
-            + "; ".join(parts))[:600]
+            + "; ".join(parts)
+            + ". Если ошибка повторяется, сообщите администратору платформы: "
+              "он проверит доступные модели и ключи ИИ.")[:900]
 
 
-async def _live_free_models(client, limit: int = 4) -> list[str]:
+async def _live_free_models(client, limit: int = 4, *, excluded=(), scope: str = "") -> list[str]:
     """Живые бесплатные модели из каталога OpenRouter (сильные семейства первыми)."""
     try:
         page = await client.models.list()
@@ -221,4 +240,40 @@ async def _live_free_models(client, limit: int = 4) -> list[str]:
                 return n
         return len(prefer)
 
-    return sorted(free, key=rank)[:limit]
+    return await _eligible_models(sorted(free, key=rank), "openrouter", excluded, limit, scope)
+
+
+async def _live_models(client, provider: str, limit: int = 4, *, excluded=(), scope: str = "") -> list[str]:
+    """Замена из каталога: OpenRouter только бесплатные; Groq текстовые."""
+    if provider == "openrouter":
+        return await _live_free_models(client, limit, excluded=excluded, scope=scope)
+    if provider != "groq":
+        return []
+    try:
+        page = await client.models.list()
+        ids = [m.id for m in getattr(page, "data", []) or []]
+    except Exception as exc:  # noqa: BLE001 - каталог недоступен, продолжаем каскад
+        log.warning("ИИ: каталог Groq недоступен — %s", explain_error(exc))
+        return []
+    # Groq также возвращает распознавание/синтез речи и защитные модели.
+    chat = [m for m in ids if isinstance(m, str) and m
+            and not any(part in m.lower() for part in
+                        ("whisper", "tts", "guard", "orpheus", "compound"))]
+    preferred = ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b")
+    chat = list(dict.fromkeys(chat))
+    chat.sort(key=lambda m: (preferred.index(m) if m in preferred else len(preferred), m))
+    # Нельзя нормализовать каталог: преемник должен присутствовать в ответе API.
+    return await _eligible_models(chat, provider, excluded, limit, scope)
+
+
+async def _eligible_models(models: list[str], provider: str, excluded,
+                           limit: int, scope: str = "") -> list[str]:
+    """Лимит применяется после удаления повторов и уже отвергнутых моделей."""
+    eligible: list[str] = []
+    for model in dict.fromkeys(models):
+        if model in excluded or await llm_gate.model_retired(provider, model, scope=scope):
+            continue
+        eligible.append(model)
+        if len(eligible) >= limit:
+            break
+    return eligible

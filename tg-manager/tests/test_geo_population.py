@@ -63,10 +63,10 @@ def test_preset_options_min_population_filter():
 
 
 def test_cis_presets_have_population_coverage():
-    """Каждый город UA/BY имеет население → фильтр «>N» работает и для СНГ."""
+    """У прежних городов UA/BY население сохраняется после расширения каталога."""
     for preset in ("ukraine", "belarus"):
         opts = g.preset_city_options(preset)
-        missing = [o["city"] for o in opts if o["population"] is None]
+        missing = [o["city"] for o in opts if o["city_slug"] in g.CITY_POPULATION and o["population"] is None]
         assert not missing, f"{preset}: города без населения: {missing}"
     # ключевые столицы СНГ известны
     for slug in ("kyiv", "minsk", "almaty", "astana", "baku", "tbilisi"):
@@ -74,11 +74,11 @@ def test_cis_presets_have_population_coverage():
 
 
 def test_foreign_presets_have_full_population_coverage():
-    """Пресеты дальнего зарубежья — 100% покрытие населением (фильтр «>N» полезен)."""
+    """Население прежних городов сохраняется; у новых админцентров оно неизвестно."""
     for preset in ("eu_capitals", "world_capitals", "tier1", "dach", "latam"):
         opts = g.preset_city_options(preset)
         assert opts, f"{preset}: пусто"
-        missing = [o["city"] for o in opts if o["population"] is None]
+        missing = [o["city"] for o in opts if o["city_slug"] in g.CITY_POPULATION and o["population"] is None]
         assert not missing, f"{preset}: города без населения: {missing}"
     # фильтр реально режет
     eu_all = g.preset_city_options("eu_capitals")

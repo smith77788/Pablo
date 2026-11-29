@@ -3491,11 +3491,15 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <div style="font-size:11px;color:var(--hint);margin-top:4px">По одному городу на строку. Нативные названия подтянутся автоматически</div>
       </div>
       <div id="gpPresetCitiesWrap" style="display:none;margin-top:8px">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-          <span style="font-size:12px;color:var(--hint)">Города пресета (<span id="gpCitiesCount">0</span> выбрано)</span>
-          <span class="sel-bar-link" style="font-size:12px" onclick="gpToggleAllCities()">Все / никого</span>
+        <div id="gpGeoFilters"></div>
+        <div id="gpGeoStatus" role="status" aria-live="polite" style="font-size:12px;color:var(--hint);margin:8px 0"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <button type="button" class="btn-sm" onclick="gpToggleAllCities()">Выбрать / снять страницу</button>
+          <button type="button" class="btn-sm" onclick="gpClearCities()">Очистить выбор</button>
         </div>
-        <div id="gpPresetCities" style="max-height:180px;overflow-y:auto;display:flex;flex-wrap:wrap;gap:6px;-webkit-overflow-scrolling:touch"></div>
+        <div id="gpPresetCities" style="max-height:260px;overflow:auto;overflow-wrap:anywhere"></div>
+        <div id="gpGeoPages" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px"></div>
+        <details style="margin-top:8px"><summary>Выбранные города: <span id="gpCitiesCount">0</span></summary><div id="gpGeoSelected" style="max-height:180px;overflow:auto;overflow-wrap:anywhere"></div></details>
       </div>
       
       <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Аккаунты (выберите для создания)</label>
@@ -13661,9 +13665,7 @@ async function submitAccProfile() {
     if(AP_MASS){ errEl.textContent='Код входа доступен только для одного аккаунта'; return; }
     const btn=document.getElementById('apBtn'); btn.disabled=true; btn.textContent='Читаю…';
     try{
-      const r=await api(`/api/miniapp/account/${AP_ACC_ID}/login_code`,{method:'POST'});
-      if(r.code){ await copyToClipboard(r.code, '📩 Код входа скопирован: '+r.code); }
-      else toast('⚠️ Код не найден');
+      await requestAccountLoginCode(AP_ACC_ID);
     }catch(e){ errEl.textContent=errRu(e,'Ошибка'); }
     finally{ btn.disabled=false; btn.textContent='Применить'; }
     return;
@@ -14739,6 +14741,7 @@ function buildAccDetail(d) {
       <button class="btn ${a.foreign_sessions>0?'btn-o':'btn-s'}" onclick="openAccSessions(${a.id})" style="flex:1 1 auto;font-size:14px;padding:13px 6px">🔐 Сеансы (устройства)${a.foreign_sessions>0?` · 🚨 чужих: ${Number(a.foreign_sessions)}`:''}</button>
     </div>
 
+    <button class="btn btn-s" onclick="requestAccountLoginCode(${a.id})" style="width:100%;margin:4px 0">📩 Получить код авторизации</button>
     <details class="acc-actions" style="margin:6px 0;background:var(--bg2);border-radius:12px">
       <summary style="cursor:pointer;font-size:14px;font-weight:500;padding:13px 14px;display:flex;align-items:center;gap:8px">
         <span style="flex:1">⚙️ Действия с аккаунтом</span>
@@ -32144,38 +32147,6 @@ async function openGpCreateModal(presetAssetType) {
   }
 }
 
-function gpGeoToggle() {
-  const v = document.getElementById('gpGeoPreset').value;
-  document.getElementById('gpCustomCitiesWrap').style.display = (v==='__custom') ? 'block' : 'none';
-  const cityWrap = document.getElementById('gpPresetCitiesWrap');
-  if (v && v!=='__custom') { cityWrap.style.display='block'; gpLoadPresetCities(v); }
-  else { cityWrap.style.display='none'; document.getElementById('gpPresetCities').innerHTML=''; }
-}
-async function gpLoadPresetCities(key) {
-  const box = document.getElementById('gpPresetCities');
-  box.innerHTML = '<div class="spin-wrap" style="padding:8px"><div class="spin"></div></div>';
-  try {
-    const d = await api('/api/miniapp/geo_presets?cities='+encodeURIComponent(key));
-    const cities = d.cities||[];
-    box.innerHTML = cities.map(c=>{
-      const slug = esc(c.city_slug||c.city||'');
-      const lbl = esc(c.city_native||c.city||slug);
-      return `<label class="gp-city-chip" style="display:inline-flex;align-items:center;gap:4px;font-size:12px;padding:5px 9px;border-radius:16px;border:1px solid var(--sep);cursor:pointer">
-        <input type="checkbox" class="gp-city-cb" value="${slug}" checked onchange="gpUpdateCityCount()" style="width:14px;height:14px;accent-color:var(--accent)">${lbl}</label>`;
-    }).join('');
-    gpUpdateCityCount();
-  } catch(e) { box.innerHTML='<div style="font-size:12px;color:var(--red)">'+errRu(e,'Ошибка загрузки городов')+'</div>'; }
-}
-function gpUpdateCityCount() {
-  const n = document.querySelectorAll('#gpPresetCities .gp-city-cb:checked').length;
-  const el = document.getElementById('gpCitiesCount'); if(el) el.textContent = n;
-}
-function gpToggleAllCities() {
-  const cbs = [...document.querySelectorAll('#gpPresetCities .gp-city-cb')];
-  const allOn = cbs.every(c=>c.checked);
-  cbs.forEach(c=>c.checked = !allOn);
-  gpUpdateCityCount();
-}
 function gpApplyReference() {
   const refName = document.getElementById('gpRefName').value.trim();
   const refUser = document.getElementById('gpRefUsername').value.trim();
@@ -32232,6 +32203,10 @@ async function submitGpCreate() {
 
   const geoLbl = geoPreset==='__custom' ? 'свои города' : document.getElementById('gpGeoPreset').selectedOptions[0].textContent;
   const perCity = Math.max(1, Math.min(50, parseInt(document.getElementById('gpPerCity')?.value) || 1));
+  if (geoPreset !== '__custom') {
+    if (!gpSelectedCitySlugs().length) { errEl.textContent = 'Выберите хотя бы один город пресета'; return; }
+    if (gpSelectedCitySlugs().length * perCity > 500) { errEl.textContent = 'Не более 500 целей: уменьшите число городов или ресурсов на город'; return; }
+  }
   const seoPermute = !!document.getElementById('gpSeoPermute')?.checked;
   const firstPost = (document.getElementById('gpFirstPost')?.value || '').trim();
   const pinFirst = !!document.getElementById('gpPinFirst')?.checked;
@@ -32241,7 +32216,7 @@ async function submitGpCreate() {
   if (firstPost) _growthLine += `\nПервый пост${pinFirst?' + закреп':''}`;
   if (seedCount>0) _growthLine += `\nАвтопосев: +${seedCount} на каждый`;
   if (engageCount>0) _growthLine += `\nОживление: ${engageCount} аккаунтов`;
-  const preview = `Создать ${GP_TYPES[assetType]||assetType}?\n\nНазвание: ${namePattern}\nUsername: ${usernamePattern || '(авто)'}\nГео: ${geoLbl}\nНа город: ${perCity}${seoPermute?' (перестановка ключей)':''}\nАккаунтов: ${accountIds.length}${_growthLine}${vaEnabled?'\nАдминистратор: '+vaTopic+' ('+(vaMode==='review'?'проверка':'авто')+')':''}`;
+  const preview = `Создать ${GP_TYPES[assetType]||assetType}?\n\nНазвание: ${namePattern}\nUsername: ${usernamePattern || '(авто)'}\nГео: ${geoLbl}\nГородов: ${geoPreset==='__custom' ? customCities.split(/\r?\n/).filter(Boolean).length : gpSelectedCitySlugs().length}\nНа город: ${perCity}${seoPermute?' (перестановка ключей)':''}\nАккаунтов: ${accountIds.length}${_growthLine}${vaEnabled?'\nАдминистратор: '+vaTopic+' ('+(vaMode==='review'?'проверка':'авто')+')':''}`;
   if (!await askConfirm(preview)) return;
 
   const payload = {
@@ -32263,13 +32238,9 @@ async function submitGpCreate() {
   if (geoPreset==='__custom') payload.custom_cities = customCities;
   else {
     payload.geo_preset = geoPreset;
-    // выбранное подмножество городов пресета (если пусто — бэкенд берёт все)
-    const cbs = [...document.querySelectorAll('#gpPresetCities .gp-city-cb')];
-    if (cbs.length) {
-      const chosen = cbs.filter(c=>c.checked).map(c=>c.value);
-      if (!chosen.length) { errEl.textContent = 'Выберите хотя бы один город пресета'; return; }
-      if (chosen.length !== cbs.length) payload.preset_cities = chosen;  // не все → шлём подмножество
-    }
+    const chosen = gpSelectedCitySlugs();
+    payload.preset_cities = chosen;
+    payload.geo_selection_explicit = true;
   }
 
   try {
@@ -36038,6 +36009,7 @@ function showModal(id) {
   if(el) el.classList.add('show');
 }
 function closeModal(id) {
+  if(id==='mo-account-code') clearAccountLoginCode();
   const el=document.getElementById(id);
   if(el) el.classList.remove('show');
 }
@@ -38907,6 +38879,8 @@ function renderAudSegChart(segments) {
 <script src="screens/mailboxes.js"></script>
 <script src="screens/accounts_list.js"></script>
 <script src="screens/owner_telegram.js"></script>
+<script src="screens/account_code.js"></script>
+<script src="screens/geo_picker.js"></script>
 <script src="screens/bots_list.js"></script>
 <script src="screens/bot_detail.js"></script>
 <script src="screens/bot_settings.js"></script>

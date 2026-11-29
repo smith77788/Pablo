@@ -16,7 +16,8 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err('Unauthorized', 401)
         try:
-            return _json_resp(await asyncio.wait_for(guard.inspect_owner(pool, uid), guard.TIMEOUT_SECONDS))
+            result = await asyncio.wait_for(guard.inspect_owner(pool, uid), guard.TIMEOUT_SECONDS)
+            return _json_resp({**result})
         except guard.OwnerTelegramError as exc:
             return _json_resp({'error': _owner_ru(str(exc)), 'code': exc.code}, status=exc.status)
         except Exception as exc:  # noqa: BLE001 — transport boundary, no credentials in errors
@@ -52,6 +53,6 @@ def setup_routes(app: web.Application, pool) -> None:
     async def owner_telegram_trust(request):
         return await _action(request, trust=True)
 
-    app.router.add_get('/api/miniapp/owner/telegram', owner_telegram_status)
-    app.router.add_post('/api/miniapp/owner/telegram/session/close', owner_telegram_close)
-    app.router.add_post('/api/miniapp/owner/telegram/session/trust', owner_telegram_trust)
+    app.router.add_get("/api/miniapp/owner/telegram", owner_telegram_status)
+    app.router.add_post("/api/miniapp/owner/telegram/session/close", owner_telegram_close)
+    app.router.add_post("/api/miniapp/owner/telegram/session/trust", owner_telegram_trust)

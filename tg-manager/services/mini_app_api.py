@@ -1483,16 +1483,17 @@ def _current_sid(request: web.Request) -> str | None:
     return parse_token_sid(auth[7:], _bot_token())[1]
 
 
-async def require_owner_pin(request: web.Request, pool, uid: int):
+async def require_owner_pin(request: web.Request, pool, uid: int, *, mandatory: bool = False):
     """Код Infragram перед опасным действием (services/owner_guard).
 
     → None, если пускать (кода нет или сеанс подтверждён); иначе готовый
     ответ 403 с `need_pin`, по которому мини-апп спросит код и повторит.
     Сигнал владельцу об уже случившемся действии шлёт сам обработчик после
     успеха (owner_guard.alert_drain), а не эта калитка.
+    mandatory=True требует настроенный код и подтверждённый действующий сеанс.
     """
     from services import owner_guard
-    g = await owner_guard.guard_dangerous(pool, uid, _current_sid(request))
+    g = await owner_guard.guard_dangerous(pool, uid, _current_sid(request), mandatory=mandatory)
     if g.get("allowed"):
         return None
     body = {"error": "Нужен код Infragram", "need_pin": True}
@@ -9486,18 +9487,26 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
 
 
+    geo_query_semaphore = asyncio.Semaphore(2)
+
     async def geo_presets(request: web.Request) -> web.Response:
         """Список гео-пресетов (страны/города мира) для Global Presence.
         ?cities=<key> — вернуть города конкретного пресета для выбора галочками."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
-        from services.geo_data import GEO_PRESETS, preset_city_options
+        from services.geo_data import GEO_PRESETS
+        from services.geo_selection import catalogue_page
         want = (request.rel_url.query.get("cities") or "").strip()
         if want:
             if want not in GEO_PRESETS:
                 return _err("Неизвестный пресет", 404)
-            return _json_resp({"key": want, "cities": preset_city_options(want)})
+            try:
+                async with geo_query_semaphore:
+                    page = await asyncio.to_thread(catalogue_page, want, request.rel_url.query)
+            except ValueError as exc:
+                return _err(str(exc), 400)
+            return _json_resp(page)
         return _json_resp({"presets": [
             {"key": k, "label": v.get("label", k), "count": v.get("count", len(v.get("cities", [])))}
             for k, v in GEO_PRESETS.items()
