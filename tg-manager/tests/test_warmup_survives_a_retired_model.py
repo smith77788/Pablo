@@ -1,7 +1,7 @@
 """Снятая провайдером модель больше не выключает разогрев молча.
 
 ЧТО ЛОМАЕТСЯ. Модель Groq зафиксирована константой
-(`GROQ_WARMUP_MODEL`, по умолчанию llama-3.3-70b-versatile). Провайдеры выводят
+(`GROQ_WARMUP_MODEL`, по умолчанию действующая production-модель). Провайдеры выводят
 модели из обращения по собственному расписанию, и в этот день разогрев,
 работавший месяцами, просто замолкает: запрос отвергнут, реплики нет, ход тихо
 пропущен. Ни в коде, ни в настройках владельца ничего не менялось — поэтому
@@ -19,6 +19,12 @@ import asyncio
 import pytest
 
 from services import chat_warmup as cw
+
+
+@pytest.fixture(autouse=True)
+def _reset_retired_models(monkeypatch):
+    from services import llm_gate
+    monkeypatch.setattr(llm_gate, "_STATE", {"pool": None, "cool": {}, "loaded_at": 0.0})
 
 
 class _Model:
@@ -125,11 +131,11 @@ def test_the_turn_survives_a_decommissioned_model(monkeypatch):
 def test_voice_and_guard_models_are_not_picked(monkeypatch):
     dead = cw.GROQ_WARMUP_MODEL
     client = _Client(dead, RuntimeError(f"model {dead} does not exist"),
-                     ["whisper-large-v3", "llama-guard-4", "playai-tts", "gemma2-9b-it"])
+                     ["whisper-large-v3", "llama-guard-4", "playai-tts", "gemma2-9b-it", "working-chat"])
     _patch(monkeypatch, client)
 
     asyncio.run(cw._groq_complete_detailed("s", "u"))
-    assert client.chat.completions.asked[-1] == "gemma2-9b-it", (
+    assert client.chat.completions.asked[-1] == "working-chat", (
         "взята модель распознавания речи, озвучки или модерации — текста не будет"
     )
 
@@ -141,7 +147,7 @@ def test_a_bad_key_does_not_trigger_a_model_hunt(monkeypatch):
 
     text, err = asyncio.run(cw._groq_complete_detailed("s", "u"))
     assert text is None
-    assert "Invalid API key" in err, "причина не дошла до владельца дословно"
+    assert "ключ не принят" in err and "Invalid API key" not in err
     assert client.chat.completions.asked == [dead], (
         "на неверный ключ пошёл второй запрос — удвоенная нагрузка без шанса на успех"
     )
@@ -158,3 +164,46 @@ def test_when_no_replacement_exists_the_reason_names_the_model(monkeypatch):
         "владельцу не сказали, что подводит именно модель — а это меняется "
         "одной переменной окружения"
     )
+
+
+def test_retired_model_is_not_retried_on_every_turn(monkeypatch):
+    dead = cw.GROQ_WARMUP_MODEL
+    client = _Client(dead, RuntimeError(f"model {dead} decommissioned"),
+                     [dead, "working-chat"])
+    _patch(monkeypatch, client)
+    assert asyncio.run(cw._groq_complete_detailed("s", "u"))[0]
+    assert asyncio.run(cw._groq_complete_detailed("s", "u"))[0]
+    assert client.chat.completions.asked == [dead, "working-chat", "working-chat"]
+
+
+def test_stale_warmup_model_override_is_normalized(monkeypatch):
+    monkeypatch.setattr(cw, "GROQ_WARMUP_MODEL", "gemma2-9b-it")
+    client = _Client("gemma2-9b-it", RuntimeError("must never be used"), [])
+    _patch(monkeypatch, client)
+    assert asyncio.run(cw._groq_complete_detailed("s", "u"))[0]
+    assert client.chat.completions.asked == ["openai/gpt-oss-20b"]
+
+
+def test_groq_warmup_respects_existing_model_quota(monkeypatch):
+    from services import llm_gate
+    class Limited(Exception):
+        status_code = 429
+    client = _Client(cw.GROQ_WARMUP_MODEL, Limited("rate limit"), [])
+    _patch(monkeypatch, client)
+    asyncio.run(llm_gate.note_limit("groq", cw.GROQ_WARMUP_MODEL, Limited("rate limit")))
+    text, reason = asyncio.run(cw._groq_complete_detailed("s", "u"))
+    assert text is None and "лимит" in reason
+    assert client.chat.completions.asked == []
+
+
+def test_groq_warmup_records_quota_before_shared_fallback(monkeypatch):
+    from services import llm_gate
+    class Limited(Exception):
+        status_code = 429
+    client = _Client(cw.GROQ_WARMUP_MODEL, Limited("rate limit"), [])
+    _patch(monkeypatch, client)
+    for _ in range(2):
+        text, reason = asyncio.run(cw._groq_complete_detailed("s", "u"))
+        assert text is None and "лимит" in reason
+    assert client.chat.completions.asked == [cw.GROQ_WARMUP_MODEL]
+    assert asyncio.run(llm_gate.blocked_until("groq", cw.GROQ_WARMUP_MODEL))

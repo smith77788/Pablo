@@ -133,12 +133,12 @@ def test_generate_reply_uses_groq_fallback(monkeypatch):
     assert out == "ага, звучит норм"   # сгенерировано провайдером + очищено
 
 
-def test_groq_model_pinned_to_llama_33_70b():
+def test_groq_model_uses_current_production_default():
     from services import chat_warmup as cwm
-    assert cwm.GROQ_WARMUP_MODEL == "llama-3.3-70b-versatile"
+    assert cwm.GROQ_WARMUP_MODEL == "openai/gpt-oss-120b"
     src = open(os.path.join(ROOT, "services", "chat_warmup.py"), encoding="utf-8").read()
     # фиксированная модель передаётся в запрос Groq
-    assert "model=GROQ_WARMUP_MODEL" in src and "async def _groq_complete" in src
+    assert 'normalize_models("groq", [GROQ_WARMUP_MODEL]' in src and "async def _groq_complete" in src
 
 
 def test_groq_path_preferred_over_spintax(monkeypatch):

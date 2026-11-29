@@ -17,6 +17,12 @@ from services.ai_providers import AiProvider
 from services.spintax_service import SpintaxServiceError
 
 
+@pytest.fixture(autouse=True)
+def _reset_retired_models(monkeypatch):
+    from services import llm_gate
+    monkeypatch.setattr(llm_gate, "_STATE", {"pool": None, "cool": {}, "loaded_at": 0.0})
+
+
 class _Err(Exception):
     def __init__(self, status, msg):
         super().__init__(msg)

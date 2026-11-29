@@ -37,6 +37,21 @@ class AiProvider:
     models: list[str]
 
 
+# Groq: https://console.groq.com/docs/deprecations (free/developer tier).
+_GROQ_REPLACEMENTS = {
+    "llama-3.3-70b-versatile": "openai/gpt-oss-120b",
+    "llama-3.1-8b-instant": "openai/gpt-oss-20b",
+    "gemma2-9b-it": "openai/gpt-oss-20b",
+    "qwen/qwen3.6-27b": "qwen/qwen3.8-27b",
+}
+
+
+def normalize_models(provider: str, models: list[str]) -> list[str]:
+    """Актуальные уникальные идентификаторы, в том числе из старых env."""
+    replacements = _GROQ_REPLACEMENTS if provider == "groq" else {}
+    return list(dict.fromkeys(replacements.get(m, m) for m in models if m))
+
+
 def _csv_env(name: str, default: str) -> list[str]:
     def _parse(raw_value: str) -> list[str]:
         parsed: list[str] = []
@@ -140,11 +155,8 @@ def configured_providers() -> list[AiProvider]:
                 "GROQ_MODELS",
                 ",".join(
                     [
-                        # llama-3.1-8b-instant выведен Groq из строя (model_not_found) —
-                        # ставим первым актуальный versatile, дальше запасные.
-                        os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
-                        "llama-3.1-8b-instant",
-                        "gemma2-9b-it",
+                        os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
+                        "openai/gpt-oss-20b",
                     ]
                 ),
             ),
@@ -200,7 +212,10 @@ def configured_providers() -> list[AiProvider]:
     ordered.extend(
         provider for name, provider in providers.items() if provider not in ordered
     )
-    return ordered
+    # Старые переменные окружения переживают обновление приложения. Подменяем
+    # снятые Groq-модели их действующими преемниками, сохраняя приоритеты.
+    return [AiProvider(p.name, p.api_key, p.base_url,
+                       normalize_models(p.name, p.models)) for p in ordered]
 
 
 async def ping_providers(timeout: int = 8) -> list[dict]:

@@ -32,6 +32,7 @@ import os
 import random
 import re
 from services import account_status as _acc_status
+from services.ai_providers import normalize_models
 
 log = logging.getLogger(__name__)
 
@@ -55,8 +56,10 @@ _TG_TIMEOUT = 45
 MODES = ("seed", "engage", "mixed")
 
 # Фиксированная модель Groq для разогрева — сильнее дефолтной, живее диалог.
-# Переопределяемо через env, но по умолчанию llama-3.3-70b-versatile.
-GROQ_WARMUP_MODEL = os.getenv("CHAT_WARMUP_GROQ_MODEL", "llama-3.3-70b-versatile")
+# Старое env тоже переводим на действующую модель провайдера.
+GROQ_WARMUP_MODEL = normalize_models("groq", [
+    os.getenv("CHAT_WARMUP_GROQ_MODEL", "").strip() or "openai/gpt-oss-120b"
+])[0]
 
 # Паузы между репликами (сек, диапазон для джиттера) — человеческий темп.
 INTENSITY = {
@@ -358,7 +361,7 @@ async def generate_reply(persona_desc: str, recent: list[dict], target: dict | N
     осмысленность важнее активности).
 
     Каскад: сначала Claude (ключ/ambient), затем ФИКСИРОВАННАЯ Groq-модель
-    llama-3.3-70b-versatile (сильнее дефолтной — живее диалог), затем прочие
+    действующую текстовую модель Groq, затем прочие
     OpenAI-совместимые провайдеры (OpenRouter/Gemini) через spintax_ai. Так
     разогрев работает даже без ключа Anthropic — достаточно бесплатного Groq."""
     text, _ = await generate_reply_detailed(persona_desc, recent, target, topics, mode)
@@ -479,33 +482,43 @@ async def _groq_complete_detailed(system: str, user: str,
         client = AsyncOpenAI(api_key=prov.api_key, base_url=prov.base_url, timeout=timeout)
         msgs = [{"role": "system", "content": system},
                 {"role": "user", "content": user}]
-        try:
-            resp = await client.chat.completions.create(
-                model=GROQ_WARMUP_MODEL, messages=msgs,
-                max_tokens=300, temperature=0.9)   # живее и короче — как в чате
-        except Exception as e:
-            # ЗАФИКСИРОВАННАЯ МОДЕЛЬ — ТОЧКА ОТКАЗА БЕЗ ЕДИНОЙ ПРАВКИ КОДА.
-            # Провайдеры выводят модели из обращения по своему расписанию. В
-            # этот день разогрев, работавший годами, просто замолкает: запрос
-            # отвергнут, реплики нет, ход тихо пропущен — и ни в коде, ни в
-            # настройках ничего не менялось, поэтому искать причину негде.
-            # Поэтому отказ ИМЕННО ПО МОДЕЛИ лечится на месте: спрашиваем у
-            # провайдера его живой список и берём ближайшую подходящую.
-            if not _is_model_error(e):
-                raise
-            alt = await _groq_alive_model(client)
-            if not alt:
-                return None, f"модель {GROQ_WARMUP_MODEL} недоступна: {e}"
-            log.warning(
-                "chat_warmup: модель %s отвергнута провайдером (%s) — беру %s",
-                GROQ_WARMUP_MODEL, str(e)[:120], alt)
-            resp = await client.chat.completions.create(
-                model=alt, messages=msgs, max_tokens=300, temperature=0.9)
-        txt = (resp.choices[0].message.content or "").strip()
-        return (txt or None), ("" if txt else "пустой ответ модели")
+        from services import llm_gate
+        from services.spintax_ai import explain_error
+
+        candidates = normalize_models("groq", [GROQ_WARMUP_MODEL]
+                                      + list(getattr(prov, "models", []) or []))
+        scope = llm_gate.retirement_scope(prov)
+        tried: list[str] = []
+        while candidates and len(tried) < 5:
+            model = candidates.pop(0)
+            if model in tried:
+                continue
+            tried.append(model)
+            if not await llm_gate.model_retired("groq", model, scope=scope):
+                if await llm_gate.blocked_until("groq", model):
+                    return None, "превышен лимит запросов — ИИ на паузе"
+                try:
+                    resp = await client.chat.completions.create(
+                        model=model, messages=msgs, max_tokens=300, temperature=0.9)
+                    txt = (resp.choices[0].message.content or "").strip()
+                    return (txt or None), ("" if txt else "пустой ответ модели")
+                except Exception as exc:
+                    if await llm_gate.note_limit("groq", model, exc):
+                        return None, "превышен лимит запросов — ИИ на паузе"
+                    if not _is_model_error(exc):
+                        return None, explain_error(exc)
+                    await llm_gate.note_retired("groq", model, scope=scope)
+                    log.warning("chat_warmup: модель %s недоступна у Groq", model)
+            if not candidates:
+                alt = await _groq_alive_model(client, tried, scope=scope)
+                if alt:
+                    candidates.append(alt)
+        return None, (f"модель {GROQ_WARMUP_MODEL} недоступна у провайдера; "
+                      "действующая замена не найдена — сообщите администратору платформы")
     except Exception as e:
-        log.debug("chat_warmup._groq_complete failed: %s", e)
-        return None, str(e)[:160]
+        from services.spintax_ai import explain_error
+        log.debug("chat_warmup._groq_complete failed: %s", type(e).__name__)
+        return None, explain_error(e)
 
 
 #: Признаки того, что провайдер отверг именно МОДЕЛЬ, а не запрос целиком.
@@ -523,21 +536,28 @@ def _is_model_error(exc: Exception) -> bool:
     return "model" in low and any(m in low for m in _MODEL_ERROR_MARKS)
 
 
-async def _groq_alive_model(client) -> str:
+async def _groq_alive_model(client, excluded=(), *, scope: str = "") -> str:
     """Живая модель провайдера взамен снятой. Пустая строка — если не нашлась.
 
-    Порядок предпочтения повторяет замысел зафиксированной модели: сначала
-    крупная llama (диалог живее), затем любая llama, затем что угодно. Список
+    Сначала актуальные production-модели, затем крупная llama и другие
+    текстовые модели. Уже отвергнутые идентификаторы не пробуем повторно. Список
     спрашивается у самого провайдера, поэтому следующее снятие модели переживём
     без правки кода.
     """
     try:
         listing = await client.models.list()
         ids = [str(getattr(m, "id", "") or "") for m in (listing.data or [])]
-        ids = [i for i in ids if i and "whisper" not in i and "tts" not in i
-               and "guard" not in i]
+        from services import llm_gate
+        ids = [i for i in ids if i and i not in excluded
+               and not any(part in i.lower() for part in
+                           ("whisper", "tts", "guard", "orpheus", "compound"))
+               and normalize_models("groq", [i]) == [i]]
+        ids = [i for i in ids if not await llm_gate.model_retired("groq", i, scope=scope)]
         if not ids:
             return ""
+        for preferred in ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"):
+            if preferred in ids:
+                return preferred
         for want in (lambda i: "llama" in i and "70b" in i,
                      lambda i: "llama" in i,
                      lambda i: True):
