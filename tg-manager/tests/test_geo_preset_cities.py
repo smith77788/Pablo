@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import os
 
-from services.geo_data import GEO_PRESETS, preset_city_options, filter_preset_cities
+from services.geo_data import GEO_PRESETS, filter_preset_cities, preset_city_options
+
 from tests.miniapp_source import api_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -18,7 +19,7 @@ def test_options_shape():
     opts = preset_city_options(_KEY)
     assert opts
     for o in opts:
-        assert set(("city", "city_native", "city_slug", "country")) <= set(o.keys())
+        assert {"city", "city_native", "city_slug", "country"} <= set(o.keys())
 
 
 def test_unknown_preset_empty():
@@ -50,15 +51,17 @@ def test_endpoint_and_create_wired():
     src = api_source()
     # эндпоинт умеет отдавать города пресета
     assert 'request.rel_url.query.get("cities")' in src
-    assert "preset_city_options(want)" in src
+    assert "asyncio.to_thread(catalogue_page, want, request.rel_url.query)" in src
     # create принимает подмножество и фильтрует
     assert 'body.get("preset_cities")' in src
-    assert "filter_preset_cities(geo_preset, preset_cities)" in src
+    assert "resolve_selection, geo_preset, preset_cities," in src
 
 
 def test_ui_sends_preset_cities():
     with open(os.path.join(ROOT, "mini_app/index.html"), encoding="utf-8") as f:
         ui = f.read()
+    with open(os.path.join(ROOT, "mini_app/screens/geo_picker.js"), encoding="utf-8") as f:
+        picker = f.read()
     for fn in ("gpLoadPresetCities", "gpToggleAllCities", "gpUpdateCityCount"):
-        assert fn in ui
+        assert fn in picker
     assert "payload.preset_cities = chosen" in ui

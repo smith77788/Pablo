@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import html as _html
 import json
 import logging
@@ -458,8 +459,22 @@ async def _execute_gp_intent(
         await _show_manual_hint(callback, "Гео-пресет не найден.", "gp_factory")
         return
 
+    from services.geo_selection import resolve_selection
+    try:
+        geo_list = await asyncio.to_thread(
+            resolve_selection, geo_preset, plan.get("preset_cities"), explicit=True,
+        )
+    except ValueError:
+        await _show_manual_hint(
+            callback,
+            "Выберите города в гео-сети и проверьте план перед запуском. "
+            "Автоматический запуск всей подборки недоступен.",
+            "gp_factory",
+        )
+        return
+
     targets = build_targets(
-        preset_info["cities"],
+        geo_list,
         asset_type,
         str(plan.get("name_pattern") or "{{CITY_NAME}} News"),
         str(plan.get("username_pattern") or "news_{{CITY_SLUG}}"),

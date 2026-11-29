@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import csv
 
+from services.geo_catalog import install_presets as _install_catalog_presets
+
 EUROPE_CAPITALS: list[dict] = [
     {
         "city": "Vienna",
@@ -2430,8 +2432,9 @@ def preset_city_options(preset_key: str, min_population: int = 0) -> list[dict]:
             "city": c.get("city", ""),
             "city_native": c.get("city_native", "") or c.get("city", ""),
             "city_slug": slug,
+            **{k: c[k] for k in ("city_id", "country_code", "country_native", "region", "region_native", "region_code", "district", "admin_level", "timezone", "language") if k in c},
             "country": c.get("country", ""),
-            "population": city_population(slug),
+            "population": c.get("population", city_population(slug)),
             "federal_district": federal_district(c.get("region", "")),
         })
     if min_population > 0:
@@ -2455,6 +2458,7 @@ def filter_preset_cities(preset_key: str, selected) -> list[dict]:
     return [
         c for c in cities
         if str(c.get("city_slug", "")).lower() in sel
+        or str(c.get("city_id", "")).lower() in sel
         or str(c.get("city", "")).lower() in sel
     ]
 
@@ -2770,7 +2774,7 @@ def enrich_with_population(cities: list[dict]) -> list[dict]:
     out: list[dict] = []
     for c in cities:
         slug = c.get("city_slug") or slugify(c.get("city", ""))
-        out.append({**c, "population": city_population(slug)})
+        out.append({**c, "population": c.get("population", city_population(slug))})
     return out
 
 
@@ -2942,3 +2946,15 @@ def expand_city_to_districts(city: dict) -> list[dict]:
             "city_slug": f"{slug}_{d['slug']}",
         })
     return out
+
+
+# Keep the curated constants above stable for existing metadata/enrichment callers.
+# Only selectable presets are expanded to the lazily loaded offline catalogue.
+_install_catalog_presets(GEO_PRESETS)
+
+
+def query_preset_cities(preset_key: str, **filters) -> dict:
+    """Search/filter a preset before returning a bounded page and exact counts."""
+    from services.geo_catalog import query_cities
+    preset = GEO_PRESETS.get(preset_key)
+    return query_cities(preset["cities"] if preset else (), **filters)
