@@ -1589,7 +1589,13 @@ async def run_campaign(
     # стороны — сначала посчитал бы их навсегда провалившимися, потом ещё раз
     # при повторе. Их подберёт учёт необработанных в конце прогона.
     deferred = 0
-    _notified_milestones: set[int] = set()  # 25, 50, 75
+    # Прогресс кампании — ОДНО живое уведомление (live_key, schema_v388), а не
+    # сообщение на каждую веху. Вехи 25/50/75% были тем же спамом, на который
+    # жаловался владелец по операциям: три сообщения об одном деле. Шлём не
+    # чаще раза в 30 с и только когда процент сдвинулся — правка сообщения
+    # дешёвая, но вхолостую её делать незачем.
+    _live_pct = -1
+    _live_at = 0.0
 
     for target in targets:
         # target is a dict: {user_id: int, username: str | None}
@@ -1896,32 +1902,34 @@ async def run_campaign(
             except Exception as e:
                 log_exc_swallow(log, "run_campaign: update operation")
 
-        # Milestone progress notifications (25%, 50%, 75%)
+        # Прогресс кампании: одна живая строка, обновляемая на месте.
         if total > 0:
             # Кумулятив, а не этот прогон: иначе на возобновлении проценты
-            # считались бы заново и 25/50/75 слались бы повторно.
+            # считались бы заново.
             _done = already_done + sent + failed
             _pct = int(_done * 100 / total)
-            for _milestone in (25, 50, 75):
-                if _pct >= _milestone and _milestone not in _notified_milestones:
-                    _notified_milestones.add(_milestone)
-                    try:
-                        from database import db as _db
+            _now_ts = time.time()
+            if _pct != _live_pct and _now_ts - _live_at >= 30:
+                _live_pct = _pct
+                _live_at = _now_ts
+                try:
+                    from database import db as _db
 
-                        await _db.notify_if_enabled(
-                            pool,
-                            bot,
-                            owner_id,
-                            "op_complete",
-                            f"📨 <b>DM «{campaign['name']}»</b> — {_milestone}%\n"
-                            f"✅ {_done} из {total} обработано",
-                            dedup_key=f"dm-milestone:{campaign_id}:{_milestone}",
-                        )
-                    except Exception:
-                        log_exc_swallow(
-                            log,
-                            f"dm_engine: progress notification failed campaign={campaign.get('id')} owner={owner_id}",
-                        )
+                    await _db.notify_if_enabled(
+                        pool,
+                        bot,
+                        owner_id,
+                        "op_complete",
+                        f"📨 <b>DM «{campaign['name']}»</b> — {_pct}%\n"
+                        f"✅ {_done} из {total} обработано",
+                        dedup_key=f"dm-progress:{campaign_id}",
+                        live_key=f"dm-progress:{campaign_id}",
+                    )
+                except Exception:
+                    log_exc_swallow(
+                        log,
+                        f"dm_engine: progress notification failed campaign={campaign.get('id')} owner={owner_id}",
+                    )
 
         # «Живое поведение» между сообщениями: аккаунт иногда делает обычные
         # человеческие действия (онлайн, открыть диалоги, что-то прочитать), а не
@@ -1984,6 +1992,9 @@ async def run_campaign(
     try:
         from database import db as _db
 
+        # Кампания кончилась — живой строки прогресса больше нет: иначе рядом с
+        # «завершена» висел бы её же процент и врал, что рассылка идёт.
+        await _db.notify_live_done(pool, owner_id, f"dm-progress:{campaign_id}")
         await _db.notify_if_enabled(
             pool,
             bot,

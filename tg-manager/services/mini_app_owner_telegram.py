@@ -9,7 +9,7 @@ from services import owner_telegram_guard as guard
 
 
 def setup_routes(app: web.Application, pool) -> None:
-    from services.mini_app_api import _err, _get_uid, _json_resp, log
+    from services.mini_app_api import _err, _get_uid, _json_resp, _owner_ru, log
 
     async def owner_telegram_status(request):
         uid = _get_uid(request)
@@ -18,7 +18,7 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             return _json_resp(await asyncio.wait_for(guard.inspect_owner(pool, uid), guard.TIMEOUT_SECONDS))
         except guard.OwnerTelegramError as exc:
-            return _json_resp({'error': str(exc), 'code': exc.code}, status=exc.status)
+            return _json_resp({'error': _owner_ru(str(exc)), 'code': exc.code}, status=exc.status)
         except Exception as exc:  # noqa: BLE001 — transport boundary, no credentials in errors
             log.warning('owner_telegram_status: failed type=%s', type(exc).__name__)
             return _err('Не удалось проверить ваш Telegram. Повторите позже.', 503)
@@ -41,7 +41,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 pool, uid, body['hash'], **({'trust': body['trust']} if trust else {})), guard.TIMEOUT_SECONDS)
             return _json_resp(result)
         except guard.OwnerTelegramError as exc:
-            return _json_resp({'error': str(exc), 'code': exc.code}, status=exc.status)
+            return _json_resp({'error': _owner_ru(str(exc)), 'code': exc.code}, status=exc.status)
         except Exception as exc:  # noqa: BLE001 — transport boundary, no credentials in errors
             log.warning('owner_telegram_action: failed type=%s', type(exc).__name__)
             return _err('Не удалось изменить состояние устройства. Обновите проверку.', 503)

@@ -5681,25 +5681,87 @@ def _feed_link(link) -> str | None:
 
 
 async def _feed_record(pool, user_id: int, pref: str, text: str,
-                       dedup_key: str | None, link=None) -> None:
+                       dedup_key: str | None, link=None,
+                       live_key: str | None = None):
     """Записать уведомление в ленту. Никогда не бросает и не задерживает.
 
     Fail-soft намеренно: сбой записи в ленту не должен отменить само
     уведомление — владельцу нужнее сообщение, чем строка в истории.
+
+    `live_key` (schema_v388) — это уведомление ПРО ОДНО ДЕЛО, которое идёт:
+    прогресс операции #929. Такая строка одна и обновляется на месте, а не
+    плодит новую на каждый сдвиг процента. Возвращает строку живого
+    уведомления ({"id", "tg_message_id"}) или None — вызывающий по ней
+    решает, править сообщение в личке или отправлять новое.
+
+    `read_at` при обновлении НЕ сбрасываем: владелец, который уже видел эту
+    операцию, не должен получать непрочитанное заново каждые полминуты —
+    это тот же спам, только значком.
     """
     try:
         body = str(text or "")
         if len(body) > _FEED_TEXT_LIMIT:
             body = body[:_FEED_TEXT_LIMIT - 1].rstrip() + "…"
-        await pool.execute(
-            "INSERT INTO notification_feed(owner_id, pref, text, dedup_key, link) "
-            "VALUES($1, $2, $3, $4, $5::jsonb)",
+        if not live_key:
+            await pool.execute(
+                "INSERT INTO notification_feed(owner_id, pref, text, dedup_key, link) "
+                "VALUES($1, $2, $3, $4, $5::jsonb)",
+                int(user_id), str(pref or "")[:64], body,
+                (str(dedup_key)[:200] if dedup_key else None), _feed_link(link),
+            )
+            return None
+        # Одна строка на дело. ON CONFLICT по частичному уникальному индексу
+        # (owner_id, live_key): два прогона воркера над одной операцией не
+        # могут развести её на две строки.
+        return await pool.fetchrow(
+            "INSERT INTO notification_feed"
+            "(owner_id, pref, text, dedup_key, link, live_key, updated_at) "
+            "VALUES($1, $2, $3, $4, $5::jsonb, $6, now()) "
+            "ON CONFLICT (owner_id, live_key) WHERE live_key IS NOT NULL "
+            "DO UPDATE SET text = EXCLUDED.text, link = EXCLUDED.link, "
+            "              created_at = now(), updated_at = now() "
+            "RETURNING id, tg_message_id",
             int(user_id), str(pref or "")[:64], body,
             (str(dedup_key)[:200] if dedup_key else None), _feed_link(link),
+            str(live_key)[:200],
         )
     except Exception as exc:
         log.debug("notification_feed: не записано user=%s pref=%s: %s",
                   user_id, pref, str(exc)[:120])
+    return None
+
+
+async def _feed_remember_message(pool, feed_id, message_id) -> None:
+    """Запомнить, какое сообщение в личке править в следующий раз."""
+    if not feed_id or not message_id:
+        return
+    try:
+        await pool.execute(
+            "UPDATE notification_feed SET tg_message_id=$2, updated_at=now() "
+            "WHERE id=$1", int(feed_id), int(message_id))
+    except Exception as exc:
+        log.debug("notification_feed: message_id не запомнен id=%s: %s",
+                  feed_id, str(exc)[:120])
+
+
+async def notify_live_done(pool, user_id: int, live_key: str) -> None:
+    """Дело кончилось — живой строки больше нет.
+
+    Иначе в ленте рядом остались бы «Операция #929 — 75%» и «Операция #929
+    завершена»: первая строка врала бы о том, что идёт прямо сейчас. Само
+    сообщение в личке не трогаем: там переписка, и исчезающие сообщения
+    читаются хуже, чем устаревший процент под итогом.
+
+    Никогда не бросает: вызывается из finally на выходе из монитора.
+    """
+    if not live_key:
+        return
+    try:
+        await pool.execute(
+            "DELETE FROM notification_feed WHERE owner_id=$1 AND live_key=$2",
+            int(user_id), str(live_key)[:200])
+    except Exception as exc:
+        log.debug("notify_live_done (%s): %s", live_key, str(exc)[:120])
 
 
 async def notify_if_enabled(
@@ -5712,6 +5774,7 @@ async def notify_if_enabled(
     *,
     dedup_key: str | None = None,
     link: dict | None = None,
+    live_key: str | None = None,
 ) -> bool:
     """Send a notification to user only if the given preference flag is True.
 
@@ -5733,6 +5796,14 @@ async def notify_if_enabled(
     Без него уведомления вроде "new_user" со всех ботов владельца делили один
     слот, и при потоке новых подписчиков большинство уведомлений терялось.
     Для таких событий передавайте уникальный ключ (например, id нового юзера).
+
+    `live_key` — уведомление про дело, которое ИДЁТ (прогресс операции). Оно
+    одно: строка ленты обновляется на месте, сообщение в личке правится
+    (`edit_message_text`), а не отправляется заново. Раньше прогресс шёл
+    обычным уведомлением, и владелец получал «0%», «20%», «25%», «50%»,
+    «70%», «75%» шестью сообщениями и шестью строками ленты на одну
+    операцию. Кулдаун к живым обновлениям не применяется: правка сообщения
+    не может засыпать чат — частоту задаёт сам монитор.
     """
     key = (user_id, pref, dedup_key)
     _outbox_delay = 0.0
@@ -5741,7 +5812,7 @@ async def notify_if_enabled(
         _cleanup_notify_cooldown()
         now = time.monotonic()
         last_sent = _notify_cooldown.get(key, 0.0)
-        if now - last_sent < _NOTIFY_COOLDOWN_SECONDS:
+        if not live_key and now - last_sent < _NOTIFY_COOLDOWN_SECONDS:
             return True
         # Слот занимаем ДО отправки — иначе два события одного типа, пришедшие
         # одновременно, оба прошли бы проверку. Но при неудаче слот возвращаем
@@ -5765,13 +5836,19 @@ async def notify_if_enabled(
         # ищет в приложении. Место единственное — ниже путь ветвится на тихие
         # часы, повторы и очередь доставки, и запись в каждой ветке означала бы
         # дубли. Запись fail-soft: лента не может стоить уведомления.
-        await _feed_record(pool, user_id, pref, text, dedup_key, link)
+        _live_row = await _feed_record(pool, user_id, pref, text, dedup_key, link,
+                                       live_key=live_key)
         # Тихие часы (services/quiet_hours.py): несрочное ночью — в сводку,
         # она придёт одним сообщением, когда окно закончится. Сбой очереди —
         # отправка как обычно: потерять отчёт хуже, чем разбудить.
         from services import quiet_hours as _qh
-        if await _qh.should_hold(pool, user_id, pref) and await _qh.hold(pool, user_id, pref, text):
-            return True
+        if await _qh.should_hold(pool, user_id, pref):
+            if live_key:
+                # Процент, доставленный к утру, не значит ничего, а будить им
+                # нельзя: лента уже обновлена, этого ночью достаточно.
+                return True
+            if await _qh.hold(pool, user_id, pref, text):
+                return True
         _last_exc: "Exception | None" = None
         if bot is None:
             # Отправлять нечем — и повтор этого не изменит. Раньше `None.
@@ -5780,11 +5857,27 @@ async def notify_if_enabled(
             # без бота, теряла на этом по 5 с на событие). Исход прежний: ошибка
             # в лог и метрику, False («временный сбой»), только без сна.
             raise RuntimeError("нет объекта бота — уведомление отправить нечем")
+        # Живое уведомление: правим то же сообщение. Не вышло (сообщение
+        # удалено владельцем, слишком старое, текст не изменился) — ниже
+        # обычная отправка, и новый id запоминается.
+        if live_key and _live_row and _live_row.get("tg_message_id"):
+            try:
+                await bot.edit_message_text(
+                    chat_id=user_id, message_id=int(_live_row["tg_message_id"]),
+                    text=text, parse_mode="HTML", reply_markup=reply_markup)
+                return True
+            except Exception as exc:
+                if "not modified" in str(exc).lower():
+                    return True
+                log.debug("notify live edit op=%s: %s", live_key, str(exc)[:120])
         for _attempt in range(1 + len(_NOTIFY_RETRY_DELAYS)):
             try:
-                await bot.send_message(
+                _msg = await bot.send_message(
                     user_id, text, parse_mode="HTML", reply_markup=reply_markup
                 )
+                if live_key and _live_row:
+                    await _feed_remember_message(
+                        pool, _live_row.get("id"), getattr(_msg, "message_id", None))
                 return True
             except Exception as exc:
                 # Ошибка разметки/длины: тем же HTML Telegram отклонит и на

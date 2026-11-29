@@ -418,7 +418,6 @@ CACHE: dict[str, str] = {
         "цепь общая и живёт в БД (op_circuit_breaker), здесь лишь «этому "
         "владельцу уже написали». Расхождение реплик стоит одного лишнего "
         "сообщения, потеря при рестарте — тоже"),
-    "services/op_worker.py:_progress_milestones": "пороги отчёта о прогрессе",
     "services/organism/runner.py:_last_prune": "троттл ретеншена журнала",
     "services/proxy_selector.py:_datacenter_ip_cache": "признак датацентрового IP",
     "services/railway_api.py:_discovered": "id сервисов Railway, читаются по API",

@@ -80,10 +80,26 @@ def test_result_and_progress_use_different_slots():
     assert 'dedup_key=f"progress:{op_id}"' in src, "прогресс обязан вытеснять только прогресс"
 
 
-def test_milestones_do_not_evict_each_other():
-    """25, 50 и 75% — три разных события, а не одно повторяющееся."""
+def test_progress_is_a_live_notification_not_a_stream_of_milestones():
+    """Вехи 25/50/75% убраны намеренно — 29.11.2026, по жалобе владельца.
+
+    Раньше здесь проверялось, что у каждой вехи свой слот: три веховых
+    сообщения не должны вытеснять друг друга. Жалоба показала, что лечили
+    не ту болезнь — «Спам уведомлениями о каждых нескольких % операции»:
+    одна операция занимала в ленте шесть строк (0/20/25/50/70/75%), и
+    отдельные слоты лишь гарантировали, что ни одна из шести не потеряется.
+
+    Прогресс — это СОСТОЯНИЕ, а не событие, и теперь он идёт живым
+    уведомлением (`live_key`, schema_v388): одна строка ленты и одно
+    сообщение в личке, обновляемые на месте. Поэтому вех больше нет, а у
+    прогресса обязан быть живой ключ — иначе спам вернётся.
+    """
     src = _src_text()
-    assert 'dedup_key=f"milestone:{op_id}:{milestone}"' in src
+    assert "milestone" not in src, (
+        "вехи 25/50/75% вернулись: это отдельные сообщения об одном деле")
+    assert "live_key=live_key" in src, (
+        "прогресс отправляется не живым уведомлением — строка будет плодиться "
+        "на каждый процент")
 
 
 def test_keys_are_scoped_to_the_operation():
@@ -99,10 +115,18 @@ def test_keys_are_scoped_to_the_operation():
 
 
 def test_dm_campaign_result_has_its_own_slot():
-    """Кампания шлёт старт-отказ, вехи и итог — тоже под одним pref."""
+    """Кампания шлёт старт-отказ, прогресс и итог — тоже под одним pref.
+
+    Вехи кампании (dm-milestone) убраны 29.11.2026 вместе с веховыми
+    уведомлениями операций: прогресс кампании теперь живая строка
+    (dm-progress), и у итога по-прежнему свой слот.
+    """
     src = _src_text()
     assert 'dedup_key=f"dm-done:{campaign_id}"' in src
-    assert 'dedup_key=f"dm-milestone:{campaign_id}:{_milestone}"' in src
+    assert 'dedup_key=f"dm-progress:{campaign_id}"' in src
+    assert 'live_key=f"dm-progress:{campaign_id}"' in src, (
+        "прогресс кампании снова шлётся обычным уведомлением — три сообщения "
+        "об одной рассылке вернутся")
 
 
 def test_blocking_explanations_have_their_own_slots():
