@@ -25,6 +25,10 @@ def setup_routes(app: web.Application, pool) -> None:
     )
     from services.security import validate_integer
 
+    # asyncio.TimeoutError и TimeoutError — один и тот же класс с 3.11, но
+    # писать его именем из asyncio понятнее на месте вызова wait_for.
+    from asyncio import TimeoutError as _TIMEOUT
+
     async def reopt_setting(request: web.Request) -> web.Response:
         """Тумблер авто-переоптимизации ботов при падении позиции (opt-in).
         body: {enabled: bool}. Хранится в visibility_alert_settings.auto_reoptimize."""
@@ -181,6 +185,11 @@ def setup_routes(app: web.Application, pool) -> None:
             # ключи (`k.history && k.history.length > 1`) и холст не рисовался
             # НИ РАЗУ, сколько бы замеров ни накопилось.
             history = await get_history_for_all(pool, uid)
+            # Пойдёт ли автопроверка. Без этого «не проверено» у ключа означало
+            # и «ещё не успели», и «проверять нечем» — одно и то же слово на
+            # два разных состояния.
+            from services.ranking_checker import checker_readiness
+            checker = await checker_readiness(pool, uid)
             keywords = []
             for k in tracked:
                 p = positions.get(k["id"]) or {}
@@ -197,7 +206,8 @@ def setup_routes(app: web.Application, pool) -> None:
                     "last_checked": last.isoformat() if last else None,
                     "history": history.get(k["id"], []),
                 })
-            return _json_resp({"keywords": keywords, "alerts": alerts})
+            return _json_resp({"keywords": keywords, "alerts": alerts,
+                               "checker": checker})
         except Exception:
             log.exception("ranking_overview uid=%s", uid)
             return _err("Не удалось загрузить сводку по позициям", 500)
@@ -224,6 +234,67 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("ranking_stats uid=%s", uid)
             return _err("Не удалось загрузить статистику позиций", 500)
 
+    async def ranking_check_now(request: web.Request) -> web.Response:
+        """Проверить позиции бота сейчас — то же, что кнопка в боте.
+
+        В БОТЕ проверка по требованию была с самого начала
+        (`bot/handlers/ranking.py` → `ranking_checker.check_bot_keywords`), а в
+        мини-аппе её не было: экран «Рейтинг» умел только ждать часового
+        обхода. Дверь одна и та же, второй реализации проверки не появляется.
+
+        Пустой список результатов означает РАЗНОЕ — «нет свободного аккаунта»,
+        «у бота нет ключей», «ключи есть, но ни один не проверился», — и
+        молчаливый пустой ответ владелец читал бы как «ничего не нашлось».
+        Поэтому причина называется здесь, до вызова.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            return _err(_BAD_BODY, 400)
+        bot_id = validate_integer(body.get("bot_id"), min_val=1)
+        if not bot_id:
+            return _err("Укажите бота", 400)
+        own = await pool.fetchrow(
+            "SELECT 1 FROM managed_bots WHERE bot_id=$1 AND added_by=$2 "
+            "AND is_active=TRUE", int(bot_id), uid)
+        if not own:
+            return _err("Бот не найден", 404)
+        from services.ranking_checker import checker_readiness
+        ready = await checker_readiness(pool, uid)
+        if ready.get("ok") is False:
+            return _err("Нет свободного аккаунта для проверки: позицию в поиске "
+                        "смотрят вашим аккаунтом Telegram. Подключите аккаунт "
+                        "или дождитесь, пока освободится занятый операцией.", 409)
+        try:
+            from services.ranking_checker import check_bot_keywords
+            # Проверка идёт живым аккаунтом и с паузами между словами против
+            # флуда, поэтому у запроса есть потолок времени: иначе соединение
+            # висело бы, а владелец смотрел бы на вечный спиннер.
+            import asyncio as _aio
+            results = await _aio.wait_for(
+                check_bot_keywords(pool, int(bot_id), uid, None), timeout=150)
+        except _TIMEOUT:
+            # Пятисотку без следа в журнале никто не разберёт: отсюда видно,
+            # у кого и на каком боте проверка не укладывается в потолок.
+            log.warning("ranking_check_now timeout uid=%s bot=%s", uid, bot_id)
+            return _err("Проверка не успела за отведённое время. Часть слов уже "
+                        "проверена — обновите экран; остальные доберёт часовой "
+                        "обход.", 504)
+        except Exception:
+            log.exception("ranking_check_now uid=%s bot=%s", uid, bot_id)
+            return _err("Не удалось проверить позиции", 500)
+        if not results:
+            return _err("У этого бота нет слов на слежении", 400)
+        return _json_resp({"ok": True, "results": results,
+                           "checked": len(results)})
+
+    app.router.add_post("/api/miniapp/ranking/check", ranking_check_now)
     app.router.add_post("/api/miniapp/ranking/track", ranking_track)
     app.router.add_post("/api/miniapp/ranking/untrack", ranking_untrack)
     app.router.add_post("/api/miniapp/ranking/record", ranking_record)
