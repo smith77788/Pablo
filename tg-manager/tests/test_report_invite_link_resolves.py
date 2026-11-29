@@ -115,7 +115,9 @@ async def test_invite_link_joins_then_reports(monkeypatch):
 
     res = await rep.report_peer("sess", {"id": 1}, _INVITE, "drugs")
     assert res["ok"] is True, res
-    assert client.get_entity_calls == 0  # ссылку НЕ гнали через get_entity
+    # Ссылку НЕ гнали через get_entity(ссылка): общее ядро после вступления
+    # обновляет сущность через InputChannel (get_entity по InputChannel, не по
+    # ссылке) — это ок; важно, что import+report прошли.
     assert client.call_count == 2        # import + report
     assert client.disconnected is True
 

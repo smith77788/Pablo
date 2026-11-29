@@ -9310,68 +9310,18 @@ async def report_peer_deep_v2(  # noqa: C901
     try:
         await _timed(client.connect(), _CONNECT_TIMEOUT)
 
-        # Resolve entity — без этого вся атака невозможна
-        # Для приватных invite-ссылок сразу вступаем через ImportChatInviteRequest.
-        # Поддерживаемые форматы: +HASH, t.me/+HASH, https://t.me/+HASH,
-        #   t.me/joinchat/HASH, https://telegram.me/joinchat/HASH
-        import re as _re_inv
-        _invite_hash: str | None = None
-        _peer_s = peer.strip()
-        if _peer_s.startswith("+") and not _peer_s.lstrip("+").isdigit():
-            _invite_hash = _peer_s.lstrip("+")
-        else:
-            _m_inv = _re_inv.match(
-                r"(?:https?://)?(?:t\.me|telegram\.me)/(?:\+|joinchat/)([A-Za-z0-9_-]+)",
-                _peer_s,
-            )
-            if _m_inv:
-                _invite_hash = _m_inv.group(1)
+        # Resolve entity — без этого вся атака невозможна. Разбор цели (публичный
+        # @username / t.me-ссылка / приватный инвайт +HASH|joinchat/HASH) живёт в
+        # ОДНОМ общем ядре services.report_target вместе с массовой жалобой:
+        # раньше инвайт-резолв был только здесь, в Strike, и массовая жалоба
+        # падала на тех же ссылках. joined из ядра поднимает R["joined"], чтобы
+        # этап 3 (вступление) не вступал повторно.
+        from services.report_target import resolve_report_target
         try:
-            if _invite_hash:
-                from telethon.tl.functions.messages import (
-                    ImportChatInviteRequest as _ICIR,
-                )
-
-                try:
-                    _inv_result = await _timed(client(_ICIR(hash=_invite_hash)), 20.0)
-                    entity = _inv_result.chats[0]
-                    R["joined"] = True
-                    await asyncio.sleep(random.uniform(1.5, 3.0))
-                    # Refresh via InputChannel (id+access_hash) — bare integer ID fails
-                    # for supergroups/channels without access_hash in the Telethon lookup.
-                    try:
-                        from telethon.tl.types import InputChannel as _IC_inv
-                        _ie_inv = _IC_inv(entity.id, getattr(entity, "access_hash", 0))
-                        entity = await _timed(client.get_entity(_ie_inv), 15.0)
-                    except Exception as e:
-                        log.debug("rpv2: entity refresh from join failed: %s", e)
-                except Exception as e:
-                    log.warning("rpv2: join invite failed (falling back to CheckChatInvite): %s", e)
-                    # Already a member (or other join error) — use CheckChatInviteRequest
-                    # to get entity. ImportChatInviteRequest fails for existing members,
-                    # but get_entity("+hash") mis-parses the hash as a phone number.
-                    try:
-                        from telethon.tl.functions.messages import (
-                            CheckChatInviteRequest as _CCIR,
-                        )
-                        from telethon.tl.types import ChatInviteAlready as _CIA
-
-                        _check = await _timed(client(_CCIR(hash=_invite_hash)), 10.0)
-                        if isinstance(_check, _CIA):
-                            entity = _check.chat
-                            R["joined"] = True
-                        elif hasattr(_check, "chat") and _check.chat:
-                            entity = _check.chat
-                        else:
-                            raise ValueError("CheckChatInvite returned no chat")
-                    except Exception as e:
-                        log.warning("rpv2: CheckChatInvite fallback failed: %s", e)
-                        if peer.startswith("+"):
-                            # peer is "+HASH" — get_entity mis-parses "+" as phone prefix
-                            raise
-                        entity = await _timed(client.get_entity(peer), 15.0)
-            else:
-                entity = await _timed(client.get_entity(peer))
+            entity, _joined = await resolve_report_target(client, peer, timeout=_OP_TIMEOUT)
+            if _joined:
+                R["joined"] = True
+                await asyncio.sleep(random.uniform(1.5, 3.0))
         except Exception as e:
             log.warning("rpv2[0/entity] acc=%s target=%s: %s", acc_id, peer, e)
             R["_entity_error"] = True
@@ -9711,40 +9661,67 @@ async def report_peer_deep_v2(  # noqa: C901
         # Только теперь пользователь "видел" канал и нажимает "Пожаловаться".
         # Telegram регистрирует: join + views + reactions → report = сильный сигнал.
         reasons_to_send = all_reasons if multi_reason else [tg_reason]
+
+        def _credit_report() -> None:
+            # Успех засчитывается по ПЕРВОЙ прошедшей причине, а не строго по
+            # idx==0. Раньше peer_reported ставился только когда проходила самая
+            # первая (выбранная) причина; если Telegram отклонял именно её, но
+            # следующие причины уходили, операция честно отправляла жалобы, а в
+            # отчёте стояло «0 жалоб на канал». Теперь первая успешная причина
+            # поднимает peer_reported, остальные идут в multi_reason_sent.
+            if not R["peer_reported"]:
+                R["peer_reported"] = True
+            else:
+                R["multi_reason_sent"] += 1
+
+        async def _send_report(r_obj, _msg) -> None:
+            await asyncio.wait_for(client(
+                ReportPeerRequest(peer=entity, reason=r_obj, message=_msg)
+            ), timeout=_OP_TIMEOUT)
+
+        # account.reportPeer по приватному каналу/супергруппе требует членства —
+        # иначе Telegram отвечает CHANNEL_PRIVATE («You haven't joined …»). Если
+        # вступление на этапе 3 не случилось (цель оказалась приватной, join был
+        # пропущен), ОДИН раз вступаем здесь и повторяем — иначе ВСЕ причины
+        # упрутся в CHANNEL_PRIVATE и аккаунт даст 0 жалоб.
+        _channel_private_fixed = False
         for idx, r_obj in enumerate(reasons_to_send):
             if idx > 0:
                 await asyncio.sleep(random.betavariate(2, 5) * 2.0 + 0.5)
+            _msg = msg_pool[idx % len(msg_pool)]
             try:
-                await asyncio.wait_for(client(
-                    ReportPeerRequest(
-                        peer=entity,
-                        reason=r_obj,
-                        message=msg_pool[idx % len(msg_pool)],
-                    )
-                ), timeout=_OP_TIMEOUT)
-                if idx == 0:
-                    R["peer_reported"] = True
-                else:
-                    R["multi_reason_sent"] += 1
+                await _send_report(r_obj, _msg)
+                _credit_report()
             except Exception as e:
                 err = str(e)
-                if "FLOOD_WAIT" in err.upper():
+                up = err.upper()
+                if "FLOOD_WAIT" in up:
                     await asyncio.sleep(_flood(err) + random.uniform(1, 3))
                     try:
-                        await asyncio.wait_for(client(
-                            ReportPeerRequest(
-                                peer=entity,
-                                reason=r_obj,
-                                message=msg_pool[idx % len(msg_pool)],
-                            )
-                        ), timeout=_OP_TIMEOUT)
-                        if idx == 0:
-                            R["peer_reported"] = True
-                        else:
-                            R["multi_reason_sent"] += 1
-                    except Exception as e:
-                        log.debug("rpv2[7/peer retry] acc=%s: %s", acc_id, e)
-                elif "REPORT_TOO_MUCH" in err.upper() or "too_many" in err.lower():
+                        await _send_report(r_obj, _msg)
+                        _credit_report()
+                    except Exception as e2:
+                        log.debug("rpv2[7/peer retry] acc=%s: %s", acc_id, e2)
+                elif "CHANNEL_PRIVATE" in up or "HAVEN'T JOINED" in up:
+                    # Не состоим в приватной цели — вступаем и повторяем раз.
+                    if _channel_private_fixed:
+                        _record_error("peer", err)
+                        break
+                    _channel_private_fixed = True
+                    try:
+                        await _timed(client(JoinChannelRequest(entity)))
+                        R["joined"] = True
+                        await asyncio.sleep(random.uniform(1.0, 2.0))
+                        await _send_report(r_obj, _msg)
+                        _credit_report()
+                    except Exception as e2:
+                        _record_error("peer_channel_private", e2)
+                        log.warning(
+                            "rpv2[7/peer CHANNEL_PRIVATE] acc=%s: вступление/повтор "
+                            "не удались: %s", acc_id, str(e2)[:100]
+                        )
+                        break  # без членства остальные причины тоже упрутся
+                elif "REPORT_TOO_MUCH" in up or "too_many" in err.lower():
                     _record_error("peer", err)
                     break
                 else:
