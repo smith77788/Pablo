@@ -3414,9 +3414,6 @@ async def _get_owner_semaphore(owner_id: int) -> asyncio.Semaphore:
         return _owner_semaphores[owner_id]
 
 
-# Track last progress milestone notified per op (25/50/75%)
-_progress_milestones: dict[int, int] = {}
-
 # Обслуживающие операции: пользователю НЕ нужен поминутный прогресс, только итог.
 # Иначе длинная синхронизация контактов флота (28 акк.) спамила «0%» каждую минуту
 # (жалоба: «уведомления об одной и той же операции каждую минуту»). Для них монитор
@@ -3468,8 +3465,21 @@ _eta_data: dict[int, dict] = {}
 async def _progress_monitor(
     pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, op_type: str
 ) -> None:
-    """Enhanced progress monitor with ETA calculation and milestone notifications."""
-    _progress_milestones[op_id] = 0
+    """Прогресс операции — ОДНО живое уведомление, обновляемое на месте.
+
+    РАЗРЫВ (жалоба владельца). Монитор слал обычное уведомление на каждый
+    сдвиг процента и ещё по одному на вехах 25/50/75%. В ленте это выглядело
+    как «Операция #929 — 75%», «70%», «50%», «25%», «20%», «0%» — шесть
+    строк об одном деле подряд, за которыми терялось всё остальное; в личке
+    бота — шесть сообщений.
+
+    Теперь у прогона один `live_key` (schema_v388): строка ленты обновляется
+    на месте, сообщение в личке правится. Отдельных вех больше нет — веха
+    была способом сказать «дело движется», а живое сообщение говорит это
+    самим процентом. Значимые события (старт, итог, ошибка) остаются
+    обычными уведомлениями: это события, а не состояние.
+    """
+    live_key = f"op-progress:{op_id}"
     _heartbeat_sent = False
     _ticks_without_total = 0
     _last_update_sent = 0.0
@@ -3502,6 +3512,7 @@ async def _progress_monitor(
                             f"<code>{op_type}</code>",
                             dedup_key=f"progress:{op_id}",
                             link={"fn": "openOpDetail", "arg": op_id},
+                            live_key=live_key,
                         )
                     continue
                 _ticks_without_total = 0
@@ -3511,9 +3522,9 @@ async def _progress_monitor(
                 eta = _calculate_eta(op_id, done, total)
                 eta_text = f"⏰ ETA: {eta}" if eta else ""
                 
-                # Send update every 30 seconds (not just milestones), но ТОЛЬКО если
-                # прогресс реально сдвинулся — иначе застрявшая на 0% операция
-                # слала бы одинаковое уведомление каждые 30с.
+                # Не чаще раза в 30 с и только если процент реально сдвинулся:
+                # застрявшая на 0% операция иначе правила бы сообщение
+                # вхолостую каждые полминуты.
                 now = time.time()
                 if now - _last_update_sent >= 30 and pct != _last_sent_pct:
                     _last_update_sent = now
@@ -3530,48 +3541,9 @@ async def _progress_monitor(
                         f"<code>{op_type}</code> {speed_text} {eta_text}",
                         dedup_key=f"progress:{op_id}",
                         link={"fn": "openOpDetail", "arg": op_id},
+                        live_key=live_key,
                     )
                 
-                # Milestone notifications (25/50/75%)
-                last = _progress_milestones.get(op_id, 0)
-                milestone = None
-                for m in (25, 50, 75):
-                    if pct >= m > last:
-                        milestone = m
-                        break
-                if milestone is not None:
-                    _progress_milestones[op_id] = milestone
-                    # Веха — событие ОПЕРАЦИИ, а не прогона. `done_items`
-                    # обнуляется на каждом возврате в очередь (иначе счётчик
-                    # копился бы поверх прошлого прогона), и возобновлённый
-                    # прогон заново проходит 25/50/75% по уже взятым целям.
-                    # Память вех живёт в процессе и рестарт не переживает,
-                    # поэтому владелец получал «25%», «50%», «75%» по второму и
-                    # третьему разу за одну операцию.
-                    try:
-                        if not await db.notify_dedup_ok(
-                            pool, owner_id, f"op-milestone:{op_id}:{milestone}",
-                            _OP_NOTIFY_DEDUP_S):
-                            continue
-                    except Exception:
-                        pass
-                    bar_filled = milestone // 10
-                    bar = "█" * bar_filled + "░" * (10 - bar_filled)
-                    from aiogram.utils.keyboard import InlineKeyboardBuilder
-                    from bot.callbacks import BmCb
-
-                    kb = InlineKeyboardBuilder()
-                    kb.button(
-                        text="📋 Очередь операций", callback_data=BmCb(action="op_reports")
-                    )
-                    await db.notify_if_enabled(
-                        pool, bot, owner_id, "op_complete",
-                        f"⏳ <b>Операция #{op_id}</b> — {milestone}%\n"
-                        f"[{bar}] {done}/{total}\n"
-                        f"<code>{op_type}</code> {eta_text}",
-                        reply_markup=kb.as_markup(),
-                        dedup_key=f"milestone:{op_id}:{milestone}",
-                    )
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -3579,9 +3551,15 @@ async def _progress_monitor(
     except asyncio.CancelledError:
         pass
     finally:
-        _progress_milestones.pop(op_id, None)
         _cancel_cache.pop(op_id, None)
         _eta_data.pop(op_id, None)
+        # Дело кончилось — живой строки в ленте больше нет: иначе рядом с
+        # «Операция #929 завершена» остался бы висеть её же «75%» и врал бы,
+        # что что-то идёт прямо сейчас.
+        try:
+            await db.notify_live_done(pool, owner_id, live_key)
+        except Exception:
+            log.debug("progress_monitor: живая строка не убрана op=%s", op_id)
 
 
 def _calculate_eta(op_id: int, done: int, total: int) -> str | None:

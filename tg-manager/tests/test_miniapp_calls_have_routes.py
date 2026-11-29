@@ -24,8 +24,12 @@ _HTML = os.path.join(_MINI_APP, "index.html")
 _SCREENS = os.path.join(_MINI_APP, "screens")
 _API = os.path.join(ROOT, "services", "mini_app_api.py")
 
+# Кавычки — ЛЮБЫЕ (29.11.2026). Регулярка видела только двойные, а
+# services/mini_app_owner_telegram.py регистрирует маршруты одинарными — все
+# три его ручки были для проверки невидимы, и экран «Входы в Telegram»
+# считался зовущим несуществующий маршрут. Пробник ниже держит это свойство.
 _ROUTE = re.compile(
-    r'app\.router\.add_(get|post|put|patch|delete)\(\s*"([^"]+)"')
+    r"""app\.router\.add_(get|post|put|patch|delete)\(\s*['"]([^'"]+)['"]""")
 # api('/path')  |  api(`/path/${x}`, {method:'POST'})
 _CALL = re.compile(
     r"api\(\s*(`[^`]+`|'[^']+'|\"[^\"]+\")\s*(?:,\s*\{(.{0,200}?)\})?\s*\)", re.S)
@@ -140,3 +144,15 @@ def test_detector_would_catch_a_method_mismatch():
     path, method = "/api/miniapp/ranking/keywords", "POST"
     hit = [(t, ms) for rx, t, ms in pats if rx.match(path)]
     assert hit and not any(method in ms for _t, ms in hit)
+
+
+def test_the_route_table_sees_both_kinds_of_quotes():
+    """Пробник на заведомо больном примере: мерка, которая не видит половину
+    маршрутов, молча объявляет рабочие кнопки сломанными."""
+    probe = (
+        "app.router.add_get('/api/miniapp/probe/single', h)\n"
+        'app.router.add_post("/api/miniapp/probe/double", h)\n'
+    )
+    found = {m.group(2): m.group(1) for m in _ROUTE.finditer(probe)}
+    assert found == {"/api/miniapp/probe/single": "get",
+                     "/api/miniapp/probe/double": "post"}, found
