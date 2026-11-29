@@ -145,6 +145,7 @@ function buildBotDetail(d) {
         <div class="bot-phdr-name">${esc(bname)}</div>
         ${b.extra_username?`<div class="bot-phdr-sub" title="${b.extra_username_verified?'Проверено: ведёт на этого бота':'Ещё не подтверждено'}">также @${esc(b.extra_username)}${b.extra_username_verified?' ✓':' · не проверен'}</div>`:''}
         <div class="bot-phdr-sub">${num(d.active_subscribers)} активных · ${num(d.total_subscribers)} всего</div>
+        ${b.username?`<div class="bot-phdr-sub"><span role="button" tabindex="0" style="color:var(--accent);cursor:pointer" onclick="openTgUser('${escJs(b.username)}')">✈️ Открыть в Telegram</span></div>`:''}
         ${(bh.state&&bh.state!=='ok')?`<span class="badge b-gy" style="background:var(--bg2);color:${bh.attention?'var(--red,#ef4444)':'var(--orange,#f59e0b)'}">${esc(bh.label)}</span>`
           : (b.is_active?'<span class="badge b-gr">🟢 Активен</span>':'<span class="badge b-gy">Выключен</span>')}
       </div>
