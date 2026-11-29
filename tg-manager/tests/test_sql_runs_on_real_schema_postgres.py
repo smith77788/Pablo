@@ -60,7 +60,7 @@ _ALLOWED = (
     # Запросы к SQLite: файл сессии Telethon и загруженный владельцем список.
     ("services/account_manager.py", "FROM sessions"),
     ("services/session_converter.py", "FROM sessions"),
-    ("services/invite_list_parser.py", "sqlite_master"),
+    ("services/document_reader.py", "sqlite_master"),
     # Расширение pg_stat_statements включено не везде; запрос сам это переживает.
     ("database/db.py", "pg_stat_statements"),
 )
