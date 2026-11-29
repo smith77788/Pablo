@@ -90,7 +90,9 @@ GET /api/miniapp/admin/audit
 GET /api/miniapp/admin/broadcast/recent
 GET /api/miniapp/admin/ops/stats
 GET /api/miniapp/admin/payments
+GET /api/miniapp/admin/payouts
 GET /api/miniapp/admin/reports
+GET /api/miniapp/admin/security
 GET /api/miniapp/admin/stats
 GET /api/miniapp/admin/user/{user_id}
 GET /api/miniapp/admin/user/{user_id}/assets
@@ -332,6 +334,7 @@ GET /api/miniapp/ranking/positions
 GET /api/miniapp/ranking/stats
 GET /api/miniapp/referral
 GET /api/miniapp/referral/detail
+GET /api/miniapp/referral/payouts
 GET /api/miniapp/reg_check/history
 GET /api/miniapp/rehab
 GET /api/miniapp/rehab/settings
@@ -471,7 +474,9 @@ HEAD /api/miniapp/admin/audit
 HEAD /api/miniapp/admin/broadcast/recent
 HEAD /api/miniapp/admin/ops/stats
 HEAD /api/miniapp/admin/payments
+HEAD /api/miniapp/admin/payouts
 HEAD /api/miniapp/admin/reports
+HEAD /api/miniapp/admin/security
 HEAD /api/miniapp/admin/stats
 HEAD /api/miniapp/admin/user/{user_id}
 HEAD /api/miniapp/admin/user/{user_id}/assets
@@ -713,6 +718,7 @@ HEAD /api/miniapp/ranking/positions
 HEAD /api/miniapp/ranking/stats
 HEAD /api/miniapp/referral
 HEAD /api/miniapp/referral/detail
+HEAD /api/miniapp/referral/payouts
 HEAD /api/miniapp/reg_check/history
 HEAD /api/miniapp/rehab
 HEAD /api/miniapp/rehab/settings
@@ -876,6 +882,7 @@ POST /api/miniapp/ad_intel/channel
 POST /api/miniapp/ad_intel/channel/{username}/auto
 POST /api/miniapp/ad_intel/channel/{username}/rescan
 POST /api/miniapp/admin/broadcast
+POST /api/miniapp/admin/payouts/{req_id}
 POST /api/miniapp/admin/report/{report_id}/status
 POST /api/miniapp/admin/user/{user_id}/ban
 POST /api/miniapp/admin/user/{user_id}/grant
@@ -1157,6 +1164,7 @@ POST /api/miniapp/ranking/record
 POST /api/miniapp/ranking/reopt_setting
 POST /api/miniapp/ranking/track
 POST /api/miniapp/ranking/untrack
+POST /api/miniapp/referral/payout
 POST /api/miniapp/reg_check
 POST /api/miniapp/rehab/settings
 POST /api/miniapp/rehab/{acc_id}/{action}

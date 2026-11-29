@@ -46,7 +46,7 @@ def setup_routes(app: web.Application, pool) -> None:
         _safe_fetch,
         _text,
         _vault_export_html,
-        log,
+        log, deny_admin,
     )
 
     def _vault_owner(
@@ -82,7 +82,7 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         if not _is_admin(uid):
-            return _err("Только для администраторов платформы", 403)
+            return await deny_admin(pool, request, uid, "vault")
         try:
             rows = await pool.fetch(
                 """WITH owner_ids AS (

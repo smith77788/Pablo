@@ -22,7 +22,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import provider_marketplace as _mp
     from services.mini_app_api import (
         _INTERNAL_ERROR, _err, _get_uid, _is_admin, _json_resp, _list_limit,
-        _list_offset, _page_meta, int_field, log,
+        _list_offset, _page_meta, int_field, log, deny_admin,
     )
 
     async def _mp_owned_provider(uid, pid):
@@ -231,7 +231,7 @@ def setup_routes(app: web.Application, pool) -> None:
     async def mp_admin_status(request):
         uid = _get_uid(request)
         if not _is_admin(uid):
-            return _err("Раздел только для владельца платформы", 403)
+            return await deny_admin(pool, request, uid, "marketplace")
         try:
             pid = int(request.match_info["pid"])
             d = await request.json()
@@ -252,7 +252,7 @@ def setup_routes(app: web.Application, pool) -> None:
     async def mp_admin_providers(request):
         uid = _get_uid(request)
         if not _is_admin(uid):
-            return _err("Раздел только для владельца платформы", 403)
+            return await deny_admin(pool, request, uid, "marketplace")
         return _json_resp({"providers": await _mp.list_providers(
             pool, status=request.query.get("status") or None)})
 

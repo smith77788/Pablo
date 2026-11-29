@@ -7167,15 +7167,34 @@ async def log_security_violation(
     details: dict = None,
     ip_address: str = None,
 ) -> None:
-    """Логировать попытку несанкционированного доступа или подозрительную активность."""
-    await pool.execute(
-        """INSERT INTO security_violations (user_id, attempt_type, details, ip_address)
-           VALUES ($1, $2, $3, $4)""",
-        user_id,
-        attempt_type,
-        str(details or {}),
-        ip_address,
-    )
+    """Записать попытку несанкционированного доступа.
+
+    Два исправления против прежней версии, и оба видно только на живой базе:
+
+    * `details` уходил как `str(dict)` — это питоновский repr с одинарными
+      кавычками, который JSONB не принимает. Любая запись падала бы с
+      InvalidTextRepresentation. Правильно — `json.dumps`.
+    * исключение летело наверх. Журнал не должен ломать то, что он
+      описывает: отказ в доступе обязан состояться, даже если запись о нём
+      не легла. Поэтому fail-soft с записью в лог процесса.
+
+    До 29.11.2026 эту функцию не звал НИКТО, а таблицу не читал никто вовсе —
+    то есть журнал нарушений существовал только на бумаге. Общая дверь к ней
+    теперь одна: `mini_app_api.deny_admin`.
+    """
+    import json as _json
+    try:
+        await pool.execute(
+            """INSERT INTO security_violations (user_id, attempt_type, details, ip_address)
+               VALUES ($1, $2, $3::jsonb, $4)""",
+            user_id,
+            attempt_type,
+            _json.dumps(details or {}, ensure_ascii=False),
+            ip_address,
+        )
+    except Exception as e:
+        log.warning("log_security_violation uid=%s type=%s: %s",
+                    user_id, attempt_type, e)
 
 
 async def count_platform_users(

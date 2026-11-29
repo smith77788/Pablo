@@ -3053,6 +3053,16 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
           <div class="mgmt-tile-lbl">Отчёты об ошибках</div>
           <div class="mgmt-tile-val"></div>
         </div>
+        <div class="mgmt-tile" onclick="openAdminPayouts()">
+          <div class="mgmt-tile-ico">💸</div>
+          <div class="mgmt-tile-lbl">Заявки на выплату</div>
+          <div class="mgmt-tile-val"></div>
+        </div>
+        <div class="mgmt-tile" onclick="openAdminSecurity()">
+          <div class="mgmt-tile-ico">🛡</div>
+          <div class="mgmt-tile-lbl">Попытки доступа</div>
+          <div class="mgmt-tile-val"></div>
+        </div>
       </div>
     </div>
 
@@ -3090,6 +3100,20 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div class="hdr-title">💳 Платежи</div>
   </div>
   <div class="sub-sb" id="adm-pay-body"></div>
+</div>
+<div class="screen" id="s-admin-security">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">🛡 Попытки доступа</div>
+  </div>
+  <div class="sub-sb" id="adm-sec-body"></div>
+</div>
+<div class="screen" id="s-admin-payouts">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">💸 Заявки на выплату</div>
+  </div>
+  <div class="sub-sb" id="adm-po-body"></div>
 </div>
 <div class="screen" id="s-admin-reports">
   <div class="hdr">
@@ -6723,6 +6747,8 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   <div class="sub-sb">
     <div id="referralStats" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:8px 16px 12px"></div>
     <div id="referralCode" style="padding:8px 16px 12px"></div>
+    <div class="sec">Выплата комиссии</div>
+    <div id="referralPayout" style="padding:0 16px 12px"></div>
     <div class="sec">Рефералы</div>
     <div id="referralChips" style="display:flex;gap:6px;flex-wrap:wrap;padding:4px 16px 8px"></div>
     <div class="lst" id="referralList"></div>
@@ -25809,6 +25835,10 @@ async function openReferral() {
         ${d.ref_link?'<div style="padding:10px 16px"><button class="btn btn-p" style="width:100%" onclick="refShare()">📤 Поделиться ссылкой</button></div>':''}
       `);
     }
+    // Выплаты грузятся своей ручкой и ДО раннего возврата на пустом списке
+    // рефералов: комиссия может быть начислена и у того, чьи рефералы уже
+    // отвалились из среза.
+    loadRefPayouts();
     REF_ROWS = d.referrals||[];
     REF_SHOWN = d.shown_total != null ? d.shown_total : REF_ROWS.length;
     REF_COUNTS = {all: d.referral_count||0, paid: d.paid_count||0};
@@ -25827,6 +25857,171 @@ async function openReferral() {
     txt('referralStats','');
     txt('referralList', errHtml(errRu(e), 'openReferral()'));
   }
+}
+
+// ── Выплата заработанной комиссии ───────────────────────
+// Комиссия начислялась и показывалась числом «Заработано $N», а получить её
+// было нельзя: заявки на выплату никто не создавал и никто не читал. Здесь
+// обе половины — своя заявка и её состояние.
+let REF_PAYOUT = null;
+function refPayoutRender() {
+  const b = (REF_PAYOUT && REF_PAYOUT.balance) || {};
+  const reqs = (REF_PAYOUT && REF_PAYOUT.requests) || [];
+  const usd = v => '$' + Number(v || 0).toFixed(2).replace('.', ',');
+  const avail = Number(b.available || 0), minUsd = Number(b.min_usd || 10);
+  const open = reqs.find(r => r.status === 'pending' || r.status === 'approved');
+  let h = `<div class="lst">
+    <div class="row"><div class="row-body"><div class="row-name">Можно запросить</div>
+      <div class="row-val" style="${kpiTone(avail, 'green')}">${usd(avail)}</div></div></div>
+    ${Number(b.on_hold || 0) ? `<div class="row"><div class="row-body"><div class="row-name">В заявках</div>
+      <div class="row-val">${usd(b.on_hold)}</div></div></div>` : ''}
+    ${Number(b.paid_out || 0) ? `<div class="row"><div class="row-body"><div class="row-name">Уже выплачено</div>
+      <div class="row-val">${usd(b.paid_out)}</div></div></div>` : ''}
+  </div>`;
+  if (open) {
+    h += `<div class="li" style="background:var(--bg2);border-radius:10px;margin-top:8px"><div class="li-body">
+      <div class="li-name">\u23f3 Заявка на ${usd(open.amount_usd)} — ${esc(open.status_ru || '')}</div>
+      <div class="li-sub wrap">${esc(open.method_ru || '')} · ${esc(open.wallet || '')}${
+        open.created_at ? ' · ' + ago(open.created_at) : ''}</div>
+    </div></div>`;
+  } else if (avail + 0.0001 < minUsd) {
+    h += `<div class="li-sub wrap" style="padding:8px 2px">Выплата возможна от ${usd(minUsd)}. Приглашайте — комиссия накапливается сама.</div>`;
+  } else {
+    h += `<div style="padding:10px 0"><button class="btn btn-p" style="width:100%" onclick="refAskPayout()">\ud83d\udcb8 Запросить выплату</button></div>`;
+  }
+  const done = reqs.filter(r => r.status === 'paid' || r.status === 'rejected');
+  if (done.length) {
+    h += `<div class="li-sub wrap" style="padding:6px 2px 2px">История заявок</div><div class="lst">`
+      + done.slice(0, 10).map(r => `<div class="row"><div class="row-body">
+          <div class="row-name">${usd(r.amount_usd)} · ${esc(r.status_ru || '')}</div>
+          <div class="row-val" style="white-space:normal">${esc(r.method_ru || '')}${
+            r.processed_at ? ' · ' + ago(r.processed_at) : ''}${
+            r.admin_note ? ' · ' + esc(r.admin_note) : ''}</div></div></div>`).join('')
+      + `</div>`;
+  }
+  txt('referralPayout', h);
+}
+async function loadRefPayouts() {
+  try {
+    REF_PAYOUT = await api('/api/miniapp/referral/payouts');
+    refPayoutRender();
+  } catch(e) { txt('referralPayout', errHtml(errRu(e), 'loadRefPayouts()')); }
+}
+async function refAskPayout() {
+  const b = (REF_PAYOUT && REF_PAYOUT.balance) || {};
+  const avail = Number(b.available || 0), minUsd = Number(b.min_usd || 10);
+  if (avail + 0.0001 < minUsd) { toast('⚠️ Пока нечего выплачивать'); return; }
+  const last = ((REF_PAYOUT && REF_PAYOUT.requests) || [])[0];
+  const wallet = await askPrompt('Кошелёк для выплаты (USDT TRC-20)',
+    {value: (last && last.wallet) || '', placeholder: 'T...'});
+  if (wallet === null) return;
+  const w = String(wallet).trim();
+  if (w.length < 10) { toast('⚠️ Кошелёк слишком короткий'); return; }
+  const amt = await askPrompt('Сумма выплаты в долларах', {type: 'number', value: String(avail)});
+  if (amt === null) return;
+  const a = Number(amt);
+  if (!(a >= minUsd)) { toast('⚠️ Минимум $' + minUsd); return; }
+  if (a > avail) { toast('⚠️ Доступно только $' + avail.toFixed(2)); return; }
+  if (!await askConfirm('Запросить выплату $' + a.toFixed(2) + ' на ' + w + '?')) return;
+  try {
+    const r = await api('/api/miniapp/referral/payout', {method: 'POST',
+      body: JSON.stringify({amount_usd: a, method: 'usdt_trc20', wallet: w})});
+    toast('✅ Заявка #' + Number(r.id) + ' принята');
+    await loadRefPayouts();
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Заявку не приняли')); }
+}
+
+// ── Журнал попыток зайти в закрытый раздел ──────────────────────────────
+// Таблица нарушений писалась никем: функция записи была, её не звал ни один
+// путь, а читать её было нечем. «Кто и куда стучался» владелец не узнавал.
+let ADM_SEC_ROWS = [];
+async function openAdminSecurity(more = false) {
+  if (!more) { ADM_SEC_ROWS = []; if (!document.getElementById('s-admin-security').classList.contains('show')) push('s-admin-security');
+    txt('adm-sec-body', '<div class="spin-wrap"><div class="spin"></div></div>'); }
+  try {
+    const d = await api('/api/miniapp/admin/security?limit=50&offset=' + ADM_SEC_ROWS.length);
+    ADM_SEC_ROWS = ADM_SEC_ROWS.concat(d.violations || []);
+    const who = r => r.username ? '@' + esc(r.username) : esc(r.first_name || String(r.user_id));
+    const rows = ADM_SEC_ROWS.map(r => {
+      const det = r.details || {};
+      return `<div class="row" style="align-items:flex-start"><div class="row-body">
+        <div class="row-name">${who(r)} · ${esc(r.attempt_ru || r.attempt_type || '')}</div>
+        <div class="row-val" style="white-space:normal">${det.section ? 'Раздел: ' + esc(String(det.section)) + ' · ' : ''}${
+          det.path ? esc(String(det.path)) + ' · ' : ''}${r.ip_address ? esc(String(r.ip_address)) + ' · ' : ''}${
+          r.created_at ? new Date(r.created_at).toLocaleString('ru-RU') : ''}</div>
+      </div></div>`;
+    }).join('');
+    const tops = (d.by_type || []).map(b =>
+      `<div class="row"><div class="row-body"><div class="row-name">${esc(b.attempt_ru || b.attempt_type)}</div></div>
+       <div class="row-right"><span class="badge b-rd">${num(b.n)}</span></div></div>`).join('');
+    txt('adm-sec-body',
+      (tops ? '<div class="sec">Чего пытались</div><div class="lst">' + tops + '</div>' : '')
+      + (ADM_SEC_ROWS.length
+        ? '<div class="sec">Последние попытки · всего ' + num(d.total || 0) + '</div><div class="lst">' + rows + '</div>'
+          + moreBtn(ADM_SEC_ROWS.length, d.total, 'openAdminSecurity(true)')
+        : empty('🛡', 'Попыток не было', 'Сюда попадают входы в закрытые разделы от тех, у кого нет прав')));
+  } catch(e) { txt('adm-sec-body', errHtml(errRu(e), 'openAdminSecurity()')); }
+}
+
+// ── Заявки на выплату: сторона владельца платформы ──────────────────────
+let ADM_PO_ROWS = [], ADM_PO_FILTER = 'pending';
+const ADM_PO_ST = {pending:'⏳ Ждут', approved:'✅ Одобрены', paid:'💸 Выплачены', rejected:'🚫 Отклонены'};
+async function openAdminPayouts(more = false) {
+  if (!more) { ADM_PO_ROWS = []; if (!document.getElementById('s-admin-payouts').classList.contains('show')) push('s-admin-payouts');
+    txt('adm-po-body', '<div class="spin-wrap"><div class="spin"></div></div>'); }
+  try {
+    const d = await api('/api/miniapp/admin/payouts?limit=50&offset=' + ADM_PO_ROWS.length
+      + (ADM_PO_FILTER ? '&status=' + encodeURIComponent(ADM_PO_FILTER) : ''));
+    ADM_PO_ROWS = ADM_PO_ROWS.concat(d.requests || []);
+    const usd = v => '$' + Number(v || 0).toFixed(2).replace('.', ',');
+    const chip = (k, lbl) => `<button class="btn ${ADM_PO_FILTER===k?'btn-p':'btn-s'}" style="padding:6px 10px;font-size:12px" onclick="admPoFilter('${k}')">${lbl}</button>`;
+    const who = r => r.username ? '@' + esc(r.username) : esc(r.first_name || String(r.user_id));
+    const rows = ADM_PO_ROWS.map(r => `<div class="row" style="align-items:flex-start"><div class="row-body">
+        <div class="row-name">#${Number(r.id)} · ${who(r)} · ${usd(r.amount_usd)}</div>
+        <div class="row-val" style="white-space:normal">${esc(r.method_ru || '')} · ${esc(r.wallet || '')} · ${esc(r.status_ru || '')}${
+          r.created_at ? ' · ' + new Date(r.created_at).toLocaleString('ru-RU') : ''}</div>
+        ${r.admin_note ? '<div class="row-val" style="white-space:normal">📝 ' + esc(r.admin_note) + '</div>' : ''}
+        ${r.status === 'pending' || r.status === 'approved' ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
+          ${r.status === 'pending' ? `<button class="btn btn-s" style="padding:6px 10px;font-size:12px" onclick="admPoDecide(${Number(r.id)},'approve')">✅ Одобрить</button>
+          <button class="btn btn-d" style="padding:6px 10px;font-size:12px" onclick="admPoDecide(${Number(r.id)},'reject')">🚫 Отклонить</button>` : ''}
+          <button class="btn btn-p" style="padding:6px 10px;font-size:12px" onclick="admPoDecide(${Number(r.id)},'paid')">💸 Отметить выплаченной</button>
+        </div>` : ''}
+      </div></div>`).join('');
+    txt('adm-po-body',
+      `<div class="kpi-row" style="padding:6px 16px 10px">
+         <div class="kpi-card"><div class="kpi-val">${usd(d.waiting_usd)}</div><div class="kpi-lbl">Ждёт выплаты</div></div>
+         <div class="kpi-card"><div class="kpi-val">${num(d.total || 0)}</div><div class="kpi-lbl">Заявок в срезе</div></div>
+       </div>
+       <div style="display:flex;gap:6px;flex-wrap:wrap;padding:0 16px 10px">${chip('', 'Все')}${Object.keys(ADM_PO_ST).map(k => chip(k, ADM_PO_ST[k])).join('')}</div>`
+      + (ADM_PO_ROWS.length ? '<div class="lst">' + rows + '</div>' + moreBtn(ADM_PO_ROWS.length, d.total, 'openAdminPayouts(true)')
+        : (ADM_PO_FILTER ? empty('🔍', 'В этом срезе заявок нет', 'Снимите срез, чтобы увидеть все', {label: 'Показать все', fn: "admPoFilter('')"})
+                         : empty('💸', 'Заявок на выплату нет'))));
+  } catch(e) { txt('adm-po-body', errHtml(errRu(e), 'openAdminPayouts()')); }
+}
+function admPoFilter(st) { ADM_PO_FILTER = st || ''; openAdminPayouts(); }
+// «Выплачено» гасит начисления комиссии в журнале — это необратимо, поэтому
+// спрашиваем прямо и называем сумму.
+async function admPoDecide(id, action) {
+  const row = ADM_PO_ROWS.find(r => r.id === id) || {};
+  const amt = '$' + Number(row.amount_usd || 0).toFixed(2);
+  let note = '';
+  if (action === 'reject') {
+    const n = await askPrompt('Причина отказа — её увидит получатель', {value: ''});
+    if (n === null) return;
+    note = String(n).trim();
+    if (!note) { toast('⚠️ Без причины отказ не отправить'); return; }
+  } else if (action === 'paid') {
+    if (!await askConfirm('Отметить заявку #' + Number(id) + ' на ' + amt
+        + ' выплаченной? Начисления комиссии на эту сумму погасятся.')) return;
+  } else {
+    if (!await askConfirm('Одобрить заявку #' + Number(id) + ' на ' + amt + '?')) return;
+  }
+  try {
+    const r = await api('/api/miniapp/admin/payouts/' + Number(id), {method: 'POST',
+      body: JSON.stringify({action, note})});
+    toast('✅ Заявка #' + Number(id) + ': ' + (r.status_ru || r.status));
+    openAdminPayouts();
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Решение не сохранилось')); openAdminPayouts(); }
 }
 
 // ── AI Memory ───────────────────────────────────────────
@@ -27844,8 +28039,17 @@ async function openDmReport(id) {
       }
       if (accs.length) {
         // Аккаунт, который сыплет ошибками, чинят в его карточке — тап ведёт
-        // туда, а не оставляет владельца с номером на руках.
-        h += `<div class="sec">По аккаунтам</div><div class="lst">` + accs.map(a=>
+        // туда, а не оставляет владельца с номером на руках. Порядок задаёт
+        // сервер: сначала те, у кого больше сбоев, — иначе на большом флоте
+        // проблемный аккаунт не попадал в ответ вовсе.
+        const accTot = Number(d.accounts_total || accs.length);
+        h += `<div class="sec">По аккаунтам${accTot > accs.length
+          ? ' · показано ' + num(accs.length) + ' из ' + num(accTot)
+          : ''}</div>`;
+        if (accTot > accs.length) {
+          h += `<div class="li-sub wrap" style="padding:0 4px 6px">Сначала те, у кого больше сбоев.</div>`;
+        }
+        h += `<div class="lst">` + accs.map(a=>
           `<div class="li tap" onclick="openAccount(${Number(a.account_id)})" role="button" tabindex="0">
              <div class="row-body"><div class="row-name">${esc(a.label||('Аккаунт '+a.account_id))}</div>
                <div class="li-sub wrap">✅ ${num(a.sent||0)} · ❌ ${num(a.failed||0)}</div></div>

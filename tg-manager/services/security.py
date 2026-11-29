@@ -682,21 +682,6 @@ def require_auth(handler: Callable) -> Callable:
     return wrapped
 
 
-def require_admin(handler: Callable) -> Callable:
-    """Decorator: require admin privileges for the handler."""
-    @wraps(handler)
-    async def wrapped(request: web.Request) -> web.Response:
-        from services.mini_app_api import _get_uid, _is_admin
-        uid = _get_uid(request)
-        if not uid:
-            return web.json_response({"error": "Unauthorized"}, status=401)
-        if not _is_admin(uid):
-            return web.json_response({"error": "Forbidden"}, status=403)
-        request["uid"] = uid
-        return await handler(request)
-    return wrapped
-
-
 def require_rest_api_auth(handler: Callable) -> Callable:
     """Decorator: require X-Api-Key or Bearer token for REST API endpoints."""
     @wraps(handler)

@@ -22,7 +22,7 @@ def setup_routes(app: web.Application, pool) -> None:
     # переедут в общий модуль и этот импорт уйдёт.
     from services.mini_app_api import (
         _err, _get_uid, _is_admin, _json_resp, _list_limit, _list_offset,
-        _page_meta, int_field, log,
+        _page_meta, int_field, log, deny_admin,
     )
 
     async def host_server_status(request: web.Request) -> web.Response:
@@ -66,7 +66,7 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         if not _is_admin(uid):
-            return _err("Только для администратора", 403)
+            return await deny_admin(pool, request, uid, "host_server")
         try:
             body = await request.json()
             from services import host_server as hs
