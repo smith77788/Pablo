@@ -54,51 +54,20 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 # `workflow/create`, `team/members`, `team/audit`, `my_activity`,
 # `accounts/health`, `audience/analyze/{bot_id}`, `audience/segment/{bot_id}`.
 _KNOWN_DOORLESS = frozenset({
-    "/api/miniapp/accounts/health",
-    "/api/miniapp/analytics/realtime",
     "/api/miniapp/audience/analyze/{bot_id}",
     "/api/miniapp/audience/segment/{bot_id}",
-    "/api/miniapp/audit",
     "/api/miniapp/channel_factory/submit",
-    "/api/miniapp/circuit_breaker",
     "/api/miniapp/cloud/set-paid",
-    "/api/miniapp/host_server/buy",
-    "/api/miniapp/host_server/market",
-    "/api/miniapp/host_server/my",
-    "/api/miniapp/host_server/offering",
-    "/api/miniapp/host_server/offering/{offering_id}/toggle",
-    "/api/miniapp/host_server/price",
-    "/api/miniapp/host_server/rent",
-    "/api/miniapp/host_server/rental/{rental_id}/status",
-    "/api/miniapp/host_server/status",
-    "/api/miniapp/mp/admin/provider/{pid}/status",
-    "/api/miniapp/mp/admin/providers",
-    "/api/miniapp/mp/catalog",
-    "/api/miniapp/mp/mine",
-    "/api/miniapp/mp/provider/{pid}",
-    "/api/miniapp/mp/provider/{pid}/apikey",
-    "/api/miniapp/mp/provider/{pid}/apikey/{kid}/revoke",
-    "/api/miniapp/mp/provider/{pid}/service",
-    "/api/miniapp/mp/register",
-    "/api/miniapp/mp/service/{sid}",
-    "/api/miniapp/mp/service/{sid}/toggle",
+    # Срез того же журнала (последние 50 шагов) — экран «Журнал действий»
+    # зовёт /api/miniapp/audit: он страницами и с честным итогом.
     "/api/miniapp/my_activity",
-    "/api/miniapp/network/instance",
-    "/api/miniapp/network/instance/{instance_id}",
-    "/api/miniapp/network/instances",
-    "/api/miniapp/network/stats",
-    "/api/miniapp/network/template",
-    "/api/miniapp/network/template/{template_id}",
-    "/api/miniapp/network/templates",
     "/api/miniapp/ranking/alerts",
     "/api/miniapp/ranking/history/{keyword_id}",
     "/api/miniapp/ranking/positions",
     "/api/miniapp/ranking/record",
     "/api/miniapp/ranking/stats",
     "/api/miniapp/ranking/track",
-    "/api/miniapp/sys_health",
     "/api/miniapp/team/audit",
-    "/api/miniapp/team/members",
     "/api/miniapp/topology/nodes",
     "/api/miniapp/workflow/create",
 })
@@ -140,8 +109,14 @@ def test_the_measure_sees_a_door_and_its_absence():
     # живой путь, который фронт точно зовёт
     assert "/api/miniapp/cloud/files" in front
     assert "/api/miniapp/cloud/files" not in _doorless()
-    # и путь, которого на фронте нет
-    assert "/api/miniapp/sys_health" in _doorless()
+    # и путь, которого на фронте нет. Пример берём из самой описи, а не
+    # вписываем именем: 29.11.2026 этим примером был /api/miniapp/sys_health,
+    # он получил дверь на экране «Диагностика» — и пробник покраснел на
+    # улучшении продукта вместо того, чтобы проверять мерку.
+    assert _KNOWN_DOORLESS, "опись пуста — пробник не на чем проверить"
+    sample = sorted(_KNOWN_DOORLESS)[0]
+    assert sample in _doorless(), (
+        f"{sample} из описи мерка дверью не считает — разбор сломан")
 
 
 def test_a_guessed_path_is_not_a_door():

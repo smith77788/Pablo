@@ -21,7 +21,8 @@ def setup_routes(app: web.Application, pool) -> None:
     # mini_app_api уже загружен. Когда таких модулей станет несколько, помощники
     # переедут в общий модуль и этот импорт уйдёт.
     from services.mini_app_api import (
-        _err, _get_uid, _is_admin, _json_resp, int_field, log,
+        _err, _get_uid, _is_admin, _json_resp, _list_limit, _list_offset,
+        _page_meta, int_field, log,
     )
 
     async def host_server_status(request: web.Request) -> web.Response:
@@ -84,8 +85,15 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services import host_server as hs
             kind = request.query.get("kind") or None
-            offers = await hs.list_market(pool, viewer_id=uid, kind=kind)
-            return _json_resp({"offerings": offers})
+            limit = _list_limit(request, 50, 200)
+            offset = _list_offset(request)
+            offers = await hs.list_market(pool, viewer_id=uid, kind=kind,
+                                          limit=limit, offset=offset)
+            total = await hs.count_market(pool, viewer_id=uid, kind=kind)
+            return _json_resp({
+                "offerings": offers,
+                "page": _page_meta(offset, limit, len(offers), total),
+            })
         except Exception:
             log.exception("host_server_market uid=%s", uid)
             return _err("Не удалось загрузить предложения", 500)

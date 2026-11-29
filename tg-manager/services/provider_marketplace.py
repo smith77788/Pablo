@@ -427,6 +427,34 @@ async def browse_catalog(pool, *, category: str | None = None,
     return [dict(r) for r in rows]
 
 
+async def count_catalog(pool, *, category: str | None = None,
+                        resource_kind: str | None = None,
+                        q: str | None = None) -> int:
+    """Сколько услуг в каталоге по тому же отбору — для честного итога страницы.
+
+    Без итога экран показывал бы тридцать услуг из любого числа как «всё, что
+    нашлось»: отбор по категории и поиск сужают выдачу, и владелец принимал
+    бы решение по куску, не зная об этом.
+    """
+    conds = ["p.status='verified'", "s.is_active=TRUE", "(s.stock < 0 OR s.stock > 0)"]
+    args: list = []
+    if category:
+        args.append(category); conds.append(f"s.category=${len(args)}")
+    if resource_kind:
+        args.append(resource_kind); conds.append(f"s.resource_kind=${len(args)}")
+    if q:
+        args.append(f"%{q.strip().lower()}%")
+        conds.append(f"(lower(s.title) LIKE ${len(args)} OR lower(s.description) LIKE ${len(args)})")
+    try:
+        return int(await pool.fetchval(
+            f"""SELECT COUNT(*) FROM mp_services s
+                 JOIN mp_providers p ON p.id=s.provider_id
+                WHERE {' AND '.join(conds)}""", *args) or 0)
+    except Exception:
+        log.warning("count_catalog: итог не посчитан", exc_info=True)
+        return 0
+
+
 async def sync_services(pool, provider_id: int, items: list[dict],
                         actor_id: int | None = None) -> dict:
     """Идемпотентная массовая синхронизация каталога по external_id (Provider API).

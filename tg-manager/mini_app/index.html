@@ -2588,6 +2588,31 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <div class="mgmt-tile-lbl">Уведомления</div>
         <div class="mgmt-tile-val" id="m-notif-cnt"></div>
       </div>
+      <div class="mgmt-tile" onclick="openDiagnostics()">
+        <div class="mgmt-tile-ico">🩺</div>
+        <div class="mgmt-tile-lbl">Диагностика</div>
+        <div class="mgmt-tile-val"></div>
+      </div>
+      <div class="mgmt-tile" onclick="openNetSchemes()">
+        <div class="mgmt-tile-ico">🧩</div>
+        <div class="mgmt-tile-lbl">Схемы и экземпляры</div>
+        <div class="mgmt-tile-val"></div>
+      </div>
+      <div class="mgmt-tile" onclick="openMpMarket()">
+        <div class="mgmt-tile-ico">🛒</div>
+        <div class="mgmt-tile-lbl">Услуги и поставщики</div>
+        <div class="mgmt-tile-val"></div>
+      </div>
+      <div class="mgmt-tile" onclick="openHostMarket()">
+        <div class="mgmt-tile-ico">🖥</div>
+        <div class="mgmt-tile-lbl">Серверы и прокси</div>
+        <div class="mgmt-tile-val"></div>
+      </div>
+      <div class="mgmt-tile" onclick="openActionLog()">
+        <div class="mgmt-tile-ico">🧾</div>
+        <div class="mgmt-tile-lbl">Журнал действий</div>
+        <div class="mgmt-tile-val"></div>
+      </div>
       <div class="mgmt-tile" onclick="openFindAll('')">
         <div class="mgmt-tile-ico">🔍</div>
         <div class="mgmt-tile-lbl">Поиск по своему</div>
@@ -8196,6 +8221,87 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div class="lf-chips" id="nfChips" role="group" aria-label="Отбор уведомлений"></div>
     <div class="lst" id="nfList" style="margin:0 16px"></div>
     <div id="nfMore" style="margin:10px 16px"></div>
+  </div>
+</div>
+
+<!-- Журнал действий: screens/action_log.js, /api/miniapp/audit + /api/miniapp/team/members.
+     Ручки отдавали журнал шагов и состав команды, но во всём приложении не
+     было ни одной кнопки к ним: владелец видел итог операции и не мог узнать,
+     кого именно не обработало и почему. -->
+<div class="screen" id="s-actionlog" data-reload="loadActionLog">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">🧾 Журнал действий</div>
+    <div class="hdr-meta"><button class="btn btn-s" style="padding:7px 12px;font-size:13px" onclick="loadActionLog()">Обновить</button></div>
+  </div>
+  <div class="sub-sb">
+    <div style="margin:0 16px 10px">
+      <input id="alSearch" class="inp" type="search" placeholder="🔍 Цель, причина, тип операции"
+             oninput="alSearch(this.value)" aria-label="Поиск по журналу">
+    </div>
+    <div class="lf-chips" id="alChips" role="group" aria-label="Отбор по исходу шага"></div>
+    <div class="lst" id="alList" style="margin:0 16px"></div>
+    <div id="alMore" style="margin:10px 16px"></div>
+    <div id="alTeam" style="margin:14px 16px 0"></div>
+  </div>
+</div>
+
+<!-- Серверы и прокси: screens/host_market.js, /api/miniapp/host_server/*.
+     Девять ручек платного модуля (покупка, витрина, свои предложения, аренды)
+     не имели ни одной кнопки: модуль нельзя было ни купить, ни использовать. -->
+<div class="screen" id="s-hostmarket" data-reload="loadHostMarket">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">🖥 Серверы и прокси</div>
+    <div class="hdr-meta"><button class="btn btn-s" style="padding:7px 12px;font-size:13px" onclick="loadHostMarket()">Обновить</button></div>
+  </div>
+  <div class="sub-sb">
+    <div id="hmBody"></div>
+  </div>
+</div>
+
+<!-- Услуги и поставщики: screens/mp_market.js, /api/miniapp/mp/*.
+     Одиннадцать ручек подсистемы поставщиков (регистрация, услуги, ключи,
+     каталог, модерация) не имели ни одной кнопки. -->
+<div class="screen" id="s-mpmarket" data-reload="loadMpMarket">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">🛒 Услуги и поставщики</div>
+    <div class="hdr-meta"><button class="btn btn-s" style="padding:7px 12px;font-size:13px" onclick="loadMpMarket()">Обновить</button></div>
+  </div>
+  <div class="sub-sb">
+    <div id="mpBody"></div>
+  </div>
+</div>
+
+<!-- Схемы и экземпляры сетей: screens/net_schemes.js, /api/miniapp/network/*.
+     Это ДРУГАЯ подсистема, чем «Сетки» (s-network-builder, /api/miniapp/networks):
+     там готовые сети владельца, здесь повторяемые шаблоны и их экземпляры.
+     Шаблоны связок и их экземпляры строились на сервере, но посмотреть или
+     развернуть их из приложения было нельзя — ни одной кнопки. -->
+<div class="screen" id="s-netschemes" data-reload="loadNetSchemes">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">🧩 Схемы и экземпляры</div>
+    <div class="hdr-meta"><button class="btn btn-s" style="padding:7px 12px;font-size:13px" onclick="loadNetSchemes()">Обновить</button></div>
+  </div>
+  <div class="sub-sb">
+    <div id="nsBody"></div>
+  </div>
+</div>
+
+<!-- Диагностика: screens/diagnostics.js — accounts/health, circuit_breaker,
+     analytics/realtime, sys_health. Пять ручек отвечали на вопрос «почему
+     ничего не происходит», и ни к одной не было кнопки: владелец видел
+     остановленную очередь и не мог узнать, что это предохранитель. -->
+<div class="screen" id="s-diagnostics" data-reload="loadDiagnostics">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">🩺 Диагностика</div>
+    <div class="hdr-meta"><button class="btn btn-s" style="padding:7px 12px;font-size:13px" onclick="loadDiagnostics()">Обновить</button></div>
+  </div>
+  <div class="sub-sb">
+    <div id="dgBody"></div>
   </div>
 </div>
 
@@ -38737,6 +38843,11 @@ function renderAudSegChart(segments) {
 <script src="screens/clone_adapt.js"></script>
 <script src="screens/persona_peers.js"></script>
 <script src="screens/notifications_feed.js"></script>
+<script src="screens/action_log.js"></script>
+<script src="screens/host_market.js"></script>
+<script src="screens/mp_market.js"></script>
+<script src="screens/net_schemes.js"></script>
+<script src="screens/diagnostics.js"></script>
 <script src="screens/ux_kit.js"></script>
 <script src="screens/tab_badges.js"></script>
 <script src="screens/find_all.js"></script>
