@@ -16,17 +16,17 @@
   --ui-fs-xs:11px; --ui-fs-sm:12px; --ui-fs:14px; --ui-fs-lg:17px; --ui-fs-xl:22px;
   --ui-fw:500; --ui-fw-b:700;
   /* Поверхности и текст */
-  --ui-surface:var(--bg2,#161d27);
-  --ui-surface-2:var(--bg3,#1d2733);
+  --ui-surface:var(--bg2,#1f2732);
+  --ui-surface-2:var(--bg3,#253243);
   --ui-line:var(--border,rgba(255,255,255,.085));
-  --ui-text:var(--text,#c8d2df);
-  --ui-muted:var(--hint,#7f8c9d);
-  --ui-accent:var(--accent,#3bb6a6);
+  --ui-text:var(--text,#ffffff);
+  --ui-muted:var(--hint,#7f8b97);
+  --ui-accent:var(--accent,#4a98ea);
   /* Смысловые цвета */
-  --ui-good:var(--green,#5cc49a);
-  --ui-warn:var(--orange,#e0b268);
-  --ui-bad:var(--red,#e58e8e);
-  --ui-info:var(--blue,#74a4de);
+  --ui-good:var(--green,#76c45e);
+  --ui-warn:var(--orange,#e8ad51);
+  --ui-bad:var(--red,#e47272);
+  --ui-info:var(--blue,#4a98ea);
 }
 
 /* Блок: заголовок + содержимое, отступ от краёв экрана как у .sec */

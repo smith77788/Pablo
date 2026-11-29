@@ -1,8 +1,8 @@
 <resources>
     <style name="Theme.Infragram" parent="Theme.AppCompat.DayNight.NoActionBar">
-        <item name="colorPrimary">#3B82F6</item>
-        <item name="colorPrimaryDark">#0F172A</item>
-        <item name="android:statusBarColor">#0F172A</item>
-        <item name="android:windowBackground">#0F172A</item>
+        <item name="colorPrimary">#4A98EA</item>
+        <item name="colorPrimaryDark">#171E26</item>
+        <item name="android:statusBarColor">#171E26</item>
+        <item name="android:windowBackground">#171E26</item>
     </style>
 </resources>
