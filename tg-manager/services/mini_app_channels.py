@@ -29,6 +29,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services.mini_app_api import (
         _CHANNEL_IS_GROUP_SQL, _CHANNELS_ONE_ROW_SQL, _INTERNAL_ERROR,
         _cached_user, _channel_filter_sql, _err, _get_uid, _json_resp,
+        _list_limit, _list_offset, _page_meta,
         _safe_count, _safe_fetch, _safe_fetchrow, channel_edit_worker_op, log,
         _CHANNEL_IRREVERSIBLE_OPS, CHANNEL_CONFIRM_WORD, channel_clear_limit,
         channel_manage_confirmed, channel_manage_worker_op, managed_channel_role,
@@ -682,18 +683,33 @@ def setup_routes(app: web.Application, pool) -> None:
             ch_filter = (" AND (params->'channel_ids' @> jsonb_build_array($2::bigint)"
                          " OR params->>'channel_ref' = $2::text)")
             args.append(int(ch_raw))
-        rows = await _safe_fetch(pool,
-            "SELECT id, op_type, status, label, scheduled_for, created_at, "
-            "       params->>'text' AS text, params->>'text_to_post' AS text_to_post, "
-            "       (params->>'repeat_interval_min')::int AS repeat_interval_min, "
-            "       params->>'repeat_count' AS repeat_count, "
-            "       COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(params->'channel_ids')='array' "
-            "                THEN params->'channel_ids' END), 1) AS channels "
+        # Потолок был 50 и молчал. Это не виджет сводки: по этому списку
+        # владелец смотрит, ЧТО выйдет в каналы и чего не должно выйти, —
+        # пятьдесят первая цепочка публикаций становилась невидимой, а
+        # остановить невидимое нельзя. Итог считается ТЕМ ЖЕ условием, что и
+        # список, иначе шапка и список описывают разные наборы.
+        limit = _list_limit(request, 50, 500)
+        offset = _list_offset(request)
+        _where = (
             "FROM operation_queue WHERE owner_id=$1 "
             "  AND status IN ('pending','scheduled','running','paused') "
             "  AND op_type IN ('quick_post','mass_publish','bulk_post_to_channel','bulk_post_chans') "
-            "  AND COALESCE((params->>'repeat_interval_min')::int, 0) > 0" + ch_filter +
-            " ORDER BY scheduled_for NULLS FIRST, id LIMIT 50", *args)
+            "  AND COALESCE((params->>'repeat_interval_min')::int, 0) > 0" + ch_filter)
+        total = await _safe_count(pool, f"SELECT COUNT(*) {_where}", *args)
+        # Один литерал на весь запрос: SELECT, сортировка и сдвиг рядом. Хвост
+        # «ORDER BY … LIMIT … OFFSET», склеенный отдельной строкой, сторож
+        # листания читает как запрос без SELECT (см. его докстринг).
+        rows = await _safe_fetch(pool, f"""
+            SELECT id, op_type, status, label, scheduled_for, created_at,
+                   params->>'text' AS text, params->>'text_to_post' AS text_to_post,
+                   (params->>'repeat_interval_min')::int AS repeat_interval_min,
+                   params->>'repeat_count' AS repeat_count,
+                   COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(params->'channel_ids')='array'
+                            THEN params->'channel_ids' END), 1) AS channels
+            {_where}
+             ORDER BY scheduled_for NULLS FIRST, id
+             LIMIT ${len(args) + 1} OFFSET ${len(args) + 2}""",
+            *args, limit, offset)
         out = []
         for r in rows or []:
             d = dict(r)
@@ -703,7 +719,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 if hasattr(d.get(k), "isoformat"):
                     d[k] = d[k].isoformat()
             out.append(d)
-        return _json_resp({"ok": True, "autoposts": out})
+        return _json_resp({
+            "ok": True, "autoposts": out, "total": int(total or 0),
+            "page": _page_meta(offset, limit, len(out), total),
+        })
 
     async def channels_mass(request: web.Request) -> web.Response:
         """Массовое действие над выбранными каналами.

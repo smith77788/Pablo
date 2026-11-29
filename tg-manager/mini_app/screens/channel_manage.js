@@ -308,10 +308,17 @@ async function loadChAutoposts(chId, boxId) {
   if (!box) return;
   let d;
   try {
-    d = await api('/api/miniapp/channels/autoposts' + (chId ? '?channel_id=' + encodeURIComponent(chId) : ''));
+    // Потолок был 50 и молчал: пятьдесят первая цепочка публикаций на экране
+    // не существовала, а остановить невидимое нельзя. Просим просторную
+    // страницу и называем итог.
+    d = await api('/api/miniapp/channels/autoposts?limit=200' + (chId ? '&channel_id=' + encodeURIComponent(chId) : ''));
   } catch (_) { box.innerHTML = ''; return; }
   const rows = d.autoposts || [];
-  const head = `<div class="sec" style="margin-top:8px">Автопостинг${chId ? ' канала' : ''}</div>`;
+  const total = (d && d.total != null) ? Number(d.total) : rows.length;
+  const head = `<div class="sec" style="margin-top:8px">Автопостинг${chId ? ' канала' : ''}${total ? ' · ' + num(total) : ''}</div>`
+    + (total > rows.length
+        ? `<div style="padding:2px 14px 6px;font-size:11px;color:var(--hint)">Показано ${num(rows.length)} из ${num(total)} — остальные цепочки видно в «Операциях»</div>`
+        : '');
   if (!rows.length) {
     box.innerHTML = head + `<div class="lst" style="padding:12px 14px;font-size:13px;color:var(--hint)">Не настроен. ${boxId === 'chdAutoposts' ? `<a href="#" onclick="openChAutopost([${Number(chId)}]);return false" style="color:var(--accent)">Настроить за минуту →</a>` : ''}</div>`;
     return;

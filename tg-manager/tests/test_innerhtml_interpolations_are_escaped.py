@@ -22,7 +22,13 @@ import os
 import re
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BASELINE = 51
+# 52 с 29.11.2026: `${num(total)}` в шапке состава команды
+# (`screens/action_log.js::_alRenderTeam`) — число участников из `d.total`,
+# прогнанное через `num()`, то есть цифры и пробелы. Это тот случай, который
+# докстринг выше и разрешает поднять: подставляется число, а не строка с
+# сервера. Соседняя подпись «Показано N из M» в счёт не попала — она собрана в
+# переменную, а не присвоена innerHTML напрямую, и мерка внутрь не смотрит.
+BASELINE = 52
 _SAFE = re.compile(r"(esc|escBadge|escJs)\s*\(")
 
 

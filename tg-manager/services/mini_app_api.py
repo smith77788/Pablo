@@ -5840,23 +5840,51 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        # Плитки «Успешно» и «Провалено», как и график по дням, экран считал
+        # ПО СПИСКУ `recent`, а он отдавался с LIMIT 10: у владельца с тремя
+        # сотнями аккаунтов «Успешно» показывало семь, а «за 7 дней» рисовало
+        # столбики по десяти последним строкам. Рядом с честным «Всего: 300»
+        # это читается как «из трёхсот живы семь». Считает теперь база.
+        limit = _list_limit(request, 30, 200)
+        offset = _list_offset(request)
         try:
-            total = await pool.fetchval(
-                "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1", uid
+            agg = await pool.fetchrow(
+                """SELECT COUNT(*) AS total,
+                          COUNT(*) FILTER (WHERE acc_status='active') AS active,
+                          COUNT(*) FILTER (WHERE acc_status IN ('banned','error'))
+                              AS failed
+                   FROM tg_accounts WHERE owner_id=$1""",
+                uid,
             )
             recent = await pool.fetch(
                 """SELECT id, phone, first_name, acc_status, added_at
                    FROM tg_accounts WHERE owner_id=$1
-                   ORDER BY added_at DESC LIMIT 10""",
+                   ORDER BY added_at DESC NULLS LAST, id DESC
+                   LIMIT $2 OFFSET $3""",
+                uid, limit, offset,
+            )
+            # График «по дням» — по ВСЕМ аккаунтам за неделю, а не по странице.
+            by_day = await pool.fetch(
+                """SELECT added_at::date AS d, COUNT(*) AS n
+                   FROM tg_accounts
+                   WHERE owner_id=$1 AND added_at >= NOW() - INTERVAL '7 days'
+                   GROUP BY 1 ORDER BY 1""",
                 uid,
             )
             pending_ops = await pool.fetchval(
                 "SELECT COUNT(*) FROM operation_queue WHERE owner_id=$1 AND op_type='auto_register' AND status='pending'",
                 uid,
             )
+            _a = agg or {}
+            total = int(_a.get("total") or 0)
             return _json_resp({
                 "total_accounts": total,
+                "success_accounts": int(_a.get("active") or 0),
+                "failed_accounts": int(_a.get("failed") or 0),
                 "pending_registrations": pending_ops,
+                "by_day": [{"date": r["d"].isoformat() if r["d"] else None,
+                            "count": int(r["n"] or 0)} for r in by_day],
+                "page": _page_meta(offset, limit, len(recent), total),
                 "recent": [
                     {**dict(r), "added_at": r["added_at"].isoformat() if r["added_at"] else None}
                     for r in recent
@@ -11181,6 +11209,12 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        # Потолок был 50 и молчал. Экран «Команда» — это управление доступом:
+        # участник, не попавший в ответ, доступ сохраняет, а владелец его не
+        # видит и отозвать не может. Пятьдесят первая строка так становилась
+        # невидимой навсегда.
+        limit = _list_limit(request, 50, 500)
+        offset = _list_offset(request)
         try:
             # Только команда самого пользователя: он сам + участники рабочих
             # пространств, которыми он владеет или в которых состоит.
@@ -11206,11 +11240,26 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                                  WHERE user_id = $1
                              )
                       )
-                   ORDER BY last_active_at DESC NULLS LAST
-                   LIMIT 50""",
-                uid,
+                   ORDER BY last_active_at DESC NULLS LAST, pu.user_id
+                   LIMIT $2 OFFSET $3""",
+                uid, limit, offset,
             )
-            return _json_resp({"members": [dict(r) for r in rows]})
+            total = await _safe_count(
+                pool,
+                """SELECT COUNT(DISTINCT pu.user_id) FROM platform_users pu
+                   WHERE pu.user_id = $1
+                      OR pu.user_id IN (
+                          SELECT wm.user_id FROM workspace_members wm
+                          JOIN workspaces w ON w.id = wm.workspace_id
+                          WHERE w.owner_id = $1
+                             OR w.id IN (SELECT workspace_id FROM workspace_members
+                                         WHERE user_id = $1))""",
+                uid)
+            return _json_resp({
+                "members": [dict(r) for r in rows],
+                "total": int(total or 0),
+                "page": _page_meta(offset, limit, len(rows), total),
+            })
         except Exception:
             log.exception("team_members")
             return _err(_INTERNAL_ERROR, 500)
