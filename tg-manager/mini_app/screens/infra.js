@@ -449,7 +449,8 @@ function iaReset() {
 }
 
 // ── Топология ───────────────────────────────────────────────────────────────
-let TOPO = {accounts: [], bots: [], q: '', view: 'accounts', open: {}};
+let TOPO = {accounts: [], bots: [], q: '', view: 'accounts', open: {},
+            botActive: {}};
 
 async function openTopology() {
   push('s-topology');
@@ -466,7 +467,21 @@ async function openTopology() {
       <div class="kpi-card"><div class="kpi-val">${num(d.bot_users_total || 0)}</div><div class="kpi-lbl">Людей в ботах</div></div>
     `);
     txt('topoBody', `<div class="spin-wrap"><div class="spin"></div></div>`);
-    const links = await api('/api/miniapp/topology/links');
+    // Выключен ли бот, знает ТОЛЬКО /topology/nodes: у /links этого поля нет,
+    // и выключенный бот рисовался в карте ровно как рабочий — а по нему не
+    // идут ни рассылки, ни сценарии. Узлы берём вторым рейсом и не роняем ими
+    // карту: их сбой означает «про выключенность не знаем», а не «всё
+    // работает», поэтому значок ставится только по явному false.
+    const [links, nodes] = await Promise.all([
+      api('/api/miniapp/topology/links'),
+      api('/api/miniapp/topology/nodes').catch(() => null),
+    ]);
+    TOPO.botActive = {};
+    listOf(nodes || {}, 'nodes').forEach(n => {
+      if (n && n.type === 'bot' && typeof n.active === 'boolean') {
+        TOPO.botActive[String(n.id).replace(/^bot_/, '')] = n.active;
+      }
+    });
     TOPO.accounts = links.accounts || [];
     TOPO.bots = links.bots || [];
     TOPO.orphans = links.orphan_channels || 0;
@@ -513,6 +528,12 @@ function _topoInsights() {
       true, `openAccount(${Number(top.acc_id)})`);
   }
   if (noCh > 0) html += row('💤', 'Аккаунты без каналов', `${num(noCh)} — ими можно расширить сеть или сделать резервными админами`);
+  // Выключенный бот не отдаёт ошибку — он просто молчит, и заметить это можно
+  // было только по пустым итогам рассылки.
+  const offBots = TOPO.bots.filter(b => TOPO.botActive[String(b.bot_id)] === false);
+  if (offBots.length) html += row('🔌', 'Выключенные боты',
+    `${num(offBots.length)} ${plural(offBots.length, 'бот', 'бота', 'ботов')} — рассылки и сценарии по ним не идут`,
+    true, "topoView('bots')");
   if (TOPO.orphans > 0) html += row('🧩', 'Каналы без аккаунта-владельца',
     `${num(TOPO.orphans)} — их аккаунт удалён из флота, управлять ими сейчас нечем`, true, "goTab('channels')");
   html += '</div>';
@@ -537,13 +558,15 @@ function _topoRender() {
   const q = TOPO.q;
   if (TOPO.view === 'bots') {
     const bots = TOPO.bots.filter(b => !q || String(b.label || '').toLowerCase().includes(q));
-    txt('topoLinks', bots.length ? bots.map(b => `
+    txt('topoLinks', bots.length ? bots.map(b => {
+      const off = TOPO.botActive[String(b.bot_id)] === false;
+      return `
       <div class="row tap" onclick="openBot(${Number(b.bot_id)})" role="button" tabindex="0">
-        <div class="row-ico" style="background:var(--bg-purple-16)">🤖</div>
-        <div class="row-body"><div class="row-name">${esc(b.label)}</div>
-          <div class="row-val">${num(b.subscribers || 0)} ${plural(b.subscribers || 0, 'активный подписчик', 'активных подписчика', 'активных подписчиков')}</div></div>
+        <div class="row-ico" style="background:var(--bg-${off ? 'orange' : 'purple'}-16)">🤖</div>
+        <div class="row-body"><div class="row-name">${esc(b.label)}${off ? ' <span class="badge b-gy">выключен</span>' : ''}</div>
+          <div class="row-val">${num(b.subscribers || 0)} ${plural(b.subscribers || 0, 'активный подписчик', 'активных подписчика', 'активных подписчиков')}${off ? ' · рассылки и сценарии по нему не идут' : ''}</div></div>
         <div class="row-right">›</div>
-      </div>`).join('') : empty('🤖', q ? 'Ничего не найдено' : 'Ботов нет', ''));
+      </div>`; }).join('') : empty('🤖', q ? 'Ничего не найдено' : 'Ботов нет', ''));
     return;
   }
   const accs = TOPO.accounts.map(a => {
