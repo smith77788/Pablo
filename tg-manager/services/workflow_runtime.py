@@ -511,6 +511,9 @@ def render(text: str, contact: dict | None, fields: dict, run_vars: dict) -> str
         "LAST_NAME": last,
         "FULL_NAME": f"{first} {last}".strip(),
         "USERNAME": f"@{uname}" if uname else first,
+        # Живое обращение: имя → @ник → пусто. Экран подсказывает именно
+        # {{name}}, а без этого ключа он уходил человеку буквально.
+        "NAME": first or (f"@{uname}" if uname else ""),
         "DATE": now.strftime("%d.%m.%Y"),
         "TIME": now.strftime("%H:%M"),
     }
@@ -521,8 +524,14 @@ def render(text: str, contact: dict | None, fields: dict, run_vars: dict) -> str
 
     def _sub(m: re.Match) -> str:
         key = m.group(1)
+        # Точное совпадение в приоритете (поля владельца чувствительны к
+        # регистру). Встроенные токены принимаем в любом регистре, чтобы
+        # {{name}}/{{first_name}} с экрана не ушли буквально.
         if key in values:
             return html.escape(values[key], quote=False)
+        up = key.upper()
+        if up in values:
+            return html.escape(values[up], quote=False)
         return m.group(0)
 
     return re.sub(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}", _sub, text)
