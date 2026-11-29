@@ -193,8 +193,29 @@ async def cb_detail(callback: CallbackQuery, callback_data: StarsCb, pool: async
         await callback.answer("Эксперимент не найден", show_alert=True)
         return
 
-    cr_a = round(row["conversions_a"] / row["impressions_a"] * 100, 1) if row["impressions_a"] else 0.0
-    cr_b = round(row["conversions_b"] / row["impressions_b"] * 100, 1) if row["impressions_b"] else 0.0
+    # Процент покупок и достоверность берём ОДНОЙ дверью с мини-аппом и
+    # движком (`stars_optimizer.experiment_verdict`, только чтение). Своим
+    # кодом здесь считалось по ПОКАЗАМ: человек, зашедший за покупкой пять
+    # раз, давал ветке пять «испытаний», и бот показывал владельцу процент,
+    # отличный от того, что по тем же данным показывал мини-апп.
+    try:
+        verdict = await stars_optimizer.experiment_verdict(pool, row)
+    except Exception as e:  # дверь недоступна — карточку всё равно показываем
+        log.error("stars_hub verdict exp=%s: %s", exp_id, e)
+        verdict = {}
+    by_people = verdict.get("basis") == "people"
+    base_a = verdict.get("base_a", row["impressions_a"]) or 0
+    base_b = verdict.get("base_b", row["impressions_b"]) or 0
+    hit_a = verdict.get("hit_a", row["conversions_a"]) or 0
+    hit_b = verdict.get("hit_b", row["conversions_b"]) or 0
+    cr_a = round((verdict.get("cr_a") or 0) * 100, 1)
+    cr_b = round((verdict.get("cr_b") or 0) * 100, 1)
+    base_label = "Увидели человек" if by_people else "Показов"
+    basis_note = ("\n\nСчитаем по людям: повторные заходы одного человека — "
+                  "один голос."
+                  if by_people else
+                  "\n\nЭтот тест старше журнала по людям, поэтому счёт идёт "
+                  "по показам: один человек мог увидеть цену несколько раз.")
 
     status_label = {"active": "🟢 Активен", "paused": "⏸ Приостановлен", "completed": "✅ Завершён"}.get(
         row["status"], row["status"]
@@ -205,20 +226,28 @@ async def cb_detail(callback: CallbackQuery, callback_data: StarsCb, pool: async
         winner_str = f"\n🏆 Победитель: вариант <b>{wl}</b>"
 
     sig_str = ""
-    if row["significance"] is not None:
-        sig_str = f"\n📐 p-value: <b>{round(row['significance'], 4)}</b>"
+    p_val = verdict.get("p_value", row["significance"])
+    if p_val is not None:
+        # «p-value» владельцу ничего не говорит — пишем словами.
+        sig_str = ("\n📐 Вероятность, что разница случайна: "
+                   f"<b>{round(p_val * 100, 1)}%</b>")
+        if not verdict.get("enough_data", True):
+            need = verdict.get("need_per_arm", 0)
+            unit = "человек" if by_people else "показов"
+            sig_str += (f"\n⏳ Данных пока мало: вывод делается "
+                        f"от {need} {unit} на каждую цену")
 
     text = (
         f"🧪 <b>{row['name']}</b>\n\n"
         f"Тип контента: {CONTENT_TYPES.get(row['content_type'], row['content_type'])}\n"
         f"Статус: {status_label}\n"
-        f"\n<b>Вариант A</b> — {row['price_a']} Stars\n"
-        f"  Показов: {row['impressions_a']} | Покупок: {row['conversions_a']}\n"
-        f"  CR: <b>{cr_a}%</b> | Выручка: {row['revenue_a']} Stars\n"
-        f"\n<b>Вариант B</b> — {row['price_b']} Stars\n"
-        f"  Показов: {row['impressions_b']} | Покупок: {row['conversions_b']}\n"
-        f"  CR: <b>{cr_b}%</b> | Выручка: {row['revenue_b']} Stars"
-        f"{sig_str}{winner_str}"
+        f"\n<b>Цена A</b> — {row['price_a']} ⭐\n"
+        f"  {base_label}: {base_a} | Купили: {hit_a}\n"
+        f"  Покупают: <b>{cr_a}%</b> | Принесла: {row['revenue_a']} ⭐\n"
+        f"\n<b>Цена B</b> — {row['price_b']} ⭐\n"
+        f"  {base_label}: {base_b} | Купили: {hit_b}\n"
+        f"  Покупают: <b>{cr_b}%</b> | Принесла: {row['revenue_b']} ⭐"
+        f"{sig_str}{winner_str}{basis_note}"
     )
 
     kb = InlineKeyboardBuilder()
