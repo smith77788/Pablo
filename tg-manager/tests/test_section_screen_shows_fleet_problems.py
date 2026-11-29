@@ -107,3 +107,19 @@ def test_quiet_messages_section_says_so(monkeypatch):
     text, btns = _open(monkeypatch, "messages", None, [[], []])
     assert "Сейчас ничего не отправляется." in text
     assert btns[0][0] in ("🌐 Открыть раздел в приложении", "📢 Рассылка через бота")
+
+
+def test_audience_section_offers_to_invite_the_last_collected(monkeypatch):
+    row = {"people": 4200, "running": 1, "last_run_id": 31,
+           "last_source": "cryptochat", "last_saved": 1350}
+    text, btns = _open(monkeypatch, "audience", row)
+    assert "Сейчас: 4 200 человек в базе · 🔄 1 сбор идёт" in text
+    assert btns[0][0] == "🔄 Идёт сбор аудитории: 1" and btns[0][1].startswith("prs:runs:")
+    assert btns[1] == ("📨 Пригласить собранных из @cryptochat: 1 350", "inv:from_run:31")
+
+
+def test_empty_audience_offers_to_collect_first(monkeypatch):
+    row = {"people": 0, "running": 0, "last_run_id": None, "last_source": None, "last_saved": None}
+    text, btns = _open(monkeypatch, "audience", row)
+    assert "Базы пока нет" in text
+    assert btns[0][0] == "👥 Собрать первую аудиторию" and btns[0][1].startswith("prs:menu:")
