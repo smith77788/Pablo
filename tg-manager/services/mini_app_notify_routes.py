@@ -69,8 +69,12 @@ def setup_routes(app: web.Application, pool) -> None:
 
     async def _chats(uid: int) -> list[dict]:
         rows = await _safe_fetch(pool,
-            "SELECT chat_id, title, username FROM guard_chats "
-            "WHERE owner_id=$1 AND is_active ORDER BY updated_at DESC LIMIT 200", uid)
+            """SELECT chat_id, max(title) AS title, max(username) AS username FROM (
+                 SELECT chat_id, title, username FROM guard_chats WHERE owner_id=$1 AND is_active
+                 UNION ALL
+                 SELECT chat_id, chat_title AS title, NULL::text AS username
+                 FROM bot_notify_routes WHERE owner_id=$1
+               ) AS destinations GROUP BY chat_id ORDER BY title LIMIT 200""", uid)
         return [{"chat_id": int(r["chat_id"]),
                  "title": r.get("title") or (("@" + r["username"]) if r.get("username") else str(r["chat_id"]))}
                 for r in rows]
@@ -124,18 +128,26 @@ def setup_routes(app: web.Application, pool) -> None:
             mine = {b["bot_id"] for b in await _bots(uid)} | {0}
             if not set(route["bot_ids"]) <= mine:
                 return _err("В списке есть чужой или удалённый бот", 400)
-        # Бот может писать в канал? Иначе маршрут молча ничего бы не доставлял.
+        # Fail closed: a transport error is not permission to write into a chat.
         try:
-            me = (await _main_call("getMe")).get("result") or {}
-            m = await _main_call("getChatMember", chat_id=route["chat_id"],
-                                 user_id=int(me.get("id") or 0))
+            me_response = await _main_call("getMe")
+            me = me_response.get("result") or {}
+            if not me_response.get("ok") or not int(me.get("id") or 0):
+                return _err("Не удалось проверить права бота. Попробуйте позже", 503)
+            m = await _main_call("getChatMember", chat_id=route["chat_id"], user_id=int(me["id"]))
             res = m.get("result") or {}
-            if m.get("ok") and (res.get("status") != "administrator"
-                                or res.get("can_post_messages") is False):
-                return _err("У бота нет права публиковать в этом канале — "
-                            "выдайте «Публикация сообщений»", 400)
+            if not m.get("ok"):
+                return _err("Не удалось проверить права бота в канале. Попробуйте позже", 503)
+            if res.get("status") not in ("administrator", "creator") or res.get("can_post_messages") is False:
+                return _err("У бота нет права публиковать в этом канале — выдайте «Публикация сообщений»", 400)
+            actor = await _main_call("getChatMember", chat_id=route["chat_id"], user_id=uid)
+            if not actor.get("ok"):
+                return _err("Не удалось проверить ваши права в канале. Попробуйте позже", 503)
+            if (actor.get("result") or {}).get("status") not in ("administrator", "creator"):
+                return _err("Настраивать уведомления может только администратор канала", 403)
         except Exception:
-            log.debug("notify_routes: проверка прав пропущена", exc_info=True)
+            log.warning("notify_routes: права канала не проверены owner=%s", uid)
+            return _err("Не удалось проверить права в канале. Попробуйте позже", 503)
         route_id = body.get("id")
         try:
             rid = await R.save_route(pool, uid, route, chats[route["chat_id"]],

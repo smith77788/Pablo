@@ -65,6 +65,7 @@ from bot.callbacks import (
     AssetTplCb,
     BmCb,
     BotCb,
+    VaultCb,
     ChanCb,
     ChanFactCb,
     CleanerCb,
@@ -236,6 +237,10 @@ def _main_menu_kb(live: dict | None = None):
     if _app_button(kb, "🌐 Открыть приложение"):
         rows.append(1)
     kb.button(text="📊 Итоги за неделю", callback_data=BmCb(action="summary"))
+    rows.append(1)
+    kb.button(text="🗄 Хранилище диалогов", callback_data=VaultCb(a="how"))
+    rows.append(1)
+    kb.button(text="📡 Канал новых пользователей", callback_data=BmCb(action="notify_destinations"))
     rows.append(1)
     secs = [s for s in CORE if s.key != "overview"]
     for sec in secs:
@@ -538,11 +543,27 @@ _TOOLS_MENU_TEXT = (
 
 @router.message(Command("menu"))
 async def cmd_menu(message: Message) -> None:
+    await send_main_menu(message)
+
+
+async def send_main_menu(message: Message, extra: str = "") -> None:
+    """Единый экран для /start и /menu во всех клиентах."""
     await message.answer(
-        _MAIN_MENU_TEXT,
+        _MAIN_MENU_TEXT + ("\n\n" + extra if extra else ""),
         parse_mode="HTML",
         reply_markup=_main_menu_kb(),
     )
+
+
+@router.callback_query(BmCb.filter(F.action == "browser_login"))
+async def cb_browser_login(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
+    from bot.handlers.start import send_browser_login
+    if not callback.message or callback.message.chat.type != "private":
+        await safe_answer(callback,
+            "Для входа через браузер отправьте /pair в личном чате с ботом.", show_alert=True)
+        return
+    await safe_answer(callback)
+    await send_browser_login(callback.message, pool, callback.from_user.id)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────
@@ -3152,6 +3173,7 @@ async def _get_or_create_notif(
 
 def _notif_kb(row: asyncpg.Record) -> object:
     kb = InlineKeyboardBuilder()
+    kb.button(text="📡 Куда приходят новые пользователи", callback_data=BmCb(action="notify_destinations"))
     for field in _NOTIF_LABELS:
         icon = "✅" if _notif_on(row, field) else "❌"
         kb.button(
@@ -3178,7 +3200,7 @@ def _notif_kb(row: asyncpg.Record) -> object:
                 kb.button(text=f"{mark}{a:02d}–{b:02d}",
                           callback_data=BmCb(action="notif_quiet", sub=f"{a}-{b}"))
     kb.button(text="◀️ Назад", callback_data=BmCb(action="settings"))
-    n = len(_NOTIF_LABELS) + 1 + (1 if q else 0)
+    n = len(_NOTIF_LABELS) + 2 + (1 if q else 0)
     kb.adjust(*([1] * n), *([3] if q and q["on"] else []), 1)
     return kb.as_markup()
 

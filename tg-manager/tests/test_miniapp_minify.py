@@ -37,7 +37,7 @@ def test_strips_comments_but_keeps_look_alikes():
     assert "хвост" not in out and "блок" not in out and "// c" not in out
     assert "'https://x.org//a'" in out
     assert "/\\/\\/[a/]+/g" in out and "4 / 2 / 1" in out
-    assert "`a // не комментарий ${ {k: '//'}.k + `в${1}` } /* и это */`" in out
+    assert "`a // не комментарий ${{k: '//'}.k + `в${1}`} /* и это */`" in out
     assert "return /re/.test(y)" in out
     assert "\n\n" not in out and not out.startswith(" ")
 
@@ -195,3 +195,11 @@ def test_service_worker_waits_for_the_first_minutes():
     html = open(INDEX, encoding="utf-8").read()
     i = html.index("navigator.serviceWorker.register('sw.js')")
     assert "setTimeout(function" in html[i - 600:i] and "}, 20000);" in html[i:i + 200]
+
+
+def test_delimiter_spacing_preserves_literals_operators_and_line_breaks():
+    source = "const f = ( x ) => { return [ x , 2 ]; }; a + ++b; return\r value; const s = ' a , b ';"
+    result = mm.strip_js(source)
+    assert "(x) => {return [x,2];};" in result
+    assert "a + ++b" in result and "return\r value" in result
+    assert "' a , b '" in result

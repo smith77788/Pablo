@@ -1826,6 +1826,12 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   <div class="sb">
     <!-- Откуда красная цифра на вкладке «Аккаунты» (screens/tab_badges.js). -->
     <div id="badgeSrc-accounts"></div>
+    <div class="card" id="accOwnerSessions" style="margin:0 0 12px;padding:12px">
+      <div style="font-weight:600">🔐 Входы в Infragram</div>
+      <div id="accOwnerSessionsStatus" role="status" aria-live="polite" style="font-size:13px;margin:6px 0">Проверка входов…</div>
+      <div style="font-size:12px;color:var(--hint);margin-bottom:8px">Это входы владельца в приложение. Устройства Telegram-аккаунтов смотрите в карточке нужного аккаунта.</div>
+      <div class="actions" style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-o" onclick="openDevices()">Посмотреть входы</button><button class="btn btn-s" onclick="loadAccOwnerSessions()">Обновить</button></div>
+    </div>
     <div class="copilot-wrap" style="display:none;margin:0 0 10px">
       <div class="sec-row" style="margin:0 0 8px"><div class="sec" style="margin:0">🧭 Что делать дальше</div><span class="sec-btn" onclick="loadNextActions(true)">Обновить</span></div>
       <div class="copilot-list"></div>
@@ -3914,6 +3920,27 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   </div>
 </div>
 
+<!-- Настройки бота: только явно изменённые поля -->
+<div class="mbg" id="mo-bot-settings" onclick="if(event.target===this)closeModal('mo-bot-settings')">
+  <div class="modal">
+    <div class="modal-x" onclick="closeModal('mo-bot-settings')" role="button" tabindex="0" aria-label="Закрыть">✕</div>
+    <div class="modal-title">⚙️ Настройки Telegram</div>
+    <div id="botSettingsIdentity" style="overflow-wrap:anywhere"></div>
+    <div class="field-note">Неизменённые поля сохранятся. Telegram может не сообщать текущее значение некоторых настроек.</div>
+    <div id="botSettingsInviteBlock" style="display:none">
+    <a id="botSettingsInvite" class="btn btn-o" target="_blank" rel="noopener noreferrer" style="display:block;margin-top:8px">Пригласить людей к боту</a>
+    <div class="field-note">Приглашение доступно владельцу бота в Telegram: до 10 человек за один раз.</div>
+    <button class="btn btn-s" onclick="copyBotInvite()">Скопировать ссылку приглашения</button>
+    </div>
+    <div id="botSettingsFields"></div>
+    <div id="botSettingsStatus" role="status" aria-live="polite" style="margin:8px 0"></div>
+    <div class="actions" style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn btn-s" onclick="openBotSettings(BOT_SETTINGS.id)">Обновить</button>
+      <button class="btn btn-p" id="botSettingsSave" onclick="saveBotSettings()">Применить изменения</button>
+    </div>
+  </div>
+</div>
+
 <!-- Modal: Add Bot -->
 <div class="mbg" id="mo-bot-add" onclick="if(event.target===this)closeModal('mo-bot-add')">
   <div class="modal">
@@ -4082,7 +4109,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <div class="field"><label>Новый username (без @) *</label><input type="text" id="apUsername" placeholder="username" class="inp"></div>
     </div>
     <div id="apF-reset2fa">
-      <div class="field"><label>Текущий пароль 2FA *</label><input type="text" id="apResetCurPass" placeholder="действующий пароль" class="inp"></div>
+      <div class="field"><label>Текущий пароль 2FA *</label><input type="password" id="apResetCurPass" placeholder="действующий пароль" class="inp"></div>
     </div>
     <div id="apF-privacy">
       <div class="field"><label>Что настраиваем</label>
@@ -4109,8 +4136,8 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <div class="field"><label>Ссылка на изображение *</label><input type="text" id="apAvatar" placeholder="https://…" class="inp"><button type="button" class="btn btn-s" style="margin-top:6px;width:100%;font-size:13px;padding:8px" onclick="pickMediaInto('apAvatar', this, 'image/*')">📎 Загрузить с устройства</button></div>
     </div>
     <div id="apF-2fa">
-      <div class="field"><label>Новый пароль 2FA *</label><input type="text" id="apNewPass" class="inp"></div>
-      <div class="field"><label>Текущий пароль (если уже стоит)</label><input type="text" id="apCurPass" class="inp"></div>
+      <div class="field"><label>Новый пароль 2FA *</label><input type="password" id="apNewPass" class="inp"></div>
+      <div class="field"><label>Текущий пароль (если уже стоит)</label><input type="password" id="apCurPass" class="inp"></div>
       <div class="field"><label>Подсказка</label><input type="text" id="apHint" class="inp"></div>
     </div>
     <div class="field-err" id="apErr"></div>
@@ -10104,10 +10131,15 @@ function _reAuth() {
   if (_reAuthInFlight) return _reAuthInFlight;
   _reAuthInFlight = (async () => {
     try {
+      if (!tg.initData) {
+        TK = await acquireSessionToken();
+        openSSE();
+        return;
+      }
       const _rb = {initData: tg.initData || ''};
       const _rm = _mirrorId(); if (_rm) _rb.mirror = _rm;
       const r = await fetchT('/api/miniapp/auth', {
-        method:'POST', headers:{'Content-Type':'application/json'},
+        method:'POST', headers:{'Content-Type':'application/json', 'Authorization':'Bearer '+TK},
         body: JSON.stringify(_rb),
       });
       if (r.ok) { TK = (await r.json()).token; openSSE(); }
@@ -23389,6 +23421,7 @@ async function resolveConflict(id, resolution, value) {
 // устройства и откуда. Чужой вход завершается здесь же; о входе с нового
 // устройства приходит сообщение в бот.
 function ownSessHtml(s) {
+  if (s && s.unavailable) return '<div class="sec">Входы в Infragram</div><div style="padding:12px">Не удалось проверить входы. <button class="btn btn-o" onclick="openDevices()">Повторить</button></div>';
   const list = (s && s.sessions) || [];
   const live = list.filter(x => !x.revoked);
   const others = live.filter(x => !x.current);
@@ -23512,6 +23545,7 @@ async function ownSessRevoke(id) {
     await api('/api/miniapp/owner/sessions/revoke', {method:'POST', body:JSON.stringify({id})});
     tg.HapticFeedback?.notificationOccurred('success');
     toast('🚪 Вход завершён');
+    loadAccOwnerSessions();
     openDevices();
   } catch(e) { toast('⚠️ '+errRu(e,'Не удалось завершить вход')); }
 }
@@ -23522,6 +23556,7 @@ async function ownSessRevokeOthers() {
     const r = await api('/api/miniapp/owner/sessions/revoke', {method:'POST', body:JSON.stringify({others:true})});
     tg.HapticFeedback?.notificationOccurred('success');
     toast('🚪 Завершено входов: ' + Number(r.revoked||0));
+    loadAccOwnerSessions();
     openDevices();
   } catch(e) { toast('⚠️ '+errRu(e,'Не удалось завершить входы')); }
 }
@@ -23574,11 +23609,12 @@ async function ownSafewordClear() {
 
 async function openDevices() {
   push('s-devices');
-  txt('devBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('devBody', '<div style="padding:12px 16px" id="ownerTelegramGuard"></div><div id="devPanelBody"><div class="spin-wrap"><div class="spin"></div></div></div>');
+  loadOwnerTelegramGuard();
   try {
     const [d, s, g, w] = await Promise.all([
       api('/api/miniapp/devices'),
-      api('/api/miniapp/owner/sessions').catch(() => ({sessions: []})),
+      api('/api/miniapp/owner/sessions').catch(() => ({unavailable: true})),
       api('/api/miniapp/owner/guard').catch(() => ({has_pin: false})),
       api('/api/miniapp/owner/safeword').catch(() => ({phrase: ''})),
     ]);
@@ -23618,8 +23654,8 @@ async function openDevices() {
       }
     }
     html += '</div>';
-    txt('devBody', html);
-  } catch(e) { txt('devBody', errHtml(errRu(e), 'openDevices()')); }
+    txt('devPanelBody', html);
+  } catch(e) { txt('devPanelBody', errHtml(errRu(e), 'openDevices()')); }
 }
 
 async function revokeDevice(id) {
@@ -23627,6 +23663,7 @@ async function revokeDevice(id) {
   try {
     const r = await api('/api/miniapp/devices/revoke', {method:'POST', body:JSON.stringify({id})});
     toast(r.ok ? 'Доступ отозван' : 'Это устройство уже было отозвано');
+    loadAccOwnerSessions();
     openDevices();
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
@@ -38671,8 +38708,10 @@ function renderAudSegChart(segments) {
 <script src="screens/integrations.js"></script>
 <script src="screens/mailboxes.js"></script>
 <script src="screens/accounts_list.js"></script>
+<script src="screens/owner_telegram.js"></script>
 <script src="screens/bots_list.js"></script>
 <script src="screens/bot_detail.js"></script>
+<script src="screens/bot_settings.js"></script>
 <script src="screens/bot_factory.js"></script>
 <script src="screens/bot_mesh.js"></script>
 <script src="screens/crm_inbox.js"></script>

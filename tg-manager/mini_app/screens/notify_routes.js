@@ -81,7 +81,7 @@ function nrouteOpen(id) {
   const r = (_nrData?.routes || []).find(x => Number(x.id) === Number(id));
   _nrEdit = r ? JSON.parse(JSON.stringify(r)) : {
     id: null, name: '', chat_id: (_nrData?.chats || [])[0]?.chat_id || 0,
-    bot_ids: null, events: Object.keys(_nrData?.events || {start: 1, join_request: 1}),
+    bot_ids: null, events: Object.keys(_nrData?.events || {start: 1, join_request: 1, join: 1}),
     mute_dm: false, enabled: true,
   };
   _nrRenderEdit();
