@@ -245,6 +245,20 @@ def canon_placeholders(text: str) -> str:
     return _TOKEN_RE.sub(lambda m: "{{" + m.group(1).upper() + "}}", text)
 
 
+def strip_recipient_tokens(text: str) -> str:
+    """У поста в КАНАЛ нет конкретного получателя — плейсхолдеры получателя
+    ({{FIRST_NAME}} и т.п.) подставить нечем, и mass_publish их не трогает,
+    поэтому они ушли бы в публичный канал буквально. Убираем их, не оставляя
+    осиротевших «Привет, !»: «Привет, {{FIRST_NAME}}!» → «Привет!»."""
+    if not text or "{{" not in text:
+        return text
+    text = _TOKEN_RE.sub("", text)
+    text = re.sub(r"[ \t]+([,!?.:;])", r"\1", text)   # «слово ,» → «слово,»
+    text = re.sub(r"([,:;])\s*(?=[!?.])", "", text)   # «Привет,!» → «Привет!»
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    return text.strip()
+
+
 def message_for(c: dict) -> tuple[str, list[dict]]:
     """Текст (HTML-безопасный) и кнопки сообщения в личку."""
     text = _html.escape(canon_placeholders(str(c.get("body") or "")), quote=False)
@@ -259,7 +273,7 @@ def channel_post_for(c: dict) -> str:
     """Текст поста в свой канал: кнопок у массовой публикации нет — ссылка в тексте."""
     btn = str(c.get("button_text") or "").strip()
     tail = f"{btn}: {link_for(c)}" if btn else link_for(c)
-    return f"{str(c.get('body') or '').strip()}\n\n👉 {tail}"
+    return f"{strip_recipient_tokens(str(c.get('body') or '')).strip()}\n\n👉 {tail}"
 
 
 # Готовые тексты, когда ИИ не подключён. {name} — что продвигаем.
