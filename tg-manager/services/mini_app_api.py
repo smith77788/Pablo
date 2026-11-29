@@ -10296,19 +10296,36 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # ── Content Cloner ───────────────────────────────────────────────────────
 
     async def content_cloner_history(request: web.Request) -> web.Response:
+        """История клонирований СО СТРАНИЦАМИ и честным итогом.
+
+        Было: последние 20 запусков голым массивом. Голый массив итога не
+        несёт по форме, поэтому экран печатал длину страницы, а запуски
+        старше двадцатого были недостижимы вовсе — при ежедневном
+        клонировании это три недели. Ответ стал конвертом (`items`/`total`/
+        `page`); экран читает оба вида общей дверью `listOf`, поэтому
+        закэшированный Telegram'ом старый экран пустым не остаётся.
+        """
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        limit = _list_limit(request, 20, 500)
+        offset = _list_offset(request)
         try:
             rows = await pool.fetch(
                 "SELECT id, op_type, status, params, COALESCE(label, op_type) AS label, created_at FROM operation_queue "
-                "WHERE owner_id=$1 AND op_type='content_clone' ORDER BY created_at DESC LIMIT 20",
-                uid,
+                "WHERE owner_id=$1 AND op_type='content_clone' "
+                "ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
+                uid, limit, offset,
             )
-            return _json_resp([dict(r) for r in rows])
         except Exception:
             log.exception("content_cloner_history uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
+        total = await _safe_count(pool,
+            "SELECT COUNT(*) FROM operation_queue "
+            "WHERE owner_id=$1 AND op_type='content_clone'", uid)
+        items = [dict(r) for r in rows]
+        return _json_resp({"items": items, "total": total,
+                           "page": _page_meta(offset, limit, len(items), total)})
 
     async def content_cloner_submit(request: web.Request) -> web.Response:
         uid = _get_uid(request)
