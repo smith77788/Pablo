@@ -47,6 +47,30 @@ async def _get_all_active_accounts(
     return [dict(r) for r in rows if not (dict(r).get("in_operation") or False)]
 
 
+async def checker_readiness(pool: asyncpg.Pool, owner_id: int) -> dict:
+    """Пойдёт ли автопроверка позиций у этого владельца — и если нет, почему.
+
+    Обход позиций (`run` раз в час и проверка по кнопке) требует доверенного
+    активного аккаунта со живой сессией и вне кулдауна, и при его отсутствии
+    КЛЮЧ ПРОПУСКАЕТСЯ МОЛЧА: в журнал уходит warning, а на экране остаётся «не
+    проверено» — то же самое, что показывает ключ, добавленный минуту назад.
+    Владелец читал «ещё не успели» там, где правда «проверять нечем».
+
+    Условие берём из `_get_all_active_accounts`, то есть ровно то, по которому
+    обход и выбирает аккаунт: второй список означал бы, что экран обещает
+    проверку, которой не будет.
+    """
+    try:
+        accounts = await _get_all_active_accounts(pool, owner_id)
+    except Exception as exc:
+        log.warning("checker_readiness owner=%s: %s", owner_id, exc)
+        # Сбой выборки — не «аккаунтов нет»: врать в сторону «всё плохо» так же
+        # неверно, как в сторону «всё хорошо».
+        return {"ok": None, "free_accounts": None}
+    return {"ok": bool(accounts), "free_accounts": len(accounts),
+            "interval_hours": max(1, _INTERVAL // 3600)}
+
+
 # ── On-demand check (called from ranking.py handler) ──────────────────────
 
 

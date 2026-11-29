@@ -61,7 +61,9 @@ async function loadInviteRetention() {
   } catch(e) {
     // Пустой блок читался как «ретеншена нет», хотя цифры просто не доехали.
     const el = document.getElementById('invRetention');
-    if (el) el.innerHTML = errHtml(e.message, 'loadInviteRetention()');
+    // errRu, а не e.message: у сетевого сбоя тело исключения английское.
+    if (el) el.innerHTML = errHtml(errRu(e, 'Отток не загрузился'),
+                                   'loadInviteRetention()');
   }
 }
 
@@ -205,7 +207,9 @@ async function _invLoadAccs(q) {
     r = await accPickerLoad('active', q);
   } catch(e) {
     wrap.innerHTML = '<div style="font-size:12px;color:var(--hint);padding:4px">Не удалось загрузить аккаунты</div>';
-    accPickerSetNote('massInviteAccsWrap', '⚠️ ' + (e.message || 'Аккаунты не загрузились'));
+    // errRu, а не e.message: тело исключения бывает английским («Failed to
+    // fetch»), и тогда владелец читал бы на экране слова браузера.
+    accPickerSetNote('massInviteAccsWrap', '⚠️ ' + errRu(e, 'Аккаунты не загрузились'));
     return;
   }
   const accs = r.accs;
@@ -297,7 +301,9 @@ async function openMassInvite() {
       </div>`;
     }).join(''));
   } else {
-    txt('massInviteHistory', empty('⚠️','Ошибка',opsD.reason?.message||'', {label:'↺ Повторить',fn:retryCall('openMassInvite')}));
+    txt('massInviteHistory', empty('⚠️', 'История не загрузилась',
+      errRu(opsD.reason, 'Проверьте связь и повторите'),
+      {label:'↺ Повторить', fn:retryCall('openMassInvite')}));
   }
 }
 
@@ -375,7 +381,7 @@ async function invOverflowToggle() {
     }).join('');
     _invReserveRenderPos();
   } catch (e) {
-    wrap.innerHTML = `<div style="font-size:12px;color:var(--red)">Не удалось загрузить каналы: ${esc(e.message || '')}</div>`;
+    wrap.innerHTML = `<div style="font-size:12px;color:var(--red)">Не удалось загрузить каналы: ${esc(errRu(e, 'проверьте связь и повторите'))}</div>`;
   }
 }
 
@@ -551,7 +557,7 @@ async function uploadInviteFile() {
     toast('Файл загружен: '+d.total);
   } catch(e) {
     INV_FILE_REFS = null; INV_FILE_PHONES = null;
-    if (el) el.innerHTML = '<span style="color:var(--red)">'+esc(e.message||'Ошибка чтения файла')+'</span>';
+    if (el) el.innerHTML = '<span style="color:var(--red)">'+esc(errRu(e, 'Не удалось прочитать файл'))+'</span>';
   } finally { inp.value=''; }
 }
 
@@ -635,7 +641,7 @@ async function massInviteGrantAdmin() {
     if (r.no_promoter) { toast('⚠️ '+(r.message||'Нет аккаунта-админа чата')); return; }
     toast('🛡 Выдаю права инвайтерам (операция #'+r.op_id+')');
     setTimeout(checkInviteRights, 1500);  // обновим баннер после запуска
-  } catch(e) { toast('⚠️ '+(e.message||'Ошибка')); }
+  } catch(e) { toast('⚠️ '+errRu(e, 'Не удалось выполнить')); }
 }
 
 async function loadInvitePreflight(audience) {
