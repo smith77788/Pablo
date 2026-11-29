@@ -878,6 +878,16 @@ CHANNEL_SORTS: dict[str, str] = {
     "engagement": "engagement_rate DESC NULLS LAST",
     "ads": "ads_per_week DESC NULLS LAST",
     "price": "ad_price_rub ASC NULLS LAST",
+    # Выгода: качество на рубль. Экран умел сортировать по качеству и по цене
+    # по отдельности, то есть «дорогой и хороший» и «дешёвый и никакой»
+    # оказывались наверху, а вопрос «куда вложиться» требовал считать в
+    # голове. ROI по той же формуле, что у `get_recommendations`
+    # (quality_score / цена), только порядок нужен тот же, поэтому делитель
+    # без /1000. Цена 0 (ещё не оценена) не должна выигрывать деление, отсюда
+    # GREATEST(..., 1) и NULLS LAST.
+    "roi": ("quality_score / GREATEST("
+            "COALESCE(NULLIF(ad_price_rub, 0), ad_price_est, 0), 1)::float "
+            "DESC NULLS LAST"),
     "recent": "last_scanned_at DESC NULLS LAST",
 }
 ADVERTISER_SORTS: dict[str, str] = {
@@ -937,7 +947,14 @@ _PLACEMENT_COLS = (
 
 async def list_channels(pool, owner_id: int, *, q: str = "", niche: str = "",
                         sort: str = "quality", only_clean: bool = False,
+                        budget_rub: int = 0,
                         limit: int = 50, offset: int = 0) -> dict:
+    """Список каналов разведки с фильтрами.
+
+    `budget_rub` — потолок цены размещения в РУБЛЯХ. Канал без оценки цены в
+    такой срез не попадает: обещать «влезает в бюджет» там, где цены ещё нет,
+    значит врать (а оценку даёт сканер — `estimate_ad_price_rub`).
+    """
     order = CHANNEL_SORTS.get(sort, CHANNEL_SORTS["quality"])
     where = ["owner_id = $1"]
     args: list = [owner_id]
@@ -950,6 +967,14 @@ async def list_channels(pool, owner_id: int, *, q: str = "", niche: str = "",
         where.append(f"${len(args)} = ANY(niches)")
     if only_clean:
         where.append("COALESCE(array_length(fraud_flags, 1), 0) = 0")
+    if budget_rub and int(budget_rub) > 0:
+        # Потолок кладём в int4-диапазон: `?budget=99999999999999` иначе
+        # роняет связывание против INT-колонки, и экран получает пятисотку
+        # вместо пустого среза.
+        args.append(min(int(budget_rub), 2_000_000_000))
+        where.append(
+            "COALESCE(NULLIF(ad_price_rub, 0), ad_price_est, 0) > 0 "
+            f"AND COALESCE(NULLIF(ad_price_rub, 0), ad_price_est) <= ${len(args)}")
     w = " AND ".join(where)
     limit = max(1, min(int(limit or 50), 200))
     offset = max(0, int(offset or 0))
@@ -1361,12 +1386,20 @@ async def get_market_report(
 async def get_recommendations(
     pool: asyncpg.Pool,
     owner_id: int,
-    budget_stars: int = 0,
+    budget_rub: int = 0,
     niche: str = "",
 ) -> list[dict]:
-    """
-    Рекомендует лучшие каналы для размещения с оценкой ROI.
-    Фильтрует по бюджету если задан, иначе топ по качеству.
+    """Лучшие каналы для размещения с оценкой ROI; фильтр по бюджету.
+
+    Бюджет — в РУБЛЯХ, и параметр назывался `budget_stars`, хотя сравнивался
+    с ценой размещения в рублях (`estimate_ad_price_rub`): бот спрашивал
+    «сумму в рублях» и передавал её в «stars». Имя врало, а не код, и это
+    опаснее — следующий, кто подключит рекомендации к мини-аппу, честно
+    перевёл бы Stars в рубли и сломал бы фильтр. Переименовано 29.11.2026.
+
+    Цена читается из `ad_price_rub` (её пишет сканер) с откатом на legacy
+    `ad_price_est`: до schema_v330 рублёвой колонки не было, и у старых строк
+    заполнена только она.
     """
     async with pool.acquire() as conn:
         conditions = ["owner_id = $1", "quality_score > 20"]
@@ -1376,15 +1409,19 @@ async def get_recommendations(
             params.append(niche)
             conditions.append(f"${ len(params)} = ANY(niches)")
 
-        if budget_stars > 0:
-            params.append(budget_stars)
-            conditions.append(f"ad_price_est <= ${ len(params)}")
+        if budget_rub > 0:
+            params.append(budget_rub)
+            conditions.append(
+                f"COALESCE(NULLIF(ad_price_rub, 0), ad_price_est) <= ${len(params)}")
 
         where = " AND ".join(conditions)
         rows = await conn.fetch(
             f"""
             SELECT channel_username, channel_title, subscribers,
-                   views_avg, er_rate, ad_price_est, quality_score, niches,
+                   views_avg,
+                   COALESCE(NULLIF(reach_rate, 0), er_rate) AS er_rate,
+                   COALESCE(NULLIF(ad_price_rub, 0), ad_price_est) AS ad_price_est,
+                   quality_score, niches,
                    ad_posts_count, last_ad_seen_at
             FROM ad_placements
             WHERE {where}

@@ -474,7 +474,7 @@ async def msg_adi_budget_input(
     from services.ad_intelligence import get_recommendations
 
     try:
-        recs = await get_recommendations(pool, message.from_user.id, budget_stars=budget)
+        recs = await get_recommendations(pool, message.from_user.id, budget_rub=budget)
     except Exception as exc:
         log.exception("msg_adi_budget_input: get_recommendations error")
         await message.answer(

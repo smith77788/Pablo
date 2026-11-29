@@ -18,8 +18,18 @@
 реестра ту, у которой дверь появилась: иначе реестр перестаёт что-либо
 означать (ту же анти-гниль сосед поставил своему списку исключений потолка).
 
-ЧТО СЧИТАЕТСЯ ДВЕРЬЮ. Упоминание пути (до первой `{`) в исходнике мини-аппа:
-`mini_app/index.html` плюс `mini_app/screens/*.js`.
+ЧТО СЧИТАЕТСЯ ДВЕРЬЮ. Упоминание пути в исходнике мини-аппа
+(`mini_app/index.html` плюс `mini_app/screens/*.js`) — и префикса до первой
+`{`, И хвоста после последней `}`.
+
+Хвост добавлен 29.11.2026, потому что без него мерка была слепа к целому
+семейству: у `/api/miniapp/physics/{account_id}/telemetry` префикс
+`/api/miniapp/physics` на фронте есть (его зовёт сам список риска), и ручка
+считалась достижимой, хотя `telemetry` не упоминался НИГДЕ — телеметрия
+аккаунта за сутки была написана, заскоуплена по владельцу и недоступна.
+Пробник на всём слое дал ровно три находки (не десятки — значит мерка не
+сломана): эта плюс две, где хвост собирается из переменной, и те перечислены
+в `_ASSEMBLED_TAILS`.
 
 Сначала я обосновал это тем, что «фронт зовёт ручки через `api('<путь>'...)`, и
 путь там написан буквально». Проверил — неправда: из 746 вызовов `api()` 38
@@ -67,6 +77,18 @@ _KNOWN_DOORLESS = frozenset({
     "/api/miniapp/workflow/create",
 })
 
+# Хвост пути, который фронт собирает из переменной: дверь есть, литерала с
+# хвостом в исходнике нет. Перечисляется поимённо и с местом вызова — чтобы
+# «собирается» не стало универсальным оправданием для любой мёртвой ручки.
+_ASSEMBLED_TAILS = frozenset({
+    # screens/va_admin.js, vaDraftAct:
+    #   api('/api/miniapp/va/drafts/' + id + '/' + action, …)
+    # где action — publish | reject | regenerate, и все три кнопки на экране
+    # есть (_vaDraftButtons, vaDraftWhy).
+    "/api/miniapp/va/drafts/{did}/reject",
+    "/api/miniapp/va/drafts/{did}/regenerate",
+})
+
 
 def _front_source() -> str:
     return "\n".join(
@@ -88,10 +110,24 @@ def _miniapp_paths() -> list[str]:
     return sorted(out)
 
 
+def _tail(path: str) -> str:
+    """Хвост пути после последней `}` — то, что отличает ручку от соседей."""
+    return path.rsplit("}", 1)[1] if "}" in path else ""
+
+
 def _doorless(front: str | None = None) -> list[str]:
     front = _front_source() if front is None else front
-    return [p for p in _miniapp_paths()
-            if p.split("{")[0].rstrip("/") not in front]
+    out = []
+    for p in _miniapp_paths():
+        if p.split("{")[0].rstrip("/") not in front:
+            out.append(p)
+            continue
+        if p in _ASSEMBLED_TAILS:
+            continue
+        t = _tail(p)
+        if t not in ("", "/") and t not in front:
+            out.append(p)
+    return out
 
 
 # ── Мерка видит оба случая ──────────────────────────────────────────────────
@@ -179,3 +215,45 @@ def test_the_registry_names_only_registered_routes():
     assert not ghosts, (
         "в _KNOWN_DOORLESS пути, которых нет среди зарегистрированных "
         "маршрутов:\n  " + "\n  ".join(ghosts))
+
+
+def test_the_measure_sees_a_tail_that_is_missing():
+    """Половина мерки, добавленная 29.11.2026, проверяется на обоих исходах.
+
+    Без неё `/api/miniapp/physics/{account_id}/telemetry` считался
+    достижимым: префикс семейства на фронте есть, а слова `telemetry` не было
+    нигде.
+    """
+    paths = _miniapp_paths()
+    sample = next((p for p in paths
+                   if _tail(p) not in ("", "/") and p not in _ASSEMBLED_TAILS), None)
+    assert sample, "параметрических путей с хвостом в слое нет — пробник пуст"
+    # есть префикс, но нет хвоста → дверь не найдена
+    only_prefix = sample.split("{")[0].rstrip("/")
+    assert sample in _doorless("api('" + only_prefix + "/42')")
+    # есть и префикс, и хвост → дверь найдена
+    assert sample not in _doorless(
+        "api('" + only_prefix + "/' + id + '" + _tail(sample) + "')")
+
+
+def test_assembled_tails_registry_is_not_rotting():
+    """Список собираемых хвостов — опись, а не оправдание.
+
+    Каждая запись обязана быть зарегистрированным маршрутом И обязана быть
+    нужной: если хвост появился в исходнике литералом, запись лишняя.
+    """
+    paths = set(_miniapp_paths())
+    ghosts = sorted(p for p in _ASSEMBLED_TAILS if p not in paths)
+    assert not ghosts, ("в _ASSEMBLED_TAILS пути, которых нет среди маршрутов:"
+                        "\n  " + "\n  ".join(ghosts))
+    front = _front_source()
+    useless = sorted(p for p in _ASSEMBLED_TAILS if _tail(p) in front)
+    assert not useless, ("хвост этих путей есть на фронте литералом — запись в "
+                         "_ASSEMBLED_TAILS больше ничего не прикрывает:\n  "
+                         + "\n  ".join(useless))
+    # И у каждой записи на фронте обязан быть виден сам сборщик: префикс с `+`.
+    for p in sorted(_ASSEMBLED_TAILS):
+        pref = p.split("{")[0]
+        assert pref + "' +" in front or pref + '" +' in front, (
+            f"{p}: сборщика пути `{pref}' + …` на фронте не видно — "
+            "значит дверь не собирается, а отсутствует")
