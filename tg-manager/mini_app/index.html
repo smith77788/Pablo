@@ -13653,9 +13653,7 @@ async function submitAccProfile() {
     if(AP_MASS){ errEl.textContent='Код входа доступен только для одного аккаунта'; return; }
     const btn=document.getElementById('apBtn'); btn.disabled=true; btn.textContent='Читаю…';
     try{
-      const r=await api(`/api/miniapp/account/${AP_ACC_ID}/login_code`,{method:'POST'});
-      if(r.code){ await copyToClipboard(r.code, '📩 Код входа скопирован: '+r.code); }
-      else toast('⚠️ Код не найден');
+      await requestAccountLoginCode(AP_ACC_ID);
     }catch(e){ errEl.textContent=errRu(e,'Ошибка'); }
     finally{ btn.disabled=false; btn.textContent='Применить'; }
     return;
@@ -14731,6 +14729,7 @@ function buildAccDetail(d) {
       <button class="btn ${a.foreign_sessions>0?'btn-o':'btn-s'}" onclick="openAccSessions(${a.id})" style="flex:1 1 auto;font-size:14px;padding:13px 6px">🔐 Сеансы (устройства)${a.foreign_sessions>0?` · 🚨 чужих: ${Number(a.foreign_sessions)}`:''}</button>
     </div>
 
+    <button class="btn btn-s" onclick="requestAccountLoginCode(${a.id})" style="width:100%;margin:4px 0">📩 Получить код авторизации</button>
     <details class="acc-actions" style="margin:6px 0;background:var(--bg2);border-radius:12px">
       <summary style="cursor:pointer;font-size:14px;font-weight:500;padding:13px 14px;display:flex;align-items:center;gap:8px">
         <span style="flex:1">⚙️ Действия с аккаунтом</span>
@@ -36030,6 +36029,7 @@ function showModal(id) {
   if(el) el.classList.add('show');
 }
 function closeModal(id) {
+  if(id==='mo-account-code') clearAccountLoginCode();
   const el=document.getElementById(id);
   if(el) el.classList.remove('show');
 }
@@ -38852,6 +38852,7 @@ function renderAudSegChart(segments) {
 <script src="screens/mailboxes.js"></script>
 <script src="screens/accounts_list.js"></script>
 <script src="screens/owner_telegram.js"></script>
+<script src="screens/account_code.js"></script>
 <script src="screens/bots_list.js"></script>
 <script src="screens/bot_detail.js"></script>
 <script src="screens/bot_settings.js"></script>

@@ -16,6 +16,7 @@ import asyncio
 import logging
 import re
 from typing import Any
+from datetime import datetime, timezone
 from services.logger import log_exc_swallow
 
 log = logging.getLogger(__name__)
@@ -443,13 +444,21 @@ async def get_login_code(session_string: str, _acc: dict | None) -> dict[str, An
     try:
         msgs = await asyncio.wait_for(client.get_messages(777000, limit=5), timeout=_ACTION_TIMEOUT)
         for m in (msgs or []):
+            stamp = getattr(m, "date", None)
+            if getattr(m, "out", False) or getattr(m, "sender_id", None) != 777000 or stamp is None:
+                continue
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            age = (datetime.now(timezone.utc) - stamp).total_seconds()
+            if age < -30 or age > 300:
+                continue
             code = extract_login_code(getattr(m, "message", "") or "")
             if code:
                 return {"ok": True, "code": code, "error": None}
-        return {"ok": False, "code": None, "error": "Код не найден в последних сообщениях"}
+        return {"ok": False, "code": None, "error": "Свежий код не найден. Сначала запросите вход в Telegram на нужном устройстве"}
     except Exception as exc:
-        log.warning('profile_setter error: %s', exc)
-        return {"ok": False, "code": None, "error": str(exc)[:150]}
+        log.warning('profile_setter login code failed: %s', type(exc).__name__)
+        return {"ok": False, "code": None, "error": "Telegram не ответил — повторите проверку"}
     finally:
         try:
             await _safe_disconnect(client)

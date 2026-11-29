@@ -1483,16 +1483,17 @@ def _current_sid(request: web.Request) -> str | None:
     return parse_token_sid(auth[7:], _bot_token())[1]
 
 
-async def require_owner_pin(request: web.Request, pool, uid: int):
+async def require_owner_pin(request: web.Request, pool, uid: int, *, mandatory: bool = False):
     """Код Infragram перед опасным действием (services/owner_guard).
 
     → None, если пускать (кода нет или сеанс подтверждён); иначе готовый
     ответ 403 с `need_pin`, по которому мини-апп спросит код и повторит.
     Сигнал владельцу об уже случившемся действии шлёт сам обработчик после
     успеха (owner_guard.alert_drain), а не эта калитка.
+    mandatory=True требует настроенный код и подтверждённый действующий сеанс.
     """
     from services import owner_guard
-    g = await owner_guard.guard_dangerous(pool, uid, _current_sid(request))
+    g = await owner_guard.guard_dangerous(pool, uid, _current_sid(request), mandatory=mandatory)
     if g.get("allowed"):
         return None
     body = {"error": "Нужен код Infragram", "need_pin": True}
