@@ -225,9 +225,29 @@ def link_for(c: dict) -> str:
     return url
 
 
+# Плейсхолдеры получателя, которые подставляет движок рассылки
+# (services/broadcaster._render) при отправке в личку. Он РЕГИСТРОЗАВИСИМ и
+# знает только ВЕРХНИЙ регистр, а экран и владелец набирают его как угодно
+# ({{first_name}}) — без приведения такой плейсхолдер уходил человеку в личку
+# буквально («Привет, {{first_name}}!»).
+_RECIPIENT_TOKENS = ("FIRST_NAME", "LAST_NAME", "FULL_NAME", "USERNAME",
+                     "BOT_NAME", "DATE", "DATE_SHORT", "TIME")
+_TOKEN_RE = re.compile(
+    r"\{\{\s*(" + "|".join(_RECIPIENT_TOKENS) + r")\s*\}\}", re.IGNORECASE)
+
+
+def canon_placeholders(text: str) -> str:
+    """Привести {{...}} получателя к ВЕРХНЕМУ регистру без пробелов — ровно в
+    таком виде их подставляет broadcaster._render. Любой регистр и пробелы
+    внутри скобок ({{ First_Name }}) нормализуются."""
+    if not text or "{{" not in text:
+        return text
+    return _TOKEN_RE.sub(lambda m: "{{" + m.group(1).upper() + "}}", text)
+
+
 def message_for(c: dict) -> tuple[str, list[dict]]:
     """Текст (HTML-безопасный) и кнопки сообщения в личку."""
-    text = _html.escape(str(c.get("body") or ""), quote=False)
+    text = _html.escape(canon_placeholders(str(c.get("body") or "")), quote=False)
     url = link_for(c)
     btn = str(c.get("button_text") or "").strip()
     if btn:
@@ -247,7 +267,7 @@ PRESETS: dict[str, list[dict]] = {
     "bot": [
         {"body": "У нас появился ещё один бот — {name}. Загляните: он может вам пригодиться.",
          "button_text": "Открыть бота"},
-        {"body": "Привет, {{first_name}}! Если вам полезен этот бот, посмотрите и {name} — "
+        {"body": "Привет, {{FIRST_NAME}}! Если вам полезен этот бот, посмотрите и {name} — "
                  "мы сделали его для тех же задач, только с другой стороны.",
          "button_text": "Посмотреть"},
         {"body": "Коротко: {name} уже работает. Запуск занимает пару секунд.",
@@ -257,7 +277,7 @@ PRESETS: dict[str, list[dict]] = {
         {"body": "Мы ведём канал {name}: новости, разборы и то, что не попадает в бота. "
                  "Подписывайтесь, чтобы не пропускать.",
          "button_text": "Перейти в канал"},
-        {"body": "Привет, {{first_name}}! Всё самое свежее мы сначала публикуем в канале {name}.",
+        {"body": "Привет, {{FIRST_NAME}}! Всё самое свежее мы сначала публикуем в канале {name}.",
          "button_text": "Подписаться"},
         {"body": "В канале {name} — то, о чём бот не рассказывает: подробности, ответы на "
                  "вопросы и анонсы.",
@@ -266,7 +286,7 @@ PRESETS: dict[str, list[dict]] = {
     "link": [
         {"body": "Хотим поделиться: {name}. Думаем, вам будет интересно.",
          "button_text": "Открыть"},
-        {"body": "Привет, {{first_name}}! Посмотрите — {name}.", "button_text": "Перейти"},
+        {"body": "Привет, {{FIRST_NAME}}! Посмотрите — {name}.", "button_text": "Перейти"},
     ],
 }
 
@@ -706,8 +726,18 @@ async def test_send(pool, owner_id: int, c: dict, *, session=None) -> dict:
     if not row:
         return {"ok": False, "error": "Бот не найден или выключен."}
     text, buttons = message_for(c)
-    # Подстановки показываем как есть: это проба, а не рассылка.
-    text = text.replace("{{first_name}}", "Имя")
+    # В пробе получателя-образца нет — показываем подстановки на примере, как
+    # это сделает рассылка (broadcaster подставит данные каждого получателя).
+    from datetime import datetime as _dt
+    _now = _dt.now()
+    for _tok, _val in (("FIRST_NAME", "Имя"), ("LAST_NAME", "Фамилия"),
+                       ("FULL_NAME", "Имя Фамилия"),
+                       ("USERNAME", f"@{row['username']}"),
+                       ("BOT_NAME", row["username"] or ""),
+                       ("DATE", _now.strftime("%d.%m.%Y")),
+                       ("DATE_SHORT", _now.strftime("%d.%m")),
+                       ("TIME", _now.strftime("%H:%M"))):
+        text = text.replace("{{" + _tok + "}}", _val)
     own = session is None
     sess = session or aiohttp.ClientSession()
     try:
