@@ -176,9 +176,31 @@ _SCRIPT = re.compile(r"(<script>)(.*?)(</script>)", re.S)
 _STYLE = re.compile(r"(<style>)(.*?)(</style>)", re.S)
 _HTML_COMMENT = re.compile(r"<!--(?!\[if).*?-->", re.S)
 
+# Пробельный промежуток строго МЕЖДУ двумя тегами (> ... перевод строки ... <).
+# Текста он не касается (между > и < только пробелы), а перевод строки
+# сохраняется — поэтому между строчными элементами по-прежнему получается
+# один пробел, как и было. Значимы пробелы только в <pre>/<textarea> — их
+# вырезаем из обработки заранее.
+_BETWEEN_TAGS = re.compile(r">[ \t]*\n[ \t]*<")
+_WS_PROTECT = re.compile(r"<pre\b[^>]*>.*?</pre>|<textarea\b[^>]*>.*?</textarea>",
+                         re.S | re.I)
+
+
+def _collapse_markup_ws(markup: str) -> str:
+    """Схлопнуть отступы между тегами разметки, не трогая <pre>/<textarea>."""
+    out: list[str] = []
+    pos = 0
+    for m in _WS_PROTECT.finditer(markup):
+        out.append(_BETWEEN_TAGS.sub(">\n<", markup[pos:m.start()]))
+        out.append(m.group(0))
+        pos = m.end()
+    out.append(_BETWEEN_TAGS.sub(">\n<", markup[pos:]))
+    return "".join(out)
+
 
 def minify_html(src: str) -> str:
-    """index.html: комментарии в разметке, во встроенных <script> и <style>."""
+    """index.html: комментарии в разметке, во встроенных <script> и <style>,
+    плюс отступы между тегами разметки."""
     parts: list[str] = []
     pos = 0
     blocks = sorted([(m, strip_js) for m in _SCRIPT.finditer(src)]
@@ -187,10 +209,10 @@ def minify_html(src: str) -> str:
     for m, fn in blocks:
         if m.start() < pos:
             continue
-        parts.append(_HTML_COMMENT.sub("", src[pos:m.start()]))
+        parts.append(_collapse_markup_ws(_HTML_COMMENT.sub("", src[pos:m.start()])))
         parts.append(m.group(1) + fn(m.group(2)) + m.group(3))
         pos = m.end()
-    parts.append(_HTML_COMMENT.sub("", src[pos:]))
+    parts.append(_collapse_markup_ws(_HTML_COMMENT.sub("", src[pos:])))
     return "".join(parts)
 
 
