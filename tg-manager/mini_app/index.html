@@ -9327,6 +9327,9 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <div class="chip" onclick="filterRanking('dropped',this)">📉 Падение</div>
       <div class="chip" onclick="filterRanking('top3',this)">🏆 Топ-3</div>
     </div>
+    <!-- Почему позиции не проверяются: «не проверено» у ключа означало и
+         «ещё не успели», и «проверять нечем». Сервер отвечает причиной. -->
+    <div id="rankingChecker"></div>
     <div class="sec">Отслеживаемые ключевые слова</div>
     <div class="lst" id="rankingKeywords"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div class="sec" style="margin-top:12px">График позиций</div>
@@ -37072,6 +37075,7 @@ async function loadRanking() {
     rkAl.textContent = alerts.length;
     rkAl.style.color = alerts.length ? 'var(--orange)' : '';
 
+    renderRankingChecker(d.checker, kw);
     renderRankingList(kw);
     renderRankingAlerts(alerts);
     renderRankingChart(kw);
@@ -37079,6 +37083,52 @@ async function loadRanking() {
     txt('rankingKeywords', errHtml(errRu(e), 'loadRanking()'));
     txt('rankingAlerts', '');
   }
+}
+
+// Подпись о состоянии автопроверки. Молчит, когда проверять есть чем и
+// проверка идёт: лишняя строка под рабочим списком учит её не читать.
+function renderRankingChecker(checker, kw) {
+  const host = document.getElementById('rankingChecker');
+  if (!host) return;
+  if (!kw || !kw.length) { host.innerHTML = ''; return; }
+  const c = checker || {};
+  if (c.ok === false) {
+    host.innerHTML = `<div class="card" style="padding:12px;margin-bottom:8px;background:var(--bg-orange-16)">
+      <b>Позиции сейчас не проверяются</b>
+      <div style="font-size:13px;color:var(--hint);margin-top:4px">Позицию в поиске
+      смотрят вашим аккаунтом Telegram, а свободного аккаунта нет: он не подключён
+      или занят операцией. Пока так, «не проверено» у слова не изменится само.</div>
+      <button class="btn btn-s" style="margin-top:8px" onclick="goTab('accounts')">Подключить аккаунт</button>
+    </div>`;
+    return;
+  }
+  if (c.ok === null || c.ok === undefined) { host.innerHTML = ''; return; }
+  // Проверять есть чем: показываем, как часто идёт обход, и даём проверить
+  // сейчас — в боте такая кнопка была, а здесь приходилось ждать часа.
+  const every = Number(c.interval_hours) || 1;
+  const bots = [...new Set(kw.map(k => Number(k.bot_id)).filter(Boolean))];
+  const btn = bots.length === 1
+    ? `<button class="btn btn-s" style="margin-top:8px" onclick="rkCheckNow(${bots[0]})">Проверить сейчас</button>`
+    : '';
+  host.innerHTML = `<div class="card" style="padding:10px 12px;margin-bottom:8px">
+    <div style="font-size:13px;color:var(--hint)">Позиции проверяются сами
+    ${every === 1 ? 'каждый час' : 'каждые ' + every + ' ч'} — вашим аккаунтом Telegram.</div>
+    ${btn}</div>`;
+}
+
+// Проверка по требованию. Та же дверь, что у кнопки в боте; ответ 409 означает
+// «проверять нечем», и это не ошибка связи, а причина.
+async function rkCheckNow(botId) {
+  const host = document.getElementById('rankingChecker');
+  if (host) host.innerHTML = '<div class="card" style="padding:12px;margin-bottom:8px"><div style="font-size:13px">Проверяем позиции вашим аккаунтом Telegram. Это занимает до двух минут: между словами нужна пауза, иначе Telegram ограничит аккаунт.</div></div>';
+  try {
+    const r = await api('/api/miniapp/ranking/check',
+                        {method:'POST', body:JSON.stringify({bot_id: Number(botId)})});
+    toast('✅ Проверено слов: ' + num((r && r.checked) || 0));
+  } catch (e) {
+    toast('⚠️ ' + errRu(e, 'Не удалось проверить позиции'));
+  }
+  loadRanking();
 }
 
 function renderRankingList(kw) {
