@@ -11,9 +11,14 @@ POST   /api/miniapp/notify_routes/{route_id}/test — тестовое сооб�
 """
 from __future__ import annotations
 
+import asyncio
+import os
+import time
+
 from aiohttp import web
 
-_bot_username_cache: dict[str, str] = {}
+# "u" — @username главного бота; "failed_at" — момент последней неудачи getMe.
+_bot_username_cache: dict[str, object] = {}
 
 
 async def _main_call(method: str, **params) -> dict:
@@ -27,15 +32,35 @@ async def _main_call(method: str, **params) -> dict:
         return await bot_api._call(http, BOT_TOKEN, method, **params)
 
 
+_USERNAME_RETRY_S = 300.0
+
+
 async def _main_username() -> str:
-    if "u" not in _bot_username_cache:
-        try:
-            me = (await _main_call("getMe")).get("result") or {}
-            if me.get("username"):
-                _bot_username_cache["u"] = me["username"]
-        except Exception:
-            return ""
-    return _bot_username_cache.get("u", "")
+    """@username главного бота для ссылки «добавить в канал».
+
+    Сначала BOT_USERNAME из среды (без похода в Telegram), иначе getMe с
+    кэшем. Неудача тоже запоминается — на пять минут: раньше её не
+    запоминали, и пока Telegram не отвечал, КАЖДОЕ открытие экрана
+    «Каналы уведомлений» ждало таймаут запроса (на стенде — 3 с на ответ).
+    """
+    env_u = os.getenv("BOT_USERNAME", "").lstrip("@").strip()
+    if env_u:
+        return env_u
+    if "u" in _bot_username_cache:
+        return _bot_username_cache["u"]
+    failed_at = _bot_username_cache.get("failed_at")
+    if failed_at and time.monotonic() - float(failed_at) < _USERNAME_RETRY_S:
+        return ""
+    try:
+        me = (await _main_call("getMe")).get("result") or {}
+    except Exception:
+        me = {}
+    if me.get("username"):
+        _bot_username_cache.pop("failed_at", None)
+        _bot_username_cache["u"] = me["username"]
+        return me["username"]
+    _bot_username_cache["failed_at"] = time.monotonic()
+    return ""
 
 
 def setup_routes(app: web.Application, pool) -> None:
@@ -44,8 +69,12 @@ def setup_routes(app: web.Application, pool) -> None:
 
     async def _chats(uid: int) -> list[dict]:
         rows = await _safe_fetch(pool,
-            "SELECT chat_id, title, username FROM guard_chats "
-            "WHERE owner_id=$1 AND is_active ORDER BY updated_at DESC LIMIT 200", uid)
+            """SELECT chat_id, max(title) AS title, max(username) AS username FROM (
+                 SELECT chat_id, title, username FROM guard_chats WHERE owner_id=$1 AND is_active
+                 UNION ALL
+                 SELECT chat_id, chat_title AS title, NULL::text AS username
+                 FROM bot_notify_routes WHERE owner_id=$1
+               ) AS destinations GROUP BY chat_id ORDER BY title LIMIT 200""", uid)
         return [{"chat_id": int(r["chat_id"]),
                  "title": r.get("title") or (("@" + r["username"]) if r.get("username") else str(r["chat_id"]))}
                 for r in rows]
@@ -70,10 +99,12 @@ def setup_routes(app: web.Application, pool) -> None:
         for r in routes:
             if r.get("updated_at") is not None:
                 r["updated_at"] = r["updated_at"].isoformat()
-        uname = await _main_username()
+        # Имя бота, чаты и боты независимы — разом, а не друг за другом.
+        uname, chats, bots = await asyncio.gather(
+            _main_username(), _chats(uid), _bots(uid))
         return _json_resp({
-            "ok": True, "routes": routes, "chats": await _chats(uid),
-            "bots": await _bots(uid), "events": R.EVENT_LABELS,
+            "ok": True, "routes": routes, "chats": chats,
+            "bots": bots, "events": R.EVENT_LABELS,
             "add_url": (f"https://t.me/{uname}?startchannel=notify&admin=post_messages+invite_users"
                         if uname else ""),
             "bot_username": uname,
@@ -97,18 +128,26 @@ def setup_routes(app: web.Application, pool) -> None:
             mine = {b["bot_id"] for b in await _bots(uid)} | {0}
             if not set(route["bot_ids"]) <= mine:
                 return _err("В списке есть чужой или удалённый бот", 400)
-        # Бот может писать в канал? Иначе маршрут молча ничего бы не доставлял.
+        # Fail closed: a transport error is not permission to write into a chat.
         try:
-            me = (await _main_call("getMe")).get("result") or {}
-            m = await _main_call("getChatMember", chat_id=route["chat_id"],
-                                 user_id=int(me.get("id") or 0))
+            me_response = await _main_call("getMe")
+            me = me_response.get("result") or {}
+            if not me_response.get("ok") or not int(me.get("id") or 0):
+                return _err("Не удалось проверить права бота. Попробуйте позже", 503)
+            m = await _main_call("getChatMember", chat_id=route["chat_id"], user_id=int(me["id"]))
             res = m.get("result") or {}
-            if m.get("ok") and (res.get("status") != "administrator"
-                                or res.get("can_post_messages") is False):
-                return _err("У бота нет права публиковать в этом канале — "
-                            "выдайте «Публикация сообщений»", 400)
+            if not m.get("ok"):
+                return _err("Не удалось проверить права бота в канале. Попробуйте позже", 503)
+            if res.get("status") not in ("administrator", "creator") or res.get("can_post_messages") is False:
+                return _err("У бота нет права публиковать в этом канале — выдайте «Публикация сообщений»", 400)
+            actor = await _main_call("getChatMember", chat_id=route["chat_id"], user_id=uid)
+            if not actor.get("ok"):
+                return _err("Не удалось проверить ваши права в канале. Попробуйте позже", 503)
+            if (actor.get("result") or {}).get("status") not in ("administrator", "creator"):
+                return _err("Настраивать уведомления может только администратор канала", 403)
         except Exception:
-            log.debug("notify_routes: проверка прав пропущена", exc_info=True)
+            log.warning("notify_routes: права канала не проверены owner=%s", uid)
+            return _err("Не удалось проверить права в канале. Попробуйте позже", 503)
         route_id = body.get("id")
         try:
             rid = await R.save_route(pool, uid, route, chats[route["chat_id"]],

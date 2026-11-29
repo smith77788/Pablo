@@ -67,7 +67,20 @@ def strip_js(src: str) -> str:
             else:
                 emit("\n")
             i += 1; at_line_start = True; continue
-        if c in " \t\r":
+        if c in " \t":
+            # Delimiters cannot join JS words/operators. Preserve all line
+            # terminators for ASI and every byte inside string/template text.
+            j = i + 1
+            while j < n and src[j] in " \t":
+                j += 1
+            previous = out[-1][-1:] if out else ""
+            following = src[j:j + 1]
+            if not (previous and previous in "([{,;") and not (
+                following and following in ")]},;"
+            ):
+                emit(" ")
+            i = j; continue
+        if c == "\r":
             emit(c); i += 1; continue
         if c == "/" and i + 1 < n and src[i + 1] == "/":
             j = src.find("\n", i)

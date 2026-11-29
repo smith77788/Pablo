@@ -896,6 +896,15 @@ async def on_chat_member(event: ChatMemberUpdated, pool: asyncpg.Pool) -> None:
     """Изменился статус ЛЮБОГО участника — сбрасываем кэш админов, если это
     затронуло админку (промоут/демоут), чтобы модерация видела актуальный список.
     Плюс: уход участника → событие «left» в организм (ретеншен инвайта)."""
+    # Same owner-scoped routing as requests, but only for completed joins.
+    try:
+        from services import bot_event_notify as ben
+        update = event.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if ben.member_join_event(update):
+            for owner_id in await ben.owners_of_chat(pool, event.chat.id):
+                await ben.notify_member_join(pool, event.bot, owner_id, bot_id=0, update=update)
+    except Exception:
+        log_exc_swallow(log, "guard: уведомление о новом участнике")
     old = getattr(getattr(event, "old_chat_member", None), "status", "")
     new = getattr(getattr(event, "new_chat_member", None), "status", "")
     if old in _ADMIN_STATUSES or new in _ADMIN_STATUSES:

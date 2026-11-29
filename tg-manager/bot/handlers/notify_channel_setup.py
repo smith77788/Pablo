@@ -1,0 +1,230 @@
+"""Личный мастер выбора канала-приёмника, доступный без Mini App."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import html
+import logging
+import re
+
+from aiogram import F, Router
+from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import CallbackQuery, Message
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+from services import bot_notify_routes as routes
+
+from bot.callbacks import BmCb
+from bot.utils.op_helpers import safe_answer
+
+router = Router()
+log = logging.getLogger(__name__)
+_PAGE = 12
+
+
+class NotifyChannelSetup(StatesGroup):
+    channel = State()
+    scope = State()
+
+
+def _private(message) -> bool:
+    return bool(message and message.chat.type == "private")
+
+
+def _cancel_keyboard():
+    kb = InlineKeyboardBuilder()
+    kb.button(text="✖️ Отмена", callback_data="nroute:cancel")
+    return kb.as_markup()
+
+
+def channel_reference(message):
+    origin = getattr(message, "forward_origin", None)
+    chat = getattr(origin, "chat", None) or getattr(origin, "sender_chat", None)
+    if chat is not None:
+        return int(chat.id)
+    text = (getattr(message, "text", None) or "").strip()
+    if re.fullmatch(r"-\d{1,20}", text):
+        return int(text)
+    if re.fullmatch(r"@[A-Za-z0-9_]{1,64}", text):
+        return text
+    raise ValueError("Перешлите сообщение канала или отправьте его @имя либо ID вида -100…")
+
+
+async def verify_destination(bot, reference, owner_id: int) -> tuple[int, str]:
+    """Обе стороны должны иметь права сейчас; сбой проверки не разрешает запись."""
+    chat = await asyncio.wait_for(bot.get_chat(reference), timeout=15)
+    if chat.type not in ("channel", "supergroup"):
+        raise ValueError("Выберите канал или супергруппу, а не личный чат")
+    me = await asyncio.wait_for(bot.get_me(), timeout=15)
+    member, actor = await asyncio.wait_for(asyncio.gather(
+        bot.get_chat_member(chat.id, me.id), bot.get_chat_member(chat.id, owner_id)), timeout=15)
+    if actor.status not in ("creator", "administrator"):
+        raise ValueError("Настраивать этот канал может только его владелец или администратор")
+    if member.status not in ("creator", "administrator"):
+        raise ValueError("Добавьте этого бота администратором канала-приёмника")
+    if chat.type == "channel" and member.status != "creator" and getattr(member, "can_post_messages", None) is not True:
+        raise ValueError("Выдайте боту право «Публикация сообщений» в канале")
+    return int(chat.id), str(chat.title or chat.id)
+
+
+async def show_destinations(message, pool, owner_id: int):
+    try:
+        items = await routes.list_routes(pool, owner_id)
+    except Exception:
+        log.exception("notify_channel_setup: list unavailable owner=%s", owner_id)
+        await message.answer("Не удалось загрузить каналы уведомлений. Повторите /notifychannel.")
+        return
+    kb = InlineKeyboardBuilder()
+    lines = ["📡 <b>Канал новых пользователей</b>", "",
+             "Здесь выбирается, куда получать события ваших ресурсов. Личные уведомления остаются страховкой."]
+    if not items:
+        lines.append("\nКанал-приёмник ещё не настроен.")
+    for row in items:
+        title = str(row.get("chat_title") or row.get("chat_id"))
+        lines.append(f"\n{'✅' if row.get('enabled', True) else '⏸'} {html.escape(title)}")
+        if row.get("last_error"):
+            lines.append("⚠️ Канал не принял последнее сообщение. Проверьте права бота.")
+        kb.button(text=f"🧪 Проверить: {title}"[:64], callback_data=f"nroute:test:{int(row['id'])}")
+    kb.button(text="➕ Указать канал", callback_data="nroute:add")
+    kb.button(text="◀️ Уведомления", callback_data=BmCb(action="notifications"))
+    kb.adjust(1)
+    await message.answer("\n".join(lines), parse_mode="HTML", reply_markup=kb.as_markup())
+
+
+async def _save_once(pool, owner_id: int, route: dict, title: str):
+    # Serialize creation per owner: concurrent taps must not duplicate delivery.
+    lock_key = int.from_bytes(hashlib.blake2b(f"notify-channel:{owner_id}".encode(), digest_size=8).digest(), "big", signed=True)
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", lock_key)
+        existing = await routes.list_routes(conn, owner_id)
+        same = next((item for item in existing if int(item["chat_id"]) == route["chat_id"]
+                     and item.get("bot_ids") == route["bot_ids"]), None)
+        return await routes.save_route(conn, owner_id, route, title, route_id=int(same["id"]) if same else None)
+
+
+@router.message(Command("notifychannel"))
+async def cmd_notify_channel(message: Message, pool, state: FSMContext):
+    if not _private(message):
+        await message.answer("Настройте канал в личном чате с ботом: /notifychannel")
+        return
+    await state.clear()
+    await show_destinations(message, pool, message.from_user.id)
+
+
+@router.callback_query(BmCb.filter(F.action == "notify_destinations"))
+async def cb_notify_destinations(callback: CallbackQuery, pool, state: FSMContext):
+    await safe_answer(callback)
+    if not _private(callback.message):
+        return
+    await state.clear()
+    await show_destinations(callback.message, pool, callback.from_user.id)
+
+
+async def _scope_keyboard(pool, owner_id: int, page: int = 0):
+    rows = await pool.fetch(
+        "SELECT bot_id, username, first_name FROM managed_bots WHERE added_by=$1 AND is_active "
+        "AND deleted_at IS NULL ORDER BY bot_id LIMIT $2 OFFSET $3", owner_id, _PAGE + 1, page * _PAGE)
+    kb = InlineKeyboardBuilder()
+    kb.button(text="Все мои ресурсы, включая новые", callback_data="nroute:all")
+    for row in rows[:_PAGE]:
+        title = ("@" + row["username"]) if row.get("username") else (row.get("first_name") or str(row["bot_id"]))
+        kb.button(text=str(title)[:64], callback_data=f"nroute:pick:{int(row['bot_id'])}")
+    if page:
+        kb.button(text="◀️ Назад", callback_data=f"nroute:page:{page - 1}")
+    if len(rows) > _PAGE:
+        kb.button(text="Далее ▶️", callback_data=f"nroute:page:{page + 1}")
+    kb.button(text="✖️ Отмена", callback_data="nroute:cancel")
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+@router.callback_query(F.data.startswith("nroute:"))
+async def cb_notify_setup(callback: CallbackQuery, pool, state: FSMContext):
+    await safe_answer(callback)
+    if not _private(callback.message):
+        return
+    uid = callback.from_user.id
+    parts = (callback.data or "").split(":")
+    action = parts[1] if len(parts) > 1 else ""
+    if action == "cancel":
+        await state.clear()
+        await show_destinations(callback.message, pool, uid)
+        return
+    if action == "add":
+        await state.clear()
+        await state.set_state(NotifyChannelSetup.channel)
+        await callback.message.answer(
+            "Добавьте этого бота администратором канала-приёмника с правом публикации. "
+            "Затем перешлите сюда сообщение канала или отправьте его @имя / ID -100…\n"
+            "Вы тоже должны быть администратором этого канала.", reply_markup=_cancel_keyboard())
+        return
+    try:
+        if action == "test":
+            route_id = int(parts[2])
+            items = await routes.list_routes(pool, uid)
+            row = next((r for r in items if int(r["id"]) == route_id), None)
+            if not row:
+                raise ValueError("Канал уведомлений не найден")
+            chat_id, _ = await verify_destination(callback.bot, int(row["chat_id"]), uid)
+            await asyncio.wait_for(callback.bot.send_message(chat_id, "🔔 Проверка канала уведомлений Infragram. Канал доступен."), timeout=15)
+            await callback.message.answer("✅ Проверочное сообщение отправлено в выбранный канал.")
+            return
+        if await state.get_state() != NotifyChannelSetup.scope.state:
+            raise ValueError("Настройка устарела. Откройте /notifychannel заново.")
+        if action == "page":
+            page = int(parts[2])
+            if not 0 <= page <= 1000:
+                raise ValueError("Неверная страница")
+            await callback.message.answer("Выберите ресурсы:", reply_markup=await _scope_keyboard(pool, uid, page))
+            return
+        if action not in ("all", "pick"):
+            raise ValueError("Неизвестное действие")
+        data = await state.get_data()
+        chat_id, title = await verify_destination(callback.bot, int(data["notify_chat_id"]), uid)
+        bot_ids = None
+        resource_label = "Все ваши ресурсы, включая новые"
+        if action == "pick":
+            bot_id = int(parts[2])
+            owned = await pool.fetchrow(
+                "SELECT bot_id, username, first_name FROM managed_bots "
+                "WHERE bot_id=$1 AND added_by=$2 AND is_active AND deleted_at IS NULL", bot_id, uid)
+            if not owned:
+                raise ValueError("Бот не найден или не принадлежит вам")
+            bot_ids = [bot_id]
+            resource_label = ("@" + owned["username"]) if owned.get("username") else str(owned.get("first_name") or bot_id)
+        route, error = routes.normalize({"name": title, "chat_id": chat_id, "bot_ids": bot_ids,
+                                         "events": list(routes.EVENTS), "mute_dm": False, "enabled": True})
+        if error:
+            raise ValueError(error)
+        route_id = await _save_once(pool, uid, route, title)
+        if not route_id:
+            raise RuntimeError("save rejected")
+        await state.clear()
+        await callback.message.answer(
+            f"✅ Канал уведомлений сохранён: <b>{html.escape(title)}</b>\n"
+            f"Ресурсы: {html.escape(resource_label)}\n"
+            "Личные уведомления не отключены. Настроить ещё: /notifychannel", parse_mode="HTML")
+    except (ValueError, KeyError, IndexError) as exc:
+        await callback.message.answer(str(exc) if isinstance(exc, ValueError) else "Настройка устарела. Повторите /notifychannel.")
+    except Exception:
+        log.exception("notify_channel_setup: action failed owner=%s action=%s", uid, action)
+        await callback.message.answer("Не удалось проверить права или сохранить настройку. Проверьте права бота и повторите /notifychannel.")
+
+
+@router.message(NotifyChannelSetup.channel)
+async def msg_notify_destination(message: Message, pool, state: FSMContext):
+    if not _private(message):
+        return
+    try:
+        chat_id, title = await verify_destination(message.bot, channel_reference(message), message.from_user.id)
+        keyboard = await _scope_keyboard(pool, message.from_user.id)
+        await state.update_data(notify_chat_id=chat_id)
+        await state.set_state(NotifyChannelSetup.scope)
+        await message.answer(f"Канал: {html.escape(title)}\nВыберите, о каких ресурсах получать события:",
+                             parse_mode="HTML", reply_markup=keyboard)
+    except ValueError as exc:
+        await message.answer(str(exc), reply_markup=_cancel_keyboard())
+    except Exception:
+        log.exception("notify_channel_setup: destination check failed owner=%s", message.from_user.id)
+        await message.answer("Не удалось проверить канал. Добавьте бота администратором и повторите ввод.", reply_markup=_cancel_keyboard())
