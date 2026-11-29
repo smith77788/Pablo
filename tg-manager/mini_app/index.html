@@ -18530,6 +18530,7 @@ async function loadProxies() {
         <div class="li-right">
           <span class="icon-btn sm" role="button" tabindex="0" title="Резервный прокси" aria-label="Пометить прокси резервным" onclick="toggleProxyBackup(${p.id})">${backupIco}</span>
           <span class="icon-btn sm" role="button" tabindex="0" aria-label="Проверить прокси" onclick="checkProxy(${p.id},this)">🔄</span>
+          <span class="icon-btn sm" role="button" tabindex="0" title="История проверок" aria-label="История проверок прокси" onclick="pxHistory(${Number(p.id)}, '${escJs(p.label||host||('Прокси #'+p.id))}')">🕘</span>
           <span class="icon-btn sm danger" role="button" tabindex="0" aria-label="Удалить прокси" onclick="deleteProxy(${p.id},${Number(p.acc_count||0)}, this)">🗑</span>
         </div>
       </div>`;
@@ -39365,6 +39366,10 @@ function renderAudSegChart(segments) {
 <!-- История позиций слова и ручная запись замера:
      screens/ranking_history.js — ranking/history/{id} + ranking/record. -->
 <script src="screens/ranking_history.js"></script>
+<!-- screens/proxy_history.js — proxy/{id}/history: когда прокси падал и
+     насколько медленный. Журнал проверок копился 30 дней, а дверь к нему
+     у владельца отсутствовала. -->
+<script src="screens/proxy_history.js"></script>
 <script src="screens/ux_kit.js"></script>
 <script src="screens/tab_badges.js"></script>
 <script src="screens/find_all.js"></script>
