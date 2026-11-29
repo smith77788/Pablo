@@ -10,7 +10,8 @@
 'use strict';
 
 const ADI_SORTS = {
-  channels: [['quality','По качеству'],['subscribers','По подписчикам'],['reach','По охвату'],
+  channels: [['quality','По качеству'],['roi','💡 Выгоднее на рубль'],
+             ['subscribers','По подписчикам'],['reach','По охвату'],
              ['engagement','По вовлечённости'],['ads','По частоте рекламы'],['price','Сначала дешёвые'],
              ['recent','Недавно обновлённые']],
   advertisers: [['placements','По числу размещений'],['channels','По числу каналов'],
@@ -70,6 +71,9 @@ function adIntelSearch() {
 
 function adIntelSetFilter(key, val) {
   _adi[key] = (key === 'clean' || key === 'erid') ? !_adi[key] : val;
+  // Бюджет сузил список — сортировка «выгоднее на рубль» и есть ответ на
+  // вопрос, ради которого бюджет вводят.
+  if (key === 'budget' && Number(val) > 0 && _adi.sort === 'quality') _adi.sort = 'roi';
   adIntelReload();
 }
 
@@ -101,6 +105,7 @@ async function adIntelLoad(append) {
   if (tab === 'channels') {
     if (_adi.niche) p.set('niche', _adi.niche);
     if (_adi.clean) p.set('clean', '1');
+    if (Number(_adi.budget) > 0) p.set('budget', Number(_adi.budget));
     url = '/api/miniapp/ad_intel/channels?' + p;
   } else if (tab === 'advertisers') {
     if (_adi.kind) p.set('kind', _adi.kind);
@@ -150,11 +155,32 @@ function adiChip(label, on, fn) {
   return `<span class="chip${on ? ' on' : ''}" role="button" tabindex="0" onclick="${fn}">${esc(label)}</span>`;
 }
 
+// Бюджет закупки. Экран умел сортировать по качеству и по цене ПО
+// ОТДЕЛЬНОСТИ, то есть наверху оказывались и «дорогой хороший», и «дешёвый
+// никакой», а вопрос «куда вложить сто тысяч» приходилось считать в голове:
+// рекомендации с ROI и фильтром по бюджету были только в боте
+// (`ad_intelligence.get_recommendations`). Теперь то же на экране — сортировка
+// «выгоднее на рубль» и потолок цены.
+const ADI_BUDGETS = [[0, 'Любой бюджет'], [5000, 'до 5 000 ₽'],
+                     [20000, 'до 20 000 ₽'], [100000, 'до 100 000 ₽']];
+async function adIntelBudgetAsk() {
+  const v = await askPrompt('Бюджет на одно размещение, ₽', {type: 'number'});
+  if (v === null) return;
+  const n = Math.max(0, Math.min(2000000000, parseInt(String(v).replace(/[^0-9]/g, ''), 10) || 0));
+  adIntelSetFilter('budget', n);
+}
 function adIntelFiltersChannels(niches) {
   const chips = [adiChip('Все ниши', !_adi.niche, "adIntelSetFilter('niche','')")]
     .concat(niches.map(n => adiChip(`${n.niche} · ${n.count}`, _adi.niche === n.niche,
       `adIntelSetFilter('niche','${escJs(n.niche)}')`)));
   chips.push(adiChip('✅ Без признаков накрутки', _adi.clean, "adIntelSetFilter('clean')"));
+  const b = Number(_adi.budget) || 0;
+  ADI_BUDGETS.forEach(([v, l]) =>
+    chips.push(adiChip(l, b === v, `adIntelSetFilter('budget',${v})`)));
+  // Свой потолок — если он уже задан и не совпал с готовыми, показываем его.
+  if (b > 0 && !ADI_BUDGETS.some(([v]) => v === b))
+    chips.push(adiChip('до ' + num(b) + ' ₽', true, "adIntelBudgetAsk()"));
+  chips.push(adiChip('✏️ Свой бюджет', false, "adIntelBudgetAsk()"));
   txt('adIntelFilters', chips.join(''));
 }
 function adIntelFiltersAdv() {

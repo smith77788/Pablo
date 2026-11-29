@@ -7797,6 +7797,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             data = await _ai.list_channels(
                 pool, uid, q=qy.get("q", ""), niche=qy.get("niche", "")[:64],
                 sort=qy.get("sort", "quality"), only_clean=qy.get("clean") == "1",
+                budget_rub=_q_int(request, "budget", 0),
                 limit=_q_int(request, "limit", 50), offset=_q_int(request, "offset", 0))
         except Exception:
             log.exception("ad_intel_channels uid=%d", uid)
