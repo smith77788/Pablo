@@ -174,7 +174,11 @@ function openChAutopost(ids) {
     <div class="modal-title">🔁 Автопостинг</div>
     <div style="font-size:12px;color:var(--hint);margin-bottom:10px">Пост будет публиковаться в ${esc(_cmWhat(ids))} по расписанию. Spintax {A|B} даёт каждому каналу и каждому кругу свой вариант текста.</div>
     <textarea id="capText" rows="5" oninput="_capOnInput()" placeholder="Текст поста… Spintax: {Привет|Здравствуйте}!" style="width:100%;box-sizing:border-box;padding:10px;border-radius:var(--radius);background:var(--bg3);color:var(--text);border:1px solid var(--border-input);font-size:14px;resize:vertical"></textarea>
-    <div id="capLen" style="font-size:12px;color:var(--hint);text-align:right;margin-top:2px"></div>
+    <div style="font-size:12px;margin-top:2px;display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <a href="#" onclick="_capSpinPreview();return false" style="color:var(--accent)">🎲 Показать вариант</a>
+      <span id="capLen" style="color:var(--hint)"></span>
+    </div>
+    <div id="capSpinPreview" style="display:none;font-size:13px;line-height:1.4;background:var(--bg3);border-radius:var(--radius);padding:8px 10px;margin-top:6px;white-space:pre-wrap;word-break:break-word"></div>
     <div class="field">
       <label style="font-size:13px;color:var(--hint)">Как часто</label>
       <select id="capEvery" class="sel">
@@ -218,6 +222,22 @@ function openChAutopost(ids) {
   if (ta && !ta.value) ta.value = loadDraft('ch_autopost');
   _capOnInput();
   loadChAutoposts(ids.length === 1 ? ids[0] : null, 'capActive');
+}
+
+// Локальный предпросмотр Spintax: тот же {A|B}, что движок разворачивает на
+// отправке. У постов в каналы нет персонализации {name}, поэтому раскрываем
+// только скобки вариантов — показываем один случайный вариант.
+function _capSpinPreview() {
+  const raw = (document.getElementById('capText') || {}).value || '';
+  const el = document.getElementById('capSpinPreview');
+  if (!el) return;
+  if (!raw.trim()) { el.style.display = 'none'; return; }
+  let t = raw, guard = 0;
+  while (t.indexOf('{') >= 0 && t.indexOf('}') >= 0 && guard++ < 50) {
+    t = t.replace(/\{([^{}]+)\}/g, function (m, g) { const p = g.split('|'); return p[Math.floor(Math.random() * p.length)]; });
+  }
+  el.textContent = '🎲 ' + t;
+  el.style.display = 'block';
 }
 
 const _CAP_MAX = 4096;
