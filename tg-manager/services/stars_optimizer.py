@@ -165,7 +165,7 @@ async def evaluate_experiment(pool: asyncpg.Pool, experiment_id: int) -> dict:
         "SELECT * FROM stars_experiments WHERE id = $1", experiment_id
     )
     if not row:
-        return {"error": "not found"}
+        return {"error": "Опыт не найден"}
 
     imp_a = row["impressions_a"]
     imp_b = row["impressions_b"]

@@ -187,9 +187,19 @@ def test_resend_undelivered_skips_blocked():
 
 
 def test_broadcast_executor_skips_blocked():
-    from services import op_worker
+    """Отбор адресатов уехал в общую дверь — проверяем её и вызов из исполнителя.
 
-    src = inspect.getsource(op_worker._exec_run_broadcast)
+    29.11.2026 запрос переехал из `op_worker._exec_run_broadcast` в
+    `broadcaster.broadcast_audience_ids` (её же зовёт A/B-рассылка). Тест,
+    читавший тело исполнителя, упал на `substring not found`, то есть сломался
+    на улучшении, а не нашёл дефект.
+    """
+    from services import broadcaster, op_worker
+
+    exec_src = inspect.getsource(op_worker._exec_run_broadcast)
+    assert "broadcast_audience_ids(" in exec_src, (
+        "исполнитель рассылки больше не зовёт общую дверь отбора адресатов")
+    src = inspect.getsource(broadcaster.broadcast_audience_ids)
     _sel = src[src.index("FROM bot_users"):]
     assert "is_blocked" in _sel, (
         "исполнитель рассылки берёт заблокировавших:\n" + _sel[:400])

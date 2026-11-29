@@ -109,7 +109,11 @@ def setup_routes(app: web.Application, pool) -> None:
             if not result.get('ok'):
                 return _err(result.get('error') or 'Не удалось записать', 400)
             return _json_resp(result)
-        except Exception:
+        except Exception as exc:
+            # Пустое тело POST'а — ошибка запроса, а не поломка сервера.
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
             log.exception("ranking_record uid=%s", uid)
             return _err("Не удалось записать позицию", 500)
 

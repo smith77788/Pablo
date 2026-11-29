@@ -21,7 +21,8 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты сетей и экосистем на приложении мини-аппа."""
     from services.mini_app_api import (
         _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
-        _page_meta, _safe_count, _safe_fetch, _safe_fetchrow, log,
+        _page_meta, _safe_count, _safe_fetch, _safe_fetchrow, bad_body_response,
+        log,
     )
     from services.security import tg_id, validate_integer, validate_string
 
@@ -756,7 +757,13 @@ def setup_routes(app: web.Application, pool) -> None:
                                            data.get('template_type', 'channel_group'),
                                            data.get('nodes'), data.get('edges'))
             return _json_resp(result)
-        except Exception:
+        except Exception as exc:
+            # Пустое или битое тело — ошибка запроса, а не поломка сервера:
+            # совет «повторите» на мусоре неверен, а трассировка в журнале
+            # прячет настоящие пятисотки.
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
             log.exception("network_template_create")
             return _err(_INTERNAL_ERROR, 500)
 
@@ -792,7 +799,13 @@ def setup_routes(app: web.Application, pool) -> None:
             result = await create_instance(pool, uid, data.get('template_id', 0),
                                            data.get('name', ''))
             return _json_resp(result)
-        except Exception:
+        except Exception as exc:
+            # Пустое или битое тело — ошибка запроса, а не поломка сервера:
+            # совет «повторите» на мусоре неверен, а трассировка в журнале
+            # прячет настоящие пятисотки.
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
             log.exception("network_instance_create")
             return _err(_INTERNAL_ERROR, 500)
 

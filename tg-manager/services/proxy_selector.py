@@ -646,10 +646,14 @@ async def probe_proxy(proxy_url: str, timeout: float = 10.0) -> dict:
     не блокирует event loop — в отличие от account_manager.test_proxy (блокирующий
     сокет). Возвращает {ok, latency_ms?, error?}.
     """
+    # Причины отказа доезжают до экрана владельца (`mini_app_proxies`:
+    # `_owner_ru(res.get("error"))`). Общая дверь не пропускает английский, но
+    # взамен ставит «Операция не выполнена — подробности в журнале»: владелец
+    # видел не причину, а заглушку, и чинить ему было нечего.
     if not proxy_url or not isinstance(proxy_url, str):
-        return {"ok": False, "error": "empty"}
+        return {"ok": False, "error": "Адрес прокси не указан"}
     if len(proxy_url) > 2048:
-        return {"ok": False, "error": "proxy URL too long"}
+        return {"ok": False, "error": "Адрес прокси слишком длинный"}
     try:
         import time as _t
         import aiohttp
