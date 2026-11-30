@@ -995,6 +995,7 @@ POST /api/miniapp/ecosystem
 POST /api/miniapp/ecosystem/{eco_id}/auto_discover
 POST /api/miniapp/ecosystem/{eco_id}/member/drop
 POST /api/miniapp/editorial/review
+POST /api/miniapp/entity_analysis
 POST /api/miniapp/error_report
 POST /api/miniapp/experiment
 POST /api/miniapp/experiment/{exp_id}/status

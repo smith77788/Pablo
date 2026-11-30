@@ -392,6 +392,18 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             log.debug("operation_status: быстрые действия недоступны op=%s", op_id)
             d["quick_actions"] = []
+        # Отчёт операции, если она его собрала (полный разбор объекта — шесть
+        # страниц). Экран печатает текст как ДАННЫЕ: страницы приходят уже
+        # плоским текстом, теги Telegram снял исполнитель.
+        _pages = _res.get("pages") if isinstance(_res, dict) else None
+        if isinstance(_pages, list) and _pages:
+            d["report"] = {
+                "pages": [{"title": str(_pg.get("title") or "")[:80],
+                           "text": str(_pg.get("text") or "")[:4000]}
+                          for _pg in _pages[:12] if isinstance(_pg, dict)],
+                "export": str(_res.get("export") or "")[:8000],
+                "partial": bool(_res.get("partial")),
+            }
         # С КАКИМИ настройками запускали: текст, цели, аккаунты, пауза.
         # Карточка этого не показывала вовсе — params до экрана не доходили, и
         # на вопрос «что я тогда запустил?» ответа не было.

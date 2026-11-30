@@ -6944,6 +6944,42 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             log.exception("reg_check_submit uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
 
+    async def entity_analysis_submit(request: web.Request) -> web.Response:
+        """Поставить полный разбор объекта (шесть страниц отчёта).
+
+        РАЗРЫВ. Весь `services/entity_analyzer.py` (обзор, статистика,
+        контент, сеть, SEO, администраторы) имел единственную дверь — БОТА. В
+        мини-аппе из модуля была доступна одна дата регистрации
+        (`/api/miniapp/reg_check`), то есть владелец с телефона пяти страниц
+        разбора не видел вовсе.
+
+        Разбор идёт ОПЕРАЦИЕЙ, а не внутри запроса: ему нужен свободный
+        доверенный аккаунт, и один объект занимает до минуты. Ответ в HTTP
+        держал бы соединение и всё равно падал бы по таймауту у занятого
+        флота.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception as exc:
+            return bad_body_response(request, exc) or _err(_BAD_BODY, 400)
+        target = validate_string(body.get("target"), max_len=120)
+        if not target:
+            return _err("Укажите канал, группу или пользователя", 400)
+        try:
+            label = f"Полный разбор: {target}"
+            op_id = await _obus.submit(
+                pool, uid, "entity_analysis", {"target": target},
+                total_items=1, label=label)
+            return _json_resp({"ok": True, "op_id": op_id, "label": label})
+        except PermissionError as exc:
+            return _err(str(exc) or "Требуется подписка", 403)
+        except Exception:
+            log.exception("entity_analysis_submit uid=%d", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
     # ── DM Campaigns ───────────────────────────────────────────────────────────
 
     async def dm_campaigns_list(request: web.Request) -> web.Response:
@@ -11097,6 +11133,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # Reg Checker
     app.router.add_get("/api/miniapp/reg_check/history", reg_check_history)
     app.router.add_post("/api/miniapp/reg_check", reg_check_submit)
+    app.router.add_post("/api/miniapp/entity_analysis", entity_analysis_submit)
     # Asset Templates
     app.router.add_get("/api/miniapp/asset_templates", asset_templates_list)
     # Infra Health Center

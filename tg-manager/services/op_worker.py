@@ -6074,6 +6074,7 @@ def _build_dispatch() -> dict:
         "delete_private_dialogs": _exec_delete_private_dialogs,
         "delete_contacts": _exec_delete_contacts,
         "reg_check": _exec_reg_check,
+        "entity_analysis": _exec_entity_analysis,
         "phone_check": _exec_phone_check,
         "osint_search": _exec_osint_search,
         # bulk_set_profile — единственная реализация; profile_setter её псевдоним.
@@ -26198,6 +26199,112 @@ async def _exec_reg_check(
     except Exception as exc:
         log.exception("_exec_reg_check op=%d target=%s", op_id, target)
         return {"status": "failed", "summary": f"⚠️ Ошибка проверки: {exc}"}
+
+
+async def _exec_entity_analysis(
+    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
+) -> dict:
+    """Полный разбор объекта Telegram: шесть страниц отчёта для мини-аппа.
+
+    РАЗРЫВ, который это закрывает. `services/entity_analyzer.py` — полтора
+    тысячи строк разбора канала и пользователя (обзор, статистика, контент,
+    сеть, SEO, администраторы), и единственной дверью к нему был БОТ
+    (`bot/handlers/reg_checker.py`). В мини-аппе из всего модуля была доступна
+    одна дата регистрации (`reg_check`), то есть владелец, работающий с
+    телефона в мини-аппе, остальных пяти страниц не видел вовсе.
+
+    params: {target: "@username, ссылка или числовой id"}
+
+    Почему текст страниц приводится к ПЛОСКОМУ виду. Форматтеры писались для
+    Telegram и отдают его HTML (`<b>`, `<code>`, `<a href>`), а внутри —
+    название канала и имена администраторов, то есть текст из Telegram. Такой
+    текст — ДАННЫЕ, и вставлять его в разметку мини-аппа как HTML нельзя;
+    экран печатает его через `esc()`. Поэтому теги снимаются здесь, на
+    сервере, одним помощником, а не каждым экраном по-своему.
+    """
+    from services import entity_analyzer as _ea
+
+    target_raw = str(params.get("target") or "").strip()
+    if not target_raw:
+        return {"status": "failed", "summary": "⚠️ Не указан объект для разбора"}
+    # Числовой id приходит с экрана строкой, а разбор различает их: по строке
+    # он ищет @имя, по числу — считает дату по интерполяции id.
+    target: object = target_raw
+    cleaned = target_raw.lstrip("-")
+    if cleaned.isdigit():
+        try:
+            target = int(target_raw)
+        except (TypeError, ValueError):
+            target = target_raw
+
+    try:
+        data = await _ea.analyze_telegram_object(pool, owner_id, target)
+    except Exception as exc:
+        log.exception("_exec_entity_analysis op=%d target=%s", op_id, target_raw)
+        return {"status": "failed",
+                "summary": f"⚠️ Не удалось разобрать объект: {exc}"}
+
+    if not isinstance(data, dict) or not data.get("entity_id"):
+        # Разбор без свободного доверенного аккаунта отдаёт `_partial` без id:
+        # честно говорим, чего не хватает, вместо пустого отчёта.
+        return {"status": "failed", "summary": (
+            "⚠️ Разбор не удался: нужен свободный доверенный аккаунт, а объект "
+            "должен быть публичным. Проверьте флот и адрес объекта.")}
+
+    pages = []
+    for idx, title in sorted(_ea.PAGE_TITLES.items()):
+        fmt = _ea.PAGE_FORMATTERS.get(idx)
+        if not fmt:
+            continue
+        try:
+            text = _plain_text(fmt(data))
+        except Exception:
+            # Одна страница не обязана ронять отчёт: остальные пять владелец
+            # прочитает, а про эту скажем прямо.
+            log_exc_swallow(log, f"страница отчёта {idx} не собралась")
+            text = "Эта часть отчёта не собралась."
+        pages.append({"title": title, "text": text[:4000]})
+
+    try:
+        export = _plain_text(_ea.format_export(data))[:8000]
+    except Exception:
+        log_exc_swallow(log, "выгрузка отчёта не собралась")
+        export = ""
+
+    # Название — тоже текст из Telegram, и оно уезжает в `summary`, который
+    # карточка операции печатает своим помощником разметки. Поэтому теги
+    # снимаются и здесь, а не только со страниц.
+    name = _plain_text(data.get("title") or data.get("name") or target_raw)[:120]
+    etype = data.get("entity_type") or "объект"
+    partial = bool(data.get("_partial"))
+    head = "📋 Разбор" + (" (частичный)" if partial else "")
+    return {
+        "status": "done",
+        "entity_id": data.get("entity_id"),
+        "entity_type": etype,
+        "name": name,
+        "partial": partial,
+        "pages": pages,
+        "export": export,
+        "summary": f"{head}: {name} ({etype}) — {len(pages)} страниц отчёта",
+    }
+
+
+def _plain_text(text: str) -> str:
+    """Telegram-HTML → плоский текст: экран печатает его как данные.
+
+    Порядок важен: сначала снимаем теги, потом разворачиваем сущности. В
+    обратном порядке `&lt;b&gt;` превратилось бы в `<b>` и было бы снято как
+    настоящий тег, то есть текст, который Telegram показывал бы буквально,
+    молча исчез бы из отчёта.
+    """
+    import re as _re
+
+    out = _re.sub(r"<[^>]+>", "", str(text or ""))
+    for ent, ch in (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'),
+                    ("&#39;", "'"), ("&amp;", "&")):
+        out = out.replace(ent, ch)
+    return out.strip()
 
 
 async def _exec_ad_intel_scan(
