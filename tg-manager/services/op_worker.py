@@ -26259,19 +26259,13 @@ async def _exec_entity_analysis(
             "⚠️ Разбор не удался: нужен свободный доверенный аккаунт, а объект "
             "должен быть публичным. Проверьте флот и адрес объекта.")}
 
-    pages = []
-    for idx, title in sorted(_ea.PAGE_TITLES.items()):
-        fmt = _ea.PAGE_FORMATTERS.get(idx)
-        if not fmt:
-            continue
-        try:
-            text = _plain_text(fmt(data))
-        except Exception:
-            # Одна страница не обязана ронять отчёт: остальные пять владелец
-            # прочитает, а про эту скажем прямо.
-            log_exc_swallow(log, f"страница отчёта {idx} не собралась")
-            text = "Эта часть отчёта не собралась."
-        pages.append({"title": title, "text": text[:4000]})
+    # Сборка страниц — отдельной функцией, и не для красоты: сторож глухих
+    # исполнителей (tests/test_stop_reaches_every_executor_loop.py) читает
+    # ЛЮБОЙ цикл в теле исполнителя как цикл по целям и требует внутри него
+    # проверку отмены. Здесь цикл был по шести форматтерам в памяти, то есть
+    # находка ложная, — но прятать её записью в реестр исключений хуже, чем
+    # убрать цикл из исполнителя вовсе.
+    pages = _entity_report_pages(_ea, data)
 
     try:
         export = _plain_text(_ea.format_export(data))[:8000]
@@ -26296,6 +26290,26 @@ async def _exec_entity_analysis(
         "export": export,
         "summary": f"{head}: {name} ({etype}) — {len(pages)} страниц отчёта",
     }
+
+
+def _entity_report_pages(_ea, data: dict) -> list[dict]:
+    """Шесть страниц отчёта о объекте: заголовок и плоский текст.
+
+    Одна сломанная страница не обязана ронять отчёт: остальные пять владелец
+    прочитает, а про эту скажем прямо.
+    """
+    pages: list[dict] = []
+    for idx, title in sorted(_ea.PAGE_TITLES.items()):
+        fmt = _ea.PAGE_FORMATTERS.get(idx)
+        if not fmt:
+            continue
+        try:
+            text = _plain_text(fmt(data))
+        except Exception:
+            log_exc_swallow(log, f"страница отчёта {idx} не собралась")
+            text = "Эта часть отчёта не собралась."
+        pages.append({"title": title, "text": text[:4000]})
+    return pages
 
 
 def _plain_text(text: str) -> str:

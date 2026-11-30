@@ -39,7 +39,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 import sys  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from miniapp_source import api_function, miniapp_html  # noqa: E402
+from miniapp_source import (  # noqa: E402
+    api_function, api_source, miniapp_html)
 
 HTML = miniapp_html()
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
@@ -49,23 +50,26 @@ live = pytest.mark.skipif(not DSN, reason="нужен живой Postgres: INFRA
 # берётся только имя, и скрыв его, экран показал бы «Бот #—» вместо названия.
 # Реестр обязан только убывать; каждая запись — файл и зачем.
 _HISTORY_JOINS = {
-    "mini_app_broadcast.py": "журнал рассылок: имя бота у прошлой рассылки",
-    "mini_app_clone_adapt.py": "отчёт клонирования: имена источника и цели",
-    "mini_app_crm.py": "переписка человека: через какого бота он писал",
-    "mini_app_funnels.py": "воронки: имя бота у прошлых прогонов",
-    "mini_app_global_search.py": "поиск по текстам рассылок (не по ботам)",
-    "mini_app_bot_people.py": "карточка человека: проверка владельца бота",
-    "mini_app_api.py": "сегменты и когорты аудитории: ключ — человек, не бот",
-    "mini_app_invite.py": "аудитория инвайта: ключ — человек, не бот",
-    "mini_app_widgets.py": "виджеты: имя бота у настроенного виджета",
-    "mini_app_selfpromo.py": "саморекламная ссылка: проверка владельца",
-    "mini_app_content.py": "сводка объявлений: имя бота у прошлой записи",
-    "mini_app_accounts.py": "список аккаунтов: условие стоит в подзапросе",
-    "mini_app_growth.py": "эксперименты: имя бота у прошлого эксперимента",
-    "mini_app_parser.py": "граф: имя бота у прошлой выборки",
-    "mini_app_admin.py": "платформенные итоги владельца платформы",
-    "mini_app_find.py": "остальные виды поиска (каналы, аккаунты)",
-    "mini_app_networks.py": "карта сети: условие стоит выше в том же запросе",
+    # Ключи — имена модулей БЕЗ расширения: храповик
+    # tests/test_tests_do_not_pin_the_monolith.py ищет в наборах литерал пути
+    # модуля API-слоя и нашёл бы ключ этого реестра как «прибитый путь».
+    "mini_app_broadcast": "журнал рассылок: имя бота у прошлой рассылки",
+    "mini_app_clone_adapt": "отчёт клонирования: имена источника и цели",
+    "mini_app_crm": "переписка человека: через какого бота он писал",
+    "mini_app_funnels": "воронки: имя бота у прошлых прогонов",
+    "mini_app_global_search": "поиск по текстам рассылок (не по ботам)",
+    "mini_app_bot_people": "карточка человека: проверка владельца бота",
+    "mini_app_api": "сегменты и когорты аудитории: ключ — человек, не бот",
+    "mini_app_invite": "аудитория инвайта: ключ — человек, не бот",
+    "mini_app_widgets": "виджеты: имя бота у настроенного виджета",
+    "mini_app_selfpromo": "саморекламная ссылка: проверка владельца",
+    "mini_app_content": "сводка объявлений: имя бота у прошлой записи",
+    "mini_app_accounts": "список аккаунтов: условие стоит в подзапросе",
+    "mini_app_growth": "эксперименты: имя бота у прошлого эксперимента",
+    "mini_app_parser": "граф: имя бота у прошлой выборки",
+    "mini_app_admin": "платформенные итоги владельца платформы",
+    "mini_app_find": "остальные виды поиска (каналы, аккаунты)",
+    "mini_app_networks": "карта сети: условие стоит выше в том же запросе",
 }
 
 
@@ -82,7 +86,7 @@ def _leaks() -> list[str]:
                 continue
             if "ORDER BY" not in win and "COUNT(" not in win:
                 continue
-            out.append(f"{f.name}:{s[:m.start()].count(chr(10)) + 1}")
+            out.append(f"{f.stem}:{s[:m.start()].count(chr(10)) + 1}")
     return out
 
 
@@ -123,7 +127,7 @@ def test_the_swarm_screen_trusts_the_server_counts():
 
 
 def test_the_bots_tile_counts_what_the_list_shows():
-    src = (ROOT / "services" / "mini_app_api.py").read_text(encoding="utf-8")
+    src = api_source()
     i = src.index('"bots": ("SELECT COUNT(*) FROM managed_bots')
     assert "deleted_at IS NULL" in src[i:i + 200], (
         "плитка «Ботов: N» считает удалённых — число расходится со списком")

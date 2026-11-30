@@ -33,7 +33,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import sys  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from miniapp_source import api_function, miniapp_html  # noqa: E402
+from miniapp_source import (  # noqa: E402
+    api_function, api_source, miniapp_html)
 
 HTML = miniapp_html()
 WORKER = open(os.path.join(ROOT, "services", "op_worker.py"),
@@ -60,9 +61,10 @@ def test_the_type_is_known_to_the_bus_and_the_dispatcher():
 
 
 def test_the_route_submits_an_operation_and_not_a_long_request():
-    assert '"/api/miniapp/entity_analysis", entity_analysis_submit' in \
-        open(os.path.join(ROOT, "services", "mini_app_api.py"),
-             encoding="utf-8").read()
+    # Источник API-слоя — общей дверью: прибитый путь монолита ослепнет при
+    # первом же выносе ручки в свой модуль (храповик
+    # tests/test_tests_do_not_pin_the_monolith.py).
+    assert '"/api/miniapp/entity_analysis", entity_analysis_submit' in api_source()
     assert '_obus.submit(' in SUBMIT, (
         "разбор идёт внутри запроса: занятый флот держал бы соединение до "
         "таймаута")

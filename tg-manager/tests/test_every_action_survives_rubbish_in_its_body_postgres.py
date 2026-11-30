@@ -85,6 +85,21 @@ def _sample(path: str) -> dict:
     return {k: SAMPLE.get(k, "1") for k in re.findall(r"\{(\w+)[:}]", path)}
 
 
+class _Stream:
+    """Тело как поток: ровно то, что берут из `request.content`."""
+
+    def __init__(self, raw: bytes):
+        self._raw = raw
+
+    async def iter_chunked(self, size: int):
+        for i in range(0, len(self._raw), size):
+            yield self._raw[i:i + size]
+
+    async def read(self, n: int = -1) -> bytes:
+        raw, self._raw = self._raw, b""
+        return raw if n is None or n < 0 else raw[:n]
+
+
 class _Req:
     """Минимальный aiohttp-подобный запрос с телом."""
 
@@ -112,6 +127,11 @@ class _Req:
         self.can_read_body = True
         self.body_exists = True
         self.content_length = len(json.dumps(body))
+        # Часть ручек читает тело ПОТОКОМ (`request.content.iter_chunked`),
+        # чтобы отбить слишком большое тело до разбора: без этого поля стенд
+        # отдавал им AttributeError, то есть «внутреннюю ошибку» выдумывал он
+        # сам. Ручки такие: /uch/ai/run и /instagram/tools.
+        self.content = _Stream(json.dumps(body).encode())
 
     async def json(self):
         return self._body
