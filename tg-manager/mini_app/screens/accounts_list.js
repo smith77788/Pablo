@@ -99,6 +99,7 @@ async function loadAccounts() {
   loadAccOwnerSessions();
   fleetToolsInit('accounts');
   loadAccTags();
+  loadFleetPulse();
   // Экран открывается последними данными, а не спиннером: ответ по сотне
   // аккаунтов со статистикой идёт секунды, и всё это время список был пуст.
   // Кэш называет себя полоской «показаны последние данные» (ux_kit.uxStale).
@@ -693,4 +694,63 @@ function renderAccSurvival(d) {
   }
   if (v.text) lines.push('<div style="margin-top:4px;color:' + tone + '">' + esc(v.text) + '</div>');
   return lines.join('');
+}
+
+// ── Пульс парка ───────────────────────────────────────────────────────────
+// Отвечает на вопрос «из 52 аккаунтов работают 20, а почему непонятно».
+// Причины берём у сервера (fleet_pulse.account_states): он судит по тем же
+// полям, что дверь выбора аккаунтов, поэтому экран не скажет «готов» про
+// того, кого инвайт и рассылка не возьмут.
+let FP_ROWS = [], FP_TOTAL = 0, FP_SUM = null, FP_LIMITED = 0;
+
+async function loadFleetPulse(more) {
+  const box = document.getElementById('fpList');
+  if (!box) return;
+  if (!more) { FP_ROWS = []; FP_TOTAL = 0; FP_SUM = null; FP_LIMITED = 0; }
+  try {
+    const d = await api('/api/miniapp/fleet/pulse?limit=50&offset=' + FP_ROWS.length);
+    FP_ROWS = FP_ROWS.concat(listOf(d, 'items'));
+    FP_TOTAL = totalOf(d, FP_ROWS);
+    FP_SUM = d.summary || null;
+    FP_LIMITED = d.limited || 0;
+    _fpRender();
+  } catch (e) {
+    if (!more) box.innerHTML = errHtml(e, 'loadFleetPulse()');
+  }
+}
+
+function _fpColor(st) {
+  if (st === 'ready') return 'var(--green)';
+  if (st === 'dead' || st === 'blocked') return 'var(--red)';
+  return 'var(--orange)';
+}
+
+function _fpRender() {
+  const s = FP_SUM || {};
+  push('fpStats', UI.stats([
+    {ico: '✅', label: 'Возьмут операции', value: num(s.ready || 0),
+     sub: FP_LIMITED ? FP_LIMITED + ' из них не возьмёт инвайт' : null},
+    {ico: '⏳', label: 'На паузе', value: num((s.cooling || 0) + (s.quarantine || 0)),
+     sub: 'вернутся сами'},
+    {ico: '🔧', label: 'Нужна починка', value: num(s.blocked || 0),
+     sub: 'сессия или прокси'},
+    {ico: '⛔️', label: 'Выбыли', value: num(s.dead || 0)},
+  ]));
+  if (!FP_ROWS.length) {
+    push('fpList', empty('💓', 'Аккаунтов нет',
+                         'Добавьте аккаунт — и здесь будет видно, кого возьмут операции.'));
+    return;
+  }
+  const rows = FP_ROWS.map(a => {
+    const col = _fpColor(a.state);
+    const when = a.ready_in ? ' · через ' + esc(a.ready_in) : '';
+    return '<div class="card" style="padding:10px 12px;margin:0 0 6px">'
+      + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">'
+      + '<div style="font-weight:600">' + esc(a.name || ('Аккаунт ' + a.id)) + '</div>'
+      + '<div style="font-size:12px;color:' + col + '">' + esc(a.state_label || '') + '</div></div>'
+      + '<div style="font-size:12px;color:var(--hint);margin-top:3px">' + esc(a.reason || '') + when + '</div>'
+      + (a.hint ? '<div style="font-size:12px;color:var(--orange);margin-top:3px">⚠️ ' + esc(a.hint) + '</div>' : '')
+      + '</div>';
+  }).join('');
+  push('fpList', rows + moreBtn(FP_ROWS.length, FP_TOTAL, 'loadFleetPulse(true)'));
 }

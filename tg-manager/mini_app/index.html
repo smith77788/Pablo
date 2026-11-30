@@ -1865,6 +1865,13 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     </div>
     <!-- Выживаемость флота: доля потерь за 7 и 30 дней и что их вызывает. -->
     <div id="accSurvival" style="display:none;margin:4px 0 8px;padding:10px 12px;border-radius:var(--radius);background:var(--bg2);font-size:13px;line-height:1.45"></div>
+    <!-- Пульс парка: почему КОНКРЕТНЫЙ аккаунт не возьмут операции. Статуса
+         в таблице для этого мало: без сессии, с мёртвым прокси, на дневном
+         лимите или с низким доверием аккаунт выглядит активным, а инвайт и
+         рассылка его не берут. -->
+    <div class="sec-row" style="margin:10px 0 8px"><div class="sec" style="margin:0">💓 Пульс парка</div><span class="sec-btn" onclick="loadFleetPulse()">Обновить</span></div>
+    <div id="fpStats"></div>
+    <div id="fpList" class="sb-pass"><div class="muted" style="font-size:13px">Считаем, кого возьмут операции…</div></div>
     <!-- Быстрое удаление невоскрешаемых (появляется, когда есть мёртвые) -->
     <button id="purgeDeadBtn" onclick="purgeDeadAccounts()" style="display:none;width:100%;margin:2px 0 8px;padding:10px;border:none;border-radius:10px;background:rgba(248,113,113,.14);color:var(--red);font-size:13px;font-weight:600;cursor:pointer">🗑 Удалить мёртвые аккаунты (<span id="purgeDeadN">0</span>)</button>
     <!-- Массовые действия по аккаунтам -->
