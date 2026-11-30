@@ -764,6 +764,14 @@ OP_REGISTRY: dict[str, dict] = {
         "max_retries": 1,
         "icon": "✅",
     },
+    # Полный разбор объекта (шесть страниц отчёта). Только чтение публичных
+    # данных Telegram, ничего наружу не меняет — поэтому повтор безопасен.
+    "entity_analysis": {
+        "description": "Полный разбор канала или пользователя",
+        "min_plan": "starter",
+        "max_retries": 1,
+        "icon": "📋",
+    },
     "phone_check": {
         "description": "Проверка номеров телефонов",
         "min_plan": "starter",

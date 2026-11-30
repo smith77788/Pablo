@@ -7488,6 +7488,10 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:13px" onclick="openRegCheckModal()">Проверить</button></div>
   </div>
   <div class="sub-sb">
+    <!-- Полный разбор: шесть страниц отчёта (обзор, статистика, контент, сеть,
+         SEO, администраторы). Весь разбор жил только в боте, а здесь из него
+         была доступна одна дата регистрации. -->
+    <button class="btn btn-s" style="width:100%;margin-bottom:8px" onclick="openEntityAnalysisModal()">📋 Полный разбор объекта</button>
     <div class="lst" id="regCheckList"><div class="spin-wrap"><div class="spin"></div></div></div>
   </div>
 </div>
@@ -9111,6 +9115,18 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div class="field-note">Определяет примерную дату регистрации аккаунта или создания группы/канала</div>
     <div class="field-err" id="regCheckErr"></div>
     <button class="btn btn-p" data-main id="regCheckBtn" onclick="submitRegCheck()" style="width:100%">🔍 Проверить</button>
+  </div>
+</div>
+
+<!-- Entity analysis modal: полный разбор объекта операцией -->
+<div class="mbg" id="entAnMbg" onclick="if(event.target===this)closeEntityAnalysisModal()">
+  <div class="modal">
+    <div class="modal-x" onclick="closeEntityAnalysisModal()" role="button" tabindex="0" aria-label="Закрыть">✕</div>
+    <div class="modal-title">📋 Полный разбор объекта</div>
+    <div class="field"><label>Канал, группа или пользователь</label><input type="text" id="entAnTarget" placeholder="@username, t.me/… или ID"></div>
+    <div class="field-note">Шесть страниц отчёта: обзор, статистика, контент, сеть, SEO и администраторы. Разбору нужен свободный доверенный аккаунт — он идёт операцией, отчёт появится в её карточке.</div>
+    <div class="field-err" id="entAnErr"></div>
+    <button class="btn btn-p" data-main id="entAnBtn" onclick="submitEntityAnalysis()" style="width:100%">📋 Разобрать</button>
   </div>
 </div>
 
@@ -16288,7 +16304,15 @@ function opSummaryHtml(text, opType) {
   return escaped.replace(/&lt;(\/?(?:b|i|code))&gt;/g, '<$1>');
 }
 
+// Текст отчёта для кнопки «Скопировать»: в атрибут обработчика его положить
+// нельзя — это килобайты чужого текста с кавычками и переводами строк.
+let OPDET_REPORT = '';
+function opCopyReport() {
+  if (!OPDET_REPORT) { toast('⚠️ Отчёт пуст'); return; }
+  copyToClipboard(OPDET_REPORT, 'Отчёт скопирован');
+}
 async function openOpDetail(opId) {
+  OPDET_REPORT = '';
   push('s-opdetail');
   txt('opdetTitle','Операция #'+opId);
   txt('opdetBody','<div class="spin-wrap"><div class="spin"></div></div>');
@@ -16345,6 +16369,26 @@ async function openOpDetail(opId) {
     // пауза (pending → paused, возвращается «Возобновить»), а отмена названа
     // отменой и спрашивает подтверждение. Запущенную паузить нечем: без
     // чекпоинта пере-прогон продублировал бы уже сделанное.
+    // Отчёт операции, если она его собрала: полный разбор объекта отдаёт шесть
+    // страниц. Текст печатается ЧЕРЕЗ esc(): внутри название канала и имена
+    // администраторов, то есть данные из Telegram, а не разметка. Теги
+    // Telegram снял сервер.
+    const _rep = o.report && Array.isArray(o.report.pages) ? o.report : null;
+    if (_rep && _rep.pages.length) {
+      html += `<div class="sec" style="margin-top:12px">📋 Отчёт</div>`;
+      if (_rep.partial) {
+        html += `<div style="padding:0 16px 8px;font-size:12px;color:var(--orange)">Разбор частичный: часть данных Telegram не отдал. Проверьте, что объект публичный и во флоте есть свободный доверенный аккаунт.</div>`;
+      }
+      html += '<div style="padding:0 16px">' + _rep.pages.map((pg, i) => `
+        <details ${i===0?'open':''} style="margin-bottom:6px;border:1px solid var(--line,#2a2a2a);border-radius:10px;padding:8px 10px">
+          <summary style="cursor:pointer;font-weight:600">${esc(pg.title||('Страница '+(i+1)))}</summary>
+          <div style="white-space:pre-line;font-size:13px;line-height:1.5;margin-top:6px">${esc(pg.text||'')}</div>
+        </details>`).join('') + '</div>';
+      if (_rep.export) {
+        html += `<div style="padding:0 16px 4px"><button class="btn btn-s" style="width:100%" onclick="opCopyReport()">📋 Скопировать отчёт</button></div>`;
+        OPDET_REPORT = _rep.export;
+      }
+    }
     if (o.status==='pending') {
       // «Запустить сейчас» — только когда реально есть что торопить (операция
       // ждёт scheduled_for в будущем: например, живая очередь сама отложила её
@@ -27911,6 +27955,34 @@ async function deleteWebhook(botId) {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
+// ── Полный разбор объекта ───────────────────────────────
+// Разбор идёт ОПЕРАЦИЕЙ: ему нужен свободный доверенный аккаунт, и один
+// объект занимает до минуты. Отчёт читается в карточке операции (opdetail),
+// поэтому после постановки сразу открываем её.
+function openEntityAnalysisModal() {
+  document.getElementById('entAnTarget').value = '';
+  document.getElementById('entAnErr').textContent = '';
+  document.getElementById('entAnBtn').disabled = false;
+  document.getElementById('entAnMbg').classList.add('show');
+}
+function closeEntityAnalysisModal() { document.getElementById('entAnMbg').classList.remove('show'); }
+async function submitEntityAnalysis() {
+  const target = document.getElementById('entAnTarget').value.trim();
+  const errEl = document.getElementById('entAnErr');
+  if (!target) { errEl.textContent = 'Укажите канал, группу или пользователя'; return; }
+  const btn = document.getElementById('entAnBtn');
+  btn.disabled = true; btn.textContent = 'Отправляю…';
+  try {
+    const r = await api('/api/miniapp/entity_analysis',
+                        {method:'POST', body:JSON.stringify({target})});
+    closeEntityAnalysisModal();
+    toast('📋 Разбор поставлен в очередь');
+    // Открываем карточку операции: отчёт появится там же, когда разбор дойдёт.
+    if (r && r.op_id) openOpDetail(Number(r.op_id));
+  } catch(e) { errEl.textContent = errRu(e,'Не удалось поставить разбор'); }
+  finally { btn.disabled = false; btn.textContent = '📋 Разобрать'; }
+}
+
 // ── Reg Checker ─────────────────────────────────────────
 function openRegCheckModal() {
   document.getElementById('regCheckTarget').value='';
@@ -36334,6 +36406,7 @@ const OP_RU = {
   crosspost_run:'Кросспостинг', content_clone:'Клонирование контента',
   clone_adapt:'Клонирование с адаптацией', clone_adapt_rollback:'Откат клонирования профиля ботов', parse_audience:'Сбор аудитории',
   phone_check:'Проверка номеров', reg_check:'Проверка регистрации',
+  entity_analysis:'Полный разбор объекта',
   osint_search:'Поиск по нику',
   account_warmup:'Прогрев аккаунта', check_accounts_health:'Проверка здоровья аккаунтов',
   check_owned_restrictions:'Проверка ограничений каналов/чатов/ботов',
