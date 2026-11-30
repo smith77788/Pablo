@@ -15255,8 +15255,66 @@ async function openChannel(chId) {
     resourceMenu(d.channel);
     txt('chd-body', buildChDetail(d));
     loadChAutoposts(chId, 'chdAutoposts');  // screens/channel_manage.js
+    loadChNames(chId);
   } catch(e) {
     txt('chd-body', errHtml(errRu(e), retryCall('openChannel', chId)));
+  }
+}
+
+// История названий канала. Таблицу `channel_identity_history` исполнитель
+// переименования писал всегда, а читать её было нечем: прежнее название канала
+// не хранилось больше НИГДЕ (`managed_channels.title` переписывает тот же
+// исполнитель), поэтому после массового переименования сети владелец не мог
+// узнать, как каналы назывались до него.
+let CHN_ID = null, CHN_ROWS = [], CHN_TOTAL = null;
+async function loadChNames(chId, more) {
+  CHN_ID = chId;
+  if (!more) { CHN_ROWS = []; CHN_TOTAL = null; }
+  try {
+    const d = await api(`/api/miniapp/channel/${chId}/identity_history?offset=`
+                        + CHN_ROWS.length);
+    CHN_ROWS = CHN_ROWS.concat(listOf(d, 'items'));
+    CHN_TOTAL = totalOf(d, CHN_ROWS);
+  } catch (e) {
+    txt('chdNames', '');
+    return;
+  }
+  _chNamesRender();
+}
+function _chNamesRender() {
+  if (!CHN_ROWS.length) { txt('chdNames', ''); return; }
+  txt('chdNames', `
+    <div class="sec" style="margin-top:8px">Как менялось название</div>
+    <div class="lst">` + CHN_ROWS.map(r => {
+      const src = r.source === 'revert' ? '↩ возврат'
+                : r.source === 'manual' ? 'вручную' : esc(String(r.source||''));
+      const done = r.reverted_at
+        ? `<div class="li-sub" style="color:var(--hint)">отменено ${ago(r.reverted_at)}</div>` : '';
+      const can = !r.reverted_at && r.old_title;
+      return `<div class="li" style="cursor:default">
+        <div class="ava ava-blue">✏️</div>
+        <div class="li-body">
+          <div class="li-name">${esc(r.old_title||'—')} → ${esc(r.new_title||'—')}</div>
+          <div class="li-sub">${src} · ${ago(r.created_at)}</div>
+          ${done}
+        </div>
+        ${can ? `<button class="btn btn-s" style="padding:5px 9px;font-size:12px"
+          onclick="revertChName(${Number(r.id)}, '${escJs(String(r.old_title||''))}')"
+          >↩ Вернуть</button>` : ''}
+      </div>`;
+    }).join('') + `</div>`
+    + moreBtn(CHN_ROWS.length, CHN_TOTAL, `loadChNames(${Number(CHN_ID)}, 1)`));
+}
+async function revertChName(histId, oldTitle) {
+  if (!await askConfirm(`Вернуть каналу название «${oldTitle}»?`,
+      'Переименование пойдёт операцией: ей нужен свободный аккаунт с правами на канал.')) return;
+  try {
+    const r = await api(`/api/miniapp/channel/${CHN_ID}/identity_revert`,
+      {method:'POST', body:JSON.stringify({history_id: histId})});
+    toast('Возврат названия поставлен в очередь');
+    if (r && r.op_id) openOpDetail(r.op_id);
+  } catch (e) {
+    toast(errRu(e, 'Не удалось поставить возврат названия'));
   }
 }
 
@@ -15317,6 +15375,7 @@ function buildChDetail(d) {
       <button class="btn btn-s" onclick="removeChannel(${c.channel_id}, this)" style="flex:1 1 auto;min-width:88px">🗑 Убрать из системы</button>
     </div>
     <div id="chdAutoposts"></div>
+    <div id="chdNames"></div>
 
     <div class="sec">Информация</div>
     <div class="lst">

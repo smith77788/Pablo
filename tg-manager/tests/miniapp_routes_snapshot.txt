@@ -146,6 +146,7 @@ GET /api/miniapp/campaign/{campaign_id}
 GET /api/miniapp/campaigns
 GET /api/miniapp/cf/pool/status
 GET /api/miniapp/channel/{ch_id}
+GET /api/miniapp/channel/{ch_id}/identity_history
 GET /api/miniapp/channel/{ch_id}/invite_link
 GET /api/miniapp/channel/{ch_id}/settings
 GET /api/miniapp/channel_factory/recent
@@ -541,6 +542,7 @@ HEAD /api/miniapp/campaign/{campaign_id}
 HEAD /api/miniapp/campaigns
 HEAD /api/miniapp/cf/pool/status
 HEAD /api/miniapp/channel/{ch_id}
+HEAD /api/miniapp/channel/{ch_id}/identity_history
 HEAD /api/miniapp/channel/{ch_id}/invite_link
 HEAD /api/miniapp/channel/{ch_id}/settings
 HEAD /api/miniapp/channel_factory/recent
@@ -962,6 +964,7 @@ POST /api/miniapp/cf/pool/clear
 POST /api/miniapp/cf/pool/deploy
 POST /api/miniapp/channel/add
 POST /api/miniapp/channel/{ch_id}/edit
+POST /api/miniapp/channel/{ch_id}/identity_revert
 POST /api/miniapp/channel/{ch_id}/manage
 POST /api/miniapp/channel/{ch_id}/pin
 POST /api/miniapp/channel/{ch_id}/post

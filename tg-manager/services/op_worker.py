@@ -16249,11 +16249,27 @@ async def _exec_bulk_chan_exec(
                     if ok:
                         ok_list.append(f"✅ {chan_title} → {_html.escape(redact_secrets(value)[:40])}")
                         try:
+                            # source отличает возврат прежнего названия от
+                            # обычной правки: экран истории иначе показал бы
+                            # две одинаковые строки и не смог сказать, какая
+                            # из них отмена какой.
                             await pool.execute(
                                 "INSERT INTO channel_identity_history(owner_id,channel_id,old_title,new_title,"
-                                "source,operation_id) VALUES($1,$2,$3,$4,'manual',$5)",
-                                owner_id, ch_id, str(row["title"] or ""), value, op_id,
+                                "source,operation_id) VALUES($1,$2,$3,$4,$5,$6)",
+                                owner_id, ch_id, str(row["title"] or ""), value,
+                                "revert" if params.get("revert_of") else "manual", op_id,
                             )
+                            # Отметка «отменено» ставится ТОЛЬКО после успешного
+                            # переименования и только своей строке владельца:
+                            # поставь её раньше — и история утверждала бы отмену,
+                            # которой не было.
+                            if params.get("revert_of"):
+                                await pool.execute(
+                                    "UPDATE channel_identity_history SET reverted_at=now()"
+                                    " WHERE id=$1 AND owner_id=$2 AND channel_id=$3"
+                                    " AND reverted_at IS NULL",
+                                    int(params["revert_of"]), owner_id, ch_id,
+                                )
                             await pool.execute(
                                 "UPDATE managed_channels SET title=$1 WHERE owner_id=$2 AND channel_id=$3",
                                 value, owner_id, ch_id,
