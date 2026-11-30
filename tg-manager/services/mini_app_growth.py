@@ -538,9 +538,9 @@ def setup_routes(app: web.Application, pool) -> None:
                       COUNT(DISTINCT bu.user_id) FILTER (WHERE bu.is_active=true) AS active_subs
                FROM managed_bots mb
                LEFT JOIN bot_users bu ON bu.bot_id=mb.bot_id
-               WHERE mb.added_by=$1
+               WHERE mb.added_by=$1 AND mb.deleted_at IS NULL
                GROUP BY mb.bot_id, mb.username, mb.first_name
-               ORDER BY active_subs DESC LIMIT 5""", uid)
+               ORDER BY active_subs DESC, mb.bot_id DESC LIMIT 5""", uid)
         # Search keywords and last positions
         keywords = await _safe_fetch(pool,
             """SELECT tk.id, tk.keyword, mb.username AS bot_username,
@@ -555,7 +555,8 @@ def setup_routes(app: web.Application, pool) -> None:
         kw_total = await _safe_count(pool,
             "SELECT COUNT(*) FROM tracked_keywords WHERE owner_id=$1 AND is_active=true", uid)
         bots_total = await _safe_count(pool,
-            "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1", uid)
+            "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 "
+            "AND deleted_at IS NULL", uid)
         return _json_resp({
             "growth": growth,
             "top_bots": top_bots,

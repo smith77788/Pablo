@@ -254,7 +254,8 @@ def setup_routes(app: web.Application, pool) -> None:
             # потолок обрежет список, и экран обязан сказать это, а не выдать
             # первые двести за всё, что есть.
             totals = await pool.fetchrow(
-                "SELECT (SELECT COUNT(*) FROM managed_bots WHERE added_by=$1) AS bots, "
+                "SELECT (SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 "
+                "        AND deleted_at IS NULL) AS bots, "
                 "       (SELECT COUNT(*) FROM managed_channels WHERE owner_id=$1) AS channels, "
                 "       (SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1) AS accounts",
                 target_id)

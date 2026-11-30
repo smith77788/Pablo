@@ -2313,7 +2313,10 @@ _STATS_KEYS = ("bots", "channels", "subscribers", "campaigns_active",
 # — свои. Иначе на дашборде «Аккаунтов: 0», а на экране — «25» (админ владеет
 # 0, но видит все). Счётчик — ВСЕГО в области видимости, а не только активные.
 _STATS_SQL = {
-    "bots": "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1",
+    # Удалённый бот не считается: экран ботов его уже не показывает, и
+    # плитка «Ботов: N» расходилась со списком.
+    "bots": ("SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 "
+             "AND deleted_at IS NULL"),
     "channels": "SELECT COUNT(*) FROM managed_channels WHERE owner_id=$1",
     "subscribers": ("SELECT COUNT(DISTINCT bu.user_id) FROM bot_users bu "
                     "JOIN managed_bots mb ON mb.bot_id=bu.bot_id WHERE mb.added_by=$1"),
@@ -4353,12 +4356,19 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         try:
-            total = await pool.fetchval("SELECT COUNT(*) FROM managed_bots WHERE added_by=$1", uid)
-            active = await pool.fetchval("SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 AND is_active=TRUE", uid)
+            # Удалённый бот не считается и не показывается: экран ботов его
+            # уже не показывает (фильтр deleted_at), а здесь он оставался — и
+            # число «ботов всего» расходилось со списком.
+            total = await pool.fetchval(
+                "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 "
+                "AND deleted_at IS NULL", uid)
+            active = await pool.fetchval(
+                "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 "
+                "AND is_active=TRUE AND deleted_at IS NULL", uid)
             recent = await pool.fetch(
                 """SELECT bot_id, username, first_name, is_active, added_at
-                   FROM managed_bots WHERE added_by=$1
-                   ORDER BY added_at DESC LIMIT 10""",
+                   FROM managed_bots WHERE added_by=$1 AND deleted_at IS NULL
+                   ORDER BY added_at DESC, bot_id DESC LIMIT 10""",
                 uid,
             )
             return _json_resp({
@@ -9259,7 +9269,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err("Unauthorized", 401)
         bots = await _safe_count(pool,
             "SELECT COUNT(*) FROM managed_bots "
-            "WHERE added_by=$1 AND username IS NOT NULL AND username <> ''", uid)
+            "WHERE added_by=$1 AND deleted_at IS NULL "
+            "AND username IS NOT NULL AND username <> ''", uid)
         channels = await _safe_count(pool,
             "SELECT COUNT(DISTINCT channel_id) FROM managed_channels "
             "WHERE owner_id=$1 AND username IS NOT NULL AND username <> ''", uid)
@@ -9302,7 +9313,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         else:
             bots = await _safe_count(pool,
                 "SELECT COUNT(*) FROM managed_bots "
-                "WHERE added_by=$1 AND username IS NOT NULL AND username <> ''", uid)
+                "WHERE added_by=$1 AND deleted_at IS NULL "
+                "AND username IS NOT NULL AND username <> ''", uid)
             channels = await _safe_count(pool,
                 "SELECT COUNT(DISTINCT channel_id) FROM managed_channels "
                 "WHERE owner_id=$1 AND username IS NOT NULL AND username <> ''", uid)
@@ -9906,9 +9918,19 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # ── Swarm ─────────────────────────────────────────────────────────────────
 
     async def swarm_metrics(request: web.Request) -> web.Response:
+        """Сводка роя ботов: оценка, роль, кластер, вес.
+
+        Два дефекта этого места. Первый: УДАЛЁННЫЙ бот оставался в сводке с
+        весом и оценкой — экран ботов его уже не показывал (там фильтр
+        `deleted_at`), а здесь он выглядел живым участником роя. Второй:
+        ответ был голым массивом с `LIMIT 30` — итога в такой форме нет, и
+        бот за тридцатым был недостижим.
+        """
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        limit = _list_limit(request, 30, 500)
+        offset = _list_offset(request)
         try:
             rows = await pool.fetch(
                 """
@@ -9918,16 +9940,27 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                        bm.updated_at
                 FROM managed_bots mb
                 LEFT JOIN bot_metrics bm ON bm.bot_id = mb.bot_id
-                WHERE mb.added_by=$1
-                ORDER BY COALESCE(bm.score, 0) DESC
-                LIMIT 30
+                WHERE mb.added_by=$1 AND mb.deleted_at IS NULL
+                ORDER BY COALESCE(bm.score, 0) DESC, mb.bot_id DESC
+                LIMIT $2 OFFSET $3
                 """,
-                uid,
+                uid, limit, offset,
             )
-            return _json_resp([dict(r) for r in rows])
         except Exception:
             log.exception("swarm_metrics uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
+        total = await _safe_count(
+            pool, "SELECT COUNT(*) FROM managed_bots "
+                  "WHERE added_by=$1 AND deleted_at IS NULL", uid)
+        # «Сколько в рою» считает запрос: плитка считала по показанной
+        # странице и у владельца с сотней ботов занижала число молча.
+        in_swarm = await _safe_count(
+            pool, "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 "
+                  "AND deleted_at IS NULL AND swarm_enabled", uid)
+        items = [dict(r) for r in rows]
+        return _json_resp({"items": items, "total": total,
+                           "in_swarm": in_swarm,
+                           "page": _page_meta(offset, limit, len(items), total)})
 
     # ── Presence Packs ────────────────────────────────────────────────────────
 

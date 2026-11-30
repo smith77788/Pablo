@@ -46,7 +46,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             bots = await pool.fetch(
                 """SELECT bot_id, username, first_name, is_active, bot_role, cluster, swarm_enabled, swarm_weight
-                   FROM managed_bots WHERE added_by=$1 ORDER BY cluster, bot_role""",
+                   FROM managed_bots
+                   WHERE added_by=$1 AND deleted_at IS NULL
+                   ORDER BY cluster, bot_role, bot_id""",
                 uid,
             )
         except Exception:
