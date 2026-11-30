@@ -1119,6 +1119,7 @@ POST /api/miniapp/instagram/templates
 POST /api/miniapp/instagram/templates/delete
 POST /api/miniapp/instagram/templates/preview
 POST /api/miniapp/instagram/tools
+POST /api/miniapp/intent/plan
 POST /api/miniapp/invite/grant_admin
 POST /api/miniapp/invite/join_all
 POST /api/miniapp/invite/optout/add

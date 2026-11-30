@@ -2,6 +2,11 @@
 
 Логика — services/growth_plan.py; здесь только двери. Цель и её канал/бот
 сверяются с владельцем запросом к базе: чужое — «не найдено».
+
+Здесь же дверь к планировщику намерений (`services/intent_planner`):
+описание задачи словами → тип задачи, запас ресурсов и план по шагам. Она
+рядом с целями роста, потому что отвечает на тот же вопрос владельца («что
+делать дальше»), только с другого конца: не от цифры, а от фразы.
 """
 from __future__ import annotations
 
@@ -13,6 +18,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services.mini_app_api import (
         _INTERNAL_ERROR, _err, _get_uid, _json_resp, bad_body_response, log,
     )
+    from services.security import validate_string
 
     async def _goal_body(request):
         try:
@@ -96,8 +102,63 @@ def setup_routes(app: web.Application, pool) -> None:
         await gp.delete_goal(pool, uid, goal["id"])
         return _json_resp({"ok": True})
 
+    async def intent_plan(request: web.Request) -> web.Response:
+        """«Опишите задачу словами — соберу план». body: {description}.
+
+        РАЗРЫВ. `services/intent_planner` разбирает описание на человеческом
+        языке («хочу каналы по европейским столицам»), определяет тип задачи,
+        гео-пресет и тип объекта, считает, хватает ли аккаунтов и прокси, и
+        отдаёт план по шагам — семь готовых построителей (присутствие, сеть,
+        аудит, синхронизация, удар, видимость, рост). Дверь была одна, в боте
+        (`bot/handlers/intent_engine.py`).
+
+        Мини-апп требовал от владельца знать, КАКИМ из сорока инструментов
+        решается его задача, — то есть ровно то знание, ради отсутствия
+        которого этот движок и написан.
+
+        Только ПЛАН: ничего не ставится в очередь и не запускается. План
+        читают и запускают шаги сами, уже понимая, что будет.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception as exc:
+            bad = bad_body_response(exc)
+            return bad if bad is not None else _err("Не удалось прочитать тело", 400)
+        if not isinstance(body, dict):
+            body = {}
+        desc = validate_string(body.get("description"), 1000, required=False) or ""
+        desc = desc.strip()
+        if len(desc) < 3:
+            return _err("Опишите задачу хотя бы несколькими словами", 400)
+        try:
+            from services import intent_planner as _ip
+            intent_type = _ip.classify_intent(desc)
+            resources = await _ip.assess_resources(pool, uid)
+            plan = await _ip.build_plan(pool, uid, intent_type, desc, resources)
+        except Exception:
+            log.exception("intent_plan uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        # `account_ids` из плана наружу не отдаём: экрану он не нужен, а это
+        # список чужих для него сущностей, который незачем выносить за дверь.
+        plan = {k: v for k, v in (plan or {}).items() if k != "account_ids"}
+        return _json_resp({
+            "intent_type": intent_type,
+            # Описание возвращаем тем же, что прочитали: план строится от
+            # него, и человек должен видеть, ЧТО именно разобрали.
+            "description": desc,
+            "resources": resources,
+            "plan": plan,
+            # Шаги — отдельным ключом: это главное, что читают с экрана, и
+            # они уже по-русски из движка.
+            "steps": list((plan or {}).get("steps") or ()),
+        })
+
     app.router.add_get("/api/miniapp/growth/goals", growth_goals)
     app.router.add_post("/api/miniapp/growth/goal", growth_goal_create)
     app.router.add_get("/api/miniapp/growth/goal/{gid}/plan", growth_goal_plan)
     app.router.add_post("/api/miniapp/growth/goal/{gid}/update", growth_goal_update)
     app.router.add_post("/api/miniapp/growth/goal/{gid}/delete", growth_goal_delete)
+    app.router.add_post("/api/miniapp/intent/plan", intent_plan)

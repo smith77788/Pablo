@@ -314,3 +314,65 @@ async function gpDeleteGoal() {
     toast('⚠️ ' + errRu(e, 'Не удалось удалить цель'));
   }
 }
+
+// ── Планировщик намерений ─────────────────────────────────────────────────
+// `services/intent_planner` разбирает описание на человеческом языке, считает
+// запас аккаунтов и прокси и отдаёт план по шагам (семь готовых
+// построителей). Дверь была одна, в боте: мини-апп требовал от владельца
+// знать, КАКИМ из сорока инструментов решается его задача — то есть ровно то
+// знание, ради отсутствия которого этот движок и написан.
+const INTENT_RU = {
+  presence: 'Присутствие в гео',
+  network: 'Построить сеть',
+  audit: 'Проверить и починить',
+  sync: 'Синхронизация',
+  strike: 'Жалобы и удар',
+  visibility: 'Видимость в поиске',
+  growth: 'Рост подписчиков',
+  custom: 'Своя задача',
+};
+
+async function buildIntentPlan() {
+  const ta = document.getElementById('intentPlanInput');
+  const out = document.getElementById('intentPlanOut');
+  if (!ta || !out) return;
+  const description = (ta.value || '').trim();
+  if (description.length < 3) { toast('❗ Опишите задачу несколькими словами'); return; }
+  out.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  let d;
+  try {
+    d = await api('/api/miniapp/intent/plan', {method: 'POST',
+      body: JSON.stringify({description})});
+  } catch (e) {
+    out.innerHTML = errHtml(errRu(e, 'План не собрался'), 'buildIntentPlan()');
+    return;
+  }
+  const p = d.plan || {}, r = d.resources || {};
+  const steps = listOf(d, 'steps');
+  let h = '<div style="border-left:3px solid var(--accent,#7c3aed);background:var(--bg);border-radius:0 10px 10px 0;padding:10px 12px;line-height:1.55">'
+    + '<div style="font-size:13px;font-weight:600">'
+    + esc(INTENT_RU[d.intent_type] || INTENT_RU.custom)
+    + (p.goal ? ' · ' + esc(p.goal) : '') + '</div>';
+  // Запас ресурсов — рядом с планом: план на двадцать объектов при трёх
+  // живых аккаунтах читается иначе, чем сам по себе.
+  h += '<div style="font-size:12px;color:var(--hint);margin-top:3px">Есть: '
+    + num(r.accounts_available || 0) + ' '
+    + plural(r.accounts_available || 0, 'аккаунт', 'аккаунта', 'аккаунтов')
+    + ' · ' + num(r.proxies_available || 0) + ' '
+    + plural(r.proxies_available || 0, 'прокси', 'прокси', 'прокси')
+    + (r.active_operations ? ' · в работе ' + num(r.active_operations) + ' оп.' : '')
+    + '</div>';
+  if (!steps.length) {
+    h += '<div style="font-size:12px;margin-top:5px">Шагов план не предложил — опишите задачу конкретнее.</div>';
+  } else {
+    h += '<div style="margin-top:6px">' + steps.map(st =>
+      '<div style="font-size:12px;margin-top:3px">' + esc(st) + '</div>').join('') + '</div>';
+  }
+  if (p.n_accounts_selected != null && p.n_accounts_available != null
+      && p.n_accounts_selected < p.n_accounts_available) {
+    h += '<div style="font-size:12px;color:var(--hint);margin-top:4px">Для плана берутся '
+      + num(p.n_accounts_selected) + ' из ' + num(p.n_accounts_available)
+      + ' — остальные не подходят по доверию или без сессии.</div>';
+  }
+  out.innerHTML = h + '</div>';
+}

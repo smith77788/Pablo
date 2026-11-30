@@ -6209,6 +6209,18 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div id="growthHubTotals" style="display:flex;gap:8px;padding:6px 16px 4px;flex-wrap:wrap"></div>
     <!-- Цели роста (screens/growth_plan.js). Раньше здесь был калькулятор,
          который делил число по вшитым долям и ничего не сохранял. -->
+    <!-- Планировщик намерений: описание задачи словами → план по шагам.
+         `services/intent_planner` отвечает на тот же вопрос «что делать
+         дальше», только с другого конца: не от цифры, а от фразы. Дверь была
+         одна, в боте, и мини-апп требовал от владельца знать, каким из сорока
+         инструментов решается его задача. -->
+    <div class="sec">🗣 Опишите задачу словами</div>
+    <div style="background:var(--bg2);border-radius:var(--radius-lg);padding:12px;margin:0 16px 10px">
+      <textarea id="intentPlanInput" class="inp" rows="2" style="width:100%;box-sizing:border-box" placeholder="Напр.: хочу каналы по европейским столицам"></textarea>
+      <button class="btn btn-s" style="width:100%;margin-top:7px" onclick="buildIntentPlan()">🧭 Собрать план</button>
+      <div style="font-size:11px;color:var(--hint);margin-top:6px;line-height:1.4">План только показывается — ничего не запускается и не ставится в очередь.</div>
+      <div id="intentPlanOut" style="margin-top:8px"></div>
+    </div>
     <div class="sec-row"><div class="sec">🎯 Мои цели</div><span class="sec-btn" onclick="gpOpenNew()" role="button" tabindex="0">+ Новая цель</span></div>
     <div class="lst" id="gpGoals"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div id="gpNewWrap" style="display:none">
