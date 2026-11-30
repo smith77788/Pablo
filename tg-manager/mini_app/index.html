@@ -9615,6 +9615,14 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     </div>
     <div class="sec" style="margin-top:12px">🔔 Последние оповещения</div>
     <div class="lst" id="rankingAlerts"><div class="spin-wrap"><div class="spin"></div></div></div>
+    <!-- ПОДТВЕРЖДЁННЫЕ изменения (services/search_observer): событие
+         становится правдой только после второго независимого наблюдения в
+         течение шести часов. Оповещения выше приходят на каждое дрожание
+         выдачи Telegram, а эти — нет. Уходили одним сообщением в Telegram и
+         не показывались больше нигде. -->
+    <div class="sec" style="margin-top:12px">✅ Подтверждённые изменения</div>
+    <div style="font-size:12px;color:var(--hint);margin:0 16px 6px">Только то, что подтвердилось вторым наблюдением — без дрожания выдачи.</div>
+    <div class="lst" id="rankingEvents"><div class="spin-wrap"><div class="spin"></div></div></div>
   </div>
 </div>
 
@@ -38436,6 +38444,9 @@ async function openRanking() {
 async function loadRanking() {
   txt('rankingKeywords', '<div class="spin-wrap"><div class="spin"></div></div>');
   txt('rankingAlerts', '<div class="spin-wrap"><div class="spin"></div></div>');
+  // Своим запросом, а не внутри /ranking: раздел листается, и подмешивать
+  // его страницы в общую сводку значило бы тянуть всю историю сразу.
+  loadRankingSearchEvents();
   try {
     const d = await api('/api/miniapp/ranking');
     const kw = d.keywords || [];
@@ -38565,6 +38576,59 @@ function renderRankingAlerts(alerts) {
       <div class="li-right"><span style="font-size:11px;color:var(--hint)">${ago(a.created_at)}</span></div>
     </div>`;
   }).join(''));
+}
+
+// Подтверждённые изменения в поиске Telegram.
+//
+// В продукте два ряда оповещений, и экран показывал только ХУДШИЙ.
+// `ranking_engine` пишет `ranking_alerts` по ОДНОМУ наблюдению: выдача
+// Telegram дрожит, бот то виден, то нет, и оповещение приходит на каждое
+// дрожание. `services/search_observer` — конвейер с окном подтверждения:
+// событие становится правдой только после второго независимого наблюдения в
+// течение шести часов. Эти подтверждённые события уходили одним сообщением в
+// Telegram и не показывались больше НИГДЕ — пропустил сообщение, и картину
+// не восстановить.
+//
+// Подпись события приходит С СЕРВЕРА (_SEARCH_EVENT_RU): в схеме CHECK на
+// три значения, и четвёртое экран назвал бы машинным словом.
+let RSE_ROWS = [], RSE_TOTAL = 0;
+
+async function loadRankingSearchEvents(more) {
+  if (!more) { RSE_ROWS = []; RSE_TOTAL = 0; }
+  const box = document.getElementById('rankingEvents');
+  if (!box) return;
+  if (!RSE_ROWS.length) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  let d;
+  try {
+    d = await api('/api/miniapp/ranking/search_events?limit=30&offset=' + RSE_ROWS.length);
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e, 'Изменения не загрузились'), 'loadRankingSearchEvents()');
+    return;
+  }
+  RSE_ROWS = RSE_ROWS.concat(listOf(d, 'items'));
+  RSE_TOTAL = totalOf(d, RSE_ROWS);
+  if (!RSE_ROWS.length) {
+    // Пусто здесь — это ОТВЕТ, а не отсутствие данных: подтверждённых
+    // изменений не было, то есть позиции держатся. Так и говорим.
+    box.innerHTML = '<div class="empty-inline">Подтверждённых изменений не было — позиции держатся</div>';
+    return;
+  }
+  box.innerHTML = RSE_ROWS.map(e => {
+    const color = e.event_type === 'APPEARED' ? 'var(--green)'
+      : e.event_type === 'DISAPPEARED' ? 'var(--red)' : 'var(--orange)';
+    const move = (e.old_rank != null || e.new_rank != null)
+      ? ' · ' + (e.old_rank != null ? '#' + num(e.old_rank) : 'нет')
+        + ' → ' + (e.new_rank != null ? '#' + num(e.new_rank) : 'нет')
+      : '';
+    return '<div class="li"><div class="li-body">'
+      + '<div class="li-name">' + esc(e.keyword || '')
+      + (e.bot_username ? ' · @' + esc(e.bot_username) : '') + '</div>'
+      + '<div class="li-sub" style="color:' + color + '">'
+      + esc(e.event_label || '') + esc(move) + '</div></div>'
+      + '<div class="li-right"><span style="font-size:11px;color:var(--hint)">'
+      + ago(e.confirmed_at || e.occurred_at) + '</span></div></div>';
+  }).join('')
+    + moreBtn(RSE_ROWS.length, RSE_TOTAL, 'loadRankingSearchEvents(true)');
 }
 
 function renderRankingChart(kw) {

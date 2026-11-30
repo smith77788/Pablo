@@ -359,6 +359,7 @@ GET /api/miniapp/proxy_stats
 GET /api/miniapp/ranking
 GET /api/miniapp/ranking/history/{keyword_id}
 GET /api/miniapp/ranking/keywords
+GET /api/miniapp/ranking/search_events
 GET /api/miniapp/referral
 GET /api/miniapp/referral/detail
 GET /api/miniapp/referral/payouts
@@ -774,6 +775,7 @@ HEAD /api/miniapp/proxy_stats
 HEAD /api/miniapp/ranking
 HEAD /api/miniapp/ranking/history/{keyword_id}
 HEAD /api/miniapp/ranking/keywords
+HEAD /api/miniapp/ranking/search_events
 HEAD /api/miniapp/referral
 HEAD /api/miniapp/referral/detail
 HEAD /api/miniapp/referral/payouts
