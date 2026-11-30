@@ -162,6 +162,60 @@ async function openInfra() {
   }
 }
 
+// ИИ-аналитик инфраструктуры. Шесть анализаторов `services/infra_copilot`
+// (доверие аккаунтов, прокси, очередь, запас мощности, память, время суток)
+// имели дверь только в Telegram-боте: экран «Инфра» показывал СОСТОЯНИЕ и ни
+// одного вывода — почему доверие падает и что делать.
+let ICO_ROWS = [], ICO_TOTAL = null, ICO_BY_SEV = null;
+async function infraCopilot(more) {
+  if (!more) {
+    ICO_ROWS = []; ICO_TOTAL = null;
+    txt('infraCopilot', '<div class="spin-wrap"><div class="spin"></div></div>');
+  }
+  try {
+    const d = await api('/api/miniapp/infra/copilot?offset=' + ICO_ROWS.length);
+    ICO_ROWS = ICO_ROWS.concat(listOf(d, 'items'));
+    ICO_TOTAL = totalOf(d, ICO_ROWS);
+    ICO_BY_SEV = (d && d.by_severity) || null;
+  } catch (e) {
+    txt('infraCopilot', errHtml(errRu(e, 'Разбор не прошёл'), 'infraCopilot()'));
+    return;
+  }
+  _infraCopilotRender();
+}
+function _infraCopilotRender() {
+  const sev = ICO_BY_SEV || {};
+  let out = '';
+  // Счётчики приходят по ВСЕМУ разбору, а не по странице: «критичных: 1» не
+  // должно превращаться в ноль от прокрутки.
+  if (ICO_TOTAL) {
+    out += UI.stats([
+      {ico: '🔴', label: 'Критично', value: num(sev.critical || 0)},
+      {ico: '🟠', label: 'Предупреждений', value: num(sev.warning || 0)},
+      {ico: '🟢', label: 'Возможностей', value: num(sev.opportunity || 0)},
+    ]);
+  }
+  if (!ICO_ROWS.length) {
+    out += `<div class="lst"><div class="row"><div class="row-body">
+      <div class="row-name">✅ Разбор не нашёл проблем</div>
+      <div class="row-val" style="white-space:normal">Доверие аккаунтов, прокси, очередь операций и запас мощности — в норме. Разбор идёт по шести направлениям и смотрит на последние сутки.</div>
+    </div></div></div>`;
+  } else {
+    out += '<div class="lst">' + ICO_ROWS.map(r => `
+      <div class="row">
+        <div class="row-body">
+          <div class="row-name">${esc(r.severity_label || '')} ${esc(r.title || '')}</div>
+          <div class="row-val" style="white-space:normal">${esc(r.explanation || '')}</div>
+          <div class="row-val" style="white-space:normal;color:var(--hint)">💡 ${esc(r.recommendation || '')}</div>
+          <div class="row-val" style="color:var(--hint)">${esc(r.category_label || '')}</div>
+        </div>
+      </div>`).join('') + '</div>'
+      + moreBtn(ICO_ROWS.length, ICO_TOTAL, 'infraCopilot(1)');
+  }
+  out += `<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="infraCopilot()">↺ Разобрать заново</button>`;
+  txt('infraCopilot', out);
+}
+
 function infraPoolOpen(i) {
   const p = INFRA_POOLS[i];
   if (p) healthGoAccounts('all', '', p.pool);

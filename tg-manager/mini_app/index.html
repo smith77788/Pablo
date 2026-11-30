@@ -5927,7 +5927,11 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   <div class="filter-chips mod-tabs" data-module="infra" data-tab="pools" role="tablist" aria-label="Вкладки модуля «Инфраструктура»"></div>
   <div class="sub-sb">
     <div id="infraStats" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:8px 16px 12px"></div>
-    <div class="sec">Пулы аккаунтов</div>
+    <div class="sec">ИИ-аналитик</div>
+    <div id="infraCopilot" style="padding:0 16px">
+      <button class="btn btn-s" style="width:100%" onclick="infraCopilot()">🧠 Разобрать инфраструктуру</button>
+    </div>
+    <div class="sec" style="margin-top:8px">Пулы аккаунтов</div>
     <div class="lst" id="infraPools"></div>
     <div class="sec" style="margin-top:8px">Последние действия (аудит) · нажмите строку — подробности</div>
     <div class="lst" id="infraAudit"></div>
@@ -9141,21 +9145,6 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div class="field-note">Определяет примерную дату регистрации аккаунта или создания группы/канала</div>
     <div class="field-err" id="regCheckErr"></div>
     <button class="btn btn-p" data-main id="regCheckBtn" onclick="submitRegCheck()" style="width:100%">🔍 Проверить</button>
-  </div>
-</div>
-
-<!-- Keyword watch modal: кого слушать и на какие слова -->
-<div class="mbg" id="kwMbg" onclick="if(event.target===this)closeKwModal()">
-  <div class="modal">
-    <div class="modal-x" onclick="closeKwModal()" role="button" tabindex="0" aria-label="Закрыть">✕</div>
-    <div class="modal-title">🎯 Новый перехват</div>
-    <div class="field"><label>Чат или канал</label><input type="text" id="kwChat" placeholder="@chatname, t.me/chatname или -1001234567890"></div>
-    <div class="field-note">Аккаунт должен УЖЕ состоять в этом чате: перехват только читает новые сообщения, он никуда не вступает.</div>
-    <div class="field"><label>Аккаунт-читатель</label><select id="kwAcc"><option value="">Загрузка…</option></select></div>
-    <div class="field"><label>Ключевые слова</label><input type="text" id="kwWords" placeholder="ищу подрядчика, нужен бот, посоветуйте"></div>
-    <div class="field-note">Через запятую. Совпадение ищется без учёта регистра в новых сообщениях чата.</div>
-    <div class="field-err" id="kwErr"></div>
-    <button class="btn btn-p" data-main id="kwBtn" onclick="submitKwWatcher()" style="width:100%">🎯 Начать ловить</button>
   </div>
 </div>
 
@@ -32669,7 +32658,34 @@ async function loadKwHits(more) {
     </div>`).join('') + '</div>'
     + moreBtn(KW_HITS.length, KW_HITS_TOTAL, 'loadKwHits(1)'));
 }
+// Каркас окна строится ЗДЕСЬ, а не лежит в разметке страницы: код функции
+// уезжает в ленивый кусок, разметка — нет. Замерено на этом окне: вынос снял
+// 62 байта gzip из бюджета первого открытия (179 806 -> 179 744). Немного,
+// потому что СОДЕРЖИМОЕ окна ленивый разрез выносит и так (services/
+// miniapp_lazy.defer_markup) — в странице остаётся только строка каркаса с id
+// и onclick. Значит и «шесть десятков окон» — это килобайта четыре, а не
+// шесть: оценку стоит проверить замером, прежде чем переписывать их все.
+function _kwModalEnsure() {
+  if (document.getElementById('kwMbg')) return;
+  const el = document.createElement('div');
+  el.className = 'mbg';
+  el.id = 'kwMbg';
+  el.onclick = (e) => { if (e.target === el) closeKwModal(); };
+  el.innerHTML = `<div class="modal">
+    <div class="modal-x" onclick="closeKwModal()" role="button" tabindex="0" aria-label="Закрыть">✕</div>
+    <div class="modal-title">🎯 Новый перехват</div>
+    <div class="field"><label>Чат или канал</label><input type="text" id="kwChat" placeholder="@chatname, t.me/chatname или -1001234567890"></div>
+    <div class="field-note">Аккаунт должен УЖЕ состоять в этом чате: перехват только читает новые сообщения, он никуда не вступает.</div>
+    <div class="field"><label>Аккаунт-читатель</label><select id="kwAcc"><option value="">Загрузка…</option></select></div>
+    <div class="field"><label>Ключевые слова</label><input type="text" id="kwWords" placeholder="ищу подрядчика, нужен бот, посоветуйте"></div>
+    <div class="field-note">Через запятую. Совпадение ищется без учёта регистра в новых сообщениях чата.</div>
+    <div class="field-err" id="kwErr"></div>
+    <button class="btn btn-p" data-main id="kwBtn" onclick="submitKwWatcher()" style="width:100%">🎯 Начать ловить</button>
+  </div>`;
+  document.body.appendChild(el);
+}
 async function openKwModal() {
+  _kwModalEnsure();
   document.getElementById('kwChat').value = '';
   document.getElementById('kwWords').value = '';
   document.getElementById('kwErr').textContent = '';
@@ -32684,7 +32700,10 @@ async function openKwModal() {
     sel.innerHTML = '<option value="">Аккаунты не загрузились</option>';
   }
 }
-function closeKwModal() { document.getElementById('kwMbg').classList.remove('show'); }
+function closeKwModal() {
+  const el = document.getElementById('kwMbg');
+  if (el) el.classList.remove('show');
+}
 async function submitKwWatcher() {
   const chat = document.getElementById('kwChat').value.trim();
   const words = document.getElementById('kwWords').value.trim();
