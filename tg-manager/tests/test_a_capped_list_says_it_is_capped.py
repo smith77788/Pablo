@@ -89,16 +89,12 @@ _REG = re.compile(
 # просто не в один коммит.
 _KNOWN_SILENT_CAPS = frozenset({
     "/api/miniapp/growth/overview",       # верхние 30 целей роста; полный список — на экране «Агент роста»
-    "/api/miniapp/infra_health",          # 20 последних предупреждений; полный журнал — «Здоровье»
     "/api/miniapp/invite/retention",      # 20 последних прогонов инвайта
     "/api/miniapp/invite/segment_options", # 8 готовых срезов: это меню, а не список
     "/api/miniapp/mass_ops",              # 30 последних массовых операций; полный — «Операции»
     "/api/miniapp/operation/{op_id}",     # 20 строк лога в карточке; полный лог — /log со страницами
     "/api/miniapp/physics/{account_id}/telemetry",  # 20 групп (тип × исход) за сутки: групп столько не бывает
-    "/api/miniapp/bot/{bot_id}/relay/sessions",  # 50 сессий релея по боту
     "/api/miniapp/seo",                   # 20 ключей в сводке; полный список — «Рейтинг»
-    "/api/miniapp/stars",                 # 20 последних платежей; полный — «Платежи»
-    "/api/miniapp/swarm",                 # 30 строк метрик роя
     "/api/miniapp/warmup/{plan_id}/log",  # 12 последних шагов прогрева в карточке плана
     # Карточки: «последние N» внутри подробной карточки объекта, рядом с
     # собственным экраном-списком того же.
@@ -108,7 +104,6 @@ _KNOWN_SILENT_CAPS = frozenset({
     "/api/miniapp/ad_intel",              # top-10 каналов и рекламодателей сводки
     "/api/miniapp/dashboard",             # 10 последних событий на главной
     "/api/miniapp/dashboard_realtime",    # 10 живых каналов и 15 событий
-    "/api/miniapp/graph/overlaps",        # top-20 пересечений аудиторий
     "/api/miniapp/community/node/{node_id}/invite_link",  # 8 ссылок узла
     # Отчёт кампании ЛС: сам он виджет (100 последних записей и разбивка по
     # 50 аккаунтам), а полный список «кому не дошло и почему» живёт отдельной

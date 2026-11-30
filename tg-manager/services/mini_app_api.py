@@ -2313,7 +2313,10 @@ _STATS_KEYS = ("bots", "channels", "subscribers", "campaigns_active",
 # — свои. Иначе на дашборде «Аккаунтов: 0», а на экране — «25» (админ владеет
 # 0, но видит все). Счётчик — ВСЕГО в области видимости, а не только активные.
 _STATS_SQL = {
-    "bots": "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1",
+    # Удалённый бот не считается: экран ботов его уже не показывает, и
+    # плитка «Ботов: N» расходилась со списком.
+    "bots": ("SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 "
+             "AND deleted_at IS NULL"),
     "channels": "SELECT COUNT(*) FROM managed_channels WHERE owner_id=$1",
     "subscribers": ("SELECT COUNT(DISTINCT bu.user_id) FROM bot_users bu "
                     "JOIN managed_bots mb ON mb.bot_id=bu.bot_id WHERE mb.added_by=$1"),
@@ -4353,12 +4356,19 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         try:
-            total = await pool.fetchval("SELECT COUNT(*) FROM managed_bots WHERE added_by=$1", uid)
-            active = await pool.fetchval("SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 AND is_active=TRUE", uid)
+            # Удалённый бот не считается и не показывается: экран ботов его
+            # уже не показывает (фильтр deleted_at), а здесь он оставался — и
+            # число «ботов всего» расходилось со списком.
+            total = await pool.fetchval(
+                "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 "
+                "AND deleted_at IS NULL", uid)
+            active = await pool.fetchval(
+                "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 "
+                "AND is_active=TRUE AND deleted_at IS NULL", uid)
             recent = await pool.fetch(
                 """SELECT bot_id, username, first_name, is_active, added_at
-                   FROM managed_bots WHERE added_by=$1
-                   ORDER BY added_at DESC LIMIT 10""",
+                   FROM managed_bots WHERE added_by=$1 AND deleted_at IS NULL
+                   ORDER BY added_at DESC, bot_id DESC LIMIT 10""",
                 uid,
             )
             return _json_resp({
@@ -6944,6 +6954,42 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             log.exception("reg_check_submit uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
 
+    async def entity_analysis_submit(request: web.Request) -> web.Response:
+        """Поставить полный разбор объекта (шесть страниц отчёта).
+
+        РАЗРЫВ. Весь `services/entity_analyzer.py` (обзор, статистика,
+        контент, сеть, SEO, администраторы) имел единственную дверь — БОТА. В
+        мини-аппе из модуля была доступна одна дата регистрации
+        (`/api/miniapp/reg_check`), то есть владелец с телефона пяти страниц
+        разбора не видел вовсе.
+
+        Разбор идёт ОПЕРАЦИЕЙ, а не внутри запроса: ему нужен свободный
+        доверенный аккаунт, и один объект занимает до минуты. Ответ в HTTP
+        держал бы соединение и всё равно падал бы по таймауту у занятого
+        флота.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception as exc:
+            return bad_body_response(request, exc) or _err(_BAD_BODY, 400)
+        target = validate_string(body.get("target"), max_len=120)
+        if not target:
+            return _err("Укажите канал, группу или пользователя", 400)
+        try:
+            label = f"Полный разбор: {target}"
+            op_id = await _obus.submit(
+                pool, uid, "entity_analysis", {"target": target},
+                total_items=1, label=label)
+            return _json_resp({"ok": True, "op_id": op_id, "label": label})
+        except PermissionError as exc:
+            return _err(str(exc) or "Требуется подписка", 403)
+        except Exception:
+            log.exception("entity_analysis_submit uid=%d", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
     # ── DM Campaigns ───────────────────────────────────────────────────────────
 
     async def dm_campaigns_list(request: web.Request) -> web.Response:
@@ -9223,7 +9269,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err("Unauthorized", 401)
         bots = await _safe_count(pool,
             "SELECT COUNT(*) FROM managed_bots "
-            "WHERE added_by=$1 AND username IS NOT NULL AND username <> ''", uid)
+            "WHERE added_by=$1 AND deleted_at IS NULL "
+            "AND username IS NOT NULL AND username <> ''", uid)
         channels = await _safe_count(pool,
             "SELECT COUNT(DISTINCT channel_id) FROM managed_channels "
             "WHERE owner_id=$1 AND username IS NOT NULL AND username <> ''", uid)
@@ -9266,7 +9313,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         else:
             bots = await _safe_count(pool,
                 "SELECT COUNT(*) FROM managed_bots "
-                "WHERE added_by=$1 AND username IS NOT NULL AND username <> ''", uid)
+                "WHERE added_by=$1 AND deleted_at IS NULL "
+                "AND username IS NOT NULL AND username <> ''", uid)
             channels = await _safe_count(pool,
                 "SELECT COUNT(DISTINCT channel_id) FROM managed_channels "
                 "WHERE owner_id=$1 AND username IS NOT NULL AND username <> ''", uid)
@@ -9811,6 +9859,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         # и бот в «Здоровье инфраструктуры» показывает именно их. Поэтому
         # мини-апп писал «Инфраструктура работает нормально» ровно тогда, когда
         # бот на том же материале показывал критические аномалии.
+        # Журнал самопочинок листается своим смещением: оповещения на этом же
+        # экране страниц не имеют (их считает детектор, их единицы).
+        rec_limit = _list_limit(request, 20, 500)
+        rec_offset = _list_offset(request)
         alerts: list[dict] = []
         try:
             from services import anomaly_detector
@@ -9844,23 +9896,41 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "SELECT id, recovery_type, target_type, trigger, action, status, "
                 "severity, created_at, completed_at "
                 "FROM recovery_events WHERE owner_id=$1 "
-                "ORDER BY created_at DESC LIMIT 20",
-                uid,
+                "ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
+                uid, rec_limit, rec_offset,
             )
         except Exception:
             log.exception("infra_health_overview recovery uid=%d", uid)
             recovery = []
+        # Журнал самопочинок обрывался на двадцатой записи без слова об этом:
+        # «система ничего не чинила месяц» и «вы видите последние двадцать
+        # починок за сутки» выглядели одинаково.
+        rec_total = await _safe_count(
+            pool, "SELECT COUNT(*) FROM recovery_events WHERE owner_id=$1", uid)
         return _json_resp({
             "alerts": alerts,
             "recovery": [dict(r) for r in recovery],
+            "recovery_total": rec_total,
+            "recovery_page": _page_meta(rec_offset, rec_limit,
+                                        len(recovery), rec_total),
         })
 
     # ── Swarm ─────────────────────────────────────────────────────────────────
 
     async def swarm_metrics(request: web.Request) -> web.Response:
+        """Сводка роя ботов: оценка, роль, кластер, вес.
+
+        Два дефекта этого места. Первый: УДАЛЁННЫЙ бот оставался в сводке с
+        весом и оценкой — экран ботов его уже не показывал (там фильтр
+        `deleted_at`), а здесь он выглядел живым участником роя. Второй:
+        ответ был голым массивом с `LIMIT 30` — итога в такой форме нет, и
+        бот за тридцатым был недостижим.
+        """
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        limit = _list_limit(request, 30, 500)
+        offset = _list_offset(request)
         try:
             rows = await pool.fetch(
                 """
@@ -9870,16 +9940,27 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                        bm.updated_at
                 FROM managed_bots mb
                 LEFT JOIN bot_metrics bm ON bm.bot_id = mb.bot_id
-                WHERE mb.added_by=$1
-                ORDER BY COALESCE(bm.score, 0) DESC
-                LIMIT 30
+                WHERE mb.added_by=$1 AND mb.deleted_at IS NULL
+                ORDER BY COALESCE(bm.score, 0) DESC, mb.bot_id DESC
+                LIMIT $2 OFFSET $3
                 """,
-                uid,
+                uid, limit, offset,
             )
-            return _json_resp([dict(r) for r in rows])
         except Exception:
             log.exception("swarm_metrics uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
+        total = await _safe_count(
+            pool, "SELECT COUNT(*) FROM managed_bots "
+                  "WHERE added_by=$1 AND deleted_at IS NULL", uid)
+        # «Сколько в рою» считает запрос: плитка считала по показанной
+        # странице и у владельца с сотней ботов занижала число молча.
+        in_swarm = await _safe_count(
+            pool, "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 "
+                  "AND deleted_at IS NULL AND swarm_enabled", uid)
+        items = [dict(r) for r in rows]
+        return _json_resp({"items": items, "total": total,
+                           "in_swarm": in_swarm,
+                           "page": _page_meta(offset, limit, len(items), total)})
 
     # ── Presence Packs ────────────────────────────────────────────────────────
 
@@ -10200,35 +10281,60 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             log.exception("graph_stats uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
 
+    # Условие «узел принадлежит владельцу» — четыре подзапроса через OR, и
+    # оно обязано стоять в ОБОИХ запросах: в странице и в итоге. Разойдись
+    # они, и владелец прочитал бы «показано 20 из 7» — число, которое
+    # невозможно, то есть экран, которому нельзя верить. Поэтому условие тут
+    # одно, а запросы собираются `.format()`: собирай их склейкой кусков, и
+    # сторож полноты порядка (tests/test_paging_does_not_skip_or_repeat_people)
+    # увидел бы обрывок без SELECT вместо запроса.
+    _OVERLAPS_OWN = """
+        WHERE ao.overlap_pct > 0.05
+          -- Тот же сбор узлов владельца, что в graph_stats: без OR внутри
+          -- EXISTS, который шёл вложенным циклом по каналам.
+          AND (na.username IN (SELECT mc.username FROM managed_channels mc
+                               WHERE mc.owner_id=$1)
+               OR nb.username IN (SELECT mc.username FROM managed_channels mc
+                                  WHERE mc.owner_id=$1)
+               OR na.entity_id IN (SELECT mc.channel_id::text FROM managed_channels mc
+                                   WHERE mc.owner_id=$1)
+               OR nb.entity_id IN (SELECT mc.channel_id::text FROM managed_channels mc
+                                   WHERE mc.owner_id=$1))"""
+    _OVERLAPS_PAGE_SQL = """
+        SELECT ao.id, ao.overlap_pct, ao.shared_users, ao.computed_at,
+               na.title AS title_a, na.username AS username_a,
+               nb.title AS title_b, nb.username AS username_b
+        FROM audience_overlaps ao
+        JOIN graph_nodes na ON na.id = ao.node_a
+        JOIN graph_nodes nb ON nb.id = ao.node_b
+        {own}
+        ORDER BY ao.overlap_pct DESC, ao.shared_users DESC, ao.id
+        LIMIT $2 OFFSET $3""".format(own=_OVERLAPS_OWN)
+    _OVERLAPS_COUNT_SQL = """
+        SELECT COUNT(*)
+        FROM audience_overlaps ao
+        JOIN graph_nodes na ON na.id = ao.node_a
+        JOIN graph_nodes nb ON nb.id = ao.node_b
+        {own}""".format(own=_OVERLAPS_OWN)
+
     async def graph_overlaps(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        limit = _list_limit(request, 20, 200)
+        offset = _list_offset(request)
         try:
-            rows = await pool.fetch(
-                """
-                SELECT ao.overlap_pct, ao.shared_users, ao.computed_at,
-                       na.title AS title_a, na.username AS username_a,
-                       nb.title AS title_b, nb.username AS username_b
-                FROM audience_overlaps ao
-                JOIN graph_nodes na ON na.id = ao.node_a
-                JOIN graph_nodes nb ON nb.id = ao.node_b
-                WHERE ao.overlap_pct > 0.05
-                  -- Тот же сбор узлов владельца, что в graph_stats: без OR
-                  -- внутри EXISTS, который шёл вложенным циклом по каналам.
-                  AND (na.username IN (SELECT mc.username FROM managed_channels mc
-                                       WHERE mc.owner_id=$1)
-                       OR nb.username IN (SELECT mc.username FROM managed_channels mc
-                                          WHERE mc.owner_id=$1)
-                       OR na.entity_id IN (SELECT mc.channel_id::text FROM managed_channels mc
-                                           WHERE mc.owner_id=$1)
-                       OR nb.entity_id IN (SELECT mc.channel_id::text FROM managed_channels mc
-                                           WHERE mc.owner_id=$1))
-                ORDER BY ao.overlap_pct DESC LIMIT 20
-                """,
-                uid,
-            )
-            return _json_resp([dict(r) for r in rows])
+            rows = await pool.fetch(_OVERLAPS_PAGE_SQL, uid, limit, offset)
+            total = await _safe_count(pool, _OVERLAPS_COUNT_SQL, uid)
+            # `_safe_count` на сбое отдаёт 0, а ноль при непустой странице —
+            # это «показано 20 из 0». Тогда итог не печатаем вовсе.
+            if total < len(rows) + offset:
+                total = None
+            out = {"items": [dict(r) for r in rows],
+                   "page": _page_meta(offset, limit, len(rows), total)}
+            if total is not None:
+                out["total"] = total
+            return _json_resp(out)
         except Exception:
             log.exception("graph_overlaps uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -11102,6 +11208,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # Reg Checker
     app.router.add_get("/api/miniapp/reg_check/history", reg_check_history)
     app.router.add_post("/api/miniapp/reg_check", reg_check_submit)
+    app.router.add_post("/api/miniapp/entity_analysis", entity_analysis_submit)
     # Asset Templates
     app.router.add_get("/api/miniapp/asset_templates", asset_templates_list)
     # Infra Health Center

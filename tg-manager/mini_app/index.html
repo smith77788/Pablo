@@ -3278,6 +3278,8 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   <div class="sub-sb">
     <div class="sec">Активные оповещения</div>
     <div class="lst" id="ihAlerts"><div class="spin-wrap"><div class="spin"></div></div></div>
+    <div class="sec" style="margin-top:8px">Предохранитель</div>
+    <div id="ihImmunity"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div class="sec" style="margin-top:8px">События восстановления</div>
     <div class="lst" id="ihRecovery"><div class="spin-wrap"><div class="spin"></div></div></div>
   </div>
@@ -7488,6 +7490,10 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:13px" onclick="openRegCheckModal()">Проверить</button></div>
   </div>
   <div class="sub-sb">
+    <!-- Полный разбор: шесть страниц отчёта (обзор, статистика, контент, сеть,
+         SEO, администраторы). Весь разбор жил только в боте, а здесь из него
+         была доступна одна дата регистрации. -->
+    <button class="btn btn-s" style="width:100%;margin-bottom:8px" onclick="openEntityAnalysisModal()">📋 Полный разбор объекта</button>
     <div class="lst" id="regCheckList"><div class="spin-wrap"><div class="spin"></div></div></div>
   </div>
 </div>
@@ -9111,6 +9117,18 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div class="field-note">Определяет примерную дату регистрации аккаунта или создания группы/канала</div>
     <div class="field-err" id="regCheckErr"></div>
     <button class="btn btn-p" data-main id="regCheckBtn" onclick="submitRegCheck()" style="width:100%">🔍 Проверить</button>
+  </div>
+</div>
+
+<!-- Entity analysis modal: полный разбор объекта операцией -->
+<div class="mbg" id="entAnMbg" onclick="if(event.target===this)closeEntityAnalysisModal()">
+  <div class="modal">
+    <div class="modal-x" onclick="closeEntityAnalysisModal()" role="button" tabindex="0" aria-label="Закрыть">✕</div>
+    <div class="modal-title">📋 Полный разбор объекта</div>
+    <div class="field"><label>Канал, группа или пользователь</label><input type="text" id="entAnTarget" placeholder="@username, t.me/… или ID"></div>
+    <div class="field-note">Шесть страниц отчёта: обзор, статистика, контент, сеть, SEO и администраторы. Разбору нужен свободный доверенный аккаунт — он идёт операцией, отчёт появится в её карточке.</div>
+    <div class="field-err" id="entAnErr"></div>
+    <button class="btn btn-p" data-main id="entAnBtn" onclick="submitEntityAnalysis()" style="width:100%">📋 Разобрать</button>
   </div>
 </div>
 
@@ -15239,8 +15257,66 @@ async function openChannel(chId) {
     resourceMenu(d.channel);
     txt('chd-body', buildChDetail(d));
     loadChAutoposts(chId, 'chdAutoposts');  // screens/channel_manage.js
+    loadChNames(chId);
   } catch(e) {
     txt('chd-body', errHtml(errRu(e), retryCall('openChannel', chId)));
+  }
+}
+
+// История названий канала. Таблицу `channel_identity_history` исполнитель
+// переименования писал всегда, а читать её было нечем: прежнее название канала
+// не хранилось больше НИГДЕ (`managed_channels.title` переписывает тот же
+// исполнитель), поэтому после массового переименования сети владелец не мог
+// узнать, как каналы назывались до него.
+let CHN_ID = null, CHN_ROWS = [], CHN_TOTAL = null;
+async function loadChNames(chId, more) {
+  CHN_ID = chId;
+  if (!more) { CHN_ROWS = []; CHN_TOTAL = null; }
+  try {
+    const d = await api(`/api/miniapp/channel/${chId}/identity_history?offset=`
+                        + CHN_ROWS.length);
+    CHN_ROWS = CHN_ROWS.concat(listOf(d, 'items'));
+    CHN_TOTAL = totalOf(d, CHN_ROWS);
+  } catch (e) {
+    txt('chdNames', '');
+    return;
+  }
+  _chNamesRender();
+}
+function _chNamesRender() {
+  if (!CHN_ROWS.length) { txt('chdNames', ''); return; }
+  txt('chdNames', `
+    <div class="sec" style="margin-top:8px">Как менялось название</div>
+    <div class="lst">` + CHN_ROWS.map(r => {
+      const src = r.source === 'revert' ? '↩ возврат'
+                : r.source === 'manual' ? 'вручную' : esc(String(r.source||''));
+      const done = r.reverted_at
+        ? `<div class="li-sub" style="color:var(--hint)">отменено ${ago(r.reverted_at)}</div>` : '';
+      const can = !r.reverted_at && r.old_title;
+      return `<div class="li" style="cursor:default">
+        <div class="ava ava-blue">✏️</div>
+        <div class="li-body">
+          <div class="li-name">${esc(r.old_title||'—')} → ${esc(r.new_title||'—')}</div>
+          <div class="li-sub">${src} · ${ago(r.created_at)}</div>
+          ${done}
+        </div>
+        ${can ? `<button class="btn btn-s" style="padding:5px 9px;font-size:12px"
+          onclick="revertChName(${Number(r.id)}, '${escJs(String(r.old_title||''))}')"
+          >↩ Вернуть</button>` : ''}
+      </div>`;
+    }).join('') + `</div>`
+    + moreBtn(CHN_ROWS.length, CHN_TOTAL, `loadChNames(${Number(CHN_ID)}, 1)`));
+}
+async function revertChName(histId, oldTitle) {
+  if (!await askConfirm(`Вернуть каналу название «${oldTitle}»?`,
+      'Переименование пойдёт операцией: ей нужен свободный аккаунт с правами на канал.')) return;
+  try {
+    const r = await api(`/api/miniapp/channel/${CHN_ID}/identity_revert`,
+      {method:'POST', body:JSON.stringify({history_id: histId})});
+    toast('Возврат названия поставлен в очередь');
+    if (r && r.op_id) openOpDetail(r.op_id);
+  } catch (e) {
+    toast(errRu(e, 'Не удалось поставить возврат названия'));
   }
 }
 
@@ -15301,6 +15377,7 @@ function buildChDetail(d) {
       <button class="btn btn-s" onclick="removeChannel(${c.channel_id}, this)" style="flex:1 1 auto;min-width:88px">🗑 Убрать из системы</button>
     </div>
     <div id="chdAutoposts"></div>
+    <div id="chdNames"></div>
 
     <div class="sec">Информация</div>
     <div class="lst">
@@ -16288,7 +16365,15 @@ function opSummaryHtml(text, opType) {
   return escaped.replace(/&lt;(\/?(?:b|i|code))&gt;/g, '<$1>');
 }
 
+// Текст отчёта для кнопки «Скопировать»: в атрибут обработчика его положить
+// нельзя — это килобайты чужого текста с кавычками и переводами строк.
+let OPDET_REPORT = '';
+function opCopyReport() {
+  if (!OPDET_REPORT) { toast('⚠️ Отчёт пуст'); return; }
+  copyToClipboard(OPDET_REPORT, 'Отчёт скопирован');
+}
 async function openOpDetail(opId) {
+  OPDET_REPORT = '';
   push('s-opdetail');
   txt('opdetTitle','Операция #'+opId);
   txt('opdetBody','<div class="spin-wrap"><div class="spin"></div></div>');
@@ -16345,6 +16430,26 @@ async function openOpDetail(opId) {
     // пауза (pending → paused, возвращается «Возобновить»), а отмена названа
     // отменой и спрашивает подтверждение. Запущенную паузить нечем: без
     // чекпоинта пере-прогон продублировал бы уже сделанное.
+    // Отчёт операции, если она его собрала: полный разбор объекта отдаёт шесть
+    // страниц. Текст печатается ЧЕРЕЗ esc(): внутри название канала и имена
+    // администраторов, то есть данные из Telegram, а не разметка. Теги
+    // Telegram снял сервер.
+    const _rep = o.report && Array.isArray(o.report.pages) ? o.report : null;
+    if (_rep && _rep.pages.length) {
+      html += `<div class="sec" style="margin-top:12px">📋 Отчёт</div>`;
+      if (_rep.partial) {
+        html += `<div style="padding:0 16px 8px;font-size:12px;color:var(--orange)">Разбор частичный: часть данных Telegram не отдал. Проверьте, что объект публичный и во флоте есть свободный доверенный аккаунт.</div>`;
+      }
+      html += '<div style="padding:0 16px">' + _rep.pages.map((pg, i) => `
+        <details ${i===0?'open':''} style="margin-bottom:6px;border:1px solid var(--line,#2a2a2a);border-radius:10px;padding:8px 10px">
+          <summary style="cursor:pointer;font-weight:600">${esc(pg.title||('Страница '+(i+1)))}</summary>
+          <div style="white-space:pre-line;font-size:13px;line-height:1.5;margin-top:6px">${esc(pg.text||'')}</div>
+        </details>`).join('') + '</div>';
+      if (_rep.export) {
+        html += `<div style="padding:0 16px 4px"><button class="btn btn-s" style="width:100%" onclick="opCopyReport()">📋 Скопировать отчёт</button></div>`;
+        OPDET_REPORT = _rep.export;
+      }
+    }
     if (o.status==='pending') {
       // «Запустить сейчас» — только когда реально есть что торопить (операция
       // ждёт scheduled_for в будущем: например, живая очередь сама отложила её
@@ -27361,6 +27466,17 @@ async function joinAllToGroup() {
 const STARS_STATUS = {active:'🟢 Активен',paused:'⏸ Пауза',completed:'✅ Завершён'};
 // Подписи типов контента — те же четыре, что в форме создания теста (#se-ctype).
 const STARS_CTYPE_RU = {message:'💬 Сообщение',media:'📷 Медиа',subscription:'🔔 Подписка',gift:'🎁 Подарок'};
+let STARS_EXPS = [], STARS_EXPS_TOTAL = null;
+async function openStarsMore() {
+  try {
+    const d = await api('/api/miniapp/stars?offset=' + STARS_EXPS.length);
+    STARS_EXPS = STARS_EXPS.concat(d.experiments || []);
+    if (d.total_exps != null) STARS_EXPS_TOTAL = d.total_exps;
+    _starsExpsRender();
+  } catch (e) {
+    toast(errRu(e, 'Тесты не догрузились'));
+  }
+}
 async function openStars() {
   push('s-stars');
   txt('starsStats','<div class="spin-wrap"><div class="spin"></div></div>');
@@ -27374,11 +27490,19 @@ async function openStars() {
       <div class="kpi-card"><div class="kpi-val">${d.total_exps||0}</div><div class="kpi-lbl">Всего тестов</div></div>
     `);
     txt('m-stars-val',`⭐${d.total_revenue||0} · ${d.active_exps||0} активных`);
-    const exps = d.experiments||[];
-    if (!exps.length) { txt('starsExps', empty('⭐','Тестов цены ещё не было',
+    STARS_EXPS = d.experiments||[];
+    STARS_EXPS_TOTAL = (d.total_exps != null ? d.total_exps : STARS_EXPS.length);
+    if (!STARS_EXPS.length) { txt('starsExps', empty('⭐','Тестов цены ещё не было',
       'Тест показывает половине пользователей одну цену в звёздах, половине другую, и считает, какая приносит больше.',
       {label:'+ Создать тест цены', fn:'openStarsExpModal()'})); return; }
-    txt('starsExps', exps.map(e=>{
+    _starsExpsRender();
+  } catch(e) {
+    txt('starsStats','');
+    txt('starsExps', errHtml(errRu(e), 'openStars()'));
+  }
+}
+function _starsExpsRender() {
+    txt('starsExps', STARS_EXPS.map(e=>{
       const crA = e.impressions_a>0?((e.conversions_a/e.impressions_a)*100).toFixed(1).replace('.',',')+'%':'—';
       const crB = e.impressions_b>0?((e.conversions_b/e.impressions_b)*100).toFixed(1).replace('.',',')+'%':'—';
       const winner = e.winner?` · 🏆 ${e.winner.toUpperCase()}`:'';
@@ -27393,11 +27517,7 @@ async function openStars() {
           <button class="btn ${isActive?'btn-d':'btn-p'}" style="padding:5px 10px;font-size:12px;min-width:0" onclick="toggleStarsExp(${e.id})">${isActive?'⏸':'▶️'}</button>
         </div>
       </div>`;
-    }).join(''));
-  } catch(e) {
-    txt('starsStats','');
-    txt('starsExps', errHtml(errRu(e), 'openStars()'));
-  }
+    }).join('') + moreBtn(STARS_EXPS.length, STARS_EXPS_TOTAL, 'openStarsMore()'));
 }
 
 // Оценку достоверности (хи-квадрат) движок считает раз в шесть часов и
@@ -27909,6 +28029,34 @@ async function deleteWebhook(botId) {
     toast('🗑 Вебхук удалён');
     openBotWebhook(botId,'');
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+// ── Полный разбор объекта ───────────────────────────────
+// Разбор идёт ОПЕРАЦИЕЙ: ему нужен свободный доверенный аккаунт, и один
+// объект занимает до минуты. Отчёт читается в карточке операции (opdetail),
+// поэтому после постановки сразу открываем её.
+function openEntityAnalysisModal() {
+  document.getElementById('entAnTarget').value = '';
+  document.getElementById('entAnErr').textContent = '';
+  document.getElementById('entAnBtn').disabled = false;
+  document.getElementById('entAnMbg').classList.add('show');
+}
+function closeEntityAnalysisModal() { document.getElementById('entAnMbg').classList.remove('show'); }
+async function submitEntityAnalysis() {
+  const target = document.getElementById('entAnTarget').value.trim();
+  const errEl = document.getElementById('entAnErr');
+  if (!target) { errEl.textContent = 'Укажите канал, группу или пользователя'; return; }
+  const btn = document.getElementById('entAnBtn');
+  btn.disabled = true; btn.textContent = 'Отправляю…';
+  try {
+    const r = await api('/api/miniapp/entity_analysis',
+                        {method:'POST', body:JSON.stringify({target})});
+    closeEntityAnalysisModal();
+    toast('📋 Разбор поставлен в очередь');
+    // Открываем карточку операции: отчёт появится там же, когда разбор дойдёт.
+    if (r && r.op_id) openOpDetail(Number(r.op_id));
+  } catch(e) { errEl.textContent = errRu(e,'Не удалось поставить разбор'); }
+  finally { btn.disabled = false; btn.textContent = '📋 Разобрать'; }
 }
 
 // ── Reg Checker ─────────────────────────────────────────
@@ -30683,19 +30831,38 @@ async function saveNetRole() {
 
 // ── Relay / Inbox ───────────────────────────────────────
 let RELAY_BOT_ID = null;
-async function openRelay(botId, botName) {
+// Накопитель страниц списка диалогов. Имя с RELAYS_: RELAY_ROWS ниже занято
+// сообщениями ОДНОЙ переписки.
+let RELAYS_ROWS = [], _RELAY_LIST_ARGS = null;
+async function openRelayMore() {
+  if (!_RELAY_LIST_ARGS) return;
+  await openRelay(_RELAY_LIST_ARGS[0], _RELAY_LIST_ARGS[1], true);
+}
+async function openRelay(botId, botName, keep) {
+  _RELAY_LIST_ARGS = [botId, botName];
   RELAY_BOT_ID = botId;
-  txt('relay-title', '💬 Входящие · '+(botName||''));
-  push('s-relay');
-  txt('relay-toggle','');
-  txt('relayList','<div class="spin-wrap"><div class="spin"></div></div>');
+  // При догрузке экран уже открыт: повторный push положил бы его в историю
+  // второй раз (кнопка «назад» вела бы на тот же экран), а спиннер стёр бы
+  // уже показанные диалоги.
+  if (!keep) {
+    txt('relay-title', '💬 Входящие · '+(botName||''));
+    push('s-relay');
+    txt('relay-toggle','');
+    txt('relayList','<div class="spin-wrap"><div class="spin"></div></div>');
+  }
   try {
     // Check relay_enabled status
     const bot = BOTS.find(b=>b.bot_id===botId)||CUR_BOT;
     const enabled = bot?.relay_enabled!==false;
     txt('relay-toggle', `<button class="btn ${enabled?'btn-o':'btn-p'}" style="flex:0 0 auto;padding:7px 14px;font-size:13px" onclick="toggleRelay(${botId},${!enabled})">${enabled?'⏸ Выкл':'▶ Вкл'}</button>`);
-    const d = await api('/api/miniapp/bot/'+botId+'/relay/sessions');
-    const sessions = d.sessions||[];
+    // Страницы по СМЕЩЕНИЮ: у бота с тысячей написавших список обрывался на
+    // пятидесятом молча, и диалог старше пятидесятого был недостижим вовсе.
+    if (!keep) { RELAYS_ROWS = []; }
+    const d = await api('/api/miniapp/bot/'+botId+'/relay/sessions?limit=50&offset='
+                        + RELAYS_ROWS.length);
+    RELAYS_ROWS = RELAYS_ROWS.concat(listOf(d,'sessions'));
+    const sessions = RELAYS_ROWS;
+    const relSesTotal = totalOf(d, sessions);
     if (!sessions.length) { txt('relayList', empty('💬','Нет диалогов','Пользователи ещё не написали')); return; }
     txt('relayList', sessions.map(s=>`
       <div class="row tap" onclick="openRelaySession(${s.id},'${escJs(s.name)}')">
@@ -30706,7 +30873,7 @@ async function openRelay(botId, botName) {
         </div>
         <div class="row-right chev">›</div>
       </div>
-    `).join(''));
+    `).join('') + moreBtn(sessions.length, relSesTotal, 'openRelayMore()'));
   } catch(e) { txt('relayList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('openRelay', botId, botName)})); }
 }
 async function toggleRelay(botId, enable) {
@@ -32185,12 +32352,21 @@ async function ihMute(type, mutedNow) {
     openInfraHealth();
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
-async function openInfraHealth() {
-  push('s-infrahealth');
-  txt('ihAlerts','<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('ihRecovery','<div class="spin-wrap"><div class="spin"></div></div>');
+// Журнал самопочинок листается смещением: двадцать записей за сутки и
+// двадцать за месяц выглядели одинаково, а починка старше двадцатой была
+// недостижима.
+let IH_REC = [];
+async function openInfraHealthMore() { await openInfraHealth(true); }
+async function openInfraHealth(keep) {
+  if (!keep) {
+    IH_REC = [];
+    push('s-infrahealth');
+    txt('ihAlerts','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('ihRecovery','<div class="spin-wrap"><div class="spin"></div></div>');
+    loadImmunity();
+  }
   try {
-    const d = await api('/api/miniapp/infra_health');
+    const d = await api('/api/miniapp/infra_health?limit=20&offset=' + IH_REC.length);
     const alerts = d.alerts||[];
     const sevCls = {info:'b-bl',warning:'b-or',error:'b-rd',critical:'b-rd'};
     if (!alerts.length) {
@@ -32229,7 +32405,10 @@ async function openInfraHealth() {
     // Своей плитки у инфраструктуры больше нет (вкладка модуля «Здоровье»), а
     // голый getElementById на снятой плитке ронял экран.
     txt('m-ih-val', alerts.length?`${alerts.length} ${plural(alerts.length,'оповещение','оповещения','оповещений')}`:'Всё в норме');
-    const recovery = d.recovery||[];
+    IH_REC = IH_REC.concat(listOf(d,'recovery'));
+    const recovery = IH_REC;
+    // Итог называет сервер по всей таблице.
+    const recTotal = (d && d.recovery_total != null) ? Number(d.recovery_total) : recovery.length;
     if (!recovery.length) {
       txt('ihRecovery', empty('🔄','Система ничего не чинила','Здесь появятся аккаунты и прокси, которые она починила сама'));
     } else {
@@ -32241,11 +32420,59 @@ async function openInfraHealth() {
             <div class="row-val" style="color:var(--hint)">${ago(r.created_at)}</div>
           </div>
         </div>
-      `).join(''));
+      `).join('') + moreBtn(recovery.length, recTotal, 'openInfraHealthMore()'));
     }
   } catch(e) {
     txt('ihAlerts', errHtml(errRu(e), 'openInfraHealth()'));
     txt('ihRecovery','');
+  }
+}
+
+// Предохранитель Ban Weather. Он умеет приостановить тип операций владельца
+// на срок, и узнать об этом владелец мог ЕДИНСТВЕННЫМ способом: запустить
+// операцию и получить отказ. Теперь приостановки, их причины и срок видны
+// заранее, вместе с роллапом «что именно убивает аккаунты».
+async function loadImmunity() {
+  try {
+    const d = await api('/api/miniapp/immunity');
+    const paused = (d && d.paused) || [], sigs = (d && d.signatures) || [];
+    let out = '';
+    if (d && d.enabled === false) {
+      out += `<div class="lst"><div class="row"><div class="row-body">
+        <div class="row-name">⚪ Предохранитель выключен</div>
+        <div class="row-val" style="white-space:normal">Серии банов не останавливают операции автоматически — следите за оповещениями выше сами.</div>
+      </div></div></div>`;
+    } else if (!paused.length) {
+      out += `<div class="lst"><div class="row"><div class="row-body">
+        <div class="row-name">✅ Ничего не приостановлено</div>
+        <div class="row-val" style="white-space:normal">Операции ставятся как обычно. Предохранитель остановит их сам, если аккаунты начнут умирать серией.</div>
+      </div></div></div>`;
+    } else {
+      out += '<div class="lst">' + paused.map(r => `
+        <div class="row">
+          <div class="row-ico" style="background:var(--bg-orange-16,var(--bg-red-16))">⏸</div>
+          <div class="row-body">
+            <div class="row-name">${esc(r.action_label||'⚠️ Ограничение')}</div>
+            <div class="row-val" style="white-space:normal">${esc(r.op_type_label||opRu(r.op_type)||'Все типы операций')}</div>
+            <div class="row-val" style="white-space:normal;color:var(--hint)">${esc(r.reason||'')}</div>
+            <div class="row-val">снимется ${ago(r.until)}${r.auto===false?' · поставлено вручную':''}</div>
+          </div>
+        </div>`).join('') + '</div>';
+    }
+    if (sigs.length) {
+      const hot = sigs.filter(x => (x.threat_level||'calm') !== 'calm');
+      const show = hot.length ? hot : sigs.slice(0, 3);
+      out += `<div class="sec" style="margin-top:8px">Что убивает аккаунты</div><div class="lst">`
+        + show.map(x => `
+        <div class="row"><div class="row-body">
+          <div class="row-name">${esc(x.threat_label||'')} ${esc(String(x.signature||'').substring(0,48))}</div>
+          <div class="row-val">за сутки потеряно ${num(x.deaths_24h||0)} из ${num(x.exposures_24h||0)} · за час ${num(x.deaths_1h||0)}</div>
+          <div class="row-val" style="color:var(--hint)">обновлено ${ago(x.updated_at)}</div>
+        </div></div>`).join('') + '</div>';
+    }
+    txt('ihImmunity', out);
+  } catch (e) {
+    txt('ihImmunity', '');
   }
 }
 
@@ -32279,11 +32506,24 @@ async function swarmRole(botId, cluster) {
     openSwarm();
   } catch(e) { toast('⚠️ '+errRu(e, 'Не удалось сохранить роль бота')); }
 }
-async function openSwarm() {
-  push('s-swarm');
-  txt('swarmList','<div class="spin-wrap"><div class="spin"></div></div>');
+// Страницы по СМЕЩЕНИЮ: сводка роя обрывалась на тридцатом боте голым
+// массивом, то есть итога в ответе не было по форме, а бот за тридцатым был
+// недостижим.
+let SWARM_ROWS = [];
+async function openSwarmMore() { await openSwarm(true); }
+async function openSwarm(keep) {
+  if (!keep) {
+    SWARM_ROWS = [];
+    push('s-swarm');
+    txt('swarmList','<div class="spin-wrap"><div class="spin"></div></div>');
+  }
   try {
-    const rows = await api('/api/miniapp/swarm');
+    const d = await api('/api/miniapp/swarm?limit=30&offset=' + SWARM_ROWS.length);
+    // `listOf` читает и конверт, и голый массив: закэшированный Telegram'ом
+    // старый экран остаётся рабочим.
+    SWARM_ROWS = SWARM_ROWS.concat(listOf(d,'items'));
+    const rows = SWARM_ROWS;
+    const swTotal = totalOf(d, rows);
     if (!rows.length) { txt('swarmList', empty('🐝','Ботов для роя нет',
       'Рой распределяет трафик между ботами по их ролям и результатам — для этого нужен хотя бы один подключённый бот',
       {label:'🤖 К ботам', fn:"goTab('bots')"})); return; }
@@ -32309,9 +32549,11 @@ async function openSwarm() {
           </div>
         </div>
       `;
-    }).join(''));
-    const enabled = rows.filter(r=>r.swarm_enabled).length;
-    document.getElementById('m-swarm-val').textContent = `${enabled} в рое / ${rows.length} всего`;
+    }).join('') + moreBtn(rows.length, swTotal, 'openSwarmMore()'));
+    // Оба числа — с сервера: по показанной странице они были бы занижены.
+    const enabled = (d && d.in_swarm != null)
+      ? Number(d.in_swarm) : rows.filter(r=>r.swarm_enabled).length;
+    document.getElementById('m-swarm-val').textContent = `${num(enabled)} в рое / ${num(swTotal)} всего`;
   } catch(e) { txt('swarmList', errHtml(errRu(e), 'openSwarm()')); }
 }
 
@@ -33494,12 +33736,59 @@ async function openEcoDetail(ecoId, ecoName) {
           </div></div>`).join('');
     }
     html += `</div>
+      <div class="sec" style="margin-top:8px">Отклонения</div>
+      <div id="ecoDrift" style="margin:0 16px">
+        <button class="btn btn-s" style="width:100%" onclick="ecoDrift()">🔀 Проверить, что в экосистеме не так</button>
+      </div>
       <div style="display:flex;gap:8px;padding:12px 16px 20px">
         <button class="btn btn-s" style="flex:1;font-size:12px;padding:10px 6px" onclick="openEcoOverlaps(${ecoId})">🔀 Пересечения</button>
         <button class="btn btn-s" style="flex:1;font-size:12px;padding:10px 6px" onclick="goTab('accounts')">📱 Все аккаунты</button>
       </div>`;
     txt('ecodetail-body', html);
   } catch(e) { txt('ecodetail-body', errHtml(errRu(e), `openEcoDetail(${ecoId})`)); }
+}
+
+// Разбор экосистемы на отклонения. Весь ecosystem_brain (здоровье, давление,
+// риск, дрейф) жил ТОЛЬКО в Telegram-боте, и там печатал пять отклонений из
+// сколько угодно; в мини-аппе карточка показывала состав и события, то есть
+// что в экосистеме ЕСТЬ, и молчала о том, что в ней не так. Подписи видов
+// приходят с сервера — список один для бота и мини-аппа.
+async function ecoDrift() {
+  if (!CUR_ECO_ID) return;
+  txt('ecoDrift', '<div class="spin-wrap"><div class="spin"></div></div>');
+  try {
+    const d = await api(`/api/miniapp/ecosystem/${Number(CUR_ECO_ID)}/drift`);
+    const items = listOf(d, 'items'), hist = (d && d.history) || [];
+    let out = '';
+    if (!items.length) {
+      out = empty('✅','Отклонений нет','Состав и настройки экосистемы в порядке');
+    } else {
+      out = '<div class="lst">' + items.map(r => `
+        <div class="row">
+          <div class="row-body">
+            <div class="row-name">${esc(r.label||'⚠️ Отклонение')}</div>
+            <div class="row-val">${esc(r.description||'')}</div>
+            ${r.suggested_fix?`<div class="row-val" style="color:var(--hint)">💡 ${esc(r.suggested_fix)}</div>`:''}
+          </div>
+        </div>`).join('') + '</div>';
+    }
+    // Сколько это висит: по одному разбору не отличить новое отклонение от
+    // того, что не лечат неделю. Журнал движок писал всегда, читать было нечем.
+    const old = hist.filter(h => h.times > 1);
+    if (old.length) {
+      out += `<div class="sec" style="margin-top:8px">Повторяется</div><div class="lst">`
+        + old.slice(0, 10).map(h => `
+        <div class="row"><div class="row-body">
+          <div class="row-name">${esc(h.label||'⚠️ Отклонение')}</div>
+          <div class="row-val">${esc(h.description||'')}</div>
+          <div class="row-val" style="color:var(--hint)">замечено ${num(h.times)} ${plural(h.times,'раз','раза','раз')} · впервые ${ago(h.first_seen)}</div>
+        </div></div>`).join('') + '</div>';
+    }
+    out += `<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="ecoDrift()">↺ Проверить снова</button>`;
+    txt('ecoDrift', out);
+  } catch (e) {
+    txt('ecoDrift', errHtml(errRu(e, 'Не удалось разобрать экосистему'), 'ecoDrift()'));
+  }
 }
 
 // ── Channel Factory ─────────────────────────────────────
@@ -33936,6 +34225,17 @@ async function openVaPosts(more) {
     txt('vaPostsList', empty('⚠️','Не удалось загрузить посты', errRu(e,'Повторите позже'), {label:'↺ Повторить',fn:retryCall('openVaPosts')}));
   }
 }
+let GRAPH_OV = [], GRAPH_OV_TOTAL = null;
+async function openGraphOverlapsMore() {
+  try {
+    const d = await api('/api/miniapp/graph/overlaps?offset=' + GRAPH_OV.length);
+    GRAPH_OV = GRAPH_OV.concat(listOf(d, 'items'));
+    GRAPH_OV_TOTAL = totalOf(d, GRAPH_OV);
+    _graphOverlapsRender();
+  } catch (e) {
+    toast(errRu(e, 'Пересечения не догрузились'));
+  }
+}
 async function openGraph() {
   push('s-graph');
   txt('graphStats','<div class="spin-wrap"><div class="spin"></div></div>');
@@ -33960,10 +34260,19 @@ async function openGraph() {
         <div class="row-right" style="color:${(st.strong_overlaps||0)?'var(--orange,#f59e0b)':'var(--hint)'}">${num(st.strong_overlaps||0)}</div></div>
     `);
     document.getElementById('m-graph-val').textContent = (st.nodes||0)+' '+plural(st.nodes||0, 'канал', 'канала', 'каналов');
-    if (!ov.length) { txt('graphOverlaps', empty('🕸','Пересечений не найдено',
+    GRAPH_OV = listOf(ov, 'items');
+    GRAPH_OV_TOTAL = totalOf(ov, GRAPH_OV);
+    if (!GRAPH_OV.length) { txt('graphOverlaps', empty('🕸','Пересечений не найдено',
       'Граф строится по вашим каналам и их аудиториям; пересечения появятся, когда каналов станет больше одного',
       {label:'📢 К каналам', fn:"goTab('channels')"})); return; }
-    txt('graphOverlaps', ov.map(r => {
+    _graphOverlapsRender();
+  } catch(e) {
+    txt('graphStats', '');
+    txt('graphOverlaps', errHtml(errRu(e), 'openGraph()'));
+  }
+}
+function _graphOverlapsRender() {
+    txt('graphOverlaps', GRAPH_OV.map(r => {
       const pct = (r.overlap_pct||0)*100;
       const col = pct>=50?'var(--red)':(pct>=20?'var(--orange,#f59e0b)':'var(--green)');
       const na = r.title_a || (r.username_a?'@'+r.username_a:'Канал'), nb = r.title_b || (r.username_b?'@'+r.username_b:'Канал');
@@ -33979,11 +34288,7 @@ async function openGraph() {
           </div>
         </div>
       </div>`;
-    }).join(''));
-  } catch(e) {
-    txt('graphStats', '');
-    txt('graphOverlaps', errHtml(errRu(e), 'openGraph()'));
-  }
+    }).join('') + moreBtn(GRAPH_OV.length, GRAPH_OV_TOTAL, 'openGraphOverlapsMore()'));
 }
 
 // ── Compliance Hub ──────────────────────────────────────
@@ -36334,6 +36639,7 @@ const OP_RU = {
   crosspost_run:'Кросспостинг', content_clone:'Клонирование контента',
   clone_adapt:'Клонирование с адаптацией', clone_adapt_rollback:'Откат клонирования профиля ботов', parse_audience:'Сбор аудитории',
   phone_check:'Проверка номеров', reg_check:'Проверка регистрации',
+  entity_analysis:'Полный разбор объекта',
   osint_search:'Поиск по нику',
   account_warmup:'Прогрев аккаунта', check_accounts_health:'Проверка здоровья аккаунтов',
   check_owned_restrictions:'Проверка ограничений каналов/чатов/ботов',

@@ -60,10 +60,12 @@ _GROUPS = (
      "OR notes ILIKE $2 ESCAPE '\\')"),
     ("bots", "🤖 Боты",
      "SELECT bot_id::text AS id, COALESCE('@' || NULLIF(username,''), first_name, 'Бот') AS title, "
-     "first_name AS sub FROM managed_bots WHERE added_by=$1 AND ("
+     "first_name AS sub FROM managed_bots "
+     "WHERE added_by=$1 AND deleted_at IS NULL AND ("
      "username ILIKE $2 ESCAPE '\\' OR first_name ILIKE $2 ESCAPE '\\') "
      "ORDER BY id DESC LIMIT $3",
-     "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 AND ("
+     "SELECT COUNT(*) FROM managed_bots "
+     "WHERE added_by=$1 AND deleted_at IS NULL AND ("
      "username ILIKE $2 ESCAPE '\\' OR first_name ILIKE $2 ESCAPE '\\')"),
     ("accounts", "📱 Аккаунты",
      "SELECT id::text AS id, COALESCE(NULLIF(first_name,''), phone) AS title, "

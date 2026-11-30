@@ -479,6 +479,106 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("channel_edit uid=%d ch=%d op=%s", uid, ch_id, op)
             return _err(_INTERNAL_ERROR, 500)
 
+    async def channel_identity_history(request: web.Request) -> web.Response:
+        """Как менялось название канала — и чем вернуть прежнее.
+
+        Таблицу `channel_identity_history` писал исполнитель переименования с
+        самого её появления, и НЕ ЧИТАЛ никто: ни ручки, ни экрана. Владелец
+        переименовал сеть каналов массовой операцией и не мог узнать, как они
+        назывались до неё — прежнее название не хранилось больше нигде
+        (`managed_channels.title` переписывается тем же исполнителем). Колонка
+        `reverted_at` в таблице говорит, что возврат задумывался, но его тоже
+        не было.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            ch_id = int(request.match_info["ch_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор канала", 400)
+        limit = _list_limit(request, 20, 200)
+        offset = _list_offset(request)
+        rows = await _safe_fetch(pool,
+            """SELECT id, old_title, new_title, source, operation_id,
+                      reverted_at, created_at
+                 FROM channel_identity_history
+                WHERE owner_id=$1 AND channel_id=$2
+                ORDER BY created_at DESC, id DESC
+                LIMIT $3 OFFSET $4""",
+            uid, ch_id, limit, offset) or []
+        total = await _safe_count(pool,
+            "SELECT COUNT(*) FROM channel_identity_history"
+            " WHERE owner_id=$1 AND channel_id=$2", uid, ch_id)
+        return _json_resp({
+            "items": [dict(r) for r in rows],
+            "total": max(total, len(rows) + offset),
+            "page": _page_meta(offset, limit, len(rows),
+                               max(total, len(rows) + offset))})
+
+    async def channel_identity_revert(request: web.Request) -> web.Response:
+        """Вернуть каналу прежнее название по строке его истории.
+
+        Идёт тем же путём, что обычная правка названия (`bulk_chan_exec`,
+        op=chan_title): второго способа переименовать канал не заводим — у
+        первого есть и аренда аккаунта, и флуд-пауза, и журнал. Отметку
+        «отменено» ставит ИСПОЛНИТЕЛЬ после успешного переименования: поставь
+        её здесь, и история утверждала бы отмену, которой не было (операция
+        ждёт свободный аккаунт и может не состояться вовсе).
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            ch_id = int(request.match_info["ch_id"])
+            body = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        try:
+            hist_id = int(body.get("history_id"))
+        except (TypeError, ValueError):
+            return _err("Укажите, какую запись истории отменить", 400)
+        row = await _safe_fetchrow(pool,
+            "SELECT id, old_title FROM channel_identity_history"
+            " WHERE id=$1 AND owner_id=$2 AND channel_id=$3",
+            hist_id, uid, ch_id)
+        if not row:
+            return _err("Запись истории не найдена", 404)
+        old_title = str(row["old_title"] or "").strip()
+        if not old_title:
+            return _err("В этой записи прежнее название не сохранилось", 400)
+        if len(old_title) > 128:
+            return _err("Прежнее название длиннее 128 символов — Telegram его "
+                        "больше не примет", 400)
+        ch = await _safe_fetchrow(pool,
+            "SELECT channel_id, title, acc_id FROM managed_channels"
+            " WHERE channel_id=$1 AND owner_id=$2", ch_id, uid)
+        if not ch:
+            return _err("Канал не найден", 404)
+        if not ch.get("acc_id"):
+            return _err("У канала нет привязанного аккаунта", 400)
+        if str(ch.get("title") or "").strip() == old_title:
+            return _err("Канал уже называется так", 400)
+        params = {
+            "op": "chan_title",
+            "value": old_title,
+            "base_uname": old_title,
+            "revert_of": hist_id,
+            "channel_acc_pairs": [{"channel_id": ch_id,
+                                   "acc_id": int(ch["acc_id"]),
+                                   "title": ch.get("title") or ""}],
+        }
+        try:
+            op_id = await _obus.submit(
+                pool, uid, "bulk_chan_exec", params,
+                total_items=1, label=f"Вернуть название: {old_title[:40]}")
+        except PermissionError as exc:
+            return _err(str(exc) or "Требуется подписка", 403)
+        except Exception:
+            log.exception("channel_identity_revert uid=%d ch=%d", uid, ch_id)
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, "op_id": op_id, "value": old_title})
+
     async def channel_promote(request: web.Request) -> web.Response:
         """Назначить все аккаунты администраторами канала (promote_all_admins)."""
         uid = _get_uid(request)
@@ -1272,6 +1372,10 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/channel/{ch_id}/settings", channel_settings_set)
     app.router.add_post("/api/miniapp/channel/add", channel_add)
     app.router.add_post("/api/miniapp/channel/{ch_id}/edit", channel_edit)
+    app.router.add_get("/api/miniapp/channel/{ch_id}/identity_history",
+                       channel_identity_history)
+    app.router.add_post("/api/miniapp/channel/{ch_id}/identity_revert",
+                        channel_identity_revert)
     app.router.add_post("/api/miniapp/channel/{ch_id}/promote", channel_promote)
     app.router.add_post("/api/miniapp/channel/{ch_id}/promote_one", channel_promote_one)
     app.router.add_post("/api/miniapp/channels/mass", channels_mass)

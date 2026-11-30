@@ -723,7 +723,7 @@ def setup_routes(app: web.Application, pool) -> None:
                        COALESCE(ms.max_history_days, 90) AS max_history_days
                 FROM managed_bots mb
                 LEFT JOIN memory_settings ms ON ms.bot_id = mb.bot_id
-                WHERE mb.added_by = $1
+                WHERE mb.added_by = $1 AND mb.deleted_at IS NULL
                 ORDER BY fact_count DESC, conv_users DESC, mb.bot_id
                 LIMIT 300
                 """,

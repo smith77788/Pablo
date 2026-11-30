@@ -46,7 +46,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             bots = await pool.fetch(
                 """SELECT bot_id, username, first_name, is_active, bot_role, cluster, swarm_enabled, swarm_weight
-                   FROM managed_bots WHERE added_by=$1 ORDER BY cluster, bot_role""",
+                   FROM managed_bots
+                   WHERE added_by=$1 AND deleted_at IS NULL
+                   ORDER BY cluster, bot_role, bot_id""",
                 uid,
             )
         except Exception:
@@ -179,6 +181,79 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             log.exception("ecosystem_detail uid=%d eco=%d", uid, eco_id)
             return _err(_INTERNAL_ERROR, 500)
+
+    # Подписи видов дрейфа — НА СЕРВЕРЕ: в боте такой же список лежит в
+    # обработчике, и экран мини-аппа, собери он подписи у себя, разошёлся бы с
+    # ботом на первом же новом виде. Неизвестный вид получает общую подпись, а
+    # не свой машинный ключ: «config_deviation» человеку не говорит ничего.
+    _DRIFT_RU = {
+        "resource_gap": "🔴 Нехватка ресурса",
+        "config_deviation": "🟠 Отклонение настроек",
+        "template_mismatch": "🟡 Несоответствие шаблону",
+        "sync_loss": "🔴 Потеря синхронизации",
+    }
+
+    async def ecosystem_drift(request: web.Request) -> web.Response:
+        """Отклонения внутри экосистемы: чего не хватает и что с этим делать.
+
+        Весь `ecosystem_brain` (здоровье, давление, риск, дрейф) был доступен
+        ТОЛЬКО в Telegram-боте, и там же обрезан: обработчик печатал пять
+        отклонений из сколько угодно. В мини-аппе карточка экосистемы
+        показывала состав и события — то есть владелец видел, что в экосистеме
+        есть, и не видел, что в ней не так. Таблица `ecosystem_drift_log`,
+        которую движок пишет на каждом разборе, не читалась нигде.
+
+        Разбор идёт по кнопке, а не при открытии карточки: это с десяток
+        запросов, а карточка открывается часто.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            eco_id = int(request.match_info["eco_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор экосистемы", 400)
+        eco = await _safe_fetchrow(
+            pool, "SELECT id, name FROM ecosystems WHERE id=$1 AND owner_id=$2",
+            eco_id, uid)
+        if not eco:
+            return _err("Экосистема не найдена", 404)
+        from services import ecosystem_brain as _eb
+        try:
+            drifts = await _eb.detect_drift(pool, eco_id, uid)
+        except Exception:
+            log.exception("ecosystem_drift uid=%d eco=%d", uid, eco_id)
+            return _err("Не удалось разобрать экосистему", 500)
+        items = [{
+            "drift_type": d.drift_type,
+            "label": _DRIFT_RU.get(d.drift_type, "⚠️ Отклонение"),
+            "object_type": d.object_type,
+            "object_id": d.object_id,
+            "description": d.description,
+            "suggested_fix": d.suggested_fix,
+            "auto_fixable": bool(d.auto_fixable),
+        } for d in drifts]
+        # История разборов: то, что движок писал в журнал и никто не читал.
+        # Она отвечает на вопрос, который по одному разбору не решить, — это
+        # новое отклонение или оно висит неделю.
+        seen = await _safe_fetch(pool,
+            """SELECT drift_type, description, suggested_fix, resolved,
+                      MIN(detected_at) AS first_seen, MAX(detected_at) AS last_seen,
+                      COUNT(*) AS times
+                 FROM ecosystem_drift_log
+                WHERE ecosystem_id=$1 AND owner_id=$2
+             GROUP BY drift_type, description, suggested_fix, resolved
+             ORDER BY MAX(detected_at) DESC
+                LIMIT $3""", eco_id, uid, 30) or []
+        return _json_resp({
+            "eco_id": eco_id,
+            "name": eco["name"],
+            "items": items,
+            "total": len(items),
+            "history": [{**dict(r), "label": _DRIFT_RU.get(r["drift_type"],
+                                                           "⚠️ Отклонение")}
+                        for r in seen],
+        })
 
     async def ecosystem_member_drop(request: web.Request) -> web.Response:
         """Убрать объект из экосистемы: {object_type, object_id}.
@@ -839,6 +914,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/ecosystem/{eco_id}", ecosystem_detail)
     app.router.add_post("/api/miniapp/ecosystem/{eco_id}/auto_discover", ecosystem_auto_discover)
     app.router.add_post("/api/miniapp/ecosystem/{eco_id}/member/drop", ecosystem_member_drop)
+    app.router.add_get("/api/miniapp/ecosystem/{eco_id}/drift", ecosystem_drift)
     app.router.add_post("/api/miniapp/ecosystem", ecosystem_create)
     app.router.add_delete("/api/miniapp/ecosystem/{eco_id}", ecosystem_delete)
     app.router.add_put("/api/miniapp/ecosystem/{eco_id}", ecosystem_update)
