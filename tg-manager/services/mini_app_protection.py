@@ -55,6 +55,76 @@ def setup_routes(app: web.Application, pool) -> None:
 
     app.router.add_get("/api/miniapp/report_channels", report_channels_catalog)
 
+    # Подписи предохранителя — по-русски и НА СЕРВЕРЕ. Владелец видел эти
+    # значения только внутри текста ошибки 403, да и то машинными словами.
+    _IMMUNITY_ACTION_RU = {
+        "pause": "⏸ Операции этого типа приостановлены",
+        "throttle": "🐢 Операции этого типа идут медленнее",
+        "block": "⛔ Операции этого типа запрещены",
+    }
+    _THREAT_RU = {
+        "calm": "🟢 Спокойно",
+        "watch": "🟡 Наблюдение",
+        "storm": "🟠 Шторм",
+        "outbreak": "🔴 Вспышка",
+    }
+
+    async def immunity_state(request: web.Request) -> web.Response:
+        """Почему операции не ставятся: предохранитель Ban Weather на виду.
+
+        РАЗРЫВ, который это закрывает. Предохранитель (`immunity_engine`)
+        умеет приостановить тип операций владельца на срок — и владелец
+        узнавал об этом ЕДИНСТВЕННЫМ способом: попытавшись запустить
+        операцию и получив 403 с причиной. Ни экрана, ни ручки, где видно
+        «что приостановлено, почему и до какого часа», не было, то есть
+        продукт отказывал в работе и не объяснял этого заранее. Роллап
+        `immunity_signatures` (что именно убивает аккаунты: какая связка
+        устройство/прокси/поведение) не читал никто.
+
+        Только чтение: снять приостановку отсюда нельзя — она защищает
+        аккаунты владельца от серии банов, а не мешает ему.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        rows = await _safe_fetch(pool,
+            """SELECT op_type, signature, action, reason, until, auto, created_at
+                 FROM immunity_policy
+                WHERE owner_id=$1 AND until > now()
+                ORDER BY until DESC, id DESC
+                LIMIT 50""", uid) or []
+        sigs = await _safe_fetch(pool,
+            """SELECT signature, deaths_1h, deaths_24h, exposures_24h,
+                      death_rate, threat_level, updated_at
+                 FROM immunity_signatures
+                WHERE owner_id=$1
+                ORDER BY death_rate DESC, deaths_24h DESC, signature
+                LIMIT 20""", uid) or []
+        sigs_total = await _safe_count(pool,
+            "SELECT COUNT(*) FROM immunity_signatures WHERE owner_id=$1", uid)
+        from services import immunity_engine as _ie
+        return _json_resp({
+            # Выключенный предохранитель и «всё спокойно» — разные состояния, и
+            # экран обязан их различать: при выключенном пустой список не
+            # означает, что операции пройдут.
+            "enabled": bool(_ie.breaker_enabled()),
+            "paused": [{**dict(r),
+                        "action_label": _IMMUNITY_ACTION_RU.get(
+                            r["action"], "⚠️ Ограничение"),
+                        "op_type_label": (
+                            _obus.OP_REGISTRY.get(r["op_type"], {}).get("description")
+                            if r["op_type"] else "Все типы операций")}
+                       for r in rows],
+            "paused_total": len(rows),
+            "signatures": [{**dict(r),
+                            "threat_label": _THREAT_RU.get(r["threat_level"],
+                                                           "⚪ Неизвестно")}
+                           for r in sigs],
+            "signatures_total": max(int(sigs_total or 0), len(sigs)),
+        })
+
+    app.router.add_get("/api/miniapp/immunity", immunity_state)
+
     async def _strike_has_access(uid: int) -> bool:
         """Доступ к модулю «Массовые жалобы» — ПАРИТЕТ с ботом.
 

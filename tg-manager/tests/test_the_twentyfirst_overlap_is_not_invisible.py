@@ -34,13 +34,22 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 import sys  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from miniapp_source import api_function, miniapp_html  # noqa: E402
+from miniapp_source import api_source, miniapp_html  # noqa: E402
 
 HTML = miniapp_html()
 
 
+def _area() -> str:
+    """Обработчик вместе с запросами рядом: сами запросы лежат в модульных
+    строках (`_OVERLAPS_PAGE_SQL`), а не в теле — иначе сторож полноты
+    порядка видел бы обрывок без SELECT вместо запроса."""
+    src = api_source()
+    i = src.index("    _OVERLAPS_OWN = ")
+    return src[i:src.index("    # ── Compliance Hub ", i)]
+
+
 def test_the_handler_pages_and_counts():
-    body = api_function("graph_overlaps")
+    body = _area()
     assert "LIMIT 20" not in body, "потолок остался числом в запросе"
     assert "LIMIT $2 OFFSET $3" in body, "страницы не берутся"
     assert "_list_limit(request" in body and "_list_offset(request" in body
@@ -50,16 +59,16 @@ def test_the_handler_pages_and_counts():
 
 def test_the_count_uses_the_same_owner_condition():
     """Одно условие на страницу и на итог: иначе «20 из 7»."""
-    body = api_function("graph_overlaps")
-    assert body.count("_own") >= 3, (
-        "условие владельца не вынесено в одну строку — страница и итог "
+    body = _area()
+    assert body.count("{own}") == 2, (
+        "условие владельца не одно на оба запроса — страница и итог "
         "разойдутся молча")
     assert "COUNT(*)" in body and "_safe_count(" in body
 
 
 def test_a_broken_count_does_not_print_a_smaller_total():
     """`_safe_count` на сбое отдаёт 0 — такой «итог» печатать нельзя."""
-    body = api_function("graph_overlaps")
+    body = _area()
     assert "total = None" in body, (
         "сбой подсчёта напечатал бы «показано 20 из 0»")
 
@@ -77,8 +86,9 @@ def test_the_screen_asks_for_the_next_page():
 
 def test_the_order_is_unambiguous():
     """Равный процент без добивки ключом перемешивает страницы."""
-    body = api_function("graph_overlaps")
-    m = re.search(r"ORDER BY ([^\"]+?)\s*LIMIT \$2", body, re.S)
+    body = _area()
+    m = re.search(r"ORDER BY (.+?)\s*LIMIT \$2", body, re.S)
     assert m, "порядок не найден"
     order = " ".join(m.group(1).split())
-    assert order.count(",") >= 2, f"порядок неоднозначен: {order}"
+    assert order.endswith("ao.id"), (
+        f"порядок не кончается уникальным ключом: {order}")

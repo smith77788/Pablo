@@ -3278,6 +3278,8 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   <div class="sub-sb">
     <div class="sec">Активные оповещения</div>
     <div class="lst" id="ihAlerts"><div class="spin-wrap"><div class="spin"></div></div></div>
+    <div class="sec" style="margin-top:8px">Предохранитель</div>
+    <div id="ihImmunity"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div class="sec" style="margin-top:8px">События восстановления</div>
     <div class="lst" id="ihRecovery"><div class="spin-wrap"><div class="spin"></div></div></div>
   </div>
@@ -32361,6 +32363,7 @@ async function openInfraHealth(keep) {
     push('s-infrahealth');
     txt('ihAlerts','<div class="spin-wrap"><div class="spin"></div></div>');
     txt('ihRecovery','<div class="spin-wrap"><div class="spin"></div></div>');
+    loadImmunity();
   }
   try {
     const d = await api('/api/miniapp/infra_health?limit=20&offset=' + IH_REC.length);
@@ -32422,6 +32425,54 @@ async function openInfraHealth(keep) {
   } catch(e) {
     txt('ihAlerts', errHtml(errRu(e), 'openInfraHealth()'));
     txt('ihRecovery','');
+  }
+}
+
+// Предохранитель Ban Weather. Он умеет приостановить тип операций владельца
+// на срок, и узнать об этом владелец мог ЕДИНСТВЕННЫМ способом: запустить
+// операцию и получить отказ. Теперь приостановки, их причины и срок видны
+// заранее, вместе с роллапом «что именно убивает аккаунты».
+async function loadImmunity() {
+  try {
+    const d = await api('/api/miniapp/immunity');
+    const paused = (d && d.paused) || [], sigs = (d && d.signatures) || [];
+    let out = '';
+    if (d && d.enabled === false) {
+      out += `<div class="lst"><div class="row"><div class="row-body">
+        <div class="row-name">⚪ Предохранитель выключен</div>
+        <div class="row-val" style="white-space:normal">Серии банов не останавливают операции автоматически — следите за оповещениями выше сами.</div>
+      </div></div></div>`;
+    } else if (!paused.length) {
+      out += `<div class="lst"><div class="row"><div class="row-body">
+        <div class="row-name">✅ Ничего не приостановлено</div>
+        <div class="row-val" style="white-space:normal">Операции ставятся как обычно. Предохранитель остановит их сам, если аккаунты начнут умирать серией.</div>
+      </div></div></div>`;
+    } else {
+      out += '<div class="lst">' + paused.map(r => `
+        <div class="row">
+          <div class="row-ico" style="background:var(--bg-orange-16,var(--bg-red-16))">⏸</div>
+          <div class="row-body">
+            <div class="row-name">${esc(r.action_label||'⚠️ Ограничение')}</div>
+            <div class="row-val" style="white-space:normal">${esc(r.op_type_label||r.op_type||'Все типы операций')}</div>
+            <div class="row-val" style="white-space:normal;color:var(--hint)">${esc(r.reason||'')}</div>
+            <div class="row-val">снимется ${ago(r.until)}${r.auto===false?' · поставлено вручную':''}</div>
+          </div>
+        </div>`).join('') + '</div>';
+    }
+    if (sigs.length) {
+      const hot = sigs.filter(x => (x.threat_level||'calm') !== 'calm');
+      const show = hot.length ? hot : sigs.slice(0, 3);
+      out += `<div class="sec" style="margin-top:8px">Что убивает аккаунты</div><div class="lst">`
+        + show.map(x => `
+        <div class="row"><div class="row-body">
+          <div class="row-name">${esc(x.threat_label||'')} ${esc(String(x.signature||'').substring(0,48))}</div>
+          <div class="row-val">за сутки потеряно ${num(x.deaths_24h||0)} из ${num(x.exposures_24h||0)} · за час ${num(x.deaths_1h||0)}</div>
+          <div class="row-val" style="color:var(--hint)">обновлено ${ago(x.updated_at)}</div>
+        </div></div>`).join('') + '</div>';
+    }
+    txt('ihImmunity', out);
+  } catch (e) {
+    txt('ihImmunity', '');
   }
 }
 
