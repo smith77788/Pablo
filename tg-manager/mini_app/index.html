@@ -27405,6 +27405,17 @@ async function joinAllToGroup() {
 const STARS_STATUS = {active:'🟢 Активен',paused:'⏸ Пауза',completed:'✅ Завершён'};
 // Подписи типов контента — те же четыре, что в форме создания теста (#se-ctype).
 const STARS_CTYPE_RU = {message:'💬 Сообщение',media:'📷 Медиа',subscription:'🔔 Подписка',gift:'🎁 Подарок'};
+let STARS_EXPS = [], STARS_EXPS_TOTAL = null;
+async function openStarsMore() {
+  try {
+    const d = await api('/api/miniapp/stars?offset=' + STARS_EXPS.length);
+    STARS_EXPS = STARS_EXPS.concat(d.experiments || []);
+    if (d.total_exps != null) STARS_EXPS_TOTAL = d.total_exps;
+    _starsExpsRender();
+  } catch (e) {
+    toast(errRu(e, 'Тесты не догрузились'));
+  }
+}
 async function openStars() {
   push('s-stars');
   txt('starsStats','<div class="spin-wrap"><div class="spin"></div></div>');
@@ -27418,11 +27429,19 @@ async function openStars() {
       <div class="kpi-card"><div class="kpi-val">${d.total_exps||0}</div><div class="kpi-lbl">Всего тестов</div></div>
     `);
     txt('m-stars-val',`⭐${d.total_revenue||0} · ${d.active_exps||0} активных`);
-    const exps = d.experiments||[];
-    if (!exps.length) { txt('starsExps', empty('⭐','Тестов цены ещё не было',
+    STARS_EXPS = d.experiments||[];
+    STARS_EXPS_TOTAL = (d.total_exps != null ? d.total_exps : STARS_EXPS.length);
+    if (!STARS_EXPS.length) { txt('starsExps', empty('⭐','Тестов цены ещё не было',
       'Тест показывает половине пользователей одну цену в звёздах, половине другую, и считает, какая приносит больше.',
       {label:'+ Создать тест цены', fn:'openStarsExpModal()'})); return; }
-    txt('starsExps', exps.map(e=>{
+    _starsExpsRender();
+  } catch(e) {
+    txt('starsStats','');
+    txt('starsExps', errHtml(errRu(e), 'openStars()'));
+  }
+}
+function _starsExpsRender() {
+    txt('starsExps', STARS_EXPS.map(e=>{
       const crA = e.impressions_a>0?((e.conversions_a/e.impressions_a)*100).toFixed(1).replace('.',',')+'%':'—';
       const crB = e.impressions_b>0?((e.conversions_b/e.impressions_b)*100).toFixed(1).replace('.',',')+'%':'—';
       const winner = e.winner?` · 🏆 ${e.winner.toUpperCase()}`:'';
@@ -27437,11 +27456,7 @@ async function openStars() {
           <button class="btn ${isActive?'btn-d':'btn-p'}" style="padding:5px 10px;font-size:12px;min-width:0" onclick="toggleStarsExp(${e.id})">${isActive?'⏸':'▶️'}</button>
         </div>
       </div>`;
-    }).join(''));
-  } catch(e) {
-    txt('starsStats','');
-    txt('starsExps', errHtml(errRu(e), 'openStars()'));
-  }
+    }).join('') + moreBtn(STARS_EXPS.length, STARS_EXPS_TOTAL, 'openStarsMore()'));
 }
 
 // Оценку достоверности (хи-квадрат) движок считает раз в шесть часов и
@@ -34053,6 +34068,17 @@ async function openVaPosts(more) {
     txt('vaPostsList', empty('⚠️','Не удалось загрузить посты', errRu(e,'Повторите позже'), {label:'↺ Повторить',fn:retryCall('openVaPosts')}));
   }
 }
+let GRAPH_OV = [], GRAPH_OV_TOTAL = null;
+async function openGraphOverlapsMore() {
+  try {
+    const d = await api('/api/miniapp/graph/overlaps?offset=' + GRAPH_OV.length);
+    GRAPH_OV = GRAPH_OV.concat(listOf(d, 'items'));
+    GRAPH_OV_TOTAL = totalOf(d, GRAPH_OV);
+    _graphOverlapsRender();
+  } catch (e) {
+    toast(errRu(e, 'Пересечения не догрузились'));
+  }
+}
 async function openGraph() {
   push('s-graph');
   txt('graphStats','<div class="spin-wrap"><div class="spin"></div></div>');
@@ -34077,10 +34103,19 @@ async function openGraph() {
         <div class="row-right" style="color:${(st.strong_overlaps||0)?'var(--orange,#f59e0b)':'var(--hint)'}">${num(st.strong_overlaps||0)}</div></div>
     `);
     document.getElementById('m-graph-val').textContent = (st.nodes||0)+' '+plural(st.nodes||0, 'канал', 'канала', 'каналов');
-    if (!ov.length) { txt('graphOverlaps', empty('🕸','Пересечений не найдено',
+    GRAPH_OV = listOf(ov, 'items');
+    GRAPH_OV_TOTAL = totalOf(ov, GRAPH_OV);
+    if (!GRAPH_OV.length) { txt('graphOverlaps', empty('🕸','Пересечений не найдено',
       'Граф строится по вашим каналам и их аудиториям; пересечения появятся, когда каналов станет больше одного',
       {label:'📢 К каналам', fn:"goTab('channels')"})); return; }
-    txt('graphOverlaps', ov.map(r => {
+    _graphOverlapsRender();
+  } catch(e) {
+    txt('graphStats', '');
+    txt('graphOverlaps', errHtml(errRu(e), 'openGraph()'));
+  }
+}
+function _graphOverlapsRender() {
+    txt('graphOverlaps', GRAPH_OV.map(r => {
       const pct = (r.overlap_pct||0)*100;
       const col = pct>=50?'var(--red)':(pct>=20?'var(--orange,#f59e0b)':'var(--green)');
       const na = r.title_a || (r.username_a?'@'+r.username_a:'Канал'), nb = r.title_b || (r.username_b?'@'+r.username_b:'Канал');
@@ -34096,11 +34131,7 @@ async function openGraph() {
           </div>
         </div>
       </div>`;
-    }).join(''));
-  } catch(e) {
-    txt('graphStats', '');
-    txt('graphOverlaps', errHtml(errRu(e), 'openGraph()'));
-  }
+    }).join('') + moreBtn(GRAPH_OV.length, GRAPH_OV_TOTAL, 'openGraphOverlapsMore()'));
 }
 
 // ── Compliance Hub ──────────────────────────────────────

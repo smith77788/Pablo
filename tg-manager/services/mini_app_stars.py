@@ -333,20 +333,30 @@ def setup_routes(app: web.Application, pool) -> None:
                    FROM stars_experiments WHERE owner_id=$1""",
                 uid,
             )
+            # Список шёл с `LIMIT 20` без страниц, а рядом стояла плитка
+            # «Всего тестов» с честным COUNT: у владельца с тридцатью тестами
+            # экран показывал двадцать строк и число 30, и двадцать первый
+            # тест нельзя было открыть НИЧЕМ — второго списка тестов в
+            # продукте нет. Итог (`total_exps`) здесь уже был, не хватало
+            # именно страниц.
+            limit = _list_limit(request, 20, 200)
+            offset = _list_offset(request)
             exps = await pool.fetch(
                 """SELECT id, name, status, winner, price_a, price_b,
                           impressions_a, conversions_a, revenue_a,
                           impressions_b, conversions_b, revenue_b,
                           created_at
                    FROM stars_experiments WHERE owner_id=$1
-                   ORDER BY created_at DESC LIMIT 20""",
-                uid,
+                   ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3""",
+                uid, limit, offset,
             )
             return _json_resp({
                 "total_revenue": summary["total_revenue"],
                 "total_conversions": summary["total_conversions"],
                 "active_exps": summary["active_exps"],
                 "total_exps": summary["total_exps"],
+                "page": _page_meta(offset, limit, len(exps),
+                                   summary["total_exps"]),
                 "experiments": [
                     {**dict(e), "created_at": e["created_at"].isoformat() if e["created_at"] else None}
                     for e in exps

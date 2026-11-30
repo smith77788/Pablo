@@ -10285,15 +10285,12 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
-        try:
-            rows = await pool.fetch(
-                """
-                SELECT ao.overlap_pct, ao.shared_users, ao.computed_at,
-                       na.title AS title_a, na.username AS username_a,
-                       nb.title AS title_b, nb.username AS username_b
-                FROM audience_overlaps ao
-                JOIN graph_nodes na ON na.id = ao.node_a
-                JOIN graph_nodes nb ON nb.id = ao.node_b
+        limit = _list_limit(request, 20, 200)
+        offset = _list_offset(request)
+        # Условие «узел принадлежит владельцу» стоит в ОБОИХ запросах — в
+        # странице и в итоге. Разойдись они, и «показано 20 из 7» было бы
+        # честнее обрыва, но так же неверно.
+        _own = """
                 WHERE ao.overlap_pct > 0.05
                   -- Тот же сбор узлов владельца, что в graph_stats: без OR
                   -- внутри EXISTS, который шёл вложенным циклом по каналам.
@@ -10304,12 +10301,41 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                        OR na.entity_id IN (SELECT mc.channel_id::text FROM managed_channels mc
                                            WHERE mc.owner_id=$1)
                        OR nb.entity_id IN (SELECT mc.channel_id::text FROM managed_channels mc
-                                           WHERE mc.owner_id=$1))
-                ORDER BY ao.overlap_pct DESC LIMIT 20
+                                           WHERE mc.owner_id=$1))"""
+        try:
+            rows = await pool.fetch(
+                """
+                SELECT ao.overlap_pct, ao.shared_users, ao.computed_at,
+                       na.title AS title_a, na.username AS username_a,
+                       nb.title AS title_b, nb.username AS username_b
+                FROM audience_overlaps ao
+                JOIN graph_nodes na ON na.id = ao.node_a
+                JOIN graph_nodes nb ON nb.id = ao.node_b
+                """ + _own + """
+                ORDER BY ao.overlap_pct DESC, ao.shared_users DESC,
+                         na.id, nb.id
+                LIMIT $2 OFFSET $3
                 """,
-                uid,
+                uid, limit, offset,
             )
-            return _json_resp([dict(r) for r in rows])
+            total = await _safe_count(
+                pool,
+                """
+                SELECT COUNT(*)
+                FROM audience_overlaps ao
+                JOIN graph_nodes na ON na.id = ao.node_a
+                JOIN graph_nodes nb ON nb.id = ao.node_b
+                """ + _own,
+                uid)
+            # `_safe_count` на сбое отдаёт 0, а ноль при непустой странице —
+            # это «показано 20 из 0». Тогда итог не печатаем вовсе.
+            if total < len(rows) + offset:
+                total = None
+            out = {"items": [dict(r) for r in rows],
+                   "page": _page_meta(offset, limit, len(rows), total)}
+            if total is not None:
+                out["total"] = total
+            return _json_resp(out)
         except Exception:
             log.exception("graph_overlaps uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
