@@ -5612,6 +5612,8 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <button class="btn btn-s" id="cfClearBtn" style="flex:1 1 auto;font-size:13px;padding:8px 6px" onclick="clearCfPool()" title="Снести пул">🗑 Снести</button>
       </div>
     </div>
+    <div class="sec">Экономика парка</div>
+    <div id="pxBudget"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div class="sec">Мои прокси</div>
     <div class="lst" id="proxyList"><div class="spin-wrap"><div class="spin"></div></div></div>
   </div>
@@ -18628,8 +18630,66 @@ function _renderProxyKpi(d, total) {
     + card('🔴', c ? num(c.dead) : '—', 'Мёртвых', 'dead', 'red')
     + card('⏱', c && c.avg_latency != null ? c.avg_latency + 'мс' : '—', 'Задержка', 'all'));
 }
+// Экономика парка: за какие прокси платят напрасно. Считает это
+// `services/budget_radar`, и дверь к нему была только в Telegram-боте — на
+// экране, где владелец и управляет прокси, отчёта не было вовсе.
+let PXB_ROWS = [], PXB_TOTAL = null, PXB_SUM = null;
+async function loadBudgetRadar(more) {
+  if (!more) { PXB_ROWS = []; PXB_TOTAL = null; }
+  try {
+    const d = await api('/api/miniapp/budget_radar?offset=' + PXB_ROWS.length);
+    PXB_ROWS = PXB_ROWS.concat(listOf(d, 'leaks'));
+    PXB_TOTAL = (d && d.leak_count != null) ? d.leak_count : PXB_ROWS.length;
+    PXB_SUM = d;
+    _pxBudgetRender();
+  } catch (e) {
+    txt('pxBudget', errHtml(errRu(e, 'Экономика парка не посчиталась'), 'loadBudgetRadar()'));
+  }
+}
+function _pxBudgetRender() {
+  const d = PXB_SUM || {}, cur = d.currency || '';
+  const money = x => num(Math.round(Number(x) || 0)) + (cur ? ' ' + cur : '');
+  const burned = d.burned || {};
+  // Итоги считаются по ВСЕМУ списку на сервере, а не по показанной странице:
+  // иначе «теряете N в месяц» менялось бы от того, долистал ли владелец.
+  let out = UI.stats([
+    // `tone` у UI.stat нет — лишний ключ молча ничего не делает; состояние
+    // говорим подписью.
+    {ico: '💸', label: 'Впустую в месяц', value: money(d.monthly_waste),
+     sub: (d.monthly_waste > 0 ? 'платите и не получаете' : 'чисто')},
+    {label: 'В год', value: money(d.annual_waste)},
+    {label: 'Утечек', value: num(PXB_TOTAL || 0)},
+    {label: 'Прокси в парке', value: num(d.proxies_total || 0)},
+  ]);
+  if (burned.count) {
+    out += `<div class="lst"><div class="row"><div class="row-body">
+      <div class="row-name">🔥 Сгоревшие регистрации: ${num(burned.count)}</div>
+      <div class="row-val" style="white-space:normal">умерли в первые ${num(burned.days)} ${plural(burned.days,'день','дня','дней')} жизни за последние ${num(burned.window)} ${plural(burned.window,'день','дня','дней')} — это ${money(burned.cost)}</div>
+    </div></div></div>`;
+  }
+  if (!PXB_ROWS.length) {
+    out += `<div class="lst"><div class="row"><div class="row-body">
+      <div class="row-name">✅ Напрасных трат не нашлось</div>
+      <div class="row-val" style="white-space:normal">Каждый прокси парка везёт хотя бы один работающий аккаунт.</div>
+    </div></div></div>`;
+  } else {
+    out += '<div class="lst">' + PXB_ROWS.map(r => `
+      <div class="row">
+        <div class="row-body">
+          <div class="row-name">${esc(r.label || 'утечка')} · ${esc(r.proxy || ('#' + (r.proxy_id || 0)))}</div>
+          <div class="row-val">аккаунтов ${num(r.assigned_total || 0)}, из них мёртвых ${num(r.assigned_dead || 0)} · ${money(r.monthly_waste)} в месяц</div>
+          <div class="row-val" style="white-space:normal;color:var(--hint)">💡 ${esc(r.fix || '')}</div>
+        </div>
+        ${r.proxy_id ? `<div class="row-right"><button class="btn btn-s" style="padding:5px 9px;font-size:12px"
+          onclick="pxHistory(${Number(r.proxy_id)}, '${escJs(String(r.proxy || ''))}')">🕘</button></div>` : ''}
+      </div>`).join('') + '</div>'
+      + moreBtn(PXB_ROWS.length, PXB_TOTAL, 'loadBudgetRadar(1)');
+  }
+  txt('pxBudget', out);
+}
+
 async function loadProxies() {
-  loadCfPoolStatus(); loadTransport();
+  loadCfPoolStatus(); loadTransport(); loadBudgetRadar();
   try {
     const d = await api('/api/miniapp/proxies?limit='+PROXY_PICK_LIMIT+'&offset=0');
     const items = d.proxies||[];
