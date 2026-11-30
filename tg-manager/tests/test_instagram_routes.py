@@ -142,3 +142,18 @@ async def test_message_page_passes_cursor_and_scopes_totals(monkeypatch):
         messages.assert_awaited_once_with(pool, 42, 7, limit=200, before_id=11)
         assert pool.fetchval.call_args_list[0].args[1:] == (42, 7)
         assert pool.fetchval.call_args_list[1].args[1:] == (42, 7, 10)
+
+
+@pytest.mark.asyncio
+async def test_thread_list_forwards_filters_and_paging_before_the_query(client, monkeypatch):
+    from services import instagram_crm
+    http, ig = client
+    monkeypatch.setattr(ig, 'list_threads', AsyncMock(return_value=[]))
+    listing = AsyncMock(return_value={'threads': [{'id': 101, 'unread': 1}], 'total': 5, 'next_offset': 102})
+    monkeypatch.setattr(instagram_crm, 'list_contacts', listing)
+    response = await http.get('/api/miniapp/instagram/threads?unread=true&account_id=7&offset=100&limit=2&owner_id=999',
+                              headers={'Authorization': 'test'})
+    assert response.status == 200
+    assert (await response.json())['total'] == 5
+    listing.assert_awaited_once_with(listing.call_args.args[0], 42, offset=100, limit=2,
+                                    account_id='7', unread=True)

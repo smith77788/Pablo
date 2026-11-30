@@ -233,7 +233,7 @@ async function igLoadThreads() {
   if (igGetState().waiting) query.set('unread','true');
   if (igGetState().account) query.set('account_id',igGetState().account);
   try {
-    const data=await api('/api/miniapp/instagram/crm/contacts?'+query);
+    const data=await api('/api/miniapp/instagram/threads?'+query);
     if (version!==igGetState().list || load!==igGetState().load) return;
     igGetState().threads=data.threads||[];
     const visible=igGetState().threads;

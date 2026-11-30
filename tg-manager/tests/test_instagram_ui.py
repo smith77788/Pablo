@@ -141,11 +141,11 @@ function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve
   unread.run('igGetState().waiting=true');
   unread.c.api=async path=>{
     unreadPath=path;
-    const filtered=path.includes('/crm/contacts?')&&new URLSearchParams(path.split('?')[1]).get('unread')==='true';
+    const filtered=path.includes('/threads?')&&new URLSearchParams(path.split('?')[1]).get('unread')==='true';
     return {threads:[filtered?{id:101,peer_name:'Старый непрочитанный',unread:1}:{id:1,peer_name:'Прочитанный',unread:0}],total:1};
   };
   await unread.c.igLoadThreads();
-  out.unreadFilteredBeforePage=unreadPath.includes('/crm/contacts?')&&unread.el('igThreads').innerHTML.includes('Старый непрочитанный');
+  out.unreadFilteredBeforePage=unreadPath.includes('/threads?')&&unread.el('igThreads').innerHTML.includes('Старый непрочитанный');
   console.log(JSON.stringify(out));
 })().catch(error=>{console.error(error);process.exit(1)});
 """

@@ -82,11 +82,12 @@ def setup_routes(app: web.Application, pool) -> None:
 
     @authenticated
     async def instagram_threads(request, uid):
-        account_id = request.query.get("account_id")
-        return {"threads": await ig.list_threads(
-            pool, uid, account_id=_positive_id(account_id, "Аккаунт") if account_id else None,
-            stage=request.query.get("stage") or None,
-            search=request.query.get("search", "")[:100], limit=100)}
+        from services import instagram_crm
+        from services.mini_app_instagram_crm import _query_filters, _query_int
+
+        return await instagram_crm.list_contacts(
+            pool, uid, offset=_query_int(request, "offset", 0),
+            limit=_query_int(request, "limit", 100), **_query_filters(request))
 
     @authenticated
     async def instagram_messages(request, uid):
