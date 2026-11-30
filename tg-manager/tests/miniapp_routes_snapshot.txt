@@ -25,6 +25,7 @@ DELETE /api/miniapp/editorial/policy
 DELETE /api/miniapp/experiment/{exp_id}
 DELETE /api/miniapp/funnel/step/{step_id}
 DELETE /api/miniapp/ghost/{profile_id}
+DELETE /api/miniapp/keyword_watcher/{watcher_id}
 DELETE /api/miniapp/mailboxes/{mailbox_id}
 DELETE /api/miniapp/mirror
 DELETE /api/miniapp/network/template/{template_id}
@@ -67,6 +68,7 @@ DELETE /api/miniapp/workspace/{ws_id}/member/{member_id}
 GET /.well-known/assetlinks.json
 GET /api/miniapp/ab/results
 GET /api/miniapp/account/{acc_id}
+GET /api/miniapp/account/{acc_id}/ban_risk
 GET /api/miniapp/account/{acc_id}/bots
 GET /api/miniapp/account/{acc_id}/channels
 GET /api/miniapp/account/{acc_id}/contacts
@@ -141,6 +143,7 @@ GET /api/miniapp/bots/discovered
 GET /api/miniapp/broadcast/recipients
 GET /api/miniapp/broadcast/{bc_id}/analytics
 GET /api/miniapp/broadcasts
+GET /api/miniapp/budget_radar
 GET /api/miniapp/campaign/chats
 GET /api/miniapp/campaign/{campaign_id}
 GET /api/miniapp/campaigns
@@ -212,6 +215,7 @@ GET /api/miniapp/find
 GET /api/miniapp/fleet/diagnose
 GET /api/miniapp/fleet/diagnose/blocked
 GET /api/miniapp/fleet/governor
+GET /api/miniapp/fleet/pulse
 GET /api/miniapp/fleet/warnings
 GET /api/miniapp/flood/{bot_id}
 GET /api/miniapp/funnel/{funnel_id}/people
@@ -237,9 +241,12 @@ GET /api/miniapp/immunity
 GET /api/miniapp/inbox
 GET /api/miniapp/inbox/{peer_user_id}
 GET /api/miniapp/infra
+GET /api/miniapp/infra/advice
 GET /api/miniapp/infra/audit
+GET /api/miniapp/infra/copilot
 GET /api/miniapp/infra/pools
 GET /api/miniapp/infra/pools/rebalance
+GET /api/miniapp/infra/pressure
 GET /api/miniapp/infra_health
 GET /api/miniapp/instagram/accounts
 GET /api/miniapp/instagram/campaigns
@@ -259,11 +266,14 @@ GET /api/miniapp/invite/advice
 GET /api/miniapp/invite/analytics
 GET /api/miniapp/invite/audience
 GET /api/miniapp/invite/fleet_readiness
+GET /api/miniapp/invite/optout
 GET /api/miniapp/invite/preflight
 GET /api/miniapp/invite/reserve_options
 GET /api/miniapp/invite/retention
 GET /api/miniapp/invite/rights_check
 GET /api/miniapp/invite/segment_options
+GET /api/miniapp/keyword_hits
+GET /api/miniapp/keyword_watchers
 GET /api/miniapp/links
 GET /api/miniapp/mailboxes
 GET /api/miniapp/mass_ops
@@ -314,6 +324,7 @@ GET /api/miniapp/operations/export
 GET /api/miniapp/operations/{op_id}/cleanup
 GET /api/miniapp/organism/digest
 GET /api/miniapp/organism/pulse
+GET /api/miniapp/organism/week
 GET /api/miniapp/owner/guard
 GET /api/miniapp/owner/safeword
 GET /api/miniapp/owner/sessions
@@ -331,6 +342,9 @@ GET /api/miniapp/planner
 GET /api/miniapp/planner/candidates
 GET /api/miniapp/platform_users
 GET /api/miniapp/platform_users/export
+GET /api/miniapp/prelaunch
+GET /api/miniapp/presence/avatar_preview
+GET /api/miniapp/presence/avatar_styles
 GET /api/miniapp/presence/map
 GET /api/miniapp/presence_pack/{pack_id}
 GET /api/miniapp/presence_packs
@@ -465,6 +479,7 @@ GET /{code}
 HEAD /.well-known/assetlinks.json
 HEAD /api/miniapp/ab/results
 HEAD /api/miniapp/account/{acc_id}
+HEAD /api/miniapp/account/{acc_id}/ban_risk
 HEAD /api/miniapp/account/{acc_id}/bots
 HEAD /api/miniapp/account/{acc_id}/channels
 HEAD /api/miniapp/account/{acc_id}/contacts
@@ -539,6 +554,7 @@ HEAD /api/miniapp/bots/discovered
 HEAD /api/miniapp/broadcast/recipients
 HEAD /api/miniapp/broadcast/{bc_id}/analytics
 HEAD /api/miniapp/broadcasts
+HEAD /api/miniapp/budget_radar
 HEAD /api/miniapp/campaign/chats
 HEAD /api/miniapp/campaign/{campaign_id}
 HEAD /api/miniapp/campaigns
@@ -610,6 +626,7 @@ HEAD /api/miniapp/find
 HEAD /api/miniapp/fleet/diagnose
 HEAD /api/miniapp/fleet/diagnose/blocked
 HEAD /api/miniapp/fleet/governor
+HEAD /api/miniapp/fleet/pulse
 HEAD /api/miniapp/fleet/warnings
 HEAD /api/miniapp/flood/{bot_id}
 HEAD /api/miniapp/funnel/{funnel_id}/people
@@ -635,9 +652,12 @@ HEAD /api/miniapp/immunity
 HEAD /api/miniapp/inbox
 HEAD /api/miniapp/inbox/{peer_user_id}
 HEAD /api/miniapp/infra
+HEAD /api/miniapp/infra/advice
 HEAD /api/miniapp/infra/audit
+HEAD /api/miniapp/infra/copilot
 HEAD /api/miniapp/infra/pools
 HEAD /api/miniapp/infra/pools/rebalance
+HEAD /api/miniapp/infra/pressure
 HEAD /api/miniapp/infra_health
 HEAD /api/miniapp/instagram/accounts
 HEAD /api/miniapp/instagram/campaigns
@@ -657,11 +677,14 @@ HEAD /api/miniapp/invite/advice
 HEAD /api/miniapp/invite/analytics
 HEAD /api/miniapp/invite/audience
 HEAD /api/miniapp/invite/fleet_readiness
+HEAD /api/miniapp/invite/optout
 HEAD /api/miniapp/invite/preflight
 HEAD /api/miniapp/invite/reserve_options
 HEAD /api/miniapp/invite/retention
 HEAD /api/miniapp/invite/rights_check
 HEAD /api/miniapp/invite/segment_options
+HEAD /api/miniapp/keyword_hits
+HEAD /api/miniapp/keyword_watchers
 HEAD /api/miniapp/links
 HEAD /api/miniapp/mailboxes
 HEAD /api/miniapp/mass_ops
@@ -712,6 +735,7 @@ HEAD /api/miniapp/operations/export
 HEAD /api/miniapp/operations/{op_id}/cleanup
 HEAD /api/miniapp/organism/digest
 HEAD /api/miniapp/organism/pulse
+HEAD /api/miniapp/organism/week
 HEAD /api/miniapp/owner/guard
 HEAD /api/miniapp/owner/safeword
 HEAD /api/miniapp/owner/sessions
@@ -729,6 +753,9 @@ HEAD /api/miniapp/planner
 HEAD /api/miniapp/planner/candidates
 HEAD /api/miniapp/platform_users
 HEAD /api/miniapp/platform_users/export
+HEAD /api/miniapp/prelaunch
+HEAD /api/miniapp/presence/avatar_preview
+HEAD /api/miniapp/presence/avatar_styles
 HEAD /api/miniapp/presence/map
 HEAD /api/miniapp/presence_pack/{pack_id}
 HEAD /api/miniapp/presence_packs
@@ -1098,10 +1125,15 @@ POST /api/miniapp/instagram/templates
 POST /api/miniapp/instagram/templates/delete
 POST /api/miniapp/instagram/templates/preview
 POST /api/miniapp/instagram/tools
+POST /api/miniapp/intent/plan
 POST /api/miniapp/invite/grant_admin
 POST /api/miniapp/invite/join_all
+POST /api/miniapp/invite/optout/add
+POST /api/miniapp/invite/optout/remove
 POST /api/miniapp/invite/parse_file
 POST /api/miniapp/invite/parse_list
+POST /api/miniapp/keyword_watcher
+POST /api/miniapp/keyword_watcher/{watcher_id}/status
 POST /api/miniapp/links/create
 POST /api/miniapp/links/delete
 POST /api/miniapp/links/qr
@@ -1165,6 +1197,7 @@ POST /api/miniapp/operations/pause
 POST /api/miniapp/operations/resume
 POST /api/miniapp/operations/retry_failed
 POST /api/miniapp/operations/{op_id}/cleanup
+POST /api/miniapp/organism/daily
 POST /api/miniapp/organism/dismiss
 POST /api/miniapp/organism/pending_open
 POST /api/miniapp/osint_search

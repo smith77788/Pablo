@@ -115,6 +115,7 @@ async function openInfra() {
   txt('infraStats', '<div class="spin-wrap"><div class="spin"></div></div>');
   txt('infraPools', '');
   txt('infraAudit', '');
+  infraPressure();
   try {
     const d = await api('/api/miniapp/infra');
     // Каждое число открывает свой список.
@@ -160,6 +161,173 @@ async function openInfra() {
     txt('infraStats', '');
     txt('infraAudit', errHtml(errRu(e), 'openInfra()'));
   }
+}
+
+// ИИ-аналитик инфраструктуры. Шесть анализаторов `services/infra_copilot`
+// (доверие аккаунтов, прокси, очередь, запас мощности, память, время суток)
+// имели дверь только в Telegram-боте: экран «Инфра» показывал СОСТОЯНИЕ и ни
+// одного вывода — почему доверие падает и что делать.
+let ICO_ROWS = [], ICO_TOTAL = null, ICO_BY_SEV = null;
+async function infraCopilot(more) {
+  if (!more) {
+    ICO_ROWS = []; ICO_TOTAL = null;
+    txt('infraCopilot', '<div class="spin-wrap"><div class="spin"></div></div>');
+  }
+  try {
+    const d = await api('/api/miniapp/infra/copilot?offset=' + ICO_ROWS.length);
+    ICO_ROWS = ICO_ROWS.concat(listOf(d, 'items'));
+    ICO_TOTAL = totalOf(d, ICO_ROWS);
+    ICO_BY_SEV = (d && d.by_severity) || null;
+  } catch (e) {
+    txt('infraCopilot', errHtml(errRu(e, 'Разбор не прошёл'), 'infraCopilot()'));
+    return;
+  }
+  _infraCopilotRender();
+}
+function _infraCopilotRender() {
+  const sev = ICO_BY_SEV || {};
+  let out = '';
+  // Счётчики приходят по ВСЕМУ разбору, а не по странице: «критичных: 1» не
+  // должно превращаться в ноль от прокрутки.
+  if (ICO_TOTAL) {
+    out += UI.stats([
+      {ico: '🔴', label: 'Критично', value: num(sev.critical || 0)},
+      {ico: '🟠', label: 'Предупреждений', value: num(sev.warning || 0)},
+      {ico: '🟢', label: 'Возможностей', value: num(sev.opportunity || 0)},
+    ]);
+  }
+  if (!ICO_ROWS.length) {
+    out += `<div class="lst"><div class="row"><div class="row-body">
+      <div class="row-name">✅ Разбор не нашёл проблем</div>
+      <div class="row-val" style="white-space:normal">Доверие аккаунтов, прокси, очередь операций и запас мощности — в норме. Разбор идёт по шести направлениям и смотрит на последние сутки.</div>
+    </div></div></div>`;
+  } else {
+    out += '<div class="lst">' + ICO_ROWS.map(r => `
+      <div class="row">
+        <div class="row-body">
+          <div class="row-name">${esc(r.severity_label || '')} ${esc(r.title || '')}</div>
+          <div class="row-val" style="white-space:normal">${esc(r.explanation || '')}</div>
+          <div class="row-val" style="white-space:normal;color:var(--hint)">💡 ${esc(r.recommendation || '')}</div>
+          <div class="row-val" style="color:var(--hint)">${esc(r.category_label || '')}</div>
+        </div>
+      </div>`).join('') + '</div>'
+      + moreBtn(ICO_ROWS.length, ICO_TOTAL, 'infraCopilot(1)');
+  }
+  out += `<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="infraCopilot()">↺ Разобрать заново</button>`;
+  txt('infraCopilot', out);
+}
+
+// Давление на инфраструктуру. `services/infra_pressure` — единственная цифра
+// продукта, отвечающая «можно ли сейчас запускать массовое»: балл 0–100 по
+// кулдаунам, ограничениям, плотности флуда, глубине очереди, сбоям прокси и
+// падению доверия. Три двери к нему были в боте, в мини-аппе — ни одной, и
+// массовые операции запускались вслепую.
+async function infraPressure() {
+  txt('infraPressure', '<div class="spin-wrap"><div class="spin"></div></div>');
+  let d;
+  try {
+    d = await api('/api/miniapp/infra/pressure');
+  } catch (e) {
+    txt('infraPressure', errHtml(errRu(e, 'Давление не посчитано'), 'infraPressure()'));
+    return;
+  }
+  if (d.failed) {
+    // Движок fail-soft и при сбое отдаёт балл 0. Ноль читается как «всё
+    // спокойно», поэтому сбой говорим словами, а балл не показываем.
+    txt('infraPressure', errHtml('Давление не посчиталось — показать ноль было бы неправдой.',
+                                 'infraPressure()'));
+    return;
+  }
+  const score = d.score || 0;
+  const col = score >= 81 ? 'var(--red)' : score >= 61 ? 'var(--orange)'
+            : score >= 31 ? 'var(--yellow,#eab308)' : 'var(--green)';
+  const bd = d.breakdown || {};
+  let out = '<div class="card" style="padding:12px;margin:0 0 8px">'
+    + '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">'
+    + '<div style="font-size:26px;font-weight:700;color:' + col + '">' + num(score) + '<span style="font-size:14px;color:var(--hint)">/100</span></div>'
+    + '<div style="font-size:13px;color:' + col + '">' + esc((d.level_emoji || '') + ' ' + (d.level_label || '')) + '</div></div>'
+    + '<div style="height:8px;border-radius:5px;background:var(--bg2);margin:8px 0 2px;overflow:hidden">'
+    + '<div style="height:100%;width:' + Math.max(2, Math.min(100, score)) + '%;background:' + col + '"></div></div>'
+    + '<div style="font-size:12px;color:var(--hint)">' + esc(infraPressureHint(score)) + '</div></div>';
+  const comp = listOf(d, 'components');
+  if (comp.length) {
+    out += '<div class="lst">' + comp.map(c =>
+      '<div class="row"><div class="row-body"><div class="row-name">' + esc(c.label) + '</div>'
+      + '<div class="row-val">' + num(c.score) + '/100</div></div></div>').join('') + '</div>';
+  }
+  out += UI.stats([
+    {ico: '⏳', label: 'На кулдауне', value: num(bd.cooldown_accounts || 0)},
+    {ico: '⛔️', label: 'С ограничениями', value: num(bd.restricted_accounts || 0)},
+    {ico: '📉', label: 'Низкое доверие', value: num(bd.low_trust_accounts || 0)},
+    {ico: '⚙️', label: 'Операций в работе', value: num(bd.active_ops || 0)},
+  ]);
+  const pools = listOf(d, 'pools');
+  if (pools.length > 1) {
+    out += '<div class="sec" style="margin:8px 0 4px;padding:0">По пулам</div><div class="lst">'
+      + pools.map(p =>
+        '<div class="row"><div class="row-body"><div class="row-name">'
+        + esc((p.pressure_emoji || '') + ' ' + (p.label || p.pool)) + '</div>'
+        + '<div class="row-val">' + num(p.score) + '/100 · ' + num(p.accounts || 0) + ' '
+        + plural(p.accounts || 0, 'аккаунт', 'аккаунта', 'аккаунтов') + '</div></div></div>').join('')
+      + '</div>';
+  }
+  txt('infraPressure', out);
+}
+function infraPressureHint(score) {
+  if (score >= 81) return 'Критическая нагрузка — массовые операции сейчас лучше не запускать.';
+  if (score >= 61) return 'Высокая нагрузка — снизьте темп и число целей.';
+  if (score >= 31) return 'Умеренная нагрузка — массовое можно, но следите за флудом.';
+  return 'Запас есть — массовые операции можно запускать.';
+}
+
+// Советник инфраструктуры (`services/infra_advisor`): проверка флота
+// правилами. Отдаёт готовую русскую карточку «что не так и куда идти чинить»;
+// дверей было две, обе в боте.
+let IAD_ROWS = [], IAD_TOTAL = null, IAD_BY_SEV = null;
+async function infraAdvice(more) {
+  if (!more) {
+    IAD_ROWS = []; IAD_TOTAL = null;
+    txt('infraAdvice', '<div class="spin-wrap"><div class="spin"></div></div>');
+  }
+  try {
+    const d = await api('/api/miniapp/infra/advice?offset=' + IAD_ROWS.length);
+    IAD_ROWS = IAD_ROWS.concat(listOf(d, 'items'));
+    IAD_TOTAL = totalOf(d, IAD_ROWS);
+    IAD_BY_SEV = (d && d.by_severity) || null;
+  } catch (e) {
+    txt('infraAdvice', errHtml(errRu(e, 'Проверка не прошла'), 'infraAdvice()'));
+    return;
+  }
+  _infraAdviceRender();
+}
+function _infraAdviceRender() {
+  const sev = IAD_BY_SEV || {};
+  let out = '';
+  if (IAD_TOTAL) {
+    out += UI.stats([
+      {ico: '🔴', label: 'Критично', value: num(sev.critical || 0)},
+      {ico: '🟠', label: 'Предупреждений', value: num(sev.warning || 0)},
+      {ico: '🔵', label: 'К сведению', value: num(sev.info || 0)},
+    ]);
+  }
+  if (!IAD_ROWS.length) {
+    out += `<div class="lst"><div class="row"><div class="row-body">
+      <div class="row-name">✅ Правила ничего не нашли</div>
+      <div class="row-val" style="white-space:normal">Долгих кулдаунов, тяжёлого флуда, мёртвых прокси и провалов доверия нет.</div>
+    </div></div></div>`;
+  } else {
+    out += '<div class="lst">' + IAD_ROWS.map(r => `
+      <div class="row">
+        <div class="row-body">
+          <div class="row-name">${esc((r.icon || '') + ' ' + (r.title || ''))}</div>
+          <div class="row-val" style="white-space:normal">${esc(r.text || '')}</div>
+          <div class="row-val" style="color:var(--hint)">${esc(r.severity_label || '')}</div>
+        </div>
+      </div>`).join('') + '</div>'
+      + moreBtn(IAD_ROWS.length, IAD_TOTAL, 'infraAdvice(1)');
+  }
+  out += `<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="infraAdvice()">↺ Проверить заново</button>`;
+  txt('infraAdvice', out);
 }
 
 function infraPoolOpen(i) {

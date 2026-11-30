@@ -99,6 +99,7 @@ async function loadAccounts() {
   loadAccOwnerSessions();
   fleetToolsInit('accounts');
   loadAccTags();
+  loadFleetPulse();
   // Экран открывается последними данными, а не спиннером: ответ по сотне
   // аккаунтов со статистикой идёт секунды, и всё это время список был пуст.
   // Кэш называет себя полоской «показаны последние данные» (ux_kit.uxStale).
@@ -422,10 +423,48 @@ async function openAccount(accId) {
     const d = await api('/api/miniapp/account/'+accId);
     window._accDetail = d.account || {};
     resourceMenu(d.account);
-    txt('acd-body', buildAccDetail(d));
+    txt('acd-body', buildAccDetail(d)
+        + '<div id="acdBanRisk" style="padding:0 16px 10px"></div>');
+    loadAccBanRisk(accId);
   } catch(e) {
     txt('acd-body', errHtml(errRu(e), retryCall('openAccount', accId)));
   }
+}
+
+// Риск бана этого аккаунта. `behavioral_engine.predict_ban_risk` уже поднимает
+// тревогу в Telegram при «критично», но спросить балл по своей воле было
+// негде: владелец узнавал о риске только из тревоги — поздно и только про
+// критичные.
+async function loadAccBanRisk(accId) {
+  const el = document.getElementById('acdBanRisk');
+  if (!el) return;
+  el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Считаю риск бана…</div>';
+  let d;
+  try {
+    d = await api('/api/miniapp/account/' + accId + '/ban_risk');
+  } catch (e) {
+    el.innerHTML = '<div style="font-size:12px;color:var(--hint)">'
+      + esc(errRu(e, 'Риск бана не посчитался')) + '</div>';
+    return;
+  }
+  if (d.failed) {
+    // Ноль баллов читается как «всё спокойно» — а посчитать не вышло.
+    el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Риск бана посчитать не вышло — это не «риск низкий».</div>';
+    return;
+  }
+  const sc = d.risk_score || 0;
+  const col = sc >= 70 ? 'var(--red)' : sc >= 50 ? 'var(--orange)'
+            : sc >= 25 ? 'var(--yellow,#eab308)' : 'var(--green)';
+  el.innerHTML = '<div class="card" style="padding:10px 12px">'
+    + '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">'
+    + '<div style="font-weight:600;font-size:13px">⚠️ Риск бана за сутки</div>'
+    + '<div style="font-size:13px;color:' + col + '">' + esc(d.risk_label || '') + ' · '
+    + num(sc) + '/100</div></div>'
+    + ((d.reasons || []).length
+        ? (d.reasons || []).map(r => '<div style="font-size:12px;color:var(--hint);margin-top:3px">• '
+            + esc(r) + '</div>').join('')
+        : '<div style="font-size:12px;color:var(--hint);margin-top:3px">Поводов за сутки не нашлось.</div>')
+    + '</div>';
 }
 
 // ── Сеансы аккаунта (устройства) ───────────────────────
@@ -693,4 +732,84 @@ function renderAccSurvival(d) {
   }
   if (v.text) lines.push('<div style="margin-top:4px;color:' + tone + '">' + esc(v.text) + '</div>');
   return lines.join('');
+}
+
+// ── Пульс парка ───────────────────────────────────────────────────────────
+// Отвечает на вопрос «из 52 аккаунтов работают 20, а почему непонятно».
+// Причины берём у сервера (fleet_pulse.account_states): он судит по тем же
+// полям, что дверь выбора аккаунтов, поэтому экран не скажет «готов» про
+// того, кого инвайт и рассылка не возьмут.
+let FP_ROWS = [], FP_TOTAL = 0, FP_SUM = null, FP_LIMITED = 0;
+
+// Каркас раздела строится из JS, а не лежит в разметке: страница целиком
+// грузится при ПЕРВОМ открытии мини-аппа (сторож
+// tests/test_miniapp_lazy.test_first_open_budget), и замер показал, что эти
+// три узла стоят 91 байт gzip в первых килобайтах. Раздел нужен только тем,
+// кто открыл «Аккаунты».
+function _fpEnsure() {
+  let box = document.getElementById('fpList');
+  if (box) return box;
+  const after = document.getElementById('accSurvival');
+  if (!after || !after.parentNode) return null;
+  const wrap = document.createElement('div');
+  wrap.innerHTML = '<div class="sec-row" style="margin:10px 0 8px">'
+    + '<div class="sec" style="margin:0">💓 Пульс парка</div>'
+    + '<span class="sec-btn" onclick="loadFleetPulse()">Обновить</span></div>'
+    + '<div id="fpStats"></div>'
+    + '<div id="fpList" class="sb-pass"><div class="muted" style="font-size:13px">'
+    + 'Считаем, кого возьмут операции…</div></div>';
+  while (wrap.firstChild) after.parentNode.insertBefore(wrap.firstChild, after.nextSibling);
+  return document.getElementById('fpList');
+}
+
+async function loadFleetPulse(more) {
+  const box = _fpEnsure();
+  if (!box) return;
+  if (!more) { FP_ROWS = []; FP_TOTAL = 0; FP_SUM = null; FP_LIMITED = 0; }
+  try {
+    const d = await api('/api/miniapp/fleet/pulse?limit=50&offset=' + FP_ROWS.length);
+    FP_ROWS = FP_ROWS.concat(listOf(d, 'items'));
+    FP_TOTAL = totalOf(d, FP_ROWS);
+    FP_SUM = d.summary || null;
+    FP_LIMITED = d.limited || 0;
+    _fpRender();
+  } catch (e) {
+    if (!more) box.innerHTML = errHtml(e, 'loadFleetPulse()');
+  }
+}
+
+function _fpColor(st) {
+  if (st === 'ready') return 'var(--green)';
+  if (st === 'dead' || st === 'blocked') return 'var(--red)';
+  return 'var(--orange)';
+}
+
+function _fpRender() {
+  const s = FP_SUM || {};
+  push('fpStats', UI.stats([
+    {ico: '✅', label: 'Возьмут операции', value: num(s.ready || 0),
+     sub: FP_LIMITED ? FP_LIMITED + ' из них не возьмёт инвайт' : null},
+    {ico: '⏳', label: 'На паузе', value: num((s.cooling || 0) + (s.quarantine || 0)),
+     sub: 'вернутся сами'},
+    {ico: '🔧', label: 'Нужна починка', value: num(s.blocked || 0),
+     sub: 'сессия или прокси'},
+    {ico: '⛔️', label: 'Выбыли', value: num(s.dead || 0)},
+  ]));
+  if (!FP_ROWS.length) {
+    push('fpList', empty('💓', 'Аккаунтов нет',
+                         'Добавьте аккаунт — и здесь будет видно, кого возьмут операции.'));
+    return;
+  }
+  const rows = FP_ROWS.map(a => {
+    const col = _fpColor(a.state);
+    const when = a.ready_in ? ' · через ' + esc(a.ready_in) : '';
+    return '<div class="card" style="padding:10px 12px;margin:0 0 6px">'
+      + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">'
+      + '<div style="font-weight:600">' + esc(a.name || ('Аккаунт ' + a.id)) + '</div>'
+      + '<div style="font-size:12px;color:' + col + '">' + esc(a.state_label || '') + '</div></div>'
+      + '<div style="font-size:12px;color:var(--hint);margin-top:3px">' + esc(a.reason || '') + when + '</div>'
+      + (a.hint ? '<div style="font-size:12px;color:var(--orange);margin-top:3px">⚠️ ' + esc(a.hint) + '</div>' : '')
+      + '</div>';
+  }).join('');
+  push('fpList', rows + moreBtn(FP_ROWS.length, FP_TOTAL, 'loadFleetPulse(true)'));
 }

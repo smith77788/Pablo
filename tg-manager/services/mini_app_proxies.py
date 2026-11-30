@@ -709,6 +709,43 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("proxy_stats uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
 
+    async def budget_radar(request: web.Request) -> web.Response:
+        """Куда уходят деньги флота: прокси, которые не окупаются.
+
+        РАЗРЫВ. `services/budget_radar` считает утечки бюджета (прокси без
+        аккаунтов, прокси с одними мёртвыми аккаунтами, подтверждённо мёртвый
+        прокси с живым аккаунтом на нём, простаивающие связки) и сгоревшие
+        регистрации — и дверь к нему была ТОЛЬКО в Telegram-боте
+        (`bot/handlers/budget_radar.py`). В мини-аппе, где владелец и управляет
+        прокси, этого отчёта не было: экран показывал парк и его состояние, но
+        не говорил, за что из этого платят напрасно.
+
+        Утечки отдаются страницами: у владельца с сотней прокси их бывает
+        десятки, а в ответ движок кладёт весь список сразу.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        limit = _list_limit(request, 20, 200)
+        offset = _list_offset(request)
+        try:
+            from services import budget_radar as _br
+            report = await _br.scan(pool, uid)
+        except Exception:
+            log.exception("budget_radar uid=%d", uid)
+            return _err("Не удалось посчитать экономику флота", 500)
+        leaks = list(report.get("leaks") or [])
+        total = len(leaks)
+        page = leaks[offset:offset + limit]
+        # Итоги (`monthly_waste`, `by_kind`, `burned`) считаются по ВСЕМУ
+        # списку, а не по показанной странице: иначе «теряете 1200 ₽ в месяц»
+        # менялось бы от того, долистал ли владелец до конца.
+        return _json_resp({**report,
+                           "leaks": page,
+                           "leak_count": total,
+                           "page": _page_meta(offset, limit, len(page), total)})
+
+    app.router.add_get("/api/miniapp/budget_radar", budget_radar)
     app.router.add_get("/api/miniapp/proxies", proxies)
     app.router.add_post("/api/miniapp/proxy", add_proxy)
     app.router.add_post("/api/miniapp/proxy/cleanup_dead", proxy_cleanup_dead)

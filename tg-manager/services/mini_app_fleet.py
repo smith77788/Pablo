@@ -1,9 +1,10 @@
 """Флот — маршруты мини-аппа.
 
-Вынесено из `services/mini_app_api.py`: пять маршрутов `/api/miniapp/fleet*` —
+Вынесено из `services/mini_app_api.py`: маршруты `/api/miniapp/fleet*` —
 диагностика «почему флот не исполняет», разбор отсеявшихся на шаге воронки
-аккаунтов, единое обслуживание флота, состояние губернатора темпа и мягкие
-предупреждения перед массовой операцией.
+аккаунтов, единое обслуживание флота, состояние губернатора темпа, мягкие
+предупреждения перед массовой операцией и пульс парка (состояние каждого
+аккаунта с причиной человеку).
 
 Семейство выбрано для выноса как связное: все пять ручек читают состояние
 ФЛОТА и делегируют работу сервисам (`fleet_doctor`, `fleet_maintenance`,
@@ -23,8 +24,8 @@ from aiohttp import web
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты флота на приложении мини-аппа."""
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _safe_fetch,
-        log,
+        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
+        _page_meta, _safe_fetch, log,
     )
     from services.security import validate_string
 
@@ -139,8 +140,48 @@ def setup_routes(app: web.Application, pool) -> None:
             log.debug("fleet_warnings uid=%s", uid, exc_info=True)
         return _json_resp({"warnings": warnings})
 
+    async def fleet_pulse(request: web.Request) -> web.Response:
+        """Пульс парка: состояние КАЖДОГО аккаунта и причина человеку.
+
+        Ответ на вопрос владельца «из 52 аккаунтов работают 20, а почему
+        непонятно». Бот отвечал на него с ноября (`bot/handlers/fleet_pulse.py`),
+        мини-апп — нет: экран «Аккаунты» показывал статус из таблицы, а
+        статусом дело не исчерпывается. Аккаунт без сессии, с мёртвым прокси,
+        исчерпавшим дневной лимит или с низким доверием в таблице выглядит
+        «активным», но инвайт и рассылка его не возьмут — и операция честно
+        обрабатывает ноль целей.
+
+        Причины считает `fleet_pulse.account_states` по тем же полям, что
+        читает дверь выбора аккаунтов, поэтому экран не может сказать «готов»
+        про того, кого не берут.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            from services import fleet_pulse as _fp
+            states = await _fp.account_states(pool, uid)
+            summary = _fp.summarize(states)
+            limit = _list_limit(request, 50, 300)
+            offset = _list_offset(request)
+            total = len(states)
+            page = states[offset:offset + limit]
+            # Сколько аккаунтов рабочие, но часть операций их не возьмёт:
+            # «готов» с подсказкой — это не то же, что «готов».
+            limited = sum(1 for a in states if a.get("hint"))
+            return _json_resp({
+                "items": page,
+                "summary": summary,
+                "limited": limited,
+                "page": _page_meta(offset, limit, len(page), total),
+            })
+        except Exception:
+            log.exception("fleet_pulse uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
     app.router.add_get("/api/miniapp/fleet/governor", fleet_governor_status)
     app.router.add_get("/api/miniapp/fleet/diagnose", fleet_diagnose)
     app.router.add_get("/api/miniapp/fleet/diagnose/blocked", fleet_diagnose_blocked)
     app.router.add_post("/api/miniapp/fleet/sweep", fleet_sweep)
     app.router.add_get("/api/miniapp/fleet/warnings", fleet_warnings)
+    app.router.add_get("/api/miniapp/fleet/pulse", fleet_pulse)

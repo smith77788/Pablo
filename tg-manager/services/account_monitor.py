@@ -190,7 +190,7 @@ async def _check_ban_risk(pool: asyncpg.Pool, bot: Bot) -> None:
             "restriction",
             f"🚨 <b>Критический риск бана</b> (поведение за 24ч)\n\n"
             f"Аккаунт: <b>{label}</b>\n"
-            f"Risk score: <b>{pred.get('risk_score', 0)}/100</b>\n"
+            f"Балл риска: <b>{pred.get('risk_score', 0)}/100</b>\n"
             f"Причины: {reasons}\n\n"
             f"Остановите операции через этот аккаунт на 24–48ч и проверьте его вручную.\n\n"
             f"<i>Отключить эти уведомления: Настройки → Уведомления → «⚠️ Критические "

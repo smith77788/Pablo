@@ -37,7 +37,8 @@ async def test_failed_results_counted_in_fail_rate():
     recent = [{"result": "failed"}] * 4 + [{"result": "success"}] * 6
     pool = _BanPool(recent, flood_cnt=0, acc={"acc_status": "active", "trust_score": 0.8})
     res = await be.predict_ban_risk(pool, 1)
-    assert any("failure rate" in r.lower() for r in res["reasons"]), res
+    # Причина уходит владельцу в сообщение целиком — проверяем русскую.
+    assert any("сбоев за сутки" in r for r in res["reasons"]), res
     assert res["risk_score"] >= 30
 
 

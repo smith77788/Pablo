@@ -100,11 +100,25 @@ async def delete_watcher(pool: asyncpg.Pool, owner_id: int, watcher_id: int) -> 
     return res.endswith("1")
 
 
-async def list_hits(pool: asyncpg.Pool, owner_id: int, limit: int = 20) -> list[dict]:
+async def list_hits(pool: asyncpg.Pool, owner_id: int, limit: int = 20,
+                    offset: int = 0) -> list[dict]:
+    """Лиды владельца страницей.
+
+    Порядок добит `id DESC`: у лидов, пойманных одним опросом, `caught_at`
+    совпадает до микросекунд, и на одном поле страницы перемешивались бы
+    между запросами — кнопка «ещё» показывала бы те же строки.
+    """
     rows = await pool.fetch(
-        "SELECT * FROM keyword_hits WHERE owner_id=$1 ORDER BY caught_at DESC LIMIT $2",
-        owner_id, limit)
+        "SELECT * FROM keyword_hits WHERE owner_id=$1 "
+        "ORDER BY caught_at DESC, id DESC LIMIT $2 OFFSET $3",
+        owner_id, limit, offset)
     return [dict(r) for r in rows]
+
+
+async def count_hits(pool: asyncpg.Pool, owner_id: int) -> int:
+    """Сколько лидов всего: без этого экран назвал бы итогом свою страницу."""
+    return int(await pool.fetchval(
+        "SELECT COUNT(*) FROM keyword_hits WHERE owner_id=$1", owner_id) or 0)
 
 
 # ── Поллинг одного watcher'а ─────────────────────────────────────────────────

@@ -260,6 +260,10 @@ _JUSTIFIED = (
     ("GROUP BY mc.channel_id",
      "строка выдачи одна на канал владельца: группировка по channel_id "
      "при mc.owner_id=$1"),
+    # Добавлено 30.11.2026 вместе со страницами реестра «не приглашать».
+    ("FROM contact_opt_out\n           WHERE owner_id=$1",
+     "реестр одного владельца: PRIMARY KEY(owner_id, target), owner_id "
+     "закреплён условием — значит target в выдаче уникален"),
 )
 
 

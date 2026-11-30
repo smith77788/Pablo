@@ -1272,7 +1272,100 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("operation_export")
             return _err(_INTERNAL_ERROR, 500)
 
+    async def prelaunch_intelligence(request: web.Request) -> web.Response:
+        """Прогноз перед запуском: риск, время, вероятность успеха, кем запускать.
+
+        РАЗРЫВ. `services/intelligence_engine.get_pre_launch_intelligence` —
+        единая оценка перед запуском: риск 0–100 с причинами и блокерами,
+        прогноз (минуты, доля успеха, сколько целей дойдёт), давление на
+        инфраструктуру и список аккаунтов, которыми ЛУЧШЕ запускать, с
+        причиной отказа по каждому непригодному. Её зовут пять мест — и все
+        пять в боте (`mass_ops`, `dm_campaigns`, `global_presence`,
+        `mass_publish`, `strike`).
+
+        Мини-апп запускал те же операции, называя в подтверждении масштаб и
+        темп, но не риск и не прогноз: «сколько это займёт» и «сколько целей
+        дойдёт» владелец узнавал только по факту.
+
+        Движок fail-soft: при сбое он отдаёт go_decision=True с текстом
+        «Оценка недоступна». Мы это не прячем — экран обязан отличать
+        «проверено, можно» от «проверить не вышло».
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        op_type = (request.query.get("op_type") or "").strip()[:64]
+        if op_type not in _obus.OP_REGISTRY:
+            # Реестр операций — один на продукт. Спрашивать прогноз о том, чего
+            # исполнитель не умеет, бессмысленно, а молча отдать «всё хорошо»
+            # про незнакомый тип — вредно.
+            return _err("Неизвестный тип операции", 400)
+        # Три аргумента, не четыре: `validate_integer` отдаёт None вне границ,
+        # и значение по умолчанию ставим сами.
+        items = validate_integer(request.query.get("items"), 1, 1_000_000) or 1
+        try:
+            from services import intelligence_engine as _ie
+            intel = await _ie.get_pre_launch_intelligence(pool, uid, op_type, items)
+        except Exception:
+            log.exception("prelaunch uid=%s op=%s", uid, op_type)
+            return _err(_INTERNAL_ERROR, 500)
+        risk = intel.risk
+        pred = intel.prediction
+        return _json_resp({
+            "op_type": op_type,
+            # Название типа операции — из реестра, одного на продукт.
+            "op_label": _obus.OP_REGISTRY[op_type].get("description") or op_type,
+            "items": items,
+            "go": bool(intel.go_decision),
+            "go_reason": intel.go_reason or "",
+            "warning": intel.warning_text or "",
+            "risk": {
+                "level": risk.level,
+                "emoji": risk.level_emoji,
+                "score": int(risk.score or 0),
+                "safe": bool(risk.safe_to_proceed),
+                # Причины, блокеры и советы — РУССКИЕ строки движка. Целиком,
+                # без обрезки: обрезанный список блокеров — это обещание
+                # «больше ничего не мешает», которого никто не давал.
+                "reasons": list(risk.reasons or ()),
+                "blockers": list(risk.blockers or ()),
+                "recommendations": list(risk.recommendations or ()),
+            },
+            "prediction": {
+                "minutes": int(pred.estimated_minutes or 0),
+                "minutes_min": int(pred.estimated_minutes_min or 0),
+                "minutes_max": int(pred.estimated_minutes_max or 0),
+                "success_pct": int(round(float(pred.success_probability or 0) * 100)),
+                "expected_ok": int(pred.expected_success_items or 0),
+                "expected_failed": int(pred.expected_failed_items or 0),
+                "confidence": pred.confidence or "low",
+                "text": pred.format(),
+            },
+            "pressure": {
+                "score": int(intel.pressure_score or 0),
+                "label": intel.pressure_label or "",
+                "emoji": intel.pressure_emoji or "",
+            },
+            "accounts": {
+                "recommended": len(intel.recommended_accounts or ()),
+                "total": len(intel.all_accounts or ()),
+                # Почему аккаунт НЕ рекомендован — главное здесь: без этого
+                # «годных 3 из 40» снова не объясняет, что лечить.
+                "skipped": [
+                    {"id": a.account_id, "label": a.label(),
+                     "reason": a.skip_reason or ""}
+                    for a in (intel.all_accounts or ())
+                    if not a.recommended and a.skip_reason
+                ][:50],
+            },
+            "proxies": {
+                "recommended": len(intel.recommended_proxies or ()),
+                "total": len(intel.all_proxies or ()),
+            },
+        })
+
     app.router.add_get("/api/miniapp/operations", operations)
+    app.router.add_get("/api/miniapp/prelaunch", prelaunch_intelligence)
     app.router.add_get("/api/miniapp/operation/{op_id}", operation_status)
     app.router.add_get("/api/miniapp/operation/{op_id}/log", operation_log)
     app.router.add_get("/api/miniapp/operation/{op_id}/log.csv", operation_log_export)

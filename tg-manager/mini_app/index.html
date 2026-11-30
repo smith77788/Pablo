@@ -2658,6 +2658,14 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <div class="mgmt-tile-lbl">Поиск по нику</div>
         <div class="mgmt-tile-val"></div>
       </div>
+      <!-- Лидогенерация: аккаунт, уже состоящий в чужом чате, ловит в новых
+           сообщениях ключевые слова владельца (services/keyword_watcher).
+           Движок с фоновым циклом был написан и имел дверь только в боте. -->
+      <div class="mgmt-tile" onclick="openKeywordWatch()">
+        <div class="mgmt-tile-ico">🎯</div>
+        <div class="mgmt-tile-lbl">Перехват ключей</div>
+        <div class="mgmt-tile-val" id="m-kw-val"></div>
+      </div>
     </div>
 
     <!-- ✉️ Сообщения — состав раздела: services/task_sections.py -->
@@ -3293,6 +3301,11 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <!-- Обёртку заполняет JS карточками с инлайновым стилем и без своих
          полей: без этого отступа они шли от края до края экрана. -->
     <div id="digestBody" style="padding:0 16px"><div class="spin-wrap"><div class="spin"></div></div></div>
+    <!-- Продажи и прогоны сценариев за период + переключатель утренней
+         сводки. Всё это печатал только недельный отчёт в боте: на экране
+         «Пульс-отчёт» этих блоков не было нигде, а «присылать каждый день»
+         жило кнопкой под сообщением в переписке. -->
+    <div id="digestWeek" style="padding:0 16px 8px"></div>
   </div>
 </div>
 
@@ -3493,6 +3506,15 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         </label>
       </div>
       <div style="font-size:11px;color:var(--hint);margin-top:4px">Несколько ресурсов на каждый город с разным порядком ключевых слов — больше мест в поиске. «Новости Москва» → «Москва Новости», «Новости Москваj»… Перестановка крутит и локализованное имя, и @username.</div>
+
+      <!-- Стиль аватаров. Дверь присутствия принимала avatar_style, а экран
+           его никогда не отправлял: мини-апп создавал объекты стилем по
+           умолчанию, и увидеть, что получится, было негде. Однообразие
+           аватаров — ровно то, ради чего avatar_factory и написан. -->
+      <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Стиль аватаров</label>
+      <select id="gpAvatarStyle" class="inp" onchange="gpAvatarPreview()"></select>
+      <div style="font-size:11px;color:var(--hint);margin-top:4px" id="gpAvatarNote"></div>
+      <div id="gpAvatarPreview" style="margin-top:8px"></div>
 
       <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Описание (для каналов/групп)</label>
       <textarea id="gpDescription" rows="2" placeholder="{Новости|Вести} {{CITY_NAME}} — погода, транспорт, события" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;resize:none"></textarea>
@@ -5612,8 +5634,26 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <button class="btn btn-s" id="cfClearBtn" style="flex:1 1 auto;font-size:13px;padding:8px 6px" onclick="clearCfPool()" title="Снести пул">🗑 Снести</button>
       </div>
     </div>
+    <div class="sec">Экономика парка</div>
+    <div id="pxBudget"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div class="sec">Мои прокси</div>
     <div class="lst" id="proxyList"><div class="spin-wrap"><div class="spin"></div></div></div>
+  </div>
+</div>
+
+<!-- ══════════════════════ SCREEN: KEYWORD WATCH ══════════════════════ -->
+<div class="screen" id="s-kwwatch">
+  <div class="hdr"><div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div><div class="hdr-title">🎯 Перехват ключей</div>
+    <div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:13px" onclick="openKwModal()">+ Добавить</button></div>
+  </div>
+  <div class="sub-sb">
+    <div id="kwStats"></div>
+    <div class="sec">Перехваты</div>
+    <!-- kwwList, а не kwList: тот уже занят списком позиций ботов в поиске, а
+         getElementById отдаёт ПЕРВЫЙ элемент — второй молча не работал бы. -->
+    <div id="kwwList"><div class="spin-wrap"><div class="spin"></div></div></div>
+    <div class="sec" style="margin-top:8px">Поймано</div>
+    <div id="kwHits"><div class="spin-wrap"><div class="spin"></div></div></div>
   </div>
 </div>
 
@@ -5903,7 +5943,20 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   <div class="filter-chips mod-tabs" data-module="infra" data-tab="pools" role="tablist" aria-label="Вкладки модуля «Инфраструктура»"></div>
   <div class="sub-sb">
     <div id="infraStats" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:8px 16px 12px"></div>
-    <div class="sec">Пулы аккаунтов</div>
+    <!-- Давление на инфраструктуру: единственная цифра продукта, отвечающая
+         «можно ли сейчас запускать массовое». Грузится при открытии: без неё
+         мини-апп запускал массовые операции вслепую. -->
+    <div class="sec">Давление на инфраструктуру</div>
+    <div id="infraPressure" style="padding:0 16px"></div>
+    <div class="sec">ИИ-аналитик</div>
+    <div id="infraCopilot" style="padding:0 16px">
+      <button class="btn btn-s" style="width:100%" onclick="infraCopilot()">🧠 Разобрать инфраструктуру</button>
+    </div>
+    <div class="sec">Что советует починить</div>
+    <div id="infraAdvice" style="padding:0 16px">
+      <button class="btn btn-s" style="width:100%" onclick="infraAdvice()">🛠 Проверить флот по правилам</button>
+    </div>
+    <div class="sec" style="margin-top:8px">Пулы аккаунтов</div>
     <div class="lst" id="infraPools"></div>
     <div class="sec" style="margin-top:8px">Последние действия (аудит) · нажмите строку — подробности</div>
     <div class="lst" id="infraAudit"></div>
@@ -6160,6 +6213,18 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div id="growthHubTotals" style="display:flex;gap:8px;padding:6px 16px 4px;flex-wrap:wrap"></div>
     <!-- Цели роста (screens/growth_plan.js). Раньше здесь был калькулятор,
          который делил число по вшитым долям и ничего не сохранял. -->
+    <!-- Планировщик намерений: описание задачи словами → план по шагам.
+         `services/intent_planner` отвечает на тот же вопрос «что делать
+         дальше», только с другого конца: не от цифры, а от фразы. Дверь была
+         одна, в боте, и мини-апп требовал от владельца знать, каким из сорока
+         инструментов решается его задача. -->
+    <div class="sec">🗣 Опишите задачу словами</div>
+    <div style="background:var(--bg2);border-radius:var(--radius-lg);padding:12px;margin:0 16px 10px">
+      <textarea id="intentPlanInput" class="inp" rows="2" style="width:100%;box-sizing:border-box" placeholder="Напр.: хочу каналы по европейским столицам"></textarea>
+      <button class="btn btn-s" style="width:100%;margin-top:7px" onclick="buildIntentPlan()">🧭 Собрать план</button>
+      <div style="font-size:11px;color:var(--hint);margin-top:6px;line-height:1.4">План только показывается — ничего не запускается и не ставится в очередь.</div>
+      <div id="intentPlanOut" style="margin-top:8px"></div>
+    </div>
     <div class="sec-row"><div class="sec">🎯 Мои цели</div><span class="sec-btn" onclick="gpOpenNew()" role="button" tabindex="0">+ Новая цель</span></div>
     <div class="lst" id="gpGoals"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div id="gpNewWrap" style="display:none">
@@ -7371,8 +7436,29 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <div class="field-note" style="margin-top:-6px">Закрыть аудиторию за один прогон до потолка ёмкости (≈50/аккаунт), полагаясь на живые сигналы флуда, а не на предсказанный суточный лимит. <b style="color:var(--red)">Выше риск бана.</b> Реальную защиту держат FloodWait/PeerFlood и стоп-кран флота.</div>
       </details>
       <div class="field-err" id="massInviteErr"></div>
+      <!-- Прогноз перед запуском: риск, время, доля успеха и кем лучше
+           запускать. Та же оценка (intelligence_engine) стоит перед запуском
+           в боте пять раз; в мини-аппе подтверждение называло масштаб и темп,
+           но не риск и не прогноз. -->
+      <div id="invPrelaunch" style="margin:0 0 8px"></div>
       <button class="btn btn-p" data-main id="massInviteBtn" onclick="submitMassInvite()" style="width:100%">🚀 Запустить инвайт</button>
     </div>
+    <!-- Реестр «не приглашать»: глобальный, по всем кампаниям. Управлять им
+         можно было только из бота — в мини-аппе отказ ставился поштучно из
+         карточки контакта, а увидеть весь реестр или снять отказ было нельзя. -->
+    <details class="acc-actions" style="margin:10px 0 4px;background:var(--bg2);border-radius:12px">
+      <summary style="cursor:pointer;font-size:14px;font-weight:500;padding:13px 14px;display:flex;align-items:center;gap:8px" onclick="invOptoutOpen()">
+        <span style="flex:1">🚫 Реестр «не приглашать»</span>
+        <span style="font-size:12px;color:var(--hint);font-weight:400" id="invOptoutCnt"></span>
+      </summary>
+      <div style="padding:0 14px 14px">
+        <div style="font-size:12px;color:var(--hint);line-height:1.5;margin-bottom:8px">Эти цели исключаются из ВСЕХ будущих инвайт-кампаний, а не только из текущей группы — пока вы не уберёте их сами.</div>
+        <textarea id="invOptoutInput" class="inp" rows="3" placeholder="@username, ID или +79991234567 — по одному на строку"></textarea>
+        <input id="invOptoutReason" class="inp" style="margin-top:6px" placeholder="Причина (необязательно)">
+        <button class="btn btn-s" style="width:100%;margin-top:7px" onclick="addInviteOptout()">➕ Добавить в реестр</button>
+        <div id="invOptoutList" style="margin-top:8px"></div>
+      </div>
+    </details>
     <div class="sec" style="margin-top:8px">История операций</div>
     <div class="lst" id="massInviteHistory"></div>
   </div>
@@ -11158,6 +11244,7 @@ const MODULE_KEYWORDS = {
   'Массовый инвайт':'пригласить добавить участников инвайтинг invite',
   'Парсер':'собрать спарсить аудиторию участников подписчиков выгрузить парсинг',
   'Поиск по нику':'osint осинт найти человека аккаунты соцсети ник username почта email профили пробить blackbird',
+  'Перехват ключей':'лиды лидогенерация ключевые слова перехват мониторинг чатов ищу нужен заказ keyword watcher',
   'Рассылки':'спам рассылка сообщения дм dm broadcast массовая отправка публикация в каналы единая кампания всё сразу campaign сеть ботов всем подписчикам расписание отложенная a/b тест эксперимент',
   'Прогрев':'разогреть отлежать нагулять антибан антидетект warmup',
   'Разогрев чата':'разогрев чат флот диалог оживить группу беседа ии комментарии',
@@ -11280,6 +11367,7 @@ const MODULE_DESCS = {
   'Массовая публикация':'Пост во все каналы/аккаунты разом','Массопубликация':'Пост во все каналы/аккаунты разом',
   'Массовый инвайт':'Приглашение пользователей в каналы/группы','Парсер':'Сбор аудитории из чатов и каналов',
   'Поиск по нику':'Аккаунты человека по нику или почте на 600 сайтах',
+  'Перехват ключей':'Лиды из чужих чатов: аккаунт ловит ваши ключевые слова',
   'Поиск Telegram':'Позиции ботов и каналов, живая выдача, SEO и вывод в топ — в одном месте',
   'Конкуренты':'Мониторинг конкурентов','Разведка рекламы':'Анализ рекламы и каналов',
   'CRM':'Клиенты, сделки по этапам, воронка денег и когорты','Контакты':'Контакты аккаунтов: синк, экспорт, напоминания','Напоминания':'Напоминания по контактам',
@@ -12165,6 +12253,7 @@ async function openDigest() {
   push('s-digest');
   const el = document.getElementById('digestBody');
   el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  loadDigestWeek();
   try {
     const d = await api('/api/miniapp/organism/digest');
     let h = `<div style="background:var(--bg2);border-radius:14px;padding:14px 16px;margin-bottom:12px">
@@ -12211,6 +12300,78 @@ async function openDigest() {
     }
     el.innerHTML = h;
   } catch(e) { el.innerHTML = errHtml(errRu(e),'openDigest()'); }
+}
+
+// Недельный отчёт: продажи по валютам и прогоны сценариев за период плюс
+// переключатель утренней сводки. `services/weekly_report` печатал это в боте
+// раз в неделю; в мини-аппе блоков не было, а переключатель жил кнопкой под
+// сообщением бота — то есть был доступен только тому, кто нашёл то самое
+// сообщение в переписке.
+let DW_DAYS = 7;
+async function loadDigestWeek(days) {
+  if (days) DW_DAYS = days;
+  const el = document.getElementById('digestWeek');
+  if (!el) return;
+  let d;
+  try {
+    d = await api('/api/miniapp/organism/week?days=' + DW_DAYS);
+  } catch (e) {
+    el.innerHTML = errHtml(errRu(e, 'Отчёт за период не собрался'), 'loadDigestWeek()');
+    return;
+  }
+  const per = DW_DAYS === 1 ? 'за день' : 'за ' + DW_DAYS + ' ' + plural(DW_DAYS, 'день', 'дня', 'дней');
+  let h = '<div style="display:flex;gap:8px;margin:10px 0 8px">'
+    + [[1, 'День'], [7, 'Неделя'], [30, 'Месяц']].map(([n, lbl]) =>
+        '<button class="btn ' + (DW_DAYS === n ? 'btn-p' : 'btn-s')
+        + '" style="flex:1;font-size:12px;padding:8px 6px" onclick="loadDigestWeek(' + n + ')">'
+        + lbl + '</button>').join('')
+    + '</div>';
+  const sales = listOf(d, 'sales');
+  h += '<div class="sec" style="margin-top:2px">Продажи ' + esc(per) + '</div>';
+  if (!sales.length) {
+    h += '<div style="font-size:12px;color:var(--hint);padding:0 0 8px">Заказов за период не было.</div>';
+  } else {
+    h += '<div class="lst">' + sales.map(r =>
+      '<div class="row"><div class="row-body">'
+      + '<div class="row-name">' + esc(r.revenue_text || '') + '</div>'
+      + '<div class="row-val">' + num(r.paid) + ' из ' + num(r.orders) + ' '
+      + plural(r.orders, 'заказа', 'заказов', 'заказов') + ' оплачено'
+      + (r.revenue_prev ? ' · прошлый период ' + esc(r.revenue_prev_text || '') : '')
+      + '</div></div></div>').join('') + '</div>';
+  }
+  const scen = listOf(d, 'scenarios');
+  h += '<div class="sec" style="margin-top:8px">Сценарии ' + esc(per) + '</div>';
+  if (!scen.length) {
+    h += '<div style="font-size:12px;color:var(--hint);padding:0 0 8px">За период в сценарии никто не заходил.</div>';
+  } else {
+    h += '<div class="lst">' + scen.map(r =>
+      '<div class="row"><div class="row-body">'
+      + '<div class="row-name">' + esc(r.name || ('Сценарий ' + r.id)) + '</div>'
+      + '<div class="row-val">зашло ' + num(r.started) + ' · до цели ' + num(r.goals)
+      + ' · завершено ' + num(r.completed)
+      + (r.failed ? ' · <span style="color:var(--red)">сломалось ' + num(r.failed) + '</span>' : '')
+      + '</div></div></div>').join('') + '</div>';
+  }
+  const on = d.daily_enabled === true;
+  h += '<div class="card" style="padding:11px 13px;margin:10px 0 0">'
+    + '<div style="font-weight:600;font-size:13px">📅 Утренняя сводка за день</div>'
+    + '<div style="font-size:12px;color:var(--hint);margin:4px 0 8px">'
+    + (on ? 'Приходит каждое утро в Telegram.'
+          : 'Сейчас приходит только недельный отчёт по понедельникам.') + '</div>'
+    + '<button class="btn ' + (on ? 'btn-o' : 'btn-p')
+    + '" style="width:100%;font-size:13px" onclick="toggleDigestDaily(' + (on ? 'false' : 'true') + ')">'
+    + (on ? 'Не присылать каждый день' : 'Присылать каждый день') + '</button></div>';
+  el.innerHTML = h;
+}
+async function toggleDigestDaily(on) {
+  try {
+    await api('/api/miniapp/organism/daily', {method: 'POST', body: JSON.stringify({on: !!on})});
+    toast(on ? 'Утренняя сводка включена' : 'Утренняя сводка выключена');
+  } catch (e) {
+    toast(errRu(e, 'Не удалось переключить сводку'));
+    return;
+  }
+  loadDigestWeek();
 }
 
 // Быстрый запуск разогрева по ссылке на чат — из карточки чата, каталога ниши
@@ -18628,8 +18789,66 @@ function _renderProxyKpi(d, total) {
     + card('🔴', c ? num(c.dead) : '—', 'Мёртвых', 'dead', 'red')
     + card('⏱', c && c.avg_latency != null ? c.avg_latency + 'мс' : '—', 'Задержка', 'all'));
 }
+// Экономика парка: за какие прокси платят напрасно. Считает это
+// `services/budget_radar`, и дверь к нему была только в Telegram-боте — на
+// экране, где владелец и управляет прокси, отчёта не было вовсе.
+let PXB_ROWS = [], PXB_TOTAL = null, PXB_SUM = null;
+async function loadBudgetRadar(more) {
+  if (!more) { PXB_ROWS = []; PXB_TOTAL = null; }
+  try {
+    const d = await api('/api/miniapp/budget_radar?offset=' + PXB_ROWS.length);
+    PXB_ROWS = PXB_ROWS.concat(listOf(d, 'leaks'));
+    PXB_TOTAL = (d && d.leak_count != null) ? d.leak_count : PXB_ROWS.length;
+    PXB_SUM = d;
+    _pxBudgetRender();
+  } catch (e) {
+    txt('pxBudget', errHtml(errRu(e, 'Экономика парка не посчиталась'), 'loadBudgetRadar()'));
+  }
+}
+function _pxBudgetRender() {
+  const d = PXB_SUM || {}, cur = d.currency || '';
+  const money = x => num(Math.round(Number(x) || 0)) + (cur ? ' ' + cur : '');
+  const burned = d.burned || {};
+  // Итоги считаются по ВСЕМУ списку на сервере, а не по показанной странице:
+  // иначе «теряете N в месяц» менялось бы от того, долистал ли владелец.
+  let out = UI.stats([
+    // `tone` у UI.stat нет — лишний ключ молча ничего не делает; состояние
+    // говорим подписью.
+    {ico: '💸', label: 'Впустую в месяц', value: money(d.monthly_waste),
+     sub: (d.monthly_waste > 0 ? 'платите и не получаете' : 'чисто')},
+    {label: 'В год', value: money(d.annual_waste)},
+    {label: 'Утечек', value: num(PXB_TOTAL || 0)},
+    {label: 'Прокси в парке', value: num(d.proxies_total || 0)},
+  ]);
+  if (burned.count) {
+    out += `<div class="lst"><div class="row"><div class="row-body">
+      <div class="row-name">🔥 Сгоревшие регистрации: ${num(burned.count)}</div>
+      <div class="row-val" style="white-space:normal">умерли в первые ${num(burned.days)} ${plural(burned.days,'день','дня','дней')} жизни за последние ${num(burned.window)} ${plural(burned.window,'день','дня','дней')} — это ${money(burned.cost)}</div>
+    </div></div></div>`;
+  }
+  if (!PXB_ROWS.length) {
+    out += `<div class="lst"><div class="row"><div class="row-body">
+      <div class="row-name">✅ Напрасных трат не нашлось</div>
+      <div class="row-val" style="white-space:normal">Каждый прокси парка везёт хотя бы один работающий аккаунт.</div>
+    </div></div></div>`;
+  } else {
+    out += '<div class="lst">' + PXB_ROWS.map(r => `
+      <div class="row">
+        <div class="row-body">
+          <div class="row-name">${esc(r.label || 'утечка')} · ${esc(r.proxy || ('#' + (r.proxy_id || 0)))}</div>
+          <div class="row-val">аккаунтов ${num(r.assigned_total || 0)}, из них мёртвых ${num(r.assigned_dead || 0)} · ${money(r.monthly_waste)} в месяц</div>
+          <div class="row-val" style="white-space:normal;color:var(--hint)">💡 ${esc(r.fix || '')}</div>
+        </div>
+        ${r.proxy_id ? `<div class="row-right"><button class="btn btn-s" style="padding:5px 9px;font-size:12px"
+          onclick="pxHistory(${Number(r.proxy_id)}, '${escJs(String(r.proxy || ''))}')">🕘</button></div>` : ''}
+      </div>`).join('') + '</div>'
+      + moreBtn(PXB_ROWS.length, PXB_TOTAL, 'loadBudgetRadar(1)');
+  }
+  txt('pxBudget', out);
+}
+
 async function loadProxies() {
-  loadCfPoolStatus(); loadTransport();
+  loadCfPoolStatus(); loadTransport(); loadBudgetRadar();
   try {
     const d = await api('/api/miniapp/proxies?limit='+PROXY_PICK_LIMIT+'&offset=0');
     const items = d.proxies||[];
@@ -32476,6 +32695,190 @@ async function loadImmunity() {
   }
 }
 
+// ── Перехват ключей ─────────────────────────────────────
+// Лидогенерация: аккаунт, уже состоящий в чужом чате, читает новые сообщения и
+// ловит в них ключевые слова владельца. Движок (services/keyword_watcher) с
+// фоновым циклом, курсором и карантином аккаунта был написан и запускается из
+// main.py, а дверь к нему была ОДНА — в Telegram-боте.
+let KW_ROWS = [], KW_TOTAL = null, KW_HITS = [], KW_HITS_TOTAL = null;
+async function openKeywordWatch() {
+  push('s-kwwatch');
+  KW_ROWS = []; KW_HITS = [];
+  txt('kwwList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('kwHits', '<div class="spin-wrap"><div class="spin"></div></div>');
+  await Promise.all([loadKwWatchers(), loadKwHits()]);
+}
+async function loadKwWatchers(more) {
+  if (!more) { KW_ROWS = []; KW_TOTAL = null; }
+  try {
+    const d = await api('/api/miniapp/keyword_watchers?offset=' + KW_ROWS.length);
+    KW_ROWS = KW_ROWS.concat(listOf(d, 'items'));
+    KW_TOTAL = totalOf(d, KW_ROWS);
+    txt('m-kw-val', KW_TOTAL ? num(KW_TOTAL) + ' ' + plural(KW_TOTAL, 'перехват', 'перехвата', 'перехватов') : '');
+    if (d && d.hits_total != null) KW_HITS_TOTAL = d.hits_total;
+    _kwRender();
+  } catch (e) {
+    txt('kwwList', errHtml(errRu(e, 'Перехваты не загрузились'), 'loadKwWatchers()'));
+  }
+}
+function _kwRender() {
+  const active = KW_ROWS.filter(r => r.status === 'active').length;
+  txt('kwStats', UI.stats([
+    {ico: '🎯', label: 'Перехватов', value: num(KW_TOTAL || 0)},
+    {ico: '🟢', label: 'Ловят сейчас', value: num(active)},
+    {ico: '📥', label: 'Поймано лидов', value: num(KW_HITS_TOTAL || 0)},
+  ]));
+  if (!KW_ROWS.length) {
+    txt('kwwList', empty('🎯', 'Перехватов нет',
+      'Выберите чат, в котором ваш аккаунт уже состоит, и слова, по которым ищут вас: «ищу подрядчика», «нужен бот». Новые сообщения с этими словами попадут сюда и в Telegram.',
+      {label: '+ Добавить перехват', fn: 'openKwModal()'}));
+    return;
+  }
+  txt('kwwList', '<div class="lst">' + KW_ROWS.map(r => {
+    const kws = Array.isArray(r.keywords) ? r.keywords : _kwParse(r.keywords);
+    const paused = r.status !== 'active';
+    return `<div class="row">
+      <div class="row-ico" style="background:var(--bg-blue-16)">🎯</div>
+      <div class="row-body">
+        <div class="row-name">${esc(r.chat_title || r.chat_ref || 'чат')}</div>
+        <div class="row-val" style="white-space:normal">${esc(kws.slice(0, 8).join(', '))}${kws.length > 8 ? ' и ещё ' + num(kws.length - 8) : ''}</div>
+        <div class="row-val">${esc(r.status_label || '')} · поймано ${num(r.hits_count || 0)} · читает ${esc(r.account_name || ('аккаунт #' + (r.account_id || 0)))}</div>
+        ${r.last_error ? `<div class="row-val" style="white-space:normal;color:var(--red)">${esc(r.last_error)}</div>` : ''}
+        <div class="row-val" style="color:var(--hint)">${r.last_checked_at ? 'проверено ' + ago(r.last_checked_at) : 'ещё не проверялся'}</div>
+      </div>
+      <div class="row-right" style="display:flex;gap:6px;align-items:center">
+        <button class="btn ${paused ? 'btn-p' : 'btn-s'}" style="padding:5px 9px;font-size:12px"
+          onclick="kwToggle(${Number(r.id)}, ${paused ? 1 : 0})">${paused ? '▶️' : '⏸'}</button>
+        <button class="btn btn-s" style="padding:5px 9px;font-size:12px;color:var(--red)"
+          onclick="kwDelete(${Number(r.id)}, '${escJs(String(r.chat_title || r.chat_ref || ''))}')">🗑</button>
+      </div>
+    </div>`;
+  }).join('') + '</div>' + moreBtn(KW_ROWS.length, KW_TOTAL, 'loadKwWatchers(1)'));
+}
+// Ключи приходят из jsonb: asyncpg отдаёт его СТРОКОЙ, и перебор строки дал бы
+// по одному символу в строку списка.
+function _kwParse(raw) {
+  if (Array.isArray(raw)) return raw;
+  try { const v = JSON.parse(raw || '[]'); return Array.isArray(v) ? v : []; }
+  catch (e) { return []; }
+}
+async function loadKwHits(more) {
+  if (!more) { KW_HITS = []; }
+  try {
+    const d = await api('/api/miniapp/keyword_hits?offset=' + KW_HITS.length);
+    KW_HITS = KW_HITS.concat(listOf(d, 'items'));
+    KW_HITS_TOTAL = totalOf(d, KW_HITS);
+  } catch (e) {
+    txt('kwHits', errHtml(errRu(e, 'Лиды не загрузились'), 'loadKwHits()'));
+    return;
+  }
+  if (!KW_HITS.length) {
+    txt('kwHits', empty('📥', 'Пока ничего не поймано',
+      'Как только в чате напишут сообщение с вашим словом, лид появится здесь и придёт в Telegram'));
+    return;
+  }
+  txt('kwHits', '<div class="lst">' + KW_HITS.map(h => `
+    <div class="row">
+      <div class="row-body">
+        <div class="row-name">${esc(h.matched_keyword || 'совпадение')}${h.from_username ? ' · @' + esc(h.from_username) : ''}</div>
+        <div class="row-val" style="white-space:normal">${esc(String(h.text || '').substring(0, 300))}</div>
+        <div class="row-val" style="color:var(--hint)">${esc(h.chat_ref || '')} · ${ago(h.caught_at)}${h.delivered ? '' : ' · в Telegram не дошло'}</div>
+      </div>
+      ${h.from_username ? `<div class="row-right"><button class="btn btn-s" style="padding:5px 9px;font-size:12px"
+        onclick="openTgUser('${escJs(String(h.from_username))}')">Написать</button></div>` : ''}
+    </div>`).join('') + '</div>'
+    + moreBtn(KW_HITS.length, KW_HITS_TOTAL, 'loadKwHits(1)'));
+}
+// Каркас окна строится ЗДЕСЬ, а не лежит в разметке страницы: код функции
+// уезжает в ленивый кусок, разметка — нет. Замерено на этом окне: вынос снял
+// 62 байта gzip из бюджета первого открытия (179 806 -> 179 744). Немного,
+// потому что СОДЕРЖИМОЕ окна ленивый разрез выносит и так (services/
+// miniapp_lazy.defer_markup) — в странице остаётся только строка каркаса с id
+// и onclick. Значит и «шесть десятков окон» — это килобайта четыре, а не
+// шесть: оценку стоит проверить замером, прежде чем переписывать их все.
+function _kwModalEnsure() {
+  if (document.getElementById('kwMbg')) return;
+  const el = document.createElement('div');
+  el.className = 'mbg';
+  el.id = 'kwMbg';
+  el.onclick = (e) => { if (e.target === el) closeKwModal(); };
+  el.innerHTML = `<div class="modal">
+    <div class="modal-x" onclick="closeKwModal()" role="button" tabindex="0" aria-label="Закрыть">✕</div>
+    <div class="modal-title">🎯 Новый перехват</div>
+    <div class="field"><label>Чат или канал</label><input type="text" id="kwChat" placeholder="@chatname, t.me/chatname или -1001234567890"></div>
+    <div class="field-note">Аккаунт должен УЖЕ состоять в этом чате: перехват только читает новые сообщения, он никуда не вступает.</div>
+    <div class="field"><label>Аккаунт-читатель</label><select id="kwAcc"><option value="">Загрузка…</option></select></div>
+    <div class="field"><label>Ключевые слова</label><input type="text" id="kwWords" placeholder="ищу подрядчика, нужен бот, посоветуйте"></div>
+    <div class="field-note">Через запятую. Совпадение ищется без учёта регистра в новых сообщениях чата.</div>
+    <div class="field-err" id="kwErr"></div>
+    <button class="btn btn-p" data-main id="kwBtn" onclick="submitKwWatcher()" style="width:100%">🎯 Начать ловить</button>
+  </div>`;
+  document.body.appendChild(el);
+}
+async function openKwModal() {
+  _kwModalEnsure();
+  document.getElementById('kwChat').value = '';
+  document.getElementById('kwWords').value = '';
+  document.getElementById('kwErr').textContent = '';
+  document.getElementById('kwMbg').classList.add('show');
+  const sel = document.getElementById('kwAcc');
+  try {
+    const accs = (await api('/api/miniapp/accounts?filter=active&limit=500')).accounts || [];
+    sel.innerHTML = accs.length
+      ? accs.map(a => `<option value="${Number(a.id)}">${esc(a.first_name || a.phone || ('аккаунт #' + a.id))}</option>`).join('')
+      : '<option value="">Нет живых аккаунтов</option>';
+  } catch (e) {
+    sel.innerHTML = '<option value="">Аккаунты не загрузились</option>';
+  }
+}
+function closeKwModal() {
+  const el = document.getElementById('kwMbg');
+  if (el) el.classList.remove('show');
+}
+async function submitKwWatcher() {
+  const chat = document.getElementById('kwChat').value.trim();
+  const words = document.getElementById('kwWords').value.trim();
+  const acc = document.getElementById('kwAcc').value;
+  const err = document.getElementById('kwErr');
+  if (!chat) { err.textContent = 'Укажите чат или канал'; return; }
+  if (!words) { err.textContent = 'Укажите хотя бы одно ключевое слово'; return; }
+  if (!acc) { err.textContent = 'Выберите аккаунт, который уже состоит в этом чате'; return; }
+  const btn = document.getElementById('kwBtn');
+  btn.disabled = true;
+  try {
+    await api('/api/miniapp/keyword_watcher', {method: 'POST', body: JSON.stringify({
+      chat_ref: chat, keywords: words, account_id: Number(acc)})});
+    closeKwModal();
+    toast('🎯 Перехват включён');
+    loadKwWatchers();
+  } catch (e) {
+    err.textContent = errRu(e, 'Не удалось создать перехват');
+  } finally {
+    btn.disabled = false;
+  }
+}
+async function kwToggle(id, turnOn) {
+  try {
+    await api(`/api/miniapp/keyword_watcher/${Number(id)}/status`, {method: 'POST',
+      body: JSON.stringify({status: turnOn ? 'active' : 'paused'})});
+    toast(turnOn ? '🟢 Ловит' : '⏸ Пауза');
+    loadKwWatchers();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось переключить перехват')); }
+}
+async function kwDelete(id, name) {
+  // `confirmDelete` вторым аргументом ждёт ЭЛЕМЕНТ строки (из него берёт имя),
+  // поэтому здесь прямой askConfirm: передай строку — имя в вопрос не попадёт.
+  // `askConfirm` принимает ОДНО сообщение: второй аргумент молча пропал бы, и
+  // владелец не прочитал бы, что лиды остаются.
+  if (!await askConfirm(`Удалить перехват «${name || 'без названия'}»?\n`
+      + 'Уже пойманные лиды останутся на месте — пропадёт только слежение.')) return;
+  try {
+    await api(`/api/miniapp/keyword_watcher/${Number(id)}`, {method: 'DELETE'});
+    toast('🗑 Перехват удалён');
+    loadKwWatchers();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось удалить перехват')); }
+}
+
 // ── Swarm ───────────────────────────────────────────────
 const SWARM_ROLES={entry:'🚪 Вход',conversion:'💰 Конверсия',retention:'🔄 Удержание',general:'🤖 Общий'};
 // Экран показывал «🟢 В рою / ⚫ Выключен» и отсылал владельца наружу: «Рой
@@ -32832,8 +33235,10 @@ async function _gpLoadAccs(q) {
   }
 }
 
+
 async function openGpCreateModal(presetAssetType) {
   showModal('mo-gp-create');
+  gpAvatarStylesLoad();
   // Мост из Фабрики ботов: открыть сразу на нужном типе актива (напр. 'bot').
   // gpAssetType в сброс полей ниже НЕ входит, поэтому предустановка держится.
   { const _at=document.getElementById('gpAssetType');
@@ -32959,6 +33364,9 @@ async function submitGpCreate() {
     engage_count: engageCount,
     ecosystem_id: ecosystemId ? +ecosystemId : null,
     virtual_admin: vaEnabled ? {enabled:true, topic:vaTopic, lead_contact:vaContact, publish_mode:vaMode, posts_per_day:vaPosts} : null,
+    // Стиль аватаров: дверь принимала его с самого начала, а экран не
+    // отправлял — всё создавалось стилем по умолчанию.
+    avatar_style: (document.getElementById('gpAvatarStyle') || {}).value || null,
   };
   if (geoPreset==='__custom') payload.custom_cities = customCities;
   else {
@@ -39767,6 +40175,7 @@ function renderAudSegChart(segments) {
 <script src="screens/widgets.js"></script>
 <script src="screens/selfpromo.js"></script>
 <script src="screens/growth_plan.js"></script>
+<script src="screens/presence_avatar.js"></script>
 <script src="screens/niche.js"></script>
 <script src="screens/home_screen.js"></script>
 <script src="screens/project_overview.js"></script>

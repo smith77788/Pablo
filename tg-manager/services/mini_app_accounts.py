@@ -2491,6 +2491,63 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Не удалось импортировать tdata", 400)
 
     app.router.add_post("/api/miniapp/accounts/revive", accounts_revive)
+    # Подписи уровня риска — НА СЕРВЕРЕ: тот же балл печатает тревога
+    # `account_monitor.ban_risk_check`, и собери подписи экран у себя, на
+    # новом уровне два интерфейса продукта сказали бы разное.
+    _BAN_RISK_RU = {
+        "low": "🟢 Низкий",
+        "medium": "🟡 Средний",
+        "high": "🟠 Высокий",
+        "critical": "🔴 Критический",
+        "unknown": "⚪ Неизвестно",
+    }
+
+    async def account_ban_risk(request: web.Request) -> web.Response:
+        """Риск бана КОНКРЕТНОГО аккаунта по его активности за сутки.
+
+        РАЗРЫВ. `behavioral_engine.predict_ban_risk` считает балл 0–100 с
+        причинами (доля сбоев, ограничения по флуду, статус, доверие) и уже
+        поднимает тревогу: при «критично» `account_monitor.ban_risk_check`
+        пишет владельцу в Telegram. Но увидеть этот балл по своей воле —
+        открыть карточку аккаунта и спросить, насколько он сейчас на грани, —
+        было негде. Владелец узнавал о риске только из тревоги, то есть
+        слишком поздно и только про критичные.
+
+        Владение проверяем ДО движка: он берёт аккаунт по одному id, без
+        владельца, и дверь обязана отсечь чужой аккаунт сама.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            acc_id = int(request.match_info["acc_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор аккаунта", 400)
+        own = await _safe_fetchval(
+            pool, "SELECT 1 FROM tg_accounts WHERE id=$1 AND owner_id=$2",
+            acc_id, uid)
+        if not own:
+            return _err("Аккаунт не найден", 404)
+        try:
+            from services import behavioral_engine as _be
+            pred = await _be.predict_ban_risk(pool, acc_id)
+        except Exception:
+            log.exception("account_ban_risk uid=%s acc=%s", uid, acc_id)
+            return _err(_INTERNAL_ERROR, 500)
+        level = pred.get("risk_level") or "unknown"
+        return _json_resp({
+            "account_id": acc_id,
+            "risk_level": level,
+            "risk_label": _BAN_RISK_RU.get(level, "⚪ Неизвестно"),
+            "risk_score": int(pred.get("risk_score") or 0),
+            # Причины — русские строки движка, целиком: обрезка здесь
+            # означала бы «больше ничего нет».
+            "reasons": list(pred.get("reasons") or ()),
+            # «Не посчиталось» и «риск низкий» — разные ответы: ноль баллов
+            # читается как «всё спокойно».
+            "failed": level == "unknown",
+        })
+
     app.router.add_get("/api/miniapp/accounts", accounts)
     app.router.add_get("/api/miniapp/accounts/export", accounts_export)
     app.router.add_get("/api/miniapp/accounts/tags", accounts_tags)
@@ -2504,6 +2561,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/account/{acc_id}/login_code", account_login_code)
     app.router.add_post("/api/miniapp/account/{acc_id}/check_restriction", account_check_restriction)
     app.router.add_get("/api/miniapp/account/{acc_id}/sessions", account_sessions)
+    app.router.add_get("/api/miniapp/account/{acc_id}/ban_risk", account_ban_risk)
     app.router.add_post("/api/miniapp/account/{acc_id}/session/close", account_session_close)
     app.router.add_post("/api/miniapp/account/{acc_id}/session/trust", account_session_trust)
     app.router.add_post("/api/miniapp/account/{acc_id}/security/{action}", account_security_action)

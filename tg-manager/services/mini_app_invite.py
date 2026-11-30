@@ -26,10 +26,11 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import operation_bus as _obus
     from services.mini_app_api import (
         _INTERNAL_ERROR, _PREFLIGHT_CONCURRENCY, _err, _get_uid, _json_resp,
-        _owner_ru,
+        _list_limit, _list_offset, _owner_ru, _page_meta,
         _safe_count, _safe_fetch, _safe_fetchrow, _scan_admin_status, log,
         read_upload, read_upload_text, UploadTooLarge,
     )
+    from services.security import validate_string
 
     async def invite_retention_overview(request: web.Request) -> web.Response:
         """Ретеншен инвайта: приток (успешные вступления) vs отток (left-события).
@@ -911,6 +912,102 @@ def setup_routes(app: web.Application, pool) -> None:
             "week": {k: int(week.get(k) or 0) for k in ("ok", "failed", "floods")},
         })
 
+    # ── Реестр «не приглашать» ────────────────────────────────────────────
+    # `invite_target_log` дедупит инвайты только внутри ОДНОЙ группы: человек,
+    # явно попросивший больше не писать, снова получал инвайт в следующей
+    # кампании. `services/contact_opt_out` — глобальный реестр против этого, и
+    # управлять им можно было только из бота: в мини-аппе отказ ставился
+    # поштучно из карточки контакта, а увидеть весь реестр или снять отказ
+    # было нельзя вообще.
+
+    async def invite_optout_list(request: web.Request) -> web.Response:
+        """Страница реестра «не приглашать» с общим числом."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        limit = _list_limit(request, 50, 300)
+        offset = _list_offset(request)
+        try:
+            from services import contact_opt_out as _coo
+            rows = await _coo.list_for_owner(pool, uid, limit=limit, offset=offset)
+            total = await _coo.count_for_owner(pool, uid)
+        except Exception:
+            log.exception("invite_optout_list uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({
+            "items": [{
+                "target": r.get("target") or "",
+                "reason": r.get("reason") or "",
+                "source": r.get("source") or "",
+                "created_at": r.get("created_at"),
+            } for r in rows],
+            "total": total,
+            "page": _page_meta(offset, limit, len(rows), total),
+        })
+
+    async def invite_optout_add(request: web.Request) -> web.Response:
+        """Добавить цели в реестр. body: {targets: "строка\nстрока" | [..], reason}.
+
+        Нераспознанные строки возвращаются списком, а не глотаются: «@ник с
+        точкой» или телефон с опечаткой не попадут в реестр, и человек обязан
+        узнать об этом сразу, а не из следующей кампании.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        raw = body.get("targets")
+        if isinstance(raw, str):
+            lines = raw.splitlines()
+        elif isinstance(raw, list):
+            lines = [str(x) for x in raw]
+        else:
+            lines = []
+        lines = [ln.strip() for ln in lines if str(ln).strip()][:500]
+        if not lines:
+            return _err("Не указано, кого добавить", 400)
+        reason = validate_string(body.get("reason"), 200, required=False) or None
+        added, bad = [], []
+        try:
+            from services import contact_opt_out as _coo
+            for ln in lines:
+                t = await _coo.add(pool, uid, ln, reason=reason, source="miniapp")
+                (added if t else bad).append(t or ln)
+        except Exception:
+            log.exception("invite_optout_add uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, "added": added, "bad": bad,
+                           "added_count": len(added), "bad_count": len(bad)})
+
+    async def invite_optout_remove(request: web.Request) -> web.Response:
+        """Убрать цель из реестра. body: {target}."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        target = validate_string((body or {}).get("target"), 128, required=False) or ""
+        if not target:
+            return _err("Не указано, кого убрать", 400)
+        try:
+            from services import contact_opt_out as _coo
+            ok = await _coo.remove(pool, uid, target)
+        except Exception:
+            log.exception("invite_optout_remove uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        if not ok:
+            # «Не нашли» и «убрали» — разные ответы: молчаливое «ок» оставило
+            # бы человека в уверенности, что отказ снят.
+            return _err("Такой цели в реестре нет", 404)
+        return _json_resp({"ok": True, "target": target})
+
     app.router.add_get("/api/miniapp/invite/analytics", invite_analytics)
     app.router.add_get("/api/miniapp/invite/audience", invite_audience_size)
     app.router.add_get("/api/miniapp/invite/reserve_options", invite_reserve_options)
@@ -925,3 +1022,6 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/invite/advice", invite_advice)
     app.router.add_get("/api/miniapp/invite/account/{acc_id}", invite_account_card)
     app.router.add_get("/api/miniapp/invite/retention", invite_retention_overview)
+    app.router.add_get("/api/miniapp/invite/optout", invite_optout_list)
+    app.router.add_post("/api/miniapp/invite/optout/add", invite_optout_add)
+    app.router.add_post("/api/miniapp/invite/optout/remove", invite_optout_remove)
