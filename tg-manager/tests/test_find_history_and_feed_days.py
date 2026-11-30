@@ -94,12 +94,22 @@ console.log(JSON.stringify({after, capped: (JSON.parse('[]'), 0), n: faHistory()
 
 
 def test_the_feed_is_split_by_calendar_days():
+    """«Вчера» считается от ПОЛУНОЧИ, и проверка обязана считать так же.
+
+    Прежняя версия брала «сейчас минус 26 часов» и краснела у всех, кто
+    запускал набор между полуночью и двумя ночи: 26 часов назад от 00:40 —
+    это позавчера, то есть «28 ноября», и верный код выглядел сломанным
+    (поймано 30.11.2026 в 00:4x UTC на полном прогоне сторожей). Точка
+    «вчера» берётся от локальной полуночи минус 12 часов — это вчерашний
+    полдень при любом времени запуска.
+    """
     out = _run(_fn(NF, "nfDayLabel") + r"""
 const now = new Date();
-const d = (h) => new Date(now.getTime() - h * 3600e3).toISOString();
+const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+const yesterdayNoon = new Date(midnight - 12 * 3600e3).toISOString();
 console.log(JSON.stringify({
   today: nfDayLabel(now.toISOString()),
-  yesterday: nfDayLabel(d(26)),
+  yesterday: nfDayLabel(yesterdayNoon),
   old: nfDayLabel('2026-11-12T10:00:00Z'),
   junk: nfDayLabel('мусор'),
   none: nfDayLabel(null),
