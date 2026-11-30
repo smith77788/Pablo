@@ -89,13 +89,11 @@ _REG = re.compile(
 # просто не в один коммит.
 _KNOWN_SILENT_CAPS = frozenset({
     "/api/miniapp/growth/overview",       # верхние 30 целей роста; полный список — на экране «Агент роста»
-    "/api/miniapp/infra_health",          # 20 последних предупреждений; полный журнал — «Здоровье»
     "/api/miniapp/invite/retention",      # 20 последних прогонов инвайта
     "/api/miniapp/invite/segment_options", # 8 готовых срезов: это меню, а не список
     "/api/miniapp/mass_ops",              # 30 последних массовых операций; полный — «Операции»
     "/api/miniapp/operation/{op_id}",     # 20 строк лога в карточке; полный лог — /log со страницами
     "/api/miniapp/physics/{account_id}/telemetry",  # 20 групп (тип × исход) за сутки: групп столько не бывает
-    "/api/miniapp/bot/{bot_id}/relay/sessions",  # 50 сессий релея по боту
     "/api/miniapp/seo",                   # 20 ключей в сводке; полный список — «Рейтинг»
     "/api/miniapp/stars",                 # 20 последних платежей; полный — «Платежи»
     "/api/miniapp/swarm",                 # 30 строк метрик роя

@@ -1209,16 +1209,28 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(_INTERNAL_ERROR, 500)
         if not owned:
             return _err("Не найдено", 404)
+        limit = _list_limit(request, 50, 500)
+        offset = _list_offset(request)
         try:
             rows = await pool.fetch(
                 """SELECT id, user_id, username, first_name, last_activity, messages_count
-                   FROM relay_sessions WHERE bot_id=$1 ORDER BY last_activity DESC LIMIT 50""",
-                bot_id,
+                   FROM relay_sessions WHERE bot_id=$1
+                   ORDER BY last_activity DESC, id DESC
+                   LIMIT $2 OFFSET $3""",
+                bot_id, limit, offset,
             )
         except Exception:
             log.exception("relay_sessions uid=%d bot=%d", uid, bot_id)
             return _err(_INTERNAL_ERROR, 500)
-        return _json_resp({"sessions": [
+        # Итог по всем диалогам бота, а не по показанной странице: у бота с
+        # тысячей написавших список обрывался на пятидесятом молча, и диалог
+        # старше пятидесятого был недостижим вовсе.
+        total = await _safe_count(
+            pool, "SELECT COUNT(*) FROM relay_sessions WHERE bot_id=$1", bot_id)
+        return _json_resp({
+            "total": total,
+            "page": _page_meta(offset, limit, len(rows), total),
+            "sessions": [
             {
                 "id": r["id"],
                 "user_id": r["user_id"],
