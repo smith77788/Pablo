@@ -5934,9 +5934,18 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   <div class="filter-chips mod-tabs" data-module="infra" data-tab="pools" role="tablist" aria-label="Вкладки модуля «Инфраструктура»"></div>
   <div class="sub-sb">
     <div id="infraStats" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:8px 16px 12px"></div>
+    <!-- Давление на инфраструктуру: единственная цифра продукта, отвечающая
+         «можно ли сейчас запускать массовое». Грузится при открытии: без неё
+         мини-апп запускал массовые операции вслепую. -->
+    <div class="sec">Давление на инфраструктуру</div>
+    <div id="infraPressure" style="padding:0 16px"></div>
     <div class="sec">ИИ-аналитик</div>
     <div id="infraCopilot" style="padding:0 16px">
       <button class="btn btn-s" style="width:100%" onclick="infraCopilot()">🧠 Разобрать инфраструктуру</button>
+    </div>
+    <div class="sec">Что советует починить</div>
+    <div id="infraAdvice" style="padding:0 16px">
+      <button class="btn btn-s" style="width:100%" onclick="infraAdvice()">🛠 Проверить флот по правилам</button>
     </div>
     <div class="sec" style="margin-top:8px">Пулы аккаунтов</div>
     <div class="lst" id="infraPools"></div>

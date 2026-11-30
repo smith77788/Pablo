@@ -240,10 +240,12 @@ GET /api/miniapp/immunity
 GET /api/miniapp/inbox
 GET /api/miniapp/inbox/{peer_user_id}
 GET /api/miniapp/infra
+GET /api/miniapp/infra/advice
 GET /api/miniapp/infra/audit
 GET /api/miniapp/infra/copilot
 GET /api/miniapp/infra/pools
 GET /api/miniapp/infra/pools/rebalance
+GET /api/miniapp/infra/pressure
 GET /api/miniapp/infra_health
 GET /api/miniapp/instagram/accounts
 GET /api/miniapp/instagram/campaigns
@@ -643,10 +645,12 @@ HEAD /api/miniapp/immunity
 HEAD /api/miniapp/inbox
 HEAD /api/miniapp/inbox/{peer_user_id}
 HEAD /api/miniapp/infra
+HEAD /api/miniapp/infra/advice
 HEAD /api/miniapp/infra/audit
 HEAD /api/miniapp/infra/copilot
 HEAD /api/miniapp/infra/pools
 HEAD /api/miniapp/infra/pools/rebalance
+HEAD /api/miniapp/infra/pressure
 HEAD /api/miniapp/infra_health
 HEAD /api/miniapp/instagram/accounts
 HEAD /api/miniapp/instagram/campaigns
