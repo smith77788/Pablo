@@ -185,6 +185,7 @@ def campaign_actions(status, pause_requested=False):
 
 async def _guard_campaign_resume(conn, owner_id, op_id, params):
     from services.instagram import InstagramError
+    from services.operation_bus import REAL_TARGET_SQL
 
     if isinstance(params, str):
         try:
@@ -206,7 +207,7 @@ async def _guard_campaign_resume(conn, owner_id, op_id, params):
         raise InstagramError("Доставка части сообщений не подтверждена. Проверьте Direct перед продолжением", 409)
     if await conn.fetchval(
             "SELECT EXISTS(SELECT 1 FROM operation_log WHERE op_id=$1 AND status='error' "
-            "AND message LIKE $2)", op_id, _UNCERTAIN + "%"):
+            f"AND message LIKE $2 {REAL_TARGET_SQL})", op_id, _UNCERTAIN + "%"):
         raise InstagramError("В журнале есть неподтверждённая доставка. Проверьте Direct перед продолжением", 409)
 
 

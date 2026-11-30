@@ -126,15 +126,15 @@ function igCampaignControls(campaign,context){
 }
 async function igControlCampaign(opId,action,context){
   const target='igCampaignControlStatus_'+context+'_'+Number(opId);
-  const snapshot=igGetCampaignsState().controls.get(context+':'+opId);
-  if(!snapshot||!snapshot.allowed_actions.includes(action)){igError(target,new Error('Действие недоступно. Обновите состояние рассылки.'));return;}
+  const igControlSnapshot=igGetCampaignsState().controls.get(context+':'+opId);
+  if(!igControlSnapshot||!igControlSnapshot.allowed_actions.includes(action)){igError(target,new Error('Действие недоступно. Обновите состояние рассылки.'));return;}
   const key='campaigncontrol:'+opId;
   if(igGetState().busy.has(key))return;
   igGetState().busy.add(key);
   try{
     if(action==='cancel'&&!await askConfirm('Отменить рассылку №'+opId+'? Уже отправленные сообщения останутся у получателей.'))return;
     igEl(target).textContent='Обновляем состояние…';
-    const data=await igPost('/api/miniapp/instagram/campaigns/control',{op_id:Number(opId),action,expected_status:snapshot.status,expected_pause_requested:snapshot.pause_requested});
+    const data=await igPost('/api/miniapp/instagram/campaigns/control',{op_id:Number(opId),action,expected_status:igControlSnapshot.status,expected_pause_requested:igControlSnapshot.pause_requested});
     if(!data.ok||!data.campaign)throw new Error(data.message||'Состояние не подтверждено. Обновите отчёт перед повтором.');
     igGetCampaignsState().controlNotice={opId:Number(opId),message:data.message||'Состояние рассылки обновлено.'};
     if(context==='report'&&igGetCampaignsState().op===Number(opId))await openInstagramCampaignReport(opId);

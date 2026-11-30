@@ -139,3 +139,18 @@ async def test_unconfirmed_delivery_blocks_resume_even_without_operation_log(poo
         await control_campaign(pool, 42, op_id, "resume", "paused")
     assert exc.value.status == 409
     assert await pool.fetchval("SELECT status FROM operation_queue WHERE id=$1", op_id) == "paused"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('target,is_real_target', [('promote', False), ('1', True)])
+async def test_resume_looks_at_uncertain_targets_not_service_rows(pool, target, is_real_target):
+    from services.instagram_campaign import _UNCERTAIN
+    op_id, _, _ = await _campaign(pool, status='paused')
+    await pool.execute("INSERT INTO operation_log(op_id,step_num,target,status,message) VALUES($1,1,$2,'error',$3)",
+                       op_id, target, _UNCERTAIN + 'проверьте переписку')
+    if is_real_target:
+        with pytest.raises(InstagramError, match='неподтверждённая доставка'):
+            await control_campaign(pool, 42, op_id, 'resume', 'paused')
+    else:
+        result = await control_campaign(pool, 42, op_id, 'resume', 'paused')
+        assert result['campaign']['status'] == 'pending'
