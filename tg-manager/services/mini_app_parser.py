@@ -802,7 +802,10 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
-        days = validate_integer(request.query.get("days"), 1, 90, 7)
+        # validate_integer принимает ТРИ аргумента и отдаёт None вне границ:
+        # значение по умолчанию ставим сами, четвёртым позиционным был
+        # бы TypeError на первом же запросе.
+        days = validate_integer(request.query.get("days"), 1, 90) or 7
         from services import weekly_report as _wr
         # Три чтения независимы и каждое глушит свой сбой само (движок
         # fail-soft): отчёт не должен исчезать целиком из-за одного блока.

@@ -46,7 +46,8 @@ async function gpAvatarPreview() {
     box.innerHTML = '<img src="' + esc(d.png) + '" alt="Примеры аватаров выбранного стиля"'
       + ' style="width:100%;border-radius:10px;display:block">';
   } catch (e) {
-    box.innerHTML = '<div style="font-size:12px;color:var(--hint)">'
-      + esc(errRu(e, 'Примеры не нарисовались')) + '</div>';
+    // Из ошибки обязателен выход: экран грузится сам, и текст без кнопки —
+    // тупик (сторож tests/test_miniapp_error_does_not_invent).
+    box.innerHTML = errHtml(errRu(e, 'Примеры не нарисовались'), 'gpAvatarPreview()');
   }
 }

@@ -37,7 +37,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 import sys  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from miniapp_source import api_routes, miniapp_html  # noqa: E402
+from miniapp_source import api_routes, api_source, miniapp_html  # noqa: E402
 
 HTML = miniapp_html()
 MOD = (ROOT / "services" / "mini_app_keywords.py").read_text(encoding="utf-8")
@@ -55,8 +55,10 @@ def test_the_module_has_its_doors():
 
 
 def test_the_routes_are_registered_in_the_app():
-    api = (ROOT / "services" / "mini_app_api.py").read_text(encoding="utf-8")
-    assert "mini_app_keywords.setup_routes(app, pool)" in api, (
+    """Источник слоя берём у `miniapp_source`, а не по пути монолита: иначе
+    проверка ослепнет при первом же выносе ручек из `mini_app_api.py`
+    (храповик tests/test_tests_do_not_pin_the_monolith.py)."""
+    assert "mini_app_keywords.setup_routes(app, pool)" in api_source(), (
         "модуль не подключён — маршрутов в приложении нет")
 
 

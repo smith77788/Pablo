@@ -5649,7 +5649,9 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   <div class="sub-sb">
     <div id="kwStats"></div>
     <div class="sec">Перехваты</div>
-    <div id="kwList"><div class="spin-wrap"><div class="spin"></div></div></div>
+    <!-- kwwList, а не kwList: тот уже занят списком позиций ботов в поиске, а
+         getElementById отдаёт ПЕРВЫЙ элемент — второй молча не работал бы. -->
+    <div id="kwwList"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div class="sec" style="margin-top:8px">Поймано</div>
     <div id="kwHits"><div class="spin-wrap"><div class="spin"></div></div></div>
   </div>
@@ -7445,7 +7447,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
          можно было только из бота — в мини-аппе отказ ставился поштучно из
          карточки контакта, а увидеть весь реестр или снять отказ было нельзя. -->
     <details class="acc-actions" style="margin:10px 0 4px;background:var(--bg2);border-radius:12px">
-      <summary style="cursor:pointer;font-size:14px;font-weight:500;padding:13px 14px;display:flex;align-items:center;gap:8px" onclick="setTimeout(loadInviteOptout,0)">
+      <summary style="cursor:pointer;font-size:14px;font-weight:500;padding:13px 14px;display:flex;align-items:center;gap:8px" onclick="invOptoutOpen()">
         <span style="flex:1">🚫 Реестр «не приглашать»</span>
         <span style="font-size:12px;color:var(--hint);font-weight:400" id="invOptoutCnt"></span>
       </summary>
@@ -32702,7 +32704,7 @@ let KW_ROWS = [], KW_TOTAL = null, KW_HITS = [], KW_HITS_TOTAL = null;
 async function openKeywordWatch() {
   push('s-kwwatch');
   KW_ROWS = []; KW_HITS = [];
-  txt('kwList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('kwwList', '<div class="spin-wrap"><div class="spin"></div></div>');
   txt('kwHits', '<div class="spin-wrap"><div class="spin"></div></div>');
   await Promise.all([loadKwWatchers(), loadKwHits()]);
 }
@@ -32716,7 +32718,7 @@ async function loadKwWatchers(more) {
     if (d && d.hits_total != null) KW_HITS_TOTAL = d.hits_total;
     _kwRender();
   } catch (e) {
-    txt('kwList', errHtml(errRu(e, 'Перехваты не загрузились'), 'loadKwWatchers()'));
+    txt('kwwList', errHtml(errRu(e, 'Перехваты не загрузились'), 'loadKwWatchers()'));
   }
 }
 function _kwRender() {
@@ -32727,12 +32729,12 @@ function _kwRender() {
     {ico: '📥', label: 'Поймано лидов', value: num(KW_HITS_TOTAL || 0)},
   ]));
   if (!KW_ROWS.length) {
-    txt('kwList', empty('🎯', 'Перехватов нет',
+    txt('kwwList', empty('🎯', 'Перехватов нет',
       'Выберите чат, в котором ваш аккаунт уже состоит, и слова, по которым ищут вас: «ищу подрядчика», «нужен бот». Новые сообщения с этими словами попадут сюда и в Telegram.',
       {label: '+ Добавить перехват', fn: 'openKwModal()'}));
     return;
   }
-  txt('kwList', '<div class="lst">' + KW_ROWS.map(r => {
+  txt('kwwList', '<div class="lst">' + KW_ROWS.map(r => {
     const kws = Array.isArray(r.keywords) ? r.keywords : _kwParse(r.keywords);
     const paused = r.status !== 'active';
     return `<div class="row">

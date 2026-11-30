@@ -1300,7 +1300,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # исполнитель не умеет, бессмысленно, а молча отдать «всё хорошо»
             # про незнакомый тип — вредно.
             return _err("Неизвестный тип операции", 400)
-        items = validate_integer(request.query.get("items"), 1, 1_000_000, 1)
+        # Три аргумента, не четыре: `validate_integer` отдаёт None вне границ,
+        # и значение по умолчанию ставим сами.
+        items = validate_integer(request.query.get("items"), 1, 1_000_000) or 1
         try:
             from services import intelligence_engine as _ie
             intel = await _ie.get_pre_launch_intelligence(pool, uid, op_type, items)

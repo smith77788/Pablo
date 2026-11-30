@@ -943,6 +943,15 @@ function invPrelaunchConfirmLine() {
 // увидеть весь реестр или снять отказ было нельзя.
 let INV_OPTOUT = [], INV_OPTOUT_TOTAL = 0;
 
+// Клик по заголовку раскрывашки приходит ДО того, как браузер её раскроет:
+// грузим список следующим тиком, иначе список рисуется в ещё закрытый блок.
+// Отдельной функцией, а не setTimeout прямо в onclick: сторож
+// tests/test_no_dead_onclick_handlers требует именованную открывашку, и он
+// прав — по имени видно, что делает кнопка.
+function invOptoutOpen() {
+  setTimeout(loadInviteOptout, 0);
+}
+
 async function loadInviteOptout(more) {
   const box = document.getElementById('invOptoutList');
   if (!box) return;

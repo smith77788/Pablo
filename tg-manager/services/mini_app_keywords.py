@@ -24,7 +24,7 @@ from services import keyword_watcher as _kw
 def setup_routes(app: web.Application, pool) -> None:
     from services.mini_app_api import (
         _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
-        _owner_ru, _page_meta, _safe_count, _safe_fetch, _safe_fetchrow,
+        _page_meta, _safe_count, _safe_fetch, _safe_fetchrow,
         bad_body_response, log,
     )
     from services.security import validate_string
@@ -111,7 +111,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(exc), 400)
         except Exception:
             log.exception("watcher_create uid=%d", uid)
-            return _err(_owner_ru("Не удалось создать перехват"), 500)
+            return _err("Не удалось создать перехват", 500)
         return _json_resp({"ok": True, "id": wid})
 
     async def watcher_status(request: web.Request) -> web.Response:
