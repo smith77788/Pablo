@@ -90,6 +90,7 @@ GET /api/miniapp/ad_intel/channels
 GET /api/miniapp/admin/actions
 GET /api/miniapp/admin/audit
 GET /api/miniapp/admin/broadcast/recent
+GET /api/miniapp/admin/llm_quota
 GET /api/miniapp/admin/ops/stats
 GET /api/miniapp/admin/payments
 GET /api/miniapp/admin/payouts
@@ -506,6 +507,7 @@ HEAD /api/miniapp/ad_intel/channels
 HEAD /api/miniapp/admin/actions
 HEAD /api/miniapp/admin/audit
 HEAD /api/miniapp/admin/broadcast/recent
+HEAD /api/miniapp/admin/llm_quota
 HEAD /api/miniapp/admin/ops/stats
 HEAD /api/miniapp/admin/payments
 HEAD /api/miniapp/admin/payouts

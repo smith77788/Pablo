@@ -37939,8 +37939,75 @@ async function openAdminStats() {
     html += tile('🔄', 'Выполняется', s.ops_running||0, 'openAdminOps()');
     html += '</div>';
     html += _admOnboardingHtml(s.onboarding);
+    html += '<div class="sec">🧠 Квота ИИ</div><div id="admLlmQuota"><div class="spin-wrap"><div class="spin"></div></div></div>';
     txt('adm-stats-body', html);
+    // Своим запросом: он читает общую память лимитов (llm_cooldowns) и
+    // поднимает её кэш принудительно, а сводка сервиса ходит по десятку
+    // таблиц — складывать их в один ответ значит задерживать весь экран.
+    loadAdminLlmQuota();
   } catch(e) { txt('adm-stats-body', errHtml(errRu(e), retryCall('openAdminStats'))); }
+}
+
+// Квота ИИ: сколько запросов ушло за сутки и что сейчас стоит на паузе.
+//
+// `services/llm_gate` держит общую память о лимитах провайдеров: ответ 429
+// ставит модель (или весь провайдер на суточной квоте) на паузу до сброса,
+// паузы переживают рестарт и видны всем процессам, а `llm_usage` считает
+// запросы, успехи и упоры в лимит. У движка для экрана даже написаны две
+// готовые двери — `usage_today()` с docstring «(для экрана)» и
+// `active_pauses()`, — и их не звал НИКТО. То есть когда квота кончалась, ИИ
+// замолкал молча: виртуальный администратор не писал посты, ИИ-менеджер не
+// отвечал, а причину нельзя было узнать нигде, кроме логов.
+async function loadAdminLlmQuota() {
+  const box = document.getElementById('admLlmQuota');
+  if (!box) return;
+  let d;
+  try {
+    d = await api('/api/miniapp/admin/llm_quota');
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e, 'Квота ИИ не прочиталась'), retryCall('loadAdminLlmQuota'));
+    return;
+  }
+  const usage = listOf(d, 'usage'), pauses = listOf(d, 'pauses');
+  const share = Number(d.limited_share || 0);
+  // Пауза — это ОТВЕТ на вопрос «почему ИИ молчит», поэтому она стоит
+  // первой и красится, а не прячется под таблицей расхода.
+  let html = '';
+  if (pauses.length) {
+    html += '<div class="card" style="padding:12px;margin:0 16px 8px;border-left:3px solid var(--orange)">'
+      + '<div style="font-weight:600;font-size:14px">⏸ Сейчас на паузе: ' + num(pauses.length) + '</div>'
+      + '<div style="font-size:12px;color:var(--hint);margin-top:2px">Пока пауза держится, к этим моделям не идёт ни одного запроса.</div>'
+      + pauses.slice(0, 12).map(p => '<div style="font-size:12px;margin-top:6px">'
+          + '<span style="font-weight:600">' + esc(p.key || '') + '</span>'
+          + (p.reason ? ' — ' + esc(p.reason) : '')
+          + (p.until ? '<div style="color:var(--hint)">до ' + esc(String(p.until).slice(0, 16).replace('T', ' ')) + '</div>' : '')
+          + '</div>').join('')
+      + (pauses.length > 12 ? '<div style="font-size:12px;color:var(--hint);margin-top:6px">и ещё ' + num(pauses.length - 12) + '</div>' : '')
+      + '</div>';
+  } else {
+    html += '<div class="card" style="padding:12px;margin:0 16px 8px">'
+      + '<div style="font-size:13px">✅ Пауз по лимитам нет — ИИ отвечает</div></div>';
+  }
+  if (!usage.length) {
+    // Ноль запросов за сутки — это тоже ответ, и он не «всё хорошо»: значит
+    // ИИ сегодня не звали вовсе (или учёт не пишется).
+    html += '<div class="card" style="padding:12px;margin:0 16px 8px">'
+      + '<div style="font-size:13px;color:var(--hint)">За сегодня обращений к ИИ не было.</div></div>';
+  } else {
+    html += '<div class="card" style="padding:12px;margin:0 16px 8px">'
+      + '<div style="font-size:13px;font-weight:600">За сегодня: ' + num(d.calls_today || 0) + ' '
+      + plural(d.calls_today || 0, 'запрос', 'запроса', 'запросов')
+      + (d.limited_today ? ', из них в лимит ' + num(d.limited_today)
+          + ' (' + Math.round(share * 100) + '%)' : '')
+      + '</div>'
+      + usage.map(u => '<div style="display:flex;justify-content:space-between;gap:8px;font-size:12px;margin-top:6px">'
+          + '<div>' + esc(u.provider || '') + '</div>'
+          + '<div style="color:var(--hint)">' + num(u.ok || 0) + ' ок'
+          + (u.limited ? ' · <span style="color:var(--orange)">' + num(u.limited) + ' в лимит</span>' : '')
+          + '</div></div>').join('')
+      + '</div>';
+  }
+  box.innerHTML = html;
 }
 
 // Операции ВСЕЙ платформы: что идёт, что валится и сколько длится, по типам
