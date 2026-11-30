@@ -263,8 +263,11 @@ def test_handler_passes_steps_by_keyword():
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
                 and node.name.startswith("workflow_create"):
             bodies.append("\n".join(lines[node.lineno - 1:node.end_lineno]))
-    assert len(bodies) == 2, (
-        f"ожидались оба обработчика создания, найдено {len(bodies)}")
+    # Обработчик создания остался ОДИН: бездверный дубль
+    # `POST /workflow/create` удалён 29.11.2026 вместе со своим обработчиком —
+    # его не звал ни один экран, а экраны зовут `POST /api/miniapp/workflows`.
+    assert len(bodies) == 1, (
+        f"ожидался обработчик создания, найдено {len(bodies)}")
     for body in bodies:
         assert "create_workflow(" in body, "создание идёт мимо движка"
         assert "steps=steps" in body, (

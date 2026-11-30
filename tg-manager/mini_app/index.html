@@ -31559,7 +31559,10 @@ async function openPromo() {
 // Два списка одного экрана листаются независимо: у заказов своё смещение,
 // у склада ботов — своё (`bots_offset`). Раньше оба обрывались на пятидесятом
 // молча, и созревший бот за пятидесятым не показывался вовсе.
-async function loadPromo(what) {
+// `what` со значением по умолчанию: жест «потянуть и обновить»
+// (`data-reload`) зовёт эту функцию БЕЗ аргументов, и обязательный
+// параметр там означал бы поломку обновления.
+async function loadPromo(what = '') {
   const prev = PROMO_DATA || {};
   const oOff = what === 'orders' ? (prev.orders||[]).length : 0;
   const bOff = what === 'bots' ? (prev.bots||[]).length : 0;

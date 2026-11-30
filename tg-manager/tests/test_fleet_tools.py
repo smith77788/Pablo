@@ -29,12 +29,39 @@ DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
 OWNER, OTHER = 996201, 996202
 
 
+# Где живут ключи сортировки каждого вида на ЭКРАНЕ. Списки флота держит
+# `FLEET_SORTS` в fleet_tools.js; у конкурентов свой `<select>` в монолите —
+# это не список флота, общей машинерии выбора у него нет. Вид без записи здесь
+# краснит проверку ниже: новый вид на сервере без двери на экране означает
+# порядок, которого владелец не может выбрать.
+_SCREEN_OF_KIND = {
+    "accounts": "fleet", "bots": "fleet", "channels": "fleet",
+    "proxies": "fleet", "competitors": "select:compSort",
+}
+
+
 def test_screen_and_server_have_the_same_sort_keys():
     for kind, table in list_sort.SORTS.items():
-        m = re.search(r"\b" + kind + r":\s*\[(.*?\])\]", JS, re.S)
-        assert m, kind
-        keys = re.findall(r"\['(\w+)'", m.group(1))
-        assert keys == list(table), (kind, keys)
+        where = _SCREEN_OF_KIND.get(kind)
+        assert where, (
+            f"вид сортировки «{kind}» есть на сервере, а где его ключи на "
+            "экране — неизвестно: допишите _SCREEN_OF_KIND")
+        if where == "fleet":
+            m = re.search(r"\b" + kind + r":\s*\[(.*?\])\]", JS, re.S)
+            assert m, kind
+            keys = re.findall(r"\['(\w+)'", m.group(1))
+            assert keys == list(table), (kind, keys)
+            continue
+        # Селектор: порядок по умолчанию в нём не нужен (он и есть «новые»),
+        # поэтому требуется подмножество, а не равенство. Лишний ключ —
+        # поломка: экран предложил бы порядок, которого сервер не знает.
+        sel_id = where.split(":", 1)[1]
+        html = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+        i = html.index(f'<select id="{sel_id}"')
+        sel = html[i:html.index("</select>", i)]
+        keys = set(re.findall(r'<option value="([^"]+)"', sel))
+        assert keys, f"{kind}: в селекторе {sel_id} нет вариантов"
+        assert keys <= set(table), (kind, sorted(keys - set(table)))
 
 
 def test_only_whitelisted_keys_reach_sql():

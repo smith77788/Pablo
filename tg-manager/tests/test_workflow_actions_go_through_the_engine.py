@@ -298,24 +298,33 @@ def test_the_number_of_steps_is_bounded():
     assert resp.status == 400, "сценарий растёт без предела"
 
 
-def test_create_refuses_steps_in_the_old_action_language():
-    """`POST /workflow/create` требовал ключ `action` — такой шаг ронял экран."""
+def test_create_does_not_pretend_to_save_steps():
+    """Создание шаги не принимает — и говорит об этом, а не молчит.
+
+    История места. Шаги в одном запросе с созданием умел бездверный дубль
+    `POST /workflow/create` (его не звал ни один экран; удалён 29.11.2026), и
+    именно он требовал старый ключ `action` вместо `type`. Язык шага теперь
+    проверяет единственная пишущая ручка `POST /workflows/{id}/steps` —
+    см. `test_a_broken_step_is_refused` выше.
+
+    Осталась ловушка: живое создание (`POST /api/miniapp/workflows`) ключ
+    `steps` просто не читало. Ответ «200, создан» при сценарии без шагов —
+    это обещание, которого не было, поэтому ключ отбивается явно.
+    """
     pool = _Pool()
-    resp = _call(pool, "POST", "/api/miniapp/workflow/create",
+    resp = _call(pool, "POST", "/api/miniapp/workflows",
                  _Req({"name": "Сценарий",
-                       "steps": [{"action": "post", "target": "channel"}]}))
+                       "steps": [{"type": "message", "text": "Привет"}]}))
     assert resp.status == 400, (
-        "шаг без type сохранён: экран деталей упадёт на undefined.toUpperCase")
+        "шаги приняты молча: экран получил бы «создан» и пустой сценарий")
+    assert "Шаги добавляются" in _body(resp).get("error", ""), _body(resp)
 
 
-def test_create_accepts_the_language_the_screen_speaks():
+def test_create_without_steps_still_works():
     pool = _Pool()
-    resp = _call(pool, "POST", "/api/miniapp/workflow/create",
-                 _Req({"name": "Сценарий",
-                       "steps": [{"type": "message", "text": "Привет"},
-                                 {"type": "delay", "delay_minutes": 30}]}))
+    resp = _call(pool, "POST", "/api/miniapp/workflows",
+                 _Req({"name": "Сценарий"}))
     assert resp.status == 200, _body(resp)
-    assert _body(resp)["steps"] == 2
 
 
 def test_every_template_passes_the_same_check_as_a_hand_made_step():
