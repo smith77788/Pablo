@@ -3264,7 +3264,12 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   <div class="hdr">
     <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
     <div class="hdr-title">📝 Шаблоны</div>
-    <div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:13px" onclick="openAssetTplModal()">+ Создать</button></div>
+    <div class="hdr-meta" style="display:flex;gap:6px">
+      <!-- Библиотека готовых пресетов была только в боте: в мини-аппе
+           владелец начинал с пустого списка и сочинял описание канала с нуля. -->
+      <button class="btn btn-s" style="padding:7px 12px;font-size:13px" onclick="openPresetLibrary()">📚 Библиотека</button>
+      <button class="btn btn-p" style="padding:7px 14px;font-size:13px" onclick="openAssetTplModal()">+ Создать</button>
+    </div>
   </div>
   <div class="filter-chips mod-tabs" data-module="templates" data-tab="assets" role="tablist" aria-label="Вкладки модуля «Шаблоны»"></div>
   <div class="sub-sb">
@@ -3276,6 +3281,17 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <button class="btn" onclick="filterAssetTpl('post',this)" style="flex:0 0 auto;background:var(--bg2)">📝 Пост</button>
     </div>
     <div class="lst" id="atList"><div class="spin-wrap"><div class="spin"></div></div></div>
+  </div>
+</div>
+
+<!-- ══════════════════════ SCREEN: PRESET LIBRARY ══════════════════════ -->
+<div class="screen" id="s-presetlib">
+  <div class="hdr"><div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">📚 Библиотека пресетов</div></div>
+  <div class="sub-sb">
+    <div style="font-size:12px;color:var(--hint);line-height:1.5;padding:8px 16px 4px">Готовые настройки каналов, групп, ботов и постов. Выберите пресет, при желании поправьте поля — и он скопируется в ваши шаблоны.</div>
+    <div class="filter-chips" id="plTypes" style="padding:0 16px"></div>
+    <div id="plList" style="padding:0 16px 12px"><div class="spin-wrap"><div class="spin"></div></div></div>
   </div>
 </div>
 
@@ -40176,6 +40192,7 @@ function renderAudSegChart(segments) {
 <script src="screens/selfpromo.js"></script>
 <script src="screens/growth_plan.js"></script>
 <script src="screens/presence_avatar.js"></script>
+<script src="screens/preset_library.js"></script>
 <script src="screens/niche.js"></script>
 <script src="screens/home_screen.js"></script>
 <script src="screens/project_overview.js"></script>

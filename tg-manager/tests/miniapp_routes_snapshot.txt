@@ -348,6 +348,7 @@ GET /api/miniapp/presence/avatar_styles
 GET /api/miniapp/presence/map
 GET /api/miniapp/presence_pack/{pack_id}
 GET /api/miniapp/presence_packs
+GET /api/miniapp/preset_library
 GET /api/miniapp/profile_setter/status
 GET /api/miniapp/promo
 GET /api/miniapp/proxies
@@ -759,6 +760,7 @@ HEAD /api/miniapp/presence/avatar_styles
 HEAD /api/miniapp/presence/map
 HEAD /api/miniapp/presence_pack/{pack_id}
 HEAD /api/miniapp/presence_packs
+HEAD /api/miniapp/preset_library
 HEAD /api/miniapp/profile_setter/status
 HEAD /api/miniapp/promo
 HEAD /api/miniapp/proxies
@@ -1224,6 +1226,7 @@ POST /api/miniapp/planner/operation/{op_id}/stop_repeat
 POST /api/miniapp/presence_pack
 POST /api/miniapp/presence_pack/{pack_id}/promote
 POST /api/miniapp/presence_pack/{pack_id}/seed
+POST /api/miniapp/preset_library/clone
 POST /api/miniapp/profile_setter
 POST /api/miniapp/profile_setter/preview
 POST /api/miniapp/profile_setter/twofa

@@ -41,6 +41,41 @@ from services import operation_bus as _obus
 from services.broadcaster import BROADCAST_SEGMENTS as _BROADCAST_SEGMENTS
 
 
+# Типы актива по-русски и короткий предпросмотр пресета. Подписи — на
+# сервере: те же пресеты печатает бот, и собери их экран сам, на новом типе
+# два интерфейса продукта сказали бы разное.
+_PRESET_TYPE_RU = {
+    "channel": "Канал",
+    "group": "Группа",
+    "bot": "Бот",
+    "post": "Пост",
+}
+
+
+def _preset_preview(asset_type: str, tpl: dict) -> dict:
+    """Что показать в карточке пресета — по типу актива.
+
+    Шаблон бота несёт команды и приветствие, канал — название и описание,
+    пост — только текст. Одну «универсальную» выжимку собрать нельзя: у
+    бота в ней не осталось бы команд, а это главное, что о нём спрашивают.
+    """
+    t = tpl or {}
+    if asset_type in ("channel", "group"):
+        return {"title": t.get("title") or "",
+                "description": (t.get("description") or "")[:600]}
+    if asset_type == "bot":
+        return {
+            "title": t.get("name") or "",
+            "short": (t.get("short_description") or "")[:200],
+            "description": (t.get("description") or "")[:600],
+            "welcome": (t.get("welcome_message") or "")[:400],
+            "commands": [{"command": c.get("command") or "",
+                          "description": c.get("description") or ""}
+                         for c in (t.get("commands") or ())],
+        }
+    return {"text": (t.get("text") or "")[:600]}
+
+
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты рассылок, CRM и кампаний."""
     from services.mini_app_api import (
@@ -1014,6 +1049,108 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/broadcasts/schedule", broadcast_schedule)
     app.router.add_get("/api/miniapp/templates", templates)
     app.router.add_post("/api/miniapp/template", create_template)
+    # ── Библиотека готовых пресетов ───────────────────────────────────────
+    # `services/preset_templates` — 67 КБ готовых настроек: 26 пресетов на
+    # четыре типа актива (канал, группа, бот, пост), у каждого название,
+    # описание, настраиваемые поля с подстановками {{KEY}} и готовый шаблон.
+    # Дверь была одна, в боте (`bot/handlers/asset_templates.py`). Мини-апп
+    # показывал только СВОИ шаблоны владельца: библиотеки, из которой их
+    # берут, там не было вовсе — то есть владелец мини-аппа начинал с пустого
+    # списка и сочинял описание канала с нуля.
+
+    async def preset_library(request: web.Request) -> web.Response:
+        """Пресеты по типам актива с полями настройки и предпросмотром."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import preset_templates as _pt
+        want = validate_string(request.query.get("asset_type"), 16,
+                               required=False) or ""
+        if want and want not in _pt.PRESETS:
+            return _err("Неизвестный тип актива", 400)
+        types = [want] if want else list(_pt.PRESETS)
+        out = []
+        for atype in types:
+            for pr in _pt.get_presets(atype):
+                # Предпросмотр считаем ПОДСТАВЛЕННЫМ: сырые {{COMPANY}} на
+                # экране — это то самое, от чего `render_template` и спасает,
+                # и один раз они уже утекали людям.
+                subs = _pt.default_subs(pr)
+                tpl = _pt.render_template(pr.get("template") or {}, subs)
+                out.append({
+                    "key": f"{atype}__{pr['id']}",
+                    "asset_type": atype,
+                    "asset_label": _PRESET_TYPE_RU.get(atype, atype),
+                    "id": pr.get("id"),
+                    "name": pr.get("name") or "",
+                    "description": pr.get("description") or "",
+                    "fields": [{
+                        "key": f.get("key"),
+                        "label": f.get("label") or f.get("key"),
+                        "default": f.get("default") or "",
+                    } for f in (pr.get("customize_fields") or []) if f.get("key")],
+                    "preview": _preset_preview(atype, tpl),
+                })
+        return _json_resp({
+            "items": out,
+            "total": len(out),
+            "types": [{"key": k, "label": _PRESET_TYPE_RU.get(k, k),
+                       "count": len(v)} for k, v in _pt.PRESETS.items()],
+        })
+
+    async def preset_library_clone(request: web.Request) -> web.Response:
+        """Скопировать пресет в свои шаблоны. body: {key, subs: {KEY: value}}.
+
+        Подстановки прогоняются через `render_template` — единственный
+        источник правды для {{KEY}}. Копия отменяема: это строка в
+        `asset_templates`, её можно удалить тут же на экране.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        from services import preset_templates as _pt
+        key = validate_string(body.get("key"), 64, required=False) or ""
+        preset = _pt.get_preset_by_key(key)
+        if not preset:
+            return _err("Такого пресета нет", 404)
+        atype = key.split("__")[0]
+        subs = _pt.default_subs(preset)
+        given = body.get("subs")
+        if isinstance(given, dict):
+            allowed = {f.get("key") for f in (preset.get("customize_fields") or ())}
+            for k, v in given.items():
+                # Подставляем ТОЛЬКО объявленные пресетом поля: иначе телом
+                # запроса можно было бы заменить любую строку шаблона.
+                if k in allowed and k:
+                    subs[k] = validate_string(v, 400, required=False) or ""
+            op = (subs.get("OPERATOR") or "").lstrip("@")
+            subs["OPERATOR"] = f"@{op}" if op else ""
+            subs["OPERATOR_LINE"] = f" пишите @{op}" if op else ""
+        tpl = _pt.render_template(preset.get("template") or {}, subs)
+        name = validate_string(body.get("name"), 120, required=False) \
+            or preset.get("name") or "Шаблон"
+        try:
+            row = await _safe_fetchrow(
+                pool,
+                "INSERT INTO asset_templates(owner_id, asset_type, name, template) "
+                "VALUES($1,$2,$3,$4::jsonb) RETURNING id",
+                uid, atype, name, _json.dumps(tpl, ensure_ascii=False))
+        except Exception:
+            log.exception("preset_library_clone uid=%s key=%s", uid, key)
+            return _err(_INTERNAL_ERROR, 500)
+        if not row:
+            return _err("Не удалось сохранить шаблон", 500)
+        return _json_resp({"ok": True, "id": int(row["id"]),
+                           "asset_type": atype, "name": name})
+
     app.router.add_post("/api/miniapp/asset_template", create_template)
+    app.router.add_get("/api/miniapp/preset_library", preset_library)
+    app.router.add_post("/api/miniapp/preset_library/clone", preset_library_clone)
     app.router.add_get("/api/miniapp/asset_template/{tpl_id}", asset_template_detail)
     app.router.add_delete("/api/miniapp/asset_template/{tpl_id}", asset_template_delete)
