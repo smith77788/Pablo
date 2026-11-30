@@ -1865,13 +1865,6 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     </div>
     <!-- Выживаемость флота: доля потерь за 7 и 30 дней и что их вызывает. -->
     <div id="accSurvival" style="display:none;margin:4px 0 8px;padding:10px 12px;border-radius:var(--radius);background:var(--bg2);font-size:13px;line-height:1.45"></div>
-    <!-- Пульс парка: почему КОНКРЕТНЫЙ аккаунт не возьмут операции. Статуса
-         в таблице для этого мало: без сессии, с мёртвым прокси, на дневном
-         лимите или с низким доверием аккаунт выглядит активным, а инвайт и
-         рассылка его не берут. -->
-    <div class="sec-row" style="margin:10px 0 8px"><div class="sec" style="margin:0">💓 Пульс парка</div><span class="sec-btn" onclick="loadFleetPulse()">Обновить</span></div>
-    <div id="fpStats"></div>
-    <div id="fpList" class="sb-pass"><div class="muted" style="font-size:13px">Считаем, кого возьмут операции…</div></div>
     <!-- Быстрое удаление невоскрешаемых (появляется, когда есть мёртвые) -->
     <button id="purgeDeadBtn" onclick="purgeDeadAccounts()" style="display:none;width:100%;margin:2px 0 8px;padding:10px;border:none;border-radius:10px;background:rgba(248,113,113,.14);color:var(--red);font-size:13px;font-weight:600;cursor:pointer">🗑 Удалить мёртвые аккаунты (<span id="purgeDeadN">0</span>)</button>
     <!-- Массовые действия по аккаунтам -->
@@ -3513,6 +3506,15 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         </label>
       </div>
       <div style="font-size:11px;color:var(--hint);margin-top:4px">Несколько ресурсов на каждый город с разным порядком ключевых слов — больше мест в поиске. «Новости Москва» → «Москва Новости», «Новости Москваj»… Перестановка крутит и локализованное имя, и @username.</div>
+
+      <!-- Стиль аватаров. Дверь присутствия принимала avatar_style, а экран
+           его никогда не отправлял: мини-апп создавал объекты стилем по
+           умолчанию, и увидеть, что получится, было негде. Однообразие
+           аватаров — ровно то, ради чего avatar_factory и написан. -->
+      <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Стиль аватаров</label>
+      <select id="gpAvatarStyle" class="inp" onchange="gpAvatarPreview()"></select>
+      <div style="font-size:11px;color:var(--hint);margin-top:4px" id="gpAvatarNote"></div>
+      <div id="gpAvatarPreview" style="margin-top:8px"></div>
 
       <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Описание (для каналов/групп)</label>
       <textarea id="gpDescription" rows="2" placeholder="{Новости|Вести} {{CITY_NAME}} — погода, транспорт, события" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;resize:none"></textarea>
@@ -33231,8 +33233,10 @@ async function _gpLoadAccs(q) {
   }
 }
 
+
 async function openGpCreateModal(presetAssetType) {
   showModal('mo-gp-create');
+  gpAvatarStylesLoad();
   // Мост из Фабрики ботов: открыть сразу на нужном типе актива (напр. 'bot').
   // gpAssetType в сброс полей ниже НЕ входит, поэтому предустановка держится.
   { const _at=document.getElementById('gpAssetType');
@@ -33358,6 +33362,9 @@ async function submitGpCreate() {
     engage_count: engageCount,
     ecosystem_id: ecosystemId ? +ecosystemId : null,
     virtual_admin: vaEnabled ? {enabled:true, topic:vaTopic, lead_contact:vaContact, publish_mode:vaMode, posts_per_day:vaPosts} : null,
+    // Стиль аватаров: дверь принимала его с самого начала, а экран не
+    // отправлял — всё создавалось стилем по умолчанию.
+    avatar_style: (document.getElementById('gpAvatarStyle') || {}).value || null,
   };
   if (geoPreset==='__custom') payload.custom_cities = customCities;
   else {
@@ -40166,6 +40173,7 @@ function renderAudSegChart(segments) {
 <script src="screens/widgets.js"></script>
 <script src="screens/selfpromo.js"></script>
 <script src="screens/growth_plan.js"></script>
+<script src="screens/presence_avatar.js"></script>
 <script src="screens/niche.js"></script>
 <script src="screens/home_screen.js"></script>
 <script src="screens/project_overview.js"></script>

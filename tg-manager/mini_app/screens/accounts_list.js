@@ -741,8 +741,29 @@ function renderAccSurvival(d) {
 // того, кого инвайт и рассылка не возьмут.
 let FP_ROWS = [], FP_TOTAL = 0, FP_SUM = null, FP_LIMITED = 0;
 
+// Каркас раздела строится из JS, а не лежит в разметке: страница целиком
+// грузится при ПЕРВОМ открытии мини-аппа (сторож
+// tests/test_miniapp_lazy.test_first_open_budget), и замер показал, что эти
+// три узла стоят 91 байт gzip в первых килобайтах. Раздел нужен только тем,
+// кто открыл «Аккаунты».
+function _fpEnsure() {
+  let box = document.getElementById('fpList');
+  if (box) return box;
+  const after = document.getElementById('accSurvival');
+  if (!after || !after.parentNode) return null;
+  const wrap = document.createElement('div');
+  wrap.innerHTML = '<div class="sec-row" style="margin:10px 0 8px">'
+    + '<div class="sec" style="margin:0">💓 Пульс парка</div>'
+    + '<span class="sec-btn" onclick="loadFleetPulse()">Обновить</span></div>'
+    + '<div id="fpStats"></div>'
+    + '<div id="fpList" class="sb-pass"><div class="muted" style="font-size:13px">'
+    + 'Считаем, кого возьмут операции…</div></div>';
+  while (wrap.firstChild) after.parentNode.insertBefore(wrap.firstChild, after.nextSibling);
+  return document.getElementById('fpList');
+}
+
 async function loadFleetPulse(more) {
-  const box = document.getElementById('fpList');
+  const box = _fpEnsure();
   if (!box) return;
   if (!more) { FP_ROWS = []; FP_TOTAL = 0; FP_SUM = null; FP_LIMITED = 0; }
   try {

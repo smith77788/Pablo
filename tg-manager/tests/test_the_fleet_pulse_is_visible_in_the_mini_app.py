@@ -94,12 +94,26 @@ def test_the_screen_shows_the_reason_and_not_only_the_state():
 
 
 def test_the_pulse_has_a_place_on_the_accounts_screen():
-    acc = HTML[HTML.index('id="s-accounts"'):]
-    acc = acc[:acc.index('<div class="screen"', 10)] if '<div class="screen"' in acc[10:] else acc
-    assert 'id="fpList"' in acc and 'id="fpStats"' in acc, (
+    """Каркас раздела строится из JS, а не лежит в разметке: замер показал,
+    что три узла стоят 91 байт gzip в первых килобайтах страницы, а раздел
+    нужен только тем, кто открыл «Аккаунты». Поэтому место ищем в коде
+    экрана и проверяем, что оно привязано к существующему якорю разметки."""
+    build = SCREEN[SCREEN.index("function _fpEnsure("):]
+    build = build[:build.index("\nasync function loadFleetPulse(")]
+    assert 'id="fpList"' in build and 'id="fpStats"' in build, (
         "разделу пульса негде показаться на экране «Аккаунты»"
     )
-    assert "Пульс парка" in acc, "у раздела нет русского заголовка"
+    assert "Пульс парка" in build, "у раздела нет русского заголовка"
+    assert "getElementById('accSurvival')" in build, (
+        "каркас вставляется неизвестно куда — нужен живой якорь разметки"
+    )
+    assert 'id="accSurvival"' in HTML, (
+        "якорь, к которому крепится раздел, исчез из разметки — раздел "
+        "перестанет появляться молча"
+    )
+    assert "_fpEnsure()" in SCREEN[SCREEN.index("async function loadFleetPulse("):][:300], (
+        "загрузка не строит каркас — раздела не будет"
+    )
 
 
 def test_the_engine_still_explains_every_state_in_russian():

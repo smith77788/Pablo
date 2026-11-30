@@ -14,6 +14,8 @@
 """
 from __future__ import annotations
 
+import asyncio
+
 from aiohttp import web
 
 
@@ -24,7 +26,7 @@ def setup_routes(app: web.Application, pool) -> None:
         _jlist, _list_limit, _list_offset, _safe_count, _safe_fetch,
         _safe_fetchrow, log,
     )
-    from services.security import validate_integer
+    from services.security import validate_integer, validate_string
 
     _GHOST_PERSONAS = ("ghost", "watcher", "active")
 
@@ -768,7 +770,6 @@ def setup_routes(app: web.Application, pool) -> None:
         if geo_preset and geo_preset in GEO_PRESETS:
             from services.geo_selection import resolve_selection
             try:
-                import asyncio
                 geo_list = await asyncio.to_thread(
                     resolve_selection, geo_preset, preset_cities,
                     explicit=True,
@@ -974,6 +975,78 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("global_presence_va_retry uid=%d plan=%d", uid, plan_id)
             return _err(_INTERNAL_ERROR, 500)
 
+    # ── Стиль аватаров и его предпросмотр ─────────────────────────────────
+    # `services/avatar_factory` рисует аватары для создаваемых каналов, групп
+    # и ботов: пять стилей, у каждого свой набор фонов и рамок. В боте
+    # (`bot/handlers/global_presence.py`) стиль выбирают из меню и смотрят
+    # контактный лист из двенадцати примеров ДО запуска. Дверь мини-аппа
+    # `avatar_style` принимала — а экран её никогда не отправлял: мини-апп
+    # всегда создавал объекты стилем по умолчанию, и увидеть, что получится,
+    # было негде. Однообразие аватаров — ровно то, ради чего этот модуль и
+    # написан.
+
+    async def presence_avatar_styles(request: web.Request) -> web.Response:
+        """Стили аватаров с русскими подписями и размером пространства вариантов."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import avatar_factory as _af
+        return _json_resp({
+            "default": _af.DEFAULT_STYLE,
+            # Подписи и число вариантов берём у движка: собери их экран сам —
+            # на новом стиле бот и мини-апп сказали бы разное.
+            "styles": [{
+                "key": k,
+                "label": spec.get("label") or k,
+                "variants": _af.variant_space(k),
+                "backgrounds": len(spec.get("backgrounds") or ()),
+                "frames": len(spec.get("frames") or ()),
+            } for k, spec in _af.AVATAR_STYLES.items()],
+            # Без шрифтов аватары рисуются без надписей. Это не поломка, но
+            # молчать нельзя: владелец увидит пустые плашки и решит, что сломано.
+            "fonts_available": bool(_af.fonts_available()),
+        })
+
+    async def presence_avatar_preview(request: web.Request) -> web.Response:
+        """Контактный лист примеров выбранного стиля — PNG внутри JSON.
+
+        Картинкой в `<img src>` это отдать нельзя: двери мини-аппа требуют
+        initData, а тег `img` его не пошлёт. Поэтому data-URI в JSON — тем же
+        приёмом, что QR входа в аккаунт (`mini_app_accounts`).
+
+        Двенадцать примеров, а не один: однообразие видно только на нескольких.
+        Текст плашек — из `name_pattern` экрана, чтобы лист показывал ИМЕННО
+        то, что получится, а не абстрактные буквы.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import avatar_factory as _af
+        style = validate_string(request.query.get("style"), 32, required=False) or ""
+        if style and style not in _af.AVATAR_STYLES:
+            return _err("Неизвестный стиль аватара", 400)
+        pattern = validate_string(request.query.get("text"), 64, required=False) or ""
+        # Зерна выводим из владельца и стиля: один и тот же выбор даёт один и
+        # тот же лист, и «пересчитать» не подсовывает другую картинку.
+        base = (int(uid) * 1000003) % 10_000_000
+        seeds = [base + i for i in range(12)]
+        texts = [(pattern or "").replace("{n}", str(i + 1)).strip()[:24] or None
+                 for i in range(12)]
+        try:
+            png = await asyncio.to_thread(
+                _af.generate_preview_sheet, seeds, texts,
+                style=style or _af.DEFAULT_STYLE)
+        except Exception:
+            log.exception("presence_avatar_preview uid=%s style=%s", uid, style)
+            return _err("Не удалось нарисовать примеры", 500)
+        if not png:
+            return _err("Примеры не нарисовались", 500)
+        import base64
+        b64 = base64.b64encode(png).decode()
+        return _json_resp({"style": style or _af.DEFAULT_STYLE,
+                           "png": f"data:image/png;base64,{b64}",
+                           "count": len(seeds)})
+
     app.router.add_get("/api/miniapp/ghost", ghost_profiles)
     app.router.add_post("/api/miniapp/ghost", ghost_create)
     app.router.add_post("/api/miniapp/ghost/bulk", ghost_bulk_create)
@@ -983,6 +1056,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_put("/api/miniapp/ghost/{profile_id}/toggle", ghost_toggle)
     app.router.add_delete("/api/miniapp/ghost/{profile_id}", ghost_delete)
     app.router.add_get("/api/miniapp/presence/map", presence_map_overview)
+    app.router.add_get("/api/miniapp/presence/avatar_styles", presence_avatar_styles)
+    app.router.add_get("/api/miniapp/presence/avatar_preview", presence_avatar_preview)
     app.router.add_post("/api/miniapp/presence_pack", presence_pack_create)
     app.router.add_delete("/api/miniapp/presence_pack/{pack_id}", presence_pack_delete)
     app.router.add_get("/api/miniapp/presence_pack/{pack_id}", presence_pack_detail)

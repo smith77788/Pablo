@@ -343,6 +343,8 @@ GET /api/miniapp/planner/candidates
 GET /api/miniapp/platform_users
 GET /api/miniapp/platform_users/export
 GET /api/miniapp/prelaunch
+GET /api/miniapp/presence/avatar_preview
+GET /api/miniapp/presence/avatar_styles
 GET /api/miniapp/presence/map
 GET /api/miniapp/presence_pack/{pack_id}
 GET /api/miniapp/presence_packs
@@ -752,6 +754,8 @@ HEAD /api/miniapp/planner/candidates
 HEAD /api/miniapp/platform_users
 HEAD /api/miniapp/platform_users/export
 HEAD /api/miniapp/prelaunch
+HEAD /api/miniapp/presence/avatar_preview
+HEAD /api/miniapp/presence/avatar_styles
 HEAD /api/miniapp/presence/map
 HEAD /api/miniapp/presence_pack/{pack_id}
 HEAD /api/miniapp/presence_packs
