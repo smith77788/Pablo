@@ -9847,6 +9847,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         # и бот в «Здоровье инфраструктуры» показывает именно их. Поэтому
         # мини-апп писал «Инфраструктура работает нормально» ровно тогда, когда
         # бот на том же материале показывал критические аномалии.
+        # Журнал самопочинок листается своим смещением: оповещения на этом же
+        # экране страниц не имеют (их считает детектор, их единицы).
+        rec_limit = _list_limit(request, 20, 500)
+        rec_offset = _list_offset(request)
         alerts: list[dict] = []
         try:
             from services import anomaly_detector
@@ -9880,15 +9884,23 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "SELECT id, recovery_type, target_type, trigger, action, status, "
                 "severity, created_at, completed_at "
                 "FROM recovery_events WHERE owner_id=$1 "
-                "ORDER BY created_at DESC LIMIT 20",
-                uid,
+                "ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
+                uid, rec_limit, rec_offset,
             )
         except Exception:
             log.exception("infra_health_overview recovery uid=%d", uid)
             recovery = []
+        # Журнал самопочинок обрывался на двадцатой записи без слова об этом:
+        # «система ничего не чинила месяц» и «вы видите последние двадцать
+        # починок за сутки» выглядели одинаково.
+        rec_total = await _safe_count(
+            pool, "SELECT COUNT(*) FROM recovery_events WHERE owner_id=$1", uid)
         return _json_resp({
             "alerts": alerts,
             "recovery": [dict(r) for r in recovery],
+            "recovery_total": rec_total,
+            "recovery_page": _page_meta(rec_offset, rec_limit,
+                                        len(recovery), rec_total),
         })
 
     # ── Swarm ─────────────────────────────────────────────────────────────────

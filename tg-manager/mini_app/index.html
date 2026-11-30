@@ -30755,19 +30755,38 @@ async function saveNetRole() {
 
 // ── Relay / Inbox ───────────────────────────────────────
 let RELAY_BOT_ID = null;
-async function openRelay(botId, botName) {
+// Накопитель страниц списка диалогов. Имя с RELAYS_: RELAY_ROWS ниже занято
+// сообщениями ОДНОЙ переписки.
+let RELAYS_ROWS = [], _RELAY_LIST_ARGS = null;
+async function openRelayMore() {
+  if (!_RELAY_LIST_ARGS) return;
+  await openRelay(_RELAY_LIST_ARGS[0], _RELAY_LIST_ARGS[1], true);
+}
+async function openRelay(botId, botName, keep) {
+  _RELAY_LIST_ARGS = [botId, botName];
   RELAY_BOT_ID = botId;
-  txt('relay-title', '💬 Входящие · '+(botName||''));
-  push('s-relay');
-  txt('relay-toggle','');
-  txt('relayList','<div class="spin-wrap"><div class="spin"></div></div>');
+  // При догрузке экран уже открыт: повторный push положил бы его в историю
+  // второй раз (кнопка «назад» вела бы на тот же экран), а спиннер стёр бы
+  // уже показанные диалоги.
+  if (!keep) {
+    txt('relay-title', '💬 Входящие · '+(botName||''));
+    push('s-relay');
+    txt('relay-toggle','');
+    txt('relayList','<div class="spin-wrap"><div class="spin"></div></div>');
+  }
   try {
     // Check relay_enabled status
     const bot = BOTS.find(b=>b.bot_id===botId)||CUR_BOT;
     const enabled = bot?.relay_enabled!==false;
     txt('relay-toggle', `<button class="btn ${enabled?'btn-o':'btn-p'}" style="flex:0 0 auto;padding:7px 14px;font-size:13px" onclick="toggleRelay(${botId},${!enabled})">${enabled?'⏸ Выкл':'▶ Вкл'}</button>`);
-    const d = await api('/api/miniapp/bot/'+botId+'/relay/sessions');
-    const sessions = d.sessions||[];
+    // Страницы по СМЕЩЕНИЮ: у бота с тысячей написавших список обрывался на
+    // пятидесятом молча, и диалог старше пятидесятого был недостижим вовсе.
+    if (!keep) { RELAYS_ROWS = []; }
+    const d = await api('/api/miniapp/bot/'+botId+'/relay/sessions?limit=50&offset='
+                        + RELAYS_ROWS.length);
+    RELAYS_ROWS = RELAYS_ROWS.concat(listOf(d,'sessions'));
+    const sessions = RELAYS_ROWS;
+    const relSesTotal = totalOf(d, sessions);
     if (!sessions.length) { txt('relayList', empty('💬','Нет диалогов','Пользователи ещё не написали')); return; }
     txt('relayList', sessions.map(s=>`
       <div class="row tap" onclick="openRelaySession(${s.id},'${escJs(s.name)}')">
@@ -30778,7 +30797,7 @@ async function openRelay(botId, botName) {
         </div>
         <div class="row-right chev">›</div>
       </div>
-    `).join(''));
+    `).join('') + moreBtn(sessions.length, relSesTotal, 'openRelayMore()'));
   } catch(e) { txt('relayList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('openRelay', botId, botName)})); }
 }
 async function toggleRelay(botId, enable) {
@@ -32257,12 +32276,20 @@ async function ihMute(type, mutedNow) {
     openInfraHealth();
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
-async function openInfraHealth() {
-  push('s-infrahealth');
-  txt('ihAlerts','<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('ihRecovery','<div class="spin-wrap"><div class="spin"></div></div>');
+// Журнал самопочинок листается смещением: двадцать записей за сутки и
+// двадцать за месяц выглядели одинаково, а починка старше двадцатой была
+// недостижима.
+let IH_REC = [];
+async function openInfraHealthMore() { await openInfraHealth(true); }
+async function openInfraHealth(keep) {
+  if (!keep) {
+    IH_REC = [];
+    push('s-infrahealth');
+    txt('ihAlerts','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('ihRecovery','<div class="spin-wrap"><div class="spin"></div></div>');
+  }
   try {
-    const d = await api('/api/miniapp/infra_health');
+    const d = await api('/api/miniapp/infra_health?limit=20&offset=' + IH_REC.length);
     const alerts = d.alerts||[];
     const sevCls = {info:'b-bl',warning:'b-or',error:'b-rd',critical:'b-rd'};
     if (!alerts.length) {
@@ -32301,7 +32328,10 @@ async function openInfraHealth() {
     // Своей плитки у инфраструктуры больше нет (вкладка модуля «Здоровье»), а
     // голый getElementById на снятой плитке ронял экран.
     txt('m-ih-val', alerts.length?`${alerts.length} ${plural(alerts.length,'оповещение','оповещения','оповещений')}`:'Всё в норме');
-    const recovery = d.recovery||[];
+    IH_REC = IH_REC.concat(listOf(d,'recovery'));
+    const recovery = IH_REC;
+    // Итог называет сервер по всей таблице.
+    const recTotal = (d && d.recovery_total != null) ? Number(d.recovery_total) : recovery.length;
     if (!recovery.length) {
       txt('ihRecovery', empty('🔄','Система ничего не чинила','Здесь появятся аккаунты и прокси, которые она починила сама'));
     } else {
@@ -32313,7 +32343,7 @@ async function openInfraHealth() {
             <div class="row-val" style="color:var(--hint)">${ago(r.created_at)}</div>
           </div>
         </div>
-      `).join(''));
+      `).join('') + moreBtn(recovery.length, recTotal, 'openInfraHealthMore()'));
     }
   } catch(e) {
     txt('ihAlerts', errHtml(errRu(e), 'openInfraHealth()'));
