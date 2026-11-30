@@ -199,6 +199,7 @@ GET /api/miniapp/dm_campaign/{campaign_id}/log
 GET /api/miniapp/dm_campaign/{campaign_id}/report
 GET /api/miniapp/dm_campaigns
 GET /api/miniapp/ecosystem/{eco_id}
+GET /api/miniapp/ecosystem/{eco_id}/drift
 GET /api/miniapp/ecosystem/{eco_id}/overlaps
 GET /api/miniapp/ecosystem_recommendations
 GET /api/miniapp/ecosystems
@@ -595,6 +596,7 @@ HEAD /api/miniapp/dm_campaign/{campaign_id}/log
 HEAD /api/miniapp/dm_campaign/{campaign_id}/report
 HEAD /api/miniapp/dm_campaigns
 HEAD /api/miniapp/ecosystem/{eco_id}
+HEAD /api/miniapp/ecosystem/{eco_id}/drift
 HEAD /api/miniapp/ecosystem/{eco_id}/overlaps
 HEAD /api/miniapp/ecosystem_recommendations
 HEAD /api/miniapp/ecosystems

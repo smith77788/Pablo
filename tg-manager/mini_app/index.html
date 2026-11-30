@@ -33685,12 +33685,59 @@ async function openEcoDetail(ecoId, ecoName) {
           </div></div>`).join('');
     }
     html += `</div>
+      <div class="sec" style="margin-top:8px">Отклонения</div>
+      <div id="ecoDrift" style="margin:0 16px">
+        <button class="btn btn-s" style="width:100%" onclick="ecoDrift()">🔀 Проверить, что в экосистеме не так</button>
+      </div>
       <div style="display:flex;gap:8px;padding:12px 16px 20px">
         <button class="btn btn-s" style="flex:1;font-size:12px;padding:10px 6px" onclick="openEcoOverlaps(${ecoId})">🔀 Пересечения</button>
         <button class="btn btn-s" style="flex:1;font-size:12px;padding:10px 6px" onclick="goTab('accounts')">📱 Все аккаунты</button>
       </div>`;
     txt('ecodetail-body', html);
   } catch(e) { txt('ecodetail-body', errHtml(errRu(e), `openEcoDetail(${ecoId})`)); }
+}
+
+// Разбор экосистемы на отклонения. Весь ecosystem_brain (здоровье, давление,
+// риск, дрейф) жил ТОЛЬКО в Telegram-боте, и там печатал пять отклонений из
+// сколько угодно; в мини-аппе карточка показывала состав и события, то есть
+// что в экосистеме ЕСТЬ, и молчала о том, что в ней не так. Подписи видов
+// приходят с сервера — список один для бота и мини-аппа.
+async function ecoDrift() {
+  if (!CUR_ECO_ID) return;
+  txt('ecoDrift', '<div class="spin-wrap"><div class="spin"></div></div>');
+  try {
+    const d = await api(`/api/miniapp/ecosystem/${Number(CUR_ECO_ID)}/drift`);
+    const items = listOf(d, 'items'), hist = (d && d.history) || [];
+    let out = '';
+    if (!items.length) {
+      out = empty('✅','Отклонений нет','Состав и настройки экосистемы в порядке');
+    } else {
+      out = '<div class="lst">' + items.map(r => `
+        <div class="row">
+          <div class="row-body">
+            <div class="row-name">${esc(r.label||'⚠️ Отклонение')}</div>
+            <div class="row-val">${esc(r.description||'')}</div>
+            ${r.suggested_fix?`<div class="row-val" style="color:var(--hint)">💡 ${esc(r.suggested_fix)}</div>`:''}
+          </div>
+        </div>`).join('') + '</div>';
+    }
+    // Сколько это висит: по одному разбору не отличить новое отклонение от
+    // того, что не лечат неделю. Журнал движок писал всегда, читать было нечем.
+    const old = hist.filter(h => h.times > 1);
+    if (old.length) {
+      out += `<div class="sec" style="margin-top:8px">Повторяется</div><div class="lst">`
+        + old.slice(0, 10).map(h => `
+        <div class="row"><div class="row-body">
+          <div class="row-name">${esc(h.label||'⚠️ Отклонение')}</div>
+          <div class="row-val">${esc(h.description||'')}</div>
+          <div class="row-val" style="color:var(--hint)">замечено ${num(h.times)} ${plural(h.times,'раз','раза','раз')} · впервые ${ago(h.first_seen)}</div>
+        </div></div>`).join('') + '</div>';
+    }
+    out += `<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="ecoDrift()">↺ Проверить снова</button>`;
+    txt('ecoDrift', out);
+  } catch (e) {
+    txt('ecoDrift', errHtml(errRu(e, 'Не удалось разобрать экосистему'), 'ecoDrift()'));
+  }
 }
 
 // ── Channel Factory ─────────────────────────────────────
