@@ -87,6 +87,7 @@ GET /api/miniapp/ad_intel/advertiser/{username}
 GET /api/miniapp/ad_intel/advertisers
 GET /api/miniapp/ad_intel/channel/{username}
 GET /api/miniapp/ad_intel/channels
+GET /api/miniapp/ad_intel/market
 GET /api/miniapp/admin/actions
 GET /api/miniapp/admin/audit
 GET /api/miniapp/admin/broadcast/recent
@@ -504,6 +505,7 @@ HEAD /api/miniapp/ad_intel/advertiser/{username}
 HEAD /api/miniapp/ad_intel/advertisers
 HEAD /api/miniapp/ad_intel/channel/{username}
 HEAD /api/miniapp/ad_intel/channels
+HEAD /api/miniapp/ad_intel/market
 HEAD /api/miniapp/admin/actions
 HEAD /api/miniapp/admin/audit
 HEAD /api/miniapp/admin/broadcast/recent

@@ -8134,6 +8134,47 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             "safeword_suggested": await _owner_safeword.suggested(pool, uid),
         })
 
+    async def ad_intel_market(request: web.Request) -> web.Response:
+        """Рынок рекламы ПО НИШЕ: сколько стоит, у кого покупать, кто покупает.
+
+        РАЗРЫВ. `ad_intelligence.get_market_report` отвечает на вопрос, с
+        которого начинается закупка: сколько в этой нише стоит размещение в
+        среднем, какие каналы в ней лучшие по качеству и кто в ней вообще
+        покупает рекламу за последний месяц. Дверь к отчёту была ОДНА, в боте
+        (`bot/handlers/ad_intelligence_hub.py`). Экран разведки в мини-аппе
+        показывал СПИСКИ — каналы, рекламодатели, объявления, — то есть
+        строки по одному, и ни одной цифры по нише: «дорого или нормально»
+        владелец не мог сказать, не пролистав список глазами.
+
+        Отчёт считает ДВИЖОК, а не этот обработчик: средняя цена и топ по
+        нише — его запросы, и второй их источник расходился бы с ботом на
+        первом же изменении формулы.
+
+        Ниши берём из своих же строк: предложить нишу, которой у владельца
+        нет ни в одном канале, значит обещать пустой отчёт.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        niche = validate_string(request.query.get("niche"), 60, required=False) or ""
+        try:
+            from services import ad_intelligence as _ai
+            report = await _ai.get_market_report(pool, uid, niche)
+            niches = await pool.fetch(
+                """SELECT n AS niche, COUNT(*) AS channels
+                     FROM ad_placements, unnest(niches) AS n
+                    WHERE owner_id=$1
+                    GROUP BY n
+                    ORDER BY COUNT(*) DESC, n
+                    LIMIT 30""", uid)
+            report["niches"] = [
+                {"niche": r["niche"], "channels": int(r["channels"] or 0)}
+                for r in niches]
+            return _json_resp(report)
+        except Exception:
+            log.exception("ad_intel_market uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
     async def ad_intel_overview(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -11085,6 +11126,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.router.add_get("/api/miniapp/ad_intel/advertisers", ad_intel_advertisers)
     app.router.add_get("/api/miniapp/ad_intel/advertiser/{username}", ad_intel_advertiser_detail)
     app.router.add_get("/api/miniapp/ad_intel/ads", ad_intel_ads)
+    app.router.add_get("/api/miniapp/ad_intel/market", ad_intel_market)
     # Network / Cluster
     # Relay (Inbox)
     app.router.add_get("/api/miniapp/relay/session/{session_id}/messages", relay_session_messages)

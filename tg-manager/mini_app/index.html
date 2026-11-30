@@ -8095,6 +8095,10 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <span class="chip on" role="tab" data-tab="channels" onclick="adIntelTab('channels')">📺 Каналы</span>
       <span class="chip" role="tab" data-tab="advertisers" onclick="adIntelTab('advertisers')">🏢 Рекламодатели</span>
       <span class="chip" role="tab" data-tab="ads" onclick="adIntelTab('ads')">📰 Объявления</span>
+      <!-- Рынок по нише (ad_intelligence.get_market_report): средняя цена,
+           лучшие каналы и кто в нише покупает. Отчёт был только в боте —
+           экран показывал списки и ни одной цифры по нише. -->
+      <span class="chip" role="tab" data-tab="market" onclick="adIntelTab('market')">📈 Рынок</span>
     </div>
     <div style="display:flex;gap:8px;padding:0 16px 8px">
       <input type="search" id="adIntelQ" class="inp" style="flex:1 1 auto" placeholder="Поиск по имени или тексту" oninput="adIntelSearch()">
@@ -8104,6 +8108,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div class="lst" id="adIntelChannels"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div class="lst" id="adIntelAdv" style="display:none"></div>
     <div class="lst" id="adIntelAds" style="display:none"></div>
+    <div id="adIntelMarket" style="display:none"></div>
     <div id="adIntelMore" style="padding:8px 16px 16px"></div>
   </div>
 </div>
