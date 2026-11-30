@@ -7420,6 +7420,11 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <div class="field-note" style="margin-top:-6px">Закрыть аудиторию за один прогон до потолка ёмкости (≈50/аккаунт), полагаясь на живые сигналы флуда, а не на предсказанный суточный лимит. <b style="color:var(--red)">Выше риск бана.</b> Реальную защиту держат FloodWait/PeerFlood и стоп-кран флота.</div>
       </details>
       <div class="field-err" id="massInviteErr"></div>
+      <!-- Прогноз перед запуском: риск, время, доля успеха и кем лучше
+           запускать. Та же оценка (intelligence_engine) стоит перед запуском
+           в боте пять раз; в мини-аппе подтверждение называло масштаб и темп,
+           но не риск и не прогноз. -->
+      <div id="invPrelaunch" style="margin:0 0 8px"></div>
       <button class="btn btn-p" data-main id="massInviteBtn" onclick="submitMassInvite()" style="width:100%">🚀 Запустить инвайт</button>
     </div>
     <div class="sec" style="margin-top:8px">История операций</div>

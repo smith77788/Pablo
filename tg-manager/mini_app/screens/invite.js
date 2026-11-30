@@ -250,6 +250,8 @@ async function openMassInvite() {
   loadInviteRetention();
   loadInviteAdvice();
   buildInvitePresets();
+  INV_PRELAUNCH = null;
+  loadInvitePrelaunch();
   txt('massInviteHistory','<div class="spin-wrap"><div class="spin"></div></div>');
   ['massInviteImport','massInviteBatch','massInviteMax','massInvitePerAcc','massInviteWelcome'].forEach(id=>{const e=document.getElementById(id); if(e) e.value='';});
   ['massInviteRights','massInviteListPreview','massInviteReadiness'].forEach(id=>{const e=document.getElementById(id); if(e) e.innerHTML='';});
@@ -620,6 +622,7 @@ async function loadInviteAudienceSize() {
     }
     el.innerHTML = html + capped;
     loadInvitePreflight(fresh);
+    loadInvitePrelaunch();
   } catch(e) {
     // Не знаем — молчим. Ноль здесь означал бы «пусто» и оттолкнул бы от запуска
     // рабочей операции.
@@ -819,7 +822,7 @@ async function submitMassInvite() {
   const _accLine = _accN
     ? '\nАккаунтов-инвайтеров: '+_accN+(checked.length ? ' (отмечены вами)' : ' — весь подходящий флот')+'.'
     : '';
-  if (!(await askConfirm('Запустить массовый инвайт в «'+group+'»?\nТемп: '+_paceLbl+'.'+_tgtLine+_accLine+_warn+_opWarn+'\n\nСовет: начните с малого лимита на аккаунт, проверьте результат в истории, затем масштабируйте.'))) return;
+  if (!(await askConfirm('Запустить массовый инвайт в «'+group+'»?\nТемп: '+_paceLbl+'.'+_tgtLine+_accLine+_warn+_opWarn+invPrelaunchConfirmLine()+'\n\nСовет: начните с малого лимита на аккаунт, проверьте результат в истории, затем масштабируйте.'))) return;
   const btn = document.getElementById('massInviteBtn');
   btn.disabled=true; btn.textContent='Запускаю…';
   try {
@@ -830,4 +833,104 @@ async function submitMassInvite() {
     openMassInvite();
   } catch(e) { errEl.textContent=errRu(e, 'Не удалось запустить инвайт'); }
   finally { btn.disabled=false; btn.textContent='🚀 Запустить инвайт'; }
+}
+
+// ── Прогноз перед запуском ────────────────────────────────────────────────
+// `services/intelligence_engine.get_pre_launch_intelligence` — единая оценка
+// перед запуском: риск с причинами и блокерами, прогноз времени и доли
+// успеха, давление на инфраструктуру и сколько аккаунтов пригодно с причиной
+// отказа по каждому. Её зовут пять мест, и все пять — в боте. Мини-апп
+// запускал ту же операцию, называя в подтверждении масштаб и темп, но не риск
+// и не прогноз: «сколько это займёт» и «сколько дойдёт» узнавали по факту.
+let INV_PRELAUNCH = null;
+
+function _invTargetCount() {
+  const s = document.getElementById('massInviteSrc');
+  if (s && s.value === 'import_list') return INV_IMPORT_OK || 0;
+  return INV_AUDIENCE || 0;
+}
+
+async function loadInvitePrelaunch() {
+  const el = document.getElementById('invPrelaunch');
+  if (!el) return;
+  const items = _invTargetCount();
+  if (!items) {
+    // Прогноз без числа целей — это прогноз ни о чём: движок считает время и
+    // долю успеха ОТ масштаба.
+    INV_PRELAUNCH = null;
+    el.innerHTML = '<div style="font-size:12px;color:var(--hint);padding:0 2px">'
+      + 'Прогноз появится, когда будет известно число целей: выберите источник аудитории.</div>';
+    return;
+  }
+  el.innerHTML = '<div style="font-size:12px;color:var(--hint);padding:0 2px">Считаю прогноз…</div>';
+  let d;
+  try {
+    d = await api('/api/miniapp/prelaunch?op_type=mass_invite&items=' + items);
+  } catch (e) {
+    INV_PRELAUNCH = null;
+    el.innerHTML = '<div style="font-size:12px;color:var(--hint);padding:0 2px">'
+      + esc(errRu(e, 'Прогноз не посчитался')) + ' — запуску это не мешает.</div>';
+    return;
+  }
+  INV_PRELAUNCH = d;
+  el.innerHTML = _invPrelaunchHtml(d);
+}
+
+function _invPrelaunchHtml(d) {
+  const r = d.risk || {}, p = d.prediction || {}, pr = d.pressure || {}, a = d.accounts || {};
+  const col = !d.go ? 'var(--red)'
+            : r.level === 'high' || r.level === 'critical' ? 'var(--orange)'
+            : 'var(--green)';
+  let h = '<div style="border-left:3px solid ' + col + ';background:var(--bg2);border-radius:0 10px 10px 0;padding:9px 12px;line-height:1.55">'
+    + '<div style="font-size:13px;font-weight:600">' + (d.go ? '🚀' : '🚫') + ' '
+    + esc(r.emoji || '') + ' Риск ' + num(r.score || 0) + '/100'
+    + (pr.label ? ' · давление ' + esc((pr.emoji || '') + ' ' + pr.label) : '') + '</div>';
+  if (p.text) h += '<div style="font-size:12px;margin-top:3px">' + esc(p.text) + '</div>';
+  if (p.expected_failed) {
+    h += '<div style="font-size:12px;color:var(--hint)">Не дойдёт примерно ' + num(p.expected_failed)
+      + ' ' + plural(p.expected_failed, 'цель', 'цели', 'целей') + '.</div>';
+  }
+  if (a.total) {
+    h += '<div style="font-size:12px;color:var(--hint)">Пригодных аккаунтов: '
+      + num(a.recommended || 0) + ' из ' + num(a.total) + '.</div>';
+  }
+  // Блокеры и причины — русские строки движка, целиком: обрезанный список
+  // блокеров читается как «больше ничего не мешает».
+  (r.blockers || []).forEach(b => {
+    h += '<div style="font-size:12px;color:var(--red);margin-top:3px">⛔️ ' + esc(b) + '</div>';
+  });
+  (r.reasons || []).forEach(x => {
+    h += '<div style="font-size:12px;color:var(--hint);margin-top:2px">• ' + esc(x) + '</div>';
+  });
+  (r.recommendations || []).forEach(x => {
+    h += '<div style="font-size:12px;margin-top:2px">💡 ' + esc(x) + '</div>';
+  });
+  if (d.warning) h += '<div style="font-size:12px;color:var(--orange);margin-top:3px">⚠️ ' + esc(d.warning) + '</div>';
+  if (!d.go && d.go_reason) {
+    h += '<div style="font-size:12px;color:var(--red);margin-top:3px">' + esc(d.go_reason) + '</div>';
+  }
+  // Непригодные аккаунты с причиной: без неё «пригодных 3 из 40» снова не
+  // говорит, что лечить.
+  const skipped = (a.skipped || []).slice(0, 5);
+  if (skipped.length) {
+    h += '<details style="margin-top:5px"><summary style="font-size:12px;color:var(--hint);cursor:pointer">'
+      + 'Почему остальные не подходят</summary>'
+      + skipped.map(x => '<div style="font-size:12px;color:var(--hint);margin-top:2px">'
+          + esc(x.label) + ' — ' + esc(x.reason) + '</div>').join('')
+      + '</details>';
+  }
+  h += '<button class="btn btn-s" style="margin-top:7px;font-size:12px;padding:6px 12px" onclick="loadInvitePrelaunch()">↺ Пересчитать</button>';
+  return h + '</div>';
+}
+
+// Строка прогноза для диалога подтверждения: согласие даётся в диалоге, а не
+// на экране, и риск обязан быть там же.
+function invPrelaunchConfirmLine() {
+  const d = INV_PRELAUNCH;
+  if (!d) return '';
+  const r = d.risk || {}, p = d.prediction || {};
+  let s = '\n\nПрогноз: ' + (p.text || '') + '\nРиск: ' + (r.emoji || '') + ' ' + num(r.score || 0) + '/100.';
+  if ((r.blockers || []).length) s += '\n⛔️ ' + r.blockers.join('\n⛔️ ');
+  if (!d.go && d.go_reason) s += '\n' + d.go_reason;
+  return s;
 }
