@@ -920,6 +920,25 @@ def _json_resp(data: Any, status: int = 200) -> web.Response:
 # Подробности уходят в лог, наружу — одна русская фраза.
 _INTERNAL_ERROR = "Внутренняя ошибка сервера. Повторите позже."
 
+# Три метода определения даты регистрации дают три РАЗНЫХ по надёжности
+# ответа (`services/registration_checker`), и показать их одинаково — значит
+# соврать: «14 марта 2021» по первому сообщению канала и то же число по
+# интерполяции ID ±186 дн. — не одно утверждение. Экран печатал `method`
+# сырым, то есть владелец читал машинное «id_interpolation» по-английски и
+# принимал оценку за точную дату. Список один на мини-апп и на бота.
+_REG_METHOD_RU = {
+    "first_message": "✅ Точно: по первому сообщению",
+    "oldest_photo": "📷 Не раньше: по самой старой аватарке",
+    "id_interpolation": "📊 Оценка: по Telegram ID",
+    "after_verified": "🕐 Не раньше: ID выше проверенного якоря",
+}
+# Методы, которые дают НИЖНЮЮ ГРАНИЦУ, а не дату: «появился не раньше».
+_REG_LOWER_BOUND = frozenset(("oldest_photo", "after_verified"))
+_REG_TYPE_RU = {
+    "user": "Пользователь", "bot": "Бот", "channel": "Канал",
+    "supergroup": "Супергруппа", "group": "Группа",
+}
+
 # Нечитаемое тело запроса — вина клиента, и отвечать на неё надо 400.
 #
 # Тело читают около 250 изменяющих ручек, и ни одна не разбирает ошибку
@@ -6905,13 +6924,37 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # ── Reg Checker (Registration Date) ───────────────────────────────────────
 
     async def reg_check_history(request: web.Request) -> web.Response:
+        """История проверок даты регистрации — с НАЗВАННОЙ точностью.
+
+        Движок (`services/registration_checker`) отвечает тремя методами
+        разной надёжности: точная дата канала по первому сообщению
+        (`first_message`, погрешность ноль), нижняя граница юзера по самой
+        старой аватарке (`oldest_photo`), оценка по Telegram ID с честной
+        погрешностью в днях (`id_interpolation`) и отдельно `after_verified`
+        — ID выше последнего проверенного якоря, где экстраполяция ЗАПРЕЩЕНА
+        и движок отдаёт только нижнюю границу.
+
+        Экран печатал `method` СЫРЫМ: владелец читал «id_interpolation» —
+        машинное слово по-английски, — и видел оценку с погрешностью в
+        полгода ровно так же, как точную дату. По этой дате решают, покупать
+        ли канал и верить ли незнакомому аккаунту, то есть одинаковый вид у
+        разных по надёжности ответов — это ложь о деньгах, а не неудобство.
+
+        Поэтому подпись метода, слово «не раньше» и границы диапазона
+        считаются ЗДЕСЬ, одним списком (`_REG_METHOD_RU`): собери их экран у
+        себя, и на новом методе экран с ботом сказали бы разное. Богатые
+        колонки (`confidence_lo/hi`, флаги, участники, DC) в кэше лежали с
+        schema_v93/v94 и в мини-апп не отдавались вовсе.
+        """
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
         try:
             rows = await pool.fetch(
                 """SELECT entity_id, entity_type, entity_name, username,
-                          reg_date, method, checked_at
+                          reg_date, method, checked_at, participants_count,
+                          verified, scam, fake, premium,
+                          confidence_lo, confidence_hi, confidence_score, dc_id
                    FROM reg_check_cache WHERE checked_by=$1
                    ORDER BY checked_at DESC, entity_id DESC, entity_type
                    LIMIT $2 OFFSET $3""",
@@ -6919,14 +6962,30 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             )
             total = await _safe_count(pool,
                 "SELECT COUNT(*) FROM reg_check_cache WHERE checked_by=$1", uid)
-            return _json_resp({"total": total, "checks": [
-                {
-                    **dict(r),
-                    "reg_date": r["reg_date"].isoformat() if r["reg_date"] else None,
-                    "checked_at": r["checked_at"].isoformat() if r["checked_at"] else None,
-                }
-                for r in rows
-            ]})
+            checks = []
+            for r in rows:
+                d = dict(r)
+                d["reg_date"] = (
+                    r["reg_date"].isoformat() if r["reg_date"] else None)
+                d["checked_at"] = (
+                    r["checked_at"].isoformat() if r["checked_at"] else None)
+                for key in ("confidence_lo", "confidence_hi"):
+                    d[key] = d[key].isoformat() if d.get(key) else None
+                d["method_label"] = _REG_METHOD_RU.get(
+                    d.get("method"), "⚪ Метод неизвестен")
+                d["type_label"] = _REG_TYPE_RU.get(d.get("entity_type"), "Объект")
+                # «Не раньше» — это ДРУГОЕ утверждение, чем «тогда-то».
+                d["lower_bound_only"] = d.get("method") in _REG_LOWER_BOUND
+                # confidence_score — NUMERIC, asyncpg отдаёт Decimal, а
+                # сериализатор ответа превратил бы его в СТРОКУ "0.85":
+                # экран не смог бы ни сравнить его, ни умножить.
+                if d.get("confidence_score") is not None:
+                    try:
+                        d["confidence_score"] = float(d["confidence_score"])
+                    except (TypeError, ValueError):
+                        d["confidence_score"] = None
+                checks.append(d)
+            return _json_resp({"total": total, "checks": checks})
         except Exception:
             log.exception("reg_check_history uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)

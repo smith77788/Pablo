@@ -28331,18 +28331,54 @@ async function openRegCheck(keep) {
     const checks = REGCHK_ROWS;
     const rcTotal = totalOf(d, checks);
     if (!checks.length) { txt('regCheckList', empty('📅','История пуста','Нажмите Проверить', {label:'📅 Проверить', fn:'openRegCheckModal()'})); return; }
-    txt('regCheckList', checks.map(c=>`
-      <div class="row">
-        <div class="row-ico" style="background:var(--bg-blue-16)">${c.entity_type==='channel'?'📢':'👤'}</div>
-        <div class="row-body">
-          <div class="row-name">${esc(c.entity_name||c.username||c.entity_id)}</div>
-          <div class="row-val">${c.reg_date?'📅 '+new Date(c.reg_date).toLocaleDateString('ru-RU'):'❓ Дата не определена'} · ${c.method||''}</div>
-        </div>
-      </div>
-    `).join('') + moreBtn(checks.length, rcTotal, 'openRegCheckMore()'));
+    txt('regCheckList', checks.map(_regCheckRow).join('')
+      + moreBtn(checks.length, rcTotal, 'openRegCheckMore()'));
   } catch(e) {
     txt('regCheckList', errHtml(errRu(e), 'openRegCheck()'));
   }
+}
+
+// Одна строка истории проверок.
+//
+// ЧТО ЗДЕСЬ БЫЛО НЕ ТАК. Строка печатала `c.method` СЫРЫМ: владелец читал
+// «id_interpolation» — машинное слово по-английски, — и видел оценку с
+// погрешностью в полгода ровно так же, как точную дату канала. По этой дате
+// решают, покупать ли канал и верить ли незнакомому аккаунту: одинаковый вид
+// у разных по надёжности ответов — это ложь о деньгах, а не неудобство.
+//
+// Подпись метода, пометка «не раньше» и границы диапазона приходят С СЕРВЕРА
+// (`_REG_METHOD_RU` в services/mini_app_api.py) — тем же списком, что у бота.
+// Богатые колонки кэша (диапазон, флаги, участники, DC) лежали там с
+// schema_v93/v94 и на экран не отдавались вовсе.
+function _regCheckRow(c) {
+  const ico = {channel:'📢', supergroup:'👥', group:'👥', bot:'🤖'}[c.entity_type] || '👤';
+  const date = c.reg_date
+    ? (c.lower_bound_only ? 'не раньше ' : '')
+      + new Date(c.reg_date).toLocaleDateString('ru-RU')
+    : '❓ Дата не определена';
+  const flags = (c.verified ? ' ✅' : '') + (c.premium ? ' ⭐' : '')
+    + (c.scam ? ' ⛔' : '') + (c.fake ? ' ⛔' : '');
+  const range = (c.confidence_lo && c.confidence_hi)
+    ? '<div style="font-size:12px;color:var(--hint);margin-top:2px">Диапазон: '
+      + esc(String(c.confidence_lo).slice(0,10)) + ' … '
+      + esc(String(c.confidence_hi).slice(0,10)) + '</div>'
+    : '';
+  const extra = []
+    .concat(c.participants_count ? [num(c.participants_count) + ' 👥'] : [])
+    .concat(c.dc_id ? ['DC' + esc(String(c.dc_id))] : [])
+    .concat(c.checked_at ? [ago(c.checked_at)] : []);
+  return '<div class="card" style="padding:10px 12px;margin:0 0 6px">'
+    + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">'
+    + '<div style="font-weight:600;font-size:14px">' + ico + ' '
+    + esc(c.entity_name || c.username || String(c.entity_id)) + flags + '</div>'
+    + '<div style="font-size:12px;color:var(--hint)">' + esc(c.type_label || '') + '</div></div>'
+    + '<div style="font-size:14px;margin-top:3px">📅 ' + esc(date) + '</div>'
+    + '<div style="font-size:12px;color:var(--hint);margin-top:2px">'
+    + esc(c.method_label || '') + '</div>'
+    + range
+    + (extra.length ? '<div style="font-size:12px;color:var(--hint);margin-top:2px">'
+        + extra.join(' · ') + '</div>' : '')
+    + '</div>';
 }
 
 // ── DM Campaigns ───────────────────────────────────────
