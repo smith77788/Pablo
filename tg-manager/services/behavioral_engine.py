@@ -800,10 +800,30 @@ async def _auto_conclude_experiments(pool: asyncpg.Pool, bot=None) -> None:
 # ── Predictive Analytics (предиктивная аналитика) ───────────────────────────
 # Предсказание банов, роста аудитории, эффективности кампаний.
 
+# Статусы аккаунта по-русски. Причины риска уходят владельцу В СООБЩЕНИЕ
+# (`account_monitor.ban_risk_check` → «Причины: …»), поэтому ни одна из них
+# не может быть английской: владелец английского не знает.
+_ACC_STATUS_RU = {
+    "active": "рабочий",
+    "cooldown": "пауза после флуда",
+    "spamblock": "спам-блок",
+    "banned": "забанен",
+    "deactivated": "деактивирован",
+    "frozen": "заморожен",
+    "session_expired": "сессия истекла",
+    "deleted": "удалён",
+}
+
+
 async def predict_ban_risk(pool: asyncpg.Pool, account_id: int) -> dict:
-    """Predict ban risk for an account based on recent activity.
-    
-    Returns {risk_level: "low"|"medium"|"high"|"critical", risk_score: 0-100, reasons: list}
+    """Риск бана аккаунта по его активности за сутки.
+
+    Возвращает {risk_level: "low"|"medium"|"high"|"critical",
+    risk_score: 0–100, reasons: список русских строк}.
+
+    Причины — РУССКИЕ: они уходят владельцу в сообщение целиком
+    (`account_monitor.ban_risk_check`), и английская строка здесь означает
+    английскую строку в его переписке.
     """
     try:
         # Get recent activity
@@ -829,7 +849,7 @@ async def predict_ban_risk(pool: asyncpg.Pool, account_id: int) -> dict:
         
         if fail_rate > 0.3:
             risk_score += 30
-            reasons.append(f"High failure rate: {fail_rate:.0%}")
+            reasons.append(f"сбоев за сутки {fail_rate:.0%} — операции через этот аккаунт падают")
         
         # Check for flood events
         flood_ops = await pool.fetch(
@@ -841,7 +861,7 @@ async def predict_ban_risk(pool: asyncpg.Pool, account_id: int) -> dict:
         flood_count = flood_ops[0]["cnt"] if flood_ops else 0
         if flood_count > 0:
             risk_score += min(flood_count * 20, 50)
-            reasons.append(f"Flood events: {flood_count}")
+            reasons.append(f"ограничений по флуду за сутки: {flood_count}")
         
         # Check account health status
         acc = await pool.fetchrow(
@@ -851,11 +871,12 @@ async def predict_ban_risk(pool: asyncpg.Pool, account_id: int) -> dict:
         if acc:
             if acc["acc_status"] in ("cooldown", "spamblock"):
                 risk_score += 40
-                reasons.append(f"Account status: {acc['acc_status']}")
+                reasons.append("статус аккаунта: "
+                               + _ACC_STATUS_RU.get(acc["acc_status"], acc["acc_status"]))
             trust = float(acc.get("trust_score") or 0.5)
             if trust < 0.3:
                 risk_score += 25
-                reasons.append(f"Low trust score: {trust:.2f}")
+                reasons.append(f"низкое доверие: {trust:.2f}")
         
         # Determine risk level
         if risk_score >= 70:
@@ -874,7 +895,8 @@ async def predict_ban_risk(pool: asyncpg.Pool, account_id: int) -> dict:
         }
     except Exception as e:
         log.warning("predict_ban_risk failed for account %d: %s", account_id, e)
-        return {"risk_level": "unknown", "risk_score": 0, "reasons": [str(e)]}
+        return {"risk_level": "unknown", "risk_score": 0,
+                "reasons": ["оценка не посчиталась"]}
 
 
 async def predict_campaign_success(pool: asyncpg.Pool, owner_id: int, op_type: str) -> dict:

@@ -68,6 +68,7 @@ DELETE /api/miniapp/workspace/{ws_id}/member/{member_id}
 GET /.well-known/assetlinks.json
 GET /api/miniapp/ab/results
 GET /api/miniapp/account/{acc_id}
+GET /api/miniapp/account/{acc_id}/ban_risk
 GET /api/miniapp/account/{acc_id}/bots
 GET /api/miniapp/account/{acc_id}/channels
 GET /api/miniapp/account/{acc_id}/contacts
@@ -476,6 +477,7 @@ GET /{code}
 HEAD /.well-known/assetlinks.json
 HEAD /api/miniapp/ab/results
 HEAD /api/miniapp/account/{acc_id}
+HEAD /api/miniapp/account/{acc_id}/ban_risk
 HEAD /api/miniapp/account/{acc_id}/bots
 HEAD /api/miniapp/account/{acc_id}/channels
 HEAD /api/miniapp/account/{acc_id}/contacts

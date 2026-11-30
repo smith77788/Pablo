@@ -423,10 +423,48 @@ async function openAccount(accId) {
     const d = await api('/api/miniapp/account/'+accId);
     window._accDetail = d.account || {};
     resourceMenu(d.account);
-    txt('acd-body', buildAccDetail(d));
+    txt('acd-body', buildAccDetail(d)
+        + '<div id="acdBanRisk" style="padding:0 16px 10px"></div>');
+    loadAccBanRisk(accId);
   } catch(e) {
     txt('acd-body', errHtml(errRu(e), retryCall('openAccount', accId)));
   }
+}
+
+// Риск бана этого аккаунта. `behavioral_engine.predict_ban_risk` уже поднимает
+// тревогу в Telegram при «критично», но спросить балл по своей воле было
+// негде: владелец узнавал о риске только из тревоги — поздно и только про
+// критичные.
+async function loadAccBanRisk(accId) {
+  const el = document.getElementById('acdBanRisk');
+  if (!el) return;
+  el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Считаю риск бана…</div>';
+  let d;
+  try {
+    d = await api('/api/miniapp/account/' + accId + '/ban_risk');
+  } catch (e) {
+    el.innerHTML = '<div style="font-size:12px;color:var(--hint)">'
+      + esc(errRu(e, 'Риск бана не посчитался')) + '</div>';
+    return;
+  }
+  if (d.failed) {
+    // Ноль баллов читается как «всё спокойно» — а посчитать не вышло.
+    el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Риск бана посчитать не вышло — это не «риск низкий».</div>';
+    return;
+  }
+  const sc = d.risk_score || 0;
+  const col = sc >= 70 ? 'var(--red)' : sc >= 50 ? 'var(--orange)'
+            : sc >= 25 ? 'var(--yellow,#eab308)' : 'var(--green)';
+  el.innerHTML = '<div class="card" style="padding:10px 12px">'
+    + '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">'
+    + '<div style="font-weight:600;font-size:13px">⚠️ Риск бана за сутки</div>'
+    + '<div style="font-size:13px;color:' + col + '">' + esc(d.risk_label || '') + ' · '
+    + num(sc) + '/100</div></div>'
+    + ((d.reasons || []).length
+        ? (d.reasons || []).map(r => '<div style="font-size:12px;color:var(--hint);margin-top:3px">• '
+            + esc(r) + '</div>').join('')
+        : '<div style="font-size:12px;color:var(--hint);margin-top:3px">Поводов за сутки не нашлось.</div>')
+    + '</div>';
 }
 
 // ── Сеансы аккаунта (устройства) ───────────────────────
