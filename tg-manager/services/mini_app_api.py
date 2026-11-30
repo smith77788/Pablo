@@ -9694,6 +9694,13 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             settings["notif_leads"] = bool(_ns.get("leads", True))
             settings["notif_reports"] = bool(_ns.get("reports", True))
             settings["notif_advice"] = bool(_ns.get("advice", True))
+            # Флуд и деплой — отдельные преференции, которых мини-апп не
+            # показывал. Флуд был ПРИВЯЗАН к «ограничениям»: один тумблер
+            # писал обе колонки, то есть выключить шум «аккаунт поймал
+            # FloodWait», оставив сообщения о спам-блоке, было неоткуда, а
+            # сохранение настроек ЗАТИРАЛО значение, выставленное из бота.
+            settings["notif_flood"] = bool(_ns.get("flood_warning", True))
+            settings["notif_deploy"] = bool(_ns.get("deploy", True))
         except Exception as _e:
             log.debug("user_settings_get notif overlay uid=%d: %s", uid, _e)
         # Тихие часы (services/quiet_hours.py) — тоже из notification_settings.
@@ -9748,22 +9755,34 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 _nu = bool(data.get("notif_new_user", True))
                 _pos = bool(data.get("notif_position", True))
                 _has_extra = "notif_new_user" in data or "notif_position" in data
+                # Флуд — СВОЯ преференция, а не копия «ограничений». Пока
+                # запись шла как `flood_warning=$3`, у обеих колонок было
+                # одно значение: выключить шум «аккаунт поймал FloodWait»,
+                # оставив сообщения о спам-блоке, было неоткуда, а каждое
+                # сохранение настроек затирало то, что владелец выставил из
+                # бота. Прислал фронт — пишем присланное; не прислал (старый
+                # клиент) — оставляем как было, а не равняем на соседа.
+                _flood = bool(data.get("notif_flood", _notif_err))
+                _has_flood = "notif_flood" in data
                 if _has_extra:
                     await pool.execute(
                         "INSERT INTO notification_settings(user_id, op_complete, restriction, "
                         "flood_warning, new_user, position_change) "
-                        "VALUES($1,$2,$3,$3,$4,$5) "
+                        "VALUES($1,$2,$3,$6,$4,$5) "
                         "ON CONFLICT(user_id) DO UPDATE SET op_complete=$2, restriction=$3, "
-                        "flood_warning=$3, new_user=$4, position_change=$5, updated_at=now()",
-                        uid, _op, _notif_err, _nu, _pos,
+                        "flood_warning=CASE WHEN $7 THEN $6 "
+                        "ELSE notification_settings.flood_warning END, "
+                        "new_user=$4, position_change=$5, updated_at=now()",
+                        uid, _op, _notif_err, _nu, _pos, _flood, _has_flood,
                     )
                 else:
                     await pool.execute(
                         "INSERT INTO notification_settings(user_id, op_complete, restriction, flood_warning) "
-                        "VALUES($1,$2,$3,$3) "
+                        "VALUES($1,$2,$3,$4) "
                         "ON CONFLICT(user_id) DO UPDATE SET op_complete=$2, restriction=$3, "
-                        "flood_warning=$3, updated_at=now()",
-                        uid, _op, _notif_err,
+                        "flood_warning=CASE WHEN $5 THEN $4 "
+                        "ELSE notification_settings.flood_warning END, updated_at=now()",
+                        uid, _op, _notif_err, _flood, _has_flood,
                     )
             except Exception as _ne:
                 log.warning("settings→notification_settings sync failed uid=%d: %s", uid, _ne)
@@ -9773,11 +9792,15 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     # Строка уже есть: её только что записала ветка выше.
                     await pool.execute(
                         "UPDATE notification_settings SET leads=$2, reports=$3, advice=$4, "
-                        "digest_only=$5, updated_at=now() WHERE user_id=$1",
+                        "digest_only=$5, "
+                        "deploy=CASE WHEN $7 THEN $6 ELSE notification_settings.deploy END, "
+                        "updated_at=now() WHERE user_id=$1",
                         uid, bool(data.get("notif_leads", True)),
                         bool(data.get("notif_reports", True)),
                         bool(data.get("notif_advice", True)),
-                        bool(data.get("digest_only", False)))
+                        bool(data.get("digest_only", False)),
+                        bool(data.get("notif_deploy", True)),
+                        "notif_deploy" in data)
                 except Exception as _le:
                     log.warning("settings→notification levels sync failed uid=%d: %s", uid, _le)
             # Тихие часы — только если фронт их прислал (старый клиент не знает

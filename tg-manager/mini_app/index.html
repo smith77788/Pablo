@@ -8589,9 +8589,23 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <span style="font-size:14px">⚠️ Ограничения и защита аккаунтов ⚡</span>
         <input type="checkbox" id="set-notif-error" style="width:18px;height:18px;accent-color:var(--accent)" checked>
       </label>
+      <!-- Флуд — СВОЙ тумблер, а не копия «ограничений». Сервер писал в обе
+           колонки одно значение, то есть выключить шум «аккаунт поймал
+           FloodWait», оставив сообщения о спам-блоке, было неоткуда. -->
+      <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;padding:8px 0;border-bottom:1px solid var(--sep)">
+        <span style="font-size:14px">⏳ Паузы FloodWait у аккаунтов</span>
+        <input type="checkbox" id="set-notif-flood" style="width:18px;height:18px;accent-color:var(--accent)" checked>
+      </label>
       <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;padding:8px 0;border-bottom:1px solid var(--sep)">
         <span style="font-size:14px">👤 Новые подписчики ботов</span>
         <input type="checkbox" id="set-notif-newuser" style="width:18px;height:18px;accent-color:var(--accent)" checked>
+      </label>
+      <!-- Деплой: тип уведомления был в NOTIFY_PREFS с самого начала, а
+           колонки под него не существовало (заведена schema_v395), поэтому
+           он означал «включено всегда» и выключить его было нельзя нигде. -->
+      <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;padding:8px 0;border-bottom:1px solid var(--sep)">
+        <span style="font-size:14px">🚀 Выпуски и перезапуски сервиса</span>
+        <input type="checkbox" id="set-notif-deploy" style="width:18px;height:18px;accent-color:var(--accent)" checked>
       </label>
       <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;padding:8px 0;border-bottom:1px solid var(--sep)">
         <span style="font-size:14px">📈 Изменение позиций в поиске</span>
@@ -37519,6 +37533,8 @@ async function openSettings() {
   setChk('set-notif-error', s.notif_error, true);
   setChk('set-notif-newuser', s.notif_new_user, true);
   setChk('set-notif-position', s.notif_position, true);
+  setChk('set-notif-flood', s.notif_flood, true);
+  setChk('set-notif-deploy', s.notif_deploy, true);
   const ppEl = document.getElementById('set-proxy-policy');
   if (ppEl) ppEl.value = s.proxy_policy || 'allow_direct';
   txt('set-save-msg','');
@@ -37540,6 +37556,8 @@ async function openSettings() {
       setChk('set-notif-error', backend.notif_error, true);
       setChk('set-notif-newuser', backend.notif_new_user, true);
       setChk('set-notif-position', backend.notif_position, true);
+      setChk('set-notif-flood', backend.notif_flood, true);
+      setChk('set-notif-deploy', backend.notif_deploy, true);
       setChk('set-notif-leads', backend.notif_leads, true);
       setChk('set-notif-reports', backend.notif_reports, true);
       setChk('set-notif-advice', backend.notif_advice, true);
@@ -37646,6 +37664,8 @@ async function saveSettings() {
     notif_error: document.getElementById('set-notif-error')?.checked ?? true,
     notif_new_user: document.getElementById('set-notif-newuser')?.checked ?? true,
     notif_position: document.getElementById('set-notif-position')?.checked ?? true,
+    notif_flood: document.getElementById('set-notif-flood')?.checked ?? true,
+    notif_deploy: document.getElementById('set-notif-deploy')?.checked ?? true,
     notif_leads: document.getElementById('set-notif-leads')?.checked ?? true,
     notif_reports: document.getElementById('set-notif-reports')?.checked ?? true,
     notif_advice: document.getElementById('set-notif-advice')?.checked ?? true,
