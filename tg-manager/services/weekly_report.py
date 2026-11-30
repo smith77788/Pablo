@@ -130,7 +130,13 @@ def week_key(now: datetime) -> str:
     return f"{REPORT_ID}:{iso[0]}-W{iso[1]:02d}"
 
 
-def _money(cents: int, currency: str) -> str:
+def money_text(cents: int, currency: str) -> str:
+    """Сумма словами для отчёта: знак валюты знает этот модуль, и только он.
+
+    Публичная, потому что её зовёт дверь мини-аппа
+    (`/api/miniapp/organism/week`): собери подпись суммы экран сам — и на
+    новой валюте бот с мини-аппом написали бы разное.
+    """
     value = f"{int(cents) / 100:,.0f}".replace(",", " ")
     sign = _CUR_SIGN.get((currency or "").upper())
     return f"{sign}{value}" if sign in ("$", "€") else f"{value} {sign or escape(currency or '')}"
@@ -164,7 +170,7 @@ def format_report(digest: dict, sales: list[dict] | None = None,
                 trend = f" ({'+' if pct >= 0 else '−'}{abs(pct)}% {prev_word})"
             lines.append(
                 f"Заказов: <b>{int(row.get('orders') or 0)}</b>, оплачено: "
-                f"<b>{int(row.get('paid') or 0)}</b>, выручка: <b>{_money(rev, cur)}</b>{trend}")
+                f"<b>{int(row.get('paid') or 0)}</b>, выручка: <b>{money_text(rev, cur)}</b>{trend}")
 
     if scenarios:
         tot = {k: sum(int(r.get(k) or 0) for r in scenarios)

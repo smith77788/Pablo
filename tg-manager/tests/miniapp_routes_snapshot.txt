@@ -322,6 +322,7 @@ GET /api/miniapp/operations/export
 GET /api/miniapp/operations/{op_id}/cleanup
 GET /api/miniapp/organism/digest
 GET /api/miniapp/organism/pulse
+GET /api/miniapp/organism/week
 GET /api/miniapp/owner/guard
 GET /api/miniapp/owner/safeword
 GET /api/miniapp/owner/sessions
@@ -727,6 +728,7 @@ HEAD /api/miniapp/operations/export
 HEAD /api/miniapp/operations/{op_id}/cleanup
 HEAD /api/miniapp/organism/digest
 HEAD /api/miniapp/organism/pulse
+HEAD /api/miniapp/organism/week
 HEAD /api/miniapp/owner/guard
 HEAD /api/miniapp/owner/safeword
 HEAD /api/miniapp/owner/sessions
@@ -1182,6 +1184,7 @@ POST /api/miniapp/operations/pause
 POST /api/miniapp/operations/resume
 POST /api/miniapp/operations/retry_failed
 POST /api/miniapp/operations/{op_id}/cleanup
+POST /api/miniapp/organism/daily
 POST /api/miniapp/organism/dismiss
 POST /api/miniapp/organism/pending_open
 POST /api/miniapp/osint_search

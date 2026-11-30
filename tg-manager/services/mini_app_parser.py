@@ -12,7 +12,9 @@
 * `/api/miniapp/mesh/*` — задачи сетки ботов: постановка, список, карточка,
   снятие.
 * `/api/miniapp/topology*` — связи и узлы сети.
-* `/api/miniapp/organism/*` — пульс, сводка и скрытие подсказки.
+* `/api/miniapp/organism/*` — пульс, сводка, недельный отчёт
+  (продажи и сценарии), переключатель утренней сводки и скрытие
+  подсказки.
 
 Вместе с обработчиками уехало замыкание `_mesh_bot_names(uid)` — имена
 ботов владельца одним запросом для списка и для карточки задачи. Его не
@@ -783,8 +785,86 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("topology_nodes")
             return _err(_INTERNAL_ERROR, 500)
 
+    async def organism_week(request: web.Request) -> web.Response:
+        """Недельный отчёт: продажи и сценарии за период + состояние утренней сводки.
+
+        РАЗРЫВ. `services/weekly_report` каждую неделю печатает владельцу в
+        боте три блока: сводку организма, ПРОДАЖИ по валютам (заказы,
+        оплаченные, выручка и выручка за прошлый период) и ПРОГОНЫ СЦЕНАРИЕВ
+        (зашло, дошло до цели, завершено, сломалось). В мини-аппе экран
+        «Пульс-отчёт» показывал только первый блок: двух других там не было
+        нигде, а переключатель «присылать каждый день» жил кнопкой под
+        сообщением бота — то есть был доступен только тому, кто нашёл то
+        самое сообщение в переписке.
+
+        `days` — тот же период, что у отчёта: неделя по умолчанию, 1 — день.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        days = validate_integer(request.query.get("days"), 1, 90, 7)
+        from services import weekly_report as _wr
+        # Три чтения независимы и каждое глушит свой сбой само (движок
+        # fail-soft): отчёт не должен исчезать целиком из-за одного блока.
+        sales = await _wr.sales_week(pool, uid, days)
+        scenarios = await _wr.scenarios_week(pool, uid, days)
+        try:
+            daily_on = await _wr.daily_enabled(pool, uid)
+        except Exception:
+            log.debug("organism_week: состояние утренней сводки uid=%s", uid,
+                      exc_info=True)
+            daily_on = False
+        return _json_resp({
+            "days": days,
+            # Суммы отдаём в копейках И подписанными: знак валюты знает
+            # движок (`_CUR_SIGN`), и собери подпись экран — на новой валюте
+            # бот и мини-апп написали бы разное.
+            "sales": [{
+                "currency": r.get("currency") or "",
+                "orders": int(r.get("orders") or 0),
+                "paid": int(r.get("paid") or 0),
+                "revenue": int(r.get("revenue") or 0),
+                "revenue_prev": int(r.get("revenue_prev") or 0),
+                "revenue_text": _wr.money_text(int(r.get("revenue") or 0),
+                                           r.get("currency") or ""),
+                "revenue_prev_text": _wr.money_text(int(r.get("revenue_prev") or 0),
+                                                r.get("currency") or ""),
+            } for r in sales],
+            "scenarios": [{
+                "id": r.get("id"),
+                "name": r.get("name") or "",
+                "started": int(r.get("started") or 0),
+                "goals": int(r.get("goals") or 0),
+                "completed": int(r.get("completed") or 0),
+                "failed": int(r.get("failed") or 0),
+            } for r in scenarios],
+            "daily_enabled": bool(daily_on),
+        })
+
+    async def organism_daily_toggle(request: web.Request) -> web.Response:
+        """Включить или выключить утреннюю сводку за день. body: {on: bool}."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict) or "on" not in body:
+            return _err("Не указано, включить или выключить", 400)
+        on = bool(body.get("on"))
+        try:
+            from services import weekly_report as _wr
+            await _wr.set_daily(pool, uid, on)
+        except Exception:
+            log.exception("organism_daily_toggle uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, "daily_enabled": on})
+
     app.router.add_get("/api/miniapp/organism/pulse", organism_pulse)
     app.router.add_get("/api/miniapp/organism/digest", organism_digest)
+    app.router.add_get("/api/miniapp/organism/week", organism_week)
+    app.router.add_post("/api/miniapp/organism/daily", organism_daily_toggle)
     app.router.add_post("/api/miniapp/organism/dismiss", organism_dismiss)
     app.router.add_post("/api/miniapp/organism/pending_open", organism_pending_open)
     app.router.add_get("/api/miniapp/parser/runs", parser_runs)

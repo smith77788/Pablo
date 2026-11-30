@@ -3308,6 +3308,11 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <!-- Обёртку заполняет JS карточками с инлайновым стилем и без своих
          полей: без этого отступа они шли от края до края экрана. -->
     <div id="digestBody" style="padding:0 16px"><div class="spin-wrap"><div class="spin"></div></div></div>
+    <!-- Продажи и прогоны сценариев за период + переключатель утренней
+         сводки. Всё это печатал только недельный отчёт в боте: на экране
+         «Пульс-отчёт» этих блоков не было нигде, а «присылать каждый день»
+         жило кнопкой под сообщением в переписке. -->
+    <div id="digestWeek" style="padding:0 16px 8px"></div>
   </div>
 </div>
 
@@ -12211,6 +12216,7 @@ async function openDigest() {
   push('s-digest');
   const el = document.getElementById('digestBody');
   el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  loadDigestWeek();
   try {
     const d = await api('/api/miniapp/organism/digest');
     let h = `<div style="background:var(--bg2);border-radius:14px;padding:14px 16px;margin-bottom:12px">
@@ -12257,6 +12263,78 @@ async function openDigest() {
     }
     el.innerHTML = h;
   } catch(e) { el.innerHTML = errHtml(errRu(e),'openDigest()'); }
+}
+
+// Недельный отчёт: продажи по валютам и прогоны сценариев за период плюс
+// переключатель утренней сводки. `services/weekly_report` печатал это в боте
+// раз в неделю; в мини-аппе блоков не было, а переключатель жил кнопкой под
+// сообщением бота — то есть был доступен только тому, кто нашёл то самое
+// сообщение в переписке.
+let DW_DAYS = 7;
+async function loadDigestWeek(days) {
+  if (days) DW_DAYS = days;
+  const el = document.getElementById('digestWeek');
+  if (!el) return;
+  let d;
+  try {
+    d = await api('/api/miniapp/organism/week?days=' + DW_DAYS);
+  } catch (e) {
+    el.innerHTML = errHtml(errRu(e, 'Отчёт за период не собрался'), 'loadDigestWeek()');
+    return;
+  }
+  const per = DW_DAYS === 1 ? 'за день' : 'за ' + DW_DAYS + ' ' + plural(DW_DAYS, 'день', 'дня', 'дней');
+  let h = '<div style="display:flex;gap:8px;margin:10px 0 8px">'
+    + [[1, 'День'], [7, 'Неделя'], [30, 'Месяц']].map(([n, lbl]) =>
+        '<button class="btn ' + (DW_DAYS === n ? 'btn-p' : 'btn-s')
+        + '" style="flex:1;font-size:12px;padding:8px 6px" onclick="loadDigestWeek(' + n + ')">'
+        + lbl + '</button>').join('')
+    + '</div>';
+  const sales = listOf(d, 'sales');
+  h += '<div class="sec" style="margin-top:2px">Продажи ' + esc(per) + '</div>';
+  if (!sales.length) {
+    h += '<div style="font-size:12px;color:var(--hint);padding:0 0 8px">Заказов за период не было.</div>';
+  } else {
+    h += '<div class="lst">' + sales.map(r =>
+      '<div class="row"><div class="row-body">'
+      + '<div class="row-name">' + esc(r.revenue_text || '') + '</div>'
+      + '<div class="row-val">' + num(r.paid) + ' из ' + num(r.orders) + ' '
+      + plural(r.orders, 'заказа', 'заказов', 'заказов') + ' оплачено'
+      + (r.revenue_prev ? ' · прошлый период ' + esc(r.revenue_prev_text || '') : '')
+      + '</div></div></div>').join('') + '</div>';
+  }
+  const scen = listOf(d, 'scenarios');
+  h += '<div class="sec" style="margin-top:8px">Сценарии ' + esc(per) + '</div>';
+  if (!scen.length) {
+    h += '<div style="font-size:12px;color:var(--hint);padding:0 0 8px">За период в сценарии никто не заходил.</div>';
+  } else {
+    h += '<div class="lst">' + scen.map(r =>
+      '<div class="row"><div class="row-body">'
+      + '<div class="row-name">' + esc(r.name || ('Сценарий ' + r.id)) + '</div>'
+      + '<div class="row-val">зашло ' + num(r.started) + ' · до цели ' + num(r.goals)
+      + ' · завершено ' + num(r.completed)
+      + (r.failed ? ' · <span style="color:var(--red)">сломалось ' + num(r.failed) + '</span>' : '')
+      + '</div></div></div>').join('') + '</div>';
+  }
+  const on = d.daily_enabled === true;
+  h += '<div class="card" style="padding:11px 13px;margin:10px 0 0">'
+    + '<div style="font-weight:600;font-size:13px">📅 Утренняя сводка за день</div>'
+    + '<div style="font-size:12px;color:var(--hint);margin:4px 0 8px">'
+    + (on ? 'Приходит каждое утро в Telegram.'
+          : 'Сейчас приходит только недельный отчёт по понедельникам.') + '</div>'
+    + '<button class="btn ' + (on ? 'btn-o' : 'btn-p')
+    + '" style="width:100%;font-size:13px" onclick="toggleDigestDaily(' + (on ? 'false' : 'true') + ')">'
+    + (on ? 'Не присылать каждый день' : 'Присылать каждый день') + '</button></div>';
+  el.innerHTML = h;
+}
+async function toggleDigestDaily(on) {
+  try {
+    await api('/api/miniapp/organism/daily', {method: 'POST', body: JSON.stringify({on: !!on})});
+    toast(on ? 'Утренняя сводка включена' : 'Утренняя сводка выключена');
+  } catch (e) {
+    toast(errRu(e, 'Не удалось переключить сводку'));
+    return;
+  }
+  loadDigestWeek();
 }
 
 // Быстрый запуск разогрева по ссылке на чат — из карточки чата, каталога ниши
