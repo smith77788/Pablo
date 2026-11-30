@@ -934,3 +934,72 @@ function invPrelaunchConfirmLine() {
   if (!d.go && d.go_reason) s += '\n' + d.go_reason;
   return s;
 }
+
+// ── Реестр «не приглашать» ────────────────────────────────────────────────
+// Глобальный реестр `services/contact_opt_out`: цели исключаются из ВСЕХ
+// будущих кампаний, а не только из текущей группы (`invite_target_log`
+// дедупит инвайты лишь внутри одной группы). Управлять им можно было только
+// из бота: в мини-аппе отказ ставился поштучно из карточки контакта, а
+// увидеть весь реестр или снять отказ было нельзя.
+let INV_OPTOUT = [], INV_OPTOUT_TOTAL = 0;
+
+async function loadInviteOptout(more) {
+  const box = document.getElementById('invOptoutList');
+  if (!box) return;
+  if (!more) { INV_OPTOUT = []; INV_OPTOUT_TOTAL = 0; }
+  if (!more) box.innerHTML = '<div style="font-size:12px;color:var(--hint)">Читаю реестр…</div>';
+  try {
+    const d = await api('/api/miniapp/invite/optout?limit=50&offset=' + INV_OPTOUT.length);
+    INV_OPTOUT = INV_OPTOUT.concat(listOf(d, 'items'));
+    INV_OPTOUT_TOTAL = totalOf(d, INV_OPTOUT);
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e, 'Реестр не прочитался'), 'loadInviteOptout()');
+    return;
+  }
+  txt('invOptoutCnt', INV_OPTOUT_TOTAL ? num(INV_OPTOUT_TOTAL) + ' '
+      + plural(INV_OPTOUT_TOTAL, 'цель', 'цели', 'целей') : 'пуст');
+  if (!INV_OPTOUT.length) {
+    box.innerHTML = '<div style="font-size:12px;color:var(--hint)">Реестр пуст — никого не исключаем.</div>';
+    return;
+  }
+  box.innerHTML = '<div class="lst">' + INV_OPTOUT.map(r =>
+    '<div class="row"><div class="row-body">'
+    + '<div class="row-name">' + esc(r.target) + '</div>'
+    + (r.reason ? '<div class="row-val">' + esc(r.reason) + '</div>' : '')
+    + '<div class="row-val" style="color:var(--hint)">добавлено ' + ago(r.created_at) + '</div>'
+    + '</div><button class="btn btn-s" style="flex:0 0 auto;font-size:12px;padding:6px 10px" '
+    + 'onclick="removeInviteOptout(\'' + escJs(r.target) + '\')">✖️ Убрать</button></div>').join('')
+    + '</div>' + moreBtn(INV_OPTOUT.length, INV_OPTOUT_TOTAL, 'loadInviteOptout(true)');
+}
+
+async function addInviteOptout() {
+  const ta = document.getElementById('invOptoutInput');
+  const rs = document.getElementById('invOptoutReason');
+  const targets = (ta && ta.value || '').trim();
+  if (!targets) { toast('❗ Укажите, кого добавить'); return; }
+  let d;
+  try {
+    d = await api('/api/miniapp/invite/optout/add', {method: 'POST',
+      body: JSON.stringify({targets, reason: (rs && rs.value || '').trim() || null})});
+  } catch (e) { toast(errRu(e, 'Не удалось добавить')); return; }
+  // Нераспознанные строки называем: «@ник с точкой» или телефон с опечаткой в
+  // реестр не попадут, и узнать об этом надо сейчас, а не из новой кампании.
+  if (d.bad_count) {
+    toast('⚠️ Добавлено ' + num(d.added_count) + ', не распознано: ' + (d.bad || []).join(', '));
+  } else {
+    toast('🚫 Добавлено в реестр: ' + num(d.added_count));
+  }
+  if (ta) ta.value = '';
+  if (rs) rs.value = '';
+  loadInviteOptout();
+}
+
+async function removeInviteOptout(target) {
+  if (!(await askConfirm('Убрать «' + target + '» из реестра «не приглашать»?\nПосле этого цель снова попадёт в будущие кампании.'))) return;
+  try {
+    await api('/api/miniapp/invite/optout/remove', {method: 'POST',
+      body: JSON.stringify({target})});
+  } catch (e) { toast(errRu(e, 'Не удалось убрать')); return; }
+  toast('✅ Убрано из реестра');
+  loadInviteOptout();
+}

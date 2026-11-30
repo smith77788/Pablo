@@ -20,8 +20,11 @@ mass_inviter_engine.parse_user_refs/parse_phones: '@username' (без учёта
 """
 from __future__ import annotations
 
+import logging
 import re
 from typing import Optional
+
+log = logging.getLogger(__name__)
 
 _DDL = (
     "CREATE TABLE IF NOT EXISTS contact_opt_out("
@@ -130,9 +133,7 @@ async def load_opted_out(pool, owner_id: int, *, strict: bool = False) -> set[st
     В обоих случаях сбой не беззвучный: log.error и счётчик (подробности
     ниже, у обработчика)."""
     import asyncio
-    import logging
 
-    log = logging.getLogger(__name__)
     for _attempt in (1, 2):
         try:
             await pool.execute(_DDL)
@@ -198,11 +199,26 @@ def filter_targets(targets: list, opted_out: set[str]) -> tuple[list, int]:
     return remaining, len(targets) - len(remaining)
 
 
-async def list_for_owner(pool, owner_id: int, limit: int = 200) -> list[dict]:
+async def list_for_owner(pool, owner_id: int, limit: int = 200,
+                         offset: int = 0) -> list[dict]:
+    """Страница реестра. Порядок добивается уникальным `target`: по одной
+    только `created_at` две записи, добавленные одним запросом, могли бы
+    оказаться на двух страницах разом или не попасть ни на одну."""
     await pool.execute(_DDL)
     rows = await pool.fetch(
         """SELECT target, reason, source, created_at FROM contact_opt_out
-           WHERE owner_id=$1 ORDER BY created_at DESC LIMIT $2""",
-        owner_id, limit,
+           WHERE owner_id=$1 ORDER BY created_at DESC, target LIMIT $2 OFFSET $3""",
+        owner_id, limit, max(0, int(offset or 0)),
     )
     return [dict(r) for r in (rows or [])]
+
+
+async def count_for_owner(pool, owner_id: int) -> int:
+    """Сколько целей в реестре всего — для подписи «показаны N из M»."""
+    await pool.execute(_DDL)
+    try:
+        return int(await pool.fetchval(
+            "SELECT COUNT(*) FROM contact_opt_out WHERE owner_id=$1", owner_id) or 0)
+    except Exception:
+        log.debug("contact_opt_out: счёт реестра owner=%s", owner_id, exc_info=True)
+        return 0

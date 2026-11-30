@@ -7427,6 +7427,22 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <div id="invPrelaunch" style="margin:0 0 8px"></div>
       <button class="btn btn-p" data-main id="massInviteBtn" onclick="submitMassInvite()" style="width:100%">🚀 Запустить инвайт</button>
     </div>
+    <!-- Реестр «не приглашать»: глобальный, по всем кампаниям. Управлять им
+         можно было только из бота — в мини-аппе отказ ставился поштучно из
+         карточки контакта, а увидеть весь реестр или снять отказ было нельзя. -->
+    <details class="acc-actions" style="margin:10px 0 4px;background:var(--bg2);border-radius:12px">
+      <summary style="cursor:pointer;font-size:14px;font-weight:500;padding:13px 14px;display:flex;align-items:center;gap:8px" onclick="setTimeout(loadInviteOptout,0)">
+        <span style="flex:1">🚫 Реестр «не приглашать»</span>
+        <span style="font-size:12px;color:var(--hint);font-weight:400" id="invOptoutCnt"></span>
+      </summary>
+      <div style="padding:0 14px 14px">
+        <div style="font-size:12px;color:var(--hint);line-height:1.5;margin-bottom:8px">Эти цели исключаются из ВСЕХ будущих инвайт-кампаний, а не только из текущей группы — пока вы не уберёте их сами.</div>
+        <textarea id="invOptoutInput" class="inp" rows="3" placeholder="@username, ID или +79991234567 — по одному на строку"></textarea>
+        <input id="invOptoutReason" class="inp" style="margin-top:6px" placeholder="Причина (необязательно)">
+        <button class="btn btn-s" style="width:100%;margin-top:7px" onclick="addInviteOptout()">➕ Добавить в реестр</button>
+        <div id="invOptoutList" style="margin-top:8px"></div>
+      </div>
+    </details>
     <div class="sec" style="margin-top:8px">История операций</div>
     <div class="lst" id="massInviteHistory"></div>
   </div>
