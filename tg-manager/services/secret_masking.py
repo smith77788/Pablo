@@ -219,6 +219,7 @@ def scrub_payload(data, _depth: int = 0):
 _SECRET_QUERY_KEYS = frozenset({
     "token", "ticket", "initdata", "init_data", "tgwebappdata", "key",
     "api_key", "apikey", "secret", "password", "hash", "sig", "signature",
+    "code", "state", "access_token", "client_secret", "hub.verify_token",
 })
 
 
@@ -234,6 +235,8 @@ def redact_path(path: str) -> str:
 
 def redact_query(path_qs: str) -> str:
     """`/a?token=x&page=2` → `/a?token=***&page=2`; секрет в пути — тоже «***»."""
+    from urllib.parse import unquote_plus
+
     path_qs = redact_path(path_qs)
     if "?" not in path_qs:
         return path_qs
@@ -241,7 +244,7 @@ def redact_query(path_qs: str) -> str:
     parts = []
     for item in qs.split("&"):
         k, eq, _v = item.partition("=")
-        if eq and k.lower() in _SECRET_QUERY_KEYS:
+        if eq and unquote_plus(k).lower() in _SECRET_QUERY_KEYS:
             parts.append(f"{k}={_MASK}")
         else:
             parts.append(item)

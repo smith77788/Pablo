@@ -5969,6 +5969,13 @@ async def _dispatch_gift_transfer(pool, bot, op_id, owner_id, params) -> dict:
     return await _exec_gift_transfer(pool, op_id, params)
 
 
+async def _dispatch_instagram_campaign(pool, bot, op_id, owner_id, params) -> dict:
+    """Direct использует свой журнал отправок, не Telegram-сессии флота."""
+    from services.instagram_campaign import execute_campaign
+
+    return await execute_campaign(pool, bot, op_id, owner_id, params)
+
+
 async def _dispatch_contacts_sync(pool, bot, op_id, owner_id, params) -> dict:
     """Синхронизация контактов не шлёт сообщений — bot ей не нужен."""
     return await _exec_contacts_sync(pool, op_id, owner_id, params)
@@ -6080,6 +6087,7 @@ def _build_dispatch() -> dict:
         "bulk_set_profile": _exec_bulk_set_profile,
         "profile_setter": _exec_bulk_set_profile,
         # ── Рассылки и охват ──────────────────────────────────────────────────
+        "instagram_campaign": _dispatch_instagram_campaign,
         "dm_campaign": _exec_dm_campaign,
         "network_broadcast": _exec_network_broadcast,
         "bulk_dm_adhoc": _exec_bulk_dm_adhoc,

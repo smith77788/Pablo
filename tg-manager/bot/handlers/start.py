@@ -689,6 +689,7 @@ async def cmd_stats(message: Message, pool: asyncpg.Pool) -> None:
 # ── /find — поиск функции по ключевому слову ─────────────────────────────────
 
 _NAV_MAP: list[tuple[list[str], str, str]] = [
+    (["instagram", "инстаграм", "инста"], "📸 Инстаграм · Общение и CRM", BmCb(action="instagram").pack()),
     # keywords, button_text, callback_data (packed via .pack() — точная арность!)
     (["пост", "опубликовать", "publish", "quick post"], "✍️ Быстрый пост", QuickPostCb(action="start").pack()),
     (["рассылка", "broadcast", "сообщение всем"], "📢 Рассылки & Связь", BmCb(action="comms").pack()),

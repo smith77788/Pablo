@@ -2,6 +2,15 @@
 
 Telegram-native infrastructure and mass-action operating system. Maximum Telegram capabilities. Minimum manual work.
 
+## Instagram: общение и CRM
+
+В мини-приложении: «Сообщения» → «Instagram». Профессиональные аккаунты
+получают Direct через Meta API; личные — CRM и переход в Instagram для ручного
+общения. Доступны этапы, теги, заметки и рассылка по доступным диалогам через
+общую очередь. Первый запуск ограничен тремя получателями.
+Настройка приложения Meta, границы возможностей и проверки —
+[в инструкции Instagram](docs/INSTAGRAM.md).
+
 ## Core Features
 
 ### Mass Operations

@@ -288,6 +288,7 @@ def _section_buttons(key: str, plan: str = "free") -> list[tuple[str, object]]:
         ]
     if key == "messages":
         return [
+            ("📸 Инстаграм · Общение и CRM", BmCb(action="instagram")),
             ("📢 Рассылка через бота", BotCb(action="list", page=0)),
             ("🌐 Рассылка по сети ботов", NetBcCb(action="choose_target")),
             ("📨 Личные сообщения", DmCb(action="menu")),
@@ -385,6 +386,7 @@ def _operations_kb(plan: str = "free"):
 
 def _comms_kb():
     kb = InlineKeyboardBuilder()
+    kb.button(text="📸 Инстаграм · Общение и CRM", callback_data=BmCb(action="instagram"))
     kb.button(text="📢 Рассылка через бота", callback_data=BotCb(action="list", page=0))
     kb.button(text="🌐 Рассылка по сети", callback_data=NetBcCb(action="choose_target"))
     kb.button(text="📨 Личные сообщения (DM)", callback_data=DmCb(action="menu"))
@@ -394,7 +396,7 @@ def _comms_kb():
     kb.button(text="🔗 Воронки (цепочки)", callback_data=BmCb(action="pick_bot_for", sub="fn"))
     kb.button(text="🎲 Spintax (рандомизация)", callback_data=SpinCb(action="menu"))
     kb.button(text="◀️ Назад", callback_data=BmCb(action="main"))
-    kb.adjust(2, 2, 2, 2, 1)
+    kb.adjust(1, 2, 2, 2, 2, 1)
     return kb.as_markup()
 
 
@@ -738,6 +740,26 @@ async def cb_summary(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
     kb.button(text="🏠 Главное меню", callback_data=BmCb(action="main"))
     rows.append(2)
     kb.adjust(*rows)
+    await _edit(callback, text, kb.as_markup())
+
+
+@router.callback_query(BmCb.filter(F.action == "instagram"))
+async def cb_instagram(callback: CallbackQuery) -> None:
+    """Видимая дверь в Instagram из обычного меню бота."""
+    await safe_answer(callback)
+    text = (
+        "📸 <b>Инстаграм в Infragram</b>\n\n"
+        "• Личный аккаунт — контакты, этапы, теги, заметки и ручное общение в Instagram.\n"
+        "• Профессиональный аккаунт — подключение через Meta, Direct и ответы в доступном окне переписки.\n"
+        "• CRM — фильтры, сегменты, шаблоны и история работы с аудиторией.\n\n"
+        "Откройте модуль кнопкой ниже. Для работы Direct нужны настроенные доступы Meta."
+    )
+    kb = InlineKeyboardBuilder()
+    if not _app_button(kb, "📸 Открыть Инстаграм", "instagram"):
+        text += "\n\nАдрес приложения пока не настроен. Обратитесь к администратору."
+    kb.button(text="🌐 Войти через браузер", callback_data=BmCb(action="browser_login"))
+    kb.button(text="← Сообщения", callback_data=BmCb(action="section", sub="messages"))
+    kb.adjust(1)
     await _edit(callback, text, kb.as_markup())
 
 

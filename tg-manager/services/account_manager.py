@@ -9318,7 +9318,9 @@ async def report_peer_deep_v2(  # noqa: C901
         # этап 3 (вступление) не вступал повторно.
         from services.report_target import resolve_report_target
         try:
-            entity, _joined = await resolve_report_target(client, peer, timeout=_OP_TIMEOUT)
+            # Здесь нужен Channel/User/Chat: InputPeer не проходит isinstance ниже.
+            entity, _joined = await resolve_report_target(
+                client, peer, timeout=_OP_TIMEOUT, full_entity=True)
             if _joined:
                 R["joined"] = True
                 await asyncio.sleep(random.uniform(1.5, 3.0))

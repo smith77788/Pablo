@@ -460,6 +460,13 @@ OP_REGISTRY: dict[str, dict] = {
         "max_retries": 2,
         "icon": "🎁",
     },
+    "instagram_campaign": {
+        "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
+        "description": "Рассылка в диалоги Instagram",
+        "min_plan": "starter",
+        "max_retries": 0,
+        "icon": "📷",
+    },
     "dm_campaign": {
         "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
         "description": "DM-кампания",

@@ -104,18 +104,28 @@ def test_the_feed_is_split_by_calendar_days():
     полдень при любом времени запуска.
     """
     out = _run(_fn(NF, "nfDayLabel") + r"""
+// Фиксируем начало суток: 26 часов назад здесь уже позавчера.
+process.env.TZ = 'UTC';
+const NativeDate = Date;
+const fixedNow = new NativeDate('2026-11-30T00:30:00Z').getTime();
+global.Date = class extends NativeDate {
+  constructor(...args) { super(...(args.length ? args : [fixedNow])); }
+  static now() { return fixedNow; }
+};
 const now = new Date();
 const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
 const yesterdayNoon = new Date(midnight - 12 * 3600e3).toISOString();
 console.log(JSON.stringify({
   today: nfDayLabel(now.toISOString()),
   yesterday: nfDayLabel(yesterdayNoon),
+  beforeYesterday: nfDayLabel(new Date(now.getTime() - 26 * 3600e3).toISOString()),
   old: nfDayLabel('2026-11-12T10:00:00Z'),
   junk: nfDayLabel('мусор'),
   none: nfDayLabel(null),
 }));
 """)
     assert out["today"] == "Сегодня" and out["yesterday"] == "Вчера"
+    assert out["beforeYesterday"] == "28 ноября"
     assert "ноября" in out["old"]
     assert out["junk"] == "" and out["none"] == ""
     assert "nfDayLabel(it.created_at)" in NF, "лента не разделена по дням"

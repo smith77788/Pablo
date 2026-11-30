@@ -123,10 +123,13 @@ async def resolve_invite_entity(
 
 
 async def resolve_report_target(
-    client: Any, target_ref: str, *, timeout: float = _RESOLVE_TIMEOUT
+    client: Any, target_ref: str, *, timeout: float = _RESOLVE_TIMEOUT,
+    full_entity: bool = False
 ) -> tuple[Any, bool]:
     """Разрешить ЛЮБУЮ цель жалобы в сущность/InputPeer. Единая дверь.
 
+    full_entity=True сохраняет полную сущность для потребителя, проверяющего
+    её тип (Channel/User/Chat); остальные клиенты по-прежнему получают InputPeer.
     Возвращает (entity, joined). Для публичной цели joined=False (членство для
     резолва не требуется). Для приватной инвайт-ссылки — через
     resolve_invite_entity. FloodWait пробрасывается наверх.
@@ -134,6 +137,9 @@ async def resolve_report_target(
     ref_kind, ref_value = normalize_telegram_join_ref(target_ref)
     if ref_kind == "invite" and ref_value:
         return await resolve_invite_entity(client, ref_value, timeout=timeout)
+
+    if full_entity:
+        return await asyncio.wait_for(client.get_entity(target_ref), timeout=timeout), False
 
     # Публичная цель: get_input_entity отвечает из кэша без сетевого запроса,
     # когда аккаунт цель уже видел; на промахе — полное get_entity (резолвит

@@ -88,3 +88,15 @@ def test_inbound_webhook_token_in_path_is_masked():
         assert lines and secret not in lines[0], lines
         assert prefix in lines[0] and "src=site" in lines[0]
     assert redact_query("/webhook/deploy") == "/webhook/deploy"
+
+
+def test_oauth_credentials_and_encoded_parameter_names_are_redacted():
+    query = ("/oauth/instagram/callback?code=private-code&state=private-state"
+             "&access_token=private-access&client_secret=private-client"
+             "&%63ode=encoded-secret&hub.verify_token=verification-secret&source=instagram")
+    out = redact_query(query)
+    for value in ("private-code", "private-state", "private-access", "private-client",
+                  "encoded-secret", "verification-secret"):
+        assert value not in out
+    assert "source=instagram" in out
+    assert "code=***" in out and "%63ode=***" in out
