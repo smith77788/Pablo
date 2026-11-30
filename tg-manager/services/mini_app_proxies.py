@@ -42,6 +42,7 @@ def setup_routes(app: web.Application, pool) -> None:
         _check_all_proxies_core, _collect_valid_proxies, _csv_resp, _err,
         _get_uid, _json_resp, _owner_ru, _proxy_display_host,
         _reject_proxy_reason,
+        _list_limit, _list_offset, _page_meta,
         _safe_count, _safe_fetch, _safe_fetchrow, _safe_fetchval, log,
         parse_proxy_type,
     )
@@ -394,6 +395,73 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("proxy_export uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
 
+    async def proxy_history(request: web.Request) -> web.Response:
+        """История проверок ОДНОГО прокси: когда падал и насколько медленный.
+
+        РАЗРЫВ, который это закрывает. Проверки прокси копятся с самого начала
+        (`proxy_quality_log`, запись из бота и из фоновых проверок, хранится
+        30 дней), и читали их только внутренние советчики — владельцу не было
+        НИ ОДНОЙ двери. На экране прокси видно лишь нынешнее «жив/мёртв», и
+        прокси, который отваливается через день на час, выглядел живым ровно
+        так же, как надёжный. Решение «этот прокси пора менять» принять было
+        нечем.
+
+        Скоуп владельца: в `proxy_quality_log` нет `owner_id`, поэтому он
+        берётся присоединением к `user_proxies` ВНУТРИ запроса, а не проверкой
+        в обработчике. Отдельная проверка существования прокси ниже нужна
+        ровно для того, чтобы отличить «чужой прокси» (404) от «своего, но
+        ещё ни разу не проверенного» (пустая история).
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            proxy_id = int(request.match_info["proxy_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор прокси", 400)
+        own = await _safe_fetchrow(pool,
+            "SELECT id FROM user_proxies WHERE id=$1 AND owner_id=$2", proxy_id, uid)
+        if not own:
+            return _err("Прокси не найден", 404)
+        limit = _list_limit(request, 60, 500)
+        offset = _list_offset(request)
+        rows = await _safe_fetch(pool,
+            """SELECT q.checked_at, q.success, q.latency_ms, q.error_msg
+                 FROM proxy_quality_log q
+                 JOIN user_proxies up ON up.id = q.proxy_id AND up.owner_id = $2
+                WHERE q.proxy_id = $1
+                ORDER BY q.checked_at DESC, q.id DESC
+                LIMIT $3 OFFSET $4""", proxy_id, uid, limit, offset)
+        # Свод считает ВСЯ таблица, а не показанная страница: «падал 14 раз из
+        # 300» по шестидесяти строкам было бы неправдой.
+        stat = await _safe_fetchrow(pool,
+            """SELECT COUNT(*) AS checks,
+                      COUNT(*) FILTER (WHERE NOT q.success) AS fails,
+                      MAX(q.checked_at) AS last_at,
+                      PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY q.latency_ms)
+                        FILTER (WHERE q.success AND q.latency_ms IS NOT NULL)
+                        AS median_ms
+                 FROM proxy_quality_log q
+                 JOIN user_proxies up ON up.id = q.proxy_id AND up.owner_id = $2
+                WHERE q.proxy_id = $1""", proxy_id, uid)
+        checks = int(stat["checks"]) if stat and stat["checks"] is not None else None
+        items = [{
+            "checked_at": r["checked_at"].isoformat() if r["checked_at"] else None,
+            "success": bool(r["success"]),
+            "latency_ms": r["latency_ms"],
+            # Текст ошибки сети владельцу читать нечем: переводим общей дверью.
+            "error": _owner_ru(r["error_msg"] or "") if not r["success"] else None,
+        } for r in (rows or [])]
+        return _json_resp({
+            "items": items,
+            "total": checks,
+            "fails": int(stat["fails"]) if stat and stat["fails"] is not None else None,
+            "median_ms": int(stat["median_ms"]) if stat and stat["median_ms"] is not None else None,
+            "last_at": (stat["last_at"].isoformat()
+                        if stat and stat["last_at"] else None),
+            "page": _page_meta(offset, limit, len(items), checks),
+        })
+
     async def check_proxy(request: web.Request) -> web.Response:
         """Проверить живость прокси (probe → api.telegram.org), сохранить is_alive/last_check.
         Возможность test_proxy/check_proxy_health раньше была недоступна в UI."""
@@ -647,6 +715,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/proxy/rotate", rotate_proxies)
     app.router.add_get("/api/miniapp/proxy/export", proxy_export)
     app.router.add_delete("/api/miniapp/proxy/{proxy_id}", delete_proxy)
+    app.router.add_get("/api/miniapp/proxy/{proxy_id}/history", proxy_history)
     app.router.add_post("/api/miniapp/proxy/{proxy_id}/check", check_proxy)
     app.router.add_post("/api/miniapp/proxy/{proxy_id}/backup", proxy_toggle_backup)
     app.router.add_post("/api/miniapp/proxy/failover", proxy_failover)

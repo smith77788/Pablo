@@ -42,7 +42,7 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты звёзд, подарков и продвижения."""
     from services.mini_app_api import (
         _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
-        _safe_fetch, _safe_fetchrow, int_field, log,
+        _page_meta, _safe_count, _safe_fetch, _safe_fetchrow, int_field, log,
     )
     from services.security import validate_string
 
@@ -509,20 +509,46 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(_INTERNAL_ERROR, 500)
 
     async def promo_overview(request: web.Request) -> web.Response:
+        """Продвижение: заказы, склад ботов и SMM-панели.
+
+        Два потолка этого экрана были молчаливыми, и один из них ещё и считал
+        плитку. Заказы и склад отдавались по 50 последних без итога:
+
+          • плитка главного экрана печатала «N активных заказов», где N —
+            активные СРЕДИ ПОКАЗАННЫХ пятидесяти, то есть у владельца с сотней
+            заказов число было занижено молча. Теперь активные считает SQL по
+            всей таблице;
+          • бот со склада за пятидесятым не показывался вовсе — а именно его и
+            ищут, когда бот «созрел». Теперь у обоих списков своё смещение
+            (`offset` у заказов, `bots_offset` у склада) и свой итог.
+
+        SMM-панели потолка не имеют: их единицы, и это справочник.
+        """
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        limit = _list_limit(request, 50, 500)
+        offset = _list_offset(request)
+        # Своё смещение у второго списка: `_list_offset` читает только `offset`,
+        # а здесь на одном экране два независимых списка.
+        try:
+            bots_offset = max(0, min(10_000_000,
+                                     int(request.rel_url.query.get("bots_offset") or 0)))
+        except (TypeError, ValueError):
+            bots_offset = 0
         try:
             orders = await pool.fetch(
                 "SELECT id, keyword, status, target_position, current_subs, target_subs, "
                 "bot_id, smm_panel_id, created_at "
-                "FROM promo_orders WHERE owner_id=$1 ORDER BY created_at DESC LIMIT 50",
-                uid,
+                "FROM promo_orders WHERE owner_id=$1 "
+                "ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
+                uid, limit, offset,
             )
             bots = await pool.fetch(
                 "SELECT id, bot_username, status, current_subs, ready_at, created_at "
-                "FROM bot_warehouse WHERE owner_id=$1 ORDER BY created_at DESC LIMIT 50",
-                uid,
+                "FROM bot_warehouse WHERE owner_id=$1 "
+                "ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
+                uid, limit, bots_offset,
             )
             panels = await pool.fetch(
                 "SELECT id, name, api_url, is_active FROM smm_panels WHERE owner_id=$1 ORDER BY created_at DESC",
@@ -531,7 +557,21 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             log.exception("promo_overview uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
+        orders_total = await _safe_count(
+            pool, "SELECT COUNT(*) FROM promo_orders WHERE owner_id=$1", uid)
+        # Активные считает запрос, а не фильтр по показанной странице.
+        orders_active = await _safe_count(
+            pool, "SELECT COUNT(*) FROM promo_orders WHERE owner_id=$1 "
+                  "AND COALESCE(status,'waiting') NOT IN ('cancelled','transferred')",
+            uid)
+        bots_total = await _safe_count(
+            pool, "SELECT COUNT(*) FROM bot_warehouse WHERE owner_id=$1", uid)
         return _json_resp({
+            "orders_total": orders_total,
+            "orders_active": orders_active,
+            "bots_total": bots_total,
+            "orders_page": _page_meta(offset, limit, len(orders), orders_total),
+            "bots_page": _page_meta(bots_offset, limit, len(bots), bots_total),
             "orders": [
                 {
                     "id": r["id"], "keyword": r["keyword"] or "",

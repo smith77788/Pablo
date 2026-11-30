@@ -17147,17 +17147,25 @@ function openCompetitors() {
 // на нём растущий limit превращался в стену — кнопка «Показать ещё» оставалась
 // (итог честный и больше показанного), а нажатие уже ничего не добавляло.
 // Имена с CMPT_: COMP_* в этом файле занято экраном «Соответствие».
-let CMPT_ROWS = [], CMPT_OFFSET = 0;
+let CMPT_ROWS = [], CMPT_OFFSET = 0, CMPT_SORT = 'new';
+// Сортировку считает СЕРВЕР. Раньше выбор «по размеру / по росту»
+// переупорядочивал загруженную страницу (50 строк): «самый большой» был самым
+// большим среди первых пятидесяти, а не среди всех конкурентов, и при листании
+// порядок смешивался со следующей страницей. Ключ уходит в `?sort=`, и из
+// адреса в SQL попадает только ключ из белого списка (services/list_sort.py).
 async function loadCompetitors(more) {
-  CMPT_OFFSET = more ? CMPT_ROWS.length : 0;
+  const sort = (document.getElementById('compSort')||{}).value || 'new';
+  // Смена порядка — это новый список, а не продолжение прежнего: иначе в
+  // начале остались бы строки, отобранные прошлым порядком.
+  if (!more || sort !== CMPT_SORT) { CMPT_ROWS = []; CMPT_OFFSET = 0; }
+  else { CMPT_OFFSET = CMPT_ROWS.length; }
+  CMPT_SORT = sort;
   try {
-    const d = await api('/api/miniapp/competitors?limit=50&offset='+CMPT_OFFSET);
+    const d = await api('/api/miniapp/competitors?limit=50&offset='+CMPT_OFFSET
+                        + '&sort=' + encodeURIComponent(sort));
     const page = listOf(d,'competitors');
     CMPT_ROWS = CMPT_OFFSET ? CMPT_ROWS.concat(page) : page;
-    const sort = (document.getElementById('compSort')||{}).value || 'new';
-    const _grow = c => (c.last_members!=null && c.prev_members!=null) ? c.last_members - c.prev_members : -Infinity;
-    const items = sort==='new' ? CMPT_ROWS : CMPT_ROWS.slice().sort((a,b) =>
-      sort==='big' ? (b.last_members??-1) - (a.last_members??-1) : _grow(b) - _grow(a));
+    const items = CMPT_ROWS;
     const total = totalOf(d, items);
     // Плитка называет ВСЁ число, а не длину показанной страницы.
     txt('m-comp-cnt', total ? total+' конкурентов' : 'Нет');
@@ -18501,12 +18509,23 @@ async function loadProxies() {
     txt('m-proxy-cnt', totalProxies ? totalProxies+' прокси' : 'Нет прокси');
     _renderProxyKpi(d, totalProxies);
     if (!items.length) { txt('proxyList', empty('🌐','Нет прокси','Добавьте SOCKS5/HTTP прокси',{label:'➕ Добавить прокси',fn:'openProxyModal()'})); return; }
-    const backupCount = items.filter(p=>p.is_backup).length;
+    // Числа на кнопках — ПО ВСЕМУ парку (d.counts считает их запросом), а не
+    // по загруженной странице. Раньше три `items.filter(...)` считали по
+    // странице, и у владельца с парком больше потолка (ручка отдаёт максимум
+    // 1000) кнопка «Переселить с мёртвых» могла вообще не показаться при
+    // живых мёртвых прокси: её видимость стоит на этих же числах. Если
+    // агрегат недоступен (лаг миграции — сервер тогда отдаёт только total),
+    // честно падаем на страницу.
+    const _pc = (d && d.counts) || {};
+    const backupCount = _pc.backup != null ? Number(_pc.backup)
+      : items.filter(p=>p.is_backup).length;
     // Переселение показываем, только когда есть куда и откуда: failover умеет
     // лишь прокси, помеченные резервными, и у пользователя без резерва
     // аккаунты с мёртвого прокси просто стояли.
-    const deadCount = items.filter(p=>p.is_alive===false).length;
-    const liveCount = items.filter(p=>p.is_alive!==false).length;
+    const deadCount = _pc.dead != null ? Number(_pc.dead)
+      : items.filter(p=>p.is_alive===false).length;
+    const liveCount = _pc.alive != null ? Number(_pc.alive)
+      : items.filter(p=>p.is_alive!==false).length;
     const failoverBar = `<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
         <button class="btn btn-p" style="flex:1 1 45%" onclick="runProxyFailover()">🛟 Failover (резерв: ${backupCount})</button>
         ${(deadCount&&liveCount)?`<button class="btn btn-s" style="flex:1 1 45%" onclick="evacuateDeadProxies()">🚚 Переселить с мёртвых (${deadCount})</button>`:''}
@@ -18536,6 +18555,7 @@ async function loadProxies() {
         <div class="li-right">
           <span class="icon-btn sm" role="button" tabindex="0" title="Резервный прокси" aria-label="Пометить прокси резервным" onclick="toggleProxyBackup(${p.id})">${backupIco}</span>
           <span class="icon-btn sm" role="button" tabindex="0" aria-label="Проверить прокси" onclick="checkProxy(${p.id},this)">🔄</span>
+          <span class="icon-btn sm" role="button" tabindex="0" title="История проверок" aria-label="История проверок прокси" onclick="pxHistory(${Number(p.id)}, '${escJs(p.label||host||('Прокси #'+p.id))}')">🕘</span>
           <span class="icon-btn sm danger" role="button" tabindex="0" aria-label="Удалить прокси" onclick="deleteProxy(${p.id},${Number(p.acc_count||0)}, this)">🗑</span>
         </div>
       </div>`;
@@ -31620,12 +31640,31 @@ async function openPromo() {
   showPromoTab('orders');
   loadPromo();
 }
-async function loadPromo() {
+// Два списка одного экрана листаются независимо: у заказов своё смещение,
+// у склада ботов — своё (`bots_offset`). Раньше оба обрывались на пятидесятом
+// молча, и созревший бот за пятидесятым не показывался вовсе.
+// `what` со значением по умолчанию: жест «потянуть и обновить»
+// (`data-reload`) зовёт эту функцию БЕЗ аргументов, и обязательный
+// параметр там означал бы поломку обновления.
+async function loadPromo(what = '') {
+  const prev = PROMO_DATA || {};
+  const oOff = what === 'orders' ? (prev.orders||[]).length : 0;
+  const bOff = what === 'bots' ? (prev.bots||[]).length : 0;
   try {
-    PROMO_DATA = await api('/api/miniapp/promo');
+    const d = await api('/api/miniapp/promo?limit=50&offset='+oOff
+                        + '&bots_offset='+bOff);
+    // Доклейка, а не перекачка: пришла только следующая страница того списка,
+    // который попросили.
+    if (oOff) d.orders = (prev.orders||[]).concat(d.orders||[]);
+    if (bOff) d.bots = (prev.bots||[]).concat(d.bots||[]);
+    PROMO_DATA = d;
     renderPromoTab();
-    const cnt = (PROMO_DATA.orders||[]).filter(o=>!['cancelled','transferred'].includes(o.status)).length;
-    txt('m-promo-val', cnt ? `${cnt} активных заказов` : 'Нет активных заказов');
+    // Активные заказы считает СЕРВЕР по всей таблице: фильтр по показанной
+    // странице занижал число молча.
+    const cnt = d.orders_active != null
+      ? Number(d.orders_active)
+      : (d.orders||[]).filter(o=>!['cancelled','transferred'].includes(o.status)).length;
+    txt('m-promo-val', cnt ? `${num(cnt)} ${plural(cnt,'активный заказ','активных заказа','активных заказов')}` : 'Нет активных заказов');
   } catch(e) {
     txt('promoOrderList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('loadPromo')}));
   }
@@ -31661,7 +31700,7 @@ function renderPromoTab(tab) {
         ${o.status!=='cancelled'&&o.status!=='transferred'?`<button class="btn btn-d" style="padding:5px 10px;min-width:0;font-size:12px" onclick="cancelPromoOrder(${o.id})" aria-label="Остановить">✕</button>`:''}
       </div>
     </div>
-  `).join(''));
+  `).join('') + moreBtn(orders.length, totalOf({total: PROMO_DATA.orders_total}, orders), "loadPromo('orders')"));
   if (!bots.length) txt('promoBotList', empty('📦','Склад пуст','Добавьте бот для продвижения'));
   else txt('promoBotList', bots.map(b=>`
     <div class="row">
@@ -31671,7 +31710,7 @@ function renderPromoTab(tab) {
         <div class="row-val">${esc(BOT_STATUS[b.status]||b.status)}${b.ready_at&&b.status==='aging'?' · готов '+ago(b.ready_at):''}</div>
       </div>
     </div>
-  `).join(''));
+  `).join('') + moreBtn(bots.length, totalOf({total: PROMO_DATA.bots_total}, bots), "loadPromo('bots')"));
   if (!panels.length) txt('promoPanelList', empty('📡','Нет SMM-панелей','Добавьте через Telegram-бота командой /promo'));
   else txt('promoPanelList', panels.map(p=>`
     <div class="row">
@@ -33831,14 +33870,17 @@ function openTgLink(url) {
 
 // Посты виртуального администратора: что реально опубликовано, с переходом к
 // посту в канале. Жалоба владельца: «не видно посты и нельзя перейти к ним».
-async function openVaPosts() {
-  push('s-va-posts');
-  txt('vaPostsCnt','');
-  txt('vaPostsList','<div class="spin-wrap"><div class="spin"></div></div>');
+let VAP_ROWS = [];
+async function openVaPosts(more) {
+  if (!more) { VAP_ROWS = []; push('s-va-posts'); txt('vaPostsCnt',''); }
+  if (!more) txt('vaPostsList','<div class="spin-wrap"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/va/posts');
-    const posts = (d && d.posts) || [];
-    txt('vaPostsCnt', posts.length ? posts.length+' постов' : '');
+    const d = await api('/api/miniapp/va/posts?limit=50&offset='+VAP_ROWS.length);
+    VAP_ROWS = VAP_ROWS.concat(listOf(d,'posts'));
+    const posts = VAP_ROWS;
+    // Счётчик называет ВСЁ число постов, а не длину показанной страницы.
+    const vapTotal = totalOf(d, posts);
+    txt('vaPostsCnt', vapTotal ? num(vapTotal)+' '+plural(vapTotal,'пост','поста','постов') : '');
     if (!posts.length) {
       txt('vaPostsList', empty('📝','Пока нет постов','Виртуальный администратор ещё ничего не публиковал, или публикации были до обновления'));
       return;
@@ -33865,7 +33907,7 @@ async function openVaPosts() {
         </div>
         ${canOpen?'<div class="row-right"><span class="chev">›</span></div>':''}
       </div>`;
-    }).join(''));
+    }).join('') + moreBtn(posts.length, vapTotal, 'openVaPosts(1)'));
   } catch(e) {
     txt('vaPostsList', empty('⚠️','Не удалось загрузить посты', errRu(e,'Повторите позже'), {label:'↺ Повторить',fn:retryCall('openVaPosts')}));
   }
@@ -34476,11 +34518,19 @@ function clonerRepeat(id) {
                  : '↺ Подставлено — проверьте и нажмите «Клонировать»');
   document.getElementById('clonerSrc').scrollIntoView({behavior:'smooth', block:'center'});
 }
-async function loadClonerHistory() {
-  txt('clonerHistory', '<div class="spin-wrap"><div class="spin"></div></div>');
+async function loadClonerHistory(more) {
+  if (!more) {
+    CLONER_HIST = [];
+    txt('clonerHistory', '<div class="spin-wrap"><div class="spin"></div></div>');
+  }
   try {
-    const rows = await api('/api/miniapp/content_cloner/history');
-    CLONER_HIST = Array.isArray(rows) ? rows : [];
+    const d = await api('/api/miniapp/content_cloner/history?limit=20&offset='
+                        + CLONER_HIST.length);
+    // `listOf` читает и конверт, и голый массив: закэшированный экран старого
+    // вида остаётся рабочим.
+    CLONER_HIST = CLONER_HIST.concat(listOf(d,'items'));
+    const rows = CLONER_HIST;
+    const total = totalOf(d, rows);
     if (!rows.length) { txt('clonerHistory', empty('📋','Клонирований ещё не было',
       'Здесь появятся запуски: источник, статус и отчёт по каждому каналу.')); return; }
     txt('clonerHistory', rows.map(r => {
@@ -34499,7 +34549,7 @@ async function loadClonerHistory() {
           <span class="chev">›</span>
         </div>
       `;
-    }).join(''));
+    }).join('') + moreBtn(rows.length, total, 'loadClonerHistory(1)'));
   } catch(e) { txt('clonerHistory', errHtml(errRu(e), 'loadClonerHistory()')); }
 }
 async function submitCloner() {
@@ -39405,6 +39455,10 @@ function renderAudSegChart(segments) {
 <!-- История позиций слова и ручная запись замера:
      screens/ranking_history.js — ranking/history/{id} + ranking/record. -->
 <script src="screens/ranking_history.js"></script>
+<!-- screens/proxy_history.js — proxy/{id}/history: когда прокси падал и
+     насколько медленный. Журнал проверок копился 30 дней, а дверь к нему
+     у владельца отсутствовала. -->
+<script src="screens/proxy_history.js"></script>
 <script src="screens/ux_kit.js"></script>
 <script src="screens/tab_badges.js"></script>
 <script src="screens/find_all.js"></script>

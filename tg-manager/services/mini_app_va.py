@@ -24,7 +24,8 @@ from aiohttp import web
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты виртуального администратора канала."""
     from services.mini_app_api import (
-        _err, _get_uid, _is_admin, _json_resp, _owner_ru, log, va_post_link,
+        _err, _get_uid, _is_admin, _json_resp, _list_limit, _list_offset,
+        _owner_ru, _page_meta, _safe_count, log, va_post_link,
     )
 
     def _va_cid(request: web.Request) -> int | None:
@@ -83,10 +84,18 @@ def setup_routes(app: web.Application, pool) -> None:
         Ссылку строим из managed_channels: публичный канал (есть @username) →
         t.me/<username>/<msg_id>; приватный → t.me/c/<internal>/<msg_id>
         (откроется у участника). Нет msg_id (старый пост до фикса) или канал не
-        сопоставлен — ссылки нет, строка это честно показывает."""
+        сопоставлен — ссылки нет, строка это честно показывает.
+
+        Потолок у списка есть, и он НАЗВАН: раньше ручка отдавала последние 50
+        постов без итога, и экран печатал «50 постов» — у владельца, который
+        публикует ежедневно, это выглядело как вся история, а посты старше
+        пятидесятого были недостижимы. Теперь страница берётся смещением, а
+        `total` считается отдельным запросом."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        limit = _list_limit(request, 50, 500)
+        offset = _list_offset(request)
         try:
             rows = await pool.fetch(
                 """SELECT p.id, p.channel_key, p.msg_id, p.pillar, p.body,
@@ -101,10 +110,12 @@ def setup_routes(app: web.Application, pool) -> None:
                               OR p.channel_key = '@' || mc.username)
                    WHERE p.owner_id = $1
                    ORDER BY p.published_at DESC, p.id DESC
-                   LIMIT 50""", uid)
+                   LIMIT $2 OFFSET $3""", uid, limit, offset)
         except Exception:
             log.warning("va_posts failed uid=%s", uid, exc_info=True)
             return _err("Не удалось загрузить посты", 500)
+        total = await _safe_count(
+            pool, "SELECT COUNT(*) FROM va_channel_posts WHERE owner_id=$1", uid)
 
         posts = []
         for r in rows or []:
@@ -121,7 +132,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 "link": link,
                 "is_private": is_private,
             })
-        return _json_resp({"ok": True, "posts": posts})
+        return _json_resp({"ok": True, "posts": posts, "total": total,
+                           "page": _page_meta(offset, limit, len(posts), total)})
 
     async def va_network_strategy_get(request: web.Request) -> web.Response:
         uid = _get_uid(request)

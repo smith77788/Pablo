@@ -44,10 +44,15 @@ def test_ranking_backend_routes_registered():
     """
     routes = set(registered_routes())
     assert len(routes) > 800, "инвентарь маршрутов пуст — проверка измеряет не то"
-    for method, path in (("GET", "/api/miniapp/ranking/positions"),
-                         ("GET", "/api/miniapp/ranking/stats"),
-                         ("GET", "/api/miniapp/ranking/alerts"),
-                         ("POST", "/api/miniapp/ranking/track"),
+    # 29.11.2026: три GET-среза (/positions, /stats, /alerts) и алиас
+    # POST /track удалены — каждый отдавал подмножество свода, к которому и
+    # ходит экран, и ни один экран не звал их ни разу. Держать их в списке
+    # «должны быть зарегистрированы» значило бы требовать мёртвые дубли.
+    for method, path in (("GET", "/api/miniapp/ranking"),
+                         ("GET", "/api/miniapp/ranking/history/{keyword_id}"),
+                         ("POST", "/api/miniapp/ranking/keywords"),
+                         ("POST", "/api/miniapp/ranking/record"),
+                         ("POST", "/api/miniapp/ranking/check"),
                          ("POST", "/api/miniapp/ranking/untrack")):
         assert f"{method} {path}" in routes, (
             f"маршрут {method} {path} должен быть зарегистрирован")

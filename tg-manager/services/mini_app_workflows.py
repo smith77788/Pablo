@@ -160,6 +160,13 @@ def setup_routes(app: web.Application, pool) -> None:
         if not name:
             return _err("Укажите название сценария", 400)
         desc = validate_string(body.get("description"), max_len=500) or None
+        # Шаги этой ручкой НЕ создаются: их добавляет `POST /workflows/{id}/steps`,
+        # который один и проверяет язык шага. Раньше рядом жил бездверный дубль
+        # `POST /workflow/create`, принимавший список шагов, — он удалён
+        # 29.11.2026. Молчаливое игнорирование ключа означало бы сценарий,
+        # созданный ПУСТЫМ при ответе «200 создан», поэтому отказываем явно.
+        if body.get("steps"):
+            return _err("Шаги добавляются по одному после создания сценария", 400)
         # Бот. Экран присылает bot_id с самого начала, обработчик его не читал,
         # и выбор владельца исчезал без следа. Пустая строка из селекта
         # («Не привязан») — это отсутствие бота, а не ноль.
@@ -251,40 +258,6 @@ def setup_routes(app: web.Application, pool) -> None:
                         "trigger": _rt.TRIGGER_TYPES.get(tpl.get("trigger_type") or "manual"),
                         "steps": tpl["steps"]})
         return _json_resp({"templates": out})
-
-    async def workflow_create(request: web.Request) -> web.Response:
-        """Создать сценарий сразу со шагами (POST /workflow/create {name, steps[]}).
-
-        Язык шагов тот же, что у экрана и у шаблонов: `{"type": ...}`. Раньше
-        здесь требовался ключ `action`, которого не присылает ни один экран, а
-        шаг без `type` ронял экран деталей целиком.
-        """
-        uid = _get_uid(request)
-        if not uid:
-            return _err("Unauthorized", 401)
-        try:
-            body = await request.json()
-        except Exception:
-            return _err("Не удалось разобрать запрос", 400)
-        name = validate_string(body.get("name"), max_len=120)
-        if not name:
-            return _err("Укажите название сценария", 400)
-        from services import workflow_engine as _wf
-        raw = body.get("steps")
-        if not isinstance(raw, list) or not raw:
-            return _err("Добавьте хотя бы один шаг", 400)
-        try:
-            steps = _wf.validate_steps(raw)
-        except ValueError as e:
-            return _err(str(e), 400)
-        desc = validate_string(body.get("description"), max_len=500) or ""
-        res = await _wf.create_workflow(pool, uid, name, description=desc,
-                                        steps=steps, is_active=False)
-        if not res.get("ok"):
-            log.warning("workflow_create uid=%s: %s", uid, res.get("error"))
-            return _err(_INTERNAL_ERROR, 500)
-        return _json_resp({"ok": True, "workflow_id": res["id"],
-                           "id": res["id"], "steps": len(steps)})
 
     # ── Детали и шаги ────────────────────────────────────────────────────────
 
@@ -991,7 +964,10 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/webhook/scenario/{token}", workflow_inbound)
     app.router.add_post("/api/miniapp/workflow/run/{run_id}/retry", workflow_retry_run)
     app.router.add_post("/api/miniapp/workflow/{wf_id}/retry_failed", workflow_retry_failed)
-    app.router.add_post("/api/miniapp/workflow/create", workflow_create)
+    # `/api/miniapp/workflow/create` удалён 29.11.2026: он умел меньше живого
+    # `POST /api/miniapp/workflows` (у того шаблон, тексты и привязка бота), и
+    # экран ходит в живой. Ни один экран не звал его НИ РАЗУ за всю историю
+    # репозитория (проверено `git log -S`).
     app.router.add_post("/api/miniapp/workflow/{wf_id}/execute", workflow_execute)
     app.router.add_get("/api/miniapp/workflow/{wf_id}/status", workflow_status)
     app.router.add_post("/api/miniapp/workflow/{wf_id}/pause", workflow_pause)
