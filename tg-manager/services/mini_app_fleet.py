@@ -169,8 +169,37 @@ def setup_routes(app: web.Application, pool) -> None:
             # Сколько аккаунтов рабочие, но часть операций их не возьмёт:
             # «готов» с подсказкой — это не то же, что «готов».
             limited = sum(1 for a in states if a.get("hint"))
+            # Остаток дневного бюджета действий. Пульс говорил «дневной лимит
+            # исчерпан», но не говорил, СКОЛЬКО осталось у остальных: человек
+            # не мог понять, хватит ли флота на задуманную операцию, пока она
+            # не останавливалась на середине. Считаем только по показанной
+            # странице — это запрос к operation_audit, и по всему парку он
+            # стоил бы заметно дороже ради цифры, которой на экране не видно.
+            budget_limit = 0
+            try:
+                from services import account_budget as _ab
+                budget_limit = await _ab.get_daily_budget(pool)
+                left = await _ab.remaining_bulk(
+                    pool, [a["id"] for a in page], limit=budget_limit)
+                for a in page:
+                    a["budget_left"] = left.get(a["id"])
+                    a["budget_limit"] = budget_limit or None
+            except Exception:
+                # Fail-soft: остаток — украшение пульса, а не его суть. Но
+                # молча подставлять ноль нельзя: ноль здесь значит «больше
+                # ничего нельзя», а это другое утверждение. Собственный сбой
+                # счёта движок уже закрывает сам — `remaining_bulk` на
+                # нечитаемом счёте отдаёт НОЛЬ, ровно как отбор перед
+                # операцией, то есть ноль на экране совпадает с тем, что
+                # исполнитель и сделает. Здесь ловится только отказ уровнем
+                # выше (нет модуля, нет колонки) — там остатка не существует.
+                log.debug("fleet_pulse: остаток бюджета uid=%s", uid, exc_info=True)
+                for a in page:
+                    a.setdefault("budget_left", None)
+                    a.setdefault("budget_limit", None)
             return _json_resp({
                 "items": page,
+                "budget_limit": budget_limit or None,
                 "summary": summary,
                 "limited": limited,
                 "page": _page_meta(offset, limit, len(page), total),

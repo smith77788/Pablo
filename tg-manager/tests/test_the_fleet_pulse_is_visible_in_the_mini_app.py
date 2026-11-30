@@ -124,3 +124,27 @@ def test_the_engine_still_explains_every_state_in_russian():
             f"причина «{word}» исчезла из движка — экран начнёт показывать "
             "состояние без объяснения"
         )
+
+def test_the_pulse_says_how_much_is_left_today():
+    """Пульс говорил «дневной лимит исчерпан», но не говорил, сколько осталось
+    у ОСТАЛЬНЫХ: человек не мог понять, хватит ли флота на задуманную
+    операцию, пока она не остановится на середине. `account_budget`
+    (дневной бюджет действий) — ещё один движок, дверь к которому была только
+    внутри исполнителя."""
+    body = FLEET[FLEET.index("async def fleet_pulse("):]
+    body = body[:body.index("\n    app.router.add_get")]
+    assert "remaining_bulk" in body and "get_daily_budget" in body, (
+        "остаток дневного бюджета не спрашивается у движка"
+    )
+    # Считаем по ПОКАЗАННОЙ странице: это запрос к operation_audit, и по
+    # всему парку он стоил бы дороже ради цифры, которой на экране не видно.
+    line = next(ln for ln in body.splitlines() if "remaining_bulk" in ln or 'a["id"] for a in page' in ln)
+    assert "page" in body[body.index("remaining_bulk") - 200:body.index("remaining_bulk") + 200], (
+        "остаток считается по всему парку, а не по показанной странице"
+    )
+    render = SCREEN[SCREEN.index("function _fpRender("):]
+    assert "a.budget_left" in render, "экран не показывает остаток"
+    assert "a.budget_left == null" in render, (
+        "выключенный или не посчитавшийся лимит покажется нулём, а ноль "
+        "здесь значит «больше ничего нельзя»"
+    )

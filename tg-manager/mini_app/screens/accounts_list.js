@@ -803,11 +803,23 @@ function _fpRender() {
   const rows = FP_ROWS.map(a => {
     const col = _fpColor(a.state);
     const when = a.ready_in ? ' · через ' + esc(a.ready_in) : '';
+    // Остаток дневного бюджета действий: пульс говорил «лимит исчерпан», но
+    // не говорил, сколько осталось у остальных — и человек не мог понять,
+    // хватит ли флота на задуманную операцию, пока она не остановится на
+    // середине. null — лимит выключен либо остаток не посчитался вовсе, и
+    // тогда молчим: ноль здесь значил бы «больше ничего нельзя». А честный
+    // ноль показываем оранжевым — это то же решение, что примет исполнитель.
+    const left = (a.budget_left == null) ? '' :
+      '<div style="font-size:12px;color:' + (a.budget_left ? 'var(--hint)' : 'var(--orange)')
+      + ';margin-top:3px">Сегодня ещё ' + num(a.budget_left)
+      + (a.budget_limit ? ' из ' + num(a.budget_limit) : '') + ' '
+      + plural(a.budget_left, 'действие', 'действия', 'действий') + '</div>';
     return '<div class="card" style="padding:10px 12px;margin:0 0 6px">'
       + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">'
       + '<div style="font-weight:600">' + esc(a.name || ('Аккаунт ' + a.id)) + '</div>'
       + '<div style="font-size:12px;color:' + col + '">' + esc(a.state_label || '') + '</div></div>'
       + '<div style="font-size:12px;color:var(--hint);margin-top:3px">' + esc(a.reason || '') + when + '</div>'
+      + left
       + (a.hint ? '<div style="font-size:12px;color:var(--orange);margin-top:3px">⚠️ ' + esc(a.hint) + '</div>' : '')
       + '</div>';
   }).join('');
