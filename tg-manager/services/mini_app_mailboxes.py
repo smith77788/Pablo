@@ -76,7 +76,10 @@ def setup_routes(app: web.Application, pool) -> None:
             url = email_oauth.build_miniapp_auth_url(uid, provider)
         except ValueError:
             log.warning('mailbox oauth configuration invalid owner=%s provider=%s', uid, provider)
-            return _err('Проверьте HTTPS-адрес возврата и секрет защиты OAuth в настройках сервиса.', 409)
+            # «OAuth» владельцу ничего не говорит: текст называет то, что он
+            # правит в настройках, а не то, как это зовут у провайдера.
+            return _err('Проверьте HTTPS-адрес возврата и секрет защиты '
+                        'быстрого входа в настройках сервиса.', 409)
         return _json_resp({'url': url})
 
     async def mailbox_connect(request):
@@ -104,7 +107,8 @@ def setup_routes(app: web.Application, pool) -> None:
                     check_credentials, provider[1], provider[2], email, password), 35)
         except smtplib.SMTPAuthenticationError:
             return _err('Почта отклонила вход. Проверьте пароль приложения. '
-                        'Провайдер может требовать OAuth или разрешение SMTP.', 400)
+                        'Провайдер может требовать вход через Google или '
+                        'Microsoft либо отдельное разрешение на SMTP.', 400)
         except (OSError, smtplib.SMTPException, TimeoutError) as exc:
             log.warning('mailbox connection failed owner=%s provider=%s kind=%s',
                         uid, body.get('provider'), type(exc).__name__)

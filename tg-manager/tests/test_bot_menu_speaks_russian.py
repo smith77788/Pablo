@@ -34,7 +34,12 @@ MINIAPP = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
 KEEP = {
     # продукты, сервисы, библиотеки
     "infragram", "telegram", "botfather", "telethon", "pyrogram", "railway",
-    "claude", "gpt", "gmail", "outlook", "oauth", "cf", "tdata", "spintax",
+    # «oauth» убран из списка 30.11.2026: это не название продукта, а жаргон
+    # протокола, и владельцу он не говорит ничего. Кнопки «Gmail OAuth» и
+    # «Outlook OAuth» в модуле жалоб стали «Вход через Gmail/Outlook», тексты
+    # ящиков почты — «вход через Google или Microsoft». Разрешать это слово
+    # дальше значит разрешать ему вернуться.
+    "claude", "gpt", "gmail", "outlook", "cf", "tdata", "spintax",
     "excel", "usdt", "ton", "wallet",
     # форматы и протоколы
     "json", "csv", "zip", "url", "ip", "html", "md", "txt", "pdf", "session",
