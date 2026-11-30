@@ -32453,7 +32453,7 @@ async function loadImmunity() {
           <div class="row-ico" style="background:var(--bg-orange-16,var(--bg-red-16))">⏸</div>
           <div class="row-body">
             <div class="row-name">${esc(r.action_label||'⚠️ Ограничение')}</div>
-            <div class="row-val" style="white-space:normal">${esc(r.op_type_label||r.op_type||'Все типы операций')}</div>
+            <div class="row-val" style="white-space:normal">${esc(r.op_type_label||opRu(r.op_type)||'Все типы операций')}</div>
             <div class="row-val" style="white-space:normal;color:var(--hint)">${esc(r.reason||'')}</div>
             <div class="row-val">снимется ${ago(r.until)}${r.auto===false?' · поставлено вручную':''}</div>
           </div>

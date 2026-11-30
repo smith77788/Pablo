@@ -157,8 +157,19 @@ def test_threshold_lives_in_one_place_only():
         "порог вшит в карточку числом")
 
 
+def _stars_list() -> str:
+    """Экран списка тестов цены ЦЕЛИКОМ: загрузка и отрисовка строк.
+
+    30.11.2026: список стал листаться (`LIMIT 20` без страниц рядом с плиткой
+    «Всего тестов» прятал двадцать первый тест), и отрисовка строки уехала из
+    `openStars` в `_starsExpsRender` — её зовёт и первая загрузка, и догрузка.
+    Проверка, читавшая только `openStars`, ослепла на обе строки ниже, хотя в
+    самом экране ничего не исчезло. Чиним мерку, а не экран."""
+    return _fn("openStars") + "\n" + _fn("_starsExpsRender")
+
+
 def test_list_row_opens_the_experiment():
-    f = _fn("openStars")
+    f = _stars_list()
     assert "openStarsExp(" in f, "строка теста ни на что не нажимается"
 
 
@@ -171,7 +182,7 @@ def test_screen_says_whether_the_result_can_be_trusted():
 
 def test_screen_has_no_bare_abbreviations():
     """«CR12%» владельцу ничего не говорит — нужны слова."""
-    f = _fn("openStars")
+    f = _stars_list()
     assert "CR${" not in f and "CR$" not in f, "вернулась аббревиатура CR"
     assert "покупают" in f, "процент покупок не назван по-русски"
 
