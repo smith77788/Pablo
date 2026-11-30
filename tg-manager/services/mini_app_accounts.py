@@ -226,7 +226,8 @@ def setup_routes(app: web.Application, pool) -> None:
                       -- Сколько ботов уже у аккаунта: у @BotFather потолок 20,
                       -- и фабрика ботов выбирала аккаунты вслепую.
                       (SELECT COUNT(*) FROM managed_bots mb
-                        WHERE mb.acc_id = tg_accounts.id) AS bots_owned
+                        WHERE mb.acc_id = tg_accounts.id
+                          AND mb.deleted_at IS NULL) AS bots_owned
                FROM tg_accounts WHERE {where}
                ORDER BY {order}, id
                LIMIT ${len(args)+1} OFFSET ${len(args)+2}""", *page_args)
@@ -1754,11 +1755,13 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный идентификатор аккаунта", 400)
         rows = await _safe_fetch(pool,
             "SELECT bot_id, username, first_name, is_active FROM managed_bots "
-            "WHERE added_by=$1 AND acc_id=$2 ORDER BY added_at DESC, bot_id LIMIT 500",
+            "WHERE added_by=$1 AND acc_id=$2 AND deleted_at IS NULL "
+            "ORDER BY added_at DESC, bot_id LIMIT 500",
             uid, acc_id)
         # См. выше: при потолке в 500 длина страницы — не итог.
         total = await _safe_count(pool,
-            "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 AND acc_id=$2",
+            "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 AND acc_id=$2 "
+            "AND deleted_at IS NULL",
             uid, acc_id)
         return _json_resp({"bots": rows, "total": total,
                            "page": {"limit": 500, "shown": len(rows or []),

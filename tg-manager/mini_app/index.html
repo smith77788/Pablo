@@ -32381,11 +32381,24 @@ async function swarmRole(botId, cluster) {
     openSwarm();
   } catch(e) { toast('⚠️ '+errRu(e, 'Не удалось сохранить роль бота')); }
 }
-async function openSwarm() {
-  push('s-swarm');
-  txt('swarmList','<div class="spin-wrap"><div class="spin"></div></div>');
+// Страницы по СМЕЩЕНИЮ: сводка роя обрывалась на тридцатом боте голым
+// массивом, то есть итога в ответе не было по форме, а бот за тридцатым был
+// недостижим.
+let SWARM_ROWS = [];
+async function openSwarmMore() { await openSwarm(true); }
+async function openSwarm(keep) {
+  if (!keep) {
+    SWARM_ROWS = [];
+    push('s-swarm');
+    txt('swarmList','<div class="spin-wrap"><div class="spin"></div></div>');
+  }
   try {
-    const rows = await api('/api/miniapp/swarm');
+    const d = await api('/api/miniapp/swarm?limit=30&offset=' + SWARM_ROWS.length);
+    // `listOf` читает и конверт, и голый массив: закэшированный Telegram'ом
+    // старый экран остаётся рабочим.
+    SWARM_ROWS = SWARM_ROWS.concat(listOf(d,'items'));
+    const rows = SWARM_ROWS;
+    const swTotal = totalOf(d, rows);
     if (!rows.length) { txt('swarmList', empty('🐝','Ботов для роя нет',
       'Рой распределяет трафик между ботами по их ролям и результатам — для этого нужен хотя бы один подключённый бот',
       {label:'🤖 К ботам', fn:"goTab('bots')"})); return; }
@@ -32411,9 +32424,11 @@ async function openSwarm() {
           </div>
         </div>
       `;
-    }).join(''));
-    const enabled = rows.filter(r=>r.swarm_enabled).length;
-    document.getElementById('m-swarm-val').textContent = `${enabled} в рое / ${rows.length} всего`;
+    }).join('') + moreBtn(rows.length, swTotal, 'openSwarmMore()'));
+    // Оба числа — с сервера: по показанной странице они были бы занижены.
+    const enabled = (d && d.in_swarm != null)
+      ? Number(d.in_swarm) : rows.filter(r=>r.swarm_enabled).length;
+    document.getElementById('m-swarm-val').textContent = `${num(enabled)} в рое / ${num(swTotal)} всего`;
   } catch(e) { txt('swarmList', errHtml(errRu(e), 'openSwarm()')); }
 }
 

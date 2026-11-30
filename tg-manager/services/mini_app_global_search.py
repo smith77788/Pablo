@@ -70,9 +70,10 @@ _GROUPS: tuple[tuple[str, str, str, str, str], ...] = (
                COALESCE(NULLIF(first_name,''), '') AS subtitle
           FROM managed_bots
          WHERE added_by = $1
+           AND deleted_at IS NULL
            AND (username ILIKE $2 ESCAPE '\\' OR first_name ILIKE $2 ESCAPE '\\'
                 OR note ILIKE $2 ESCAPE '\\')
-         ORDER BY added_at DESC NULLS LAST LIMIT $3
+         ORDER BY added_at DESC NULLS LAST, bot_id DESC LIMIT $3
     """, "openBot"),
     ("channels", "Каналы и чаты", "📡", """
         SELECT id AS arg,

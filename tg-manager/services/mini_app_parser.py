@@ -49,7 +49,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             accs = await pool.fetchval("SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1", uid)
             channels = await pool.fetchval("SELECT COUNT(*) FROM managed_channels WHERE owner_id=$1", uid)
-            bots = await pool.fetchval("SELECT COUNT(*) FROM managed_bots WHERE added_by=$1", uid)
+            bots = await pool.fetchval(
+                "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 "
+                "AND deleted_at IS NULL", uid)
             # Channel-to-account links: managed_channels rows with an assigned account
             try:
                 links = await pool.fetchval(
@@ -142,9 +144,9 @@ def setup_routes(app: web.Application, pool) -> None:
                           COUNT(bu.user_id) FILTER (WHERE bu.is_active) AS subs
                    FROM managed_bots b
                    LEFT JOIN bot_users bu ON bu.bot_id = b.bot_id
-                   WHERE b.added_by=$1
+                   WHERE b.added_by=$1 AND b.deleted_at IS NULL
                    GROUP BY b.bot_id, b.username, b.first_name
-                   ORDER BY subs DESC NULLS LAST""",
+                   ORDER BY subs DESC NULLS LAST, b.bot_id DESC""",
                 uid,
             )
             return _json_resp({
@@ -755,13 +757,15 @@ def setup_routes(app: web.Application, pool) -> None:
             # прежний owner_id=$1 валил эндпоинт 500.
             bots = await pool.fetch(
                 "SELECT bot_id, username, first_name, is_active FROM managed_bots "
-                "WHERE added_by=$1 ORDER BY bot_id LIMIT $2", uid, limit
+                "WHERE added_by=$1 AND deleted_at IS NULL "
+                "ORDER BY bot_id LIMIT $2", uid, limit
             )
             ch_total = await _safe_count(
                 pool, "SELECT COUNT(DISTINCT channel_id) FROM managed_channels "
                       "WHERE owner_id=$1", uid)
             bot_total = await _safe_count(
-                pool, "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1", uid)
+                pool, "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 "
+                      "AND deleted_at IS NULL", uid)
             nodes = []
             for ch in channels:
                 nodes.append({"id": f"ch_{ch['id']}", "type": "channel", "name": ch['username'] or ch['title'] or f"#{ch['id']}", "active": True})
