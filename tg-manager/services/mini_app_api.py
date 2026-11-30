@@ -37,6 +37,7 @@ from services import mini_app_channels
 from services import mini_app_notify_routes
 from services import mini_app_monitor
 from services import mini_app_keywords
+from services import mini_app_resource_activity
 from services import mini_app_planner
 from services import mini_app_operations
 from services import mini_app_dashboard
@@ -11046,6 +11047,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_va.setup_routes(app, pool)
     mini_app_monitor.setup_routes(app, pool)
     mini_app_keywords.setup_routes(app, pool)
+    mini_app_resource_activity.setup_routes(app, pool)
     mini_app_planner.setup_routes(app, pool)
     # Analytics
     # Subscription

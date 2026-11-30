@@ -2869,6 +2869,15 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <div class="mgmt-tile-lbl">Прогрев</div>
         <div class="mgmt-tile-val" id="m-warmup-val"></div>
       </div>
+      <!-- Активность в СВОИХ ресурсах (services/activity_engine): аккаунты
+           владельца читают его каналы, ставят реакции и комментируют, чтобы
+           канал не выглядел мёртвым. Это обратное «Прогреву», который ходит
+           по ЧУЖИМ публичным каналам. Дверь была одна, в боте. -->
+      <div class="mgmt-tile" onclick="openResourceActivity()">
+        <div class="mgmt-tile-ico">🫀</div>
+        <div class="mgmt-tile-lbl">Оживление</div>
+        <div class="mgmt-tile-val"></div>
+      </div>
       <!-- Восстановление было обещано подписью раздела, но входа в него не
            существовало: модуль сутками возвращал аккаунты из спам-блока и
            складывал безнадёжные в очередь «нужен ручной разбор» — незримо. -->
@@ -5670,6 +5679,46 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div id="kwwList"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div class="sec" style="margin-top:8px">Поймано</div>
     <div id="kwHits"><div class="spin-wrap"><div class="spin"></div></div></div>
+  </div>
+</div>
+
+<!-- ══════════════════════ SCREEN: RESOURCE ACTIVITY ══════════════════════ -->
+<!-- Оживление своих каналов, групп и ботов. Подписи профиля, статуса и
+     действия приходят С СЕРВЕРА (services/activity_engine.PROFILE_LABELS,
+     STATUS_LABELS, ACTION_LABELS) — одним списком с ботом. -->
+<div class="screen" id="s-ract">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">🫀 Оживление</div>
+    <div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:13px" onclick="openRactModal()">+ Запустить</button></div>
+  </div>
+  <div class="sub-sb">
+    <div class="card" style="padding:12px;margin-bottom:8px">
+      <div style="font-size:13px;color:var(--hint)">Ваши аккаунты день за днём читают ваши каналы, отмечают прочитанным, ставят реакции и комментируют — чтобы канал не выглядел мёртвым. Это не «Прогрев»: тот ходит по чужим публичным каналам.</div>
+    </div>
+    <div id="ractList"><div class="spin-wrap"><div class="spin"></div></div></div>
+  </div>
+</div>
+
+<!-- Окно запуска сессии оживления. Классы — как у остальных окон страницы
+     (.mbg > .modal > .modal-x/.modal-title): modal-hdr/modal-body в этом
+     документе не существует, и окно осталось бы без отступов. -->
+<div class="mbg" id="ractMbg" onclick="if(event.target===this)closeModal('ractMbg')">
+  <div class="modal">
+    <div class="modal-x" onclick="closeModal('ractMbg')" role="button" tabindex="0" aria-label="Закрыть">✕</div>
+    <div class="modal-title">🫀 Запустить оживление</div>
+    <div style="font-size:12px;color:var(--hint);margin:0 0 4px">Название (не обязательно)</div>
+    <input type="text" id="ractName" class="inp" style="width:100%;box-sizing:border-box;margin-bottom:8px" placeholder="Например: оживление основного канала">
+    <div style="font-size:12px;color:var(--hint);margin:0 0 4px">Профиль активности</div>
+    <select id="ractProfile" class="inp" style="width:100%;box-sizing:border-box;margin-bottom:8px"></select>
+    <div style="font-size:12px;color:var(--hint);margin:0 0 4px">План</div>
+    <select id="ractPlan" class="inp" style="width:100%;box-sizing:border-box;margin-bottom:8px"></select>
+    <div style="font-size:12px;color:var(--hint);margin:0 0 4px">Аккаунты</div>
+    <div id="ractAccs" style="max-height:180px;overflow:auto;margin-bottom:8px"></div>
+    <div style="font-size:12px;color:var(--hint);margin:0 0 4px">Ресурсы (пусто — все свои)</div>
+    <div id="ractRes" style="max-height:160px;overflow:auto;margin-bottom:8px"></div>
+    <div id="ractErr" style="color:var(--red);font-size:13px;margin-bottom:6px;min-height:16px"></div>
+    <button class="btn btn-p" data-main id="ractBtn" style="width:100%" onclick="submitRact()">▶️ Запустить</button>
   </div>
 </div>
 
@@ -40229,6 +40278,7 @@ function renderAudSegChart(segments) {
 <script src="screens/growth_plan.js"></script>
 <script src="screens/presence_avatar.js"></script>
 <script src="screens/preset_library.js"></script>
+<script src="screens/resource_activity.js"></script>
 <script src="screens/niche.js"></script>
 <script src="screens/home_screen.js"></script>
 <script src="screens/project_overview.js"></script>

@@ -368,6 +368,9 @@ GET /api/miniapp/rehab/settings
 GET /api/miniapp/rehab/{acc_id}/history
 GET /api/miniapp/relay/session/{session_id}/messages
 GET /api/miniapp/report_channels
+GET /api/miniapp/resource_activity
+GET /api/miniapp/resource_activity/options
+GET /api/miniapp/resource_activity/{session_id}/log
 GET /api/miniapp/restrictions/dead
 GET /api/miniapp/restrictions/problems
 GET /api/miniapp/sales/ai-journal
@@ -780,6 +783,9 @@ HEAD /api/miniapp/rehab/settings
 HEAD /api/miniapp/rehab/{acc_id}/history
 HEAD /api/miniapp/relay/session/{session_id}/messages
 HEAD /api/miniapp/report_channels
+HEAD /api/miniapp/resource_activity
+HEAD /api/miniapp/resource_activity/options
+HEAD /api/miniapp/resource_activity/{session_id}/log
 HEAD /api/miniapp/restrictions/dead
 HEAD /api/miniapp/restrictions/problems
 HEAD /api/miniapp/sales/ai-journal
@@ -1255,6 +1261,8 @@ POST /api/miniapp/rehab/settings
 POST /api/miniapp/rehab/{acc_id}/{action}
 POST /api/miniapp/rehab_bulk/{action}
 POST /api/miniapp/reporter
+POST /api/miniapp/resource_activity
+POST /api/miniapp/resource_activity/{session_id}/status
 POST /api/miniapp/restrictions/remove_dead
 POST /api/miniapp/sales/ai-journal/{rid}/rate
 POST /api/miniapp/sales/persona

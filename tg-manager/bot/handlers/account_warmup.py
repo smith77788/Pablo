@@ -26,6 +26,9 @@ from bot.callbacks import WarmupCb, BmCb, AccCb, ResourceActCb, SubCb
 from bot.utils.picker_cap import cap_slice as _cap, cap_note_button as _cap_note
 from bot.states import WarmupSessionFSM, ResourceActivityFSM
 from bot.utils.event_status import mark_handled_error
+from services.activity_engine import (
+    PROFILE_LABELS as _RACT_PROFILE_LABELS,
+)
 from services.logger import log_exc_swallow
 from bot.utils.op_helpers import safe_answer, terminal_kb
 
@@ -1685,12 +1688,8 @@ async def cb_wu_sess_delete(
 # Адаптивный пейсинг при FloodWait
 # ══════════════════════════════════════════════════════════════════════════════
 
-_RACT_PROFILE_LABELS = {
-    "reader": "📖 Читатель — чтение и просмотр (низкий риск)",
-    "commenter": "💬 Комментатор — акцент на комментарии",
-    "reactor": "❤️ Реагирующий — акцент на реакции",
-    "mixed": "🔀 Смешанный — все типы действий",
-}
+# Подписи профиля берутся у движка (см. импорт сверху): копия здесь и копия
+# там означали бы, что на новом профиле бот и мини-апп скажут разное.
 
 _RACT_CONFIG = {
     "short": {"days": 7, "daily": 6, "label": "⚡ Короткий (7 дней, 6 действий/день)"},
@@ -2140,7 +2139,7 @@ async def cb_ract_detail(
     ]
 
     if logs:
-        from services.activity_engine import _ACTION_LABELS as _AELABELS
+        from services.activity_engine import ACTION_LABELS as _AELABELS
 
         lines.append(f"<b>Последние действия</b> (✅{ok} ❌{fail}):")
         for l in logs[:10]:
