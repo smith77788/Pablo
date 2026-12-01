@@ -16591,6 +16591,7 @@ function _opDetLiveHtml(o) {
     <div style="font-size:24px;font-weight:700;line-height:1.2">${num(doneN)} <span style="font-size:15px;font-weight:500;color:var(--hint)">из ${num(total)}</span></div>`;
   if (total > 0) h += `<div class="prog" style="margin:8px 0 2px"><div class="prog-fill" data-op-bar="${o.id}" style="width:${pct}%"></div></div>`;
   if (now) h += `<div style="font-size:13px;margin-top:8px;white-space:pre-line">${esc(now)}</div>`;
+  h += _opLastEventHtml(o);
   h += `<div id="opdetFresh" style="font-size:11px;color:var(--hint);margin-top:6px">Обновлено в ${esc(_opClock(new Date().toISOString()))}</div></div>`;
   // Честные счётчики по целям: каждая цель ровно в одном состоянии.
   // Нажатие открывает журнал этих целей, если журнал умеет их отобрать.
@@ -16603,6 +16604,21 @@ function _opDetLiveHtml(o) {
       const act = x.filter ? ` role="button" tabindex="0" onclick="opDetShowTargets('${escJs(x.filter)}')"` : '';
       return `<span class="lf-chip"${act} title="${esc(x.label)}">${dot} ${esc(x.label)} ${_opLogNum(x.n)}</span>`;
     }).join('') + `</div>`;
+  }
+  return h;
+}
+// Где операция сейчас: последнее событие журнала и сколько минут назад.
+// Идущая операция без движения дольше трети окна застоя получает
+// предупреждение заранее — до того, как сторож прервёт и перезапустит её.
+function _opLastEventHtml(o) {
+  const e = o.last_event;
+  if (!e) return '';
+  const min = Math.floor((+e.age_s || 0) / 60);
+  const ago = min < 1 ? 'только что' : (_opDuration(min * 60) + ' назад');
+  let h = `<div style="font-size:12px;color:var(--hint);margin-top:6px">Последнее событие: ${esc(e.target || '—')} · ${esc(_opLogStRu(e.status))} · ${esc(ago)}</div>`;
+  const stall = +o.stall_min || 90;
+  if (String(o.lifecycle || '') === 'running' && min >= Math.max(10, Math.round(stall / 3))) {
+    h += `<div style="font-size:12px;color:var(--orange);margin-top:4px">⚠️ Новых событий нет ${esc(_opDuration(min * 60))}. Во время паузы Telegram это нормально. Если же операция встала, через ${num(stall)} мин без движения она будет прервана и перезапущена со следующей цели, а вам придёт уведомление с местом остановки.</div>`;
   }
   return h;
 }
@@ -16950,7 +16966,7 @@ function _opLogBadge(st) {
   const k = String(st||'').toLowerCase();
   if (k === 'ok') return 'b-gr';
   if (k === 'started') return 'b-bl';
-  if (k === 'skipped' || k === 'skip') return 'b-gy';
+  if (k === 'skipped' || k === 'skip' || k === 'info') return 'b-gy';
   return 'b-rd';
 }
 // Статус в логе пишет воркер, и пишет по-английски. Показывать владельцу
@@ -16958,6 +16974,7 @@ function _opLogBadge(st) {
 // не спрятать то, чего мы не поняли.
 const OPLOG_ST_RU = {ok:'Успешно', failed:'Ошибка', fail:'Ошибка', error:'Ошибка',
                      skipped:'Пропущено', skip:'Пропущено', retry:'Повтор', started:'Запрос подготовлен',
+                     info:'Событие',
                      timeout:'Таймаут', flood:'Лимит Telegram'};
 function _opLogStRu(st) {
   const k = String(st||'').toLowerCase();
@@ -31408,6 +31425,198 @@ async function loadOfficialReportChannels() {
   } catch(e) { box.textContent = errRu(e, 'Не удалось загрузить получателей. Раскройте раздел повторно.'); }
 }
 
+// ── История жалоб: поиск, срезы, группировка по цели, разбор записи ─────
+// Опрос владельца 01.12.2026: детальный просмотр каждой жалобы, фильтры и
+// поиск, исход по аккаунтам, причина, почему не прошла, повтор по той же
+// цели одним нажатием и группировка по цели. Раньше строки не открывались,
+// а список обрывался на последних тридцати.
+let STRIKE_Q = '', STRIKE_STATE = '', STRIKE_GROUP = false, STRIKE_OPS = [],
+    STRIKE_TARGETS = [], STRIKE_PAGE = null, STRIKE_HAS_ACCESS = false, STRIKE_QT = null;
+function _strikeHistQuery(offset) {
+  let u = '/api/miniapp/strike/history?limit=30&offset=' + (offset || 0);
+  if (STRIKE_Q) u += '&q=' + encodeURIComponent(STRIKE_Q);
+  if (STRIKE_STATE) u += '&state=' + encodeURIComponent(STRIKE_STATE);
+  if (STRIKE_GROUP) u += '&group=1';
+  return u;
+}
+function _strikeTakePage(hist, more) {
+  const ops = (hist && hist.operations) || [];
+  STRIKE_OPS = more ? STRIKE_OPS.concat(ops.filter(o => !o.in_progress)) : ops;
+  if (!more) STRIKE_TARGETS = (hist && hist.targets) || [];
+  STRIKE_PAGE = (hist && hist.page) || null;
+}
+// Каркас управления строится из JS: разметка экрана грузится при первом
+// открытии мини-аппа, а этот блок нужен только тем, кто открыл жалобы.
+function _strikeEnsureControls() {
+  if (document.getElementById('strikeCtl')) return;
+  const list = document.getElementById('strikeList');
+  if (!list || !list.parentNode) return;
+  const box = document.createElement('div');
+  box.id = 'strikeCtl';
+  box.innerHTML = '<input type="text" id="strikeSearch" class="inp" placeholder="🔍 Найти цель" aria-label="Поиск по истории жалоб" autocomplete="off" oninput="onStrikeSearch(this.value)" style="margin:0 0 8px">'
+    + '<div class="lf-chips" id="strikeChips" role="group" aria-label="Срез истории жалоб"></div>';
+  list.parentNode.insertBefore(box, list.previousElementSibling || list);
+}
+function _strikeRenderChips() {
+  const box = document.getElementById('strikeChips');
+  if (!box) return;
+  const defs = [['', 'Все'], ['active', '⚔️ В работе'], ['down', '🎯 Сняты'],
+                ['up', '⚠️ Ещё активны'], ['unknown', '— Не проверено']];
+  box.innerHTML = defs.map(([k, l]) =>
+    `<span class="lf-chip${STRIKE_STATE === k && !STRIKE_GROUP ? ' on' : ''}" role="button" tabindex="0" aria-pressed="${STRIKE_STATE === k && !STRIKE_GROUP}" onclick="strikeSetState('${k}')">${l}</span>`).join('')
+    + `<span class="lf-chip${STRIKE_GROUP ? ' on' : ''}" role="button" tabindex="0" aria-pressed="${STRIKE_GROUP}" onclick="strikeToggleGroup()">🗂 По целям</span>`;
+}
+function onStrikeSearch(v) {
+  STRIKE_Q = String(v || '').trim();
+  if (STRIKE_QT) clearTimeout(STRIKE_QT);
+  STRIKE_QT = setTimeout(reloadStrikeList, 350);
+}
+function strikeSetState(k) { STRIKE_STATE = k || ''; STRIKE_GROUP = false; reloadStrikeList(); }
+function strikeToggleGroup() { STRIKE_GROUP = !STRIKE_GROUP; STRIKE_STATE = ''; reloadStrikeList(); }
+async function reloadStrikeList() {
+  txt('strikeList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  try { _strikeTakePage(await api(_strikeHistQuery(0)), false); }
+  catch(e) { txt('strikeList', errHtml(errRu(e), 'reloadStrikeList()')); return; }
+  renderStrikeList();
+}
+async function loadMoreStrike() {
+  const off = STRIKE_OPS.filter(o => !o.in_progress).length;
+  try { _strikeTakePage(await api(_strikeHistQuery(off)), true); }
+  catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось загрузить')); return; }
+  renderStrikeList();
+}
+function _strikeDownBadge(vs, blocked) {
+  return vs === 'down' ? '<span class="badge b-gr">🎯 цель снята</span>'
+    : vs === 'up' ? '<span class="badge b-rd">⚠️ ещё активна</span>'
+    : (blocked ? '<span class="badge b-gy">заблокирован</span>' : '<span class="badge b-gy">— не проверено</span>');
+}
+function renderStrikeList() {
+  _strikeRenderChips();
+  if (STRIKE_GROUP) {
+    if (!STRIKE_TARGETS.length) { txt('strikeList', empty('🗂', 'Целей не найдено', STRIKE_Q ? 'Измените поиск' : 'Жалоб пока не было')); return; }
+    txt('strikeList', STRIKE_TARGETS.map((t, i) => `<div class="row" style="cursor:pointer" role="button" tabindex="0" onclick="strikeOpenTarget(${i})">
+        <div class="row-ico" style="background:var(--bg-red-16)">🎯</div>
+        <div class="row-body"><div class="row-name">${esc(t.target)} ${_strikeDownBadge(t.verified_status)}</div>
+        <div class="row-val">Запусков: ${num(t.runs)} · жалоб: ${num(t.reports)}${t.last_at ? ' · ' + ago(t.last_at) : ''}</div></div>
+        <div class="row-right"><span class="chev">›</span></div></div>`).join(''));
+    return;
+  }
+  const ops = STRIKE_OPS;
+  if (!ops.length) {
+    txt('strikeList', (STRIKE_Q || STRIKE_STATE)
+      ? empty('🔍', 'Ничего не найдено', 'Измените поиск или срез')
+      : empty('⚔️','Жалоб пока не было', STRIKE_HAS_ACCESS ? 'Нажмите «+ Запустить» чтобы создать операцию' : 'Приобретите лицензию в боте'));
+    return;
+  }
+  let html = ops.map((op, i) => {
+    const [cls,lbl]=stb(op.status);
+    if (op.in_progress) {
+      const pct = op.total ? Math.round(op.processed/op.total*100) : 0;
+      const bar = op.total ? `<div style="height:3px;background:var(--sep);border-radius:3px;margin-top:4px"><div style="height:3px;background:var(--red);border-radius:3px;width:${pct}%"></div></div>` : '';
+      const open = op.op_id ? ` style="cursor:pointer" role="button" tabindex="0" onclick="openOpDetail(${Number(op.op_id)})"` : '';
+      // Отложенный заход настойчивой эскалации — отдельная подача, не «в очереди».
+      if (op.escalation) {
+        const when = op.scheduled_for ? new Date(op.scheduled_for).toLocaleString('ru-RU') : '';
+        return `<div class="row"${open}>
+          <div class="row-ico" style="background:var(--bg-red-16)">🔁</div>
+          <div class="row-body">
+            <div class="row-name">${esc(op.label)} <span class="badge b-gy">⏳ под эскалацией</span></div>
+            <div class="row-val">Заход ${num(op.escalation_round||0)+1} · следующий: ${esc(when)}</div>
+          </div>
+        </div>`;
+      }
+      return `<div class="row"${open}>
+        <div class="row-ico" style="background:var(--bg-red-16)">⚔️</div>
+        <div class="row-body">
+          <div class="row-name">${esc(op.label)}</div>
+          <div class="row-val"><span class="badge ${cls}">${lbl}</span> · ${num(op.processed)}/${num(op.total)} акк. · ${ago(op.created_at)}</div>
+          ${bar}
+        </div>
+      </div>`;
+    }
+    // Завершённый страйк — РЕАЛЬНАЯ эффективность, честный статус цели и
+    // одной строкой — почему не дал результата.
+    const m = op.metrics||{};
+    const vs = m.verified_status || (m.verified_down ? 'down' : 'unknown');
+    const escBadge = m.spambot_escalation ? ' · 🤖 SpamBot-эскалация' : '';
+    return `<div class="row" style="cursor:pointer" role="button" tabindex="0" onclick="openStrikeDetail(${i})">
+      <div class="row-ico" style="background:var(--bg-red-16)">⚔️</div>
+      <div class="row-body">
+        <div class="row-name">${esc(op.label)} ${_strikeDownBadge(vs, m.blocked)}</div>
+        <div class="row-val">💥 ${num(m.reports_total||0)} жалоб · ${num(m.accounts_used||0)} акк.${m.admins_reported?` · 👤 админов: ${num(m.admins_reported)}`:''}${m.network_reports?` · 🕸 сеть: ${num(m.network_reports)}`:''}${escBadge} · ${ago(op.created_at)}</div>
+        ${op.why ? `<div class="row-val" style="color:var(--orange);white-space:normal">${esc(op.why)}</div>` : ''}
+      </div>
+      <div class="row-right"><span class="chev">›</span></div>
+    </div>`;
+  }).join('');
+  const p = STRIKE_PAGE;
+  if (p && p.has_more) html += `<div style="padding:8px"><button class="btn btn-s" style="width:100%" onclick="loadMoreStrike()">Загрузить ещё</button></div>`;
+  txt('strikeList', html);
+}
+function strikeOpenTarget(i) {
+  const t = STRIKE_TARGETS[i];
+  if (!t) return;
+  STRIKE_GROUP = false; STRIKE_STATE = ''; STRIKE_Q = t.target;
+  const inp = document.getElementById('strikeSearch');
+  if (inp) inp.value = t.target;
+  reloadStrikeList();
+}
+// Разбор одной записи: цель, причина, векторы, исход по аккаунтам и что
+// делать дальше. Окно строится тем же способом, что строка журнала операции.
+function openStrikeDetail(i) {
+  const op = STRIKE_OPS[i];
+  if (!op || op.in_progress) return;
+  const m = op.metrics || {};
+  const row = (k, v) => `<div style="display:flex;justify-content:space-between;gap:10px;padding:3px 0"><span style="color:var(--hint)">${k}</span><b>${v}</b></div>`;
+  const acc = [m.accounts_ok ? row('✅ Аккаунтов отработало', num(m.accounts_ok)) : '',
+               m.accounts_flood ? row('⏳ Во флуд-паузе', num(m.accounts_flood)) : '',
+               m.accounts_banned ? row('🚫 В бане', num(m.accounts_banned)) : '',
+               m.accounts_failed ? row('❌ С ошибкой', num(m.accounts_failed)) : ''].join('');
+  const sb = {sent:'отправлена', skipped:'не запускалась', error:'ошибка'}[m.spambot_state] || '—';
+  const bg = document.createElement('div');
+  bg.className = 'mbg show';
+  bg.style.zIndex = '9999';
+  bg.innerHTML = '<div class="modal">'
+    + '<div class="modal-title" style="word-break:break-word">🎯 ' + esc(op.target || 'Цель') + '</div>'
+    + '<div style="margin-bottom:10px">' + _strikeDownBadge(m.verified_status, m.blocked)
+    + (op.created_at ? ' <span style="font-size:12px;color:var(--hint)">' + esc(new Date(op.created_at).toLocaleString('ru-RU')) + '</span>' : '') + '</div>'
+    + '<div style="font-size:14px;max-height:55vh;overflow-y:auto">'
+    + (op.reason ? row('Причина', esc(op.reason)) : '')
+    + row('Всего жалоб', num(m.reports_total || 0))
+    + row('На саму цель', num(m.peer_reported || 0))
+    + row('На сообщения', num(m.msgs_reported || 0) + (m.msgs_fetched ? ' из ' + num(m.msgs_fetched) : ''))
+    + (m.pinned_reported ? row('На закреп', num(m.pinned_reported)) : '')
+    + (m.admins_reported ? row('На админов', num(m.admins_reported)) : '')
+    + (m.network_reports ? row('По сети каналов', num(m.network_reports)) : '')
+    + row('Аккаунтов задействовано', num(m.accounts_used || 0)) + acc
+    + row('SpamBot-эскалация', sb)
+    + row('Форма abuse', m.abuse_form_ok ? 'отправлена' : 'нет')
+    + (m.duration_s ? row('Длительность', esc(_opDuration(m.duration_s))) : '')
+    + (op.why ? '<div style="margin-top:10px;color:var(--orange);white-space:normal">' + esc(op.why) + '</div>' : '')
+    + '</div>'
+    + (STRIKE_HAS_ACCESS ? '<button class="btn btn-p" data-act="repeat" style="width:100%;margin-top:14px">↺ Повторить по этой цели</button>' : '')
+    + '<button class="btn btn-s" data-act="close" style="width:100%;margin-top:8px">Закрыть</button></div>';
+  const close = () => { try { bg.remove(); } catch(_) {} };
+  bg.querySelector('[data-act="close"]').onclick = close;
+  const rep = bg.querySelector('[data-act="repeat"]');
+  if (rep) rep.onclick = () => { close(); strikeRepeat(op.target, op.reason); };
+  bg.onclick = (e) => { if (e.target === bg) close(); };
+  document.body.appendChild(bg);
+}
+// Повтор по той же цели: мастер открывается сразу на выборе категории, с
+// подставленной целью; прежняя категория отмечается, если она ещё есть.
+// Запуск — по-прежнему только после явного подтверждения в мастере.
+function strikeRepeat(target, reason) {
+  openStrikeModal();
+  const inp = document.getElementById('strikeTargetInput');
+  if (!inp) return;
+  inp.value = target || '';
+  strikeNextStep1();
+  const cats = (_STRIKE_STATUS && _STRIKE_STATUS.categories) || [];
+  const r = String(reason || '').toLowerCase();
+  const c = cats.find(x => String(x.key).toLowerCase() === r || String(x.label).toLowerCase() === r);
+  if (c) strikeSelectCat(c.key, c.label);
+}
 async function openStrike() {
   push('s-strike');
   txt('strikeList','<div class="spin-wrap"><div class="spin"></div></div>');
@@ -31416,7 +31625,7 @@ async function openStrike() {
   txt('strikeHdrBtn','');
   try {
     const [hist, status] = await Promise.all([
-      api('/api/miniapp/strike/history'),
+      api(_strikeHistQuery(0)),
       api('/api/miniapp/strike/status'),
     ]);
     _STRIKE_STATUS = status;
@@ -31456,50 +31665,10 @@ async function openStrike() {
       <div class="kpi-card"><div class="kpi-val" style="color:var(--green)">${downCount}</div><div class="kpi-lbl">Целей снято</div></div>
     `;
 
-    if (!ops.length) {
-      txt('strikeList', empty('⚔️','Жалоб пока не было', status.has_access ? 'Нажмите «+ Запустить» чтобы создать операцию' : 'Приобретите лицензию в боте'));
-      return;
-    }
-    txt('strikeList', ops.map(op=>{
-      const [cls,lbl]=stb(op.status);
-      if (op.in_progress) {
-        const pct = op.total ? Math.round(op.processed/op.total*100) : 0;
-        const bar = op.total ? `<div style="height:3px;background:var(--sep);border-radius:3px;margin-top:4px"><div style="height:3px;background:var(--red);border-radius:3px;width:${pct}%"></div></div>` : '';
-        // Отложенный заход настойчивой эскалации — отдельная подача, не «в очереди».
-        if (op.escalation) {
-          const when = op.scheduled_for ? new Date(op.scheduled_for).toLocaleString('ru-RU') : '';
-          return `<div class="row">
-            <div class="row-ico" style="background:var(--bg-red-16)">🔁</div>
-            <div class="row-body">
-              <div class="row-name">${esc(op.label)} <span class="badge b-gy">⏳ под эскалацией</span></div>
-              <div class="row-val">Заход ${num(op.escalation_round||0)+1} · следующий: ${esc(when)}</div>
-            </div>
-          </div>`;
-        }
-        return `<div class="row">
-          <div class="row-ico" style="background:var(--bg-red-16)">⚔️</div>
-          <div class="row-body">
-            <div class="row-name">${esc(op.label)}</div>
-            <div class="row-val"><span class="badge ${cls}">${lbl}</span> · ${num(op.processed)}/${num(op.total)} акк. · ${ago(op.created_at)}</div>
-            ${bar}
-          </div>
-        </div>`;
-      }
-      // Завершённый страйк — показываем РЕАЛЬНУЮ эффективность + честный статус цели.
-      const m = op.metrics||{};
-      const vs = m.verified_status || (m.verified_down ? 'down' : 'unknown');
-      const downBadge = vs==='down' ? '<span class="badge b-gr">🎯 цель снята</span>'
-        : vs==='up' ? '<span class="badge b-rd">⚠️ ещё активна</span>'
-        : (m.blocked ? '<span class="badge b-gy">заблокирован</span>' : '<span class="badge b-gy">— не проверено</span>');
-      const escBadge = m.spambot_escalation ? ' · 🤖 SpamBot-эскалация' : '';
-      return `<div class="row" style="cursor:default">
-        <div class="row-ico" style="background:var(--bg-red-16)">⚔️</div>
-        <div class="row-body">
-          <div class="row-name">${esc(op.label)} ${downBadge}</div>
-          <div class="row-val">💥 ${num(m.reports_total||0)} жалоб · ${num(m.accounts_used||0)} акк.${m.admins_reported?` · 👤 админов: ${num(m.admins_reported)}`:''}${m.network_reports?` · 🕸 сеть: ${num(m.network_reports)}`:''}${escBadge} · ${ago(op.created_at)}</div>
-        </div>
-      </div>`;
-    }).join(''));
+    STRIKE_HAS_ACCESS = !!status.has_access;
+    _strikeEnsureControls();
+    _strikeTakePage(hist, false);
+    renderStrikeList();
   } catch(e) {
     txt('strikeList', errHtml(errRu(e), 'openStrike()'));
   }

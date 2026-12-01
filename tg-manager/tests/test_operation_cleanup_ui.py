@@ -204,7 +204,7 @@ const api = async path => path === '/log' ? {logs: []} : result;
         "opCanRetry", "_opDuration", "_opEta", "_opEtaSpan", "openOpDetail",
         "showOpComplete", "_opLifeBadge", "_opIsLive", "_opClock", "_opNowLine",
         "_opDetLiveHtml", "_opDetControlsHtml", "_opDetExecutorsHtml",
-        "_opDetWatch"))
+        "_opDetWatch", "_opLastEventHtml"))
     subprocess.run([node, "-"], input=source + "\n" + script, text=True, check=True)
 
 

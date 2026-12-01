@@ -515,6 +515,28 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception as _e:
             log.debug("operation_status targets op=%s: %s", op_id, _e)
             d["targets"] = None
+        # Последнее событие журнала — «на каком шаге сейчас/где встала».
+        # Пояснения ('info', например «Операция встала») тоже идут: это и
+        # есть ответ на вопрос «что с ней». Скоуп владельца — в запросе.
+        try:
+            _le = await _safe_fetchrow(pool,
+                "SELECT ol.target, ol.status, ol.message, ol.created_at,"
+                " EXTRACT(EPOCH FROM (now() - ol.created_at))::int AS age_s"
+                " FROM operation_log ol"
+                " WHERE ol.op_id=$1 AND EXISTS (SELECT 1 FROM operation_queue q"
+                "       WHERE q.id=$1 AND q.owner_id=$2)"
+                " ORDER BY ol.id DESC LIMIT 1", op_id, uid)
+            if _le:
+                d["last_event"] = {
+                    "target": str(_le["target"] or "")[:64],
+                    "status": str(_le["status"] or "").lower(),
+                    "message": str(_le["message"] or "")[:200],
+                    "age_s": int(_le["age_s"] or 0),
+                }
+            from services import op_worker as _ow
+            d["stall_min"] = int(_ow._OP_STALL_MIN)
+        except Exception as _e:
+            log.debug("operation_status last_event op=%s: %s", op_id, _e)
         # Исполнители: явно выбранные аккаунты операции плюс те, кого она
         # задела флуд-паузой. Экран снимает их с операции поштучно
         # (stop_operation_accounts) — до этого ручка была, а двери к ней не

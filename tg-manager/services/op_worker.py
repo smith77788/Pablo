@@ -6606,6 +6606,66 @@ class _OpOverCeiling(Exception):
     """
 
 
+class _OpStalled(asyncio.TimeoutError):
+    """Операция ВСТАЛА: сделала часть работы и перестала двигаться.
+
+    Наследник TimeoutError, чтобы все, кто уже ловит таймаут, ловили и его;
+    но несёт `where` — человеческое описание места, где встала (последняя
+    цель журнала и сколько сделано). Раньше владелец получал одну и ту же
+    фразу «либо не уложилась, либо перестала двигаться» и не мог понять ни
+    что случилось, ни на какой цели.
+    """
+
+    def __init__(self, where: str = "", stalled_min: int = 0):
+        super().__init__(where)
+        self.where = where
+        self.stalled_min = stalled_min
+
+
+async def _describe_stall(pool, op_id: int, done: int, stalled_min: int) -> str:
+    """Где встала операция: последняя цель журнала, её исход и прогресс.
+
+    Записывает то же описание событием в журнал операции (статус 'info' —
+    пояснение, а не исход цели: в счётчики целей не идёт), чтобы на экране
+    операции было видно, где именно она встала, и после повтора тоже.
+    Никогда не бросает: описание — помощь человеку, а не условие прерывания.
+    """
+    total = 0
+    last = None
+    try:
+        row = await _safe_fetchrow(
+            pool, "SELECT total_items FROM operation_queue WHERE id=$1", op_id,
+            log_ctx=f"[stall_where op={op_id}]")
+        total = int(row["total_items"] or 0) if row else 0
+        last = await _safe_fetchrow(
+            pool,
+            "SELECT target, status FROM operation_log WHERE op_id=$1 "
+            "AND lower(COALESCE(status, '')) <> 'info' "
+            "ORDER BY id DESC LIMIT 1", op_id,
+            log_ctx=f"[stall_where op={op_id}]")
+    except Exception:
+        log_exc_swallow(log, f"op_worker: описание застоя op={op_id}")
+    _st_ru = {"ok": "успешно", "error": "ошибка", "fail": "ошибка",
+              "failed": "ошибка", "skip": "пропущена", "skipped": "пропущена",
+              "started": "запрос отправлен, ответа нет"}
+    parts = [f"Нет движения {stalled_min} мин"]
+    parts.append(f"сделано {done} из {total}" if total else f"сделано {done}")
+    if last and last["target"]:
+        _s = str(last["status"] or "").lower()
+        parts.append(f"последняя цель — {str(last['target'])[:64]}"
+                     + (f" ({_st_ru.get(_s, _s)})" if _s else ""))
+    where = "; ".join(parts)
+    await _journal_write(
+        pool,
+        "INSERT INTO operation_log(op_id, step_num, target, status, message) "
+        "VALUES($1, $2, $3, 'info', $4)",
+        op_id, int(done), "Операция встала",
+        (where + ". Прогон прерван, аккаунты освобождены; повтор продолжит "
+         "со следующей цели.")[:200],
+        log_ctx=f"[stall_where op={op_id}]", where="stall_guard")
+    return where
+
+
 async def _run_with_stall_guard(pool: asyncpg.Pool, coro, op_id: int, op_type: str,
                                 timeout_s: float):
     """Выполнить исполнителя с ДВУМЯ ограничениями: потолок времени и застой.
@@ -6686,7 +6746,10 @@ async def _run_with_stall_guard(pool: asyncpg.Pool, coro, op_id: int, op_type: s
                     "освобождаются", op_id, op_type, _OP_STALL_MIN, done,
                 )
                 _reliability_metric("infragram_op_stalls_total", op_type=op_type)
-                raise asyncio.TimeoutError
+                _stalled_min = int((time.monotonic() - last_move) // 60)
+                raise _OpStalled(
+                    await _describe_stall(pool, op_id, done, _stalled_min),
+                    _stalled_min)
     finally:
         if not task.done():
             task.cancel()
@@ -7012,6 +7075,27 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                     )
                     _reliability_metric(
                         "infragram_op_timeouts_total", op_type=op_type)
+                    if isinstance(_to, _OpStalled):
+                        import html as _html_st
+                        # Встала посреди работы — говорим ГДЕ, и сразу:
+                        # короткий повтор не доходит до уведомлений
+                        # _maybe_requeue, и владелец видел «Выполняется» без
+                        # движения, не зная, что операция перезапускается.
+                        await _notify_owner_about_op(
+                            pool, bot, owner_id,
+                            f"⚠️ <b>Операция #{op_id}</b> встала: "
+                            f"{_html_st.escape(_to.where)}.\n\nПрогон прерван, "
+                            f"аккаунты освобождены. Если остались попытки, "
+                            f"операция перезапустится сама и продолжит со "
+                            f"следующей цели — сделанное не повторится.",
+                            dedup_key=f"stall:{op_id}:{_to.where[:40]}",
+                            op_id=op_id)
+                        raise TimeoutError(
+                            f"Операция встала и прервана: {_to.where}. "
+                            f"Прогон прерван, "
+                            f"взятые цели сохранены — повтор продолжит с того "
+                            f"же места."
+                        ) from _to
                     raise TimeoutError(
                         f"Операция была прервана: она либо не уложилась в "
                         f"{_timeout_s // 60} мин, либо перестала двигаться дольше "
