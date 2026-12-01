@@ -74,6 +74,10 @@ _GROUP_DELAY = 3.0
 # Как часто рассылка переспрашивает БАЗУ, не остановил ли её владелец. Чаще
 # смысла нет: один запрос на 5 секунд против десятков сообщений в секунду.
 _STOP_CHECK_TTL_S = 5.0
+# Сколько отправок ПОДРЯД может упасть исключением, прежде чем считать, что
+# сломано у нас (сессия, шлюз), а не у отдельных получателей. Одиночный сбой
+# — недоставка одному человеку, а не конец рассылки.
+_MAX_CONSECUTIVE_SEND_ERRORS = 20
 
 # ── Кэш результатов рассылок (TTL 5 мин) ──────────────────────────────────────
 _broadcast_result_cache = TTLCache(default_ttl=300.0, max_size=500)
@@ -84,6 +88,13 @@ _BOT_TIER_TTL = 600.0
 # Паузы между попытками проверки токена перед рассылкой: сбой связи с
 # Telegram на старте рассылки обычно короче минуты.
 _PREFLIGHT_PAUSES_S = (5.0, 20.0, 0.0)
+# Если Telegram не ответил и после них — рассылка ЖДЁТ в своём процессе и
+# проверяет снова по этим паузам (в сумме ~6 часов), а не до следующего
+# перезапуска процесса. Раньше «рассылка продолжится автоматически» значило
+# «на ближайшем деплое»: без деплоя рассылка висела в 'running' сутками, хотя
+# Telegram ожил через пять минут.
+_OUTAGE_RECHECK_S = (60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 1800.0,
+                     3600.0, 3600.0, 3600.0, 3600.0)
 _user_map_cache = TTLCache(default_ttl=120.0, max_size=2000)
 
 
@@ -370,16 +381,54 @@ async def run(
     # Провал — ТОЛЬКО если Telegram прямо сказал, что токена нет. Раньше любой
     # неуспех getMe (сеть, 5xx, флуд) навсегда помечал рассылку 'failed', хотя
     # не отправлено было ничего, — минута недоступности Telegram хоронила её.
-    _state = "transient"
-    for _attempt, _pause in enumerate(_PREFLIGHT_PAUSES_S):
-        # Удачный getMe — обычный путь; разбор причины неудачи — только когда
-        # он не прошёл (второй запрос дешевле ложного провала рассылки).
-        _state = ("ok" if await bot_api.get_me(session, token)
-                  else await bot_api.token_state(session, token))
-        if _state != "transient":
-            break
-        if _attempt < len(_PREFLIGHT_PAUSES_S) - 1:
-            await asyncio.sleep(_pause)
+    async def _preflight() -> str:
+        _st = "transient"
+        for _attempt, _pause in enumerate(_PREFLIGHT_PAUSES_S):
+            # Удачный getMe — обычный путь; разбор причины неудачи — только когда
+            # он не прошёл (второй запрос дешевле ложного провала рассылки).
+            _st = ("ok" if await bot_api.get_me(session, token)
+                   else await bot_api.token_state(session, token))
+            if _st != "transient":
+                break
+            if _attempt < len(_PREFLIGHT_PAUSES_S) - 1:
+                await asyncio.sleep(_pause)
+        return _st
+
+    try:
+        _state = await _preflight()
+        if _state == "transient":
+            # Сразу объясняем владельцу, почему рассылка стоит, и ждём здесь
+            # же: задача жива, поэтому сопровождающая операция не поднимает
+            # вторую копию, а отмена (из этого процесса — снятием задачи, из
+            # чужого — строкой в базе) видна между проверками.
+            await _set_note(pool, broadcast_id, NOTE_TELEGRAM_DOWN)
+            _reliability_metric("infragram_broadcast_outage_waits_total")
+            for _wait in _OUTAGE_RECHECK_S:
+                await asyncio.sleep(_wait)
+                try:
+                    _cur = await pool.fetchval(
+                        "SELECT status FROM broadcasts WHERE id=$1", broadcast_id)
+                except Exception:
+                    _cur = "running"  # блип базы — не стоп
+                if _cur is not None and _cur not in ("pending", "running"):
+                    logger.info("Broadcast %d: снята, пока ждали Telegram (%s)",
+                                broadcast_id, _cur)
+                    _state = "stopped"
+                    break
+                _state = await _preflight()
+                if _state != "transient":
+                    break
+            if _state == "ok":
+                await _set_note(pool, broadcast_id, None)
+                logger.info("Broadcast %d: Telegram ответил — продолжаем", broadcast_id)
+    except BaseException:
+        if _own_session and session is not None:
+            await session.close()
+        raise
+    if _state == "stopped":
+        if _own_session and session is not None:
+            await session.close()
+        return
     if _state != "ok":
         if _state == "revoked":
             logger.error(
@@ -392,7 +441,7 @@ async def run(
                 logger.warning("Broadcast %d: failed to mark failed: %s", broadcast_id, _e)
             await _set_note(pool, broadcast_id, NOTE_TOKEN_REVOKED)
         else:
-            await _set_note(pool, broadcast_id, NOTE_TELEGRAM_DOWN)
+            # Пояснение уже стоит с первой неудачной проверки.
             # Статус не трогаем: рассылку подберёт докатка прерванных
             # (resume_interrupted) — так же, как при недоступной базе ниже.
             logger.warning(
@@ -483,7 +532,21 @@ async def run(
         return await bot_api.send_message_classified(
             session, token, uid, user_text, buttons=buttons, disable_notification=silent)
 
-    sent = len(already_sent)
+    # ОДИН получатель — ОДНО сообщение, и итог считается по ЭТОЙ аудитории.
+    #
+    # Раньше цикл шёл по `user_ids` как есть, а пропуск смотрел только в
+    # журнал прошлых прогонов: получатель, попавший в список дважды (ручной
+    # выбор, сегмент), получал сообщение ДВАЖДЫ. А счётчик стартовал с
+    # `len(already_sent)` — всех, кому писали в прошлых прогонах, включая тех,
+    # кого в аудитории докатки уже нет (заблокировал бота, отписался). Итог
+    # сравнивал этот счётчик с размером НОВОЙ аудитории, и рассылка, где пять
+    # человек не получили ничего, могла закрыться «done» — пятеро ушедших
+    # «закрывали» пятерых недоставленных. Обратный случай тоже был: всё дошло,
+    # а статус 'partial', потому что числа не совпали.
+    user_ids = list(dict.fromkeys(user_ids or []))
+    _audience = set(user_ids)
+    _reached: set[int] = already_sent & _audience
+    sent = len(_reached)
     failed = 0
     # How often to flush progress to DB so the UI shows real-time progress.
     # 50 means every 50 successful sends we update sent_count in broadcasts table.
@@ -600,7 +663,45 @@ async def run(
     async def _drop_if_gone(uid: int, category: str) -> None:
         _err_cats[category or "other"] = _err_cats.get(category or "other", 0) + 1
         if bot_api.recipient_is_gone(category):
-            await db.mark_user_inactive(pool, bot_id, uid, reason=category)
+            # Сбой этой записи не повод бросать рассылку: раньше исключение
+            # отсюда выходило из цикла, и ВСЕ оставшиеся получатели не
+            # получали ничего, а рассылка закрывалась 'partial' — без докатки.
+            # Непомеченный ушедший стоит одной лишней попытки в следующий раз.
+            try:
+                await db.mark_user_inactive(pool, bot_id, uid, reason=category)
+            except asyncio.CancelledError:
+                raise
+            except Exception as _mi:
+                logger.warning(
+                    "Broadcast %d: подписчик %s не выведен из аудитории (%s) — "
+                    "рассылка идёт дальше", broadcast_id, uid, _mi)
+
+    # Сбой ОДНОЙ отправки — недоставка ОДНОМУ получателю, а не конец рассылки.
+    # Исключение из `_deliver` (неожиданный ответ шлюза, ошибка разбора)
+    # раньше обрывало цикл: остаток аудитории молча не получал ничего. Теперь
+    # такой получатель считается недоставленным с причиной, а цикл идёт
+    # дальше. Если же падает КАЖДАЯ отправка подряд — сломано не у
+    # получателя, а у нас, и добивать тысячи вызовов той же ошибкой незачем:
+    # после `_MAX_CONSECUTIVE_SEND_ERRORS` исключение уходит наверх, как раньше.
+    _consecutive_send_errors = 0
+
+    async def _deliver_safe(uid: int, user_text: str) -> tuple[bool, int | None, str]:
+        nonlocal _consecutive_send_errors
+        try:
+            res = await _deliver(uid, user_text)
+        except asyncio.CancelledError:
+            raise
+        except Exception as _de:
+            _consecutive_send_errors += 1
+            _reliability_metric("infragram_broadcast_send_exceptions_total")
+            logger.warning(
+                "Broadcast %d: отправка получателю %s упала (%s: %s)",
+                broadcast_id, uid, type(_de).__name__, str(_de)[:200])
+            if _consecutive_send_errors >= _MAX_CONSECUTIVE_SEND_ERRORS:
+                raise
+            return False, None, "other"
+        _consecutive_send_errors = 0
+        return res
 
     # ОСТАНОВКА СПРАШИВАЕТСЯ У БАЗЫ, А НЕ У ПАМЯТИ ПРОЦЕССА.
     # Отменить рассылку можно было только `cancel()` — снятием asyncio-задачи
@@ -667,7 +768,7 @@ async def run(
                     broadcast_id, sent)
                 break
             # Resume support: skip users already reached in a previous run
-            if uid in already_sent:
+            if uid in _reached:
                 continue
 
             # Render per-user placeholders
@@ -676,9 +777,10 @@ async def run(
                 ui = user_map.get(uid, {})
                 user_text = _render_for_user(text, ui, bot_name)
 
-            success, retry_after, cat = await _deliver(uid, user_text)
+            success, retry_after, cat = await _deliver_safe(uid, user_text)
             if success:
                 sent += 1
+                _reached.add(uid)
                 _since_last_flush += 1
                 _delivery_buffer.append(uid)
                 # Периодический батч-сброс доставок + прогресса в БД
@@ -704,6 +806,9 @@ async def run(
                 if retry_after and not await flood_sleep.wait_for_retry_after(
                     retry_after, where=f"broadcast#{broadcast_id}"
                 ):
+                    # В разбивку причин тоже: иначе «не доставлено 40» без
+                    # единой причины в пояснении владельцу.
+                    _err_cats["flood"] = _err_cats.get("flood", 0) + 1
                     logger.info(
                         "Broadcast %d: получатель %s пропущен — лимит дольше предела",
                         broadcast_id, uid,
@@ -717,9 +822,10 @@ async def run(
                         _stopped_by_owner = True
                         _aborted_reason = "остановлена владельцем или отозван допуск расписания"
                         break
-                    ok, _, cat = await _deliver(uid, user_text)
+                    ok, _, cat = await _deliver_safe(uid, user_text)
                     if ok:
                         sent += 1
+                        _reached.add(uid)
                         failed -= 1
                         _since_last_flush += 1
                         _delivery_buffer.append(uid)
@@ -769,7 +875,9 @@ async def run(
         final_status = "cancelled"
     elif _loop_exc is not None:
         final_status = "partial" if sent > 0 else "failed"
-    elif total == 0 or sent == total:
+    elif total == 0 or len(_reached) >= len(_audience):
+        # «Готово» — только когда КАЖДЫЙ получатель этой аудитории есть в
+        # журнале доставок, а не когда сошлись два счётчика разной природы.
         final_status = "done"
     elif sent == 0:
         final_status = "failed"
