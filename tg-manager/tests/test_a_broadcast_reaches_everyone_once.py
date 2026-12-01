@@ -208,3 +208,79 @@ def test_volume_every_reachable_recipient_is_reached_once(monkeypatch):
     assert sent == len(expect_ok)
     assert failed == len(uniq) - len(expect_ok)
     assert status == "partial"
+
+
+# ── Telegram недоступен на старте: рассылка ждёт в процессе, а не до деплоя ──
+
+class _StatusPool(_Pool):
+    def __init__(self, status="running"):
+        super().__init__()
+        self.status = status
+
+    async def fetchval(self, query, *args):
+        if "status FROM broadcasts" in query:
+            return self.status
+        return await super().fetchval(query, *args)
+
+
+def _outage(monkeypatch, down_checks: int, pool):
+    """getMe не отвечает `down_checks` раз подряд, потом Telegram оживает."""
+    from database import db
+
+    seen = {"getMe": 0}
+    delivered: list[int] = []
+    finals: list[tuple] = []
+    notes: list = []
+
+    async def _call(session, token, method, **params):
+        if method == "getMe":
+            seen["getMe"] += 1
+            if seen["getMe"] <= down_checks:
+                return {"ok": False, "error_code": 502, "description": "Bad Gateway"}
+            return {"ok": True, "result": {"id": BOT_ID, "username": "b"}}
+        delivered.append(params["chat_id"])
+        return {"ok": True, "result": {"message_id": 1}}
+
+    async def _update(p, bid, s, f, status):
+        finals.append((s, f, status))
+
+    async def _already(p, bid):
+        return set()
+
+    async def _note(p, bid, note):
+        notes.append(note)
+
+    async def _no_sleep(*_a, **_k):
+        return None
+
+    async def _free(p, bot_id):
+        return False
+
+    monkeypatch.setattr(bot_api, "_call", _call)
+    monkeypatch.setattr(db, "update_broadcast", _update)
+    monkeypatch.setattr(db, "get_broadcast_delivered_ids", _already)
+    monkeypatch.setattr(db, "set_broadcast_note", _note)
+    monkeypatch.setattr(broadcaster.brand_injection, "is_free_tier", _free)
+    monkeypatch.setattr(broadcaster.asyncio, "sleep", _no_sleep)
+    broadcaster._bot_tier_cache.pop(BOT_ID, None)
+    asyncio.run(broadcaster.run(pool, object(), BC_ID, TOKEN, BOT_ID, "Привет",
+                                user_ids=list(range(1, 41))))
+    return delivered, finals, notes
+
+
+def test_a_telegram_outage_at_start_resumes_without_a_restart(monkeypatch):
+    # Первая проверка — три попытки getMe (+ разбор причины на каждой), затем
+    # ещё несколько перепроверок: в сумме Telegram молчит 10 ответов подряд.
+    delivered, finals, notes = _outage(monkeypatch, 10, _StatusPool())
+    assert delivered == list(range(1, 41)), (
+        "рассылка, упёршаяся в недоступный Telegram, не пошла, когда он ожил — "
+        "ждала перезапуска процесса")
+    assert finals[-1] == (40, 0, "done")
+    assert notes[0] == broadcaster.NOTE_TELEGRAM_DOWN, "владелец не узнал, почему стоит"
+    assert notes[1] is None, "пояснение «Telegram не ответил» осталось после восстановления"
+
+
+def test_a_broadcast_stopped_while_waiting_sends_nothing(monkeypatch):
+    delivered, finals, _ = _outage(monkeypatch, 10_000, _StatusPool("cancelled"))
+    assert delivered == []
+    assert finals == [], "снятой рассылке переписали статус"

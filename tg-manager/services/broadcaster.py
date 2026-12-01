@@ -88,6 +88,13 @@ _BOT_TIER_TTL = 600.0
 # Паузы между попытками проверки токена перед рассылкой: сбой связи с
 # Telegram на старте рассылки обычно короче минуты.
 _PREFLIGHT_PAUSES_S = (5.0, 20.0, 0.0)
+# Если Telegram не ответил и после них — рассылка ЖДЁТ в своём процессе и
+# проверяет снова по этим паузам (в сумме ~6 часов), а не до следующего
+# перезапуска процесса. Раньше «рассылка продолжится автоматически» значило
+# «на ближайшем деплое»: без деплоя рассылка висела в 'running' сутками, хотя
+# Telegram ожил через пять минут.
+_OUTAGE_RECHECK_S = (60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 1800.0,
+                     3600.0, 3600.0, 3600.0, 3600.0)
 _user_map_cache = TTLCache(default_ttl=120.0, max_size=2000)
 
 
@@ -374,16 +381,54 @@ async def run(
     # Провал — ТОЛЬКО если Telegram прямо сказал, что токена нет. Раньше любой
     # неуспех getMe (сеть, 5xx, флуд) навсегда помечал рассылку 'failed', хотя
     # не отправлено было ничего, — минута недоступности Telegram хоронила её.
-    _state = "transient"
-    for _attempt, _pause in enumerate(_PREFLIGHT_PAUSES_S):
-        # Удачный getMe — обычный путь; разбор причины неудачи — только когда
-        # он не прошёл (второй запрос дешевле ложного провала рассылки).
-        _state = ("ok" if await bot_api.get_me(session, token)
-                  else await bot_api.token_state(session, token))
-        if _state != "transient":
-            break
-        if _attempt < len(_PREFLIGHT_PAUSES_S) - 1:
-            await asyncio.sleep(_pause)
+    async def _preflight() -> str:
+        _st = "transient"
+        for _attempt, _pause in enumerate(_PREFLIGHT_PAUSES_S):
+            # Удачный getMe — обычный путь; разбор причины неудачи — только когда
+            # он не прошёл (второй запрос дешевле ложного провала рассылки).
+            _st = ("ok" if await bot_api.get_me(session, token)
+                   else await bot_api.token_state(session, token))
+            if _st != "transient":
+                break
+            if _attempt < len(_PREFLIGHT_PAUSES_S) - 1:
+                await asyncio.sleep(_pause)
+        return _st
+
+    try:
+        _state = await _preflight()
+        if _state == "transient":
+            # Сразу объясняем владельцу, почему рассылка стоит, и ждём здесь
+            # же: задача жива, поэтому сопровождающая операция не поднимает
+            # вторую копию, а отмена (из этого процесса — снятием задачи, из
+            # чужого — строкой в базе) видна между проверками.
+            await _set_note(pool, broadcast_id, NOTE_TELEGRAM_DOWN)
+            _reliability_metric("infragram_broadcast_outage_waits_total")
+            for _wait in _OUTAGE_RECHECK_S:
+                await asyncio.sleep(_wait)
+                try:
+                    _cur = await pool.fetchval(
+                        "SELECT status FROM broadcasts WHERE id=$1", broadcast_id)
+                except Exception:
+                    _cur = "running"  # блип базы — не стоп
+                if _cur is not None and _cur not in ("pending", "running"):
+                    logger.info("Broadcast %d: снята, пока ждали Telegram (%s)",
+                                broadcast_id, _cur)
+                    _state = "stopped"
+                    break
+                _state = await _preflight()
+                if _state != "transient":
+                    break
+            if _state == "ok":
+                await _set_note(pool, broadcast_id, None)
+                logger.info("Broadcast %d: Telegram ответил — продолжаем", broadcast_id)
+    except BaseException:
+        if _own_session and session is not None:
+            await session.close()
+        raise
+    if _state == "stopped":
+        if _own_session and session is not None:
+            await session.close()
+        return
     if _state != "ok":
         if _state == "revoked":
             logger.error(
@@ -396,7 +441,7 @@ async def run(
                 logger.warning("Broadcast %d: failed to mark failed: %s", broadcast_id, _e)
             await _set_note(pool, broadcast_id, NOTE_TOKEN_REVOKED)
         else:
-            await _set_note(pool, broadcast_id, NOTE_TELEGRAM_DOWN)
+            # Пояснение уже стоит с первой неудачной проверки.
             # Статус не трогаем: рассылку подберёт докатка прерванных
             # (resume_interrupted) — так же, как при недоступной базе ниже.
             logger.warning(
