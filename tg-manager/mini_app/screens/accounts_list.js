@@ -758,7 +758,10 @@ function _fpEnsure() {
     + '<div id="fpStats"></div>'
     + '<div id="fpList" class="sb-pass"><div class="muted" style="font-size:13px">'
     + 'Считаем, кого возьмут операции…</div></div>';
-  while (wrap.firstChild) after.parentNode.insertBefore(wrap.firstChild, after.nextSibling);
+  // Опорный узел фиксируем: after.nextSibling меняется при каждой вставке
+  // и переворачивает заголовок, сводку и список.
+  const next = after.nextSibling;
+  while (wrap.firstChild) after.parentNode.insertBefore(wrap.firstChild, next);
   return document.getElementById('fpList');
 }
 
@@ -786,7 +789,9 @@ function _fpColor(st) {
 
 function _fpRender() {
   const s = FP_SUM || {};
-  push('fpStats', UI.stats([
+  // push(sid) открывает экран и прячет навигацию. Здесь обновляем только
+  // содержимое: ответ может прийти уже после ухода в другую вкладку/карточку.
+  txt('fpStats', UI.stats([
     {ico: '✅', label: 'Возьмут операции', value: num(s.ready || 0),
      sub: FP_LIMITED ? FP_LIMITED + ' из них не возьмёт инвайт' : null},
     {ico: '⏳', label: 'На паузе', value: num((s.cooling || 0) + (s.quarantine || 0)),
@@ -796,7 +801,7 @@ function _fpRender() {
     {ico: '⛔️', label: 'Выбыли', value: num(s.dead || 0)},
   ]));
   if (!FP_ROWS.length) {
-    push('fpList', empty('💓', 'Аккаунтов нет',
+    txt('fpList', empty('💓', 'Аккаунтов нет',
                          'Добавьте аккаунт — и здесь будет видно, кого возьмут операции.'));
     return;
   }
@@ -811,5 +816,5 @@ function _fpRender() {
       + (a.hint ? '<div style="font-size:12px;color:var(--orange);margin-top:3px">⚠️ ' + esc(a.hint) + '</div>' : '')
       + '</div>';
   }).join('');
-  push('fpList', rows + moreBtn(FP_ROWS.length, FP_TOTAL, 'loadFleetPulse(true)'));
+  txt('fpList', rows + moreBtn(FP_ROWS.length, FP_TOTAL, 'loadFleetPulse(true)'));
 }
