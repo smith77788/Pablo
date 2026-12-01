@@ -731,6 +731,14 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 /* ─── Empty / Error ──────────────────────────────────────────── */
 .empty{text-align:center;padding:36px 20px;color:var(--hint)}
 .empty-ico{font-size:36px;margin-bottom:8px;opacity:.75}
+/* Пустое состояние с линейным SVG (modernizeChrome): значок в мягком круге —
+   спокойнее огромного цветного эмодзи. Ошибка — красный круг, успех — зелёный. */
+.empty-ico.has-svg{font-size:0;opacity:1;width:64px;height:64px;margin:0 auto 12px;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:var(--accent-soft)}
+.empty-ico.has-svg svg{width:30px;height:30px;stroke:var(--accent);stroke-width:1.8}
+.empty-ico.has-svg.is-warn{background:var(--bg-red-16)}
+.empty-ico.has-svg.is-warn svg{stroke:var(--red)}
+.empty-ico.has-svg.is-ok{background:var(--bg-green-16)}
+.empty-ico.has-svg.is-ok svg{stroke:var(--green)}
 /* Пустое состояние как в Telegram: заголовок цветом текста, пояснение
    подсказкой и не шире удобной строки — раньше всё было одного серого цвета,
    и заголовок не отличался от пояснения. */
@@ -1420,19 +1428,49 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
 :root[data-theme="light"] #navDrawer{box-shadow:2px 0 18px rgba(16,24,40,.12)}
 /* Переключатель «выкл» на белом: серый Telegram вместо полупрозрачного. */
 :root[data-theme="light"] .toggle.off{background:#dcdde0}
-.btn-p{background:var(--btn);color:var(--btn-text);font-weight:700;box-shadow:0 2px 10px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.12);border:none}
-.btn-p:active{transform:translateY(1px) scale(.98);box-shadow:0 1px 5px rgba(0,0,0,.24),inset 0 1px 0 rgba(255,255,255,.08)}
-.btn-s{background:var(--bg3);color:var(--text);border:1px solid var(--border-strong)}
-.btn-s:active{background:rgba(var(--fg-rgb),.05)}
-.card,.lst,.mgmt-tile,.qa-tile{border-color:var(--border);box-shadow:var(--shadow)}
-.card{transition:transform .2s var(--spring),box-shadow .2s var(--ease)}
-.card:active{transform:translateY(1px) scale(.98);box-shadow:var(--shadow-lg)}
-.mgmt-tile:active,.qa-tile:active{box-shadow:var(--shadow-lg)}
+/* ─── Полировка облика 2026-12 (тред «Отполировать интерфейс») ───────────────
+   Планка — ориентиры n8n/Raycast/Dify: чистая типографика, воздух, спокойные
+   поверхности, мягкие тени, сдержанные нажатия. Правим здесь, в авторитетном
+   блоке полировки, а не в исходных правилах — так один источник истины на
+   облик, и диффы узкие. Токены и разметку не трогаем. */
+
+/* Главная кнопка — плоская заливка Telegram без «глянца Web 2.0»: убран белый
+   блик сверху (inset) и тяжёлая тёмная тень. Нажатие — затемнение фона, без
+   пружинного масштаба. */
+.btn-p{background:var(--btn);color:var(--btn-text);font-weight:700;box-shadow:none;border:none;transition:background .14s var(--ease),opacity .12s}
+.btn-p:active{transform:none;background:var(--accent-2);box-shadow:none;opacity:1}
+.btn-s{background:var(--bg3);color:var(--text);border:1px solid var(--border-strong);transition:background .14s var(--ease)}
+.btn-s:active{background:rgba(var(--fg-rgb),.06);transform:none}
+/* Смысловые кнопки — из палитры Telegram (--bg-*-16 уже в :root), а не из
+   случайных цветов Tailwind. Фоны читаются одинаково в тёмной и светлой теме. */
+.btn-g{background:var(--bg-green-16);color:var(--green)}
+.btn-r,.btn-d{background:var(--bg-red-16);color:var(--red)}
+.btn-o{background:var(--bg-yellow-16);color:var(--orange)}
+.btn-t{background:var(--accent-soft);color:var(--accent)}
+.btn:active{opacity:.72;transform:none}
+
+/* Поверхности спокойные: карточка держится тонкой рамкой и собственным фоном,
+   без двойной отделки «рамка + падающая тень». Нажатие — подсветка фоном, без
+   bounce-масштаба (пружину оставляем только переключателю .toggle). */
+.card,.lst,.mgmt-tile,.qa-tile{border-color:var(--border);box-shadow:none}
+.card{transition:background .16s var(--ease),border-color .16s var(--ease)}
+.card:active{transform:none;background:var(--bg3);box-shadow:none;border-color:var(--border-strong)}
+.mgmt-tile{transition:background .16s var(--ease),border-color .16s var(--ease)}
+.mgmt-tile:active,.qa-tile:active{transform:none;box-shadow:none;background:var(--bg3)}
 .mgmt-tile-ico,.qa-tile-ico{background:transparent;box-shadow:inset 0 0 0 1px rgba(var(--fg-rgb),.05)}
 .mgmt-tile-val{color:var(--accent)}
 .ava-teal{background:rgba(var(--accent-rgb),.14);color:var(--teal)}
-.ava-green{background:rgba(52,211,153,.14);color:var(--green)}
-.sec{text-transform:uppercase;letter-spacing:.08em;font-size:11px;font-weight:700;color:var(--hint)}
+.ava-green{background:var(--bg-green-16);color:var(--green)}
+
+/* Нижние вкладки: нажатие было слишком «резиновым» (scale .88) — успокаиваем. */
+.tab:active{transform:none}
+.tab:active .tab-ico{transform:scale(.94)}
+.tab-ico{transition:color .2s var(--ease),background .2s var(--ease)}
+
+/* Заголовки секций — главный «признак 2010»: мелкий КАПС 11px с разрядкой.
+   Переводим в обычный регистр, крупнее и спокойнее (как метки-заголовки в
+   Telegram/Raycast). Текст в разметке уже в нормальном регистре. */
+.sec{text-transform:none;letter-spacing:0;font-size:12px;font-weight:700;color:var(--hint-strong)}
 .hdr{background:var(--glass);backdrop-filter:saturate(150%) blur(16px);-webkit-backdrop-filter:saturate(150%) blur(16px);border-bottom:1px solid var(--glass-border)}
 .back{border-color:var(--border)}
 .back:active{background:var(--sep);transform:scale(.88)}
@@ -11073,6 +11111,8 @@ const _ICON_PATHS = {
   community:'<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><circle cx="12" cy="12" r="2.5"/>',
   cloud:'<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
   folder:'<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  warn:'<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  inbox:'<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
 };
 const _EMOJI2ICON = {
   '🚀':'rocket','🌿':'leaf','🌱':'leaf','🔍':'search','🔬':'search','🔭':'search',
@@ -11086,6 +11126,7 @@ const _EMOJI2ICON = {
   '🏛':'community','🏛️':'community','💧':'drop','📇':'book','🎯':'target','🎲':'dice','🎭':'mask',
   '🗄':'box','🗄️':'box','🧪':'atom','🧑‍💼':'user','🩹':'health','☁️':'cloud','☁':'cloud','⚖️':'clip','⚖':'clip','📁':'folder','📂':'folder','🌲':'leaf','🌳':'leaf','👋':'send',
   '🏆':'trophy','📅':'calendar','🔥':'flame','🌍️':'globe','📤':'send','📥':'send','💬':'mega','🔔':'activity',
+  '⚠️':'warn','⚠':'warn','📭':'inbox','📬':'inbox','📪':'inbox','📫':'inbox',
 };
 // Цвет иконки по её типу — приглушённые оттенки, единая система (не «кричит»).
 const _ICON_HUE = {
@@ -11121,6 +11162,68 @@ function modernizeIcons(root) {
     }
   });
 }
+// ── Модернизация «обвязки» экрана (2026-12): эмодзи → текст/SVG ────────────
+// Заголовки экранов и подписи секций в Telegram — чистый текст без эмодзи
+// (признак «2010-го» — именно эмодзи-значок перед каждым словом). Пустые
+// состояния получают линейный SVG вместо огромного цветного эмодзи. Делаем это
+// в рантайме, НЕ меняя разметку: статические тесты по index.html видят исходник
+// как прежде, а человек — чистый современный вид. Идемпотентно: повторный
+// проход по уже очищенному заголовку ничего не делает.
+let _EMO_RE;
+try { _EMO_RE = new RegExp('^(?:\\p{Extended_Pictographic}|[\\u2190-\\u21FF\\u2300-\\u27BF\\u2B00-\\u2BFF])(?:\\uFE0F|\\u200D\\p{Extended_Pictographic}|[\\uFE00-\\uFE0F\\u20E3])*', 'u'); }
+catch(_) { _EMO_RE = null; }
+const _EMO_KEYS = Object.keys(_EMOJI2ICON);
+function _leadEmoji(s){
+  if (!s) return '';
+  if (_EMO_RE){ const m = s.match(_EMO_RE); if (m && m[0]) return m[0]; }
+  for (let i=0;i<_EMO_KEYS.length;i++){ if (s.startsWith(_EMO_KEYS[i])) return _EMO_KEYS[i]; }
+  return '';
+}
+// Снять ведущий эмодзи с первого текстового узла элемента (если первым идёт не
+// текст, а вложенный элемент — значит ведущего эмодзи нет, выходим).
+function _stripLeadEmojiEl(el){
+  const nodes = el.childNodes;
+  for (let i=0;i<nodes.length;i++){
+    const node = nodes[i];
+    if (node.nodeType === 3){
+      const raw = node.nodeValue;
+      if (raw && raw.trim()){
+        const head = raw.replace(/^\s+/, '');
+        const lead = _leadEmoji(head);
+        if (lead){ node.nodeValue = head.slice(lead.length).replace(/^\s+/, ''); }
+        return;
+      }
+    } else if (node.nodeType === 1){ return; }
+  }
+}
+function _eachInc(r, sel, fn){
+  if (r.nodeType === 1 && r.matches && r.matches(sel)) fn(r);
+  if (r.querySelectorAll) r.querySelectorAll(sel).forEach(fn);
+}
+function modernizeChrome(root){
+  const r = root || document;
+  // Заголовки экранов и подписи секций — только текст.
+  _eachInc(r, '.hdr-title', _stripLeadEmojiEl);
+  _eachInc(r, '.sec', _stripLeadEmojiEl);
+  _eachInc(r, '.nav-head-t', _stripLeadEmojiEl);
+  _eachInc(r, '.modal-title', _stripLeadEmojiEl);
+  _eachInc(r, '.ui-block-title', _stripLeadEmojiEl);
+  _eachInc(r, '.ui-group-title', _stripLeadEmojiEl);
+  // Пустые состояния: линейный SVG в мягком круге вместо цветного эмодзи 36px.
+  _eachInc(r, '.empty-ico', el=>{
+    if (el.dataset.svg) return;
+    const t = (el.textContent||'').trim();
+    const name = _EMOJI2ICON[t];
+    if (name && _ICON_PATHS[name]){
+      el.innerHTML = _SVG(_ICON_PATHS[name]);
+      el.classList.add('has-svg');
+      if (name === 'warn') el.classList.add('is-warn');
+      else if (name === 'check') el.classList.add('is-ok');
+      el.dataset.svg = '1';
+    } else { el.dataset.svg = '1'; }
+  });
+}
+function igModernize(root){ try{ modernizeIcons(root); }catch(_){} try{ modernizeChrome(root); }catch(_){} }
 // Глобальный проход: покрыть ВСЕ статичные модульные сетки (они уже в DOM,
 // даже если их экран скрыт), плюс подстраховка для динамически дорисованных.
 // Ленивая разметка (services/miniapp_lazy.py): экраны и окна, не нужные
@@ -11128,12 +11231,34 @@ function modernizeIcons(root) {
 // Проход по всей странице их содержимого не видит и не должен вытаскивать
 // его целиком (__lzQuiet) — иконки контейнера приводятся в момент его
 // наполнения (lz:fill), то есть до того, как его кто-то увидит.
-document.addEventListener('lz:fill', e => { try { modernizeIcons(e.target); } catch(_) {} });
+document.addEventListener('lz:fill', e => { try { igModernize(e.target); } catch(_) {} });
 (function(){
-  function _all(){ try{ window.__lzQuiet ? __lzQuiet(() => modernizeIcons(document)) : modernizeIcons(document); }catch(_){} }
+  function _all(){ try{ window.__lzQuiet ? __lzQuiet(() => igModernize(document)) : igModernize(document); }catch(_){} }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _all);
   else _all();
   setTimeout(_all, 800); setTimeout(_all, 2500);
+  // Динамически дорисованные экраны (ответ пришёл после fetch), пустые
+  // состояния и заголовки, которые ставит JS, — ловим наблюдателем за добавкой
+  // узлов. Обрабатываем только добавленные поддеревья, с дебаунсом в один кадр,
+  // поэтому стоимость — не проход по всей странице на каждое изменение. Правки
+  // идемпотентны (эмодзи снят → снимать нечего; у SVG стоит dataset.svg), так
+  // что собственные изменения наблюдателя петли не создают.
+  try {
+    let pending = new Set(), scheduled = false;
+    const flush = () => {
+      scheduled = false;
+      const batch = pending; pending = new Set();
+      batch.forEach(n => igModernize(n));
+    };
+    const schedule = () => { if (!scheduled){ scheduled = true; (window.requestAnimationFrame||window.setTimeout)(flush, 16); } };
+    const obs = new MutationObserver(muts => {
+      for (const m of muts){ for (const n of m.addedNodes){ if (n.nodeType === 1) pending.add(n); } }
+      if (pending.size) schedule();
+    });
+    const startObs = () => { try { obs.observe(document.body, {childList:true, subtree:true}); } catch(_){} };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startObs);
+    else startObs();
+  } catch(_){}
 })();
 
 // ── Категории действий на экране «Ещё» ──────────────────
