@@ -225,7 +225,10 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             return _err(_BAD_BODY, 400)
-        bot_id = validate_integer(body.get("bot_id"), min_val=1)
+        from services.security import tg_id as _tg_id
+        # id бота — 64-битный: validate_integer с границей по умолчанию
+        # (2**31-1) отбрасывал новых ботов как «не передан».
+        bot_id = _tg_id(body.get("bot_id"), positive=True)
         if not bot_id:
             return _err("Укажите бота", 400)
         own = await pool.fetchrow(

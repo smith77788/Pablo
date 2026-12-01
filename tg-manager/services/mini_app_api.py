@@ -113,7 +113,10 @@ ACCOUNT_STAGES = {"new", "warming", "ready", "in_work", "resting", "frozen", "re
 # флоту вместо тех пяти. Список сверяется с ветками билдера тестом
 # tests/test_account_filter_is_not_silently_widened.py.
 ACCOUNT_FILTERS = ("all", "active", "cooldown", "banned", "spamblock",
-                   "proxy_down", "dead", "low_trust", "flooded", "foreign", "no2fa")
+                   "proxy_down", "dead", "low_trust", "flooded", "foreign", "no2fa",
+                   # «Требуют внимания» — срез значка вкладки, его ставит
+                   # healthGoAccounts; без него срез молча становился «все».
+                   "attention")
 
 # Статусы operation_queue, которые вправе прийти фильтром с фронта. Колонка —
 # обычный TEXT без CHECK, поэтому список живёт здесь и его сторожит тест

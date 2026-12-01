@@ -845,8 +845,12 @@ def setup_routes(app: web.Application, pool) -> None:
     async def network_template_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
+        # Опечатка в адресе — 400, а не «поломка сервера» под общим except.
         try:
             template_id = int(request.match_info['template_id'])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор шаблона", 400)
+        try:
             from services.network_builder import delete_template
             result = await delete_template(pool, uid, template_id)
             return _json_resp(result)
@@ -889,6 +893,9 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid: return _err("Unauthorized", 401)
         try:
             instance_id = int(request.match_info['instance_id'])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор проекта", 400)
+        try:
             from services.network_builder import get_instance_detail
             detail = await get_instance_detail(pool, uid, instance_id)
             if not detail:
