@@ -819,6 +819,22 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         try:
+            # ИСТОРИЯ НЕ ОЧИЩАЕТСЯ ВМЕСТЕ СО СПИСКОМ. «Очистить» убирает строки
+            # из очереди, а с ними каскадом — журнал целей: объект жалобы,
+            # аккаунты и причину каждого отказа. Поэтому сначала итог каждой
+            # операции снимается в operation_outcomes (op_ledger.snapshot), и
+            # удаляются ТОЛЬКО те, чей снимок записан: не снялся — строка
+            # остаётся в списке до следующего раза, а не пропадает бесследно.
+            from services import op_ledger as _ledger
+
+            _cand = [int(r["id"]) for r in await pool.fetch(
+                "SELECT oq.id FROM operation_queue oq "
+                f"WHERE oq.owner_id=$1 AND oq.status IN {op_status.sql_terminal_list()} "
+                "  AND NOT EXISTS (SELECT 1 FROM operation_queue r "
+                "                   WHERE r.owner_id = oq.owner_id "
+                f"                    AND r.status IN {op_status.sql_in_flight_list()} "
+                "                     AND r.params->>'retry_of_op' = oq.id::text)", uid)]
+            _kept = await _ledger.snapshot_before_removal(pool, _cand)
             res = await pool.execute(
                 "DELETE FROM operation_queue oq "
                 # Все ТЕРМИНАЛЬНЫЕ (done/partial/failed/cancelled) — чтобы «Частично»
@@ -826,10 +842,11 @@ def setup_routes(app: web.Application, pool) -> None:
                 # нельзя было убрать из списка, только перезапустить (жалоба
                 # владельца). Единый источник статусов — op_status.
                 f"WHERE oq.owner_id=$1 AND oq.status IN {op_status.sql_terminal_list()} "
+                "  AND oq.id = ANY($2::bigint[]) "
                 "  AND NOT EXISTS (SELECT 1 FROM operation_queue r "
                 "                   WHERE r.owner_id = oq.owner_id "
                 f"                    AND r.status IN {op_status.sql_in_flight_list()} "
-                "                     AND r.params->>'retry_of_op' = oq.id::text)", uid)
+                "                     AND r.params->>'retry_of_op' = oq.id::text)", uid, _kept)
             tail = str(res).rsplit(" ", 1)[-1]
             deleted = int(tail) if tail.isdigit() else 0
             return _json_resp({"ok": True, "deleted": deleted})

@@ -288,6 +288,15 @@ async def _prune_operation_log(pool: asyncpg.Pool) -> tuple[int, Exception | Non
         return 0, e
     if not ids:
         return 0, None
+    # Сначала итог — потом уборка. Журнал целей — единственное место, где
+    # лежат причины отказов и исполнители каждой цели; снимок
+    # (op_ledger.snapshot → operation_outcomes) их сохраняет. Чей снимок не
+    # записался, того журнал не трогаем: уборка подождёт, история — нет.
+    from services import op_ledger
+
+    ids = await op_ledger.snapshot_before_removal(pool, ids)
+    if not ids:
+        return 0, None
     try:
         await pool.execute(
             "UPDATE operation_queue SET journal_pruned = TRUE WHERE id = ANY($1::bigint[])",
@@ -298,6 +307,29 @@ async def _prune_operation_log(pool: asyncpg.Pool) -> tuple[int, Exception | Non
     return await _prune_batched(
         pool, "operation_log", "op_id = ANY($1::bigint[])", ids,
     )
+
+
+async def _snapshot_expiring_operations(pool: asyncpg.Pool) -> int:
+    """Снять итог у завершённых операций, которые уборка удалит этим проходом.
+
+    Пачкой того же размера, что у журнала: остальное снимется в следующий
+    проход, а до тех пор строка не удаляется (условие EXISTS в уборке)."""
+    from services import op_ledger
+
+    try:
+        ids = [int(r["id"]) for r in await pool.fetch(
+            f"""SELECT q.id FROM operation_queue q
+                 WHERE q.status = ANY($1::text[])
+                   AND q.created_at < NOW() - INTERVAL '{_OPERATION_QUEUE_RETENTION}'
+                   AND NOT EXISTS (SELECT 1 FROM operation_outcomes o WHERE o.op_id = q.id)
+                 ORDER BY q.id
+                 LIMIT {_OPERATION_LOG_BATCH}""",
+            list(_DONE_STATUSES),
+        )]
+    except Exception:  # noqa: BLE001 — без снимка уборка просто ничего не удалит
+        log.warning("db_maintenance: кандидаты на снимок итога не прочитаны", exc_info=True)
+        return 0
+    return len(await op_ledger.snapshot_before_removal(pool, ids))
 
 
 def audience_retention_days() -> int:
@@ -478,6 +510,10 @@ async def run_once(pool: asyncpg.Pool) -> dict[str, int]:
     # argument». Уборка завершённых операций из-за этого не работала ни разу:
     # ошибка уходила в лог как «failed to prune operation_queue(done)», а
     # таблица со всеми операциями продукта росла без потолка.
+    # Итог операции — до её удаления: у исполнителей без журнала целей это
+    # единственная запись о том, что операция была (op_ledger, schema_v395).
+    # Удаляется только то, что уже снято.
+    await _snapshot_expiring_operations(pool)
     deleted, err = await _prune_batched(
         pool,
         "operation_queue",
@@ -485,6 +521,9 @@ async def run_once(pool: asyncpg.Pool) -> dict[str, int]:
         f"  AND created_at < NOW() - INTERVAL '{_OPERATION_QUEUE_RETENTION}' "
         "  AND NOT EXISTS ("
         "      SELECT 1 FROM operation_log WHERE op_id = operation_queue.id"
+        "  )"
+        "  AND EXISTS ("
+        "      SELECT 1 FROM operation_outcomes WHERE op_id = operation_queue.id"
         "  )",
         list(_DONE_STATUSES),
     )

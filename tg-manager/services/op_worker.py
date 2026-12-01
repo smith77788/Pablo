@@ -1756,7 +1756,9 @@ async def _announce_op_outcome(
       * событие шины `op_done` — пара к `op_queued` из operation_bus.submit:
         без неё жизненный цикл операции в памяти организма не замыкается;
       * `compliance_engine.record` — подписанный аудит-трейл, который обещает
-        единый choke point и ВСЕ операции, а не выборочно.
+        единый choke point и ВСЕ операции, а не выборочно;
+      * `op_ledger.snapshot_soft` — долговечный итог операции (счётчики и
+        состояние каждой цели), который переживает уборку журнала.
 
     Ничего не бросает: каждый канал отдельно, и сбой любого из них не может
     помешать закрытию операции (статус в очереди пишет вызывающий ДО этого).
@@ -1781,6 +1783,15 @@ async def _announce_op_outcome(
         await compliance_engine.record(
             pool, owner_id, None, op_type, status, op_id=op_id,
             params=params if isinstance(params, dict) else None)
+    except Exception:
+        pass
+    # Долговечный итог: честные счётчики и состояние каждой цели с подписью
+    # аккаунта. Журнал целей живёт 30 суток и уходит по «Очистить», а история
+    # жалоб и причины отказов должны пережить и то, и другое
+    # (services/op_ledger.py, schema_v395).
+    try:
+        from services import op_ledger
+        await op_ledger.snapshot_soft(pool, op_id)
     except Exception:
         pass
 
@@ -5654,6 +5665,31 @@ def _bf_human_wait(seconds: int) -> str:
     h, rem = divmod(max(0, int(seconds)), 3600)
     m = rem // 60
     return f"{h} ч {m} мин" if h else f"{m} мин"
+
+
+async def unconfirmed_targets(pool: asyncpg.Pool, op_id: int) -> set[str]:
+    """Цели, у которых последняя запись семьи повторов — отметка «до действия»
+    ('started') без исхода, либо уже признанная неподтверждённой.
+
+    Это ровно тот случай, когда процесс умер МЕЖДУ отправкой и записью
+    результата: действие могло уйти. Повторять такую цель вслепую — значит
+    рискнуть вторым необратимым действием (вторая жалоба с того же аккаунта),
+    поэтому исполнитель её пропускает, а учёт операции показывает «нужна
+    сверка» (services/op_ledger.py). Чтение строгое (`_journal_fetch`): сбой
+    уводит операцию на повтор, а не превращается в «таких целей нет».
+    """
+    rows = await _journal_fetch(
+        pool,
+        "SELECT DISTINCT ON (target) target, status FROM operation_log "
+        " WHERE op_id = ANY($1::bigint[]) AND target IS NOT NULL "
+        "   AND status IN ('started', 'unconfirmed', 'ok', 'error') "
+        + _obus_reg.REAL_TARGET_SQL +
+        " ORDER BY target, id DESC",
+        await journal_op_ids(pool, op_id),
+        log_ctx=f"[unconfirmed_targets op={op_id}]", where="unconfirmed_targets",
+    )
+    return {str(r["target"]) for r in (rows or [])
+            if r["target"] and r["status"] in ("started", "unconfirmed")}
 
 
 async def settled_targets(pool: asyncpg.Pool, op_id: int) -> dict[str, str]:
@@ -24379,6 +24415,7 @@ async def _remember_twofa(pool, owner_id: int, account_id: int, password: str) -
 
 async def _diagnose_unused_accounts(
     pool, owner_id: int, requested_ids: list[int] | None, used_ids: set[int],
+    detail: dict | None = None,
 ) -> tuple[str, dict]:
     """Объяснить, ПОЧЕМУ выбранные аккаунты не пошли в работу.
 
@@ -24394,7 +24431,10 @@ async def _diagnose_unused_accounts(
     ЗДЕСЬ, в помощнике, а не в теле исполнителя: выбор аккаунтов исполнителем —
     только через resource_selector (сторож test_op_worker_single_door_scans).
 
-    Возвращает (готовая строка для сводки, счётчики по причинам).
+    Возвращает (готовая строка для сводки, счётчики по причинам). Если передан
+    `detail`, он заполняется причиной по каждому аккаунту ({id: код}) — по ней
+    учёт операции показывает, КАКОЙ аккаунт исключён и почему
+    (services/op_ledger.py).
     """
     if requested_ids is None:
         _fleet = await _safe_fetch(
@@ -24421,19 +24461,22 @@ async def _diagnose_unused_accounts(
     for aid in dropped:
         r = by_id.get(aid)
         if r is None:
-            counts["unknown"] += 1
+            why = "unknown"
         elif not r["is_active"] or not r["has_sess"]:
-            counts["no_session"] += 1
+            why = "no_session"
         elif _acc_status.is_dead(r["acc_status"]):
-            counts["spamblock"] += 1
+            why = "spamblock"
         elif r["on_cooldown"]:
-            counts["cooldown"] += 1
+            why = "cooldown"
         elif int(aid) in _quar:
-            counts["quarantine"] += 1
+            why = "quarantine"
         else:
             # Прошёл все статусные гейты, но в работу не попал — значит был занят
             # другой операцией/прогревом на момент захвата.
-            counts["busy"] += 1
+            why = "busy"
+        counts[why] += 1
+        if detail is not None:
+            detail[int(aid)] = why
     labels = [
         ("cooldown", "⏳ на кулдауне (FloodWait)"),
         ("spamblock", "🚫 спамблок/бан/заморозка"),
@@ -24499,6 +24542,29 @@ async def _exec_mass_report(
     else:
         accounts, _skipped_quar = await _filter_quarantined_accounts(pool, op_id, accounts)
 
+    # Честный допуск. Из выбора владельца часть аккаунтов отсеяли защитные
+    # гейты ещё ДО первой жалобы. Раньше это было одной строкой в сводке и
+    # только в конце; теперь каждый исключённый аккаунт записан в журнал
+    # операции со своей причиной ('excluded'), и экран с первой секунды
+    # показывает «выбрано 10, допущено 7, исключено 3: кулдаун 2, занят 1».
+    # Объём операции — допущенные: «обработано N из M» считается по ним.
+    used_ids = {int(a["id"]) for a in accounts}
+    _why_detail: dict = {}
+    _why_frag, _why_counts = await _diagnose_unused_accounts(
+        pool, owner_id, account_ids, used_ids, detail=_why_detail)
+    if _why_detail:
+        from services.op_ledger import reason_label as _ledger_reason
+        await _journal_writemany(
+            pool,
+            "INSERT INTO operation_log(op_id, step_num, target, status, message) "
+            "SELECT $1, 0, $2, 'excluded', $3 WHERE NOT EXISTS ("
+            "  SELECT 1 FROM operation_log WHERE op_id=$1 AND target=$2)",
+            [(op_id, f"acc#{_aid}", f"[{_code}] {_ledger_reason(_code)}")
+             for _aid, _code in sorted(_why_detail.items())],
+            log_ctx=f"[mass_report_excluded op={op_id}]", where="mass_report_excluded")
+    await _safe_execute(
+        pool, "UPDATE operation_queue SET total_items=$1 WHERE id=$2", len(accounts), op_id)
+
     # Идемпотентность повтора. Повтор — и автоматический (_maybe_requeue после
     # сетевой ошибки, сброс зависшей операции, воскрешение после перезапуска
     # воркера), и ручной — запускает исполнителя заново с done_items=0, и тот
@@ -24514,8 +24580,10 @@ async def _exec_mass_report(
     if _already_reported:
         log.info("mass_report op=%d: повтор — %d аккаунтов уже подали жалобу, пропускаем",
                  op_id, len(_already_reported))
+    # Отметка «до действия» без исхода: жалоба могла уйти. Не повторяем.
+    _unconfirmed = await unconfirmed_targets(pool, op_id)
 
-    ok_count, fail_count = 0, 0
+    ok_count, fail_count, unconfirmed_count = 0, 0, 0
     total = len(accounts)
 
     for idx, acc in enumerate(accounts, 1):
@@ -24524,10 +24592,47 @@ async def _exec_mass_report(
         _acc_key = f"acc#{acc['id']}"
         if _acc_key in _already_reported:
             # Работа сделана прошлым прогоном — счётчик не должен проседать
-            # только потому, что сделал её не этот прогон.
+            # только потому, что сделал её не этот прогон. Строка 'skipped'
+            # нужна учёту: иначе в этом прогоне аккаунт выглядел бы
+            # «обработанным без записи», то есть требующим сверки.
             ok_count += 1
+            await _journal_write(
+                pool,
+                "INSERT INTO operation_log(op_id, step_num, target, status, message) "
+                "VALUES($1,$2,$3,'skipped',$4)",
+                op_id, idx, _acc_key, "жалоба подана прошлым прогоном",
+                log_ctx=f"[mass_report_prior op={op_id}]", where="mass_report_prior")
             await _safe_execute(
                 pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
+            continue
+        if _acc_key in _unconfirmed:
+            # Прошлая попытка с этого аккаунта оборвалась между отправкой и
+            # записью исхода. Вторая жалоба с того же аккаунта — шум для
+            # Telegram и лишнее действие для аккаунта, поэтому «нужна сверка»,
+            # а не слепой повтор.
+            unconfirmed_count += 1
+            await _journal_write(
+                pool,
+                "INSERT INTO operation_log(op_id, step_num, target, status, message) "
+                "VALUES($1,$2,$3,'unconfirmed',$4)",
+                op_id, idx, _acc_key,
+                "прошлая попытка оборвалась — жалоба могла уйти, повтор не делался",
+                log_ctx=f"[mass_report_unconfirmed op={op_id}]",
+                where="mass_report_unconfirmed")
+            await _safe_execute(
+                pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
+            continue
+        # Необратимое действие отмечается ДО него: отметка — цена жалобы. Не
+        # записалась — жалобы нет (цель останется «не обработана», и повтор
+        # честно дойдёт до неё). Обрыв между отметкой и исходом читается
+        # следующим прогоном как «нужна сверка» (unconfirmed_targets).
+        _mark = await _journal_write(
+            pool,
+            "INSERT INTO operation_log(op_id, step_num, target, status, message) "
+            "VALUES($1,$2,$3,'started',$4)",
+            op_id, idx, _acc_key, "жалоба отправляется",
+            log_ctx=f"[mass_report_started op={op_id}]", where="mass_report_started")
+        if _mark == "ERROR":
             continue
         try:
             if mode == "msg" and msg_ids:
@@ -24559,6 +24664,14 @@ async def _exec_mass_report(
         except Exception as exc:
             log.warning("mass_report op=%d acc=%s: %s", op_id, acc.get("id"), exc)
             fail_count += 1
+            # Раньше этот путь не оставлял в журнале ничего: аккаунт молча
+            # пропадал из отчёта, а причина — из истории жалоб.
+            await _journal_write(
+                pool,
+                "INSERT INTO operation_log(op_id, step_num, target, status, message) "
+                "VALUES($1,$2,$3,'error',$4)",
+                op_id, idx, _acc_key, (str(exc) or type(exc).__name__)[:200],
+                log_ctx=f"[mass_report_exc op={op_id}]", where="mass_report_exc")
 
         await _safe_execute(
                 pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
@@ -24570,19 +24683,17 @@ async def _exec_mass_report(
     reason_label = REPORT_REASONS.get(reason, ("?", ""))[0]
     # Исход — по ФАКТУ (счётчикам), а не по намерению. Ни одной отправленной
     # жалобы = провал; часть не прошла = partial. Иначе операция, не отправившая
-    # ничего, показывала бы «выполнено» (ложный успех).
+    # ничего, показывала бы «выполнено» (ложный успех). Неподтверждённые —
+    # тоже недоведённая работа: «done» им не ставится.
     if ok_count == 0 and total > 0:
         status = "failed"
-    elif fail_count > 0:
+    elif fail_count > 0 or unconfirmed_count > 0:
         status = "partial"
     else:
         status = "done"
     # Явный выбор владельца = account_ids; реально отработавшие = used_ids. Из
     # выбора часть молча выкидывали защитные гейты (кулдаун/спамблок/риск-пульс/
-    # занятость) — раскладываем ПОЧЕМУ, чтобы «1 из 10» перестало быть загадкой.
-    used_ids = {int(a["id"]) for a in accounts}
-    _why_frag, _why_counts = await _diagnose_unused_accounts(
-        pool, owner_id, account_ids, used_ids)
+    # занятость) — причины разложены выше, до первой жалобы.
     head = (f"✅ Отправлено: {ok_count}/{total}" if ok_count
             else f"⚠️ Не отправлено ни одной жалобы: 0/{total}")
     # Напоминаем исходный размер выбора, если из него дошли не все.
@@ -24592,11 +24703,19 @@ async def _exec_mass_report(
         f"🚨 Жалобы на {target} [{reason_label}]\n"
         f"{head}{scope}"
         + (f"\n⚠️ Ошибок: {fail_count}" if fail_count else "")
+        + (f"\n🔎 Нужна сверка: {unconfirmed_count} — прошлая попытка оборвалась, "
+           "повтор не делался" if unconfirmed_count else "")
         + (f"\n{_why_frag}" if _why_frag else "")
     )
     return {"status": status, "ok": ok_count, "failed": fail_count,
+            "unconfirmed": unconfirmed_count,
             "busy": _busy_cnt, "skipped_quarantine": _skipped_quar,
-            "unused_reasons": _why_counts, "summary": summary}
+            "unused_reasons": _why_counts,
+            # Допуск для учёта операции (op_ledger.counters): объём выбора и
+            # причины исключения, даже если журнал уже убран.
+            "ledger": {"selected": len(account_ids),
+                       "excluded_reasons": {k: v for k, v in _why_counts.items() if v}},
+            "summary": summary}
 
 
 # ── Content Clone executor ──────────────────────────────────────────────────
