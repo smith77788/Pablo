@@ -252,6 +252,10 @@ PROCESS_LOCAL: dict[str, str] = {
         "застоя, и оба живут в одном процессе с самой задачей операции. "
         "Делить не с кем и нечего: после рестарта ни задачи, ни паузы нет."),
     "services/op_worker.py:_active_op_tasks": "asyncio.Task этого процесса",
+    "services/op_worker.py:_owner_interrupts": (
+        "какие задачи ЭТОГО процесса сейчас снимаются по кнопке владельца; "
+        "намерение (pause_requested/cancelled/restart_pass) живёт в БД"),
+    "services/op_worker.py:_owner_interrupt_tasks": "ссылки на свои задачи доводки",
     "services/op_worker.py:_stale_mode": (
         "ContextVar режима особого прохода сторожа зависших (только свои / "
         "операции умерших исполнителей); живёт в пределах одного вызова, "

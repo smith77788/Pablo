@@ -1192,6 +1192,7 @@ POST /api/miniapp/operation/{op_id}/pause
 POST /api/miniapp/operation/{op_id}/resume
 POST /api/miniapp/operation/{op_id}/retry
 POST /api/miniapp/operation/{op_id}/run_now
+POST /api/miniapp/operation/{op_id}/stop_accounts
 POST /api/miniapp/operations/clear
 POST /api/miniapp/operations/pause
 POST /api/miniapp/operations/resume

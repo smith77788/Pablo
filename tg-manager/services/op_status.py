@@ -337,3 +337,102 @@ def stop_requested(row) -> bool:
     except (KeyError, TypeError, IndexError):
         return False
     return normalize(status) == CANCELLED
+
+
+# ── Жизненный цикл для экранов: что СЕЙЧАС происходит с операцией ───────────
+#
+# Статус строки — это сигнал исполнителю, а не ответ владельцу. Отмена ставит
+# 'cancelled' СРАЗУ (её читает каждый цикл реальных действий), но исполнитель
+# в этот момент ещё может доделывать текущее действие; итог «успело N» он
+# пишет в `result`, когда остановился. Показывать «Остановлена» по одному
+# статусу — значит обещать остановку раньше, чем она случилась. Пауза
+# зеркально: `pause_requested` у идущей операции — намерение, 'paused' пишет
+# исполнитель, когда реально встал.
+#
+# Поэтому экран читает ОДНУ функцию, а не угадывает по колонкам:
+#
+#   running   — идёт;                       status='running'
+#   pausing   — пауза запрошена, ждём;      status='running' AND pause_requested
+#   paused    — приостановлена;             status='paused'
+#   waiting   — ждёт очереди/времени/флота; pending | scheduled
+#   needs_review — ждёт одобрения владельца; waiting_approval
+#   stopping  — остановка запрошена, ждём;  status='cancelled' AND result IS NULL
+#   stopped   — остановлена (подтверждено); status='cancelled' AND result есть
+#   done | partial | failed                 — как статус
+#
+# `stopping` не вечен: если исполнитель умер, не ответив, задачу снимает
+# op_worker._enforce_owner_stops (через _CANCEL_HARD_STOP_S), а итог по журналу
+# дописывает op_worker._watchdog_cancelled_orphans.
+
+# Типы, у которых работа живёт в отдельных задачах рассылки: пауза на ходу к
+# ним не применяется, только на конце прохода (op_worker._enforce_owner_stops).
+PAUSE_AT_PASS_END_OPS = frozenset({"run_broadcast", "network_broadcast"})
+
+LIFECYCLE_LABELS: dict[str, str] = {
+    "running": "Выполняется",
+    "pausing": "Приостанавливается",
+    "paused": "Приостановлена",
+    "waiting": "Ожидает",
+    "needs_review": "Нужна проверка",
+    "stopping": "Остановка запрошена — ждём завершения текущих действий",
+    "stopped": "Остановлена",
+    "done": "Завершена",
+    "partial": "Частичный результат",
+    "failed": "Завершилась ошибкой",
+}
+
+
+def _row_get(row, key):
+    try:
+        return row[key]
+    except (KeyError, TypeError, IndexError):
+        return None
+
+
+def lifecycle_state(row) -> str:
+    """Код состояния жизненного цикла по строке operation_queue.
+
+    Нужны колонки `status`, `pause_requested` и `result` (отсутствующие
+    считаются пустыми — тогда отмена читается как «остановка запрошена», то
+    есть в сторону осторожности: экран не обещает остановку, которой не видел).
+    """
+    st = normalize(_row_get(row, "status"))
+    if st == CANCELLED:
+        res = _row_get(row, "result")
+        if res is None or (isinstance(res, str) and res.strip() in ("", "null")):
+            return "stopping"
+        return "stopped"
+    if st == RUNNING:
+        return "pausing" if _row_get(row, "pause_requested") else "running"
+    if st == PAUSED:
+        return "paused"
+    if st in (PENDING, SCHEDULED):
+        return "waiting"
+    if st == WAITING_APPROVAL:
+        return "needs_review"
+    if st in (DONE, PARTIAL, FAILED):
+        return st
+    return "waiting"
+
+
+def lifecycle_label(row) -> str:
+    return LIFECYCLE_LABELS[lifecycle_state(row)]
+
+
+def sql_lifecycle(alias: str = "") -> str:
+    """То же решение, что `lifecycle_state`, но SQL-выражением — для списков,
+    где строк много и разбирать их в Python незачем. `alias` — "oq." и т.п.
+    Две реализации сверяет tests/test_cancel_lifecycle_contract.py."""
+    a = alias or ""
+    return (
+        f"CASE WHEN {a}status = 'cancelled' THEN "
+        f"  CASE WHEN {a}result IS NULL OR {a}result = 'null'::jsonb "
+        f"       THEN 'stopping' ELSE 'stopped' END "
+        f"WHEN {a}status = 'running' THEN "
+        f"  CASE WHEN COALESCE({a}pause_requested, FALSE) "
+        f"       THEN 'pausing' ELSE 'running' END "
+        f"WHEN {a}status = 'paused' THEN 'paused' "
+        f"WHEN {a}status = 'waiting_approval' THEN 'needs_review' "
+        f"WHEN {a}status IN ('done', 'partial', 'failed') THEN {a}status "
+        f"ELSE 'waiting' END"
+    )
