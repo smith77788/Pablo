@@ -436,3 +436,99 @@ def sql_lifecycle(alias: str = "") -> str:
         f"WHEN {a}status IN ('done', 'partial', 'failed') THEN {a}status "
         f"ELSE 'waiting' END"
     )
+
+
+# ── Честные счётчики по целям ───────────────────────────────────────────────
+#
+# Журнал операции (operation_log) — это СОБЫТИЯ, а не цели: у цели бывает
+# несколько строк (попытка, повтор, «запрос подготовлен» и итог). Счётчики по
+# строкам журнала складывали одну цель дважды, а цели, до которых очередь не
+# дошла, не показывали вовсе — ни «ожидают», ни «отменены до выполнения».
+# Здесь цель считается ОДИН раз, по последнему событию, и каждая попадает
+# ровно в одно состояние. Необработанная цель — не ошибка, а принятый запрос
+# без ответа — не подтверждённый результат.
+
+TARGET_STATES: tuple[tuple[str, str], ...] = (
+    ("waiting", "Ожидают"),
+    ("running", "Выполняются"),
+    ("done", "Выполнены"),
+    ("deferred", "Отложены"),
+    ("failed", "Ошибка"),
+    ("needs_check", "Нужна сверка"),
+    ("skipped", "Пропущены"),
+    ("cancelled", "Отменены до выполнения"),
+    ("other", "Другой исход"),
+    ("unlogged", "Обработаны без записи по цели"),
+    ("untouched", "Не обработаны"),
+)
+TARGET_STATE_LABELS: dict[str, str] = dict(TARGET_STATES)
+
+# Статусы событий, по которым ручка журнала умеет отбирать строки
+# (mini_app_operations.operation_log). Счётчик с другим статусом журнал
+# отфильтровать не сможет — тогда нажатие показывает весь журнал.
+LOG_FILTERS = frozenset({"ok", "fail", "failed", "error", "skip", "skipped", "started"})
+
+# Последний статус события цели → состояние цели (без учёта статуса операции).
+_LOG_TO_TARGET: dict[str, str] = {
+    "ok": "done", "success": "done", "sent": "done", "done": "done",
+    "error": "failed", "fail": "failed", "failed": "failed", "timeout": "failed",
+    "skip": "skipped", "skipped": "skipped",
+    "retry": "deferred", "flood": "deferred", "deferred": "deferred",
+    "started": "running",
+    "reconcile": "needs_check", "partial": "needs_check",
+}
+# Пояснения в журнале, а не исход цели: в счётчики целей не идут.
+_LOG_NOT_OUTCOME = frozenset({"info"})
+
+def target_breakdown(latest_counts, total_items, status, done_items=0) -> dict:
+    """Непересекающиеся счётчики целей операции.
+
+    `latest_counts` — {статус последнего события цели: число целей} (одна цель
+    — одно последнее событие). `total_items` — сколько целей допущено к
+    выполнению. `status` — статус операции: от него зависит, чем считать цели
+    без итога. `done_items` — сколько целей исполнитель сам назвал
+    обработанными: у части операций журнал пишет не каждую цель, и без этой
+    поправки обработанные, но не записанные цели выглядели бы «не
+    обработанными». Возвращает {"total", "seen", "states": [{key,label,n,filter}]};
+    в `states` только ненулевые состояния, в порядке TARGET_STATES.
+    `filter` — статус события, по которому журнал покажет именно эти цели;
+    пустой, если цели состояния собраны из разных статусов или их нет в
+    журнале вовсе (ожидают, отменены до выполнения).
+    """
+    st = normalize(status)
+    in_flight = st in IN_FLIGHT
+    n: dict[str, int] = {k: 0 for k, _ in TARGET_STATES}
+    raws: dict[str, set] = {k: set() for k, _ in TARGET_STATES}
+    seen = 0
+    for raw, cnt in dict(latest_counts or {}).items():
+        c = _as_int(cnt)
+        if c <= 0 or normalize(raw) in _LOG_NOT_OUTCOME:
+            continue
+        seen += c
+        # Незнакомый исход не выдаём ни за успех, ни за ошибку.
+        key = _LOG_TO_TARGET.get(normalize(raw), "other")
+        if key == "running" and not in_flight:
+            # Запрос ушёл, ответа нет, а операция закончилась: исход не
+            # известен. Это не успех и не ошибка — его надо сверить, а не
+            # слепо повторять.
+            key = "needs_check"
+        n[key] += c
+        raws[key].add(normalize(raw))
+    total = max(_as_int(total_items), seen)
+    processed = max(seen, min(_as_int(done_items), total))
+    n["unlogged"] = processed - seen
+    rest = total - processed
+    if rest > 0:
+        if in_flight:
+            n["waiting"] += rest
+        elif st == CANCELLED:
+            n["cancelled"] += rest
+        else:
+            n["untouched"] += rest
+    states = [
+        {"key": k, "label": lbl, "n": n[k],
+         "filter": (next(iter(raws[k]))
+                    if len(raws[k]) == 1 and raws[k] <= LOG_FILTERS else "")}
+        for k, lbl in TARGET_STATES if n[k] > 0
+    ]
+    return {"total": total, "seen": seen, "states": states}

@@ -100,10 +100,12 @@ def test_ui_has_run_now_button_only_for_scheduled_pending():
     assert "/run_now" in seg
 
     # Кнопка условна на реально будущем scheduled_for — не на любом pending.
-    j = ui.index("if (o.status==='pending')")
+    # Блок управления — _opDetControlsHtml, ветка ожидающей операции.
+    j = ui.index("if (lc === 'waiting')", ui.index("function _opDetControlsHtml("))
     block = ui[j:j + 700]
-    assert "runNowOp(" in block
-    assert "_scheduled" in block
+    assert "opDetAct('run_now'" in block
+    assert "if (sched)" in block
+    assert "runNowOp(id)" in js_function("opDetAct")
 
 
 # ── реальный Postgres: DB-эффект и подбор кандидатов op_worker ──────────────
