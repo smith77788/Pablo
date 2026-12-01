@@ -101,19 +101,29 @@ async def emit(pool, owner_id: int | None, event_type: str,
         if not owner_id:
             return None
         payload = json.dumps(_clip(data or {}), ensure_ascii=False, default=str)
-        return await pool.fetchval(
-            """INSERT INTO automation_events
-                   (owner_id, event_type, bot_id, chat_id, data)
-               VALUES ($1, $2, $3, $4, $5::jsonb)
-               RETURNING id""",
-            int(owner_id), event_type,
-            int(bot_id) if bot_id else None,
-            int(chat_id) if chat_id else None,
-            payload)
+        # Внутри чужой транзакции — своя точка сохранения: проглоченная ниже
+        # ошибка иначе оставила бы транзакцию вызывающего «прерванной».
+        in_tx = getattr(pool, "is_in_transaction", None)
+        if callable(in_tx) and in_tx():
+            async with pool.transaction():
+                return await _insert(pool, owner_id, event_type, bot_id, chat_id, payload)
+        return await _insert(pool, owner_id, event_type, bot_id, chat_id, payload)
     except Exception:
         log.warning("automation_events: событие %s не записано", event_type,
                     exc_info=True)
         return None
+
+
+async def _insert(pool, owner_id, event_type, bot_id, chat_id, payload) -> int | None:
+    return await pool.fetchval(
+        """INSERT INTO automation_events
+               (owner_id, event_type, bot_id, chat_id, data)
+           VALUES ($1, $2, $3, $4, $5::jsonb)
+           RETURNING id""",
+        int(owner_id), event_type,
+        int(bot_id) if bot_id else None,
+        int(chat_id) if chat_id else None,
+        payload)
 
 
 async def get_cursor(pool, consumer: str) -> int:

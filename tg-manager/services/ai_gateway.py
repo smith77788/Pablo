@@ -225,7 +225,7 @@ async def _record(owner_id: Optional[int], task: str, reply: AiReply) -> None:
 
 
 async def _try_claude(system: str, history: list[dict], max_tokens: int,
-                      reply: AiReply) -> bool:
+                      reply: AiReply, timeout: float = 25.0) -> bool:
     from services import ai_claude
     if not ai_claude.enabled():
         return False
@@ -235,7 +235,12 @@ async def _try_claude(system: str, history: list[dict], max_tokens: int,
         reply.errors.append(f"anthropic/{model}: на паузе по лимиту")
         return False
     try:
-        text, usage = await ai_claude.chat(system, history, max_tokens=max_tokens)
+        # Таймаут вызывающего доходит до Claude: раньше здесь всегда стояли
+        # 30 секунд по умолчанию (и ещё две повторные попытки SDK), что бы
+        # ни просил вызывающий, — шаг сценария с таймаутом 15 с ждал Claude
+        # до полутора минут.
+        text, usage = await ai_claude.chat(system, history, max_tokens=max_tokens,
+                                           timeout=timeout, max_retries=1)
     except Exception as exc:  # noqa: BLE001 - failover на следующего провайдера
         if not await llm_gate.note_limit("anthropic", model, exc):
             await llm_gate.note_call("anthropic", ok=False)
@@ -325,13 +330,13 @@ async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
         claude_first = task != TASK_BACKGROUND and (
             not prefer_provider or prefer_provider.lower() in ("anthropic", "claude"))
         if claude_first:
-            done = await _try_claude(system, history, max_tokens, reply)
+            done = await _try_claude(system, history, max_tokens, reply, timeout)
         if not done:
             done = await _try_openai_compatible(
                 messages, task, max_tokens, temperature, prefer_provider,
                 prefer_model, timeout, reply)
         if not done and not claude_first:
-            await _try_claude(system, history, max_tokens, reply)
+            await _try_claude(system, history, max_tokens, reply, timeout)
     except Exception as exc:  # noqa: BLE001 - контракт «никогда не кидает»
         reply.errors.append(f"шлюз: {type(exc).__name__}: {str(exc)[:140]}")
     reply.latency_ms = int((time.monotonic() - started) * 1000)
