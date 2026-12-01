@@ -321,11 +321,18 @@ def test_first_open_budget():
     # слабее, чем казалось: содержимое окон ленивый разрез выносит и так.
     # Стили и подписи грузятся при открытии Instagram; первые 175 КБ
     # по-прежнему проверяет test_miniapp_lazy.test_first_open_budget.
+    #
+    # 01.12.2026: 849 -> 853 КБ. База 848,78 КБ (запас был 0,22 КБ), правка
+    # добавила 2,88 КБ, итог 851,67 КБ, запас 1,3 КБ. Добавилось: экран
+    # операции стал управлять идущей работой — пауза на ходу, снятие
+    # аккаунтов галочками (ручка stop_accounts была без двери), честный
+    # статус «Остановка запрошена», счётчики по целям и живое обновление
+    # с «данные не обновляются с …». Замер живой, без округления вперёд.
     raw = open(INDEX, encoding="utf-8").read()
     total = len(gzip.compress(mm.minify_html(raw).encode(), 6))
     for f in glob.glob(os.path.join(ROOT, "mini_app", "screens", "*.js")):
         total += len(gzip.compress(mm.strip_js(open(f, encoding="utf-8").read()).encode(), 6))
-    assert total < 849 * 1024, f"весь код мини-аппа {total // 1024} КБ — больше потолка 849 КБ"
+    assert total < 853 * 1024, f"весь код мини-аппа {total // 1024} КБ — больше потолка 853 КБ"
 
 
 def test_service_worker_waits_for_the_first_minutes():

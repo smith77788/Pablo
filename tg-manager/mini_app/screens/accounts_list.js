@@ -770,7 +770,9 @@ async function loadFleetPulse(more) {
   if (!box) return;
   if (!more) { FP_ROWS = []; FP_TOTAL = 0; FP_SUM = null; FP_LIMITED = 0; }
   try {
-    const d = await api('/api/miniapp/fleet/pulse?limit=50&offset=' + FP_ROWS.length);
+    // Только аккаунты, которым есть что объяснить: полный список парка — ниже,
+    // в основном списке экрана, и второй его копией пульс быть не должен.
+    const d = await api('/api/miniapp/fleet/pulse?problems=1&limit=50&offset=' + FP_ROWS.length);
     FP_ROWS = FP_ROWS.concat(listOf(d, 'items'));
     FP_TOTAL = totalOf(d, FP_ROWS);
     FP_SUM = d.summary || null;
@@ -801,8 +803,13 @@ function _fpRender() {
     {ico: '⛔️', label: 'Выбыли', value: num(s.dead || 0)},
   ]));
   if (!FP_ROWS.length) {
-    txt('fpList', empty('💓', 'Аккаунтов нет',
-                         'Добавьте аккаунт — и здесь будет видно, кого возьмут операции.'));
+    const all = Number(s.total || 0);
+    txt('fpList', all
+      ? '<div class="muted" style="font-size:13px;padding:2px 0 8px">✅ Все ' + num(all) + ' '
+        + plural(all, 'аккаунт', 'аккаунта', 'аккаунтов')
+        + ' возьмут операции — объяснять нечего.</div>'
+      : empty('💓', 'Аккаунтов нет',
+              'Добавьте аккаунт — и здесь будет видно, кого возьмут операции.'));
     return;
   }
   const rows = FP_ROWS.map(a => {

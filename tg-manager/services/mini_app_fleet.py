@@ -164,11 +164,20 @@ def setup_routes(app: web.Application, pool) -> None:
             summary = _fp.summarize(states)
             limit = _list_limit(request, 50, 300)
             offset = _list_offset(request)
-            total = len(states)
-            page = states[offset:offset + limit]
             # Сколько аккаунтов рабочие, но часть операций их не возьмёт:
             # «готов» с подсказкой — это не то же, что «готов».
             limited = sum(1 for a in states if a.get("hint"))
+            # problems=1 — только те, кому есть что объяснить: не готовые и
+            # готовые с оговоркой. Экран «Аккаунты» показывал пульсом ВСЕ
+            # аккаунты карточками, а ниже — тот же парк своим списком: владелец
+            # видел каждый аккаунт дважды подряд (жалоба 01.12.2026). Сводка
+            # при этом считается по всему парку.
+            listed = states
+            if (request.query.get("problems") or "") in ("1", "true"):
+                listed = [a for a in states
+                          if a.get("state") != "ready" or a.get("hint")]
+            total = len(listed)
+            page = listed[offset:offset + limit]
             return _json_resp({
                 "items": page,
                 "summary": summary,

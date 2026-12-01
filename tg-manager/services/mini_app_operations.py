@@ -492,7 +492,93 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception as _e:
             log.debug("operation_status impact op=%s: %s", op_id, _e)
             d["accounts_impact"] = []
+        # Честные счётчики ПО ЦЕЛЯМ (op_status.target_breakdown): одна цель —
+        # одно последнее событие журнала, каждая ровно в одном состоянии.
+        # Чипы журнала считают СТРОКИ, и цель с повтором шла в два среза сразу,
+        # а цели, до которых очередь не дошла, не было видно вовсе. Скоуп
+        # владельца — в самом запросе.
+        try:
+            _tc = await _safe_fetch(pool,
+                "SELECT st, COUNT(*) AS n FROM ("
+                " SELECT DISTINCT ON (ol.target) lower(ol.status) AS st"
+                " FROM operation_log ol"
+                " WHERE ol.op_id=$1 AND ol.target IS NOT NULL"
+                " AND lower(COALESCE(ol.status, '')) <> 'info'"
+                " AND EXISTS (SELECT 1 FROM operation_queue q"
+                "             WHERE q.id=$1 AND q.owner_id=$2)"
+                + _obus.REAL_TARGET_SQL.replace("target", "ol.target") +
+                " ORDER BY ol.target, ol.created_at DESC, ol.id DESC"
+                ") t GROUP BY st", op_id, uid)
+            d["targets"] = op_status.target_breakdown(
+                {r["st"]: r["n"] for r in (_tc or [])},
+                d.get("total_items"), d.get("status"), d.get("done_items"))
+        except Exception as _e:
+            log.debug("operation_status targets op=%s: %s", op_id, _e)
+            d["targets"] = None
+        # Исполнители: явно выбранные аккаунты операции плюс те, кого она
+        # задела флуд-паузой. Экран снимает их с операции поштучно
+        # (stop_operation_accounts) — до этого ручка была, а двери к ней не
+        # было ни на одном экране.
+        try:
+            d["executors"] = await _op_executors(
+                uid, _prm_raw, d.get("stopped_account_ids") or [],
+                d.get("accounts_impact") or [])
+        except Exception as _e:
+            log.debug("operation_status executors op=%s: %s", op_id, _e)
+            d["executors"] = []
         return _json_resp(d)
+
+    async def _op_executors(uid, params_raw, stopped_ids, impact) -> list[dict]:
+        """Аккаунты операции для экрана: имя, состояние, снят ли, флуды."""
+        import json as _json_ex
+        try:
+            _p = (params_raw if isinstance(params_raw, dict)
+                  else _json_ex.loads(params_raw or "{}"))
+        except (TypeError, ValueError):
+            _p = {}
+        if not isinstance(_p, dict):
+            _p = {}
+        chosen: list[int] = []
+
+        def _add(v):
+            try:
+                i = int(v)
+            except (TypeError, ValueError):
+                return
+            if i > 0 and i not in chosen:
+                chosen.append(i)
+
+        for _x in (_p.get("account_ids") or []) if isinstance(
+                _p.get("account_ids"), (list, tuple)) else []:
+            _add(_x)
+        for _k in ("acc_id", "account_id"):
+            _add(_p.get(_k))
+        floods = {int(a["id"]): a for a in impact if a.get("id") is not None}
+        ids = list(chosen) + [i for i in floods if i not in chosen]
+        if not ids:
+            return []
+        rows = await _safe_fetch(pool,
+            "SELECT id, first_name, username, phone, acc_status "
+            "FROM tg_accounts WHERE owner_id=$1 AND id = ANY($2::bigint[])",
+            uid, ids[:500])
+        by_id = {int(r["id"]): r for r in (rows or [])}
+        stopped = {int(x) for x in stopped_ids if str(x).lstrip("-").isdigit()}
+        out = []
+        for i in ids[:500]:
+            r = by_id.get(i)
+            if r is None:
+                continue
+            name = ((r["first_name"] or "").strip()
+                    or (("@" + r["username"]) if r["username"] else "")
+                    or (r["phone"] or "") or f"#{i}")
+            f = floods.get(i) or {}
+            out.append({
+                "id": i, "name": name, "acc_status": r["acc_status"] or "",
+                "chosen": i in chosen, "stopped": i in stopped,
+                "floods": int(f.get("floods") or 0),
+                "max_wait": int(f.get("max_wait") or 0),
+            })
+        return out
 
     async def operation_log(request: web.Request) -> web.Response:
         """Пошаговый лог одной операции (per-target: канал/бот/аккаунт → статус).
