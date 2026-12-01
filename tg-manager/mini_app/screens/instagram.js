@@ -35,6 +35,8 @@ function igEnsureStyles() {
 .ig-message small{display:block;margin-top:var(--ui-s2);font-size:var(--ui-fs-xs);color:var(--ui-muted)}
 #s-instagram .ui-block:last-child,#s-instagram-thread .ui-block:last-child{padding-bottom:var(--ui-s5)}
 #s-instagram .ui-alert-body .ui-btn{white-space:normal}
+#s-instagram .ui-btn,#s-instagram-sync .ui-btn{min-height:44px;white-space:normal}
+#s-instagram-sync .back{min-width:44px;min-height:44px}
 #igCampaignText{box-sizing:border-box;width:100%;max-width:100%;min-width:0}
 `;
   document.head.appendChild(style);
@@ -160,8 +162,8 @@ async function openInstagram() {
     const accountOptions={'':'Все аккаунты'};
     igGetState().accounts.forEach(a=>{accountOptions[a.id]='@'+a.username+(a.kind==='personal'?' · вручную':'');});
     const cards=igGetState().accounts.map(a=>UI.alert({title:'@'+a.username,
-      detail:a.kind==='personal'?'Личный · CRM и общение вручную в Instagram':(a.status==='active'?'Профессиональный · Direct через Meta':'Профессиональный · требуется переподключение'),
-      buttonHtml:igProfileLink(a.username)+(a.kind==='professional'&&a.status==='active'&&a.token_expires_at?'<p class="ig-muted">Доступ до '+UI.esc(igWhen(a.token_expires_at))+'</p><button class="ui-btn" onclick="igRefreshAccess('+Number(a.id)+')">Обновить доступ</button>':'')+' <button class="ui-btn" onclick="igDisconnect('+Number(a.id)+')">Отключить</button>'})).join('');
+      detail:a.kind==='personal'?'Личный · CRM и общение вручную в Instagram. Импорт истории через Meta недоступен':(a.status==='active'?'Профессиональный · Direct через Meta':'Профессиональный · требуется переподключение'),
+      buttonHtml:igProfileLink(a.username)+(a.kind==='professional'&&a.status==='active'?' <button class="ui-btn" onclick="openInstagramSync('+Number(a.id)+')">История переписки</button>':'')+(a.kind==='professional'&&a.status==='active'&&a.token_expires_at?'<p class="ig-muted">Доступ до '+UI.esc(igWhen(a.token_expires_at))+'</p><button class="ui-btn" onclick="igRefreshAccess('+Number(a.id)+')">Обновить доступ</button>':'')+' <button class="ui-btn" onclick="igDisconnect('+Number(a.id)+')">Отключить</button>'})).join('');
     igEl('igBody').innerHTML=UI.block('Инструменты',UI.button('Помощник по контенту и ответам','openInstagramTools')+' '+UI.button('CRM и последующие контакты','openInstagramCrm')+' '+UI.button('Шаблоны сообщений','openInstagramTemplates')+' '+UI.button('История рассылок','openInstagramCampaigns'))+UI.block('Мои аккаунты',cards||UI.empty('Подключите аккаунт, чтобы начать работу с аудиторией.'))+
       (data.capabilities && !data.capabilities.webhook_configured ? UI.block('Входящие сообщения',UI.alert({severity:'medium',title:'Приём сообщений ещё не настроен',detail:'Администратору нужно настроить вебхук Meta. До этого новые сообщения из Instagram здесь не появятся.'})) : '')+
       UI.block('Подключить аккаунт',(igGetState().oauth?'<button class="ui-btn" onclick="igStartOAuth()">Подключить профессиональный аккаунт через Instagram</button><p class="ig-muted">Вход откроется в этой вкладке на сайте Instagram. После подключения вернитесь в Infragram и обновите список.</p>':'<p class="ig-muted">Вход через Instagram ещё не настроен. Профессиональный аккаунт можно подключить токеном Meta ниже; личный — для ручной работы с CRM.</p>')+'<div id="igOAuthStatus" role="status"></div><form id="igConnectForm" onsubmit="igConnect(event)" autocomplete="off" class="ig-form">'+

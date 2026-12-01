@@ -4150,9 +4150,14 @@ async def _enforce_owner_stops(pool: asyncpg.Pool) -> dict:
 
 
 async def _settle_owner_interrupt(
-    pool: asyncpg.Pool, op_id: int, task: "asyncio.Task", reason: str,
+    pool: asyncpg.Pool, op_id: int, task: "asyncio.Task | None", reason: str,
+    *, owner_id: int | None = None,
 ) -> None:
     """Дождаться, пока снятая задача развернётся, и записать новый статус.
+
+    task=None означает, что исполнитель уже вернул cooperative paused:
+    ждать нечего, а сохранённый им прогресс обнулять нельзя. owner_id ограждает
+    этот вход тем же владельцем, которому принадлежит исполняемая операция.
 
     Статус пишется ТОЛЬКО после того, как задача кончилась: «Приостановлена» —
     это подтверждение исполнителя, а не намерение. Условие `status='running'`
@@ -4163,7 +4168,8 @@ async def _settle_owner_interrupt(
     """
     try:
         try:
-            await asyncio.wait([task], timeout=_INTERRUPT_SETTLE_S)
+            if task is not None:
+                await asyncio.wait([task], timeout=_INTERRUPT_SETTLE_S)
         except Exception:
             pass
         _cancel_cache.pop(op_id, None)
@@ -4179,10 +4185,12 @@ async def _settle_owner_interrupt(
                 "              ELSE 'pending' END, "
                 "last_error = CASE WHEN pause_requested THEN $2 "
                 "                  ELSE last_error END, "
-                "pause_requested=FALSE, started_at=NULL, done_items=0, "
-                "acct_wait_since=NULL "
-                "WHERE id=$1 AND status='running'",
-                op_id, OWNER_PAUSED_NOTE,
+                "pause_requested=FALSE, started_at=NULL, "
+                + ("done_items=0, " if task is not None else "")
+                + "acct_wait_since=NULL "
+                "WHERE id=$1 AND status='running' "
+                "AND ($3::bigint IS NULL OR owner_id=$3)",
+                op_id, OWNER_PAUSED_NOTE, owner_id,
                 log_ctx=f"[owner_pause op={op_id}]", where="owner_pause",
                 lost="пауза владельца не записалась — операция осталась "
                      "'running' и вернётся в очередь сторожем зависших",
@@ -6203,6 +6211,13 @@ async def _dispatch_gift_transfer(pool, bot, op_id, owner_id, params) -> dict:
     return await _exec_gift_transfer(pool, op_id, params)
 
 
+async def _dispatch_instagram_sync(pool, bot, op_id, owner_id, params) -> dict:
+    """Официальная история Direct использует своё соединение и checkpoint."""
+    from services.instagram_sync import execute_sync
+
+    return await execute_sync(pool, bot, op_id, owner_id, params)
+
+
 async def _dispatch_instagram_campaign(pool, bot, op_id, owner_id, params) -> dict:
     """Direct использует свой журнал отправок, не Telegram-сессии флота."""
     from services.instagram_campaign import execute_campaign
@@ -6322,6 +6337,7 @@ def _build_dispatch() -> dict:
         "bulk_set_profile": _exec_bulk_set_profile,
         "profile_setter": _exec_bulk_set_profile,
         # ── Рассылки и охват ──────────────────────────────────────────────────
+        "instagram_sync": _dispatch_instagram_sync,
         "instagram_campaign": _dispatch_instagram_campaign,
         "dm_campaign": _exec_dm_campaign,
         "network_broadcast": _exec_network_broadcast,
@@ -7087,6 +7103,12 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 await _finish_cancelled_op(
                     pool, op_id, owner_id, op_type, params, result,
                     round(time.monotonic() - _t_start, 1))
+                return
+
+            # Исполнитель уже вышел сам; ждать текущую task здесь нельзя.
+            # Общая дверь применяет последний intent владельца через CAS.
+            if result.get("status") == "paused":
+                await _settle_owner_interrupt(pool, op_id, None, "pause", owner_id=owner_id)
                 return
 
             elapsed = time.monotonic() - _t_start

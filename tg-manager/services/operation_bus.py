@@ -460,6 +460,12 @@ OP_REGISTRY: dict[str, dict] = {
         "max_retries": 2,
         "icon": "🎁",
     },
+    "instagram_sync": {
+        "description": "Синхронизация истории Instagram",
+        "min_plan": "free",
+        "max_retries": 0,
+        "icon": "📷",
+    },
     "instagram_campaign": {
         "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
         "description": "Рассылка в диалоги Instagram",
@@ -1281,6 +1287,11 @@ async def submit(
         reused = False
         async with pool.acquire() as conn:
             async with conn.transaction():
+                if op_type == "instagram_sync":
+                    from services.instagram_sync import find_submitted_sync
+                    sync_op = await find_submitted_sync(conn, owner_id, params)
+                    if sync_op is not None:
+                        op_id, reused = int(sync_op), True
                 if publication_source is not None:
                     from services.op_status import IN_FLIGHT
 
@@ -1383,6 +1394,9 @@ async def submit(
                         template_id, retries, op_label,
                     )
                     op_id = int(row["id"])
+                if op_type == "instagram_sync":
+                    from services.instagram_sync import record_submitted_sync
+                    await record_submitted_sync(conn, owner_id, params, op_id)
     except Exception:
         if _by_quota:
             from services import free_quota

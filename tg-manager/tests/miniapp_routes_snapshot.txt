@@ -258,6 +258,7 @@ GET /api/miniapp/instagram/crm/export
 GET /api/miniapp/instagram/crm/segments
 GET /api/miniapp/instagram/crm/segments/contacts
 GET /api/miniapp/instagram/messages
+GET /api/miniapp/instagram/sync
 GET /api/miniapp/instagram/templates
 GET /api/miniapp/instagram/threads
 GET /api/miniapp/integrations
@@ -669,6 +670,7 @@ HEAD /api/miniapp/instagram/crm/export
 HEAD /api/miniapp/instagram/crm/segments
 HEAD /api/miniapp/instagram/crm/segments/contacts
 HEAD /api/miniapp/instagram/messages
+HEAD /api/miniapp/instagram/sync
 HEAD /api/miniapp/instagram/templates
 HEAD /api/miniapp/instagram/threads
 HEAD /api/miniapp/integrations
@@ -1121,6 +1123,7 @@ POST /api/miniapp/instagram/oauth/refresh
 POST /api/miniapp/instagram/oauth/start
 POST /api/miniapp/instagram/read
 POST /api/miniapp/instagram/reply
+POST /api/miniapp/instagram/sync
 POST /api/miniapp/instagram/templates
 POST /api/miniapp/instagram/templates/delete
 POST /api/miniapp/instagram/templates/preview

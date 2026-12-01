@@ -10918,6 +10918,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     from services import mini_app_contact_agent
     mini_app_contact_agent.setup_routes(app, pool)
     from services import mini_app_instagram, mini_app_instagram_campaigns, mini_app_instagram_crm, mini_app_instagram_oauth
+    from services import mini_app_instagram_sync
+    mini_app_instagram_sync.setup_routes(app, pool)
     mini_app_instagram.setup_routes(app, pool)
     mini_app_instagram_oauth.setup_routes(app, pool)
     mini_app_instagram_crm.setup_routes(app, pool)
