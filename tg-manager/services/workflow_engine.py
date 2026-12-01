@@ -491,6 +491,25 @@ async def execute_workflow(
         return {"ok": False, "error": "В сценарии нет шагов", "code": 400}
     bot_id = wf.get("bot_id")
     target = None
+    sends = any(isinstance(st, dict) and st.get("type") in _SENDS
+                for st in _rt._as_list(wf.get("steps")))
+    if not bot_id and sends:
+        # Сценарий «на всех моих ботах» (бот не выбран). Раньше тест шёл без
+        # бота и без получателя и падал на первом же сообщении: «Некому
+        # отправить». Люди такой сценарий проходят в том боте, где случилось
+        # событие, — тест берёт бот, который получатель открывал последним.
+        target = int(chat_id or owner_id)
+        bot_id = await pool.fetchval(
+            """SELECT u.bot_id FROM bot_users u
+                 JOIN managed_bots b ON b.bot_id = u.bot_id
+                WHERE u.user_id=$1 AND b.added_by=$2 AND b.is_active=TRUE
+                ORDER BY u.last_seen DESC NULLS LAST LIMIT 1""",
+            target, owner_id)
+        if not bot_id:
+            who = "Получатель не открывал" if chat_id else "Вы не открывали"
+            return {"ok": False, "code": 400,
+                    "error": f"{who} ни одного из ваших ботов. Откройте бота и "
+                             "нажмите /start — Telegram не даёт боту написать первым."}
     if bot_id:
         target = int(chat_id or owner_id)
         known = await pool.fetchval(
@@ -737,6 +756,44 @@ def _template_texts() -> set[str]:
             for st in tpl["steps"] if st.get("text")}
 
 
+# Разметка, которую понимает Telegram (parse_mode=HTML). Всё остальное в
+# угловых скобках Telegram отвергает целиком, и сообщение не уходит.
+_TG_TAGS = frozenset({"b", "strong", "i", "em", "u", "ins", "s", "strike", "del",
+                      "span", "tg-spoiler", "a", "code", "pre", "blockquote",
+                      "tg-emoji"})
+_TAG_TOKEN_RE = re.compile(r"<\s*(/?)\s*([a-zA-Z][a-zA-Z0-9-]*)[^<>]*>")
+
+
+def markup_problem(text: str | None) -> str | None:
+    """Что не так с HTML-разметкой текста для Telegram, или None. ЧИСТАЯ.
+
+    Ловит то, на чём Telegram отказывает в отправке: «<» без тега («<3»,
+    «a < b»), незнакомый тег и незакрытый или лишний закрывающий тег."""
+    text = text or ""
+    if "<" not in text and ">" not in text:
+        return None
+    stack: list[str] = []
+    pos = 0
+    for m in _TAG_TOKEN_RE.finditer(text):
+        if "<" in text[pos:m.start()]:
+            return "знак «<» без тега — замените на «&lt;» или уберите"
+        pos = m.end()
+        closing, name = m.group(1), m.group(2).lower()
+        if name not in _TG_TAGS:
+            return f"тег <{name}> Telegram не понимает"
+        if closing:
+            if not stack or stack[-1] != name:
+                return f"лишний или перепутанный закрывающий тег </{name}>"
+            stack.pop()
+        else:
+            stack.append(name)
+    if "<" in text[pos:]:
+        return "знак «<» без тега — замените на «&lt;» или уберите"
+    if stack:
+        return f"тег <{stack[-1]}> не закрыт"
+    return None
+
+
 def check_steps(steps: list, trigger_type: str | None) -> list[dict]:
     """Проблемы шагов без БД: [{level: 'block'|'warn', text}]. ЧИСТАЯ."""
     out: list[dict] = []
@@ -752,6 +809,13 @@ def check_steps(steps: list, trigger_type: str | None) -> list[dict]:
         if st.get("type") in ("message", "ask") and st.get("text") in tpl_texts:
             out.append({"level": "warn",
                         "text": f"Шаг {i}: текст из шаблона не изменён — люди получат заготовку"})
+        if st.get("type") in ("message", "ask", "ai"):
+            field = st.get("fallback") if st.get("type") == "ai" else st.get("text")
+            problem = markup_problem(field)
+            if problem:
+                out.append({"level": "warn",
+                            "text": f"Шаг {i}: разметка текста — {problem}. Telegram "
+                                    "такой текст не примет, и он уйдёт без оформления"})
         jumps = [st.get(k) for k in _JUMP_KEYS]
         jumps += [b.get("goto") for b in (st.get("buttons") or []) + (st.get("branches") or [])
                   if isinstance(b, dict)]
@@ -1675,6 +1739,7 @@ STEP_OUTCOMES: dict[str, str] = {
     "failed": "сбой", "expired": "истёк срок", "stopped": "остановлен",
     "cancelled": "отменён", "retry": "повтор позже",
     "retried": "повторён владельцем", "waiting": "ждёт события", "event": "событие пришло", "night_hold": "ждёт утра", "cap_hold": "ждёт: предел сообщений за сутки",
+    "start_failed": "запуск не удался",
 }
 
 
