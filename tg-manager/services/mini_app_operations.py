@@ -665,15 +665,13 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Не удалось снять аккаунты с операции", 500)
         if not res.get("ok"):
             return _err(res.get("error") or "Не удалось снять аккаунты", 409)
-        if res.get("cancelled"):
-            msg = ("Сняты все аккаунты операции — работать ей нечем, она "
-                   "остановлена.")
-        elif res.get("restarting"):
-            msg = ("Аккаунты сняты. Текущий проход останавливается и пойдёт "
-                   "дальше без них — уже сделанное не повторится.")
-        else:
-            msg = "Аккаунты сняты — операция пойдёт без них."
-        return _json_resp({**res, "message": msg})
+        return _json_resp({**res, "message": (
+            "Сняты все аккаунты операции — работать ей нечем, она остановлена."
+            if res.get("cancelled") else
+            "Аккаунты сняты. Текущий проход останавливается и пойдёт дальше "
+            "без них — уже сделанное не повторится."
+            if res.get("restarting") else
+            "Аккаунты сняты — операция пойдёт без них.")})
 
     async def pause_operation(request: web.Request) -> web.Response:
         """Приостановить ОДНУ операцию: pending → paused.
@@ -737,18 +735,16 @@ def setup_routes(app: web.Application, pool) -> None:
                               "RETURNING op_type", op_id, uid)
                     if op_type is None:
                         return _err("Операция уже завершилась", 409)
-                    if op_type in op_status.PAUSE_AT_PASS_END_OPS:
-                        msg = ("Рассылка уже идёт. Текущий проход доиграет, "
-                               "и дальше она встанет на паузу, а не начнётся "
-                               "заново.")
-                    else:
-                        msg = ("Пауза запрошена. Останавливаем текущие "
-                               "действия — операция встанет на паузу, когда "
-                               "исполнитель остановится (обычно до минуты); "
-                               "до этого статус «Приостанавливается».")
                     return _json_resp({
                         "ok": True, "status": "running", "pause_requested": True,
-                        "lifecycle": "pausing", "message": msg,
+                        "lifecycle": "pausing", "message": (
+                            "Рассылка уже идёт. Текущий проход доиграет, и "
+                            "дальше она встанет на паузу, а не начнётся заново."
+                            if op_type in op_status.PAUSE_AT_PASS_END_OPS else
+                            "Пауза запрошена. Останавливаем текущие действия — "
+                            "операция встанет на паузу, когда исполнитель "
+                            "остановится (обычно до минуты); до этого статус "
+                            "«Приостанавливается»."),
                     })
                 return _err(f"Операцию нельзя приостановить в статусе «{cur}»", 409)
             return _json_resp({"ok": True, "status": "paused"})
