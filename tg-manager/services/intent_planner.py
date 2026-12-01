@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import asyncpg
 
 from services.presence_planner import estimate_duration_minutes
@@ -24,6 +26,25 @@ _INTENT_PATTERNS: list[tuple[str, list[str]]] = [
         ],
     ),
     ("strike", ["strike", "жалоба", "репорт", "report", "страйк", "ban", "удалить"]),
+    (
+        # Рассылка по своим каналам/группам/подписчикам (mass_publish). Стоит
+        # ВЫШЕ «network»: у той ключ «нов» ловит и «новости», и «новую
+        # рассылку», а «рассылка по всем аккаунтам» иначе падала в «custom»
+        # и получала план «ни о чём» с одним аккаунтом.
+        "broadcast",
+        [
+            "рассылк",
+            "разослать",
+            "разошли",
+            "разошлите",
+            "рассылать",
+            "броадкаст",
+            "broadcast",
+            "mass_publish",
+            "массовая публикац",
+            "массово опубликова",
+        ],
+    ),
     (
         "network",
         ["сеть", "network", "инфраструктур", "разверн", "create network", "нов"],
@@ -87,6 +108,23 @@ def classify_intent(description: str) -> str:
         if any(kw in low for kw in keywords):
             return intent_type
     return "custom"
+
+
+_ALL_ACCOUNTS_RE = re.compile(
+    r"\bвс(?:е|ех|ем|еми)\s+(?:(?:мои|моих|моим|моими|свои|своих|своим|своими)\s+)?акк"
+    r"|\ball\s+(?:my\s+)?accounts?\b",
+    re.IGNORECASE,
+)
+
+
+def wants_all_accounts(description: str) -> bool:
+    """Просит ли человек задействовать ВСЕ свои аккаунты.
+
+    «рассылка по всем аккаунтам», «со всех аккаунтов», «всеми моими акками».
+    Раньше такой фразы не понимал никто: планировщик писал «будет
+    использовано: 33», а исполнение назначало один аккаунт.
+    """
+    return bool(_ALL_ACCOUNTS_RE.search(description or ""))
 
 
 # ─── Geo preset & asset detection ────────────────────────────────────────────
@@ -188,6 +226,7 @@ async def build_plan(
         "strike": _build_strike_plan,
         "visibility": _build_visibility_plan,
         "growth": _build_growth_plan,
+        "broadcast": _build_broadcast_plan,
     }
     builder = builders.get(intent_type, _build_custom_plan)
     try:
@@ -280,7 +319,6 @@ async def _build_network_plan(pool, owner_id, description, resources):
     asset_label = asset_labels.get(asset_type, "каналов")
 
     n_to_create = 10  # default
-    import re
 
     m = re.search(
         r"(\d+)\s*(каналов|ботов|групп|channel|bot|group)", description.lower()
@@ -498,16 +536,110 @@ async def _build_growth_plan(pool, owner_id, description, resources):
     }
 
 
+# Сколько аккаунтов берёт рассылка, если человек НЕ просил «все»: канарейка.
+# Массовая операция сначала идёт на 1–3 аккаунтах, потом масштабируется.
+BROADCAST_CANARY_ACCOUNTS = 3
+
+
+async def _build_broadcast_plan(pool, owner_id, description, resources):
+    """Рассылка по своим каналам и группам (операция mass_publish).
+
+    Аккаунты считаются ТЕМ ЖЕ условием, что и фильтр «🌐 Все активные
+    аккаунты» мастера публикации: активен, есть сессия, не на остывании.
+    Отсюда одна честная цифра — и в «Ресурсах», и в исполнении.
+    """
+    want_all = wants_all_accounts(description)
+    acc_rows = await pool.fetch(
+        "SELECT id, (is_active=TRUE AND session_str IS NOT NULL "
+        "AND (cooldown_until IS NULL OR cooldown_until < now())) AS ready "
+        "FROM tg_accounts WHERE owner_id=$1 "
+        "ORDER BY trust_score DESC NULLS LAST, id",
+        owner_id,
+    )
+    n_total = len(acc_rows)
+    ready_ids = [r["id"] for r in acc_rows if r["ready"]]
+    account_ids = (
+        ready_ids if want_all else ready_ids[:BROADCAST_CANARY_ACCOUNTS]
+    )
+    n_ready = len(ready_ids)
+    n_targets = int(
+        await pool.fetchval(
+            "SELECT COUNT(*) FROM managed_channels WHERE owner_id=$1", owner_id
+        )
+        or 0
+    )
+
+    filter_hint = (
+        "«🌐 Все активные аккаунты»" if want_all else "«👤 По аккаунту» или «🏊 По пулу»"
+    )
+    steps = [
+        "1. Откроется мастер «📤 Публикация / рассылка»",
+        "2. Выберите, куда слать: каналы, группы или всё вместе",
+        f"3. Фильтр аккаунтов: {filter_hint}",
+        "4. Введите текст и задержку между отправками",
+        "5. Подтвердите — операция встанет в очередь и пойдёт с учётом лимитов",
+    ]
+    risks: list[str] = []
+    if n_ready == 0:
+        risks.append(
+            "🚫 Нет готовых аккаунтов: нужны активные, с сессией и не на остывании"
+        )
+    if want_all and 0 < n_ready < n_total:
+        risks.append(
+            f"ℹ️ Готовы к работе {n_ready} из {n_total}: "
+            "остальные без сессии, выключены или на остывании"
+        )
+    if not want_all and n_ready > len(account_ids):
+        risks.append(
+            f"ℹ️ Для пробы берём {len(account_ids)} аккаунта. Чтобы слать со всех "
+            f"{n_ready}, напишите «рассылка по всем аккаунтам»"
+        )
+    if want_all and n_ready > 10:
+        risks.append(
+            "⚠️ Много аккаунтов сразу: сначала проверьте текст на одном канале"
+        )
+    if n_targets == 0:
+        risks.append(
+            "⚠️ Нет каналов и групп в каталоге — сначала добавьте их в «📡 Каналы»"
+        )
+
+    plan = {
+        "intent_type": "broadcast",
+        "goal": description[:120],
+        "all_accounts": want_all,
+        # Здесь «доступно» — все аккаунты владельца: «в работу N из M»
+        # должно читаться без второго смысла слова «доступно».
+        "n_accounts_available": n_total,
+        "n_accounts_ready": n_ready,
+        "n_accounts_selected": len(account_ids),
+        "account_ids": account_ids,
+        "steps": steps,
+        "risks": risks or ["✅ Риски в норме"],
+        # Текст рассылки вводится в мастере — без него ставить нечего.
+        "executable": False,
+        "action": "navigate",
+        "navigate_to": "mass_publish",
+    }
+    if n_targets:
+        plan["n_targets"] = n_targets
+    return plan
+
+
 async def _build_custom_plan(pool, owner_id, description, resources):
     return {
         "intent_type": "custom",
         "goal": description[:120],
         "n_accounts_available": resources["accounts_available"],
         "steps": [
-            "1. Уточните цель — выберите тип намерения",
-            "2. Система подберёт инструменты автоматически",
+            "1. Цель не распознана — опишите её конкретнее",
+            "2. Например: «рассылка по всем аккаунтам», «аудит аккаунтов», "
+            "«создать 10 каналов»",
+            "3. Или выберите готовый сценарий в «📍 Навигаторе»",
         ],
-        "risks": ["ℹ️ Выберите тип намерения для получения точного плана"],
+        "risks": [
+            "ℹ️ По такой формулировке точный план не собрать — "
+            "автозапуска не будет"
+        ],
         "executable": False,
         "action": "navigate",
         "navigate_to": "main",
@@ -580,6 +712,8 @@ def format_plan_card(plan: dict, forecast: dict, strategy: str) -> str:
         "sync": "🔄",
         "strike": "⚔️",
         "visibility": "👁️",
+        "growth": "📈",
+        "broadcast": "📤",
         "custom": "🎯",
     }
     icon = intent_icons.get(plan.get("intent_type", "custom"), "🎯")
@@ -594,10 +728,18 @@ def format_plan_card(plan: dict, forecast: dict, strategy: str) -> str:
 
     lines += ["", "<b>🔧 Ресурсы:</b>"]
     if "n_accounts_available" in plan:
-        sel = plan.get("n_accounts_selected", plan["n_accounts_available"])
-        lines.append(
-            f"  • Аккаунтов: {plan['n_accounts_available']} (будет использовано: {sel})"
-        )
+        # Одна честная цифра «в работу». Если план её не знает — не выдумываем
+        # (раньше подставлялось «доступно», и выходило 33 против одного).
+        avail = plan["n_accounts_available"]
+        sel = plan.get("n_accounts_selected")
+        if sel is None:
+            lines.append(f"  • Аккаунтов доступно: {avail}")
+        elif plan.get("accounts_read_only"):
+            lines.append(
+                f"  • Аккаунтов: {avail} (в работу не нужны — только чтение)"
+            )
+        else:
+            lines.append(f"  • Аккаунтов в работу: {sel} из {avail}")
     if "n_proxies_available" in plan:
         lines.append(f"  • Прокси: {plan['n_proxies_available']}")
     if "n_targets" in plan:

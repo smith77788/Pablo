@@ -329,6 +329,7 @@ const INTENT_RU = {
   strike: 'Жалобы и удар',
   visibility: 'Видимость в поиске',
   growth: 'Рост подписчиков',
+  broadcast: 'Рассылка',
   custom: 'Своя задача',
 };
 

@@ -42,18 +42,43 @@ class AutonomousContract:
             "risk_plan": self.risk_plan,
             "recovery_plan": self.recovery_plan,
         }
-        plan["steps"] = self.execution_plan or plan.get("steps", [])
+        # Этапы карточки — свои, предметные этапы построителя (по-русски и
+        # про задачу). Технический план исполнения живёт в «autonomous» и
+        # сведён в блок «⚙️ Исполнение»; раньше он ЗАМЕНЯЛ этапы, и человек
+        # видел «Assign primary accounts: 1» вместо своего плана.
+        if not plan.get("steps"):
+            plan["steps"] = self.execution_plan
 
-        # Promote non-executable plans to execute_op when the risk gate is green
-        # and accounts are assigned — covers custom/free-text goals.
+        # Одна цифра аккаунтов на весь экран: «в работу» = кого назначили.
+        if self.resource_plan.get("operation_class") == "read_only":
+            plan["accounts_read_only"] = True
+        elif "n_accounts_available" in plan:
+            plan["n_accounts_selected"] = len(
+                self.resource_plan.get("primary_account_ids") or []
+            )
+
+        # Кнопку «🚀 Запустить» получает только то, что исполнитель реально
+        # ставит в очередь сам. Рассылке нужен текст, вступлению и выходу —
+        # список каналов: для них «Запустить» только открывал раздел.
         if not plan.get("executable"):
             has_accounts = bool(self.resource_plan.get("primary_account_ids"))
             gate_go = bool(self.risk_plan.get("go", True)) and not self.risk_plan.get("blockers")
-            if has_accounts and gate_go:
+            if has_accounts and gate_go and _auto_submittable(
+                str(self.resource_plan.get("op_type") or ""), plan
+            ):
                 plan["executable"] = True
                 plan["action"] = "execute_op"
 
         return plan
+
+
+def _auto_submittable(op_type: str, plan: dict[str, Any]) -> bool:
+    """Может ли `_execute_op_intent` поставить операцию без ручного ввода."""
+    if op_type == "bulk_create_channels":
+        return True
+    if op_type in {"bulk_join", "bulk_leave"}:
+        return bool(plan.get("targets") or plan.get("channels"))
+    return False
 
 
 async def build_autonomous_contract(
@@ -165,6 +190,29 @@ async def build_resource_plan(
     op_type = _intent_to_op_type(intent_type, plan)
     read_only = not _intent_requires_accounts(intent_type)
     requested_accounts = 0
+    planned_ids = [i for i in (plan.get("account_ids") or []) if i is not None]
+    if not read_only and planned_ids:
+        # Построитель уже выбрал аккаунты (гео-сеть, рост, рассылка «по всем
+        # аккаунтам»). Исполнение берёт РОВНО их: иначе карточка обещала 33,
+        # а сюда приходило min(33, целей // 15) = 1.
+        extra = await _safe_recommend_accounts(
+            pool, owner_id, op_type, len(planned_ids) + 3
+        )
+        taken = set(planned_ids)
+        secondary = [
+            a.get("id") for a in extra
+            if a.get("id") is not None and a.get("id") not in taken
+        ][:3]
+        return {
+            "op_type": op_type,
+            "operation_class": "active",
+            "requested_accounts": len(planned_ids),
+            "primary_account_ids": planned_ids,
+            "secondary_account_ids": secondary,
+            "backup_account_target": 2 if strategy in {"safest", "scalable"} else 1,
+            "proxy_policy": _proxy_policy(resources, strategy),
+            "worker_policy": _worker_policy(strategy),
+        }
     if not read_only:
         requested_accounts = int(
             plan.get("n_accounts_selected")
@@ -234,15 +282,15 @@ def build_risk_plan(
         _intent_requires_accounts(str(plan.get("intent_type", "custom")))
         and accounts <= 0
     ):
-        blockers.append("No available accounts")
+        blockers.append("Нет доступных аккаунтов")
     if pressure >= 85:
-        blockers.append("Infrastructure pressure is too high")
+        blockers.append("Инфраструктура перегружена")
     elif pressure >= 70:
-        warnings.append("Infrastructure pressure is elevated")
+        warnings.append("Повышенная нагрузка на инфраструктуру")
     if strategy == "fastest" and risk_score >= 0.35:
-        warnings.append("Fast strategy increases rate-limit risk")
+        warnings.append("Быстрая стратегия повышает риск FloodWait")
     if plan.get("intent_type") == "strike":
-        warnings.append("Strike requires explicit owner confirmation and lawful use")
+        warnings.append("Жалобы — только после явного подтверждения и по правилам")
 
     return {
         "score": round(min(1.0, risk_score + (0.12 if pressure >= 70 else 0.0)), 2),
@@ -279,13 +327,17 @@ def build_execution_plan(
     queue_plan: dict[str, Any],
     risk_plan: dict[str, Any],
 ) -> list[str]:
+    from bot.utils.op_names import op_name
+
     return [
-        f"1. Validate goal and operation type: {resource_plan['op_type']}",
-        f"2. Assign primary accounts: {len(resource_plan['primary_account_ids'])}",
-        f"3. Reserve backup accounts: {len(resource_plan['secondary_account_ids'])}",
-        f"4. Build queue: parallelism {queue_plan['parallelism']}, batch {queue_plan['batch_size']}",
-        f"5. Apply risk gate: {'go' if risk_plan['go'] else 'manual review'}",
-        "6. Monitor execution and record learning after completion",
+        f"1. Тип операции: {op_name(resource_plan['op_type'])}",
+        f"2. Аккаунтов в работу: {len(resource_plan['primary_account_ids'])}",
+        f"3. В резерве: {len(resource_plan['secondary_account_ids'])}",
+        f"4. Очередь: {queue_plan['parallelism']} параллельно, "
+        f"пачка {queue_plan['batch_size']}",
+        "5. Проверка рисков: "
+        + ("можно запускать" if risk_plan["go"] else "нужна ручная проверка"),
+        "6. Наблюдение за ходом и учёт результатов",
     ]
 
 
@@ -341,26 +393,40 @@ def format_autonomous_block(
     if display_risk is None and forecast:
         display_risk = forecast.get("risk_score", 0.0)
 
+    from services.intent_planner import STRATEGY_LABELS
+
+    primary = len(resource_plan.get("primary_account_ids") or [])
+    backup = len(resource_plan.get("secondary_account_ids") or [])
+    if resource_plan.get("operation_class") == "read_only":
+        accounts_line = "Аккаунты: не нужны — только чтение"
+    else:
+        accounts_line = f"Аккаунты: {primary} в работе"
+        accounts_line += f" + {backup} в резерве" if backup else ", резерва нет"
     lines = [
-        "<b>Autonomous Ops</b>",
-        f"Strategy: <code>{display_strategy}</code>",
-        f"Accounts: {len(resource_plan.get('primary_account_ids', []))} primary"
-        f" + {len(resource_plan.get('secondary_account_ids', []))} backup",
-        f"Queue: {queue_plan.get('parallelism', 1)} parallel,"
-        f" batch {queue_plan.get('batch_size', 1)}",
-        f"Risk: {int(float(display_risk or 0.0) * 100)}%",
+        "<b>⚙️ Исполнение</b>",
+        f"Стратегия: {STRATEGY_LABELS.get(str(display_strategy), display_strategy)}",
+        accounts_line,
+        f"Очередь: {queue_plan.get('parallelism', 1)} параллельно,"
+        f" пачка {queue_plan.get('batch_size', 1)}",
+        f"Риск: {int(float(display_risk or 0.0) * 100)}%",
     ]
     blockers = risk_plan.get("blockers") or []
     warnings = risk_plan.get("warnings") or []
     if blockers:
-        lines.append("Blockers: " + "; ".join(blockers[:2]))
+        lines.append("🚫 Блокирует запуск: " + "; ".join(blockers[:2]))
     elif warnings:
-        lines.append("Warnings: " + "; ".join(warnings[:2]))
-    lines.append(
-        "Recovery: "
-        + str(recovery_plan.get("on_partial_failure", "retry_failed_items_only"))
+        lines.append("⚠️ Внимание: " + "; ".join(warnings[:2]))
+    recovery = _RECOVERY_RU.get(
+        str(recovery_plan.get("on_partial_failure", "retry_failed_items_only")),
+        "повторить только неудачные",
     )
+    lines.append(f"При сбое: {recovery}")
     return "\n".join(lines)
+
+
+_RECOVERY_RU: dict[str, str] = {
+    "retry_failed_items_only": "повторить только неудачные",
+}
 
 
 async def _safe_infra_state(pool: asyncpg.Pool, owner_id: int) -> dict[str, Any]:

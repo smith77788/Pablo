@@ -39,6 +39,7 @@ from services.intent_planner import (
 )
 from services.logger import log_exc_swallow
 from bot.utils.op_helpers import safe_answer, terminal_kb
+from bot.utils.op_names import op_name
 from bot.utils.op_names import run_status as _run_status  # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -55,6 +56,7 @@ _PRESET_LABELS: dict[str, tuple[str, str]] = {
     "network": ("🕸", "Карта сети"),
     "strike": ("⚔️", "Массовые жалобы"),
     "visibility": ("🔎", "Видимость в поиске"),
+    "broadcast": ("📤", "Рассылка по всем аккаунтам"),
 }
 
 _PRESET_DESCRIPTIONS: dict[str, str] = {
@@ -64,6 +66,7 @@ _PRESET_DESCRIPTIONS: dict[str, str] = {
     "network": "Показать карту связей и состояние активов",
     "strike": "Открыть массовые жалобы для ручной проверки и легитимных обращений",
     "visibility": "Проверить позиции, ключевые слова и видимость",
+    "broadcast": "Рассылка по всем аккаунтам в мои каналы и группы",
 }
 
 _NAVIGATE_LABELS: dict[str, str] = {
@@ -75,6 +78,7 @@ _NAVIGATE_LABELS: dict[str, str] = {
     "strike": "⚔️ Открыть массовые жалобы",
     "main": "🏠 Открыть меню",
     "ranking": "🔎 Открыть Позиции в поиске",
+    "mass_publish": "📤 Открыть рассылку",
 }
 
 
@@ -100,7 +104,7 @@ def _intent_main_kb() -> object:
     kb.button(text="✍️ Своя цель", callback_data=IntentCb(action="new"))
     kb.button(text="📜 История", callback_data=IntentCb(action="history"))
     kb.button(text="🏠 Главное меню", callback_data=BmCb(action="main"))
-    kb.adjust(2, 2, 2, 1, 2, 1)
+    kb.adjust(2, 2, 2, 1, 1, 2, 1)
     return kb.as_markup()
 
 
@@ -331,6 +335,8 @@ async def _show_plan_card(
         "sync": "🔁 Синхронизация",
         "strike": "⚔️ Массовые жалобы",
         "visibility": "🔎 Видимость",
+        "growth": "📈 Рост",
+        "broadcast": "📤 Рассылка",
         "custom": "✍️ Своя цель",
     }
     type_label = type_labels.get(str(plan.get("intent_type") or "custom"), "✍️ Цель")
@@ -731,7 +737,7 @@ async def _execute_op_intent(
         pool, intent_id, owner_id, {"op_id": op_id, "op_type": op_type}
     )
     detail = (
-        f"Тип: <code>{op_type}</code>\n"
+        f"Тип: {_html.escape(op_name(op_type))}\n"
         f"Аккаунтов: <b>{len(account_ids)}</b>\n"
         f"Целей: <b>{n_targets}</b>\n\n"
         f"Отслеживай прогресс в /tasks"
@@ -779,6 +785,7 @@ def _nav_callback(nav_key: str) -> object:
         "main": BmCb(action="main"),
         "factory": BmCb(action="operations"),
         "ranking": VisCb(action="dashboard"),
+        "mass_publish": MassOpCb(action="mass_publish"),
     }
     return nav_map.get(nav_key, BmCb(action="main"))
 
