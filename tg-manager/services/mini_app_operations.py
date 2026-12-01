@@ -281,6 +281,7 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             log.debug("operations: счётчики по статусам недоступны uid=%s", uid)
         _cols = f"""oq.id, oq.op_type, oq.status, oq.label, oq.total_items, oq.done_items,
+                          {op_status.sql_lifecycle("oq.")} AS lifecycle,
                           {op_status.sql_error_reason("oq.")} AS error_msg,
                           oq.created_at, oq.started_at, oq.finished_at,
                           oq.scheduled_for,
@@ -343,6 +344,11 @@ def setup_routes(app: web.Application, pool) -> None:
                     + _obus.REAL_TARGET_SQL + ") AS err_cnt")
         row = await _safe_fetchrow(pool,
             "SELECT id, op_type, status, label, total_items, done_items, "
+            # Что СЕЙЧАС происходит: «Остановка запрошена» до подтверждения
+            # исполнителя, «Приостанавливается» до его остановки
+            # (op_status.lifecycle_state).
+            f"{op_status.sql_lifecycle()} AS lifecycle, "
+            "params->'stopped_account_ids' AS stopped_account_ids, "
             # Причина честно по ОБЕИМ колонкам: error_msg — терминальный
             # провал, last_error — почему операция ждёт (флуд-пауза, повторная
             # попытка, рестарт воркера). Читая только первую, экран молчал о
@@ -355,6 +361,11 @@ def setup_routes(app: web.Application, pool) -> None:
         if not row:
             return _err("Операция не найдена", 404)
         d = dict(row)
+        d["lifecycle_label"] = op_status.LIFECYCLE_LABELS.get(
+            str(d.get("lifecycle") or ""), "")
+        # jsonb приходит строкой (кодека json на пуле нет) — отдаём списком.
+        d["stopped_account_ids"] = _obus.stopped_account_ids(
+            d.get("stopped_account_ids"))
         if d.get("op_type") == "check_owned_restrictions" and op_status.is_productive(d.get("status")):
             from services.network_builder import project_pilot_enabled
 
@@ -614,15 +625,53 @@ def setup_routes(app: web.Application, pool) -> None:
             # 'paused' обязателен: приостановленную операцию иначе нельзя было ни
             # отменить, ни снять поштучно — она навсегда висела в очереди, пока
             # пользователь не возобновит ВСЮ очередь целиком.
-            row = await _obus.cancel(
-                pool, op_id, uid,
-                allow=("pending", "running", "paused"))
+            # Набор состояний — дверной по умолчанию (любое нетерминальное):
+            # запланированную и ждущую одобрения операцию отсюда тоже нельзя
+            # было отменить, и она запускалась в своё время.
+            row = await _obus.cancel(pool, op_id, uid)
             if not row:
                 return _err("Операция не найдена или уже завершена", 404)
             return _json_resp({"ok": True})
         except Exception as e:
             log.warning("cancel_operation op=%d uid=%d: %s", op_id, uid, e)
             return _err("Не удалось отменить операцию", 500)
+
+    async def stop_operation_accounts(request: web.Request) -> web.Response:
+        """Снять отдельные аккаунты с операции: {"account_ids": [..]}.
+
+        Операция продолжается без них; идущий проход перезапускается без
+        снятых аккаунтов (сделанное не повторяется). Сняты все выбранные —
+        это отмена всей операции. Логика — operation_bus.stop_accounts.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            op_id = int(request.match_info["op_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор операции", 400)
+        try:
+            body = await request.json()
+        except Exception as exc:
+            bad = bad_body_response(request, exc)
+            return bad if bad is not None else _err("Не удалось разобрать запрос", 400)
+        ids = body.get("account_ids") if isinstance(body, dict) else None
+        if not isinstance(ids, list) or not ids or len(ids) > 500:
+            return _err("Выберите аккаунты, которые снять с операции", 400)
+        try:
+            res = await _obus.stop_accounts(pool, op_id, uid, ids)
+        except Exception as e:
+            log.warning("stop_operation_accounts op=%d uid=%d: %s", op_id, uid, e)
+            return _err("Не удалось снять аккаунты с операции", 500)
+        if not res.get("ok"):
+            return _err(res.get("error") or "Не удалось снять аккаунты", 409)
+        return _json_resp({**res, "message": (
+            "Сняты все аккаунты операции — работать ей нечем, она остановлена."
+            if res.get("cancelled") else
+            "Аккаунты сняты. Текущий проход останавливается и пойдёт дальше "
+            "без них — уже сделанное не повторится."
+            if res.get("restarting") else
+            "Аккаунты сняты — операция пойдёт без них.")})
 
     async def pause_operation(request: web.Request) -> web.Response:
         """Приостановить ОДНУ операцию: pending → paused.
@@ -631,9 +680,10 @@ def setup_routes(app: web.Application, pool) -> None:
         «⏸ Приостановить» звала cancel — операция уходила в 'cancelled'
         безвозвратно, хотя подпись обещала обратимое действие.
 
-        Запущенную (running) не паузим: без чекпоинта пере-прогон продублировал
-        бы уже сделанные действия и сжёг аккаунты — та же причина, что и у
-        очереди целиком (см. pause_operations).
+        Запущенную (running) паузим НА ХОДУ: ставится `pause_requested`, и
+        исполнитель снимает текущий проход (см. ветку ниже и
+        op_worker._enforce_owner_stops). Сделанное не повторяется — цели
+        отмечаются до действия, повторный проход идёт по журналу.
         """
         uid = _get_uid(request)
         if not uid:
@@ -664,23 +714,37 @@ def setup_routes(app: web.Application, pool) -> None:
                 if cur is None:
                     return _err("Операция не найдена", 404)
                 if cur == "running":
-                    # ТЕКУЩИЙ ПРОХОД НЕ РВЁМ, НАМЕРЕНИЕ ЗАПОМИНАЕМ. Прервать
-                    # идущую операцию без чекпоинта означало бы пере-прогон и
-                    # дубли реальных действий. Но проход заканчивается сам
-                    # (деплой, сброс зависшей, отсрочка по флуд-паузе), и
-                    # раньше операция после этого запускалась ЗАНОВО, хотя
-                    # владелец нажал паузу. Теперь на следующем входе в работу
-                    # поллер переведёт её в 'paused'. Выбор «только отменить»
-                    # стоил владельцу уже сделанной работы.
-                    await pool.execute(
-                        "UPDATE operation_queue SET pause_requested=TRUE "
-                        "WHERE id=$1 AND owner_id=$2 AND status NOT IN "
-                        f"{op_status.sql_terminal_list()}", op_id, uid)
+                    # ИДУЩУЮ ОПЕРАЦИЮ ПАУЗИМ НА ХОДУ. Раньше намерение только
+                    # запоминалось и применялось, когда проход кончался сам, —
+                    # то есть после всей работы, которую владелец и хотел
+                    # остановить. Теперь исполнитель снимает текущий проход
+                    # так же, как это делает деплой (op_worker.
+                    # _enforce_owner_stops), и строка уходит в 'paused'.
+                    # Повторный проход после «Продолжить» сделанное не
+                    # повторяет: цели отмечены до действия. Статус «paused»
+                    # ставит ИСПОЛНИТЕЛЬ, когда реально остановился, — до
+                    # этого экран показывает «Приостанавливается».
+                    #
+                    # Рассылки ботом — исключение (их работа живёт в своих
+                    # задачах): им пауза по-прежнему применяется на конце
+                    # прохода, и ответ это говорит.
+                    op_type = await _safe_fetchval(
+                        pool, "UPDATE operation_queue SET pause_requested=TRUE "
+                              "WHERE id=$1 AND owner_id=$2 AND status NOT IN "
+                              f"{op_status.sql_terminal_list()} "
+                              "RETURNING op_type", op_id, uid)
+                    if op_type is None:
+                        return _err("Операция уже завершилась", 409)
                     return _json_resp({
                         "ok": True, "status": "running", "pause_requested": True,
-                        "message": "Операция уже идёт. Текущий проход доиграет, "
-                                   "и дальше она встанет на паузу, а не начнётся "
-                                   "заново.",
+                        "lifecycle": "pausing", "message": (
+                            "Рассылка уже идёт. Текущий проход доиграет, и "
+                            "дальше она встанет на паузу, а не начнётся заново."
+                            if op_type in op_status.PAUSE_AT_PASS_END_OPS else
+                            "Пауза запрошена. Останавливаем текущие действия — "
+                            "операция встанет на паузу, когда исполнитель "
+                            "остановится (обычно до минуты); до этого статус "
+                            "«Приостанавливается»."),
                     })
                 return _err(f"Операцию нельзя приостановить в статусе «{cur}»", 409)
             return _json_resp({"ok": True, "status": "paused"})
@@ -1087,7 +1151,11 @@ def setup_routes(app: web.Application, pool) -> None:
                       {_err_cnt}
                  FROM operation_queue oq
                 WHERE oq.owner_id=$1
-                  AND oq.status IN ('failed','cancelled','done')
+                  -- 'cancelled' сюда НЕ входит: отменённое владелец гасил
+                  -- сам, и массовый повтор запускал его снова (см.
+                  -- operation_retry.pick_retryable). 'partial' — входит:
+                  -- это и есть недоведённая работа, а раньше её не брали.
+                  AND oq.status IN ('failed','partial','done')
                   AND oq.created_at > now() - INTERVAL '7 days'
                   -- Уже перезапущенные из выборки исключаются, иначе каждое
                   -- нажатие брало ОДНИ И ТЕ ЖЕ двадцать пять новейших: дедуп
@@ -1373,6 +1441,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/operation/{op_id}/pause", pause_operation)
     app.router.add_post("/api/miniapp/operation/{op_id}/resume", resume_operation)
     app.router.add_post("/api/miniapp/operation/{op_id}/run_now", run_now_operation)
+    app.router.add_post("/api/miniapp/operation/{op_id}/stop_accounts",
+                        stop_operation_accounts)
     async def _clone_source(request):
         """(uid, op_id, row) или готовый отказ — общая калитка двух ручек копии."""
         uid = _get_uid(request)

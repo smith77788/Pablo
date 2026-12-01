@@ -2370,6 +2370,15 @@ async def cb_plan_confirm(
     )
 
 
+def _obus_cancellable() -> tuple:
+    """Из каких состояний дверь отмены гасит операцию — для предпроверки
+    карточки. Раньше карточка знала свой список и отказывала приостановленной
+    операции, хотя дверь её отменила бы."""
+    from services import operation_bus as _obus
+
+    return tuple(_obus.CANCELLABLE)
+
+
 @router.callback_query(BmCb.filter(F.action == "plan_cancel"))
 async def cb_plan_cancel(
     callback: CallbackQuery,
@@ -2387,7 +2396,9 @@ async def cb_plan_cancel(
     try:
         from services import operation_bus as _obus
 
-        updated = await _obus.cancel(pool, op_id, uid, allow=("pending",))
+        # Любое нетерминальное состояние: запланированную операцию владелец мог
+        # успеть приостановить, и узкий набор оставлял её живой после отмены.
+        updated = await _obus.cancel(pool, op_id, uid)
     except Exception:
         updated = None
     if updated:
@@ -3062,7 +3073,7 @@ async def cb_op_cancel(
     if not row:
         await callback.answer("Операция не найдена.", show_alert=True)
         return
-    if row["status"] not in ("pending", "running", "waiting_approval"):
+    if row["status"] not in _obus_cancellable():
         await callback.answer(
             f"Нельзя отменить операцию: она {status_label(row['status'])}", show_alert=True
         )
@@ -3074,9 +3085,7 @@ async def cb_op_cancel(
         # Набор состояний теперь в запросе, а не только в прочитанной выше
         # карточке: между чтением статуса и этой записью операция успевает
         # стартовать или завершиться, и запрос без фильтра переписывал её итог.
-        await _obus.cancel(
-            pool, op_id, user_id,
-            allow=("pending", "running", "paused", "waiting_approval"))
+        await _obus.cancel(pool, op_id, user_id)
     except Exception:
         await callback.answer("⚠️ Не удалось отменить операцию. Попробуйте ещё раз через минуту.", show_alert=True)
         return

@@ -1530,6 +1530,27 @@ async def get_interrupted_broadcasts(pool: asyncpg.Pool) -> list[dict]:
     рассылку, пропуская уже доставленных через delivery log.
     """
     import json as _json
+    # ОТМЕНЁННОЕ НЕ ВОСКРЕШАЕМ. Рассылку везёт операция (`broadcast_id` у
+    # одиночной, `launched_bc_ids` у сетевой), и отмена операции раньше не
+    # трогала строку `broadcasts`: отменённая до запуска операция исполнителя
+    # не видела никогда, а запущенная не всегда доживала до своей проверки
+    # отмены (SIGTERM на деплое). Строка оставалась в 'pending'/'running', и
+    # каждый следующий старт процесса рассылал отменённое живым людям. Теперь
+    # такие строки закрываются здесь же — до выборки, одним запросом, — а
+    # отмена через шину гасит их сразу (operation_bus.stop_linked_broadcasts).
+    # Сбой этой записи выборку не отменяет: условие ниже повторяет его.
+    _cancelled_owner = (
+        "EXISTS (SELECT 1 FROM operation_queue oq "
+        " WHERE oq.status = 'cancelled' "
+        "   AND (oq.params->>'broadcast_id' = b.id::text "
+        "        OR COALESCE(oq.params->'launched_bc_ids', '[]'::jsonb) "
+        "           @> to_jsonb(b.id)))")
+    try:
+        await pool.execute(
+            "UPDATE broadcasts b SET status='cancelled', finished_at=NOW() "
+            "WHERE b.status IN ('running', 'pending') AND " + _cancelled_owner)
+    except Exception:
+        pass
     try:
         rows = await pool.fetch(
             """SELECT b.id, b.bot_id, b.message_text, b.photo_file_id, b.target_user_ids,
@@ -1538,6 +1559,7 @@ async def get_interrupted_broadcasts(pool: asyncpg.Pool) -> list[dict]:
                JOIN managed_bots m ON m.bot_id = b.bot_id
                WHERE b.status IN ('running', 'pending') AND m.is_active = TRUE
                  AND m.token IS NOT NULL
+                 AND NOT """ + _cancelled_owner + """
                ORDER BY b.id"""
         )
     except asyncpg.UndefinedColumnError:

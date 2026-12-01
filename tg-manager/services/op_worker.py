@@ -2225,6 +2225,13 @@ async def try_claim_accounts(acc_ids: list[int]) -> list[int]:
     """
     ids = [int(a) for a in acc_ids]
     op_id = _current_op.get()
+    # Снятые владельцем с этой операции аккаунты не выдаём (см.
+    # operation_bus.stop_accounts). Вне задачи операции op_id нет — фильтра тоже.
+    _stopped = await _owner_stopped_accounts(op_id)
+    if _stopped:
+        ids = [a for a in ids if a not in _stopped]
+        if not ids:
+            return []
     if shared_ops_mode() and op_id is not None:
         return await _claim_shared(op_id, ids)
     async with _accounts_lock:
@@ -2464,6 +2471,12 @@ async def _claim_available_accounts(
 
     if not accounts:
         return []
+    # Снятые владельцем аккаунты в проход не берём — как будто их не выбирали.
+    _stopped = await _owner_stopped_accounts(op_id)
+    if _stopped:
+        accounts = [a for a in accounts if int(a["id"]) not in _stopped]
+        if not accounts:
+            return []
     shared = shared_ops_mode(owner_id)
     limit: int | None = None
     if not shared:
@@ -4013,6 +4026,205 @@ async def _watchdog_stale_mine(pool: asyncpg.Pool, bot=None) -> None:
         _stale_mode.reset(tok)
 
 
+# ── Остановки владельца, которые не ждут конца прохода ──────────────────────
+#
+# Отмена, пауза и снятие аккаунта — разные кнопки, но у них одна беда: всё, что
+# умел исполнитель, — ДОЧИТАТЬ свою строку и выйти сам. Отмена так и работает
+# (каждый цикл реальных действий спрашивает `_is_cancelled`), а пауза идущей
+# операции не работала вовсе: намерение запоминалось в `pause_requested` и
+# применялось, только когда проход кончался сам — то есть после всей работы,
+# которую владелец и хотел приостановить. Снять один аккаунт с идущей операции
+# было нельзя совсем.
+#
+# Остановить проход на ходу безопасно ровно так же, как это делает деплой:
+# задача операции снимается (`task.cancel()`), её finally отпускает аккаунты,
+# а строка возвращается в очередь с нетронутым бюджетом живучести. На этом
+# держится каждая плановая остановка процесса (`shutdown`), и все исполнители
+# идемпотентны именно на такой обрыв: цель отмечается ДО действия, повторный
+# проход пропускает сделанное по журналу (`completed_targets`, сторож
+# test_every_mutating_executor_is_idempotent). Разница с деплоем одна — куда
+# возвращается строка: на паузе в 'paused', после снятия аккаунта в 'pending'.
+#
+# Рассылки ботом — исключение: их работа живёт в ОТДЕЛЬНЫХ задачах
+# (`broadcaster.start`), снятие задачи операции их не останавливает, а
+# остановка самой рассылки пишет ей терминальный статус. Для них пауза
+# по-прежнему применяется на конце прохода, и ручка паузы говорит это прямо.
+PAUSE_AT_PASS_END_OPS = op_status.PAUSE_AT_PASS_END_OPS
+# Отмена — сигнал исполнителю, и он обязан ответить сам: так итог честный
+# («успело N»). Но если за этот срок задача всё ещё жива (сидит в сетевом
+# ожидании, исполнитель без проверки отмены в этом месте), её снимаем силой:
+# «Остановлена» не должно висеть на аккаунтах, которые ещё работают.
+_CANCEL_HARD_STOP_S = 90
+# Сколько ждать, пока снятая задача развернёт свои finally, прежде чем
+# записать новый статус строки.
+_INTERRUPT_SETTLE_S = 30
+# Операции, проход которых сейчас останавливается по кнопке владельца, и
+# почему: 'pause' | 'accounts' | 'cancel'. Защищает от второго снятия той же
+# задачи на следующем круге, пока первое ещё разворачивается.
+_owner_interrupts: dict[int, str] = {}
+# Ссылки на задачи доводки: без них create_task отдаёт задачу сборщику мусора.
+_owner_interrupt_tasks: set = set()
+
+OWNER_PAUSED_NOTE = (
+    "Приостановлена владельцем на ходу. Уже сделанное сохранено — после "
+    "«Продолжить» операция пойдёт с того же места.")
+ACCOUNTS_STOPPED_NOTE = (
+    "Владелец снял аккаунты с операции — она продолжается без них.")
+
+
+def _as_id_list(raw) -> list[int]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            return []
+    out: list[int] = []
+    for x in (raw or []) if isinstance(raw, (list, tuple)) else []:
+        try:
+            out.append(int(x))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+async def _enforce_owner_stops(pool: asyncpg.Pool) -> dict:
+    """Остановить идущие проходы, которые владелец велел остановить.
+
+    Смотрим только операции ЭТОГО процесса: чужую задачу снять нечем, её
+    остановит её же процесс тем же шагом. Возвращает {причина: [op_id]} — для
+    лога и тестов. Сбой чтения — ничего не трогаем: блип базы не повод рвать
+    живую работу.
+    """
+    async with _active_lock:
+        active = sorted(_active_op_ids)
+        tasks = {t.get_name(): t for t in _active_op_tasks if not t.done()}
+    if not active:
+        return {}
+    try:
+        rows = await pool.fetch(
+            """SELECT id, status, op_type,
+                      COALESCE(pause_requested, FALSE) AS pause_requested,
+                      COALESCE(params->>'restart_pass', '') AS restart_pass,
+                      EXTRACT(EPOCH FROM (now() - finished_at)) AS stopped_for_s
+                 FROM operation_queue WHERE id = ANY($1::bigint[])""",
+            [int(i) for i in active])
+    except Exception as e:
+        log_exc_swallow(log, f"op_worker: чтение остановок владельца: {e}")
+        return {}
+    done: dict[str, list[int]] = {}
+    for r in rows:
+        op_id = int(r["id"])
+        if op_id in _owner_interrupts:
+            continue
+        status = str(r["status"] or "")
+        reason = None
+        if status == op_status.CANCELLED:
+            try:
+                waited = float(r["stopped_for_s"] or 0.0)
+            except (TypeError, ValueError):
+                waited = 0.0
+            if waited >= _CANCEL_HARD_STOP_S:
+                reason = "cancel"
+        elif status == op_status.RUNNING and r["pause_requested"] \
+                and str(r["op_type"]) not in PAUSE_AT_PASS_END_OPS:
+            reason = "pause"
+        elif status == op_status.RUNNING and r["restart_pass"] == "true":
+            reason = "accounts"
+        if reason is None:
+            continue
+        task = tasks.get(f"op:{op_id}")
+        if task is None:
+            continue
+        _owner_interrupts[op_id] = reason
+        log.warning("op_worker: op=%d — останавливаю проход по кнопке владельца "
+                    "(%s)", op_id, reason)
+        task.cancel()
+        settle = asyncio.create_task(
+            _settle_owner_interrupt(pool, op_id, task, reason),
+            name=f"op-interrupt:{op_id}")
+        _owner_interrupt_tasks.add(settle)
+        settle.add_done_callback(_owner_interrupt_tasks.discard)
+        done.setdefault(reason, []).append(op_id)
+        _reliability_metric("infragram_owner_interrupts_total", reason=reason)
+    return done
+
+
+async def _settle_owner_interrupt(
+    pool: asyncpg.Pool, op_id: int, task: "asyncio.Task", reason: str,
+) -> None:
+    """Дождаться, пока снятая задача развернётся, и записать новый статус.
+
+    Статус пишется ТОЛЬКО после того, как задача кончилась: «Приостановлена» —
+    это подтверждение исполнителя, а не намерение. Условие `status='running'`
+    не даёт переписать исход, который проход успел записать сам (доиграл до
+    конца, пока его снимали) или который поставил владелец (отменил на паузе).
+    Отмену не пишем вовсе: статус уже стоит, итог по журналу допишет
+    `_watchdog_cancelled_orphans` — единственная дверь закрытия отмены.
+    """
+    try:
+        try:
+            await asyncio.wait([task], timeout=_INTERRUPT_SETTLE_S)
+        except Exception:
+            pass
+        _cancel_cache.pop(op_id, None)
+        if reason == "pause":
+            await _retrying_execute(
+                pool,
+                # Владелец мог успеть передумать («Продолжить» на
+                # приостанавливающейся снимает pause_requested), а задача уже
+                # снята: тогда строка уходит в очередь, а не в паузу и не
+                # остаётся 'running' без исполнителя до сторожа зависших.
+                "UPDATE operation_queue SET "
+                "status = CASE WHEN pause_requested THEN 'paused' "
+                "              ELSE 'pending' END, "
+                "last_error = CASE WHEN pause_requested THEN $2 "
+                "                  ELSE last_error END, "
+                "pause_requested=FALSE, started_at=NULL, done_items=0, "
+                "acct_wait_since=NULL "
+                "WHERE id=$1 AND status='running'",
+                op_id, OWNER_PAUSED_NOTE,
+                log_ctx=f"[owner_pause op={op_id}]", where="owner_pause",
+                lost="пауза владельца не записалась — операция осталась "
+                     "'running' и вернётся в очередь сторожем зависших",
+            )
+        elif reason == "accounts":
+            await _retrying_execute(
+                pool,
+                "UPDATE operation_queue SET status='pending', started_at=NULL, "
+                "done_items=0, acct_wait_since=NULL, last_error=$2, "
+                "params = COALESCE(params, '{}'::jsonb) - 'restart_pass' "
+                "WHERE id=$1 AND status='running'",
+                op_id, ACCOUNTS_STOPPED_NOTE,
+                log_ctx=f"[owner_accounts op={op_id}]", where="owner_accounts",
+                lost="перезапуск без снятых аккаунтов не записался — операция "
+                     "осталась 'running' и вернётся в очередь сторожем",
+            )
+    except Exception as e:
+        log_exc_swallow(log, f"op_worker: доводка остановки op={op_id}: {e}")
+    finally:
+        _owner_interrupts.pop(op_id, None)
+
+
+async def _owner_stopped_accounts(op_id: "int | None") -> set[int]:
+    """Аккаунты, которые владелец снял с операции. Пусто — если не снимал.
+
+    Читается при КАЖДОМ захвате: снятие может прийти, пока операция ждёт в
+    очереди, а проход, взявший аккаунт раньше, перезапускается шагом
+    `_enforce_owner_stops`. Сбой чтения — пустое множество (fail-open): захват
+    не должен падать из-за блипа базы, а снятый аккаунт, если всё же взят,
+    снимет тот же шаг на следующем круге.
+    """
+    if op_id is None or not _db_pool:
+        return set()
+    try:
+        raw = await _db_pool.fetchval(
+            "SELECT params->'stopped_account_ids' FROM operation_queue "
+            "WHERE id=$1", int(op_id))
+    except Exception:
+        return set()
+    return set(_as_id_list(raw))
+
+
 async def _fence_lost_ops(pool: asyncpg.Pool) -> list[int]:
     """Погасить свои задачи, чьи операции уже числятся за другим процессом.
 
@@ -4238,16 +4450,30 @@ async def _watchdog_recurring_chain(pool: asyncpg.Pool, bot: Bot) -> int:
                     params = None
             if not isinstance(params, dict):
                 continue
-            # Живой круг этой же цепочки = расписание не оборвано.
-            alive = await _safe_fetchval(
-                pool,
-                f"""SELECT 1 FROM operation_queue
-                     WHERE owner_id = $1 AND op_type = $2
-                       AND status NOT IN {op_status.sql_terminal_list()}
-                       AND regexp_replace(COALESCE(label, ''), ' ↻$', '') = $3
-                     LIMIT 1""",
-                int(row["owner_id"]), str(row["op_type"]), row["base_label"],
-                log_ctx=f"[recurring_chain_alive op={op_id}]")
+            # Живой круг этой же цепочки = расписание не оборвано. И ЛЮБОЙ
+            # БОЛЕЕ ПОЗДНИЙ круг — тоже, в каком бы статусе он ни был: значит
+            # продление было, а отметка на этом круге просто не записалась
+            # (её пишет `_safe_execute`, который на сбое молчит). Раньше
+            # проверялись только живые, и цепочка, чей следующий круг
+            # владелец ОТМЕНИЛ, выглядела «оборванной на закрытии» — сторож
+            # заводил новый круг, и отменённый автопостинг возвращался сам.
+            # Сомнение — в пользу «не трогать» (см. докстринг).
+            # Прямой запрос, а не _safe_fetchval: тот отдаёт None и на «нет
+            # строк», и на сбой базы, а здесь сбой обязан значить «не трогать»
+            # — цена ошибки второй пост в канал.
+            try:
+                alive = await pool.fetchval(
+                    f"""SELECT 1 FROM operation_queue
+                         WHERE owner_id = $1 AND op_type = $2
+                           AND (status NOT IN {op_status.sql_terminal_list()}
+                                OR id > $4)
+                           AND regexp_replace(COALESCE(label, ''), ' ↻$', '') = $3
+                         LIMIT 1""",
+                    int(row["owner_id"]), str(row["op_type"]),
+                    row["base_label"], op_id)
+            except Exception as _ae:
+                log_exc_swallow(log, f"recurring_chain_alive op={op_id}: {_ae}")
+                continue
             if alive:
                 continue
             log.warning(
@@ -5049,6 +5275,12 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
                 # погасить (см. _fence_lost_ops).
                 await _maintenance_step(
                     "fence_lost_ops", lambda: _fence_lost_ops(pool))
+            # Кнопки владельца, которые обязаны ОСТАНОВИТЬ идущий проход, а не
+            # ждать его конца: пауза, снятие аккаунта, отмена, на которую
+            # исполнитель не ответил. Каждый круг — это и есть скорость реакции
+            # на кнопку (см. _enforce_owner_stops).
+            await _maintenance_step(
+                "enforce_owner_stops", lambda: _enforce_owner_stops(pool))
             if _watchdog_tick % 3 == 0:
                 await _maintenance_step("renew_leases", renew_leases)
                 # Признак жизни самого поллера: единственный способ узнать
@@ -5121,6 +5353,8 @@ async def _follower_round(
     Каждый шаг в своей защите (`_maintenance_step`), как в круге лидера.
     """
     await _maintenance_step("fence_lost_ops", lambda: _fence_lost_ops(pool))
+    await _maintenance_step(
+        "enforce_owner_stops", lambda: _enforce_owner_stops(pool))
     try:
         # Канарейка по объёму: не-лидер берёт не больше потолка из
         # mass_rollout (по умолчанию 1; 0 — не брать новых, доиграть текущие).

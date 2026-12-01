@@ -1434,10 +1434,17 @@ async def submit(
     return op_id
 
 
-# Из каких состояний операцию можно отменить. Поверхности просят разные наборы:
-# мини-апп — ещё и 'paused' (иначе приостановленную операцию нельзя было ни
-# отменить, ни снять поштучно), экран апрува — 'waiting_approval'.
-CANCELLABLE = ("pending", "running")
+# Из каких состояний операцию можно отменить — по умолчанию из ЛЮБОГО
+# нетерминального. Раньше дверь по умолчанию знала только ('pending',
+# 'running'), а поверхности расширяли набор каждая по-своему: мини-апп — ещё
+# 'paused', экран отчётов — 'paused' и 'waiting_approval', кнопка бота в
+# «Массовых операциях» и отмена из планировщика — ничего. Отмена
+# приостановленной или запланированной операции из бота отвечала «уже
+# завершена», операция оставалась живой и после «▶️ Возобновить всё» или в
+# своё время запускалась — владелец видел, как СИСТЕМА ПОВТОРЯЕТ ОТМЕНЁННОЕ.
+# Сужать набор поверхность по-прежнему может (апрув — только
+# 'waiting_approval'); расширять больше некуда.
+CANCELLABLE = ("pending", "running", "paused", "scheduled", "waiting_approval")
 
 
 async def cancel(
@@ -1488,6 +1495,14 @@ async def cancel(
     if not cancelled:
         return False
     log.info("operation_bus: op_id=%d cancelled by owner=%d", op_id, owner_id)
+    # Рассылки, которые операция уже завела, гасим ЗДЕСЬ, а не только в
+    # исполнителе: у строки `broadcasts` свой статус, и старт процесса
+    # (`broadcaster.resume_interrupted`) поднимает всё, что стоит в
+    # ('pending','running'). Отменённая до запуска операция исполнителя не
+    # видит никогда, а запущенная может не дожить до своей проверки отмены
+    # (SIGTERM на деплое) — и в обоих случаях ближайший деплой отправлял
+    # ОТМЕНЁННУЮ рассылку живым людям.
+    await stop_linked_broadcasts(pool, row["params"])
     # ОЖИДАЮЩУЮ операцию закрываем до конца здесь же. Запущенную закроет
     # op_worker._finish_cancelled_op: он увидит 'cancelled' и допишет result,
     # метрику, событие и подпись. А ожидающую воркер не подхватит НИКОГДА —
@@ -1500,6 +1515,167 @@ async def cancel(
     await _close_cancelled_pending(pool, op_id, owner_id,
                                    str(row["op_type"] or "unknown"), row["params"])
     return True
+
+
+def stopped_account_ids(raw) -> list[int]:
+    """Список снятых владельцем аккаунтов из `params.stopped_account_ids`
+    (jsonb приходит строкой либо уже списком). Мусор пропускается."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw or "[]")
+        except (TypeError, ValueError):
+            return []
+    out: list[int] = []
+    for x in (raw if isinstance(raw, (list, tuple)) else []):
+        try:
+            v = int(x)
+        except (TypeError, ValueError):
+            continue
+        if v > 0 and v not in out:
+            out.append(v)
+    return out
+
+
+async def stop_accounts(
+    pool: asyncpg.Pool, op_id: int, owner_id: int, account_ids,
+) -> dict:
+    """Снять аккаунты с операции, не останавливая её целиком.
+
+    Дверь одна на все поверхности, как `cancel`. Что делает:
+
+      * дописывает аккаунты в `params.stopped_account_ids` — их больше не
+        выдаёт ни один захват этой операции (op_worker.try_claim_accounts и
+        _claim_available_accounts читают список при каждом захвате, то есть и
+        после рестарта процесса, и в другом процессе);
+      * у ИДУЩЕЙ операции ставит `params.restart_pass` — исполнитель снимает
+        текущий проход так же, как деплой, и возвращает строку в очередь;
+        следующий проход идёт уже без снятых аккаунтов, а сделанное не
+        повторяет (цели отмечены до действия);
+      * если сняты ВСЕ явно выбранные аккаунты операции — работать ей нечем, и
+        это честная отмена всей операции, а не вечное «ждёт свободный флот».
+
+    Рассылки ботом аккаунтов не используют — для них отказ с причиной.
+    Возвращает {"ok", "status", "stopped", "restarting", "cancelled"} или
+    {"ok": False, "error"}.
+    """
+    from services import op_status as _ost
+
+    want: list[int] = []
+    for x in (account_ids or []):
+        try:
+            v = int(x)
+        except (TypeError, ValueError):
+            continue
+        if v > 0 and v not in want:
+            want.append(v)
+    if not want:
+        return {"ok": False, "error": "Не выбраны аккаунты"}
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            row = await conn.fetchrow(
+                "SELECT status, op_type, params FROM operation_queue "
+                "WHERE id=$1 AND owner_id=$2 FOR UPDATE", op_id, owner_id)
+            if not row:
+                return {"ok": False, "error": "Операция не найдена"}
+            status = str(row["status"] or "")
+            if _ost.is_terminal(status):
+                return {"ok": False, "error": "Операция уже завершена"}
+            if str(row["op_type"]) in _ost.PAUSE_AT_PASS_END_OPS:
+                return {"ok": False,
+                        "error": "Рассылка ботом идёт без аккаунтов — снимать "
+                                 "нечего. Её можно приостановить или отменить."}
+            params = row["params"]
+            if isinstance(params, str):
+                try:
+                    params = json.loads(params or "{}")
+                except (TypeError, ValueError):
+                    params = {}
+            if not isinstance(params, dict):
+                params = {}
+            stopped = stopped_account_ids(params.get("stopped_account_ids"))
+            for v in want:
+                if v not in stopped:
+                    stopped.append(v)
+            chosen = stopped_account_ids(params.get("account_ids"))
+            if not chosen and params.get("account_id") is not None:
+                chosen = stopped_account_ids([params.get("account_id")])
+            all_gone = bool(chosen) and set(chosen) <= set(stopped)
+            restarting = (status == _ost.RUNNING and not all_gone)
+            patch = {"stopped_account_ids": stopped}
+            if restarting:
+                patch["restart_pass"] = True
+            await conn.execute(
+                "UPDATE operation_queue SET params = COALESCE(params, "
+                "'{}'::jsonb) || $2::jsonb WHERE id=$1",
+                op_id, json.dumps(patch))
+    if all_gone:
+        # Работать нечем — это отмена всей операции, одной дверью.
+        await cancel(pool, op_id, owner_id)
+        return {"ok": True, "status": _ost.CANCELLED, "stopped": stopped,
+                "restarting": False, "cancelled": True}
+    log.info("operation_bus: op_id=%d — владелец %d снял аккаунты %s",
+             op_id, owner_id, want)
+    return {"ok": True, "status": status, "stopped": stopped,
+            "restarting": restarting, "cancelled": False}
+
+
+def linked_broadcast_ids(params) -> list[int]:
+    """Строки `broadcasts`, которые везёт операция: `broadcast_id` одиночной
+    рассылки и `launched_bc_ids` сетевой. Мусор в params пропускается."""
+    if isinstance(params, str):
+        try:
+            params = json.loads(params or "{}")
+        except (TypeError, ValueError):
+            return []
+    if not isinstance(params, dict):
+        return []
+    raw = [params.get("broadcast_id")] + list(params.get("launched_bc_ids") or [])
+    out: list[int] = []
+    for x in raw:
+        try:
+            v = int(x)
+        except (TypeError, ValueError):
+            continue
+        if v > 0 and v not in out:
+            out.append(v)
+    return out
+
+
+async def stop_linked_broadcasts(pool: asyncpg.Pool, params) -> int:
+    """Погасить рассылки отменённой операции. Никогда не бросает.
+
+    Терминальный статус пишем только тем, кто ещё ('pending','running'): исход,
+    который рассылка успела записать сама, не переписываем. Задачу этого
+    процесса снимаем тоже — она прочла бы отмену и сама, но через окно кэша.
+    Возвращает число погашенных строк.
+    """
+    ids = linked_broadcast_ids(params)
+    if not ids:
+        return 0
+    try:
+        from services import broadcaster as _bc
+
+        for bc_id in ids:
+            try:
+                _bc.cancel(bc_id)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    try:
+        res = await pool.execute(
+            "UPDATE broadcasts SET status='cancelled', finished_at=NOW() "
+            "WHERE id = ANY($1::bigint[]) AND status IN ('pending','running')",
+            ids)
+        tail = str(res or "").rsplit(" ", 1)[-1]
+        return int(tail) if tail.isdigit() else 0
+    except Exception as e:
+        # Не роняем отмену: строку операции уже погасили, а рассылку с
+        # отменённой операцией не поднимет и старт процесса
+        # (db.get_interrupted_broadcasts проверяет хозяина).
+        log.warning("operation_bus: рассылки отменённой операции %s не "
+                    "погашены: %s", ids, e)
+        return 0
 
 
 async def _close_cancelled_pending(
