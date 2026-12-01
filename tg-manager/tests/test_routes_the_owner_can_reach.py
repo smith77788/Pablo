@@ -63,7 +63,10 @@ from miniapp_source import api_files, miniapp_source  # noqa: E402
 # ранжирует, больше такого в продукте нет нигде; её дверь — «Похожие контакты»
 # на пустом результате поиска, и подсказка открывает ОДНУ карточку, а не задаёт
 # срез, поэтому второй поверхности поиска не появилось.
-CEILING = 49
+# 01.12.2026: 49 -> 3. Круги «двери к движкам» довели до экрана почти всё;
+# остались team/audit, channel_factory/submit и cloud/set-paid (проверено
+# выводом _unreachable(), а не на глаз).
+CEILING = 3
 
 _ROUTE = re.compile(
     r'app\.router\.add_(get|post|put|patch|delete)\(\s*"(/api/miniapp/[^"]+)"')

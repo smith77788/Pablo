@@ -977,7 +977,7 @@ async function loadInviteOptout(more) {
     + (r.reason ? '<div class="row-val">' + esc(r.reason) + '</div>' : '')
     + '<div class="row-val" style="color:var(--hint)">добавлено ' + ago(r.created_at) + '</div>'
     + '</div><button class="btn btn-s" style="flex:0 0 auto;font-size:12px;padding:6px 10px" '
-    + 'onclick="removeInviteOptout(\'' + escJs(r.target) + '\')">✖️ Убрать</button></div>').join('')
+    + 'onclick="removeInviteOptout(\'' + escJs(r.target) + '\', this)">✖️ Убрать</button></div>').join('')
     + '</div>' + moreBtn(INV_OPTOUT.length, INV_OPTOUT_TOTAL, 'loadInviteOptout(true)');
 }
 
@@ -1003,8 +1003,13 @@ async function addInviteOptout() {
   loadInviteOptout();
 }
 
-async function removeInviteOptout(target) {
-  if (!(await askConfirm('Убрать «' + target + '» из реестра «не приглашать»?\nПосле этого цель снова попадёт в будущие кампании.'))) return;
+async function removeInviteOptout(target, el) {
+  // Подтверждение называет объект через общую дверь confirmDelete (строка
+  // реестра — её row-name); без кнопки — по самой цели.
+  const ok = el
+    ? await confirmDelete('Убрать из реестра «не приглашать»', el, 'После этого цель снова попадёт в будущие кампании.')
+    : await askConfirm('Убрать «' + target + '» из реестра «не приглашать»?\nПосле этого цель снова попадёт в будущие кампании.');
+  if (!ok) return;
   try {
     await api('/api/miniapp/invite/optout/remove', {method: 'POST',
       body: JSON.stringify({target})});

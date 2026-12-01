@@ -106,7 +106,10 @@ def test_messages_section_shows_running_sends_as_buttons(monkeypatch):
 def test_quiet_messages_section_says_so(monkeypatch):
     text, btns = _open(monkeypatch, "messages", None, [[], []])
     assert "Сейчас ничего не отправляется." in text
-    assert btns[0][0] in ("🌐 Открыть раздел в приложении", "📢 Рассылка через бота")
+    # Первой в разделе стоит дверь к Instagram (3471066 вернул его в бот);
+    # тихий раздел обязан предлагать начать рассылку в первых кнопках.
+    assert {b[0] for b in btns[:2]} & {"🌐 Открыть раздел в приложении",
+                                        "📢 Рассылка через бота"}, btns[:3]
 
 
 def test_audience_section_offers_to_invite_the_last_collected(monkeypatch):

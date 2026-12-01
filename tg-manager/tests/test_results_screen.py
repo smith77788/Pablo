@@ -31,9 +31,17 @@ def test_summary_is_first_on_home():
     активации, чтобы новичок начинал с выбора цели, а не со стены нулей."""
     home = HTML[HTML.index('<div class="screen show" id="s-home"'):]
     sb = home[home.index('<div class="sb">'):]
-    ids = re.findall(r'<div([^>]*)id="([^"]+)"', sb[len('<div class="sb">'):])[:2]
+    ids = re.findall(r'<div([^>]*)id="([^"]+)"', sb[len('<div class="sb">'):])
     assert ids[0][1] == "onboardCard" and "display:none" in sb[:sb.index("summaryWrap")]
-    assert ids[1][1] == "summaryWrap"
+    # Выше итогов допустимы только СКРЫТЫЕ по умолчанию полосы: онбординг
+    # новичка и предложение хранилища (vaultPromo — видна, пока хранилище
+    # не подключено, и исчезает сама). Видимое по умолчанию над итогами —
+    # нарушение.
+    tags = re.findall(r'<div[^>]*\bid="([^"]+)"[^>]*>', sb[len('<div class="sb">'):])
+    full = {t: re.search(r'<div[^>]*\bid="' + re.escape(t) + r'"[^>]*>', sb).group(0)
+            for t in tags}
+    first_visible = next(t for t in tags if "display:none" not in full[t])
+    assert first_visible == "summaryWrap", first_visible
 
 
 def test_home_load_also_loads_summary():
