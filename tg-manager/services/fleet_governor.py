@@ -58,7 +58,7 @@ async def safety_settings(pool: asyncpg.Pool, owner_id: int) -> dict:
     row = None
     try:
         row = await pool.fetchrow(
-            "SELECT careful, careful_strength, daily_dm_cap, radar "
+            "SELECT careful, careful_strength, daily_dm_cap, radar, warm_paths "
             "FROM fleet_safety WHERE owner_id=$1", int(owner_id))
     except Exception as e:
         log.debug("fleet_governor: safety_settings failed owner=%s: %s", owner_id, e)
@@ -67,14 +67,16 @@ async def safety_settings(pool: asyncpg.Pool, owner_id: int) -> dict:
     if strength not in CAREFUL_STRENGTH:
         strength = "normal"
     cap = int((row and row["daily_dm_cap"]) or 0)
-    # Радар — защита, включён по умолчанию: нет строки → считаем включённым.
+    # Радар и тёплые пути — защита, включены по умолчанию: нет строки → включено.
     radar = True if row is None else bool(row["radar"])
+    warm = True if row is None else bool(row["warm_paths"])
     return {
         "careful": careful,
         "careful_strength": strength,
         "careful_mult": careful_mult_for(strength),
         "daily_dm_cap": max(0, min(cap, DAILY_DM_CAP_MAX)),
         "radar": radar,
+        "warm_paths": warm,
     }
 
 
@@ -86,6 +88,18 @@ async def radar_enabled(pool: asyncpg.Pool, owner_id: int) -> bool:
             "SELECT radar FROM fleet_safety WHERE owner_id=$1", int(owner_id))
     except Exception as e:
         log.debug("fleet_governor: radar_enabled failed owner=%s: %s", owner_id, e)
+        return True
+    return True if val is None else bool(val)
+
+
+async def warm_paths_enabled(pool: asyncpg.Pool, owner_id: int) -> bool:
+    """Включены ли тёплые пути. Нет строки или сбой чтения — включены: защита
+    по умолчанию работает."""
+    try:
+        val = await pool.fetchval(
+            "SELECT warm_paths FROM fleet_safety WHERE owner_id=$1", int(owner_id))
+    except Exception as e:
+        log.debug("fleet_governor: warm_paths_enabled failed owner=%s: %s", owner_id, e)
         return True
     return True if val is None else bool(val)
 
@@ -106,9 +120,10 @@ async def owner_daily_dm_cap(pool: asyncpg.Pool, owner_id: int) -> int:
 async def set_careful_mode(pool: asyncpg.Pool, owner_id: int, careful: bool,
                            strength: str | None = None,
                            daily_dm_cap: int | None = None,
-                           radar: bool | None = None) -> None:
-    """Сохранить настройки защиты. strength/daily_dm_cap/radar=None — не трогаем
-    их (прежние вызовы с одним флагом работают как раньше)."""
+                           radar: bool | None = None,
+                           warm_paths: bool | None = None) -> None:
+    """Сохранить настройки защиты. strength/daily_dm_cap/radar/warm_paths=None —
+    не трогаем их (прежние вызовы с одним флагом работают как раньше)."""
     strength = strength if strength in CAREFUL_STRENGTH else None
     cap = None
     if daily_dm_cap is not None:
@@ -117,15 +132,18 @@ async def set_careful_mode(pool: asyncpg.Pool, owner_id: int, careful: bool,
         except (TypeError, ValueError):
             cap = None
     radar_val = None if radar is None else bool(radar)
+    warm_val = None if warm_paths is None else bool(warm_paths)
     await pool.execute(
-        "INSERT INTO fleet_safety(owner_id, careful, careful_strength, daily_dm_cap, radar, updated_at) "
-        "VALUES($1,$2,$3,$4,COALESCE($7, TRUE),now()) "
+        "INSERT INTO fleet_safety(owner_id, careful, careful_strength, daily_dm_cap, "
+        "radar, warm_paths, updated_at) "
+        "VALUES($1,$2,$3,$4,COALESCE($7, TRUE),COALESCE($8, TRUE),now()) "
         "ON CONFLICT (owner_id) DO UPDATE SET careful=EXCLUDED.careful, "
         "careful_strength=COALESCE($5, fleet_safety.careful_strength), "
         "daily_dm_cap=COALESCE($6, fleet_safety.daily_dm_cap), "
-        "radar=COALESCE($7, fleet_safety.radar), updated_at=now()",
+        "radar=COALESCE($7, fleet_safety.radar), "
+        "warm_paths=COALESCE($8, fleet_safety.warm_paths), updated_at=now()",
         int(owner_id), bool(careful), strength or "normal", cap or 0,
-        strength, cap, radar_val)
+        strength, cap, radar_val, warm_val)
     invalidate(owner_id)
 
 

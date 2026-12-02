@@ -222,10 +222,13 @@ def setup_routes(app: web.Application, pool) -> None:
             radar = body.get("radar")
             if radar is not None and not isinstance(radar, bool):
                 return _err("Радар жалоб — включён или выключен", 400)
+            warm = body.get("warm_paths")
+            if warm is not None and not isinstance(warm, bool):
+                return _err("Тёплые пути — включены или выключены", 400)
             try:
                 await fleet_governor.set_careful_mode(
                     pool, uid, body["careful"], strength=strength, daily_dm_cap=cap,
-                    radar=radar)
+                    radar=radar, warm_paths=warm)
             except Exception:
                 log.exception("fleet_safety set uid=%s", uid)
                 return _err(_INTERNAL_ERROR, 500)

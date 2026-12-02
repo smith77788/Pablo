@@ -784,29 +784,18 @@ function _accSafetyEnsure() {
     + 'до бана, не дожидаясь реакции Telegram. Бьёт по настоящей причине банов — '
     + 'жалобам получателей, а не по скорости.</span></span>';
   panel.parentNode.insertBefore(radar, panel.nextSibling);
-  // Кого операции возьмут прямо сейчас: с учётом карантина, лимитов и радара.
-  // Та же цифра, что видит дверь выбора аккаунтов, — защита не прячет, кого
-  // она отвела.
-  const elig = document.createElement('div');
-  elig.id = 'fsEligible';
-  elig.style.cssText = 'font-size:12px;color:var(--hint);margin:0 0 10px';
-  radar.parentNode.insertBefore(elig, radar.nextSibling);
+  // Тёплые пути — отдельная защита, включена по умолчанию. Первый контакт
+  // отдаём аккаунту, у которого есть общий чат с целью.
+  const warm = document.createElement('label');
+  warm.className = 'chk-row';
+  warm.style.cssText = 'display:flex;align-items:flex-start;gap:10px;margin:0 0 8px;font-size:13px;cursor:pointer';
+  warm.innerHTML = '<input type="checkbox" id="fsWarm" onchange="fsSetWarm(this)" style="margin-top:2px">'
+    + '<span><b>🤝 Тёплые пути</b><br><span style="color:var(--hint)">'
+    + 'Первое сообщение цели шлёт аккаунт, у которого есть с ней общий чат '
+    + '(он собрал её парсером). Холодное ЛС от незнакомца банится и собирает '
+    + 'жалобы в разы чаще, чем сообщение от «своего».</span></span>';
+  radar.parentNode.insertBefore(warm, radar.nextSibling);
   return document.getElementById('fsCareful');
-}
-// Сводка готовности флота для панели защиты: сколько аккаунтов операции
-// возьмут и сколько отведено. Тихо гаснет при сбое — это справка, не действие.
-async function fsLoadEligible() {
-  const box = document.getElementById('fsEligible');
-  if (!box) return;
-  try {
-    const d = await api('/api/miniapp/fleet/pulse?limit=1');
-    const s = (d && d.summary) || {};
-    const ready = s.ready || 0, total = s.total || 0;
-    const rested = (total - ready);
-    box.innerHTML = '✅ Операции возьмут <b>' + ready + '</b> из ' + total
-      + (rested > 0 ? ' · отведено ' + rested : '')
-      + ((d && d.limited) ? ' · с оговоркой ' + d.limited : '');
-  } catch (e) { box.innerHTML = ''; }
 }
 
 // Бережный режим — настройка владельца поверх автоматики губернатора темпа.
@@ -831,12 +820,13 @@ function _fsApply(d) {
   const rd = document.getElementById('fsRadar');
   // Радар включён по умолчанию: ответ без поля radar трактуем как «включён».
   if (rd) rd.checked = !d || d.radar !== false;
+  const wm = document.getElementById('fsWarm');
+  if (wm) wm.checked = !d || d.warm_paths !== false;
   _fsRenderPanel();
 }
 async function fsLoadCareful() {
   const cb = _accSafetyEnsure();
   if (!cb) return;
-  fsLoadEligible();
   try { _fsApply(await api('/api/miniapp/fleet/safety')); }
   catch (e) { /* настройка не мешает работе экрана */ }
 }
@@ -850,8 +840,10 @@ async function fsSaveSafety(extra) {
   if (!isFinite(cap) || cap < 0) cap = 0;
   if (cap > 50) { cap = 50; if (capEl) capEl.value = '50'; }
   const rd = document.getElementById('fsRadar');
+  const wm = document.getElementById('fsWarm');
   const body = Object.assign({careful: !!cb.checked, careful_strength: FS_STRENGTH,
-    daily_dm_cap: cap, radar: rd ? !!rd.checked : true}, extra || {});
+    daily_dm_cap: cap, radar: rd ? !!rd.checked : true,
+    warm_paths: wm ? !!wm.checked : true}, extra || {});
   try {
     _fsApply(await api('/api/miniapp/fleet/safety', {method: 'POST', body: JSON.stringify(body)}));
     return true;
@@ -882,5 +874,13 @@ async function fsSetRadar(cb) {
   const ok = await fsSaveSafety({radar: want});
   if (ok) toast(want ? '📡 Радар жалоб включён: аккаунты гасятся до бана'
                      : 'Радар жалоб выключен');
+  cb.disabled = false;
+}
+async function fsSetWarm(cb) {
+  const want = !!cb.checked;
+  cb.disabled = true;
+  const ok = await fsSaveSafety({warm_paths: want});
+  if (ok) toast(want ? '🤝 Тёплые пути включены: первый контакт от «своего»'
+                     : 'Тёплые пути выключены');
   cb.disabled = false;
 }

@@ -1609,6 +1609,21 @@ async def run_campaign(
                                 campaign_id)
     except Exception:
         log_exc_swallow(log, "dm_engine: complaint radar filter failed")
+    # Тёплые пути (schema_v400): первый контакт — с аккаунта, у которого есть
+    # общий чат с целями (он собрал их парсером, значит co-member). Ставим его
+    # первым в ротацию, чтобы ценные первые цели получили контакт от «своего».
+    try:
+        from services import warm_paths, fleet_governor as _fg
+        if await _fg.warm_paths_enabled(pool, owner_id) and len(acc_cycle) > 1:
+            _warm = await warm_paths.warm_accounts(
+                pool, owner_id, [_a["id"] for _a in acc_cycle],
+                campaign.get("target_type"), campaign.get("target_id"))
+            if _warm:
+                acc_cycle = warm_paths.order_warm_first(acc_cycle, _warm)
+                log.info("dm_engine campaign=%s: тёплые пути — %d аккаунтов с общим "
+                         "чатом в начало ротации", campaign_id, len(_warm))
+    except Exception:
+        log_exc_swallow(log, "dm_engine: warm paths ordering failed")
     acc_idx = 0
     sent = 0
     failed = 0

@@ -66,7 +66,12 @@ from miniapp_source import api_files, miniapp_source  # noqa: E402
 # 01.12.2026: 49 -> 3. Круги «двери к движкам» довели до экрана почти всё;
 # остались team/audit, channel_factory/submit и cloud/set-paid (проверено
 # выводом _unreachable(), а не на глаз).
-CEILING = 3
+# 02.12.2026: 3 -> 4. Объединение двух списков аккаунтов в один убрало экран
+# «Пульс парка» и его вызов /api/miniapp/fleet/pulse — ручка осталась (ею
+# по-прежнему отвечает бот) и теперь без своей двери в мини-аппе. Она уже
+# внесена в _KNOWN_DOORLESS в test_every_route_has_a_door; здесь поднимаем
+# потолок под тот же осознанный случай.
+CEILING = 4
 
 _ROUTE = re.compile(
     r'app\.router\.add_(get|post|put|patch|delete)\(\s*"(/api/miniapp/[^"]+)"')
