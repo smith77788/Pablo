@@ -755,6 +755,11 @@ function _fpEnsure() {
   wrap.innerHTML = '<div class="sec-row" style="margin:10px 0 8px">'
     + '<div class="sec" style="margin:0">💓 Пульс парка</div>'
     + '<span class="sec-btn" onclick="loadFleetPulse()">Обновить</span></div>'
+    + '<label class="chk-row" style="display:flex;align-items:flex-start;gap:10px;margin:0 0 8px;font-size:13px;cursor:pointer">'
+    + '<input type="checkbox" id="fsCareful" onchange="fsSetCareful(this)" style="margin-top:2px">'
+    + '<span><b>🛡 Бережный режим флота</b><br><span style="color:var(--hint)">'
+    + 'Паузы между действиями всех операций в 1,6 раза длиннее. Операции идут медленнее, '
+    + 'аккаунты реже ловят ограничения. Автоматика при высоком риске тормозит сильнее и так.</span></span></label>'
     + '<div id="fpStats"></div>'
     + '<div id="fpList" class="sb-pass"><div class="muted" style="font-size:13px">'
     + 'Считаем, кого возьмут операции…</div></div>';
@@ -765,9 +770,33 @@ function _fpEnsure() {
   return document.getElementById('fpList');
 }
 
+// Бережный режим — настройка владельца поверх автоматики губернатора темпа.
+async function fsLoadCareful() {
+  const cb = document.getElementById('fsCareful');
+  if (!cb) return;
+  try {
+    const d = await api('/api/miniapp/fleet/safety');
+    cb.checked = !!(d && d.careful);
+  } catch (e) { /* галочка остаётся как есть: настройка не мешает работе экрана */ }
+}
+async function fsSetCareful(cb) {
+  const want = !!cb.checked;
+  cb.disabled = true;
+  try {
+    const d = await api('/api/miniapp/fleet/safety', {method: 'POST', body: JSON.stringify({careful: want})});
+    cb.checked = !!(d && d.careful);
+    toast(cb.checked ? '🛡 Бережный режим включён: паузы длиннее для всех операций'
+                     : 'Бережный режим выключен: обычный темп');
+  } catch (e) {
+    cb.checked = !want;
+    toast('⚠️ ' + errRu(e, 'Не удалось сохранить режим'));
+  } finally { cb.disabled = false; }
+}
+
 async function loadFleetPulse(more) {
   const box = _fpEnsure();
   if (!box) return;
+  if (!more) fsLoadCareful();
   if (!more) { FP_ROWS = []; FP_TOTAL = 0; FP_SUM = null; FP_LIMITED = 0; }
   try {
     // Только аккаунты, которым есть что объяснить: полный список парка — ниже,

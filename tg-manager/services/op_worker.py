@@ -6641,6 +6641,7 @@ async def _describe_stall(pool, op_id: int, done: int, stalled_min: int) -> str:
             pool,
             "SELECT target, status FROM operation_log WHERE op_id=$1 "
             "AND lower(COALESCE(status, '')) <> 'info' "
+            + _obus_reg.REAL_TARGET_SQL +
             "ORDER BY id DESC LIMIT 1", op_id,
             log_ctx=f"[stall_where op={op_id}]")
     except Exception:
@@ -9621,9 +9622,9 @@ async def _exec_bulk_join_inner(
                     log.warning("bulk_join: acc=%s %s", acc_dict.get("phone", "?"), _logmsg)
                     await _journal_write(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message)"
-                        " VALUES($1,$2,$3,'error',$4)",
-                        op_id, step, link, _usermsg,
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id)"
+                        " VALUES($1,$2,$3,'error',$4,$5)",
+                        op_id, step, link, _usermsg, int(acc["id"]),
                         log_ctx=f"[bulk_join_proxy_skip op={op_id}]",
                     )
                     isolated_accounts.add(acc["id"])
@@ -9658,12 +9659,13 @@ async def _exec_bulk_join_inner(
                     )
                     await _journal_write(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                        "VALUES($1,$2,$3,'error',$4)",
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
+                        "VALUES($1,$2,$3,'error',$4,$5)",
                         op_id,
                         step,
                         link,
                         err_str,
+                        int(acc["id"]),
                         log_ctx=f" [bulk_join op={op_id}]",
                     )
                     await _audit(
@@ -9690,11 +9692,12 @@ async def _exec_bulk_join_inner(
                 dur_ms = int((time.monotonic() - t0) * 1000)
                 await _journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'ok','joined')",
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
+                    "VALUES($1,$2,$3,'ok','joined',$4)",
                     op_id,
                     step,
                     link,
+                    int(acc["id"]),
                     log_ctx=f" [bulk_join op={op_id}]",
                 )
                 await pool.execute(
@@ -9761,13 +9764,14 @@ async def _exec_bulk_join_inner(
                         err_str,
                     )
                 await _journal_write(
-                        pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'error',$4)",
+                    pool,
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
+                    "VALUES($1,$2,$3,'error',$4,$5)",
                     op_id,
                     step,
                     link,
                     err_str,
+                    int(acc["id"]),
                 )
                 await _audit(
                     pool,
@@ -23725,8 +23729,9 @@ async def _exec_mass_invite(
                     # строки инвайта из счётчиков исключаются по ИМЕНИ цели
                     # (operation_bus.REAL_TARGET_SQL), а не по слову статуса,
                     # поэтому честное 'error' здесь ничего не раздувает.
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'error',$4)", op_id, step, _tgt[:120], _msg[:200])
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
+                    "VALUES($1,$2,$3,'error',$4,$5)", op_id, step, _tgt[:120], _msg[:200],
+                    int(acc_id))
 
             # Успешно добавленные цели — тоже в лог (для полного CSV-отчёта: КОГО
             # добавили, а не только кого нет). Успех = попробованные минус явные
@@ -23767,9 +23772,9 @@ async def _exec_mass_invite(
                     # обнуляла и приток.
                     await _journal_writemany(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                        "VALUES($1,$2,$3,'ok',$4)",
-                        [(op_id, step, s[:120], _outcome) for s in _succ],
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
+                        "VALUES($1,$2,$3,'ok',$4,$5)",
+                        [(op_id, step, s[:120], _outcome, int(acc_id)) for s in _succ],
                         log_ctx=f" op={op_id}", where="mass_invite_ok")
                     _ok_logged += len(_succ)
 

@@ -36,7 +36,9 @@ def test_no_gateway_status_for_business_errors():
     import os
     html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                              "mini_app", "index.html"), encoding="utf-8").read()
-    assert "if (!msg) msg = r.status===502||r.status===503" in html, (
+    # Фраза по коду подставляется ТОЛЬКО когда своего (русского) текста нет:
+    # с 02.12.2026 это делает _httpRu, а русская причина 503 идёт как есть.
+    assert "if (!msg) msg = _httpRu(r.status)" in html and "status === 503" in html, (
         "фронт больше не показывает причину 503 — тогда 503 снова прячет "
         "настоящую причину, и этот тест обязан ловить его везде")
     assert not offenders, (

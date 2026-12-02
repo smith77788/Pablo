@@ -39,8 +39,13 @@ async def _with_pool(fn):
 
 
 async def _clean(pool):
-    await pool.execute("DELETE FROM broadcasts WHERE bot_id=$1", BOT_ID)
-    await pool.execute("DELETE FROM managed_bots WHERE bot_id=$1", BOT_ID)
+    # Владелец 993871 общий с двумя соседними файлами (уведомления, модуль
+    # здоровья): их боты, оставленные в той же базе, делали «2 бота» вместо
+    # одного. Чистим всех ботов владельца, а не только своего.
+    await pool.execute(
+        "DELETE FROM broadcasts WHERE bot_id IN "
+        "(SELECT bot_id FROM managed_bots WHERE added_by=$1) OR bot_id=$2", OWNER, BOT_ID)
+    await pool.execute("DELETE FROM managed_bots WHERE added_by=$1 OR bot_id=$2", OWNER, BOT_ID)
     for t in ("dm_campaigns", "parser_runs", "parsed_audiences", "tg_accounts", "managed_channels"):
         await pool.execute(f"DELETE FROM {t} WHERE owner_id=$1", OWNER)
 

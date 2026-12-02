@@ -10656,10 +10656,11 @@ async function _apiRaw(path, opts={}) {
     // Фильтруем технические сообщения от Telegram/Railway
     const INFRA_ERRORS = ['Application failed to respond','failed to respond','upstream connect error','Bad Gateway','Service Unavailable'];
     if (msg && INFRA_ERRORS.some(e=>msg.includes(e))) msg = null;
-    if (!msg) msg = r.status===502||r.status===503||r.status>=520 ? 'Сервис временно недоступен — попробуйте позже'
-                   : r.status===403 ? 'Нет доступа'
-                   : r.status===404 ? 'Не найдено'
-                   : `Ошибка сервера (${r.status})`;
+    // Английский текст сервера («Forbidden», «Bad request») владелец не
+    // читает, а errRu превращал его в «Что-то пошло не так» — то есть отказ
+    // в доступе выглядел как поломка. Без русского текста говорим по коду.
+    if (msg && !/[а-яёА-ЯЁ]/.test(String(msg))) msg = null;
+    if (!msg) msg = _httpRu(r.status);
     // 500 = внутренняя ошибка: пользователю НЕ показываем сырой текст исключения
     // (нечитаемо и потенциальная утечка); деталь остаётся в серверных логах.
     if (r.status === 500) msg = 'Внутренняя ошибка сервиса — попробуйте позже';
@@ -13443,6 +13444,16 @@ function _a11yTapRole(root) {
     el.setAttribute('role', 'button');
     if (!el.hasAttribute('tabindex')) el.tabIndex = 0;
   }
+  // Поле, у которого из подписей есть только placeholder: он исчезает с
+  // первой буквой, а озвучка его называет не везде. Таких около 400 (тот же
+  // замер). Имя поля для озвучки берём из placeholder, если иного нет.
+  const fields = root.matches && root.matches('input[placeholder],textarea[placeholder]') ? [root] : [];
+  fields.push.apply(fields, root.querySelectorAll('input[placeholder],textarea[placeholder]'));
+  for (const f of fields) {
+    if (f.hasAttribute('aria-label') || f.hasAttribute('aria-labelledby') || f.closest('label')) continue;
+    if (f.id && document.querySelector('label[for="' + f.id + '"]')) continue;
+    f.setAttribute('aria-label', f.getAttribute('placeholder'));
+  }
 }
 try {
   new MutationObserver(function(muts) {
@@ -14155,9 +14166,13 @@ const ACC_STAGES = {
   frozen:  {emoji:'🧊', label:'Заморожен'},
   reserve: {emoji:'📦', label:'Резерв'},
 };
+// Этап — это пометка владельца («куда я его определил»), а не здоровье.
+// Значок «✅ Готов» у имени рядом с бейджем состояния «🔧 Нужна починка»
+// читался как противоречие: аккаунт и готов, и сломан. Поэтому этап пишется
+// словом «Этап:» и без значка — значки в строке остаются только у состояния.
 function stageBadge(stage) {
   const s = ACC_STAGES[stage]; if(!s) return '';
-  return `<span class="badge" style="background:var(--sep);color:var(--hint)">${s.emoji} ${s.label}</span>`;
+  return `<span class="badge" style="background:var(--sep);color:var(--hint)" title="Этап работы — его ставите вы, на состояние аккаунта он не влияет">Этап: ${s.label.toLowerCase()}</span>`;
 }
 // ── Кластер / метка аккаунта ────────────────────
 let AM_ACC_ID = null;
@@ -16929,19 +16944,27 @@ function _opDetExecutorsHtml(o) {
   const live = _opIsLive(o) && ['stopping','stopped'].indexOf(String(o.lifecycle||'')) < 0;
   const canStop = live && OPDET_NO_ACCOUNTS.indexOf(String(o.op_type||'')) < 0;
   const active = ex.filter(e => !e.stopped).length;
-  let h = `<div class="sec" style="margin-top:12px">📱 Исполнители · выбрано ${num(ex.filter(e=>e.chosen).length)}, в работе ${num(active)}${ex.some(e=>e.stopped)?', снято '+num(ex.length-active):''}</div>
+  const _bad = ex.filter(e => e.outcome && e.outcome.err && !e.outcome.ok).length;
+  let h = `<div class="sec" style="margin-top:12px">📱 Исполнители · выбрано ${num(ex.filter(e=>e.chosen).length)}, в работе ${num(active)}${ex.some(e=>e.stopped)?', снято '+num(ex.length-active):''}</div>`
+    + (_bad ? `<div style="margin:0 16px 6px;font-size:13px;color:var(--red)">${num(_bad)} ${plural(_bad,'аккаунт','аккаунта','аккаунтов')} не сделали ни одной цели, только ошибки — они вверху списка</div>` : '')
+    + `
     <div class="lst" style="margin:0 16px" id="opdetExec">` + ex.map(e => {
       const st = e.stopped ? '<span class="badge b-gy">Снят с операции</span>'
         : e.acc_status === 'banned' ? '<span class="badge b-rd">🚫 Бан</span>'
         : e.acc_status === 'cooldown' ? '<span class="badge b-or">⏳ Кулдаун</span>'
         : e.acc_status === 'frozen' ? '<span class="badge b-rd">❄️ Заморожен</span>' : '';
       const fl = e.floods ? ` · FloodWait ×${num(e.floods)}${e.max_wait ? ' до ' + num(e.max_wait) + 'с' : ''}` : '';
+      // Итог по аккаунту из журнала целей: кто сколько сделал и почему нет.
+      const oc = e.outcome;
+      const ocLine = oc ? `<div class="row-val">сделано ${num(oc.ok)}${oc.err ? ` · <span style="color:var(--red)">ошибок ${num(oc.err)}</span>` : ''}</div>`
+        + (oc.err && oc.last_err ? `<div class="row-val" style="color:var(--hint);white-space:normal">Последняя причина: ${esc(oc.last_err)}</div>` : '') : '';
+      const role = e.chosen ? 'Выбран для операции' : (oc ? 'Работал на операцию' : 'Задет операцией');
       const box = (canStop && !e.stopped)
         ? `<input type="checkbox" class="opdet-ex" value="${Number(e.id)}" aria-label="Выбрать ${esc(e.name)}" onclick="event.stopPropagation()" style="width:20px;height:20px;margin-right:10px">`
         : '';
       return `<div class="row"><label style="display:flex;align-items:center;flex:1;min-width:0;cursor:${box?'pointer':'default'}">${box}<div class="row-body">
         <div class="row-name">${esc(e.name)}</div>
-        <div class="row-val">${e.chosen ? 'Выбран для операции' : 'Задет операцией'}${fl} ${st}</div></div></label>
+        <div class="row-val">${role}${fl} ${st}</div>${ocLine}</div></label>
         <div class="row-right"><span class="chev" role="button" tabindex="0" aria-label="Открыть аккаунт" style="cursor:pointer;display:inline-flex;align-items:center;justify-content:center;min-width:36px;min-height:36px" onclick="openAccount(${Number(e.id)})">›</span></div></div>`;
     }).join('') + `</div>`;
   if (canStop && active) {
@@ -37396,6 +37419,19 @@ function plural(n, one, few, many) {
 // такой текст ничего не даёт. Сообщение СЕРВЕРА приходит по-русски (его бросает
 // _apiRaw из тела ответа) — его пропускаем как есть; всё остальное заменяем
 // русской фразой, а подробность уходит в консоль.
+// Что сказать человеку по коду ответа, когда сервер не прислал русского текста.
+function _httpRu(status) {
+  status = Number(status) || 0;
+  if (status === 502 || status === 503 || status === 504 || status >= 520) return 'Сервис временно недоступен — попробуйте позже';
+  if (status === 400 || status === 422) return 'Запрос не принят — проверьте введённые данные';
+  if (status === 403) return 'Нет доступа к этому разделу или объекту';
+  if (status === 404) return 'Не найдено — возможно, это уже удалено';
+  if (status === 409) return 'Данные уже изменились — обновите экран и повторите';
+  if (status === 413) return 'Слишком большой файл или запрос';
+  if (status === 429) return 'Слишком часто — подождите немного и повторите';
+  if (status >= 500) return 'Внутренняя ошибка сервиса — попробуйте позже';
+  return status ? 'Ошибка сервера (' + status + ')' : 'Нет соединения с сервером';
+}
 function errRu(e, fallback) {
   // Голое «Ошибка» в запасной фразе (так написано в двух сотнях мест) ничего
   // не говорит человеку: показываем, что делать дальше.
@@ -37403,6 +37439,7 @@ function errRu(e, fallback) {
   const msg = (e && e.message) ? String(e.message) : '';
   if (/[а-яёА-ЯЁ]/.test(msg)) return msg;
   if (msg) { try { console.error('сбой в приложении:', msg, e); } catch(_) {} }
+  if (e && e.status && !fallback) return _httpRu(e.status);
   return fallback || 'Что-то пошло не так, попробуйте ещё раз';
 }
 function esc(s) {
