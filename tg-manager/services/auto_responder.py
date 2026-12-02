@@ -1195,7 +1195,7 @@ async def _process_bot(
                     recipient, access_source = invited
                     await db.upsert_users(pool, bot_id, [recipient])
                     await _vl_signal(recipient["user_id"], "opened", 0.5,
-                                     msg.get("from") or {})
+                                     recipient)
                     await automation_events.emit(
                         pool, _vl_owner, "contact.write_access_allowed", access_source,
                         bot_id=bot_id, chat_id=recipient["user_id"])
@@ -1209,7 +1209,8 @@ async def _process_bot(
                 await _vl_signal(_pf.get("id"), "paid", 0.98, _pf)
                 await _handle_successful_payment(pool, http, token, bot_id,
                                                  chat_id, msg["successful_payment"])
-            text = msg.get("text", "")
+            from services.bot_rich_messages import incoming_message_text
+            text = incoming_message_text(msg) or ""
             if not chat_id or not text:
                 continue
 

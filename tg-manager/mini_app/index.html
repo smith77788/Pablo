@@ -2206,6 +2206,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   <div id="vchatBody" style="flex:1;overflow-y:auto;padding:10px 12px;display:flex;flex-direction:column;gap:8px"></div>
   <!-- Быстрые ответы: шаблоны одним касанием (screens/quick_replies.js) -->
   <div id="vchatQuick" class="preset-row" style="display:none;flex-wrap:nowrap;overflow-x:auto;padding:6px 10px 0;margin:0"></div>
+  <div id="vaultTgAi" style="padding:4px 10px"><button class="btn btn-s" onclick="telegramAiOpen('vault')">✨ Telegram ИИ</button></div>
   <div id="vchatComposer" style="display:none;padding:8px 10px;border-top:1px solid var(--sep);gap:8px;align-items:flex-end">
     <textarea id="vchatInput" rows="1" onkeydown="sendOnCtrlEnter(event, sendVaultReply)" oninput="autoGrowInput(this)" placeholder="Ответить от вашего имени… (Ctrl+Enter — отправить)" style="flex:1;box-sizing:border-box;padding:9px 12px;border-radius:16px;background:var(--bg3);color:var(--text);border:1px solid var(--border-input);font-size:14px;resize:none;max-height:120px"></textarea>
     <button class="btn btn-p" style="padding:9px 16px;border-radius:16px" onclick="sendVaultReply()" aria-label="Отправить">➤</button>
@@ -22427,6 +22428,8 @@ async function openVaultChat(chatId) {
       .then(() => { const c = _vaultChatById(chatId); if (c) { c.unread = 0; renderVaultChats(_VAULT_CHATS); } })
       .catch(() => {});
   }
+  const aiPanel = document.getElementById('vaultTgAi');
+  if (aiPanel) { aiPanel.innerHTML = VAULT_READ_ONLY ? '' : '<button class="btn btn-s" onclick="telegramAiOpen(\'vault\')">✨ Telegram ИИ</button>'; }
   const comp = document.getElementById('vchatComposer');
   comp.style.display = VAULT_CAN_REPLY ? 'flex' : 'none';
   if (typeof vaultQuickReplies === 'function') vaultQuickReplies();

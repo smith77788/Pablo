@@ -300,3 +300,77 @@ async function vaultHandleAll() {
   toast(bad ? `✅ Отмечено: ${ok}, не получилось: ${bad}` : `✅ Отмечено отвеченными: ${ok}`);
   try { await reloadVaultDialogs(); } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось обновить список')); }
 }
+
+// Telegram ИИ работает только по явному нажатию, результат остаётся предпросмотром.
+let _telegramAiBusy = false;
+let _telegramAiPreview = null;
+function telegramAiControls(context) {
+  return `<div id="${context}TgAi"><button class="btn btn-s" onclick="telegramAiOpen('${context}')">✨ Telegram ИИ</button></div>`;
+}
+function telegramAiOpen(context) {
+  if (context === 'vault' && VAULT_READ_ONLY) { toast('Чужое хранилище доступно только для просмотра'); return; }
+  const host = context === 'vault' ? document.getElementById('vaultTgAi') : _ibEl('inboxTgAi');
+  if (!host) return;
+  const editor = context === 'vault' ? document.getElementById('vchatInput') : _ibEl('ibReplyText');
+  host.innerHTML = `<div style="font-size:11px;color:var(--hint);padding:6px">Текст отправляется в Telegram ИИ через ваш личный аккаунт из раздела «Аккаунты». Результат не отправляется собеседнику.</div>
+    ${editor && editor.offsetParent !== null ? '' : `<textarea id="${context}TgAiDraft" class="inp" rows="3" maxlength="4096" placeholder="Введите черновик для Telegram ИИ"></textarea>`}
+    <div style="display:flex;gap:4px;flex-wrap:wrap">
+    <button class="btn btn-s" onclick="telegramAiRun('${context}','proofread')">Исправить</button>
+    <button class="btn btn-s" onclick="telegramAiRun('${context}','emojify')">Эмодзи</button>
+    <input id="${context}TgAiLang" class="inp" value="en" aria-label="Код языка перевода" style="width:60px;margin:0" maxlength="8">
+    <button class="btn btn-s" onclick="telegramAiRun('${context}','translate')">Перевести</button>
+    <button class="btn btn-s" onclick="telegramAiRun('${context}','tones')">Тоны Telegram</button>
+    <select id="${context}TgAiTone" class="inp" aria-label="Тон Telegram" style="max-width:100%;margin:0"><option value="">Сначала загрузите тоны</option></select>
+    <button class="btn btn-s" onclick="telegramAiRun('${context}','tone')">Применить тон</button></div>
+    <div id="${context}TgAiStatus" style="font-size:12px;padding:6px" role="status"></div>
+    <textarea id="${context}TgAiResult" class="inp" rows="3" readonly aria-label="Предпросмотр Telegram ИИ" style="display:none"></textarea>
+    <button id="${context}TgAiApply" class="btn btn-s" style="display:none" onclick="telegramAiApply('${context}')">Вставить в черновик</button>`;
+}
+function telegramAiContext(context) {
+  const el = id => context === 'vault' ? document.getElementById(id) : _ibEl(id);
+  const draft = el(context + 'TgAiDraft') || el(context === 'vault' ? 'vchatInput' : 'ibReplyText');
+  return {el, draft, peer: context === 'vault' ? VAULT_CHAT : (_ibPeer || {}).peer_user_id};
+}
+async function telegramAiRun(context, action) {
+  if (_telegramAiBusy) return;
+  const state = telegramAiContext(context), {el, draft, peer} = state;
+  const status = el(context + 'TgAiStatus'), result = el(context + 'TgAiResult'), apply = el(context + 'TgAiApply');
+  if (!status || !draft || !peer) return;
+  const text = draft.value;
+  if (action !== 'tones' && (!text.trim() || text.length > 4096)) { status.textContent = 'Введите от 1 до 4096 символов черновика'; return; }
+  _telegramAiBusy = true;
+  _telegramAiPreview = null;
+  result.style.display = apply.style.display = 'none';
+  status.textContent = '⏳ Запрос к Telegram ИИ…';
+  const path = context === 'vault' ? vaultPath('/api/miniapp/vault/chat/' + peer + '/telegram-compose') : '/api/miniapp/inbox/' + peer + '/telegram-compose';
+  try {
+    const d = await api(path, {method:'POST', body: JSON.stringify({action, text,
+      language: el(context + 'TgAiLang').value.trim(), tone: el(context + 'TgAiTone').value})});
+    const now = telegramAiContext(context);
+    if (now.peer !== peer || now.draft !== draft || el(context + 'TgAiStatus') !== status) return;
+    if (draft.value !== text) { status.textContent = 'Черновик изменился. Повторите запрос для нового текста.'; return; }
+    if (action === 'tones') {
+      el(context + 'TgAiTone').innerHTML = (d.tones || []).map(t => `<option value="${esc(t.key)}">${esc(t.title)}</option>`).join('');
+      status.textContent = d.tones && d.tones.length ? 'Выберите тон и нажмите «Применить тон».' : 'Telegram не вернул доступных тонов.';
+      return;
+    }
+    result.value = d.text;
+    result.style.display = apply.style.display = '';
+    _telegramAiPreview = {context, peer, draft, text, result: d.text, status};
+    status.textContent = 'Предпросмотр готов. Проверьте текст перед вставкой.';
+  } catch (e) {
+    const now = telegramAiContext(context);
+    if (now.peer === peer && el(context + 'TgAiStatus') === status) status.textContent = errRu(e, 'Telegram ИИ недоступен');
+  } finally { _telegramAiBusy = false; }
+}
+function telegramAiApply(context) {
+  const p = _telegramAiPreview, s = telegramAiContext(context);
+  if (!p || p.context !== context || p.peer !== s.peer || p.draft !== s.draft || p.text !== s.draft.value || s.el(context + 'TgAiStatus') !== p.status) {
+    toast('Черновик или диалог изменился. Повторите запрос.'); return;
+  }
+  s.draft.value = p.result;
+  s.draft.dispatchEvent(new Event('input', {bubbles:true}));
+  p.status.textContent = 'Вставлено в черновик. Отправьте сообщение самостоятельно.';
+  _telegramAiPreview = null;
+  s.el(context + 'TgAiApply').style.display = 'none';
+}

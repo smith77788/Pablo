@@ -216,6 +216,7 @@ async function openInboxThread(i) {
         '<button class="btn" style="margin-top:6px;width:100%" onclick="sendInboxReply()">Отправить через бота</button>' +
         '</div>';
     }
+    out += '<div style="padding:0 16px 8px">' + telegramAiControls('inbox') + '</div>';
     out += '<div style="display:flex;gap:8px;padding:4px 16px 20px">';
     const link = t.username ? 'https://t.me/' + encodeURIComponent(t.username) : 'tg://user?id=' + t.peer_user_id;
     out += '<a class="btn btn-s" style="flex:1;text-align:center;text-decoration:none;font-size:12px;padding:10px 6px" href="' + esc(link) + '" target="_blank">✈️ Открыть в Telegram</a>';

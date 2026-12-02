@@ -33,8 +33,10 @@ _MEDIA_ATTRS = (
 # ── Чистые хелперы разбора сообщения ─────────────────────────────────────────
 
 def text_of(message: Any) -> str | None:
-    """Текст или подпись сообщения (что есть). None → нет текстовой части."""
-    return getattr(message, "text", None) or getattr(message, "caption", None) or None
+    """Текст, подпись или поисковая текстовая проекция rich-сообщения."""
+    from services.bot_rich_messages import incoming_message_text
+
+    return incoming_message_text(message)
 
 
 def direction_of(message: Any, owner_id: int) -> str:
@@ -80,6 +82,11 @@ def media_of(message: Any) -> dict[str, Any]:
             "media_mime": getattr(obj, "mime_type", None),
             "media_name": getattr(obj, "file_name", None),
         }
+    from services.bot_rich_messages import incoming_rich_content
+
+    rich_media = incoming_rich_content(getattr(message, "rich_message", None))[1]
+    if rich_media:
+        return rich_media
     return {"media_type": None, "media_file_id": None, "media_unique_id": None,
             "media_size": None, "media_mime": None, "media_name": None}
 

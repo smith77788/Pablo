@@ -53,8 +53,13 @@ def test_invalid_invitation_cannot_add_an_unrelated_subscriber(change):
     assert invited_recipient(message) is None
 
 
-def test_invite_without_text_reaches_audience_and_event_but_not_auto_reply():
+@pytest.mark.parametrize('sender_id', [7001, 42])
+def test_invite_without_text_reaches_audience_and_event_but_not_auto_reply(sender_id):
     upsert, emit, send = AsyncMock(), AsyncMock(), AsyncMock()
+    signal = AsyncMock()
+    message = _invitation()
+    message['chat']['first_name'] = 'Получатель'
+    message['from']['id'] = sender_id
     async def go():
         with (patch('database.db.get_update_offset', AsyncMock(return_value=0)),
               patch('database.db.set_update_offset', AsyncMock()),
@@ -65,15 +70,17 @@ def test_invite_without_text_reaches_audience_and_event_but_not_auto_reply():
               patch('database.db.upsert_users', upsert),
               patch.object(ar, '_record_bot_ok', AsyncMock()),
               patch('services.brand_injection.is_free_tier', AsyncMock(return_value=False)),
-              patch('services.virtual_layer.signal_for_telegram_user', AsyncMock()),
+              patch('services.virtual_layer.signal_for_telegram_user', signal),
               patch.object(ar.automation_events, 'emit', emit),
               patch.object(ar.bot_api, 'send_message', send)):
             await ar._process_bot(_FakePool(), object(), 555, 'test_token',
-                                  updates=[{'update_id': 1, 'message': _invitation()}])
+                                  updates=[{'update_id': 1, 'message': message}])
     asyncio.run(go())
     assert upsert.await_args.args[2][0]['user_id'] == 7001
     assert emit.await_args.args[1:3] == (1, 'contact.write_access_allowed')
     assert emit.await_args.kwargs['chat_id'] == 7001
+    assert signal.await_args.args[2] == 7001
+    assert signal.await_args.kwargs['identity'] == upsert.await_args.args[2][0]
     send.assert_not_awaited()
 
 

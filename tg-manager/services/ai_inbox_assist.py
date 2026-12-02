@@ -306,3 +306,9 @@ def setup_routes(app, pool) -> None:
 
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/ai-draft", ai_draft)
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/ai-summary", ai_summary)
+
+    async def telegram_compose(request):
+        from services.telegram_ai_compose import handle
+        return await handle(request, pool, vault=False)
+
+    app.router.add_post("/api/miniapp/inbox/{peer_user_id}/telegram-compose", telegram_compose)

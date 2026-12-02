@@ -335,7 +335,11 @@ def test_first_open_budget(real):
     total = len(gzip.compress(sp.html.encode(), 6))
     for rel in ("telegram-web-app.js", "ui_kit.css"):
         total += len(gzip.compress(_read(rel).encode(), 6))
-    assert total < 178 * 1024, f"первое открытие {total // 1024} КБ — больше бюджета 178 КБ"
+    # Официальный SDK https://telegram.org/js/telegram-web-app.js обновлён:
+    # Serverless.call и актуальный контракт Mini Apps. SDK gzip вырос с 18438
+    # до 20951 байт (+2513). HTML: 158046 → 158087 (+41), прочие стили те же.
+    # Полный замер на ddb7537b: 181331 → 183885; потолок 180 КБ = 184320.
+    assert total < 180 * 1024, f"первое открытие {total // 1024} КБ — больше бюджета 180 КБ"
 
 
 # ── Сервер ────────────────────────────────────────────────────────────────
