@@ -15412,6 +15412,37 @@ async def _exec_bulk_dm_adhoc(
     except Exception:
         log_exc_swallow(log, f"bulk_dm_adhoc op={op_id}: quarantine check failed")
 
+    # Радар жалоб (schema_v399): опережающая защита. Аккаунт с высокой долей
+    # блоков/peer_flood за сутки отводим ДО бана. Это не карантин по факту
+    # ограничения, а предсказание по следу жалоб. Если бы отвелись все — лучше
+    # не рисковать всем флотом сразу: операция ждёт следующих суток.
+    _rested_radar = 0
+    try:
+        from services import complaint_radar, fleet_governor as _fg
+        if await _fg.radar_enabled(pool, owner_id) and active_accounts:
+            _sig = await complaint_radar.account_signals(
+                pool, owner_id, [a["id"] for a in active_accounts])
+            _rest = {aid for aid, info in _sig.items() if info.get("verdict") == "rest"}
+            if _rest:
+                _kept2 = [a for a in active_accounts if int(a["id"]) not in _rest]
+                _rested_radar = len(active_accounts) - len(_kept2)
+                for a in active_accounts:
+                    if int(a["id"]) in _rest:
+                        log.info("bulk_dm_adhoc op=%d: радар жалоб отвёл акк %s (%s)",
+                                 op_id, a["id"],
+                                 complaint_radar.reason_ru(_sig.get(int(a["id"]), {})))
+                if _kept2:
+                    active_accounts = _kept2
+                else:
+                    log.warning("bulk_dm_adhoc op=%d: радар жалоб отвёл весь флот — "
+                                "операция отложена на сутки", op_id)
+                    return {"status": "requeue", "defer_s": 6 * 3600,
+                            "defer_cause": "complaint_radar",
+                            "reason": "Радар жалоб: у всех аккаунтов высокая доля "
+                                      "блоков — рассылка отложена, чтобы не словить баны"}
+    except Exception:
+        log_exc_swallow(log, f"bulk_dm_adhoc op={op_id}: complaint radar check failed")
+
     # Отказной захват — ПОСЛЕ фильтра карантина: нет смысла занимать аккаунты,
     # которые тут же отбросим. Каждый работает своей живой сессией.
     claimed_ids = await try_claim_accounts([int(a["id"]) for a in active_accounts])

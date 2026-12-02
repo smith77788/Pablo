@@ -219,9 +219,13 @@ def setup_routes(app: web.Application, pool) -> None:
                     return _err(
                         f"Суточный лимит ЛС — от 0 до {fleet_governor.DAILY_DM_CAP_MAX} "
                         "(0 — без потолка)", 400)
+            radar = body.get("radar")
+            if radar is not None and not isinstance(radar, bool):
+                return _err("Радар жалоб — включён или выключен", 400)
             try:
                 await fleet_governor.set_careful_mode(
-                    pool, uid, body["careful"], strength=strength, daily_dm_cap=cap)
+                    pool, uid, body["careful"], strength=strength, daily_dm_cap=cap,
+                    radar=radar)
             except Exception:
                 log.exception("fleet_safety set uid=%s", uid)
                 return _err(_INTERNAL_ERROR, 500)

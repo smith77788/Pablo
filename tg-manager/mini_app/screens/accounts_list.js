@@ -773,6 +773,17 @@ function _accSafetyEnsure() {
     + 'Потолок для всех операций: аккаунт, отправивший столько писем, до завтра '
     + 'выбывает из рассылок. 0 — без потолка, лимит считается сам по возрасту и истории.</div>';
   label.parentNode.insertBefore(panel, label.nextSibling);
+  // Радар жалоб — отдельная защита, не зависит от бережного режима и включён
+  // по умолчанию. Опережает бан: гасит аккаунт по доле блоков за сутки.
+  const radar = document.createElement('label');
+  radar.className = 'chk-row';
+  radar.style.cssText = 'display:flex;align-items:flex-start;gap:10px;margin:0 0 8px;font-size:13px;cursor:pointer';
+  radar.innerHTML = '<input type="checkbox" id="fsRadar" onchange="fsSetRadar(this)" style="margin-top:2px">'
+    + '<span><b>📡 Радар жалоб</b><br><span style="color:var(--hint)">'
+    + 'Считает долю блокировок на каждом аккаунте за сутки и отводит «горящий» '
+    + 'до бана, не дожидаясь реакции Telegram. Бьёт по настоящей причине банов — '
+    + 'жалобам получателей, а не по скорости.</span></span>';
+  panel.parentNode.insertBefore(radar, panel.nextSibling);
   return document.getElementById('fsCareful');
 }
 
@@ -795,6 +806,9 @@ function _fsApply(d) {
   FS_STRENGTH = (d && d.careful_strength) || 'normal';
   const cap = document.getElementById('fsDmCap');
   if (cap && document.activeElement !== cap) cap.value = (d && d.daily_dm_cap) ? String(d.daily_dm_cap) : '';
+  const rd = document.getElementById('fsRadar');
+  // Радар включён по умолчанию: ответ без поля radar трактуем как «включён».
+  if (rd) rd.checked = !d || d.radar !== false;
   _fsRenderPanel();
 }
 async function fsLoadCareful() {
@@ -812,7 +826,9 @@ async function fsSaveSafety(extra) {
   let cap = capEl ? parseInt(capEl.value, 10) : 0;
   if (!isFinite(cap) || cap < 0) cap = 0;
   if (cap > 50) { cap = 50; if (capEl) capEl.value = '50'; }
-  const body = Object.assign({careful: !!cb.checked, careful_strength: FS_STRENGTH, daily_dm_cap: cap}, extra || {});
+  const rd = document.getElementById('fsRadar');
+  const body = Object.assign({careful: !!cb.checked, careful_strength: FS_STRENGTH,
+    daily_dm_cap: cap, radar: rd ? !!rd.checked : true}, extra || {});
   try {
     _fsApply(await api('/api/miniapp/fleet/safety', {method: 'POST', body: JSON.stringify(body)}));
     return true;
@@ -836,4 +852,12 @@ async function fsSetStrength(k) {
   _fsRenderPanel();
   const ok = await fsSaveSafety();
   if (ok) { const m = (FS_STRENGTHS.find(s => s[0] === k) || [])[2] || ''; toast('🛡 Сила пауз: ' + m); }
+}
+async function fsSetRadar(cb) {
+  const want = !!cb.checked;
+  cb.disabled = true;
+  const ok = await fsSaveSafety({radar: want});
+  if (ok) toast(want ? '📡 Радар жалоб включён: аккаунты гасятся до бана'
+                     : 'Радар жалоб выключен');
+  cb.disabled = false;
 }

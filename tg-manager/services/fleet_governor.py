@@ -52,13 +52,13 @@ async def careful_mode(pool: asyncpg.Pool, owner_id: int) -> bool:
 
 
 async def safety_settings(pool: asyncpg.Pool, owner_id: int) -> dict:
-    """Все настройки защиты владельца разом: бережный режим, его сила и общий
-    суточный потолок ЛС. Сбой чтения — безопасные значения по умолчанию, а не
-    отказ: экран настроек открывается всегда."""
+    """Все настройки защиты владельца разом: бережный режим, его сила, общий
+    суточный потолок ЛС и радар жалоб. Сбой чтения — безопасные значения по
+    умолчанию, а не отказ: экран настроек открывается всегда."""
     row = None
     try:
         row = await pool.fetchrow(
-            "SELECT careful, careful_strength, daily_dm_cap "
+            "SELECT careful, careful_strength, daily_dm_cap, radar "
             "FROM fleet_safety WHERE owner_id=$1", int(owner_id))
     except Exception as e:
         log.debug("fleet_governor: safety_settings failed owner=%s: %s", owner_id, e)
@@ -67,12 +67,27 @@ async def safety_settings(pool: asyncpg.Pool, owner_id: int) -> dict:
     if strength not in CAREFUL_STRENGTH:
         strength = "normal"
     cap = int((row and row["daily_dm_cap"]) or 0)
+    # Радар — защита, включён по умолчанию: нет строки → считаем включённым.
+    radar = True if row is None else bool(row["radar"])
     return {
         "careful": careful,
         "careful_strength": strength,
         "careful_mult": careful_mult_for(strength),
         "daily_dm_cap": max(0, min(cap, DAILY_DM_CAP_MAX)),
+        "radar": radar,
     }
+
+
+async def radar_enabled(pool: asyncpg.Pool, owner_id: int) -> bool:
+    """Включён ли радар жалоб. Нет строки или сбой чтения — включён: это
+    защита, и по умолчанию она работает."""
+    try:
+        val = await pool.fetchval(
+            "SELECT radar FROM fleet_safety WHERE owner_id=$1", int(owner_id))
+    except Exception as e:
+        log.debug("fleet_governor: radar_enabled failed owner=%s: %s", owner_id, e)
+        return True
+    return True if val is None else bool(val)
 
 
 async def owner_daily_dm_cap(pool: asyncpg.Pool, owner_id: int) -> int:
@@ -90,9 +105,10 @@ async def owner_daily_dm_cap(pool: asyncpg.Pool, owner_id: int) -> int:
 
 async def set_careful_mode(pool: asyncpg.Pool, owner_id: int, careful: bool,
                            strength: str | None = None,
-                           daily_dm_cap: int | None = None) -> None:
-    """Сохранить настройки защиты. strength/daily_dm_cap=None — не трогаем их
-    (прежние вызовы с одним флагом работают как раньше)."""
+                           daily_dm_cap: int | None = None,
+                           radar: bool | None = None) -> None:
+    """Сохранить настройки защиты. strength/daily_dm_cap/radar=None — не трогаем
+    их (прежние вызовы с одним флагом работают как раньше)."""
     strength = strength if strength in CAREFUL_STRENGTH else None
     cap = None
     if daily_dm_cap is not None:
@@ -100,14 +116,16 @@ async def set_careful_mode(pool: asyncpg.Pool, owner_id: int, careful: bool,
             cap = max(0, min(int(daily_dm_cap), DAILY_DM_CAP_MAX))
         except (TypeError, ValueError):
             cap = None
+    radar_val = None if radar is None else bool(radar)
     await pool.execute(
-        "INSERT INTO fleet_safety(owner_id, careful, careful_strength, daily_dm_cap, updated_at) "
-        "VALUES($1,$2,$3,$4,now()) "
+        "INSERT INTO fleet_safety(owner_id, careful, careful_strength, daily_dm_cap, radar, updated_at) "
+        "VALUES($1,$2,$3,$4,COALESCE($7, TRUE),now()) "
         "ON CONFLICT (owner_id) DO UPDATE SET careful=EXCLUDED.careful, "
         "careful_strength=COALESCE($5, fleet_safety.careful_strength), "
-        "daily_dm_cap=COALESCE($6, fleet_safety.daily_dm_cap), updated_at=now()",
+        "daily_dm_cap=COALESCE($6, fleet_safety.daily_dm_cap), "
+        "radar=COALESCE($7, fleet_safety.radar), updated_at=now()",
         int(owner_id), bool(careful), strength or "normal", cap or 0,
-        strength, cap)
+        strength, cap, radar_val)
     invalidate(owner_id)
 
 
