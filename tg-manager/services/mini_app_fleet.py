@@ -188,7 +188,32 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("fleet_pulse uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
 
+    async def fleet_safety(request: web.Request) -> web.Response:
+        """Бережный режим флота: прочитать (GET) или переключить (POST {careful})."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import fleet_governor
+        if request.method == "POST":
+            try:
+                body = await request.json()
+            except Exception:
+                return _err("Неверное тело запроса", 400)
+            if not isinstance(body, dict) or not isinstance(body.get("careful"), bool):
+                return _err("Укажите careful: да или нет", 400)
+            try:
+                await fleet_governor.set_careful_mode(pool, uid, body["careful"])
+            except Exception:
+                log.exception("fleet_safety set uid=%s", uid)
+                return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({
+            "careful": await fleet_governor.careful_mode(pool, uid),
+            "multiplier": fleet_governor.CAREFUL_MULT,
+        })
+
     app.router.add_get("/api/miniapp/fleet/governor", fleet_governor_status)
+    app.router.add_get("/api/miniapp/fleet/safety", fleet_safety)
+    app.router.add_post("/api/miniapp/fleet/safety", fleet_safety)
     app.router.add_get("/api/miniapp/fleet/diagnose", fleet_diagnose)
     app.router.add_get("/api/miniapp/fleet/diagnose/blocked", fleet_diagnose_blocked)
     app.router.add_post("/api/miniapp/fleet/sweep", fleet_sweep)

@@ -216,6 +216,7 @@ GET /api/miniapp/fleet/diagnose
 GET /api/miniapp/fleet/diagnose/blocked
 GET /api/miniapp/fleet/governor
 GET /api/miniapp/fleet/pulse
+GET /api/miniapp/fleet/safety
 GET /api/miniapp/fleet/warnings
 GET /api/miniapp/flood/{bot_id}
 GET /api/miniapp/funnel/{funnel_id}/people
@@ -628,6 +629,7 @@ HEAD /api/miniapp/fleet/diagnose
 HEAD /api/miniapp/fleet/diagnose/blocked
 HEAD /api/miniapp/fleet/governor
 HEAD /api/miniapp/fleet/pulse
+HEAD /api/miniapp/fleet/safety
 HEAD /api/miniapp/fleet/warnings
 HEAD /api/miniapp/flood/{bot_id}
 HEAD /api/miniapp/funnel/{funnel_id}/people
@@ -1066,6 +1068,7 @@ POST /api/miniapp/experiment/{exp_id}/status
 POST /api/miniapp/experiment/{exp_id}/winner
 POST /api/miniapp/factory/name_preview
 POST /api/miniapp/find_contact
+POST /api/miniapp/fleet/safety
 POST /api/miniapp/fleet/sweep
 POST /api/miniapp/flood/{bot_id}/flag-recent
 POST /api/miniapp/flood/{bot_id}/purge

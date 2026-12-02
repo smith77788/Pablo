@@ -27,6 +27,29 @@ _CACHE: dict[int, tuple[float, float]] = {}   # owner_id -> (expires_monotonic, 
 _STEPS = ((80, 4.0), (60, 2.5), (40, 1.6), (25, 1.2))
 
 
+# Бережный режим владельца (schema_v397): паузы не короче этого множителя.
+CAREFUL_MULT = 1.6
+
+
+async def careful_mode(pool: asyncpg.Pool, owner_id: int) -> bool:
+    """Включён ли у владельца бережный режим флота. Сбой чтения — «нет»:
+    автоматика давления и шторма работает и без него."""
+    try:
+        return bool(await pool.fetchval(
+            "SELECT careful FROM fleet_safety WHERE owner_id=$1", int(owner_id)))
+    except Exception as e:
+        log.debug("fleet_governor: careful_mode failed owner=%s: %s", owner_id, e)
+        return False
+
+
+async def set_careful_mode(pool: asyncpg.Pool, owner_id: int, careful: bool) -> None:
+    await pool.execute(
+        "INSERT INTO fleet_safety(owner_id, careful, updated_at) VALUES($1,$2,now()) "
+        "ON CONFLICT (owner_id) DO UPDATE SET careful=EXCLUDED.careful, updated_at=now()",
+        int(owner_id), bool(careful))
+    invalidate(owner_id)
+
+
 def multiplier_for_score(score: int) -> float:
     for thr, mult in _STEPS:
         if score >= thr:
@@ -66,6 +89,8 @@ async def tempo_multiplier(pool: asyncpg.Pool, owner_id: int) -> float:
         mult = max(mult, float(storm_mult or 1.0))
     except Exception as e:
         log.debug("fleet_governor: anti_storm failed owner=%s: %s", owner_id, e)
+    if await careful_mode(pool, owner_id):
+        mult = max(mult, CAREFUL_MULT)
     _CACHE[owner_id] = (now + _TTL, mult)
     return mult
 
@@ -80,11 +105,13 @@ async def status(pool: asyncpg.Pool, owner_id: int) -> dict:
     from services.infra_pressure import compute_pressure
     from services import anti_storm
     # Давление и шторм независимы — читаем разом, а не друг за другом.
-    p, storm = await asyncio.gather(
+    p, storm, careful = await asyncio.gather(
         compute_pressure(pool, owner_id),
         anti_storm.current(pool, owner_id),
+        careful_mode(pool, owner_id),
         return_exceptions=True,
     )
+    careful = careful is True
     if isinstance(p, BaseException):
         p = {}
     if isinstance(storm, BaseException):
@@ -93,7 +120,11 @@ async def status(pool: asyncpg.Pool, owner_id: int) -> dict:
     mult = multiplier_for_score(score)
     storm_mult = float(storm.get("mult", 1.0) or 1.0)
     mult = max(mult, storm_mult)
-    level = level_for_multiplier(mult)
+    auto_mult = mult
+    if careful:
+        mult = max(mult, CAREFUL_MULT)
+    # Уровень — по автоматике: бережный режим выбран владельцем, это не тревога.
+    level = level_for_multiplier(auto_mult)
     out = {
         "score": score,
         "multiplier": mult,
@@ -102,7 +133,11 @@ async def status(pool: asyncpg.Pool, owner_id: int) -> dict:
         "emoji": p.get("level_emoji", "🟢"),
         "breakdown": p.get("breakdown", {}),
         "explain": _explain(level, mult),
+        "careful": careful,
     }
+    if careful and level == "green":
+        out["explain"] = (f"Бережный режим: паузы между действиями ×{_mult_ru(CAREFUL_MULT)} "
+                          "от обычных — операции идут медленнее, аккаунты живут дольше.")
     if storm_mult > 1.0:
         out["storm"] = storm
         out["explain"] = (
