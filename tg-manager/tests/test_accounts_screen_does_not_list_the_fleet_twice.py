@@ -35,3 +35,18 @@ def test_server_filters_ready_accounts_out_but_keeps_the_summary_whole():
 def test_all_ready_fleet_gets_one_line_not_an_empty_pulse():
     render = SCREEN[SCREEN.index("function _fpRender("):]
     assert "возьмут операции — объяснять нечего" in render
+
+
+def test_pulse_does_not_repeat_the_status_tiles_as_a_second_grid():
+    """Второй сетки счётчиков под плитками состояний нет (жалоба 01.12.2026).
+
+    Сверху экрана уже стоят плитки Все / Активных / Кулдаун / Спамблок /
+    Заблокированы / Мёртвые; пульс печатал под ними свои четыре плитки
+    (Возьмут операции / На паузе / Нужна починка / Выбыли), и владелец видел
+    «два одинаковых экрана». Пульс оставляет одну строку с тем, чего у плиток
+    нет, — сколько аккаунтов операции реально возьмут.
+    """
+    render = SCREEN[SCREEN.index("function _fpRender("):]
+    render = render[:render.index("\n}\n")]
+    assert "UI.stats(" not in render
+    assert "Операции возьмут" in render

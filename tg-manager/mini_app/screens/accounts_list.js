@@ -793,17 +793,22 @@ function _fpRender() {
   const s = FP_SUM || {};
   // push(sid) открывает экран и прячет навигацию. Здесь обновляем только
   // содержимое: ответ может прийти уже после ухода в другую вкладку/карточку.
-  txt('fpStats', UI.stats([
-    {ico: '✅', label: 'Возьмут операции', value: num(s.ready || 0),
-     sub: FP_LIMITED ? FP_LIMITED + ' из них не возьмёт инвайт' : null},
-    {ico: '⏳', label: 'На паузе', value: num((s.cooling || 0) + (s.quarantine || 0)),
-     sub: 'вернутся сами'},
-    {ico: '🔧', label: 'Нужна починка', value: num(s.blocked || 0),
-     sub: 'сессия или прокси'},
-    {ico: '⛔️', label: 'Выбыли', value: num(s.dead || 0)},
-  ]));
+  // Одна строка, а не четыре плитки: плитки-счётчики состояний уже стоят
+  // сверху экрана (Все / Активных / Кулдаун / Спамблок…), и вторая сетка
+  // счётчиков под ними читалась как второй такой же экран (жалоба владельца
+  // 01.12.2026, снимок). Пульс добавляет к ним ровно одно — сколько аккаунтов
+  // операции РЕАЛЬНО возьмут, — его и печатаем, остальное только ненулевым.
+  const all = Number(s.total || 0);
+  const parts = ['✅ Операции возьмут <b>' + num(s.ready || 0) + '</b> из ' + num(all)];
+  const pausing = (s.cooling || 0) + (s.quarantine || 0);
+  if (pausing) parts.push('⏳ на паузе ' + num(pausing) + ' (вернутся сами)');
+  if (s.blocked) parts.push('🔧 нужна починка ' + num(s.blocked));
+  if (s.dead) parts.push('⛔️ выбыли ' + num(s.dead));
+  if (FP_LIMITED) parts.push('⚠️ ' + num(FP_LIMITED) + ' не возьмёт инвайт');
+  txt('fpStats', all && FP_ROWS.length
+    ? '<div style="font-size:13px;line-height:1.5;margin:0 0 8px">' + parts.join(' · ') + '</div>'
+    : '');
   if (!FP_ROWS.length) {
-    const all = Number(s.total || 0);
     txt('fpList', all
       ? '<div class="muted" style="font-size:13px;padding:2px 0 8px">✅ Все ' + num(all) + ' '
         + plural(all, 'аккаунт', 'аккаунта', 'аккаунтов')

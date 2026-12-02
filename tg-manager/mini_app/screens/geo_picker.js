@@ -51,7 +51,7 @@ async function gpLoadPresetCities(key, offset=0, initial=false) {
   state.cities=[];
   document.getElementById('gpPresetCities').innerHTML = '<div style="padding:12px">Загрузка городов…</div>';
   document.getElementById('gpGeoPages').innerHTML='';
-  const query = new URLSearchParams({cities:key,paged:'1',offset:String(offset),limit:'50',...state.filters,sort:state.filters.sort==='name'?'name':'population'});
+  const query = new URLSearchParams({cities:key,offset:String(offset),limit:'50',...state.filters,sort:state.filters.sort==='name'?'name':'population'});
   try {
     const data = await api('/api/miniapp/geo_presets?'+query.toString());
     if (sequence!==state.sequence || key!==state.key) return;
