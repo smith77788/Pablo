@@ -11,7 +11,9 @@ from tests.miniapp_source import js_function
 
 
 def test_status_badges_are_translated():
-    for fn in ("renderAutoregProList", "renderAutoregProHistory"):
+    # renderAutoregProHistory удалена 29.11.2026 (d8857f3): история была
+    # первыми двадцатью строками того же списка, а список стал постраничным.
+    for fn in ("renderAutoregProList",):
         body = js_function(fn)
         assert "accRu(status)" in body, f"{fn}: статус аккаунта уходит на экран без перевода"
         assert "${status}</span>" not in body, f"{fn}: сырой статус в бейдже"
