@@ -215,7 +215,7 @@ function _flRender(d, prev) {
   const live = '<div class="fl-live">' +
     '<span id="flDot" class="fl-dot"></span>' +
     '<span id="flClock" class="fl-clock">обновлено только что</span>' +
-    '<label class="fl-auto"><input type="checkbox"' + (_flAutoOn() ? ' checked' : '') +
+    '<label class="fl-auto chk-row"><input type="checkbox"' + (_flAutoOn() ? ' checked' : '') +
     ' onchange="flSetAuto(this.checked)"> авто</label>' +
     '<span class="ui-link" role="button" tabindex="0" onclick="_flLoad()">⟳</span></div>';
 

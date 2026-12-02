@@ -177,7 +177,7 @@ async function openInstagram() {
       UI.block('Контакты и переписка','<div class="ig-form"><label for="igAccountFilter">Аккаунт</label><select id="igAccountFilter" class="inp" onchange="igFiltersChanged()">'+igOptions(accountOptions,igGetState().account)+'</select>'+
         '<label for="igStageFilter">Этап CRM</label><select id="igStageFilter" class="inp" onchange="igFiltersChanged()">'+igOptions({'':'Все этапы',...igLabels('stages')},igGetState().stage)+'</select>'+
         '<label for="igSearch">Поиск контакта</label><input id="igSearch" class="inp" value="'+UI.esc(igGetState().search)+'" placeholder="Имя или ник"><button class="ui-btn" onclick="igFiltersChanged()">Найти</button>'+
-        '<label class="ig-check"><input type="checkbox" id="igWaiting" onchange="igFiltersChanged()"'+(igGetState().waiting?' checked':'')+'> Только непрочитанные</label></div><div id="igThreads"></div>')+
+        '<label class="ig-check chk-row"><input type="checkbox" id="igWaiting" onchange="igFiltersChanged()"'+(igGetState().waiting?' checked':'')+'> Только непрочитанные</label></div><div id="igThreads"></div>')+
       UI.block('Новый контакт','<form class="ig-form" onsubmit="igAddContact(event)"><label for="igContactAccount">Ваш аккаунт</label><select class="inp" id="igContactAccount" required>'+igOptions(Object.fromEntries(igGetState().accounts.map(a=>[a.id,igAt(a.username)])),igGetState().account)+'</select>'+
         '<label for="igContactUsername">Ник контакта</label><input class="inp" id="igContactUsername" maxlength="31" required placeholder="@username" autocapitalize="none">'+
         '<label for="igContactName">Имя</label><input class="inp" id="igContactName" maxlength="200"><button class="ui-btn" type="submit"'+(!igGetState().accounts.length?' disabled':'')+'>Добавить в CRM</button><div id="igContactStatus" role="status"></div></form>')+
@@ -244,7 +244,7 @@ async function igLoadThreads() {
     const visibleIds=new Set(visible.map(t=>Number(t.id)));
     igGetState().selected.forEach(id=>{if (!visibleIds.has(id)) igGetState().selected.delete(id);});
     igEl('igThreads').innerHTML=visible.length?'<p class="ig-muted">Показано '+visible.length+' из '+Number(data.total??visible.length)+' контактов.</p>'+(Number(data.total)>visible.length?UI.button('Полный список и страницы в CRM','openInstagramCrm'):'')+visible.map(t=>'<div class="ig-thread-row">'+
-      '<label class="ig-select"><input type="checkbox" aria-label="Выбрать контакт '+UI.esc(t.peer_name||t.peer_username||'Контакт Instagram #'+(t.peer_id||t.id))+'" onchange="igSelectThread('+Number(t.id)+',this.checked)"'+(igGetState().selected.has(Number(t.id))?' checked':'')+'></label>'+
+      '<label class="ig-select chk-row"><input type="checkbox" aria-label="Выбрать контакт '+UI.esc(t.peer_name||t.peer_username||'Контакт Instagram #'+(t.peer_id||t.id))+'" onchange="igSelectThread('+Number(t.id)+',this.checked)"'+(igGetState().selected.has(Number(t.id))?' checked':'')+'></label>'+
       '<button class="ig-thread-open" onclick="igOpenThread('+Number(t.id)+')"><strong>'+UI.esc(t.peer_name||t.peer_username||'Контакт Instagram #'+(t.peer_id||t.id))+(t.unread?' · '+Number(t.unread)+' новых':'')+'</strong>'+
       '<span>'+UI.esc(igAt(t.account_username)+' · '+(igLabels('stages')[t.stage]||'Новый'))+'</span><span>'+UI.esc(t.can_reply?'Можно ответить':t.reply_reason||'Общение вручную')+'</span></button></div>').join(''):
       UI.empty(igGetState().waiting?'Непрочитанных сообщений нет.':'Контактов пока нет. Добавьте контакт вручную или дождитесь входящего сообщения на подключённый профессиональный аккаунт.');
@@ -298,7 +298,7 @@ async function igOpenThread(id, beforeId=0) {
       UI.block('CRM','<form class="ig-form" onsubmit="igSaveContact(event)">'+(typeof igCrmContactFields==='function'?igCrmContactFields(t):'')+'<label for="igContactStage">Этап</label><select id="igContactStage" class="inp">'+igOptions(igLabels('stages'),t.stage)+'</select>'+
         '<label for="igContactTags">Теги через запятую</label><input id="igContactTags" class="inp" value="'+UI.esc((t.tags||[]).join(', '))+'" maxlength="1000">'+
         '<label for="igContactNote">Заметка</label><textarea class="inp" id="igContactNote" rows="4" maxlength="5000">'+UI.esc(t.note||'')+'</textarea>'+
-        '<label class="ig-check"><input type="checkbox" id="igOptedOut"'+(t.opted_out?' checked':'')+'> Не отправлять сообщения этому контакту</label><button class="ui-btn" type="submit">Сохранить CRM</button><div id="igCrmStatus" role="status"></div></form>')+(typeof igCrmLoadActivity==='function'?UI.block('История карточки','<div id="igCrmActivity"></div>'):'');
+        '<label class="ig-check chk-row"><input type="checkbox" id="igOptedOut"'+(t.opted_out?' checked':'')+'> Не отправлять сообщения этому контакту</label><button class="ui-btn" type="submit">Сохранить CRM</button><div id="igCrmStatus" role="status"></div></form>')+(typeof igCrmLoadActivity==='function'?UI.block('История карточки','<div id="igCrmActivity"></div>'):'');
     if (typeof igCrmLoadActivity==='function') igCrmLoadActivity(id);
     if(t.can_reply&&typeof igLoadQuickReplies==='function')igLoadQuickReplies(id,version);
     const mediaPending=igPending('media',id);
