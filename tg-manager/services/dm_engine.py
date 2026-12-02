@@ -549,15 +549,26 @@ async def dm_caps_for(pool, owner_id: int, account_ids, explicit) -> dict[int, i
     """Суточный лимит ЛС по каждому аккаунту.
 
     Явный лимит владельца — общий для всех (зажат DM_DAILY_CAP_MAX): владелец
-    решил сам. Без него — адаптивный по аккаунту (adaptive_dm_cap). Сбой
-    чтения истории или свойств — дефолт, а не рост: адаптивность не имеет
-    права сделать лимит опаснее.
+    решил сам. Без него — общий потолок флота из настроек защиты (если задан),
+    иначе адаптивный по аккаунту (adaptive_dm_cap). Сбой чтения истории или
+    свойств — дефолт, а не рост: адаптивность не имеет права сделать лимит
+    опаснее.
     """
     ids = [int(a) for a in (account_ids or [])]
     try:
         n = int(explicit or 0)
     except (TypeError, ValueError):
         n = 0
+    # Операция своего лимита не задала — берём общий потолок флота из настроек
+    # защиты от банов (schema_v398). Это ЗАЩИТА: «не больше N писем с аккаунта
+    # в день, что бы ни запускали». 0 — потолка нет, остаётся адаптивный.
+    if n <= 0:
+        try:
+            from services import fleet_governor
+            n = int(await fleet_governor.owner_daily_dm_cap(pool, owner_id) or 0)
+        except Exception:
+            log.debug("dm_caps_for: общий потолок флота не прочитался owner=%s", owner_id)
+            n = 0
     if n > 0:
         cap = min(n, DM_DAILY_CAP_MAX)
         return {i: cap for i in ids}
