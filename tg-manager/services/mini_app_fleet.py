@@ -200,7 +200,7 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 return _err("Неверное тело запроса", 400)
             if not isinstance(body, dict) or not isinstance(body.get("careful"), bool):
-                return _err("Укажите careful: да или нет", 400)
+                return _err("Укажите, включить ли бережный режим", 400)
             try:
                 await fleet_governor.set_careful_mode(pool, uid, body["careful"])
             except Exception:
