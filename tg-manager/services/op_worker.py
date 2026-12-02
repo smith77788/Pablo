@@ -10253,9 +10253,9 @@ async def _exec_bulk_leave(
                     log.warning("bulk_leave: acc=%s %s", acc_dict.get("phone", "?"), _logmsg)
                     await _journal_write(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message)"
-                        " VALUES($1,$2,$3,'error',$4)",
-                        op_id, step, str(channel), _usermsg,
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id)"
+                        " VALUES($1,$2,$3,'error',$4,$5)",
+                        op_id, step, str(channel), _usermsg, int(acc["id"]),
                         log_ctx=f"[bulk_leave_proxy_skip op={op_id}]",
                     )
                     break  # stop all remaining channels for this account
@@ -10265,11 +10265,12 @@ async def _exec_bulk_leave(
                 dur_ms = int((time.monotonic() - t0) * 1000)
                 await _journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'ok','left')",
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
+                    "VALUES($1,$2,$3,'ok','left',$4)",
                     op_id,
                     step,
                     str(channel),
+                    int(acc["id"]),
                     log_ctx=f" [bulk_leave op={op_id}]",
                 )
                 await pool.execute(
@@ -10327,13 +10328,14 @@ async def _exec_bulk_leave(
                         err_str,
                     )
                 await _journal_write(
-                        pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'error',$4)",
+                    pool,
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
+                    "VALUES($1,$2,$3,'error',$4,$5)",
                     op_id,
                     step,
                     str(channel),
                     err_str,
+                    int(acc["id"]),
                 )
                 await _safe_execute(
                         pool,
@@ -15469,7 +15471,8 @@ async def _exec_bulk_dm_adhoc(
             log.info("bulk_dm_adhoc op=%d: повтор — по %d получателям вопрос уже закрыт",
                      op_id, len(_settled))
 
-        async def _log_step(step: int, target: str, status: str, message: str) -> None:
+        async def _log_step(step: int, target: str, status: str, message: str,
+                            acc_id: int | None = None) -> None:
             """Построчный аудит в «📋 Лог» операции.
 
             Раньше разовая рассылка не писала НИ ОДНОЙ строки: пользователь
@@ -15477,9 +15480,9 @@ async def _exec_bulk_dm_adhoc(
             """
             await _journal_write(
                 pool,
-                "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                "VALUES($1,$2,$3,$4,$5)",
-                op_id, step, str(target)[:64], status, str(message)[:200],
+                "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
+                "VALUES($1,$2,$3,$4,$5,$6)",
+                op_id, step, str(target)[:64], status, str(message)[:200], acc_id,
             )
 
         for i, username in enumerate(usernames):
@@ -15614,7 +15617,7 @@ async def _exec_bulk_dm_adhoc(
                 if kind == "sent":
                     ok_count += 1
                     sent_by_acc[int(acc["id"])] = sent_by_acc.get(int(acc["id"]), 0) + 1
-                    await _log_step(i + 1, username, "ok", f"отправлено · акк {acc['id']}")
+                    await _log_step(i + 1, username, "ok", f"отправлено · акк {acc['id']}", acc_id=(acc or {}).get("id"))
                 elif kind == "flood":
                     # Флуд-вейт — ограничение КОНКРЕТНОГО аккаунта. Ставим cooldown
                     # и выводим его из ротации, иначе следующий получатель уйдёт с
@@ -15632,7 +15635,7 @@ async def _exec_bulk_dm_adhoc(
                         reason="bulk_dm flood_wait", bump_flood_count=True)
                     if len(active_accounts) > 1:
                         active_accounts = [a for a in active_accounts if a["id"] != acc["id"]]
-                    await _log_step(i + 1, username, "error", f"FloodWait {fw}с · акк {acc['id']}")
+                    await _log_step(i + 1, username, "error", f"FloodWait {fw}с · акк {acc['id']}", acc_id=(acc or {}).get("id"))
                     log.info("bulk_dm_adhoc: flood_wait %ss acc=%s → выведен из ротации", fw, acc["id"])
                 elif kind == "peer_flood":
                     # Аккаунт помечен Telegram за спам ВООБЩЕ. Продолжать им —
@@ -15644,7 +15647,7 @@ async def _exec_bulk_dm_adhoc(
                         pool, acc["id"], _PEER_FLOOD_COOLDOWN_S,
                         reason="bulk_dm peer_flood", bump_flood_count=True)
                     active_accounts = [a for a in active_accounts if a["id"] != acc["id"]]
-                    await _log_step(i + 1, username, "error", f"PeerFlood · акк {acc['id']} выведен")
+                    await _log_step(i + 1, username, "error", f"PeerFlood · акк {acc['id']} выведен", acc_id=(acc or {}).get("id"))
                     log.warning("bulk_dm_adhoc: PeerFlood acc=%s — аккаунт выведен из рассылки", acc["id"])
                 elif kind == "auth":
                     # Мёртвая сессия. Прежний код искал ключ 'banned', которого
@@ -15658,7 +15661,7 @@ async def _exec_bulk_dm_adhoc(
                         event_type="session_dead", severity="warning")
                     active_accounts = [a for a in active_accounts if a["id"] != acc["id"]]
                     err_count += 1
-                    await _log_step(i + 1, username, "error", f"сессия мертва · акк {acc['id']}")
+                    await _log_step(i + 1, username, "error", f"сессия мертва · акк {acc['id']}", acc_id=(acc or {}).get("id"))
                     log.info("bulk_dm_adhoc: dead session acc %s, removed from pool", acc["id"])
                 elif kind == "unresolved":
                     # Ни один аккаунт не знает получателя по ID. Это не сбой
@@ -15674,17 +15677,17 @@ async def _exec_bulk_dm_adhoc(
                     # удалён). Аккаунт здоров — не трогаем его и не считаем это
                     # нашей ошибкой, иначе метрика «ошибок» врёт про здоровье флота.
                     skip_count += 1
-                    await _log_step(i + 1, username, "skip", _err_text or "получатель недоступен")
+                    await _log_step(i + 1, username, "skip", _err_text or "получатель недоступен", acc_id=(acc or {}).get("id"))
                 else:
                     err_count += 1
-                    await _log_step(i + 1, username, "error", _err_text or "unknown")
+                    await _log_step(i + 1, username, "error", _err_text or "unknown", acc_id=(acc or {}).get("id"))
                     log.warning("bulk_dm_adhoc: failed @%s: %s", username, _err_text or "unknown")
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 log_exc_swallow(log, "bulk_dm_adhoc: send_dm @%s: %s", username, exc)
                 err_count += 1
-                await _log_step(i + 1, username, "error", str(exc))
+                await _log_step(i + 1, username, "error", str(exc), acc_id=(acc or {}).get("id"))
 
             await _safe_execute(
                     pool,
@@ -19934,7 +19937,7 @@ async def _exec_boost_views(
                     pool,
                     op_id,
                     idx,
-                    _acc_key)
+                    _acc_key, acc_id=acc["id"])
                 await _audit(pool, owner_id, "view", "ok",
                              operation_id=op_id, account_id=acc["id"], target=str(channel)[:120])
             else:
@@ -19942,8 +19945,8 @@ async def _exec_boost_views(
                 await _record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
                 await _journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) VALUES($1,$2,$3,'error',$4)",
-                    op_id, idx, _acc_key, (res.get("error") or "")[:200],
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) VALUES($1,$2,$3,'error',$4,$5)",
+                    op_id, idx, _acc_key, (res.get("error") or "")[:200], int(acc["id"]),
                 )
         except Exception as exc:
             log.warning("boost_views op=%d acc=%s: %s", op_id, acc.get("id"), exc)
@@ -20071,7 +20074,7 @@ async def _exec_boost_reactions(
                     pool,
                     op_id,
                     idx,
-                    _acc_key)
+                    _acc_key, acc_id=acc["id"])
                 await _audit(pool, owner_id, "reaction", "ok",
                              operation_id=op_id, account_id=acc["id"], target=str(channel)[:120])
             else:
@@ -20079,8 +20082,8 @@ async def _exec_boost_reactions(
                 await _record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
                 await _journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) VALUES($1,$2,$3,'error',$4)",
-                    op_id, idx, _acc_key, (res.get("error") or "")[:200],
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) VALUES($1,$2,$3,'error',$4,$5)",
+                    op_id, idx, _acc_key, (res.get("error") or "")[:200], int(acc["id"]),
                 )
         except Exception as exc:
             log.warning("boost_reactions op=%d acc=%s: %s", op_id, acc.get("id"), exc)
@@ -20182,14 +20185,14 @@ async def _exec_boost_stories(
                     pool,
                     op_id,
                     idx,
-                    _acc_key)
+                    _acc_key, acc_id=acc["id"])
             else:
                 fail_count += 1
                 await _record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
                 await _journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) VALUES($1,$2,$3,'error',$4)",
-                    op_id, idx, _acc_key, (res.get("error") or "")[:200],
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) VALUES($1,$2,$3,'error',$4,$5)",
+                    op_id, idx, _acc_key, (res.get("error") or "")[:200], int(acc["id"]),
                 )
         except Exception as exc:
             log.warning("boost_stories op=%d acc=%s: %s", op_id, acc.get("id"), exc)
@@ -20622,8 +20625,8 @@ async def _exec_boost_subscribers(
                     await _record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
                     await _journal_write(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message) VALUES($1,$2,$3,'error',$4)",
-                        op_id, idx, _acc_key, (res.get("error") or "")[:200],
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) VALUES($1,$2,$3,'error',$4,$5)",
+                        op_id, idx, _acc_key, (res.get("error") or "")[:200], int(acc["id"]),
                     )
                 else:
                     ok_count += 1
@@ -20631,7 +20634,7 @@ async def _exec_boost_subscribers(
                         pool,
                         op_id,
                         idx,
-                        _acc_key)
+                        _acc_key, acc_id=acc["id"])
                     # Учёт в суточный бюджет: вступление — риск-действие. Без этой
                     # записи накрутка невидима для лимита, и один аккаунт вступал
                     # бы в неограниченно много каналов за день.
@@ -20751,8 +20754,8 @@ async def _exec_boost_bot_starts(
                     await _record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
                     await _journal_write(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message) VALUES($1,$2,$3,'error',$4)",
-                        op_id, idx, _acc_key, (res.get("error") or "")[:200],
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) VALUES($1,$2,$3,'error',$4,$5)",
+                        op_id, idx, _acc_key, (res.get("error") or "")[:200], int(acc["id"]),
                     )
                 else:
                     ok_count += 1
@@ -20760,7 +20763,7 @@ async def _exec_boost_bot_starts(
                         pool,
                         op_id,
                         idx,
-                        _acc_key)
+                        _acc_key, acc_id=acc["id"])
             except Exception as exc:
                 log.warning("boost_bot_starts op=%d acc=%s: %s", op_id, acc.get("id"), exc)
                 fail_count += 1
@@ -20851,7 +20854,8 @@ async def _load_invited_targets(pool, owner_id: int, group_key: str) -> set:
 
 
 async def _journal_done(pool, op_id: int, step_num: int, target,
-                        message: "str | None" = None) -> bool:
+                        message: "str | None" = None,
+                        acc_id: "int | None" = None) -> bool:
     """Записать УСПЕШНО обработанную цель в журнал операции.
 
     Журнал целей — не отчёт, а основание идемпотентности: полтора десятка
@@ -20872,11 +20876,12 @@ async def _journal_done(pool, op_id: int, step_num: int, target,
     """
     for _attempt in (1, 2):
         try:
+            # acc_id — кто сделал цель (schema_v396): итог по аккаунту на экране.
             await pool.execute(
-                "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                "VALUES($1,$2,$3,'ok',$4)",
+                "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
+                "VALUES($1,$2,$3,'ok',$4,$5)",
                 int(op_id), int(step_num), (None if target is None else str(target)),
-                message,
+                message, (int(acc_id) if acc_id else None),
             )
             return True
         except asyncio.CancelledError:
@@ -24893,13 +24898,13 @@ async def _exec_mass_report(
                     pool,
                     op_id,
                     idx,
-                    _acc_key)
+                    _acc_key, acc_id=acc["id"])
             else:
                 fail_count += 1
                 await _journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) VALUES($1,$2,$3,'error',$4)",
-                    op_id, idx, _acc_key, (res.get("error") or "")[:200],
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) VALUES($1,$2,$3,'error',$4,$5)",
+                    op_id, idx, _acc_key, (res.get("error") or "")[:200], int(acc["id"]),
                 )
         except Exception as exc:
             log.warning("mass_report op=%d acc=%s: %s", op_id, acc.get("id"), exc)
@@ -25238,14 +25243,14 @@ async def _exec_ai_comment(
                     op_id,
                     idx,
                     ref,
-                    (res.get("comment") or "")[:200])
+                    (res.get("comment") or "")[:200], acc_id=acc["id"])
             else:
                 fail_count += 1
                 err = (res.get("error") or "")
                 await _journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'error',$4)", op_id, idx, ref, err[:200])
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
+                    "VALUES($1,$2,$3,'error',$4,$5)", op_id, idx, ref, err[:200], int(acc["id"]))
                 if "FloodWait" in err or "flood" in err.lower():
                     await _pause_watching_for_cancel(pool, op_id, 30, "ai_comment_flood")
                 # Спам-блок, которому Telegram закрыл ещё и публичные группы:
