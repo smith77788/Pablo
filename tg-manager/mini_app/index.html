@@ -744,8 +744,8 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
    текста рядом, вместо эмодзи. */
 .ig-btn-ico{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex:0 0 auto}
 .ig-btn-ico svg{width:16px;height:16px;stroke-width:2}
-.chip .ig-btn-ico,.lf-chip .ig-btn-ico{width:14px;height:14px}
-.chip .ig-btn-ico svg,.lf-chip .ig-btn-ico svg{width:14px;height:14px}
+.chip .ig-btn-ico,.lf-chip .ig-btn-ico,.asb-item .ig-btn-ico{width:14px;height:14px;margin-right:2px}
+.chip .ig-btn-ico svg,.lf-chip .ig-btn-ico svg,.asb-item .ig-btn-ico svg{width:14px;height:14px}
 .ni-ico.ig-ico-box,.card-ico.ig-ico-box{display:inline-flex;align-items:center;justify-content:center}
 .ni-ico.ig-ico-box svg{width:20px;height:20px;stroke-width:1.9}
 .card-ico.ig-ico-box svg{width:22px;height:22px;stroke-width:1.9}
@@ -11307,6 +11307,7 @@ function modernizeChrome(root){
   _eachInc(r, '.icon-btn', _btnLeadEmojiToSvg);
   _eachInc(r, '.chip', _btnLeadEmojiToSvg);
   _eachInc(r, '.lf-chip', _btnLeadEmojiToSvg);
+  _eachInc(r, '.asb-item', _btnLeadEmojiToSvg);
   _eachInc(r, '.ni-ico', _iconBoxToSvg);
   _eachInc(r, '.card-ico', _iconBoxToSvg);
   // Плейсхолдеры полей (поиск и пр.) — без ведущего эмодзи: «🔍 Поиск…» → «Поиск…».
@@ -20748,7 +20749,7 @@ async function loadSub() {
 }
 
 function updatePlan(plan, exp) {
-  let t = plan==='paid'?'⭐ Платный — без ограничений':'🆓 Бесплатный — до 5 ботов';
+  let t = plan==='paid'?'Платный — без ограничений':'Бесплатный — до 5 ботов';
   if (plan==='paid' && exp) { const d=new Date(exp); t+=' · до '+d.toLocaleDateString('ru-RU'); }
   txt('planVal', t);
 }
