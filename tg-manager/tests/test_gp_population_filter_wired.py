@@ -15,12 +15,18 @@ SRC = pathlib.Path(__file__).resolve().parents[1].joinpath(
 def test_pop_filter_step_and_handler_present():
     assert "_show_pop_filter_step" in SRC
     assert 'F.action == "pop"' in SRC, "нет обработчика выбора порога населения"
-    assert "filter_by_population" in SRC, "порог не применяет filter_by_population"
+    # После перехода на офлайн-каталог (c9dbd56) порог применяет сам запрос
+    # каталога: query_preset_cities(..., min_population=…), а не отдельный
+    # filter_by_population над уже выбранным списком.
+    assert 'min_population=sd.get("geo_min_population"' in SRC, (
+        "порог населения не доходит до запроса каталога")
+    assert "geo_min_population=max(0, thr)" in SRC
 
 
-def test_pop_step_shown_only_when_population_data_exists():
-    # ветка появляется только если у городов пресета есть население
-    assert "city_population(c.get" in SRC
+def test_pop_step_is_reachable_from_the_city_list():
+    # Шаг порога открывается кнопкой «размер города» в списке городов:
+    # население теперь есть у каждого города каталога, поэтому шаг не прячется.
+    assert 'action == "city_size"' in SRC
     assert "_show_pop_filter_step(callback, state)" in SRC
 
 

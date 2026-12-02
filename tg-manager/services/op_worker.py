@@ -6641,6 +6641,7 @@ async def _describe_stall(pool, op_id: int, done: int, stalled_min: int) -> str:
             pool,
             "SELECT target, status FROM operation_log WHERE op_id=$1 "
             "AND lower(COALESCE(status, '')) <> 'info' "
+            + _obus_reg.REAL_TARGET_SQL +
             "ORDER BY id DESC LIMIT 1", op_id,
             log_ctx=f"[stall_where op={op_id}]")
     except Exception:
