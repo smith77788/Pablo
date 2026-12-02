@@ -146,3 +146,20 @@ def test_lost_connection_is_not_shown_as_a_stopped_operation():
 def test_cancel_toast_does_not_claim_the_work_has_stopped():
     c = _fn("cancelOp")
     assert "'⚠️ Операция отменена'" not in c
+
+
+def test_each_executor_shows_what_it_did_and_why_not():
+    ex = _fn("_opDetExecutorsHtml")
+    assert "e.outcome" in ex and "Последняя причина" in ex
+    assert "не сделали ни одной цели" in ex
+
+
+def test_join_and_invite_journal_who_did_the_target():
+    import ast
+    src = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    for name in ("_exec_mass_invite", "_exec_bulk_join_inner"):
+        fn = next(n for n in ast.walk(tree)
+                  if isinstance(n, ast.AsyncFunctionDef) and n.name == name)
+        body = ast.get_source_segment(src, fn) or ""
+        assert "message, acc_id)" in body, f"{name}: журнал не знает исполнителя"

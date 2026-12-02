@@ -544,14 +544,21 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             d["executors"] = await _op_executors(
                 uid, _prm_raw, d.get("stopped_account_ids") or [],
-                d.get("accounts_impact") or [])
+                d.get("accounts_impact") or [], op_id)
         except Exception as _e:
             log.debug("operation_status executors op=%s: %s", op_id, _e)
             d["executors"] = []
         return _json_resp(d)
 
-    async def _op_executors(uid, params_raw, stopped_ids, impact) -> list[dict]:
-        """Аккаунты операции для экрана: имя, состояние, снят ли, флуды."""
+    async def _op_executors(uid, params_raw, stopped_ids, impact,
+                            op_id: int | None = None) -> list[dict]:
+        """Аккаунты операции для экрана: имя, состояние, снят ли, флуды и итог.
+
+        Итог по аккаунту (сделано / ошибок / последняя причина) берётся из
+        журнала целей, где исполнитель отметил, КТО обработал цель (колонка
+        acc_id, schema_v396). Пишут её вступление и инвайт; у остальных
+        операций итога нет, и экран его не рисует, а не показывает нули.
+        """
         import json as _json_ex
         try:
             _p = (params_raw if isinstance(params_raw, dict)
@@ -576,7 +583,28 @@ def setup_routes(app: web.Application, pool) -> None:
         for _k in ("acc_id", "account_id"):
             _add(_p.get(_k))
         floods = {int(a["id"]): a for a in impact if a.get("id") is not None}
+        outcome: dict[int, dict] = {}
+        if op_id:
+            # Скоуп владельца — в самом запросе; служебные цели (промоут,
+            # ссылка в ЛС) не считаются, как и везде в счётчиках целей.
+            _rows = await _safe_fetch(pool,
+                "SELECT ol.acc_id,"
+                " COUNT(DISTINCT ol.target) FILTER (WHERE lower(ol.status)='ok') AS ok,"
+                " COUNT(DISTINCT ol.target) FILTER (WHERE lower(ol.status)"
+                "   IN ('error','fail','failed')) AS err,"
+                " (array_agg(ol.message ORDER BY ol.id DESC) FILTER (WHERE lower(ol.status)"
+                "   IN ('error','fail','failed')))[1] AS last_err"
+                " FROM operation_log ol"
+                " WHERE ol.op_id=$1 AND ol.acc_id IS NOT NULL"
+                " AND EXISTS (SELECT 1 FROM operation_queue q WHERE q.id=$1 AND q.owner_id=$2)"
+                + _obus.REAL_TARGET_SQL.replace("target", "ol.target") +
+                " GROUP BY ol.acc_id", op_id, uid)
+            for _r in (_rows or []):
+                outcome[int(_r["acc_id"])] = {
+                    "ok": int(_r["ok"] or 0), "err": int(_r["err"] or 0),
+                    "last_err": (_r["last_err"] or "")[:200]}
         ids = list(chosen) + [i for i in floods if i not in chosen]
+        ids += [i for i in outcome if i not in ids]
         if not ids:
             return []
         rows = await _safe_fetch(pool,
@@ -599,7 +627,12 @@ def setup_routes(app: web.Application, pool) -> None:
                 "chosen": i in chosen, "stopped": i in stopped,
                 "floods": int(f.get("floods") or 0),
                 "max_wait": int(f.get("max_wait") or 0),
+                "outcome": outcome.get(i),
             })
+        # Кто подвёл операцию — наверх: больше ошибок, затем меньше сделано.
+        if outcome:
+            out.sort(key=lambda e: (-(e["outcome"] or {}).get("err", 0),
+                                    (e["outcome"] or {}).get("ok", 0)))
         return out
 
     async def operation_log(request: web.Request) -> web.Response:

@@ -16708,19 +16708,27 @@ function _opDetExecutorsHtml(o) {
   const live = _opIsLive(o) && ['stopping','stopped'].indexOf(String(o.lifecycle||'')) < 0;
   const canStop = live && OPDET_NO_ACCOUNTS.indexOf(String(o.op_type||'')) < 0;
   const active = ex.filter(e => !e.stopped).length;
-  let h = `<div class="sec" style="margin-top:12px">📱 Исполнители · выбрано ${num(ex.filter(e=>e.chosen).length)}, в работе ${num(active)}${ex.some(e=>e.stopped)?', снято '+num(ex.length-active):''}</div>
+  const _bad = ex.filter(e => e.outcome && e.outcome.err && !e.outcome.ok).length;
+  let h = `<div class="sec" style="margin-top:12px">📱 Исполнители · выбрано ${num(ex.filter(e=>e.chosen).length)}, в работе ${num(active)}${ex.some(e=>e.stopped)?', снято '+num(ex.length-active):''}</div>`
+    + (_bad ? `<div style="margin:0 16px 6px;font-size:13px;color:var(--red)">${num(_bad)} ${plural(_bad,'аккаунт','аккаунта','аккаунтов')} не сделали ни одной цели, только ошибки — они вверху списка</div>` : '')
+    + `
     <div class="lst" style="margin:0 16px" id="opdetExec">` + ex.map(e => {
       const st = e.stopped ? '<span class="badge b-gy">Снят с операции</span>'
         : e.acc_status === 'banned' ? '<span class="badge b-rd">🚫 Бан</span>'
         : e.acc_status === 'cooldown' ? '<span class="badge b-or">⏳ Кулдаун</span>'
         : e.acc_status === 'frozen' ? '<span class="badge b-rd">❄️ Заморожен</span>' : '';
       const fl = e.floods ? ` · FloodWait ×${num(e.floods)}${e.max_wait ? ' до ' + num(e.max_wait) + 'с' : ''}` : '';
+      // Итог по аккаунту из журнала целей: кто сколько сделал и почему нет.
+      const oc = e.outcome;
+      const ocLine = oc ? `<div class="row-val">сделано ${num(oc.ok)}${oc.err ? ` · <span style="color:var(--red)">ошибок ${num(oc.err)}</span>` : ''}</div>`
+        + (oc.err && oc.last_err ? `<div class="row-val" style="color:var(--hint);white-space:normal">Последняя причина: ${esc(oc.last_err)}</div>` : '') : '';
+      const role = e.chosen ? 'Выбран для операции' : (oc ? 'Работал на операцию' : 'Задет операцией');
       const box = (canStop && !e.stopped)
         ? `<input type="checkbox" class="opdet-ex" value="${Number(e.id)}" aria-label="Выбрать ${esc(e.name)}" onclick="event.stopPropagation()" style="width:20px;height:20px;margin-right:10px">`
         : '';
       return `<div class="row"><label style="display:flex;align-items:center;flex:1;min-width:0;cursor:${box?'pointer':'default'}">${box}<div class="row-body">
         <div class="row-name">${esc(e.name)}</div>
-        <div class="row-val">${e.chosen ? 'Выбран для операции' : 'Задет операцией'}${fl} ${st}</div></div></label>
+        <div class="row-val">${role}${fl} ${st}</div>${ocLine}</div></label>
         <div class="row-right"><span class="chev" role="button" tabindex="0" aria-label="Открыть аккаунт" style="cursor:pointer;display:inline-flex;align-items:center;justify-content:center;min-width:36px;min-height:36px" onclick="openAccount(${Number(e.id)})">›</span></div></div>`;
     }).join('') + `</div>`;
   if (canStop && active) {
