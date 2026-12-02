@@ -739,6 +739,13 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 .empty-ico.has-svg.is-warn svg{stroke:var(--red)}
 .empty-ico.has-svg.is-ok{background:var(--bg-green-16)}
 .empty-ico.has-svg.is-ok svg{stroke:var(--green)}
+/* Значок на кнопке и значок-контейнер (modernizeChrome): линейный SVG цвета
+   текста рядом, вместо эмодзи. */
+.ig-btn-ico{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex:0 0 auto}
+.ig-btn-ico svg{width:16px;height:16px;stroke-width:2}
+.ni-ico.ig-ico-box,.card-ico.ig-ico-box{display:inline-flex;align-items:center;justify-content:center}
+.ni-ico.ig-ico-box svg{width:20px;height:20px;stroke-width:1.9}
+.card-ico.ig-ico-box svg{width:22px;height:22px;stroke-width:1.9}
 /* Пустое состояние как в Telegram: заголовок цветом текста, пояснение
    подсказкой и не шире удобной строки — раньше всё было одного серого цвета,
    и заголовок не отличался от пояснения. */
@@ -11113,6 +11120,7 @@ const _ICON_PATHS = {
   folder:'<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
   warn:'<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
   inbox:'<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+  plus:'<path d="M5 12h14"/><path d="M12 5v14"/>',
 };
 const _EMOJI2ICON = {
   '🚀':'rocket','🌿':'leaf','🌱':'leaf','🔍':'search','🔬':'search','🔭':'search',
@@ -11126,7 +11134,7 @@ const _EMOJI2ICON = {
   '🏛':'community','🏛️':'community','💧':'drop','📇':'book','🎯':'target','🎲':'dice','🎭':'mask',
   '🗄':'box','🗄️':'box','🧪':'atom','🧑‍💼':'user','🩹':'health','☁️':'cloud','☁':'cloud','⚖️':'clip','⚖':'clip','📁':'folder','📂':'folder','🌲':'leaf','🌳':'leaf','👋':'send',
   '🏆':'trophy','📅':'calendar','🔥':'flame','🌍️':'globe','📤':'send','📥':'send','💬':'mega','🔔':'activity',
-  '⚠️':'warn','⚠':'warn','📭':'inbox','📬':'inbox','📪':'inbox','📫':'inbox',
+  '⚠️':'warn','⚠':'warn','📭':'inbox','📬':'inbox','📪':'inbox','📫':'inbox','➕':'plus','✚':'plus',
 };
 // Цвет иконки по её типу — приглушённые оттенки, единая система (не «кричит»).
 const _ICON_HUE = {
@@ -11200,6 +11208,45 @@ function _eachInc(r, sel, fn){
   if (r.nodeType === 1 && r.matches && r.matches(sel)) fn(r);
   if (r.querySelectorAll) r.querySelectorAll(sel).forEach(fn);
 }
+// Имя иконки по эмодзи, с учётом варианта с/без селектора представления U+FE0F.
+function _emojiName(e){
+  return _EMOJI2ICON[e] || _EMOJI2ICON[e.replace(/️/g, '')] || _EMOJI2ICON[e + '️'] || '';
+}
+// Кнопка: ведущий эмодзи-значок → линейный SVG того же цвета, что текст кнопки
+// (currentColor). Подпись остаётся. Неизвестный эмодзи оставляем как есть.
+function _btnLeadEmojiToSvg(el){
+  if (el.dataset.igico) return;
+  const nodes = el.childNodes;
+  for (let i=0;i<nodes.length;i++){
+    const node = nodes[i];
+    if (node.nodeType === 3){
+      const raw = node.nodeValue;
+      if (raw && raw.trim()){
+        const head = raw.replace(/^\s+/, '');
+        const lead = _leadEmoji(head);
+        const name = lead && _emojiName(lead);
+        if (name && _ICON_PATHS[name]){
+          node.nodeValue = head.slice(lead.length).replace(/^\s+/, '');
+          const span = document.createElement('span');
+          span.className = 'ig-btn-ico';
+          span.innerHTML = _SVG(_ICON_PATHS[name]);
+          el.insertBefore(span, node);
+        }
+        el.dataset.igico = '1';
+        return;
+      }
+    } else if (node.nodeType === 1){ el.dataset.igico = '1'; return; }
+  }
+}
+// Значок-контейнер (пункт бокового меню, значок карточки): всё содержимое —
+// один эмодзи, меняем его целиком на SVG.
+function _iconBoxToSvg(el){
+  if (el.dataset.igico) return;
+  el.dataset.igico = '1';
+  const t = (el.textContent||'').trim();
+  const name = _emojiName(t);
+  if (name && _ICON_PATHS[name]){ el.innerHTML = _SVG(_ICON_PATHS[name]); el.classList.add('ig-ico-box'); }
+}
 function modernizeChrome(root){
   const r = root || document;
   // Заголовки экранов и подписи секций — только текст.
@@ -11209,6 +11256,10 @@ function modernizeChrome(root){
   _eachInc(r, '.modal-title', _stripLeadEmojiEl);
   _eachInc(r, '.ui-block-title', _stripLeadEmojiEl);
   _eachInc(r, '.ui-group-title', _stripLeadEmojiEl);
+  // Эмодзи-значки на кнопках и в значках-контейнерах → линейный SVG.
+  _eachInc(r, '.btn', _btnLeadEmojiToSvg);
+  _eachInc(r, '.ni-ico', _iconBoxToSvg);
+  _eachInc(r, '.card-ico', _iconBoxToSvg);
   // Пустые состояния: линейный SVG в мягком круге вместо цветного эмодзи 36px.
   _eachInc(r, '.empty-ico', el=>{
     if (el.dataset.svg) return;
