@@ -65,7 +65,12 @@ async def _scenario(monkeypatch):
                 foreign = await client.get(
                     f"/api/miniapp/operation/{op}",
                     headers={"Authorization": f"Bearer {make_token(OTHER, secret)}"})
-                return a1, a2, own.status, await own.json(), foreign.status
+                hdr = {"Authorization": f"Bearer {make_token(OWNER, secret)}"}
+                by_acc = await client.get(
+                    f"/api/miniapp/operation/{op}/log?acc={a2}", headers=hdr)
+                whole = await client.get(f"/api/miniapp/operation/{op}/log", headers=hdr)
+                logs = (await by_acc.json(), await whole.json())
+                return a1, a2, own.status, await own.json(), foreign.status, logs
         finally:
             await pool.execute("DELETE FROM operation_queue WHERE owner_id=$1", OWNER)
             await pool.execute("DELETE FROM tg_accounts WHERE owner_id=$1", OWNER)
@@ -76,7 +81,7 @@ def test_each_executor_has_its_outcome(monkeypatch):
 
     loop = asyncio.new_event_loop()
     try:
-        a1, a2, status, body, foreign = loop.run_until_complete(_scenario(monkeypatch))
+        a1, a2, status, body, foreign, logs = loop.run_until_complete(_scenario(monkeypatch))
     finally:
         loop.close()
     assert status == 200, body
@@ -87,3 +92,12 @@ def test_each_executor_has_its_outcome(monkeypatch):
     # подвёл тот, у кого только ошибки — он первый
     assert body["executors"][0]["id"] == a2
     assert foreign in (403, 404), "чужая операция открылась"
+
+
+    # Из итога исполнителя — к его строкам: срез журнала по аккаунту.
+    by_acc, whole = logs
+    assert by_acc["total"] == 3 and by_acc["acc"] == a2, by_acc
+    assert {r["target"] for r in by_acc["logs"]} == {"u4", "u5", "promote"}
+    assert all(r["acc_name"] == "Борис" for r in by_acc["logs"])
+    assert whole["total"] == 7
+    assert [r["acc_name"] for r in whole["logs"] if r["target"] == "u6"] == [None]

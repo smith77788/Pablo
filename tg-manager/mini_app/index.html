@@ -16721,7 +16721,8 @@ function _opDetExecutorsHtml(o) {
       // Итог по аккаунту из журнала целей: кто сколько сделал и почему нет.
       const oc = e.outcome;
       const ocLine = oc ? `<div class="row-val">сделано ${num(oc.ok)}${oc.err ? ` · <span style="color:var(--red)">ошибок ${num(oc.err)}</span>` : ''}</div>`
-        + (oc.err && oc.last_err ? `<div class="row-val" style="color:var(--hint);white-space:normal">Последняя причина: ${esc(oc.last_err)}</div>` : '') : '';
+        + (oc.err && oc.last_err ? `<div class="row-val" style="color:var(--hint);white-space:normal">Последняя причина: ${esc(oc.last_err)}</div>` : '')
+        + `<div class="row-val"><span role="button" tabindex="0" style="color:var(--blue);cursor:pointer" data-acc-name="${esc(String(e.name||''))}" onclick="event.preventDefault();event.stopPropagation();filterOpLogAcc(${Number(e.id)}, this.dataset.accName)">Показать его строки в логе</span></div>` : '';
       const role = e.chosen ? 'Выбран для операции' : (oc ? 'Работал на операцию' : 'Задет операцией');
       const box = (canStop && !e.stopped)
         ? `<input type="checkbox" class="opdet-ex" value="${Number(e.id)}" aria-label="Выбрать ${esc(e.name)}" onclick="event.stopPropagation()" style="width:20px;height:20px;margin-right:10px">`
@@ -16798,7 +16799,7 @@ async function openOpDetail(opId) {
     // показывал бы снова все.
     const _sameOp = (OPLOG_ID === opId);
     OPLOG_ID = opId;
-    if (!_sameOp) { OPLOG_FILTER = ''; OPLOG_Q = ''; }
+    if (!_sameOp) { OPLOG_FILTER = ''; OPLOG_Q = ''; OPLOG_ACC = 0; OPLOG_ACC_NAME = ''; }
     OPLOG_ROWS = [];
     let logs = {logs:[]}, logLoadError = '';
     try {
@@ -16984,11 +16985,13 @@ function _opSpeed(done, sec) {
 
 const OPLOG_PAGE = 200;
 let OPLOG_ID = null, OPLOG_ROWS = [], OPLOG_TOTAL = 0, OPLOG_COUNTS = {},
-    OPLOG_FILTER = '', OPLOG_LOADING = false, OPLOG_Q = '', OPLOG_T = null;
+    OPLOG_FILTER = '', OPLOG_LOADING = false, OPLOG_Q = '', OPLOG_T = null,
+    OPLOG_ACC = 0, OPLOG_ACC_NAME = '';
 function _opLogQuery(offset) {
   let u = '/api/miniapp/operation/' + OPLOG_ID + '/log?limit=' + OPLOG_PAGE + '&offset=' + offset;
   if (OPLOG_FILTER) u += '&status=' + encodeURIComponent(OPLOG_FILTER);
   if (OPLOG_Q) u += '&q=' + encodeURIComponent(OPLOG_Q);
+  if (OPLOG_ACC) u += '&acc=' + OPLOG_ACC;
   return u;
 }
 // У операции на две тысячи целей вопрос «а @ivan-то позвали?» решался только
@@ -17038,8 +17041,9 @@ function renderOpLog() {
   const _olWhy = (OPLOG_FILTER && OPLOG_Q) ? ' по срезу и поиску'
                : OPLOG_FILTER ? ' по срезу'
                : OPLOG_Q ? ' по поиску' : '';
-  if (sec) sec.textContent = (OPLOG_FILTER || OPLOG_Q)
-    ? `📋 Лог · ${_opLogNum(OPLOG_ROWS.length)} из ${_opLogNum(_opLogShownTotal())}${_olWhy}`
+  const _olAcc = OPLOG_ACC ? ` · аккаунт ${OPLOG_ACC_NAME || '#' + OPLOG_ACC}` : '';
+  if (sec) sec.textContent = (OPLOG_FILTER || OPLOG_Q || OPLOG_ACC)
+    ? `📋 Лог${_olAcc} · ${_opLogNum(OPLOG_ROWS.length)} из ${_opLogNum(_opLogShownTotal())}${_olWhy}`
     : `📋 Лог · показано ${_opLogNum(OPLOG_ROWS.length)} из ${_opLogNum(OPLOG_TOTAL)}`;
   renderOpLogChips();
   const el = document.getElementById('oplogList');
@@ -17047,7 +17051,7 @@ function renderOpLog() {
     el.innerHTML = OPLOG_ROWS.length
       ? OPLOG_ROWS.map((l,i)=>`<div class="row" style="cursor:pointer" role="button" tabindex="0" onclick="openOpLogRow(${i})"><div class="row-body">
           <div class="row-name">${esc(l.target||'')}</div>
-          <div class="row-val" style="white-space:normal">${esc((l.message||'').replace(/\n/g,'; ')).substring(0,160)}${(l.message||'').length>160?'…':''} <span class="badge ${_opLogBadge(l.status)}">${esc(_opLogStRu(l.status))}</span></div>
+          <div class="row-val" style="white-space:normal">${esc((l.message||'').replace(/\n/g,'; ')).substring(0,160)}${(l.message||'').length>160?'…':''} <span class="badge ${_opLogBadge(l.status)}">${esc(_opLogStRu(l.status))}</span></div>${(l.acc_name && !OPLOG_ACC) ? `<div class="row-val" style="color:var(--hint)">Аккаунт: ${esc(l.acc_name)}</div>` : ''}
         </div><div class="row-right"><span class="chev">›</span></div></div>`).join('')
       : `<div style="padding:14px;font-size:13px;color:var(--hint);text-align:center">${OPLOG_Q ? 'По этому поиску записей нет.' : 'По этому срезу записей нет.'}</div>`;
   }
@@ -17070,6 +17074,7 @@ function openOpLogRow(i) {
     + '<div style="margin-bottom:10px;font-size:12px;color:var(--hint)">'
     + '<span class="badge ' + _opLogBadge(l.status) + '">' + esc(_opLogStRu(l.status)) + '</span>'
     + (l.step_num != null ? ' · шаг ' + esc(String(l.step_num)) : '')
+    + (l.acc_name ? ' · аккаунт ' + esc(l.acc_name) : '')
     + (when ? ' · ' + esc(when) : '') + '</div>'
     + '<div style="white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.5;max-height:55vh;overflow-y:auto">'
     + (msg ? esc(msg.split('; ').join('\n')) : '<span style="color:var(--hint)">Подробностей нет: по этой цели записан только итог.</span>')
@@ -17091,9 +17096,12 @@ function renderOpLogChips() {
   bad.forEach(k => defs.push([k, (k === 'started' ? '🔵 ' : (k === 'skipped' || k === 'skip') ? '⚪ ' : '🔴 ') + _opLogStRu(k), c[k] || 0]));
   // Срез, за которым никого нет, не показываем: обещание без содержания.
   const vis = defs.filter(([k,,n]) => k === '' || n > 0);
-  if (vis.length <= 1) { box.style.display='none'; box.innerHTML=''; return; }
+  const accChip = OPLOG_ACC
+    ? `<span class="lf-chip on" role="button" tabindex="0" aria-label="Показать все аккаунты" onclick="filterOpLogAcc(0)">Аккаунт ${esc(OPLOG_ACC_NAME || '#' + OPLOG_ACC)} ✕</span>`
+    : '';
+  if (vis.length <= 1 && !accChip) { box.style.display='none'; box.innerHTML=''; return; }
   box.style.display = 'flex';
-  box.innerHTML = vis.map(([k,lbl,n]) =>
+  box.innerHTML = accChip + vis.map(([k,lbl,n]) =>
     `<span class="lf-chip${OPLOG_FILTER===k?' on':''}" role="button" tabindex="0" aria-pressed="${OPLOG_FILTER===k}" onclick="filterOpLog('${k}')">${esc(lbl)} ${_opLogNum(n)}</span>`).join('');
 }
 function renderOpLogMore() {
@@ -17102,6 +17110,15 @@ function renderOpLogMore() {
   const t = _opLogShownTotal();
   if (OPLOG_ROWS.length >= t || !t) { box.innerHTML=''; return; }
   box.innerHTML = `<button class="btn btn-s" style="width:100%;font-size:13px;padding:10px" onclick="loadMoreOpLog()">Загрузить ещё · показано ${_opLogNum(OPLOG_ROWS.length)} из ${_opLogNum(t)}</button>`;
+}
+// Строки одного аккаунта: из итога исполнителя («ошибок 40») к самим целям
+// и причинам. 0 снимает срез.
+function filterOpLogAcc(id, name) {
+  OPLOG_ACC = Number(id) || 0;
+  OPLOG_ACC_NAME = OPLOG_ACC ? String(name || '') : '';
+  const sec = document.getElementById('oplogSec');
+  if (sec && OPLOG_ACC) { try { sec.scrollIntoView({behavior:'smooth', block:'start'}); } catch(_) {} }
+  return filterOpLog(OPLOG_FILTER);
 }
 async function filterOpLog(status) {
   if (OPLOG_LOADING) return;
