@@ -11136,6 +11136,10 @@ const _ICON_PATHS = {
   briefcase:'<rect width="20" height="14" x="2" y="7" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/>',
   banknote:'<rect width="20" height="12" x="2" y="6" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01M18 12h.01"/>',
   clock:'<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  save:'<path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/>',
+  pause:'<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>',
+  tag:'<path d="M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4z"/><circle cx="7.5" cy="7.5" r="1.3"/>',
+  xcircle:'<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
   warn:'<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
   inbox:'<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
   plus:'<path d="M5 12h14"/><path d="M12 5v14"/>',
@@ -11156,6 +11160,10 @@ const _EMOJI2ICON = {
   '⚠️':'warn','⚠':'warn','📭':'inbox','📬':'inbox','📪':'inbox','📫':'inbox','➕':'plus','✚':'plus',
   '💼':'briefcase','💰':'banknote','💵':'banknote','⏰':'clock','⏱':'clock',
   '🔎':'search','🗂':'folder','🗂️':'folder','🧭':'map',
+  '🗑':'trash','🗑️':'trash','✏️':'edit','✏':'edit','✓':'check','☑️':'check','☑':'check',
+  '🔁':'refresh','🔄':'refresh','⏳':'clock','⌛':'clock','🔒':'key','🔐':'key','🔓':'key',
+  '❗':'warn','❕':'warn','🏢':'building','💾':'save','⏸':'pause','⏸️':'pause','🏷':'tag','🏷️':'tag',
+  '❌':'xcircle','✖️':'xcircle','✖':'xcircle','❎':'xcircle',
 };
 // Цвет иконки по её типу — приглушённые оттенки, единая система (не «кричит»).
 const _ICON_HUE = {
@@ -11170,7 +11178,8 @@ const _ICON_HUE = {
   heart:'ico-rose', check:'ico-emerald', zap:'ico-amber', atom:'ico-cyan', link:'ico-indigo',
   drop:'ico-cyan', target:'ico-rose', dice:'ico-violet', mask:'ico-violet', trophy:'ico-amber',
   calendar:'ico-violet', flame:'ico-rose', community:'ico-pink',
-  briefcase:'ico-amber', banknote:'ico-emerald', clock:'ico-blue'
+  briefcase:'ico-amber', banknote:'ico-emerald', clock:'ico-blue',
+  save:'ico-blue', pause:'ico-amber', tag:'ico-violet', xcircle:'ico-rose'
 };
 const _HUE_LIST = ['ico-teal','ico-blue','ico-violet','ico-amber','ico-rose','ico-emerald','ico-cyan','ico-indigo','ico-pink'];
 const _hasHue = c => /\bico-(teal|blue|violet|amber|rose|emerald|cyan|indigo|pink)\b/.test(c);
@@ -11242,6 +11251,7 @@ const _ICON_RU = {
   edit:'Изменить', gear:'Настройки', plus:'Добавить', check:'Готово',
   send:'Отправить', shuffle:'Перемешать', key:'Ключ', book:'Справочник',
   chart:'Статистика', link:'Ссылка', shield:'Защита', star:'В избранное',
+  save:'Сохранить', pause:'Пауза', tag:'Метка', clock:'Время', warn:'Внимание', building:'Организация', xcircle:'Не удалось',
 };
 // Кнопка: ведущий эмодзи-значок → линейный SVG того же цвета, что текст кнопки
 // (currentColor). Подпись остаётся. Неизвестный эмодзи оставляем как есть.
