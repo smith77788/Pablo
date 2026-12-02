@@ -20,7 +20,7 @@ async function openInstagramSync(accountId) {
   const paragraph=text=>'<p class="ig-muted">'+UI.esc(text)+'</p>';
   const button=(label,key)=>'<button type="button" class="ui-btn" data-sync-action="'+key+'">'+UI.esc(label)+'</button>';
   const account=igGetState().accounts.find(item=>Number(item.id)===id);
-  const intro=()=>UI.block(account?'@'+account.username:'Аккаунт Instagram',paragraph('Импорт доступной прежней переписки через официальный доступ Meta. Сообщения не отправляются. За проход — до 5 бесед, до 20 сообщений в каждой; доступность истории ограничена Meta.'));
+  const intro=()=>UI.block(account?igAt(account.username):'Аккаунт Instagram',paragraph('Импорт доступной прежней переписки через официальный доступ Meta. Сообщения не отправляются. За проход — до 5 бесед, до 20 сообщений в каждой; доступность истории ограничена Meta.'));
   const wire=()=>{
     body.querySelectorAll('[data-sync-action]').forEach(node=>{
       node.onclick=()=>{

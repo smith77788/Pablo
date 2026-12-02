@@ -420,7 +420,7 @@ function vaDraftEdit(id, ctx) {
   const rows = Math.min(18, Math.max(5, was.split('\n').length + Math.ceil(was.length / 40)));
   box.innerHTML = '<textarea id="vaEd' + ctx + '-' + id + '" rows="' + rows + '" maxlength="4096" oninput="vaEdCount(' + id + ',\'' + ctx + '\')" style="width:100%;background:var(--bg3);' +
     'border:1px solid var(--border-input);border-radius:var(--radius);padding:10px 12px;font-size:14px;line-height:1.45;' +
-    'color:var(--text);font-family:inherit;resize:vertical;outline:none">' + esc(was) + '</textarea>' +
+    'color:var(--text);font-family:inherit;resize:vertical">' + esc(was) + '</textarea>' +
     '<div class="field-note" id="vaEdN' + ctx + '-' + id + '"></div>';
   acts.innerHTML = '<button class="btn btn-p" style="width:100%" onclick="_vaDraftCtx=\'' + ctx + '\';vaDraftAct(' + id + ',\'publish\')">✅ Опубликовать правку</button>' +
     '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="vaDraftEditCancel(' + id + ',\'' + ctx + '\')">Отмена</button>';
