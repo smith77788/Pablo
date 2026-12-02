@@ -11140,6 +11140,7 @@ const _ICON_PATHS = {
   pause:'<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>',
   tag:'<path d="M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4z"/><circle cx="7.5" cy="7.5" r="1.3"/>',
   xcircle:'<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
+  gem:'<path d="M6 3h12l4 6-10 13L2 9Z"/><path d="M11 3 8 9l4 13 4-13-3-6"/><path d="M2 9h20"/>',
   warn:'<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
   inbox:'<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
   plus:'<path d="M5 12h14"/><path d="M12 5v14"/>',
@@ -11164,6 +11165,7 @@ const _EMOJI2ICON = {
   '🔁':'refresh','🔄':'refresh','⏳':'clock','⌛':'clock','🔒':'key','🔐':'key','🔓':'key',
   '❗':'warn','❕':'warn','🏢':'building','💾':'save','⏸':'pause','⏸️':'pause','🏷':'tag','🏷️':'tag',
   '❌':'xcircle','✖️':'xcircle','✖':'xcircle','❎':'xcircle',
+  '💎':'gem','💠':'gem','🧰':'gear','🧳':'briefcase',
 };
 // Цвет иконки по её типу — приглушённые оттенки, единая система (не «кричит»).
 const _ICON_HUE = {
@@ -11179,7 +11181,7 @@ const _ICON_HUE = {
   drop:'ico-cyan', target:'ico-rose', dice:'ico-violet', mask:'ico-violet', trophy:'ico-amber',
   calendar:'ico-violet', flame:'ico-rose', community:'ico-pink',
   briefcase:'ico-amber', banknote:'ico-emerald', clock:'ico-blue',
-  save:'ico-blue', pause:'ico-amber', tag:'ico-violet', xcircle:'ico-rose'
+  save:'ico-blue', pause:'ico-amber', tag:'ico-violet', xcircle:'ico-rose', gem:'ico-cyan'
 };
 const _HUE_LIST = ['ico-teal','ico-blue','ico-violet','ico-amber','ico-rose','ico-emerald','ico-cyan','ico-indigo','ico-pink'];
 const _hasHue = c => /\bico-(teal|blue|violet|amber|rose|emerald|cyan|indigo|pink)\b/.test(c);
@@ -11329,6 +11331,8 @@ function modernizeChrome(root){
   _eachInc(r, '.chip', _btnLeadEmojiToSvg);
   _eachInc(r, '.lf-chip', _btnLeadEmojiToSvg);
   _eachInc(r, '.asb-item', _btnLeadEmojiToSvg);
+  _eachInc(r, '.seg-opt', _btnLeadEmojiToSvg);
+  _eachInc(r, '.kpi-lbl', _btnLeadEmojiToSvg);
   _eachInc(r, '.ni-ico', _iconBoxToSvg);
   _eachInc(r, '.card-ico', _iconBoxToSvg);
   // Заголовки карточек/блоков без своего класса — обычные жирные div со
