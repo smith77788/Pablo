@@ -91,3 +91,17 @@ def test_ui_stage_filter_composes_with_health():
     assert "ACC_FILTER" in body and "p.set('filter'" in body, "health-фильтр не идёт в запрос"
     assert "ACC_STAGE_FILTER" in body and "p.set('stage'" in body, "CRM-статус не идёт в запрос"
     assert "renderStageChips" in ui
+
+
+def test_stage_badge_does_not_look_like_a_health_state():
+    """Этап у имени не похож на состояние аккаунта (02.12.2026).
+
+    «✅ Готов» рядом с бейджем «🔧 Нужна починка» читался как противоречие:
+    этап ставит владелец, а состояние считает сервер. Этап пишется словом
+    «Этап:» и без значка — значки остаются только у состояния.
+    """
+    ui = _read("mini_app/index.html")
+    i = ui.index("function stageBadge(")
+    body = ui[i:ui.index("\n}\n", i)]
+    assert "Этап:" in body
+    assert "s.emoji" not in body

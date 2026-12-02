@@ -13919,9 +13919,13 @@ const ACC_STAGES = {
   frozen:  {emoji:'🧊', label:'Заморожен'},
   reserve: {emoji:'📦', label:'Резерв'},
 };
+// Этап — это пометка владельца («куда я его определил»), а не здоровье.
+// Значок «✅ Готов» у имени рядом с бейджем состояния «🔧 Нужна починка»
+// читался как противоречие: аккаунт и готов, и сломан. Поэтому этап пишется
+// словом «Этап:» и без значка — значки в строке остаются только у состояния.
 function stageBadge(stage) {
   const s = ACC_STAGES[stage]; if(!s) return '';
-  return `<span class="badge" style="background:var(--sep);color:var(--hint)">${s.emoji} ${s.label}</span>`;
+  return `<span class="badge" style="background:var(--sep);color:var(--hint)" title="Этап работы — его ставите вы, на состояние аккаунта он не влияет">Этап: ${s.label.toLowerCase()}</span>`;
 }
 // ── Кластер / метка аккаунта ────────────────────
 let AM_ACC_ID = null;
