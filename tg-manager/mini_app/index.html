@@ -11220,6 +11220,15 @@ function _eachInc(r, sel, fn){
 function _emojiName(e){
   return _EMOJI2ICON[e] || _EMOJI2ICON[e.replace(/️/g, '')] || _EMOJI2ICON[e + '️'] || '';
 }
+// Русская подпись значка — для озвучки кнопки, у которой после замены эмодзи на
+// SVG не осталось текста (значки шапки: поиск/уведомления/обновить и пр.). Без
+// неё иконочная кнопка для скринридера становилась безымянной.
+const _ICON_RU = {
+  search:'Поиск', bell:'Уведомления', refresh:'Обновить', trash:'Удалить',
+  edit:'Изменить', gear:'Настройки', plus:'Добавить', check:'Готово',
+  send:'Отправить', shuffle:'Перемешать', key:'Ключ', book:'Справочник',
+  chart:'Статистика', link:'Ссылка', shield:'Защита', star:'В избранное',
+};
 // Кнопка: ведущий эмодзи-значок → линейный SVG того же цвета, что текст кнопки
 // (currentColor). Подпись остаётся. Неизвестный эмодзи оставляем как есть.
 function _btnLeadEmojiToSvg(el){
@@ -11237,8 +11246,13 @@ function _btnLeadEmojiToSvg(el){
           node.nodeValue = head.slice(lead.length).replace(/^\s+/, '');
           const span = document.createElement('span');
           span.className = 'ig-btn-ico';
+          span.setAttribute('aria-hidden', 'true');
           span.innerHTML = _SVG(_ICON_PATHS[name]);
           el.insertBefore(span, node);
+          // Кнопка стала значком без текста — дать ей имя для озвучки.
+          if (!(el.textContent||'').trim() && !el.getAttribute('aria-label') && _ICON_RU[name]){
+            el.setAttribute('aria-label', _ICON_RU[name]);
+          }
         }
         el.dataset.igico = '1';
         return;
