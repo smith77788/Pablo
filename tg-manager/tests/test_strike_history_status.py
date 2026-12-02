@@ -55,7 +55,11 @@ def test_ui_renders_target_status_badges():
     from pathlib import Path
     html = (Path(__file__).resolve().parent.parent / "mini_app" / "index.html").read_text(encoding="utf-8")
     assert "verified_status" in html, "UI должен читать трёхзначный статус"
-    assert "ещё активна" in html and "не проверено" in html, (
+    assert "цель не заблокирована" in html and "не проверено" in html, (
         "UI должен честно показывать активную/непроверенную цель, не только «снята»"
     )
     assert "под эскалацией" in html, "UI должен показывать заходы под эскалацией"
+    # Состояние цели не выдаётся за состояние операции: «ещё активна» на
+    # завершённой операции владелец читал как «операция идёт».
+    assert "⚠️ ещё активна" not in html
+    assert "Операция завершена</span> ' + _strikeDownBadge" in html

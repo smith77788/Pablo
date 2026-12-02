@@ -31525,7 +31525,7 @@ function _strikeRenderChips() {
   const box = document.getElementById('strikeChips');
   if (!box) return;
   const defs = [['', 'Все'], ['active', '⚔️ В работе'], ['down', '🎯 Сняты'],
-                ['up', '⚠️ Ещё активны'], ['unknown', '— Не проверено']];
+                ['up', '⚠️ Цель не заблокирована'], ['unknown', '— Не проверено']];
   box.innerHTML = defs.map(([k, l]) =>
     `<span class="lf-chip${STRIKE_STATE === k && !STRIKE_GROUP ? ' on' : ''}" role="button" tabindex="0" aria-pressed="${STRIKE_STATE === k && !STRIKE_GROUP}" onclick="strikeSetState('${k}')">${l}</span>`).join('')
     + `<span class="lf-chip${STRIKE_GROUP ? ' on' : ''}" role="button" tabindex="0" aria-pressed="${STRIKE_GROUP}" onclick="strikeToggleGroup()">🗂 По целям</span>`;
@@ -31551,7 +31551,7 @@ async function loadMoreStrike() {
 }
 function _strikeDownBadge(vs, blocked) {
   return vs === 'down' ? '<span class="badge b-gr">🎯 цель снята</span>'
-    : vs === 'up' ? '<span class="badge b-rd">⚠️ ещё активна</span>'
+    : vs === 'up' ? '<span class="badge b-or">⚠️ цель не заблокирована</span>'
     : (blocked ? '<span class="badge b-gy">заблокирован</span>' : '<span class="badge b-gy">— не проверено</span>');
 }
 function renderStrikeList() {
@@ -31642,7 +31642,10 @@ function openStrikeDetail(i) {
   bg.style.zIndex = '9999';
   bg.innerHTML = '<div class="modal">'
     + '<div class="modal-title" style="word-break:break-word">🎯 ' + esc(op.target || 'Цель') + '</div>'
-    + '<div style="margin-bottom:10px">' + _strikeDownBadge(m.verified_status, m.blocked)
+    // Две разные вещи: операция (она завершена) и цель в Telegram (снята или
+    // нет). Значок «ещё активна» читался как «операция идёт», хотя все
+    // аккаунты отработали, а в списке операций её нет.
+    + '<div style="margin-bottom:10px"><span class="badge b-gy">Операция завершена</span> ' + _strikeDownBadge(m.verified_status, m.blocked)
     + (op.created_at ? ' <span style="font-size:12px;color:var(--hint)">' + esc(new Date(op.created_at).toLocaleString('ru-RU')) + '</span>' : '') + '</div>'
     + '<div style="font-size:14px;max-height:55vh;overflow-y:auto">'
     + (op.reason ? row('Причина', esc(op.reason)) : '')
