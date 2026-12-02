@@ -751,6 +751,8 @@ function _accSafetyEnsure() {
   const label = document.createElement('label');
   label.className = 'chk-row';
   label.style.cssText = 'display:flex;align-items:flex-start;gap:10px;margin:0 0 8px;font-size:13px;cursor:pointer';
+  label.innerHTML = '<input type="checkbox" id="fsCareful" onchange="fsSetCareful(this)" style="margin-top:2px">'
+    + '<span><b>🛡 Бережный режим флота</b><br><span style="color:var(--hint)">'
     + 'Паузы между действиями всех операций длиннее. Операции идут медленнее, '
     + 'аккаунты реже ловят ограничения. Автоматика при высоком риске тормозит сильнее и так.</span></span>';
   search.parentNode.insertBefore(label, search);
