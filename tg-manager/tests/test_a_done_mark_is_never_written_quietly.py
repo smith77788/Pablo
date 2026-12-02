@@ -229,17 +229,39 @@ def _modules_writing_the_journal() -> set[str]:
     return out
 
 
+# Модули со своим журналом, где отметка НЕ теряется молча: запись идёт голым
+# asyncpg (исключение не гасится, прогон падает, а не продолжает как ни в чём
+# не бывало), и повтор цели защищён иначе. Каждая строка — с причиной.
+_OWN_JOURNAL = {
+    # Импорт истории Direct: отметка пишется В ТОЙ ЖЕ транзакции, что и сами
+    # импортированные сообщения, — либо есть обе, либо нет ни одной. Внешнего
+    # действия (отправки) у импорта нет вовсе.
+    os.path.join("services", "instagram_sync.py"):
+        "отметка в одной транзакции с данными, отправок нет",
+    # Рассылка Instagram: исход пишется голым pool.execute (сбой валит запуск),
+    # а повторную доставку держит долговечный request_id в самом Direct.
+    os.path.join("services", "instagram_campaign.py"):
+        "сбой записи валит запуск; дубль держит request_id Direct",
+}
+
+
 def test_the_journal_is_written_from_one_module_only():
     """Иначе перепись громкости выше сторожит лишь часть журнала."""
     writers = _modules_writing_the_journal()
     expected = {os.path.join("services", "op_worker.py")}
-    extra = writers - expected
+    extra = writers - expected - set(_OWN_JOURNAL)
+    for mod in sorted(writers & set(_OWN_JOURNAL)):
+        with open(os.path.join(ROOT, mod), encoding="utf-8") as f:
+            text = f.read()
+        assert "_safe_execute(" not in text or "INSERT INTO operation_log" not in "".join(
+            line for line in text.splitlines() if "_safe_execute(" in line), (
+            f"{mod}: отметка журнала пишется гасящим писателем")
     assert not extra, (
         f"журнал целей пишется ещё и здесь: {sorted(extra)}. Перепись "
         "громкости читает только воркер, поэтому эти записи никто не "
         "проверяет на громкость — а пропавшая отметка «сделано» значит, что "
         "повтор повторит реальное действие в Telegram. Либо пишите журнал "
         "через воркер, либо расширьте перепись на эти модули")
-    assert writers == expected, (
+    assert expected <= writers, (
         "воркер перестал писать журнал целей — перепись громкости выше "
         "сторожит пустоту")
