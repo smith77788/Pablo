@@ -74,8 +74,7 @@
 .ui-ok{display:flex;gap:var(--ui-s2);align-items:center;font-size:var(--ui-fs-sm);color:var(--ui-muted);padding:var(--ui-s3);background:var(--ui-surface);border:1px solid var(--ui-line);border-radius:var(--ui-r)}
 
 /* Скелет загрузки */
-.ui-skel{background:var(--ui-surface);border-radius:var(--ui-r);min-height:76px;animation:uiPulse 1.2s ease-in-out infinite}
-@keyframes uiPulse{0%,100%{opacity:.55}50%{opacity:1}}
+.ui-skel{min-height:76px;border-radius:var(--ui-r);background:linear-gradient(90deg,rgba(var(--fg-rgb),.04) 25%,rgba(var(--fg-rgb),.01) 50%,rgba(var(--fg-rgb),.04) 75%);background-size:200% 100%;animation:sk 1.6s ease-in-out infinite}
 @media (prefers-reduced-motion:reduce){.ui-skel{animation:none}}
 
 /* ── «Флот сейчас» (screens/fleet_live.js) ───────────────────────────────────
