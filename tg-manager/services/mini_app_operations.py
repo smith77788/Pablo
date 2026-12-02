@@ -683,6 +683,16 @@ def setup_routes(app: web.Application, pool) -> None:
         # показывал другой.
         _qc = " AND (target ILIKE $2 OR message ILIKE $2)" if needle else ""
         _qa: list = [f"%{needle}%"] if needle else []
+        # Срез по аккаунту: из итога исполнителя («сделано 3 · ошибок 40»)
+        # владелец переходит к строкам именно этого аккаунта. Аккаунт пишется
+        # в журнал с schema_v396; старые строки без него в срез не попадают.
+        try:
+            acc_f = int(request.query.get("acc") or 0)
+        except (TypeError, ValueError):
+            acc_f = 0
+        if acc_f > 0:
+            _qa.append(acc_f)
+            _qc += f" AND acc_id=${len(_qa) + 1}"
         counts: dict = {}
         total = 0
         try:
@@ -701,14 +711,14 @@ def setup_routes(app: web.Application, pool) -> None:
         _n = len(_qa)
         if status:
             rows = await _safe_fetch(pool,
-                "SELECT step_num, target, status, message, created_at "
+                "SELECT step_num, target, status, message, created_at, acc_id "
                 f"FROM operation_log WHERE op_id=$1{_qc} AND lower(status)=${_n + 2} "
                 f"ORDER BY step_num, id LIMIT ${_n + 3} OFFSET ${_n + 4}",
                 op_id, *_qa, status, limit, offset)
             shown_total = counts.get(status, len(rows) + offset)
         else:
             rows = await _safe_fetch(pool,
-                "SELECT step_num, target, status, message, created_at "
+                "SELECT step_num, target, status, message, created_at, acc_id "
                 f"FROM operation_log WHERE op_id=$1{_qc} "
                 f"ORDER BY step_num, id LIMIT ${_n + 2} OFFSET ${_n + 3}",
                 op_id, *_qa, limit, offset)
@@ -724,6 +734,8 @@ def setup_routes(app: web.Application, pool) -> None:
                     _num_t.add(int(_t))
                 except ValueError:
                     pass
+            if _r.get("acc_id") is not None:
+                _num_t.add(int(_r["acc_id"]))
         _tmap: dict[int, str] = {}
         if _num_t:
             try:
@@ -743,6 +755,8 @@ def setup_routes(app: web.Application, pool) -> None:
             _t = str(_row.get("target") or "").strip()
             if _t.isdigit() and int(_t) in _tmap:
                 _row["target"] = _tmap[int(_t)]
+            _a = _row.get("acc_id")
+            _row["acc_name"] = (_tmap.get(int(_a)) or f"#{_a}") if _a is not None else None
             _logs.append(_row)
         return _json_resp({
             "logs": _logs,
@@ -750,6 +764,7 @@ def setup_routes(app: web.Application, pool) -> None:
             "counts": counts,
             "status": status,
             "q": needle or None,
+            "acc": acc_f or None,
             "page": {"offset": offset, "limit": limit,
                      "has_more": offset + len(rows) < shown_total},
         })

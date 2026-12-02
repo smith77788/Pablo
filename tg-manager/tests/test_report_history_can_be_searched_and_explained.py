@@ -45,7 +45,7 @@ def test_why_explains_a_strike_that_sent_nothing():
 def test_why_is_honest_about_a_target_still_alive():
     why = strike_why(strike_metrics({"peer_reported": 1, "msgs_reported": 9,
                                      "verified_down": False}))
-    assert "ещё активна" in why
+    assert "не заблокирована" in why and "Операция завершена" in why
     assert "10" in why
 
 

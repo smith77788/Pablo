@@ -99,7 +99,7 @@ async function loadAccounts() {
   loadAccOwnerSessions();
   fleetToolsInit('accounts');
   loadAccTags();
-  loadFleetPulse();
+  fsLoadCareful();
   // Экран открывается последними данными, а не спиннером: ответ по сотне
   // аккаунтов со статистикой идёт секунды, и всё это время список был пуст.
   // Кэш называет себя полоской «показаны последние данные» (ux_kit.uxStale).
@@ -243,6 +243,13 @@ function accVerdictLabel(v) {
   return label;
 }
 
+// У готового аккаунта тоже может быть оговорка (например, запрет инвайта).
+// Обычное «готов к действиям» уже выражено значком — второй раз не печатаем.
+function accVerdictReason(verdict) {
+  return verdict && verdict.reason && (verdict.level !== 'ok' || verdict.reason !== 'готов к действиям')
+    ? verdict.reason : '';
+}
+
 function accStatusOf(a) {
   if (a.verdict && ACC_VERDICT_STYLE[a.verdict.level]) {
     const st = ACC_VERDICT_STYLE[a.verdict.level];
@@ -296,7 +303,7 @@ function accRowHtml(a) {
     const {status, cls, ava_cls} = accStatusOf(a);
     // С серверной меткой причина одна — её и печатаем; старые заметки ниже
     // остаются только запасным путём без метки.
-    const verdictNote = (a.verdict && a.verdict.level !== 'ok' && a.verdict.reason)
+    const verdictNote = accVerdictReason(a.verdict)
       ? `<div class="acc-phone" style="color:var(--${a.verdict.level==='pause'?'orange':(a.verdict.level==='off'?'hint':'red')})">${esc(a.verdict.reason)}</div>`
       : '';
     const proxyNote = a.verdict ? '' : (a.has_proxy && a.proxy_alive === false)
@@ -734,45 +741,27 @@ function renderAccSurvival(d) {
   return lines.join('');
 }
 
-// ── Пульс парка ───────────────────────────────────────────────────────────
-// Отвечает на вопрос «из 52 аккаунтов работают 20, а почему непонятно».
-// Причины берём у сервера (fleet_pulse.account_states): он судит по тем же
-// полям, что дверь выбора аккаунтов, поэтому экран не скажет «готов» про
-// того, кого инвайт и рассылка не возьмут.
-let FP_ROWS = [], FP_TOTAL = 0, FP_SUM = null, FP_LIMITED = 0;
-
-// Каркас раздела строится из JS, а не лежит в разметке: страница целиком
-// грузится при ПЕРВОМ открытии мини-аппа (сторож
-// tests/test_miniapp_lazy.test_first_open_budget), и замер показал, что эти
-// три узла стоят 91 байт gzip в первых килобайтах. Раздел нужен только тем,
-// кто открыл «Аккаунты».
-function _fpEnsure() {
-  let box = document.getElementById('fpList');
-  if (box) return box;
-  const after = document.getElementById('accSurvival');
-  if (!after || !after.parentNode) return null;
-  const wrap = document.createElement('div');
-  wrap.innerHTML = '<div class="sec-row" style="margin:10px 0 8px">'
-    + '<div class="sec" style="margin:0">💓 Пульс парка</div>'
-    + '<span class="sec-btn" onclick="loadFleetPulse()">Обновить</span></div>'
-    + '<label class="chk-row" style="display:flex;align-items:flex-start;gap:10px;margin:0 0 8px;font-size:13px;cursor:pointer">'
-    + '<input type="checkbox" id="fsCareful" onchange="fsSetCareful(this)" style="margin-top:2px">'
+// Настройка темпа остаётся в инструментах единственного списка аккаунтов.
+// Состояния и причины приходят в accounts.verdict из того же пульса на сервере.
+function _accSafetyEnsure() {
+  const existing = document.getElementById('fsCareful');
+  if (existing) return existing;
+  const search = document.getElementById('accSearch');
+  if (!search || !search.parentNode) return null;
+  const label = document.createElement('label');
+  label.className = 'chk-row';
+  label.style.cssText = 'display:flex;align-items:flex-start;gap:10px;margin:0 0 8px;font-size:13px;cursor:pointer';
+  label.innerHTML = '<input type="checkbox" id="fsCareful" onchange="fsSetCareful(this)" style="margin-top:2px">'
     + '<span><b>🛡 Бережный режим флота</b><br><span style="color:var(--hint)">'
     + 'Паузы между действиями всех операций в 1,6 раза длиннее. Операции идут медленнее, '
-    + 'аккаунты реже ловят ограничения. Автоматика при высоком риске тормозит сильнее и так.</span></span></label>'
-    + '<div id="fpStats"></div>'
-    + '<div id="fpList" class="sb-pass"><div class="muted" style="font-size:13px">'
-    + 'Считаем, кого возьмут операции…</div></div>';
-  // Опорный узел фиксируем: after.nextSibling меняется при каждой вставке
-  // и переворачивает заголовок, сводку и список.
-  const next = after.nextSibling;
-  while (wrap.firstChild) after.parentNode.insertBefore(wrap.firstChild, next);
-  return document.getElementById('fpList');
+    + 'аккаунты реже ловят ограничения. Автоматика при высоком риске тормозит сильнее и так.</span></span>';
+  search.parentNode.insertBefore(label, search);
+  return document.getElementById('fsCareful');
 }
 
 // Бережный режим — настройка владельца поверх автоматики губернатора темпа.
 async function fsLoadCareful() {
-  const cb = document.getElementById('fsCareful');
+  const cb = _accSafetyEnsure();
   if (!cb) return;
   try {
     const d = await api('/api/miniapp/fleet/safety');
@@ -791,71 +780,4 @@ async function fsSetCareful(cb) {
     cb.checked = !want;
     toast('⚠️ ' + errRu(e, 'Не удалось сохранить режим'));
   } finally { cb.disabled = false; }
-}
-
-async function loadFleetPulse(more) {
-  const box = _fpEnsure();
-  if (!box) return;
-  if (!more) fsLoadCareful();
-  if (!more) { FP_ROWS = []; FP_TOTAL = 0; FP_SUM = null; FP_LIMITED = 0; }
-  try {
-    // Только аккаунты, которым есть что объяснить: полный список парка — ниже,
-    // в основном списке экрана, и второй его копией пульс быть не должен.
-    const d = await api('/api/miniapp/fleet/pulse?problems=1&limit=50&offset=' + FP_ROWS.length);
-    FP_ROWS = FP_ROWS.concat(listOf(d, 'items'));
-    FP_TOTAL = totalOf(d, FP_ROWS);
-    FP_SUM = d.summary || null;
-    FP_LIMITED = d.limited || 0;
-    _fpRender();
-  } catch (e) {
-    if (!more) box.innerHTML = errHtml(e, 'loadFleetPulse()');
-  }
-}
-
-function _fpColor(st) {
-  if (st === 'ready') return 'var(--green)';
-  if (st === 'dead' || st === 'blocked') return 'var(--red)';
-  return 'var(--orange)';
-}
-
-function _fpRender() {
-  const s = FP_SUM || {};
-  // push(sid) открывает экран и прячет навигацию. Здесь обновляем только
-  // содержимое: ответ может прийти уже после ухода в другую вкладку/карточку.
-  // Одна строка, а не четыре плитки: плитки-счётчики состояний уже стоят
-  // сверху экрана (Все / Активных / Кулдаун / Спамблок…), и вторая сетка
-  // счётчиков под ними читалась как второй такой же экран (жалоба владельца
-  // 01.12.2026, снимок). Пульс добавляет к ним ровно одно — сколько аккаунтов
-  // операции РЕАЛЬНО возьмут, — его и печатаем, остальное только ненулевым.
-  const all = Number(s.total || 0);
-  const parts = ['✅ Операции возьмут <b>' + num(s.ready || 0) + '</b> из ' + num(all)];
-  const pausing = (s.cooling || 0) + (s.quarantine || 0);
-  if (pausing) parts.push('⏳ на паузе ' + num(pausing) + ' (вернутся сами)');
-  if (s.blocked) parts.push('🔧 нужна починка ' + num(s.blocked));
-  if (s.dead) parts.push('⛔️ выбыли ' + num(s.dead));
-  if (FP_LIMITED) parts.push('⚠️ ' + num(FP_LIMITED) + ' не возьмёт инвайт');
-  txt('fpStats', all && FP_ROWS.length
-    ? '<div style="font-size:13px;line-height:1.5;margin:0 0 8px">' + parts.join(' · ') + '</div>'
-    : '');
-  if (!FP_ROWS.length) {
-    txt('fpList', all
-      ? '<div class="muted" style="font-size:13px;padding:2px 0 8px">✅ Все ' + num(all) + ' '
-        + plural(all, 'аккаунт', 'аккаунта', 'аккаунтов')
-        + ' возьмут операции — объяснять нечего.</div>'
-      : empty('💓', 'Аккаунтов нет',
-              'Добавьте аккаунт — и здесь будет видно, кого возьмут операции.'));
-    return;
-  }
-  const rows = FP_ROWS.map(a => {
-    const col = _fpColor(a.state);
-    const when = a.ready_in ? ' · через ' + esc(a.ready_in) : '';
-    return '<div class="card" style="padding:10px 12px;margin:0 0 6px">'
-      + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">'
-      + '<div style="font-weight:600">' + esc(a.name || ('Аккаунт ' + a.id)) + '</div>'
-      + '<div style="font-size:12px;color:' + col + '">' + esc(a.state_label || '') + '</div></div>'
-      + '<div style="font-size:12px;color:var(--hint);margin-top:3px">' + esc(a.reason || '') + when + '</div>'
-      + (a.hint ? '<div style="font-size:12px;color:var(--orange);margin-top:3px">⚠️ ' + esc(a.hint) + '</div>' : '')
-      + '</div>';
-  }).join('');
-  txt('fpList', rows + moreBtn(FP_ROWS.length, FP_TOTAL, 'loadFleetPulse(true)'));
 }

@@ -557,3 +557,9 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/vault/settings", vault_settings)
     app.router.add_post("/api/miniapp/vault/chat/{chat_id}/reply", vault_reply)
     app.router.add_get("/api/miniapp/vault/media/{chat_id}/{msg_id}", vault_media)
+
+    async def vault_telegram_compose(request):
+        from services.telegram_ai_compose import handle
+        return await handle(request, pool, vault=True)
+
+    app.router.add_post("/api/miniapp/vault/chat/{chat_id}/telegram-compose", vault_telegram_compose)
