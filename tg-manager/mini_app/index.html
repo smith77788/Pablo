@@ -11146,6 +11146,8 @@ const _ICON_PATHS = {
   inbox:'<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
   plus:'<path d="M5 12h14"/><path d="M12 5v14"/>',
   bell:'<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>',
+  bulb:'<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>',
+  moon:'<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
 };
 const _EMOJI2ICON = {
   '🚀':'rocket','🌿':'leaf','🌱':'leaf','🔍':'search','🔬':'search','🔭':'search',
@@ -11167,6 +11169,7 @@ const _EMOJI2ICON = {
   '❗':'warn','❕':'warn','🏢':'building','💾':'save','⏸':'pause','⏸️':'pause','🏷':'tag','🏷️':'tag',
   '❌':'xcircle','✖️':'xcircle','✖':'xcircle','❎':'xcircle',
   '💎':'gem','💠':'gem','🧰':'gear','🧳':'briefcase',
+  '💡':'bulb','🌙':'moon','🗞':'inbox','🗞️':'inbox',
 };
 // Цвет иконки по её типу — приглушённые оттенки, единая система (не «кричит»).
 const _ICON_HUE = {
@@ -11182,7 +11185,8 @@ const _ICON_HUE = {
   drop:'ico-cyan', target:'ico-rose', dice:'ico-violet', mask:'ico-violet', trophy:'ico-amber',
   calendar:'ico-violet', flame:'ico-rose', community:'ico-pink',
   briefcase:'ico-amber', banknote:'ico-emerald', clock:'ico-blue',
-  save:'ico-blue', pause:'ico-amber', tag:'ico-violet', xcircle:'ico-rose', gem:'ico-cyan'
+  save:'ico-blue', pause:'ico-amber', tag:'ico-violet', xcircle:'ico-rose', gem:'ico-cyan',
+  bulb:'ico-amber', moon:'ico-violet'
 };
 const _HUE_LIST = ['ico-teal','ico-blue','ico-violet','ico-amber','ico-rose','ico-emerald','ico-cyan','ico-indigo','ico-pink'];
 const _hasHue = c => /\bico-(teal|blue|violet|amber|rose|emerald|cyan|indigo|pink)\b/.test(c);
@@ -11334,6 +11338,12 @@ function modernizeChrome(root){
   _eachInc(r, '.asb-item', _btnLeadEmojiToSvg);
   _eachInc(r, '.seg-opt', _btnLeadEmojiToSvg);
   _eachInc(r, '.kpi-lbl', _btnLeadEmojiToSvg);
+  // Строки-переключатели (настройки уведомлений и т.п.): ведущий эмодзи в
+  // <label><span>…</span> и в строке-кнопке с вложенной подсказкой. Берём
+  // только первый текстовый узел, так что смысловой хвост (⚡ «нужно действие»)
+  // и легенда «⚡ — …» в отдельном div остаются как есть.
+  _eachInc(r, 'label>span', _btnLeadEmojiToSvg);
+  _eachInc(r, '[role="button"]>span', _btnLeadEmojiToSvg);
   _eachInc(r, '.ni-ico', _iconBoxToSvg);
   _eachInc(r, '.card-ico', _iconBoxToSvg);
   // Заголовки карточек/блоков без своего класса — обычные жирные div со
