@@ -58,7 +58,7 @@ async def safety_settings(pool: asyncpg.Pool, owner_id: int) -> dict:
     row = None
     try:
         row = await pool.fetchrow(
-            "SELECT careful, careful_strength, daily_dm_cap, radar, warm_paths "
+            "SELECT careful, careful_strength, daily_dm_cap, radar, warm_paths, camouflage "
             "FROM fleet_safety WHERE owner_id=$1", int(owner_id))
     except Exception as e:
         log.debug("fleet_governor: safety_settings failed owner=%s: %s", owner_id, e)
@@ -67,9 +67,11 @@ async def safety_settings(pool: asyncpg.Pool, owner_id: int) -> dict:
     if strength not in CAREFUL_STRENGTH:
         strength = "normal"
     cap = int((row and row["daily_dm_cap"]) or 0)
-    # Радар и тёплые пути — защита, включены по умолчанию: нет строки → включено.
+    # Радар, тёплые пути и маскировка — защита, включены по умолчанию: нет
+    # строки → включено.
     radar = True if row is None else bool(row["radar"])
     warm = True if row is None else bool(row["warm_paths"])
+    camo = True if row is None else bool(row["camouflage"])
     return {
         "careful": careful,
         "careful_strength": strength,
@@ -77,6 +79,7 @@ async def safety_settings(pool: asyncpg.Pool, owner_id: int) -> dict:
         "daily_dm_cap": max(0, min(cap, DAILY_DM_CAP_MAX)),
         "radar": radar,
         "warm_paths": warm,
+        "camouflage": camo,
     }
 
 
@@ -104,6 +107,18 @@ async def warm_paths_enabled(pool: asyncpg.Pool, owner_id: int) -> bool:
     return True if val is None else bool(val)
 
 
+async def camouflage_enabled(pool: asyncpg.Pool, owner_id: int) -> bool:
+    """Включена ли поведенческая маскировка. Нет строки или сбой — включена:
+    защита по умолчанию работает."""
+    try:
+        val = await pool.fetchval(
+            "SELECT camouflage FROM fleet_safety WHERE owner_id=$1", int(owner_id))
+    except Exception as e:
+        log.debug("fleet_governor: camouflage_enabled failed owner=%s: %s", owner_id, e)
+        return True
+    return True if val is None else bool(val)
+
+
 async def owner_daily_dm_cap(pool: asyncpg.Pool, owner_id: int) -> int:
     """Общий суточный потолок ЛС на аккаунт (0 — потолка нет). Используется как
     значение по умолчанию, когда операция своего лимита не задала."""
@@ -121,9 +136,10 @@ async def set_careful_mode(pool: asyncpg.Pool, owner_id: int, careful: bool,
                            strength: str | None = None,
                            daily_dm_cap: int | None = None,
                            radar: bool | None = None,
-                           warm_paths: bool | None = None) -> None:
-    """Сохранить настройки защиты. strength/daily_dm_cap/radar/warm_paths=None —
-    не трогаем их (прежние вызовы с одним флагом работают как раньше)."""
+                           warm_paths: bool | None = None,
+                           camouflage: bool | None = None) -> None:
+    """Сохранить настройки защиты. Любой из strength/daily_dm_cap/radar/
+    warm_paths/camouflage = None — не трогаем его (прежние вызовы работают)."""
     strength = strength if strength in CAREFUL_STRENGTH else None
     cap = None
     if daily_dm_cap is not None:
@@ -133,17 +149,19 @@ async def set_careful_mode(pool: asyncpg.Pool, owner_id: int, careful: bool,
             cap = None
     radar_val = None if radar is None else bool(radar)
     warm_val = None if warm_paths is None else bool(warm_paths)
+    camo_val = None if camouflage is None else bool(camouflage)
     await pool.execute(
         "INSERT INTO fleet_safety(owner_id, careful, careful_strength, daily_dm_cap, "
-        "radar, warm_paths, updated_at) "
-        "VALUES($1,$2,$3,$4,COALESCE($7, TRUE),COALESCE($8, TRUE),now()) "
+        "radar, warm_paths, camouflage, updated_at) "
+        "VALUES($1,$2,$3,$4,COALESCE($7, TRUE),COALESCE($8, TRUE),COALESCE($9, TRUE),now()) "
         "ON CONFLICT (owner_id) DO UPDATE SET careful=EXCLUDED.careful, "
         "careful_strength=COALESCE($5, fleet_safety.careful_strength), "
         "daily_dm_cap=COALESCE($6, fleet_safety.daily_dm_cap), "
         "radar=COALESCE($7, fleet_safety.radar), "
-        "warm_paths=COALESCE($8, fleet_safety.warm_paths), updated_at=now()",
+        "warm_paths=COALESCE($8, fleet_safety.warm_paths), "
+        "camouflage=COALESCE($9, fleet_safety.camouflage), updated_at=now()",
         int(owner_id), bool(careful), strength or "normal", cap or 0,
-        strength, cap, radar_val, warm_val)
+        strength, cap, radar_val, warm_val, camo_val)
     invalidate(owner_id)
 
 

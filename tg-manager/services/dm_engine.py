@@ -1624,6 +1624,22 @@ async def run_campaign(
                          "чатом в начало ротации", campaign_id, len(_warm))
     except Exception:
         log_exc_swallow(log, "dm_engine: warm paths ordering failed")
+    # Поведенческая маскировка (schema_v401): аккаунт, у которого за неделю
+    # только рассылка и ноль органики, — чистый спам-профиль. Двигаем его в
+    # конец ротации, чтобы рассылка шла прежде всего с прикрытых, а засвеченные
+    # успевали набрать прогрев. Хвост, а не отвод: совсем лишать работы нельзя.
+    try:
+        from services import behavioral_camouflage as _bc, fleet_governor as _fg2
+        if await _fg2.camouflage_enabled(pool, owner_id) and len(acc_cycle) > 1:
+            _exp = await _bc.exposed_accounts(
+                pool, owner_id, [_a["id"] for _a in acc_cycle])
+            # Не двигаем в конец ВЕСЬ флот: если засвечены все, двигать некого.
+            if _exp and len(_exp) < len(acc_cycle):
+                acc_cycle = _bc.order_covered_first(acc_cycle, _exp)
+                log.info("dm_engine campaign=%s: маскировка — %d засвеченных "
+                         "аккаунтов в конец ротации", campaign_id, len(_exp))
+    except Exception:
+        log_exc_swallow(log, "dm_engine: behavioral camouflage ordering failed")
     acc_idx = 0
     sent = 0
     failed = 0

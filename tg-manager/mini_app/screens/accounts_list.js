@@ -795,6 +795,17 @@ function _accSafetyEnsure() {
     + '(он собрал её парсером). Холодное ЛС от незнакомца банится и собирает '
     + 'жалобы в разы чаще, чем сообщение от «своего».</span></span>';
   radar.parentNode.insertBefore(warm, radar.nextSibling);
+  // Поведенческая маскировка — отдельная защита, включена по умолчанию.
+  const camo = document.createElement('label');
+  camo.className = 'chk-row';
+  camo.style.cssText = 'display:flex;align-items:flex-start;gap:10px;margin:0 0 8px;font-size:13px;cursor:pointer';
+  camo.innerHTML = '<input type="checkbox" id="fsCamo" onchange="fsSetCamo(this)" style="margin-top:2px">'
+    + '<span><b>🎭 Поведенческая маскировка</b><br><span style="color:var(--hint)">'
+    + 'Аккаунт, который только рассылает и ничего больше, Telegram вычисляет как '
+    + 'спам-бот. Такие «засвеченные» аккаунты уходят в конец очереди — рассылка '
+    + 'идёт прежде всего с тех, у кого есть прогрев, а засвеченные успевают '
+    + 'набрать органику.</span></span>';
+  warm.parentNode.insertBefore(camo, warm.nextSibling);
   return document.getElementById('fsCareful');
 }
 
@@ -822,6 +833,8 @@ function _fsApply(d) {
   if (rd) rd.checked = !d || d.radar !== false;
   const wm = document.getElementById('fsWarm');
   if (wm) wm.checked = !d || d.warm_paths !== false;
+  const cm = document.getElementById('fsCamo');
+  if (cm) cm.checked = !d || d.camouflage !== false;
   _fsRenderPanel();
 }
 async function fsLoadCareful() {
@@ -841,9 +854,11 @@ async function fsSaveSafety(extra) {
   if (cap > 50) { cap = 50; if (capEl) capEl.value = '50'; }
   const rd = document.getElementById('fsRadar');
   const wm = document.getElementById('fsWarm');
+  const cm = document.getElementById('fsCamo');
   const body = Object.assign({careful: !!cb.checked, careful_strength: FS_STRENGTH,
     daily_dm_cap: cap, radar: rd ? !!rd.checked : true,
-    warm_paths: wm ? !!wm.checked : true}, extra || {});
+    warm_paths: wm ? !!wm.checked : true,
+    camouflage: cm ? !!cm.checked : true}, extra || {});
   try {
     _fsApply(await api('/api/miniapp/fleet/safety', {method: 'POST', body: JSON.stringify(body)}));
     return true;
@@ -882,5 +897,13 @@ async function fsSetWarm(cb) {
   const ok = await fsSaveSafety({warm_paths: want});
   if (ok) toast(want ? '🤝 Тёплые пути включены: первый контакт от «своего»'
                      : 'Тёплые пути выключены');
+  cb.disabled = false;
+}
+async function fsSetCamo(cb) {
+  const want = !!cb.checked;
+  cb.disabled = true;
+  const ok = await fsSaveSafety({camouflage: want});
+  if (ok) toast(want ? '🎭 Маскировка включена: засвеченные аккаунты — в конец'
+                     : 'Маскировка выключена');
   cb.disabled = false;
 }
