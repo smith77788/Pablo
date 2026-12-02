@@ -1486,6 +1486,7 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
    Переводим в обычный регистр, крупнее и спокойнее (как метки-заголовки в
    Telegram/Raycast). Текст в разметке уже в нормальном регистре. */
 .sec{text-transform:none;letter-spacing:0;font-size:12px;font-weight:700;color:var(--hint-strong)}
+.card-head-t{font-weight:600;font-size:15px;color:var(--text);letter-spacing:-.01em}
 .hdr{background:var(--glass);backdrop-filter:saturate(150%) blur(16px);-webkit-backdrop-filter:saturate(150%) blur(16px);border-bottom:1px solid var(--glass-border)}
 .back{border-color:var(--border)}
 .back:active{background:var(--sep);transform:scale(.88)}
@@ -1878,7 +1879,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <!-- Откуда красная цифра на вкладке «Аккаунты» (screens/tab_badges.js). -->
     <div id="badgeSrc-accounts"></div>
     <div class="card" id="accOwnerSessions" style="margin:0 0 12px;padding:12px">
-      <div style="font-weight:600">🔐 Входы в Infragram</div>
+      <div class="card-head-t">Входы в Infragram</div>
       <div id="accOwnerSessionsStatus" role="status" aria-live="polite" style="font-size:13px;margin:6px 0">Проверка входов…</div>
       <div style="font-size:12px;color:var(--hint);margin-bottom:8px">Это входы владельца в приложение. Устройства Telegram-аккаунтов смотрите в карточке нужного аккаунта.</div>
       <div class="actions" style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-o" onclick="openDevices()">Посмотреть входы</button><button class="btn btn-s" onclick="loadAccOwnerSessions()">Обновить</button></div>
