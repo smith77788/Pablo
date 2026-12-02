@@ -530,6 +530,10 @@ body.wide .screen{padding-left:max(0px,calc((100% - 880px) / 2));padding-right:m
 body.wide .mbg{align-items:center;justify-content:center;left:var(--nav-w)}
 body.wide .modal{max-width:620px;border-radius:var(--radius-xl);max-height:88vh;padding-bottom:20px}
 body.wide #toast{left:calc(50% + var(--nav-w) / 2)}
+.toast-ico{width:16px;height:16px;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;color:var(--accent)}
+.toast-ico svg{width:16px;height:16px}
+.toast-ico.is-err{color:var(--red)}
+.toast-ico.is-ok{color:var(--green)}
 body.wide #opDone{left:calc(var(--nav-w) + 16px);right:auto;width:min(560px,calc(100vw - var(--nav-w) - 32px))}
 body.wide .sel-bar{left:var(--nav-w);bottom:16px}
 /* Входящие на широком экране: список слева, переписка справа, без перехода
@@ -37786,8 +37790,19 @@ function toast(msg) {
     el.setAttribute('role','status');
     el.addEventListener('click', hideToast);
   }
-  el.innerHTML = '<span class="toast-msg"></span><button type="button" class="toast-x" aria-label="Закрыть">✕</button>';
-  el.firstChild.textContent = msg;
+  const isOk = !isErr && /✅|🚀|📢|готов|запущен|создан|добавлен|сохран/i.test(msg);
+  // Ведущий эмодзи в тосте рисуем отдельным значком-SVG (красный на ошибке,
+  // зелёный на успехе), а из текста его снимаем — как в нативных уведомлениях.
+  let _body = msg.replace(/^\s+/, '');
+  try { const _lead = _leadEmoji(_body); if (_lead) _body = _body.slice(_lead.length).replace(/^\s+/, ''); } catch(_) {}
+  el.innerHTML = '<span class="toast-ico" aria-hidden="true"></span><span class="toast-msg"></span><button type="button" class="toast-x" aria-label="Закрыть">✕</button>';
+  const _ico = el.querySelector('.toast-ico');
+  try {
+    if (isErr) { _ico.innerHTML = _SVG(_ICON_PATHS.warn); _ico.classList.add('is-err'); }
+    else if (isOk) { _ico.innerHTML = _SVG(_ICON_PATHS.check); _ico.classList.add('is-ok'); }
+    else { _ico.remove(); }
+  } catch(_) { if (_ico) _ico.remove(); }
+  el.querySelector('.toast-msg').textContent = _body;
   el.classList.add('show');
   clearTimeout(_tt); _tt=setTimeout(hideToast, isErr ? TOAST_ERR_MS : TOAST_MS);
   // Тактильный отклик (как в нативных Telegram Mini App)
