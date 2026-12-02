@@ -13207,6 +13207,16 @@ function _a11yTapRole(root) {
     el.setAttribute('role', 'button');
     if (!el.hasAttribute('tabindex')) el.tabIndex = 0;
   }
+  // Поле, у которого из подписей есть только placeholder: он исчезает с
+  // первой буквой, а озвучка его называет не везде. Таких около 400 (тот же
+  // замер). Имя поля для озвучки берём из placeholder, если иного нет.
+  const fields = root.matches && root.matches('input[placeholder],textarea[placeholder]') ? [root] : [];
+  fields.push.apply(fields, root.querySelectorAll('input[placeholder],textarea[placeholder]'));
+  for (const f of fields) {
+    if (f.hasAttribute('aria-label') || f.hasAttribute('aria-labelledby') || f.closest('label')) continue;
+    if (f.id && document.querySelector('label[for="' + f.id + '"]')) continue;
+    f.setAttribute('aria-label', f.getAttribute('placeholder'));
+  }
 }
 try {
   new MutationObserver(function(muts) {
