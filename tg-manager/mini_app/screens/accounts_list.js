@@ -753,31 +753,87 @@ function _accSafetyEnsure() {
   label.style.cssText = 'display:flex;align-items:flex-start;gap:10px;margin:0 0 8px;font-size:13px;cursor:pointer';
   label.innerHTML = '<input type="checkbox" id="fsCareful" onchange="fsSetCareful(this)" style="margin-top:2px">'
     + '<span><b>🛡 Бережный режим флота</b><br><span style="color:var(--hint)">'
-    + 'Паузы между действиями всех операций в 1,6 раза длиннее. Операции идут медленнее, '
+    + 'Паузы между действиями всех операций длиннее. Операции идут медленнее, '
     + 'аккаунты реже ловят ограничения. Автоматика при высоком риске тормозит сильнее и так.</span></span>';
   search.parentNode.insertBefore(label, search);
+  // Панель защиты (этап 5): сила пауз и общий суточный лимит ЛС на аккаунт.
+  // Показывается, когда бережный режим включён.
+  const panel = document.createElement('div');
+  panel.id = 'fsPanel';
+  panel.style.cssText = 'display:none;margin:0 0 8px;padding:0 0 0 30px';
+  panel.innerHTML = '<div style="font-size:12px;color:var(--hint);margin-bottom:4px">Сила пауз</div>'
+    + '<div class="lf-chips" id="fsStrength" role="group" aria-label="Сила бережного режима" style="margin-bottom:10px"></div>'
+    + '<div style="font-size:12px;color:var(--hint);margin-bottom:4px">Суточный лимит ЛС на аккаунт</div>'
+    + '<div style="display:flex;gap:8px;align-items:center">'
+    + '<input type="number" id="fsDmCap" class="inp" min="0" max="50" inputmode="numeric" '
+    + 'placeholder="0 — без потолка" aria-label="Суточный лимит ЛС на аккаунт" '
+    + 'style="flex:1;margin:0" onchange="fsSaveSafety()">'
+    + '<span style="font-size:12px;color:var(--hint)">писем/сутки</span></div>'
+    + '<div style="font-size:12px;color:var(--hint);margin-top:4px">'
+    + 'Потолок для всех операций: аккаунт, отправивший столько писем, до завтра '
+    + 'выбывает из рассылок. 0 — без потолка, лимит считается сам по возрасту и истории.</div>';
+  label.parentNode.insertBefore(panel, label.nextSibling);
   return document.getElementById('fsCareful');
 }
 
 // Бережный режим — настройка владельца поверх автоматики губернатора темпа.
+// Сила пауз и общий потолок ЛС — тоже его защита от банов (schema_v398).
+let FS_STRENGTH = 'normal';
+const FS_STRENGTHS = [['soft', 'Мягкий', '×1,3'], ['normal', 'Обычный', '×1,6'], ['strong', 'Сильный', '×2,0']];
+function _fsRenderPanel() {
+  const panel = document.getElementById('fsPanel');
+  const cb = document.getElementById('fsCareful');
+  if (!panel || !cb) return;
+  panel.style.display = cb.checked ? '' : 'none';
+  const box = document.getElementById('fsStrength');
+  if (box) box.innerHTML = FS_STRENGTHS.map(([k, l, m]) =>
+    `<span class="lf-chip${FS_STRENGTH === k ? ' on' : ''}" role="button" tabindex="0" aria-pressed="${FS_STRENGTH === k}" onclick="fsSetStrength('${k}')">${l} <span style="opacity:.7">${m}</span></span>`).join('');
+}
+function _fsApply(d) {
+  const cb = document.getElementById('fsCareful');
+  if (cb) cb.checked = !!(d && d.careful);
+  FS_STRENGTH = (d && d.careful_strength) || 'normal';
+  const cap = document.getElementById('fsDmCap');
+  if (cap && document.activeElement !== cap) cap.value = (d && d.daily_dm_cap) ? String(d.daily_dm_cap) : '';
+  _fsRenderPanel();
+}
 async function fsLoadCareful() {
   const cb = _accSafetyEnsure();
   if (!cb) return;
+  try { _fsApply(await api('/api/miniapp/fleet/safety')); }
+  catch (e) { /* настройка не мешает работе экрана */ }
+}
+// Любое сохранение шлёт всё состояние панели: careful обязателен на сервере,
+// strength и cap — поверх него.
+async function fsSaveSafety(extra) {
+  const cb = document.getElementById('fsCareful');
+  if (!cb) return;
+  const capEl = document.getElementById('fsDmCap');
+  let cap = capEl ? parseInt(capEl.value, 10) : 0;
+  if (!isFinite(cap) || cap < 0) cap = 0;
+  if (cap > 50) { cap = 50; if (capEl) capEl.value = '50'; }
+  const body = Object.assign({careful: !!cb.checked, careful_strength: FS_STRENGTH, daily_dm_cap: cap}, extra || {});
   try {
-    const d = await api('/api/miniapp/fleet/safety');
-    cb.checked = !!(d && d.careful);
-  } catch (e) { /* галочка остаётся как есть: настройка не мешает работе экрана */ }
+    _fsApply(await api('/api/miniapp/fleet/safety', {method: 'POST', body: JSON.stringify(body)}));
+    return true;
+  } catch (e) {
+    toast('⚠️ ' + errRu(e, 'Не удалось сохранить настройку'));
+    fsLoadCareful();
+    return false;
+  }
 }
 async function fsSetCareful(cb) {
   const want = !!cb.checked;
   cb.disabled = true;
-  try {
-    const d = await api('/api/miniapp/fleet/safety', {method: 'POST', body: JSON.stringify({careful: want})});
-    cb.checked = !!(d && d.careful);
-    toast(cb.checked ? '🛡 Бережный режим включён: паузы длиннее для всех операций'
-                     : 'Бережный режим выключен: обычный темп');
-  } catch (e) {
-    cb.checked = !want;
-    toast('⚠️ ' + errRu(e, 'Не удалось сохранить режим'));
-  } finally { cb.disabled = false; }
+  _fsRenderPanel();
+  const ok = await fsSaveSafety({careful: want});
+  if (ok) toast(cb.checked ? '🛡 Бережный режим включён: паузы длиннее для всех операций'
+                           : 'Бережный режим выключен: обычный темп');
+  cb.disabled = false;
+}
+async function fsSetStrength(k) {
+  FS_STRENGTH = k;
+  _fsRenderPanel();
+  const ok = await fsSaveSafety();
+  if (ok) { const m = (FS_STRENGTHS.find(s => s[0] === k) || [])[2] || ''; toast('🛡 Сила пауз: ' + m); }
 }

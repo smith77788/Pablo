@@ -189,7 +189,12 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(_INTERNAL_ERROR, 500)
 
     async def fleet_safety(request: web.Request) -> web.Response:
-        """Бережный режим флота: прочитать (GET) или переключить (POST {careful})."""
+        """Настройки защиты от банов: прочитать (GET) или сохранить (POST).
+
+        POST принимает {careful: bool, careful_strength?: soft|normal|strong,
+        daily_dm_cap?: int}. strength и cap необязательны — прежний вызов с
+        одним флагом careful работает как раньше.
+        """
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
@@ -201,15 +206,29 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("Неверное тело запроса", 400)
             if not isinstance(body, dict) or not isinstance(body.get("careful"), bool):
                 return _err("Укажите, включить ли бережный режим", 400)
+            strength = body.get("careful_strength")
+            if strength is not None and strength not in fleet_governor.CAREFUL_STRENGTH:
+                return _err("Сила бережного режима — мягкая, обычная или сильная", 400)
+            cap = body.get("daily_dm_cap")
+            if cap is not None:
+                try:
+                    cap = int(cap)
+                except (TypeError, ValueError):
+                    return _err("Суточный лимит ЛС — целое число", 400)
+                if cap < 0 or cap > fleet_governor.DAILY_DM_CAP_MAX:
+                    return _err(
+                        f"Суточный лимит ЛС — от 0 до {fleet_governor.DAILY_DM_CAP_MAX} "
+                        "(0 — без потолка)", 400)
             try:
-                await fleet_governor.set_careful_mode(pool, uid, body["careful"])
+                await fleet_governor.set_careful_mode(
+                    pool, uid, body["careful"], strength=strength, daily_dm_cap=cap)
             except Exception:
                 log.exception("fleet_safety set uid=%s", uid)
                 return _err(_INTERNAL_ERROR, 500)
-        return _json_resp({
-            "careful": await fleet_governor.careful_mode(pool, uid),
-            "multiplier": fleet_governor.CAREFUL_MULT,
-        })
+        out = await fleet_governor.safety_settings(pool, uid)
+        out["multiplier"] = out.get("careful_mult", fleet_governor.CAREFUL_MULT)
+        out["daily_dm_cap_max"] = fleet_governor.DAILY_DM_CAP_MAX
+        return _json_resp(out)
 
     app.router.add_get("/api/miniapp/fleet/governor", fleet_governor_status)
     app.router.add_get("/api/miniapp/fleet/safety", fleet_safety)
