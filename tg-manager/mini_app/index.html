@@ -13425,6 +13425,30 @@ document.addEventListener('keydown', function(ev) {
   ev.preventDefault();
   el.click();
 });
+// Кнопкой работают и <div onclick>, и <span onclick>: таких в приложении
+// около пятисот (замер unslop-anything 02.12.2026), и для озвучки и
+// клавиатуры их не было вовсе — ни фокуса, ни роли, ни слова «кнопка».
+// Размечать каждую руками значит пропустить половину, поэтому роль и фокус
+// ставятся сами, там, где элемент появился. Фон окна (.mbg) кнопкой не
+// становится: он закрывает окно по касанию мимо, а не делает действие.
+function _a11yTapRole(root) {
+  if (!root || !root.querySelectorAll) return;
+  const list = root.matches && root.matches('[onclick]') ? [root] : [];
+  list.push.apply(list, root.querySelectorAll('[onclick]'));
+  for (const el of list) {
+    const t = el.tagName;
+    if (t === 'BUTTON' || t === 'A' || t === 'INPUT' || t === 'SELECT' || t === 'TEXTAREA' || t === 'LABEL') continue;
+    if (el.hasAttribute('role') || el.classList.contains('mbg')) continue;
+    el.setAttribute('role', 'button');
+    if (!el.hasAttribute('tabindex')) el.tabIndex = 0;
+  }
+}
+try {
+  new MutationObserver(function(muts) {
+    for (const m of muts) for (const n of m.addedNodes) if (n.nodeType === 1) _a11yTapRole(n);
+  }).observe(document.documentElement, {childList: true, subtree: true});
+  document.addEventListener('DOMContentLoaded', function(){ _a11yTapRole(document.body); });
+} catch (e) {}
 // Единый делегированный слушатель: ловит клики по плиткам каталога и
 // быстрым действиям, чтобы запоминать реально используемые разделы.
 // Главная кнопка экрана запускает долгое действие — проверку флота, рассылку,
@@ -18667,7 +18691,7 @@ async function lnkShowQr(code) {
     if(!ov){ ov=document.createElement('div'); ov.id='lnkQrOverlay';
       ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;z-index:9999';
       ov.onclick=()=>ov.remove(); document.body.appendChild(ov); }
-    ov.innerHTML='<div style="background:#fff;border-radius:16px;padding:16px;text-align:center"><img src="'+_lnkEsc(r.qr)+'" style="width:220px;height:220px"><div style="color:#333;font-size:12px;margin-top:6px;word-break:break-all">'+_lnkEsc(r.short_url||'')+'</div><div style="color:#888;font-size:11px;margin-top:6px">нажмите, чтобы закрыть</div></div>';
+    ov.innerHTML='<div style="background:#fff;border-radius:16px;padding:16px;text-align:center"><img src="'+_lnkEsc(r.qr)+'" alt="QR-код ссылки" style="width:220px;height:220px"><div style="color:#333;font-size:12px;margin-top:6px;word-break:break-all">'+_lnkEsc(r.short_url||'')+'</div><div style="color:#888;font-size:11px;margin-top:6px">нажмите, чтобы закрыть</div></div>';
   } catch(e){ toast(errRu(e,'QR недоступен')); }
 }
 
@@ -19253,7 +19277,7 @@ function _pxBudgetRender() {
           <div class="row-val">аккаунтов ${num(r.assigned_total || 0)}, из них мёртвых ${num(r.assigned_dead || 0)} · ${money(r.monthly_waste)} в месяц</div>
           <div class="row-val" style="white-space:normal;color:var(--hint)">💡 ${esc(r.fix || '')}</div>
         </div>
-        ${r.proxy_id ? `<div class="row-right"><button class="btn btn-s" style="padding:5px 9px;font-size:12px"
+        ${r.proxy_id ? `<div class="row-right"><button class="btn btn-s" style="padding:5px 9px;font-size:12px" aria-label="История проверок прокси"
           onclick="pxHistory(${Number(r.proxy_id)}, '${escJs(String(r.proxy || ''))}')">🕘</button></div>` : ''}
       </div>`).join('') + '</div>'
       + moreBtn(PXB_ROWS.length, PXB_TOTAL, 'loadBudgetRadar(1)');
@@ -22696,7 +22720,7 @@ async function openVaultMedia(msgId) {
     VAULT_MEDIA_URL = url;
     let view;
     if (type.startsWith('image/')) {
-      view = `<img src="${url}" style="max-width:100%;max-height:78vh;border-radius:10px">`;
+      view = `<img src="${url}" alt="Вложение из переписки" style="max-width:100%;max-height:78vh;border-radius:10px">`;
     } else if (type.startsWith('video/')) {
       view = `<video src="${url}" controls autoplay style="max-width:100%;max-height:78vh;border-radius:10px"></video>`;
     } else if (type.startsWith('audio/')) {
@@ -25765,7 +25789,7 @@ async function cloudOpenFile(fileId) {
     VAULT_MEDIA_URL = url;
     const kind = _cloudKind(name);
     let view;
-    if (kind === 'img') view = `<img src="${url}" style="max-width:100%;max-height:74vh;border-radius:10px">`;
+    if (kind === 'img') view = `<img src="${url}" alt="${esc(name || 'Файл')}" style="max-width:100%;max-height:74vh;border-radius:10px">`;
     else if (kind === 'video') view = `<video src="${url}" controls autoplay style="max-width:100%;max-height:74vh;border-radius:10px"></video>`;
     else if (kind === 'audio') view = `<audio src="${url}" controls autoplay style="width:100%"></audio>`;
     else view = `<div style="color:#fff;text-align:center">
@@ -33313,9 +33337,9 @@ function _kwRender() {
         <div class="row-val" style="color:var(--hint)">${r.last_checked_at ? 'проверено ' + ago(r.last_checked_at) : 'ещё не проверялся'}</div>
       </div>
       <div class="row-right" style="display:flex;gap:6px;align-items:center">
-        <button class="btn ${paused ? 'btn-p' : 'btn-s'}" style="padding:5px 9px;font-size:12px"
+        <button class="btn ${paused ? 'btn-p' : 'btn-s'}" style="padding:5px 9px;font-size:12px" aria-label="${paused ? 'Возобновить' : 'Приостановить'}"
           onclick="kwToggle(${Number(r.id)}, ${paused ? 1 : 0})">${paused ? '▶️' : '⏸'}</button>
-        <button class="btn btn-s" style="padding:5px 9px;font-size:12px;color:var(--red)"
+        <button class="btn btn-s" style="padding:5px 9px;font-size:12px;color:var(--red)" aria-label="Удалить отслеживание"
           onclick="kwDelete(${Number(r.id)}, '${escJs(String(r.chat_title || r.chat_ref || ''))}')">🗑</button>
       </div>
     </div>`;
@@ -35769,7 +35793,7 @@ async function loadClonerTargets() {
     // Поиск и «все/ни одного»: при десятках каналов отмечать по одному долго,
     // а нужный приходилось выискивать прокруткой окошка в 220 точек.
     const tools = chans.length > 1 ? `<div style="display:flex;gap:6px;align-items:center;margin-bottom:4px">
-        ${chans.length > 6 ? `<input type="search" id="clonerFind" placeholder="Найти канал" oninput="clonerFilter(this.value)" style="flex:1;min-width:0;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:7px 10px;font-size:14px;color:var(--text);outline:none">` : '<span style="flex:1"></span>'}
+        ${chans.length > 6 ? `<input type="search" id="clonerFind" placeholder="Найти канал" oninput="clonerFilter(this.value)" style="flex:1;min-width:0;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:7px 10px;font-size:14px;color:var(--text)">` : '<span style="flex:1"></span>'}
         <span class="sec-btn" onclick="clonerMarkAll(true)" role="button" tabindex="0">Все</span>
         <span class="sec-btn" onclick="clonerMarkAll(false)" role="button" tabindex="0">Снять</span>
       </div>` : '';

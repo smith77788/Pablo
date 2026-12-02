@@ -18,7 +18,7 @@ const response=(start,total=100)=>({cities:Array.from({length:50},(_,i)=>({city_
 (async()=>{
 run("GP_GEO_PICKER.key='ru'");
 let p=run("gpLoadPresetCities('ru',0,true)");
-assert(requests[0].url.includes('paged=1'));requests.shift().resolve(response(0));await p;
+assert(!requests[0].url.includes('paged='));assert(requests[0].url.includes('offset=0'));requests.shift().resolve(response(0));await p;
 assert.equal(run('gpSelectedCitySlugs().length'),0,'large catalog must not auto select');
 run('gpGeoChoose(0,true)');assert.equal(run('gpSelectedCitySlugs()[0]'),'gn:0');
 p=run("gpLoadPresetCities('ru',50)");requests.shift().resolve(response(50));await p;

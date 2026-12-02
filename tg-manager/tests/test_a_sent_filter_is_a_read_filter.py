@@ -69,7 +69,7 @@ def _read_by_name(src: str) -> set[str]:
         names = {p.split("=")[0].split(":")[0].strip() for p in params.split(",")}
         if not names & variables:
             continue
-        for call in re.finditer(r"\b" + re.escape(fname) + r"\(([^()]*)\)", src):
+        for call in re.finditer(r"\b" + re.escape(fname) + r"\(((?:[^()]|\([^()]*\))*)\)", src):
             out |= set(_STR.findall(call.group(1)))
     return out
 

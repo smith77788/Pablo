@@ -105,7 +105,9 @@ def test_loop_wires_payment_poll_and_member():
     assert '"reacted", 0.5' in src[i:i + 300]
     # участник → opened/unsubscribed
     j = src.index('upd.get("chat_member")')
-    assert "chat_member_signal(cm)" in src[j:j + 300]
+    # Ветка chat_member начинается с приглашения по боту-владельцу, сигнал
+    # стоит за ней: окна в 300 символов уже не хватает.
+    assert "chat_member_signal(cm)" in src[j:j + 900]
 
 
 def test_intent_sensor_emits_builtin_intent():

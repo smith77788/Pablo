@@ -150,7 +150,7 @@ async function mpIssueKey(pid) {
   try {
     const r = await api('/api/miniapp/mp/provider/' + Number(pid) + '/apikey',
                         { method: 'POST' });
-    const key = (r && (r.key && (r.key.api_key || r.key.key) || r.api_key)) || '';
+    const key = (r && r.key && r.key.api_key) || '';
     if (!key) { toast('✅ Ключ выдан'); await mpOpenProvider(pid); return; }
     txt('mpBody', `<div class="card" style="margin:12px 16px;padding:14px">
       <div style="font-weight:600;margin-bottom:6px">🔑 Новый ключ доступа</div>

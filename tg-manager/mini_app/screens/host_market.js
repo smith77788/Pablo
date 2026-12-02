@@ -315,7 +315,7 @@ function _hmNewForm(st) {
       </div>
       <input id="hmNewRegion" class="inp" placeholder="Регион: Германия, Москва…" maxlength="60">
       <textarea id="hmNewDesc" class="inp" rows="2" placeholder="Что входит: диски, трафик, доступ" maxlength="600"></textarea>
-      ${st.device_exec_enabled ? `<label style="display:flex;align-items:center;gap:8px;font-size:13px"><input type="checkbox" id="hmNewCompute"> Разрешить вычисления на моём устройстве</label>` : ''}
+      ${st.device_exec_enabled ? `<label class="chk-row" style="display:flex;align-items:center;gap:8px;font-size:13px"><input type="checkbox" id="hmNewCompute"> Разрешить вычисления на моём устройстве</label>` : ''}
       <button class="btn btn-p" onclick="hmCreateOffering()">Выставить на витрину</button>
     </div>
   </details>`;
