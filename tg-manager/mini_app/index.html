@@ -746,7 +746,8 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 .empty-ico.has-svg.is-ok svg{stroke:var(--green)}
 /* Значок на кнопке и значок-контейнер (modernizeChrome): линейный SVG цвета
    текста рядом, вместо эмодзи. */
-.ig-btn-ico{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex:0 0 auto}
+.ig-btn-ico{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex:0 0 auto;margin-right:5px;vertical-align:-2px}
+.btn .ig-btn-ico,.icon-btn .ig-btn-ico{margin-right:0;vertical-align:baseline}
 .ig-btn-ico svg{width:16px;height:16px;stroke-width:2}
 .chip .ig-btn-ico,.lf-chip .ig-btn-ico,.asb-item .ig-btn-ico{width:14px;height:14px;margin-right:2px}
 .chip .ig-btn-ico svg,.lf-chip .ig-btn-ico svg,.asb-item .ig-btn-ico svg{width:14px;height:14px}
@@ -11154,6 +11155,7 @@ const _EMOJI2ICON = {
   '🏆':'trophy','📅':'calendar','🔥':'flame','🌍️':'globe','📤':'send','📥':'send','💬':'mega','🔔':'bell',
   '⚠️':'warn','⚠':'warn','📭':'inbox','📬':'inbox','📪':'inbox','📫':'inbox','➕':'plus','✚':'plus',
   '💼':'briefcase','💰':'banknote','💵':'banknote','⏰':'clock','⏱':'clock',
+  '🔎':'search','🗂':'folder','🗂️':'folder','🧭':'map',
 };
 // Цвет иконки по её типу — приглушённые оттенки, единая система (не «кричит»).
 const _ICON_HUE = {
@@ -11319,6 +11321,11 @@ function modernizeChrome(root){
   _eachInc(r, '.asb-item', _btnLeadEmojiToSvg);
   _eachInc(r, '.ni-ico', _iconBoxToSvg);
   _eachInc(r, '.card-ico', _iconBoxToSvg);
+  // Заголовки карточек/блоков без своего класса — обычные жирные div со
+  // стилем в разметке («🌍 Создать ботов по гео», «🔐 Входы…»). Один проход по
+  // жирному инлайн-стилю меняет ведущий эмодзи на линейный SVG везде; незнакомый
+  // эмодзи функция не трогает, так что смысловые значки (⏳, ★) остаются как есть.
+  _eachInc(r, '[style*="font-weight:600"],[style*="font-weight:700"]', _btnLeadEmojiToSvg);
   // Плейсхолдеры полей (поиск и пр.) — без ведущего эмодзи: «🔍 Поиск…» → «Поиск…».
   _eachInc(r, 'input[placeholder],textarea[placeholder]', el=>{
     if (el.dataset.igph) return; el.dataset.igph = '1';
