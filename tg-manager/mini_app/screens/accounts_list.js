@@ -784,7 +784,29 @@ function _accSafetyEnsure() {
     + 'до бана, не дожидаясь реакции Telegram. Бьёт по настоящей причине банов — '
     + 'жалобам получателей, а не по скорости.</span></span>';
   panel.parentNode.insertBefore(radar, panel.nextSibling);
+  // Кого операции возьмут прямо сейчас: с учётом карантина, лимитов и радара.
+  // Та же цифра, что видит дверь выбора аккаунтов, — защита не прячет, кого
+  // она отвела.
+  const elig = document.createElement('div');
+  elig.id = 'fsEligible';
+  elig.style.cssText = 'font-size:12px;color:var(--hint);margin:0 0 10px';
+  radar.parentNode.insertBefore(elig, radar.nextSibling);
   return document.getElementById('fsCareful');
+}
+// Сводка готовности флота для панели защиты: сколько аккаунтов операции
+// возьмут и сколько отведено. Тихо гаснет при сбое — это справка, не действие.
+async function fsLoadEligible() {
+  const box = document.getElementById('fsEligible');
+  if (!box) return;
+  try {
+    const d = await api('/api/miniapp/fleet/pulse?limit=1');
+    const s = (d && d.summary) || {};
+    const ready = s.ready || 0, total = s.total || 0;
+    const rested = (total - ready);
+    box.innerHTML = '✅ Операции возьмут <b>' + ready + '</b> из ' + total
+      + (rested > 0 ? ' · отведено ' + rested : '')
+      + ((d && d.limited) ? ' · с оговоркой ' + d.limited : '');
+  } catch (e) { box.innerHTML = ''; }
 }
 
 // Бережный режим — настройка владельца поверх автоматики губернатора темпа.
@@ -814,6 +836,7 @@ function _fsApply(d) {
 async function fsLoadCareful() {
   const cb = _accSafetyEnsure();
   if (!cb) return;
+  fsLoadEligible();
   try { _fsApply(await api('/api/miniapp/fleet/safety')); }
   catch (e) { /* настройка не мешает работе экрана */ }
 }
