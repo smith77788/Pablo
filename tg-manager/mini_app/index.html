@@ -1468,6 +1468,9 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
 .mgmt-tile-val{color:var(--accent)}
 .ava-teal{background:rgba(var(--accent-rgb),.14);color:var(--teal)}
 .ava-green{background:var(--bg-green-16);color:var(--green)}
+/* Инициалы на цветном аватаре — всегда белые: на светлой теме var(--text)
+   тёмный, и на насыщенном фоне инициалы сливались (аудит, светлая тема). */
+.profile-ava{color:var(--btn-text)}
 
 /* Нижние вкладки: нажатие было слишком «резиновым» (scale .88) — успокаиваем. */
 .tab:active{transform:none}
@@ -11260,6 +11263,14 @@ function modernizeChrome(root){
   _eachInc(r, '.btn', _btnLeadEmojiToSvg);
   _eachInc(r, '.ni-ico', _iconBoxToSvg);
   _eachInc(r, '.card-ico', _iconBoxToSvg);
+  // Плейсхолдеры полей (поиск и пр.) — без ведущего эмодзи: «🔍 Поиск…» → «Поиск…».
+  _eachInc(r, 'input[placeholder],textarea[placeholder]', el=>{
+    if (el.dataset.igph) return; el.dataset.igph = '1';
+    const p = el.getAttribute('placeholder') || '';
+    const head = p.replace(/^\s+/, '');
+    const lead = _leadEmoji(head);
+    if (lead) el.setAttribute('placeholder', head.slice(lead.length).replace(/^\s+/, ''));
+  });
   // Пустые состояния: линейный SVG в мягком круге вместо цветного эмодзи 36px.
   _eachInc(r, '.empty-ico', el=>{
     if (el.dataset.svg) return;
