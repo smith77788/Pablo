@@ -7509,11 +7509,16 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <details class="acc-actions" style="margin:10px 0 4px;background:var(--bg2);border-radius:12px">
       <summary style="cursor:pointer;font-size:14px;font-weight:500;padding:13px 14px" onclick="invConsentOpen()">✅ База согласий</summary>
       <div style="padding:0 14px 14px">
-        <div style="font-size:12px;color:var(--hint)">Колонки: ник/ID/телефон, согласие (да/нет/дата), источник. Без колонки согласия укажите источник для всего файла.</div>
+        <div style="font-size:12px;color:var(--hint)">Колонки: ник/ID/телефон, согласие (да/нет/дата), источник. Без колонки согласия укажите источник для всего файла. Чат для приглашения — из поля «Группа / канал» выше.</div>
         <input id="invConsentSource" class="inp" placeholder="Источник согласия">
         <input id="invConsentFile" type="file" class="inp">
         <button class="btn btn-s" style="width:100%" onclick="importInviteConsent()">📥 Загрузить базу</button>
         <div id="invConsentSummary"></div>
+        <select id="invConsentBot" class="sel"></select>
+        <textarea id="invConsentText" class="inp" rows="3" placeholder="Текст приглашения"></textarea>
+        <button class="btn btn-p" style="width:100%" onclick="launchInviteConsent()">📨 Разослать ботом</button>
+        <button class="btn btn-s" style="width:100%" onclick="inviteConsentFleet()">👥 Остаток — в инвайт флотом</button>
+        <div id="invConsentCamps"></div>
       </div>
     </details>
     <!-- Реестр «не приглашать»: глобальный, по всем кампаниям. Управлять им

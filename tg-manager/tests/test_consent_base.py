@@ -80,3 +80,29 @@ def test_fleet_forecast_channel_stops_at_telegram_cap():
 def test_fleet_forecast_without_accounts_has_no_date():
     assert cb.fleet_forecast(10, [], "group")["days"] is None
     assert cb.fleet_forecast(0, [], "group")["days"] == 0
+
+
+# ── Кампания-приглашение ботом ──────────────────────────────────────────────
+from services import consent_campaign as cc  # noqa: E402
+
+
+def test_each_person_goes_to_one_bot_and_link_bot_first():
+    users = [{"bot_id": 2, "user_id": 10, "username": None},
+             {"bot_id": 1, "user_id": 10, "username": None},
+             {"bot_id": 2, "user_id": 11, "username": "Anna"},
+             {"bot_id": 2, "user_id": 12, "username": None},
+             {"bot_id": 1, "user_id": 13, "username": None}]
+    plan = cc.assign_recipients({"10", "@anna", "12", "13"}, users,
+                                opted_out={"12"}, already={13}, prefer_bot_id=2)
+    # 10 — у ссылочного бота 2, а не у 1; 11 — по нику; 12 отказался; 13 уже звали.
+    assert plan == {2: [10, 11]}
+
+
+def test_opt_out_by_username_blocks_too():
+    users = [{"bot_id": 1, "user_id": 10, "username": "Anna"}]
+    assert cc.assign_recipients({"10"}, users, opted_out={"@anna"}, already=set()) == {}
+
+
+def test_every_invitation_says_how_to_stop():
+    assert cc.STOP_HINT in cc.render_text("Привет! Вступайте")
+    assert cc.render_text(cc.render_text("x")).count(cc.STOP_HINT) == 1

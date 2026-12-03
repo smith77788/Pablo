@@ -27,6 +27,8 @@ def _run(coro):
 
 
 async def _cleanup(p):
+    await p.execute("DELETE FROM consent_campaigns WHERE owner_id=$1", OWNER)
+    await p.execute("DELETE FROM consent_campaign_recipients WHERE owner_id=$1", OWNER)
     await p.execute("DELETE FROM consent_contacts WHERE owner_id=$1", OWNER)
     await p.execute("DELETE FROM contact_opt_out WHERE owner_id=$1", OWNER)
     await p.execute("DELETE FROM bot_users WHERE bot_id=$1", BOT_ID)
@@ -92,5 +94,69 @@ def test_import_and_reconcile(pool):
         assert rep["fleet"]["accounts"] == 2
         assert rep["fleet"]["daily_capacity"] == 50 + 5
         assert rep["fleet"]["days"] == 1
+
+    _run(go())
+
+
+def test_campaign_launch_dedup_approve_and_report(pool, monkeypatch):
+    from services import bot_api, consent_campaign as cc, operation_bus
+
+    calls = []
+
+    async def fake_call(http, token, method, **params):
+        calls.append((method, params))
+        if method == "getChat":
+            return {"ok": True, "result": {"id": -1009940510, "title": "Клуб"}}
+        if method == "createChatInviteLink":
+            return {"ok": True, "result": {"invite_link": f"https://t.me/+cons{len(calls)}"}}
+        if method == "approveChatJoinRequest":
+            return {"ok": True, "result": True}
+        return {"ok": False}
+
+    submitted = []
+
+    async def fake_submit(pool_, owner_id, op_type, params, **kw):
+        submitted.append((owner_id, op_type, params))
+        return 990000 + len(submitted)
+
+    monkeypatch.setattr(bot_api, "_call", fake_call)
+    monkeypatch.setattr(operation_bus, "submit", fake_submit)
+    monkeypatch.setattr("services.token_vault.decrypt_token", lambda t: "tok")
+
+    async def go():
+        # База и подписчики — из прошлого теста: 111 и @anna (222) — ботом,
+        # 333 отказался.
+        res = await cc.launch(pool, None, OWNER, chat="@club", link_bot_id=BOT_ID,
+                              text="Приглашаем в клуб")
+        assert res["recipients"] == 2
+        assert len(submitted) == 1
+        owner, op_type, params = submitted[0]
+        assert op_type == "run_broadcast" and owner == OWNER
+        assert sorted(params["user_ids"]) == [111, 222]
+        assert cc.STOP_HINT in params["text"]
+        assert params["buttons"][0]["url"] == res["invite_link"]
+
+        # Повторный запуск в тот же чат никого второй раз не зовёт.
+        again = await cc.launch(pool, None, OWNER, chat="@club", link_bot_id=BOT_ID,
+                                text="Ещё раз")
+        assert again["recipients"] == 0
+        assert len(submitted) == 1
+
+        cjr = {"chat": {"id": -1009940510}, "from": {"id": 222, "username": "Anna"},
+               "invite_link": {"invite_link": res["invite_link"]}}
+        assert await cc.try_auto_approve(pool, None, "tok", cjr) is True
+        # Отказавшийся по той же ссылке — не одобряется автоматически.
+        cjr_no = dict(cjr, **{"from": {"id": 333}})
+        assert await cc.try_auto_approve(pool, None, "tok", cjr_no) is False
+        # Чужая ссылка — обычный путь.
+        cjr_other = dict(cjr, invite_link={"invite_link": "https://t.me/+other"})
+        assert await cc.try_auto_approve(pool, None, "tok", cjr_other) is False
+
+        rep = await cc.report(pool, OWNER)
+        first = [r for r in rep if r["id"] == res["campaign_id"]][0]
+        assert first["recipients"] == 2 and first["joined"] == 1
+
+        fleet = await cc.fleet_remainder(pool, OWNER)
+        assert fleet == ["@boris"]
 
     _run(go())
