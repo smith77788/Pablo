@@ -346,15 +346,39 @@ class StallWatch:
         return reported
 
 
+# Порог «проход повис» по умолчанию. Был час: застрявший сервис (сверка
+# каналов, прогрев, авто-ответы) час стоял мёртвым, прежде чем его снимали.
+# Зависанием считается только ОДНО И ТО ЖЕ ожидание без потолка — сон,
+# wait_for, очередь и замки сюда не попадают (_IDLE_AWAITS), а запрос к
+# Telegram или к базе, который не ответил за 15 минут, не ответит уже никогда.
+# Переопределяется INFRAGRAM_SERVICE_STALL_S без выкатки кода.
+DEFAULT_STALL_S = 900.0
+
+
+def stall_threshold_s() -> float:
+    import os as _os
+    try:
+        v = float(_os.getenv("INFRAGRAM_SERVICE_STALL_S", "") or DEFAULT_STALL_S)
+    except (TypeError, ValueError):
+        return DEFAULT_STALL_S
+    # Меньше пяти минут — уже риск снять живой медленный проход.
+    return max(300.0, v)
+
+
 async def run_stall_watch(
     alert: Alerter | None = None, interval: float = 60.0,
-    stall_after: float = 3600.0, restart_after: float | None = 3600.0,
+    stall_after: float | None = None, restart_after: float | None = -1.0,
 ) -> None:
     """Раз в `interval` с осматривать присматриваемые сервисы (см. выше).
 
-    restart_after (по умолчанию = порогу тревоги): повисший дольше этого проход
-    сторож снимает на перезапуск сам. None — только сообщать, как раньше.
+    stall_after по умолчанию — `stall_threshold_s()` (15 мин).
+    restart_after по умолчанию равен порогу тревоги: повисший дольше этого
+    проход сторож снимает на перезапуск сам. None — только сообщать.
     """
+    if stall_after is None:
+        stall_after = stall_threshold_s()
+    if restart_after is not None and restart_after < 0:
+        restart_after = stall_after
     watch = StallWatch(stall_after=stall_after, alert=alert,
                        restart_after=restart_after)
     while True:
