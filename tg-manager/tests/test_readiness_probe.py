@@ -129,3 +129,94 @@ async def test_pool_isolation_and_shutdown_cancel_pending_measurement():
     finally:
         await first.close(None)
         await second.close(None)
+
+
+@pytest.mark.asyncio
+async def test_http_readiness_recovers_after_real_postgres_restart():
+    """Opt-in: creates and stops only its own disposable, loopback-only cluster."""
+    import os
+    import secrets
+    import socket
+    import tempfile
+    from pathlib import Path
+
+    import asyncpg
+
+    bin_env = os.getenv("INFRAGRAM_READINESS_PG_BIN")
+    if not bin_env:
+        pytest.skip("set INFRAGRAM_READINESS_PG_BIN to the directory containing initdb/pg_ctl")
+    bin_dir = Path(bin_env).resolve(strict=True)
+
+    with tempfile.TemporaryDirectory(prefix="infra-ready-pg-", dir="/tmp") as tmp:
+        root = Path(tmp)
+        cluster = root / "data"
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        password = secrets.token_urlsafe(24)
+        pwfile = root / "password"
+        pwfile.touch(mode=0o600)
+        pwfile.write_text(password + "\n")
+
+        async def run(program, *args, check=True):
+            proc = await asyncio.create_subprocess_exec(
+                str(bin_dir / program), *args,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            )
+            out, _ = await proc.communicate()
+            if check and proc.returncode:
+                log = (root / "pg.log").read_text(errors="replace") if (root / "pg.log").exists() else ""
+                pytest.fail(f"{program} exited {proc.returncode}: {out.decode(errors="replace")}\n{log}")
+
+        async def start():
+            await run(
+                "pg_ctl", "-D", str(cluster), "-l", str(root / "pg.log"),
+                "-o", f"-h 127.0.0.1 -p {port} -c unix_socket_directories=''",
+                "-w", "-t", "10", "start",
+            )
+
+        async def stop(*, check=True):
+            await run("pg_ctl", "-D", str(cluster), "-m", "fast", "-w", "-t", "10",
+                      "stop", check=check)
+
+        await run("initdb", "-D", str(cluster), "-U", "readiness",
+                  "-A", "scram-sha-256", f"--pwfile={pwfile}", "--no-locale", "--no-sync")
+        pwfile.unlink()
+        try:
+            await start()
+            pool = await asyncpg.create_pool(
+                host="127.0.0.1", port=port, user="readiness", password=password,
+                database="postgres",
+                min_size=1, max_size=2, timeout=2,
+            )
+            try:
+                async with TestClient(TestServer(make_test_app(pool))) as client:
+                    async def wait_for_status(expected):
+                        loop = asyncio.get_running_loop()
+                        started = loop.time()
+                        async with asyncio.timeout(6):
+                            while True:
+                                async with client.get("/health/ready") as response:
+                                    assert response.headers["Cache-Control"] == "no-store"
+                                    state = await response.json()
+                                    if response.status == expected:
+                                        assert state["db"]["ok"] is (expected == 200)
+                                        return loop.time() - started
+                                await asyncio.sleep(0.05)
+
+                    await wait_for_status(200)
+                    async with pool.acquire() as con:
+                        await con.execute("CREATE TABLE restart_marker (id integer PRIMARY KEY)")
+                        await con.execute("INSERT INTO restart_marker VALUES (1)")
+                    await stop()
+                    down = await wait_for_status(503)
+                    async with client.get("/health") as alive:
+                        assert alive.status == 200
+                    await start()
+                    recovered = await wait_for_status(200)
+                    assert await pool.fetchval("SELECT count(*) FROM restart_marker") == 1
+                    print(f"readiness: stopped→503={down:.3f}s restarted→200={recovered:.3f}s")
+            finally:
+                await pool.close()
+        finally:
+            await stop(check=False)
