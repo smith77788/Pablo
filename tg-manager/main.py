@@ -72,6 +72,7 @@ from bot.handlers import admin as admin_handler
 from bot.handlers import admin_users as admin_users_handler
 from bot.handlers import botmother_menu as bm_handler
 from bot.handlers import notify_channel_setup as notify_channel_handler
+from bot.handlers import lead_actions as lead_actions_handler
 from bot.handlers import bot_factory as bot_factory_handler
 from bot.handlers import group_factory as group_factory_handler
 from bot.handlers import mass_ops as mass_ops_handler
@@ -564,6 +565,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.callback_query.middleware(latency_middleware)
 
     dp.include_router(notify_channel_handler.router)
+    # Быстрые действия по новому пользователю из уведомления. Рано: ввод текста
+    # сообщения держит состояние FSM, и общий текстовый обработчик ниже не
+    # должен перехватить его раньше.
+    dp.include_router(lead_actions_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)

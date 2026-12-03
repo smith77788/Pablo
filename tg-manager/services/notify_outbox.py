@@ -50,6 +50,10 @@ _CLAIM_S = 300
 _PER_USER_SEND_GAP_S = 1.1
 
 _DELAYED_NOTE = "⏳ <i>Отчёт задержался: Telegram не принял его вовремя.</i>\n\n"
+# Запланированные напоминания (lead_desk.schedule_reminder) ложатся в ту же
+# очередь со сроком в будущем: доставка в срок — их смысл, а не задержка,
+# поэтому подписи «Отчёт задержался» у них нет.
+SCHEDULED_PREFS = frozenset({"lead_reminder"})
 
 
 def _metric(name: str, **labels) -> None:
@@ -135,11 +139,11 @@ async def _claim(pool) -> list:
         _BATCH, float(_CLAIM_S))
 
 
-async def _send(bot, user_id: int, text: str, markup) -> None:
+async def _send(bot, user_id: int, text: str, markup, *, late: bool = True) -> None:
     """Отправить; ошибка разметки/длины — простым текстом, как notify_if_enabled."""
     from database import db
 
-    body = _DELAYED_NOTE + text
+    body = (_DELAYED_NOTE + text) if late else text
     try:
         await bot.send_message(user_id, body, parse_mode="HTML",
                                reply_markup=markup)
@@ -178,7 +182,8 @@ async def deliver_once(pool, bot) -> int:
                 await asyncio.sleep(_gap)
         _last_to_user[uid] = asyncio.get_running_loop().time()
         try:
-            await _send(bot, uid, r["text"], _markup_from_text(r["reply_markup"]))
+            await _send(bot, uid, r["text"], _markup_from_text(r["reply_markup"]),
+                        late=pref not in SCHEDULED_PREFS)
         except Exception as exc:
             permanent = (db._notify_failure_is_permanent(exc)
                          or db._notify_failure_is_content_error(exc))

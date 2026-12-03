@@ -681,3 +681,12 @@ class HostOfferingFSM(StatesGroup):
 class HostPriceFSM(StatesGroup):
     """Админ меняет цену модуля Host-Server."""
     waiting_price = State()
+
+
+class LeadMessageFSM(StatesGroup):
+    """Текст сообщения новому пользователю из уведомления о нём.
+
+    В данных: lead_id, via (bot|mgr), origin_chat/origin_msg — уведомление,
+    в котором отметить результат.
+    """
+    waiting_text = State()

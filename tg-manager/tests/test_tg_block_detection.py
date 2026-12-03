@@ -357,7 +357,7 @@ async def test_many_dead_bots_give_one_wave(monkeypatch):
 # ── Схема и экран ────────────────────────────────────────────────────────────
 
 def test_schema_adds_block_columns_and_waves():
-    sql = open(os.path.join(_ROOT, "schema_v402_tg_block_status.sql"),
+    sql = open(os.path.join(_ROOT, "schema_v404_tg_block_status.sql"),
                encoding="utf-8").read()
     assert "ADD COLUMN IF NOT EXISTS tg_blocked_at" in sql
     assert "ADD COLUMN IF NOT EXISTS tg_block_reason" in sql

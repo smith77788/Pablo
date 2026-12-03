@@ -15801,7 +15801,7 @@ async def _exec_bulk_dm_adhoc(
 
 async def _tg_blocked_channel_ids(pool: asyncpg.Pool, owner_id: int,
                                   channel_ids: list[int]) -> set[int]:
-    """Какие из каналов владельца сейчас заблокированы Telegram (schema_v402)."""
+    """Какие из каналов владельца сейчас заблокированы Telegram (schema_v404)."""
     if not channel_ids:
         return set()
     rows = await pool.fetch(
