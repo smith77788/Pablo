@@ -125,19 +125,50 @@ async def _vlayer(pool, owner_id: int) -> dict:
 
 
 async def _bots(pool, owner_id: int) -> dict:
-    """Сеть управляемых ботов: всего/активны/неактивны — для заметки мозга."""
+    """Сеть управляемых ботов: всего/активны/неактивны — для заметки мозга.
+
+    Плюс РАЗБИВКА неработающих по причине, чтобы подсказка называла её точно и
+    не пугала «проверьте токен» того, кого владелец сам поставил на паузу:
+      broken_token   — отозван токен (Telegram не принимает; бот снят из работы);
+      broken_webhook — обновления перехватывает вебхук (чинится само, bot_healer);
+      paused         — выключен владельцем, а не поломкой (last_error не 'unauthorized').
+    Колонки здоровья добавляет inline-миграция (schema_v198). Если её нет —
+    запасной запрос без разбивки: подсказка откатится к общему сигналу.
+    """
     out = {"total": 0, "active": 0, "inactive": 0}
     try:
         r = await pool.fetchrow(
             "SELECT COUNT(*) AS total, "
-            "COUNT(*) FILTER (WHERE is_active) AS active "
+            "COUNT(*) FILTER (WHERE is_active) AS active, "
+            "COUNT(*) FILTER (WHERE fail_streak > 0 AND last_error='unauthorized') "
+            "  AS broken_token, "
+            "COUNT(*) FILTER (WHERE fail_streak > 0 AND last_error='conflict' "
+            "                 AND is_active) AS broken_webhook, "
+            "COUNT(*) FILTER (WHERE NOT is_active "
+            "                 AND COALESCE(last_error,'') <> 'unauthorized') "
+            "  AS paused "
             "FROM managed_bots WHERE added_by=$1", owner_id)
         if r:
             out["total"] = int(r["total"] or 0)
             out["active"] = int(r["active"] or 0)
             out["inactive"] = out["total"] - out["active"]
+            out["broken_token"] = int(r["broken_token"] or 0)
+            out["broken_webhook"] = int(r["broken_webhook"] or 0)
+            out["paused"] = int(r["paused"] or 0)
     except Exception:
-        log.debug("world._bots failed owner=%s", owner_id)
+        log.debug("world._bots health breakdown unavailable owner=%s", owner_id)
+        # Запасной запрос без колонок здоровья — список сети не должен пропасть.
+        try:
+            r = await pool.fetchrow(
+                "SELECT COUNT(*) AS total, "
+                "COUNT(*) FILTER (WHERE is_active) AS active "
+                "FROM managed_bots WHERE added_by=$1", owner_id)
+            if r:
+                out["total"] = int(r["total"] or 0)
+                out["active"] = int(r["active"] or 0)
+                out["inactive"] = out["total"] - out["active"]
+        except Exception:
+            log.debug("world._bots failed owner=%s", owner_id)
     # Ноды-комьюнити: всего и «пустых» (без каналов) — для подсказки «наполните».
     try:
         r2 = await pool.fetchrow(
