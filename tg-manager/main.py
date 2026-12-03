@@ -1365,7 +1365,8 @@ async def main() -> None:
             _spawn(_web_resilient("uptime_heartbeat", _observability.run_heartbeat, pool, http))
         # Сторож ЗАВИСШИХ сервисов: присмотр лечит падение, а повисший проход
         # (ожидание без потолка) снаружи неотличим от работающего. Раз в минуту
-        # смотрит, на чём стоит каждый сервис; час на одном ожидании — админу.
+        # смотрит, на чём стоит каждый сервис; 15 минут на одном ожидании —
+        # админу и перезапуск прохода (порог: INFRAGRAM_SERVICE_STALL_S).
         _spawn(_web_resilient(
             "service_stall_watch", service_supervisor.run_stall_watch, _svc_alert))
 

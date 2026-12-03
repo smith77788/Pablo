@@ -199,3 +199,48 @@ def test_watch_is_started_in_every_role_and_metrics_described():
             'service_supervisor.run_stall_watch, _svc_alert)') in src
     for name in (ss.STALLED_SECONDS, ss.STALLS_TOTAL):
         assert name in metrics._HELP
+
+
+class _StopWatch(Exception):
+    pass
+
+
+async def _thresholds_of_run_stall_watch(monkeypatch, **kw):
+    seen = {}
+
+    class _Rec:
+        def __init__(self, stall_after, alert=None, restart_after=None):
+            seen.update(stall_after=stall_after, restart_after=restart_after)
+
+    async def _stop(_s):
+        raise _StopWatch()
+
+    monkeypatch.setattr(ss, "StallWatch", _Rec)
+    monkeypatch.setattr(ss.asyncio, "sleep", _stop)
+    try:
+        await ss.run_stall_watch(**kw)
+    except _StopWatch:
+        pass
+    return seen
+
+
+async def test_stuck_service_is_restarted_in_15_minutes_not_an_hour(monkeypatch):
+    """Раньше повисший сервис стоял мёртвым ЧАС до перезапуска."""
+    monkeypatch.delenv("INFRAGRAM_SERVICE_STALL_S", raising=False)
+    seen = await _thresholds_of_run_stall_watch(monkeypatch)
+    assert seen == {"stall_after": 900.0, "restart_after": 900.0}
+
+
+async def test_stall_threshold_is_tunable_but_floored(monkeypatch):
+    monkeypatch.setenv("INFRAGRAM_SERVICE_STALL_S", "1800")
+    assert (await _thresholds_of_run_stall_watch(monkeypatch))["stall_after"] == 1800.0
+    monkeypatch.setenv("INFRAGRAM_SERVICE_STALL_S", "10")
+    assert ss.stall_threshold_s() == 300.0
+    monkeypatch.setenv("INFRAGRAM_SERVICE_STALL_S", "мусор")
+    assert ss.stall_threshold_s() == 900.0
+
+
+async def test_report_only_mode_still_available(monkeypatch):
+    monkeypatch.delenv("INFRAGRAM_SERVICE_STALL_S", raising=False)
+    seen = await _thresholds_of_run_stall_watch(monkeypatch, restart_after=None)
+    assert seen["restart_after"] is None
