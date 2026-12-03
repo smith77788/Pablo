@@ -76,7 +76,9 @@ function _sumMoneyDelta(m) {
 function sumOpen(kind) {
   try {
     if (kind === 'money') return openSection('sales');
-    if (kind === 'leads') return (typeof openNewUsers === 'function') ? openNewUsers() : openSection('audience');
+    // Передаём период плитки (7/30) в ленту — иначе число на плитке «за N
+    // дней» и список «вся история» снова расходятся (12 на плитке vs 30 в списке).
+    if (kind === 'leads') return (typeof openNewUsers === 'function') ? openNewUsers(false, _sumDays()) : openSection('audience');
     if (kind === 'replies') return (typeof openInbox === 'function') ? openInbox() : goTab('bots');
     if (kind === 'reach') return goTab('broadcasts');
     if (kind === 'attention') return openUnifiedDashboard();

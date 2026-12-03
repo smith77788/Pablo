@@ -3775,6 +3775,18 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         lim = _list_limit(request, 100, 2000)
+        # Окно по периоду (days): лента открывается с плитки «Итоги» и обязана
+        # показывать ТЕХ ЖЕ людей, что посчитала плитка за 7/30 дней. Без
+        # параметра — вся история (как при входе из меню/аудитории). days —
+        # проверенное целое, поэтому его безопасно подставить в текст (потолок —
+        # год). Счётчик плитки — results_summary._LEADS_SQL с тем же определением.
+        try:
+            days = int(request.query.get("days") or 0)
+        except (TypeError, ValueError):
+            days = 0
+        days = max(0, min(days, 366))
+        _win = (f" AND bu.first_seen >= now() - make_interval(days => {days})"
+                if days > 0 else "")
         # Один человек — одна строка, даже если он подписан на несколько ботов
         # владельца (раньше строка была на КАЖДЫЙ бот — тот же человек десять
         # раз). И без СВОИХ аккаунтов флота: они подписаны на боты доставки, но
@@ -3793,7 +3805,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             WHERE bu.bot_id = ANY(ARRAY(SELECT bot_id FROM managed_bots WHERE added_by = $1))
               AND bu.user_id > 0
               AND NOT EXISTS (SELECT 1 FROM tg_accounts ta
-                              WHERE ta.owner_id = $1 AND ta.tg_user_id = bu.user_id)"""
+                              WHERE ta.owner_id = $1 AND ta.tg_user_id = bu.user_id)""" + _win
         rows, total = await asyncio.gather(
             _safe_fetch(pool,
                 """WITH latest AS (
@@ -3817,12 +3829,21 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        # Тот же период, что у ленты (days), чтобы выгрузка не расходилась с
+        # экраном. Без параметра — вся история.
+        try:
+            days = int(request.query.get("days") or 0)
+        except (TypeError, ValueError):
+            days = 0
+        days = max(0, min(days, 366))
+        _win = (f" AND bu.first_seen >= now() - make_interval(days => {days})"
+                if days > 0 else "")
         rows = await _safe_fetch(pool,
             """SELECT bu.user_id, bu.username, bu.first_name, bu.first_seen,
                       mb.username AS bot_username
                FROM bot_users bu
                JOIN managed_bots mb ON mb.bot_id = bu.bot_id
-               WHERE mb.added_by = $1 AND bu.user_id > 0
+               WHERE mb.added_by = $1 AND bu.user_id > 0""" + _win + """
                ORDER BY bu.first_seen DESC NULLS LAST
                LIMIT 10000""", uid)
         data = [[r.get("user_id"), r.get("username"), r.get("first_name"),

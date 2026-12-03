@@ -6242,8 +6242,8 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <!-- Вкладка: подписчики ботов -->
     <div id="nuViewBots">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 16px 8px">
-        <div style="color:var(--hint);font-size:12px;flex:1">Пользователи, написавшие вашим ботам. Список обновляется сам.</div>
-        <button class="mini-btn" onclick="exportCSV('/api/miniapp/new_users/export')">⬇️ CSV</button>
+        <div id="nuBotsSub" style="color:var(--hint);font-size:12px;flex:1">Пользователи, написавшие вашим ботам. Список обновляется сам.</div>
+        <button class="mini-btn" onclick="exportCSV('/api/miniapp/new_users/export'+(NU_DAYS>0?'?days='+NU_DAYS:''))">⬇️ CSV</button>
       </div>
       <div class="lst" id="newUsersList"><div class="spin-wrap"><div class="spin"></div></div></div>
     </div>
@@ -21832,7 +21832,7 @@ function nuSwitch(which) {
 // Страницы по СМЕЩЕНИЮ, а не растущим потолком: у ручки свой предел, и на
 // нём растущий limit — стена, а кнопка «Показать ещё» при честном итоге
 // остаётся и перестаёт работать.
-let NU_ROWS = [], NU_OFFSET = 0;
+let NU_ROWS = [], NU_OFFSET = 0, NU_DAYS = 0;
 // «Показать ещё» на ленте подписчиков: экран уже открыт, поэтому повторно
 // push() делать нельзя — иначе в стеке появится второй такой же экран.
 async function openSubscriberCard(botId, userId) {
@@ -21843,13 +21843,24 @@ async function openSubscriberCard(botId, userId) {
   } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось открыть карточку')); }
 }
 async function openNewUsersMore() { NU_OFFSET = NU_ROWS.length; await openNewUsers(true); }
-async function openNewUsers(keep) {
-  if (!keep) { NU_ROWS = []; NU_OFFSET = 0; push('s-newusers'); }
+// days — окно периода (с плитки «Итоги»: 7/30). Без него — вся история, как при
+// входе из меню. Окно нужно, чтобы число на плитке совпало с тем, что открылось.
+async function openNewUsers(keep, days) {
+  if (!keep) { NU_ROWS = []; NU_OFFSET = 0; NU_DAYS = Number(days) || 0; push('s-newusers'); }
   if (!keep) nuSwitch('bots');
+  if (!keep) {
+    // Подзаголовок честно говорит про окно: иначе «за 30 дней» на плитке и
+    // «вся история» в списке снова читаются как расхождение.
+    const sub = document.getElementById('nuBotsSub');
+    if (sub) sub.textContent = NU_DAYS > 0
+      ? ('Люди, написавшие вашим ботам за ' + NU_DAYS + ' дней. Обновляется сам.')
+      : 'Пользователи, написавшие вашим ботам. Список обновляется сам.';
+  }
   if (!keep) txt('newUsersList','<div class="spin-wrap"><div class="spin"></div></div>');
   // Подписчики ботов
   try {
-    const d = await api('/api/miniapp/new_users?limit=100&offset='+NU_OFFSET);
+    const d = await api('/api/miniapp/new_users?limit=100&offset='+NU_OFFSET
+                        + (NU_DAYS > 0 ? '&days='+NU_DAYS : ''));
     const _page = listOf(d,'users');
     NU_ROWS = NU_OFFSET ? NU_ROWS.concat(_page) : _page;
     const us = NU_ROWS;
@@ -21874,7 +21885,7 @@ async function openNewUsers(keep) {
         ${u.bot_id?'<div class="row-right"><span class="chev">›</span></div>':''}
       </div>`;
     }).join('') + moreBtn(us.length, nuTotal, 'openNewUsersMore()'));
-  } catch(e) { txt('newUsersList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('openNewUsers', keep)})); }
+  } catch(e) { txt('newUsersList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('openNewUsers', keep, NU_DAYS)})); }
   // Проверяем доступ к ленте платформы (только админ) — показываем вкладку, если есть
   try {
     const p = await api('/api/miniapp/platform_users');
