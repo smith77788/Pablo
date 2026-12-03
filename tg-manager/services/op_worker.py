@@ -8841,6 +8841,23 @@ async def _exec_mass_publish(
         f"ORDER BY mc.channel_id, a.id",
         *fetch_params,
     )
+    # Каналы, заблокированные Telegram, из публикации выпадают: пост в такой
+    # канал не увидит никто, а попытка — лишнее действие аккаунта рядом с
+    # забаненной сущностью. Отметку ставит сверка (drift_detector) и снимает,
+    # когда Telegram блокировку убрал. Чтение fail-open: без отметок публикуем
+    # как раньше — блокировка всё равно вернётся ошибкой по каналу.
+    _tg_blocked_skipped = 0
+    try:
+        _tg_blocked = await _tg_blocked_channel_ids(
+            pool, owner_id, [int(r["id"]) for r in db_pairs])
+    except Exception:
+        _tg_blocked = set()
+        log_exc_swallow(log, f"_exec_mass_publish op={op_id}: отметки блокировок не прочитаны")
+    if _tg_blocked:
+        db_pairs = [r for r in db_pairs if int(r["id"]) not in _tg_blocked]
+        _tg_blocked_skipped = len(_tg_blocked)
+        log.info("_exec_mass_publish op=%d: пропущено %d каналов, заблокированных Telegram",
+                 op_id, _tg_blocked_skipped)
 
     try:
         stale_ids = await _channels_changed_after_queueing(
@@ -8858,7 +8875,8 @@ async def _exec_mass_publish(
             "status": "done",
             "ok": 0,
             "failed": 0,
-            "summary": "Нет каналов для рассылки",
+            "summary": ("Нет каналов для рассылки: все выбранные заблокированы Telegram"
+                        if _tg_blocked_skipped else "Нет каналов для рассылки"),
         }
 
     acc_map = {a["id"]: dict(a) for a in accounts_rows}
@@ -9386,6 +9404,9 @@ async def _exec_mass_publish(
 
     parts = [f"Опубликовано: {ok_count}", f"ошибок: {fail_count}"]
     _summary = ", ".join(parts)
+    if _tg_blocked_skipped:
+        _summary += (f". Пропущено каналов, заблокированных Telegram: "
+                     f"{_tg_blocked_skipped}")
     if stale_ids:
         _summary += f". {_STALE_PUBLICATION_TARGET}"
     if _has_channel_link and ok_count > 0:
@@ -12157,6 +12178,7 @@ async def _exec_bulk_create_channels_multi(
     if not account_ids:
         return {"status": "failed", "reason": "Не указаны account_ids"}
     title_base = params.get("title", "Channel")
+    _replaced_note = ""
     name_mode = params.get("name_mode", "none")
     channel_count = int(params.get("channel_count", 1))
     about = params.get("about", "")
@@ -12376,6 +12398,17 @@ async def _exec_bulk_create_channels_multi(
                 except Exception:
                     log_exc_swallow(log, "bulk_create_channels_multi: managed_channels insert failed")
 
+                # Замена заблокированного канала (кнопка владельца): новому
+                # каналу переходит ведение старого — см. tg_block_watch.
+                _replaces = params.get("replaces_channel_id")
+                if _replaces:
+                    try:
+                        from services import tg_block_watch as _tgbw
+                        if await _tgbw.adopt_replacement(pool, owner_id, int(_replaces), int(ch_id)):
+                            _replaced_note = f"«{title}» заменил заблокированный канал"
+                    except Exception:
+                        log_exc_swallow(log, "bulk_create_channels_multi: передача ведения не удалась")
+
                 # Автозаведение ключа для замера позиций: имя ресурса = его запрос.
                 if _seo:
                     try:
@@ -12489,6 +12522,7 @@ async def _exec_bulk_create_channels_multi(
         "failed": failed_count,
         "unmarked": unmarked,
         "summary": (f"Создано каналов: {created_count}, ошибок: {failed_count}"
+                    + (f". {_replaced_note}, ведение передано" if _replaced_note else "")
                     + (f", пропущено занятых аккаунтов: {_busy}" if _busy else "")
                     + (f". Без отметки {unmarked} — повтор может создать их "
                        f"второй раз" if unmarked else "")),
@@ -15765,6 +15799,18 @@ async def _exec_bulk_dm_adhoc(
         await release_accounts(sorted(_held_ids))
 
 
+async def _tg_blocked_channel_ids(pool: asyncpg.Pool, owner_id: int,
+                                  channel_ids: list[int]) -> set[int]:
+    """Какие из каналов владельца сейчас заблокированы Telegram (schema_v404)."""
+    if not channel_ids:
+        return set()
+    rows = await pool.fetch(
+        "SELECT DISTINCT channel_id FROM managed_channels WHERE owner_id=$1 "
+        "AND channel_id = ANY($2::bigint[]) AND tg_blocked_at IS NOT NULL",
+        int(owner_id), sorted(set(int(c) for c in channel_ids)))
+    return {int(r["channel_id"]) for r in rows or []}
+
+
 async def _channels_changed_after_queueing(
     pool: asyncpg.Pool, owner_id: int, op_type: str | tuple[str, ...], family_ids: list[int],
     targets: list[int], *, since: str | None = None,
@@ -17931,6 +17977,23 @@ async def _exec_check_owned_restrictions(
                     )
                 except Exception as e:
                     log.debug("check_owned_restrictions: record_event failed: %s", e)
+
+            # Блокировка канала Telegram — то же состояние, что видит сверка
+            # (managed_channels.tg_blocked_at): ручная проверка ставит и снимает
+            # его так же, иначе экран канала и итог проверки говорили бы разное.
+            if ent["kind"] != "bot" and status != _erc.STATUS_CHECK_FAILED:
+                try:
+                    from services import tg_block as _tgb, tg_block_watch as _tgbw
+                    _sig = verdict.get("signals") or {}
+                    _bv = _tgb.block_verdict(_sig.get("restricted"),
+                                             _sig.get("restriction_reasons"))
+                    if _bv["blocked"]:
+                        await _tgbw.mark_channel_blocked(pool, owner_id, int(ent["id"]),
+                                                         _bv["reason"])
+                    elif status == _erc.STATUS_CLEAN:
+                        await _tgbw.clear_channel_blocked(pool, owner_id, int(ent["id"]))
+                except Exception as e:
+                    log.debug("check_owned_restrictions: отметка блокировки не записана: %s", e)
 
             await _safe_execute(
                 pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)

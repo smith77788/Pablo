@@ -407,9 +407,31 @@ async def notify_broken_bots(pool: asyncpg.Pool, bot) -> int:
         log.debug("auto_responder: выборка сломанных ботов не удалась: %s", e)
         return 0
 
+    # Волна: если у владельца разом умерло несколько ботов, это не поломка
+    # одного токена, а блокировка пачкой (или сбой Telegram). Тогда вместо
+    # десятка одиночных уведомлений — одно сводное (tg_block_watch.check_wave),
+    # а одиночные помечаются отправленными, чтобы не догнать его следом.
+    from services import tg_block, tg_block_watch
+    _dead_by_owner: dict[int, int] = {}
+    for r in rows:
+        if ((r["last_error"] or "") == "unauthorized"
+                and decide_alert(r["last_error"] or "", r["fail_streak"], False)):
+            _dead_by_owner[r["added_by"]] = _dead_by_owner.get(r["added_by"], 0) + 1
+    _wave_owners = {o for o, n in _dead_by_owner.items()
+                    if n >= tg_block.WAVE_MIN_RESOURCES}
+
     sent = 0
     for r in rows:
         if not decide_alert(r["last_error"] or "", r["fail_streak"], False):
+            continue
+        if r["added_by"] in _wave_owners and (r["last_error"] or "") == "unauthorized":
+            try:
+                await pool.execute(
+                    "UPDATE managed_bots SET dead_notified_at=now() WHERE bot_id=$1",
+                    r["bot_id"])
+            except Exception:
+                log.debug("auto_responder: метка уведомления бота %s не записана",
+                          r["bot_id"])
             continue
         name = (f"@{r['username']}" if r["username"]
                 else (r["first_name"] or f"бот #{r['bot_id']}"))
@@ -443,6 +465,12 @@ async def notify_broken_bots(pool: asyncpg.Pool, bot) -> int:
                 r["bot_id"])
         except Exception:
             log.debug("auto_responder: метка уведомления бота %s не записана", r["bot_id"])
+    for owner_id in _dead_by_owner:
+        try:
+            if await tg_block_watch.check_wave(pool, bot, owner_id):
+                sent += 1
+        except Exception:
+            log.debug("auto_responder: проверка волны владельца %s упала", owner_id)
     return sent
 
 

@@ -1720,7 +1720,8 @@ _CHANNELS_ONE_ROW_SQL = f"""
     SELECT DISTINCT ON (channel_id)
            channel_id, username, title,
            COALESCE(members_count, 0) AS member_count,
-           type, added_at, is_admin, is_creator, owner_id
+           type, added_at, is_admin, is_creator, owner_id,
+           tg_blocked_at, tg_block_reason, tg_replaced_by
       FROM managed_channels
      WHERE ({_CHANNELS_VISIBLE_SQL})
      ORDER BY channel_id, (owner_id = $1) DESC, id

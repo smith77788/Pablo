@@ -2300,6 +2300,9 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <!-- Поиск и срезы. Список рисовался целиком и без фильтров: после «Фабрики
          каналов» это сотни строк, а роль (владелец / админ / просто участник)
          приходит с сервера и решает, что с каналом вообще можно сделать. -->
+    <!-- Блокировки Telegram: сколько каналов закрыто сейчас и не было ли
+         волны «упало N разом». Пусто, когда блокировок нет. -->
+    <div id="chBlocks"></div>
     <input type="text" id="chSearch" class="inp lst-search" oninput="onChSearch(this.value)"
            placeholder="🔍 Поиск: название или @username" autocomplete="off" aria-label="Поиск по каналам">
     <div id="fx-channels"></div>
@@ -15466,6 +15469,7 @@ async function openChannels() {
     CH_OFFSET = CUR_CHANNELS.length;
     CH_TOTAL = (d.total!=null?d.total:CUR_CHANNELS.length);
     CH_COUNTS = d.counts || null;
+    renderChBlocks(d.blocks);
     txt('ch-cnt', _chCountLabel());
     renderChFilterChips();
     if (!CUR_CHANNELS.length) { txt('chList', empty('📡','Нет каналов','Создайте сеть каналов или импортируйте существующие',
@@ -15520,6 +15524,7 @@ async function reloadChannels() {
     CH_OFFSET = CUR_CHANNELS.length;
     CH_TOTAL = (d.total != null ? d.total : CUR_CHANNELS.length);
     if (d.counts) CH_COUNTS = d.counts;
+    renderChBlocks(d.blocks);
     txt('ch-cnt', _chCountLabel());
     renderChFilterChips();
     renderChannels();
@@ -15591,6 +15596,48 @@ function renderChLoadMore(shownCount) {
 
 // Аргумент больше не нужен: срез всегда считается от CUR_CHANNELS, чтобы поиск,
 // фильтр и «Выбрать все» не могли разойтись между собой.
+// Замена заблокированного канала — только по нажатию владельца. Сервер ставит
+// операцию создания канала с тем же названием и описанием, а после создания
+// передаёт новому каналу ведение старого. Создание необратимо — спрашиваем.
+async function replaceBlockedChannel(chId, btn) {
+  if (!await askConfirm('Создать новый канал на замену заблокированному?\n\nНазвание и описание будут те же, автопостинг перейдёт к новому каналу. Подписчики не переносятся — Telegram этого не позволяет. Отменить создание нельзя.')) return;
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('/api/miniapp/channel/'+chId+'/replace', {method:'POST', body:JSON.stringify({confirm:true})});
+    toast(r.already ? '⏳ Замена уже в очереди' : '✅ Замена поставлена в очередь — новый канал появится в списке');
+  } catch(e) {
+    toast('⚠️ '+errRu(e,'Не удалось поставить замену'));
+    if (btn) btn.disabled = false;
+  }
+}
+
+// Сводка блокировок Telegram над списком каналов. Блокировка — отдельное
+// состояние: её ставит сверка по ответу Telegram о самом канале, это не пауза
+// владельца и не временная ошибка сети. Волна — когда за час упало сразу
+// несколько ресурсов: скорее сбой или пачка банов, чем поломка одного канала.
+function renderChBlocks(b) {
+  const el = document.getElementById('chBlocks');
+  if (!el) return;
+  const n = (b && b.blocked) || 0;
+  const w = b && b.wave;
+  if (!n && !w) { el.innerHTML = ''; return; }
+  let html = '';
+  if (w) {
+    const parts = [];
+    if (w.blocked_channels) parts.push(`${num(w.blocked_channels)} заблок.`);
+    if (w.lost_channels) parts.push(`${num(w.lost_channels)} недоступно`);
+    if (w.dead_bots) parts.push(`${num(w.dead_bots)} ${plural(w.dead_bots,'бот','бота','ботов')}`);
+    html += `<div class="card" style="border-left:3px solid var(--red,#e5484d);margin-bottom:8px;padding:10px 12px">
+      <div style="font-weight:600">🚨 Упало ${num(w.total)} ${plural(w.total,'ресурс','ресурса','ресурсов')} разом · ${ago(w.detected_at)}</div>
+      <div class="li-sub" style="margin-top:4px">${parts.join(' · ')}. Похоже на волну блокировок или сбой Telegram. Заблокированные выведены из автопостинга и рассылок и вернутся в работу сами, если Telegram снимет блокировку.</div>
+    </div>`;
+  }
+  if (n) {
+    html += `<div class="li-sub" style="margin:0 2px 8px">⛔️ Заблокировано Telegram сейчас: <b>${num(n)}</b> ${plural(n,'канал','канала','каналов')} — не участвуют в автопостинге и рассылках</div>`;
+  }
+  el.innerHTML = html;
+}
+
 function renderChannels(_ignored) {
   // Подсветка активного сохранённого вида идёт за фильтром и поиском.
   if (typeof _fxMarkViews === 'function') _fxMarkViews('channels');
@@ -15611,6 +15658,8 @@ function renderChannels(_ignored) {
     const type = c.type==='supergroup'?'💬 Группа':c.type==='channel'?'📡 Канал':'💬 Чат';
     const role = c.role==='owner'?' · 👑 владелец':c.role==='admin'?' · 🛡 админ':c.role==='member'?' · 👤 участник':'';
     const isGroup = (c.type==='supergroup'||c.type==='group'||c.type==='chat');
+    const blk = c.tg_block;
+    const blkLine = blk ? `<div class="li-sub" style="color:var(--red,#e5484d)">⛔️ Заблокирован Telegram · ${esc(blk.reason)} · ${ago(blk.since)}</div>` : '';
     const sel = CH_SEL.has(c.channel_id);
     const onclick = CH_SEL_MODE ? `toggleChSel('${c.channel_id}',event)` : `openChannel(${c.channel_id})`;
     const checkbox = CH_SEL_MODE ? `<div class="acc-check ${sel?'on':''}">${sel?'✓':''}</div>` : '';
@@ -15622,6 +15671,7 @@ function renderChannels(_ignored) {
       <div class="li-body">
         <div class="li-name">${esc(name)}</div>
         <div class="li-sub">${type}${role}${CH_SEL_MODE?' · '+num(c.member_count||0)+' участников':''}</div>
+        ${blkLine}
       </div>
       ${right}
       ${menuId ? resourceMenuButton() : ''}
@@ -15839,8 +15889,15 @@ function buildChDetail(d) {
       <div class="profile-ava pava-purple">${initials}</div>
       <div class="profile-name">${esc(name)}</div>
       ${c.username?`<div class="profile-sub" style="cursor:pointer;color:var(--accent)" onclick="openTgUser('${escJs(c.username)}')" role="button" tabindex="0">@${esc(c.username)} ↗</div>`:''}
-      <div class="profile-badges"><span class="badge b-bl">${type}</span></div>
+      <div class="profile-badges"><span class="badge b-bl">${type}</span>${c.tg_block?' <span class="badge b-rd">⛔️ Заблокирован Telegram</span>':''}</div>
     </div>
+    ${c.tg_block ? `<div class="card" style="border-left:3px solid var(--red,#e5484d);margin:8px 0;padding:10px 12px">
+      <div style="font-weight:600">⛔️ Канал заблокирован Telegram</div>
+      <div class="li-sub" style="margin-top:4px">Причина: ${esc(c.tg_block.reason)} · замечено ${ago(c.tg_block.since)}. Канал выведен из автопостинга и рассылок, данные сохранены. Если Telegram снимет блокировку, он вернётся в работу сам при следующей проверке.</div>
+      ${c.tg_block.replaced_by
+        ? `<div class="li-sub" style="margin-top:6px">🔁 Заменён новым каналом — ведение передано ему.</div>`
+        : `<button class="btn btn-p" style="margin-top:8px;width:100%" onclick="replaceBlockedChannel('${escJs(String(c.channel_id))}', this)">🔁 Заменить канал</button>`}
+    </div>` : ''}
 
     <div class="actions" style="display:flex;gap:8px;flex-wrap:wrap">
       ${c.type==='channel' ? '' : `<button class="btn btn-p" onclick="startChatWarmup('${escJs(c.username||'')}', this)" style="flex:1 1 100%" title="Флот вступит в чат и будет вести в нём живой диалог">🔥 Разогрев флотом</button>`}

@@ -5345,6 +5345,18 @@ async def get_channel_members_count(
             log_exc_swallow(log, "Сбой в get_channel_members_count")
 
 
+def _restriction_reasons(chat) -> list[dict]:
+    """restriction_reason сущности Telethon → [{platform, reason, text}]."""
+    out: list[dict] = []
+    for r in list(getattr(chat, "restriction_reason", None) or []):
+        out.append({
+            "platform": str(getattr(r, "platform", "") or ""),
+            "reason": str(getattr(r, "reason", "") or ""),
+            "text": str(getattr(r, "text", "") or ""),
+        })
+    return out
+
+
 def _chat_from_full(full, channel_id: int | str):
     """Карточка канала из ответа GetFullChannel.
 
@@ -5686,8 +5698,17 @@ async def get_channels_full_info(
     *,
     errors: dict | None = None,
     known_hashes: dict | None = None,
+    restrictions: dict | None = None,
 ) -> dict[int, dict]:
     """Карточки НЕСКОЛЬКИХ каналов за одно подключение: {id: {...}}.
+
+    В карточке есть `restricted` и `restriction_reasons` — флаг блокировки
+    Telegram и её причины ([{platform, reason, text}]). Заблокированный за
+    нарушение правил канал на GetFullChannel ОТВЕЧАЕТ, только с этим флагом;
+    без него сверка считала такой канал живым (см. services/tg_block.py).
+    `restrictions` (если передан) заполняется {id: {restricted, restriction_reasons}}
+    по сущностям из обхода диалогов — это признак и для каналов, на которых
+    сам GetFullChannel упал.
 
     `errors` (если передан) заполняется {id: имя класса ошибки Telegram} по
     каналам, которые прочитать не удалось, — по нему проверка живости отличает
@@ -5757,6 +5778,11 @@ async def get_channels_full_info(
                     continue
                 if eid and ah:
                     hashes[eid] = ah
+                if restrictions is not None and eid and getattr(ent, "restricted", False):
+                    restrictions[eid] = {
+                        "restricted": True,
+                        "restriction_reasons": _restriction_reasons(ent),
+                    }
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -5793,6 +5819,8 @@ async def get_channels_full_info(
                     "title": getattr(chat, "title", "") or "",
                     "username": getattr(chat, "username", "") or "",
                     "about": getattr(full.full_chat, "about", "") or "",
+                    "restricted": bool(getattr(chat, "restricted", False)),
+                    "restriction_reasons": _restriction_reasons(chat),
                 }
             except asyncio.CancelledError:
                 raise
