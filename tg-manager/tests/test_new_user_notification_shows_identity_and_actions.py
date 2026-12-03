@@ -1,0 +1,164 @@
+"""Уведомление о новом пользователе показывает, КТО это, и даёт меню действий.
+
+Было: «👤 Новый пользователь @ник запустил @бот» — ни Telegram ID, ни
+телефона, ни одной кнопки. Человека без @username владелец не мог даже
+найти, а завести в CRM, пригласить или написать — только руками в другом
+экране. Теперь в тексте ID, @username (или «нет»), имя и телефон, ЕСЛИ он
+есть на нашей стороне (иначе честное «нет данных»), а под уведомлением —
+кнопки: CRM, пригласить, написать от бота, написать от менеджера, карточка.
+"""
+from __future__ import annotations
+
+import asyncio
+
+from services import bot_event_notify as ben
+from services import bot_notify_routes as routes
+from services import lead_desk as ld
+
+
+USER = {"id": 5550001, "username": "ivan_p", "first_name": "Иван",
+        "last_name": "<Петров>", "language_code": "ru", "is_premium": True}
+
+
+# ── Текст ────────────────────────────────────────────────────────────────
+
+def test_single_start_note_carries_id_username_and_phone():
+    ev = ben.start_event(USER, USER["id"], new=True)
+    ev["phone"] = "+79990001122"
+    note = ben.start_note("shopbot", [ev])
+    assert "<code>5550001</code>" in note
+    assert "@ivan_p" in note
+    assert "+79990001122" in note
+    assert "Иван &lt;Петров&gt;" in note and "<Петров>" not in note
+    assert "Premium" in note
+
+
+def test_missing_phone_is_said_honestly_not_invented():
+    ev = ben.start_event({"id": 42, "first_name": "Без ника"}, 42, new=True)
+    note = ben.start_note("shopbot", [ev])
+    assert "<code>42</code>" in note
+    assert "Username: нет" in note
+    assert "Телефон: нет данных" in note
+
+
+def test_batch_lists_ids_next_to_names():
+    batch = [ben.start_event({"id": 100 + i, "username": f"u{i}"}, 100 + i, new=True)
+             for i in range(3)]
+    note = ben.start_note("shopbot", batch)
+    for i in range(3):
+        assert f"@u{i} (<code>{100 + i}</code>)" in note
+
+
+def test_join_request_and_member_join_show_identity_too():
+    cjr = {"chat": {"id": -1001, "title": "Канал"}, "from": USER}
+    one = ben.join_note(cjr["chat"], [ben.join_event(cjr)])
+    assert "<code>5550001</code>" in one and "Телефон:" in one
+    upd = {"chat": {"id": -1002, "title": "Чат"}, "date": 1700000000,
+           "old_chat_member": {"status": "left", "user": USER},
+           "new_chat_member": {"status": "member", "user": USER}}
+    text = ben.member_join_note(upd["chat"], [ben.member_join_event(upd)])
+    assert "<code>5550001</code>" in text and "@ivan_p" in text
+
+
+# ── Кнопки ───────────────────────────────────────────────────────────────
+
+def _buttons(markup):
+    return [b for row in markup.inline_keyboard for b in row]
+
+
+def test_menu_has_all_quick_actions_and_fits_callback_limit():
+    markup = ben.lead_buttons(2**40, bot_write=True, join=(7**12, -1001234567890, 2**40))
+    texts = [b.text for b in _buttons(markup)]
+    for label in ("Одобрить", "Отклонить", "В CRM", "Пригласить",
+                  "Написать от бота", "Написать от менеджера", "Карточка"):
+        assert any(label in t for t in texts), label
+    for b in _buttons(markup):
+        assert len(b.callback_data.encode()) <= 64, b.callback_data
+
+
+def test_bot_button_only_where_the_bot_can_write():
+    texts = [b.text for b in _buttons(ben.lead_buttons(1, bot_write=False))]
+    assert not any("от бота" in t for t in texts)
+    assert any("от менеджера" in t for t in texts)
+    assert ld.bot_can_write({"source_bot_id": 5, "source_kind": "start"})
+    assert ld.bot_can_write({"source_bot_id": 5, "source_kind": "join_request"})
+    # Вступившему без /start бот первым не напишет; главный бот — не бот владельца.
+    assert not ld.bot_can_write({"source_bot_id": 5, "source_kind": "join"})
+    assert not ld.bot_can_write({"source_bot_id": 0, "source_kind": "start"})
+
+
+# ── Доставка ─────────────────────────────────────────────────────────────
+
+class _Pool:
+    """Лид заводится (id=77), телефон находится в bot_users владельца."""
+
+    def __init__(self):
+        self.queries = []
+
+    async def fetchval(self, q, *a):
+        self.queries.append(q)
+        return 77 if "INSERT INTO user_leads" in q else None
+
+    async def fetchrow(self, q, *a):
+        self.queries.append(q)
+        if "FROM bot_users" in q:
+            assert "mb.added_by = $1" in q  # телефон — только из ботов ЭТОГО владельца
+            return {"phone": "+380501112233"}
+        return None
+
+
+def test_start_notification_goes_out_with_identity_and_menu(monkeypatch):
+    sent = {}
+    pending = []
+
+    async def deliver(pool, bot, owner, **kw):
+        sent.update(kw)
+        return True
+
+    monkeypatch.setattr(routes, "deliver", deliver)
+    monkeypatch.setattr(ben, "submit", lambda key, event, send: pending.append((event, send)))
+    pool = _Pool()
+
+    async def run():
+        await ben.notify_start(pool, object(), 9, bot_id=31, bot_name="shopbot",
+                               event=ben.start_event(USER, USER["id"], new=True))
+        event, send = pending.pop()
+        await send([event])
+
+    asyncio.run(run())
+    assert "<code>5550001</code>" in sent["text"]
+    assert "+380501112233" in sent["text"]
+    data = [b.callback_data for b in _buttons(sent["reply_markup"])]
+    assert "lead:crm:77:" in data and "lead:wb:77:" in data and "lead:wm:77:" in data
+
+
+def test_notification_survives_a_dead_database(monkeypatch):
+    """Лид не записался — уведомление всё равно уходит (просто без кнопок)."""
+    sent = {}
+    pending = []
+
+    async def deliver(pool, bot, owner, **kw):
+        sent.update(kw)
+        return True
+
+    monkeypatch.setattr(routes, "deliver", deliver)
+    monkeypatch.setattr(ben, "submit", lambda key, event, send: pending.append((event, send)))
+
+    async def run():
+        await ben.notify_start(object(), object(), 9, bot_id=31, bot_name="shopbot",
+                               event=ben.start_event(USER, USER["id"], new=True))
+        event, send = pending.pop()
+        await send([event])
+
+    asyncio.run(run())
+    assert "<code>5550001</code>" in sent["text"]
+    assert "Телефон: нет данных" in sent["text"]
+    assert sent["reply_markup"] is None
+
+
+def test_stats_text_is_russian_and_counts_failures():
+    text = ld.stats_text({"leads": {"total": 5, "starts": 3, "joins": 1, "requests": 1,
+                                    "in_crm": 2},
+                          "actions": [{"action": "message", "via": "bot", "ok": 2, "failed": 1}]})
+    assert "Всего: 5" in text and "В CRM: 2" in text
+    assert "Сообщение от бота: 2, не удалось: 1" in text
