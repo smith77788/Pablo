@@ -35,6 +35,9 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from bot.callbacks import LeadCb
 from bot.states import LeadMessageFSM
 from services import lead_desk as ld
+from bot.utils.op_helpers import cancel_kb
+from bot.utils.picker_cap import cap_note_button as _cap_note
+from bot.utils.picker_cap import cap_slice as _cap
 from services.logger import log_exc_swallow
 
 log = logging.getLogger(__name__)
@@ -167,9 +170,11 @@ def _prompt_kb(lead_id: int, via: str):
 
 def _manager_picker(lead_id: int, accounts: list[dict]):
     kb = InlineKeyboardBuilder()
-    for a in accounts:
+    _shown = _cap(accounts)
+    for a in _shown:
         kb.button(text="👩‍💼 " + ld.account_label(a)[:40],
                   callback_data=LeadCb(action="setm", lead=lead_id, arg=str(int(a["id"]))))
+    _cap_note(kb, accounts, _shown)
     kb.adjust(1)
     return kb.as_markup()
 
@@ -239,7 +244,7 @@ async def cb_lead_set_manager(cb: CallbackQuery, callback_data: LeadCb, bot: Bot
     try:
         acc_id = int(callback_data.arg)
     except ValueError:
-        await cb.answer("Неверный аккаунт.", show_alert=True)
+        await cb.answer("Кнопка устарела. Откройте список аккаунтов заново.", show_alert=True)
         return
     if not await ld.set_manager(pool, cb.from_user.id, acc_id):
         await cb.answer("Аккаунт не найден среди ваших живых.", show_alert=True)
@@ -298,6 +303,12 @@ async def _deliver(bot: Bot, pool, http, owner_id: int, lead: dict, via: str,
     return done
 
 
+def _after_kb(lead: dict):
+    """Под итогом действия: снова меню человека, чтобы не было тупика."""
+    from services import bot_event_notify as ben
+    return ben.menu_for(lead)
+
+
 @router.message(LeadMessageFSM.waiting_text, F.chat.type == "private", F.text)
 async def on_lead_text(message: Message, bot: Bot, pool: asyncpg.Pool,
                        http: aiohttp.ClientSession, state: FSMContext) -> None:
@@ -306,32 +317,39 @@ async def on_lead_text(message: Message, bot: Bot, pool: asyncpg.Pool,
         # Команда посреди ввода — владелец передумал. Текст команды НЕ
         # уходит человеку; ввод снимается, команду надо отправить ещё раз.
         await state.set_state(None)
-        await message.answer("Ввод сообщения отменён. Отправьте команду ещё раз.")
+        await message.answer("Ввод сообщения отменён. Отправьте команду ещё раз "
+                             "или откройте меню.", reply_markup=cancel_kb())
         return
     data = await state.get_data()
     lead = await ld.get_lead(pool, message.from_user.id, int(data.get("lead_id") or 0))
     await state.set_state(None)
     if not lead:
-        await message.answer("Пользователь не найден.")
+        await message.answer("Пользователь не найден: откройте уведомление и нажмите "
+                             "кнопку заново.", reply_markup=cancel_kb())
         return
     if len(text) > 4000:
-        await message.answer("Слишком длинный текст: до 4000 символов.")
+        # Ввод остаётся открытым: можно прислать текст короче или отменить.
+        await state.set_state(LeadMessageFSM.waiting_text)
+        await message.answer("Слишком длинный текст: до 4000 символов. Пришлите "
+                             "короче или отмените.", reply_markup=cancel_kb())
         return
     if data.get("via") == "note":
         try:
             await ld.add_note(pool, message.from_user.id, lead, text)
         except Exception:
             log_exc_swallow(log, "lead_actions: заметка")
-            await message.answer("⚠️ Заметку не сохранить, попробуйте ещё раз.")
+            await message.answer("⚠️ Заметку не сохранить, попробуйте ещё раз: "
+                                 "откройте уведомление и нажмите «Заметка».",
+                                 reply_markup=cancel_kb())
             return
         await ld.log_action(pool, message.from_user.id, lead["id"], "note",
                             detail=text[:100], status="in_crm")
         await _mark_origin(bot, state, lead["id"], f"📝 Заметка в CRM · {_ts()}")
-        await message.answer("📝 Заметка сохранена в CRM.")
+        await message.answer("📝 Заметка сохранена в CRM.", reply_markup=_after_kb(lead))
         return
     result = await _deliver(bot, pool, http, message.from_user.id, lead,
                             data.get("via") or "mgr", text, ctx=state)
-    await message.answer(result, parse_mode="HTML")
+    await message.answer(result, parse_mode="HTML", reply_markup=_after_kb(lead))
 
 
 @router.callback_query(LeadCb.filter(F.action == "tpl"))
@@ -345,7 +363,7 @@ async def cb_lead_template(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
     try:
         text = TEMPLATES[int(idx)][1]
     except (ValueError, IndexError):
-        await cb.answer("Шаблон не найден.", show_alert=True)
+        await cb.answer("Кнопка устарела. Нажмите «Написать» заново.", show_alert=True)
         return
     await state.set_state(None)
     result = await _deliver(bot, pool, http, cb.from_user.id, lead,
@@ -569,7 +587,7 @@ async def cb_lead_stage(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
     try:
         res = await ld.set_stage(pool, cb.from_user.id, lead, callback_data.arg)
     except BadStage:
-        await cb.answer("Неизвестная стадия.", show_alert=True)
+        await cb.answer("Кнопка устарела. Откройте выбор стадии заново.", show_alert=True)
         return
     except Exception:
         log_exc_swallow(log, "lead_actions: стадия")
@@ -645,7 +663,7 @@ async def cb_lead_remind(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
     if not lead:
         return
     if callback_data.arg not in ld.REMIND_OPTIONS:
-        await cb.answer("Неверный срок.", show_alert=True)
+        await cb.answer("Кнопка устарела. Откройте выбор срока заново.", show_alert=True)
         return
     from services import bot_event_notify as ben
     kb = InlineKeyboardBuilder()
