@@ -65,14 +65,27 @@ async def _scalar_pair(pool, sql: str, uid: int, days: int, what: str):
 # Окно — `$2` дней от текущего момента; прошлый период — столько же дней до
 # него. Интервал собирается make_interval, чтобы asyncpg биндил целое число,
 # а не строку.
+#
+# ОДНО определение лида с лентой «Новые пользователи» (mini_app_api.new_users).
+# Плитка показывала 250, а список при нажатии — 20-30: плитка считала СТРОКИ
+# bot_users (один человек на N ботах — N «лидов») и брала в счёт собственный
+# флот владельца, подписанный на боты доставки. Теперь ровно как в ленте:
+#   • COUNT(DISTINCT user_id) — человек, а не пара (человек, бот);
+#   • user_id > 0;
+#   • без аккаунтов флота владельца (NOT EXISTS tg_accounts) — это не лиды.
+# Окно по first_seen остаётся: плитка — «за 7/30 дней» с трендом.
 _LEADS_SQL = """
 SELECT
-  COUNT(*) FILTER (WHERE bu.first_seen >= now() - make_interval(days => $2)) AS cur,
-  COUNT(*) FILTER (WHERE bu.first_seen <  now() - make_interval(days => $2)
-                     AND bu.first_seen >= now() - make_interval(days => $2 * 2)) AS prev
+  COUNT(DISTINCT bu.user_id)
+    FILTER (WHERE bu.first_seen >= now() - make_interval(days => $2)) AS cur,
+  COUNT(DISTINCT bu.user_id)
+    FILTER (WHERE bu.first_seen <  now() - make_interval(days => $2)
+                 AND bu.first_seen >= now() - make_interval(days => $2 * 2)) AS prev
 FROM bot_users bu
-JOIN managed_bots mb ON mb.bot_id = bu.bot_id
-WHERE mb.added_by = $1
+WHERE bu.bot_id = ANY(ARRAY(SELECT bot_id FROM managed_bots WHERE added_by = $1))
+  AND bu.user_id > 0
+  AND NOT EXISTS (SELECT 1 FROM tg_accounts ta
+                  WHERE ta.owner_id = $1 AND ta.tg_user_id = bu.user_id)
   AND bu.first_seen >= now() - make_interval(days => $2 * 2)
 """
 
