@@ -393,7 +393,8 @@ def _status_label(status: Any) -> str | None:
 
 async def get_user_profile(session_string: str, acc: dict | None, user_id: int,
                            access_hash: int | None = None,
-                           pool=None, deep: dict | None = None) -> dict[str, Any]:
+                           pool=None, deep: dict | None = None,
+                           username: str | None = None) -> dict[str, Any]:
     """Профиль пользователя по голому Telegram ID глазами аккаунта флота.
 
     Нужен там, где у контакта нет ни @username, ни телефона: ссылки t.me/<ник>
@@ -403,6 +404,9 @@ async def get_user_profile(session_string: str, acc: dict | None, user_id: int,
     появился после синка.
 
     code='unresolved' — этот аккаунт человека не знает (пробовать другой).
+
+    `username` — если ник известен, сначала резолвим по нику: так человека
+    находит любой аккаунт, даже не видевший его ни в одном чате.
     """
     from services.account_manager import (PeerUnresolvedError, _make_client,
                                           resolve_user_peer)
@@ -414,12 +418,23 @@ async def get_user_profile(session_string: str, acc: dict | None, user_id: int,
     try:
         client = _make_client(session_string, acc)
         await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
-        try:
-            peer = await asyncio.wait_for(
-                resolve_user_peer(client, int(user_id), access_hash, deep),
-                timeout=_ACTION_TIMEOUT * 8)
-        except PeerUnresolvedError as exc:
-            return {"ok": False, "code": "unresolved", "error": str(exc)}
+        peer = None
+        uname = (username or "").strip().lstrip("@")
+        if uname:
+            try:
+                ent = await asyncio.wait_for(client.get_input_entity(uname),
+                                             timeout=_ACTION_TIMEOUT)
+                if getattr(ent, "user_id", None) == int(user_id):
+                    peer = ent
+            except (ValueError, TypeError):
+                peer = None
+        if peer is None:
+            try:
+                peer = await asyncio.wait_for(
+                    resolve_user_peer(client, int(user_id), access_hash, deep),
+                    timeout=_ACTION_TIMEOUT * 8)
+            except PeerUnresolvedError as exc:
+                return {"ok": False, "code": "unresolved", "error": str(exc)}
         from telethon.tl.functions.users import GetFullUserRequest
         full = await asyncio.wait_for(client(GetFullUserRequest(peer)),
                                       timeout=_ACTION_TIMEOUT)

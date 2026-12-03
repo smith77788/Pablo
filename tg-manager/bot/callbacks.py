@@ -824,6 +824,21 @@ class JoinReqCb(CallbackData, prefix="jreq"):
     user_id: int = 0
 
 
+class LeadCb(CallbackData, prefix="lead"):
+    """Быстрые действия по новому пользователю из уведомления о нём.
+
+    action: crm — в CRM; wb/wm — написать от бота / от менеджера;
+    inv — выбрать ресурс; iv — ресурс выбран (arg = ключ ресурса);
+    ivs — отправить приглашение (arg = «ключ:bot|mgr»); card — карточка;
+    tpl — шаблон текста (arg = «bot|mgr:номер»); setm — назначить менеджера
+    (arg = id аккаунта); stats — аналитика; x — отменить ввод.
+    """
+
+    action: str
+    lead: int = 0
+    arg: str = ""
+
+
 class ManagedBotCb(CallbackData, prefix="mbot"):
     """Manager Mode — создание дочерних ботов в один тап (Telegram Managed Bots)."""
 

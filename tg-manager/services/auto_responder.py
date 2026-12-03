@@ -1199,6 +1199,21 @@ async def _process_bot(
                     await automation_events.emit(
                         pool, _vl_owner, "contact.write_access_allowed", access_source,
                         bot_id=bot_id, chat_id=recipient["user_id"])
+                    # Владелец пригласил человека в бота (t.me/botinvite/…):
+                    # такое же событие «новый пользователь», что и /start, —
+                    # с карточкой и меню действий; бот теперь может писать.
+                    if main_bot and bot_row and bot_row.get("added_by"):
+                        try:
+                            _iu = {"id": recipient["user_id"],
+                                   **{k: v for k, v in recipient.items() if k != "user_id"}}
+                            await _ben.notify_start(
+                                pool, main_bot, int(bot_row["added_by"]), bot_id=bot_id,
+                                bot_name=(bot_row.get("username") or bot_row.get("first_name")
+                                          or f"id{bot_id}"),
+                                event=_ben.start_event(_iu, recipient["user_id"],
+                                                       new=True, invited=True))
+                        except Exception:
+                            log_exc_swallow(log, f"auto_responder: уведомление о приглашении bot={bot_id}")
                 # Приглашение — не /start, не текст и не согласие на воронку.
                 continue
             # Оплата через Telegram Payments — сильнейший сигнал: человек КУПИЛ.
