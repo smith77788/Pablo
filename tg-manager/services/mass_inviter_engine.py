@@ -181,10 +181,19 @@ async def _resolve_group_entity(client: Any, group_ref: str, acc_id=None) -> Any
             # без @username, — «система не видит ни одного аккаунта». Список
             # диалогов наполняет кэш, после чего канал находится по id.
             ent = None
-            async for d in client.iter_dialogs(limit=None):
+            # Обход с потолком на шаг: голый iter_dialogs без него держал
+            # инвайт-операцию на зависшем ответе сервера без конца.
+            from services.dialog_walk import DialogWalk
+            _walk = DialogWalk(client, where="inviter_resolve_channel",
+                               step_timeout=_ACTION_TIMEOUT, limit=None)
+            async for d in _walk:
                 if int(getattr(d.entity, "id", 0) or 0) == int(_chan_id):
                     ent = d.entity
                     break
+            if ent is None and _walk.error is not None:
+                # Не «аккаунт не состоит в канале», а сбой обхода — пусть
+                # разбирается как сбой (тайм-аут/сеть/мёртвая сессия).
+                raise _walk.error
             if ent is None:
                 raise ValueError("Канал не найден среди чатов аккаунта — "
                                  "аккаунт в нём не состоит")

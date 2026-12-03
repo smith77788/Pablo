@@ -113,7 +113,8 @@ def test_drift_check_passes_what_it_already_selected():
 
 def test_batch_lookup_resolves_through_dialogs_once():
     body = _func_body(_read("services/account_manager.py"), "get_channels_full_info")
-    assert body.count("iter_dialogs(") == 1, (
+    # Обход идёт через общую дверь services/dialog_walk.DialogWalk.
+    assert body.count("DialogWalk(") == 1, (
         "обход диалогов должен быть один на пачку, а не на канал"
     )
     assert "InputPeerChannel(" in body

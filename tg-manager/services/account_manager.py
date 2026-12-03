@@ -3284,19 +3284,11 @@ async def get_dialogs(
     client = _make_client(session_string, _acc)
     try:
         await _connect_and_track(client, _acc, "dialogs")
-        from telethon.errors import ChannelPrivateError, ChatAdminRequiredError
+        from services.dialog_walk import DialogWalk
         dialogs = []
-        _iter = client.iter_dialogs(limit=limit, offset_id=offset)
-        while True:
-            try:
-                dialog = await _iter.__anext__()
-            except StopAsyncIteration:
-                break
-            except (ChannelPrivateError, ChatAdminRequiredError):
-                continue
-            except Exception as e:
-                log.debug("get_dialogs: iter_dialogs skip: %s", e)
-                continue
+        _walk = DialogWalk(client, where="get_dialogs",
+                           limit=limit, offset_id=offset)
+        async for dialog in _walk:
             try:
                 entity = dialog.entity
             except Exception as e:
@@ -3329,6 +3321,10 @@ async def get_dialogs(
                         "is_admin": _is_creator or _admin_rights is not None,
                     }
                 )
+        # Обход упал, не отдав ни одного диалога: это «не знаем», а не
+        # «каналов нет» — исходная ошибка уходит в разбор ниже (мёртвая
+        # сессия / сеть / тайм-аут).
+        _walk.raise_if_nothing()
         return dialogs
     except asyncio.TimeoutError:
         _record_proxy_fail(_acc, "dialogs")
@@ -3571,22 +3567,13 @@ async def scan_owned_assets(session_string: str, _acc: dict | None = None) -> di
             from telethon.errors import ChannelPrivateError, ChatAdminRequiredError
 
             _ch, _gr = [], []
-            _seen = 0
-            # Use manual __anext__ so ChannelPrivateError from the iterator
-            # itself (thrown mid-batch) skips that dialog instead of killing
-            # the entire scan and discarding already-collected results.
-            _iter = client.iter_dialogs(limit=_OWNED_SCAN_DIALOG_LIMIT)
-            while True:
-                try:
-                    dialog = await _iter.__anext__()
-                    _seen += 1
-                except StopAsyncIteration:
-                    break
-                except (ChannelPrivateError, ChatAdminRequiredError):
-                    continue
-                except Exception as e:
-                    log.debug("scan_owned_assets: iter_dialogs skip: %s", e)
-                    continue
+            # Сбой загрузки пачки обход прекращает (повтор того же запроса
+            # крутился бесконечно — см. services/dialog_walk.py); уже
+            # собранное сохраняется, а список помечается неполным.
+            from services.dialog_walk import DialogWalk
+            _walk = DialogWalk(client, where="scan_owned_assets",
+                               limit=_OWNED_SCAN_DIALOG_LIMIT)
+            async for dialog in _walk:
                 try:
                     entity = dialog.entity
                 except (ChannelPrivateError, ChatAdminRequiredError):
@@ -3617,11 +3604,15 @@ async def scan_owned_assets(session_string: str, _acc: dict | None = None) -> di
                         _ch.append(item)
                     else:
                         _gr.append(item)
-            return _ch, _gr, _seen
+            _walk.raise_if_nothing()
+            return _ch, _gr, _walk.seen, _walk.aborted
 
-        channels, groups, seen = await asyncio.wait_for(_collect(), timeout=_OP_TIMEOUT)
+        channels, groups, seen, aborted = await asyncio.wait_for(
+            _collect(), timeout=_OP_TIMEOUT)
+        # Оборванный обход — неполный список: по нему нельзя решать, что
+        # канала у аккаунта больше нет.
         return {"channels": channels, "groups": groups, "error": None,
-                "truncated": scan_was_truncated(seen)}
+                "truncated": aborted or scan_was_truncated(seen)}
     except Exception as e:
         err_str = str(e)
         err_low = err_str.lower()
@@ -4233,22 +4224,13 @@ async def get_account_dialogs_stats(
     client = _make_client(session_string, _acc)
     try:
         await _connect_and_track(client, _acc, "dialogs_stats")
-        from telethon.errors import ChannelPrivateError, ChatAdminRequiredError
         total = 0
         channels = 0
         groups = 0
         personal = 0
-        _iter = client.iter_dialogs()
-        while True:
-            try:
-                dialog = await _iter.__anext__()
-            except StopAsyncIteration:
-                break
-            except (ChannelPrivateError, ChatAdminRequiredError):
-                continue
-            except Exception as e:
-                log.debug("get_account_dialogs_stats: iter_dialogs skip: %s", e)
-                continue
+        from services.dialog_walk import DialogWalk
+        _walk = DialogWalk(client, where="get_account_dialogs_stats")
+        async for dialog in _walk:
             try:
                 entity = dialog.entity
             except Exception as e:
@@ -4264,6 +4246,7 @@ async def get_account_dialogs_stats(
                 groups += 1
             elif isinstance(entity, User):
                 personal += 1
+        _walk.raise_if_nothing()
         return {
             "total": total,
             "channels": channels,
@@ -5751,25 +5734,11 @@ async def get_channels_full_info(
         # Один обход диалогов → access_hash для этой сессии по каждому каналу.
         hashes: dict[int, int] = {}
         try:
-            _iter = client.iter_dialogs(limit=1000)
-            while True:
-                try:
-                    # Потолок на КАЖДЫЙ шаг обхода. Без него зависший RPC
-                    # (users.py:_call ждёт ответа сервера, который не приходит)
-                    # держал бы весь фоновый сервис на одном await часами —
-                    # именно так drift_detector «залипал» до ручного рестарта.
-                    dlg = await asyncio.wait_for(
-                        _iter.__anext__(), timeout=_OP_TIMEOUT)
-                except StopAsyncIteration:
-                    break
-                except asyncio.TimeoutError:
-                    log.warning("get_channels_full_info: обход диалогов "
-                                "завис на %ds — прерываю", _OP_TIMEOUT)
-                    break
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    continue
+            # Потолок на каждый шаг и конец обхода на любом сбое пачки —
+            # в services/dialog_walk.py (так залипал drift_detector).
+            from services.dialog_walk import DialogWalk
+            async for dlg in DialogWalk(client, where="get_channels_full_info",
+                                        step_timeout=_OP_TIMEOUT, limit=1000):
                 try:
                     ent = dlg.entity
                     eid = _normalize_channel_id(getattr(ent, "id", 0) or 0)
@@ -6722,18 +6691,8 @@ async def _resolve_channel_peer(client, channel_ref: int | str, access_hash: int
             log.debug("_resolve_channel_peer: get_entity(%r) failed: %s", _ref, e)
     # Последнее средство — обход диалогов: даёт настоящий access_hash канала для
     # этой сессии, когда getChannels не сработал.
-    from telethon.errors import ChannelPrivateError, ChatAdminRequiredError
-    _iter = client.iter_dialogs(limit=500)
-    while True:
-        try:
-            dlg = await _iter.__anext__()
-        except StopAsyncIteration:
-            break
-        except (ChannelPrivateError, ChatAdminRequiredError):
-            continue
-        except Exception as e2:
-            log.debug("_resolve_channel_peer: iter skip: %s", e2)
-            continue
+    from services.dialog_walk import DialogWalk
+    async for dlg in DialogWalk(client, where="_resolve_channel_peer", limit=500):
         try:
             eid = getattr(dlg.entity, "id", None)
         except Exception as e3:
@@ -7651,7 +7610,9 @@ async def get_dialog_contacts(
         await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
         out: list[dict] = []
         seen: set[int] = set()
-        async for dialog in client.iter_dialogs(limit=limit):
+        from services.dialog_walk import DialogWalk
+        _walk = DialogWalk(client, where="get_dialog_contacts", limit=limit)
+        async for dialog in _walk:
             try:
                 if not getattr(dialog, "is_user", False):
                     continue
@@ -7686,6 +7647,9 @@ async def get_dialog_contacts(
                 "registered_estimate": estimate_registration_date(user.id),
                 "source": "dialog",
             })
+        # Сбой = исключение (см. докстринг): неполный обход не выдаём за весь.
+        if _walk.error is not None:
+            raise _walk.error
         return out
     except asyncio.TimeoutError:
         log.warning("get_dialog_contacts timeout (connect)")
@@ -8384,18 +8348,9 @@ async def post_to_channel(
 
             if peer is None:
                 # Strategy 4: full dialog scan (last resort, slow)
-                from telethon.errors import ChannelPrivateError, ChatAdminRequiredError
-                _iter = client.iter_dialogs(limit=500)
-                while True:
-                    try:
-                        _d = await _iter.__anext__()
-                    except StopAsyncIteration:
-                        break
-                    except (ChannelPrivateError, ChatAdminRequiredError):
-                        continue
-                    except Exception as e:
-                        log.debug("post_to_channel: iter skip: %s", e)
-                        continue
+                from services.dialog_walk import DialogWalk
+                async for _d in DialogWalk(client, where="post_to_channel",
+                                           limit=500):
                     try:
                         eid = getattr(_d.entity, "id", None)
                     except Exception as e:
