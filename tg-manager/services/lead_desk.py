@@ -60,6 +60,15 @@ VIA_LABELS = {"bot": "от бота", "mgr": "от менеджера", "manager
 
 PHONE_UNKNOWN = ("нет данных — Telegram не передаёт номер ботам, пока человек "
                  "сам им не поделится")
+PHONE_HIDDEN = "скрыт настройками приватности Telegram"
+
+# Живая проверка номера аккаунтом флота (профиль Telegram). Каждая — живая
+# сессия и запрос резолва, поэтому: кэш на лиде, потолок в час на владельца
+# и короткий срок, чтобы уведомление не ждало долго.
+LIVE_CACHE_DAYS = 7
+LIVE_PER_HOUR = 30
+LIVE_TIMEOUT_S = 25.0
+LIVE_ACCOUNTS = 2
 
 
 # ── Идентификация (чистые функции) ─────────────────────────────────────────
@@ -89,7 +98,8 @@ def full_name(ident: dict | None) -> str:
     return " ".join(x for x in (ident.get("first_name"), ident.get("last_name")) if x).strip()
 
 
-def identity_block(ident: dict | None, phone: str | None) -> str:
+def identity_block(ident: dict | None, phone: str | None,
+                   phone_state: str | None = None) -> str:
     """Строки «кто это» для уведомления. Всё из Telegram экранируется. ЧИСТАЯ."""
     if not ident or not ident.get("id"):
         return ""
@@ -100,8 +110,11 @@ def identity_block(ident: dict | None, phone: str | None) -> str:
     lines.append(f"🆔 TG ID: <code>{int(ident['id'])}</code>")
     uname = ident.get("username") or ""
     lines.append("🔗 Username: " + (f"@{html.escape(uname)}" if uname else "нет"))
-    lines.append("📞 Телефон: " + (f"<code>{html.escape(phone)}</code>" if phone
-                                  else PHONE_UNKNOWN))
+    if phone:
+        lines.append(f"📞 Телефон: <code>{html.escape(phone)}</code>")
+    else:
+        lines.append("📞 Телефон: " + (PHONE_HIDDEN if phone_state == "hidden"
+                                      else PHONE_UNKNOWN))
     extra = []
     if ident.get("language_code"):
         extra.append(f"язык {html.escape(ident['language_code'])}")
@@ -185,6 +198,83 @@ async def lookup_phone(pool, owner_id: int, tg_user_id: int) -> str | None:
     except Exception:
         log.debug("lead_desk: телефон из unified_contacts", exc_info=True)
     return None
+
+
+def normalize_phone(raw) -> str | None:
+    """Номер из профиля Telegram приходит цифрами без «+»."""
+    digits = "".join(ch for ch in str(raw or "") if ch.isdigit())
+    return ("+" + digits) if len(digits) >= 7 else None
+
+
+async def live_phone(pool, owner_id: int, lead_id: int | None, ident: dict, *,
+                     chat_id: int = 0) -> tuple[str | None, str | None]:
+    """Номер, который отдаёт САМ Telegram: профиль человека глазами аккаунта.
+
+    Видно, только если человек открыл номер в настройках приватности (или
+    аккаунт у него в контактах). Возвращает (номер, состояние):
+    found / hidden / unresolved; (None, None) — проверка не делалась
+    (лимит, нет аккаунтов, сбой). Никогда не бросает.
+    """
+    try:
+        return await _live_phone(pool, owner_id, lead_id, ident, chat_id=chat_id)
+    except Exception:
+        log.debug("lead_desk: живая проверка номера", exc_info=True)
+        return None, None
+
+
+async def _live_phone(pool, owner_id, lead_id, ident, *, chat_id=0):
+    import asyncio
+
+    uid = int(ident["id"])
+    if lead_id:
+        row = await pool.fetchrow(
+            "SELECT tg_phone, phone_state, phone_checked_at > now() - make_interval("
+            "days => $3) AS fresh FROM user_leads WHERE id = $1 AND owner_id = $2",
+            int(lead_id), int(owner_id), LIVE_CACHE_DAYS)
+        if row and row["fresh"]:
+            return row["tg_phone"], row["phone_state"]
+    recent = await pool.fetchval(
+        "SELECT count(*) FROM user_leads WHERE owner_id = $1 "
+        "AND phone_checked_at > now() - interval '1 hour'", int(owner_id))
+    if int(recent or 0) >= LIVE_PER_HOUR:
+        return None, None
+    order: list[int] = []
+    mgr = await get_manager(pool, owner_id)
+    if mgr:
+        order.append(int(mgr["account_id"]))
+    for a in await manager_candidates(pool, owner_id, limit=LIVE_ACCOUNTS + 1):
+        if int(a["id"]) not in order:
+            order.append(int(a["id"]))
+    if not order:
+        return None, None
+    from database import db
+    from services import account_console
+
+    deep = {"chats": [str(int(chat_id))] if chat_id else [],
+            "name": full_name(ident)[:64], "scan_groups": False}
+    phone, state = None, None
+    for acc_id in order[:LIVE_ACCOUNTS]:
+        acc = await db.get_account_for_telethon(pool, acc_id, int(owner_id))
+        if not acc or not acc.get("session_str"):
+            continue
+        try:
+            r = await asyncio.wait_for(account_console.get_user_profile(
+                acc["session_str"], dict(acc), uid, pool=pool, deep=deep,
+                username=ident.get("username") or None), timeout=LIVE_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            continue
+        if r.get("ok"):
+            phone = normalize_phone((r.get("profile") or {}).get("phone"))
+            state = "found" if phone else "hidden"
+            break
+        if r.get("code") == "unresolved":
+            state = "unresolved"
+    if lead_id and state:
+        await pool.execute(
+            "UPDATE user_leads SET tg_phone = $3, phone_state = $4, "
+            "phone_checked_at = now() WHERE id = $1 AND owner_id = $2",
+            int(lead_id), int(owner_id), phone, state)
+    return phone, state
 
 
 async def record_lead(pool, owner_id: int, ident: dict, *, kind: str,

@@ -195,3 +195,93 @@ def test_stats_text_is_russian_and_counts_failures():
                           "actions": [{"action": "message", "via": "bot", "ok": 2, "failed": 1}]})
     assert "Всего: 5" in text and "В CRM: 2" in text
     assert "Сообщение от бота: 2, не удалось: 1" in text
+
+
+# ── Номер, который отдаёт сам Telegram ──────────────────────────────────
+
+class _LivePool:
+    """У нас номера нет; есть менеджер-аккаунт 5; лид 88 ещё не проверялся."""
+
+    def __init__(self):
+        self.saved = None
+
+    async def fetchval(self, q, *a):
+        if "INSERT INTO user_leads" in q:
+            return 88
+        if "count(*) FROM user_leads" in q:
+            return 0
+        return None
+
+    async def fetchrow(self, q, *a):
+        if "FROM virtual_managers" in q:
+            return {"account_id": 5, "phone": "+1", "username": "mgr", "first_name": ""}
+        return None
+
+    async def fetch(self, q, *a):
+        return []
+
+    async def execute(self, q, *a):
+        if "UPDATE user_leads SET tg_phone" in q:
+            self.saved = a
+        return "UPDATE 1"
+
+
+def _live_run(monkeypatch, profile_result):
+    from database import db
+    from services import account_console
+
+    calls = []
+
+    async def acc(pool, acc_id, owner):
+        return {"id": acc_id, "session_str": "s"}
+
+    async def profile(session, acc, uid, **kw):
+        calls.append((acc["id"], uid, kw.get("username")))
+        return profile_result
+
+    monkeypatch.setattr(db, "get_account_for_telethon", acc)
+    monkeypatch.setattr(account_console, "get_user_profile", profile)
+    sent = {}
+    pending = []
+
+    async def deliver(pool, bot, owner, **kw):
+        sent.update(kw)
+        return True
+
+    monkeypatch.setattr(routes, "deliver", deliver)
+    monkeypatch.setattr(ben, "submit", lambda key, event, send: pending.append((event, send)))
+    pool = _LivePool()
+
+    async def run():
+        await ben.notify_start(pool, object(), 9, bot_id=31, bot_name="shopbot",
+                               event=ben.start_event(USER, USER["id"], new=True))
+        event, send = pending.pop()
+        await send([event])
+
+    asyncio.run(run())
+    return sent, calls, pool
+
+
+def test_phone_open_in_privacy_is_read_from_telegram(monkeypatch):
+    sent, calls, pool = _live_run(
+        monkeypatch, {"ok": True, "profile": {"phone": "380671234567"}})
+    assert calls == [(5, 5550001, "ivan_p")]  # менеджер, по нику
+    assert "<code>+380671234567</code>" in sent["text"]
+    assert pool.saved[2:] == ("+380671234567", "found")  # закэшировано на лиде
+
+
+def test_phone_hidden_by_privacy_is_said_so(monkeypatch):
+    sent, _calls, pool = _live_run(monkeypatch, {"ok": True, "profile": {"phone": None}})
+    assert "скрыт настройками приватности" in sent["text"]
+    assert pool.saved[3] == "hidden"
+
+
+def test_live_check_respects_hourly_ceiling():
+    class _Busy(_LivePool):
+        async def fetchval(self, q, *a):
+            if "count(*) FROM user_leads" in q:
+                return ld.LIVE_PER_HOUR
+            return await super().fetchval(q, *a)
+
+    res = asyncio.run(ld.live_phone(_Busy(), 9, 88, {"id": 1, "username": "x"}))
+    assert res == (None, None)

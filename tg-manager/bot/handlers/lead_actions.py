@@ -462,7 +462,8 @@ async def cb_lead_invite_send(cb: CallbackQuery, callback_data: LeadCb, bot: Bot
 
 # ── 📋 Карточка и 📊 аналитика ────────────────────────────────────────────
 
-def _card_text(lead: dict, phone: str | None, actions: list[dict], stage: str | None) -> str:
+def _card_text(lead: dict, phone: str | None, actions: list[dict], stage: str | None,
+               phone_state: str | None = None) -> str:
     ident = {"id": lead["tg_user_id"], "username": lead.get("username") or "",
              "first_name": lead.get("first_name") or "",
              "last_name": lead.get("last_name") or "",
@@ -470,7 +471,7 @@ def _card_text(lead: dict, phone: str | None, actions: list[dict], stage: str | 
              "is_premium": lead.get("is_premium")}
     src = ld.KINDS.get(lead.get("source_kind") or "", "пришёл")
     where = html.escape(lead.get("source_title") or "")
-    lines = [f"📋 <b>{ld.recipient_label(lead)}</b>", ld.identity_block(ident, phone), "",
+    lines = [f"📋 <b>{ld.recipient_label(lead)}</b>", ld.identity_block(ident, phone, phone_state), "",
              f"Откуда: {src}{(' — ' + where) if where else ''}",
              f"Событий: {int(lead.get('events') or 1)}, первое — "
              f"{lead['first_seen_at']:%d.%m.%Y %H:%M} UTC",
@@ -496,7 +497,8 @@ async def cb_lead_card(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
     if not lead:
         return
     owner = cb.from_user.id
-    phone = await ld.lookup_phone(pool, owner, lead["tg_user_id"])
+    phone = await ld.lookup_phone(pool, owner, lead["tg_user_id"]) or lead.get("tg_phone")
+    phone_state = lead.get("phone_state")
     stage = None
     if lead.get("contact_id"):
         try:
@@ -510,7 +512,7 @@ async def cb_lead_card(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
     ctx = _private_ctx(state, bot, owner)
     await _remember_origin(ctx, lead["id"], cb)
     from services import bot_event_notify as ben
-    sent = await _dm(bot, owner, _card_text(lead, phone, actions, stage), ben.menu_for(lead))
+    sent = await _dm(bot, owner, _card_text(lead, phone, actions, stage, phone_state), ben.menu_for(lead))
     await cb.answer("Карточка — в личке с ботом." if sent
                     else "Откройте личку с ботом и нажмите /start.", show_alert=not sent)
 

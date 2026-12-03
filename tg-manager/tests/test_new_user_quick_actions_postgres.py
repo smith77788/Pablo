@@ -157,3 +157,28 @@ def test_opt_out_and_stats(pool):
     data = _run(ld.stats(pool, OWNER, 7))
     assert data["leads"]["total"] >= 1
     assert any(a["action"] == "message" and a["failed"] == 1 for a in data["actions"])
+
+
+def test_phone_from_telegram_is_cached_on_the_lead(pool, monkeypatch):
+    """Второй /start того же человека не гоняет аккаунт в Telegram снова."""
+    from services import account_console
+
+    calls = []
+
+    async def profile(session, acc, uid, **kw):
+        calls.append(uid)
+        return {"ok": True, "profile": {"phone": "380991112233"}}
+
+    monkeypatch.setattr(account_console, "get_user_profile", profile)
+    lid = _run(ld.record_lead(pool, OWNER, IDENT, kind="start", bot_id=BOT_ID))
+    _run(pool.execute("UPDATE user_leads SET phone_checked_at = NULL WHERE id=$1", lid))
+    # Менеджер назначен в test_manager_must_be_own_live_account; на случай
+    # отдельного прогона заведём его здесь.
+    acc = _run(pool.fetchval(
+        "INSERT INTO tg_accounts (owner_id, phone, session_str) VALUES ($1, '+10000000009', 's') "
+        "ON CONFLICT (owner_id, phone) DO UPDATE SET session_str = 's' RETURNING id", OWNER))
+    _run(ld.set_manager(pool, OWNER, acc))
+    first = _run(ld.live_phone(pool, OWNER, lid, IDENT))
+    second = _run(ld.live_phone(pool, OWNER, lid, IDENT))
+    assert first == second == ("+380991112233", "found")
+    assert calls == [UID]

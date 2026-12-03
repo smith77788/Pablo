@@ -186,7 +186,7 @@ def start_event(user: dict | None, chat_id: int, *, new: bool,
 
 def _card(e: dict) -> str:
     """Блок «кто это» для уведомления об ОДНОМ человеке (пустой без id)."""
-    block = _leads.identity_block(e.get("ident"), e.get("phone"))
+    block = _leads.identity_block(e.get("ident"), e.get("phone"), e.get("phone_state"))
     return ("\n" + block) if block else ""
 
 
@@ -459,6 +459,12 @@ async def _enrich(pool, owner_id: int, batch: list[dict], *, kind: str, bot_id: 
         if len(batch) == 1:
             lead_id = lid
             e["phone"] = await _leads.lookup_phone(pool, owner_id, ident["id"])
+            if not e["phone"]:
+                # Нет у нас — спросим сам Telegram: аккаунт флота видит номер
+                # в профиле, если человек открыл его в приватности. Только для
+                # одиночного события (сводка — это волна, на неё не ходим).
+                e["phone"], e["phone_state"] = await _leads.live_phone(
+                    pool, owner_id, lid, ident, chat_id=chat_id)
     return lead_id
 
 
