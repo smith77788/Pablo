@@ -267,6 +267,7 @@ GET /api/miniapp/invite/account/{acc_id}
 GET /api/miniapp/invite/advice
 GET /api/miniapp/invite/analytics
 GET /api/miniapp/invite/audience
+GET /api/miniapp/invite/consent/summary
 GET /api/miniapp/invite/fleet_readiness
 GET /api/miniapp/invite/optout
 GET /api/miniapp/invite/preflight
@@ -680,6 +681,7 @@ HEAD /api/miniapp/invite/account/{acc_id}
 HEAD /api/miniapp/invite/advice
 HEAD /api/miniapp/invite/analytics
 HEAD /api/miniapp/invite/audience
+HEAD /api/miniapp/invite/consent/summary
 HEAD /api/miniapp/invite/fleet_readiness
 HEAD /api/miniapp/invite/optout
 HEAD /api/miniapp/invite/preflight
@@ -1134,6 +1136,7 @@ POST /api/miniapp/instagram/templates/delete
 POST /api/miniapp/instagram/templates/preview
 POST /api/miniapp/instagram/tools
 POST /api/miniapp/intent/plan
+POST /api/miniapp/invite/consent/import
 POST /api/miniapp/invite/grant_admin
 POST /api/miniapp/invite/join_all
 POST /api/miniapp/invite/optout/add

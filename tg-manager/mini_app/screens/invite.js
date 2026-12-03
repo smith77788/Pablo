@@ -1017,3 +1017,43 @@ async function removeInviteOptout(target, el) {
   toast('✅ Убрано из реестра');
   loadInviteOptout();
 }
+
+// ── База согласий ───────────────────────────────────────────────────────────
+// Кто дал согласие (источник, дата) и как база делится: запускавшим бота —
+// ботом, остальных добавляет флот в суточных лимитах. Срок считает сервер.
+function invConsentOpen() {
+  setTimeout(loadInviteConsent, 0);
+}
+
+async function loadInviteConsent() {
+  const box = document.getElementById('invConsentSummary');
+  if (!box) return;
+  let d;
+  try {
+    d = await api('/api/miniapp/invite/consent/summary');
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e, 'Сводка не посчиталась'), 'loadInviteConsent()');
+    return;
+  }
+  const f = d.fleet || {};
+  box.innerHTML = '<div style="font-size:12px;line-height:1.6">' + esc(
+    'В базе ' + num(d.total) + ': ботом ' + num(d.via_bot) + ', флотом ' + num(d.via_fleet)
+    + ', отказались ' + num(d.opted_out) + '. '
+    + (f.days == null ? 'Нет живых аккаунтов.' : 'Флот: ' + num(f.daily_capacity) + ' в сутки, около ' + num(f.days) + ' дн.')
+    + (d.via_fleet > d.channel_cap ? ' В канал напрямую можно добавить только первых ' + d.channel_cap + '.' : '')) + '</div>';
+}
+
+async function importInviteConsent() {
+  const fileEl = document.getElementById('invConsentFile');
+  const file = fileEl.files[0];
+  if (!file) { toast('❗ Выберите файл'); return; }
+  const fd = new FormData();
+  fd.append('file', file);
+  fd.append('source', document.getElementById('invConsentSource').value.trim());
+  let d;
+  try {
+    d = await api('/api/miniapp/invite/consent/import', {method: 'POST', body: fd});
+  } catch (e) { toast(errRu(e, 'База не загрузилась')); return; }
+  toast('✅ В базе: ' + num(d.saved) + ', пропущено: ' + num(d.no_consent + d.unclear + d.no_source + d.bad_target));
+  loadInviteConsent();
+}
