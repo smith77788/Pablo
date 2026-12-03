@@ -141,3 +141,44 @@ def test_list_autopost_and_publish_respect_the_block(pool):
         "автопостинг взял заблокированный канал")
 
     assert _run(op_worker._tg_blocked_channel_ids(pool, OWNER, [CH + 1, CH + 2])) == {CH + 1}
+
+
+def test_replacement_hands_over_autoposting(pool):
+    from services import tg_block_watch as w
+    _run(_clean(pool))
+    _run(_add_channels(pool, 2))
+    _run(pool.execute("UPDATE managed_channels SET about='Описание' "
+                      "WHERE owner_id=$1 AND channel_id=$2", OWNER, CH + 1))
+    _run(w.mark_channel_blocked(pool, OWNER, CH + 1, "спам"))
+    _run(pool.execute(
+        "INSERT INTO va_channel_admin (owner_id, channel_id, enabled, topic, last_error) "
+        "VALUES ($1, $2, TRUE, 'Новости Казани', 'старая ошибка')", OWNER, CH + 1))
+
+    assert _run(w.adopt_replacement(pool, OWNER, CH + 1, CH + 2)) is True
+    old = _run(pool.fetchrow(
+        "SELECT tg_replaced_by FROM managed_channels WHERE channel_id=$1", CH + 1))
+    assert old["tg_replaced_by"] == CH + 2
+    new_about = _run(pool.fetchval(
+        "SELECT about FROM managed_channels WHERE channel_id=$1", CH + 2))
+    assert new_about == "Описание"
+    rows = {r["channel_id"]: r for r in _run(pool.fetch(
+        "SELECT channel_id, enabled, topic, last_error, next_post_at "
+        "FROM va_channel_admin WHERE owner_id=$1", OWNER))}
+    assert rows[CH + 1]["enabled"] is False, "старый канал продолжит вести себя"
+    assert rows[CH + 2]["enabled"] is True and rows[CH + 2]["topic"] == "Новости Казани"
+    assert rows[CH + 2]["last_error"] is None and rows[CH + 2]["next_post_at"] is not None
+
+
+def test_pending_replacement_is_found(pool):
+    from services import operation_bus, tg_block_watch as w
+    _run(pool.execute("DELETE FROM operation_queue WHERE owner_id=$1", OWNER))
+    assert _run(w.pending_replacement_op(pool, OWNER, CH + 1)) is None
+    op_id = _run(operation_bus.submit(
+        pool, OWNER, "bulk_create_channels",
+        {"account_ids": [1], "title": "Канал", "channel_count": 1,
+         "replaces_channel_id": CH + 1}, total_items=1))
+    try:
+        assert _run(w.pending_replacement_op(pool, OWNER, CH + 1)) == op_id
+        assert _run(w.pending_replacement_op(pool, OWNER, CH + 2)) is None
+    finally:
+        _run(pool.execute("DELETE FROM operation_queue WHERE owner_id=$1", OWNER))

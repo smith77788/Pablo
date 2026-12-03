@@ -11,7 +11,10 @@
 -- Telegram блокировку убрал. Строка канала остаётся — данные и история целы.
 ALTER TABLE managed_channels
     ADD COLUMN IF NOT EXISTS tg_blocked_at   TIMESTAMPTZ,
-    ADD COLUMN IF NOT EXISTS tg_block_reason TEXT;
+    ADD COLUMN IF NOT EXISTS tg_block_reason TEXT,
+    -- Замена заблокированного канала (по кнопке владельца): channel_id нового
+    -- канала, которому переданы название, описание и ведение. NULL — не заменён.
+    ADD COLUMN IF NOT EXISTS tg_replaced_by  BIGINT;
 
 CREATE INDEX IF NOT EXISTS idx_managed_channels_tg_blocked
     ON managed_channels(owner_id, tg_blocked_at) WHERE tg_blocked_at IS NOT NULL;

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import asyncpg
 
@@ -205,3 +205,89 @@ async def block_summary(pool: asyncpg.Pool, owner_id: int) -> dict:
         log.debug("tg_block_watch: сводка блокировок владельца %s не прочитана: %s",
                   owner_id, e)
     return out
+
+
+# ── Замена заблокированного канала (по кнопке владельца) ─────────────────────
+#
+# Владелец выбрал «замена с подтверждением» (03.12.2026): система сама ничего
+# не создаёт. Кнопка «Заменить канал» ставит обычную операцию создания канала
+# (bulk_create_channels, со всеми её защитами: возраст и доверие аккаунта,
+# пейсинг, журнал от повторного создания) с пометкой replaces_channel_id, а
+# исполнитель после создания зовёт adopt_replacement — передать новому каналу
+# ведение старого.
+
+_REPLACE_OP = "bulk_create_channels"
+
+
+async def pending_replacement_op(pool: asyncpg.Pool, owner_id: int,
+                                 channel_id: int) -> int | None:
+    """Уже стоящая в очереди замена этого канала — чтобы второй тап не создал второй."""
+    try:
+        return await pool.fetchval(
+            "SELECT id FROM operation_queue WHERE owner_id=$1 AND op_type=$2 "
+            "AND status IN ('pending','running','paused') "
+            "AND params->>'replaces_channel_id' = $3 ORDER BY id DESC LIMIT 1",
+            int(owner_id), _REPLACE_OP, str(int(channel_id)))
+    except Exception as e:
+        # Не знаем — значит не пускаем: второй созданный канал не откатить.
+        log.warning("tg_block_watch: очередь замен не прочитана: %s", e)
+        raise
+
+
+async def adopt_replacement(pool: asyncpg.Pool, owner_id: int, old_channel_id: int,
+                            new_channel_id: int) -> bool:
+    """Передать новому каналу ведение старого (заблокированного).
+
+    * у старого ставится tg_replaced_by — экран показывает, чем он заменён,
+      и кнопка замены больше не предлагается;
+    * настройки виртуального администратора (тема, тон, бриф, расписание)
+      копируются на новый канал, у старого выключаются: если Telegram
+      блокировку снимет, два канала не будут вести одно и то же;
+    * описание старого канала переносится в карточку нового.
+    Всё одной транзакцией: половинчатая передача хуже никакой.
+    """
+    owner_id, old_id, new_id = int(owner_id), int(old_channel_id), int(new_channel_id)
+    try:
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    "UPDATE managed_channels SET tg_replaced_by=$3 "
+                    "WHERE owner_id=$1 AND channel_id=$2", owner_id, old_id, new_id)
+                await conn.execute(
+                    "UPDATE managed_channels n SET about=o.about "
+                    "FROM managed_channels o WHERE n.owner_id=$1 AND n.channel_id=$3 "
+                    "AND o.owner_id=$1 AND o.channel_id=$2 "
+                    "AND COALESCE(n.about,'')='' AND COALESCE(o.about,'')<>''",
+                    owner_id, old_id, new_id)
+                row = await conn.fetchrow(
+                    "SELECT * FROM va_channel_admin WHERE owner_id=$1 AND channel_id=$2",
+                    owner_id, old_id)
+                if row:
+                    data = dict(row)
+                    data.pop("id", None)
+                    data["channel_id"] = new_id
+                    # Свежий канал: прошлые ошибки и ссылки на чужие операции
+                    # к нему не относятся, расписание начинается заново.
+                    for k in ("last_error", "last_op_id", "last_post_at"):
+                        if k in data:
+                            data[k] = None
+                    if "next_post_at" in data:
+                        # Первый пост — не сразу: только что созданный канал,
+                        # немедленно начавший постить, выглядит как фабрика.
+                        data["next_post_at"] = (datetime.now(timezone.utc)
+                                                + timedelta(hours=2))
+                    cols = list(data)
+                    marks = ", ".join(f"${i}" for i in range(1, len(cols) + 1))
+                    # Имена колонок — из самой таблицы (SELECT *), не из запроса.
+                    await conn.execute(
+                        f"INSERT INTO va_channel_admin ({', '.join(cols)}) "
+                        f"VALUES ({marks}) ON CONFLICT (owner_id, channel_id) DO NOTHING",
+                        *[data[c] for c in cols])
+                    await conn.execute(
+                        "UPDATE va_channel_admin SET enabled=FALSE "
+                        "WHERE owner_id=$1 AND channel_id=$2", owner_id, old_id)
+        return True
+    except Exception as e:
+        log.warning("tg_block_watch: передача ведения %s → %s не удалась: %s",
+                    old_id, new_id, e)
+        return False

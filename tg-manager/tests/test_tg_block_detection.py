@@ -372,3 +372,101 @@ def test_channels_screen_shows_block_and_wave():
     from services import mini_app_channels
     src = inspect.getsource(mini_app_channels)
     assert '"blocks": blocks' in src and "describe_block(" in src
+
+
+# ── Замена заблокированного канала — только по кнопке ────────────────────────
+
+def _replace_client(monkeypatch, ch_row, *, pending=None):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from services import mini_app_api, mini_app_channels, operation_bus, tg_block_watch
+
+    submitted: list = []
+
+    async def _fetchrow(pool, q, *a):
+        if "FROM managed_channels" in q:
+            return ch_row
+        if "FROM tg_accounts" in q:
+            return {"id": 7}
+        return None
+
+    async def _submit(pool, uid, op_type, params, **kw):
+        submitted.append((uid, op_type, params))
+        return 555
+
+    async def _pending(pool, uid, ch_id):
+        return pending
+
+    monkeypatch.setattr(mini_app_api, "_get_uid", lambda request: 10)
+    monkeypatch.setattr(mini_app_api, "_safe_fetchrow", _fetchrow)
+    monkeypatch.setattr(operation_bus, "submit", _submit)
+    monkeypatch.setattr(tg_block_watch, "pending_replacement_op", _pending)
+    app = web.Application()
+    mini_app_channels.setup_routes(app, object())
+    return TestClient(TestServer(app)), submitted
+
+
+def _blocked_row(**kw):
+    return {"channel_id": 1001, "title": "Канал", "username": "", "about": "О канале",
+            "type": "channel", "acc_id": 7,
+            "tg_blocked_at": datetime.now(timezone.utc), "tg_replaced_by": None, **kw}
+
+
+async def _post(client, body):
+    await client.start_server()
+    try:
+        r = await client.post("/api/miniapp/channel/1001/replace", json=body)
+        return r.status, await r.json()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_replace_needs_explicit_confirm(monkeypatch):
+    client, submitted = _replace_client(monkeypatch, _blocked_row())
+    status, _ = await _post(client, {})
+    assert status == 400 and submitted == [], "замена ушла без подтверждения"
+
+
+@pytest.mark.asyncio
+async def test_replace_only_blocked_and_not_yet_replaced(monkeypatch):
+    client, submitted = _replace_client(monkeypatch, _blocked_row(tg_blocked_at=None))
+    assert (await _post(client, {"confirm": True}))[0] == 400
+    client, submitted2 = _replace_client(monkeypatch, _blocked_row(tg_replaced_by=2002))
+    assert (await _post(client, {"confirm": True}))[0] == 409
+    assert submitted == [] and submitted2 == []
+
+
+@pytest.mark.asyncio
+async def test_second_tap_does_not_queue_a_second_channel(monkeypatch):
+    client, submitted = _replace_client(monkeypatch, _blocked_row(), pending=444)
+    status, body = await _post(client, {"confirm": True})
+    assert status == 200 and body["op_id"] == 444 and body["already"] is True
+    assert submitted == []
+
+
+@pytest.mark.asyncio
+async def test_replace_queues_one_channel_with_same_identity(monkeypatch):
+    client, submitted = _replace_client(monkeypatch, _blocked_row())
+    status, body = await _post(client, {"confirm": True})
+    assert status == 200 and body["op_id"] == 555
+    [(uid, op_type, params)] = submitted
+    assert uid == 10 and op_type == "bulk_create_channels"
+    assert params["replaces_channel_id"] == 1001 and params["channel_count"] == 1
+    assert params["title"] == "Канал" and params["about"] == "О канале"
+    assert params["name_mode"] == "none" and params["is_group"] is False
+    assert params["account_ids"] == [7]
+
+
+def test_creation_hands_over_the_channel():
+    from services import op_worker
+    src = inspect.getsource(op_worker._exec_bulk_create_channels_multi)
+    assert 'params.get("replaces_channel_id")' in src
+    assert "adopt_replacement(pool, owner_id, int(_replaces), int(ch_id))" in src
+
+
+def test_screen_offers_replacement_button():
+    html = open(os.path.join(_ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    assert "async function replaceBlockedChannel(" in html
+    assert "/replace'" in html and "confirm:true" in html
+    assert "askConfirm(" in html.split("async function replaceBlockedChannel(")[1][:400]

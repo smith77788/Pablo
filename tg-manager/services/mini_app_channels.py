@@ -77,7 +77,7 @@ def setup_routes(app: web.Application, pool) -> None:
             f"""WITH visible AS ({_CHANNELS_ONE_ROW_SQL})
                SELECT channel_id AS id, channel_id, username, title, member_count,
                       type, added_at, is_admin, is_creator,
-                      tg_blocked_at, tg_block_reason,
+                      tg_blocked_at, tg_block_reason, tg_replaced_by,
                       CASE
                           WHEN is_creator THEN 'owner'
                           WHEN is_admin THEN 'admin'
@@ -377,7 +377,7 @@ def setup_routes(app: web.Application, pool) -> None:
             """SELECT channel_id, username, title, type,
                       COALESCE(members_count, 0) AS member_count,
                       acc_id, added_at, is_admin, is_creator,
-                      tg_blocked_at, tg_block_reason
+                      tg_blocked_at, tg_block_reason, tg_replaced_by
                FROM managed_channels WHERE channel_id=$1 AND owner_id=$2""", ch_id, uid)
         if not ch:
             return _err("Канал не найден", 404)
@@ -1036,6 +1036,71 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("channel_restore uid=%d ch=%d", uid, ch_id)
             return _err(_INTERNAL_ERROR, 500)
 
+    async def channel_replace(request: web.Request) -> web.Response:
+        """Заменить канал, заблокированный Telegram, — только по кнопке владельца.
+
+        Ставит обычную операцию создания канала (со всеми её защитами) с тем же
+        названием, описанием и типом и пометкой replaces_channel_id; после
+        создания исполнитель передаёт новому каналу ведение старого
+        (tg_block_watch.adopt_replacement). Создание канала необратимо, поэтому
+        нужен явный confirm и второй тап не ставит вторую замену.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        ch_id = tg_id(request.match_info.get("ch_id"))
+        if ch_id is None:
+            return _err("Неверный идентификатор канала", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not (isinstance(body, dict) and body.get("confirm") is True):
+            return _err("Подтвердите замену канала", 400)
+        ch = await _safe_fetchrow(pool,
+            "SELECT channel_id, title, username, about, type, acc_id, "
+            "tg_blocked_at, tg_replaced_by FROM managed_channels "
+            "WHERE owner_id=$1 AND channel_id=$2", uid, ch_id)
+        if not ch:
+            return _err("Канал не найден", 404)
+        if not ch.get("tg_blocked_at"):
+            return _err("Канал не заблокирован Telegram — заменять нечего", 400)
+        if ch.get("tg_replaced_by"):
+            return _err("Канал уже заменён", 409)
+        from services import tg_block_watch
+        try:
+            pending = await tg_block_watch.pending_replacement_op(pool, uid, ch_id)
+        except Exception:
+            log.exception("channel_replace uid=%d ch=%d: очередь замен не прочитана", uid, ch_id)
+            return _err("Не удалось проверить очередь — попробуйте ещё раз", 503)
+        if pending:
+            return _json_resp({"ok": True, "op_id": int(pending), "already": True})
+        from services import account_status as _acc_status
+        acc = await _safe_fetchrow(pool,
+            "SELECT id FROM tg_accounts WHERE owner_id=$1 AND is_active=TRUE "
+            "AND session_str IS NOT NULL AND " + _acc_status.sql_not_dead() + " "
+            "ORDER BY (id = $2) DESC, COALESCE(trust_score, 0) DESC, id LIMIT 1",
+            uid, int(ch.get("acc_id") or 0))
+        if not acc:
+            return _err("Нет живого аккаунта, которым можно создать канал", 400)
+        title = (ch.get("title") or (f"@{ch['username']}" if ch.get("username") else "")
+                 or "Канал")[:128]
+        is_group = (ch.get("type") or "channel") not in ("channel", "broadcast")
+        try:
+            op_id = await _obus.submit(
+                pool, uid, "bulk_create_channels",
+                {"account_ids": [int(acc["id"])], "title": title,
+                 "about": (ch.get("about") or "")[:255], "channel_count": 1,
+                 "name_mode": "none", "is_group": is_group,
+                 "replaces_channel_id": int(ch_id)},
+                total_items=1, label=f"Замена заблокированного канала: {title[:60]}")
+        except PermissionError as exc:
+            return _err(str(exc) or "Требуется подписка", 403)
+        except Exception:
+            log.exception("channel_replace uid=%d ch=%d", uid, ch_id)
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, "op_id": op_id})
+
     async def channels_bulk_delete(request: web.Request) -> web.Response:
         """Удалить из системы несколько каналов разом (паритет с channel_remove).
 
@@ -1397,3 +1462,4 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/channels/autoposts", channel_autoposts)
     app.router.add_get("/api/miniapp/channels/removed", channels_removed)
     app.router.add_post("/api/miniapp/channel/{ch_id}/restore", channel_restore)
+    app.router.add_post("/api/miniapp/channel/{ch_id}/replace", channel_replace)

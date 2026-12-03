@@ -15596,6 +15596,21 @@ function renderChLoadMore(shownCount) {
 
 // Аргумент больше не нужен: срез всегда считается от CUR_CHANNELS, чтобы поиск,
 // фильтр и «Выбрать все» не могли разойтись между собой.
+// Замена заблокированного канала — только по нажатию владельца. Сервер ставит
+// операцию создания канала с тем же названием и описанием, а после создания
+// передаёт новому каналу ведение старого. Создание необратимо — спрашиваем.
+async function replaceBlockedChannel(chId, btn) {
+  if (!await askConfirm('Создать новый канал на замену заблокированному?\n\nНазвание и описание будут те же, автопостинг перейдёт к новому каналу. Подписчики не переносятся — Telegram этого не позволяет. Отменить создание нельзя.')) return;
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('/api/miniapp/channel/'+chId+'/replace', {method:'POST', body:JSON.stringify({confirm:true})});
+    toast(r.already ? '⏳ Замена уже в очереди' : '✅ Замена поставлена в очередь — новый канал появится в списке');
+  } catch(e) {
+    toast('⚠️ '+errRu(e,'Не удалось поставить замену'));
+    if (btn) btn.disabled = false;
+  }
+}
+
 // Сводка блокировок Telegram над списком каналов. Блокировка — отдельное
 // состояние: её ставит сверка по ответу Telegram о самом канале, это не пауза
 // владельца и не временная ошибка сети. Волна — когда за час упало сразу
@@ -15879,6 +15894,9 @@ function buildChDetail(d) {
     ${c.tg_block ? `<div class="card" style="border-left:3px solid var(--red,#e5484d);margin:8px 0;padding:10px 12px">
       <div style="font-weight:600">⛔️ Канал заблокирован Telegram</div>
       <div class="li-sub" style="margin-top:4px">Причина: ${esc(c.tg_block.reason)} · замечено ${ago(c.tg_block.since)}. Канал выведен из автопостинга и рассылок, данные сохранены. Если Telegram снимет блокировку, он вернётся в работу сам при следующей проверке.</div>
+      ${c.tg_block.replaced_by
+        ? `<div class="li-sub" style="margin-top:6px">🔁 Заменён новым каналом — ведение передано ему.</div>`
+        : `<button class="btn btn-p" style="margin-top:8px;width:100%" onclick="replaceBlockedChannel('${escJs(String(c.channel_id))}', this)">🔁 Заменить канал</button>`}
     </div>` : ''}
 
     <div class="actions" style="display:flex;gap:8px;flex-wrap:wrap">

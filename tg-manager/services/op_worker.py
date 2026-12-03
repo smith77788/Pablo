@@ -12178,6 +12178,7 @@ async def _exec_bulk_create_channels_multi(
     if not account_ids:
         return {"status": "failed", "reason": "Не указаны account_ids"}
     title_base = params.get("title", "Channel")
+    _replaced_note = ""
     name_mode = params.get("name_mode", "none")
     channel_count = int(params.get("channel_count", 1))
     about = params.get("about", "")
@@ -12397,6 +12398,17 @@ async def _exec_bulk_create_channels_multi(
                 except Exception:
                     log_exc_swallow(log, "bulk_create_channels_multi: managed_channels insert failed")
 
+                # Замена заблокированного канала (кнопка владельца): новому
+                # каналу переходит ведение старого — см. tg_block_watch.
+                _replaces = params.get("replaces_channel_id")
+                if _replaces:
+                    try:
+                        from services import tg_block_watch as _tgbw
+                        if await _tgbw.adopt_replacement(pool, owner_id, int(_replaces), int(ch_id)):
+                            _replaced_note = f"«{title}» заменил заблокированный канал"
+                    except Exception:
+                        log_exc_swallow(log, "bulk_create_channels_multi: передача ведения не удалась")
+
                 # Автозаведение ключа для замера позиций: имя ресурса = его запрос.
                 if _seo:
                     try:
@@ -12510,6 +12522,7 @@ async def _exec_bulk_create_channels_multi(
         "failed": failed_count,
         "unmarked": unmarked,
         "summary": (f"Создано каналов: {created_count}, ошибок: {failed_count}"
+                    + (f". {_replaced_note}, ведение передано" if _replaced_note else "")
                     + (f", пропущено занятых аккаунтов: {_busy}" if _busy else "")
                     + (f". Без отметки {unmarked} — повтор может создать их "
                        f"второй раз" if unmarked else "")),
