@@ -145,7 +145,8 @@ def test_get_dialog_contacts_exists_and_returns_get_contacts_shape():
     for key in ('"user_id"', '"username"', '"is_mutual"', '"phone"'):
         assert key in src, f"get_dialog_contacts должен отдавать {key}"
     # именно диалоги, а не адресная книга
-    assert "iter_dialogs" in src, "источник — личные диалоги (iter_dialogs)"
+    # (обход — через общую дверь services/dialog_walk.DialogWalk)
+    assert "DialogWalk(" in src, "источник — личные диалоги (обход диалогов)"
     # боты/удалённые/сам аккаунт исключаются
     assert 'getattr(user, "bot"' in src and 'getattr(user, "deleted"' in src
 
