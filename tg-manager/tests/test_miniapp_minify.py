@@ -369,7 +369,12 @@ def test_first_open_budget():
     total = len(gzip.compress(mm.minify_html(raw).encode(), 6))
     for f in glob.glob(os.path.join(ROOT, "mini_app", "screens", "*.js")):
         total += len(gzip.compress(mm.strip_js(open(f, encoding="utf-8").read()).encode(), 6))
-    assert total < 863 * 1024, f"весь код мини-аппа {total // 1024} КБ — больше потолка 863 КБ"
+    # Интеграции: на 21273c5c весь код занимал 882583 байта. Пять модулей
+    # (Serverless 2340, MCP 2054, TON 3738, лента 2780, диктовка 3217 gzip)
+    # плюс 454 байта входов/обёрток дали 897166. Большие TON/voice ядра
+    # ленивые: первое открытие 187096 < прежних 183 КБ; его потолок не поднят.
+    # TON Connect vendor загружается отдельно только при подключении кошелька.
+    assert total < 878 * 1024, f"весь код мини-аппа {total // 1024} КБ — больше потолка 878 КБ"
 
 
 def test_service_worker_waits_for_the_first_minutes():

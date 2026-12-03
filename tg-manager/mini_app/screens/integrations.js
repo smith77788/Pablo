@@ -59,6 +59,9 @@ function _igRender(d) {
     '<div>Подключите свою почту для одиночных обращений с доказательствами.</div>' +
     '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="openMailboxes()">📧 Подключить и управлять почтой</button>');
   // ── API ──
+  h += '<div class="sec">ИИ-агенты</div>' + _igBox(
+    '<div>Подключите совместимый ИИ-клиент через MCP с ключом только для чтения.</div>' +
+    '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="openAgentBridge()">Настроить подключение ИИ-агента</button>');
   const keys = (d.keys || []).filter(k => k.is_active);
   h += '<div class="sec">🔑 Публичный API</div>';
   h += _igBox(

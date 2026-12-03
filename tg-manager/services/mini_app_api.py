@@ -10951,6 +10951,12 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_instagram_campaigns.setup_routes(app, pool)
     from services import mini_app_instagram_tools
     mini_app_instagram_tools.setup_routes(app, pool)
+    # Дополнительные интеграции используют текущего владельца и существующие ключи.
+    from services import mini_app_serverless, mini_app_resource_feed, mini_app_ton_wallet, mini_app_agent_bridge
+    mini_app_serverless.setup_routes(app, pool)
+    mini_app_resource_feed.setup_routes(app, pool)
+    mini_app_ton_wallet.setup_routes(app, pool)
+    mini_app_agent_bridge.setup_routes(app, pool)
     mini_app_bots.setup_routes(app, pool)
     from services import mini_app_bot_settings
     mini_app_bot_settings.setup_routes(app, pool)

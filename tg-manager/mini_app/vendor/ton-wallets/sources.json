@@ -1,0 +1,33 @@
+{
+  "repository": "https://github.com/ton-connect/wallets-list",
+  "commit": "903824cf7796b873327c5b0a5fe8385f4110ad63",
+  "registry_url": "https://raw.githubusercontent.com/ton-connect/wallets-list/903824cf7796b873327c5b0a5fe8385f4110ad63/wallets-v2.json",
+  "registry_sha256": "48fe7bdfd4e6da73d2d386f60405b88e3ecf1a121d970d9faf3edec952f1bbe7",
+  "modifications": "Four app_name entries retained; image URLs replaced with same-origin copies from official repository assets. Other fields unchanged.",
+  "icons": [
+    {
+      "app_name": "tonkeeper",
+      "registry_image": "https://tonkeeper.com/assets/tonconnect-icon.png",
+      "image_source": "https://raw.githubusercontent.com/ton-connect/wallets-list/903824cf7796b873327c5b0a5fe8385f4110ad63/assets/tonkeeper.png",
+      "image_sha256": "1f113b87ef67d30fdbf77f2e41cf1a86819942d699811796455f1cbf176a91e0"
+    },
+    {
+      "app_name": "tonhub",
+      "registry_image": "https://tonhub.com/tonconnect_logo.png",
+      "image_source": "https://raw.githubusercontent.com/ton-connect/wallets-list/903824cf7796b873327c5b0a5fe8385f4110ad63/assets/tonhub.png",
+      "image_sha256": "0571664b9059e4571a007acc4c523c275cf008cbb9ee96d56934d54d5ca845f6"
+    },
+    {
+      "app_name": "telegram-wallet",
+      "registry_image": "https://wallet.tg/images/logo-288.png",
+      "image_source": "https://raw.githubusercontent.com/ton-connect/wallets-list/903824cf7796b873327c5b0a5fe8385f4110ad63/assets/telegram_wallet.png",
+      "image_sha256": "9de42ae60db17e42e1efeb683201ef2fa300b59ed892ff5ae92262aadd1a5df3"
+    },
+    {
+      "app_name": "mytonwallet",
+      "registry_image": "https://static.mywallet.io/mywallet/icon-288.png",
+      "image_source": "https://raw.githubusercontent.com/ton-connect/wallets-list/903824cf7796b873327c5b0a5fe8385f4110ad63/assets/mytonwallet.png",
+      "image_sha256": "f5116e51d02dbeb12d6c23bfdddea60dafe1bf705f97ef62709462a54f684201"
+    }
+  ]
+}

@@ -99,6 +99,7 @@ GET /api/miniapp/admin/stats
 GET /api/miniapp/admin/user/{user_id}
 GET /api/miniapp/admin/user/{user_id}/assets
 GET /api/miniapp/admin/users
+GET /api/miniapp/agent-bridge/config
 GET /api/miniapp/ai/forecast
 GET /api/miniapp/ai/status
 GET /api/miniapp/ai_memory
@@ -133,6 +134,7 @@ GET /api/miniapp/bot/{bot_id}/multigeo
 GET /api/miniapp/bot/{bot_id}/note
 GET /api/miniapp/bot/{bot_id}/relay/sessions
 GET /api/miniapp/bot/{bot_id}/schedules
+GET /api/miniapp/bot/{bot_id}/serverless
 GET /api/miniapp/bot/{bot_id}/settings
 GET /api/miniapp/bot/{bot_id}/stats
 GET /api/miniapp/bot/{bot_id}/subscribers
@@ -371,6 +373,7 @@ GET /api/miniapp/rehab/settings
 GET /api/miniapp/rehab/{acc_id}/history
 GET /api/miniapp/relay/session/{session_id}/messages
 GET /api/miniapp/report_channels
+GET /api/miniapp/resource_feed
 GET /api/miniapp/restrictions/dead
 GET /api/miniapp/restrictions/problems
 GET /api/miniapp/sales/ai-journal
@@ -402,6 +405,7 @@ GET /api/miniapp/sys_health
 GET /api/miniapp/team/audit
 GET /api/miniapp/team/members
 GET /api/miniapp/templates
+GET /api/miniapp/ton-wallet/portfolio
 GET /api/miniapp/topology
 GET /api/miniapp/topology/links
 GET /api/miniapp/topology/nodes
@@ -471,6 +475,7 @@ GET /api/miniapp/workflows/{wf_id}/check
 GET /api/miniapp/workflows/{wf_id}/export
 GET /api/miniapp/workspace/{ws_id}
 GET /api/miniapp/workspaces
+GET /mcp
 GET /media/u/{token}
 GET /metrics
 GET /miniapp
@@ -479,6 +484,7 @@ GET /miniapp/lazy/{h}.js
 GET /miniapp/{path}
 GET /oauth/instagram/callback
 GET /s/{code}
+GET /tonconnect-manifest.json
 GET /webhooks/instagram
 GET /{code}
 HEAD /.well-known/assetlinks.json
@@ -515,6 +521,7 @@ HEAD /api/miniapp/admin/stats
 HEAD /api/miniapp/admin/user/{user_id}
 HEAD /api/miniapp/admin/user/{user_id}/assets
 HEAD /api/miniapp/admin/users
+HEAD /api/miniapp/agent-bridge/config
 HEAD /api/miniapp/ai/forecast
 HEAD /api/miniapp/ai/status
 HEAD /api/miniapp/ai_memory
@@ -549,6 +556,7 @@ HEAD /api/miniapp/bot/{bot_id}/multigeo
 HEAD /api/miniapp/bot/{bot_id}/note
 HEAD /api/miniapp/bot/{bot_id}/relay/sessions
 HEAD /api/miniapp/bot/{bot_id}/schedules
+HEAD /api/miniapp/bot/{bot_id}/serverless
 HEAD /api/miniapp/bot/{bot_id}/settings
 HEAD /api/miniapp/bot/{bot_id}/stats
 HEAD /api/miniapp/bot/{bot_id}/subscribers
@@ -787,6 +795,7 @@ HEAD /api/miniapp/rehab/settings
 HEAD /api/miniapp/rehab/{acc_id}/history
 HEAD /api/miniapp/relay/session/{session_id}/messages
 HEAD /api/miniapp/report_channels
+HEAD /api/miniapp/resource_feed
 HEAD /api/miniapp/restrictions/dead
 HEAD /api/miniapp/restrictions/problems
 HEAD /api/miniapp/sales/ai-journal
@@ -818,6 +827,7 @@ HEAD /api/miniapp/sys_health
 HEAD /api/miniapp/team/audit
 HEAD /api/miniapp/team/members
 HEAD /api/miniapp/templates
+HEAD /api/miniapp/ton-wallet/portfolio
 HEAD /api/miniapp/topology
 HEAD /api/miniapp/topology/links
 HEAD /api/miniapp/topology/nodes
@@ -887,6 +897,7 @@ HEAD /api/miniapp/workflows/{wf_id}/check
 HEAD /api/miniapp/workflows/{wf_id}/export
 HEAD /api/miniapp/workspace/{ws_id}
 HEAD /api/miniapp/workspaces
+HEAD /mcp
 HEAD /media/u/{token}
 HEAD /metrics
 HEAD /miniapp
@@ -895,6 +906,7 @@ HEAD /miniapp/lazy/{h}.js
 HEAD /miniapp/{path}
 HEAD /oauth/instagram/callback
 HEAD /s/{code}
+HEAD /tonconnect-manifest.json
 HEAD /webhooks/instagram
 HEAD /{code}
 OPTIONS /api/miniapp/{path}
@@ -977,6 +989,7 @@ POST /api/miniapp/bot/{bot_id}/multigeo/copy
 POST /api/miniapp/bot/{bot_id}/multigeo/translate
 POST /api/miniapp/bot/{bot_id}/profile
 POST /api/miniapp/bot/{bot_id}/schedule
+POST /api/miniapp/bot/{bot_id}/serverless/export
 POST /api/miniapp/bot/{bot_id}/settings
 POST /api/miniapp/bot/{bot_id}/swarm
 POST /api/miniapp/bot_factory/create
@@ -1271,6 +1284,7 @@ POST /api/miniapp/rehab/settings
 POST /api/miniapp/rehab/{acc_id}/{action}
 POST /api/miniapp/rehab_bulk/{action}
 POST /api/miniapp/reporter
+POST /api/miniapp/resource_feed/translate
 POST /api/miniapp/restrictions/remove_dead
 POST /api/miniapp/sales/ai-journal/{rid}/rate
 POST /api/miniapp/sales/persona
@@ -1409,6 +1423,7 @@ POST /api/miniapp/workflows/{wf_id}/steps/{idx}/move
 POST /api/miniapp/workspace
 POST /api/miniapp/workspace/join
 POST /api/miniapp/workspace/{ws_id}/invite
+POST /mcp
 POST /webhook/crm/{token}
 POST /webhook/scenario/{token}
 POST /webhooks/instagram

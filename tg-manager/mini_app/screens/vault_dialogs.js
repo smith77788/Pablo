@@ -374,3 +374,13 @@ function telegramAiApply(context) {
   _telegramAiPreview = null;
   s.el(context + 'TgAiApply').style.display = 'none';
 }
+
+// Вызывается после показа существующего редактора ответа в Хранилище.
+function liveDictationMountVault() {
+  const editor = document.getElementById('vchatInput');
+  const old = document.getElementById('vaultDictation');
+  if (old) old.remove();
+  if (!editor || VAULT_READ_ONLY || !VAULT_CAN_REPLY || typeof liveDictationControls !== 'function') return;
+  const composer = document.getElementById('vchatComposer');
+  if (composer) composer.insertAdjacentHTML('beforebegin', liveDictationControls('vault'));
+}

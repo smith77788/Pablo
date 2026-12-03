@@ -4586,6 +4586,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   </div>
   <div class="filter-chips mod-tabs" data-module="content" data-tab="mesh" role="tablist" aria-label="Вкладки модуля «Клонер контента»"></div>
   <div class="sub-sb">
+    <button class="btn btn-s" onclick="openResourceFeed()" style="width:100%;margin-bottom:10px">Лента ресурсов</button>
     <div class="sec">Сети контент-репостинга</div>
     <div class="lst" id="meshList"><div class="spin-wrap"><div class="spin"></div></div></div>
   </div>
@@ -7178,6 +7179,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:13px" onclick="scanGifts()">📡 Скан</button></div>
   </div>
   <div class="sub-sb">
+    <div style="padding:8px 16px"><button class="btn btn-s" onclick="openTonWallet()" style="width:100%">TON: кошелёк и NFT</button></div>
     <div id="giftsStats" class="kpi-row" style="padding:8px 16px 10px"></div>
     <div id="giftsFilter" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:0 16px 8px"></div>
     <div class="lst" id="giftsList"><div class="spin-wrap"><div class="spin"></div></div></div>
@@ -22986,6 +22988,7 @@ function renderVaultChats(list) {
 }
 
 async function openVaultChat(chatId) {
+  if (typeof liveDictationCancel === 'function') liveDictationCancel();
   VAULT_CHAT = chatId;
   VAULT_FILTER = 'all';
   document.querySelectorAll('#s-vaultchat .vfilter').forEach(e => e.classList.toggle('on', e.dataset.f === 'all'));
@@ -23005,6 +23008,7 @@ async function openVaultChat(chatId) {
   if (aiPanel) { aiPanel.innerHTML = VAULT_READ_ONLY ? '' : '<button class="btn btn-s" onclick="telegramAiOpen(\'vault\')">✨ Telegram ИИ</button>'; }
   const comp = document.getElementById('vchatComposer');
   comp.style.display = VAULT_CAN_REPLY ? 'flex' : 'none';
+  if (typeof liveDictationMountVault === 'function') liveDictationMountVault();
   if (typeof vaultQuickReplies === 'function') vaultQuickReplies();
   await reloadVaultChat();
 }
@@ -41222,11 +41226,16 @@ function renderAudSegChart(segments) {
 <script src="screens/geo_picker.js"></script>
 <script src="screens/bots_list.js"></script>
 <script src="screens/bot_detail.js"></script>
+<script src="screens/bot_serverless.js"></script>
 <script src="screens/bot_settings.js"></script>
 <script src="screens/bot_factory.js"></script>
 <script src="screens/bot_mesh.js"></script>
 <script src="screens/crm_inbox.js"></script>
+<script src="screens/live_dictation.js"></script>
 <script src="screens/vault_dialogs.js"></script>
+<script src="screens/resource_feed.js"></script>
+<script src="screens/ton_wallet.js"></script>
+<script src="screens/agent_bridge.js"></script>
 <script src="screens/quick_replies.js"></script>
 <script src="screens/vault_connect.js"></script>
 <script src="screens/vault_promo.js"></script>
