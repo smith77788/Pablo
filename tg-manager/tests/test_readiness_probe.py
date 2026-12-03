@@ -131,8 +131,30 @@ async def test_pool_isolation_and_shutdown_cancel_pending_measurement():
         await second.close(None)
 
 
+def register_test_workspace_routes(app, pool, monkeypatch):
+    """Подставляем только границу авторизации; маршруты и SQL настоящие."""
+    import sys
+    from types import ModuleType
+    from aiohttp import web
+    import services
+    from services import mini_app_workspace
+
+    helpers = ModuleType("services.mini_app_api")
+    helpers._get_uid = lambda req: {"Bearer owner": 101, "Bearer outsider": 102}.get(
+        req.headers.get("Authorization"))
+    helpers._err = lambda message, status: web.json_response({"error": message}, status=status)
+    helpers._json_resp = web.json_response
+    helpers._INTERNAL_ERROR = "Внутренняя ошибка"
+    helpers._list_limit = helpers._list_offset = helpers._safe_count = helpers._safe_fetch = None
+    helpers.log = payment_webhook.log
+    with monkeypatch.context() as patch:
+        patch.setitem(sys.modules, helpers.__name__, helpers)
+        patch.setattr(services, "mini_app_api", helpers, raising=False)
+        mini_app_workspace.setup_routes(app, pool)
+
+
 @pytest.mark.asyncio
-async def test_http_readiness_recovers_after_real_postgres_restart():
+async def test_http_readiness_recovers_after_real_postgres_restart(monkeypatch):
     """Opt-in: creates and stops only its own disposable, loopback-only cluster."""
     import os
     import secrets
@@ -190,7 +212,19 @@ async def test_http_readiness_recovers_after_real_postgres_restart():
                 min_size=1, max_size=2, timeout=2,
             )
             try:
-                async with TestClient(TestServer(make_test_app(pool))) as client:
+                monkeypatch.setenv("MANAGER_BOT_TOKEN", "1:test")
+                monkeypatch.setenv("DATABASE_URL", "postgres://test")
+
+                await pool.execute(
+                    "CREATE TABLE platform_users (user_id bigint PRIMARY KEY, "
+                    "username text, first_name text);"
+                    "INSERT INTO platform_users(user_id) VALUES (101), (102);")
+                await pool.execute((Path(__file__).resolve().parents[1] / "schema_v52.sql").read_text())
+                app = make_test_app(pool)
+                register_test_workspace_routes(app, pool, monkeypatch)
+                owner = {"Authorization": "Bearer owner"}
+                outsider = {"Authorization": "Bearer outsider"}
+                async with TestClient(TestServer(app)) as client:
                     async def wait_for_status(expected):
                         loop = asyncio.get_running_loop()
                         started = loop.time()
@@ -205,6 +239,26 @@ async def test_http_readiness_recovers_after_real_postgres_restart():
                                 await asyncio.sleep(0.05)
 
                     await wait_for_status(200)
+                    # Заставляем вторую запись упасть, не модифицируя код базы.
+                    await pool.execute(
+                        "ALTER TABLE workspace_members ADD CONSTRAINT test_member_failure "
+                        "CHECK (user_id <> 101)")
+                    async with client.post("/api/miniapp/workspace", headers=owner,
+                                           json={"name": "Не должно остаться"}) as reply:
+                        assert reply.status == 500
+                    assert await pool.fetchval("SELECT count(*) FROM workspaces") == 0
+                    await pool.execute(
+                        "ALTER TABLE workspace_members DROP CONSTRAINT test_member_failure")
+                    name, description = "А" * 100, "Б" * 500
+                    async with client.post(
+                        "/api/miniapp/workspace", headers=owner,
+                        json={"name": name, "description": description},
+                    ) as reply:
+                        assert reply.status == 200
+                        ws_id = (await reply.json())["ws_id"]
+                    detail_path = f"/api/miniapp/workspace/{ws_id}"
+                    async with client.get(detail_path, headers=outsider) as reply:
+                        assert reply.status == 404
                     async with pool.acquire() as con:
                         await con.execute("CREATE TABLE restart_marker (id integer PRIMARY KEY)")
                         await con.execute("INSERT INTO restart_marker VALUES (1)")
@@ -212,9 +266,25 @@ async def test_http_readiness_recovers_after_real_postgres_restart():
                     down = await wait_for_status(503)
                     async with client.get("/health") as alive:
                         assert alive.status == 200
+                    for path in ("/api/miniapp/workspaces", detail_path):
+                        async with client.get(path, headers=owner) as reply:
+                            assert reply.status == 503
+                            assert reply.headers["Retry-After"] == "2"
+                            assert reply.headers["Cache-Control"] == "no-store"
+                            assert "временно недоступны" in (await reply.json())["error"]
                     await start()
                     recovered = await wait_for_status(200)
                     assert await pool.fetchval("SELECT count(*) FROM restart_marker") == 1
+                    async with client.get("/api/miniapp/workspaces", headers=owner) as reply:
+                        assert reply.status == 200
+                        ws, = (await reply.json())["workspaces"]
+                        assert (ws["id"], ws["role"], ws["member_count"]) == (ws_id, "owner", 1)
+                        assert (ws["name"], ws["description"]) == (name, description)
+                    async with client.get(detail_path, headers=owner) as reply:
+                        assert reply.status == 200
+                        assert (await reply.json())["my_role"] == "owner"
+                    async with client.get(detail_path, headers=outsider) as reply:
+                        assert reply.status == 404
                     print(f"readiness: stopped→503={down:.3f}s restarted→200={recovered:.3f}s")
             finally:
                 await pool.close()

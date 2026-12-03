@@ -7539,8 +7539,9 @@ async def get_pending_approvals(pool: asyncpg.Pool, owner_id: int) -> list:
 
 
 async def create_workspace(
-    pool: asyncpg.Pool, owner_id: int, name: str, description: str = ""
+    pool: asyncpg.Pool, owner_id: int, name: str, description: str | None = ""
 ) -> int:
+    """Создать пространство вместе с членством; длину проверяет вызывающий интерфейс."""
     # Одна транзакция: workspace без строки владельца в workspace_members —
     # это workspace, в который никто не может войти, в том числе его создатель,
     # потому что доступ считается по членству. Обрыв между двумя вставками
@@ -7550,8 +7551,8 @@ async def create_workspace(
             row = await conn.fetchrow(
                 "INSERT INTO workspaces (owner_id, name, description) VALUES ($1,$2,$3) RETURNING id",
                 owner_id,
-                name[:64],
-                description[:256],
+                name,
+                description,
             )
             ws_id = row["id"]
             await conn.execute(

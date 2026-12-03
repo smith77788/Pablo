@@ -23,6 +23,7 @@
 """
 from __future__ import annotations
 
+import asyncpg
 from aiohttp import web
 
 # Типы записей ИИ-памяти. Ассистент видит тип рядом с текстом записи
@@ -59,6 +60,17 @@ def setup_routes(app: web.Application, pool) -> None:
         _safe_fetch, log,
     )
     from services.security import validate_string
+
+    def workspace_unavailable() -> web.Response:
+        response = _err("Рабочие пространства временно недоступны. Повторите через несколько секунд.", 503)
+        response.headers.update({"Cache-Control": "no-store", "Retry-After": "2"})
+        return response
+
+    _workspace_unavailable_errors = (
+        ConnectionError, TimeoutError, asyncpg.PostgresConnectionError,
+        asyncpg.CannotConnectNowError, asyncpg.AdminShutdownError,
+        asyncpg.CrashShutdownError,
+    )
 
     _WS_REMOVE_ERR = {
         "forbidden": ("Исключать участников может только владелец или "
@@ -306,6 +318,8 @@ def setup_routes(app: web.Application, pool) -> None:
                    WHERE w.is_active=TRUE ORDER BY w.created_at DESC""",
                 uid,
             )
+        except _workspace_unavailable_errors:
+            return workspace_unavailable()
         except Exception:
             log.exception("workspaces_list uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -332,14 +346,9 @@ def setup_routes(app: web.Application, pool) -> None:
         if not name:
             return _err("Укажите название рабочего пространства", 400)
         try:
-            ws_id = await pool.fetchval(
-                "INSERT INTO workspaces(owner_id, name, description) VALUES($1,$2,$3) RETURNING id",
-                uid, name, description or None,
-            )
-            await pool.execute(
-                "INSERT INTO workspace_members(workspace_id, user_id, role, invited_by) VALUES($1,$2,'owner',$2)",
-                ws_id, uid,
-            )
+            from database.db import create_workspace as create_workspace_with_owner
+
+            ws_id = await create_workspace_with_owner(pool, uid, name, description or None)
         except Exception:
             log.exception("create_workspace uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -414,7 +423,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if not ws:
                 return _err("Пространство не найдено", 404)
             members = await get_workspace_members(pool, ws_id, viewer_id=uid)
-            live = await _safe_count(pool,
+            live = await pool.fetchval(
                 "SELECT COUNT(*) FROM workspace_invites WHERE workspace_id=$1 "
                 "AND uses_left>0 AND now() < COALESCE(expires_at, created_at "
                 f"+ INTERVAL '{WORKSPACE_INVITE_TTL_DAYS} days')", ws_id)
@@ -441,6 +450,8 @@ def setup_routes(app: web.Application, pool) -> None:
                     for m in members
                 ],
             })
+        except _workspace_unavailable_errors:
+            return workspace_unavailable()
         except Exception:
             log.exception("workspace_detail uid=%d ws=%d", uid, ws_id)
             return _err(_INTERNAL_ERROR, 500)
