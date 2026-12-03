@@ -1497,6 +1497,10 @@ async def main() -> None:
         # работу. Транспорт — прокси пользователя или прямой host-IP; CF/IPv6 opt-in.
         _spawn(_resilient("activity_logger", activity_logger.run, pool))
         _spawn(_resilient("drift_detector", drift_detector.run, pool, bot))
+        # Плановая проверка ограничений: скрытие из поиска и блокировку бота
+        # видно только снаружи, сверка каналов их не видит (tg_block_watch).
+        from services import tg_block_watch as _tg_block_watch
+        _spawn(_resilient("tg_block_checks", _tg_block_watch.run_scheduled_checks, pool))
         # Витрина: открывает следующую порцию мест в боевой канал. Без цикла
         # буфер отдал бы только первую волну и замер — люди копятся, а войти
         # некуда.

@@ -72,9 +72,10 @@ SELECT
       AND removed_at > now() - make_interval(mins => $2))
     AS lost_channels,
   (SELECT COUNT(*) FROM managed_bots
-    WHERE added_by=$1 AND deleted_at IS NULL AND is_active=FALSE
-      AND last_error='unauthorized' AND fail_streak >= $3
-      AND last_error_at > now() - make_interval(mins => $2))
+    WHERE added_by=$1 AND deleted_at IS NULL
+      AND ((is_active=FALSE AND last_error='unauthorized' AND fail_streak >= $3
+            AND last_error_at > now() - make_interval(mins => $2))
+           OR tg_blocked_at > now() - make_interval(mins => $2)))
     AS dead_bots
 """
 
@@ -91,11 +92,12 @@ SELECT name FROM (
      AND removed_at > now() - make_interval(mins => $2)
   UNION ALL
   SELECT COALESCE('@'||username, NULLIF(first_name,''), 'бот #'||bot_id::text),
-         last_error_at
+         GREATEST(last_error_at, tg_blocked_at)
     FROM managed_bots
-   WHERE added_by=$1 AND deleted_at IS NULL AND is_active=FALSE
-     AND last_error='unauthorized' AND fail_streak >= $3
-     AND last_error_at > now() - make_interval(mins => $2)
+   WHERE added_by=$1 AND deleted_at IS NULL
+     AND ((is_active=FALSE AND last_error='unauthorized' AND fail_streak >= $3
+           AND last_error_at > now() - make_interval(mins => $2))
+          OR tg_blocked_at > now() - make_interval(mins => $2))
 ) t ORDER BY at DESC LIMIT 8
 """
 
@@ -291,3 +293,172 @@ async def adopt_replacement(pool: asyncpg.Pool, owner_id: int, old_channel_id: i
         log.warning("tg_block_watch: передача ведения %s → %s не удалась: %s",
                     old_id, new_id, e)
         return False
+
+
+# ── Ограничение на отдельных платформах, скрытие из поиска, боты (v405) ──────
+
+async def sync_partial(pool: asyncpg.Pool, owner_id: int, partial: dict,
+                       clean_ids: list) -> None:
+    """Записать «ограничен только на платформах» по итогу пачки сверки.
+
+    partial — {channel_id: причина} у ограниченных частично; clean_ids — каналы,
+    ответившие без ограничения: у них отметка снимается. Два запроса на пачку,
+    и пишутся только изменившиеся строки.
+    """
+    try:
+        if partial:
+            ids = [int(k) for k in partial]
+            await pool.execute(
+                "UPDATE managed_channels mc SET tg_partial_reason=v.reason "
+                "FROM unnest($2::bigint[], $3::text[]) AS v(channel_id, reason) "
+                "WHERE mc.owner_id=$1 AND mc.channel_id=v.channel_id "
+                "AND mc.tg_partial_reason IS DISTINCT FROM v.reason",
+                int(owner_id), ids, [str(partial[k])[:300] for k in partial])
+        if clean_ids:
+            await pool.execute(
+                "UPDATE managed_channels SET tg_partial_reason=NULL "
+                "WHERE owner_id=$1 AND channel_id = ANY($2::bigint[]) "
+                "AND tg_partial_reason IS NOT NULL",
+                int(owner_id), [int(c) for c in clean_ids])
+    except Exception as e:
+        log.warning("tg_block_watch: частичные ограничения владельца %s не записаны: %s",
+                    owner_id, e)
+
+
+async def set_search_hidden(pool: asyncpg.Pool, owner_id: int, channel_id: int,
+                            hidden: bool) -> bool:
+    """Отметить/снять «скрыт из поиска» (теневой бан публичного канала).
+
+    True — состояние ИЗМЕНИЛОСЬ (впервые скрыт или снова виден).
+    """
+    try:
+        if hidden:
+            q = ("UPDATE managed_channels SET tg_search_hidden_at=now() "
+                 "WHERE owner_id=$1 AND channel_id=$2 AND tg_search_hidden_at IS NULL "
+                 "RETURNING 1")
+        else:
+            q = ("UPDATE managed_channels SET tg_search_hidden_at=NULL "
+                 "WHERE owner_id=$1 AND channel_id=$2 AND tg_search_hidden_at IS NOT NULL "
+                 "RETURNING 1")
+        return bool(await pool.fetchval(q, int(owner_id), int(channel_id)))
+    except Exception as e:
+        log.warning("tg_block_watch: отметка поиска канала %s не записана: %s", channel_id, e)
+        return False
+
+
+async def mark_bot_blocked(pool: asyncpg.Pool, owner_id: int, bot_id: int,
+                           reason: str) -> bool:
+    """Бот заблокирован Telegram. True — отметка НОВАЯ."""
+    try:
+        newly = await pool.fetchval(
+            "UPDATE managed_bots SET tg_blocked_at=now(), tg_block_reason=$3 "
+            "WHERE added_by=$1 AND bot_id=$2 AND tg_blocked_at IS NULL RETURNING 1",
+            int(owner_id), int(bot_id), (reason or "")[:300])
+        return bool(newly)
+    except Exception as e:
+        log.warning("tg_block_watch: отметка блокировки бота %s не записана: %s", bot_id, e)
+        return False
+
+
+async def clear_bot_blocked(pool: asyncpg.Pool, owner_id: int, bot_id: int) -> bool:
+    try:
+        return bool(await pool.fetchval(
+            "UPDATE managed_bots SET tg_blocked_at=NULL, tg_block_reason=NULL "
+            "WHERE added_by=$1 AND bot_id=$2 AND tg_blocked_at IS NOT NULL RETURNING 1",
+            int(owner_id), int(bot_id)))
+    except Exception as e:
+        log.warning("tg_block_watch: отметка блокировки бота %s не снята: %s", bot_id, e)
+        return False
+
+
+# ── Плановая проверка ограничений ─────────────────────────────────────────────
+#
+# Сверка каналов (drift_detector) видит только то, что отдаёт карточка канала
+# аккаунту-участнику: полную блокировку и ограничение на платформах. Скрытие
+# из поиска (теневой бан) и блокировку бота с ещё живым токеном видно только
+# снаружи — это умеет операция check_owned_restrictions (read-only: резолв,
+# поиск с не связанного аккаунта, getMe по токену; /start боту не шлёт). Раньше
+# её запускали только руками, поэтому владелец узнавал о таких ограничениях,
+# лишь когда сам догадывался проверить. Теперь она ставится раз в сутки на
+# каждого владельца, у кого есть каналы или боты, и молчит, если не нашла нового.
+
+SCHEDULED_CHECK_EVERY_HOURS = 24
+_SCHEDULE_TICK_S = 3600
+# Сколько владельцев ставить за один тик: проверка ходит в Telegram аккаунтами
+# флота, сотня проверок одновременно — лишняя нагрузка на ту же очередь.
+_SCHEDULE_PER_TICK = 25
+
+_DUE_OWNERS_SQL = """
+WITH owners AS (
+    SELECT DISTINCT owner_id FROM managed_channels
+    UNION
+    SELECT DISTINCT added_by FROM managed_bots
+     WHERE is_active AND deleted_at IS NULL
+)
+SELECT o.owner_id FROM owners o
+ WHERE NOT EXISTS (
+        SELECT 1 FROM operation_queue q
+         WHERE q.owner_id = o.owner_id AND q.op_type = 'check_owned_restrictions'
+           AND (q.status IN ('pending', 'running', 'paused')
+                OR q.created_at > now() - make_interval(hours => $1)))
+ ORDER BY o.owner_id
+ LIMIT $2
+"""
+
+
+async def schedule_due_checks(pool: asyncpg.Pool) -> int:
+    """Поставить плановую проверку тем, у кого её не было за сутки. Возвращает число."""
+    try:
+        rows = await pool.fetch(_DUE_OWNERS_SQL, SCHEDULED_CHECK_EVERY_HOURS,
+                                _SCHEDULE_PER_TICK)
+    except Exception as e:
+        log.warning("tg_block_watch: выборка владельцев для проверки не удалась: %s", e)
+        return 0
+    queued = 0
+    for r in rows or []:
+        owner_id = int(r["owner_id"])
+        # Тариф проверяем САМИ и до постановки: submit для владельца без
+        # подписки выдал бы пробный период или списал бесплатную квоту — то есть
+        # фоновая проверка потратила бы то, что владелец не тратил.
+        try:
+            from bot.utils.subscription import require_plan
+            if not await require_plan(pool, owner_id, "starter"):
+                continue
+        except Exception as e:
+            log.debug("tg_block_watch: тариф владельца %s не проверен: %s", owner_id, e)
+            continue
+        try:
+            total = int(await pool.fetchval(
+                "SELECT (SELECT COUNT(DISTINCT channel_id) FROM managed_channels "
+                "         WHERE owner_id=$1) + "
+                "       (SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 "
+                "         AND is_active AND deleted_at IS NULL)", owner_id) or 0)
+            if not total:
+                continue
+            from services import operation_bus
+            await operation_bus.submit(
+                pool, owner_id, "check_owned_restrictions",
+                {"owner_id": owner_id, "scheduled": True},
+                total_items=total, label="Плановая проверка ограничений")
+            queued += 1
+        except PermissionError:
+            continue
+        except Exception as e:
+            log.warning("tg_block_watch: плановая проверка владельца %s не поставлена: %s",
+                        owner_id, e)
+    if queued:
+        log.info("tg_block_watch: поставлено плановых проверок ограничений: %d", queued)
+    return queued
+
+
+async def run_scheduled_checks(pool: asyncpg.Pool) -> None:
+    """Фоновый цикл плановых проверок (main.py, под присмотром _resilient)."""
+    import asyncio
+    while True:
+        try:
+            await schedule_due_checks(pool)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("tg_block_watch: тик плановых проверок упал")
+        await asyncio.sleep(_SCHEDULE_TICK_S)

@@ -234,3 +234,21 @@ def describe_block(row: dict, now: datetime | None = None) -> dict | None:
         "replaced_by": (str(row["tg_replaced_by"]) if row.get("tg_replaced_by")
                         else None),
     }
+
+
+def describe_limits(row: dict) -> list[dict]:
+    """Ограничения слабее полной блокировки — для метки в интерфейсе.
+
+    Ресурс с ними работает и из работы не выводится, но владелец должен знать:
+    часть аудитории канала не видит (платформа) или не находит в поиске.
+    """
+    out: list[dict] = []
+    if row.get("tg_partial_reason"):
+        out.append({"label": "⚠️ Ограничен на части устройств",
+                    "reason": str(row["tg_partial_reason"])})
+    at = row.get("tg_search_hidden_at")
+    if at:
+        out.append({"label": "🕶 Скрыт из поиска Telegram",
+                    "reason": "по ссылке открывается, в глобальном поиске не находится",
+                    "since": at.isoformat() if hasattr(at, "isoformat") else str(at)})
+    return out

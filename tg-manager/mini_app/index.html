@@ -15659,7 +15659,8 @@ function renderChannels(_ignored) {
     const role = c.role==='owner'?' · 👑 владелец':c.role==='admin'?' · 🛡 админ':c.role==='member'?' · 👤 участник':'';
     const isGroup = (c.type==='supergroup'||c.type==='group'||c.type==='chat');
     const blk = c.tg_block;
-    const blkLine = blk ? `<div class="li-sub" style="color:var(--red,#e5484d)">⛔️ Заблокирован Telegram · ${esc(blk.reason)} · ${ago(blk.since)}</div>` : '';
+    const blkLine = (blk ? `<div class="li-sub" style="color:var(--red,#e5484d)">⛔️ Заблокирован Telegram · ${esc(blk.reason)} · ${ago(blk.since)}</div>` : '')
+      + (c.tg_limits||[]).map(l => `<div class="li-sub" style="color:var(--orange,#f5a524)">${esc(l.label)} · ${esc(l.reason)}</div>`).join('');
     const sel = CH_SEL.has(c.channel_id);
     const onclick = CH_SEL_MODE ? `toggleChSel('${c.channel_id}',event)` : `openChannel(${c.channel_id})`;
     const checkbox = CH_SEL_MODE ? `<div class="acc-check ${sel?'on':''}">${sel?'✓':''}</div>` : '';
@@ -15891,6 +15892,10 @@ function buildChDetail(d) {
       ${c.username?`<div class="profile-sub" style="cursor:pointer;color:var(--accent)" onclick="openTgUser('${escJs(c.username)}')" role="button" tabindex="0">@${esc(c.username)} ↗</div>`:''}
       <div class="profile-badges"><span class="badge b-bl">${type}</span>${c.tg_block?' <span class="badge b-rd">⛔️ Заблокирован Telegram</span>':''}</div>
     </div>
+    ${(c.tg_limits||[]).map(l => `<div class="card" style="border-left:3px solid var(--orange,#f5a524);margin:8px 0;padding:10px 12px">
+      <div style="font-weight:600">${esc(l.label)}</div>
+      <div class="li-sub" style="margin-top:4px">${esc(l.reason)}${l.since ? ' · замечено '+ago(l.since) : ''}. Канал работает и из автопостинга не выведен, но часть аудитории его не видит.</div>
+    </div>`).join('')}
     ${c.tg_block ? `<div class="card" style="border-left:3px solid var(--red,#e5484d);margin:8px 0;padding:10px 12px">
       <div style="font-weight:600">⛔️ Канал заблокирован Telegram</div>
       <div class="li-sub" style="margin-top:4px">Причина: ${esc(c.tg_block.reason)} · замечено ${ago(c.tg_block.since)}. Канал выведен из автопостинга и рассылок, данные сохранены. Если Telegram снимет блокировку, он вернётся в работу сам при следующей проверке.</div>
