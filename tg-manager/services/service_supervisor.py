@@ -104,7 +104,10 @@ async def _supervise_loop(name, fn, args, restart_delay, restart_on_return,
         # трогая сам присмотр, — и присмотр поднимет сервис заново. Осматривает
         # сторож именно эту дочернюю задачу (её цепочка ожидания ведёт в
         # реальное место зависания), поэтому в _RUNNING кладём её.
-        child = asyncio.create_task(fn(*args), name=f"svc-run:{name}")
+        # Имя сервиса на самой задаче прохода (её осматривает сторож и видит
+        # лог): без него в логе — безликий «Task-37». Та же метка svc:<name>,
+        # что раньше несла обёртка.
+        child = asyncio.create_task(fn(*args), name=f"svc:{name}")
         _RUNNING[name] = child
         try:
             await child
