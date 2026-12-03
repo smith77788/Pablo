@@ -21,6 +21,8 @@ import re
 
 from aiohttp import web
 
+from services import tg_block as _tg_block
+
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты каналов и групп на приложении мини-аппа."""
@@ -75,6 +77,7 @@ def setup_routes(app: web.Application, pool) -> None:
             f"""WITH visible AS ({_CHANNELS_ONE_ROW_SQL})
                SELECT channel_id AS id, channel_id, username, title, member_count,
                       type, added_at, is_admin, is_creator,
+                      tg_blocked_at, tg_block_reason,
                       CASE
                           WHEN is_creator THEN 'owner'
                           WHEN is_admin THEN 'admin'
@@ -120,9 +123,16 @@ def setup_routes(app: web.Application, pool) -> None:
                       "group": int(crow["group_n"] or 0),
                       "mine": int(crow["mine_n"] or 0),
                       "foreign": int(crow["foreign_n"] or 0)}
-        rows = [{**dict(row), "channel_id_text": str(row["channel_id"])} for row in (rows or [])]
+        # Блокировка Telegram — отдельное состояние канала (не пауза и не сбой
+        # сети): метка, причина и с какого времени. И сводка для шапки: сколько
+        # заблокировано и не было ли недавно волны «упало N разом».
+        from services import tg_block_watch
+        rows = [{**dict(row), "channel_id_text": str(row["channel_id"]),
+                 "tg_block": _tg_block.describe_block(dict(row))}
+                for row in (rows or [])]
+        blocks = await tg_block_watch.block_summary(pool, uid)
         return _json_resp({"channels": rows, "total": int(total or 0),
-                           "resource_menu": True,
+                           "resource_menu": True, "blocks": blocks,
                            "counts": counts, "offset": offset, "limit": limit})
 
     async def post_to_channel(request: web.Request) -> web.Response:
@@ -366,7 +376,8 @@ def setup_routes(app: web.Application, pool) -> None:
         ch = await _safe_fetchrow(pool,
             """SELECT channel_id, username, title, type,
                       COALESCE(members_count, 0) AS member_count,
-                      acc_id, added_at, is_admin, is_creator
+                      acc_id, added_at, is_admin, is_creator,
+                      tg_blocked_at, tg_block_reason
                FROM managed_channels WHERE channel_id=$1 AND owner_id=$2""", ch_id, uid)
         if not ch:
             return _err("Канал не найден", 404)
@@ -423,7 +434,8 @@ def setup_routes(app: web.Application, pool) -> None:
             log.debug("channel_detail: posts_published failed ch=%d", ch_id)
         return _json_resp({
             "channel": {**dict(ch), "channel_id_text": str(ch["channel_id"]),
-                        "role": managed_channel_role(ch)},
+                        "role": managed_channel_role(ch),
+                        "tg_block": _tg_block.describe_block(dict(ch))},
             "linked_account": acc,
             "recent_ops": recent_ops,
             "member_growth": member_growth,

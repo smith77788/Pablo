@@ -34,9 +34,22 @@ _NEWS_SCAN_CONCURRENCY = 4
 _PREWRITE_CHANNELS = 8
 
 
+# Канал, заблокированный Telegram (managed_channels.tg_blocked_at, ставит
+# сверка drift_detector), из автопостинга выпадает: посты в него не увидит
+# никто. Настройки ведения не трогаем — когда Telegram снимет блокировку,
+# сверка уберёт отметку, и канал вернётся в работу сам.
+_NOT_TG_BLOCKED = (
+    "NOT EXISTS (SELECT 1 FROM managed_channels mcb "
+    "WHERE mcb.owner_id=va_channel_admin.owner_id "
+    "AND mcb.channel_id=va_channel_admin.channel_id "
+    "AND mcb.tg_blocked_at IS NOT NULL)"
+)
+
+
 async def _rows(pool, where: str, *args) -> list[dict]:
     rows = await pool.fetch(
-        f"SELECT {ca._ADMIN_COLS} FROM va_channel_admin WHERE enabled AND {where} "
+        f"SELECT {ca._ADMIN_COLS} FROM va_channel_admin WHERE enabled "
+        f"AND {_NOT_TG_BLOCKED} AND {where} "
         f"LIMIT {_BATCH}", *args)
     return [dict(r) for r in rows or []]
 

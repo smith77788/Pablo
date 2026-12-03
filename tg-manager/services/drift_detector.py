@@ -16,6 +16,8 @@ import asyncpg
 from database import db
 from services import account_manager
 from services import account_status as _acc_status
+from services import tg_block
+from services import tg_block_watch
 
 log = logging.getLogger(__name__)
 
@@ -266,6 +268,48 @@ async def _note_gone(pool: asyncpg.Pool, bot, owner_id: int, candidates: list) -
     return removed
 
 
+def _channel_name(ch) -> str:
+    return (ch["title"] or (f"@{ch['username']}" if ch["username"] else "")
+            or f"#{ch['channel_id']}")
+
+
+async def _announce_blocks(pool, bot, newly_blocked: dict, unblocked: dict,
+                           touched_owners: set) -> None:
+    """Сказать владельцам о блокировках этого круга.
+
+    Несколько блокировок разом — это волна (или сбой Telegram), и десяток
+    одиночных уведомлений её только прячет: тогда говорит одно сводное
+    (tg_block_watch.check_wave). Одиночное — когда упал один-два канала.
+    """
+    for owner_id, items in newly_blocked.items():
+        if len(items) >= tg_block.WAVE_MIN_RESOURCES:
+            continue
+        for ch, reason in items:
+            try:
+                await db.notify_if_enabled(
+                    pool, bot, owner_id, "restriction",
+                    tg_block.build_channel_alert(_channel_name(ch), reason),
+                    dedup_key=f"channel_tg_blocked:{owner_id}:{ch['channel_id']}")
+            except Exception:
+                log.debug("drift_detector: уведомление о блокировке %s не ушло",
+                          ch["channel_id"])
+    for owner_id, items in unblocked.items():
+        for ch in items:
+            try:
+                await db.notify_if_enabled(
+                    pool, bot, owner_id, "restriction",
+                    tg_block.build_unblock_alert(_channel_name(ch)),
+                    dedup_key=f"channel_tg_unblocked:{owner_id}:{ch['channel_id']}")
+            except Exception:
+                log.debug("drift_detector: уведомление о разблокировке %s не ушло",
+                          ch["channel_id"])
+    for owner_id in set(newly_blocked) | set(touched_owners):
+        try:
+            await tg_block_watch.check_wave(pool, bot, owner_id)
+        except Exception:
+            log.exception("drift_detector: проверка волны владельца %s упала", owner_id)
+
+
 def _html_escape(text) -> str:
     return (str(text or "").replace("&", "&amp;")
             .replace("<", "&lt;").replace(">", "&gt;"))
@@ -280,7 +324,8 @@ async def _check_all(pool: asyncpg.Pool, bot) -> bool:
     # Channels not checked in last 3 hours (give margin before 4h interval)
     rows = await pool.fetch(
         """SELECT mc.id, mc.owner_id, mc.acc_id, mc.channel_id,
-                  mc.title, mc.username, mc.about, mc.access_hash
+                  mc.title, mc.username, mc.about, mc.access_hash,
+                  mc.tg_blocked_at
            FROM managed_channels mc
            WHERE mc.last_drift_check IS NULL
               OR mc.last_drift_check < now() - INTERVAL '3 hours'
@@ -297,6 +342,13 @@ async def _check_all(pool: asyncpg.Pool, bot) -> bool:
     backlog = False
 
     # Group by (owner_id, acc_id) to minimise sessions opened
+    # Блокировки Telegram собираются по владельцам за ВЕСЬ круг: каналы одного
+    # владельца идут разными группами (по аккаунтам), а решение «волна или
+    # одиночные уведомления» принимается по владельцу целиком.
+    newly_blocked: dict[int, list] = {}
+    unblocked: dict[int, list] = {}
+    touched_owners: set[int] = set()
+
     groups: dict[tuple, list] = {}
     for r in rows:
         key = (r["owner_id"], r["acc_id"])
@@ -374,6 +426,8 @@ async def _check_all(pool: asyncpg.Pool, bot) -> bool:
         _seen: list = []
         _alive: list = []
         _gone: list = []
+        _blocked: list = []     # (строка канала, причина) — закрыт Telegram
+        _clear: list = []       # ответил без блокировки — снять отметку, если была
         try:
             # Карточки всей пачки — за ОДНО подключение и с одним обходом
             # диалогов. Раньше здесь был get_full_channel_info на каждый канал:
@@ -384,6 +438,7 @@ async def _check_all(pool: asyncpg.Pool, bot) -> bool:
             # осмотра, и карточка не менялась НИКОГДА.
             _batch = channels[:_BATCH_SIZE]
             _errs: dict = {}
+            _restr: dict = {}
             try:
                 _infos = await account_manager.get_channels_full_info(
                     acc_dict["session_str"],
@@ -392,6 +447,7 @@ async def _check_all(pool: asyncpg.Pool, bot) -> bool:
                     pause=_PAUSE_BETWEEN,
                     limit=_BATCH_SIZE,
                     errors=_errs,
+                    restrictions=_restr,
                     known_hashes=({int(c["channel_id"]): int(c["access_hash"] or 0)
                                    for c in _batch if c["access_hash"]}
                                   if _native else None),
@@ -407,11 +463,31 @@ async def _check_all(pool: asyncpg.Pool, bot) -> bool:
                 _seen.append(ch["id"])
 
                 if not info:
+                    # Карточку не прочитали, но обход диалогов видел канал с
+                    # флагом блокировки — это блокировка Telegram, а не «канал
+                    # удалён/доступ потерян»: убирать его из списка нельзя.
+                    _r = _restr.get(account_manager._normalize_channel_id(ch["channel_id"]))
+                    _v = (tg_block.block_verdict(_r.get("restricted"),
+                                                 _r.get("restriction_reasons"))
+                          if _r else None)
+                    if _v and _v["blocked"]:
+                        _blocked.append((ch, _v["reason"]))
+                        continue
                     _etype = _errs.get(int(ch["channel_id"]))
                     if _native and _etype in _GONE_ERRORS:
                         _gone.append((ch, _etype))
                     continue
                 _alive.append(ch["id"])
+
+                # Канал ответил — но ответ ещё не значит «жив». Заблокированный
+                # за нарушение правил канал отдаёт карточку с флагом restricted:
+                # именно так он и проходил сверку «живым».
+                _v = tg_block.block_verdict(info.get("restricted"),
+                                            info.get("restriction_reasons"))
+                if _v["blocked"]:
+                    _blocked.append((ch, _v["reason"]))
+                else:
+                    _clear.append(ch)
 
                 new_title = (info.get("title") or "").strip()
                 new_username = (info.get("username") or "").strip()
@@ -549,11 +625,24 @@ async def _check_all(pool: asyncpg.Pool, bot) -> bool:
             # следующего круга себе.
             await _stamp_checked(pool, _seen)
             await _reset_gone(pool, _alive)
+            for ch, reason in _blocked:
+                if await tg_block_watch.mark_channel_blocked(
+                        pool, owner_id, int(ch["channel_id"]), reason):
+                    newly_blocked.setdefault(owner_id, []).append((ch, reason))
+                    log.warning("drift_detector: канал %s владельца %s заблокирован "
+                                "Telegram (%s)", ch["channel_id"], owner_id, reason)
+            for ch in _clear:
+                if ch.get("tg_blocked_at") and await tg_block_watch.clear_channel_blocked(
+                        pool, owner_id, int(ch["channel_id"])):
+                    unblocked.setdefault(owner_id, []).append(ch)
             if _gone:
-                await _note_gone(pool, bot, owner_id, _gone)
+                if await _note_gone(pool, bot, owner_id, _gone):
+                    touched_owners.add(owner_id)
             # Освобождаем ту же сессию, что захватывали выше (при мёртвом
             # «родном» аккаунте это запасной — acc_id указывал бы на чужую).
             await op_worker.release_accounts([_use_acc_id])
+
+    await _announce_blocks(pool, bot, newly_blocked, unblocked, touched_owners)
 
     # Выборка упёрлась в потолок — значит за ней стоит ещё очередь.
     if len(rows) >= 200:
