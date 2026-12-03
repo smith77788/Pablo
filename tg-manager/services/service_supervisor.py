@@ -80,8 +80,6 @@ async def supervise(
         _task = asyncio.current_task()
         if _task is not None:
             _task.set_name(f"svc:{name}")
-            # Для сторожа зависаний (run_stall_watch ниже).
-            _RUNNING[name] = _task
     except Exception:
         pass
     if start_delay > 0:
@@ -90,18 +88,56 @@ async def supervise(
         await _supervise_loop(name, fn, args, restart_delay,
                               restart_on_return, alert)
     finally:
-        if _RUNNING.get(name) is asyncio.current_task():
-            _RUNNING.pop(name, None)
+        # В _RUNNING лежит ДОЧЕРНЯЯ задача прохода (её и осматривает сторож);
+        # на выходе из присмотра чистим обе служебные записи по имени.
+        _RUNNING.pop(name, None)
+        _RESTART_REQUESTED.pop(name, None)
 
 
 async def _supervise_loop(name, fn, args, restart_delay, restart_on_return,
                           alert) -> None:
     crashes = 0
+    stall_restarts = 0
     while True:
+        # Проход идёт в ДОЧЕРНЕЙ задаче, а не прямым await: тогда сторож
+        # зависаний может снять ТОЛЬКО повисший проход (child.cancel()), не
+        # трогая сам присмотр, — и присмотр поднимет сервис заново. Осматривает
+        # сторож именно эту дочернюю задачу (её цепочка ожидания ведёт в
+        # реальное место зависания), поэтому в _RUNNING кладём её.
+        child = asyncio.create_task(fn(*args), name=f"svc-run:{name}")
+        _RUNNING[name] = child
         try:
-            await fn(*args)
+            await child
         except asyncio.CancelledError:
-            raise
+            # Два источника отмены. Процесс останавливается — гасят НАС
+            # (обёртку), current_task().cancelling()>0: это не сбой, пробрасываем.
+            # Сторож же гасит только child, обёртку не трогает, и перед этим
+            # ставит флаг: это запрос на перезапуск зависшего прохода.
+            self_cancelling = False
+            try:
+                _ct = asyncio.current_task()
+                self_cancelling = bool(_ct is not None and _ct.cancelling())
+            except Exception:
+                pass
+            requested = _RESTART_REQUESTED.pop(name, False)
+            if self_cancelling or not requested:
+                if not child.done():
+                    child.cancel()
+                raise
+            stall_restarts += 1
+            log.warning(
+                "Сервис %s перезапущен сторожем после зависания "
+                "(таких перезапусков с запуска процесса: %d) — "
+                "следующий запуск через %.0fс",
+                name, stall_restarts, restart_delay)
+            await safe_alert(
+                alert, f"svc-restart:{name}",
+                f"🔄 <b>Фоновый сервис перезапущен после зависания:</b> "
+                f"<code>{esc(name)}</code>\n"
+                f"Повисший проход снят автоматически, ручной рестарт не нужен. "
+                f"Перезапусков после зависаний: {stall_restarts}.")
+            await asyncio.sleep(restart_delay)
+            continue
         except Exception as e:
             log.error(
                 "Сервис %s упал: %s — перезапуск через %.0fс",
@@ -155,13 +191,33 @@ async def _supervise_loop(name, fn, args, restart_delay, restart_on_return,
 # объект (следующий запрос, следующая отправка). Зависание — это ОДИН И ТОТ ЖЕ
 # объект ожидания дольше `stall_after`: проход стоит на одном месте. Тогда —
 # метрика, предупреждение в лог со стеком ожидания (только места в коде, без
-# значений) и оповещение админу, один раз на зависание. Поведение сервисов
-# сторож не меняет и ничего не прерывает.
+# значений) и оповещение админу, один раз на зависание. А дольше `restart_after`
+# сторож ещё и СНИМАЕТ повисший проход на перезапуск (request_restart →
+# child.cancel()), и присмотр поднимает сервис заново — ручной рестарт, которого
+# требовал зависший drift_detector, больше не нужен.
 
 _RUNNING: dict[str, asyncio.Task] = {}
+# Флаг «сторож снял этот проход на перезапуск»: ставится ПЕРЕД child.cancel(),
+# чтобы _supervise_loop отличил запрос на перезапуск от остановки процесса.
+_RESTART_REQUESTED: dict[str, bool] = {}
 
 STALLED_SECONDS = "infragram_service_stalled_seconds"
 STALLS_TOTAL = "infragram_service_stalls_total"
+RESTARTS_TOTAL = "infragram_service_restarts_total"
+
+
+def request_restart(name: str) -> bool:
+    """Снять повисший проход сервиса на перезапуск: пометить и отменить child.
+
+    Возвращает True, если было что отменять (проход жив). Сам перезапуск
+    делает _supervise_loop, поймав CancelledError дочерней задачи.
+    """
+    child = _RUNNING.get(name)
+    if child is None or child.done():
+        return False
+    _RESTART_REQUESTED[name] = True
+    child.cancel()
+    return True
 
 # Ожидания простоя: внутри них цикл «спит по плану», а не висит. wait_for —
 # ожидание с потолком: оно закончится само, зависанием не считается.
@@ -207,11 +263,17 @@ def _is_idle(task: asyncio.Task, chain) -> bool:
 class StallWatch:
     """Состояние сторожа: что и с какого момента ждёт каждый сервис."""
 
-    def __init__(self, stall_after: float, alert: Alerter | None = None):
+    def __init__(self, stall_after: float, alert: Alerter | None = None,
+                 restart_after: float | None = None):
         self.stall_after = stall_after
         self.alert = alert
+        # restart_after=None — сторож только сообщает (старое поведение). Со
+        # значением он ещё и снимает повисший проход на перезапуск, когда тот
+        # стоит дольше порога: ручной рестарт больше не нужен.
+        self.restart_after = restart_after
         self._seen: dict[str, tuple[object, float]] = {}
         self._reported: dict[str, object] = {}
+        self._restarted: dict[str, object] = {}
 
     async def check_once(self, now: float | None = None) -> list[str]:
         """Один осмотр. Возвращает имена сервисов, о зависании которых сообщено."""
@@ -239,6 +301,22 @@ class StallWatch:
                 continue
             age = now - prev[1]
             _m.gauge(STALLED_SECONDS, age, {"service": name})
+
+            # Авто-перезапуск: как только проход стоит дольше restart_after,
+            # снимаем его и даём присмотру поднять сервис заново — один раз на
+            # это зависание. Ручной рестарт, которого требовал drift_detector,
+            # больше не нужен.
+            will_restart = False
+            if (self.restart_after is not None and age >= self.restart_after
+                    and self._restarted.get(name) is not waiter):
+                if request_restart(name):
+                    self._restarted[name] = waiter
+                    _m.inc(RESTARTS_TOTAL, {"service": name})
+                    will_restart = True
+                    log.warning(
+                        "Сервис %s стоит %.0f мин — сторож снимает повисший "
+                        "проход на перезапуск", name, age / 60)
+
             if age < self.stall_after or self._reported.get(name) is waiter:
                 continue
             self._reported[name] = waiter
@@ -250,23 +328,32 @@ class StallWatch:
                 name, age / 60, where)
             last = chain[-1] if chain else ("?", "?", 0)
             import os as _os
+            tail = ("Снимаю повисший проход на перезапуск автоматически."
+                    if (will_restart or self.restart_after is not None)
+                    else "Процесс жив, но этот сервис не работает. "
+                         "Помогает перезапуск.")
             await safe_alert(
                 self.alert, f"svc-stalled:{name}",
                 f"⏸ <b>Фоновый сервис завис:</b> <code>{esc(name)}</code>\n"
                 f"Стоит на одном ожидании {age / 60:.0f} мин: "
                 f"<code>{esc(_os.path.basename(last[0]))}:{last[2]}</code> "
                 f"в <code>{esc(last[1])}</code>.\n"
-                "Процесс жив, но этот сервис не работает. Помогает перезапуск.")
+                f"{tail}")
             reported.append(name)
         return reported
 
 
 async def run_stall_watch(
     alert: Alerter | None = None, interval: float = 60.0,
-    stall_after: float = 3600.0,
+    stall_after: float = 3600.0, restart_after: float | None = 3600.0,
 ) -> None:
-    """Раз в `interval` с осматривать присматриваемые сервисы (см. выше)."""
-    watch = StallWatch(stall_after=stall_after, alert=alert)
+    """Раз в `interval` с осматривать присматриваемые сервисы (см. выше).
+
+    restart_after (по умолчанию = порогу тревоги): повисший дольше этого проход
+    сторож снимает на перезапуск сам. None — только сообщать, как раньше.
+    """
+    watch = StallWatch(stall_after=stall_after, alert=alert,
+                       restart_after=restart_after)
     while True:
         await asyncio.sleep(interval)
         try:

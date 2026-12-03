@@ -5733,8 +5733,17 @@ async def get_channels_full_info(
             _iter = client.iter_dialogs(limit=1000)
             while True:
                 try:
-                    dlg = await _iter.__anext__()
+                    # Потолок на КАЖДЫЙ шаг обхода. Без него зависший RPC
+                    # (users.py:_call ждёт ответа сервера, который не приходит)
+                    # держал бы весь фоновый сервис на одном await часами —
+                    # именно так drift_detector «залипал» до ручного рестарта.
+                    dlg = await asyncio.wait_for(
+                        _iter.__anext__(), timeout=_OP_TIMEOUT)
                 except StopAsyncIteration:
+                    break
+                except asyncio.TimeoutError:
+                    log.warning("get_channels_full_info: обход диалогов "
+                                "завис на %ds — прерываю", _OP_TIMEOUT)
                     break
                 except asyncio.CancelledError:
                     raise

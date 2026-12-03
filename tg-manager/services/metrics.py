@@ -43,6 +43,7 @@ _HELP = {
     "infragram_event_loop_lag_max_seconds": "Максимальная задержка цикла событий за минуту, сек",
     "infragram_service_stalled_seconds": "Сколько фоновый сервис стоит на одном и том же ожидании, сек (0 — работает или в простое)",
     "infragram_service_stalls_total": "Зависания фоновых сервисов (одно ожидание дольше порога)",
+    "infragram_service_restarts_total": "Авто-перезапуски зависших фоновых сервисов сторожем (снят повисший проход)",
     "infragram_event_loop_stalls_total": "Замирания цикла событий дольше порога (весь процесс не отвечал)",
     "infragram_operations_total": "Операции по типу и исходу",
     # Канарейка массовых возможностей (services/mass_rollout.py).
