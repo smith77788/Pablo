@@ -566,13 +566,13 @@ body.wide .ib-row.on{background:var(--accent-soft)}
 .tab.on .tab-lbl{color:var(--accent)}
 
 /* ─── Section ────────────────────────────────────────────────── */
-.sec{padding:16px 16px 6px;font-size:11px;font-weight:700;color:var(--hint);text-transform:uppercase;letter-spacing:.08em;display:flex;align-items:center;gap:6px}
-.sec-row{display:flex;align-items:center;justify-content:space-between;padding:12px 16px 6px}
+.sec{padding:12px 16px 4px;font-size:11px;font-weight:700;color:var(--hint);text-transform:uppercase;letter-spacing:.08em;display:flex;align-items:center;gap:6px}
+.sec-row{display:flex;align-items:center;justify-content:space-between;padding:9px 16px 4px}
 .sec-row .sec{padding:0}
 /* Строка «что здесь делают» под заголовком раздела каталога. Отступ слева —
    как у .sec (16px): с прежним «padding:0 2px» подпись прилипала к краю экрана
    и не стояла под своим заголовком. */
-.sec-desc[data-section]{font-size:12px;line-height:1.4;color:var(--hint);margin:-2px 0 10px;padding:0 16px}
+.sec-desc[data-section]{font-size:12px;line-height:1.4;color:var(--hint);margin:-2px 0 8px;padding:0 16px}
 /* Ссылка раздела («Подробнее →», «Все →») — строка высотой 18px, попасть в неё
    пальцем трудно. Отрицательные поля гасят добавленный паддинг, поэтому
    область нажатия вырастает до 32px, а вёрстка не сдвигается ни на пиксель. */
@@ -584,10 +584,10 @@ body.wide .ib-row.on{background:var(--accent-soft)}
 .sec > label{margin-left:auto;font-weight:500;display:flex;align-items:center;gap:6px}
 
 /* ─── Cards ──────────────────────────────────────────────────── */
-.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:12px 16px 0}
-.card{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:14px;cursor:pointer;transition:transform .2s var(--spring),box-shadow .2s var(--ease),border-color .2s;min-height:90px;box-shadow:var(--shadow)}
+.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:10px 16px 0}
+.card{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px;cursor:pointer;transition:transform .2s var(--spring),box-shadow .2s var(--ease),border-color .2s;min-height:72px;box-shadow:var(--shadow)}
 .card:active{transform:translateY(1px) scale(.975);box-shadow:var(--shadow-lg);border-color:rgba(var(--accent-rgb),.18)}
-.card-ico{font-size:20px;margin-bottom:6px}
+.card-ico{font-size:20px;margin-bottom:4px}
 .card-val{font-size:22px;font-weight:700;letter-spacing:-.5px}
 .card-lbl{font-size:12px;color:var(--hint);margin-top:3px;line-height:1.3}
 
@@ -607,7 +607,7 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 /* Заголовок раздела, под которым ничего нет, — висячая строка. Пока в
    следующем за ним блоке пусто, заголовок не показываем. */
 .sec:has(+ *:empty){display:none}
-.li{padding:11px 14px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--sep);transition:background .12s}
+.li{padding:9px 14px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--sep);transition:background .12s}
 .li:last-child{border-bottom:none}
 .li.tap{cursor:pointer}
 .li.tap:active{background:rgba(var(--fg-rgb),.04)}
@@ -671,7 +671,7 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 .li.tap:active .chev{transform:translateX(2px)}
 
 /* ─── Rows (settings) ────────────────────────────────────────── */
-.row{padding:11px 14px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--sep)}
+.row{padding:9px 14px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--sep)}
 .row:last-child{border-bottom:none}
 .row.tap{cursor:pointer}
 .row.tap:active{background:var(--sep)}
@@ -683,13 +683,13 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 .row-right{flex-shrink:0;font-size:12px;color:var(--hint);display:flex;align-items:center;gap:4px}
 
 /* ─── Stats grid (2x2) ────────────────────────────────────────── */
-.stats2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;background:var(--sep);border-radius:var(--radius);overflow:hidden;margin:10px 16px 0}
-.s2col{background:var(--bg2);padding:10px 8px;text-align:center}
+.stats2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;background:var(--sep);border-radius:var(--radius);overflow:hidden;margin:8px 16px 0}
+.s2col{background:var(--bg2);padding:8px;text-align:center}
 .s2val{font-size:20px;font-weight:700;letter-spacing:-.3px}
 .s2lbl{font-size:11px;color:var(--hint);margin-top:2px}
 
 /* ─── Action buttons ─────────────────────────────────────────── */
-.actions{display:flex;gap:8px;padding:10px 16px 4px;flex-wrap:wrap}
+.actions{display:flex;gap:8px;padding:8px 16px 2px;flex-wrap:wrap}
 /* Кнопка без варианта (просто .btn) раньше брала системный фон браузера:
    в тёмной теме это серый #6b6b6b, на котором красная «🚫 Забанить» давала
    1,6:1. Фон и текст по умолчанию — из темы; варианты ниже перекрывают. */
@@ -734,12 +734,12 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 .prog-fill{height:100%;border-radius:2px;background:linear-gradient(90deg,var(--accent-3),var(--accent));transition:width .5s var(--ease)}
 
 /* ─── Empty / Error ──────────────────────────────────────────── */
-.empty{text-align:center;padding:36px 20px;color:var(--hint)}
-.empty-ico{font-size:36px;margin-bottom:8px;opacity:.75}
+.empty{text-align:center;padding:24px 20px;color:var(--hint)}
+.empty-ico{font-size:36px;margin-bottom:6px;opacity:.75}
 /* Пустое состояние с линейным SVG (modernizeChrome): значок в мягком круге —
    спокойнее огромного цветного эмодзи. Ошибка — красный круг, успех — зелёный. */
-.empty-ico.has-svg{font-size:0;opacity:1;width:64px;height:64px;margin:0 auto 12px;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:var(--accent-soft)}
-.empty-ico.has-svg svg{width:30px;height:30px;stroke:var(--accent);stroke-width:1.8}
+.empty-ico.has-svg{font-size:0;opacity:1;width:56px;height:56px;margin:0 auto 10px;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:var(--accent-soft)}
+.empty-ico.has-svg svg{width:28px;height:28px;stroke:var(--accent);stroke-width:1.8}
 .empty-ico.has-svg.is-warn{background:var(--bg-red-16)}
 .empty-ico.has-svg.is-warn svg{stroke:var(--red)}
 .empty-ico.has-svg.is-ok{background:var(--bg-green-16)}
@@ -1110,7 +1110,7 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 #s-more.lab-off:not(.lab-search) [data-section="lab"]{display:none!important}
 .lab-toggle{margin:14px 16px 4px;padding:12px 14px;border-radius:14px;border:1px dashed var(--sep);display:flex;align-items:center;gap:10px;font-size:13px;color:var(--hint);cursor:pointer}
 .lab-toggle b{color:var(--text)}
-.mgmt-tile{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:14px 7px 11px;display:flex;flex-direction:column;align-items:center;gap:8px;cursor:pointer;transition:transform .18s var(--spring),box-shadow .2s var(--ease),border-color .2s,background .2s;text-align:center;min-height:78px;justify-content:flex-start;box-shadow:var(--shadow)}
+.mgmt-tile{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:11px 7px 9px;display:flex;flex-direction:column;align-items:center;gap:6px;cursor:pointer;transition:transform .18s var(--spring),box-shadow .2s var(--ease),border-color .2s,background .2s;text-align:center;min-height:68px;justify-content:flex-start;box-shadow:var(--shadow)}
 .mgmt-tile:active{transform:translateY(1px) scale(.95);box-shadow:var(--shadow-lg);border-color:var(--border-strong);background:var(--bg3)}
 /* Иконочный чип: своя приглушённая заливка по currentColor (hue-класс задаёт цвет).
    Работает и для SVG (перекрашивается), и для эмодзи (цветной чип позади глифа). */
@@ -1156,7 +1156,7 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 .strike-preview-val{font-weight:600;word-break:break-all}
 
 /* ─── Bot profile header ─────────────────────────────────── */
-.bot-phdr{display:flex;align-items:center;gap:12px;padding:14px 16px 6px}
+.bot-phdr{display:flex;align-items:center;gap:12px;padding:12px 16px 4px}
 .bot-phdr-ava{width:60px;height:60px;border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700;color:var(--text);flex-shrink:0;letter-spacing:-.3px}
 .bot-phdr-body{flex:1;min-width:0}
 .bot-phdr-name{font-size:17px;font-weight:700;letter-spacing:-.2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-bottom:2px}

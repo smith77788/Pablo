@@ -27,7 +27,9 @@ def test_section_descriptions_present():
     # Подпись стоит под заголовком раздела: тот же левый отступ, что у .sec.
     rule = re.search(r"\.sec-desc\[data-section\]\{([^}]*)\}", ui)
     assert rule and "padding:0 16px" in rule.group(1), "подпись раздела снова прилипла к краю"
-    assert re.search(r"\n\.sec\{padding:16px 16px", ui)
+    # Левый отступ .sec — 16px (канон выравнивания); верхний отступ — ритм
+    # плотности и может меняться, поэтому пинним только второе значение.
+    assert re.search(r"\n\.sec\{padding:\d+px 16px", ui)
 
 
 def test_module_descriptions_wired():

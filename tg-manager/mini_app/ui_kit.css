@@ -30,7 +30,7 @@
 }
 
 /* Блок: заголовок + содержимое, отступ от краёв экрана как у .sec */
-.ui-block{margin:var(--ui-s3) var(--ui-s4) 0}
+.ui-block{margin:var(--ui-s2) var(--ui-s4) 0}
 .ui-block-hdr{display:flex;align-items:baseline;justify-content:space-between;gap:var(--ui-s2);margin:0 0 var(--ui-s2)}
 .ui-block-title{font-size:var(--ui-fs);font-weight:var(--ui-fw-b);color:var(--ui-text)}
 /* Переключатель вариантов (UI.segmented) */
@@ -45,7 +45,7 @@
 
 /* Показатель: подпись, крупное число, изменение к прошлому периоду */
 .ui-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--ui-s2)}
-.ui-stat{background:var(--ui-surface);border:1px solid var(--ui-line);border-radius:var(--ui-r);padding:var(--ui-s3);min-width:0;cursor:pointer}
+.ui-stat{background:var(--ui-surface);border:1px solid var(--ui-line);border-radius:var(--ui-r);padding:var(--ui-s2) var(--ui-s3);min-width:0;cursor:pointer}
 .ui-stat-lbl{font-size:var(--ui-fs-sm);color:var(--ui-muted);display:flex;gap:6px;align-items:center}
 .ui-stat-val{font-size:var(--ui-fs-xl);font-weight:var(--ui-fw-b);color:var(--ui-text);margin-top:var(--ui-s1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ui-stat-val.is-empty{font-size:var(--ui-fs);font-weight:var(--ui-fw);color:var(--ui-muted)}
@@ -53,7 +53,7 @@
 .ui-up{color:var(--ui-good)} .ui-down{color:var(--ui-bad)}
 
 /* Карточка «требует внимания» */
-.ui-alert{display:flex;gap:var(--ui-s3);align-items:flex-start;background:var(--ui-surface);border:1px solid var(--ui-line);border-left:3px solid var(--ui-info);border-radius:var(--ui-r);padding:var(--ui-s3);margin-bottom:var(--ui-s2)}
+.ui-alert{display:flex;gap:var(--ui-s3);align-items:flex-start;background:var(--ui-surface);border:1px solid var(--ui-line);border-left:3px solid var(--ui-info);border-radius:var(--ui-r);padding:10px var(--ui-s3);margin-bottom:var(--ui-s2)}
 .ui-alert.is-high{border-left-color:var(--ui-bad)}
 .ui-alert.is-medium{border-left-color:var(--ui-warn)}
 .ui-alert-body{flex:1;min-width:0}
@@ -112,7 +112,7 @@
 .fl-mix-is-restr{fill:var(--ui-info)} .fl-mix-is-bad{fill:var(--ui-bad)}
 
 .fl-tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--ui-s2);margin-top:var(--ui-s3)}
-.fl-tile{background:var(--ui-surface);border:1px solid var(--ui-line);border-top:3px solid var(--ui-line);border-radius:var(--ui-r);padding:var(--ui-s2) var(--ui-s3);min-height:64px;box-sizing:border-box;cursor:pointer;min-width:0}
+.fl-tile{background:var(--ui-surface);border:1px solid var(--ui-line);border-top:3px solid var(--ui-line);border-radius:var(--ui-r);padding:var(--ui-s2) var(--ui-s3);min-height:56px;box-sizing:border-box;cursor:pointer;min-width:0}
 .fl-tile.is-good{border-top-color:var(--ui-good)} .fl-tile.is-warn{border-top-color:var(--ui-warn)}
 .fl-tile.is-bad{border-top-color:var(--ui-bad)} .fl-tile.is-info{border-top-color:var(--ui-accent)}
 .fl-tile.is-restr{border-top-color:var(--ui-info)}
@@ -148,9 +148,9 @@
 .fl-ev-at{flex:0 0 auto;color:var(--ui-muted);font-size:var(--ui-fs-xs)}
 
 .fl-quick{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--ui-s2)}
-.fl-q{background:var(--ui-surface);border:1px solid var(--ui-line);border-radius:var(--ui-r);padding:var(--ui-s3) var(--ui-s1);text-align:center;cursor:pointer;min-width:0}
+.fl-q{background:var(--ui-surface);border:1px solid var(--ui-line);border-radius:var(--ui-r);padding:var(--ui-s2) var(--ui-s1);text-align:center;cursor:pointer;min-width:0}
 .fl-q-ico{font-size:20px;line-height:1}
-.fl-q-lbl{font-size:var(--ui-fs-xs);color:var(--ui-text);margin-top:6px}
+.fl-q-lbl{font-size:var(--ui-fs-xs);color:var(--ui-text);margin-top:4px}
 @media (prefers-reduced-motion:reduce){.fl-dot.is-live,.fl-bump,.fl-bar-run{animation:none}.fl-ring-fg{transition:none}}
 /* Догрузка списка: честная подпись «показано N из M» и одна кнопка */
 .ui-more{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-s2);margin-top:var(--ui-s2);padding:var(--ui-s2) var(--ui-s3);background:var(--ui-surface);border:1px solid var(--ui-line);border-radius:var(--ui-r)}
@@ -159,14 +159,14 @@
 .ui-more-btn[disabled]{opacity:.5;pointer-events:none}
 
 /* Полоса-предложение на главном экране (vault_promo.js). */
-.ui-promo { display:flex; gap:12px; align-items:flex-start; margin:12px 16px;
-            padding:12px 14px; background:var(--bg2); border-radius:var(--radius);
+.ui-promo { display:flex; gap:12px; align-items:flex-start; margin:10px 16px;
+            padding:10px 14px; background:var(--bg2); border-radius:var(--radius);
             border-left:3px solid var(--accent); }
 .ui-promo-ico { font-size:22px; line-height:1.2; }
 .ui-promo-body { min-width:0; flex:1; }
 .ui-promo-title { font-weight:600; font-size:14px; margin-bottom:4px; }
 .ui-promo-sub { font-size:13px; color:var(--hint); line-height:1.45; }
-.ui-promo-act { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
+.ui-promo-act { display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; }
 .ui-promo-act .btn { flex:1 1 auto; min-height:36px; font-size:13px; }
 /* Форма подключения почты: подписи и поля в .field (кант 16px, мелкая серая
    подпись, оформленные поля), между полями — воздух перед подписью. */
