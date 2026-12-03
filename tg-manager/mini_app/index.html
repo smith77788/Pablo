@@ -11171,7 +11171,7 @@ const _EMOJI2ICON = {
   '💎':'gem','💠':'gem','🧰':'gear','🧳':'briefcase',
   '💡':'bulb','🌙':'moon','🗞':'inbox','🗞️':'inbox',
   '🧬':'atom','📐':'target','📏':'target',
-  '🐢':'moon','🗣':'community','🗣️':'community',
+  '🐢':'moon','🗣':'community','🗣️':'community','🤝':'users',
 };
 // Цвет иконки по её типу — приглушённые оттенки, единая система (не «кричит»).
 const _ICON_HUE = {
@@ -11346,6 +11346,10 @@ function modernizeChrome(root){
   // и легенда «⚡ — …» в отдельном div остаются как есть.
   _eachInc(r, 'label>span', _btnLeadEmojiToSvg);
   _eachInc(r, '[role="button"]>span', _btnLeadEmojiToSvg);
+  // Жирная подпись строки-галочки (.chk-row): ведущий эмодзи лежит в <b>, а не
+  // в тексте span, поэтому label>span его не берёт. Защитные тумблеры флота
+  // (радар жалоб 📡, тёплые пути 🤝, маскировка 🎭) и прочие chk-row — сюда.
+  _eachInc(r, '.chk-row b', _btnLeadEmojiToSvg);
   _eachInc(r, '.ni-ico', _iconBoxToSvg);
   _eachInc(r, '.card-ico', _iconBoxToSvg);
   // Заголовки карточек/блоков без своего класса — обычные жирные div со
