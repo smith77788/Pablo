@@ -29,7 +29,7 @@ from aiogram import Bot, F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import StorageKey
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.callbacks import LeadCb
@@ -317,6 +317,18 @@ async def on_lead_text(message: Message, bot: Bot, pool: asyncpg.Pool,
     if len(text) > 4000:
         await message.answer("Слишком длинный текст: до 4000 символов.")
         return
+    if data.get("via") == "note":
+        try:
+            await ld.add_note(pool, message.from_user.id, lead, text)
+        except Exception:
+            log_exc_swallow(log, "lead_actions: заметка")
+            await message.answer("⚠️ Заметку не сохранить, попробуйте ещё раз.")
+            return
+        await ld.log_action(pool, message.from_user.id, lead["id"], "note",
+                            detail=text[:100], status="in_crm")
+        await _mark_origin(bot, state, lead["id"], f"📝 Заметка в CRM · {_ts()}")
+        await message.answer("📝 Заметка сохранена в CRM.")
+        return
     result = await _deliver(bot, pool, http, message.from_user.id, lead,
                             data.get("via") or "mgr", text, ctx=state)
     await message.answer(result, parse_mode="HTML")
@@ -479,15 +491,8 @@ async def cb_lead_card(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
     actions = await ld.recent_actions(pool, owner, lead["id"])
     ctx = _private_ctx(state, bot, owner)
     await _remember_origin(ctx, lead["id"], cb)
-    kb = InlineKeyboardBuilder()
-    kb.button(text="📇 В CRM", callback_data=LeadCb(action="crm", lead=lead["id"]))
-    kb.button(text="🔗 Пригласить", callback_data=LeadCb(action="inv", lead=lead["id"]))
-    if ld.bot_can_write(lead):
-        kb.button(text="🤖 От бота", callback_data=LeadCb(action="wb", lead=lead["id"]))
-    kb.button(text="👩‍💼 От менеджера", callback_data=LeadCb(action="wm", lead=lead["id"]))
-    kb.button(text="📊 Аналитика", callback_data=LeadCb(action="stats"))
-    kb.adjust(2, 2, 1)
-    sent = await _dm(bot, owner, _card_text(lead, phone, actions, stage), kb.as_markup())
+    from services import bot_event_notify as ben
+    sent = await _dm(bot, owner, _card_text(lead, phone, actions, stage), ben.menu_for(lead))
     await cb.answer("Карточка — в личке с ботом." if sent
                     else "Откройте личку с ботом и нажмите /start.", show_alert=not sent)
 
@@ -511,3 +516,252 @@ async def cmd_leads(message: Message, pool: asyncpg.Pool) -> None:
     """/leads — аналитика по новым пользователям и действиям из уведомлений."""
     await message.answer(await _stats_message(pool, message.from_user.id),
                          parse_mode="HTML")
+
+
+# ── Подменю прямо в уведомлении ────────────────────────────────────────────
+
+async def _swap_menu(cb: CallbackQuery, markup) -> None:
+    try:
+        await cb.message.edit_reply_markup(reply_markup=markup)
+    except Exception:
+        log_exc_swallow(log, "lead_actions: смена меню")
+
+
+def _back(kb: InlineKeyboardBuilder, lead_id: int) -> None:
+    kb.row(InlineKeyboardButton(text="← Назад", callback_data=LeadCb(
+        action="back", lead=lead_id).pack()))
+
+
+@router.callback_query(LeadCb.filter(F.action == "back"))
+async def cb_lead_back(cb: CallbackQuery, callback_data: LeadCb, pool: asyncpg.Pool) -> None:
+    lead = await _lead_or_refuse(cb, pool, callback_data.lead)
+    if not lead:
+        return
+    from services import bot_event_notify as ben
+    await cb.answer()
+    await _swap_menu(cb, ben.menu_for(lead))
+
+
+@router.callback_query(LeadCb.filter(F.action == "stg"))
+async def cb_lead_stage_menu(cb: CallbackQuery, callback_data: LeadCb,
+                             pool: asyncpg.Pool) -> None:
+    lead = await _lead_or_refuse(cb, pool, callback_data.lead)
+    if not lead:
+        return
+    from services.contacts_hub.crm_engine import STAGE_LABELS
+    kb = InlineKeyboardBuilder()
+    for key, label in STAGE_LABELS.items():
+        kb.button(text=label, callback_data=LeadCb(action="stg2", lead=lead["id"], arg=key))
+    kb.adjust(3)
+    _back(kb, lead["id"])
+    await cb.answer("Выберите стадию воронки")
+    await _swap_menu(cb, kb.as_markup())
+
+
+@router.callback_query(LeadCb.filter(F.action == "stg2"))
+async def cb_lead_stage(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
+                        pool: asyncpg.Pool, state: FSMContext) -> None:
+    lead = await _lead_or_refuse(cb, pool, callback_data.lead)
+    if not lead:
+        return
+    from services import bot_event_notify as ben
+    from services.contacts_hub.crm_engine import BadStage
+    try:
+        res = await ld.set_stage(pool, cb.from_user.id, lead, callback_data.arg)
+    except BadStage:
+        await cb.answer("Неизвестная стадия.", show_alert=True)
+        return
+    except Exception:
+        log_exc_swallow(log, "lead_actions: стадия")
+        await cb.answer("⚠️ Стадию не сохранить, попробуйте ещё раз.", show_alert=True)
+        return
+    await ld.log_action(pool, cb.from_user.id, lead["id"], "stage",
+                        detail=res["stage_label"], status="in_crm")
+    await cb.answer(f"🎯 Стадия: «{res['stage_label']}»")
+    await _swap_menu(cb, ben.menu_for(lead))
+    ctx = _private_ctx(state, bot, cb.from_user.id)
+    await _remember_origin(ctx, lead["id"], cb)
+    await _mark_origin(bot, ctx, lead["id"],
+                       f"🎯 Стадия CRM: «{html.escape(res['stage_label'])}» · {_ts()}")
+
+
+@router.callback_query(LeadCb.filter(F.action == "ib"))
+async def cb_lead_invite_bot_menu(cb: CallbackQuery, callback_data: LeadCb,
+                                  pool: asyncpg.Pool) -> None:
+    """Пригласить в ДРУГОГО бота владельца (Bot API 10.5, t.me/botinvite).
+
+    Кнопка — ссылка: Telegram сам открывает у владельца выбор людей. После
+    приглашения бот получает сервисное «доступ разрешён» и может писать
+    человеку первым; об этом придёт отдельное уведомление «Приглашён в бота».
+    """
+    lead = await _lead_or_refuse(cb, pool, callback_data.lead)
+    if not lead:
+        return
+    bots = [r for r in await ld.invite_resources(
+        pool, cb.from_user.id, exclude_bot_id=int(lead.get("source_bot_id") or 0))
+        if r.get("botinvite")]
+    if not bots:
+        await cb.answer("Других ботов с @username у вас нет — приглашать некуда.",
+                        show_alert=True)
+        return
+    kb = InlineKeyboardBuilder()
+    for r in bots:
+        kb.row(InlineKeyboardButton(text=r["title"], url=r["botinvite"]))
+    if ld.bot_can_write(lead):
+        kb.row(InlineKeyboardButton(text="✉️ Или ссылкой от бота", callback_data=LeadCb(
+            action="inv", lead=lead["id"]).pack()))
+    _back(kb, lead["id"])
+    who = ("@" + lead["username"]) if lead.get("username") else f"ID {lead['tg_user_id']}"
+    await cb.answer(f"Откроется выбор в Telegram: найдите {who}. До 10 человек сразу; "
+                    "нужно быть владельцем бота.", show_alert=True)
+    await ld.log_action(pool, cb.from_user.id, lead["id"], "invite", via="botinvite",
+                        detail="открыт выбор приглашения в бота")
+    await _swap_menu(cb, kb.as_markup())
+
+
+_REMIND_KB_ORDER = ("1h", "3h", "1d", "3d", "7d")
+
+
+@router.callback_query(LeadCb.filter(F.action == "rem"))
+async def cb_lead_remind_menu(cb: CallbackQuery, callback_data: LeadCb,
+                              pool: asyncpg.Pool) -> None:
+    lead = await _lead_or_refuse(cb, pool, callback_data.lead)
+    if not lead:
+        return
+    kb = InlineKeyboardBuilder()
+    for key in _REMIND_KB_ORDER:
+        kb.button(text="⏰ " + ld.REMIND_OPTIONS[key][1],
+                  callback_data=LeadCb(action="rem2", lead=lead["id"], arg=key))
+    kb.adjust(2)
+    _back(kb, lead["id"])
+    await cb.answer("Когда напомнить связаться?")
+    await _swap_menu(cb, kb.as_markup())
+
+
+@router.callback_query(LeadCb.filter(F.action == "rem2"))
+async def cb_lead_remind(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
+                         pool: asyncpg.Pool, state: FSMContext) -> None:
+    lead = await _lead_or_refuse(cb, pool, callback_data.lead)
+    if not lead:
+        return
+    if callback_data.arg not in ld.REMIND_OPTIONS:
+        await cb.answer("Неверный срок.", show_alert=True)
+        return
+    from services import bot_event_notify as ben
+    kb = InlineKeyboardBuilder()
+    kb.button(text="📋 Карточка", callback_data=LeadCb(action="card", lead=lead["id"]))
+    if ld.bot_can_write(lead):
+        kb.button(text="🤖 Написать от бота", callback_data=LeadCb(action="wb", lead=lead["id"]))
+    kb.button(text="👩‍💼 От менеджера", callback_data=LeadCb(action="wm", lead=lead["id"]))
+    kb.adjust(1)
+    try:
+        res = await ld.schedule_reminder(pool, cb.from_user.id, lead, callback_data.arg,
+                                         reply_markup=kb.as_markup())
+    except Exception:
+        log_exc_swallow(log, "lead_actions: напоминание")
+        await cb.answer("⚠️ Напоминание не поставить, попробуйте ещё раз.", show_alert=True)
+        return
+    await ld.log_action(pool, cb.from_user.id, lead["id"], "remind",
+                        ok=bool(res["queued"]), detail=res["label"])
+    if not res["queued"]:
+        await cb.answer("Срок записан в CRM, но очередь напоминаний не приняла его.",
+                        show_alert=True)
+    else:
+        await cb.answer(f"⏰ Напомню {res['label']}")
+    await _swap_menu(cb, ben.menu_for(lead))
+    ctx = _private_ctx(state, bot, cb.from_user.id)
+    await _remember_origin(ctx, lead["id"], cb)
+    await _mark_origin(bot, ctx, lead["id"], f"⏰ Напоминание {res['label']} · {_ts()}")
+
+
+@router.callback_query(LeadCb.filter(F.action == "note"))
+async def cb_lead_note(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
+                       pool: asyncpg.Pool, state: FSMContext) -> None:
+    lead = await _lead_or_refuse(cb, pool, callback_data.lead)
+    if not lead:
+        return
+    ctx = _private_ctx(state, bot, cb.from_user.id)
+    await _remember_origin(ctx, lead["id"], cb)
+    await ctx.set_state(LeadMessageFSM.waiting_text)
+    await ctx.update_data(lead_id=int(lead["id"]), via="note")
+    kb = InlineKeyboardBuilder()
+    kb.button(text="✖️ Отмена", callback_data=LeadCb(action="x", lead=lead["id"]))
+    sent = await _dm(bot, cb.from_user.id,
+                     f"📝 Заметка о {ld.recipient_label(lead)}\nНапишите текст — он "
+                     "ляжет в CRM как касание «Заметка». Человек её не увидит.",
+                     kb.as_markup())
+    await cb.answer("Напишите заметку в личке с ботом." if sent
+                    else "Откройте личку с ботом и нажмите /start.", show_alert=not sent)
+
+
+@router.callback_query(LeadCb.filter(F.action == "fav"))
+async def cb_lead_favorite(cb: CallbackQuery, callback_data: LeadCb,
+                           pool: asyncpg.Pool) -> None:
+    lead = await _lead_or_refuse(cb, pool, callback_data.lead)
+    if not lead:
+        return
+    try:
+        fav = await ld.toggle_favorite(pool, cb.from_user.id, lead)
+    except Exception:
+        log_exc_swallow(log, "lead_actions: избранное")
+        await cb.answer("⚠️ Не удалось, попробуйте ещё раз.", show_alert=True)
+        return
+    await ld.log_action(pool, cb.from_user.id, lead["id"], "favorite",
+                        detail="добавлен" if fav else "убран", status="in_crm")
+    await cb.answer("⭐ В избранном контактов" if fav else "Убран из избранного")
+
+
+@router.callback_query(LeadCb.filter(F.action == "opt"))
+async def cb_lead_opt_out(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
+                          pool: asyncpg.Pool, state: FSMContext) -> None:
+    lead = await _lead_or_refuse(cb, pool, callback_data.lead)
+    if not lead:
+        return
+    try:
+        targets = await ld.opt_out(pool, cb.from_user.id, lead)
+    except Exception:
+        log_exc_swallow(log, "lead_actions: не писать")
+        await cb.answer("⚠️ Не удалось, попробуйте ещё раз.", show_alert=True)
+        return
+    await ld.log_action(pool, cb.from_user.id, lead["id"], "opt_out",
+                        detail=", ".join(targets))
+    await cb.answer("🚫 Больше не пишем: рассылки ЛС и инвайты его пропустят. "
+                    "Снять отметку можно в карточке контакта.", show_alert=True)
+    ctx = _private_ctx(state, bot, cb.from_user.id)
+    await _remember_origin(ctx, lead["id"], cb)
+    await _mark_origin(bot, ctx, lead["id"], f"🚫 Не писать · {_ts()}")
+
+
+@router.callback_query(LeadCb.filter(F.action == "kick"))
+async def cb_lead_kick_confirm(cb: CallbackQuery, callback_data: LeadCb,
+                               pool: asyncpg.Pool) -> None:
+    lead = await _lead_or_refuse(cb, pool, callback_data.lead)
+    if not lead:
+        return
+    kb = InlineKeyboardBuilder()
+    kb.button(text="🚷 Да, исключить", callback_data=LeadCb(action="kk2", lead=lead["id"]))
+    _back(kb, lead["id"])
+    await cb.answer(f"Исключить из «{lead.get('source_title') or 'чата'}»? "
+                    "Вернуться по ссылке он сможет.", show_alert=True)
+    await _swap_menu(cb, kb.as_markup())
+
+
+@router.callback_query(LeadCb.filter(F.action == "kk2"))
+async def cb_lead_kick(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
+                       pool: asyncpg.Pool, http: aiohttp.ClientSession,
+                       state: FSMContext) -> None:
+    lead = await _lead_or_refuse(cb, pool, callback_data.lead)
+    if not lead:
+        return
+    from services import bot_event_notify as ben
+    res = await ld.kick(pool, http, bot, cb.from_user.id, lead)
+    await ld.log_action(pool, cb.from_user.id, lead["id"], "kick", ok=bool(res.get("ok")),
+                        detail=res.get("error") or "")
+    await _swap_menu(cb, ben.menu_for(lead))
+    if not res.get("ok"):
+        await cb.answer("⚠️ " + res.get("error", "Не удалось"), show_alert=True)
+        return
+    await cb.answer("🚷 Исключён из чата")
+    ctx = _private_ctx(state, bot, cb.from_user.id)
+    await _remember_origin(ctx, lead["id"], cb)
+    await _mark_origin(bot, ctx, lead["id"], f"🚷 Исключён из чата · {_ts()}")

@@ -172,14 +172,16 @@ def _who(user: dict | None, fallback_id: Any = None) -> str:
     return f"id{uid}" if uid else "без имени"
 
 
-def start_event(user: dict | None, chat_id: int, *, new: bool) -> dict:
+def start_event(user: dict | None, chat_id: int, *, new: bool,
+                invited: bool = False) -> dict:
     """Событие /start. `ident` — идентификация для карточки и кнопок.
 
     В личке бота chat_id совпадает с id человека, поэтому он служит запасным
     id, если в апдейте нет `from` (так бывает у пересланных служебных).
     """
     ident = _leads.ident_from_user(user) or _leads.ident_from_user({"id": chat_id})
-    return {"kind": "new" if new else "back", "who": _who(user, chat_id), "ident": ident}
+    kind = "invited" if invited else ("new" if new else "back")
+    return {"kind": kind, "who": _who(user, chat_id), "ident": ident}
 
 
 def _card(e: dict) -> str:
@@ -199,8 +201,11 @@ def start_note(bot_name: str, batch: list[dict]) -> str:
         e = batch[0]
         if e.get("kind") == "back":
             return f"🔁 <b>Снова запустил бота</b> {e['who']} → {bot}" + _card(e)
+        if e.get("kind") == "invited":
+            return (f"🤝 <b>Приглашён в бота</b> {e['who']} → {bot}\n"
+                    f"<i>Бот теперь может писать ему первым.</i>" + _card(e))
         return f"👤 <b>Новый пользователь</b> {e['who']} запустил {bot}" + _card(e)
-    new = sum(1 for e in batch if e.get("kind") == "new")
+    new = sum(1 for e in batch if e.get("kind") in ("new", "invited"))
     back = len(batch) - new
     parts = []
     if new:
@@ -379,37 +384,62 @@ def join_buttons(bot_id: int, chat_id: int, user_id: int):
     return kb.as_markup()
 
 
-def lead_buttons(lead_id: int, *, bot_write: bool, join: tuple | None = None):
+def lead_buttons(lead_id: int, *, bot_write: bool, join: tuple | None = None,
+                 username: str = "", in_chat: bool = False):
     """Меню быстрых действий под уведомлением об ОДНОМ человеке.
 
     `join` = (bot_id, chat_id, user_id) — заявка: сверху «Одобрить/Отклонить».
-    Кнопки несут только id лида; владелец проверяется в обработчике запросом.
+    `in_chat` — человек вступил в чат: можно исключить. Кнопки несут только id
+    лида; владелец проверяется в обработчике запросом.
     """
+    from aiogram.types import InlineKeyboardButton
     from aiogram.utils.keyboard import InlineKeyboardBuilder
 
     from bot.callbacks import JoinReqCb, LeadCb
 
+    lid = int(lead_id)
+
+    def b(text: str, action: str) -> InlineKeyboardButton:
+        return InlineKeyboardButton(text=text, callback_data=LeadCb(
+            action=action, lead=lid).pack())
+
     kb = InlineKeyboardBuilder()
-    sizes = []
     if join:
         b_id, c_id, u_id = (int(x) for x in join)
-        kb.button(text="✅ Одобрить", callback_data=JoinReqCb(
-            action="a", bot_id=b_id, chat_id=c_id, user_id=u_id))
-        kb.button(text="✖️ Отклонить", callback_data=JoinReqCb(
-            action="d", bot_id=b_id, chat_id=c_id, user_id=u_id))
-        sizes.append(2)
-    lid = int(lead_id)
-    kb.button(text="📇 В CRM", callback_data=LeadCb(action="crm", lead=lid))
-    kb.button(text="🔗 Пригласить", callback_data=LeadCb(action="inv", lead=lid))
-    sizes.append(2)
+        kb.row(InlineKeyboardButton(text="✅ Одобрить", callback_data=JoinReqCb(
+                   action="a", bot_id=b_id, chat_id=c_id, user_id=u_id).pack()),
+               InlineKeyboardButton(text="✖️ Отклонить", callback_data=JoinReqCb(
+                   action="d", bot_id=b_id, chat_id=c_id, user_id=u_id).pack()))
+    kb.row(b("📇 В CRM", "crm"), b("🎯 Стадия", "stg"))
     if bot_write:
-        kb.button(text="🤖 Написать от бота", callback_data=LeadCb(action="wb", lead=lid))
-    kb.button(text="👩‍💼 Написать от менеджера", callback_data=LeadCb(action="wm", lead=lid))
-    sizes.append(2 if bot_write else 1)
-    kb.button(text="📋 Карточка и история", callback_data=LeadCb(action="card", lead=lid))
-    sizes.append(1)
-    kb.adjust(*sizes)
+        kb.row(b("🤖 Написать от бота", "wb"), b("👩‍💼 От менеджера", "wm"))
+    else:
+        kb.row(b("👩‍💼 Написать от менеджера", "wm"))
+    kb.row(b("🔗 В канал / чат", "inv"), b("🤝 В другого бота", "ib"))
+    kb.row(b("📝 Заметка", "note"), b("⏰ Напомнить", "rem"))
+    kb.row(b("⭐ Избранное", "fav"), b("🚫 Не писать", "opt"))
+    if in_chat:
+        kb.row(b("🚷 Исключить из чата", "kick"))
+    uname = (username or "").strip().lstrip("@")
+    if uname:
+        kb.row(InlineKeyboardButton(text="👤 Профиль", url=f"https://t.me/{uname}"),
+               b("📋 Карточка", "card"))
+    else:
+        kb.row(b("📋 Карточка и история", "card"))
+    kb.row(b("📊 Аналитика новых", "stats"))
     return kb.as_markup()
+
+
+def menu_for(lead: dict):
+    """То же меню, собранное по строке лида (возврат из подменю)."""
+    kind = lead.get("source_kind")
+    join = None
+    if kind == "join_request" and lead.get("source_chat_id"):
+        join = (int(lead.get("source_bot_id") or 0), int(lead["source_chat_id"]),
+                int(lead["tg_user_id"]))
+    return lead_buttons(int(lead["id"]), bot_write=_leads.bot_can_write(lead), join=join,
+                        username=lead.get("username") or "",
+                        in_chat=(kind == "join" and bool(lead.get("source_chat_id"))))
 
 
 async def _enrich(pool, owner_id: int, batch: list[dict], *, kind: str, bot_id: int,
@@ -432,9 +462,11 @@ async def _enrich(pool, owner_id: int, batch: list[dict], *, kind: str, bot_id: 
     return lead_id
 
 
-def _safe_lead_buttons(lead_id: int | None, **kw):
+def _safe_lead_buttons(lead_id: int | None, batch: list[dict] | None = None, **kw):
     if not lead_id:
         return None
+    if batch and len(batch) == 1:
+        kw.setdefault("username", (batch[0].get("ident") or {}).get("username") or "")
     try:
         return lead_buttons(lead_id, **kw)
     except Exception:
@@ -477,7 +509,7 @@ async def notify_join_request(pool, main_bot, owner_id: int, *, bot_id: int,
                                 chat_id=chat_id, title=chat.get("title") or "")
         if len(batch) == 1 and batch[0].get("user_id"):
             markup = _safe_lead_buttons(
-                lead_id, bot_write=bool(bot_id),
+                lead_id, batch, bot_write=bool(bot_id),
                 join=(bot_id, chat_id, batch[0]["user_id"]))
             if markup is None:
                 try:
@@ -507,7 +539,7 @@ async def notify_start(pool, main_bot, owner_id: int, *, bot_id: int,
     async def _send(batch: list[dict]) -> None:
         lead_id = await _enrich(pool, owner_id, batch, kind="start", bot_id=bot_id,
                                 title="@" + str(bot_name).lstrip("@") if bot_name else "")
-        markup = _safe_lead_buttons(lead_id, bot_write=bool(bot_id))
+        markup = _safe_lead_buttons(lead_id, batch, bot_write=bool(bot_id))
         text = start_note(bot_name, batch)
         if await _routes.deliver(pool, main_bot, owner_id, bot_id=bot_id,
                                  event="start", text=text, reply_markup=markup):
@@ -544,7 +576,8 @@ async def notify_member_join(pool, main_bot, owner_id: int, *, bot_id: int,
             lead_id = await _enrich(pool, owner_id, unique, kind="join", bot_id=bot_id,
                                     chat_id=int(chat.get("id") or 0),
                                     title=chat.get("title") or "")
-            markup = _safe_lead_buttons(lead_id, bot_write=False)
+            markup = _safe_lead_buttons(lead_id, unique, bot_write=False,
+                                        in_chat=bool(chat.get("id")))
             text = member_join_note(chat, unique, via_bot)
             if await _routes.deliver(pool, main_bot, owner_id, bot_id=bot_id,
                                      event="join", text=text, reply_markup=markup):

@@ -46,10 +46,17 @@ STATUS_LABELS = {
 
 ACTION_LABELS = {
     "crm": "📇 В CRM",
+    "stage": "🎯 Стадия",
     "message": "✉️ Сообщение",
     "invite": "🔗 Приглашение",
+    "note": "📝 Заметка",
+    "remind": "⏰ Напоминание",
+    "favorite": "⭐ Избранное",
+    "opt_out": "🚫 Не писать",
+    "kick": "🚷 Исключение",
 }
-VIA_LABELS = {"bot": "от бота", "manager": "от менеджера"}
+VIA_LABELS = {"bot": "от бота", "mgr": "от менеджера", "manager": "от менеджера",
+              "botinvite": "в бота (Telegram)"}
 
 PHONE_UNKNOWN = ("нет данных — Telegram не передаёт номер ботам, пока человек "
                  "сам им не поделится")
@@ -306,6 +313,130 @@ async def crm_touch(pool, owner_id: int, lead: dict, text: str) -> None:
         log.debug("lead_desk: касание после сообщения", exc_info=True)
 
 
+async def set_stage(pool, owner_id: int, lead: dict, stage: str) -> dict:
+    """Перевести лида по воронке CRM (заведёт в CRM, если ещё нет)."""
+    from services.contacts_hub import crm_engine
+
+    if stage not in crm_engine.STAGE_LABELS:
+        raise crm_engine.BadStage("Неизвестная стадия сделки")
+    res = await to_crm(pool, owner_id, lead)
+    if res["stage"] != stage:
+        await crm_engine.upsert_crm(pool, int(owner_id), res["contact_id"], {"stage": stage})
+    res["stage"] = stage
+    res["stage_label"] = crm_engine.STAGE_LABELS[stage]
+    return res
+
+
+async def add_note(pool, owner_id: int, lead: dict, text: str) -> dict:
+    """Заметка о человеке — касание «Заметка» в его CRM."""
+    from services.contacts_hub import crm_engine
+
+    res = await to_crm(pool, owner_id, lead)
+    await crm_engine.log_crm_activity(pool, int(owner_id), res["contact_id"], "note",
+                                      (text or "")[:1000])
+    return res
+
+
+# Варианты «напомнить через»: ключ кнопки → (часы, подпись).
+REMIND_OPTIONS = {"1h": (1, "через час"), "3h": (3, "через 3 часа"),
+                  "1d": (24, "завтра"), "3d": (72, "через 3 дня"),
+                  "7d": (168, "через неделю")}
+
+
+async def schedule_reminder(pool, owner_id: int, lead: dict, key: str,
+                            reply_markup=None) -> dict:
+    """Напоминание связаться: срок в CRM + сообщение владельцу в срок.
+
+    Срок пишется в `contact_crm.next_reminder_at` (видно в CRM как «просрочено»),
+    а само напоминание ложится в очередь уведомлений со сроком в будущем —
+    тот же фоновый цикл доставки (`notify_outbox`), без нового цикла.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from services import notify_outbox
+    from services.contacts_hub import crm_engine
+
+    hours, label = REMIND_OPTIONS[key]
+    res = await to_crm(pool, owner_id, lead)
+    due = datetime.now(timezone.utc) + timedelta(hours=hours)
+    who = recipient_label(lead)
+    await crm_engine.upsert_crm(pool, int(owner_id), res["contact_id"], {
+        "next_reminder_at": due, "next_reminder_text": f"Связаться: {who}"[:200]})
+    queued = await notify_outbox.enqueue(
+        pool, int(owner_id), "lead_reminder",
+        f"⏰ <b>Напоминание</b>: связаться с {who} "
+        f"(<code>{int(lead['tg_user_id'])}</code>)",
+        reply_markup, delay_s=hours * 3600)
+    return {"due": due, "label": label, "queued": queued}
+
+
+async def toggle_favorite(pool, owner_id: int, lead: dict) -> bool:
+    """⭐ Избранное в контактах. Возвращает новое состояние."""
+    res = await to_crm(pool, owner_id, lead)
+    return bool(await pool.fetchval(
+        "UPDATE unified_contacts SET is_favorite = NOT COALESCE(is_favorite, FALSE), "
+        "updated_at = now() WHERE id = $1::uuid AND owner_id = $2 RETURNING is_favorite",
+        res["contact_id"], int(owner_id)))
+
+
+async def opt_out(pool, owner_id: int, lead: dict) -> list[str]:
+    """«Не писать»: id и ник — в реестр отказов (его читают рассылки ЛС и инвайт)."""
+    from services import contact_opt_out
+
+    out = []
+    for raw in (str(int(lead["tg_user_id"])), lead.get("username") or ""):
+        if raw:
+            t = await contact_opt_out.add(pool, int(owner_id), raw,
+                                          reason="Отметка из уведомления", source="notify")
+            if t:
+                out.append(t)
+    return out
+
+
+async def kick(pool, http, main_bot, owner_id: int, lead: dict) -> dict:
+    """Исключить вступившего из чата (бан + снятие бана: вернуться он сможет).
+
+    Действует тот бот, через которого пришло событие: подключённый — своим
+    токеном, главный — сам. Нужно право бота «Блокировка участников».
+    """
+    chat_id = int(lead.get("source_chat_id") or 0)
+    uid = int(lead["tg_user_id"])
+    if not chat_id:
+        return {"ok": False, "error": "Человек пришёл не из чата — исключать неоткуда"}
+    bot_id = int(lead.get("source_bot_id") or 0)
+    if bot_id:
+        row = await pool.fetchrow(
+            "SELECT token FROM managed_bots WHERE bot_id = $1 AND added_by = $2",
+            bot_id, int(owner_id))
+        if not row:
+            return {"ok": False, "error": "Бот не найден среди ваших"}
+        from services import bot_api
+        from services.token_vault import decrypt_token
+
+        token = decrypt_token(row["token"] or "")
+        data = await bot_api._call(http, token, "banChatMember", chat_id=chat_id, user_id=uid)
+        if data.get("ok"):
+            await bot_api._call(http, token, "unbanChatMember", chat_id=chat_id,
+                                user_id=uid, only_if_banned=True)
+            return {"ok": True}
+        return {"ok": False, "error": kick_error_ru(str(data.get("description") or ""))}
+    try:
+        await main_bot.ban_chat_member(chat_id, uid)
+        await main_bot.unban_chat_member(chat_id, uid, only_if_banned=True)
+        return {"ok": True}
+    except Exception as e:
+        return {"ok": False, "error": kick_error_ru(str(e))}
+
+
+def kick_error_ru(desc: str) -> str:
+    d = (desc or "").lower()
+    if "not enough rights" in d or "admin" in d or "rights" in d:
+        return "У бота нет права «Блокировка участников» в этом чате"
+    if "user not found" in d or "participant" in d:
+        return "Человека уже нет в чате"
+    return "Telegram не принял действие"
+
+
 # ── Виртуальный менеджер ───────────────────────────────────────────────────
 
 async def get_manager(pool, owner_id: int) -> dict | None:
@@ -434,9 +565,13 @@ async def invite_resources(pool, owner_id: int, *, exclude_bot_id: int = 0,
             "AND bot_id <> $2 ORDER BY added_at DESC LIMIT $3",
             int(owner_id), int(exclude_bot_id or 0), int(limit))
         for r in rows or ():
+            uname = r["username"].lstrip("@")
             out.append({"key": f"b{int(r['bot_id'])}",
-                        "title": "🤖 " + (r["first_name"] or "@" + r["username"])[:36],
-                        "url": f"https://t.me/{r['username'].lstrip('@')}"})
+                        "title": "🤖 " + (r["first_name"] or "@" + uname)[:36],
+                        "url": f"https://t.me/{uname}",
+                        # Bot API 10.5: владелец приглашает людей в личку бота
+                        # (до 10 за раз), после чего бот пишет им первым.
+                        "botinvite": botinvite_url(uname)})
     except Exception:
         log.debug("lead_desk: боты для приглашения", exc_info=True)
     return out[:limit]
@@ -464,6 +599,14 @@ async def resolve_resource(pool, owner_id: int, key: str) -> dict | None:
             return {"title": r["first_name"] or "@" + r["username"],
                     "url": f"https://t.me/{r['username'].lstrip('@')}"}
     return None
+
+
+def botinvite_url(bot_username: str) -> str:
+    """Ссылка приглашения в бота (Bot API 10.5): t.me/botinvite/<бот>.
+
+    Открывает в Telegram выбор людей; работает у владельца бота.
+    """
+    return f"https://t.me/botinvite/{(bot_username or '').strip().lstrip('@')}"
 
 
 def invite_text(resource: dict) -> str:

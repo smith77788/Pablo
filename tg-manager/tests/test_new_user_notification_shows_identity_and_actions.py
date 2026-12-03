@@ -67,13 +67,46 @@ def _buttons(markup):
 
 
 def test_menu_has_all_quick_actions_and_fits_callback_limit():
-    markup = ben.lead_buttons(2**40, bot_write=True, join=(7**12, -1001234567890, 2**40))
+    markup = ben.lead_buttons(2**40, bot_write=True, join=(7**12, -1001234567890, 2**40),
+                              username="ivan_p", in_chat=True)
     texts = [b.text for b in _buttons(markup)]
-    for label in ("Одобрить", "Отклонить", "В CRM", "Пригласить",
-                  "Написать от бота", "Написать от менеджера", "Карточка"):
+    for label in ("Одобрить", "Отклонить", "В CRM", "Стадия", "В канал", "В другого бота",
+                  "Написать от бота", "От менеджера", "Заметка", "Напомнить",
+                  "Избранное", "Не писать", "Исключить", "Профиль", "Карточка",
+                  "Аналитика"):
         assert any(label in t for t in texts), label
     for b in _buttons(markup):
+        if b.url:
+            assert b.url == "https://t.me/ivan_p"
+            continue
         assert len(b.callback_data.encode()) <= 64, b.callback_data
+
+
+def test_menu_rebuilt_from_lead_matches_its_source():
+    """Возврат из подменю: заявка — с «Одобрить», вступивший — с «Исключить»."""
+    req = {"id": 3, "tg_user_id": 9, "source_kind": "join_request", "source_bot_id": 4,
+           "source_chat_id": -1001, "username": ""}
+    texts = [b.text for b in _buttons(ben.menu_for(req))]
+    assert "✅ Одобрить" in texts and not any("Профиль" in t for t in texts)
+    joined = dict(req, source_kind="join", source_bot_id=0)
+    texts = [b.text for b in _buttons(ben.menu_for(joined))]
+    assert any("Исключить" in t for t in texts) and "✅ Одобрить" not in texts
+    assert not any("от бота" in t for t in texts)
+
+
+def test_approving_a_request_keeps_the_quick_actions():
+    from bot.handlers.join_requests import _without_join_row
+    markup = ben.lead_buttons(5, bot_write=True, join=(1, -1001, 9))
+    left = [b for row in _without_join_row(markup).inline_keyboard for b in row]
+    assert left and not any(b.callback_data.startswith("jreq:") for b in left)
+    assert any(b.callback_data == "lead:crm:5:" for b in left)
+
+
+def test_owner_invite_into_bot_is_a_new_user_event():
+    ev = ben.start_event({"id": 77, "username": "guest"}, 77, new=True, invited=True)
+    note = ben.start_note("otherbot", [ev])
+    assert "Приглашён в бота" in note and "<code>77</code>" in note
+    assert ld.botinvite_url("@otherbot") == "https://t.me/botinvite/otherbot"
 
 
 def test_bot_button_only_where_the_bot_can_write():

@@ -58,6 +58,15 @@ async def _may_manage_main_chat(bot: Bot, pool: asyncpg.Pool, chat_id: int,
         return False
 
 
+def _without_join_row(markup):
+    """Убрать «Одобрить/Отклонить», оставив меню действий по человеку."""
+    from aiogram.types import InlineKeyboardMarkup
+
+    rows = [row for row in (getattr(markup, "inline_keyboard", None) or [])
+            if not any((b.callback_data or "").startswith("jreq:") for b in row)]
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
 @router.callback_query(JoinReqCb.filter(F.action.in_({"a", "d"})))
 async def cb_join_request(callback: CallbackQuery, callback_data: JoinReqCb,
                           bot: Bot, pool: asyncpg.Pool,
@@ -105,6 +114,6 @@ async def cb_join_request(callback: CallbackQuery, callback_data: JoinReqCb,
     try:
         await callback.message.edit_text(
             (callback.message.html_text or "") + f"\n\n<b>{verdict}</b>",
-            parse_mode="HTML", reply_markup=None)
+            parse_mode="HTML", reply_markup=_without_join_row(callback.message.reply_markup))
     except Exception:
         log_exc_swallow(log, "join_requests: отметка в уведомлении")
