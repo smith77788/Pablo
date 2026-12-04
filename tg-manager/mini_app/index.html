@@ -3827,15 +3827,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   <div class="filter-chips mod-tabs" data-module="factory" data-tab="channels" role="tablist" aria-label="Вкладки модуля «Фабрика»"></div>
   <div class="sub-sb">
     <div class="sec">Создать каналы / группы массово</div>
-    <!-- Мост к Гео-сети: создание каналов/групп ПО ГОРОДАМ/СТРАНАМ с
-         локализованными SEO-именами идёт её пайплайном (op
-         global_presence_channel), а не вторым в фабрике. Тип актива — по
-         чекбоксу «группа/канал». Аккаунты гео-сеть подбирает по стране цели. -->
-    <div class="lst" style="margin:0 16px 10px;padding:10px;border:1px solid rgba(96,165,250,.35);background:rgba(96,165,250,.06)">
-      <div style="font-size:13px;color:var(--blue);font-weight:600;margin-bottom:4px">🌍 Создать по гео</div>
-      <div style="font-size:12px;color:var(--hint);line-height:1.45">Каналы/группы по городам/странам с локализованными SEO-именами — плейсхолдеры <code>{{CITY_NAME}}</code>, <code>{{COUNTRY}}</code> и перестановка ключей. Аккаунты подберутся по стране цели.</div>
-      <button class="btn btn-s" style="width:100%;margin-top:8px" onclick="cfOpenGeo()">🌍 По гео (города/страны) →</button>
-    </div>
+    <button class="btn btn-s" style="margin:0 16px 8px" onclick="cfOpenGeo()">🌍 Создать по городам</button>
     <div class="lst" style="margin:0 16px 12px;padding:14px">
       <input type="text" id="cfTitle" placeholder="Название (общее для всех)" style="width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box;margin-bottom:8px">
       <textarea id="cfAbout" placeholder="Описание (необязательно)" rows="2" style="width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box;resize:none;margin-bottom:8px"></textarea>
@@ -3854,7 +3846,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <input type="text" id="cfUname" placeholder="Шаблон @username, напр. Dostavka_Moskva" style="width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box;margin-bottom:6px">
       <label class="field-note"><input type="checkbox" id="cfExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
       <div style="font-size:12px;color:var(--hint);margin:0 0 8px;line-height:1.45">
-        🔎 <b>SEO-режим</b>: название — это ключевые слова через пробел, @username — ключи через «_». Система расставит их для каждого ресурса по-разному (перестановка + добавление букв): <code>Dostavka_Moskva → Moskva_Dostavka, Dostavkaj_Moskva, Moskva_Dostavkagy…</code> — так вы занимаете много мест в поиске по многим сочетаниям ключей. @username — необязателен; занятые Telegram отвергнет, возьмётся следующий вариант.
+        Перестановка меняет порядок слов в названии и @. При занятом @ сначала пробуется другой порядок. Адрес можно не задавать.
       </div>
       <button class="btn btn-s" style="width:100%;margin-bottom:6px" onclick="previewFactoryNames('cf')">👁 Предпросмотр имён и @</button>
       <div id="cfPreview" style="margin-bottom:8px"></div>
@@ -6756,14 +6748,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div style="padding:8px 16px">
       <!-- РЕЖИМ «создать новых»: аккаунт реально переписывается с @BotFather -->
       <div id="bfNewFields">
-        <!-- Мост к Гео-сети: создание ботов ПО ГОРОДАМ/СТРАНАМ с локализованными
-             SEO-именами идёт её пайплайном (op global_presence_bot), а не вторым
-             в фабрике. Отсюда — одна кнопка-вход на тип актива «бот». -->
-        <div class="field" style="border:1px solid rgba(96,165,250,.35);border-radius:10px;padding:10px;background:rgba(96,165,250,.06)">
-          <div style="font-size:13px;color:var(--blue);font-weight:600;margin-bottom:4px">🌍 Создать ботов по гео</div>
-          <div class="field-note" style="margin-top:0">Боты по городам/странам с локализованными SEO-именами — плейсхолдеры <code>{{CITY_NAME}}</code>, <code>{{COUNTRY}}</code> и перестановка ключей. Аккаунты для @BotFather выбираются в окне.</div>
-          <button class="btn btn-s" style="width:100%;margin-top:8px" onclick="openGpCreateModal('bot')">🌍 По гео (города/страны) →</button>
-        </div>
+        <button class="btn btn-s" onclick="openGpCreateModal('bot')">🌍 Создать по городам</button>
         <div class="field">
           <label>Аккаунты для @BotFather * (можно несколько)</label>
           <div style="display:flex;gap:8px;margin-bottom:6px">
@@ -6784,7 +6769,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
             <option value="keywords">🔎 SEO: перестановка ключей</option>
             <option value="num">Имя + номер (1, 2, 3…)</option>
           </select>
-          <div class="field-note">🔎 SEO: имя — ключевые слова через пробел, username — ключи через «_». Система расставит их для каждого бота по-разному (перестановка + добавление букв), суффикс bot добавится сам. Так боты занимают больше мест в поиске по ключам.</div>
+          <div class="field-note">Проверьте имена и @ перед запуском. Окончание сохранится и у запасных адресов.</div>
         </div>
       </div>
       <!-- РЕЖИМ «по токену»: регистрация уже созданного бота -->
@@ -6802,6 +6787,10 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <label>Username (без @, без bot)</label>
         <input type="text" id="bfUsername" placeholder="{{myassistant|mypowerbot|myhelper}}" class="inp">
         <div class="field-note">Суффикс bot добавится автоматически. Спинтакс = уникальные имена.</div>
+      </div>
+      <div class="field">
+        <label for="bfSuffix">Окончание @ в режиме перестановки</label>
+        <select id="bfSuffix" class="inp"><option value="bot">Слитно: …bot</option><option value="_bot">С подчёркиванием: …_bot</option></select>
       </div>
       <div class="field">
         <button class="btn btn-s" style="width:100%" onclick="previewFactoryNames('bf')">👁 Предпросмотр имён и @</button>
@@ -11730,6 +11719,7 @@ function filterMore(q) {
 const TAB_SCREENS = ['s-home','s-bots','s-accounts','s-broadcasts','s-more'];
 
 function closeAllModals() {
+  closeModal('mo-factory-studio');
   document.querySelectorAll('.mbg.show').forEach(el => el.classList.remove('show'));
 }
 
@@ -12120,6 +12110,10 @@ function push(sid) {
 }
 
 function back() {
+  if (document.querySelector('[data-factory-studio]')) {
+    closeModal('mo-factory-studio');
+    return;
+  }
   const resourceMenu = document.getElementById('resourceActions');
   if (resourceMenu?.open) { resourceMenu.close(); return; }
   const descriptionPlan = document.getElementById('channelDescriptionPlanDialog');
@@ -12350,7 +12344,32 @@ function _markModTab(mod, key) {
 }
 
 function openSearchHub(tab) { modTab('search', tab || 'bots'); }
-function openFactory(tab) { modTab('factory', tab || 'bots'); }
+function openFactory(tab) {
+  if (tab && tab !== 'geo') return modTab('factory', tab);
+  return openFactoryStudio(tab === 'geo' ? {mode:'geo'} : undefined);
+}
+async function openFactoryStudio(initial) {
+  const trigger = document.activeElement, screen = STACK.at(-1), tab = CUR;
+  const current = () => screen === STACK.at(-1) && tab === CUR;
+  if (document.querySelector('[data-factory-studio]')) return;
+  try {
+    const {presentFactoryStudio} = await import('/miniapp/factory_studio.js');
+    if (!current() || document.querySelector('[data-factory-studio]')) return;
+    presentFactoryStudio({initial, trigger, close: id => closeModal(id),
+      ordinary: {
+        channel:() => openChannelFactory(false), group:() => openChannelFactory(true),
+        bot:async () => { await openBotFactory(); if (STACK.at(-1) === 's-botfactory') bfSetMode('new'); }
+      },
+      geo: {
+        channel:() => openGpCreateModal('channel'), group:() => openGpCreateModal('group'),
+        bot:() => openGpCreateModal('bot')
+      }
+    });
+  } catch(e) {
+    if (current()) modTab('factory', 'bots');
+    toast(errRu(e, 'Не удалось открыть фабрику'));
+  }
+}
 function openScenarios(tab) { modTab('scenarios', tab || 'all'); }
 function openHealthHub(tab) { modTab('health', tab || 'accounts'); }
 function openContentHub(tab) { modTab('content', tab || 'once'); }
@@ -16807,8 +16826,7 @@ const OP_CREATE_CATS = [
     {ico:'📨', name:'Кампании в ЛС', sub:'Личные сообщения', fn:'openDmCampaigns'},
   ]},
   {title:'🏭 Создание инфраструктуры', items:[
-    {ico:'📡', name:'Фабрика каналов', sub:'Создать каналы', fn:'openChannelFactory'},
-    {ico:'🤖', name:'Фабрика ботов', sub:'Создать ботов', fn:'openBotFactory'},
+    {ico:'🏭', name:'Фабрика ресурсов', sub:'Каналы, чаты, боты и Геосеть', fn:'openFactory'},
   ]},
   {title:'📱 Аккаунты', items:[
     {ico:'🌱', name:'Прогрев', sub:'Прогрев аккаунтов', fn:'openWarmup'},
@@ -38186,6 +38204,11 @@ function showModal(id) {
 function closeModal(id) {
   if(id==='mo-account-code') clearAccountLoginCode();
   const el=document.getElementById(id);
+  if(id==='mo-factory-studio' && el) {
+    el.disposeFactoryStudio?.();
+    el.remove();
+    return;
+  }
   if(el) el.classList.remove('show');
 }
 

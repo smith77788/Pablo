@@ -1276,6 +1276,20 @@ def setup_routes(app: web.Application, pool) -> None:
             if not owned:
                 return _err("Нет доступных активных аккаунтов из выбранных", 400)
             total = len(owned) * channel_count
+            ordered_names = None
+            if not exact and name_mode == "keywords" and username_template:
+                from services.factory_ordered_plan import build_factory_name_plan
+
+                if seed_count or engage_count:
+                    return _err("Перестановку @ используйте без автопосева и искусственного оживления", 400)
+                if len(owned) != len(acc_ids):
+                    return _err("Список доступных аккаунтов изменился. Пересоберите предпросмотр.", 409)
+                owned_set = set(owned)
+                owned = [account for account in acc_ids if account in owned_set]
+                try:
+                    ordered_names = build_factory_name_plan(title, username_template, total)
+                except ValueError as exc:
+                    return _err(str(exc), 400)
             strict_usernames = None
             if exact:
                 from services.strict_username_format import UsernameFormatError, exact_username_plan
@@ -1303,6 +1317,7 @@ def setup_routes(app: web.Application, pool) -> None:
                         "name_mode": name_mode,
                         "username_template": username_template,
                         **({"strict_usernames": strict_usernames} if strict_usernames is not None else {}),
+                        **({"ordered_name_plan": ordered_names} if ordered_names is not None else {}),
                         "first_post": first_post,
                         "pin_first_post": pin_first_post,
                         "seed_count": seed_count,

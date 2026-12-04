@@ -105,6 +105,9 @@ async function submitBotFactory() {
       _bfSavePrefs({ count: cnt, name_mode: bfNameMode });
       const r = await api('/api/miniapp/bot_factory/create_new', {method:'POST', body:JSON.stringify({
         account_ids: accts, count: cnt, name_template: name, uname_template: username, name_mode: bfNameMode,
+        bot_username_suffix: document.getElementById('bfSuffix')?.value || 'bot',
+        description: desc, short_description: shortDesc,
+        ecosystem_id: ecosystemId ? Number(ecosystemId) : null,
       })});
       tg.HapticFeedback?.notificationOccurred('success');
       toast(`🏭 Создание ${r.count || total} ${_bfBotsWord(r.count || total)} запущено · операция #${r.op_id}`);
@@ -131,6 +134,7 @@ async function submitBotFactory() {
     toast(r && r.already_exists
       ? 'ℹ️ Бот уже был добавлен'
       : `✅ Бот @${(r && r.username) || ''} добавлен${applied ? ` · настроек применено: ${applied}` : ''}`);
+    if (r?.settings_warnings?.length) errEl.textContent = r.settings_warnings.join(' · ');
     document.getElementById('bfToken').value = '';
     document.getElementById('bfName').value = '';
     document.getElementById('bfUsername').value = '';

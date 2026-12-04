@@ -3272,10 +3272,27 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         title = validate_string(data.get("title"), max_len=128) or ""
         uname_tpl = validate_string(data.get("username_template"), max_len=64) or ""
         for_bot = bool(data.get("for_bot"))
+        if for_bot:
+            uname_tpl = validate_string(data.get("username_template"), max_len=32) or ""
         username_exact = data.get("username_exact") is True
         if username_exact:
             uname_tpl = data.get("username_template")
         n = min(max(int(validate_integer(data.get("count", 6), min_val=1, max_val=12) or 6), 1), 12)
+        if data.get("username_ordered") is True and not username_exact:
+            from services.factory_ordered_plan import MAX_FACTORY_ORDERED_COUNT, build_factory_name_plan
+
+            total = validate_integer(data.get("ordered_count"), min_val=1, max_val=MAX_FACTORY_ORDERED_COUNT)
+            if total is None:
+                return _err("Выберите аккаунты и число ресурсов для предпросмотра", 400)
+            try:
+                rows = build_factory_name_plan(title, uname_tpl, total,
+                    bot_suffix=(data.get("bot_username_suffix") or "bot") if for_bot else None)
+            except ValueError as exc:
+                return _err(str(exc), 400)
+            return _json_resp({"items": [
+                {"title": row["title"], "username": "@" + row["username"] if row["username"] else ""}
+                for row in rows[:n]
+            ]})
         titles = name_variator.generate_titles(title, n) if title else []
         usernames = []
         if username_exact:
@@ -4531,29 +4548,31 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 return _err("Этот бот уже добавлен другим пользователем", 409)
             if result is False:
                 return _json_resp({"ok": True, "already_exists": True, "bot_id": bot_id})
-            # Применяем настройки к боту через Telegram API
-            applied = []
-            if name_template:
-                try:
-                    async with _aio.ClientSession() as _http:
-                        await _http.get(f"https://api.telegram.org/bot{token}/setMyName?name={_aio.helpers.quote(name_template)}", timeout=_aio.ClientTimeout(total=10))
-                    applied.append("name")
-                except Exception as e:
-                    log.warning("bot_factory_create setMyName: %s", e)
-            if description:
-                try:
-                    async with _aio.ClientSession() as _http:
-                        await _http.get(f"https://api.telegram.org/bot{token}/setMyDescription?description={_aio.helpers.quote(description)}", timeout=_aio.ClientTimeout(total=10))
-                    applied.append("description")
-                except Exception as e:
-                    log.warning("bot_factory_create setMyDescription: %s", e)
-            if short_desc:
-                try:
-                    async with _aio.ClientSession() as _http:
-                        await _http.get(f"https://api.telegram.org/bot{token}/setMyShortDescription?short_description={_aio.helpers.quote(short_desc)}", timeout=_aio.ClientTimeout(total=10))
-                    applied.append("short_description")
-                except Exception as e:
-                    log.warning("bot_factory_create setMyShortDescription: %s", e)
+            from services import bot_api
+            applied, warnings = [], []
+            fields = (
+                ("name", "setMyName", name_template),
+                ("description", "setMyDescription", description),
+                ("short_description", "setMyShortDescription", short_desc),
+            )
+            async with _aio.ClientSession() as _http:
+                limited = False
+                for key, method, value in fields:
+                    if not value:
+                        continue
+                    if limited:
+                        warnings.append("Остальные настройки отложены из-за ограничения Telegram")
+                        break
+                    try:
+                        response = await bot_api._call(_http, token, method, **{key: value})
+                    except (_aio.ClientError, OSError, TimeoutError, ValueError):
+                        response = {}
+                    if response.get("ok") is True:
+                        applied.append(key)
+                    else:
+                        limited = str(response.get("error_code")) == "429"
+                        label = {"name":"Имя", "description":"Описание", "short_description":"Краткое описание"}[key]
+                        warnings.append(f"{label} не подтверждено Telegram")
             # Привязка к экосистеме. Номер приходит из тела запроса, то есть
             # целиком со стороны клиента, а экосистема — структура доступа:
             # всё, что в ней лежит, видно её владельцу (_BOTS_VISIBLE_SQL).
@@ -4582,10 +4601,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "ok": True, "bot_id": bot_id,
                 "username": bot_info.get("username", ""),
                 "first_name": bot_info.get("first_name", ""),
-                "applied_settings": applied,
+                "applied_settings": applied, "settings_warnings": warnings,
             })
         except Exception:
-            log.exception("bot_factory_create uid=%d", uid)
+            log.error("bot_factory_create failed uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
 
     async def bot_factory_create_new(request: web.Request) -> web.Response:
@@ -4604,6 +4623,23 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             data = await request.json()
         except Exception:
             return _err("Не удалось разобрать запрос", 400)
+
+        if not isinstance(data, dict):
+            return _err("Не удалось разобрать запрос", 400)
+        suffix = data.get("bot_username_suffix") or "bot"
+        if suffix not in ("bot", "_bot"):
+            return _err("Выберите окончание bot или _bot", 400)
+        ecosystem_id = data.get("ecosystem_id")
+        if ecosystem_id is not None:
+            ecosystem_id = validate_integer(ecosystem_id, min_val=1)
+            if ecosystem_id is None or not await _ecosystem_is_mine(pool, ecosystem_id, uid):
+                return _err("Экосистема не найдена", 404)
+        profile = {
+            "description": validate_string(data.get("description"), max_len=4096) or "",
+            "short_description": validate_string(data.get("short_description"), max_len=2048) or "",
+            "ecosystem_id": ecosystem_id,
+        }
+        profile = profile if any(profile.values()) else {}
 
         # ── Мульти-аккаунт: создаём ботов через @BotFather у КАЖДОГО выбранного
         # аккаунта. Тот же op bot_factory — при наличии account_ids исполнитель
@@ -4634,6 +4670,16 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             if not owned:
                 return _err("Нет доступных активных аккаунтов из выбранных", 400)
             total = len(owned) * bot_count
+            ordered_names = None
+            if bf_name_mode == "keywords" and base_username:
+                from services.factory_ordered_plan import build_factory_name_plan
+
+                if len(owned) != len(acc_ids):
+                    return _err("Список доступных аккаунтов изменился. Пересоберите предпросмотр.", 409)
+                try:
+                    ordered_names = build_factory_name_plan(bot_name, base_username, total, bot_suffix=suffix)
+                except ValueError as exc:
+                    return _err(str(exc), 400)
             try:
                 from services import operation_bus
                 op_id = await operation_bus.submit(
@@ -4644,6 +4690,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                         "bot_name": bot_name,
                         "base_username": base_username,
                         "name_mode": bf_name_mode,
+                        **({"ordered_name_plan": ordered_names, "bot_username_suffix": suffix}
+                           if ordered_names is not None else {}),
+                        **({"profile": profile} if profile else {}),
                     },
                     total_items=total,
                     label=f"Фабрика ботов: {total} шт. на {len(owned)} акк.",
@@ -4676,6 +4725,14 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if not acc["is_active"] or not acc["session_str"]:
             return _err("Аккаунт неактивен или без сессии — выберите другой", 400)
 
+        single_names = None
+        if data.get("name_mode") == "keywords" and uname_tpl:
+            from services.factory_ordered_plan import build_factory_name_plan
+
+            try:
+                single_names = build_factory_name_plan(name_tpl, uname_tpl, count, bot_suffix=suffix)
+            except ValueError as exc:
+                return _err(str(exc), 400)
         try:
             from services import operation_bus
             op_id = await operation_bus.submit(
@@ -4685,6 +4742,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     "count": count,
                     "name_template": name_tpl,
                     "uname_template": uname_tpl,
+                    **({"ordered_name_plan": single_names, "bot_username_suffix": suffix}
+                       if single_names is not None else {}),
+                    **({"profile": profile} if profile else {}),
                 },
                 total_items=count,
                 label=f"Фабрика ботов: {count} шт. через аккаунт #{acc_id}",

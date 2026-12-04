@@ -73,7 +73,8 @@ def _nft_item(item: dict) -> dict | None:
 
 def setup_routes(app: web.Application, pool) -> None:
     """Маршрут доступен только авторизованному владельцу. В БД ничего не хранится."""
-    from services.mini_app_api import _err, _get_uid, _json_resp, log
+    from services.mini_app_api import _err, _get_uid, _json_resp, _list_limit, log
+    from services.security import validate_integer
 
     async def tonconnect_manifest(request: web.Request) -> web.Response:
         from services.integration_origin import configured_origin
@@ -94,9 +95,12 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             network = request.query.get("network", "mainnet")
             address = parse_ton_address(request.query.get("address", ""), network)
-            limit = int(request.query.get("limit", "20"))
+            raw_limit = request.rel_url.query.get("limit")
+            if raw_limit is not None and validate_integer(raw_limit, min_val=1, max_val=50) is None:
+                raise ValueError("Неверная страница портфеля")
+            limit = _list_limit(request, 20, 50)
             offset = int(request.query.get("offset", "0"))
-            if not 1 <= limit <= 50 or not 0 <= offset <= 100000:
+            if not 0 <= offset <= 100000:
                 raise ValueError("Неверная страница портфеля")
         except (ValueError, TypeError) as exc:
             return _err(str(exc) if isinstance(exc, ValueError) else "Неверный адрес TON", 400)

@@ -12229,6 +12229,14 @@ async def _exec_bulk_create_channels_multi(
     about = params.get("about", "")
     is_group = bool(params.get("is_group", False))
     strict_usernames = params.get("strict_usernames")
+    ordered_names = params.get("ordered_name_plan")
+    if ordered_names is not None:
+        from services.factory_ordered_plan import is_valid_factory_name_plan
+        from services.geo_username_fallback import is_occupied
+
+        if (strict_usernames is not None or params.get("seed_count") or params.get("engage_count")
+                or not is_valid_factory_name_plan(ordered_names, len(account_ids) * channel_count)):
+            return {"status": "failed", "reason": "План @ не подтверждён; создание не начато"}
     if strict_usernames is not None:
         from services.username_engine import is_valid_username
 
@@ -12245,7 +12253,7 @@ async def _exec_bulk_create_channels_multi(
     active_accounts = [dict(r) for r in rows]
     if not active_accounts:
         return {"status": "failed", "reason": "Нет активных аккаунтов"}
-    if strict_usernames is not None and len(active_accounts) != len(account_ids):
+    if (strict_usernames is not None or ordered_names is not None) and len(active_accounts) != len(account_ids):
         return {"status": "failed", "summary": "Набор аккаунтов изменился. Постройте новый точный план."}
 
     # Отказной захват: работаем ТОЛЬКО с реально захваченными сессиями. Раньше
@@ -12256,7 +12264,7 @@ async def _exec_bulk_create_channels_multi(
         return {"status": "requeue",
                 "reason": "Все аккаунты заняты другой операцией — попробуйте позже"}
     _busy = len(active_accounts) - len(claimed_ids)
-    if strict_usernames is not None and _busy:
+    if (strict_usernames is not None or ordered_names is not None) and _busy:
         await release_accounts(claimed_ids)
         return {"status": "requeue", "summary": "Аккаунт занят; точный план не меняется"}
     active_accounts = [a for a in active_accounts if int(a["id"]) in set(claimed_ids)]
@@ -12286,11 +12294,11 @@ async def _exec_bulk_create_channels_multi(
     # name_mode == "keywords" → title_base трактуется как набор ключевых слов;
     # username_template (если задан) → публичные @юзернеймы вращением ключей.
     from services import name_variator
-    _seo = name_mode == "keywords"
+    _seo = name_mode == "keywords" and ordered_names is None
     _titles = name_variator.generate_titles(title_base, total_ops, seed=op_id) if _seo else None
     _uname_tpl = (params.get("username_template") or "").strip()
     _uname_gen = (name_variator.username_candidates(_uname_tpl, seed=op_id)
-                  if _uname_tpl and strict_usernames is None else None)
+                  if _uname_tpl and strict_usernames is None and ordered_names is None else None)
 
     # Автопосев + первый контент (настраивается ДО старта, чтобы не делать руками).
     _first_post = (params.get("first_post") or "").strip()
@@ -12355,7 +12363,9 @@ async def _exec_bulk_create_channels_multi(
             acc = active_accounts[task_i % len(active_accounts)]
             acc_label = acc.get("first_name") or acc.get("phone") or str(acc["id"])
 
-            if _seo and _titles:
+            if ordered_names is not None:
+                title = ordered_names[task_i]["title"]
+            elif _seo and _titles:
                 title = _titles[task_i]
             elif name_mode == "num":
                 title = f"{title_base} {global_idx}"
@@ -12424,7 +12434,7 @@ async def _exec_bulk_create_channels_multi(
                 # машинный след. @username из вращения ключей; занятые/невалидные
                 # Telegram отвергает — берём следующий кандидат (несколько попыток).
                 _assigned_username = None
-                if (strict_usernames is not None or _uname_gen is not None) and _WARM_MAX_S > 0:
+                if (strict_usernames is not None or ordered_names is not None or _uname_gen is not None) and _WARM_MAX_S > 0:
                     await asyncio.sleep(random.uniform(_WARM_MIN_S, _WARM_MAX_S))
                 if strict_usernames is not None:
                     _exact_name = strict_usernames[task_i]
@@ -12433,6 +12443,20 @@ async def _exec_bulk_create_channels_multi(
                     if not _uerr:
                         _assigned_username = _exact_name
                     else:
+                        username_conflicts += 1
+                elif ordered_names is not None and ordered_names[task_i]["username"]:
+                    row = ordered_names[task_i]
+                    for _cand in [row["username"], *row["alternatives"][:4]]:
+                        if await _is_cancelled(pool, op_id):
+                            break
+                        _uerr = await account_manager.set_channel_username(
+                            acc["session_str"], ch_id, _cand, _acc=acc)
+                        if not _uerr:
+                            _assigned_username = _cand
+                            break
+                        if not is_occupied(_uerr):
+                            break
+                    if not _assigned_username:
                         username_conflicts += 1
                 elif _uname_gen is not None:
                     _tries = 0
@@ -12977,6 +13001,24 @@ async def _exec_bulk_create_channels(
         await release_accounts([_claimed_acc])
 
 
+async def _factory_profile_receipt(pool, owner_id, op_id, slot, bot_id, token, profile, stored):
+    """A profile failure must never turn an already created bot into a new create."""
+    from services.factory_bot_profile import apply_factory_bot_profile
+
+    if stored:
+        try:
+            warnings = await apply_factory_bot_profile(pool, owner_id, bot_id, token, profile, slot)
+        except Exception:
+            warnings = ["Не удалось подтвердить оформление бота"]
+    else:
+        warnings = ["Бот создан, но не подтверждён в вашем каталоге; оформление не применено"]
+    if warnings:
+        await _journal_write(pool,
+            "INSERT INTO operation_log(op_id,step_num,target,status,message) VALUES($1,$2,$3,'info',$4)",
+            op_id, int(slot), "Оформление бота", "; ".join(warnings))
+    return len(warnings)
+
+
 async def _exec_bot_factory_multi(
     pool: asyncpg.Pool,
     bot: Bot,
@@ -12992,6 +13034,15 @@ async def _exec_bot_factory_multi(
     bot_count = max(1, min(int(params.get("bot_count", 1)), 10))
     bot_name = (params.get("bot_name") or "Bot").strip()
     base_username = (params.get("base_username") or "").strip().lstrip("@")
+    ordered_names = params.get("ordered_name_plan")
+    profile = params.get("profile")
+    configured = ordered_names is not None or bool(profile)
+    if ordered_names is not None:
+        from services.factory_ordered_plan import is_valid_factory_name_plan
+        if (not is_valid_factory_name_plan(ordered_names, len(account_ids) * bot_count)
+                or any(not row["username"] or not row["username"].endswith("bot") for row in ordered_names)):
+            return {"status": "failed", "reason": "План @ ботов не подтверждён"}
+    profile_warnings = 0
 
     # Одна дверь: выбранные аккаунты через флуд-осознанный select_all_active
     # (фильтр cooldown/мёртвых статусов + полный транспорт с cf_relay_url).
@@ -12999,6 +13050,8 @@ async def _exec_bot_factory_multi(
     rows = await _rsel.select_all_active(
         pool, owner_id, include_ids=account_ids, min_trust_score=0.0)
     active_accounts = [dict(r) for r in rows]
+    if ordered_names is not None and len(active_accounts) != len(account_ids):
+        return {"status": "failed", "reason": "Флот изменился, план имён не изменён"}
     if not active_accounts:
         return {"status": "failed", "summary": "⚠️ Нет активных аккаунтов для Bot Factory"}
 
@@ -13008,6 +13061,9 @@ async def _exec_bot_factory_multi(
         return {"status": "requeue",
                 "summary": "⚠️ Все аккаунты заняты другой операцией — попробуйте позже"}
     _busy = len(active_accounts) - len(claimed_ids)
+    if ordered_names is not None and _busy:
+        await release_accounts(claimed_ids)
+        return {"status": "requeue", "reason": "Аккаунт занят, план имён не изменён"}
     active_accounts = [a for a in active_accounts if int(a["id"]) in set(claimed_ids)]
     total = len(active_accounts) * bot_count
     await _safe_execute(
@@ -13040,7 +13096,7 @@ async def _exec_bot_factory_multi(
     # SEO-массив для ботов: имя из ключей (перестановка), @username вращением
     # ключей с суффиксом bot. Иначе — прежняя нумерация unique_bot_username.
     from services import name_variator as _nv
-    _bf_seo = params.get("name_mode") == "keywords"
+    _bf_seo = params.get("name_mode") == "keywords" and ordered_names is None
     _bf_titles = _nv.generate_titles(bot_name, total, seed=op_id) if _bf_seo else None
     _bf_ugen = (_nv.username_candidates(base_username, seed=op_id, require_suffix="bot")
                 if (_bf_seo and base_username) else None)
@@ -13090,6 +13146,13 @@ async def _exec_bot_factory_multi(
             else:
                 display_name = f"{bot_name} {global_i + 1}" if total > 1 else bot_name
 
+            if ordered_names is not None:
+                row = ordered_names[global_i]
+                display_name, username = row["title"], row["username"]
+                naming = {"username_alternatives": row["alternatives"]}
+            else:
+                naming = {}
+
             # Пропуск ПОСЛЕ вычисления имени: генератор @юзернеймов вращается
             # на каждом шаге, и пропуск до него сдвинул бы имена остальных ботов.
             _step = global_i + 1
@@ -13125,7 +13188,7 @@ async def _exec_bot_factory_multi(
                     cand["session_str"],
                     bot_display_name=display_name,
                     bot_username=username,
-                    _acc=cand,
+                    _acc=cand, **naming,
                 )
                 if result.get("banned") or account_manager.is_dead_session_error(result.get("error")):
                     await pool.execute(
@@ -13163,6 +13226,13 @@ async def _exec_bot_factory_multi(
                         lost_reason[int(cand["id"])] = "лимит BotFather"
                     else:
                         lost_reason[int(cand["id"])] = "PeerFlood"
+                    if configured:
+                        wait = int(result.get("flood_wait") or 0)
+                        if wait and await _bot_factory_may_defer(pool, op_id):
+                            return {"status": "requeue", "defer_s": wait + 60,
+                                    "reason": "BotFather ограничил аккаунт; план сохранён"}
+                        return {"status": "partial" if created_count else "failed", "ok": created_count,
+                                "reason": "BotFather ограничил аккаунт; новый диалог не открыт"}
                     continue
                 # Успех или обычная ошибка — аккаунт выбран на этот шаг.
                 candidate = cand
@@ -13227,29 +13297,36 @@ async def _exec_bot_factory_multi(
                     if global_i < total - 1:
                         await asyncio.sleep(1)
                     continue
+                stored = False
                 try:
                     from services.token_vault import encrypt_token as _enc_tok_mf
-                    await pool.execute(
+                    tag = await pool.execute(
                         """INSERT INTO managed_bots(added_by, token, bot_id, username, first_name, is_active, acc_id)
                            VALUES($1,$2,$3,$4,$5,TRUE,$6)
-                           ON CONFLICT(bot_id) DO UPDATE SET token=$2, username=$4, is_active=TRUE, acc_id=$6""",
+                           ON CONFLICT(bot_id) DO UPDATE SET token=$2, username=$4, is_active=TRUE, acc_id=$6
+                           WHERE managed_bots.added_by=EXCLUDED.added_by""",
                         owner_id, _enc_tok_mf(token), bot_id, actual_uname, display_name,
                         candidate.get("id"),
                     )
-                except Exception as e:
-                    log.warning("_exec_bot_factory_multi: managed_bots upsert failed bot_id=%s: %s", bot_id, e)
+                    stored = str(tag).endswith(" 1")
+                except Exception:
+                    log.warning("_exec_bot_factory_multi: managed_bots upsert failed bot_id=%s", bot_id)
                 created_count += 1
                 # Построчный журнал: раньше эта операция не писала НИ ОДНОЙ
                 # строки — владелец видел только «Создано: N» и не мог узнать,
                 # какие именно боты завелись и на чём споткнулись остальные.
                 # На него же опирается пропуск при возобновлении.
-                if not await _journal_done(
+                marked = await _journal_done(
                     pool,
                     op_id,
                     _step,
                     display_name,
                     f"@{actual_uname} · {_BF_ACC_MARK}{int(candidate['id'])}",
-                ):
+                )
+                if marked and profile:
+                    profile_warnings += await _factory_profile_receipt(
+                        pool, owner_id, op_id, _step, bot_id, token, profile, stored)
+                if not marked:
                     unmarked += 1
                     log.error(
                         "_exec_bot_factory_multi op=%d: отметка о созданном боте "
@@ -13336,7 +13413,8 @@ async def _exec_bot_factory_multi(
         "failed": failed_count,
         "created_tokens": created_tokens[:10],
         "unmarked": unmarked,
-        "summary": _summary,
+        "profile_warnings": profile_warnings,
+        "summary": _summary + (f". Предупреждения оформления: {profile_warnings}" if profile_warnings else ""),
     }
 
 
@@ -13367,6 +13445,15 @@ async def _exec_bot_factory(
     name_tpl = (params.get("name_template") or "Bot").strip()
     uname_tpl = (params.get("uname_template") or "").strip().lstrip("@")
     acc_id = params.get("acc_id", 0)
+    ordered_names = params.get("ordered_name_plan")
+    profile = params.get("profile")
+    configured = ordered_names is not None or bool(profile)
+    if ordered_names is not None:
+        from services.factory_ordered_plan import is_valid_factory_name_plan
+        if (not is_valid_factory_name_plan(ordered_names, count)
+                or any(not row["username"] or not row["username"].endswith("bot") for row in ordered_names)):
+            return {"status": "failed", "reason": "План @ ботов не подтверждён"}
+    profile_warnings = 0
 
     if acc_id:
         candidates = await resource_selector.select_all_active(
@@ -13401,7 +13488,7 @@ async def _exec_bot_factory(
         # SEO-массив для ботов: имя из ключей (перестановка), @username вращением
         # ключей с обязательным суффиксом bot. Иначе — прежнее «Имя 1, Имя 2».
         from services import name_variator as _nv
-        _bf_seo = params.get("name_mode") == "keywords"
+        _bf_seo = params.get("name_mode") == "keywords" and ordered_names is None
         _bf_titles = _nv.generate_titles(name_tpl, count, seed=op_id) if _bf_seo else None
         _bf_ugen = (_nv.username_candidates(uname_tpl, seed=op_id, require_suffix="bot")
                     if (_bf_seo and uname_tpl) else None)
@@ -13445,6 +13532,13 @@ async def _exec_bot_factory(
                 if not username_base.endswith("bot"):
                     username_base = username_base + "bot"
 
+            if ordered_names is not None:
+                row = ordered_names[i]
+                display_name, username_base = row["title"], row["username"]
+                naming = {"username_alternatives": row["alternatives"]}
+            else:
+                naming = {}
+
             if num in _done_steps:
                 # Имя уже вычислено выше намеренно: генератор @юзернеймов
                 # вращается на каждом шаге, и пропуск до него сдвинул бы имена
@@ -13463,7 +13557,7 @@ async def _exec_bot_factory(
                 acc["session_str"],
                 bot_display_name=display_name,
                 bot_username=username_base,
-                _acc=acc,
+                _acc=acc, **naming,
             )
 
             if result.get("bot_limit"):
@@ -13506,22 +13600,25 @@ async def _exec_bot_factory(
                 except Exception:
                     log_exc_swallow(log, "_exec_bot_factory: getMe failed for token ***")
 
-                # Save to managed_bots
+                # Save to managed_bots without replacing another owner's record.
+                stored = False
                 try:
                     from services.token_vault import encrypt_token as _enc_tok_f
-                    await pool.execute(
+                    tag = await pool.execute(
                         """INSERT INTO managed_bots(added_by, token, bot_id, username, first_name, is_active, acc_id)
                            VALUES($1,$2,$3,$4,$5,TRUE,$6)
-                           ON CONFLICT(bot_id) DO UPDATE SET token=$2, username=$4, is_active=TRUE, acc_id=$6""",
+                           ON CONFLICT(bot_id) DO UPDATE SET token=$2, username=$4, is_active=TRUE, acc_id=$6
+                           WHERE managed_bots.added_by=EXCLUDED.added_by""",
                         owner_id,
                         _enc_tok_f(token),
                         bot_id or 0,
                         actual_uname,
                         display_name,
                         acc.get("id"),
-                    )
+                    ) if bot_id else None
+                    stored = str(tag).endswith(" 1")
                 except Exception:
-                    log_exc_swallow(log, "_exec_bot_factory: managed_bots upsert failed")
+                    log.warning("_exec_bot_factory: managed_bots upsert failed")
 
                 _marked = await _journal_done(
                     pool,
@@ -13529,6 +13626,9 @@ async def _exec_bot_factory(
                     num,
                     display_name,
                     f"@{actual_uname}")
+                if _marked and profile:
+                    profile_warnings += await _factory_profile_receipt(
+                        pool, owner_id, op_id, num, bot_id, token, profile, stored)
                 created_count += 1
                 if not _marked:
                     unmarked += 1
@@ -13554,7 +13654,7 @@ async def _exec_bot_factory(
                     # Та же причина, что выше: пауза переживает прогон.
                     await _note_flood_penalty(
                         pool, int(acc["id"]), wait_secs, "create_bot", op_id)
-                    if wait_secs > 600:
+                    if wait_secs > 600 or configured:
                         # Длинный лимит BotFather (бывает суточным). Раньше шаг
                         # засчитывался ошибкой, и цикл шёл дальше — то есть
                         # слал /newbot тому же аккаунту на КАЖДОМ оставшемся
@@ -13608,7 +13708,8 @@ async def _exec_bot_factory(
                                 await pool.execute(
                                     """INSERT INTO managed_bots(added_by, token, bot_id, username, first_name, is_active, acc_id)
                                        VALUES($1,$2,$3,$4,$5,TRUE,$6)
-                                       ON CONFLICT(bot_id) DO UPDATE SET token=$2, username=$4, is_active=TRUE, acc_id=$6""",
+                                       ON CONFLICT(bot_id) DO UPDATE SET token=$2, username=$4, is_active=TRUE, acc_id=$6
+                           WHERE managed_bots.added_by=EXCLUDED.added_by""",
                                     owner_id, _enc_retry_tok, _retry_bot_id, actual_uname, display_name,
                                     acc.get("id"),
                                 )
@@ -13674,8 +13775,10 @@ async def _exec_bot_factory(
             "failed": failed_count,
             "created_tokens": created_tokens[:10],
             "unmarked": unmarked,
+            "profile_warnings": profile_warnings,
             "summary": (f"Создано ботов: {created_count} из {count}, ошибок: {failed_count}"
                         + _stop_note
+                        + (f". Предупреждения оформления: {profile_warnings}" if profile_warnings else "")
                         + (f". Без отметки {unmarked} — повтор может создать "
                            f"их второй раз" if unmarked else "")),
         }

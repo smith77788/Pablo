@@ -37,10 +37,14 @@ def test_audit_trail_filters_by_owner():
     m = re.search(r"async def audit_trail\(.*?\n(.*?)app\.router", src, re.DOTALL)
     assert m, "audit_trail handler not found"
     body = m.group(1)
-    assert "oq.owner_id = $1" in body, (
-        "audit_trail должен фильтровать по oq.owner_id (иначе видны чужие операции)"
+    from services.operation_evidence import audit_page
+
+    assert "audit_page(pool, uid," in body, "маршрут обязан передать владельца реальному читателю"
+    query = inspect.getsource(audit_page)
+    assert re.search(r"oq\.owner_id\s*=\s*\$1", query), (
+        "audit_page должен ограничивать выборку владельцем ещё до пагинации"
     )
-    assert "uid" in body
+    assert re.search(r'"""\s*,\s*owner_id\s*,', query), "uid должен быть первым параметром SQL"
 
 
 def test_ecosystem_overlaps_checks_ownership():

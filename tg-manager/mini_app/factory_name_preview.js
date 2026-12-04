@@ -2,23 +2,24 @@ let revision = 0;
 
 export async function renderFactoryNamePreview(prefix, endpoint, api, esc, errRu) {
   const ticket = ++revision, isBot = prefix === 'bf';
-  const title = (document.getElementById(isBot?'bfName':'cfTitle')?.value || '').trim();
-  const unameTpl = (document.getElementById(isBot?'bfUsername':'cfUname')?.value || '').trim();
+  const field = id => (document.getElementById(id)?.value || '').trim();
+  const snapshot = () => {
+    const title = field(isBot?'bfName':'cfTitle'), username_template = field(isBot?'bfUsername':'cfUname');
+    const exact = !isBot && !!document.getElementById('cfExactUname')?.checked;
+    const total = document.querySelectorAll((isBot?'#bfAccts':'#cfAccts')+' .ca-acc-cb:checked').length
+      * Math.max(1, parseInt(field(isBot?'bfCount':'cfCount')) || 1);
+    const ordered = !exact && !!username_template && field(isBot?'bfNameMode':'cfNameMode') === 'keywords';
+    return {title, username_template, count:8, for_bot:isBot, username_exact:exact, exact_count:total,
+      username_ordered:ordered, ordered_count:total, bot_username_suffix:isBot?field('bfSuffix')||'bot':undefined};
+  };
+  const sent = snapshot(), payload = JSON.stringify(sent);
   const box = document.getElementById(isBot?'bfPreview':'cfPreview');
   if (!box) return;
-  if (!title && !unameTpl) { box.innerHTML = '<div style="font-size:12px;color:var(--hint)">Введите название и/или шаблон @username для предпросмотра.</div>'; return; }
-  const mode = () => !isBot && !!document.getElementById('cfExactUname')?.checked;
-  const count = () => document.querySelectorAll('#cfAccts .ca-acc-cb:checked').length *
-    Math.max(1, parseInt(document.getElementById('cfCount')?.value) || 1);
-  const exact = mode(), exactCount = count();
-  const fresh = () => ticket === revision
-    && unameTpl === (document.getElementById(isBot?'bfUsername':'cfUname')?.value || '').trim()
-    && exact === mode() && (!exact || exactCount === count());
+  if (!sent.title && !sent.username_template) { box.textContent = 'Введите название или шаблон @ для предпросмотра.'; return; }
+  const fresh = () => ticket === revision && payload === JSON.stringify(snapshot());
   box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const r = await api(endpoint, {method:'POST', body:JSON.stringify({
-      title, username_template: unameTpl, count: 8, for_bot: isBot, username_exact: exact, exact_count: exactCount,
-    })});
+    const r = await api(endpoint, {method:'POST', body:payload});
     if (!fresh()) {
       if (ticket === revision) box.textContent = 'Шаблон или количество изменились. Откройте предпросмотр ещё раз.';
       return;
