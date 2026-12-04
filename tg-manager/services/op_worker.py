@@ -10586,6 +10586,7 @@ async def _exec_global_presence_channel(
 ) -> dict:
     """Создать каналы или группы для всех ожидающих целей плана global_presence."""
     from services import account_manager
+    from services.geo_username_fallback import is_occupied, saved_alternatives
 
     plan_id = params.get("plan_id")
     if not plan_id:
@@ -10621,6 +10622,7 @@ async def _exec_global_presence_channel(
             _gp_sel = {}
     _gp_sel = _gp_sel if isinstance(_gp_sel, dict) else {}
     _exact_username = _gp_sel.get("username_exact") is True
+    _ordered_username = _gp_sel.get("username_ordered") is True and not _exact_username
     _gp_first_post = (_gp_sel.get("first_post") or "").strip()
     _gp_pin_first = bool(_gp_sel.get("pin_first_post"))
     try:
@@ -10953,8 +10955,24 @@ async def _exec_global_presence_channel(
                 )
                 if not err:
                     applied_username = planned_username
-                if err and _exact_username:
-                    username_error = "Telegram не подтвердил заданный @; другой адрес не назначен"
+                if err and _ordered_username and is_occupied(err):
+                    for alternative in saved_alternatives(_gp_sel, planned_username):
+                        if await _is_cancelled(pool, op_id):
+                            break
+                        await asyncio.sleep(random.uniform(5, 12))
+                        if await _is_cancelled(pool, op_id):
+                            break
+                        err = await account_manager.set_channel_username(
+                            acc["session_str"], channel_id, alternative, _acc=acc
+                        )
+                        if not err:
+                            applied_username = alternative
+                            break
+                        if not is_occupied(err):
+                            break
+                if err and (_exact_username or _ordered_username):
+                    username_error = ("Telegram не подтвердил заданный @; другой адрес не назначен"
+                                      if _exact_username else "Не удалось подтвердить @ из плана")
                     if "flood" in err.lower():
                         import re as _rf
 
@@ -11110,12 +11128,13 @@ async def _exec_global_presence_channel(
                 async with _conn.transaction():
                     await _conn.execute(
                         "UPDATE global_presence_targets "
-                        "SET status='done', result_asset_id=$1, final_username=$2, avatar_applied=$3 "
+                        "SET status='done', result_asset_id=$1, final_username=$2, avatar_applied=$3, error_message=$5 "
                         "WHERE id=$4",
                         channel_id,
                         applied_username,
                         avatar_ok,
                         target["id"],
+                        username_error if _exact_username or _ordered_username else None,
                     )
                     await _conn.execute(
                         """INSERT INTO managed_channels(owner_id, acc_id, channel_id, title, username, access_hash, type)
@@ -11814,6 +11833,7 @@ async def _exec_global_presence_bot(
 ) -> dict:
     """Создать ботов через BotFather для каждой цели плана global_presence."""
     from services import account_manager
+    from services.geo_username_fallback import saved_alternatives
 
     plan_id = params.get("plan_id")
     if not plan_id:
@@ -11827,6 +11847,16 @@ async def _exec_global_presence_bot(
     )
     if not plan:
         return {"status": "failed", "reason": f"plan {plan_id} not found"}
+
+    selection = plan.get("geo_selection")
+    if isinstance(selection, str):
+        try:
+            selection = json.loads(selection)
+        except (TypeError, ValueError):
+            selection = {}
+    selection = selection if isinstance(selection, dict) else {}
+    ordered = selection.get("username_ordered") is True
+    suffix = "bot" if selection.get("bot_username_suffix") == "bot" else "_bot"
 
     account_selection = plan["account_selection"] or {}
     if isinstance(account_selection, str):
@@ -11942,7 +11972,7 @@ async def _exec_global_presence_bot(
             bot_username = (target["planned_username"] or "").lstrip("@")
             # Ensure bot username ends with _bot
             if bot_username and not bot_username.lower().endswith("bot"):
-                bot_username = bot_username + "_bot"
+                bot_username = bot_username.rstrip("_") + suffix
 
             if not await _claim_gp_target(pool, target["id"]):
                 log.info(
@@ -11952,12 +11982,17 @@ async def _exec_global_presence_bot(
             await session_simulator.typing_delay(bot_name)
 
             t0_gp_bot = time.monotonic()
+            naming = ({"username_alternatives": saved_alternatives(selection, bot_username, suffix=suffix)}
+                      if ordered and bot_username else {})
             result = await account_manager.create_bot_via_botfather(
-                acc["session_str"], bot_name, bot_username or f"geo_{i + 1}_bot", _acc=acc
+                acc["session_str"], bot_name, bot_username or f"geo_{i + 1}{suffix}", _acc=acc, **naming
             )
+            if ordered and result.get("error") and result.get("flood_wait"):
+                await _note_flood_penalty(
+                    pool, int(acc["id"]), result["flood_wait"], "create_bot", op_id)
 
             # BotFather flood_wait — ждём указанное время и пробуем другим аккаунтом
-            if result.get("error") and result.get("flood_wait"):
+            if not ordered and result.get("error") and result.get("flood_wait"):
                 wait_s = int(result["flood_wait"]) + random.randint(30, 60)
                 # Лимит BotFather считается НА АККАУНТ, поэтому пауза остаётся
                 # на том аккаунте, который её получил, даже когда ретрай идёт
@@ -11994,7 +12029,7 @@ async def _exec_global_presence_bot(
                 result = await account_manager.create_bot_via_botfather(
                     acc["session_str"],
                     bot_name,
-                    bot_username or f"geo_{i + 1}_bot",
+                    bot_username or f"geo_{i + 1}{suffix}",
                     _acc=acc,
                 )
 
@@ -12068,7 +12103,8 @@ async def _exec_global_presence_bot(
 
             await _safe_execute(
                     pool,
-                "UPDATE global_presence_targets SET status='done' WHERE id=$1", target["id"]
+                "UPDATE global_presence_targets SET status='done', final_username=$2 WHERE id=$1",
+                target["id"], actual_username or None,
             )
             _infra_mem.record_account_op(
                 acc["id"],

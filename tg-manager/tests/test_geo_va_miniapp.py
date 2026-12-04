@@ -140,3 +140,40 @@ def test_detail_reports_actual_va_coverage():
     assert response.status == 200
     assert _data(response)["virtual_admin_coverage"] == {
         "eligible": 2, "installed": 1, "enabled": 1}
+
+
+def test_keyword_order_preview_is_the_same_plan_the_worker_reads():
+    handler = _route(_Pool(), "POST", "/api/miniapp/global_presence")
+    payload = {**_payload(1), "name_pattern": "News {{CITY_NAME}}",
+               "username_pattern": "news{{CITY_SLUG}}", "per_city": 2, "seo_permute": True}
+    door = AsyncMock(return_value=(93, False))
+    with patch("database.db.find_or_create_global_presence_plan", new=door):
+        response = asyncio.run(handler(_Request(payload)))
+    assert response.status == 200
+    assert _data(response)["preview"] == [
+        {"name": "News Town0", "username": "newstown0"},
+        {"name": "Town0 News", "username": "town0news"},
+    ]
+    kw = door.await_args.kwargs
+    assert kw["owner_id"] == OWNER
+    assert kw["geo_selection"]["username_ordered"] is True
+    assert [t["planned_username"] for t in kw["targets"]] == ["newstown0", "town0news"]
+
+
+@pytest.mark.parametrize(("suffix", "primary", "choices"), [
+    ("bot", "help_town0bot", ["town0_helpbot", "help_town01bot"]),
+    ("_bot", "help_town0_bot", ["town0_help_bot", "help_town01_bot"]),
+])
+def test_geo_bot_shortlist_keeps_selected_suffix(suffix, primary, choices):
+    handler = _route(_Pool(), "POST", "/api/miniapp/global_presence")
+    payload = {**_payload(1), "asset_type": "bot", "virtual_admin": None,
+               "name_pattern": "Help {{CITY_NAME}}", "bot_username_suffix": suffix,
+               "username_pattern": "help_{{CITY_SLUG}}_bot", "seo_permute": True}
+    door = AsyncMock(return_value=(93, False))
+    with patch("database.db.find_or_create_global_presence_plan", new=door):
+        response = asyncio.run(handler(_Request(payload)))
+    assert response.status == 200
+    assert _data(response)["preview"][0]["username"] == primary
+    config = door.await_args.kwargs["geo_selection"]
+    assert config["bot_username_suffix"] == suffix
+    assert config["username_alternatives"][primary][:2] == choices

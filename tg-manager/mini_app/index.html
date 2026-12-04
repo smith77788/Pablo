@@ -3569,7 +3569,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <div style="font-size:12px;color:var(--hint);margin-bottom:12px">Создайте новые каналы/группы/боты по городам с локализованными названиями.</div>
       
       <label style="font-size:13px;color:var(--hint);display:block;margin-bottom:4px">Тип актива *</label>
-      <select id="gpAssetType" class="inp">
+      <select id="gpAssetType" class="inp" onchange="document.getElementById('gpBotSuffixChoice').hidden=this.value!=='bot'">
         <option value="channel">📡 Канал</option>
         <option value="group">👥 Группа</option>
         <option value="bot">🤖 Бот (BotFather)</option>
@@ -3593,7 +3593,10 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Шаблон username</label>
       <input type="text" id="gpUsernamePattern" placeholder="novosti_{{CITY_SLUG}}" class="inp">
       <label class="field-note"><input type="checkbox" id="gpExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
-      <div style="font-size:11px;color:var(--hint);margin-top:4px">Плейсхолдеры: {{CITY_SLUG}}, {{COUNTRY_SLUG}}, {{INDEX}}. Суффикс bot добавится для ботов</div>
+      <div style="font-size:11px;color:var(--hint);margin-top:4px">Плейсхолдеры: {{CITY_SLUG}}, {{COUNTRY_SLUG}}, {{INDEX}}</div>
+      <label id="gpBotSuffixChoice" hidden>Окончание @ бота
+        <select id="gpBotSuffix" class="inp"><option value="bot">Слитно: …bot</option><option value="_bot">С подчёркиванием: …_bot</option></select>
+      </label>
 
       <div style="display:flex;gap:10px;margin-top:12px;align-items:flex-end">
         <div style="flex:0 0 130px">
@@ -3605,7 +3608,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
           <span style="font-size:13px">🔎 SEO: перестановка ключей</span>
         </label>
       </div>
-      <div style="font-size:11px;color:var(--hint);margin-top:4px">Несколько ресурсов на каждый город с разным порядком ключевых слов — больше мест в поиске. «Новости Москва» → «Москва Новости», «Новости Москваj»… Перестановка крутит и локализованное имя, и @username.</div>
+      <div style="font-size:11px;color:var(--hint);margin-top:4px">Для разных порядков выберите от 2 ресурсов на город и заполните шаблон @. Пример: «Новости Москва» / @novostimoskva → «Москва Новости» / @moskvanovosti.</div>
 
       <!-- Стиль аватаров. Дверь присутствия принимала avatar_style, а экран
            его никогда не отправлял: мини-апп создавал объекты стилем по
@@ -34142,7 +34145,8 @@ async function openGpCreateModal(presetAssetType) {
   // Мост из Фабрики ботов: открыть сразу на нужном типе актива (напр. 'bot').
   // gpAssetType в сброс полей ниже НЕ входит, поэтому предустановка держится.
   { const _at=document.getElementById('gpAssetType');
-    if (_at && presetAssetType) _at.value = presetAssetType; }
+    if (_at && presetAssetType) _at.value = presetAssetType;
+    _at?.dispatchEvent(new Event('change')); }
   ['gpRefName','gpRefUsername','gpRefCity','gpNamePattern','gpUsernamePattern','gpCustomCities'].forEach(id=>{const e=document.getElementById(id); if(e) e.value='';});
   { const _pc=document.getElementById('gpPerCity'); if(_pc) _pc.value='1';
     const _sp=document.getElementById('gpSeoPermute'); if(_sp) _sp.checked=false;
@@ -34252,7 +34256,9 @@ async function submitGpCreate() {
   const payload = {
     asset_type: assetType,
     name_pattern: namePattern,
-    username_pattern: usernamePattern, username_exact: !!document.getElementById('gpExactUname')?.checked,
+    username_pattern: usernamePattern,
+    ...(assetType==='bot'?{bot_username_suffix:document.getElementById('gpBotSuffix').value}:{}),
+    username_exact: !!document.getElementById('gpExactUname')?.checked,
     description: description,
     short_description: shortDesc,
     account_ids: accountIds,
@@ -34281,7 +34287,7 @@ async function submitGpCreate() {
     const prev = (r.preview||[]).slice(0,3).map(p=>p.name).filter(Boolean).join(', ');
     toast(`✅ План #${r.plan_id}: ${r.targets} целей${prev?' ('+prev+'…)':''}`);
     closeModal('mo-gp-create');
-    if (payload.username_exact && r.plan_id) await openGpDetail(r.plan_id, namePattern);
+    if ((payload.username_exact || (seoPermute && usernamePattern)) && r.plan_id) await openGpDetail(r.plan_id, namePattern);
     else openGlobalPresence();
   } catch(e) { errEl.textContent = errRu(e,'Ошибка'); }
 }
@@ -34352,7 +34358,7 @@ async function openGpDetail(planId, planName, more = false) {
             <div class="row-body">
               <div class="row-name">${t.country?esc(t.country):'—'} ${t.city?'· '+esc(t.city):''}</div>
               <div class="row-val">${esc(t.planned_name||'—')} · <span class="badge ${stCls[t.status]||'b-gy'}">${stb(t.status)[1]}</span></div>
-              ${t.final_username?`<div class="row-val"><a href="https://t.me/${esc(t.final_username)}" target="_blank">@${esc(t.final_username)}</a>${t.avatar_applied?'':' · <span style="color:var(--or)">без аватара</span>'}</div>`:(t.status==='done'?`<div class="row-val" style="opacity:.7">без username (приватный)</div>`:'')}
+              ${t.final_username?`<div class="row-val"><a href="https://t.me/${esc(t.final_username)}" target="_blank">@${esc(t.final_username)}</a>${t.avatar_applied?'':' · <span style="color:var(--or)">без аватара</span>'}</div>`:(t.status==='done'?`<div class="row-val" style="opacity:.7">без @адреса</div>`:(t.username?`<div class="row-val">План: @${esc(t.username)}</div>`:''))}
               ${t.error_message?`<div class="row-val" style="color:var(--red)">${esc(t.error_message)}</div>`:''}
             </div>
           </div>

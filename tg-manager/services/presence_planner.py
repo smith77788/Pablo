@@ -20,6 +20,7 @@ import hashlib
 import random
 import re
 
+from services.geo_username_fallback import Order, allocate_alternatives
 from services.username_engine import (
     is_valid_username,
     normalize_username,
@@ -201,6 +202,73 @@ def render_pattern(pattern: str, geo: dict, rng: random.Random | None = None) ->
     return expand_random_tokens(pattern, rng or random.Random())
 
 
+def _pick_geo_pattern(pattern: str, *, city_slug: str, index: int, kind: str) -> str:
+    pool = split_pool(pattern)
+    return pool[_seed_int(city_slug, index, kind + "pick") % len(pool)] if pool else ""
+
+
+# Placeholders are indivisible, even when touching a literal or expanding to
+# multiple words (e.g. "new_york"). Separators belong to the template positions.
+_KEY_PART = re.compile(r"\{\{[A-Z_]+\}\}|\{(?:rand\d*|\d+)\}|[^\s_+\-{}\x00]+")
+
+
+def _keyword_variants(
+    template: str, geo: dict, count: int, rng: random.Random,
+    *, order_parts: list[Order] | None = None,
+) -> list[str]:
+    parts = list(_KEY_PART.finditer(template))
+    if not parts:
+        return [render_pattern(template, geo, rng)]
+    # Render each piece without breaking a substituted city into new keywords.
+    # One renderer call preserves the random-token stream and geo lookups.
+    values = render_pattern("\x00".join(p.group() for p in parts), geo, rng).split("\x00")
+    if len(values) != len(parts):
+        return [render_pattern(template, geo, rng)]
+    separators = [template[a.end():b.start()] for a, b in zip(parts, parts[1:])] + [""]
+    # Never materialize n! permutations. Additional requested rows reuse
+    # the available orders; ordinary in-plan numbering handles duplicates.
+    # Deduplicate equal rendered values before traversal, without factorial work.
+    keys = list(dict.fromkeys(values))
+    ranks = {value: rank for rank, value in enumerate(keys)}
+    order = sorted((ranks[v] for v in values))
+    initial = [ranks[v] for v in values]
+    from services.ru_morph import fix_prepositions
+
+    # Start with the template's actual order, then lazily visit distinct orders.
+    prefix, suffix = template[:parts[0].start()], template[parts[-1].end():]
+
+    def render_order(indices: list[int]) -> str:
+        body = "".join(keys[k] + sep for k, sep in zip(indices, separators))
+        rendered = fix_prepositions(prefix + body + suffix)
+        if order_parts is not None and rendered == prefix + body + suffix:
+            ends: list[int] = []
+            offset = len(prefix)
+            for k, sep in zip(indices, separators):
+                offset += len(keys[k])
+                ends.append(offset)
+                offset += len(sep)
+            order_parts.append((rendered, tuple(ends[:-1])))
+        return rendered
+
+    variants = [render_order(initial)]
+    while len(variants) < count:
+        if order != initial:
+            variants.append(render_order(order))
+            if len(variants) == count:
+                break
+        pivot = len(order) - 2
+        while pivot >= 0 and order[pivot] >= order[pivot + 1]:
+            pivot -= 1
+        if pivot < 0:
+            break
+        swap = len(order) - 1
+        while order[swap] <= order[pivot]:
+            swap -= 1
+        order[pivot], order[swap] = order[swap], order[pivot]
+        order[pivot + 1:] = reversed(order[pivot + 1:])
+    return variants
+
+
 def plan_target(
     geo: dict,
     index: int,
@@ -222,19 +290,13 @@ def plan_target(
         or "x"
     )
 
-    name_pool = split_pool(name_pattern)
-    name: str | None = None
-    if name_pool:
-        tpl = name_pool[_seed_int(city_slug, index, "namepick") % len(name_pool)]
-        name = render_pattern(tpl, geo_i, _seeded_rng(city_slug, index, "name")) or None
+    name_tpl = _pick_geo_pattern(name_pattern, city_slug=city_slug, index=index, kind="name")
+    name = (render_pattern(name_tpl, geo_i, _seeded_rng(city_slug, index, "name")) or None
+            if name_tpl else None)
 
-    username: str | None = None
-    if username_pattern:
-        u_pool = split_pool(username_pattern)
-        if u_pool:
-            tpl = u_pool[_seed_int(city_slug, index, "userpick") % len(u_pool)]
-            raw = render_pattern(tpl, geo_i, _seeded_rng(city_slug, index, "user"))
-            username = slugify(raw)[:32] or None
+    user_tpl = _pick_geo_pattern(username_pattern or "", city_slug=city_slug, index=index, kind="user")
+    username = (slugify(render_pattern(user_tpl, geo_i, _seeded_rng(city_slug, index, "user"))) or None
+                if user_tpl else None)
 
     return name, username
 
@@ -279,7 +341,8 @@ def assign_accounts_by_geo(
     return out
 
 
-def fit_username(raw: str | None, *, bot: bool, taken: set[str]) -> str | None:
+def fit_username(raw: str | None, *, bot: bool, taken: set[str],
+                 compact_bot_suffix: bool = False) -> str | None:
     """Привести планируемый username к правилам Telegram и сделать его
     уникальным в плане. `taken` пополняется.
 
@@ -305,7 +368,7 @@ def fit_username(raw: str | None, *, bot: bool, taken: set[str]) -> str | None:
         base = base or "geo"
 
     def _make(suffix: str = "") -> str:
-        tail = suffix + ("_bot" if bot else "")
+        tail = suffix + (("bot" if compact_bot_suffix else "_bot") if bot else "")
         return base[:32 - len(tail)].rstrip("_") + tail
 
     cand = _make()
@@ -337,6 +400,8 @@ def build_targets(
     short_description: str = "",
     avatar_style: str | None = None,
     username_exact: bool = False,
+    username_alternatives: dict[str, list[str]] | None = None,
+    compact_bot_suffix: bool | None = None,
 ) -> list[dict]:
     """Build list of target dicts for insertion into global_presence_targets.
 
@@ -347,11 +412,9 @@ def build_targets(
     assign_accounts_by_geo); иначе — прежний глобальный round-robin.
 
     per_city — сколько ресурсов на КАЖДЫЙ город (раньше всегда 1).
-    seo_permute — вместо повтора по индексу крутить ключи имени/username в
-    разные варианты на город (та же SEO-перестановка, что у Фабрики, но поверх
-    локализованного гео-имени): «Новости Москва» → «Москва Новости»,
-    «Новости Москваj»… — так сеть занимает много мест в поиске по каждому
-    городу. Детерминировано (сид от city_slug), предпросмотр == запуск.
+    seo_permute — менять порядок ключей в названии и шаблоне адреса,
+    сохраняя подстановки географии целиком, а разделители на своих местах.
+    Детерминировано, число ресурсов не меняется.
     """
     try:
         per_city = int(per_city or 1)
@@ -359,6 +422,8 @@ def build_targets(
         per_city = 1
     per_city = max(1, min(per_city, MAX_PER_CITY))
     bot = (asset_type == "bot")
+    compact = seo_permute if compact_bot_suffix is None else compact_bot_suffix
+    bot_suffix = ("bot" if compact else "_bot") if bot else ""
     exact = None
     if username_exact:
         from services.strict_username_format import exact_username_plan
@@ -387,6 +452,7 @@ def build_targets(
 
     targets: list[dict] = []
     _taken: set[str] = set()
+    shortlist_rows: list[tuple[str, str, list[Order]]] = []
     t_index = 0
 
     for i, geo in enumerate(geo_list):
@@ -397,28 +463,31 @@ def build_targets(
             or slugify(geo.get("scope", ""))
             or "x"
         )
-        # SEO-перестановка: один раз рендерим базовое имя/username для города,
-        # затем получаем per_city РАЗНЫХ вариантов перестановкой ключей.
-        name_variants: list[str | None] = []
-        uname_variants: list[str | None] = []
+        name_variants: list[str] = []
+        uname_variants: list[str] = []
+        orders: list[Order] | None = [] if username_alternatives is not None and exact is None else None
         if seo_permute:
-            base_name, base_username = plan_target(
-                geo, i + 1, name_pattern, username_pattern)
-            from services import name_variator as _nv
-            if base_name:
-                name_variants = list(_nv.generate_titles(
-                    base_name, per_city, seed=_seed_int(city_slug, "seoname")))
-            if base_username:
-                # require_suffix не задаём: суффикс «_bot» резервирует/дописывает
-                # fit_username ниже (единая дверь валидности и уникальности).
-                uname_variants = list(_nv.generate_usernames(
-                    base_username, per_city, seed=_seed_int(city_slug, "seouser"),
-                    taken=_taken))
+            name_tpl = _pick_geo_pattern(name_pattern, city_slug=city_slug, index=i + 1, kind="name")
+            user_tpl = _pick_geo_pattern(username_pattern or "", city_slug=city_slug, index=i + 1, kind="user")
+            geo_i = {**geo, "index": i + 1}
+            if user_tpl:
+                # A trailing bot suffix is a Telegram constraint, not a keyword.
+                address_tpl = user_tpl.lstrip("@")
+                if bot:
+                    address_tpl = re.sub(r"_?bot$", "", address_tpl, flags=re.IGNORECASE)
+                uname_variants = _keyword_variants(
+                    address_tpl, geo_i, max(8, per_city) if orders is not None else per_city,
+                    _seeded_rng(city_slug, i + 1, "user"), order_parts=orders)
+            if name_tpl:
+                name_variants = _keyword_variants(
+                    name_tpl, geo_i, per_city, _seeded_rng(city_slug, i + 1, "name"))
 
         for j in range(per_city):
             if seo_permute:
-                planned_name = name_variants[j] if j < len(name_variants) else None
-                raw_username = uname_variants[j] if j < len(uname_variants) else None
+                planned_name = (name_variants[j % len(name_variants)] or None) if name_variants else None
+                if planned_name and j >= len(name_variants):
+                    planned_name = f"{planned_name} №{j + 1}"
+                raw_username = slugify(uname_variants[j % len(uname_variants)]) if uname_variants else None
             else:
                 # Без перестановки — повтор по сквозному индексу: {{INDEX}} и
                 # пулы шаблонов дают разные имена, при одиночном шаблоне без
@@ -427,7 +496,10 @@ def build_targets(
                     geo, t_index + 1, name_pattern, username_pattern)
             # Валидный и уникальный в плане, с учётом «_bot» для ботов — см.
             # fit_username (общая дверь для обоих путей).
-            planned_username = exact[t_index] if exact is not None else fit_username(raw_username, bot=bot, taken=_taken)
+            planned_username = exact[t_index] if exact is not None else fit_username(
+                raw_username, bot=bot, taken=_taken, compact_bot_suffix=compact)
+            if orders and raw_username and planned_username:
+                shortlist_rows.append((planned_username, raw_username, orders))
             selected_account_id = _acc_for_target[t_index]
 
             # Описание цели: рендерим шаблон с сидом от (city, индекс) → разные
@@ -467,6 +539,19 @@ def build_targets(
                     "selected_account_id": selected_account_id,
                 }
             )
+
+    if username_alternatives is not None:
+        primary_names = set(_taken)
+        for planned, raw, orders in shortlist_rows:
+            # Leave other primary names and their short variant families to their rows.
+            available = [order for order in orders
+                         if (base := slugify(order[0]) + bot_suffix) == planned
+                         or base not in primary_names]
+            own = next((order for order in available if slugify(order[0]) == raw), None)
+            preferred = ([own] if own else []) + [order for order in available[:8] if order != own]
+            candidates = allocate_alternatives(planned, preferred, _taken, suffix=bot_suffix)
+            if candidates:
+                username_alternatives[planned] = candidates
 
     return targets
 

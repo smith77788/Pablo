@@ -163,3 +163,79 @@ def test_description_deterministic():
     a = build_targets(GEO, "channel", "Н {{CITY_NAME}}", "n_{{CITY_SLUG}}", [1], **kw)
     b = build_targets(GEO, "channel", "Н {{CITY_NAME}}", "n_{{CITY_SLUG}}", [1], **kw)
     assert [x["planned_about"] for x in a] == [x["planned_about"] for x in b]
+
+
+def test_keyword_order_respects_compact_username_format():
+    targets = build_targets(GEO[:1], "channel", "Новости {{CITY_NAME}}",
+                            "novosti{{CITY_SLUG}}", [1], per_city=2, seo_permute=True)
+    assert [(t["planned_name"], t["planned_username"]) for t in targets] == [
+        ("Новости Москва", "novostimoskva"),
+        ("Москва Новости", "moskvanovosti"),
+    ]
+
+
+def test_keyword_order_keeps_multiword_geo_together():
+    geo = [{"city": "New York", "city_slug": "new_york"}]
+    targets = build_targets(geo, "group", "News {{CITY_NAME}}",
+                            "news_{{CITY_SLUG}}", [1], per_city=3, seo_permute=True)
+    assert [(t["planned_name"], t["planned_username"]) for t in targets] == [
+        ("News New York", "news_new_york"),
+        ("New York News", "new_york_news"),
+        ("News New York №3", "news_new_york_2"),
+    ]
+
+
+def test_keyword_order_preserves_explicit_bot_suffix_once():
+    targets = build_targets(GEO[:1], "bot", "Помощник {{CITY_NAME}}",
+                            "helper{{CITY_SLUG}}_bot", [1], per_city=2, seo_permute=True)
+    assert [t["planned_username"] for t in targets] == [
+        "helpermoskvabot", "moskvahelperbot",
+    ]
+
+
+def test_keyword_order_reorders_before_applying_username_length_limit():
+    targets = build_targets(GEO[:1], "channel", "Дайджест {{CITY_NAME}}",
+                            "averylongdailynewsbulletin_{{CITY_SLUG}}", [1],
+                            per_city=2, seo_permute=True)
+    assert targets[1]["planned_username"].startswith("moskva_")
+    assert len(targets[1]["planned_username"]) <= 32
+
+
+def test_single_target_or_missing_username_does_not_invent_an_address():
+    single = build_targets(GEO[:1], "channel", "Новости {{CITY_NAME}}",
+                           "novosti{{CITY_SLUG}}", [1], seo_permute=True)
+    assert single[0]["planned_username"] == "novostimoskva"
+    no_template = build_targets(GEO[:1], "channel", "Новости {{CITY_NAME}}",
+                                None, [1], per_city=2, seo_permute=True)
+    assert [t["planned_username"] for t in no_template] == [None, None]
+
+
+def test_ordered_fallbacks_prefer_clean_swap_then_short_changes():
+    fallback = {}
+    build_targets(GEO[:1], "channel", "Доставка {{CITY_NAME}}",
+                  "dostavka_{{CITY_SLUG}}", [1], seo_permute=True, username_alternatives=fallback)
+    options = fallback["dostavka_moskva"]
+    assert options[:3] == ["moskva_dostavka", "dostavka_moskva1", "moskva_dostavka1"]
+    assert len(options) <= 8
+    assert options == list(dict.fromkeys(options))
+
+
+def test_ordered_fallbacks_leave_neighbor_primary_untouched():
+    fallback = {}
+    rows = build_targets(GEO[:1], "group", "Доставка {{CITY_NAME}}", "dostavka{{CITY_SLUG}}",
+                         [1], per_city=2, seo_permute=True, username_alternatives=fallback)
+    primaries = [r["planned_username"] for r in rows]
+    assert primaries == ["dostavkamoskva", "moskvadostavka"]
+    assert fallback[primaries[0]][0] == "dostavkamoskva1"
+    assert fallback[primaries[1]][0] == "moskvadostavka1"
+    all_candidates = primaries + [u for options in fallback.values() for u in options]
+    assert len(set(all_candidates)) == len(all_candidates)
+
+
+def test_ordered_bot_fallbacks_keep_suffix_fixed():
+    fallback = {}
+    build_targets(GEO[:1], "bot", "Доставка {{CITY_NAME}}", "dostavka_{{CITY_SLUG}}_bot",
+                  [1], seo_permute=True, username_alternatives=fallback)
+    options = fallback["dostavka_moskvabot"]
+    assert options[:3] == ["moskva_dostavkabot", "dostavka_moskva1bot", "moskva_dostavka1bot"]
+    assert all(u.endswith("bot") and not u.endswith("_bot") for u in options)

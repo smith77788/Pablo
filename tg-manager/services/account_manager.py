@@ -10605,6 +10605,7 @@ async def create_bot_via_botfather(
     bot_display_name: str,
     bot_username: str,
     _acc: dict | None = None,
+    *, username_alternatives: list[str] | None = None,
 ) -> dict:
     """Create a new Telegram bot via @BotFather automated dialog.
 
@@ -10699,8 +10700,9 @@ async def create_bot_via_botfather(
                 "error": f"Username @{uname} слишком короткий или длинный (5-32 символа)"
             }
 
+        send_step = _bf_send if username_alternatives is not None else _bf_send_with_retry
         # Step 1: /newbot — may land in an incomplete previous flow
-        resp = await _bf_send_with_retry("/newbot")
+        resp = await send_step("/newbot")
         resp_low = resp.lower()
 
         wait = _parse_flood_wait(resp)
@@ -10715,7 +10717,7 @@ async def create_bot_via_botfather(
             k in resp_low for k in _BF_STEP_NAME
         ):
             await _bf_cancel()
-            resp = await _bf_send_with_retry("/newbot")
+            resp = await send_step("/newbot")
             resp_low = resp.lower()
             wait = _parse_flood_wait(resp)
             if wait is not None:
@@ -10739,7 +10741,7 @@ async def create_bot_via_botfather(
             return {"error": f"Неожиданный ответ BotFather на /newbot: {resp[:200]}"}
 
         # Step 2: send display name
-        resp = await _bf_send_with_retry(bot_display_name)
+        resp = await send_step(bot_display_name)
         resp_low = resp.lower()
         if not resp or not any(k in resp_low for k in _BF_STEP_USERNAME):
             wait = _parse_flood_wait(resp)
@@ -10751,6 +10753,28 @@ async def create_bot_via_botfather(
                 }
             await _bf_cancel()
             return {"error": f"Неожиданный ответ после имени бота: {resp[:200]}"}
+
+        if username_alternatives is not None:
+            from services.geo_username_fallback import MAX_ALTERNATIVES, is_occupied
+            from services.username_engine import is_valid_username
+
+            alternatives = list(dict.fromkeys(
+                name for name in username_alternatives[:MAX_ALTERNATIVES] if isinstance(name, str)
+                and name != uname and name.endswith("bot")
+                and is_valid_username(name)
+            ))
+            for attempt_uname in [uname, *alternatives]:
+                resp = await _bf_send(attempt_uname)
+                wait = _parse_flood_wait(resp)
+                if wait is not None:
+                    return {"error": f"BotFather просит подождать: {wait}с", "flood_wait": wait}
+                match = re.search(r"\b(\d{8,12}:[A-Za-z0-9_-]{35,})\b", resp)
+                if match:
+                    return {"token": match.group(1), "username": attempt_uname, "display_name": bot_display_name}
+                if not is_occupied(resp):
+                    return {"error": "BotFather не подтвердил создание; запасной @ не отправлен"}
+            await _bf_cancel()
+            return {"error": "Все запланированные @ заняты; бот не создан"}
 
         # Step 3: send username — retry with variants if taken
         from services.username_engine import generate_username_variants, unique_bot_username

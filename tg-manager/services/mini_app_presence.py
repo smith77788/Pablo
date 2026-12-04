@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 from aiohttp import web
 
@@ -703,9 +704,19 @@ def setup_routes(app: web.Application, pool) -> None:
                     "WHERE t.plan_id=$2 AND t.status='done'",
                     uid, plan_id,
                 )
+            public_plan = dict(plan)
+            settings = public_plan.get("geo_selection")
+            if isinstance(settings, str):
+                try:
+                    settings = json.loads(settings)
+                except (TypeError, ValueError):
+                    settings = None
+            if isinstance(settings, dict) and "username_alternatives" in settings:
+                public_plan["geo_selection"] = {
+                    key: value for key, value in settings.items() if key != "username_alternatives"}
             return _json_resp(
                 {
-                    "plan": dict(plan),
+                    "plan": public_plan,
                     "targets": [dict(t) for t in targets],
                     "targets_total": targets_total,
                     "targets_page": {"limit": t_lim, "offset": t_off,
@@ -844,6 +855,11 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Точный @ доступен для каналов и групп без перестановки и продвижения", 400)
         from services.strict_username_format import UsernameFormatError
 
+        bot_suffix = (body.get("bot_username_suffix") or "bot") if asset_type == "bot" else None
+        if bot_suffix not in (None, "bot", "_bot"):
+            return _err("Выберите окончание bot или _bot", 400)
+        use_ordered_names = seo_permute and bool(username_pattern) and asset_type in ("channel", "group", "bot")
+        username_alternatives: dict[str, list[str]] = {}
         try:
             targets = build_targets(
                 geo_list,
@@ -853,6 +869,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 per_city=per_city,
                 seo_permute=seo_permute,
                 username_exact=username_exact,
+                username_alternatives=username_alternatives if use_ordered_names else None,
+                compact_bot_suffix=(bot_suffix == "bot"),
                 description=description,
                 short_description=short_desc,
                 avatar_style=(body.get("avatar_style") or None),
@@ -861,6 +879,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(exc), 400)
         if not targets:
             return _err("Не удалось сгенерировать цели из гео", 400)
+        if use_ordered_names and any(not t["planned_username"] for t in targets):
+            return _err("Не для всех целей составлен @адрес. Проверьте шаблон.", 400)
         # Превью первых названий/username для ответа.
         preview = [
             {"name": t.get("planned_name"), "username": t.get("planned_username")}
@@ -886,6 +906,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 geo_selection={"geo_source": geo_source, "count": len(targets),
                                "per_city": per_city, "seo_permute": seo_permute,
                                **({"username_exact": True} if username_exact else {}),
+                               **({"bot_username_suffix": bot_suffix} if bot_suffix else {}),
+                               **({"username_ordered": True,
+                                   "username_alternatives": username_alternatives} if use_ordered_names else {}),
                                "description": description,
                                "short_description": short_desc,
                                "first_post": first_post,
