@@ -273,3 +273,27 @@ python deploy/scripts/check_crm_order_index.py --pg-bin /usr/lib/postgresql/16/b
 - Стенд печатает время восстановления в конкретном запуске и медиану
   проверки квитанции после него. Эти числа не сравниваются со скоростью
   конкурентов, Telegram или производственной инфраструктуры.
+
+### Contact export: preserve scope and vCard fields (2026-12-04)
+
+- Reliability: vCard 3.0 escaping and UTF-8 folding preserve structured names,
+  company names and multiline notes through export and re-import. Legacy
+  single-line cards still parse. This is not certification of every device or
+  third-party contact manager.
+- Access and contract: omitting the selection means all owned contacts;
+  explicitly supplying no IDs returns 400, not the full directory. Repeated
+  IDs produce one row, and IDs owned by somebody else are absent. Successful
+  downloads carry `Cache-Control: private, no-store`. No new route or migration.
+- Performance: one UUID array binds every selection size, with deterministic
+  ordering for equal names. In 30 paired local PostgreSQL 16 queries on 5,000
+  rows, for selections of 300–474 records, p50 was 2.42 → 2.09 ms and p95
+  2.83 → 2.48 ms. A direct ANY variant was rejected (p95 19.52 ms in its run).
+  This is query time only on synthetic data, not production or download speed.
+- Evidence: signed local HTTP tests cover all three formats, authentication,
+  no cache, empty/all/duplicate/foreign selections and the vCard return trip.
+  Run `python deploy/scripts/check_contact_export_round_trip.py --pg-bin <bin>`.
+- Standards: [RFC 2426](https://www.rfc-editor.org/rfc/rfc2426.html).
+  [Google Contacts](https://support.google.com/contacts/answer/7199294) is a
+  format/portability reference, not a direct Telegram operations competitor.
+  Next comparison: import identical multilingual contacts into both, export
+  the same subset and compare round-trip field preservation.

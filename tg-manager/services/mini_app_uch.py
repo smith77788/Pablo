@@ -2308,7 +2308,7 @@ def setup_routes(app: web.Application, pool) -> None:
         вижу».
         """
         raw = (request.query.get('ids') or '').strip()
-        if raw:
+        if 'ids' in request.query:
             ids = [x for x in (s.strip() for s in raw.split(',')) if x]
             if len(ids) > _EXPORT_SLICE_CAP:
                 return None, f"За раз выгружается не больше {_EXPORT_SLICE_CAP} контактов"
@@ -2358,7 +2358,8 @@ def setup_routes(app: web.Application, pool) -> None:
             data = await fn(pool, uid, ids)
             return web.Response(
                 body=data, content_type=content_type,
-                headers={'Content-Disposition': f'attachment; filename="{filename}"'})
+                headers={'Content-Disposition': f'attachment; filename="{filename}"',
+                         'Cache-Control': 'private, no-store'})
         except Exception:
             log.exception("uch_export fmt=%s", fmt)
             return _err(_INTERNAL_ERROR, 500)

@@ -3,23 +3,17 @@ from services.security import safe_csv_writer  # выгрузка без фор�
 import asyncio
 import io
 import json
-import logging
-from typing import Optional
-
-import asyncpg
-
-log = logging.getLogger(__name__)
 
 
 async def _rows(pool, owner_id: int, contact_ids: list | None) -> list:
-    if contact_ids:
-        placeholders = ','.join([f'${i+2}' for i in range(len(contact_ids))])
-        params = [owner_id] + contact_ids
+    if contact_ids is None:
         return await pool.fetch(
-            f'SELECT * FROM unified_contacts WHERE owner_id=$1 AND id IN ({placeholders}) ORDER BY first_name',
-            *params)
+            'SELECT * FROM unified_contacts WHERE owner_id=$1 ORDER BY first_name, id', owner_id)
+    if not contact_ids:
+        return []
     return await pool.fetch(
-        'SELECT * FROM unified_contacts WHERE owner_id=$1 ORDER BY first_name', owner_id)
+        'SELECT * FROM unified_contacts WHERE owner_id=$1 AND id IN (SELECT unnest($2::uuid[])) ORDER BY first_name, id',
+        owner_id, contact_ids)
 
 
 # Сборка выгрузки — чистый Python по всем контактам владельца (на 30 000
@@ -41,45 +35,7 @@ def _csv_text(rows) -> str:
                      'Discovered At', 'Last Synced At', 'Created At'])
 
     for r in rows:
-        d = dict(r)
-        phones = d.get('phones', [])
-        if isinstance(phones, str):
-            try:
-                phones = json.loads(phones)
-            except (json.JSONDecodeError, TypeError):
-                phones = []
-        emails = d.get('emails', [])
-        if isinstance(emails, str):
-            try:
-                emails = json.loads(emails)
-            except (json.JSONDecodeError, TypeError):
-                emails = []
-        websites = d.get('websites', [])
-        if isinstance(websites, str):
-            try:
-                websites = json.loads(websites)
-            except (json.JSONDecodeError, TypeError):
-                websites = []
-        tags = d.get('tags', [])
-        if isinstance(tags, str):
-            tags = [t.strip() for t in tags.strip('{}').split(',') if t.strip()]
-
-        writer.writerow([
-            d.get('id', ''), d.get('telegram_user_id', ''), d.get('username', ''),
-            d.get('first_name', ''), d.get('last_name', ''), d.get('display_name', ''),
-            '; '.join(phones) if phones else '',
-            '; '.join(emails) if emails else '',
-            d.get('company', ''), d.get('position', ''),
-            '; '.join(websites) if websites else '',
-            d.get('birthday', ''), d.get('notes', ''),
-            ', '.join(tags) if tags else '',
-            d.get('color_label', ''),
-            'Yes' if d.get('is_favorite') else 'No',
-            'Yes' if d.get('is_premium') else 'No',
-            d.get('importance_level', ''), d.get('user_rating', ''),
-            d.get('discovered_at', ''), d.get('last_synced_at', ''),
-            d.get('created_at', ''),
-        ])
+        writer.writerow(_contact_to_csv_row(r))
 
     return output.getvalue()
 
@@ -94,70 +50,63 @@ async def export_vcf(pool, owner_id: int, contact_ids: list = None) -> str:
     return await asyncio.to_thread(_vcf_text, rows)
 
 
+def _vcard_text(value) -> str:
+    return (str(value or '').replace('\\', '\\\\').replace('\r\n', '\n')
+            .replace('\r', '\n').replace('\n', '\\n').replace(';', '\\;').replace(',', '\\,'))
+
+
+def _vcard_line(line: str) -> str:
+    # Keep physical lines at 75 UTF-8 bytes, including the continuation space.
+    raw = line.encode('utf-8')
+    if len(raw) <= 75:
+        return line
+    pieces = []
+    start, end = 0, 75
+    while end < len(raw):
+        while raw[end] & 0xC0 == 0x80:
+            end -= 1
+        pieces.append(raw[start:end])
+        start, end = end, end + 74
+    pieces.append(raw[start:])
+    return b'\r\n '.join(pieces).decode('utf-8')
+
+
+def _text_values(value) -> list[str]:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return []
+    return [item for item in value if isinstance(item, str) and item] if isinstance(value, list) else []
+
+
 def _vcf_text(rows) -> str:
     lines = []
-    for r in rows:
-        d = dict(r)
-        lines.append('BEGIN:VCARD')
-        lines.append('VERSION:3.0')
-
-        name = d.get('last_name', '') or ''
-        first = d.get('first_name', '') or ''
-        lines.append(f'N:{name};{first};;;')
-        lines.append(f'FN:{first} {name}'.strip())
-
-        if d.get('company'):
-            lines.append(f'ORG:{d["company"]}')
-        if d.get('position'):
-            lines.append(f'TITLE:{d["position"]}')
-
-        phones = d.get('phones', [])
-        if isinstance(phones, str):
-            try:
-                phones = json.loads(phones)
-            except (json.JSONDecodeError, TypeError):
-                phones = []
-        for p in phones:
-            if p:
-                lines.append(f'TEL;TYPE=CELL:{p}')
-
-        emails = d.get('emails', [])
-        if isinstance(emails, str):
-            try:
-                emails = json.loads(emails)
-            except (json.JSONDecodeError, TypeError):
-                emails = []
-        for e in emails:
-            if e:
-                lines.append(f'EMAIL:{e}')
-
-        # Сайты и день рождения: их отдавала удалённая export_vcard (визитка
-        # одного контакта), а эта выгрузка — нет. Две визитки с разным набором
-        # полей и были причиной свести их в одну; поля перенесены сюда, иначе
-        # «одна реализация» означала бы молча потерянные данные.
-        websites = d.get('websites', [])
-        if isinstance(websites, str):
-            try:
-                websites = json.loads(websites)
-            except (json.JSONDecodeError, TypeError):
-                websites = []
-        for w in websites or []:
-            if w:
+    for d in rows:
+        name, first = d.get('last_name') or '', d.get('first_name') or ''
+        display = d.get('display_name') or f'{first} {name}'.strip()
+        lines.extend(('BEGIN:VCARD', 'VERSION:3.0',
+                      f'N:{_vcard_text(name)};{_vcard_text(first)};{_vcard_text(d.get("patronymic"))};;',
+                      f'FN:{_vcard_text(display)}'))
+        for field, prop in (('company', 'ORG'), ('position', 'TITLE'), ('notes', 'NOTE')):
+            if d.get(field):
+                lines.append(prop + ':' + _vcard_text(d[field]))
+        for phone in _text_values(d.get('phones')):
+            lines.append(f'TEL;TYPE=CELL:{_vcard_text(phone)}')
+        for email in _text_values(d.get('emails')):
+            lines.append(f'EMAIL:{_vcard_text(email)}')
+        for w in _text_values(d.get('websites')):
+            # URL is a URI, not escaped text; omit multiline invalid input.
+            if '\r' not in w and '\n' not in w:
                 lines.append(f'URL:{w}')
-
         if d.get('birthday'):
             lines.append(f'BDAY:{d["birthday"]}')
-
         if d.get('username'):
-            lines.append(f'X-TELEGRAM:@{d["username"]}')
+            lines.append(f'X-TELEGRAM:@{_vcard_text(d["username"])}')
         if d.get('telegram_user_id'):
             lines.append(f'X-TELEGRAM-ID:{d["telegram_user_id"]}')
-        if d.get('notes'):
-            lines.append(f'NOTE:{d["notes"]}')
-
         lines.append('END:VCARD')
-
-    return '\n'.join(lines)
+    return ''.join(_vcard_line(line) + '\r\n' for line in lines)
 
 
 async def export_json(pool, owner_id: int, contact_ids: list = None) -> str:
@@ -200,24 +149,9 @@ def _json_text(rows) -> str:
 
 def _contact_to_csv_row(record) -> list:
     d = dict(record)
-    phones = d.get('phones', [])
-    if isinstance(phones, str):
-        try:
-            phones = json.loads(phones)
-        except (json.JSONDecodeError, TypeError):
-            phones = []
-    emails = d.get('emails', [])
-    if isinstance(emails, str):
-        try:
-            emails = json.loads(emails)
-        except (json.JSONDecodeError, TypeError):
-            emails = []
-    websites = d.get('websites', [])
-    if isinstance(websites, str):
-        try:
-            websites = json.loads(websites)
-        except (json.JSONDecodeError, TypeError):
-            websites = []
+    phones = _text_values(d.get('phones'))
+    emails = _text_values(d.get('emails'))
+    websites = _text_values(d.get('websites'))
     tags = d.get('tags', [])
     if isinstance(tags, str):
         tags = [t.strip() for t in tags.strip('{}').split(',') if t.strip()]

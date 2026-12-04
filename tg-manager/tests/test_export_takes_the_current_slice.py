@@ -253,3 +253,12 @@ def test_an_unknown_format_is_refused(monkeypatch):
     status, body = _get(app, "/api/miniapp/uch/export/xlsx")
     assert status == 400, body
     assert calls == []
+
+
+def test_explicit_empty_selection_never_exports_the_whole_hub(monkeypatch):
+    for params in ('ids=', 'ids=%20', 'ids=,,', 'ids=&crm_stage=lead'):
+        app, calls = _export_app(monkeypatch)
+        status, body = _get(app, "/api/miniapp/uch/export/json?" + params)
+        assert status == 400, body
+        assert "нет контактов" in body
+        assert calls == []
