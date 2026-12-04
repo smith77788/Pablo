@@ -34,7 +34,8 @@ async function rfLoad(more) {
   const version=++RF.version;
   RF.loading=true;
   if (!more) {RF.rows=[]; txt('rfBody','<div class="spin-wrap"><div class="spin"></div></div>');}
-  const p=new URLSearchParams({mode:RF.mode,source:RF.source,topic:RF.topic,q:RF.q,limit:30,offset:more?RF.rows.length:0});
+  const offset=more?RF.rows.length:0;
+  const p=new URLSearchParams({mode:RF.mode,source:RF.source,topic:RF.topic,q:RF.q,limit:30,offset:offset});
   try {
     const d=await api('/api/miniapp/resource_feed?'+p.toString());
     if(version!==RF.version)return;
