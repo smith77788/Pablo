@@ -126,6 +126,7 @@ GET /api/miniapp/badges
 GET /api/miniapp/bot/{bot_id}
 GET /api/miniapp/bot/{bot_id}/audience
 GET /api/miniapp/bot/{bot_id}/auto_replies
+GET /api/miniapp/bot/{bot_id}/avatar
 GET /api/miniapp/bot/{bot_id}/commands
 GET /api/miniapp/bot/{bot_id}/deeplinks
 GET /api/miniapp/bot/{bot_id}/engagement

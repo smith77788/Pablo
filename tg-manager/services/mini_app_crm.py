@@ -37,10 +37,16 @@ def setup_routes(app: web.Application, pool) -> None:
     def _workbench_zone(raw):
         if not isinstance(raw, str) or not 1 <= len(raw) <= 80:
             raise ValueError
-        try:
-            return ZoneInfo(raw)
-        except ZoneInfoNotFoundError as exc:
-            raise ValueError from exc
+        if raw in ("UTC", "Etc/UTC", "Etc/GMT", "GMT"):
+            return timezone.utc
+        # Older ICU/WebViews and system TZDBs expose different names for Kyiv.
+        names = ("Europe/Kyiv", "Europe/Kiev") if raw in ("Europe/Kyiv", "Europe/Kiev") else (raw,)
+        for name in names:
+            try:
+                return ZoneInfo(name)
+            except ZoneInfoNotFoundError:
+                pass
+        raise ValueError
 
     def _workbench_time(raw):
         if not isinstance(raw, str) or not 1 <= len(raw) <= 64:
@@ -56,12 +62,17 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         bucket = request.query.get("bucket", "overdue")
         try:
-            zone = _workbench_zone(request.query.get("tz", "UTC"))
             offset = int(request.query.get("offset", "0"))
-            if bucket not in workbench.BUCKETS or not 0 <= offset <= 100_000:
+            if (bucket not in (*workbench.BUCKETS, workbench.ATTENTION)
+                    or not 0 <= offset <= 100_000 or (bucket == workbench.ATTENTION and offset)):
                 raise ValueError
         except ValueError:
-            return _err("Неверный фильтр или часовой пояс", 400)
+            return _err("Неверный фильтр напоминаний", 400)
+        try:
+            zone = _workbench_zone(request.query.get("tz", "UTC"))
+        except ValueError:
+            return _json_resp({"error": "Часовой пояс устройства не распознан", "code": "unknown_timezone"},
+                              status=400)
         return _json_resp(await workbench.queue(pool, uid, zone, datetime.now(timezone.utc), bucket, offset))
 
     async def crm_workbench_reminder_action(request: web.Request) -> web.Response:

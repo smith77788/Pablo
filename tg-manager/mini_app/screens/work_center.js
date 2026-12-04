@@ -18,9 +18,30 @@ function workCenterTime(raw) {
 }
 
 function openWorkCenter() {
+  const side = document.querySelector('#s-work-center .work-center-sidebar');
+  const fleet = document.getElementById('workCenterFleet');
+  if (side && fleet && fleet.parentNode !== side) {
+    side.prepend(fleet, document.getElementById('workCenterReceipts'));
+    document.getElementById('workCenterTasksTitle').textContent = 'Что требует внимания';
+    document.querySelector('#workCenterTasksTitle + p').textContent = 'Напоминания по клиентам';
+    document.querySelector('#workCenterTasksTitle').parentNode.parentNode.insertAdjacentHTML('beforeend',
+      '<button class="btn btn-s" type="button" onclick="openWorkCenterFleetIssues()">Проблемы парка</button>');
+  }
   push('s-work-center');
-  workCenterState.bucket = 'overdue';
+  workCenterState.manual = false;
+  workCenterState.counts = null;
   loadWorkCenter();
+}
+
+function openWorkCenterFleetIssues() {
+  const fleet = document.getElementById('workCenterFleet');
+  if (!fleet) return;
+  document.getElementById('workCenterFleetViews').value = '';
+  setRegistryInputs({attention:'1'});
+  fleet.open = true;
+  const summary = fleet.querySelector('summary');
+  summary?.focus();
+  summary?.scrollIntoView({block:'nearest'});
 }
 
 function loadWorkCenter() {
@@ -36,6 +57,7 @@ function loadWorkCenter() {
 function setWorkCenterBucket(bucket) {
   if (!Object.prototype.hasOwnProperty.call(WORK_CENTER_BUCKETS, bucket)) return;
   workCenterState.bucket = bucket;
+  workCenterState.manual = true;
   txt('workCenterNotice','');
   loadWorkCenterTasks(false);
 }
@@ -51,7 +73,7 @@ function renderWorkCenterBuckets() {
 async function loadWorkCenterTasks(append = false) {
   const state = workCenterState;
   if (append && (state.loading || !state.hasMore)) return;
-  const seq = ++state.queueEpoch;
+  const seq = ++state.queueEpoch, session = TK;
   const offset = append ? state.tasks.length : 0;
   const oldButton = document.getElementById('workCenterMore');
   if (oldButton) oldButton.disabled = true;
@@ -63,9 +85,11 @@ async function loadWorkCenterTasks(append = false) {
     txt('workCenterTasks','<p role="status">Загружаю напоминания…</p>');
   }
   try {
-    const query = new URLSearchParams({tz:workCenterZone(), bucket:state.bucket, offset:String(offset)});
+    const bucket = append || state.manual ? state.bucket : 'attention';
+    const query = new URLSearchParams({tz:workCenterZone(), bucket, offset:String(offset)});
     const data = await api('/api/miniapp/crm/workbench?'+query);
-    if (seq !== state.queueEpoch || !workCenterShown()) return;
+    if (seq !== state.queueEpoch || session !== TK || !workCenterShown()) return;
+    if (!append && Object.hasOwn(WORK_CENTER_BUCKETS, data.bucket)) state.bucket = data.bucket;
     state.counts = data.counts;
     const rows = Array.isArray(data.tasks) ? data.tasks : [];
     state.tasks = append ? state.tasks.concat(rows) : rows;
@@ -73,9 +97,13 @@ async function loadWorkCenterTasks(append = false) {
     renderWorkCenterBuckets();
     renderWorkCenterTasks();
   } catch (e) {
-    if (seq !== state.queueEpoch || !workCenterShown()) return;
+    if (seq !== state.queueEpoch || session !== TK || !workCenterShown()) return;
     if (append) txt('workCenterNotice', esc(errRu(e)));
-    else txt('workCenterTasks', errHtml(errRu(e),'loadWorkCenterTasks(false)'));
+    else {
+      state.counts = null;
+      renderWorkCenterBuckets();
+      txt('workCenterTasks', errHtml(errRu(e),'loadWorkCenterTasks(false)'));
+    }
   } finally {
     if (seq === state.queueEpoch) state.loading = false;
     if (oldButton?.isConnected) oldButton.disabled = false;
@@ -85,9 +113,9 @@ async function loadWorkCenterTasks(append = false) {
 function renderWorkCenterTasks() {
   const state = workCenterState;
   if (!state.tasks.length) {
-    txt('workCenterTasks', empty('✓','Нет напоминаний в этом разделе',
-      'Чтобы добавить следующее действие, откройте клиента и задайте напоминание в карточке сделки.',
-      {label:'Открыть CRM',fn:"openCrmHub('clients')"}));
+    const allEmpty = Object.values(state.counts || {}).every(count => count === 0);
+    txt('workCenterTasks', '<p>'+(allEmpty ? 'Напоминаний нет. Новые можно добавить в карточке клиента.'
+      : 'В этом разделе нет напоминаний. Выберите другой срок выше.')+'</p>');
     return;
   }
   const stages = {lead:'Лид',contact:'Контакт',proposal:'Предложение',negotiation:'Переговоры',won:'Выиграно',lost:'Проиграно'};
@@ -112,7 +140,7 @@ async function workCenterAction(index, action) {
   const task = workCenterState.tasks[index];
   if (!task || workCenterBusy.has(String(task.contact_id))) return;
   const id = String(task.contact_id);
-  const epoch = workCenterState.epoch;
+  const epoch = workCenterState.epoch, session = TK;
   workCenterBusy.add(id);
   renderWorkCenterTasks();
   txt('workCenterNotice','Сохраняю…');
@@ -120,18 +148,18 @@ async function workCenterAction(index, action) {
     await api('/api/miniapp/crm/workbench/'+encodeURIComponent(id)+'/reminder', {
       method:'POST', body:JSON.stringify({action,due:task.due,version:task.version,tz:workCenterZone()}),
     });
-    if (epoch === workCenterState.epoch && workCenterShown()) {
+    if (epoch === workCenterState.epoch && session === TK && workCenterShown()) {
       await loadWorkCenterTasks(false);
       txt('workCenterNotice',action==='complete'?'Напоминание завершено':'Перенесено на завтра, 09:00');
     }
   } catch (e) {
-    if (epoch === workCenterState.epoch && workCenterShown()) {
+    if (epoch === workCenterState.epoch && session === TK && workCenterShown()) {
       if (e?.status === 409) await loadWorkCenterTasks(false);
       txt('workCenterNotice',esc(errRu(e)));
     }
   } finally {
     workCenterBusy.delete(id);
-    if (epoch === workCenterState.epoch && workCenterShown() && !workCenterState.loading) {
+    if (epoch === workCenterState.epoch && session === TK && workCenterShown() && !workCenterState.loading) {
       const disabled = document.querySelectorAll('#workCenterTasks button[disabled]');
       if (disabled.length) renderWorkCenterTasks();
     }
@@ -171,14 +199,6 @@ async function loadWorkCenterHealth(epoch = workCenterState.epoch) {
 
 const WORK_CENTER_FLEET_KINDS = new Map([
   ['account','Аккаунт'], ['channel','Канал'], ['group','Группа'], ['bot','Бот'], ['unknown','Тип не определён']
-]);
-const WORK_CENTER_FLEET_STATES = new Map([
-  ['registered','В реестре'],
-  ['disabled','Отключён в Infragram'],
-  ['missing_account','Привязанный аккаунт отсутствует в реестре'],
-  ['disabled_account','Привязанный аккаунт отключён в Infragram'],
-  ['unknown_account','Привязка к аккаунту не подтверждена'],
-  ['unknown','Состояние в реестре не определено']
 ]);
 const WORK_CENTER_FLEET_ROLES = new Map([['owner','владелец'], ['admin','администратор'], ['member','участник']]);
 const WORK_CENTER_FLEET_PAGE = 50;
@@ -302,7 +322,10 @@ async function loadWorkCenterFleet(offset = registryOffset, moveToResults = fals
   for (const button of body.querySelectorAll('button')) button.disabled = true;
   body.setAttribute('aria-busy','true');
   try {
-    const data = await api('/api/miniapp/fleet/registry?'+new URLSearchParams({q,kind,attention,offset:String(offset),role}));
+    const [data,{renderWorkCenterFleet}] = await Promise.all([
+      api('/api/miniapp/fleet/registry?'+new URLSearchParams({q,kind,attention,offset:String(offset),role})),
+      import('/miniapp/work_center_fleet_rows.js')
+    ]);
     if (seq !== registrySeq || session !== TK || !workCenterShown() || !panel.open) return;
     if (!Array.isArray(data?.items) || !Number.isSafeInteger(data.total) || data.total < 0 ||
         data.offset !== offset || data.items.length > WORK_CENTER_FLEET_PAGE || typeof data.has_more !== 'boolean') {
@@ -314,7 +337,7 @@ async function loadWorkCenterFleet(offset = registryOffset, moveToResults = fals
     }
     const date = new Date();
     registrySnapshot = {key,data,time:date.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})};
-    renderWorkCenterFleet(registrySnapshot);
+    renderWorkCenterFleet(registrySnapshot, {txt,num,esc,body,findWorkCenterFleetAccount,WORK_CENTER_FLEET_KINDS,WORK_CENTER_FLEET_ROLES,WORK_CENTER_FLEET_PAGE});
     if (moveToResults) {
       // Paging starts at the bottom of the old page. Bring the first new
       // result into view and re-establish focus after replacing the buttons.
@@ -341,59 +364,6 @@ async function loadWorkCenterFleet(offset = registryOffset, moveToResults = fals
   }
 }
 
-function renderWorkCenterFleet(snapshot) {
-  const {data,time} = snapshot;
-  const {items,total,offset,has_more:hasMore} = data;
-  const numRange = items.length ? `Показано ${num(offset+1)}–${num(offset+items.length)} из ${num(total)}. ` : '';
-  txt('workCenterFleetStatus',numRange+'Срез на '+time+'.');
-  const {unknown_role: unknown, broken_link: broken} = data.coverage || {};
-  const coverage = Number.isSafeInteger(unknown) && Number.isSafeInteger(broken)
-    ? 'В этом срезе: неизвестная роль '+num(unknown)+' · проблемы привязки '+num(broken)+'.'
-    : '';
-  txt('workCenterFleetCoverage',coverage);
-
-  if (!items.length) {
-    txt('workCenterFleetBody','<p>Нет совпадений.</p>');
-    return;
-  }
-  const button = (label, fn) => `<button type="button" class="btn btn-s" style="min-height:44px;overflow-wrap:anywhere" onclick="${fn}">${esc(label)}</button>`;
-  const rows = items.map(item => {
-    const kind = WORK_CENTER_FLEET_KINDS.get(item.kind) || 'Тип не определён';
-    const state = WORK_CENTER_FLEET_STATES.get(item.state) || 'Состояние в реестре не определено';
-    const username = item.username ? '@'+String(item.username).replace(/^@/, '') : '';
-    const accountId = String(item.account_id ?? '');
-    const account = item.kind !== 'account' && /^\d+$/.test(accountId)
-      ? '<p>Привязка: '+button(item.account_title || 'Аккаунт '+accountId, "findWorkCenterFleetAccount('account:"+accountId+"')")+'</p>' : '';
-    const ecosystems = (Array.isArray(item.ecosystems) ? item.ecosystems : []).slice(0,3)
-      .filter(e => /^\d+$/.test(String(e.id)))
-      .map(e => button(e.name || 'Экосистема', "openEcoDetail('"+e.id+"')")).join(' ');
-    const id = String(item.id ?? '');
-    const ref = WORK_CENTER_FLEET_KINDS.has(item.kind) && /^-?\d+$/.test(id) ? item.kind+':'+id : '';
-    const isChat = ['channel','group','unknown'].includes(item.kind);
-    const open = item.kind==='account' ? 'openAccount' : item.kind==='bot' ? 'openBot'
-      : isChat && item.kind!=='unknown' ? 'openChannel' : '';
-    const title = item.title || username || kind;
-    const roleLabel = WORK_CENTER_FLEET_ROLES.get(item.recorded_role) || 'неизвестно';
-    const publicName = username.slice(1);
-    const verify = isChat && /^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(publicName)
-      ? ` <a class="btn btn-s" href="https://t.me/${publicName}" target="_blank" rel="noopener noreferrer">Открыть в Telegram</a>`
-      : '';
-    const access = isChat
-      ? `<p>Роль в реестре: ${roleLabel}. Права на изменение настроек не проверены.</p>${verify}` : '';
-    return `<li><h3>${open && ref ? button(title, open+"('"+id+"')") : esc(title)}</h3>
-      <p>${kind} · ${state}</p>
-      <p>${username ? esc(username)+' · ' : ''}${ref ? '<code>'+ref+'</code>' : 'ID не указан'}</p>
-      ${account}${ecosystems ? '<p>Экосистемы (до 3): '+ecosystems+'</p>' : ''}${access}</li>`;
-  }).join('');
-  const page = (label, at) => button(label, 'loadWorkCenterFleet('+at+',true)');
-  const prev = offset ? page('Предыдущие', Math.max(0,offset-WORK_CENTER_FLEET_PAGE)) : '';
-  const next = hasMore && items.length ? page('Следующие', offset+items.length) : '';
-  txt('workCenterFleetBody',`<ul class="fleet-registry-results">${rows}</ul><div class="fleet-registry-pager">${prev}${next}</div>`);
-}
-
-const WORK_CENTER_RECEIPT_LABELS = new Map([
-  ['favorite','Избранное'], ['importance','Важность'], ['rating','Оценка']
-]);
 let workCenterReceiptEpoch = 0;
 
 function workCenterReceiptsOpened() {
@@ -410,20 +380,16 @@ async function loadWorkCenterReceipts() {
   const epoch = ++workCenterReceiptEpoch;
   txt('workCenterReceiptList','<p role="status">Загружаю результаты…</p>');
   try {
-    const data = await api('/api/miniapp/uch/bulk/results');
+    const [data,{renderWorkCenterReceiptRows}] = await Promise.all([
+      api('/api/miniapp/uch/bulk/results'), import('/miniapp/work_center_receipt_rows.js')
+    ]);
     if (epoch !== workCenterReceiptEpoch || !panel.open || !workCenterShown()) return;
     if (!Array.isArray(data.results) || data.results.length > 20) throw new Error('Неверный ответ');
     if (!data.results.length) {
       txt('workCenterReceiptList','<p>Подтверждённых правок в новой истории пока нет.</p>');
       return;
     }
-    const rows = data.results.map(r => {
-      const title = WORK_CENTER_RECEIPT_LABELS.get(r.operation) || 'Правка контактов';
-      const count = n => Number.isSafeInteger(n) && n >= 0 ? num(n) : '—';
-      return `<li><h3>${title}</h3><p>${esc(workCenterTime(r.completed_at))}</p>
-        <p>Изменено: ${count(r.updated)} · уже так: ${count(r.unchanged)} · недоступно: ${count(r.unavailable)}</p></li>`;
-    }).join('');
-    txt('workCenterReceiptList',`<ul class="fleet-registry-results">${rows}</ul>`);
+    txt('workCenterReceiptList', renderWorkCenterReceiptRows(data.results, {esc,num,workCenterTime}));
   } catch (_) {
     if (epoch !== workCenterReceiptEpoch || !panel.open || !workCenterShown()) return;
     txt('workCenterReceiptList','<p>Не удалось загрузить историю.</p><button type="button" class="btn btn-s" onclick="loadWorkCenterReceipts()">Повторить</button>');

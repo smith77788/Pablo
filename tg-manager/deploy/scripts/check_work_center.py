@@ -52,6 +52,15 @@ async def run(dsn):
         today = await insert(OWNER, "Сегодня", reference + timedelta(minutes=40))
         later = await insert(OWNER, "Позже", reference + timedelta(days=1))
         other = await insert(OTHER, "Чужой контакт", reference - timedelta(days=1))
+        priority_owner = 303
+        queued_later = await insert(priority_owner, "Позже", reference + timedelta(days=1))
+        queued_today = await insert(priority_owner, "Сегодня", reference + timedelta(minutes=20))
+        priority = await workbench.queue(pool, priority_owner, kyiv, reference, "attention", 0)
+        assert priority["bucket"] == "today" and priority["counts"] == {"overdue":0,"today":1,"upcoming":1}
+        assert [task["contact_id"] for task in priority["tasks"]] == [str(queued_today)]
+        await pool.execute("UPDATE contact_crm SET next_reminder_at=NULL WHERE contact_id=$1", queued_today)
+        priority = await workbench.queue(pool, priority_owner, kyiv, reference, "attention", 0)
+        assert priority["bucket"] == "upcoming" and priority["tasks"][0]["contact_id"] == str(queued_later)
         # Deliberately inconsistent synthetic row; it must never show or mutate.
         await pool.execute(
             "INSERT INTO contact_crm(owner_id,contact_id,next_reminder_at) VALUES($1,$2,$3)",
@@ -77,12 +86,20 @@ async def run(dsn):
             async with client.get(PATH, headers=auth(OWNER), params={"bucket":"overdue","offset":"24"}) as res:
                 assert res.status == 200
                 task, = [t for t in (await res.json())["tasks"] if t["contact_id"] == str(overdue)]
+            for zone in ("Europe/Kiev", "Europe/Kyiv", "UTC"):
+                async with client.get(PATH, headers=auth(OWNER), params={"tz":zone,"bucket":"attention"}) as res:
+                    assert res.status == 200
+                    focused = await res.json()
+                    assert focused["bucket"] == "overdue" and focused["tasks"]
+                    assert str(other) not in {t["contact_id"] for t in focused["tasks"]}
             async with client.get(PATH, headers=auth(OWNER), params={"tz":"not/a-zone"}) as res:
-                assert res.status == 400
+                assert res.status == 400 and (await res.json())["code"] == "unknown_timezone"
+            async with client.get(PATH, headers=auth(OWNER), params={"bucket":"attention","offset":"24"}) as res:
+                assert res.status == 400 and (await res.json())["error"] == "Неверный фильтр напоминаний"
             async with client.get(PATH) as res:
                 assert res.status == 401
 
-            move = {"due":task["due"], "version":task["version"], "action":"tomorrow", "tz":"Europe/Kyiv"}
+            move = {"due":task["due"], "version":task["version"], "action":"tomorrow", "tz":"Europe/Kiev"}
             assert await act(overdue, move, OTHER) == 404
             assert await act(other, move) == 404
             assert sorted(await asyncio.gather(*[act(overdue, move) for _ in range(12)])) == [200] + [409]*11

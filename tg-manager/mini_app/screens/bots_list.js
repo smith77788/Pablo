@@ -282,6 +282,7 @@ function renderBots() {
   if (typeof _fxMarkViews === 'function') _fxMarkViews('bots');
   const wrap = document.getElementById('botList');
   if (!wrap) return;
+  const revision = wrap.cardRevision = Symbol();
   // Пустой список ≠ «ботов нет»: боты могли быть созданы с аккаунтов флота, а
   // скан ресурсов их никогда не находил (бот — не канал). Даём найти их, а не
   // только вставлять токены руками по одному.
@@ -302,62 +303,19 @@ function renderBots() {
     renderBotLoadMore(0);
     return;
   }
-  if (catalogResourceMenus.bot) bindCatalogResourceActions(wrap, 'bot', () => BOTS);
-  wrap.className = 'bot-cards';
-  wrap.innerHTML = _list.map(b=>{
-    // Показываем ИМЯ бота (first_name) как основную подпись, @username — второй
-    // строкой (раньше выводился только @username, имя не было видно вовсе).
-    const name = b.first_name || (b.username?'@'+b.username:'Бот #'+b.bot_id);
-    // Второй username на app/ai/agent/game (Telegram, 2026) — рядом с основным.
-    const handle = [(b.first_name && b.username) ? '@'+b.username : '',
-                    b.extra_username ? '@'+b.extra_username : ''].filter(Boolean).join(' · ');
-    const initials = (b.first_name||b.username||'Бот').replace('@','').slice(0,2).toUpperCase();
-    const grad = BOT_GRADS[b.bot_id % BOT_GRADS.length];
-    const active = b.is_active;
-    const subs = b.subscriber_count||0;
-    const sel = BOT_SEL.has(b.bot_id);
-    const handleHtml = handle ? `<div class="bot-card-lbl" style="margin-top:-2px">${esc(handle)}</div>` : '';
-    if (BOT_SEL_MODE) {
-      return `<div class="bot-card ${sel?'sel':''}" onclick="toggleBotSel(${b.bot_id},event)">
-        <div class="bot-card-ava" style="background:${grad}">${initials}</div>
-        <div class="bot-card-name">${esc(name)}</div>
-        ${handleHtml}
-        <div class="bot-card-subs">${num(subs)}</div>
-        <div class="bot-card-lbl">подписчиков</div>
-        <span class="badge ${sel?'b-gr':'b-gy'}" style="margin-top:4px;display:inline-flex">${sel?'✓ Выбран':'Выбрать'}</span>
-      </div>`;
-    }
-    // Честное состояние: бот с отозванным токеном выглядел здесь ровно как
-    // рабочий — «🟢 Активен», — пока подписчики писали ему и не получали
-    // ответа. Знал об этом только серверный лог.
-    const h = b.health || {};
-    const badge = (h.label && h.state && h.state!=='ok' && (active || h.state==='dead'))
-      ? `<span class="badge b-gy" style="margin-top:4px;display:inline-flex;background:var(--bg2);color:${h.attention?'var(--red,#ef4444)':'var(--orange,#f59e0b)'}">${esc(h.label)}</span>`
-      : `<span class="badge ${active?'b-gr':'b-gy'}" style="margin-top:4px;display:inline-flex">${active?'🟢 Активен':'⏸ Убран из работы'}</span>`;
-    // Бейдж последней проверки живости (checkAllBots): мёртвый = токен отозван.
-    const chk = BOT_CHECK[b.bot_id];
-    const chkBadge = chk===BOT_STATUS_DEAD
-        ? `<span class="badge b-gy" style="margin-top:4px;display:inline-flex;background:var(--bg2);color:var(--red,#ef4444)">🔴 Токен отозван</span>`
-      : chk===BOT_STATUS_UNKNOWN
-        ? `<span class="badge b-gy" style="margin-top:4px;display:inline-flex">⚪ Не ответил</span>`
-      : chk===BOT_STATUS_ALIVE
-        ? `<span class="badge b-gr" style="margin-top:4px;display:inline-flex">✅ Жив</span>`
-      : '';
-    // На карточке — только пауза (⏻/▶️). Удаление из системы — на экране
-    // бота, кнопкой «🗑 Удалить», с подтверждением.
-    const menuId = catalogResourceMenus.bot ? catalogResourceId(b, 'bot') : '';
-    return `<div class="bot-card" ${menuId ? `data-resource-node="${esc(menuId)}"` : ''} ${h.attention?'style="border-color:var(--red,#ef4444)"':''} onclick="openBot(${b.bot_id})">
-      <div class="bot-card-del" title="${active?'Поставить на паузу':'Вернуть в работу'}" onclick="event.stopPropagation();botPowerConfirm(${b.bot_id},'${escJs(name)}',${!!active})">${active?'⏻':'▶️'}</div>
-      <div class="bot-card-ava" style="background:${grad}">${initials}</div>
-      <div class="bot-card-name">${esc(name)}</div>
-      ${handleHtml}
-      <div class="bot-card-subs">${num(subs)}</div>
-      <div class="bot-card-lbl">подписчиков</div>
-      ${badge}
-      ${chkBadge}
-      ${menuId ? resourceMenuButton() : ''}
-    </div>`;
-  }).join('');
+  bindCatalogResourceActions(wrap, 'bot', () => BOTS);
+  import('/miniapp/bot_cards.js').then(m => {
+    if (wrap.cardRevision !== revision) return;
+    m.renderCompactBotCards(wrap, _list, {
+      gradients: BOT_GRADS, selected: BOT_SEL, checked: BOT_CHECK,
+      dead: BOT_STATUS_DEAD, unknown: BOT_STATUS_UNKNOWN, selecting: BOT_SEL_MODE,
+      resourceId: b => catalogResourceId(b, 'bot'), menuButton: resourceMenuButton,
+      escape: esc, format: num, choose: toggleBotSel, open: id => openBot(id), api, getSession: () => TK,
+    });
+  }).catch(() => {
+    if (wrap.cardRevision === revision)
+      wrap.innerHTML = empty('⚠️', 'Не удалось показать ботов', 'Попробуйте ещё раз', {label:'Повторить',fn:'renderBots()'});
+  });
   renderBotLoadMore(_list.length);
 }
 

@@ -21,7 +21,7 @@ const seed = [
   {contact_id:'42345678-1234-4234-8234-123456789abc',contact_name:'Команда · Речной',stage:'lead',
     due:'2026-12-06T13:00:00Z',version:'2026-12-03T07:00:00Z',note:'Проверить готовность к началу',bucket:'upcoming'},
 ];
-let tasks, mutations, failingSpace, receiptRequests, failingReceipt;
+let tasks, mutations, failingSpace, receiptRequests, failingReceipt, fleetQueries, reminderQueries;
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://local');
   if (url.pathname === '/health/ready') {
@@ -32,9 +32,11 @@ const server = http.createServer(async (req, res) => {
     let body = { items: [], rows: [], stats: {}, ok: true };
     let status = 200;
     if (url.pathname === '/api/miniapp/crm/workbench') {
-      const bucket = url.searchParams.get('bucket');
+      let bucket = url.searchParams.get('bucket');
+      reminderQueries.push(bucket);
       assert.match(url.searchParams.get('tz'), /^Europe\/(Kyiv|Kiev)$/);
       const counts = Object.fromEntries(['overdue','today','upcoming'].map(key=>[key,tasks.filter(t=>t.bucket===key).length]));
+      if (bucket === 'attention') bucket = Object.keys(counts).find(key=>counts[key]) || 'upcoming';
       body = { bucket, counts, tasks:tasks.filter(t=>t.bucket===bucket), has_more:false };
     } else if (url.pathname.startsWith('/api/miniapp/crm/workbench/') && req.method === 'POST') {
       const id = url.pathname.split('/')[5];
@@ -50,6 +52,9 @@ const server = http.createServer(async (req, res) => {
       } else if (data.action==='tomorrow') {
         task.bucket='upcoming'; task.due='2026-12-05T07:00:00Z'; task.version='2026-12-04T01:13:00Z';
       }
+    } else if (url.pathname === '/api/miniapp/fleet/registry') {
+      fleetQueries.push(url.searchParams.get('attention'));
+      body = {items:[],total:0,offset:0,has_more:false};
     } else if (url.pathname === '/api/miniapp/uch/bulk/results') {
       assert.equal(req.method,'GET');
       receiptRequests++;
@@ -85,7 +90,7 @@ try {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   browser = await (await chromiumOf()).launch(LAUNCH);
   for (const [width,theme] of [[320,'dark'],[390,'dark'],[1280,'light']]) {
-  tasks=structuredClone(seed); mutations=[]; failingSpace=false; receiptRequests=0; failingReceipt=true;
+  tasks=structuredClone(seed); mutations=[]; failingSpace=false; receiptRequests=0; failingReceipt=true; fleetQueries=[]; reminderQueries=[];
   const page = await browser.newPage({ viewport: { width, height: 844 }, isMobile:width<500, timezoneId:'Europe/Kyiv' });
   page.setDefaultTimeout(8000);
   const errors = [];
@@ -120,6 +125,13 @@ try {
   await page.locator('#workCenterHealth').getByText('Сервис доступен',{exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1), true);
   assert.equal(receiptRequests,0);
+  assert.deepEqual(reminderQueries,['attention']);
+  assert.equal(await page.evaluate(() => !!(document.getElementById('workCenterTasksTitle')
+    .compareDocumentPosition(document.getElementById('workCenterFleet')) & Node.DOCUMENT_POSITION_FOLLOWING)),true);
+  await pageRoot.getByRole('button',{name:'Проблемы парка'}).click();
+  await page.locator('#workCenterFleetStatus').getByText(/Срез/).waitFor();
+  assert.deepEqual(fleetQueries,['1']);
+  await page.locator('#workCenterFleet summary').click();
   const receiptPanel=page.locator('#workCenterReceipts');
   await receiptPanel.locator('summary').click();
   await receiptPanel.getByRole('button',{name:'Повторить'}).waitFor();

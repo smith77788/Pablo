@@ -10,8 +10,9 @@
 'use strict';
 
 let NF_ROWS = [], NF_HAS_MORE = false, NF_KINDS = [], NF_EPOCH = 0,
-    NF_PREF = '', NF_UNREAD_ONLY = false, NF_LOADING = false;
+    NF_PREF = '', NF_UNREAD_ONLY = false, NF_LOADING = false, NF_RENDER = 0, NF_APPEND;
 const NF_PAGE = 30;
+const NF_READING = new Set();
 
 function _nfQuery(offset) {
   const p = new URLSearchParams();
@@ -27,8 +28,9 @@ function openNotificationsFeed() {
   loadNotificationsFeed();
 }
 
-async function loadNotificationsFeed(append = false) {
-  if (append && (NF_LOADING || !NF_HAS_MORE)) return;
+async function loadNotificationsFeed(append = false, keep = true) {
+  if (append && (NF_LOADING || NF_READING.size || !NF_HAS_MORE)) return;
+  const expansion = keep ? _nfExpanded() : new Set();
   const epoch = ++NF_EPOCH;
   NF_LOADING = true;
   if (!append) {
@@ -36,30 +38,34 @@ async function loadNotificationsFeed(append = false) {
     txt('nfMore', '');
     txt('nfList', '<p role="status">Загружаем…</p>');
   }
+  const request = api(_nfQuery(append ? NF_ROWS.filter(x => !NF_UNREAD_ONLY || x.unread).length : 0));
+  if (append) NF_APPEND = request;
   try {
-    const d = await api(_nfQuery(append ? NF_ROWS.length : 0));
+    const d = await request;
     if (epoch !== NF_EPOCH) return;
-    NF_ROWS = NF_ROWS.concat(d.items || []);
+    const known = new Set(NF_ROWS.map(x => x.id));
+    NF_ROWS.push(...(d.items || []).filter(x => !known.has(x.id)));
     NF_KINDS = d.kinds || [];
     NF_HAS_MORE = !!d.page?.has_more;
-    _nfRender(d.unread || 0);
+    await _nfRender(d.unread || 0, expansion);
     setNotifBadge(d.unread || 0);
   } catch (e) {
     if (epoch !== NF_EPOCH) return;
     if (append) toast('⚠️ ' + errRu(e));
     else txt('nfList', errHtml(errRu(e), 'loadNotificationsFeed()'));
   } finally {
+    if (NF_APPEND === request) NF_APPEND = null;
     if (epoch === NF_EPOCH) NF_LOADING = false;
   }
 }
 
 function nfSetKind(pref) {
-  NF_PREF = (NF_PREF === pref) ? '' : pref;
-  loadNotificationsFeed();
+  NF_PREF = NF_KINDS.some(k => k.key === pref) ? pref : '';
+  loadNotificationsFeed(false, false);
 }
 function nfToggleUnread() {
   NF_UNREAD_ONLY = !NF_UNREAD_ONLY;
-  loadNotificationsFeed();
+  loadNotificationsFeed(false, false);
 }
 
 // Отметить прочитанным: всё или одну строку. Экран перерисовывается по ответу
@@ -81,84 +87,36 @@ async function nfReadAll() {
 
 async function nfRead(id) {
   const row = NF_ROWS.find(x => x.id === id);
-  if (!row || !row.unread) return;
+  if (!row?.unread || NF_READING.has(id)) return;
+  NF_READING.add(id);
   try {
+    if (NF_APPEND) await NF_APPEND.catch(() => {});
     const r = await api('/api/miniapp/notifications/read',
       { method: 'POST', body: JSON.stringify({ ids: [id] }) });
     row.unread = false;
     setNotifBadge(r.unread || 0);
     if (typeof refreshTabBadges === 'function') refreshTabBadges(true);
-    if (NF_UNREAD_ONLY) loadNotificationsFeed();
-    else if (!NF_LOADING) _nfRender(r.unread || 0);
+    if (!NF_LOADING) _nfRender(r.unread || 0);
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не получилось')); }
+  finally { NF_READING.delete(id); }
 }
 
-function _nfRender(unread) {
-  const focus = document.activeElement?.id;
-  const chip = (id, on, click, text) =>
-    `<button id="nf-chip-${id}" class="chip${on?' on':''}" style="min-height:44px" aria-pressed="${on}" onclick="${click}">${text}</button>`;
-  txt('nfChips', chip('unread', NF_UNREAD_ONLY, 'nfToggleUnread()',
-    '🔵 Непрочитанные' + (unread ? ' · '+num(unread) : '')) + NF_KINDS.map((k,i) =>
-    chip(i, NF_PREF === k.key, `nfSetKind('${escJs(k.key)}')`, esc(k.icon) + ' ' + esc(k.label))).join(''));
-  if (focus?.startsWith('nf-chip-')) document.getElementById(focus)?.focus();
-  const act = document.getElementById('nfReadAll');
-  if (act) act.style.display = unread ? '' : 'none';
-
-  if (!NF_ROWS.length) {
-    // Пустое состояние отвечает на вопрос «почему пусто», а не советует
-    // наугад: отбор и «только непрочитанные» — самые частые причины.
-    txt('nfList', (NF_PREF || NF_UNREAD_ONLY)
-      ? empty('🔍', 'Ничего не найдено',
-              NF_UNREAD_ONLY ? 'Непрочитанных уведомлений нет' : 'В этом типе событий пока пусто',
-              { label: '✖️ Сбросить отбор', fn: 'nfResetFilters()' })
-      : empty('🔔', 'Уведомлений пока нет',
-              'Здесь появятся события Infragram'));
-    txt('nfMore', '');
-    return;
+async function _nfRender(unread, expansion = _nfExpanded()) {
+  const render = ++NF_RENDER, epoch = NF_EPOCH;
+  try {
+    const {renderQueueNotifications} = await import('/miniapp/queue_notifications_view.js');
+    if (render !== NF_RENDER || epoch !== NF_EPOCH) return;
+    renderQueueNotifications({unread, kinds:NF_KINDS, pref:NF_PREF, unreadOnly:NF_UNREAD_ONLY,
+      rows:NF_ROWS, hasMore:NF_HAS_MORE, expanded:expansion, txt, esc, empty, num, ago,
+      dayLabel:nfDayLabel, read:nfRead, setKind:nfSetKind, toggleUnread:nfToggleUnread,
+      resetFilters:nfResetFilters, loadMore:() => loadNotificationsFeed(true)});
+  } catch(e) {
+    if (render === NF_RENDER && epoch === NF_EPOCH) txt('nfList', errHtml(errRu(e), 'loadNotificationsFeed()'));
   }
-  // Лента — это история, а историю читают по дням: без разделителей тридцать
-  // строк «2 часа назад / вчера / 12 ноября» сливаются в одну стену.
-  let _day = '';
-  txt('nfList', NF_ROWS.map(it => {
-    // Живая строка — состояние, а не событие: «2 минуты назад» под идущим
-    // процентом владелец читает как «операция встала».
-    const when = it.live ? 'идёт сейчас' : (it.created_at ? ago(it.created_at) : '');
-    const day = nfDayLabel(it.created_at);
-    const sep = (!it.live && day && day !== _day) ? `<div class="nav-cat">${esc(day)}</div>` : '';
-    _day = day || _day;
-    return sep + `<div class="li" style="display:block;padding:11px 14px${it.unread ? ';background:var(--bg3)' : ''}" ` +
-      `onclick="nfRead(${it.id})">
-      <div style="display:flex;align-items:center;gap:10px">
-        <div class="ava">${esc(it.icon)}</div>
-        <div class="li-body">
-          <div class="li-name">${it.live ? '<span class="nf-live">●</span> ' : (it.unread ? '<span style="color:var(--accent)">● </span>' : '')}${esc(it.title)}</div>
-          <div class="li-sub">${esc(it.kind)} · ${esc(when)}</div>
-        </div>
-      </div>
-      ${it.body ? `<div style="font-size:12px;color:var(--hint);margin-top:6px;white-space:pre-line">${esc(it.body)}</div>` : ''}
-      ${_nfOpen(it)}
-    </div>`;
-  }).join(''));
-  txt('nfMore', NF_HAS_MORE
-    ? `<button class="btn btn-s" style="width:100%" onclick="loadNotificationsFeed(true)">Загрузить ещё</button>`
-    : '');
 }
 
-// Кнопка «Открыть» ведёт туда, о чём уведомление: «Операция #412 завершена»
-// открывает саму операцию, а не оставляет владельца искать её руками через
-// очередь. Имя функции приходит с сервера (белый список) — и всё равно
-// проверяется здесь: экран мог переименовать её после того, как строка легла
-// в ленту, а кнопка, которая ничего не делает, читается как сломанное
-// приложение.
-function _nfOpen(it) {
-  const L = it.link;
-  if (!L || !L.fn || typeof window[L.fn] !== 'function') return '';
-  const arg = typeof L.arg === 'number'
-    ? String(L.arg)
-    : "'" + String(L.arg == null ? '' : L.arg).replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
-  return '<button class="btn btn-s" style="margin-top:8px;padding:7px 12px;font-size:12px" ' +
-    'onclick="event.stopPropagation(); nfRead(' + it.id + '); ' + esc(L.fn + '(' + arg + ')') +
-    '">Открыть →</button>';
+function _nfExpanded() {
+  return new Set([...document.querySelectorAll('#nfList details[open]')].map(el => el.id));
 }
 
 // «Сегодня», «Вчера» или дата. Считаем по КАЛЕНДАРНОМУ дню, а не по «меньше
@@ -179,7 +137,7 @@ function nfDayLabel(iso) {
 function nfResetFilters() {
   NF_PREF = '';
   NF_UNREAD_ONLY = false;
-  loadNotificationsFeed();
+  loadNotificationsFeed(false, false);
 }
 
 // Значок непрочитанного на главном экране. Спрашиваем только счётчик, а не всю

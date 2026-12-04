@@ -1,18 +1,25 @@
 """Owner-scoped follow-up queue and transactional reminder actions."""
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, tzinfo
 import uuid
-from zoneinfo import ZoneInfo
 
 BUCKETS = ("overdue", "today", "upcoming")
 PAGE_SIZE = 24
+ATTENTION = "attention"
 
 
 _BUCKET_PREDICATES = {
     "overdue": "c.next_reminder_at < $2",
     "today": "c.next_reminder_at >= $2 AND c.next_reminder_at < $3",
     "upcoming": "c.next_reminder_at >= $3 AND c.next_reminder_at >= $2",
+    # First non-empty queue, using the same snapshot as its counters.
+    ATTENTION: """CASE (SELECT CASE WHEN overdue>0 THEN 'overdue'
+                                    WHEN today>0 THEN 'today' ELSE 'upcoming' END FROM totals)
+                    WHEN 'overdue' THEN c.next_reminder_at < $2
+                    WHEN 'today' THEN c.next_reminder_at >= $2 AND c.next_reminder_at < $3
+                    ELSE c.next_reminder_at >= $3 AND c.next_reminder_at >= $2
+                  END""",
 }
 
 # Counts and page share the statement snapshot. Count only dates, and allow
@@ -31,7 +38,7 @@ WITH totals AS (
            c.updated_at, u.first_name, u.last_name, u.username
     FROM contact_crm c
     JOIN unified_contacts u ON u.id=c.contact_id AND u.owner_id=c.owner_id
-    WHERE c.owner_id=$1 AND ({predicate})
+    WHERE c.owner_id=$1 AND c.next_reminder_at IS NOT NULL AND ({predicate})
     ORDER BY c.next_reminder_at, c.contact_id LIMIT $4 OFFSET $5
 )
 SELECT totals.*, chosen.* FROM totals LEFT JOIN chosen ON TRUE
@@ -39,12 +46,12 @@ ORDER BY chosen.next_reminder_at, chosen.contact_id
 """
 
 
-def local_morning(now: datetime, zone: ZoneInfo, hour: int) -> datetime:
+def local_morning(now: datetime, zone: tzinfo, hour: int) -> datetime:
     tomorrow = now.astimezone(zone).date() + timedelta(days=1)
     return datetime.combine(tomorrow, time(hour), zone)
 
 
-async def queue(pool, uid: int, zone: ZoneInfo, now: datetime, bucket: str, offset: int) -> dict:
+async def queue(pool, uid: int, zone: tzinfo, now: datetime, bucket: str, offset: int) -> dict:
     boundary = local_morning(now, zone, 0)
     predicate = _BUCKET_PREDICATES[bucket]
     rows = await pool.fetch(
@@ -52,6 +59,8 @@ async def queue(pool, uid: int, zone: ZoneInfo, now: datetime, bucket: str, offs
         uid, now, boundary, PAGE_SIZE, offset,
     )
     counts = {k: int(rows[0][k]) for k in BUCKETS}
+    if bucket == ATTENTION:
+        bucket = next((key for key in BUCKETS if counts[key]), "upcoming")
     tasks = []
     for r in rows:
         if r["contact_id"] is None:

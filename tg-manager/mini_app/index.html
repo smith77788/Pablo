@@ -4982,13 +4982,13 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 <!-- ══════════════════════ OPERATIONS ══════════════════════ -->
 <div class="screen" id="s-ops" data-reload="loadOps">
   <div class="hdr"><div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div><div class="hdr-title" id="opsTitle">⚙️ Операции</div>
-    <div class="hdr-meta" style="display:flex;align-items:center;gap:6px">
-      <span class="icon-btn" role="button" tabindex="0" onclick="exportOpsCSV()" title="Экспорт CSV" aria-label="Экспорт CSV">📥</span>
-      <button class="btn btn-p" style="flex:0 0 auto;padding:7px 14px;font-size:13px" onclick="openOpCreate()">+ Создать</button>
+    <div class="hdr-meta ops-header">
+      <button type="button" class="icon-btn" onclick="exportOpsCSV()" aria-label="Экспорт CSV">📥</button>
+      <button class="btn btn-p" onclick="openOpCreate()">+ Создать</button>
     </div>
   </div>
   <div class="sub-sb">
-    <div id="opsKpi" class="kpi-row"></div>
+    <div id="opsKpi"></div>
     <input class="inp lst-search" id="opsSearch" type="text" oninput="onOpsSearch(this.value)"
            placeholder="🔍 Поиск: название или тип операции" autocomplete="off"
            aria-label="Поиск по операциям">
@@ -5004,25 +5004,25 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <!-- Тип и период: «что было с инвайтами за неделю» раньше искалось
          перелистыванием. Выбор нескольких — чтобы не отменять и не повторять
          по одной. -->
-    <div style="display:flex;gap:8px;margin:8px 0;flex-wrap:wrap">
-      <select class="inp" id="opsType" style="flex:1 1 140px;min-width:0" onchange="onOpsType(this.value)" aria-label="Тип операции"><option value="">Все типы</option></select>
-      <select class="inp" id="opsDays" style="flex:1 1 110px;min-width:0" onchange="onOpsDays(this.value)" aria-label="Период">
+    <div class="ops-filters">
+      <select class="inp" id="opsType" onchange="onOpsType(this.value)" aria-label="Тип операции"><option value="">Все типы</option></select>
+      <select class="inp" id="opsDays" onchange="onOpsDays(this.value)" aria-label="Период">
         <option value="">Всё время</option><option value="1">Сутки</option><option value="7">7 дней</option>
         <option value="30">30 дней</option><option value="90">90 дней</option>
       </select>
       <button class="btn btn-s" id="opsSelBtn" onclick="toggleOpsSelect()">☑️ Выбрать</button>
     </div>
     <div id="opsSelBar"></div>
-    <div style="padding:6px 0;display:flex;gap:6px">
-      <button class="btn btn-s" style="flex:1 1 auto;font-size:12px;padding:8px 4px" onclick="pauseAllOps()" title="Приостановить все ожидающие в очереди (запущенные доигрывают)">⏸ Пауза</button>
-      <button class="btn btn-s" style="flex:1 1 auto;font-size:12px;padding:8px 4px" onclick="resumeAllOps()" title="Вернуть в очередь все приостановленные">▶️ Старт</button>
-      <button class="btn btn-r" style="flex:1 1 auto;font-size:12px;padding:8px 4px" onclick="clearDoneOps()" title="Удалить завершённые">🗑 Очистить</button>
+    <div class="ops-actions">
+      <button class="btn btn-s" onclick="pauseAllOps()" title="Приостановить все ожидающие в очереди (запущенные доигрывают)">⏸ Пауза</button>
+      <button class="btn btn-s" onclick="resumeAllOps()" title="Вернуть в очередь все приостановленные">▶️ Старт</button>
+      <button class="btn btn-r" onclick="clearDoneOps()" title="Удалить завершённые">🗑 Очистить</button>
     </div>
-    <div style="padding:0 0 6px">
+    <div class="ops-retry">
       <!-- Разбирать очередь по одной операции — не работа. Перезапускает всё
            недоведённое: провалившиеся, отменённые и закрывшиеся «done» без
            достижения цели. -->
-      <button class="btn btn-s" style="width:100%;font-size:12px;padding:8px 4px" onclick="retryAllFailed()" title="Повторить все недоведённые операции">↺ Перезапустить недоведённые</button>
+      <button class="btn btn-s" onclick="retryAllFailed()" title="Повторить все недоведённые операции">↺ Перезапустить недоведённые</button>
     </div>
     <div class="lst" id="opsList"><div class="spin-wrap"><div class="spin"></div></div></div>
     <!-- История дальше страницы. Запрос был жёстко LIMIT 30 без offset: всё,
@@ -8605,12 +8605,12 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   <div class="hdr">
     <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
     <div class="hdr-title">🔔 Уведомления</div>
-    <div class="hdr-meta"><button class="btn btn-s" id="nfReadAll" style="padding:7px 12px;font-size:13px;display:none" onclick="nfReadAll()">Прочитать всё</button></div>
+    <div class="hdr-meta"><button class="btn btn-s" id="nfReadAll" style="display:none" onclick="nfReadAll()">Прочитать всё</button></div>
   </div>
   <div class="sub-sb">
-    <div class="lf-chips" id="nfChips" role="group" aria-label="Отбор уведомлений"></div>
-    <div class="lst" id="nfList" style="margin:0 16px"></div>
-    <div id="nfMore" style="margin:10px 16px"></div>
+    <div id="nfChips"></div>
+    <div class="lst" id="nfList"></div>
+    <div id="nfMore"></div>
   </div>
 </div>
 
@@ -17042,14 +17042,9 @@ async function loadOps() {
     const running = cnt('running'), pending = cnt('pending'), paused = cnt('paused');
     const failed  = cnt('failed'),  done    = cnt('done');
     const all = c ? Object.values(c).reduce((a,b)=>a+b,0) : OPS_ROWS.length;
-    txt('opsKpi',`
-      <div class="kpi-card" style="min-width:70px;text-align:center"><div class="kpi-val">${num(all)}</div><div class="kpi-lbl">${c?'Всего':'Показано'}</div></div>
-      <div class="kpi-card" style="min-width:70px;text-align:center"><div class="kpi-val" style="color:var(--green)">${num(done)}</div><div class="kpi-lbl">Готово</div></div>
-      <div class="kpi-card" style="min-width:70px;text-align:center"><div class="kpi-val" style="color:var(--blue)">${num(running)}</div><div class="kpi-lbl">Работают</div></div>
-      <div class="kpi-card" style="min-width:70px;text-align:center"><div class="kpi-val">${num(pending)}</div><div class="kpi-lbl">Ожидают</div></div>
-      ${paused?`<div class="kpi-card" style="min-width:70px;text-align:center"><div class="kpi-val" style="color:var(--orange)">${num(paused)}</div><div class="kpi-lbl">Пауза</div></div>`:''}
-      <div class="kpi-card" style="min-width:70px;text-align:center"><div class="kpi-val" style="color:var(--red)">${num(failed)}</div><div class="kpi-lbl">Ошибки</div></div>
-    `);
+    import('/miniapp/queue_notifications_view.js').then(({renderQueueCounters}) => {
+      if (revision === OPS_LOAD_REVISION) renderQueueCounters({all, done, running, pending, paused, failed, total:!!c}, txt, num);
+    }).catch(() => { if (revision === OPS_LOAD_REVISION) txt('opsKpi', ''); });
     renderOps();
   } catch(e) {
     if (revision === OPS_LOAD_REVISION && query === _opsQuery(0, want)) txt('opsList', errHtml(errRu(e),'loadOps()'));
