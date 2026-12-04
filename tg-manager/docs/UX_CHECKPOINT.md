@@ -250,3 +250,39 @@ From `tg-manager`: `node deploy/scripts/check_dashboard_tabs_dom.mjs`.
   save a single channel's settings.
 
 From `tg-manager`: `node deploy/scripts/check_editorial_scope_dom.mjs`.
+
+## Deal board: editing a contact's amount, 4 Dec 2026
+
+Opening a contact or standalone deal and moving it are separate native buttons.
+The quick stage target grew from 32 to 44 px; the modal names the active deal
+and focuses its close button. Long names wrap at 320 px. Inline contact amounts
+have labeled amount/currency inputs and a visible keyboard-submit button.
+Blank, negative and sub-cent values are rejected without a write; deliberate
+zero remains valid. One in-flight write per contact, recoverable errors leave
+the inputs intact, and a response from A cannot close or update B's editor.
+Successful saves update just the affected card and column, not the whole board.
+The card, column and text report show cents without combining currencies.
+
+Baseline: blank input sent an actual zero request to the mock API on 3/3
+viewports; 12.25 USD was displayed as 12 USD. After: zero requests from invalid
+inputs, one request per accepted submission, a retry retains amount/currency,
+and a delayed success leaves the next card's draft alone on 3/3 (320 dark,
+390 light, 1280 dark). The same UI probe checks the explicit-zero path and
+the standalone card's existing stage command. Run
+`node deploy/scripts/check_deals_amount_dom.mjs` from tg-manager. This is
+synthetic Chromium with external requests blocked; not a Telegram-device run.
+A signed HTTP regression on PostgreSQL 16 round-trips 55.75 GBP and
+checks that another owner and an unauthenticated caller cannot write it.
+
+The full first-open assets are 187,324 of 187,392 gzip bytes (before 187,386).
+Total compressed code is 919,508 of 919,552 (before 919,104). Kept both limits
+and removed duplicate money/stage renderers rather than adding a library.
+The stored contact amount continues to use the existing database type; this
+is not an accounting precision migration or an exactly-once guarantee.
+
+[Pipedrive's editing workflow](https://support.pipedrive.com/en/article/updating-items-in-the-detail-view)
+and [totals by stage/currency](https://support.pipedrive.com/en/article/how-can-i-see-the-total-value-of-my-deals-by-stage-or-pipeline)
+are useful baselines. No head-to-head result. A paired real-device task should
+measure time, corrections and lost drafts while editing a multi-currency board.
+Rotate next to an untouched workspace or resource settings path; defer broader
+CRM work and do not overlap the two in-flight Telegram drafts.
