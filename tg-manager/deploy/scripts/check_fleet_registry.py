@@ -40,6 +40,11 @@ UPDATE managed_channels SET is_admin=true,is_creator=true WHERE channel_id IN (1
 UPDATE managed_channels SET is_admin=true,is_creator=false WHERE owner_id=301 AND channel_id=5;
 UPDATE managed_channels SET is_admin=false,is_creator=false WHERE owner_id=301 AND channel_id=6;
 UPDATE managed_channels SET is_admin=false,is_creator=true WHERE owner_id=301 AND channel_id=7;
+INSERT INTO ecosystems(id, owner_id, name)
+ VALUES (10,301,'Own ecosystem'),(11,302,'Foreign ecosystem'),(12,301,'Foreign membership');
+INSERT INTO ecosystem_members(ecosystem_id,owner_id,object_type,object_id)
+ VALUES (10,301,'channel',3),(11,301,'channel',3),(12,302,'channel',3);
+
 """
 
 
@@ -48,7 +53,7 @@ async def run(dsn):
                        "BOT_TOKEN": "1:synthetic-fleet-registry",
                        "MANAGER_BOT_TOKEN": "1:synthetic-fleet-registry",
                        "TG_API_ID": "1", "TG_API_HASH": "fixture"})
-    from services import mini_app_fleet
+    from services import mini_app_fleet, mini_app_saved_views
     from services.mini_app_auth import make_token
 
     def auth(uid):
@@ -60,12 +65,13 @@ async def run(dsn):
             bot_id bigint PRIMARY KEY, token text, first_name text, username text,
             added_by bigint NOT NULL, is_active boolean NOT NULL DEFAULT true
         )""")
-        for name in ("schema_v15.sql", "schema_v19.sql"):
+        for name in ("schema_v15.sql", "schema_v19.sql", "schema_v67.sql", "schema_v314_fleet_tags_views.sql"):
             await pool.execute((ROOT / name).read_text())
         await pool.execute(SEED_SQL)
         counted = CountedPool(pool)
         app = web.Application()
         mini_app_fleet.setup_routes(app, counted)
+        mini_app_saved_views.setup_routes(app, counted)
         async with TestClient(TestServer(app)) as client:
             async def get(suffix, headers=owner, want=200):
                 async with client.get(ROUTE + suffix, headers=headers) as response:
@@ -80,6 +86,23 @@ async def run(dsn):
             assert first["counts"] == {"all": 4000, "account": 1000, "bot": 1000,
                                        "channel": 1000, "group": 999, "unknown": 1, "attention": 4}
             assert len(first["items"]) == 50 and first["has_more"] and first["total"] == 4000
+            channel = await get("?q=channel%3A3")
+            assert channel["total"] == 1
+            assert channel["items"][0]["ecosystems"] == [{"id": "10", "name": "Own ecosystem"}]
+            await pool.execute("UPDATE managed_channels SET username='changed' WHERE owner_id=301 AND channel_id=3")
+            assert (await get("?q=channel%3A3"))["items"][0]["username"] == "changed"
+            assert (await get("?q=account%3A1"))["items"][0]["kind"] == "account"
+            assert first["coverage"] == {"unknown_role": 1997, "broken_link": 2}
+            view_url = "/api/miniapp/views"
+            async with client.post(view_url, headers=owner, json={
+                "kind": "registry", "name": "Fixture filter", "params": {"kind": "channel", "q": "x"*120},
+            }) as response:
+                assert response.status == 200, await response.text()
+                assert (await response.json())["params"]["q"] == "x"*120
+            for who, expected in ((owner, 1), (auth(OTHER), 0)):
+                async with client.get(view_url+"?kind=registry", headers=who) as response:
+                    assert response.status == 200 and len((await response.json())["views"]) == expected
+
             raw = json.dumps(first, ensure_ascii=False)
             assert all(x not in raw for x in ("Foreign", "session-never-export", "token-never-export", "Deleted bot"))
             attention = await get("?attention=1")

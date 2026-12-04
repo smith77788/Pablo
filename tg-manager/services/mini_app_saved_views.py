@@ -18,13 +18,13 @@ from aiohttp import web
 
 log = logging.getLogger(__name__)
 
-KINDS = ("accounts", "bots", "channels", "proxies")
+KINDS = ("accounts", "bots", "channels", "proxies", "registry")
 MAX_VIEWS = 30           # на вид списка у одного владельца
 MAX_PARAMS_BYTES = 2000
 NAME_MAX = 40
 
 
-def clean_params(raw) -> dict | None:
+def clean_params(raw, query_limit=100) -> dict | None:
     """Параметры вида: плоский словарь строк, чисел и булевых значений."""
     if not isinstance(raw, dict):
         return None
@@ -35,7 +35,7 @@ def clean_params(raw) -> dict | None:
         if isinstance(v, bool) or v is None or isinstance(v, (int, float)):
             out[k] = v
         elif isinstance(v, str):
-            out[k] = v[:100]
+            out[k] = v[:query_limit if k == "q" else 100]
     if len(json.dumps(out, ensure_ascii=False)) > MAX_PARAMS_BYTES:
         return None
     return out
@@ -57,6 +57,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 "ORDER BY created_at, id", uid, kind)
         except Exception:
             log.debug("saved_views: список не прочитан uid=%s", uid, exc_info=True)
+            if kind == "registry":
+                return _err("Сохранённые виды временно недоступны", 503)
             rows = []
         out = []
         for r in rows:
@@ -77,9 +79,11 @@ def setup_routes(app: web.Application, pool) -> None:
             body = await request.json()
         except Exception:
             return _err("Неверный запрос", 400)
+        if not isinstance(body, dict):
+            return _err("Неверный запрос", 400)
         kind = body.get("kind")
         name = str(body.get("name") or "").strip()[:NAME_MAX]
-        params = clean_params(body.get("params"))
+        params = clean_params(body.get("params"), query_limit=120 if kind == "registry" else 100)
         if kind not in KINDS:
             return _err("Неизвестный список", 400)
         if not name:

@@ -5459,6 +5459,17 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
           <input id="workCenterFleetAttention" type="checkbox" onchange="setWorkCenterFleetFilters()"> Требуют внимания
         </label>
       </div>
+      <div class="fleet-registry-controls">
+        <label class="fleet-registry-field">Сохранённый вид
+          <select id="workCenterFleetViews" onchange="applyWorkCenterFleetView(this.value)">
+            <option value="">Выбрать вид</option>
+          </select>
+        </label>
+        <button type="button" class="btn btn-s" onclick="saveWorkCenterFleetView()">Сохранить фильтры</button>
+        <button type="button" class="btn btn-s" onclick="deleteWorkCenterFleetView()">Удалить вид</button>
+      </div>
+      <p id="workCenterFleetViewStatus" role="status"></p>
+      <p id="workCenterFleetCoverage"></p>
       <p id="workCenterFleetStatus" role="status" aria-live="polite"></p>
       <div id="workCenterFleetBody" aria-busy="false"></div>
     </details>

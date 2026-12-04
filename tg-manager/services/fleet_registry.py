@@ -45,9 +45,11 @@ WITH accounts AS (
     FROM managed_bots WHERE added_by=$1 AND deleted_at IS NULL
 ), matching AS MATERIALIZED (
     SELECT * FROM inventory
-    WHERE $2='' OR strpos(lower(COALESCE(title,'')), lower($2)) > 0
-                OR strpos(lower(COALESCE(username,'')), lower($2)) > 0
-                OR id::text=$2
+    WHERE CASE WHEN lower($2) ~ '^(account|channel|group|bot|unknown):-?[0-9]+$'
+               THEN kind||':'||id::text=lower($2)
+               ELSE $2='' OR strpos(lower(COALESCE(title,'')), lower($2)) > 0
+                          OR strpos(lower(COALESCE(username,'')), lower($2)) > 0
+                          OR id::text=$2 END
 ), filtered AS MATERIALIZED (
     SELECT * FROM matching WHERE ($3='all' OR kind=$3)
           AND (NOT $4 OR state<>'registered')
@@ -67,13 +69,29 @@ SELECT (SELECT count(*) FROM filtered) AS total,
             'unknown', count(*) FILTER (WHERE kind='unknown'),
             'attention', count(*) FILTER (WHERE state<>'registered'))
         FROM matching)::text AS counts,
+       (SELECT json_build_object(
+            'unknown_role', count(*) FILTER (WHERE recorded_role='unknown'),
+            'broken_link', count(*) FILTER
+                (WHERE state IN ('missing_account','disabled_account','unknown_account')))
+        FROM filtered)::text AS coverage,
        (SELECT COALESCE(json_agg(
-            json_build_object('kind', kind, 'id', id, 'title', title,
-                              'username', username, 'state', state,
-                              'account_id', account_id, 'account_title', account_title,
-                              'recorded_role', recorded_role)
-            ORDER BY normal_order, kind, numeric_order), '[]'::json)
-        FROM page)::text AS items
+            json_build_object('kind', p.kind, 'id', p.id, 'title', p.title,
+                              'username', p.username, 'state', p.state,
+                              'account_id', p.account_id, 'account_title', p.account_title,
+                              'recorded_role', p.recorded_role,
+                              'ecosystems', links.ecosystems)
+            ORDER BY p.normal_order, p.kind, p.numeric_order), '[]'::json)
+        FROM page p
+        LEFT JOIN LATERAL (
+            SELECT COALESCE(json_agg(json_build_object('id', eco.id::text, 'name', eco.name)
+                                     ORDER BY eco.id), '[]'::json) AS ecosystems
+            FROM (
+                SELECT e.id, e.name FROM ecosystem_members m
+                JOIN ecosystems e ON e.id=m.ecosystem_id AND e.owner_id=$1
+                WHERE m.owner_id=$1 AND m.object_type=p.kind AND m.object_id=p.numeric_order
+                ORDER BY e.id LIMIT 3
+            ) eco
+        ) links ON TRUE)::text AS items
 """
 
 
@@ -81,5 +99,6 @@ async def read_registry(pool, owner_id: int, query: str, kind: str,
                         attention: bool, offset: int, role: str = "all") -> dict:
     row = await pool.fetchrow(_REGISTRY, owner_id, query, kind, attention, PAGE_SIZE, offset, role)
     items = json.loads(row["items"])
-    return {"items": items, "counts": json.loads(row["counts"]), "total": row["total"],
+    return {"items": items, "counts": json.loads(row["counts"]),
+            "coverage": json.loads(row["coverage"]), "total": row["total"],
             "offset": offset, "has_more": bool(items) and offset + len(items) < row["total"]}

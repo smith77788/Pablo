@@ -17,9 +17,10 @@ const all = Array.from({length:51},(_,i)=>({
 }));
 all[0].title='<img src=x onerror=alert(1)>';
 all[0].username='evil.invalid/x';
+all[3].ecosystems=[{id:'10', name:'Экосистема «Тест»'},{id:'malicious(1)',name:'Плохая связь'}];
 all.push({kind:'account',id:'9',title:'Аккаунт «Демо»',state:'registered'});
 
-let nextStatus=200, requests=[], releaseSlow;
+let nextStatus=200, requests=[], releaseSlow, views;
 const server = http.createServer(async (req,res) => {
   const url=new URL(req.url,'http://local');
   if (url.pathname==='/health/ready' || url.pathname.startsWith('/api/')) {
@@ -30,10 +31,19 @@ const server = http.createServer(async (req,res) => {
       status=nextStatus;
       if (q==='slow') await new Promise(resolve=>{releaseSlow=resolve;setTimeout(resolve,3000).unref();});
       const matched = q==='slow' ? [{...all[0],title:'УСТАРЕВШИЙ'}]
-        : all.filter(row=>[row.title,row.username].some(v=>v?.toLowerCase().includes(q.toLowerCase())));
+        : all.filter(row=>q===row.kind+':'+row.id || [row.title,row.username].some(v=>v?.toLowerCase().includes(q.toLowerCase())));
       const filtered=matched.filter(row=>(kind==='all'||kind===row.kind)&&(attention==='0'||row.state!=='registered')&&(role==='all'||role===row.recorded_role));
       const n=Number(offset);
-      data={items:filtered.slice(n,n+50),counts:{all:matched.length},total:filtered.length,offset:n,has_more:n+50<filtered.length};
+      data={items:filtered.slice(n,n+50),coverage:{unknown_role:filtered.filter(x=>x.recorded_role==='unknown').length,broken_link:filtered.filter(x=>x.state.endsWith('account')).length},counts:{all:matched.length},total:filtered.length,offset:n,has_more:n+50<filtered.length};
+    } else if (url.pathname==='/api/miniapp/views') {
+      if (req.method==='POST') {
+        let body='';
+        for await (const chunk of req) body+=chunk;
+        const v=JSON.parse(body);
+        assert.equal(v.kind,'registry');
+        views.push({id:views.length+1,name:v.name,params:v.params});
+      }
+      data={views};
     } else if (url.pathname==='/api/miniapp/workspaces') data={workspaces:[{id:1,name:'Тест пространства'}]};
     else if (url.pathname==='/api/miniapp/crm/workbench') data={tasks:[],counts:{},has_more:false};
     res.writeHead(status,{'Content-Type':'application/json'});
@@ -53,7 +63,7 @@ try {
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   browser=await (await chromiumOf()).launch(LAUNCH);
   for (const [width,theme] of [[320,'dark'],[390,'light'],[1280,'light']]) {
-    requests=[]; nextStatus=200;
+    requests=[]; nextStatus=200; views=[{id:21,name:'Каналы администраторов',params:{kind:'channel',role:'admin',attention:'0'}}];
     const page=await browser.newPage({viewport:{width,height:844},isMobile:width<500});
     page.setDefaultTimeout(10000);
     const errors=[];
@@ -89,6 +99,21 @@ try {
     assert.equal(await list.locator('li').count(),50);
     const first = list.locator('li').first();
     assert.equal(await first.getByRole('link').count(),0);
+    await panel.getByLabel('Сохранённый вид').selectOption('21');
+    await list.getByRole('heading',{name:'Канал 4',exact:true}).waitFor();
+    assert.equal(await panel.getByLabel('Роль в реестре').inputValue(),'admin');
+    assert.equal(await list.getByRole('button',{name:'Экосистема «Тест»'}).count(),1);
+    assert.equal(await list.getByRole('button',{name:'Плохая связь'}).count(),0);
+    assert.match(await panel.locator('#workCenterFleetCoverage').textContent(), /неизвестная роль 0/);
+    assert.match(await list.textContent(), /channel:-1001234567003/);
+    if (width===390 && process.env.REGISTRY_SCREENSHOT) {
+      await panel.screenshot({path:process.env.REGISTRY_SCREENSHOT});
+    }
+    await list.getByRole('button',{name:'Аккаунт «Демо»'}).click();
+    await list.getByRole('heading',{name:'Аккаунт «Демо»',exact:true}).waitFor();
+    assert.equal(await panel.getByRole('searchbox').inputValue(),'account:9');
+    await panel.getByRole('searchbox').fill('');
+    await panel.getByLabel('Тип ресурса').selectOption('all');
     await panel.getByLabel('Роль в реестре').selectOption('admin');
     await list.getByText('Роль в реестре: администратор.',{exact:false}).waitFor();
     await list.getByText('Права на изменение настроек не проверены.',{exact:false}).waitFor();
