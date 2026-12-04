@@ -93,11 +93,12 @@ async def _read_tool(pool, uid, name, args):
                 "operations": int(await pool.fetchval("SELECT COUNT(*) FROM operation_queue WHERE owner_id=$1", uid)),
                 "crm_contacts": int(await pool.fetchval("SELECT COUNT(*) FROM contact_crm WHERE owner_id=$1", uid))}
     if name == "infragram_crm_summary":
+        from services.contacts_hub.crm_engine import STAGE_LABELS
+
         rows = await pool.fetch("SELECT stage, COUNT(*) AS count FROM contact_crm WHERE owner_id=$1 GROUP BY stage", uid)
-        stages = {"lead", "qualified", "proposal", "negotiation", "won", "lost", "contacted", "customer"}
         counts = {}
         for row in rows:
-            stage = row['stage'] if row['stage'] in stages else "other"
+            stage = row['stage'] if row['stage'] in STAGE_LABELS else "other"
             counts[stage] = counts.get(stage, 0) + int(row['count'])
         return {"stages": counts, "total": sum(counts.values())}
     limit = args.get('limit', 30)

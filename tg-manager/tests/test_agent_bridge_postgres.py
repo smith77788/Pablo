@@ -103,6 +103,16 @@ def test_agent_bridge_real_http_owner_auth_protocol(monkeypatch):
             response, d = await rpc('tools/call', {'name': 'infragram_crm_summary'})
             assert d['result']['structuredContent'] == {'stages': {'lead': 1, 'other': 1}, 'total': 2}
             assert 'private' not in json.dumps(d) and 'supplied' not in json.dumps(d)
+            # Все штатные стадии CRM должны сохранять смысл в ответе агента;
+            # свободные пользовательские значения остаются скрыты за other.
+            from services.contacts_hub.crm_engine import STAGE_LABELS
+            await pool.executemany(
+                'INSERT INTO contact_crm VALUES ($1,$2,$3)',
+                [(730001, stage, 'private text') for stage in STAGE_LABELS if stage != 'lead'])
+            response, d = await rpc('tools/call', {'name': 'infragram_crm_summary'})
+            assert d['result']['structuredContent'] == {
+                'stages': {**dict.fromkeys(STAGE_LABELS, 1), 'other': 1},
+                'total': len(STAGE_LABELS) + 1}
             for args in ({'owner_id':730002}, {'scope':'admin'}, {'limit':101}, {'limit':True}, {'after_id':-1}):
                 response, d = await rpc('tools/call', {'name':'infragram_operations','arguments':args})
                 assert d['error']['code'] == -32602
