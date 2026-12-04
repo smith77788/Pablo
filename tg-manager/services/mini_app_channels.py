@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import re
+from uuid import UUID
 
 from aiohttp import web
 
@@ -836,6 +837,58 @@ def setup_routes(app: web.Application, pool) -> None:
             "page": _page_meta(offset, limit, len(out), total),
         })
 
+    async def channel_description_plan_create(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import channel_description_intents as plans
+
+        try:
+            body = await request.json()
+            raw = body.get("channel_ids") if isinstance(body, dict) else None
+            if not isinstance(raw, list) or not 1 <= len(raw) <= 50:
+                return _err("Выберите от 1 до 50 каналов", 400)
+            if any(not isinstance(i, str) or not re.fullmatch(r"-?[0-9]{1,19}", i) for i in raw):
+                return _err("Неверный идентификатор канала", 400)
+            ids = [int(i) for i in raw]
+            result = await plans.new_plan(pool, uid, ids, body.get("value"))
+        except (ValueError, TypeError):
+            return _err("Проверьте идентификаторы и описание (до 255 знаков)", 400)
+        except plans.DescriptionPlanConflict:
+            return _err("Данные парка изменились. Постройте план заново.", 409)
+        except Exception:
+            log.exception("channel_description_plan_create uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        response = _json_resp(result)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    async def channel_description_plan_save(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import channel_description_intents as plans
+
+        try:
+            key = UUID(request.match_info["plan_id"])
+            body = await request.json()
+            stage = body.get("stage") if isinstance(body, dict) else None
+            if stage not in ("canary", "remaining"):
+                return _err("Укажите пробный канал или оставшуюся группу", 400)
+            result = await plans.save_stage(pool, uid, key, stage)
+        except (ValueError, KeyError):
+            return _err("Неверный запрос", 400)
+        except plans.DescriptionPlanMissing:
+            return _err("План не найден", 404)
+        except plans.DescriptionPlanConflict:
+            return _err("План устарел, или пробный шаг ещё не сохранён. Проверьте план.", 409)
+        except Exception:
+            log.exception("channel_description_plan_save uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        response = _json_resp(result)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     async def channels_mass(request: web.Request) -> web.Response:
         """Массовое действие над выбранными каналами.
         body: {op: post|title|about|username|promote|delete|clear|leave,
@@ -1455,6 +1508,8 @@ def setup_routes(app: web.Application, pool) -> None:
                         channel_identity_revert)
     app.router.add_post("/api/miniapp/channel/{ch_id}/promote", channel_promote)
     app.router.add_post("/api/miniapp/channel/{ch_id}/promote_one", channel_promote_one)
+    app.router.add_post("/api/miniapp/channels/description_plan", channel_description_plan_create)
+    app.router.add_post("/api/miniapp/channels/description_plan/{plan_id}/save", channel_description_plan_save)
     app.router.add_post("/api/miniapp/channels/mass", channels_mass)
     app.router.add_post("/api/miniapp/channels/bulk_delete", channels_bulk_delete)
     app.router.add_delete("/api/miniapp/channel/{ch_id}", channel_remove)

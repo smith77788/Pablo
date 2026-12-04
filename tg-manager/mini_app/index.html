@@ -5469,6 +5469,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <button type="button" class="btn btn-s" onclick="deleteWorkCenterFleetView()">Удалить вид</button>
       </div>
       <p id="workCenterFleetViewStatus" role="status"></p>
+      <button type="button" class="btn btn-s" onclick="openChannelDescriptionPlan()">План описаний каналов</button>
       <p id="workCenterFleetCoverage"></p>
       <p id="workCenterFleetStatus" role="status" aria-live="polite"></p>
       <div id="workCenterFleetBody" aria-busy="false"></div>
@@ -12113,6 +12114,8 @@ function push(sid) {
 function back() {
   const resourceMenu = document.getElementById('resourceActions');
   if (resourceMenu?.open) { resourceMenu.close(); return; }
+  const descriptionPlan = document.getElementById('channelDescriptionPlanDialog');
+  if (descriptionPlan?.open) { descriptionPlan.close(); return; }
   closeAllModals();
   if (!STACK.length) return;
   const id = STACK.pop();

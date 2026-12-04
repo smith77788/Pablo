@@ -375,3 +375,298 @@ async function stopChAutopost(opId, chId, boxId) {
   } catch (e) { toast('⚠️ ' + (errRu(e, 'Ошибка'))); }
   loadChAutoposts(chId, boxId);
 }
+
+// Description proposal from the signed-in user's Infragram inventory.
+// This dialog never applies or verifies a Telegram change.
+function openChannelDescriptionPlan() {
+  const dialogId = 'channelDescriptionPlanDialog';
+  if (document.getElementById(dialogId)?.open) return;
+  const dialog = document.createElement('dialog');
+  dialog.id = dialogId;
+  dialog.className = 'resource-actions';
+  dialog.setAttribute('aria-labelledby', 'channelDescriptionPlanTitle');
+  dialog.innerHTML = `
+    <style>
+      #${dialogId} {width:min(720px,calc(100% - 24px));overflow-wrap:anywhere}
+      #${dialogId} form {display:grid;gap:12px}
+      #${dialogId} [hidden] {display:none!important}
+      #${dialogId} fieldset {margin:0;min-width:0;padding:8px;border:1px solid var(--border);border-radius:var(--radius)}
+      #${dialogId} p {margin:6px 0}
+      #${dialogId} .channel-plan-list {list-style:none;padding:0;margin:0;max-height:16rem;overflow:auto;overscroll-behavior:contain}
+      #${dialogId} .channel-plan-list label {display:flex;gap:8px;align-items:center;min-height:44px;cursor:pointer}
+      #${dialogId} textarea {resize:vertical;margin:4px 0 0;white-space:pre-wrap}
+      #${dialogId} dl,#${dialogId} dd {margin:4px 0;white-space:pre-wrap}
+      #${dialogId} article {border-top:1px solid var(--border);padding:8px 0}
+      #${dialogId} .channel-plan-pager {display:flex;gap:8px;flex-wrap:wrap}
+      #${dialogId} :focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+    </style>
+    <div class="resource-actions-head">
+      <h2 id="channelDescriptionPlanTitle">План изменений описаний каналов</h2>
+      <button type="button" class="btn btn-s" data-plan="close">Закрыть</button>
+    </div>
+    <p>Это предпросмотр записей Infragram. Telegram не проверяется, ничего в нём не меняется.</p>
+    <form>
+      <fieldset>
+        <legend>Каналы из вашего реестра</legend>
+        <label>Поиск по названию, @username или ID
+          <input data-plan="query" class="resource-actions-search" type="search" maxlength="120" autocomplete="off" autofocus>
+        </label>
+        <p data-plan="source-status" role="status" tabindex="-1"></p>
+        <button type="button" class="btn btn-s" data-plan="source-retry" hidden>Повторить загрузку реестра</button>
+        <ul data-plan="list" class="channel-plan-list"></ul>
+        <div class="channel-plan-pager">
+          <button type="button" class="btn btn-s" data-plan="prev" hidden>Предыдущие каналы</button>
+          <button type="button" class="btn btn-s" data-plan="next" hidden>Следующие каналы</button>
+        </div>
+        <details>
+          <summary data-plan="selected-count">Выбрано 0 из 50</summary>
+          <ul data-plan="selected" class="channel-plan-list"></ul>
+        </details>
+      </fieldset>
+      <label>Новое описание
+        <textarea data-plan="desired" class="resource-actions-search" rows="4" aria-describedby="channelPlanLength"></textarea>
+      </label>
+      <p id="channelPlanLength">До 255 символов. Пустое поле означает пустое описание.</p>
+      <button type="submit" class="btn btn-p" data-plan="submit" disabled>Показать план</button>
+      <p data-plan="status" role="status" tabindex="-1"></p>
+      <section data-plan="result" aria-label="Результат предпросмотра"></section>
+    </form>`;
+
+  const find = key => dialog.querySelector(`[data-plan="${key}"]`);
+  const chosen = new Map();
+  const query = find('query'), list = find('list'), selection = find('selected');
+  const desired = find('desired'), submit = find('submit'), result = find('result'), status = find('status');
+  const sourceStatus = find('source-status'), sourceRetry = find('source-retry');
+  const next = find('next'), prev = find('prev');
+  const idPattern = /^-?[1-9][0-9]{0,18}$/;
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const reasons = new Map([
+    ['not_in_owned_inventory','Канал не найден в вашем реестре'],
+    ['not_a_channel','Запись не является каналом'],
+    ['channel_type_unknown','Тип записи не подтверждён'],
+    ['account_not_linked','Нет привязанного аккаунта'],
+    ['account_state_unknown','Состояние аккаунта неизвестно'],
+    ['account_inactive','Привязанный аккаунт неактивен'],
+    ['recorded_owner_on_active_account','В реестре указан владелец с активным аккаунтом'],
+    ['recorded_owner_unconfirmed','Роль владельца не подтверждена записью реестра'],
+  ]);
+  const states = new Map([['candidate','Подходит по данным реестра'],['manual_check','Нужна ручная проверка'],['unavailable','Недоступен для плана']]);
+  const comparisons = new Map([['same','Совпадает со снимком'],['different','Отличается от снимка'],['unknown','Сравнение недоступно']]);
+  let browseSequence = 0, planSequence = 0, timer, offset = 0, pageLength = 0, busy = false;
+  let rows = new Map();
+  function syncSubmit() {
+    submit.disabled = busy || chosen.size === 0 || [...desired.value].length > 255;
+  }
+  function invalidatePlan() {
+    ++planSequence;
+    busy = false;
+    result.textContent = '';
+    status.textContent = [...desired.value].length > 255 ? 'Описание длиннее 255 символов.' : '';
+    syncSubmit();
+  }
+  function syncSelection() {
+    find('selected-count').textContent = `Выбрано ${chosen.size} из 50`;
+    selection.innerHTML = chosen.size ? [...chosen].map(([id, title]) =>
+      `<li><label><input type="checkbox" checked value="${id}"><span>${esc(title)} · ${id}</span></label></li>`).join('')
+      : '<li>Ничего не выбрано.</li>';
+    for (const input of list.querySelectorAll('input')) {
+      input.checked = chosen.has(input.value);
+      input.disabled = !input.checked && chosen.size >= 50;
+    }
+  }
+  function restoreFocusAfterMove(el) {
+    if (dialog.open && (document.activeElement === el || document.activeElement === document.body || document.activeElement === dialog)) {
+      sourceStatus.focus();
+    }
+  }
+  async function browse(newOffset, source = null) {
+    clearTimeout(timer);
+    const seq = ++browseSequence;
+    offset = newOffset;
+    list.replaceChildren();
+    rows = new Map();
+    prev.hidden = next.hidden = sourceRetry.hidden = true;
+    sourceStatus.textContent = 'Загружаем ваш реестр…';
+    try {
+      const url = '/api/miniapp/fleet/registry?' + new URLSearchParams({
+        kind:'channel', role:'all', attention:'0', q:query.value.trim(), offset:String(offset),
+      });
+      const data = await api(url);
+      if (seq !== browseSequence || !dialog.open) return;
+      if (!Array.isArray(data?.items) || data.offset !== offset) throw new Error('bad registry response');
+      for (const item of data.items) {
+        if (item.kind !== 'channel' || typeof item.id !== 'string' || !idPattern.test(item.id)) continue;
+        rows.set(item.id, String(item.title || item.username || 'Канал без названия'));
+      }
+      pageLength = data.items.length;
+      list.innerHTML = [...rows].map(([id,title]) =>
+        `<li><label><input type="checkbox" value="${id}"><span>${esc(title)} · ${id}</span></label></li>`).join('');
+      syncSelection();
+      sourceStatus.textContent = rows.size ? `На странице: ${rows.size}. Выбор сохраняется при поиске.` : 'Каналы по этому запросу не найдены.';
+      prev.hidden = offset === 0;
+      next.hidden = !(data.has_more && pageLength);
+    } catch {
+      if (seq !== browseSequence || !dialog.open) return;
+      sourceStatus.textContent = 'Не удалось загрузить ваш реестр.';
+      sourceRetry.hidden = false;
+    }
+    if (source) restoreFocusAfterMove(source);
+  }
+
+  function showSaveControls(planId, canary, remaining, seq) {
+    if (typeof planId !== 'string' || !uuidPattern.test(planId) || !canary) return;
+    const area = document.createElement('section');
+    area.setAttribute('aria-label', 'Сохранение цели в Infragram');
+    area.innerHTML = `
+      <h3>Сохранить цель отдельно от Telegram</h3>
+      <p data-plan-save="scope"></p>
+      <label><input type="checkbox" data-plan-save="confirm"> Подтверждаю сохранение только в Infragram</label>
+      <button type="button" class="btn btn-s" data-plan-save="button" disabled>Сохранить цель в Infragram (не менять Telegram)</button>
+      <p data-plan-save="receipt" role="status" tabindex="-1"></p>`;
+    result.append(area);
+    const scope = area.querySelector('[data-plan-save=scope]');
+    const confirm = area.querySelector('[data-plan-save=confirm]');
+    const button = area.querySelector('[data-plan-save=button]');
+    const receipt = area.querySelector('[data-plan-save=receipt]');
+    const receipts = [];
+    let stage = 'canary', saving = false;
+    function render() {
+      scope.textContent = stage === 'canary' ? 'Сначала один канал: ' + (canary.title || canary.id)
+        : stage === 'remaining' ? `Далее оставшаяся группа: ${remaining}.` : '';
+      confirm.parentElement.hidden = button.hidden = !stage;
+      button.disabled = saving || !confirm.checked || !stage;
+    }
+    confirm.addEventListener('change', render);
+    button.addEventListener('click', async () => {
+      if (!stage || saving || !confirm.checked || seq !== planSequence) return;
+      const current = stage;
+      saving = true;
+      busy = true;
+      syncSubmit();
+      desired.disabled = dialog.querySelector('fieldset').disabled = true;
+      confirm.checked = false;
+      confirm.disabled = true;
+      // Keep confirmed receipts visible even if a later stage fails.
+      const report = message => { receipt.textContent = [...receipts, message].filter(Boolean).join(' '); };
+      report('Сохраняем цель…');
+      render();
+      try {
+        const r = await api('/api/miniapp/channels/description_plan/' + planId + '/save',
+          {method:'POST', body:JSON.stringify({stage:current})});
+        if (!dialog.open || seq !== planSequence) return;
+        const expected = current === 'canary' ? 1 : remaining;
+        if (r?.stage !== current || r.saved !== expected || r.telegram_changed !== false || typeof r.replayed !== 'boolean') {
+          throw new Error('bad save receipt');
+        }
+        const label = current === 'canary' ? 'Пробный канал' : 'Оставшаяся группа';
+        receipts.push(`${label}: сохранено ${r.saved}${r.replayed ? ' (по существующей квитанции)' : ''}. Telegram не изменён.`);
+        stage = current === 'canary' && remaining ? 'remaining' : null;
+        report('');
+      } catch (error) {
+        if (!dialog.open || seq !== planSequence) return;
+        if ([404,409,410].includes(error?.status)) {
+          stage = null;
+          report('План истёк, недоступен или данные изменились. Постройте новый план.');
+        } else {
+          report('Не удалось подтвердить сохранение. Повторите этот шаг; подтверждённая запись не дублируется.');
+        }
+      } finally {
+        if (dialog.open && seq === planSequence) {
+          saving = busy = false;
+          desired.disabled = dialog.querySelector('fieldset').disabled = false;
+          confirm.disabled = false;
+          syncSubmit();
+          render();
+          if (document.activeElement === button || document.activeElement === document.body || document.activeElement === dialog) receipt.focus();
+        }
+      }
+    });
+    render();
+  }
+
+  find('close').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => {
+    clearTimeout(timer);
+    ++browseSequence;
+    ++planSequence;
+    dialog.remove();
+  }, {once:true});
+  query.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); browse(0); } });
+  query.addEventListener('input', () => {
+    clearTimeout(timer);
+    ++browseSequence;
+    list.replaceChildren();
+    prev.hidden = next.hidden = sourceRetry.hidden = true;
+    sourceStatus.textContent = 'Обновляем поиск…';
+    timer = setTimeout(() => browse(0), 220);
+  });
+  prev.addEventListener('click', () => browse(Math.max(0, offset - 50), prev));
+  next.addEventListener('click', () => browse(offset + pageLength, next));
+  sourceRetry.addEventListener('click', () => browse(offset, sourceRetry));
+  list.addEventListener('change', e => {
+    const input = e.target;
+    if (!input.matches('input[type="checkbox"]') || !rows.has(input.value)) return;
+    if (input.checked && chosen.size < 50) chosen.set(input.value, rows.get(input.value));
+    else if (!input.checked) chosen.delete(input.value);
+    syncSelection();
+    invalidatePlan();
+  });
+  selection.addEventListener('change', e => {
+    if (!e.target.matches('input[type="checkbox"]')) return;
+    if (!e.target.checked) chosen.delete(e.target.value);
+    syncSelection();
+    find('selected-count').focus({preventScroll:true});
+    invalidatePlan();
+  });
+  desired.addEventListener('input', invalidatePlan);
+  dialog.querySelector('form').addEventListener('submit', async e => {
+    e.preventDefault();
+    if (submit.disabled) return;
+    const seq = ++planSequence;
+    const ids = [...chosen.keys()], value = desired.value;
+    busy = true;
+    result.textContent = '';
+    status.textContent = 'Собираем предпросмотр…';
+    syncSubmit();
+    try {
+      const data = await api('/api/miniapp/channels/description_plan',
+        {method:'POST', body:JSON.stringify({channel_ids:ids, value})});
+      if (!dialog.open || seq !== planSequence) return;
+      if (data?.mode !== 'preview' || data.applied !== false || data.telegram_verified !== false ||
+          data.desired !== value || !Array.isArray(data.items) || data.items.length !== ids.length ||
+          !ids.every(id => data.items.some(item => item?.id === id))) {
+        throw new Error('bad preview response');
+      }
+      const canary = data.items.find(item => item.id === data.canary_id && item.status === 'candidate');
+      const totals = data.totals || {};
+      const count = key => Number.isSafeInteger(totals[key]) ? totals[key] : 0;
+      status.textContent = 'Предпросмотр готов. Изменения не применены.';
+      result.innerHTML = `<h3 tabindex="-1">План: ${ids.length} каналов</h3>
+        <p>По реестру подходят: ${count('candidate')} · Нужна ручная проверка: ${count('manual_check')} · Недоступны: ${count('unavailable')}.</p>
+        <p>${canary ? 'Предложен первый пробный канал: ' + esc(canary.title || canary.id) + '. Проба не запускалась.'
+                     : 'Пробный канал не предложен.'}</p>
+        ${data.items.map(item => `<article>
+          <h3>${esc(item.title || 'Канал')} · ${esc(item.id)}</h3>
+          <p>${esc(states.get(item.status) || 'Статус не определён')} · ${esc(comparisons.get(item.snapshot_comparison) || 'Сравнение недоступно')}</p>
+          <p>${esc(reasons.get(item.reason) || 'Причина не определена')}. Права в Telegram не проверены.</p>
+          <dl><dt>Старое по снимку Infragram</dt><dd>${item.snapshot_about == null ? 'Снимок отсутствует' : esc(item.snapshot_about || 'Пустое описание')}</dd>
+              <dt>Предложенное описание</dt><dd>${esc(value || 'Пустое описание')}</dd></dl>
+        </article>`).join('')}`;
+      const remaining = data.items.filter(item => item.id !== canary?.id && item.status === 'candidate' &&
+        item.snapshot_comparison !== 'same').length;
+      showSaveControls(data.plan_id, canary, remaining, seq);
+      const active = document.activeElement;
+      if (active === dialog || active === document.body || active === submit) result.querySelector('h3').focus();
+    } catch {
+      if (!dialog.open || seq !== planSequence) return;
+      status.textContent = 'Не удалось построить план. Проверьте соединение и нажмите «Показать план» ещё раз.';
+      if (document.activeElement === document.body || document.activeElement === submit) status.focus();
+    } finally {
+      if (seq === planSequence) { busy = false; syncSubmit(); }
+    }
+  });
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  syncSelection();
+  browse(0);
+}
