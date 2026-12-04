@@ -535,3 +535,28 @@ Copy the script to the parent checkout with `MS_BASELINE=1` for the comparison.
 - Native contract: https://core.telegram.org/bots/webapps#initializing-mini-apps.
   Next: check completed ZIP and file visibility on a dedicated test Android
   client before claiming end-to-end device download.
+
+## Network constructor: template to editable topology
+
+The template shortcut now opens the same named form as “Новая сеть”, with the
+chosen topology preselected. The owner can rename it, attach a description and
+switch the template before the single save. A successful save opens the exact
+ID returned by the API, not another scheme with the same label. The form does
+not create Telegram resources; launching the existing verified plan remains
+a separate action. Recoverable validation preserves the fields; transport
+uncertainty prompts a read of the list instead of another write.
+
+- Baseline shortcut posts the literal template key as name with no description
+  and leaves selection empty. On the new path the operator makes zero manual
+  searches/selections to reach the editor after saving, instead of at least one.
+- Production lazy Chromium fixture: 320 dark, 390 light, 1280 dark; verified
+  unsubmitted template selection, field validation, keyboard focus, exact ID
+  with name twins, no stale navigation after closing, and zero launch calls.
+  Real Telegram or Android device behavior was not exercised.
+- Measured gzip: first page 186641 → 186870 (cap 187392), common full
+  919518 → 919456 (cap 919552), optional form script 1509 bytes.
+- Adjacent reference: [n8n separates saved and published workflows](https://docs.n8n.io/source-control-environments/create-environments/).
+  No cross-product timing claim; measure time from template selection to an
+  editable, correctly named saved topology on actual Telegram devices next.
+
+From `tg-manager`: `node deploy/scripts/check_network_form_dom.mjs`.

@@ -9778,7 +9778,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   <div class="hdr">
     <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
     <div class="hdr-title">🕸️ Сетки — конструктор</div>
-    <div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:13px" onclick="openNetBuilderCreateModal()">+ Новая сеть</button></div>
+    <div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:13px" onclick="openNetBuilderCreateModal('',this)">+ Новая сеть</button></div>
   </div>
   <div class="sub-sb">
     <div class="acc-kpi" id="netKpi">
@@ -9789,22 +9789,22 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     </div>
     <div class="sec">Шаблоны сеток</div>
     <div style="display:flex;gap:8px;padding:4px 16px 8px;overflow-x:auto">
-      <div class="mgmt-tile" onclick="applyNetTemplate('hub_spoke')" style="min-width:100px;flex:1">
+      <button type="button" class="mgmt-tile" onclick="openNetBuilderCreateModal('hub_spoke',this)" style="min-width:100px;flex:1">
         <div class="mgmt-tile-ico">🎯</div>
         <div class="mgmt-tile-lbl">Хаб</div>
-      </div>
-      <div class="mgmt-tile" onclick="applyNetTemplate('chain')" style="min-width:100px;flex:1">
+      </button>
+      <button type="button" class="mgmt-tile" onclick="openNetBuilderCreateModal('chain',this)" style="min-width:100px;flex:1">
         <div class="mgmt-tile-ico">🔗</div>
         <div class="mgmt-tile-lbl">Цепочка</div>
-      </div>
-      <div class="mgmt-tile" onclick="applyNetTemplate('mesh')" style="min-width:100px;flex:1">
+      </button>
+      <button type="button" class="mgmt-tile" onclick="openNetBuilderCreateModal('mesh',this)" style="min-width:100px;flex:1">
         <div class="mgmt-tile-ico">🕸️</div>
         <div class="mgmt-tile-lbl">Меш</div>
-      </div>
-      <div class="mgmt-tile" onclick="applyNetTemplate('tree')" style="min-width:100px;flex:1">
+      </button>
+      <button type="button" class="mgmt-tile" onclick="openNetBuilderCreateModal('tree',this)" style="min-width:100px;flex:1">
         <div class="mgmt-tile-ico">🌲</div>
         <div class="mgmt-tile-lbl">Дерево</div>
-      </div>
+      </button>
     </div>
     <button class="btn btn-s" style="margin-left:16px" onclick="loadNetworkInventory(this)">Сверить сетку</button>
     <div class="sec">Мои сетки</div>
@@ -9853,15 +9853,15 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 
 <!-- ══════════════════════ MODAL: CREATE NETWORK ══════════════════════ -->
 <div class="mbg" id="mo-net-create" onclick="if(event.target===this)closeModal('mo-net-create')">
-  <div class="modal">
-    <div class="modal-x" onclick="closeModal('mo-net-create')" role="button" tabindex="0" aria-label="Закрыть">✕</div>
-    <div class="modal-title">🕸️ Новая сеть</div>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="nbCreateTitle">
+    <button class="modal-x" type="button" aria-label="Закрыть" onclick="closeModal('mo-net-create')">✕</button>
+    <div class="modal-title" id="nbCreateTitle">🕸️ Новая сеть</div>
     <div class="field">
-      <label>Название *</label>
-      <input type="text" id="nbCreateName" placeholder="Моя сеть" class="inp">
+      <label for="nbCreateName">Название *</label>
+      <input type="text" id="nbCreateName" maxlength="100" required placeholder="Моя сеть" class="inp">
     </div>
     <div class="field">
-      <label>Шаблон</label>
+      <label for="nbCreateTemplate">Шаблон</label>
       <select id="nbCreateTemplate" class="sel">
         <option value="">Пустая сеть</option>
         <option value="hub_spoke">🎯 Хаб-спицы</option>
@@ -9871,11 +9871,12 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       </select>
     </div>
     <div class="field">
-      <label>Описание</label>
-      <textarea id="nbCreateDesc" rows="2" placeholder="Описание сети…" class="input-bc"></textarea>
+      <label for="nbCreateDesc">Описание</label>
+      <textarea id="nbCreateDesc" maxlength="1000" rows="2" placeholder="Описание сети…" class="input-bc"></textarea>
     </div>
-    <div class="field-err" id="nbCreateErr"></div>
-    <button class="btn btn-p" data-main id="nbCreateBtn" onclick="submitNetCreate()" style="width:100%">🕸️ Создать</button>
+    <div class="field-note">Создаётся только схема. Telegram пока не изменится.</div>
+    <div class="field-err" role="alert" id="nbCreateErr"></div>
+    <button class="btn btn-p" id="nbCreateBtn" type="button" style="width:100%">Создать схему</button>
   </div>
 </div>
 
@@ -39797,47 +39798,16 @@ function renderNetNodesEdges(d) {
   </div>`).join('') || '<div class="empty-inline">Нет рёбер</div>');
 }
 
-function openNetBuilderCreateModal() {
-  document.getElementById('nbCreateName').value = '';
-  document.getElementById('nbCreateDesc').value = '';
-  document.getElementById('nbCreateErr').style.display = 'none';
-  document.getElementById('nbCreateBtn').disabled = false;
-  document.getElementById('mo-net-create').classList.add('show');
-  tg.HapticFeedback?.impactOccurred('medium');
-}
-
-async function submitNetCreate() {
-  const name = document.getElementById('nbCreateName').value.trim();
-  const template = document.getElementById('nbCreateTemplate').value;
-  const desc = document.getElementById('nbCreateDesc').value.trim();
-  const errEl = document.getElementById('nbCreateErr');
-  errEl.style.display = 'none';
-  if (!name) { errEl.textContent = 'Введите название'; errEl.style.display = 'block'; return; }
-  const btn = document.getElementById('nbCreateBtn');
-  btn.disabled = true; btn.textContent = '⏳ Создание...';
+async function openNetBuilderCreateModal(template, trigger) {
+  const screen = STACK.at(-1);
   try {
-    const r = await api('/api/miniapp/networks', { method: 'POST', body: JSON.stringify({ name, template, description: desc }) });
-    closeModal('mo-net-create');
-    tg.HapticFeedback?.notificationOccurred('success');
-    // Подпись называет то, что создалось: раньше шаблон не применялся вовсе, а
-    // сообщение было одно и то же — «Сеть создана».
-    toast(r && r.template_error ? '⚠️ Сеть создана, но шаблон не применён: ' + r.template_error
-          : r && r.nodes ? `✅ Сеть создана · ${r.nodes} узлов, ${r.edges} рёбер`
-          : '✅ Сеть создана');
-    loadNetworkBuilder();
-  } catch(e) {
-    errEl.textContent = 'Ошибка: ' + errRu(e); errEl.style.display = 'block';
-  } finally { btn.disabled = false; btn.textContent = '🕸️ Создать'; }
-}
-
-async function applyNetTemplate(template) {
-  if (!await askConfirm('Создать сеть по шаблону "' + template + '"?')) return;
-  try {
-    const d = await api('/api/miniapp/networks', { method: 'POST', body: JSON.stringify({ name: template.replace(/_/g, ' '), template }) });
-    toast(d && d.template_error ? '⚠️ Сеть создана, но шаблон не применён: ' + d.template_error
-          : `✅ Сеть по шаблону создана · ${d.nodes || 0} узлов, ${d.edges || 0} рёбер`);
-    loadNetworkBuilder();
-  } catch(e) { toast('⚠️ ' + errRu(e,'Ошибка')); }
+    const {startNetworkForm} = await import('/miniapp/network_form.js');
+    if (screen === STACK.at(-1)) startNetworkForm(template, trigger, {
+      api, path: '/api/miniapp/networks', errRu, toast, closeModal,
+      refresh: () => loadNetworkBuilder(), select: id => selectNetwork(id),
+      current: () => screen === STACK.at(-1),
+    });
+  } catch(e) { toast('Не удалось открыть форму. Повторите.'); }
 }
 
 let projectCatalogRequest=0,projectCatalogTimer,projectForm=0;
