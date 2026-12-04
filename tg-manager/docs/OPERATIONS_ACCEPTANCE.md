@@ -374,3 +374,28 @@ or sender runs; nothing is sent or changed in Telegram.
   is a reference for calendar views and failed-post visibility. No
   comparative result: test the same upcoming/finished mix and measure
   recall of the nearest items and time to find an action.
+
+## Network Builder: atomic local topology creation, 4 Dec 2026
+
+- The built-in template's project, nodes and connections are now one
+  transaction. Incomplete inserts, including silent omissions, fail the
+  request, with no project left behind. Before: an injected fault on
+  the second connection returned HTTP 200 and left seven nodes and only
+  one of six connections. After: HTTP 500, zero partial projects and a
+  successful retry after restoring the fixture. A second connection
+  could not read a half-built project while the writer was paused.
+- Signed HTTP on disposable PostgreSQL 16: 24/24 parallel, independent
+  graphs, no mixed connections or foreign data, 36 related tests passed.
+  For the seven-node tree, 14 individual write statements became three
+  batched writes within a transaction. With 35 sequential requests per
+  version, p95 was 5.10 → 1.81 ms on this local stand, not production.
+- No new migrations, no external deployment or Telegram actions. Plain
+  empty projects and successful template response fields stay compatible.
+  This is atomicity, not exactly-once retry when a success response is
+  lost after commit.
+- [AWS CloudFormation failure handling](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html)
+  is a reference for explicit completion and rollback, not a Telegram
+  competitor benchmark. Next comparable check: time to identify and safely
+  recover the same failed graph creation, including a lost success reply.
+
+From `tg-manager`: `python deploy/scripts/check_project_template_atomic.py --pg-bin /path/to/postgresql/bin`.

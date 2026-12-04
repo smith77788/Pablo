@@ -630,29 +630,34 @@ def topology_template(name: str) -> dict | None:
     }
 
 
-async def apply_template(pool: asyncpg.Pool, instance_id: int, name: str) -> dict:
-    """Создать узлы и рёбра шаблона в уже существующей сети.
-
-    Рёбра ставятся ПОСЛЕ узлов и по их настоящим id: ребро на несозданный узел
-    сделало бы связку «не готовой к развёртыванию» (`plan_deployment.ready`), и
-    человек получил бы сеть, которую нельзя развернуть.
-    """
-    tpl = topology_template(name)
-    if not tpl:
-        return {"ok": False, "error": "Неизвестный шаблон"}
-    ids: list[int] = []
-    for node in tpl["nodes"]:
-        res = await add_node(pool, instance_id, node["type"], node["label"])
-        if not res.get("ok"):
-            return {"ok": False, "error": "Не удалось создать узлы шаблона",
-                    "nodes": len(ids), "edges": 0}
-        ids.append(res["id"])
-    edges = 0
-    for i, j, etype in tpl["edges"]:
-        res = await add_edge(pool, instance_id, ids[i], ids[j], etype)
-        if res.get("ok"):
-            edges += 1
-    return {"ok": True, "label": tpl["label"], "nodes": len(ids), "edges": edges}
+async def apply_template(conn: asyncpg.Connection, instance_id: int, template: dict) -> dict:
+    """Insert one reviewed topology inside the caller's create transaction."""
+    labels = [node["label"] for node in template["nodes"]]
+    nodes = await conn.fetch(
+        """INSERT INTO network_nodes (instance_id, node_type, label)
+           SELECT $1, node.kind, node.label FROM unnest($2::text[], $3::text[]) AS node(kind, label)
+           RETURNING id, label""",
+        instance_id, [node["type"] for node in template["nodes"]], labels,
+    )
+    by_label = {row["label"]: row["id"] for row in nodes}
+    if len(by_label) != len(labels) or set(by_label) != set(labels):
+        raise RuntimeError("Incomplete network template nodes")
+    ids = [by_label[label] for label in labels]
+    edges = template["edges"]
+    written = await conn.fetchval(
+        """WITH inserted AS (
+               INSERT INTO network_edges (instance_id, source_node_id, target_node_id, edge_type)
+               SELECT $1, edge.src, edge.dst, edge.kind
+               FROM unnest($2::int[], $3::int[], $4::text[]) AS edge(src, dst, kind)
+               RETURNING id
+           ) SELECT count(*) FROM inserted""",
+        instance_id, [ids[i] for i, _, _ in edges], [ids[j] for _, j, _ in edges],
+        [kind for _, _, kind in edges],
+    )
+    if written != len(edges):
+        raise RuntimeError("Incomplete network template edges")
+    return {"template": template["key"], "template_label": template["label"],
+            "nodes": len(nodes), "edges": written}
 
 
 _NODE_FACTORY = {

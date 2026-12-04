@@ -508,40 +508,34 @@ def setup_routes(app: web.Application, pool) -> None:
             body = await request.json()
         except Exception:
             return _err("Не удалось разобрать запрос", 400)
+        if not isinstance(body, dict):
+            return _err("Не удалось разобрать запрос", 400)
         name = validate_string(body.get("name"), max_len=100)
         if not name:
             return _err("Укажите название сети", 400)
         from services import network_builder as _nb
-        # Шаблон и описание экран присылал с самого начала, а обработчик читал
-        # только название: человек выбирал «🎯 Хаб-спицы», получал пустую сеть и
-        # подпись «✅ Сеть по шаблону создана». Неизвестный шаблон — отказ, а не
-        # тихо пустая сеть.
         template = (validate_string(body.get("template"), max_len=40,
                                     required=False) or "").strip().lower()
-        if template and not _nb.topology_template(template):
+        topology = _nb.topology_template(template)
+        if template and topology is None:
             return _err("Неизвестный шаблон сети", 400)
         description = validate_string(body.get("description"), max_len=1000,
                                       required=False) or ""
+        insert = ("INSERT INTO network_instances(owner_id, name, status, description) "
+                  "VALUES($1,$2,'active',$3) RETURNING id")
         try:
-            nid = await pool.fetchval(
-                "INSERT INTO network_instances(owner_id, name, status, description) "
-                "VALUES($1,$2,'active',$3) RETURNING id", uid, name, description)
-        except Exception:
-            log.exception("network_create uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
-        out = {"ok": True, "id": nid, "nodes": 0, "edges": 0}
-        if template:
-            res = await _nb.apply_template(pool, nid, template)
-            if not res.get("ok"):
-                # Сеть уже создана: сообщаем ровно то, что получилось, а не
-                # «готово» и не «ошибка» — иначе человек не знает, что у него есть.
-                log.warning("network_create template=%s uid=%s: %s",
-                            template, uid, res.get("error"))
-                out["template_error"] = res.get("error") or "Шаблон не применён"
+            if topology is None:
+                nid = await pool.fetchval(insert, uid, name, description)
+                data = {"nodes": 0, "edges": 0}
             else:
-                out.update(template=template, template_label=res.get("label"),
-                           nodes=res.get("nodes", 0), edges=res.get("edges", 0))
-        return _json_resp(out)
+                async with pool.acquire() as conn:
+                    async with conn.transaction():
+                        nid = await conn.fetchval(insert, uid, name, description)
+                        data = await _nb.apply_template(conn, nid, topology)
+        except Exception:
+            log.exception("network_create uid=%s template=%s", uid, template)
+            return _err("Не удалось создать сеть. Повторите позже.", 500)
+        return _json_resp({"ok": True, "id": nid, **data})
 
     async def network_detail_plural(request: web.Request) -> web.Response:
         """Детали сети: узлы/рёбра в форме, которую рисует граф (from_id/to_id/labels)."""
