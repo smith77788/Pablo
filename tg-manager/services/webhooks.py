@@ -361,15 +361,18 @@ async def delete_endpoint(pool, owner_id: int, endpoint_id: int) -> bool:
     return res != "DELETE 0"
 
 
-async def list_deliveries(pool, owner_id: int, endpoint_id: int, limit: int = 50) -> list[dict]:
+async def list_deliveries(
+    pool, owner_id: int, endpoint_id: int, limit: int = 50, *, failed_only: bool = False
+) -> list[dict]:
     rows = await pool.fetch(
         """SELECT d.id, d.event, d.status, d.attempts, d.last_status_code, d.last_error,
                   d.created_at, d.delivered_at, d.next_attempt_at, ev.payload
            FROM webhook_deliveries d
            JOIN integration_events ev ON ev.id = d.event_id
            WHERE d.endpoint_id=$1 AND d.owner_id=$2
-           ORDER BY d.id DESC LIMIT $3""",
-        endpoint_id, owner_id, limit)
+             AND (NOT $4::boolean OR d.status IN ('failed', 'skipped'))
+           ORDER BY d.created_at DESC, d.id DESC LIMIT $3""",
+        endpoint_id, owner_id, limit, failed_only)
     out = []
     for r in rows:
         payload = r["payload"]
@@ -390,10 +393,13 @@ async def list_deliveries(pool, owner_id: int, endpoint_id: int, limit: int = 50
     return out
 
 
-async def count_deliveries(pool, owner_id: int, endpoint_id: int) -> int:
-    return int(await pool.fetchval(
-        "SELECT COUNT(*) FROM webhook_deliveries WHERE endpoint_id=$1 AND owner_id=$2",
-        endpoint_id, owner_id) or 0)
+async def delivery_counts(pool, owner_id: int, endpoint_id: int) -> tuple[int, int]:
+    row = await pool.fetchrow(
+        """SELECT count(*) AS total,
+                  count(*) FILTER (WHERE status IN ('failed', 'skipped')) AS failed
+           FROM webhook_deliveries WHERE endpoint_id=$1 AND owner_id=$2""",
+        endpoint_id, owner_id)
+    return row["total"], row["failed"]
 
 
 async def redeliver(pool, owner_id: int, delivery_id: int) -> bool:

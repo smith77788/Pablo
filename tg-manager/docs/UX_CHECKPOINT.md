@@ -122,3 +122,24 @@ From `tg-manager`: `node deploy/scripts/check_audience_per_bot_dom.mjs`.
   and interrupted-save recovery before claiming competitive advantage.
 
 From `tg-manager`: `node deploy/scripts/check_bot_settings_save_dom.mjs`.
+
+## Integration delivery journal, 4 Dec 2026
+
+- Filter failures against retained history before applying the 100-row cap.
+  The count and rows use one owner-scoped snapshot. Delivered and queued
+  records never fill the failed view, including after the last failure clears.
+- A destination switch resets the filter and ignores late replies from the
+  previous screen request. The native filter button is keyboard-operable,
+  restores focus and exposes its pressed state. Bulk retry remains restricted
+  to the visible failed/skipped rows; no delivery logic changed.
+- Signed HTTP with PostgreSQL 16: 5,013 rows, including 13 incidents behind
+  recent successes. Failed view exposed 0 → 13; 200 failures returned 100
+  rows with the correct total. Anonymous and foreign destinations denied.
+- Production lazy build in Chromium at 320, 390 and 1280 px, dark/light,
+  with local fixtures and no webhook or Telegram writes. See
+  `deploy/scripts/check_webhook_journal.py` and
+  `deploy/scripts/check_webhook_journal_dom.mjs`.
+- The journal still cannot page past 100 results; measure time to find a
+  historical failure against other tools on identical data before claiming
+  competitive superiority. Next rotation: Projects or the resource work
+  center, not another integration-screen polish pass.
