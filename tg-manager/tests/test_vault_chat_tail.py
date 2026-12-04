@@ -113,7 +113,7 @@ def test_endpoint_requests_the_tail():
 
 
 def test_ui_offers_loading_older_messages():
-    ui = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    ui = (_ROOT / "mini_app" / "screens" / "vault_dialogs.js").read_text(encoding="utf-8")
     assert "loadOlderVaultMessages" in ui
     assert "Показать более ранние" in ui
     assert "Начало переписки" in ui, "конец истории должен быть обозначен"
@@ -121,6 +121,6 @@ def test_ui_offers_loading_older_messages():
 
 def test_ui_keeps_scroll_position_when_prepending():
     """Дозагрузка не должна «прыгать» под пальцем."""
-    ui = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    ui = (_ROOT / "mini_app" / "screens" / "vault_dialogs.js").read_text(encoding="utf-8")
     seg = ui[ui.index("async function loadOlderVaultMessages"):]
     assert "scrollHeight - before" in seg[:1800]

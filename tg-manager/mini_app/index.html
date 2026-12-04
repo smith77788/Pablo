@@ -13334,7 +13334,7 @@ function runPulseAction(a) {
     // С параметром ведём прямо в чат: приходить из уведомления «клиент удалил
     // сообщение» в общий список и искать его там — лишняя работа.
     const cid = prm;
-    if (cid && /^-?\d+$/.test(String(cid))) { openVault(); return openVaultChat(Number(cid)); }
+    if (cid && /^-?\d+$/.test(String(cid))) { return openVault().then(() => { if (document.getElementById('s-vault').classList.contains('show')) openVaultChat(Number(cid)); }); }
     // «N клиентов ждут ответа» — сразу папка ждущих, а не весь архив.
     if (cid === 'waiting') return openVault(false, 'waiting');
     return openVault();
@@ -22820,7 +22820,10 @@ async function changeVaultOwner(select) {
   const ownerId = Number(select && select.value);
   if (!Number.isSafeInteger(ownerId) || ownerId <= 0 || ownerId === VAULT_OWNER_ID) return;
   VAULT_OWNER_ID = ownerId;
-  VAULT_CHAT = null;
+  VAULT_NAMES = {};
+  _VAULT_CHATS = [];
+  VAULT_CHAT = VAULT_INFO = null;
+  VAULT_CAN_REPLY = false;
   await openVault(true);
 }
 
@@ -22830,8 +22833,10 @@ async function openVault(refreshOnly, folder) {
   document.getElementById('vaultConnect').style.display = 'none';
   const s = document.getElementById('vaultSearch'); if (s) s.value = '';
   txt('vaultList','<div class="spin-wrap"><div class="spin"></div></div>');
+  const owner = VAULT_OWNER_ID, token = vaultSession();
   try {
     const st = await api(vaultPath('/api/miniapp/vault/status'));
+    if (owner !== VAULT_OWNER_ID || token !== vaultSession()) return;
     VAULT_VIEWER_ID = Number(st.viewer_id || 0) || null;
     VAULT_OWNER_ID = Number(st.owner_id || st.viewer_id || 0) || null;
     VAULT_READ_ONLY = !!st.read_only;
@@ -22853,7 +22858,7 @@ async function openVault(refreshOnly, folder) {
       renderVaultStale(st.bot_username, diag);
     }
     await reloadVaultDialogs();
-  } catch(e) { txt('vaultList', errHtml(errRu(e),'openVault()')); }
+  } catch(e) { if (owner === VAULT_OWNER_ID && token === vaultSession()) txt('vaultList', errHtml(errRu(e),'openVault()')); }
   loadVaultAnalytics();
 }
 
@@ -22979,91 +22984,6 @@ function renderVaultChats(list) {
   vaultBindLongPress(document.getElementById('vaultList'));
 }
 
-async function openVaultChat(chatId) {
-  if (typeof liveDictationCancel === 'function') liveDictationCancel();
-  VAULT_CHAT = chatId;
-  VAULT_FILTER = 'all';
-  document.querySelectorAll('#s-vaultchat .vfilter').forEach(e => e.classList.toggle('on', e.dataset.f === 'all'));
-  txt('vchat-title', esc(VAULT_NAMES[chatId] || 'Диалог'));
-  { const av = document.getElementById('vchat-ava'); if (av) av.innerHTML = vaultAvatar(VAULT_NAMES[chatId] || '?', chatId, 34); }
-  VAULT_INFO = null;
-  vaultChatSubtitle();
-  push('s-vaultchat');
-  // Открыли — значит прочитали: счётчик непрочитанных гаснет, как в Telegram.
-  // Чужое хранилище администратор смотрит без отметок.
-  if (!VAULT_READ_ONLY) {
-    api(vaultPath('/api/miniapp/vault/chat/'+chatId+'/state'), {method:'POST', body: JSON.stringify({read:true})})
-      .then(() => { const c = _vaultChatById(chatId); if (c) { c.unread = 0; renderVaultChats(_VAULT_CHATS); } })
-      .catch(() => {});
-  }
-  const aiPanel = document.getElementById('vaultTgAi');
-  if (aiPanel) { aiPanel.innerHTML = VAULT_READ_ONLY ? '' : '<button class="btn btn-s" onclick="telegramAiOpen(\'vault\')">✨ Telegram ИИ</button>'; }
-  const comp = document.getElementById('vchatComposer');
-  comp.style.display = VAULT_CAN_REPLY ? 'flex' : 'none';
-  if (typeof liveDictationMountVault === 'function') liveDictationMountVault();
-  if (typeof vaultQuickReplies === 'function') vaultQuickReplies();
-  await reloadVaultChat();
-}
-
-function setVaultFilter(f) {
-  VAULT_FILTER = f;
-  document.querySelectorAll('#s-vaultchat .vfilter').forEach(e => e.classList.toggle('on', e.dataset.f === f));
-  reloadVaultChat();
-}
-
-// Сколько последних сообщений уже показано: offset = шаг назад по истории.
-// Раньше грузились ПЕРВЫЕ 200 с начала архива и прокручивались в конец — в
-// длинном чате это выглядело как весь чат, а свежие сообщения были недоступны.
-let VAULT_CHAT_OFFSET = 0;
-
-async function reloadVaultChat() {
-  VAULT_CHAT_OFFSET = 0;
-  const body = document.getElementById('vchatBody');
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
-  try {
-    const qs = VAULT_FILTER !== 'all' ? ('?'+VAULT_FILTER+'=1') : '';
-    const d = await api(vaultPath('/api/miniapp/vault/chat/'+VAULT_CHAT+'/messages'+qs));
-    const msgs = d.messages || [];
-    if (!msgs.length) {
-      // Под срезом «пусто» и «в чате ничего нет» — разные вещи: человек включил
-      // «только избранное», увидел «нет сохранённых сообщений» и решил, что
-      // архив пуст, хотя в нём тысяча сообщений без звёздочки.
-      body.innerHTML = VAULT_FILTER !== 'all'
-        ? empty('🔍','По этому срезу пусто','Сообщения в чате есть — снимите срез, чтобы их увидеть',
-                {label:'Показать все', fn:"setVaultFilter('all')"})
-        : empty('💾','Нет сохранённых сообщений','Сообщения появятся здесь, когда бот их сохранит');
-      return;
-    }
-    VAULT_CHAT_OFFSET = msgs.length;
-    const older = d.has_more
-      ? `<div id="vchatMore" style="text-align:center;padding:8px"><button class="btn btn-s" style="font-size:12px" onclick="loadOlderVaultMessages()">↑ Показать более ранние</button></div>`
-      : '';
-    body.innerHTML = older + vaultBubblesHtml(msgs);
-    body.scrollTop = body.scrollHeight;
-  } catch(e) { body.innerHTML = errHtml(errRu(e),'reloadVaultChat()'); }
-}
-
-async function loadOlderVaultMessages() {
-  const body = document.getElementById('vchatBody');
-  const more = document.getElementById('vchatMore');
-  if (more) more.innerHTML = '<div style="font-size:12px;color:var(--hint)">Загружаю…</div>';
-  try {
-    const base = VAULT_FILTER !== 'all' ? ('?'+VAULT_FILTER+'=1&') : '?';
-    const d = await api(vaultPath('/api/miniapp/vault/chat/'+VAULT_CHAT+'/messages'+base+'offset='+VAULT_CHAT_OFFSET));
-    const msgs = d.messages || [];
-    VAULT_CHAT_OFFSET += msgs.length;
-    // Сохраняем позицию прокрутки: иначе дозагрузка «прыгает» под пальцем.
-    const before = body.scrollHeight;
-    const olderBtn = d.has_more
-      ? `<div id="vchatMore" style="text-align:center;padding:8px"><button class="btn btn-s" style="font-size:12px" onclick="loadOlderVaultMessages()">↑ Показать более ранние</button></div>`
-      : '<div style="text-align:center;padding:8px;font-size:12px;color:var(--hint)">Начало переписки</div>';
-    if (more) more.outerHTML = olderBtn + vaultBubblesHtml(msgs);
-    body.scrollTop += body.scrollHeight - before;
-  } catch(e) {
-    if (more) more.innerHTML = `<div style="font-size:12px;color:var(--red)">${esc(errRu(e,'Ошибка'))}</div>`;
-  }
-}
-
 function fmtBytes(n) {
   n = Number(n)||0;
   if (n < 1024) return n + ' Б';
@@ -23075,55 +22995,6 @@ function fmtBytes(n) {
 // ссылка Telegram содержит токен бота, а наш эндпоинт требует Bearer — простой
 // ссылкой его не открыть. Картинки/видео/голосовые смотрим на месте, остальное
 // отдаём файлом.
-async function openVaultMedia(msgId) {
-  const ov = document.getElementById('vmediaOverlay');
-  if (!ov) return;
-  ov.style.display = 'flex';
-  ov.onclick = e => { if (e.target === ov) closeVaultMedia(); };
-  ov.innerHTML = '<div style="color:#fff;font-size:14px">⏳ Загружаю вложение…</div>';
-  try {
-    const r = await fetchT(vaultPath('/api/miniapp/vault/media/' + VAULT_CHAT + '/' + msgId),
-                           { headers: { 'Authorization': 'Bearer ' + TK } });
-    if (!r.ok) {
-      let msg = 'Не удалось получить файл';
-      try { const j = await r.json(); msg = j.message || j.error || msg; } catch(_) {}
-      ov.innerHTML = `<div style="color:#fff;font-size:14px;text-align:center;max-width:80%">
-          ${esc(msg)}<div style="margin-top:14px"><button class="btn btn-s" onclick="closeVaultMedia()">Закрыть</button></div></div>`;
-      return;
-    }
-    const type = (r.headers.get('Content-Type') || '').split(';')[0];
-    const blob = await r.blob();
-    const url = URL.createObjectURL(blob);
-    VAULT_MEDIA_URL = url;
-    let view;
-    if (type.startsWith('image/')) {
-      view = `<img src="${url}" alt="Вложение из переписки" style="max-width:100%;max-height:78vh;border-radius:10px">`;
-    } else if (type.startsWith('video/')) {
-      view = `<video src="${url}" controls autoplay style="max-width:100%;max-height:78vh;border-radius:10px"></video>`;
-    } else if (type.startsWith('audio/')) {
-      view = `<audio src="${url}" controls autoplay style="width:100%"></audio>`;
-    } else {
-      view = `<div style="color:#fff;font-size:14px;text-align:center">Файл готов к сохранению</div>`;
-    }
-    ov.innerHTML = `<div style="max-width:100%;text-align:center">
-        ${view}
-        <div style="margin-top:12px;display:flex;gap:8px;justify-content:center">
-          <a class="btn btn-p" style="padding:8px 16px;font-size:13px;text-decoration:none" href="${url}" download>⬇️ Сохранить</a>
-          <button class="btn btn-s" style="padding:8px 16px;font-size:13px" onclick="closeVaultMedia()">Закрыть</button>
-        </div></div>`;
-  } catch(e) {
-    ov.innerHTML = `<div style="color:#fff;font-size:14px;text-align:center">${esc(errRu(e,'Ошибка загрузки'))}
-        <div style="margin-top:14px"><button class="btn btn-s" onclick="closeVaultMedia()">Закрыть</button></div></div>`;
-  }
-}
-let VAULT_MEDIA_URL = null;
-function closeVaultMedia() {
-  const ov = document.getElementById('vmediaOverlay');
-  if (ov) { ov.style.display = 'none'; ov.innerHTML = ''; }
-  // Освобождаем blob: иначе каждый просмотр держит файл в памяти вкладки.
-  if (VAULT_MEDIA_URL) { try { URL.revokeObjectURL(VAULT_MEDIA_URL); } catch(_) {} VAULT_MEDIA_URL = null; }
-}
-
 // Строка вложения вынесена из vaultBubble: та должна оставаться компактной,
 // иначе теряется из виду экранирование текста сообщения. Вложение теперь
 // кликабельно — раньше была только подпись «📷 Фото», а файла не отдавал ни
@@ -23149,21 +23020,6 @@ function vaultBubble(m) {
       ${media}${text||(m.media_label?'':'<i style="opacity:.5">пустое</i>')}${markHtml}
       <div style="font-size:10px;opacity:.5;margin-top:3px;text-align:right">${m.edited?'изм. ':''}${time}${out?' ✓':''}</div>
     </div></div>`;
-}
-
-async function sendVaultReply() {
-  const inp = document.getElementById('vchatInput');
-  const text = (inp.value||'').trim();
-  if (!text) return;
-  inp.disabled = true;
-  try {
-    await api(vaultPath('/api/miniapp/vault/chat/'+VAULT_CHAT+'/reply'), {method:'POST', body: JSON.stringify({text})});
-    inp.value = '';
-    autoGrowInput(inp);
-    await reloadVaultChat();
-    reloadVaultDialogs().then(vaultChatSubtitle).catch(() => {});
-  } catch(e) { toast('⚠️ '+errRu(e,'Не отправлено')); }
-  finally { inp.disabled = false; inp.focus(); }
 }
 
 function vaultSearchDebounced() {
@@ -23250,8 +23106,10 @@ async function openVaultSettings() {
   del.dataset.loaded = edit.dataset.loaded = '';
   if (err) err.innerHTML = '';
   showModal('mo-vault-settings');
+  const owner = VAULT_OWNER_ID, token = vaultSession();
   try {
     const st = await api(vaultPath('/api/miniapp/vault/status'));
+    if (owner !== VAULT_OWNER_ID || token !== TK) return;
     del.checked = !!st.notify_deleted;
     edit.checked = !!st.notify_edited;
     del.disabled = edit.disabled = false;

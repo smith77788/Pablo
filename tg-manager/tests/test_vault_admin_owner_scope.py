@@ -15,6 +15,7 @@ OTHER = 72002
 HTML = (Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text(
     encoding="utf-8"
 )
+DIALOGS_UI = (Path(__file__).resolve().parents[1] / "mini_app/screens/vault_dialogs.js").read_text(encoding="utf-8")
 
 
 class _Pool:
@@ -242,4 +243,4 @@ def test_frontend_keeps_selected_owner_on_every_read_path():
         "/api/miniapp/vault/recent",
         "/api/miniapp/vault/export",
     ):
-        assert f"vaultPath('{endpoint}" in HTML, endpoint
+        assert f"vaultPath('{endpoint}" in HTML + DIALOGS_UI, endpoint

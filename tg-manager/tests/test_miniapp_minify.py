@@ -393,7 +393,7 @@ def test_service_worker_waits_for_the_first_minutes():
 def test_delimiter_spacing_preserves_literals_operators_and_line_breaks():
     source = "const f = ( x ) => { return [ x , 2 ]; }; a + ++b; a < ! --b; return\r value; const s = ' a , b ';"
     result = mm.strip_js(source)
-    assert "(x)=> {return [x,2];};" in result
+    assert "(x)=>{return[x,2];};" in result
     assert "a + ++b" in result and "return\r value" in result
     assert "a < ! --b" in result
     assert "' a , b '" in result

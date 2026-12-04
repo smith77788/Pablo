@@ -75,8 +75,8 @@ def strip_js(src: str) -> str:
                 j += 1
             previous = out[-1][-1:] if out else ""
             following = src[j:j + 1]
-            if not (previous and previous in "([{,;=:") and not (
-                following and following in ")]},;=:"
+            if not (previous and previous in "()[]{},;=:") and not (
+                following and following in "()[]{},;=:"
             ):
                 emit(" ")
             i = j; continue

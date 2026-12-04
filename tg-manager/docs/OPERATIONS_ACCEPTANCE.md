@@ -734,3 +734,16 @@ Copy the script to the parent checkout with `--baseline` to reproduce.
 - [WordPress post revisions](https://make.wordpress.org/support/user-manual/posts/post-revisions/)
   is a recovery reference, not a comparative result. Infragram now prevents
   silent overwrite; it does not yet store a user-visible template version history.
+
+### Echo Vault: composer and delayed conversation reads (2026-12-04)
+
+Run `node deploy/scripts/check_vault_draft_isolation_dom.mjs` in `tg-manager`
+with Chromium and Playwright; `VAULT_BASELINE=1` against 097ed02 reproduces the
+original cross-chat draft and history. The production lazy build is served to
+three synthetic viewports (320 and 390 mobile, 1280 desktop); all non-fixture
+requests are blocked. Check separate drafts, old first page and older-page
+responses, rapid duplicate pagination, delayed personalization, one mocked
+reply per press sequence, successful and failed delayed replies, and no owner
+draft in a read-only foreign archive with the same chat ID. Drafts deliberately
+stay only in the opened Mini App; there is no synchronization or storage after
+closing or reloading it. No Telegram send or production permission test.
