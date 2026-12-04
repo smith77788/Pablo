@@ -474,10 +474,16 @@ html.tg-back .hdr > .back{display:none}
 .link-tap{display:inline-flex;align-items:center;min-height:34px;cursor:pointer}
 #navOverlay{position:fixed;inset:0;background:var(--overlay);opacity:0;visibility:hidden;transition:opacity .2s;z-index:120}
 #navOverlay.on{opacity:1;visibility:visible}
-#navDrawer{position:fixed;top:0;left:0;bottom:0;width:80%;max-width:320px;background:var(--bg);border-right:1px solid var(--sep);transform:translateX(-102%);transition:transform .22s cubic-bezier(.4,0,.2,1);z-index:121;display:flex;flex-direction:column;box-shadow:2px 0 20px rgba(0,0,0,.35)}
-#navDrawer.on{transform:translateX(0)}
+#navDrawer{position:fixed;top:0;left:0;bottom:0;width:min(90vw,352px);max-width:352px;background:var(--bg);border-right:1px solid var(--sep);visibility:hidden;transform:translateX(-102%);transition:transform .22s cubic-bezier(.4,0,.2,1);z-index:121;display:flex;flex-direction:column;box-shadow:2px 0 20px rgba(0,0,0,.35)}
+#navDrawer.on{visibility:visible;transform:translateX(0)}
+#navDrawer :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+@media(prefers-reduced-motion:reduce){#navDrawer,#navOverlay{transition:none}}
 .nav-head{padding:calc(var(--safe-t) + 14px) 16px 12px;border-bottom:1px solid var(--sep);display:flex;align-items:center;gap:10px}
-.nav-find{padding:10px 12px;border-bottom:1px solid var(--sep)}
+.nav-find{padding:10px 12px;border-bottom:1px solid var(--sep);display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}
+.nav-find input,.nav-clear{min-height:44px}
+.nav-clear{min-width:44px;border:1px solid var(--border-input);background:var(--bg3);color:var(--text);border-radius:var(--radius);cursor:pointer}
+.nav-clear[hidden]{display:none}
+.nav-match-count{grid-column:1/-1;color:var(--hint);font-size:12px}
 .nav-find input{width:100%;box-sizing:border-box;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:14px;color:var(--text);outline:none}
 .nav-empty{padding:18px 16px;color:var(--hint);font-size:13px;text-align:center}
 
@@ -517,7 +523,7 @@ html.tg-back .hdr > .back{display:none}
    окна, а не по платформе: узкое окно на компьютере остаётся телефонной
    раскладкой, и ничего не ломается. */
 body.wide{--tab-h:0px;--nav-w:280px}
-body.wide #navDrawer{transform:none;width:var(--nav-w);max-width:none;box-shadow:none;z-index:90;transition:none}
+body.wide #navDrawer{visibility:visible;transform:none;width:var(--nav-w);max-width:none;box-shadow:none;z-index:90;transition:none}
 body.wide #navOverlay{display:none}
 body.wide #navDrawer .nav-head .hdr-burger{display:none}
 body.wide #app{margin-left:var(--nav-w)}
@@ -1556,16 +1562,18 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
      упадёт на первых строках, создавать элементы уже некому. -->
 <div id="fatal-boot" style="display:none"></div>
 <!-- ══════════════════════ БОКОВАЯ НАВИГАЦИЯ ══════════════════════ -->
-<div id="navOverlay" onclick="closeDrawer()"></div>
-<nav id="navDrawer">
+<div id="navOverlay" role="presentation" aria-hidden="true" onclick="closeDrawer()"></div>
+<nav id="navDrawer" aria-label="Разделы приложения" inert>
   <div class="nav-head">
-    <div class="hdr-burger" onclick="closeDrawer()" role="button" tabindex="0" aria-label="Закрыть">✕</div>
+    <button class="hdr-burger" id="navClose" type="button" onclick="closeDrawer()" aria-label="Закрыть меню">✕</button>
     <div class="nav-head-t">⚡ Infragram</div>
   </div>
   <!-- Поле поиска стоит в РАЗМЕТКЕ, а не строится вместе со списком: каталог
        перерисовывается, и input вместе с ним терял бы фокус после первой буквы. -->
   <div class="nav-find">
-    <input type="text" id="navFind" placeholder="🔍 Найти раздел" aria-label="Поиск раздела" autocomplete="off" oninput="navFilter(this.value)">
+    <input type="text" id="navFind" placeholder="🔍 Найти раздел" aria-label="Поиск раздела" autocomplete="off" oninput="navFilter(this.value)" aria-controls="navBody">
+    <button class="nav-clear" id="navClear" type="button" onclick="clearNavSearch()" aria-label="Очистить поиск раздела" hidden>✕</button>
+    <div id="navMatchCount" class="nav-match-count" role="status" hidden></div>
   </div>
   <div class="nav-body" id="navBody"><!-- заполняется buildDrawer() --></div>
   <div class="nav-empty" id="navFindEmpty" style="display:none">Ничего не найдено. Попробуйте другое слово, например «аккаунт» или «рассылка».</div>
@@ -1576,7 +1584,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 <!-- ══════════════════════ HOME ══════════════════════ -->
 <div class="screen show" id="s-home" data-reload="loadHome">
   <div class="hdr">
-    <div class="hdr-burger" onclick="openDrawer()" role="button" tabindex="0" aria-label="Меню">☰</div>
+    <button class="hdr-burger" type="button" onclick="openDrawer(this)" aria-label="Меню" aria-controls="navDrawer" aria-expanded="false">☰</button>
     <div class="hdr-title">📊 Итоги</div>
     <!-- Колокольчик: лента уведомлений (screens/notifications_feed.js). Значок
          показывает непрочитанное; счётчик спрашивается отдельной лёгкой
@@ -1730,7 +1738,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 <!-- ══════════════════════ BOTS LIST ══════════════════════ -->
 <div class="screen" id="s-bots" data-reload="loadBots">
   <div class="hdr">
-    <div class="hdr-burger" onclick="openDrawer()" role="button" tabindex="0" aria-label="Меню">☰</div>
+    <button class="hdr-burger" type="button" onclick="openDrawer(this)" aria-label="Меню" aria-controls="navDrawer" aria-expanded="false">☰</button>
     <div class="hdr-title">🤖 Мои боты</div>
     <div class="hdr-meta" style="display:flex;align-items:center;gap:8px">
       <span class="hdr-user" id="bots-cnt"></span>
@@ -1882,7 +1890,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 <!-- ══════════════════════ ACCOUNTS ══════════════════════ -->
 <div class="screen" id="s-accounts" data-reload="loadAccounts">
   <div class="hdr">
-    <div class="hdr-burger" onclick="openDrawer()" role="button" tabindex="0" aria-label="Меню">☰</div>
+    <button class="hdr-burger" type="button" onclick="openDrawer(this)" aria-label="Меню" aria-controls="navDrawer" aria-expanded="false">☰</button>
     <div class="hdr-title">📱 Аккаунты</div>
     <div class="hdr-meta" style="display:flex;align-items:center;gap:8px">
       <div class="hdr-user" id="acc-cnt"></div>
@@ -2376,7 +2384,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 <!-- ══════════════════════ BROADCASTS ══════════════════════ -->
 <div class="screen" id="s-broadcasts" data-reload="loadBroadcasts">
   <div class="hdr">
-    <div class="hdr-burger" onclick="openDrawer()" role="button" tabindex="0" aria-label="Меню">☰</div>
+    <button class="hdr-burger" type="button" onclick="openDrawer(this)" aria-label="Меню" aria-controls="navDrawer" aria-expanded="false">☰</button>
     <div class="hdr-title">✉️ Сообщения</div>
     <div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:13px" onclick="openBcastPick()">+ Создать</button></div>
   </div>
@@ -2604,7 +2612,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 
 <!-- ══════════════════════ MORE ══════════════════════ -->
 <div class="screen" id="s-more">
-  <div class="hdr"><div class="hdr-burger" onclick="openDrawer()" role="button" tabindex="0" aria-label="Меню">☰</div><div class="hdr-title">🧭 Разделы</div></div>
+  <div class="hdr"><button class="hdr-burger" type="button" onclick="openDrawer(this)" aria-label="Меню" aria-controls="navDrawer" aria-expanded="false">☰</button><div class="hdr-title">🧭 Разделы</div></div>
   <div class="sb">
     <!-- Откуда красная цифра на этой вкладке. Без этой строки значок «1»
          ничего о себе не говорил: внутри раздела не было НИЧЕГО, что ему
@@ -11796,27 +11804,96 @@ function navFilter(v) {
   // её видно при чтении HTML, и она не зависит от порядка выполнения.
   const none = document.getElementById('navFindEmpty');
   if (none) none.style.display = shown ? 'none' : '';
+  const clear = document.getElementById('navClear');
+  const count = document.getElementById('navMatchCount');
+  if (clear) clear.hidden = !v;
+  if (count) {
+    count.hidden = !q;
+    count.textContent = q ? 'Найдено: ' + shown : '';
+  }
+}
+
+function clearNavSearch() {
+  const field = document.getElementById('navFind');
+  if (!field) return;
+  field.value = '';
+  navFilter('');
+  field.focus({preventScroll:true});
 }
 
 function markDrawerActive() {
   document.querySelectorAll('#navBody .nav-item[data-tab]').forEach(el=>{
-    el.classList.toggle('on', el.dataset.tab === (typeof CUR!=='undefined'?CUR:'home'));
+    const current = el.dataset.tab === (typeof CUR!=='undefined'?CUR:'home');
+    el.classList.toggle('on', current);
+    if (current) el.setAttribute('aria-current', 'page');
+    else el.removeAttribute('aria-current');
   });
 }
-function openDrawer() {
+let navDrawerTrigger = null;
+function openDrawer(trigger) {
+  const drawer = document.getElementById('navDrawer');
+  if (!drawer || drawer.classList.contains('on') || document.body.classList.contains('wide')) return;
   buildDrawer(); markDrawerActive();
-  // Фильтр не переживает закрытие: иначе меню откроется с одним пунктом от
-  // прошлого поиска, и это выглядит как пропавший каталог.
   const f = document.getElementById('navFind');
   if (f) { f.value = ''; navFilter(''); }
+  navDrawerTrigger = trigger || document.activeElement;
+  if (navDrawerTrigger?.getAttribute('aria-controls') === 'navDrawer') {
+    navDrawerTrigger.setAttribute('aria-expanded', 'true');
+  }
   document.getElementById('navOverlay')?.classList.add('on');
-  document.getElementById('navDrawer')?.classList.add('on');
+  drawer.classList.add('on');
+  drawer.removeAttribute('inert');
+  // Flush visibility before moving focus from the trigger; an async
+  // fallback covers WebViews that apply inert on the next frame.
+  const close = document.getElementById('navClose');
+  if (close && close.getClientRects().length) close.focus({preventScroll:true});
+  if (!drawer.contains(document.activeElement)) {
+    setTimeout(() => {
+      if (drawer.classList.contains('on') && !drawer.contains(document.activeElement)) {
+        close?.focus({preventScroll:true});
+      }
+    }, 35);
+  }
   try { tg.HapticFeedback?.impactOccurred('light'); } catch(_) {}
 }
-function closeDrawer() {
+function closeDrawer(restoreFocus = true) {
+  const drawer = document.getElementById('navDrawer');
+  if (!drawer) return;
+  const wide = document.body.classList.contains('wide');
+  const active = document.activeElement;
+  const trigger = navDrawerTrigger;
+  navDrawerTrigger = null;
   document.getElementById('navOverlay')?.classList.remove('on');
-  document.getElementById('navDrawer')?.classList.remove('on');
+  drawer.classList.remove('on');
+  drawer.toggleAttribute('inert', !wide);
+  if (trigger?.getAttribute('aria-controls') === 'navDrawer') trigger.setAttribute('aria-expanded', 'false');
+  if (restoreFocus && trigger?.isConnected && trigger.getClientRects().length) {
+    trigger.focus({preventScroll:true});
+  } else if (wide && active === document.getElementById('navClose')) {
+    document.getElementById('navFind')?.focus({preventScroll:true});
+  } else if (!wide && drawer.contains(active)) {
+    document.querySelector('.screen.show [aria-controls="navDrawer"]')?.focus({preventScroll:true});
+  }
 }
+document.getElementById('navDrawer')?.addEventListener('keydown', ev => {
+  if (ev.defaultPrevented || ev.isComposing) return;
+  const drawer = ev.currentTarget;
+  if (!drawer?.classList.contains('on')) return;
+  if (ev.key === 'Escape') {
+    ev.preventDefault();
+    closeDrawer();
+  } else if (ev.key === 'Tab') {
+    const tabbable = [...drawer.querySelectorAll('button,input,[href],[tabindex]')]
+      .filter(el => el.tabIndex >= 0 && !el.disabled && el.getClientRects().length);
+    const first = tabbable[0], last = tabbable[tabbable.length - 1];
+    if (!drawer.contains(document.activeElement) ||
+        (ev.shiftKey && document.activeElement === first) ||
+        (!ev.shiftKey && document.activeElement === last)) {
+      ev.preventDefault();
+      (ev.shiftKey ? last : first)?.focus();
+    }
+  }
+});
 function navGo(tab, fn) {
   closeDrawer();
   try {
