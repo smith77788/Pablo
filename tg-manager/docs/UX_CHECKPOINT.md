@@ -168,3 +168,26 @@ From `tg-manager`: `node deploy/scripts/check_bot_settings_save_dom.mjs`.
   not offline writes; no superiority established.
 
 From `tg-manager`: `node deploy/scripts/check_home_projects_dom.mjs`.
+
+## Notification inbox: rapid filter changes, 4 Dec 2026
+
+- The selected combination of category and Unread wins, even if a
+  previous read or an older-page request is still pending. Previously
+  the second selection could be ignored and a read item shown under Unread.
+- An acknowledged read refreshes the unread view; an in-flight failure
+  can be retried without reverting the filter. Filter buttons have native
+  keyboard activation, retain focus after refresh and have 44 px targets.
+- Production lazy build on Chromium, 320/390/1280 px, dark/light:
+  two rapid choices produced one incorrectly filtered request before,
+  two scoped requests with only the newest rendered after. Confirmed
+  late page rejection, correct in-app read, failed-load retry and no
+  horizontal overflow. Compared synthetic screenshots; no Telegram calls.
+- 62 related tests passed, 3 optional TypeScript checks skipped.
+  Gzip: full 919,492 → 919,540 bytes (cap 919,552), first-open
+  187,380 → 187,381 bytes (cap 187,392). No cap increase.
+- [GitHub Notifications](https://docs.github.com/en/subscriptions-and-notifications/how-tos/viewing-and-triaging-notifications/managing-notifications-from-your-inbox)
+  is a relevant filter and inbox reference. Benchmark wrong rows
+  and time to triage the same unread category under a delayed response
+  before claiming an advantage. No new access or eventual-delivery claim.
+
+From `tg-manager`: `node deploy/scripts/check_notification_filters_dom.mjs`.

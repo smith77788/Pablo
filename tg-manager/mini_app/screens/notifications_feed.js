@@ -9,7 +9,7 @@
 // Текст приходит уже БЕЗ HTML-разметки Telegram: снимает её сервер.
 'use strict';
 
-let NF_ROWS = [], NF_OFFSET = 0, NF_HAS_MORE = false, NF_KINDS = [],
+let NF_ROWS = [], NF_HAS_MORE = false, NF_KINDS = [], NF_EPOCH = 0,
     NF_PREF = '', NF_UNREAD_ONLY = false, NF_LOADING = false;
 const NF_PAGE = 30;
 
@@ -22,42 +22,35 @@ function _nfQuery(offset) {
   return '/api/miniapp/notifications?' + p.toString();
 }
 
-async function openNotificationsFeed() {
+function openNotificationsFeed() {
   push('s-notifications');
-  NF_OFFSET = 0;
-  txt('nfList', '<div class="spin-wrap"><div class="spin"></div></div>');
-  await loadNotificationsFeed();
+  loadNotificationsFeed();
 }
 
-async function loadNotificationsFeed() {
-  if (NF_LOADING) return;
+async function loadNotificationsFeed(append = false) {
+  if (append && (NF_LOADING || !NF_HAS_MORE)) return;
+  const epoch = ++NF_EPOCH;
   NF_LOADING = true;
+  if (!append) {
+    NF_ROWS = [];
+    txt('nfMore', '');
+    txt('nfList', '<p role="status">Загружаем…</p>');
+  }
   try {
-    const d = await api(_nfQuery(0));
-    NF_ROWS = d.items || [];
+    const d = await api(_nfQuery(append ? NF_ROWS.length : 0));
+    if (epoch !== NF_EPOCH) return;
+    NF_ROWS = NF_ROWS.concat(d.items || []);
     NF_KINDS = d.kinds || [];
-    NF_OFFSET = NF_ROWS.length;
-    NF_HAS_MORE = !!(d.page && d.page.has_more);
+    NF_HAS_MORE = !!d.page?.has_more;
     _nfRender(d.unread || 0);
     setNotifBadge(d.unread || 0);
   } catch (e) {
-    txt('nfList', errHtml(errRu(e), 'loadNotificationsFeed()'));
-  } finally { NF_LOADING = false; }
-}
-
-async function nfMore() {
-  if (NF_LOADING || !NF_HAS_MORE) return;
-  NF_LOADING = true;
-  try {
-    const d = await api(_nfQuery(NF_OFFSET));
-    const more = d.items || [];
-    NF_ROWS = NF_ROWS.concat(more);
-    NF_OFFSET += more.length;
-    NF_HAS_MORE = !!(d.page && d.page.has_more);
-    _nfRender(d.unread || 0);
-  } catch (e) {
-    toast('⚠️ ' + errRu(e, 'Не удалось подгрузить'));
-  } finally { NF_LOADING = false; }
+    if (epoch !== NF_EPOCH) return;
+    if (append) toast('⚠️ ' + errRu(e));
+    else txt('nfList', errHtml(errRu(e), 'loadNotificationsFeed()'));
+  } finally {
+    if (epoch === NF_EPOCH) NF_LOADING = false;
+  }
 }
 
 function nfSetKind(pref) {
@@ -95,17 +88,19 @@ async function nfRead(id) {
     row.unread = false;
     setNotifBadge(r.unread || 0);
     if (typeof refreshTabBadges === 'function') refreshTabBadges(true);
-    _nfRender(r.unread || 0);
+    if (NF_UNREAD_ONLY) loadNotificationsFeed();
+    else if (!NF_LOADING) _nfRender(r.unread || 0);
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не получилось')); }
 }
 
 function _nfRender(unread) {
-  const chips = NF_KINDS.map(k =>
-    `<span class="chip${NF_PREF === k.key ? ' on' : ''}" role="button" tabindex="0" ` +
-    `onclick="nfSetKind('${escJs(k.key)}')">${esc(k.icon)} ${esc(k.label)}</span>`).join('');
-  txt('nfChips',
-    `<span class="chip${NF_UNREAD_ONLY ? ' on' : ''}" role="button" tabindex="0" ` +
-    `onclick="nfToggleUnread()">🔵 Непрочитанные${unread ? ' · ' + num(unread) : ''}</span>` + chips);
+  const focus = document.activeElement?.id;
+  const chip = (id, on, click, text) =>
+    `<button id="nf-chip-${id}" class="chip${on?' on':''}" style="min-height:44px" aria-pressed="${on}" onclick="${click}">${text}</button>`;
+  txt('nfChips', chip('unread', NF_UNREAD_ONLY, 'nfToggleUnread()',
+    '🔵 Непрочитанные' + (unread ? ' · '+num(unread) : '')) + NF_KINDS.map((k,i) =>
+    chip(i, NF_PREF === k.key, `nfSetKind('${escJs(k.key)}')`, esc(k.icon) + ' ' + esc(k.label))).join(''));
+  if (focus?.startsWith('nf-chip-')) document.getElementById(focus)?.focus();
   const act = document.getElementById('nfReadAll');
   if (act) act.style.display = unread ? '' : 'none';
 
@@ -117,7 +112,7 @@ function _nfRender(unread) {
               NF_UNREAD_ONLY ? 'Непрочитанных уведомлений нет' : 'В этом типе событий пока пусто',
               { label: '✖️ Сбросить отбор', fn: 'nfResetFilters()' })
       : empty('🔔', 'Уведомлений пока нет',
-              'Здесь появится всё, о чём бот сообщал: итоги операций, ограничения аккаунтов, новые подписчики'));
+              'Здесь появятся события Infragram'));
     txt('nfMore', '');
     return;
   }
@@ -145,7 +140,7 @@ function _nfRender(unread) {
     </div>`;
   }).join(''));
   txt('nfMore', NF_HAS_MORE
-    ? `<button class="btn btn-s" style="width:100%;font-size:13px;padding:10px" onclick="nfMore()">Загрузить ещё</button>`
+    ? `<button class="btn btn-s" style="width:100%" onclick="loadNotificationsFeed(true)">Загрузить ещё</button>`
     : '');
 }
 
