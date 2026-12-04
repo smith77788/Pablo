@@ -858,7 +858,7 @@ def setup_routes(app: web.Application, pool) -> None:
         bot_suffix = (body.get("bot_username_suffix") or "bot") if asset_type == "bot" else None
         if bot_suffix not in (None, "bot", "_bot"):
             return _err("Выберите окончание bot или _bot", 400)
-        use_ordered_names = seo_permute and bool(username_pattern) and asset_type in ("channel", "group", "bot")
+        use_ordered_names = seo_permute and bool(username_pattern)
         username_alternatives: dict[str, list[str]] = {}
         try:
             targets = build_targets(

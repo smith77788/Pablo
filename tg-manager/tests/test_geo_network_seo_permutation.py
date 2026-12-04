@@ -181,7 +181,7 @@ def test_keyword_order_keeps_multiword_geo_together():
     assert [(t["planned_name"], t["planned_username"]) for t in targets] == [
         ("News New York", "news_new_york"),
         ("New York News", "new_york_news"),
-        ("News New York №3", "news_new_york_2"),
+        ("News New York №3", "news_new_york1"),
     ]
 
 

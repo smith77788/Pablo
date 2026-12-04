@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from itertools import chain
 
 from services.username_engine import is_valid_username, transliterate
 
@@ -15,22 +16,34 @@ def _address(raw: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", transliterate(raw).lower()).strip("_")
 
 
+def single_character_candidates(orders: Iterable[Order], *, suffix: str = "",
+                                alphabet: str = "1abcdefghijklmnopqrstuvwxyz234567890") -> Iterator[str]:
+    """Add exactly one character, without changing the separators or clipping a keyword."""
+    variants = list(orders)
+    for letter in alphabet:
+        for address, _ in variants:
+            yield _address(address + letter) + suffix
+        # Keep the first short endings ahead of internal variations.
+        if letter == "a":
+            continue
+        internal = ("b", "a") if letter == "b" else (letter,)
+        for char in internal:
+            for address, cuts in variants:
+                for at in cuts[:4]:
+                    yield _address(address[:at] + char + address[at:]) + suffix
+
+
 def allocate_alternatives(
     primary: str, orders: Iterable[Order], reserved: set[str], *, suffix: str = "",
 ) -> list[str]:
     """Reserve a disjoint shortlist; primary addresses for all rows are reserved first."""
     variants = list(orders)
-    # Clean orders first, then a single trailing character. A compact format
-    # stays compact; offsets point to the ends of original template words.
-    raw = (
-        [address for address, _ in variants]
-        + [address + ending for ending in ("1", "a", "b") for address, _ in variants]
-        + [address[:at] + letter + address[at:]
-           for letter in ("b", "a") for address, cuts in variants for at in cuts[:4]]
+    candidates = chain(
+        (_address(address) + suffix for address, _ in variants),
+        single_character_candidates(variants, suffix=suffix, alphabet="1ab"),
     )
     out: list[str] = []
-    for item in raw:
-        candidate = _address(item) + suffix
+    for candidate in candidates:
         if candidate == primary or candidate in reserved or not is_valid_username(candidate):
             continue
         reserved.add(candidate)

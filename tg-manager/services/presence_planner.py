@@ -20,7 +20,7 @@ import hashlib
 import random
 import re
 
-from services.geo_username_fallback import Order, allocate_alternatives
+from services.geo_username_fallback import Order, allocate_alternatives, single_character_candidates
 from services.username_engine import (
     is_valid_username,
     normalize_username,
@@ -225,8 +225,8 @@ def _keyword_variants(
     if len(values) != len(parts):
         return [render_pattern(template, geo, rng)]
     separators = [template[a.end():b.start()] for a, b in zip(parts, parts[1:])] + [""]
-    # Never materialize n! permutations. Additional requested rows reuse
-    # the available orders; ordinary in-plan numbering handles duplicates.
+    # Never materialize n! permutations. The allocator handles addresses when
+    # the requested number of rows exceeds the available clean orders.
     # Deduplicate equal rendered values before traversal, without factorial work.
     keys = list(dict.fromkeys(values))
     ranks = {value: rank for rank, value in enumerate(keys)}
@@ -342,7 +342,7 @@ def assign_accounts_by_geo(
 
 
 def fit_username(raw: str | None, *, bot: bool, taken: set[str],
-                 compact_bot_suffix: bool = False) -> str | None:
+                 compact_bot_suffix: bool = False, numbered: bool = True) -> str | None:
     """Привести планируемый username к правилам Telegram и сделать его
     уникальным в плане. `taken` пополняется.
 
@@ -373,7 +373,7 @@ def fit_username(raw: str | None, *, bot: bool, taken: set[str],
 
     cand = _make()
     n = 1
-    while (not is_valid_username(cand) or cand in taken) and n < 999:
+    while (not is_valid_username(cand) or cand in taken) and numbered and n < 999:
         n += 1
         cand = _make(f"_{n}")
     if not is_valid_username(cand) or cand in taken:
@@ -452,7 +452,8 @@ def build_targets(
 
     targets: list[dict] = []
     _taken: set[str] = set()
-    shortlist_rows: list[tuple[str, str, list[Order]]] = []
+    ordered_rows: list[tuple[int, str | None, list[Order]]] = []
+    ordered = seo_permute and bool(username_pattern) and exact is None
     t_index = 0
 
     for i, geo in enumerate(geo_list):
@@ -465,7 +466,7 @@ def build_targets(
         )
         name_variants: list[str] = []
         uname_variants: list[str] = []
-        orders: list[Order] | None = [] if username_alternatives is not None and exact is None else None
+        orders: list[Order] | None = [] if ordered else None
         if seo_permute:
             name_tpl = _pick_geo_pattern(name_pattern, city_slug=city_slug, index=i + 1, kind="name")
             user_tpl = _pick_geo_pattern(username_pattern or "", city_slug=city_slug, index=i + 1, kind="user")
@@ -476,7 +477,7 @@ def build_targets(
                 if bot:
                     address_tpl = re.sub(r"_?bot$", "", address_tpl, flags=re.IGNORECASE)
                 uname_variants = _keyword_variants(
-                    address_tpl, geo_i, max(8, per_city) if orders is not None else per_city,
+                    address_tpl, geo_i, max(24, per_city) if ordered else per_city,
                     _seeded_rng(city_slug, i + 1, "user"), order_parts=orders)
             if name_tpl:
                 name_variants = _keyword_variants(
@@ -494,12 +495,12 @@ def build_targets(
                 # {{INDEX}} имена совпадут (это осознанный выбор владельца).
                 planned_name, raw_username = plan_target(
                     geo, t_index + 1, name_pattern, username_pattern)
-            # Валидный и уникальный в плане, с учётом «_bot» для ботов — см.
-            # fit_username (общая дверь для обоих путей).
-            planned_username = exact[t_index] if exact is not None else fit_username(
-                raw_username, bot=bot, taken=_taken, compact_bot_suffix=compact)
-            if orders and raw_username and planned_username:
-                shortlist_rows.append((planned_username, raw_username, orders))
+            if ordered:
+                ordered_rows.append((t_index, raw_username, orders or []))
+            planned_username = exact[t_index] if exact is not None else (
+                None if ordered else fit_username(raw_username, bot=bot, taken=_taken,
+                                                  compact_bot_suffix=compact)
+            )
             selected_account_id = _acc_for_target[t_index]
 
             # Описание цели: рендерим шаблон с сидом от (city, индекс) → разные
@@ -540,15 +541,67 @@ def build_targets(
                 }
             )
 
+    if ordered:
+        # Reserve each row's preferred clean address first; an earlier duplicate
+        # must not steal a later city's preferred spelling or cause numbering.
+        from collections.abc import Iterator
+        from services.strict_username_format import UsernameFormatError
+
+        def clean(raw: str | None) -> str | None:
+            return fit_username(raw, bot=bot, taken=_taken,
+                                compact_bot_suffix=compact, numbered=False)
+
+        remaining = []
+        for index, raw, orders in ordered_rows:
+            chosen = clean(raw)
+            if chosen:
+                targets[index]["planned_username"] = chosen
+            else:
+                remaining.append((index, raw, orders))
+
+        variants_needed = []
+        for index, raw, orders in remaining:
+            chosen = next((picked for word, _ in orders if (picked := clean(word))), None)
+            if chosen:
+                targets[index]["planned_username"] = chosen
+            else:
+                variants_needed.append((index, raw, orders))
+
+        streams: dict[tuple[Order, ...], Iterator[str]] = {}
+        for index, raw, orders in variants_needed:
+            key = tuple(orders or ([(raw, ())] if raw else []))
+            if key not in streams:
+                streams[key] = single_character_candidates(key, suffix=bot_suffix)
+            for candidate in streams[key]:
+                if candidate not in _taken and is_valid_username(candidate):
+                    _taken.add(candidate)
+                    targets[index]["planned_username"] = candidate
+                    break
+        missing = sum(not targets[index]["planned_username"] for index, _, _ in ordered_rows)
+        if missing:
+            raise UsernameFormatError(
+                "ordered_exhausted",
+                f"Для {missing} из {len(targets)} ресурсов не хватает уникальных @ без "
+                "лишних цифр. Добавьте {{CITY_SLUG}} в шаблон @ или уменьшите число ресурсов.",
+            )
+
     if username_alternatives is not None:
         primary_names = set(_taken)
-        for planned, raw, orders in shortlist_rows:
-            # Leave other primary names and their short variant families to their rows.
+        for index, raw, orders in ordered_rows:
+            planned = targets[index]["planned_username"]
+            if not orders:
+                continue
+            # Reserve disjoint retry candidates only after ALL primary addresses.
             available = [order for order in orders
                          if (base := slugify(order[0]) + bot_suffix) == planned
                          or base not in primary_names]
             own = next((order for order in available if slugify(order[0]) == raw), None)
             preferred = ([own] if own else []) + [order for order in available[:8] if order != own]
+            if not preferred:
+                # Every clean order may already be another row's primary.
+                # The allocator still filters those addresses and can use a
+                # free one-character variant of an original order.
+                preferred = orders[:8]
             candidates = allocate_alternatives(planned, preferred, _taken, suffix=bot_suffix)
             if candidates:
                 username_alternatives[planned] = candidates

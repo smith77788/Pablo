@@ -177,3 +177,61 @@ def test_geo_bot_shortlist_keeps_selected_suffix(suffix, primary, choices):
     config = door.await_args.kwargs["geo_selection"]
     assert config["bot_username_suffix"] == suffix
     assert config["username_alternatives"][primary][:2] == choices
+
+
+def _removing_one(address):
+    return {address[:i] + address[i + 1:] for i, c in enumerate(address) if c.isalnum()}
+
+
+@pytest.mark.parametrize(("asset_type", "suffix"), [
+    ("channel", ""), ("group", ""), ("bot", "bot"), ("bot", "_bot"), ("full_package", ""),
+])
+def test_plan_for_many_cities_keeps_clean_orders_before_single_character(asset_type, suffix):
+    # Production symptom: the same literal three keys for many cities. A
+    # Telegram call is unnecessary to reproduce the collision in the preview.
+    from itertools import permutations
+
+    handler = _route(_Pool(), "POST", "/api/miniapp/global_presence")
+    keys = ("news", "harbor", "weather")
+    clean = {"_".join(parts) for parts in permutations(keys)}
+    payload = {**_payload(240), "asset_type": asset_type, "virtual_admin": None,
+               "name_pattern": "News {{CITY_NAME}}", "username_pattern": "_".join(keys),
+               "seo_permute": True}
+    if suffix:
+        payload["bot_username_suffix"] = suffix
+    door = AsyncMock(return_value=(93, False))
+    with patch("database.db.find_or_create_global_presence_plan", new=door):
+        response = asyncio.run(handler(_Request(payload)))
+    assert response.status == 200
+    kw = door.await_args.kwargs
+    primaries = [t["planned_username"] for t in kw["targets"]]
+    assert len(primaries) == len(set(primaries)) == 240
+    assert _data(response)["preview"] == [
+        {"name": t["planned_name"], "username": t["planned_username"]} for t in kw["targets"][:5]
+    ]
+    assert set(primaries[:6]) == {base + suffix for base in clean}
+    alternatives = [u for items in kw["geo_selection"]["username_alternatives"].values() for u in items]
+    assert len(set(primaries + alternatives)) == len(primaries + alternatives)
+    for username in primaries[6:] + alternatives:
+        assert username.endswith(suffix)
+        base = username.removesuffix(suffix) if suffix else username
+        assert _removing_one(base) & clean, username
+
+
+def test_ordered_plan_exhaustion_rejects_before_writing_any_draft():
+    handler = _route(_Pool(), "POST", "/api/miniapp/global_presence")
+    payload = {**_payload(240), "username_pattern": "harbor", "seo_permute": True}
+    door = AsyncMock(return_value=(93, False))
+    with patch("database.db.find_or_create_global_presence_plan", new=door):
+        response = asyncio.run(handler(_Request(payload)))
+    assert response.status == 400
+    assert "{{CITY_SLUG}}" in _data(response)["error"]
+    door.assert_not_awaited()
+
+
+def test_preferred_geography_in_a_later_row_is_not_used_by_a_duplicate():
+    from services.presence_planner import build_targets
+
+    rows = build_targets([{"city_slug": "harbor"}, {"city_slug": "harbor"}, {"city_slug": "town"}],
+                         "channel", "News", "news_{{CITY_SLUG}}", [7], seo_permute=True)
+    assert [row["planned_username"] for row in rows] == ["news_harbor", "harbor_news", "news_town"]
