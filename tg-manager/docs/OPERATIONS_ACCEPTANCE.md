@@ -607,3 +607,35 @@ Copy the script to the parent checkout and add `--baseline` for the old result.
 From `tg-manager`: `python deploy/scripts/check_find_project.py --pg-bin /path/to/postgresql/bin`
 and `node deploy/scripts/check_find_project_dom.mjs`. Copy the Python script
 to the parent checkout and add `--baseline` to reproduce the old search.
+
+## Backup restore: preserve column identity across table rebuilds, 4 Dec 2026
+
+- Recovery and its dry run bind PostgreSQL COPY to the archived CSV column
+  names, rather than to the current physical order. Quoted names (commas,
+  quotes and line breaks) parse as one column each. Invalid, empty or
+  duplicate header names are rejected before database access or backup
+  delivery. The archive format has not changed.
+- A catalog check compares column sets for present tables before modifying
+  the destination. A rename, addition or removal is reported by the dry
+  run; the actual restore refuses an incompatible set before truncation.
+  Restore into a compatible schema, then apply migrations. Tables absent
+  from the destination retain their existing explicit skipped behavior.
+- Disposable PostgreSQL 16, 49 tables, 2,882 rows: after a two-column
+  rebuild changed the physical order, the old dry run was green but
+  restored all four cells into the wrong columns; now 4/4 are correct.
+  After renaming a column, the old dry run was still green; now it flags
+  the incompatible table. The rejected restore left both the renamed
+  table's rows and a sentinel in another table unchanged. No drill
+  schema remained after rollback.
+- The schema check went from 49 catalog lookups to one. With two warmups
+  and ten timed dry runs on this local fixture, p95 was 65.92 → 57.26 ms.
+  The test did not benchmark large archives or restore durations in a
+  production environment.
+- [PostgreSQL COPY](https://www.postgresql.org/docs/current/sql-copy.html)
+  is the native reference for naming input columns. This is recovery
+  correctness evidence against the previous implementation, not relative
+  product performance. Next check very large fields and full recovery
+  on a schema with representative foreign keys in a disposable target.
+
+From `tg-manager`: `python deploy/scripts/check_backup_column_mapping.py --pg-bin /path/to/postgresql/bin`.
+Copy the script to the parent checkout with `--baseline` to reproduce.

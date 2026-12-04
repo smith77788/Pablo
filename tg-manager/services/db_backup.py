@@ -27,6 +27,7 @@ ADMIN_IDS). Расшифровать вручную:
 from __future__ import annotations
 
 import asyncio
+import csv
 import gzip
 import io
 import json
@@ -326,6 +327,40 @@ def _public_table(name: str) -> str:
     return 'public."' + name.replace('"', '""') + '"'
 
 
+def _csv_columns(raw: bytes) -> list[str]:
+    """Read the first CSV record only, including quoted column names."""
+    try:
+        with io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8", newline="") as text:
+            names = next(csv.reader(text, strict=True), [])
+    except (csv.Error, UnicodeError) as exc:
+        raise ValueError("неверный заголовок CSV") from exc
+    if not names or any(not n or "\0" in n for n in names) or len(set(names)) != len(names):
+        raise ValueError("пустой или неоднозначный заголовок CSV")
+    return names
+
+
+def _archive_columns(tables: dict[str, bytes]) -> dict[str, list[str]]:
+    return {name: _csv_columns(raw) for name, raw in tables.items()}
+
+
+async def _restore_shape(conn, columns: dict[str, list[str]]) -> tuple[list[str], list[str]]:
+    rows = await conn.fetch("""
+        SELECT c.relname::text AS name,
+               array_agg(a.attname::text) FILTER (WHERE a.attnum IS NOT NULL) AS columns
+          FROM pg_catalog.pg_class c
+          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+          LEFT JOIN pg_catalog.pg_attribute a
+            ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+         WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+           AND c.relname::text = ANY($1::text[])
+         GROUP BY c.relname
+    """, list(columns))
+    actual = {r["name"]: set(r["columns"] or ()) for r in rows}
+    missing = [t for t in columns if t not in actual]
+    different = [t for t, header in columns.items() if t in actual and set(header) != actual[t]]
+    return missing, different
+
+
 async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dict:
     """Восстановить данные из архива. ВНИМАНИЕ: перезаписывает таблицы из дампа.
 
@@ -336,17 +371,16 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
     исключённые из дампа журналы. Использовать только для подготовленной базы.
     """
     manifest, tables = parse_archive(archive)
+    columns = _archive_columns(tables)
     report = {"restored": [], "skipped": [], "rows": 0}
     async with pool.acquire() as conn:
         async with conn.transaction():
+            missing, different = await _restore_shape(conn, columns)
+            if different:
+                raise ValueError("состав столбцов отличается: " + ", ".join(different))
+            report["skipped"] = missing
+            present = [t for t in tables if t not in missing]
             await conn.execute("SET session_replication_role = replica")
-            # Какие таблицы из дампа реально есть в схеме.
-            present: list[str] = []
-            for tbl in tables:
-                if await conn.fetchval("SELECT to_regclass($1)", _public_table(tbl)) is None:
-                    report["skipped"].append(tbl)
-                else:
-                    present.append(tbl)
             # Один TRUNCATE сохраняет согласованность целевого набора.
             # CASCADE нужен для исключённых из штатных архивов журналов с FK.
             if truncate and present:
@@ -354,7 +388,8 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
                 await conn.execute(f"TRUNCATE TABLE {targets} CASCADE")
             for tbl in present:
                 status = await conn.copy_to_table(
-                    tbl, schema_name="public", source=io.BytesIO(tables[tbl]), format="csv", header=True)
+                    tbl, schema_name="public", source=io.BytesIO(tables[tbl]),
+                    columns=columns[tbl], format="csv", header=True)
                 report["restored"].append(tbl)
                 report["rows"] += int(status.removeprefix("COPY "))
             # Секвенции — после заливки данных.
@@ -396,13 +431,12 @@ def verify_payload(payload: bytes, archive: bytes) -> dict:
     if plain != archive:
         raise ValueError("архив после расшифровки не совпадает с исходным")
     _, tables = parse_archive(plain)
+    _archive_columns(tables)
     return {"tables": len(tables)}
 
 
 def _csv_rows(raw: bytes) -> int:
     """Число строк данных в CSV (с учётом переводов строк внутри кавычек)."""
-    import csv
-
     reader = csv.reader(io.StringIO(raw.decode("utf-8")))
     return max(0, sum(1 for _ in reader) - 1)
 
@@ -413,22 +447,26 @@ async def restore_drill(pool, archive: bytes) -> dict:
     Возвращает {ok, tables, rows, mismatched: [...], skipped: [...]}.
     """
     _manifest, tables = parse_archive(archive)
+    columns = _archive_columns(tables)
     report = {"ok": False, "tables": 0, "rows": 0, "mismatched": [], "skipped": []}
     schema = "restore_drill_tmp"
     async with pool.acquire() as conn:
         tr = conn.transaction()
         await tr.start()
         try:
+            missing, different = await _restore_shape(conn, columns)
+            report["skipped"] = missing
+            report["mismatched"] = [f"{t}: состав столбцов отличается" for t in different]
+            rejected = set(missing) | set(different)
             await conn.execute(f'CREATE SCHEMA "{schema}"')
             for tbl, raw in tables.items():
-                if await conn.fetchval("SELECT to_regclass($1)", _public_table(tbl)) is None:
-                    report["skipped"].append(tbl)
+                if tbl in rejected:
                     continue
                 quoted = '"' + tbl.replace('"', '""') + '"'
                 await conn.execute(
                     f'CREATE TABLE "{schema}".{quoted} (LIKE {_public_table(tbl)} INCLUDING DEFAULTS)')
                 await conn.copy_to_table(tbl, schema_name=schema, source=io.BytesIO(raw),
-                                         format="csv", header=True)
+                                         columns=columns[tbl], format="csv", header=True)
                 got = await conn.fetchval(f'SELECT count(*) FROM "{schema}".{quoted}')
                 want = _csv_rows(raw)
                 report["tables"] += 1

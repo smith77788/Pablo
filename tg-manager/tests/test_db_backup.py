@@ -332,3 +332,19 @@ def test_broken_archive_is_not_sent(monkeypatch):
     res = _run(bk.run_backup_once(object(), bot))
     assert res["ok"] is False and "проверка архива" in res["error"]
     assert bot.docs == []
+
+
+@pytest.mark.parametrize("header", [b"", b"id,id\n", b',id\n', b'"unfinished\n'])
+def test_bad_column_header_rejected_before_restore_or_upload(header):
+    archive = _tiny_archive((("manifest.json", b'{"version":1,"tables":["t"]}'),
+                             ("data/t.csv", header)))
+    with pytest.raises(ValueError, match="заголовок CSV"):
+        bk.verify_payload(archive, archive)
+    with pytest.raises(ValueError, match="заголовок CSV"):
+        _run(bk.restore_archive(object(), archive))
+    with pytest.raises(ValueError, match="заголовок CSV"):
+        _run(bk.restore_drill(object(), archive))
+
+
+def test_csv_column_names_can_be_quoted_and_span_lines():
+    assert bk._csv_columns(b'"a,b","c""d","e\nf"\r\n1,2,3\r\n') == ["a,b", 'c"d', "e\nf"]
