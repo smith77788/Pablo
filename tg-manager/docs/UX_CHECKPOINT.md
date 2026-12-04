@@ -20,3 +20,31 @@ NAV_SCREENSHOT_DIR=/tmp/pablo-nav node tg-manager/deploy/scripts/check_navigatio
 ```
 
 Next priority: apply the same mobile test standard to long labels and empty/error states in the CRM client card rather than restyling isolated controls.
+
+## Draft review, 4 Dec 2026
+
+Virtual Administrator → channel list / individual channel → pending drafts:
+earlier cards now append below the existing page without replacing the editor
+or its unsaved text. The pagination button stays focused on non-final pages;
+the final page announces the end. A failed read leaves the page retryable.
+A response for an abandoned channel is ignored. Pagination only reads drafts.
+
+- Previous UI exposed at most 50 drafts. The browser fixture reached 52,
+  using two extra responses, including a retry after a simulated network
+  error. A previous PostgreSQL rehearsal returned all 126 test drafts
+  without duplicates, including rows with identical timestamps.
+- Chromium at 320 px dark, 390 px light and 1280 px dark tested the actual
+  draft textarea, pagination focus, end of results and a late channel
+  response. Existing full Virtual Administrator navigation smoke passed.
+- On base `078e51d`, full gzip 918,528 → 918,968 bytes, below the unchanged
+  919,552-byte cap. The separate first-open budget test also passed.
+- Home Projects: not published with this slice. The original combined patch
+  weighed 919,877 bytes on the same base, even before the draft focus change.
+  Keep the tested project behavior in the separate checkpoint and do not
+  reopen a generic compression experiment each run.
+- Telepost documents shared draft review for channel editors. Compare the
+  same task (find and edit the oldest item in a queue of 126, without
+  losing an open edit) before making a speed or reliability claim:
+  https://telepost.me/en/help/channel/editors
+
+From `tg-manager`: `node deploy/scripts/check_va_draft_pages_dom.mjs`.
