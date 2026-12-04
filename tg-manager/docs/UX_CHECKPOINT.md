@@ -219,3 +219,34 @@ From `tg-manager`: `node deploy/scripts/check_notification_filters_dom.mjs`.
   focus and scroll on slow mobile devices.
 
 From `tg-manager`: `node deploy/scripts/check_dashboard_tabs_dom.mjs`.
+
+## Editorial settings: keep each channel's rules in its own form, 4 Dec 2026
+
+- The header identifies common rules or the channel ID. A channel shows
+  whether it has its own policy. The test-post section says it checks
+  saved general rules, not this channel's draft.
+- After a failed channel load, Retry previously fetched the general
+  policy; a late response could overwrite the form for a different
+  channel. Retry now retains the selected channel and the old response
+  is discarded. Confirming a reset after changing context does nothing;
+  confirming in the original view still resets that channel only.
+- One save button follows the policy fields, instead of three identical
+  buttons in the same form. It has a native keyboard action and a 44 px
+  touch target; the fields have linked labels. A failed save leaves the
+  text in place. Slow copying of the defaults cannot wipe a newer edit.
+- Production lazy Chromium on 320 dark, 390 light and 1280 dark: scope
+  correct in 0/3 retry cases before and 3/3 after. Verified both late
+  reads and an in-flight default copy, one request per save, retained
+  text after a 400 and two separate reset confirmations (abandoned and
+  accepted). Before/after screenshots; synthetic HTTP only.
+- Gzip: full 919,499 → 919,104 (cap 919,552 bytes); first-open
+  187,383 → 187,386 (cap 187,392). No changed policy, endpoint, permissions
+  or Telegram calls. No guarantee that an unsaved draft persists after
+  leaving; guard against that separately if usage supports it.
+- [Buffer channel settings](https://support.buffer.com/articles/getting-started-with-buffers-publishing-features-adhqleECyT)
+  are an orientation point for settings scoped to one connected channel.
+  No comparative result. Replay the same failed load and switch on a
+  constrained mobile WebView and measure wrong-scope edits and time to
+  save a single channel's settings.
+
+From `tg-manager`: `node deploy/scripts/check_editorial_scope_dom.mjs`.
