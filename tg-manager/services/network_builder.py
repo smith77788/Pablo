@@ -275,6 +275,8 @@ async def network_creation_candidates(pool, owner: int, project: int, node: int,
 async def reconcile_network_creation(pool, owner: int, project: int,
                                      node_id: int, resource: int) -> dict:
     """Подтверждение владельцем конкретного ресурса со сверенным создателем."""
+    from services import op_status
+
     async with pool.acquire() as conn, conn.transaction():
         await conn.execute("SET LOCAL lock_timeout = '3s'")
         await conn.execute("LOCK TABLE operation_queue IN SHARE ROW EXCLUSIVE MODE")
@@ -297,8 +299,8 @@ async def reconcile_network_creation(pool, owner: int, project: int,
             return {"ok": False, "status": 409, "error": "Узел не ожидает сверки"}
         if await conn.fetchval(
             """SELECT 1 FROM operation_queue WHERE owner_id=$1 AND op_type='deploy_network'
-                 AND params->>'instance_id'=$2 AND status IN ('pending','running','paused')""",
-            owner, str(project),
+                 AND params->>'instance_id'=$2 AND status=ANY($3::text[])""",
+            owner, str(project), sorted(op_status.IN_FLIGHT),
         ):
             return {"ok": False, "status": 409, "error": "Сначала завершите развёртывание проекта"}
         account = node["account"]

@@ -1333,17 +1333,24 @@ async def submit(
                         active = await conn.fetchrow(
                             """SELECT id, params->>'topology_digest' AS digest,
                                       params->>'account_id' AS executor,
-                                      params->>'approval_digest' AS approval
+                                      params->>'approval_digest' AS approval,
+                                      scheduled_for
                                FROM operation_queue
                                WHERE owner_id=$1 AND op_type='deploy_network'
                                  AND params->>'instance_id'=$2
                                  AND status=ANY($3::text[]) ORDER BY id LIMIT 1""",
                             owner_id, str(params["instance_id"]), sorted(_deploy_status.IN_FLIGHT),
                         )
-                        if active and ("topology_digest" in params or active["digest"] is not None):
+                        if active:
+                            # Окно HTTP-дедупликации отвечает лишь за близкие
+                            # повторы, а развёртывание может идти часами.
+                            # Устаревший вход без токена тоже занимает проект.
+                            executor = params.get("account_id")
+                            executor = str(executor) if executor is not None else None
                             if (active["digest"] != params.get("topology_digest")
-                                    or active["executor"] != str(params.get("account_id"))
-                                    or active["approval"] != params.get("approval_digest")):
+                                    or active["executor"] != executor
+                                    or active["approval"] != params.get("approval_digest")
+                                    or active["scheduled_for"] != sched):
                                 raise PermissionError("Для этого проекта уже идёт другое развёртывание")
                             op_id, reused = int(active["id"]), True
                 if not reused and dedup_window_sec and dedup_window_sec > 0:

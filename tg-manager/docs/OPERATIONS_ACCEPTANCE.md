@@ -867,3 +867,25 @@ public address; the failure is recorded rather than trying alternatives.
 
 From this directory: `node deploy/scripts/check_exact_username_factory_dom.mjs`
 and `pytest tests/test_strict_username_format.py`.
+
+## One active deployment per owned project
+
+The ordinary client retry window is not the lifetime of a project deployment.
+A request for the same owned project and same confirmed parameters now reuses
+the active operation even if it was queued 18 minutes ago. A different
+executor, approval, or scheduled time cannot silently start a second deployment
+while the project is occupied. This is serialized per owner and project; another
+project or owner is not locked out. Reconciliation uses the same active-state
+definition, including scheduled and waiting-for-approval entries.
+
+Disposable PostgreSQL with the full repository schema: the baseline accepted a
+second queue entry for a still-running legacy deployment after the retry
+window. The candidate reused the first operation in 32 concurrent requests
+across running, paused, scheduled and waiting-for-approval states; a different
+owner/project and a fresh launch after terminal failure were not suppressed.
+The existing strict signed-project confirmation test still passed. No live
+Telegram requests were involved.
+
+Adjacent benchmark: [AWS Step Functions standard workflow start semantics](https://docs.aws.amazon.com/cli/latest/reference/stepfunctions/start-execution.html).
+Compare duplicate rows and time to receive the original operation identifier
+under concurrent replay; no comparative performance claim.

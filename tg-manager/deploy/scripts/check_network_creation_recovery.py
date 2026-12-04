@@ -141,7 +141,9 @@ async def scenario(dsn, baseline=False):
                 assert status == 200 and [x["id"] for x in choices["items"]] == [str(RESOURCE)], (status, choices)
                 await pool.execute("""INSERT INTO operation_queue(id,owner_id,op_type,status,params)
                     VALUES(1,$1,'deploy_network','running',jsonb_build_object('instance_id',$2::integer))""", OWNER, project)
-                assert (await bind(RESOURCE))[0] == 409
+                for active in ("running", "scheduled", "waiting_approval"):
+                    await pool.execute("UPDATE operation_queue SET status=$1 WHERE id=1", active)
+                    assert (await bind(RESOURCE))[0] == 409
                 await pool.execute("UPDATE operation_queue SET status='failed' WHERE id=1")
                 for code, proof in await asyncio.gather(bind(RESOURCE), bind(RESOURCE)):
                     assert code == 200 and proof["resource_id"] == str(RESOURCE)
