@@ -402,3 +402,27 @@ Copy the script to the parent checkout with `MS_BASELINE=1` for the comparison.
   is a reference for the route-to-destination workflow, not evidence that
   Infragram outperforms it. Next benchmark: time and wrong-destination rate
   when reassigning a broken route using the same inputs on a mobile device.
+
+### Fleet registry → resource card (2026-12-04)
+
+- Names in registry rows now open native owner-scoped cards in one activation:
+  account, bot, channel, and group. Previously 0/4 kinds opened an Infragram
+  card from the row; now 4/4. Unknown types continue to have no invented card.
+  Typed IDs stay strings even above JS's exact integer limit. This is internal
+  navigation, not a grant or test of Telegram permissions.
+- Native keyboard buttons with 44 px targets. Returning keeps the typed search
+  and selected filters. Paging still moves focus to the first result. The
+  existing retry handles a revoked card (synthetic 404) and preserves context
+  on return. Registry read and cached snapshot stay bound to the same session.
+- Production lazy Chromium, synthetic GETs only: 320 dark, 390 and 1280 light,
+  all four routes and one revoked group card per viewport. Baseline on all
+  three: no direct card action. Existing 50-row pages, access warning, stale
+  response, retry, and overflow checks passed. 31 Python tests, 3 optional
+  skips. Total gzip 919,542 (<919,552); first open 187,158 (<187,392).
+- Reproduce with `node deploy/scripts/check_fleet_registry_dom.mjs`; copy the
+  test to the parent and set `REGISTRY_CARD_BASELINE=1` for comparison.
+  [Grafana data links](https://grafana.com/docs/grafana/latest/visualizations/dashboards/build-dashboards/manage-dashboard-links/)
+  are a drill-down reference, not a head-to-head result. Next measure time
+  from a fleet exception to its exact card; for search visibility, audit
+  freshness/coverage of existing trusted measurements of owned resources,
+  not ordering manipulation or automated search traffic.

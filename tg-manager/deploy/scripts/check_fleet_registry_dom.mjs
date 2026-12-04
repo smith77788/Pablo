@@ -18,9 +18,16 @@ const all = Array.from({length:101},(_,i)=>({
 all[0].title='<img src=x onerror=alert(1)>';
 all[0].username='evil.invalid/x';
 all[3].ecosystems=[{id:'10', name:'Экосистема «Тест»'},{id:'malicious(1)',name:'Плохая связь'}];
-all.push({kind:'account',id:'9',title:'Аккаунт «Демо»',state:'registered'});
+const cards = [
+  [{kind:'account',id:'9',title:'Аккаунт «Демо»',state:'registered'},'account','accdetail'],
+  [{kind:'bot',id:'9007199254740993',title:'Бот демонстрации',state:'registered'},'bot','botdetail'],
+  [{kind:'group',id:'-1009876543210123456',title:'Группа демонстрации',state:'missing_account'},'channel','chdetail'],
+  [all[3],'channel','chdetail'],
+];
+all.push(...cards.slice(0,3).map(c=>c[0]));
+all.push({kind:'unknown',id:'-800',title:'Неизвестный тип',state:'unknown'});
 
-let nextStatus=200, requests=[], releaseSlow, views;
+let nextStatus=200, requests=[], cardsIn=[], releaseSlow, views, removed=false;
 const server = http.createServer(async (req,res) => {
   const url=new URL(req.url,'http://local');
   if (url.pathname==='/health/ready' || url.pathname.startsWith('/api/')) {
@@ -35,6 +42,13 @@ const server = http.createServer(async (req,res) => {
       const filtered=matched.filter(row=>(kind==='all'||kind===row.kind)&&(attention==='0'||row.state!=='registered')&&(role==='all'||role===row.recorded_role));
       const n=Number(offset);
       data={items:filtered.slice(n,n+50),coverage:{unknown_role:filtered.filter(x=>x.recorded_role==='unknown').length,broken_link:filtered.filter(x=>x.state.endsWith('account')).length},counts:{all:matched.length},total:filtered.length,offset:n,has_more:n+50<filtered.length};
+    } else if (cards.some(([r,k])=>url.pathname==='/api/miniapp/'+k+'/'+r.id)) {
+      cardsIn.push([url.pathname,req.method]);
+      const [r,k] = cards.find(([r,k])=>url.pathname==='/api/miniapp/'+k+'/'+r.id);
+      if(r.kind==='group' && removed) { status=404; data={error:'Синтетическая группа больше недоступна'}; }
+      else if(k==='account') data={account:{id:9,first_name:'Данные карточки '+r.title,is_active:true}};
+      else if(k==='bot') data={bot:{bot_id:r.id,first_name:'Данные карточки '+r.title,is_active:true}};
+      else data={channel:{channel_id:r.id,title:'Данные карточки '+r.title,type:r.kind==='group'?'supergroup':'channel'}};
     } else if (url.pathname==='/api/miniapp/views') {
       if (req.method==='POST') {
         let body='';
@@ -170,9 +184,46 @@ try {
     assert.equal(await list.getByText('УСТАРЕВШИЙ').count(),0);
     assert.equal(await q.evaluate(el=>document.activeElement===el),true);
     assert.equal(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+    cardsIn=[];
+    for(const [r,k,screen] of cards) {
+      const key=r.kind+':'+r.id;
+      await q.fill(key);
+      const heading=list.getByRole('heading',{name:r.title,exact:true});
+      await heading.waitFor();
+      const button=heading.getByRole('button',{name:r.title});
+      if(process.env.REGISTRY_CARD_BASELINE) {
+        assert.equal(await button.count(),0);
+        continue;
+      }
+      assert.ok((await button.boundingBox()).height>=44);
+      await button.focus();
+      await button.press('Enter');
+      const detail=page.locator('#s-'+screen);
+      await detail.getByText(/Данные карточки/).first().waitFor();
+      assert.deepEqual(cardsIn.at(-1),['/api/miniapp/'+k+'/'+r.id,'GET']);
+      await page.evaluate(()=>back()); // same handler as Telegram BackButton
+      await heading.waitFor({state:'visible'});
+      assert.equal(await q.inputValue(),key);
+    }
+    await q.fill('unknown:-800');
+    const unknown=list.getByRole('heading',{name:'Неизвестный тип'});
+    await unknown.waitFor();
+    assert.equal(await unknown.getByRole('button').count(),0);
+    assert.equal(cardsIn.length,process.env.REGISTRY_CARD_BASELINE?0:4);
+    if (!process.env.REGISTRY_CARD_BASELINE) {
+      await q.fill('group:'+cards[2][0].id);
+      const group=list.getByRole('button',{name:cards[2][0].title});
+      await group.waitFor();
+      removed=true;
+      await group.click();
+      await page.locator('#s-chdetail').getByText(/Синтетическая группа/).first().waitFor();
+      await page.evaluate(()=>back());
+      await group.waitFor();
+      removed=false;
+    }
     assert.ok(requests.every(r=>r.method==='GET'));
     assert.deepEqual(errors,[]);
-    console.log(`OK: ${width} ${theme} Work Center → registry; 50/page, filters, stale response, permission loss, retry, no overflow`);
+    console.log(`OK: ${width} ${theme} Work Center → registry; 50/page, filters, stale response, permission loss, retry, no overflow; direct cards=${cardsIn.length}`);
     await page.close();
   }
 } finally {
