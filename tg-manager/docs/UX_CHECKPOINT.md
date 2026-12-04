@@ -348,3 +348,31 @@ CRM work and do not overlap the two in-flight Telegram drafts.
   is a benchmark reference, not a head-to-head result. Next compare the
   time and wrong selections while locating and exporting the same failed
   change on a phone. Rotate the next UX cycle away from audit.
+
+## Reporting currency and cohort periods, 4 Dec 2026
+
+- Switching USD → EUR → USD in the same form now preserves the entered
+  USD-based rate (0.97 in the fixture), with a separate editable EUR-based
+  draft. Saved overrides outside the default list are displayed and round-trip
+  instead of silently disappearing. Only the selected currency and its rates
+  are saved; no schema change or assumption that drafts persist across opens.
+- Each field has a currency-pair label and a 44px height. Keyboard activates
+  Save; invalid values stay local and focus the invalid field. A failed
+  request keeps all entered values. Two rapid clicks while pending yield
+  one POST. Reopening waits for an outstanding save before reading settings,
+  and the old response cannot close the reopened form.
+- A slow monthly response overwrote the selected weekly cohort in 3/3
+  baseline viewports and 0/3 after. Tabs identify the selected period/metric;
+  the chart, labels and CSV cannot pick up a stale data set while loading.
+- Production lazy Chromium with exterior traffic blocked at 320 dark,
+  390 light and 1280 dark. Both budgets held: total 919,521 < 919,552;
+  first open 187,322 < 187,392. 53 tests passed including live disposable
+  PostgreSQL round trip, three optional tool checks skipped. No live
+  Telegram or production settings changes.
+- [Google Analytics reporting currency](https://support.google.com/analytics/answer/9796179)
+  is a reference for the scope of a currency change, not a comparative
+  result. Next compare time, unintended overwrites and recovery from a
+  failed save on a real mobile device.
+
+Reproduce with `node deploy/scripts/check_money_settings_dom.mjs` from tg-manager.
+Copy the script to the parent checkout with `MS_BASELINE=1` for the comparison.
