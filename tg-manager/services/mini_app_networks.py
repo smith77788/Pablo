@@ -381,18 +381,25 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             eco_id = int(request.match_info["eco_id"])
+            if not 0 < eco_id < 2**63:
+                raise ValueError
         except (KeyError, ValueError):
             return _err("Неверный идентификатор экосистемы", 400)
         try:
-            await pool.execute(
-                "DELETE FROM ecosystems WHERE id=$1 AND owner_id=$2", eco_id, uid
-            )
-            # Экосистема связывает ботов и даёт доступ к ним её участникам:
-            # её удаление — изменение прав, а не правка настройки.
+            # Removing the ecosystem also removes its live links/membership.
+            # Only an actual owner-scoped deletion gets a success audit entry.
             from database.db import record_manual_action
 
-            await record_manual_action(
-                pool, uid, "ecosystem_delete", target=str(eco_id))
+            async with pool.acquire() as conn:
+                async with conn.transaction():
+                    deleted = await conn.fetchval(
+                        "DELETE FROM ecosystems WHERE id=$1 AND owner_id=$2 RETURNING id",
+                        eco_id, uid,
+                    )
+                    if deleted is None:
+                        return _err("Экосистема не найдена", 404)
+                    await record_manual_action(
+                        conn, uid, "ecosystem_delete", target=str(eco_id), require_audit=True)
             return _json_resp({"ok": True})
         except Exception:
             log.exception("ecosystem_delete uid=%d eco=%d", uid, eco_id)

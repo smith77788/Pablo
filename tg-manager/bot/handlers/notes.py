@@ -12,6 +12,8 @@ from bot.utils.op_helpers import safe_answer
 
 router = Router()
 
+_MAX_BOT_NOTE = 2000
+
 
 class EditNote(StatesGroup):
     waiting_text = State()
@@ -25,12 +27,18 @@ async def cb_note_edit(
     state: FSMContext,
 ) -> None:
 
-    row = await db.get_bot(pool, callback_data.bot_id, callback.from_user.id)
+    chat = getattr(callback.message, "chat", None)
+    if chat is None or chat.type != "private" or chat.id != callback.from_user.id:
+        await callback.answer("Заметку можно редактировать только в личке с ботом.", show_alert=True)
+        return
+    row = await db.get_owned_bot_note(pool, callback_data.bot_id, callback.from_user.id)
     if not row:
         await callback.answer("Бот не найден.", show_alert=True)
         return
     await safe_answer(callback)
     raw_note = row.get("note") or "(нет заметки)"
+    if len(raw_note) > 500:
+        raw_note = raw_note[:500] + "…"
     current = raw_note.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     await state.set_state(EditNote.waiting_text)
     await state.update_data(bot_id=callback_data.bot_id)
@@ -60,11 +68,26 @@ async def cb_note_edit(
 async def msg_note_text(
     message: Message, state: FSMContext, pool: asyncpg.Pool
 ) -> None:
+    if message.chat.type != "private" or message.chat.id != message.from_user.id:
+        await message.answer("Заметку можно редактировать только в личке с ботом.")
+        return
     data = await state.get_data()
+    bot_id = data.get("bot_id")
+    if not isinstance(bot_id, int) or isinstance(bot_id, bool) or bot_id <= 0:
+        await state.clear()
+        await message.answer("Редактор устарел. Откройте заметку заново.")
+        return
+    text = message.text.strip()
+    note = "" if text == "-" else text
+    if len(note) > _MAX_BOT_NOTE:
+        await message.answer("Заметка слишком длинная. Введите не более 2000 символов.")
+        return
+    saved = await db.save_bot_note(pool, bot_id, message.from_user.id, note)
     await state.clear()
-    note = "" if message.text.strip() == "-" else message.text.strip()
-    await db.save_bot_note(pool, data["bot_id"], message.from_user.id, note)
+    if not saved:
+        await message.answer("Заметка не сохранена: бот удалён или больше вам недоступен.")
+        return
     await message.answer(
         "✅ Заметка сохранена." if note else "🗑 Заметка удалена.",
-        reply_markup=back_to_bot(data["bot_id"]),
+        reply_markup=back_to_bot(bot_id),
     )

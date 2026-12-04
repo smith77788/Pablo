@@ -59,6 +59,10 @@ def test_s3_failure_does_not_cancel_telegram_copy(monkeypatch):
         info = tarfile.TarInfo("data/t.csv")
         info.size = len(raw)
         tar.addfile(info, io.BytesIO(raw))
+        manifest = b'{"version": 1, "tables": ["t"]}'
+        info = tarfile.TarInfo("manifest.json")
+        info.size = len(manifest)
+        tar.addfile(info, io.BytesIO(manifest))
     arch = buf.getvalue()
 
     async def _arch(pool, **k):
@@ -118,8 +122,12 @@ def test_restore_drill_restores_and_leaves_no_trace():
                 await c.execute("CREATE TABLE notes(id serial PRIMARY KEY, body text)")
                 await c.execute("INSERT INTO notes(body) VALUES ('a'), (E'мульти\\nстрока'), ('c')")
             arch = await bk.create_archive(pool, exclude=set())
+            manifest, _ = bk.parse_archive(arch)
+            assert manifest["row_counts"]["notes"] == 3  # one field spans two CSV lines
             rep = await bk.restore_drill(pool, arch)
-            assert rep["ok"] is True and rep["tables"] >= 1 and rep["rows"] >= 3
+            assert rep["ok"] is True and rep["tables"] == 1 and rep["rows"] == 3
+            restored = await bk.restore_archive(pool, arch)
+            assert restored == {"restored": ["notes"], "skipped": [], "rows": 3}
             async with pool.acquire() as c:
                 assert await c.fetchval(
                     "SELECT count(*) FROM pg_namespace WHERE nspname='restore_drill_tmp'") == 0
@@ -127,6 +135,30 @@ def test_restore_drill_restores_and_leaves_no_trace():
         finally:
             await pool.close()
             await _drop("bkp_drill")
+    _run(go())
+
+
+@needs_pg
+def test_restore_drill_reports_missing_tables_even_when_copy_succeeds():
+    async def go():
+        pool = await _fresh("bkp_drill_missing")
+        try:
+            async with pool.acquire() as c:
+                for name in ("retained", "missing"):
+                    await c.execute(f"CREATE TABLE {name}(id integer)")
+                    await c.execute(f"INSERT INTO {name} VALUES(1)")
+            archive = await bk.create_archive(pool, exclude=set())
+            await pool.execute("DROP TABLE missing")
+            partial = await bk.restore_drill(pool, archive)
+            assert partial == {"ok": False, "tables": 1, "rows": 1,
+                               "mismatched": [], "skipped": ["missing"]}
+            await pool.execute("DROP TABLE retained")
+            absent = await bk.restore_drill(pool, archive)
+            assert absent == {"ok": False, "tables": 0, "rows": 0,
+                              "mismatched": [], "skipped": ["missing", "retained"]}
+        finally:
+            await pool.close()
+            await _drop("bkp_drill_missing")
     _run(go())
 
 

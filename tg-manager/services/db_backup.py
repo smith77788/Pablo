@@ -216,12 +216,12 @@ async def create_archive(pool, *, exclude: Optional[set[str]] = None) -> bytes:
                 for tbl in tables:
                     data = io.BytesIO()
                     # COPY на стороне сервера — версионно-независимо и потоково.
-                    await conn.copy_from_query(
-                        f'SELECT * FROM "{tbl}"', output=data, format="csv", header=True)
+                    status = await conn.copy_from_query(
+                        f"SELECT * FROM {_public_table(tbl)}", output=data, format="csv", header=True)
                     raw = data.getvalue()
                     manifest["tables"].append(tbl)
-                    # Число строк = строки CSV минус заголовок (грубо, для отчёта).
-                    manifest["row_counts"][tbl] = max(0, raw.count(b"\n") - 1)
+                    # PostgreSQL already counts records, including multiline CSV fields.
+                    manifest["row_counts"][tbl] = int(status.removeprefix("COPY "))
                     info = tarfile.TarInfo(name=f"data/{tbl}.csv")
                     info.size = len(raw)
                     info.mtime = int(time.time())
@@ -291,7 +291,7 @@ def parse_archive(archive: bytes) -> tuple[dict, dict[str, bytes]]:
     """Разобрать tar.gz (зашифрованный или открытый) → (manifest, {table: csv_bytes})."""
     archive = decrypt_archive(archive)
     tables: dict[str, bytes] = {}
-    manifest: dict = {}
+    manifest = None
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
         for member in tar.getmembers():
             f = tar.extractfile(member)
@@ -299,11 +299,31 @@ def parse_archive(archive: bytes) -> tuple[dict, dict[str, bytes]]:
                 continue
             content = f.read()
             if member.name == "manifest.json":
+                if manifest is not None:
+                    raise ValueError("дубликат манифеста в архиве")
                 manifest = json.loads(content.decode("utf-8"))
+                if not isinstance(manifest, dict):
+                    raise ValueError("неверный формат манифеста")
             elif member.name.startswith("data/") and member.name.endswith(".csv"):
                 tbl = member.name[len("data/"):-len(".csv")]
+                if not tbl or "\x00" in tbl or tbl in tables:
+                    raise ValueError("неверное имя или дубликат таблицы в архиве")
                 tables[tbl] = content
+    listed = manifest.get("tables") if manifest is not None else None
+    # Some older v1 archives list their tables through row_counts only.
+    # Use the keys, not old counts, which overcounted multiline CSV records.
+    if manifest and manifest.get("version") == 1 and "tables" not in manifest:
+        counts = manifest.get("row_counts")
+        listed = list(counts) if isinstance(counts, dict) else None
+    if (not isinstance(listed, list) or not listed
+            or any(not isinstance(name, str) for name in listed)
+            or len(listed) != len(set(listed)) or set(listed) != set(tables)):
+        raise ValueError("таблицы в архиве не совпадают с непустым списком манифеста")
     return manifest, tables
+
+
+def _public_table(name: str) -> str:
+    return 'public."' + name.replace('"', '""') + '"'
 
 
 async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dict:
@@ -312,6 +332,8 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
     Схема должна уже существовать (её накатывают миграции при старте). Данные
     заливаются при выключенных FK-триггерах (session_replication_role=replica),
     затем поправляются секвенции. Возвращает отчёт {restored, skipped, rows}.
+    При truncate=True каскад очищает и зависимые таблицы, в том числе
+    исключённые из дампа журналы. Использовать только для подготовленной базы.
     """
     manifest, tables = parse_archive(archive)
     report = {"restored": [], "skipped": [], "rows": 0}
@@ -321,21 +343,20 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
             # Какие таблицы из дампа реально есть в схеме.
             present: list[str] = []
             for tbl in tables:
-                if await conn.fetchval("SELECT to_regclass($1)", f'public."{tbl}"') is None:
+                if await conn.fetchval("SELECT to_regclass($1)", _public_table(tbl)) is None:
                     report["skipped"].append(tbl)
                 else:
                     present.append(tbl)
-            # Чистим ВСЕ целевые таблицы ОДНИМ TRUNCATE до заливки — иначе
-            # TRUNCATE ... CASCADE одной таблицы затрёт уже восстановленные соседние
-            # (parent затирает child по внешнему ключу).
+            # Один TRUNCATE сохраняет согласованность целевого набора.
+            # CASCADE нужен для исключённых из штатных архивов журналов с FK.
             if truncate and present:
-                cols = ", ".join(f'"{t}"' for t in present)
-                await conn.execute(f"TRUNCATE TABLE {cols} CASCADE")
+                targets = ", ".join(_public_table(t) for t in present)
+                await conn.execute(f"TRUNCATE TABLE {targets} CASCADE")
             for tbl in present:
-                await conn.copy_to_table(
-                    tbl, source=io.BytesIO(tables[tbl]), format="csv", header=True)
+                status = await conn.copy_to_table(
+                    tbl, schema_name="public", source=io.BytesIO(tables[tbl]), format="csv", header=True)
                 report["restored"].append(tbl)
-                report["rows"] += int(manifest.get("row_counts", {}).get(tbl, 0))
+                report["rows"] += int(status.removeprefix("COPY "))
             # Секвенции — после заливки данных.
             for name, val in (manifest.get("sequences") or {}).items():
                 # Точка сохранения: восстановление идёт одной транзакцией, и
@@ -374,10 +395,7 @@ def verify_payload(payload: bytes, archive: bytes) -> dict:
     plain = decrypt_archive(payload)
     if plain != archive:
         raise ValueError("архив после расшифровки не совпадает с исходным")
-    manifest, tables = parse_archive(plain)
-    missing = [t for t in manifest.get("tables", []) if t not in tables]
-    if missing:
-        raise ValueError(f"в архиве нет таблиц из манифеста: {missing[:5]}")
+    _, tables = parse_archive(plain)
     return {"tables": len(tables)}
 
 
@@ -403,20 +421,21 @@ async def restore_drill(pool, archive: bytes) -> dict:
         try:
             await conn.execute(f'CREATE SCHEMA "{schema}"')
             for tbl, raw in tables.items():
-                if await conn.fetchval("SELECT to_regclass($1)", f'public."{tbl}"') is None:
+                if await conn.fetchval("SELECT to_regclass($1)", _public_table(tbl)) is None:
                     report["skipped"].append(tbl)
                     continue
+                quoted = '"' + tbl.replace('"', '""') + '"'
                 await conn.execute(
-                    f'CREATE TABLE "{schema}"."{tbl}" (LIKE public."{tbl}" INCLUDING DEFAULTS)')
+                    f'CREATE TABLE "{schema}".{quoted} (LIKE {_public_table(tbl)} INCLUDING DEFAULTS)')
                 await conn.copy_to_table(tbl, schema_name=schema, source=io.BytesIO(raw),
                                          format="csv", header=True)
-                got = await conn.fetchval(f'SELECT count(*) FROM "{schema}"."{tbl}"')
+                got = await conn.fetchval(f'SELECT count(*) FROM "{schema}".{quoted}')
                 want = _csv_rows(raw)
                 report["tables"] += 1
                 report["rows"] += int(got)
                 if int(got) != want:
                     report["mismatched"].append(f"{tbl}: {got} из {want}")
-            report["ok"] = not report["mismatched"]
+            report["ok"] = bool(report["tables"]) and not (report["mismatched"] or report["skipped"])
         finally:
             await tr.rollback()
     return report
@@ -561,11 +580,13 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
                         f"🧪 Учение восстановления: {rep['tables']} таблиц, "
                         f"{rep['rows']} строк — ок")
                 else:
-                    log.error("db_backup: учение восстановления НЕ сошлось: %s",
-                              rep["mismatched"][:10])
+                    mismatched = len(rep["mismatched"])
+                    skipped = len(rep["skipped"])
+                    log.error("db_backup: учение восстановления не пройдено: расхождения=%d, "
+                              "отсутствуют в целевой схеме=%d", mismatched, skipped)
                     note = (note + "\n" if note else "") + (
-                        "⚠️ Учение восстановления: расхождения в "
-                        f"{len(rep['mismatched'])} таблицах")
+                        f"⚠️ Учение восстановления не пройдено: расхождения: {mismatched}, "
+                        f"нет в целевой схеме: {skipped}")
             except Exception as e:
                 log.error("db_backup: учение восстановления упало: %s", e, exc_info=True)
                 result["drill"] = {"ok": False, "error": str(e)}

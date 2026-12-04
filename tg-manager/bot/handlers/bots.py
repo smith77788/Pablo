@@ -274,9 +274,14 @@ async def cb_select(
     label = _bot_label(row)
     count = await db.get_audience_count(pool, row["bot_id"])
     safe_label = label.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    if row.get("note"):
+    chat = getattr(callback.message, "chat", None)
+    show_note = bool(
+        row.get("added_by") == callback.from_user.id
+        and chat is not None and chat.type == "private" and chat.id == callback.from_user.id
+    )
+    if show_note and row.get("note"):
         safe_note = (
-            row["note"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            html.escape(row["note"][:500] + ("…" if len(row["note"]) > 500 else ""))
         )
         note_text = f"\n\n📝 <i>{safe_note}</i>"
     else:
@@ -287,7 +292,7 @@ async def cb_select(
         f"Аудитория: <b>{count}</b> чел."
         f"{note_text}",
         parse_mode="HTML",
-        reply_markup=bot_menu(row["bot_id"], username=row.get("username")),
+        reply_markup=bot_menu(row["bot_id"], username=row.get("username"), show_note=show_note),
     )
 
 

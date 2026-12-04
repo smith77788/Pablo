@@ -74,19 +74,41 @@ class _FakeBot:
         self.docs.append((chat_id, getattr(document, "filename", "?"), caption))
 
 
-def _tiny_archive() -> bytes:
+def _tiny_archive(entries=None) -> bytes:
     """Настоящий tar.gz из одной таблицы: перед отправкой архив проверяется
     на восстановимость, и байты-заглушка эту проверку честно не проходят."""
     import io as _io
     import tarfile as _tar
     buf = _io.BytesIO()
     with _tar.open(fileobj=buf, mode="w:gz") as tar:
-        for name, raw in (("data/t.csv", b"id\n1\n"),
-                          ("manifest.json", b'{"version": 1, "tables": ["t"]}')):
+        if entries is None:
+            entries = (("data/t.csv", b"id\n1\n"),
+                       ("manifest.json", b'{"version": 1, "tables": ["t"]}'))
+        for name, raw in entries:
             info = _tar.TarInfo(name)
             info.size = len(raw)
             tar.addfile(info, _io.BytesIO(raw))
     return buf.getvalue()
+
+
+@pytest.mark.parametrize("files", [
+    (),
+    (("manifest.json", b'{"tables": []}'),),
+    (("data/t.csv", b"id\n1\n"),),
+    (("manifest.json", b'{"tables": ["t"]}'),),
+    (("manifest.json", b'{"tables": ["other"]}'), ("data/t.csv", b"id\n1\n")),
+    (("manifest.json", b'{"tables": ["t", "t"]}'), ("data/t.csv", b"id\n1\n")),
+    (("manifest.json", b'{"tables": ["t"]}'), ("data/t.csv", b"id\n1\n"), ("data/t.csv", b"id\n2\n")),
+    (("manifest.json", b'{"tables": ["t"]}'), ("manifest.json", b'{"tables": ["t"]}'), ("data/t.csv", b"id\n1\n")),
+])
+def test_incomplete_or_ambiguous_archive_fails_before_db(files):
+    archive = _tiny_archive(files)
+    with pytest.raises(ValueError):
+        bk.verify_payload(archive, archive)
+    with pytest.raises(ValueError):
+        _run(bk.restore_drill(object(), archive))
+    with pytest.raises(ValueError):
+        _run(bk.restore_archive(object(), archive))
 
 
 def _acoro(v):

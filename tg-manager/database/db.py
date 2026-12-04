@@ -1284,15 +1284,24 @@ async def delete_bots(
     return removed
 
 
-async def save_bot_note(
-    pool: asyncpg.Pool, bot_id: int, added_by: int, note: str
-) -> None:
-    await pool.execute(
-        "UPDATE managed_bots SET note=$3 WHERE bot_id=$1 AND added_by=$2",
-        bot_id,
-        added_by,
-        note,
+async def get_owned_bot_note(pool: asyncpg.Pool, bot_id: int, owner_id: int):
+    """Read the owner's private note without loading the bot token."""
+    return await pool.fetchrow(
+        "SELECT note FROM managed_bots WHERE bot_id=$1 AND added_by=$2 AND deleted_at IS NULL",
+        bot_id, owner_id,
     )
+
+
+async def save_bot_note(
+    pool: asyncpg.Pool, bot_id: int, added_by: int, note: str | None,
+) -> bool:
+    """Return whether a note was written to a non-archived, owner-scoped row."""
+    result = await pool.execute(
+        """UPDATE managed_bots SET note=$3
+            WHERE bot_id=$1 AND added_by=$2 AND deleted_at IS NULL""",
+        bot_id, added_by, note or None,
+    )
+    return result == "UPDATE 1"
 
 
 # ── Audience ───────────────────────────────────────────────────────────────
