@@ -5448,6 +5448,13 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
             <option value="bot">Боты</option><option value="unknown">Нераспознанные</option>
           </select>
         </label>
+        <label class="fleet-registry-field">Роль в реестре
+          <select id="workCenterFleetRole" onchange="setWorkCenterFleetFilters()">
+            <option value="all">Любая</option><option value="owner">Владелец</option>
+            <option value="admin">Администратор</option><option value="member">Участник</option>
+            <option value="unknown">Неизвестно</option>
+          </select>
+        </label>
         <label class="fleet-registry-attention">
           <input id="workCenterFleetAttention" type="checkbox" onchange="setWorkCenterFleetFilters()"> Требуют внимания
         </label>

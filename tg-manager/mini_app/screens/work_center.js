@@ -184,6 +184,7 @@ const WORK_CENTER_FLEET_STATES = new Map([
   ['unknown_account','Привязка к аккаунту не подтверждена'],
   ['unknown','Состояние в реестре не определено']
 ]);
+const WORK_CENTER_FLEET_ROLES = new Map([['owner','владелец'], ['admin','администратор'], ['member','участник']]);
 const WORK_CENTER_FLEET_PAGE = 50;
 let workCenterFleetRequest = 0;
 let workCenterFleetTimer;
@@ -224,7 +225,8 @@ async function loadWorkCenterFleet(offset = workCenterFleetPendingOffset) {
   const q = document.getElementById('workCenterFleetQuery').value.trim().slice(0,120);
   const kind = document.getElementById('workCenterFleetKind').value;
   const attention = document.getElementById('workCenterFleetAttention').checked ? '1' : '0';
-  const key = JSON.stringify([q,kind,attention,offset]);
+  const role = document.getElementById('workCenterFleetRole').value;
+  const key = JSON.stringify([q,kind,attention,offset,role]);
   const seq = ++workCenterFleetRequest;
   workCenterFleetPendingOffset = offset;
   const previous = workCenterFleetSnapshot?.key === key ? workCenterFleetSnapshot : null;
@@ -233,7 +235,7 @@ async function loadWorkCenterFleet(offset = workCenterFleetPendingOffset) {
   for (const button of body.querySelectorAll('button')) button.disabled = true;
   body.setAttribute('aria-busy','true');
   try {
-    const data = await api('/api/miniapp/fleet/registry?'+new URLSearchParams({q,kind,attention,offset:String(offset)}));
+    const data = await api('/api/miniapp/fleet/registry?'+new URLSearchParams({q,kind,attention,offset:String(offset),role}));
     if (seq !== workCenterFleetRequest || !workCenterShown() || !panel.open) return;
     if (!Array.isArray(data?.items) || !Number.isSafeInteger(data.total) || data.total < 0 ||
         data.offset !== offset || data.items.length > WORK_CENTER_FLEET_PAGE || typeof data.has_more !== 'boolean') {
@@ -284,9 +286,17 @@ function renderWorkCenterFleet(snapshot) {
     const username = item.username ? '@'+String(item.username).replace(/^@/, '') : '';
     const account = item.kind !== 'account' && item.account_id != null
       ? `<p>Аккаунт: ${esc(item.account_title || 'ID '+item.account_id)}</p>` : '';
+    const isChat = ['channel','group','unknown'].includes(item.kind);
+    const roleLabel = WORK_CENTER_FLEET_ROLES.get(item.recorded_role) || 'неизвестно';
+    const publicName = username.slice(1);
+    const verify = isChat && /^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(publicName)
+      ? ` <a class="btn btn-s" href="https://t.me/${publicName}" target="_blank" rel="noopener noreferrer">Открыть в Telegram</a>`
+      : '';
+    const access = isChat
+      ? `<p>Роль в реестре: ${roleLabel}. Права на изменение настроек не проверены.</p>${verify}` : '';
     return `<li><h3>${esc(item.title || username || kind)}</h3>
       <p>${esc(kind)} · ${esc(state)}</p>
-      <p>${username ? esc(username)+' · ' : ''}ID ${esc(String(item.id ?? 'не указан'))}</p>${account}</li>`;
+      <p>${username ? esc(username)+' · ' : ''}ID ${esc(String(item.id ?? 'не указан'))}</p>${account}${access}</li>`;
   }).join('');
   const prev = offset ? `<button type="button" class="btn btn-s" onclick="workCenterFleetPage(${Math.max(0,offset-WORK_CENTER_FLEET_PAGE)})">Предыдущие</button>` : '';
   const next = hasMore && items.length ? `<button type="button" class="btn btn-s" onclick="workCenterFleetPage(${offset+items.length})">Следующие</button>` : '';

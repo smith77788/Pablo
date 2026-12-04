@@ -13,9 +13,10 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(),'fleet-registry-'));
 const all = Array.from({length:51},(_,i)=>({
   kind:'channel',id:String(-1001234567000-i),title:'Канал '+(i+1),username:'test_'+i,
   state:i===1?'missing_account':i===2?'disabled_account':'registered',account_id:'9',
-  account_title:i===1?null:'Аккаунт «Демо»',
+  account_title:i===1?null:'Аккаунт «Демо»',recorded_role:i===3?'admin':'unknown',
 }));
 all[0].title='<img src=x onerror=alert(1)>';
+all[0].username='evil.invalid/x';
 all.push({kind:'account',id:'9',title:'Аккаунт «Демо»',state:'registered'});
 
 let nextStatus=200, requests=[], releaseSlow;
@@ -24,13 +25,13 @@ const server = http.createServer(async (req,res) => {
   if (url.pathname==='/health/ready' || url.pathname.startsWith('/api/')) {
     let data={items:[],rows:[],stats:{},ok:true}, status=200;
     if (url.pathname==='/api/miniapp/fleet/registry') {
-      const {q,kind,attention,offset}=Object.fromEntries(url.searchParams);
-      requests.push({q,kind,attention,offset,method:req.method});
+      const {q,kind,attention,offset,role}=Object.fromEntries(url.searchParams);
+      requests.push({q,kind,attention,offset,role,method:req.method});
       status=nextStatus;
       if (q==='slow') await new Promise(resolve=>{releaseSlow=resolve;setTimeout(resolve,3000).unref();});
       const matched = q==='slow' ? [{...all[0],title:'УСТАРЕВШИЙ'}]
         : all.filter(row=>[row.title,row.username].some(v=>v?.toLowerCase().includes(q.toLowerCase())));
-      const filtered=matched.filter(row=>(kind==='all'||kind===row.kind)&&(attention==='0'||row.state!=='registered'));
+      const filtered=matched.filter(row=>(kind==='all'||kind===row.kind)&&(attention==='0'||row.state!=='registered')&&(role==='all'||role===row.recorded_role));
       const n=Number(offset);
       data={items:filtered.slice(n,n+50),counts:{all:matched.length},total:filtered.length,offset:n,has_more:n+50<filtered.length};
     } else if (url.pathname==='/api/miniapp/workspaces') data={workspaces:[{id:1,name:'Тест пространства'}]};
@@ -86,6 +87,14 @@ try {
     await list.getByRole('heading',{name:all[0].title,exact:true}).waitFor();
     assert.equal(await list.locator('img').count(),0);
     assert.equal(await list.locator('li').count(),50);
+    const first = list.locator('li').first();
+    assert.equal(await first.getByRole('link').count(),0);
+    await panel.getByLabel('Роль в реестре').selectOption('admin');
+    await list.getByText('Роль в реестре: администратор.',{exact:false}).waitFor();
+    await list.getByText('Права на изменение настроек не проверены.',{exact:false}).waitFor();
+    assert.equal(await list.getByRole('link',{name:'Открыть в Telegram'}).getAttribute('href'),'https://t.me/test_3');
+    await panel.getByLabel('Роль в реестре').selectOption('all');
+    await list.getByRole('heading',{name:all[0].title,exact:true}).waitFor();
     await panel.getByRole('button',{name:'Следующие'}).click();
     await list.getByRole('heading',{name:'Канал 51',exact:true}).waitFor();
     assert.equal(await list.locator('li').count(),2);
@@ -95,7 +104,7 @@ try {
     await list.getByText('Привязанный аккаунт отсутствует в реестре',{exact:false}).waitFor();
     await list.getByText('Привязанный аккаунт отключён в Infragram',{exact:false}).waitFor();
     assert.equal(await list.locator('li').count(),2);
-    assert.deepEqual(requests.at(-1),{q:'',kind:'channel',attention:'1',offset:'0',method:'GET'});
+    assert.deepEqual(requests.at(-1),{q:'',kind:'channel',attention:'1',offset:'0',role:'all',method:'GET'});
 
     nextStatus=500;
     await page.locator('#s-work-center .hdr button').click();

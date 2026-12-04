@@ -38,17 +38,18 @@ def setup_routes(app: web.Application, pool) -> None:
 
         kind = request.query.get("kind", "all")
         attention = request.query.get("attention", "0")
+        role = request.query.get("role", "all")
         try:
             offset = int(request.query.get("offset", "0"))
         except ValueError:
             return _err("Неверный номер страницы", 400)
         if not 0 <= offset <= 1_000_000:
             return _err("Неверный номер страницы", 400)
-        if kind not in registry.KINDS or attention not in ("0", "1"):
+        if kind not in registry.KINDS or role not in registry.ROLES or attention not in ("0", "1"):
             return _err("Неизвестный фильтр реестра", 400)
         query = (request.query.get("q") or "").strip()[:120].removeprefix("@")
         try:
-            data = await registry.read_registry(pool, uid, query, kind, attention == "1", offset)
+            data = await registry.read_registry(pool, uid, query, kind, attention == "1", offset, role)
         except Exception:
             log.exception("fleet_registry uid=%s", uid)
             response = _err("Реестр временно недоступен. Повторите запрос.", 503)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 
 KINDS = frozenset(("all", "account", "channel", "group", "bot", "unknown"))
+ROLES = frozenset(("all", "owner", "admin", "member", "unknown"))
 PAGE_SIZE = 50
 
 _REGISTRY = """
@@ -14,7 +15,7 @@ WITH accounts AS (
     SELECT 'account'::text AS kind, id, title, username,
            CASE WHEN is_active IS FALSE THEN 'disabled'
                 WHEN is_active IS TRUE THEN 'registered' ELSE 'unknown' END AS state,
-           NULL::text AS account_id, NULL::text AS account_title
+           NULL::text AS account_id, NULL::text AS account_title, NULL::text AS recorded_role
     FROM accounts
     UNION ALL
     SELECT CASE WHEN c.type IN ('group','supergroup','chat') THEN 'group'
@@ -27,14 +28,20 @@ WITH accounts AS (
                 WHEN c.type IS NULL OR c.type NOT IN
                      ('group','supergroup','chat','channel','broadcast') THEN 'unknown'
                 ELSE 'registered' END AS state,
-           a.id::text, COALESCE(NULLIF(a.title,''), NULLIF(a.username,''))
+           a.id::text, COALESCE(NULLIF(a.title,''), NULLIF(a.username,'')),
+           CASE WHEN a.id IS NULL THEN 'unknown'
+                WHEN c.is_creator IS TRUE AND c.is_admin IS FALSE THEN 'unknown'
+                WHEN c.is_creator IS TRUE THEN 'owner'
+                WHEN c.is_admin IS TRUE THEN 'admin'
+                WHEN c.is_admin IS FALSE THEN 'member'
+                ELSE 'unknown' END
     FROM managed_channels c LEFT JOIN accounts a ON a.id=c.acc_id
     WHERE c.owner_id=$1
     UNION ALL
     SELECT 'bot', bot_id, first_name, username,
            CASE WHEN is_active IS FALSE THEN 'disabled'
                 WHEN is_active IS TRUE THEN 'registered' ELSE 'unknown' END,
-           NULL::text, NULL::text
+           NULL::text, NULL::text, NULL::text
     FROM managed_bots WHERE added_by=$1 AND deleted_at IS NULL
 ), matching AS MATERIALIZED (
     SELECT * FROM inventory
@@ -44,9 +51,10 @@ WITH accounts AS (
 ), filtered AS MATERIALIZED (
     SELECT * FROM matching WHERE ($3='all' OR kind=$3)
           AND (NOT $4 OR state<>'registered')
+          AND ($7='all' OR recorded_role=$7)
 ), page AS (
     SELECT kind, id::text AS id, COALESCE(NULLIF(title,''), NULLIF(username,'')) AS title,
-           username, state, account_id, account_title, (state='registered') AS normal_order,
+           username, state, account_id, account_title, recorded_role, (state='registered') AS normal_order,
            id AS numeric_order
     FROM filtered ORDER BY normal_order, kind, numeric_order LIMIT $5 OFFSET $6
 )
@@ -62,15 +70,16 @@ SELECT (SELECT count(*) FROM filtered) AS total,
        (SELECT COALESCE(json_agg(
             json_build_object('kind', kind, 'id', id, 'title', title,
                               'username', username, 'state', state,
-                              'account_id', account_id, 'account_title', account_title)
+                              'account_id', account_id, 'account_title', account_title,
+                              'recorded_role', recorded_role)
             ORDER BY normal_order, kind, numeric_order), '[]'::json)
         FROM page)::text AS items
 """
 
 
 async def read_registry(pool, owner_id: int, query: str, kind: str,
-                        attention: bool, offset: int) -> dict:
-    row = await pool.fetchrow(_REGISTRY, owner_id, query, kind, attention, PAGE_SIZE, offset)
+                        attention: bool, offset: int, role: str = "all") -> dict:
+    row = await pool.fetchrow(_REGISTRY, owner_id, query, kind, attention, PAGE_SIZE, offset, role)
     items = json.loads(row["items"])
     return {"items": items, "counts": json.loads(row["counts"]), "total": row["total"],
             "offset": offset, "has_more": bool(items) and offset + len(items) < row["total"]}

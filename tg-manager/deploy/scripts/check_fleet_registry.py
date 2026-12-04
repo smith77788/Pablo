@@ -10,14 +10,14 @@ from pathlib import Path
 import asyncpg
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-
-from check_crm_read_path import CountedPool, ROOT, measure, postgres
+from check_crm_read_path import ROOT, CountedPool, measure, postgres
 
 ROUTE = "/api/miniapp/fleet/registry"
 OWNER = 301
 OTHER = 302
 SEED_SQL = """
 ALTER TABLE managed_channels ADD COLUMN type TEXT;
+ALTER TABLE managed_channels ADD COLUMN is_admin BOOLEAN, ADD COLUMN is_creator BOOLEAN;
 ALTER TABLE managed_bots ADD COLUMN deleted_at TIMESTAMPTZ;
 INSERT INTO tg_accounts(id,owner_id,phone,session_str,first_name,username,is_active)
  SELECT i,301,i::text,'session-never-export','Account '||i,'account'||i,i<>2
@@ -36,6 +36,10 @@ INSERT INTO managed_channels(owner_id,acc_id,channel_id,title,type)
  FROM generate_series(1,2000) i;
 INSERT INTO managed_channels(owner_id,acc_id,channel_id,title,type)
  VALUES (302,1001,1,'Foreign channel','channel');
+UPDATE managed_channels SET is_admin=true,is_creator=true WHERE channel_id IN (1,3);
+UPDATE managed_channels SET is_admin=true,is_creator=false WHERE owner_id=301 AND channel_id=5;
+UPDATE managed_channels SET is_admin=false,is_creator=false WHERE owner_id=301 AND channel_id=6;
+UPDATE managed_channels SET is_admin=false,is_creator=true WHERE owner_id=301 AND channel_id=7;
 """
 
 
@@ -70,6 +74,7 @@ async def run(dsn):
 
             await get("", headers={}, want=401)
             await get("?kind=invalid", want=400)
+            await get("?role=invalid", want=400)
             await get("?offset=-1", want=400)
             first = await get("")
             assert first["counts"] == {"all": 4000, "account": 1000, "bot": 1000,
@@ -83,6 +88,14 @@ async def run(dsn):
                 "disabled", "missing_account", "disabled_account", "unknown"}
             missing = next(r for r in attention["items"] if r["state"] == "missing_account")
             assert missing["account_id"] is None and missing["account_title"] is None
+            assert missing["recorded_role"] == "unknown"
+            assert [r["id"] for r in (await get("?role=owner"))["items"]] == ["3"]
+            assert [r["id"] for r in (await get("?role=admin"))["items"]] == ["5"]
+            assert [r["id"] for r in (await get("?role=member&kind=group"))["items"]] == ["6"]
+            assert (await get("?role=unknown&q=Resource+7"))["items"][0]["recorded_role"] == "unknown"
+            assert (await get("?role=unknown&kind=account"))["total"] == 0
+            assert (await get("?role=owner", headers=auth(OTHER)))["total"] == 1
+
             assert (await get("?q=%25%20_"))["total"] == 1
             assert (await get("?q=%40account1000&kind=account"))["total"] == 1
             assert (await get("?kind=group&offset=999"))["total"] == 999
