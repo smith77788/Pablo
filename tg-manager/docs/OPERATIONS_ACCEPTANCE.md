@@ -452,3 +452,32 @@ From `tg-manager`: `python deploy/scripts/check_vault_search_snapshot.py --pg-bi
   including simultaneous acquisition and changes in bot membership.
 
 From `tg-manager`: `python deploy/scripts/check_network_audience.py --pg-bin /path/to/postgresql/bin`.
+
+## Phone media: an expired attachment no longer blocks other owners, 4 Dec 2026
+
+- Upload admission uses the owner's unexpired files, not whether old rows
+  have been removed. A successful upload cleans at most 16 oldest eligible
+  rows and skips rows already locked by another transaction. The existing
+  owner lock still serializes count and byte quotas within the owner.
+- Signed multipart HTTP on disposable PostgreSQL 16, 4,096 expired
+  small objects and one locked old row: before, 0/12 independent uploads
+  finished in the two-second lock window; after, 12/12 finished before
+  release. p95 on this fixture was 2,012 ms including the imposed hold
+  versus 164 ms. This measures isolation under a specific fault, not
+  normal latency or performance with 20 MB videos.
+- The returned link retrieves exactly the uploaded bytes. A locked but
+  expired object is already 404. For a link sampled with 12 seconds of
+  lifetime left, the response's cache limit changed from 86,400 to
+  10 seconds and requires revalidation once stale. The HTTP clock budget
+  includes the database read. Previously cached responses cannot be recalled.
+- Concurrent requests respected both per-owner limits, while a locked
+  expired file did not fill the owner's quota. Anonymous uploads and
+  unrelated file types stayed denied. No migration, new access, or
+  Telegram calls. Physical cleanup still advances on successful uploads;
+  large-file loading and eventual cleanup with no writers were not measured.
+- [S3 object lifecycle](https://docs.aws.amazon.com/AmazonS3/latest/userguide/troubleshoot-lifecycle.html)
+  is a reference for separating expiry eligibility from physical cleanup,
+  not a like-for-like comparison. Next: compare sustained uploads and
+  cleanup lag on identical video sizes and storage quotas.
+
+From `tg-manager`: `python deploy/scripts/check_media_upload_isolation.py --pg-bin /path/to/postgresql/bin`.
