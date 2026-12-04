@@ -576,3 +576,34 @@ Copy the script to the parent checkout and add `--baseline` to reproduce the old
 From `tg-manager`:
 `python deploy/scripts/check_owner_archive.py --pg-bin /path/to/postgresql/bin`.
 Copy the script to the parent checkout and add `--baseline` for the old result.
+
+## Owned project search: exact hit, validated detail and truthful coverage, 4 Dec 2026
+
+- Search across Infragram now includes the owner's projects, sorted with an
+  exact case-insensitive title first, followed by recent matches. One tap
+  opens the same project detail already used by the home screen. The signed
+  result for an exact title with literal underscore and percent went from no
+  project hits to six shown of eight, exact first despite newer near-matches.
+- Each category reads one extra row to determine whether to show more. At
+  exactly six matches no expansion is offered; with eight, expanding shows
+  all eight. At the maximum the UI asks for a narrower query if results
+  remain. No count of unseen results is invented.
+- PostgreSQL 16: 16 parallel signed reads across two owners with identically
+  named projects, zero cross-owner matches. The detail ID opened for its
+  owner and was denied for the other; anonymous search denied. A simulated
+  failed project read preserved matching operations and recovered. In
+  Chromium production lazy, failure with no matches displays the failed
+  category and retries; an earlier failure in A→B→A cannot replace newer
+  results. Opened the correct project on 320 dark, 390 light and 1,280 dark.
+- Local p95 over 30 warmed signed reads with 2,000 unrelated owned projects
+  and 10,000 foreign near-matches: 1.41 → 4.31 ms, six → seven database
+  queries. This buys a missing lookup, not faster HTTP. No schema migration
+  or Telegram actions; both gzip budgets passed.
+- [Notion workspace search](https://www.notion.com/help/search) is a reference
+  for finding a named artifact and opening it directly. No comparable
+  measurements; next measure time and wrong openings for locating one
+  project among similarly named entries on a real phone.
+
+From `tg-manager`: `python deploy/scripts/check_find_project.py --pg-bin /path/to/postgresql/bin`
+and `node deploy/scripts/check_find_project_dom.mjs`. Copy the Python script
+to the parent checkout and add `--baseline` to reproduce the old search.

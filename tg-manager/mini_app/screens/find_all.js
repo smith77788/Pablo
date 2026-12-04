@@ -4,15 +4,14 @@
 // дойти до раздела и набрать запрос там. Экран «🔎 Поиск Telegram» ищет
 // ЧУЖОЕ — публичные каналы и ботов; по своему хозяйству поиска не было нигде.
 //
-// Здесь один запрос на шесть таблиц: аккаунты, боты, каналы, контакты,
-// рассылки и операции. Находка несёт имя функции экрана и аргумент — экран
+// Здесь один запрос по проектам и собственным ресурсам. Находка несёт имя функции экрана и аргумент — экран
 // зовёт функцию по имени и проверяет, что такая есть (тот же приём, что у
 // быстрых действий по итогу операции).
 'use strict';
 
 let FA_Q = '';
 let _faT = null;
-let FA_LAST = null;
+let FA_LAST = null, FA_REV = 0;
 let FA_PER = 0;              // сколько находок в группе просим (0 — по умолчанию)
 const FA_HISTORY_KEY = 'infragram_find_history';
 const FA_HISTORY_MAX = 8;
@@ -74,6 +73,8 @@ function faFromHistory(i) {
 
 function faSearch(v) {
   const next = (v || '').trim();
+  ++FA_REV;
+  FA_LAST = null;
   // Новый запрос — снова узкая выдача: «показать ещё» относилось к прошлому
   // запросу, а не к набранному сейчас.
   if (next !== FA_Q) FA_PER = 0;
@@ -88,30 +89,31 @@ function faSearch(v) {
         '<span class="chip" role="button" tabindex="0" onclick="faForget()">✖️ Очистить</span></div>'
       : '';
     txt('faResults', (FA_Q
-      ? _faHint('Ещё хотя бы один символ — по одной букве нашлось бы всё подряд')
-      : _faHint('Телефон, ник, название канала, имя контакта, слово из рассылки или название операции'))
+      ? _faHint('Введите ещё символ')
+      : _faHint('Название проекта, телефон, ник или текст из своих ресурсов'))
       + chips);
     return;
   }
   // Запрос уходит на сервер, поэтому ждём паузу в наборе: иначе на каждое
-  // нажатие уходило бы шесть запросов к базе.
+  // нажатие уходили бы запросы к базе.
+  txt('faResults', '');
   _faT = setTimeout(_faGo, 300);
 }
 
 async function _faGo() {
-  const q = FA_Q;
+  const q = FA_Q, rev = ++FA_REV;
   txt('faResults', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
     const d = await api('/api/miniapp/search/everything?q=' + encodeURIComponent(q)
       + (FA_PER ? '&per=' + FA_PER : ''));
-    if (q !== FA_Q) return;          // человек уже набрал дальше
+    if (rev !== FA_REV) return;          // человек уже набрал дальше
     FA_LAST = d;
     // Запоминаем только то, что НАШЛОСЬ: история из промахов — это список
     // мест, где уже искали впустую.
     if ((d.found || 0) > 0) faRemember(q);
     _faRender(d);
   } catch (e) {
-    txt('faResults', errHtml(errRu(e), 'faSearch(' + JSON.stringify(q) + ')'));
+    if (rev === FA_REV) txt('faResults', errHtml(errRu(e), '_faGo()'));
   }
 }
 
@@ -157,13 +159,12 @@ function faSections(q) {
 function _faRender(d) {
   const groups = (d.groups || []).filter(g => (g.items || []).length);
   const sections = faSections(d.q);
-  if (!groups.length && !sections.length) {
-    txt('faResults', empty('🔍', 'Ничего не найдено',
-      'По запросу «' + (d.q || '') + '» ничего нет ни в разделах приложения, ни в ' +
-      'аккаунтах, ботах, каналах, контактах, рассылках и операциях'));
+  let html = d.failed?.length
+    ? errHtml('Не удалось проверить: ' + d.failed.join(', '), '_faGo()') : '';
+  if (!groups.length && !sections.length && !html) {
+    txt('faResults', _faHint('Совпадений нет'));
     return;
   }
-  let html = '';
   if (sections.length) {
     html += '<div class="nav-cat">🧭 Разделы приложения · ' + String(sections.length) + '</div>';
     html += sections.map(it =>
@@ -191,23 +192,15 @@ function _faRender(d) {
     }).join('');
   }
   // «Показать ещё» имеет смысл, только если какая-то группа упёрлась в потолок.
-  if (d.capped && !FA_PER) {
-    html += '<button class="btn btn-s" style="width:100%;margin-top:10px;font-size:13px;' +
-      'padding:10px" onclick="faMore()">Показать больше находок</button>';
-  }
-  // Где не искали — говорим вслух: пустая группа из-за сбоя неотличима от
-  // честного «ничего нет», и молчать здесь значит соврать.
-  if ((d.failed || []).length) {
-    html += '<div class="hint" style="padding:10px 12px">⚠️ Не удалось поискать: ' +
-      esc(d.failed.join(', ')) + '. Попробуйте ещё раз.</div>';
-  }
+  if (d.capped) html += FA_PER ? _faHint('Найдено больше. Уточните запрос.') :
+    '<button class="btn btn-s" onclick="faMore()">Показать больше</button>';
   txt('faResults', html);
 }
 
 // У рассылки своего экрана нет: ведём в «Сообщения» с тем же запросом в
 // поиске истории — то есть в список найденного, а не в строку, которую
 // пришлось бы искать там заново.
-// Та же выдача шире, а не вторая страница: групп шесть, и «ещё» по каждой
+// Та же выдача шире, а не вторая страница: «ещё» по каждой группе
 // означало бы шесть счётчиков смещения на экране ради редкого случая.
 function faMore() {
   FA_PER = 25;
