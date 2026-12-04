@@ -1220,15 +1220,14 @@ async def main() -> None:
             BotCommand(command="cancel", description="Отменить текущее действие"),
         ]
     )
-    _set_boot_phase("bot-commands")
-    try:
-        await bot.set_my_commands(_commands)
-    except Exception:
-        log.warning(
-            "не удалось зарегистрировать меню команд — продолжаем старт "
-            "(меню косметическое, переустановится на следующем запуске)",
-            exc_info=True,
-        )
+    async def _register_bot_commands() -> None:
+        # Меню не нужно для готовности HTTP: медленный ответ Telegram не
+        # должен удерживать Mini App или расходовать бюджет health-check.
+        try:
+            await asyncio.wait_for(bot.set_my_commands(_commands), timeout=15)
+        except Exception:
+            log.warning("не удалось обновить меню команд; HTTP продолжает работать",
+                        exc_info=True)
 
     # Общий клиент возит токены подключённых ботов и ключи ИИ — сертификат
     # проверяется. Запросы к заведомо недоверенным прокси выключают проверку
@@ -1333,6 +1332,8 @@ async def main() -> None:
             ))
         else:
             _spawn(_web_resilient("payment_webhook", payment_webhook.run, pool, bot))
+
+        _spawn(_register_bot_commands(), name="register_bot_commands")
 
         # Карта транспорта аккаунтов (релей/прокси) — через _web_resilient, то
         # есть ВО ВСЕХ ролях. Под ROLE=web фоновые циклы не запускаются вовсе, а
