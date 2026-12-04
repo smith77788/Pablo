@@ -713,3 +713,24 @@ Copy the script to the parent checkout with `--baseline` to reproduce.
   is an engineering reference, not a direct product comparison. Next useful
   workflow: page the project catalog and let the operator hide resources
   already linked to the current project.
+
+### 2026-12-04: Post templates survive stale tabs
+- The post-template list returns an exact count, rows and content revisions
+  from one owner-scoped statement. A failed read returns 503, not an empty
+  template library. Literal searches and legacy list fields remain supported.
+- A Mini App save binds the edited text to the revision it started from.
+  With two tabs of the same owner, distinct saves for one revision now yield
+  one 200 and one 409, instead of two successes and a silently lost edit.
+  Retrying an already applied result performs no second UPDATE. Non-text
+  fields, such as stored buttons, are preserved. The older unversioned
+  API contract is maintained; this guard applies to versioned saves.
+- A rejected editor retains the unsaved text. “Save copy” stores that text
+  separately without replacing the current template. No messages or content
+  are sent. Browser checks used production lazy assets at 320 dark,
+  390 light and 1280 dark. Gzip 919,547 / 186,887, both strict caps pass.
+- Reproduce on disposable PG16 with `PYTHONPATH=. python deploy/scripts/check_post_template_revision.py --pg-bin <pg-bin>`;
+  and Chromium with `node deploy/scripts/check_post_template_revision_dom.mjs`.
+  Copy scripts to the parent with `--baseline` or `TPL_BASELINE=1`.
+- [WordPress post revisions](https://make.wordpress.org/support/user-manual/posts/post-revisions/)
+  is a recovery reference, not a comparative result. Infragram now prevents
+  silent overwrite; it does not yet store a user-visible template version history.

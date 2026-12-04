@@ -18761,42 +18761,32 @@ function openTemplates(target) {
 
 // Шаблоны страницами и с поиском: раньше показывались последние 30 без
 // продолжения. Правка и копия — в той же форме (TPL_EDIT_ID).
-let TPL_ROWS = [], TPL_EDIT_ID = null, _TPL_T = null;
-function _tplSearchDebounced() { if (_TPL_T) clearTimeout(_TPL_T); _TPL_T = setTimeout(() => loadTemplates(), 350); }
+let TPL_ROWS=[], TPL_EDIT_ID, TPL_REV, TPL_FORM=0, _TPL_T;
+function _tplSearchDebounced() { clearTimeout(_TPL_T); _TPL_T=setTimeout(()=>loadTemplates(),350); }
 async function loadTemplates(more) {
   try {
-    const q = ((document.getElementById('tplSearch')||{}).value||'').trim();
+    const q=document.getElementById('tplSearch').value.trim();
     const off = more ? TPL_ROWS.length : 0;
     const d = await api('/api/miniapp/templates?limit=30&offset='+off+(q?'&q='+encodeURIComponent(q):''));
-    const page = d.templates||[];
-    TPL_ROWS = off ? TPL_ROWS.concat(page) : page;
-    const items = TPL_ROWS;
-    const tplTotal = (d.total!=null?d.total:items.length);
+    const items=TPL_ROWS=(off?TPL_ROWS:[]).concat(d.templates||[]);
+    const tplTotal=d.total??items.length;
     if (!q) txt('m-tpl-cnt', tplTotal ? tplTotal+' шаблонов' : '');
     if (!items.length) {
       txt('tplList', q ? empty('🔍','Ничего не найдено','Измените запрос')
-        : empty('📝','Нет шаблонов','Сохраните текст со спинтаксом — и вставляйте в публикатор/рассылку в один тап', {label:'➕ Создать шаблон', fn:'openTplModal()'}));
+        : empty('📝','Нет шаблонов','Добавьте шаблон', {label:'➕ Создать шаблон', fn:'openTplModal()'}));
       return;
     }
-    txt('tplList', items.map(t=>{
-      const txt2 = (t.template?.text || '').substring(0, 60);
-      const tr = (typeof tplTraits === 'function') ? tplTraits(t.template?.text) : {};
-      const badges = (tr.personal ? ' <span class="badge b-bl" title="Подставит имя получателя">👤 с именем</span>' : '')
-        + (tr.variants ? ' <span class="badge b-gy" title="Каждый раз — свой вариант текста">🎲 варианты</span>' : '');
-      return `<div class="li">
-        <div class="ava ava-green">📝</div>
-        <div class="li-body" onclick="openTplEdit(${t.id})" style="cursor:pointer">
-          <div class="li-name">${esc(t.name||'Шаблон')}${badges}</div>
-          <div class="li-sub">${esc(txt2)}${txt2.length===60?'…':''}</div>
-        </div>
-        <div class="li-right">
-          <span class="icon-btn sm accent" role="button" tabindex="0" aria-label="Применить шаблон" onclick="useTplById(${t.id})">📤</span>
-          <span class="icon-btn sm" role="button" tabindex="0" aria-label="Изменить шаблон" title="Изменить" onclick="openTplEdit(${t.id})">✏️</span>
-          <span class="icon-btn sm" role="button" tabindex="0" aria-label="Копия шаблона" title="Сделать копию" onclick="openTplEdit(${t.id}, true)">⧉</span>
-          <span class="icon-btn sm danger" role="button" tabindex="0" aria-label="Удалить шаблон" onclick="deleteTpl(${t.id}, this)">🗑</span>
-        </div>
-      </div>`;
-    }).join('') + moreBtn(items.length, tplTotal, 'loadTemplates(1)'));
+    const icon=(name,glyph,action)=>`<button class="icon-btn sm" aria-label="${name}" onclick="${action}">${glyph}</button>`;
+    txt('tplList',items.map(t=>{
+      const id=Number(t.id),tr=tplTraits(t.template?.text);
+      return `<div class="li"><div class="li-body">
+        <div class="li-name">${esc(t.name)}${tr.personal?' · с именем':''}${tr.variants?' · варианты':''}</div>
+        <div class="li-sub">${esc((t.template?.text||'').slice(0,60))}</div></div>
+        <div class="li-right">${icon('Применить шаблон','📤',`useTplById(${id})`)}
+        ${icon('Изменить шаблон','✏️',`openTplEdit(${id})`)}
+        ${icon('Копия шаблона','⧉',`openTplEdit(${id},true)`)}
+        ${icon('Удалить шаблон','🗑',`deleteTpl(${id},this)`)}</div></div>`;
+    }).join('')+moreBtn(items.length,tplTotal,'loadTemplates(1)'));
   } catch(e) {
     txt('tplList', errHtml(errRu(e),'loadTemplates()'));
   }
@@ -18808,7 +18798,7 @@ function useTplById(id) {
 function openTplEdit(id, copy) {
   const t = TPL_ROWS.find(x => x.id===id); if (!t) return;
   openTplModal();
-  TPL_EDIT_ID = copy ? null : id;
+  TPL_EDIT_ID=copy?null:id; TPL_REV=t.revision;
   document.getElementById('tplName').value = (t.name||'') + (copy ? ' (копия)' : '');
   document.getElementById('tplText').value = t.template?.text || '';
   document.getElementById('tplLen').textContent = (t.template?.text||'').length;
@@ -18820,7 +18810,7 @@ function previewTpl() {
   const el = document.getElementById('tplPreview');
   if (!raw.trim()) { el.style.display='none'; return; }
   const t = tplFill(raw, {name: 'Иван Петров', username: 'ivan'});
-  el.textContent = '🎲 ' + t + '\n(имя — пример; нажмите ещё раз для другого варианта)';
+  el.textContent=t+'\n(пример)';
   el.style.display = 'block';
 }
 
@@ -18850,7 +18840,7 @@ async function deleteTpl(id, _el) {
 }
 
 function openTplModal() {
-  TPL_EDIT_ID = null;
+  ++TPL_FORM; TPL_EDIT_ID=TPL_REV=null;
   txt('tplModalTitle', '📝 Новый шаблон');
   const pv = document.getElementById('tplPreview'); if (pv) pv.style.display='none';
   document.getElementById('tplName').value='';
@@ -18858,7 +18848,6 @@ function openTplModal() {
   document.getElementById('tplLen').textContent='0';
   document.getElementById('tplErr').style.display='none';
   document.getElementById('tplBtn').disabled=false;
-  document.getElementById('tplBtn').textContent='💾 Сохранить';
   document.getElementById('tplMbg').classList.add('show');
   if (typeof tplRenderVarsBar === 'function') tplRenderVarsBar();
   tg.HapticFeedback?.impactOccurred('medium');
@@ -18870,26 +18859,30 @@ document.getElementById('tplText').addEventListener('input', function(){
 });
 
 async function saveTpl() {
-  const name = document.getElementById('tplName').value.trim();
-  const text = document.getElementById('tplText').value.trim();
-  const errEl = document.getElementById('tplErr');
-  errEl.style.display='none';
-  if (!name) { errEl.textContent='Введите название'; errEl.style.display='block'; return; }
-  if (!text) { errEl.textContent='Введите текст шаблона'; errEl.style.display='block'; return; }
-  const btn = document.getElementById('tplBtn');
-  btn.disabled=true; btn.textContent='⏳ Сохранение...';
+  const btn=document.getElementById('tplBtn'), err=document.getElementById('tplErr');
+  if(btn.disabled) return;
+  const name=document.getElementById('tplName').value.trim(),text=document.getElementById('tplText').value.trim();
+  if(!name||!text) {err.textContent='Введите название и текст';err.style.display='block';return;}
+  const id=TPL_EDIT_ID, form=TPL_FORM;
+  btn.disabled=true;
+  err.style.display='none';
   try {
-    if (TPL_EDIT_ID) await api('/api/miniapp/template/'+TPL_EDIT_ID, {method:'PUT', body: JSON.stringify({name, text})});
-    else await api('/api/miniapp/template', {method:'POST', body: JSON.stringify({name, text})});
+    const body=JSON.stringify({name,text,expected_revision:TPL_REV});
+    if(id) await api('/api/miniapp/template/'+id,{method:'PUT',body});
+    else await api('/api/miniapp/template',{method:'POST',body});
+    if(form!==TPL_FORM) return;
     closeTplModal();
-    tg.HapticFeedback?.notificationOccurred('success');
-    toast('✅ Шаблон сохранён');
-    if (typeof tplCachesReset === 'function') tplCachesReset();
+    toast('Шаблон сохранён');
+    tplCachesReset();
     loadTemplates();
   } catch(e) {
-    errEl.textContent='Ошибка: '+errRu(e); errEl.style.display='block';
-    tg.HapticFeedback?.notificationOccurred('error');
-  } finally { btn.disabled=false; btn.textContent='💾 Сохранить'; }
+    if(form!==TPL_FORM) return;
+    err.style.display='block';
+    err.textContent=errRu(e);
+    if(e.status===409) {
+      err.insertAdjacentHTML('beforeend',` <button class="btn btn-s" onclick="TPL_EDIT_ID=null;saveTpl()">Сохранить копию</button>`);
+    }
+  } finally {if(form===TPL_FORM)btn.disabled=false;}
 }
 
 // ── Mass Publish ───────────────────────────────────────
