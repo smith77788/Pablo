@@ -889,6 +889,31 @@ def setup_routes(app: web.Application, pool) -> None:
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    async def channel_description_plan_probe(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import channel_description_probe_service as checks
+
+        try:
+            key = UUID(request.match_info["plan_id"])
+            body = await request.json()
+            bot = body.get("bot_id") if isinstance(body, dict) else None
+            if not isinstance(bot, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", bot) or int(bot) >= 2**63:
+                return _err("Выберите своего подключённого бота", 400)
+            result = await checks.inspect_canary(pool, uid, key, int(bot))
+        except (ValueError, KeyError, TypeError):
+            return _err("Неверный запрос проверки", 400)
+        except checks.ProbeScopeUnavailable:
+            return _err("Пробный канал или бот недоступен. Проверьте план и подключение.", 404)
+        except Exception:
+            # The scoped lookup and adapter handle protected credentials.
+            log.warning("channel_description_plan_probe unavailable uid=%s", uid)
+            return _err("Проверка временно недоступна. Попробуйте позже.", 503)
+        response = _json_resp(result)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     async def channels_mass(request: web.Request) -> web.Response:
         """Массовое действие над выбранными каналами.
         body: {op: post|title|about|username|promote|delete|clear|leave,
@@ -1510,6 +1535,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/channel/{ch_id}/promote_one", channel_promote_one)
     app.router.add_post("/api/miniapp/channels/description_plan", channel_description_plan_create)
     app.router.add_post("/api/miniapp/channels/description_plan/{plan_id}/save", channel_description_plan_save)
+    app.router.add_post("/api/miniapp/channels/description_plan/{plan_id}/probe", channel_description_plan_probe)
     app.router.add_post("/api/miniapp/channels/mass", channels_mass)
     app.router.add_post("/api/miniapp/channels/bulk_delete", channels_bulk_delete)
     app.router.add_delete("/api/miniapp/channel/{ch_id}", channel_remove)

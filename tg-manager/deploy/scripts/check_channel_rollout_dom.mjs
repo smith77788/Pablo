@@ -16,19 +16,25 @@ const items = Array.from({length:51},(_,i)=>({
 }));
 let browseFail = false, planFail = false;
 const planId='deadbeef-0000-4000-8000-000000000000';
-let previews, saves, expireSave;
+const botId='9007199254740999';
+const alternateBot='9007199254741000';
+let previews, saves, expireSave, probeCalls, probeMode, botListCalls, finishProbe;
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://local');
   if (url.pathname === '/health/ready' || url.pathname.startsWith('/api/')) {
     let status = 200, data = {ok:true, items:[], rows:[], tasks:[], stats:{}, workspaces:[]};
     if (url.pathname === '/api/miniapp/fleet/registry') {
       assert.equal(req.method,'GET');
-      assert.ok(['all','channel'].includes(url.searchParams.get('kind')));
+      assert.ok(['all','channel','bot'].includes(url.searchParams.get('kind')));
       const offset = Number(url.searchParams.get('offset'));
       const q = url.searchParams.get('q');
       const matched=items.filter(item=>item.title.includes(q) || item.id.includes(q));
       data = {items:matched.slice(offset,offset+50), offset, total:matched.length, has_more:offset+50<matched.length};
-      if (browseFail) {status=503; data={error:'Синтетический сбой реестра'};}
+      if (url.searchParams.get('kind')==='bot') {
+        botListCalls++;
+        data={items:[{kind:'bot',id:botId,title:'Бот для стенда'}],offset:0,has_more:true};
+      } else if (browseFail) {status=503; data={error:'Синтетический сбой реестра'};}
     } else if (url.pathname === '/api/miniapp/channels/description_plan') {
       assert.equal(req.method,'POST');
       let raw='';
@@ -49,6 +55,21 @@ const server = http.createServer(async (req, res) => {
         })),
       };
       if (planFail) {status=500; data={error:'Синтетический сбой плана'};}
+    } else if (url.pathname === `/api/miniapp/channels/description_plan/${planId}/probe`) {
+      assert.equal(req.method,'POST');
+      let raw='';
+      for await (const part of req) raw+=part;
+      const input=JSON.parse(raw);
+      probeCalls.push(input);
+      const verified={status:'verified',reason:'right_confirmed',comparison:'different',
+        checked_at:'2026-12-04T04:00:00+00:00',retry_after:null,telegram_changed:false};
+      if (probeMode==='late') await new Promise(resolve=>{finishProbe=resolve;});
+      if (probeMode==='malformed') data={...verified, comparison:null, telegram_changed:true};
+      else if (probeMode==='budget' || probeMode==='local-budget') data={status:'rate_limited',
+        reason:probeMode==='local-budget'?'local_cooldown':'telegram_cooldown',retry_after:1,
+        checked_at:null,comparison:null,telegram_changed:false};
+      else if (probeMode==='429') {status=429; data={error:'Слишком часто'};}
+      else data=verified;
     } else if (url.pathname.startsWith('/api/miniapp/channels/description_plan/')) {
       assert.equal(url.pathname, `/api/miniapp/channels/description_plan/${planId}/save`);
       assert.equal(req.method,'POST');
@@ -84,6 +105,7 @@ try {
   browser = await (await chromiumOf()).launch(LAUNCH);
   for (const [width,theme] of [[320,'dark'],[390,'light'],[1280,'dark']]) {
   previews=[]; saves=[]; expireSave=false; browseFail=true; planFail=false;
+  probeCalls=[]; probeMode='verified'; botListCalls=0;
   const page = await browser.newPage({ viewport: { width, height: 844 }, isMobile:width<500, timezoneId:'Europe/Kyiv' });
   page.setDefaultTimeout(8000);
   const errors = [];
@@ -177,6 +199,51 @@ try {
   await local.getByText(/Далее оставшаяся группа: 1/).waitFor();
   assert.equal(await save.isDisabled(),true);
   assert.deepEqual(saves,['canary','canary']);
+  const probe=panel.getByRole('region',{name:'Проверка пробного канала',exact:true});
+  const check=probe.getByRole('button',{name:'Проверить в Telegram (только чтение)'});
+  const bot=probe.getByRole('textbox',{name:/ID бота/});
+  const evidence=probe.locator('[data-probe=status]');
+  assert.equal(await check.isDisabled(),true);
+  assert.equal(botListCalls,0);
+  assert.deepEqual(probeCalls,[]);
+  await probe.getByRole('button',{name:'Загрузить список ботов'}).click();
+  const picker=probe.getByRole('combobox',{name:'Проверяющий бот из реестра'});
+  await picker.selectOption(botId);
+  assert.equal(await bot.inputValue(),botId);
+  assert.deepEqual(probeCalls,[]);
+  await check.click();
+  await evidence.getByText(/Права на редактирование подтверждены.*описание отличается.*Telegram не изменён/).waitFor();
+  await bot.fill(alternateBot);
+  assert.equal(await evidence.textContent(),'');
+  probeMode='late';
+  const late=page.waitForResponse(r=>r.url().endsWith('/probe'));
+  await check.click();
+  await page.waitForFunction(()=>document.querySelector('[data-probe=status]').textContent.includes('Проверяем'));
+  await bot.fill(botId);
+  // Wait for the synthetic server to receive the original ID before releasing it.
+  for (let i=0; !finishProbe && i<50; i++) await new Promise(resolve=>setTimeout(resolve,20));
+  assert.ok(finishProbe);
+  finishProbe(); finishProbe=null;
+  await late;
+  await check.waitFor(); // button is still present; clicking below also waits until enabled
+  assert.equal(await evidence.textContent(),'');
+  probeMode='malformed';
+  await check.click();
+  await evidence.getByText(/Не удалось подтвердить результат/).waitFor();
+  probeMode='429';
+  await check.click();
+  await evidence.getByText(/Слишком частые запросы.*вручную позже/).waitFor();
+  probeMode='budget';
+  await check.click();
+  await evidence.getByText(/Telegram ограничил частоту проверок.*вручную через 1 сек/).waitFor();
+  assert.equal(await check.isDisabled(),true);
+  await page.waitForFunction(()=>!document.querySelector('[data-probe=submit]').disabled);
+  probeMode='local-budget';
+  await check.click();
+  await evidence.getByText(/Infragram ограничил частоту проверок.*вручную через 1 сек/).waitFor();
+  assert.equal(await check.isDisabled(),true);
+  await page.waitForFunction(()=>!document.querySelector('[data-probe=submit]').disabled);
+  assert.deepEqual(probeCalls,[{bot_id:botId},{bot_id:alternateBot},{bot_id:botId},{bot_id:botId},{bot_id:botId},{bot_id:botId}]);
   await confirm.check();
   await save.click();
   await local.getByRole('status').getByText(/Оставшаяся группа: сохранено 1. Telegram не изменён/).waitFor();

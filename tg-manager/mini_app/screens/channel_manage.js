@@ -394,6 +394,7 @@ function openChannelDescriptionPlan() {
       #${dialogId} p {margin:6px 0}
       #${dialogId} .channel-plan-list {list-style:none;padding:0;margin:0;max-height:16rem;overflow:auto;overscroll-behavior:contain}
       #${dialogId} .channel-plan-list label {display:flex;gap:8px;align-items:center;min-height:44px;cursor:pointer}
+      #${dialogId} select {max-width:100%}
       #${dialogId} textarea {resize:vertical;margin:4px 0 0;white-space:pre-wrap}
       #${dialogId} dl,#${dialogId} dd {margin:4px 0;white-space:pre-wrap}
       #${dialogId} article {border-top:1px solid var(--border);padding:8px 0}
@@ -513,6 +514,128 @@ function openChannelDescriptionPlan() {
     if (source) restoreFocusAfterMove(source);
   }
 
+  function showCanaryProbe(area, planId, seq) {
+    const panel = document.createElement('section');
+    panel.setAttribute('aria-label', 'Проверка пробного канала');
+    panel.innerHTML = `
+      <h3>Проверка пробного канала в Telegram</h3>
+      <p>Только чтение: проверяем права выбранного бота и сравниваем доступное описание с целью. Ничего не меняем.</p>
+      <label>Проверяющий бот из реестра
+        <select class="sel" data-probe="picker" disabled><option value="">Выбрать бота</option></select>
+      </label>
+      <button type="button" class="btn btn-s" data-probe="bots">Загрузить список ботов</button>
+      <p data-probe="list-status" role="status"></p>
+      <label>ID бота (можно ввести вручную)
+        <input type="text" maxlength="19" inputmode="numeric" class="resource-actions-search" data-probe="id" autocomplete="off">
+      </label>
+      <button type="button" class="btn btn-s" data-probe="submit" disabled>Проверить в Telegram (только чтение)</button>
+      <p data-probe="status" role="status"></p>`;
+    area.after(panel);
+    const control = key => panel.querySelector(`[data-probe="${key}"]`);
+    const picker = control('picker'), input = control('id'), button = control('submit');
+    const listButton = control('bots'), listStatus = control('list-status'), status = control('status');
+    const active = () => dialog.open && seq === planSequence && panel.isConnected;
+    const botId = () => input.value.trim();
+    const validId = () => /^[1-9][0-9]{0,18}$/.test(botId());
+    let revision = 0, checking = false, waitUntil = 0, cooldownMessage = '';
+    const sync = () => { button.disabled = !validId() || checking || Date.now() < waitUntil; };
+    const reset = () => {
+      ++revision;
+      status.textContent = Date.now() < waitUntil ? cooldownMessage + ' Подождите перед новой проверкой.' : '';
+      sync();
+    };
+    picker.addEventListener('change', () => { input.value = picker.value; reset(); });
+    input.addEventListener('input', () => {
+      if (picker.value !== botId()) picker.value = '';
+      reset();
+    });
+    input.addEventListener('keydown', event => { if (event.key === 'Enter') event.preventDefault(); });
+    listButton.addEventListener('click', async () => {
+      listButton.disabled = true;
+      listStatus.textContent = 'Загружаем ботов из вашего реестра…';
+      try {
+        const data = await api('/api/miniapp/fleet/registry?kind=bot&q=&attention=0&offset=0&role=all');
+        if (!active()) return;
+        if (!Array.isArray(data?.items)) throw new Error('bad bot list');
+        picker.options.length = 1;
+        for (const row of data.items) {
+          if (row.kind !== 'bot' || typeof row.id !== 'string' || !/^[1-9][0-9]{0,18}$/.test(row.id)) continue;
+          picker.append(new Option(`${row.title || row.username || 'Бот'} · ${row.id}`, row.id));
+        }
+        picker.value = botId();
+        if (picker.selectedIndex < 0) picker.selectedIndex = 0;
+        picker.disabled = picker.length === 1;
+        listStatus.textContent = picker.disabled ? 'Боты в реестре не найдены. Можно ввести ID вручную.'
+          : data.has_more ? 'Показана первая страница. Если нужного бота нет, введите его ID вручную.'
+          : 'Выберите бота или введите ID вручную.';
+      } catch {
+        if (active()) listStatus.textContent = 'Не удалось загрузить список. Повторите вручную или введите ID.';
+      } finally {
+        if (active()) listButton.disabled = false;
+      }
+    });
+    button.addEventListener('click', async () => {
+      if (!active() || button.disabled || checking || !validId()) return;
+      const current = ++revision;
+      checking = true;
+      sync();
+      status.textContent = 'Проверяем в Telegram без изменений…';
+      try {
+        const data = await api('/api/miniapp/channels/description_plan/' + planId + '/probe',
+          {method:'POST', body:JSON.stringify({bot_id:botId()})});
+        if (!active() || current !== revision) return;
+        const states = new Map([
+          ['verified','Права на редактирование подтверждены этой проверкой.'],
+          ['denied','У выбранного бота нет подтверждённых прав на редактирование.'],
+          ['unknown','Не удалось определить права выбранного бота.'],
+          ['rate_limited','Telegram ограничил частоту проверок.'],
+        ]);
+        const comparison = new Map([
+          ['same','Прочитанное описание совпадает с целью.'],
+          ['different','Прочитанное описание отличается от цели.'],
+          [null,'Сравнение описаний недоступно.'],
+        ]);
+        const date = data?.checked_at == null ? null : new Date(data.checked_at);
+        const seconds = data?.retry_after;
+        const recognized = data?.status === 'verified'
+          ? data.reason === 'right_confirmed' && date !== null && typeof data.checked_at === 'string' &&
+            Number.isFinite(date.getTime()) && data.comparison !== null && seconds === null
+          : date === null && data?.checked_at === null && data.comparison === null && (
+            (data.status === 'denied' && data.reason === 'right_not_confirmed' && seconds === null) ||
+            (data.status === 'unknown' && ['scope_changed','probe_unavailable'].includes(data.reason) && seconds === null) ||
+            (data.status === 'rate_limited' && ['local_cooldown','telegram_cooldown'].includes(data.reason) &&
+              Number.isSafeInteger(seconds) && seconds > 0 && seconds <= 2147483647));
+        if (data?.telegram_changed !== false || !states.has(data.status) || !comparison.has(data.comparison) ||
+            !recognized) throw new Error('bad probe response');
+        let wait = '';
+        if (data.status === 'rate_limited' && seconds) {
+          cooldownMessage = data.reason === 'local_cooldown'
+            ? 'Infragram ограничил частоту проверок.' : 'Telegram ограничил частоту проверок.';
+          states.set(data.status, cooldownMessage);
+          waitUntil = Date.now() + seconds * 1000;
+          wait = ` Следующую проверку можно запустить вручную через ${seconds} сек.`;
+          const unlock = () => {
+            if (!active()) return;
+            const left = waitUntil - Date.now();
+            if (left > 0) setTimeout(unlock, Math.min(left, 2147483647));
+            else sync();
+          };
+          unlock();
+        }
+        const when = date ? ' Проверено: ' + date.toLocaleString('ru-RU') + '.' : '';
+        status.textContent = states.get(data.status) + ' ' + comparison.get(data.comparison) + when + wait +
+          ' Telegram не изменён.';
+      } catch (error) {
+        if (!active() || current !== revision) return;
+        status.textContent = error?.status === 429 ? 'Слишком частые запросы. Повторите вручную позже.'
+          : [404,409,410].includes(error?.status) ? 'Проверка недоступна: план или сохранённая цель устарели.'
+          : 'Не удалось подтвердить результат проверки. Повторите вручную позже.';
+      } finally {
+        if (active()) { checking = false; sync(); }
+      }
+    });
+  }
+
   function showSaveControls(planId, canary, remaining, seq) {
     if (typeof planId !== 'string' || !uuidPattern.test(planId) || !canary) return;
     const area = document.createElement('section');
@@ -560,6 +683,7 @@ function openChannelDescriptionPlan() {
         }
         const label = current === 'canary' ? 'Пробный канал' : 'Оставшаяся группа';
         receipts.push(`${label}: сохранено ${r.saved}${r.replayed ? ' (по существующей квитанции)' : ''}. Telegram не изменён.`);
+        if (current === 'canary') showCanaryProbe(area, planId, seq);
         stage = current === 'canary' && remaining ? 'remaining' : null;
         report('');
       } catch (error) {
