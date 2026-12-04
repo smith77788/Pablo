@@ -21,7 +21,10 @@ try {
         const query=url.searchParams.get('q'), offset=url.searchParams.get('offset');
         const one={managed_id:'9007199254741007',channel_id:'978',title:'Harbor',username:'harbor_news'};
         const two={managed_id:'9007199254741008',channel_id:'979',title:'Weather',username:'weather_daily'};
+        const three={managed_id:'9007199254741009',channel_id:'980',title:'Metro',username:'metro_news'};
+        const four={managed_id:'9007199254741011',channel_id:'981',title:'Valley',username:'valley_news'};
         const reply=body=>route.fulfill({json:body});
+        if(query==='all') return reply({channels:[one,two,three,four],page:{has_more:false}});
         if(query==='stale') return new Promise(resolve=>setTimeout(()=>resolve(reply({channels:[{...one,title:'Wrong response'}]})),700));
         if(query==='later'||offset==='40') return reply({channels:[two],page:{has_more:false}});
         return reply({channels:[one],page:{has_more:true}});
@@ -86,7 +89,24 @@ try {
     ]);
     await page.evaluate(()=>document.getElementById('mod').classList.remove('show'));
     await page.getByRole('button',{name:'Сохранить гео-сеть'}).waitFor({state:'detached'});
-    console.log(width,'owned-channel selection across pages, stale search ignored, explicit swap, cancelled confirmation sends nothing, exact IDs persisted');
+    await page.reload();
+    const density = page.getByRole('combobox',{name:'Каналов на город'});
+    await density.selectOption('2');
+    const bulkSearch = page.getByRole('textbox',{name:'Поиск каналов'});
+    await bulkSearch.fill('all');
+    await page.getByRole('checkbox',{name:'Valley · @valley_news'}).waitFor();
+    await page.getByRole('button',{name:'Взять с этой страницы'}).click();
+    await density.selectOption('1');
+    assert.equal(await density.inputValue(),'2','shrinking cannot silently remove selected channels');
+    await page.getByText('Сначала уберите каналы',{exact:false}).waitFor();
+    await page.getByRole('button',{name:'Сохранить гео-сеть'}).click();
+    await page.waitForFunction(()=>window.receipt==='9007199254741010');
+    assert.equal(requests.length,2);
+    assert.deepEqual(requests[1].assignments,[
+      {city_id:'one',managed_id:'9007199254741007'}, {city_id:'two',managed_id:'9007199254741008'},
+      {city_id:'one',managed_id:'9007199254741009'}, {city_id:'two',managed_id:'9007199254741011'},
+    ]);
+    console.log(width,'owned-channel selection across pages, stale search ignored, explicit swap and density, no silent removal, cancelled confirmation sends nothing, exact IDs persisted');
     await page.close();
   }
 } finally { await browser.close(); }

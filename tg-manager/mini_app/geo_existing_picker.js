@@ -45,7 +45,8 @@ const caption = channel => [channel.title || 'Без названия', channel.
   .filter(Boolean).join(' · ');
 
 export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, onSaved, showError}) {
-  const {cities,payload} = scope;
+  const {cities: baseCities,payload} = scope;
+  let cities = baseCities;
   const fixed = JSON.stringify(payload);
   const prior = cleanups.get(host);
   if (prior?.fixed === fixed && prior.root.isConnected) {
@@ -63,6 +64,11 @@ export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, on
   const desc = el('div','Выберите свои каналы и проверьте пары. Названия, адреса и настройки в Telegram не изменятся.');
   const name = el('input','',{class:'inp',maxlength:'120',placeholder:'Название плана (необязательно)','aria-label':'Название плана'});
   const search = el('input','',{class:'inp',maxlength:'100',placeholder:'Поиск по названию или @','aria-label':'Поиск каналов'});
+  const density = el('select','',{class:'inp','aria-label':'Каналов на город'});
+  const maxDensity = Math.min(50, Math.floor(MAX / Math.max(1,baseCities.length)));
+  for (let n=1;n<=maxDensity;n++) density.append(el('option',String(n),{value:String(n)}));
+  const densityLabel = el('label','Каналов на город');
+  densityLabel.append(density);
   const info = el('div','',{role:'status','aria-live':'polite'});
   const error = el('div','',{role:'alert'});
   const list = el('div','',{'aria-label':'Каналы на странице'});
@@ -88,10 +94,32 @@ export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, on
   });
   const swapBox = el('div');
   swapBox.append(chooseCity,swap);
-  for (const city of cities) chooseCity.append(el('option',
-    [city.label, city.detail].filter(Boolean).join(' · '),{value:city.id}));
+  function fillCityChoices() {
+    chooseCity.replaceChildren(...cities.map(city=>el('option',
+      [city.label,city.detail].filter(Boolean).join(' · '),{value:city.id})));
+  }
+  fillCityChoices();
+  density.onchange = () => {
+    const number = Number(density.value);
+    const slots = Array.from({length:number},(_,i)=>baseCities.map(city=>({
+      ...city,
+      id:i ? city.id + '\x1f' + i : city.id,
+      detail:[city.detail,number>1 ? 'канал ' + (i+1) + ' из ' + number : ''].filter(Boolean).join(' · '),
+    }))).flat();
+    const nextIds = new Set(slots.map(slot=>slot.id));
+    if ([...picked.keys()].some(id=>!nextIds.has(id))) {
+      density.value=String(cities.length/baseCities.length);
+      error.textContent='Сначала уберите каналы из дополнительных мест. Назначения не изменились.';
+      return;
+    }
+    cities=slots;
+    editing=null;
+    error.textContent='';
+    fillCityChoices();
+    paint();
+  };
   const submit = button('Сохранить гео-сеть',commit,true);
-  root.append(title,desc,name,search,info,error,list,paging,el('h4','Предпросмотр: город → канал'),
+  root.append(title,desc,name,densityLabel,search,info,error,list,paging,el('h4','Предпросмотр: город → канал'),
               pairs,swapBox,submit);
   if (!cities.length || cities.length > MAX) {
     host.replaceChildren(el('div','Выберите от 1 до 500 городов.',{role:'alert'})); return;
@@ -140,6 +168,7 @@ export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, on
   }
 
   function paint() {
+    density.disabled = pending || finished || maxDensity <= 1;
     const inactive = pending || finished;
     search.disabled = name.disabled = inactive;
     const limited = picked.size >= cities.length;
