@@ -315,6 +315,19 @@ async def resolve_segment(pool, owner_id, filters: dict, limit: int = 5000) -> l
     return [_parse_json_fields(dict(r)) for r in rows]
 
 
+async def get_crm_contact_card(pool, contact_id: uuid.UUID, owner_id: int) -> dict | None:
+    """CRM editor fields only, without a contact's sources, history or groups."""
+    row = await pool.fetchrow(
+        "SELECT id, first_name, last_name, username, company, position, phones, emails, tags, notes "
+        "FROM unified_contacts WHERE id=$1 AND owner_id=$2",
+        contact_id, owner_id,
+    )
+    if not row:
+        return None
+    data = _parse_json_fields(dict(row))
+    return {key: data[key] for key in row.keys()}
+
+
 async def get_contact(pool, contact_id, owner_id):
     row = await pool.fetchrow('SELECT * FROM unified_contacts WHERE id=$1 AND owner_id=$2', contact_id, owner_id)
     if not row:

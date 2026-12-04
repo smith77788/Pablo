@@ -165,7 +165,13 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid: return _err("Unauthorized", 401)
         try:
             contact_id = request.match_info['contact_id']
-            from services.contacts_hub.repository import get_contact
+            from services.contacts_hub.repository import get_contact, get_crm_contact_card
+            if request.query.get("view") == "crm-card":
+                # Формат уже проверен общим _uuid_guard до входа в ручку.
+                card = await get_crm_contact_card(pool, _uuid.UUID(contact_id), uid)
+                if not card:
+                    return _err("Не найдено", 404)
+                return _json_resp({"contact": card})
             result = await get_contact(pool, contact_id, uid)
             if not result: return _err("Не найдено", 404)
             # Авто-обогащение (чистое, на чтение): активность + предполагаемый язык.

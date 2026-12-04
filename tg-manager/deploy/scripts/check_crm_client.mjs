@@ -15,7 +15,7 @@ const crmPath = '/api/miniapp/uch/contacts/'+clientId;
 const contact = { id: clientId, first_name: 'Проверочный клиент', last_name: 'Тестов',
   username: 'crm_fixture', phones: ['+380001234567'], tags: ['первичный'], notes: 'Черновик' };
 const writes = [];
-let failSave = true;
+let failSave = true, cardView = null;
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://local');
   if (url.pathname.startsWith('/api/')) {
@@ -30,6 +30,7 @@ const server = http.createServer(async (req, res) => {
         body = { contacts: [{ ...contact, phone: contact.phones[0] }], total: 1, all_tags: contact.tags };
       }
     } else if (url.pathname === crmPath && req.method === 'GET') {
+      cardView = url.searchParams.get('view');
       body = { contact };
     } else if (url.pathname === crmPath && req.method === 'POST') {
       let raw = '';
@@ -97,6 +98,7 @@ try {
   await row.click();
   const card = page.locator('#crmClientBody');
   await card.getByRole('heading', {name:'Проверочный клиент Тестов'}).waitFor({state:'visible'});
+  assert.equal(cardView, 'crm-card');
   await card.getByRole('button', {name:'Редактировать'}).click();
   await card.getByLabel('Имя', {exact:true}).fill('Обновлённый клиент');
   await card.getByLabel('Заметка').fill('Договорились созвониться');

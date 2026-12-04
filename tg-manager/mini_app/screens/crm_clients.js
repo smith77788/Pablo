@@ -31,7 +31,7 @@ async function openCrmClient(id) {
   push('s-crm-client');
   txt('crmClientBody','<div class="spin-wrap" role="status" aria-label="Загрузка"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/uch/contacts/'+id);
+    const d = await api('/api/miniapp/uch/contacts/'+id+'?view=crm-card');
     if (epoch !== crmClientEpoch || !crmClientIsVisible()) return;
     if (!d.contact) throw new Error('Карточка клиента не получена');
     crmClient = {id, contact:d.contact, saving:false};
