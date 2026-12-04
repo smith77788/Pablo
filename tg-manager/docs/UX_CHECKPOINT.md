@@ -143,3 +143,28 @@ From `tg-manager`: `node deploy/scripts/check_bot_settings_save_dom.mjs`.
   historical failure against other tools on identical data before claiming
   competitive superiority. Next rotation: Projects or the resource work
   center, not another integration-screen polish pass.
+
+## Project navigation during an overview outage, 4 Dec 2026
+
+- On Home, keep the last confirmed project cards and their existing
+  navigation when the overview refresh temporarily fails. Label the
+  stale view; a keyboard-operable retry replaces it on success.
+- Keep nothing when the server reports 401/403/404 or disables the
+  overview. Clear on session change and never let a previous request
+  overtake that decision. No new persistence, routes, or permissions.
+- Chromium production lazy build, synthetic own project: on the same
+  HTTP 500, the project card and journal link went from 0 to 1 at
+  320/390/1280 px. Enter on Journal requested the correct project ID
+  while the separate journal API was available. First load still needs
+  access; not full offline mode. Confirmed with before/after screenshots.
+- 51 related tests passed, 3 optional TypeScript checks skipped; final
+  styling also passed focused regressions and both gzip gates. Full
+  919,312 → 919,492 bytes (cap 919,552); first-open 187,187 → 187,380
+  bytes (cap 187,392). Next UI scope should stay lazy or fund its own
+  size reduction; no higher threshold.
+- [Linear offline sync](https://linear.app/docs/get-the-app) is a
+  reference for graceful handling of connection trouble. Compare the
+  same partial outage and time to open an already-known project,
+  not offline writes; no superiority established.
+
+From `tg-manager`: `node deploy/scripts/check_home_projects_dom.mjs`.
