@@ -668,13 +668,15 @@ async def verify_vault_key(conn, *, strict: bool = False) -> str:
 
 
 async def run_queries_on_one_connection(
-    pool: asyncpg.Pool, queries: list[tuple[str, tuple]]
+    pool: asyncpg.Pool, queries: list[tuple[str, tuple]], *, strict: bool = False
 ) -> list:
     """Выполнить несколько независимых запросов, взяв из пула ОДНО соединение.
 
     Каждый запрос — пара (sql, params). Возвращает список результатов в том же
     порядке; упавший запрос отдаёт пустой список на своём месте, чтобы одна
-    отсутствующая таблица не обнуляла весь набор.
+    отсутствующая таблица не обнуляла весь набор. strict=True нужен точным
+    отчётам: прервать пакет и вернуть исходную ошибку, не притворяться,
+    что не прочитанная секция пуста.
 
     **Почему не asyncio.gather.** Раньше здесь был gather по одному соединению —
     «параллельно и дёшево». Соединение asyncpg так не умеет: пока идёт один
@@ -698,6 +700,8 @@ async def run_queries_on_one_connection(
             try:
                 results.append(await conn.fetch(sql, *params))
             except Exception:
+                if strict:
+                    raise
                 log.debug("run_queries_on_one_connection: запрос не удался: %.100s",
                           sql, exc_info=True)
                 results.append([])

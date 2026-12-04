@@ -422,3 +422,33 @@ From `tg-manager`: `python deploy/scripts/check_project_template_atomic.py --pg-
   archive size, and separately profile a fully encrypted large archive.
 
 From `tg-manager`: `python deploy/scripts/check_vault_search_snapshot.py --pg-bin /path/to/postgresql/bin`.
+
+## Network audience: count the person, not each bot subscription, 4 Dec 2026
+
+- The dashboard's rolling 24h / 7d counts and daily audience chart use
+  the same owner-scoped definition. Include a person if at least one of
+  the owner's enabled, nondeleted bots has an active subscription; count
+  their earliest recorded first touch across those bots, even if their
+  earlier subscription was later inactive. This is about current network
+  membership, not immutable historical acquisition after deleting a bot.
+- On signed HTTP with disposable PostgreSQL 16, an example with four active
+  people previously reported four newcomers in 24h and 6 in the weekly chart
+  despite only 1 and 2 respectively. Corrected: 1 in 24h, 2 in 7d in both the
+  tile and chart. Switching bots or having several subscriptions does not
+  double-count a person. Disabled, deleted, and foreign bot data are excluded.
+- 24/24 parallel reads preserved isolation. Anonymous reads were denied.
+  An unavailable required table returned HTTP 500 without false zero counts
+  or raw database details, and recovered after restoration. Strict reports
+  preserve the original database error for server diagnostics. Existing keys
+  unchanged; no migrations, new permissions or Telegram calls.
+- Cost of accuracy: with 60,000 owned plus 600,000 foreign subscription rows,
+  25 warmed signed GETs per route on the local stand gave p95 32.99 → 36.48 ms
+  for the summary and 27.36 → 34.36 ms for the 7d chart. An earlier fixed run
+  was noisier (56.04 and 48.18 ms). This is a correctness result, not a speedup.
+- [GA4 user metrics](https://support.google.com/analytics/answer/12253918)
+  is a reference for distinguishing unique newcomers from returning users,
+  not an identical current-membership metric or a competitor benchmark.
+  Next: measure the same known-identity fixture at larger owner volumes,
+  including simultaneous acquisition and changes in bot membership.
+
+From `tg-manager`: `python deploy/scripts/check_network_audience.py --pg-bin /path/to/postgresql/bin`.
