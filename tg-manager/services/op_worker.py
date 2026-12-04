@@ -11440,13 +11440,16 @@ async def _exec_gp_bulk_apply(
 
     plan = await _safe_fetchrow(
         pool,
-        "SELECT avatar_style, username_pool FROM global_presence_plans "
+        "SELECT avatar_style, username_pool, geo_selection->>'channel_source' AS channel_source "
+        " FROM global_presence_plans "
         " WHERE id=$1 AND owner_id=$2",
         plan_id,
         owner_id,
     )
     if not plan:
         return {"status": "failed", "reason": "План не найден"}
+    if plan.get("channel_source") == "existing":
+        return {"status": "done", "created": 0, "summary": "Добавленные каналы сохранены без изменений"}
     avatar_style = plan.get("avatar_style") or None
 
     # Только реально созданные объекты: у остальных нечего править.
@@ -11465,6 +11468,7 @@ async def _exec_gp_bulk_apply(
             WHERE t.plan_id = $1
               AND t.status = 'done'
               AND t.result_asset_id IS NOT NULL
+              AND t.role IS DISTINCT FROM '__existing_channel'
               AND t.asset_type <> 'bot'{extra_where}
             ORDER BY t.id""",
         plan_id,

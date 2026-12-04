@@ -20,6 +20,7 @@ import hashlib
 import random
 import re
 
+from services.strict_username_format import UsernameFormatError
 from services.geo_username_fallback import Order, allocate_alternatives, single_character_candidates
 from services.username_engine import (
     is_valid_username,
@@ -402,6 +403,7 @@ def build_targets(
     username_exact: bool = False,
     username_alternatives: dict[str, list[str]] | None = None,
     compact_bot_suffix: bool | None = None,
+    existing_slots: dict[int, dict] | None = None,
 ) -> list[dict]:
     """Build list of target dicts for insertion into global_presence_targets.
 
@@ -424,16 +426,24 @@ def build_targets(
     bot = (asset_type == "bot")
     compact = seo_permute if compact_bot_suffix is None else compact_bot_suffix
     bot_suffix = ("bot" if compact else "_bot") if bot else ""
+    selected = existing_slots or {}
+    _taken = {str(row["planned_username"]).lower() for row in selected.values()
+              if row.get("planned_username")}
+    new_indices = [i for i in range(len(geo_list) * per_city) if i not in selected]
     exact = None
     if username_exact:
         from services.strict_username_format import exact_username_plan
 
-        exact = exact_username_plan(username_pattern or "", (
+        exact_names = exact_username_plan(username_pattern or "", (
             {"CITY_SLUG": render_pattern("{{CITY_SLUG}}", geo),
              "COUNTRY_CODE": str(geo.get("country_code") or ""),
              "INDEX": i * per_city + j + 1}
             for i, geo in enumerate(geo_list) for j in range(per_city)
+            if i * per_city + j not in selected
         ), for_bot=bot)
+        if any(name.lower() in _taken for name in exact_names):
+            raise UsernameFormatError("existing_collision", "Точный @ уже занят одним из добавленных каналов")
+        exact = dict(zip(new_indices, exact_names))
         username_pattern = None
 
     # Описание на КАЖДУЮ цель: у ботов — короткое, у каналов/групп — полное.
@@ -445,13 +455,10 @@ def build_targets(
     # Аккаунт — на КАЖДУЮ цель (город × вариант), а не на город: иначе все
     # ресурсы одного города создавались бы с одного аккаунта (риск при массовом
     # создании). Разворачиваем страны целей в том же порядке, что и цели ниже.
-    expanded_cc: list[str] = []
-    for g in geo_list:
-        expanded_cc.extend([(g.get("country_code") or "")] * per_city)
-    _acc_for_target = assign_accounts_by_geo(expanded_cc, account_ids, account_geo)
+    expanded_cc = [(geo_list[i // per_city].get("country_code") or "") for i in new_indices]
+    _acc_for_target = dict(zip(new_indices, assign_accounts_by_geo(expanded_cc, account_ids, account_geo)))
 
     targets: list[dict] = []
-    _taken: set[str] = set()
     ordered_rows: list[tuple[int, str | None, list[Order]]] = []
     ordered = seo_permute and bool(username_pattern) and exact is None
     t_index = 0
@@ -484,6 +491,10 @@ def build_targets(
                     name_tpl, geo_i, per_city, _seeded_rng(city_slug, i + 1, "name"))
 
         for j in range(per_city):
+            if t_index in selected:
+                targets.append(selected[t_index])
+                t_index += 1
+                continue
             if seo_permute:
                 planned_name = (name_variants[j % len(name_variants)] or None) if name_variants else None
                 if planned_name and j >= len(name_variants):
@@ -545,8 +556,6 @@ def build_targets(
         # Reserve each row's preferred clean address first; an earlier duplicate
         # must not steal a later city's preferred spelling or cause numbering.
         from collections.abc import Iterator
-        from services.strict_username_format import UsernameFormatError
-
         def clean(raw: str | None) -> str | None:
             return fit_username(raw, bot=bot, taken=_taken,
                                 compact_bot_suffix=compact, numbered=False)

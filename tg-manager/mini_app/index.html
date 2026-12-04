@@ -34162,6 +34162,7 @@ async function _gpLoadAccs(q, reset = false) {
 async function openGpCreateModal(presetAssetType) {
   showModal('mo-gp-create');
   gpSetSource(false);
+  document.getElementById('mo-gp-create').geoDraft.review = null;
   gpAvatarStylesLoad();
   // Мост из Фабрики ботов: открыть сразу на нужном типе актива (напр. 'bot').
   // gpAssetType в сброс полей ниже НЕ входит, поэтому предустановка держится.
@@ -34230,21 +34231,53 @@ async function loadGpGeoPresets() {
       + '<option value="__custom">✍️ Свой список городов</option>';
   }
 }
-function gpSetSource(existing) {
-  document.getElementById('gpNewFlow').hidden = existing;
-  document.getElementById('gpExistingFlow').hidden = !existing;
-  for (const [id,active] of [['gpSourceNew',!existing],['gpSourceExisting',existing]]) {
-    const button=document.getElementById(id);
+function gpSetSource(source) {
+  const el=id=>document.getElementById(id);
+  const draft=el('mo-gp-create').geoDraft ||= {};
+  const mix=source===2, wasMixed=draft.source===2;
+  draft.source=source;
+  if (!el('gpSourceMixed')) {
+    const existing=el('gpSourceExisting'), picker=el('gpExistingPicker');
+    const button=document.createElement('button'), host=document.createElement('div');
+    button.type='button'; button.id='gpSourceMixed'; button.textContent='Свои + новые';
+    button.onclick=()=>gpSetSource(2);
+    existing.after(button);
+    existing.parentElement.style.gridTemplateColumns='repeat(3,minmax(0,1fr))';
+    host.id='gpMixedPicker'; picker.after(host);
+  }
+  const type=el('gpAssetType'), count=el('gpPerCity');
+  if (mix && !wasMixed) {
+    draft.standard=[type.value,count.value];
+    type.value='channel';
+  } else if (!mix && wasMixed) [type.value,count.value]=draft.standard;
+  if (mix) count.value=String(draft.review?.()?.perCity || 1);
+  type.dispatchEvent(new Event('change'));
+  el('gpNewFlow').hidden=source===true || (mix && !draft.review?.());
+  el('gpNewFlow').querySelector('[onclick="submitGpCreate()"]').textContent=mix?'Сохранить план':'🌍 Создать';
+  el('gpExistingFlow').hidden=!source;
+  el('gpExistingPicker').hidden=mix;
+  el('gpMixedPicker').hidden=!mix;
+  for (const [id,active] of [['gpSourceNew',!source],['gpSourceExisting',source===true],['gpSourceMixed',mix]]) {
+    const button=el(id);
     button.className='btn '+(active?'btn-p':'btn-s');
     button.setAttribute('aria-pressed',String(active));
   }
+  for (const id of ['gpAssetType','gpPerCity','gpSeedCount','gpEngageCount']) el(id).disabled=mix;
+  const growth=el('gpSeedCount').parentElement.parentElement;
+  growth.style.display=mix?'none':'flex';
+  growth.nextElementSibling.hidden=mix;
+  const growthTitle=growth.closest('details').firstElementChild;
+  growthTitle.dataset.original ||= growthTitle.textContent;
+  growthTitle.textContent=mix?'Первый пост для новых каналов':growthTitle.dataset.original;
   gpUpdateCityCount();
 }
 async function openGpExistingChannels() {
-  const host = document.getElementById('gpExistingPicker');
+  const draft=document.getElementById('mo-gp-create').geoDraft;
+  const mixed = draft.source===2;
+  const host = document.getElementById(mixed?'gpMixedPicker':'gpExistingPicker');
   try {
     const {geoExistingScope, mountGeoExistingPicker} = await import('/miniapp/geo_existing_picker.js');
-    const readScope = () => geoExistingScope(document.getElementById('gpGeoPreset').value,
+    const readScope = () => draft.source!==(mixed?2:true) ? null : geoExistingScope(document.getElementById('gpGeoPreset').value,
       document.getElementById('gpCustomCities').value, GP_GEO_PICKER.selected);
     const scope = readScope();
     if (!scope?.cities.length) {
@@ -34253,11 +34286,15 @@ async function openGpExistingChannels() {
       return;
     }
     mountGeoExistingPicker(host, {scope, readScope, api, confirm: askConfirm, showError: errRu,
+      onMixedReview: mixed ? get=>{draft.review=get; gpSetSource(2); document.getElementById('gpNewFlow').scrollIntoView();} : null,
       onSaved: (id, name) => { host.replaceChildren(); closeModal('mo-gp-create'); return openGpDetail(id,name); }});
   } catch (e) { host.textContent = errRu(e,'Не удалось открыть подбор каналов'); }
 }
 async function submitGpCreate() {
-  const assetType = document.getElementById('gpAssetType').value;
+  const draft=document.getElementById('mo-gp-create').geoDraft;
+  const source=draft.source, mix=source===2;
+  if (source===true) return;
+  const assetType = mix ? 'channel' : document.getElementById('gpAssetType').value;
   const namePattern = document.getElementById('gpNamePattern').value.trim();
   const usernamePattern = document.getElementById('gpUsernamePattern').value.trim();
   const description = document.getElementById('gpDescription').value.trim();
@@ -34272,7 +34309,9 @@ async function submitGpCreate() {
   const vaMode = document.getElementById('gpVaMode').value;
   const vaPosts = Number(document.getElementById('gpVaPosts').value);
   const errEl = document.getElementById('gpCreateErr');
+  const mixPlan=mix ? draft.review?.() : null;
   errEl.textContent = '';
+  if (mix && !mixPlan) { errEl.textContent='Проверьте раскладку своих и новых каналов.'; return; }
 
   if (!namePattern) { errEl.textContent = 'Введите шаблон названия (или соберите из референса)'; return; }
   if (!geoPreset) { errEl.textContent = 'Выберите гео-пресет или свои города'; return; }
@@ -34284,7 +34323,7 @@ async function submitGpCreate() {
   if (geoPreset==='__custom' && customCities.split(/\r?\n/).filter(Boolean).length > 500) { errEl.textContent = 'В одном плане не более 500 городов'; return; }
 
   const geoLbl = geoPreset==='__custom' ? 'свои города' : document.getElementById('gpGeoPreset').selectedOptions[0].textContent;
-  const perCity = Math.max(1, Math.min(50, parseInt(document.getElementById('gpPerCity')?.value) || 1));
+  const perCity = mixPlan?.perCity ?? Math.max(1, Math.min(50, parseInt(document.getElementById('gpPerCity')?.value) || 1));
   if (geoPreset !== '__custom') {
     if (!gpSelectedCitySlugs().length) { errEl.textContent = 'Выберите хотя бы один город пресета'; return; }
     if (gpSelectedCitySlugs().length * perCity > 500) { errEl.textContent = 'Не более 500 целей: уменьшите число городов или ресурсов на город'; return; }
@@ -34292,17 +34331,22 @@ async function submitGpCreate() {
   const seoPermute = !!document.getElementById('gpSeoPermute')?.checked;
   const firstPost = (document.getElementById('gpFirstPost')?.value || '').trim();
   const pinFirst = !!document.getElementById('gpPinFirst')?.checked;
-  const seedCount = Math.max(0, Math.min(200, parseInt(document.getElementById('gpSeedCount')?.value) || 0));
-  const engageCount = Math.max(0, Math.min(200, parseInt(document.getElementById('gpEngageCount')?.value) || 0));
+  const seedCount = mix ? 0 : Math.max(0, Math.min(200, parseInt(document.getElementById('gpSeedCount')?.value) || 0));
+  const engageCount = mix ? 0 : Math.max(0, Math.min(200, parseInt(document.getElementById('gpEngageCount')?.value) || 0));
   let _growthLine = '';
   if (firstPost) _growthLine += `\nПервый пост${pinFirst?' + закреп':''}`;
   if (seedCount>0) _growthLine += `\nАвтопосев: +${seedCount} на каждый`;
   if (engageCount>0) _growthLine += `\nОживление: ${engageCount} аккаунтов`;
-  const preview = `Создать ${GP_TYPES[assetType]||assetType}?\n\nНазвание: ${namePattern}\nUsername: ${usernamePattern || '(авто)'}\nГео: ${geoLbl}\nГородов: ${geoPreset==='__custom' ? customCities.split(/\r?\n/).filter(Boolean).length : gpSelectedCitySlugs().length}\nНа город: ${perCity}${seoPermute?' (перестановка ключей)':''}\nАккаунтов: ${accountIds.length}${_growthLine}${vaEnabled?'\nАдминистратор: '+vaTopic+' ('+(vaMode==='review'?'проверка':'авто')+')':''}`;
-  if (!await askConfirm(preview)) return;
+  const preview = `${mix?'Параметры новых каналов':('Создать '+(GP_TYPES[assetType]||assetType)+'?')}\n\nНазвание: ${namePattern}\nUsername: ${usernamePattern || '(авто)'}\nГео: ${geoLbl}\nГородов: ${geoPreset==='__custom' ? customCities.split(/\r?\n/).filter(Boolean).length : gpSelectedCitySlugs().length}\nНа город: ${perCity}${seoPermute?' (перестановка ключей)':''}\nАккаунтов: ${accountIds.length}${_growthLine}${vaEnabled?'\nАдминистратор: '+vaTopic+' ('+(vaMode==='review'?'проверка':'авто')+')':''}`;
+  const summary = mix ? `Сохранить смешанный план?\nСвои каналы: ${mixPlan.assignments.length} (без изменений)\nНовые: ${mixPlan.total-mixPlan.assignments.length} (только для них применятся настройки).\n\n${preview}` : preview;
+  if (!await askConfirm(summary) || source!==draft.source) return;
+  if (mix && JSON.stringify(mixPlan)!==JSON.stringify(draft.review?.())) {
+    errEl.textContent='Раскладка изменилась. Проверьте её снова.'; return;
+  }
 
   const payload = {
     asset_type: assetType,
+    ...(mix?{existing_assignments:mixPlan.assignments}:{}),
     name_pattern: namePattern,
     username_pattern: usernamePattern,
     ...(assetType==='bot'?{bot_username_suffix:document.getElementById('gpBotSuffix').value}:{}),
@@ -34335,7 +34379,7 @@ async function submitGpCreate() {
     const prev = (r.preview||[]).slice(0,3).map(p=>p.name).filter(Boolean).join(', ');
     toast(`✅ План #${r.plan_id}: ${r.targets} целей${prev?' ('+prev+'…)':''}`);
     closeModal('mo-gp-create');
-    if ((payload.username_exact || (seoPermute && usernamePattern)) && r.plan_id) await openGpDetail(r.plan_id, namePattern);
+    if ((mix || payload.username_exact || (seoPermute && usernamePattern)) && r.plan_id) await openGpDetail(r.plan_id, namePattern);
     else openGlobalPresence();
   } catch(e) { errEl.textContent = errRu(e,'Ошибка'); }
 }
@@ -34364,6 +34408,7 @@ async function openGpDetail(planId, planName, more = false) {
     const inFlight = ['pending','running','paused','scheduled','waiting_approval'].includes(operationStatus);
     const operationLabel = {scheduled:'🕒 По расписанию',waiting_approval:'🔐 Ждёт подтверждения'}[operationStatus] || stb(operationStatus)[1];
     const selection = typeof p.geo_selection === 'string' ? JSON.parse(p.geo_selection||'{}') : (p.geo_selection||{});
+    const mixed=selection.channel_source==='mixed';
     const va = selection.virtual_admin;
     const _tPage = listOf(d,'targets');
     GPD_ROWS = GPD_OFFSET ? GPD_ROWS.concat(_tPage) : _tPage;
@@ -34392,14 +34437,14 @@ async function openGpDetail(planId, planName, more = false) {
         ${dressLine?`<div class="row"><div class="row-body"><div class="row-name">Оформление</div><div class="row-val">${esc(dressLine)}</div></div></div>`:''}
         ${va?.enabled?`<div class="row"><div class="row-body"><div class="row-name">Администратор</div><div class="row-val">${esc(va.topic)} · ${va.publish_mode==='auto'?'авто':'проверка'}${va.lead_contact?' · '+esc(va.lead_contact):''}</div><div class="row-val">Подключено: ${vaCoverage.installed||0} из ${vaCoverage.eligible||0}, активно: ${vaCoverage.enabled||0}</div></div></div>`:''}
       </div>
-      ${dr.applicable ? `
-      <div class="sec" style="margin-top:8px">Пакетные операции</div>
+      ${dr.applicable && selection.channel_source!=='existing' ? `
+      <div class="sec" style="margin-top:8px">${mixed?'Оформление новых каналов':'Пакетные операции'}</div>
       <div style="padding:0 16px;display:flex;flex-wrap:wrap;gap:8px">
         <button class="btn" onclick="gpBulkApply(${p.id},'about')">📝 Описания</button>
         <button class="btn" onclick="gpBulkApply(${p.id},'avatar')">🖼 Аватары</button>
         <button class="btn" onclick="gpBulkApply(${p.id},'both')">🎨 Оформить всё</button>
       </div>
-      <div class="hint" style="padding:6px 16px 0">Значения считаются для каждого объекта отдельно — по его городу и тематике.</div>
+      <div class="hint" style="padding:6px 16px 0">С учётом города и тематики каждого канала.</div>
       ` : ''}
       ${va?.enabled && vaCoverage.eligible > vaCoverage.installed ? `<div style="padding:8px 16px"><button class="btn" onclick="gpRetryVa(${p.id})">Повторить подключение администратора</button></div>` : ''}
       <div class="sec" style="margin-top:8px">Цели (показаны ${num(targets.length)} из ${num(targetsTotal)})</div>
@@ -34409,12 +34454,14 @@ async function openGpDetail(planId, planName, more = false) {
       html += empty('🌍','Нет целей','В этом плане нет объектов для создания');
     } else {
       targets.forEach(t => {
+        const retained=t.source==='existing';
+        const sourceLabel=retained?' · Свой канал':mixed?' · Новый канал':'';
         html += `
           <div class="row">
             <div class="row-body">
               <div class="row-name">${t.country?esc(t.country):'—'} ${t.city?'· '+esc(t.city):''}</div>
-              <div class="row-val">${esc(t.planned_name||'—')} · <span class="badge ${stCls[t.status]||'b-gy'}">${stb(t.status)[1]}</span></div>
-              ${t.final_username?`<div class="row-val"><a href="https://t.me/${esc(t.final_username)}" target="_blank">@${esc(t.final_username)}</a>${t.avatar_applied?'':' · <span style="color:var(--or)">без аватара</span>'}</div>`:(t.status==='done'?`<div class="row-val" style="opacity:.7">без @адреса</div>`:(t.username?`<div class="row-val">План: @${esc(t.username)}</div>`:''))}
+              <div class="row-val">${esc(t.planned_name||'—')} · <span class="badge ${stCls[t.status]||'b-gy'}">${stb(t.status)[1]}</span>${sourceLabel}</div>
+              ${t.final_username?`<div class="row-val"><a href="https://t.me/${esc(t.final_username)}" target="_blank">@${esc(t.final_username)}</a>${retained||t.avatar_applied?'':' · <span style="color:var(--or)">без аватара</span>'}</div>`:(t.status==='done'?`<div class="row-val" style="opacity:.7">без @адреса</div>`:(t.username?`<div class="row-val">План: @${esc(t.username)}</div>`:''))}
               ${t.error_message?`<div class="row-val" style="color:var(--red)">${esc(t.error_message)}</div>`:''}
             </div>
           </div>
@@ -34423,8 +34470,9 @@ async function openGpDetail(planId, planName, more = false) {
     }
     html += '</div>';
     html += moreBtn(targets.length, targetsTotal, 'openGpDetailMore()');
-    if (!operationId && targets.some(t => t.status === 'pending') && ['pending','failed'].includes(p.status)) {
-      html += `<div style="padding:12px 16px"><button class="btn btn-p" onclick="launchGpPlan(${p.id})" style="width:100%">🚀 Запустить план</button></div>`;
+    const pending = (mixed && p.status==='pending' && Number(selection.new_count)>0) || targets.some(t=>t.status==='pending');
+    if (!operationId && pending && ['pending','failed'].includes(p.status)) {
+      html += `<div style="padding:12px 16px"><button class="btn btn-p" onclick="launchGpPlan(${p.id})" style="width:100%">🚀 ${mixed?'Запустить только новые':'Запустить план'}</button></div>`;
     }
     txt('gpdetail-body', html);
   } catch(e) {

@@ -10149,16 +10149,20 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
         try:
             plan = await pool.fetchrow(
-                "SELECT id FROM global_presence_plans WHERE id=$1 AND owner_id=$2",
+                "SELECT id,geo_selection->>'channel_source' AS channel_source "
+                "FROM global_presence_plans WHERE id=$1 AND owner_id=$2",
                 plan_id,
                 uid,
             )
             if not plan:
                 return _err("План не найден", 404)
 
+            if plan.get("channel_source") == "existing":
+                return _err("Добавленные каналы сохраняются без изменений", 400)
             n_targets = await pool.fetchval(
                 "SELECT COUNT(*) FROM global_presence_targets "
-                " WHERE plan_id=$1 AND status='done' AND asset_type<>'bot'",
+                " WHERE plan_id=$1 AND status='done' AND asset_type<>'bot' "
+                " AND role IS DISTINCT FROM '__existing_channel'",
                 plan_id,
             )
             if not n_targets:

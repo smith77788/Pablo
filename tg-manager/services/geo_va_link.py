@@ -103,6 +103,7 @@ async def retry_missing(pool, owner_id, plan_id, config, limit=100):
         "  AND m.type='channel' "
         "LEFT JOIN va_channel_admin va ON va.owner_id=$1 AND va.channel_id=t.result_asset_id "
         "WHERE t.plan_id=$2 AND t.status='done' AND t.result_asset_id IS NOT NULL "
+        "  AND t.role IS DISTINCT FROM '__existing_channel' "
         "  AND va.channel_id IS NULL ORDER BY t.id LIMIT $3",
         owner_id, plan_id, limit,
     )

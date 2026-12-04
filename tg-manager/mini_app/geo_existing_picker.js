@@ -72,7 +72,7 @@ const PICKER_STYLE = `
 @media (min-width:560px){.gep{padding:16px}.gep__filters{display:grid;grid-template-columns:minmax(0,2fr) minmax(116px,1fr);gap:8px}}
 `;
 
-export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, onSaved, showError}) {
+export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, onSaved, showError, onMixedReview}) {
   const {cities: baseCities,payload} = scope;
   let cities = baseCities;
   const fixed = JSON.stringify(payload);
@@ -86,12 +86,13 @@ export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, on
   const cityByChannel = new Map();
   let rows = [], offset = 0, hasMore = false, revision = 0, loading = false;
   let editing = null, pending = false, finished = false, timer;
-  let step = 0, reviewPage = 0;
+  let step = 0, reviewPage = 0, version = 0;
+  const mixed = Boolean(onMixedReview);
   const root = el('section','',{'aria-label':'Существующие каналы в гео-сети',class:'gep'});
   const head = el('header','',{class:'gep__head'});
   const title = el('h3','Подбор каналов',{class:'gep__title',tabindex:'-1'});
-  const desc = el('div','Ваши каналы останутся без изменений в Telegram.',{class:'gep__desc'});
-  head.append(el('div','Гео-сеть · свои каналы',{class:'gep__kicker'}),title,desc);
+  const desc = el('div',mixed ? 'Ваши каналы не изменятся. Настройки и запуск действуют только для новых каналов.' : 'Ваши каналы останутся без изменений в Telegram.',{class:'gep__desc'});
+  head.append(el('div',mixed ? 'Гео-сеть · свои + новые' : 'Гео-сеть · свои каналы',{class:'gep__kicker'}),title,desc);
   const steps = el('nav','',{class:'gep__tabs','aria-label':'Этапы подбора'});
   function goStep(value) {
     if (pending || finished) return;
@@ -152,6 +153,7 @@ export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, on
     const number = Number(density.value);
     const slots = Array.from({length:number},(_,i)=>baseCities.map(city=>({
       ...city,
+      slot:i,
       id:i ? city.id + '\x1f' + i : city.id,
       detail:[city.detail,number>1 ? 'канал ' + (i+1) + ' из ' + number : ''].filter(Boolean).join(' · '),
     }))).flat();
@@ -162,19 +164,21 @@ export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, on
       return;
     }
     cities=slots;
+    version++;
     reviewPage=0;
     editing=null;
     error.textContent='';
     fillCityChoices();
     paint();
   };
-  const submit = button('Сохранить гео-сеть',commit,true);
+  const submit = button(mixed ? 'К настройкам новых' : 'Сохранить гео-сеть',commit,true);
   const review = button('Проверить раскладку',()=>goStep(1),true);
   const backToChoose = button('К выбору каналов',()=>goStep(0));
   const chooseBody = el('div','',{class:'gep__form'});
   chooseBody.append(filters,list,paging);
   const reviewBody = el('div','',{class:'gep__review'});
-  reviewBody.append(named,el('h4','Город → канал',{class:'gep__compact'}),pairs,reviewPaging,swapBox);
+  if (!mixed) reviewBody.append(named);
+  reviewBody.append(el('h4','Город → канал',{class:'gep__compact'}),pairs,reviewPaging,swapBox);
   const footer = el('div','',{class:'gep__footer'}); footer.append(review,backToChoose,submit);
   root.append(el('style',PICKER_STYLE),head,steps,info,progress,error,chooseBody,reviewBody,footer);
   if (!cities.length || cities.length > MAX) {
@@ -204,6 +208,7 @@ export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, on
   };
 
   function setPair(city, channel) {
+    version++;
     if (picked.has(city)) cityByChannel.delete(picked.get(city).managed_id);
     if (channel) {
       picked.set(city,channel);
@@ -234,7 +239,9 @@ export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, on
     (inReview ? reviewStep : chooseStep).setAttribute('aria-current','step');
     (inReview ? chooseStep : reviewStep).removeAttribute('aria-current');
     title.textContent=inReview ? 'Проверьте раскладку' : 'Подберите каналы';
-    info.textContent = loading && !inReview ? 'Загружаю каналы…' : `Сопоставлено: ${picked.size} из ${cities.length} · городов: ${baseCities.length}`;
+    info.textContent = loading && !inReview ? 'Загружаю каналы…' :
+      (mixed ? `Свои: ${picked.size} · новых: ${cities.length-picked.size} · городов: ${baseCities.length}`
+        : `Сопоставлено: ${picked.size} из ${cities.length} · городов: ${baseCities.length}`);
     progress.max=cities.length;
     progress.value=picked.size;
     review.disabled=backToChoose.disabled=inactive;
@@ -280,7 +287,7 @@ export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, on
       const item = el('div','',{class:'gep__pair'});
       item.append(el('strong',city.label));
       if (city.detail) item.append(el('div',city.detail,{class:'gep__meta'}));
-      item.append(el('div',c ? caption(c) : 'Канал не выбран',{class:'gep__meta'}));
+      item.append(el('div',c ? caption(c) : (mixed ? 'Будет создан новый канал' : 'Канал не выбран'),{class:'gep__meta'}));
       if (c) {
         const reassign = button('Переназначить',()=>{
           editing=city.id; chooseCity.value=city.id; swapBox.hidden=false; chooseCity.focus();
@@ -294,7 +301,7 @@ export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, on
     }
     pairs.replaceChildren(pairRows);
     swapBox.hidden = !editing || inactive;
-    submit.disabled = inactive || !limited;
+    submit.disabled = inactive || (mixed ? !picked.size || limited : !limited);
   }
 
   async function load(start) {
@@ -328,8 +335,23 @@ export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, on
   }
 
   async function commit() {
-    if (pending || finished || step !== 1 || picked.size !== cities.length) return;
+    if (pending || finished || step !== 1) return;
     const unchanged = () => JSON.stringify(readScope()?.payload) === fixed;
+    if (mixed) {
+      if (!picked.size || picked.size === cities.length) return;
+      if (!unchanged()) { error.textContent='Выбор городов изменился. Откройте подбор заново.'; return; }
+      const reviewed = version;
+      onMixedReview(() => {
+        if (!root.isConnected || !unchanged() || reviewed !== version) return null;
+        return {
+          perCity:cities.length/baseCities.length, total:cities.length,
+          assignments:cities.filter(city=>picked.has(city.id))
+            .map(city=>({...city.ref,slot:city.slot ?? 0,managed_id:picked.get(city.id).managed_id})),
+        };
+      });
+      return;
+    }
+    if (picked.size !== cities.length) return;
     error.textContent = '';
     if (!unchanged()) { error.textContent='Выбор городов изменился. Откройте подбор каналов заново.'; return; }
     pending = true;

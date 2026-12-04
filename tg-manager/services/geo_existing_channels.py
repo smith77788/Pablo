@@ -35,6 +35,26 @@ _FREE_CHANNEL = """
 """
 
 
+EXISTING_ROLE = "__existing_channel"
+
+
+async def lock_geo_inventory(conn, owner: int) -> None:
+    """All Geo adoption modes serialize before rereading any channel assignment."""
+    await conn.execute("SET LOCAL lock_timeout='4s'")
+    await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+                       f"geo-existing:{owner}")
+
+
+async def lock_free_existing_channels(conn, owner: int, ids: list[int]) -> dict:
+    available = await conn.fetch(
+        f"""SELECT m.id,m.channel_id,m.title,m.username
+              FROM managed_channels m WHERE m.id=ANY($2::int[]) AND {_FREE_CHANNEL}
+             ORDER BY m.id FOR UPDATE OF m""",
+        owner, ids,
+    )
+    return {r["id"]: r for r in available}
+
+
 @dataclass(frozen=True)
 class Assignment:
     geo: dict
@@ -132,11 +152,7 @@ async def create_existing_plan(pool, owner: int, label: str, source: str,
     )
     digest = hashlib.sha256(identity.encode()).hexdigest()
     async with pool.acquire() as conn, conn.transaction():
-        await conn.execute("SET LOCAL lock_timeout='4s'")
-        # Same owner's differing batches serialize too: overlapping requests
-        # must re-read occupancy after the first one persists its assignments.
-        await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
-                           f"geo-existing:{owner}")
+        await lock_geo_inventory(conn, owner)
         prior = await conn.fetchval(
             """SELECT id FROM global_presence_plans WHERE owner_id=$1 AND status='done'
                 AND geo_selection->>'channel_source'='existing'
@@ -145,15 +161,9 @@ async def create_existing_plan(pool, owner: int, label: str, source: str,
         )
         if prior is not None:
             return int(prior), True
-        available = await conn.fetch(
-            f"""SELECT m.id,m.channel_id,m.title,m.username
-                FROM managed_channels m WHERE m.id=ANY($2::int[]) AND {_FREE_CHANNEL}
-                ORDER BY m.id FOR UPDATE OF m""",
-            owner, ids,
-        )
-        if len(available) != len(rows):
+        channels = await lock_free_existing_channels(conn, owner, ids)
+        if len(channels) != len(rows):
             return None
-        channels = {r["id"]: r for r in available}
         settings = {"channel_source": "existing", "geo_source": source, "count": len(rows),
                     "existing_digest": digest}
         plan_id = await create_global_presence_plan(
@@ -162,11 +172,11 @@ async def create_existing_plan(pool, owner: int, label: str, source: str,
         await conn.executemany(
             """INSERT INTO global_presence_targets (
                 plan_id,country,country_code,region,city,city_slug,language,timezone,
-                asset_type,planned_name,planned_username,final_username,result_asset_id,status,retryable)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'channel',$9,$10,$10,$11,'done',FALSE)""",
+                asset_type,planned_name,planned_username,final_username,result_asset_id,status,retryable,role)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'channel',$9,$10,$10,$11,'done',FALSE,$12)""",
             [(plan_id, *[row.geo.get(k) or None for k in _GEO_FIELDS],
               channels[row.managed_id]["title"], channels[row.managed_id]["username"],
-              channels[row.managed_id]["channel_id"]) for row in rows],
+              channels[row.managed_id]["channel_id"], EXISTING_ROLE) for row in rows],
         )
     return int(plan_id), False
 

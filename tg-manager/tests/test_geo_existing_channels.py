@@ -118,10 +118,15 @@ def test_end_to_end_owner_catalogue_and_exact_once_transaction(monkeypatch):
                     assert a["plan_id"] == b["plan_id"] and a["reused"] is not b["reused"]
                     plan = a["plan_id"]
                     assert (await client.post(creating, headers=session, json=_body(first, second, label="Другая сеть"))).status == 409
+                    # Pre-provenance existing plans used role=NULL.
+                    await pool.execute("UPDATE global_presence_targets SET role=NULL WHERE plan_id=$1", plan)
                     detail = await client.get(f"{PATH}/{plan}", headers=session)
                     assert detail.status == 200
                     data = await detail.json()
                     assert data["plan"]["status"] == "done"
+                    assert all(row["source"] == "existing" for row in data["targets"])
+                    from bot.handlers.global_presence import _bulk_counts
+                    assert (await _bulk_counts(pool, plan, OWNER))["applicable"] == 0
                     assert {r["planned_name"] for r in data["targets"]} == {"Архив_Бренд A", "Закрытый канал"}
                     assert {r["username"] for r in data["targets"]} == {None, "synthetic_0"}
                     assert {r["result_asset_id_text"] for r in data["targets"]} == {str(TG), str(TG + 1)}
