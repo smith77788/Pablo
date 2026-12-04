@@ -37,3 +37,10 @@ def test_every_postgres_type_becomes_json():
 
 def test_secrets_are_still_hidden():
     assert _jsonable("ENC:abc") == "<зашифровано>"
+
+
+def test_nonfinite_measurements_are_valid_json_and_keep_their_meaning():
+    row = {"samples": [float("nan"), float("inf"), float("-inf"), 1.25]}
+    assert json.loads(json.dumps(_jsonable(row), allow_nan=False)) == {
+        "samples": ["nan", "inf", "-inf", 1.25],
+    }

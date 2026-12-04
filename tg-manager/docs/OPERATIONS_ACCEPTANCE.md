@@ -546,3 +546,33 @@ From `tg-manager`: `python deploy/scripts/check_ops_export_evidence.py --pg-bin 
 From `tg-manager`:
 `python deploy/scripts/check_resource_feed_snapshot.py --pg-bin /path/to/postgresql/bin`.
 Copy the script to the parent checkout and add `--baseline` to reproduce the old result.
+
+## My Data archive: bounded table reads, 4 Dec 2026
+
+- A signed export still returns one ZIP with JSON arrays from a single
+  read-only repeatable snapshot, with the same owner selection and row
+  counts for Mini App and bot. It now processes 128 rows per fetch, instead
+  of loading, serializing and compressing an entire table on the server loop
+  in one go. The compressed archive is still buffered in memory.
+- Disposable PostgreSQL 16, one signed download, 12,001 owned rows at
+  approximately 4 KiB each and a 28 MB ZIP: the largest observed 5 ms
+  heartbeat delay fell from 2,184 to 42 ms; peak Python process RSS fell
+  from 203 to 125 MiB. End-to-end 2,330 and 2,308 ms on those runs,
+  respectively; this is not evidence that downloading is faster.
+- A strict JSON parser now reads a PostgreSQL nonfinite metric as a
+  descriptive string rather than rejecting the whole file. The HTTP
+  response opts out of caching. ZIP integrity and exact row membership
+  checked, including the end of the last partial batch; 12 parallel
+  small downloads were owner-isolated; anonymous download rejected.
+  A deliberately missing fixture table after data had been assembled
+  returned an error without a partial archive and recovered on retry.
+  17 related regressions passed including disposable PostgreSQL. No
+  migration, production reads, or Telegram calls.
+- [Slack JSON exports](https://slack.com/help/articles/220556107-How-to-read-Slack-data-exports)
+  are a reference for portable archives, not a direct measurement.
+  Next: measure memory and responsiveness with several simultaneous
+  large archives and assess bounded background generation.
+
+From `tg-manager`:
+`python deploy/scripts/check_owner_archive.py --pg-bin /path/to/postgresql/bin`.
+Copy the script to the parent checkout and add `--baseline` for the old result.
