@@ -361,6 +361,7 @@ def setup_routes(app: web.Application, pool) -> None:
         if not row:
             return _err("Операция не найдена", 404)
         d = dict(row)
+        d["operation_id"] = str(op_id)
         d["lifecycle_label"] = op_status.LIFECYCLE_LABELS.get(
             str(d.get("lifecycle") or ""), "")
         # jsonb приходит строкой (кодека json на пуле нет) — отдаём списком.

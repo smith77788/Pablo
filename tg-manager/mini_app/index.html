@@ -74,10 +74,7 @@
     // Локальная копия SDK не открылась (обычно старый деплой без файла). Сразу
     // объясняем пользователю — экран не должен быть пустым.
     show('Не загрузился Telegram SDK',
-         'Скрипт telegram-web-app.js не открылся — обычно это сеть, ' +
-         'VPN, корпоративный прокси или блокировщик.\n\n' +
-         'Что помогает: закрыть и открыть приложение заново, переключить сеть ' +
-         '(Wi-Fi ↔ мобильный интернет) или открыть его на телефоне.');
+         'Откройте приложение заново или переключитесь между Wi-Fi и мобильным интернетом.');
     // Параллельно ОДИН раз пробуем официальный CDN telegram.org; если открылся —
     // перезагружаемся (блокирующий тег в <head> подхватит SDK и приложение
     // поднимется). Счётчик в sessionStorage не даёт зациклиться, если оба
@@ -17271,7 +17268,7 @@ async function opDetAct(kind, id) {
   else if (kind === 'pause') await pauseOp(id);
   else if (kind === 'resume') await resumeOp(id);
   else if (kind === 'run_now') await runNowOp(id);
-  if (OPLOG_ID === id) { try { await openOpDetail(id); } catch(_) {} }
+  if (String(OPLOG_ID) === String(id)) { try { await openOpDetail(id); } catch(_) {} }
 }
 // Исполнители операции со снятием поштучно (operation_bus.stop_accounts).
 const OPDET_NO_ACCOUNTS = ['run_broadcast', 'network_broadcast'];
@@ -17320,39 +17317,42 @@ async function opDetStopAccounts(opId) {
                         {method:'POST', body: JSON.stringify({account_ids: ids})});
     toast(d && d.message ? d.message : 'Аккаунты сняты с операции');
   } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось снять аккаунты')); return; }
-  if (OPLOG_ID === opId) { try { await openOpDetail(opId); } catch(_) {} }
+  if (String(OPLOG_ID) === String(opId)) { try { await openOpDetail(opId); } catch(_) {} }
 }
 // Живое обновление, пока операция не завершилась: раз в 8 секунд
 // перечитываем состояние и обновляем верхний блок. Сбой связи НЕ выглядит
 // остановкой операции — пишем «Данные не обновляются с …» и даём «Обновить».
 // Сменилось состояние (например, «Приостанавливается» → «Приостановлена») —
 // экран перерисовывается целиком, потому что меняются и кнопки.
-let OPDET_T = null, OPDET_OK_AT = 0;
+let OPDET_T = null, OPDET_OK_AT = 0, OPDET_RUN = 0;
+function _opDetailCurrent(run) { return run === OPDET_RUN && STACK.at(-1) === 's-opdetail'; }
 function _opDetWatch(o) {
   if (OPDET_T) { clearTimeout(OPDET_T); OPDET_T = null; }
   OPDET_OK_AT = Date.now();
   if (!_opIsLive(o)) return;
-  const id = Number(o.id), lc0 = String(o.lifecycle || ''), st0 = String(o.status || '');
+  const id = String(o.id), lc0 = String(o.lifecycle || ''), st0 = String(o.status || ''), run = OPDET_RUN;
   const tick = async () => {
+    if (!_opDetailCurrent(run)) return;
     OPDET_T = null;
-    const top = (typeof STACK !== 'undefined' && STACK.length) ? STACK[STACK.length - 1] : '';
-    if (top !== 's-opdetail' || OPLOG_ID !== id) return;
     try {
       const n = await api('/api/miniapp/operation/' + id);
-      if (OPLOG_ID !== id) return;
+      if (!_opDetailCurrent(run)) return;
       if (String(n.lifecycle || '') !== lc0 || String(n.status || '') !== st0) { openOpDetail(id); return; }
       OPDET_OK_AT = Date.now();
       const live = document.getElementById('opdetLive');
       if (live) live.innerHTML = _opDetLiveHtml(n);
     } catch(_) {
+      if (!_opDetailCurrent(run)) return;
       const f = document.getElementById('opdetFresh');
-      if (f) f.innerHTML = `<span style="color:var(--orange)">Данные не обновляются с ${esc(_opClock(new Date(OPDET_OK_AT).toISOString()))}</span> · <span role="button" tabindex="0" style="color:var(--blue);cursor:pointer" onclick="openOpDetail(${id})">Обновить</span>`;
+      if (f) f.innerHTML = `<span style="color:var(--orange)">Данные не обновляются с ${esc(_opClock(new Date(OPDET_OK_AT).toISOString()))}</span> · <span role="button" tabindex="0" style="color:var(--blue);cursor:pointer" onclick="openOpDetail('${escJs(id)}')">Обновить</span>`;
     }
-    OPDET_T = setTimeout(tick, 8000);
+    if (_opDetailCurrent(run)) OPDET_T = setTimeout(tick, 8000);
   };
   OPDET_T = setTimeout(tick, 8000);
 }
 async function openOpDetail(opId) {
+  const run=++OPDET_RUN;
+  clearTimeout(OPDET_T); clearTimeout(OPLOG_T);
   OPDET_REPORT = '';
   push('s-opdetail');
   txt('opdetTitle','Операция #'+opId);
@@ -17361,7 +17361,9 @@ async function openOpDetail(opId) {
     // Берём операцию ПО ID (любой статус) — раньше искали только среди running,
     // из-за чего завершённые/упавшие операции показывали «не найдена».
     const o = await api('/api/miniapp/operation/'+opId);
-    if (!o || !o.id) { txt('opdetBody',empty('⚙️','Операция не найдена')); return; }
+    if (!_opDetailCurrent(run)) return;
+    if (!o || String(o.operation_id ?? o.id) !== String(opId)) { txt('opdetBody',empty('⚙️','Операция не найдена')); return; }
+    o.id = String(o.operation_id ?? o.id);
     // Заголовок — что это за операция, а не только её номер.
     txt('opdetTitle', (o.label || opRu(o.op_type) || 'Операция') + ' · #' + o.id);
     const pct = o.total_items>0?Math.min(100,Math.round((o.done_items||0)/o.total_items*100)):0;
@@ -17370,16 +17372,10 @@ async function openOpDetail(opId) {
     // Экран перерисовывается сам, когда операция завершается. Сбрасывать срез
     // и поиск при этом нельзя: человек смотрел неудачные цели, а список молча
     // показывал бы снова все.
-    const _sameOp = (OPLOG_ID === opId);
-    OPLOG_ID = opId;
+    const _sameOp = String(OPLOG_ID) === String(o.id);
+    OPLOG_ID = o.id;
     if (!_sameOp) { OPLOG_FILTER = ''; OPLOG_Q = ''; OPLOG_ACC = 0; OPLOG_ACC_NAME = ''; }
-    OPLOG_ROWS = [];
-    let logs = {logs:[]}, logLoadError = '';
-    try {
-      logs = await api(_opLogQuery(0));
-    } catch (e) {
-      logLoadError = errRu(e, 'Не удалось загрузить журнал операции');
-    }
+    OPLOG_ROWS = []; OPLOG_TOTAL = 0; OPLOG_COUNTS = {}; OPLOG_LOADING = false;
     let html = `<div id="opdetLive">${_opDetLiveHtml(o)}</div>
       <div class="lst" style="margin:12px 16px 0">
         <div class="row"><div class="row-body"><div class="row-name">Тип</div><div class="row-val">${esc(o.label || opRu(o.op_type) || '')}</div></div></div>
@@ -17493,30 +17489,49 @@ async function openOpDetail(opId) {
           }).join('')}
         </div>`;
     }
-    if (logs.logs && logs.logs.length) {
-      OPLOG_ROWS = logs.logs.slice();
-      OPLOG_TOTAL = (logs.total != null) ? logs.total : OPLOG_ROWS.length;
-      OPLOG_COUNTS = logs.counts || {};
-      html += `<div class="sec" style="margin-top:12px" id="oplogSec"></div>
-        <div style="padding:0 16px 8px"><input type="text" id="oplogSearch" class="inp" placeholder="🔍 Найти цель или причину" aria-label="Поиск по логу операции" autocomplete="off" value="${esc(OPLOG_Q)}" oninput="onOpLogSearch(this.value)"></div>
-        <div id="oplogChips" class="lf-chips"></div>
-        <div style="padding:0 16px 8px;display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn btn-s" style="flex:1 1 auto" onclick="exportCSV('/api/miniapp/operation/${o.id}/log.csv')">⬇️ Журнал CSV</button>
-          ${(OPLOG_COUNTS.error||OPLOG_COUNTS.failed||OPLOG_COUNTS.fail)?`<button class="btn btn-s" style="flex:1 1 auto" onclick="exportCSV('/api/miniapp/operation/${o.id}/log.csv?status=error')">⬇️ Только ошибки</button>`:''}
-        </div>
-        <div class="lst" id="oplogList" style="margin:0 16px"></div>
-        <div class="lst-more" id="oplogMore"></div>`;
-    }
-    if (logLoadError) {
-      html += `<div class="lst" style="margin:12px 16px;padding:12px 14px;color:var(--red)">
-        ${esc(logLoadError)}
-        <button class="btn btn-s" style="width:100%;margin-top:10px" onclick="openOpDetail(${o.id})">Повторить загрузку журнала</button>
-      </div>`;
-    }
-    txt('opdetBody', html);
-    if (OPLOG_ROWS.length) renderOpLog();
+    txt('opdetBody', html + '<section id="opdetJournal" aria-label="Журнал операции"></section>');
     _opDetWatch(o);
-  } catch(e) { txt('opdetBody', errHtml(errRu(e), retryCall('openOpDetail', opId))); }
+    await readJournal();
+
+    async function readJournal() {
+      txt('opdetJournal', '<div class="field-note" role="status">Загружаем журнал…</div>');
+      let logs;
+      try {
+        logs = await api(_opLogQuery(0));
+        if (!Array.isArray(logs?.logs)) throw new Error();
+      } catch (err) {
+        if (!_opDetailCurrent(run)) return;
+        const panel = document.getElementById('opdetJournal');
+        panel.innerHTML = errHtml(errRu(err, 'Не удалось загрузить журнал операции'), '');
+        const again = document.createElement('button');
+        again.className = 'btn btn-s';
+        again.textContent = 'Повторить загрузку журнала';
+        again.onclick = readJournal;
+        panel.appendChild(again);
+        return;
+      }
+      if (!_opDetailCurrent(run)) return;
+      if (logs.logs.length || OPLOG_Q || OPLOG_FILTER || OPLOG_ACC) {
+        OPLOG_ROWS = logs.logs.slice();
+        OPLOG_TOTAL = (logs.total != null) ? logs.total : OPLOG_ROWS.length;
+        OPLOG_COUNTS = logs.counts || {};
+        txt('opdetJournal', `<div class="sec" style="margin-top:12px" id="oplogSec"></div>
+          <div style="padding:0 16px 8px"><input type="text" id="oplogSearch" class="inp" placeholder="🔍 Найти цель или причину" aria-label="Поиск по логу операции" autocomplete="off" value="${esc(OPLOG_Q)}" oninput="onOpLogSearch(this.value)"></div>
+          <div id="oplogChips" class="lf-chips"></div>
+          <div style="padding:0 16px 8px;display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-s" style="flex:1 1 auto" onclick="exportCSV('/api/miniapp/operation/${o.id}/log.csv')">⬇️ Журнал CSV</button>
+            ${(OPLOG_COUNTS.error||OPLOG_COUNTS.failed||OPLOG_COUNTS.fail)?`<button class="btn btn-s" style="flex:1 1 auto" onclick="exportCSV('/api/miniapp/operation/${o.id}/log.csv?status=error')">⬇️ Только ошибки</button>`:''}
+          </div>
+          <div class="lst" id="oplogList" style="margin:0 16px"></div>
+          <div class="lst-more" id="oplogMore"></div>`);
+        renderOpLog();
+      } else {
+        txt('opdetJournal', '<div class="field-note">В журнале пока нет записей.</div>');
+      }
+    }
+  } catch(e) {
+    if (_opDetailCurrent(run)) txt('opdetBody', errHtml(errRu(e), retryCall('openOpDetail', opId)));
+  }
 }
 
 // ── Лог операции: кто именно и почему ─────────────────────────────────────
@@ -17559,7 +17574,7 @@ function _opSpeed(done, sec) {
 const OPLOG_PAGE = 200;
 let OPLOG_ID = null, OPLOG_ROWS = [], OPLOG_TOTAL = 0, OPLOG_COUNTS = {},
     OPLOG_FILTER = '', OPLOG_LOADING = false, OPLOG_Q = '', OPLOG_T = null,
-    OPLOG_ACC = 0, OPLOG_ACC_NAME = '';
+    OPLOG_ACC = 0, OPLOG_ACC_NAME = '', OPLOG_REV = 0;
 function _opLogQuery(offset) {
   let u = '/api/miniapp/operation/' + OPLOG_ID + '/log?limit=' + OPLOG_PAGE + '&offset=' + offset;
   if (OPLOG_FILTER) u += '&status=' + encodeURIComponent(OPLOG_FILTER);
@@ -17573,6 +17588,8 @@ function _opLogQuery(offset) {
 // пересчитывает по той же выборке, поэтому шапка и чипы не расходятся со
 // списком.
 function onOpLogSearch(v) {
+  ++OPLOG_REV;
+  OPLOG_LOADING = false;
   OPLOG_Q = (v || '').trim();
   if (OPLOG_T) clearTimeout(OPLOG_T);
   OPLOG_T = setTimeout(() => filterOpLog(OPLOG_FILTER), 350);
@@ -17633,30 +17650,13 @@ function renderOpLog() {
 // Строка лога открывается целиком. Раньше строку нельзя было нажать, а текст
 // обрезался на 160 символах: «что именно поменялось у этого бота» (было →
 // стало) или полная причина ошибки оставались недоступны.
-function openOpLogRow(i) {
-  const l = OPLOG_ROWS[i];
+async function openOpLogRow(i) {
+  const l = OPLOG_ROWS[i], run = OPDET_RUN;
   if (!l) return;
-  let when = '';
-  try { if (l.created_at) when = new Date(l.created_at).toLocaleString('ru-RU'); } catch(_) {}
-  const bg = document.createElement('div');
-  bg.className = 'mbg show';
-  bg.style.zIndex = '9999';
-  const msg = (l.message || '').trim();
-  bg.innerHTML = '<div class="modal">'
-    + '<div class="modal-title" style="word-break:break-word">' + esc(l.target || 'Цель') + '</div>'
-    + '<div style="margin-bottom:10px;font-size:12px;color:var(--hint)">'
-    + '<span class="badge ' + _opLogBadge(l.status) + '">' + esc(_opLogStRu(l.status)) + '</span>'
-    + (l.step_num != null ? ' · шаг ' + esc(String(l.step_num)) : '')
-    + (l.acc_name ? ' · аккаунт ' + esc(l.acc_name) : '')
-    + (when ? ' · ' + esc(when) : '') + '</div>'
-    + '<div style="white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.5;max-height:55vh;overflow-y:auto">'
-    + (msg ? esc(msg.split('; ').join('\n')) : '<span style="color:var(--hint)">Подробностей нет: по этой цели записан только итог.</span>')
-    + '</div>'
-    + '<button class="btn btn-s" style="width:100%;margin-top:14px">Закрыть</button></div>';
-  const close = () => { try { bg.remove(); } catch(_) {} };
-  bg.querySelector('button').onclick = close;
-  bg.onclick = (e) => { if (e.target === bg) close(); };
-  document.body.appendChild(bg);
+  try {
+    const {showOperationLogRow} = await import('/miniapp/operation_log_row.js');
+    if (_opDetailCurrent(run) && OPLOG_ROWS[i] === l) showOperationLogRow(l, _opLogBadge(l.status), _opLogStRu(l.status), esc);
+  } catch(e) { if (_opDetailCurrent(run)) toast(errRu(e)); }
 }
 function renderOpLogChips() {
   const box = document.getElementById('oplogChips');
@@ -17694,38 +17694,46 @@ function filterOpLogAcc(id, name) {
   return filterOpLog(OPLOG_FILTER);
 }
 async function filterOpLog(status) {
-  if (OPLOG_LOADING) return;
+  const run = OPDET_RUN, rev = ++OPLOG_REV;
+  OPLOG_LOADING = true;
   OPLOG_FILTER = status || '';
   OPLOG_ROWS = [];
   const el = document.getElementById('oplogList');
   if (el) el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     const d = await api(_opLogQuery(0));
+    if (!_opDetailCurrent(run) || rev !== OPLOG_REV) return;
     OPLOG_ROWS = d.logs || [];
     if (d.total != null) OPLOG_TOTAL = d.total;
     if (d.counts) OPLOG_COUNTS = d.counts;
   } catch(e) {
-    if (el) el.innerHTML = errHtml(errRu(e), `filterOpLog('${OPLOG_FILTER}')`);
+    if (_opDetailCurrent(run) && rev === OPLOG_REV && el) el.innerHTML = errHtml(errRu(e), `filterOpLog('${OPLOG_FILTER}')`);
     return;
+  } finally {
+    if (_opDetailCurrent(run) && rev === OPLOG_REV) OPLOG_LOADING = false;
   }
   renderOpLog();
 }
 async function loadMoreOpLog() {
   if (OPLOG_LOADING) return;
+  const run = OPDET_RUN, rev = OPLOG_REV;
   OPLOG_LOADING = true;
   const box = document.getElementById('oplogMore');
   if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     const d = await api(_opLogQuery(OPLOG_ROWS.length));
+    if (!_opDetailCurrent(run) || rev !== OPLOG_REV) return;
     (d.logs||[]).forEach(r => OPLOG_ROWS.push(r));
     if (d.total != null) OPLOG_TOTAL = d.total;
     if (d.counts) OPLOG_COUNTS = d.counts;
   } catch(e) {
+    if (!_opDetailCurrent(run) || rev !== OPLOG_REV) return;
     txt('oplogMore','');
     toast('⚠️ '+errRu(e,'Не удалось догрузить лог'));
   } finally {
-    OPLOG_LOADING = false;
-    renderOpLog();
+    if (_opDetailCurrent(run) && rev === OPLOG_REV) {
+      OPLOG_LOADING = false; renderOpLog();
+    }
   }
 }
 
