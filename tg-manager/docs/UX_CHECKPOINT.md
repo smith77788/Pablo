@@ -74,3 +74,28 @@ the operation row is a native keyboard- and touch-operable button.
   before claiming a competitive advantage; no such comparison was run.
 
 Run from `tg-manager`: `node deploy/scripts/check_diagnostics_partial.mjs`.
+
+## Audience by bot, 4 Dec 2026
+
+- Selecting a bot no longer allows an earlier response to appear under the
+  new bot's name. The native picker stays focused while figures and segments
+  render independently, and is usable with a keyboard at 320 px.
+- The API already returns percentage points. The baseline showed 1% as 100%
+  and 0.5% as 50%; the screen now shows the original values. Segment activity
+  is an average message count, and fractional session minutes are retained.
+- A failed section keeps the successful one available and offers retry. True
+  zero stays zero, no subscribers means no rate, and the initial peak-hour
+  placeholder is not presented as observed activity for an inactive bot.
+  Refresh falls back to an available bot if the current one disappears.
+- Production lazy build: Chromium at 320 px dark, 390 px light and 1280 px
+  dark with synthetic responses and no Telegram calls. Reproduced the stale
+  response and percentage errors on the baseline in all three variants.
+- Gzip: full 919,353 → 918,914 bytes (cap 919,552); first-open
+  187,041 → 186,960 bytes (cap 187,392). The rendering helpers are
+  declared for the existing lazy splitter, not kept as eager callbacks.
+- [Combot](https://combot.org/api) is a reference for active-user and activity
+  metrics at the Telegram group level, not an equivalent bot-audience UI.
+  No claim of competitive superiority; next compare metric correctness and
+  time to identify a low-activity resource on the same authorized event set.
+
+From `tg-manager`: `node deploy/scripts/check_audience_per_bot_dom.mjs`.
