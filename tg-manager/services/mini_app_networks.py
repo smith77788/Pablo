@@ -542,42 +542,21 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
-        try:
-            nid = int(request.match_info["net_id"])
-        except (KeyError, ValueError):
+        nid = validate_integer(request.match_info.get("net_id"), min_val=1, max_val=2**31-1)
+        if nid is None:
             return _err("Неверный идентификатор", 400)
-        from services import network_builder as _nb
-        d = await _nb.get_instance_detail(pool, uid, nid)
-        if not d:
+        from services import network_builder as nb
+
+        try:
+            data = await nb.project_detail(pool, uid, nid)
+        except Exception:
+            log.exception("network_detail uid=%s id=%s", uid, nid)
+            return _err("Не удалось загрузить сеть. Повторите позже.", 503)
+        if data is None:
             return _err("Сеть не найдена", 404)
-        label_by_id = {n["id"]: (n.get("label") or n.get("node_type") or "#") for n in d["nodes"]}
-        nodes = [{"id": n["id"], "type": n.get("node_type"),
-                  "label": n.get("label") or "", "object_id": n.get("ref_id"),
-                  "object_id_text": str(n["ref_id"]) if n.get("ref_id") is not None else None}
-                 for n in d["nodes"]]
-        pilot = _nb.project_pilot_enabled(uid)
-        for kind in _nb.PROJECT_RESOURCES:
-            matching = [n for n in nodes if ("group" if n["type"] == "chat" else n["type"]) == kind
-                        and n["object_id"] is not None]
-            ids = sorted({n["object_id"] for n in matching})
-            if not ids:
-                continue
-            rows = await _nb.project_catalog(pool, uid, kind, ids=ids, limit=len(ids))
-            available = {row["id"] for row in rows}
-            for node in matching:
-                node["resource_available"] = node["object_id_text"] in available
-        edges = [{"id": e["id"], "from_id": e.get("source_node_id"),
-                  "to_id": e.get("target_node_id"), "type": e.get("edge_type"),
-                  "from_label": label_by_id.get(e.get("source_node_id"), "#"),
-                  "to_label": label_by_id.get(e.get("target_node_id"), "#")}
-                 for e in d["edges"]]
-        inst = d["instance"]
-        return _json_resp({"id": nid, "name": inst.get("name"),
-                           "status": inst.get("status"),
-                           "description": inst.get("description") or "",
-                           "project_pilot": pilot,
-                           "nodes": nodes, "edges": edges,
-                           "topology_history": await _nb.project_topology_history(pool, uid, nid)})
+        response = _json_resp({**data, "project_pilot": nb.project_pilot_enabled(uid)})
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
 
     async def network_deploy_plan(request: web.Request) -> web.Response:
         return await _network_deployment(request, preview=True)

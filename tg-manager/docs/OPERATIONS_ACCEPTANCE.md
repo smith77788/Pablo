@@ -688,3 +688,28 @@ Copy the script to the parent checkout with `--baseline` to reproduce.
   on each row; existing Mini App still reads the first page. For a comparison,
   [Search Console's performance reporting](https://support.google.com/webmasters/answer/17010961)
   is an evidence-interpretation reference, not a Telegram ranking benchmark.
+
+### 2026-12-04: One consistent project card snapshot
+- The network builder detail loads its project, owned resource availability,
+  topology, and the last 30 history events in one owner-scoped statement.
+  Temporary database failure returns 503 rather than “project not found”.
+  Existing notes and exact Telegram IDs are preserved. Historical corrupted
+  edges outside the project's nodes are excluded from the drawn graph; their
+  count is exposed separately in the response (`unresolved_edges`).
+- In a disposable PG16 run, pause the old read after nodes, commit a node and
+  edge removal plus the audit row in another transaction, then allow the old
+  GET to complete. Old: node still shown, edge absent, detach already in
+  history. New: either all old or all new; the next GET shows the committed
+  change. Cross-owner GET returns 404, another owner's catalog object remains
+  unavailable, 503 fault/recovery checked on the signed read route.
+- 600 nodes and 599 valid edges: database calls 8 → 1, HTTP p50 8.93 → 7.91 ms
+  (15 warmed sequential signed reads, disposable environment). An initial
+  JSON-aggregation approach took 14.94 ms; the final typed row stream avoids
+  serializing the same graph twice. No production load/tail claim.
+- Reproduce with `PYTHONPATH=. python deploy/scripts/check_project_snapshot.py --pg-bin <pg-bin>`;
+  copy the script to the parent checkout with `--baseline`. Eight related
+  PostgreSQL and route tests passed. Only synthetic local metadata was used.
+- [Kubernetes collection consistency](https://kubernetes.io/docs/reference/using-api/api-concepts/)
+  is an engineering reference, not a direct product comparison. Next useful
+  workflow: page the project catalog and let the operator hide resources
+  already linked to the current project.

@@ -289,11 +289,7 @@ async def project_overview(pool, owner_id: int, *, limit: int):
     from services import op_status
 
     # Имена таблиц и условия доступны только из реестра каталога.
-    available = " ".join(
-        f"WHEN '{kind}' THEN EXISTS (SELECT 1 FROM {table} r "
-        f"WHERE r.{owner}=$1 AND r.{key}=n.ref_id AND ({eligible}))"
-        for kind, (table, key, owner, _, eligible) in PROJECT_RESOURCES.items()
-    )
+    available = _resource_checks()
     rows = await pool.fetch(
         f"""WITH projects AS (
               SELECT id, name, created_at FROM network_instances WHERE owner_id=$1
@@ -349,23 +345,92 @@ async def project_catalog(pool, owner_id: int, kind: str, *, search="", ids=None
     )
 
 
-async def project_topology_history(pool, owner_id: int, project_id: int) -> list[dict]:
+def _resource_checks() -> str:
+    # Table names and predicates are all trusted constants, not request fields.
+    return " ".join(
+        f"WHEN '{kind}' THEN EXISTS (SELECT 1 FROM {table} r "
+        f"WHERE r.{owner}=$1 AND r.{key}=n.ref_id AND ({eligible}))"
+        for kind, (table, key, owner, _, eligible) in PROJECT_RESOURCES.items()
+    )
+
+
+async def project_detail(pool, owner_id: int, project_id: int) -> dict | None:
+    """One owner-scoped snapshot for the project card, including its evidence."""
     from services.infra_hub import ACTION_RU
 
     rows = await pool.fetch(
-        """SELECT action, target, operation_id, occurred_at FROM operation_audit
-            WHERE owner_id=$1 AND result='success' AND (
-                action IN ('project_node_add','project_node_detach','project_edge_add','project_edge_remove')
-                    AND target LIKE $2
-                OR action='restriction_cleanup_detach' AND target LIKE $3
+        f"""WITH project AS MATERIALIZED (
+              SELECT id,name,status,COALESCE(description,'') AS description
+              FROM network_instances WHERE owner_id=$1 AND id=$2
+            ), nodes AS MATERIALIZED (
+              SELECT n.id,n.node_type,n.label,n.ref_id,n.created_at,
+                     CASE WHEN n.ref_id IS NOT NULL THEN
+                       CASE (CASE WHEN n.node_type='chat' THEN 'group' ELSE n.node_type END)
+                         {_resource_checks()} END
+                     END AS available
+              FROM project p JOIN network_nodes n ON n.instance_id=p.id
+            ), edges AS (
+              SELECT e.id,e.source_node_id,e.target_node_id,e.edge_type,
+                     COALESCE(NULLIF(src.label,''),src.node_type,'#') AS from_label,
+                     COALESCE(NULLIF(dst.label,''),dst.node_type,'#') AS to_label,
+                     src.id IS NOT NULL AND dst.id IS NOT NULL AS valid
+              FROM project p JOIN network_edges e ON e.instance_id=p.id
+              LEFT JOIN nodes src ON src.id=e.source_node_id
+              LEFT JOIN nodes dst ON dst.id=e.target_node_id
+            ), history AS (
+              SELECT a.id,a.action,a.target,a.operation_id,a.occurred_at
+              FROM project p JOIN operation_audit a ON a.owner_id=$1
+              WHERE a.result='success' AND (
+                  a.action IN ('project_node_add','project_node_detach','project_edge_add','project_edge_remove')
+                      AND a.target LIKE $3
+                  OR a.action='restriction_cleanup_detach' AND a.target LIKE $4
+              )
+              ORDER BY a.occurred_at DESC NULLS LAST,a.id DESC LIMIT 30
+            ), detail AS (
+              SELECT 0 AS section,id::bigint,status AS kind,name AS label,
+                     NULL::bigint AS ref_a,NULL::bigint AS ref_b,NULL::boolean AS flag,
+                     NULL::timestamptz AS happened_at,description AS detail_a,NULL::text AS detail_b
+              FROM project
+              UNION ALL
+              SELECT 1,id,node_type,label,ref_id,NULL,available,created_at,NULL,NULL FROM nodes
+              UNION ALL
+              SELECT 2,id,edge_type,NULL,source_node_id,target_node_id,valid,NULL,from_label,to_label FROM edges
+              UNION ALL
+              SELECT 3,id,action,target,operation_id,NULL,NULL,occurred_at,NULL,NULL FROM history
             )
-            ORDER BY occurred_at DESC NULLS LAST, id DESC LIMIT 30""",
-        owner_id, f"project:{project_id} %", f"% project:{project_id}",
+            SELECT * FROM detail ORDER BY section,
+                CASE WHEN section=1 THEN happened_at END ASC NULLS LAST,
+                CASE WHEN section=3 THEN happened_at END DESC NULLS LAST,
+                CASE WHEN section=3 THEN -id ELSE id END""",
+        owner_id, project_id, f"project:{project_id} %", f"% project:{project_id}",
     )
-    return [{"label": ACTION_RU[row["action"]], "target": row["target"],
-             "operation_id": str(row["operation_id"]) if row["operation_id"] is not None else None,
-             "occurred_at": row["occurred_at"].isoformat() if row["occurred_at"] else None}
-            for row in rows]
+    if not rows:
+        return None
+    # The typed row stream avoids serializing the graph to JSON in SQL only
+    # to parse and serialize it again in the HTTP process.
+    project = rows[0]
+    out = {"id": project["id"], "name": project["label"], "status": project["kind"],
+           "description": project["detail_a"], "nodes": [], "edges": [],
+           "unresolved_edges": 0, "topology_history": []}
+    for row in rows[1:]:
+        section, rid, kind, label, a, b, flag, when, da, db = row
+        if section == 1:
+            node = {"id": rid, "type": kind, "label": label or "",
+                    "object_id": a, "object_id_text": str(a) if a is not None else None}
+            if flag is not None:
+                node["resource_available"] = flag
+            out["nodes"].append(node)
+        elif section == 2:
+            if flag:
+                out["edges"].append({"id": rid, "type": kind, "from_id": a, "to_id": b,
+                                     "from_label": da, "to_label": db})
+            else:
+                out["unresolved_edges"] += 1
+        else:
+            out["topology_history"].append({"label": ACTION_RU[kind], "target": label,
+                                            "operation_id": str(a) if a is not None else None,
+                                            "occurred_at": when.isoformat() if when else None})
+    return out
 
 
 async def _record_topology_change(conn, owner_id, project_id, action, target):
