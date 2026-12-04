@@ -376,3 +376,29 @@ CRM work and do not overlap the two in-flight Telegram drafts.
 
 Reproduce with `node deploy/scripts/check_money_settings_dom.mjs` from tg-manager.
 Copy the script to the parent checkout with `MS_BASELINE=1` for the comparison.
+
+### Notification routing: repair an unavailable destination (2026-12-04)
+
+- An old destination absent from the channel list displayed the first available
+  option while sending the old ID. Across 320/390/1280 px, malformed save
+  attempts went from 3/3 to 0/3; an operator must explicitly choose a valid
+  channel, event set and applicable bots. With several channels, new routes
+  also require an explicit choice. Server permission checks remain unchanged.
+- Route editing and pause are distinct keyboard-operable controls. A paused
+  route is labelled in text, and the pause control stays inside the card with
+  a 44 px target. The checkbox list follows the scope; preset “all bots” does
+  not occupy an extra scroll area. Save moved from y=823/789/713 to
+  678/674/612 px at 320 dark, 390 light, and 1280 dark (844 px viewport).
+- Repeated save clicks issue one request while pending, 503 preserves the
+  draft, an in-flight save settles before a reopened list reads, and a late GET
+  cannot replace the latest list. The explicit test control still acts on
+  persisted settings. No live Telegram action or production configuration
+  change was used to verify this.
+- Production lazy Chromium, synthetic requests only:
+  `node deploy/scripts/check_notify_routes_dom.mjs`. For baseline copy the
+  script to the parent checkout and set `NR_BASELINE=1`. Gzip total 919,525
+  (<919,552), first open 187,357 (<187,392).
+- [Grafana notification policies](https://grafana.com/docs/grafana/latest/alerting/configure-notifications/create-notification-policy/)
+  is a reference for the route-to-destination workflow, not evidence that
+  Infragram outperforms it. Next benchmark: time and wrong-destination rate
+  when reassigning a broken route using the same inputs on a mobile device.
