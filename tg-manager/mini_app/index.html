@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Infragram</title>
 <!-- PWA: установка на Android как приложение (вне Telegram). Пути относительные —
      как у telegram-web-app.js и screens/*.js: приложение отдаётся из /miniapp/. -->
@@ -3609,7 +3609,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       
       <div style="border:1px solid rgba(96,165,250,.3);border-radius:10px;padding:10px;margin:12px 0;background:rgba(96,165,250,.06)">
         <div style="font-size:13px;color:var(--blue);margin-bottom:6px">🧬 Унификация из референса</div>
-        <div style="font-size:11px;color:var(--hint);margin-bottom:8px">Впишите пример существующего названия/username и город-образец — паттерны соберутся сами.</div>
+        <div style="font-size:11px;color:var(--hint);margin-bottom:8px">Введите название, @ и город-образец.</div>
         <input type="text" id="gpRefName" placeholder="Название-образец: Новости Москва" style="width:100%;padding:9px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:13px;margin-bottom:6px">
         <input type="text" id="gpRefUsername" placeholder="Username-образец: novosti_moscow" style="width:100%;padding:9px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:13px;margin-bottom:6px">
         <input type="text" id="gpRefCity" placeholder="Город в образце: Москва / moscow" style="width:100%;padding:9px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:13px;margin-bottom:6px">
@@ -3618,7 +3618,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 
       <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Шаблон названия *</label>
       <input type="text" id="gpNamePattern" placeholder="Новости {{CITY_NAME}}" class="inp">
-      <div style="font-size:11px;color:var(--hint);margin-top:4px">Плейсхолдеры: {{CITY_NAME}} (нативное — Москва), {{CITY}} (латиница — Moskva), {{CITY_EN}} (англ. — Moscow), {{COUNTRY}}, {{COUNTRY_CODE}}, {{INDEX}}</div>
+      <div style="font-size:11px;color:var(--hint);margin-top:4px">Можно подставить: {{CITY_NAME}}, {{CITY}}, {{CITY_EN}}, {{COUNTRY}}, {{COUNTRY_CODE}}, {{INDEX}}.</div>
 
       <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Шаблон username</label>
       <input type="text" id="gpUsernamePattern" placeholder="novosti_{{CITY_SLUG}}" class="inp">
@@ -3660,7 +3660,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <summary style="cursor:pointer;font-size:13px">🚀 Рост после создания (первый пост, подписчики, оживление)</summary>
         <label style="font-size:13px;color:var(--hint);display:block;margin:10px 0 4px">Первый пост (необязательно)</label>
         <textarea id="gpFirstPost" rows="2" placeholder="{Добро пожаловать|Привет}! Новости {{CITY_NAME}} — подпишитесь" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;resize:none"></textarea>
-        <div style="font-size:11px;color:var(--hint);margin-top:4px">Варианты {A|B} + плейсхолдеры {{CITY_NAME}}/{{COUNTRY}}. Пустой канал без поста быстро попадает в теневой бан.</div>
+        <div style="font-size:11px;color:var(--hint);margin-top:4px">Поддерживаются {A|B}, {{CITY_NAME}} и {{COUNTRY}}.</div>
         <label class="chk-row" style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-top:8px">
           <input type="checkbox" id="gpPinFirst" checked><span style="font-size:13px">📌 Закрепить первый пост</span>
         </label>
@@ -3674,7 +3674,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
             <input type="number" id="gpEngageCount" class="inp" min="0" max="200" value="0">
           </div>
         </div>
-        <div style="font-size:11px;color:var(--hint);margin-top:6px">👥 Столько своих аккаунтов подпишутся на каждый ресурс (размер аудитории — главный фактор позиции в поиске). 🔥 Столько аккаунтов поставят реакцию и просмотр первому посту (нужен первый пост и публичный @). 0 — выключено.</div>
+        <div style="font-size:11px;color:var(--hint);margin-top:6px">0 — выключено.</div>
       </details>
 
       <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Аккаунты (выберите для создания)</label>
@@ -3867,15 +3867,13 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       </label>
       <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">
         <input type="number" id="cfSeed" value="0" min="0" max="200" title="Сколько своих аккаунтов подписать" style="flex:0 0 90px;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box">
-        <div style="font-size:12px;color:var(--hint);line-height:1.4">👥 Автопосев: столько своих аккаунтов сразу подпишутся на каждый ресурс. Размер аудитории — главный фактор высоты позиции в поиске. 0 — выключено.</div>
+        <div style="font-size:12px;color:var(--hint);line-height:1.4">Автопосев · 0 выключает.</div>
       </div>
       <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">
         <input type="number" id="cfEngage" value="0" min="0" max="200" title="Реакции + просмотры на первый пост" style="flex:0 0 90px;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box">
-        <div style="font-size:12px;color:var(--hint);line-height:1.4">🔥 Оживление: столько аккаунтов поставят реакцию и дадут просмотр первому посту (нужен первый пост и публичный @). Свежий пост выглядит живым. 0 — выключено.</div>
+        <div style="font-size:12px;color:var(--hint);line-height:1.4">Оживление · 0 выключает.</div>
       </div>
-      <div style="font-size:12px;color:var(--hint);margin:0 0 8px;line-height:1.45">
-        Первый пост и подписчики добавляются <b>сразу после создания, автоматически</b> — настраивается здесь до старта. Посев идёт отдельными операциями с защитой темпа (канарейка/пейсинг).
-      </div>
+
       <div style="font-size:12px;color:var(--hint);margin:2px 0 6px">Аккаунты — создаём у каждого выбранного (по «на аккаунт» штук):</div>
       <div style="display:flex;gap:8px;margin-bottom:6px">
         <button class="btn btn-s" style="flex:1 1 auto;font-size:12px;padding:6px" onclick="cfAccAll(true)">Выбрать все</button>
@@ -34161,6 +34159,7 @@ async function _gpLoadAccs(q, reset = false) {
 
 async function openGpCreateModal(presetAssetType) {
   showModal('mo-gp-create');
+  warmFactoryConfirm().catch(()=>{});
   gpSetSource(false);
   document.getElementById('mo-gp-create').geoDraft.review = null;
   gpAvatarStylesLoad();
@@ -34290,99 +34289,16 @@ async function openGpExistingChannels() {
       onSaved: (id, name) => { host.replaceChildren(); closeModal('mo-gp-create'); return openGpDetail(id,name); }});
   } catch (e) { host.textContent = errRu(e,'Не удалось открыть подбор каналов'); }
 }
-async function submitGpCreate() {
-  const draft=document.getElementById('mo-gp-create').geoDraft;
-  const source=draft.source, mix=source===2;
-  if (source===true) return;
-  const assetType = mix ? 'channel' : document.getElementById('gpAssetType').value;
-  const namePattern = document.getElementById('gpNamePattern').value.trim();
-  const usernamePattern = document.getElementById('gpUsernamePattern').value.trim();
-  const description = document.getElementById('gpDescription').value.trim();
-  const shortDesc = document.getElementById('gpShortDesc').value.trim();
-  const geoPreset = document.getElementById('gpGeoPreset').value;
-  const customCities = document.getElementById('gpCustomCities').value.trim();
-  const accountIds = _gpAccounts?.ids() || [];
-  const ecosystemId = document.getElementById('gpEcosystem').value;
-  const vaEnabled = document.getElementById('gpVaEnabled').checked;
-  const vaTopic = document.getElementById('gpVaTopic').value.trim();
-  const vaContact = document.getElementById('gpVaContact').value.trim();
-  const vaMode = document.getElementById('gpVaMode').value;
-  const vaPosts = Number(document.getElementById('gpVaPosts').value);
-  const errEl = document.getElementById('gpCreateErr');
-  const mixPlan=mix ? draft.review?.() : null;
-  errEl.textContent = '';
-  if (mix && !mixPlan) { errEl.textContent='Проверьте раскладку своих и новых каналов.'; return; }
-
-  if (!namePattern) { errEl.textContent = 'Введите шаблон названия (или соберите из референса)'; return; }
-  if (!geoPreset) { errEl.textContent = 'Выберите гео-пресет или свои города'; return; }
-  if (geoPreset==='__custom' && !customCities) { errEl.textContent = 'Впишите список городов'; return; }
-  if (!accountIds.length) { errEl.textContent = 'Выберите хотя бы один аккаунт'; return; }
-  if (vaEnabled && !['channel','package','full_package'].includes(assetType)) { errEl.textContent = 'Администратор подключается только к каналам'; return; }
-  if (vaEnabled && !vaTopic) { errEl.textContent = 'Укажите тематику администратора'; return; }
-  if (vaEnabled && (!Number.isInteger(vaPosts) || vaPosts < 1 || vaPosts > 12)) { errEl.textContent = 'Укажите от 1 до 12 публикаций в день'; return; }
-  if (geoPreset==='__custom' && customCities.split(/\r?\n/).filter(Boolean).length > 500) { errEl.textContent = 'В одном плане не более 500 городов'; return; }
-
-  const geoLbl = geoPreset==='__custom' ? 'свои города' : document.getElementById('gpGeoPreset').selectedOptions[0].textContent;
-  const perCity = mixPlan?.perCity ?? Math.max(1, Math.min(50, parseInt(document.getElementById('gpPerCity')?.value) || 1));
-  if (geoPreset !== '__custom') {
-    if (!gpSelectedCitySlugs().length) { errEl.textContent = 'Выберите хотя бы один город пресета'; return; }
-    if (gpSelectedCitySlugs().length * perCity > 500) { errEl.textContent = 'Не более 500 целей: уменьшите число городов или ресурсов на город'; return; }
-  }
-  const seoPermute = !!document.getElementById('gpSeoPermute')?.checked;
-  const firstPost = (document.getElementById('gpFirstPost')?.value || '').trim();
-  const pinFirst = !!document.getElementById('gpPinFirst')?.checked;
-  const seedCount = mix ? 0 : Math.max(0, Math.min(200, parseInt(document.getElementById('gpSeedCount')?.value) || 0));
-  const engageCount = mix ? 0 : Math.max(0, Math.min(200, parseInt(document.getElementById('gpEngageCount')?.value) || 0));
-  let _growthLine = '';
-  if (firstPost) _growthLine += `\nПервый пост${pinFirst?' + закреп':''}`;
-  if (seedCount>0) _growthLine += `\nАвтопосев: +${seedCount} на каждый`;
-  if (engageCount>0) _growthLine += `\nОживление: ${engageCount} аккаунтов`;
-  const preview = `${mix?'Параметры новых каналов':('Создать '+(GP_TYPES[assetType]||assetType)+'?')}\n\nНазвание: ${namePattern}\nUsername: ${usernamePattern || '(авто)'}\nГео: ${geoLbl}\nГородов: ${geoPreset==='__custom' ? customCities.split(/\r?\n/).filter(Boolean).length : gpSelectedCitySlugs().length}\nНа город: ${perCity}${seoPermute?' (перестановка ключей)':''}\nАккаунтов: ${accountIds.length}${_growthLine}${vaEnabled?'\nАдминистратор: '+vaTopic+' ('+(vaMode==='review'?'проверка':'авто')+')':''}`;
-  const summary = mix ? `Сохранить смешанный план?\nСвои каналы: ${mixPlan.assignments.length} (без изменений)\nНовые: ${mixPlan.total-mixPlan.assignments.length} (только для них применятся настройки).\n\n${preview}` : preview;
-  if (!await askConfirm(summary) || source!==draft.source) return;
-  if (mix && JSON.stringify(mixPlan)!==JSON.stringify(draft.review?.())) {
-    errEl.textContent='Раскладка изменилась. Проверьте её снова.'; return;
-  }
-
-  const payload = {
-    asset_type: assetType,
-    ...(mix?{existing_assignments:mixPlan.assignments}:{}),
-    name_pattern: namePattern,
-    username_pattern: usernamePattern,
-    ...(assetType==='bot'?{bot_username_suffix:document.getElementById('gpBotSuffix').value}:{}),
-    username_exact: !!document.getElementById('gpExactUname')?.checked,
-    description: description,
-    short_description: shortDesc,
-    account_ids: accountIds,
-    per_city: perCity,
-    seo_permute: seoPermute,
-    first_post: firstPost,
-    pin_first_post: pinFirst,
-    seed_count: seedCount,
-    engage_count: engageCount,
-    ecosystem_id: ecosystemId ? +ecosystemId : null,
-    virtual_admin: vaEnabled ? {enabled:true, topic:vaTopic, lead_contact:vaContact, publish_mode:vaMode, posts_per_day:vaPosts} : null,
-    // Стиль аватаров: дверь принимала его с самого начала, а экран не
-    // отправлял — всё создавалось стилем по умолчанию.
-    avatar_style: (document.getElementById('gpAvatarStyle') || {}).value || null,
-  };
-  if (geoPreset==='__custom') payload.custom_cities = customCities;
-  else {
-    payload.geo_preset = geoPreset;
-    const chosen = gpSelectedCitySlugs();
-    payload.preset_cities = chosen;
-    payload.geo_selection_explicit = true;
-  }
-
-  try {
-    const r = await api('/api/miniapp/global_presence', { method: 'POST', body: JSON.stringify(payload) });
-    const prev = (r.preview||[]).slice(0,3).map(p=>p.name).filter(Boolean).join(', ');
-    toast(`✅ План #${r.plan_id}: ${r.targets} целей${prev?' ('+prev+'…)':''}`);
-    closeModal('mo-gp-create');
-    if ((mix || payload.username_exact || (seoPermute && usernamePattern)) && r.plan_id) await openGpDetail(r.plan_id, namePattern);
-    else openGlobalPresence();
-  } catch(e) { errEl.textContent = errRu(e,'Ошибка'); }
+function submitGpCreate(){
+  const root=document.getElementById('mo-gp-create');
+  if (!window._factoryGuard) return warmFactoryConfirm().catch(()=>toast('Проверка недоступна.'));
+  return window._factoryGuard.submitGeoFactory(root,{accounts:()=>_gpAccounts?.ids(),cities:()=>gpSelectedCitySlugs(),labels:GP_TYPES,
+    save:(form,spec)=>guardFactoryWrite(form,spec),errRu:(e,f)=>errRu(e,f),
+    request:payload=>api('/api/miniapp/global_presence',{method:'POST',body:JSON.stringify(payload)}),
+    wrote:(id,name)=>{closeModal('mo-gp-create');return openGpDetail(id,name);}
+  });
 }
+
 let _GPD_ARGS = null, GPD_ROWS = [], GPD_OFFSET = 0;
 const _GP_LAUNCHING = new Set();
 function _gpOperationId(value) { return /^[1-9][0-9]{0,18}$/.test(value ?? '') ? String(value) : ''; }
@@ -35242,6 +35158,7 @@ function cfOpenGeo() {
   openGpCreateModal(g && g.checked ? 'group' : 'channel');
 }
 async function openChannelFactory(asGroup) {
+  warmFactoryConfirm().catch(()=>{});
   push('s-chanfactory');
   document.getElementById('cfTitle').value='';
   document.getElementById('cfAbout').value='';
@@ -35298,6 +35215,15 @@ async function previewFactoryNames(prefix) {
   } catch(e) { toast('Не удалось открыть предпросмотр @'); }
 }
 
+function warmFactoryConfirm(){
+  return import('/miniapp/factory_confirm.js').then(m=>window._factoryGuard=m);
+}
+function guardFactoryWrite(root,spec){
+  if(window._factoryGuard) return window._factoryGuard.confirmFactoryWrite(root,askConfirm,spec);
+  warmFactoryConfirm().catch(spec.failure);
+  toast('Подождите…');
+}
+
 async function submitChannelFactory() {
   const title = document.getElementById('cfTitle').value.trim();
   const about = document.getElementById('cfAbout').value.trim();
@@ -35321,22 +35247,28 @@ async function submitChannelFactory() {
   if (firstPost) _extra += `\n• первый пост${pinFirst?' + закреп':''}`;
   if (seedCount>0) _extra += `\n• автопосев: +${seedCount} подписчиков на каждый`;
   if (engageCount>0) _extra += `\n• оживление: реакции и просмотры от ${engageCount} аккаунтов`;
-  if (!await askConfirm(`Создать ${total} ${what} на ${accts.length} ${plural(accts.length,'аккаунте','аккаунтах','аккаунтах')}?${_extra?('\nПосле создания:'+_extra):''}\nОни реально появятся в Telegram — отменить создание нельзя.`)) return;
-  try {
-    const r = await api('/api/miniapp/channels/bulk_create',{method:'POST',body:JSON.stringify({
+  const payload = {
       account_ids: accts, channel_count: count, title, about, is_group: isGroup, name_mode: nameMode,
       username_template: usernameTpl, username_exact: !!document.getElementById('cfExactUname')?.checked,
       first_post: firstPost, pin_first_post: pinFirst, seed_count: seedCount,
       engage_count: engageCount,
-    })});
-    toast(`🏭 Создание ${r.count || total} ${what} запущено · операция #${r.op_id}`);
-    if (r.op_id) pollOpResult(r.op_id, 'Создание ' + what);
+  };
+  await guardFactoryWrite(document.getElementById('s-chanfactory'),{
+    summary:`Создать ${total} ${what} на ${accts.length} ${plural(accts.length,'аккаунте','аккаунтах','аккаунтах')}?${_extra?('\nПосле создания:'+_extra):''}\nОни реально появятся в Telegram — отменить создание нельзя.`,
+    perform:()=>api('/api/miniapp/channels/bulk_create',{method:'POST',body:JSON.stringify(payload)}),
+    success:r=>{
+    const id=r.operation_id||r.op_id;
+    toast(`🏭 В очереди: ${r.count || total} ${what} · #${id}`);
+    if (id) pollOpResult(id,'Создание '+what);
     document.getElementById('cfTitle').value='';
     document.getElementById('cfAbout').value='';
     const _u=document.getElementById('cfUname'); if(_u) _u.value='';
     const _fp=document.getElementById('cfFirstPost'); if(_fp) _fp.value='';
     loadCfRecent();
-  } catch(e) { errEl.textContent=errRu(e,'Ошибка'); }
+    },
+    failure:e=>{errEl.textContent=errRu(e,'Ошибка');},
+    stale:()=>{errEl.textContent='Настройки изменились. Подтвердите заново.';},
+  });
 }
 
 // ── Позиции каналов в поиске ────────────────────────────

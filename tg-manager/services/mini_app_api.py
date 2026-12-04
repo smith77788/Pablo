@@ -4644,15 +4644,14 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         # ── Мульти-аккаунт: создаём ботов через @BotFather у КАЖДОГО выбранного
         # аккаунта. Тот же op bot_factory — при наличии account_ids исполнитель
         # уходит в multi-путь (_exec_bot_factory_multi). ──
-        raw_ids = data.get("account_ids")
-        if raw_ids:
+        if "account_ids" in data:
+            from services.factory_roster import parse_factory_roster, selected_factory_roster
+            from services.account_status import sql_dead_list
+
             try:
-                acc_ids = [int(x) for x in raw_ids][:200]
-            except (TypeError, ValueError):
-                return _err("Список аккаунтов должен быть списком чисел", 400)
-            acc_ids = [a for a in acc_ids if a > 0]
-            if not acc_ids:
-                return _err("Выберите хотя бы один аккаунт", 400)
+                acc_ids = parse_factory_roster(data["account_ids"])
+            except ValueError as exc:
+                return _err(str(exc), 400)
             bot_name = validate_string(data.get("name_template") or data.get("bot_name"), max_len=128)
             if not bot_name:
                 return _err("Укажите шаблон имени бота", 400)
@@ -4664,18 +4663,18 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             rows = await _safe_fetch(
                 pool,
                 "SELECT id FROM tg_accounts WHERE owner_id=$1 AND id = ANY($2::bigint[]) "
-                "AND is_active=TRUE AND session_str IS NOT NULL",
+                "AND is_active=TRUE AND session_str IS NOT NULL "
+                "AND COALESCE(acc_status,'active') NOT IN (" + sql_dead_list() + ")",
                 uid, acc_ids)
-            owned = [int(r["id"]) for r in (rows or [])]
-            if not owned:
-                return _err("Нет доступных активных аккаунтов из выбранных", 400)
+            try:
+                owned = selected_factory_roster(acc_ids, rows)
+            except ValueError as exc:
+                return _err(str(exc), 409)
             total = len(owned) * bot_count
             ordered_names = None
             if bf_name_mode == "keywords" and base_username:
                 from services.factory_ordered_plan import build_factory_name_plan
 
-                if len(owned) != len(acc_ids):
-                    return _err("Список доступных аккаунтов изменился. Пересоберите предпросмотр.", 409)
                 try:
                     ordered_names = build_factory_name_plan(bot_name, base_username, total, bot_suffix=suffix)
                 except ValueError as exc:
@@ -4697,7 +4696,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     total_items=total,
                     label=f"Фабрика ботов: {total} шт. на {len(owned)} акк.",
                 )
-                return _json_resp({"ok": True, "op_id": op_id, "count": total})
+                return _json_resp({"ok": True, "op_id": op_id, "operation_id": str(op_id), "count": total})
             except PermissionError as exc:
                 return _err(str(exc) or "Требуется подписка", 403)
             except Exception:
@@ -4749,7 +4748,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 total_items=count,
                 label=f"Фабрика ботов: {count} шт. через аккаунт #{acc_id}",
             )
-            return _json_resp({"ok": True, "op_id": op_id, "count": count})
+            return _json_resp({"ok": True, "op_id": op_id, "operation_id": str(op_id), "count": count})
         except PermissionError as exc:
             # operation_bus.PlanRequiredError наследует PermissionError:
             # отказ по тарифу отдаём честным 403, а не сырым 500.

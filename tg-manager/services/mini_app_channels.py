@@ -1239,15 +1239,14 @@ def setup_routes(app: web.Application, pool) -> None:
         if exact and (not isinstance(data.get("account_ids"), list) or not 1 <= len(data["account_ids"]) <= 200
                       or validate_integer(data.get("channel_count", 1), min_val=1, max_val=20) is None):
             return _err("Для точного формата выберите аккаунты и от 1 до 20 ресурсов на аккаунт", 400)
-        raw_ids = data.get("account_ids")
-        if raw_ids:
+        if "account_ids" in data:
+            from services.factory_roster import parse_factory_roster, selected_factory_roster
+            from services.account_status import sql_dead_list
+
             try:
-                acc_ids = [int(x) for x in raw_ids][:200]
-            except (TypeError, ValueError):
-                return _err("Список аккаунтов должен быть списком чисел", 400)
-            acc_ids = [a for a in acc_ids if a > 0]
-            if not acc_ids:
-                return _err("Выберите хотя бы один аккаунт", 400)
+                acc_ids = parse_factory_roster(data["account_ids"])
+            except ValueError as exc:
+                return _err(str(exc), 400)
             title = validate_string(data.get("title") or data.get("prefix"), max_len=128)
             if not title:
                 return _err("Укажите название", 400)
@@ -1270,11 +1269,13 @@ def setup_routes(app: web.Application, pool) -> None:
             rows = await _safe_fetch(
                 pool,
                 "SELECT id FROM tg_accounts WHERE owner_id=$1 AND id = ANY($2::bigint[]) "
-                "AND is_active=TRUE AND session_str IS NOT NULL",
+                "AND is_active=TRUE AND session_str IS NOT NULL "
+                "AND COALESCE(acc_status,'active') NOT IN (" + sql_dead_list() + ")",
                 uid, acc_ids)
-            owned = [int(r["id"]) for r in (rows or [])]
-            if not owned:
-                return _err("Нет доступных активных аккаунтов из выбранных", 400)
+            try:
+                owned = selected_factory_roster(acc_ids, rows)
+            except ValueError as exc:
+                return _err(str(exc), 409)
             total = len(owned) * channel_count
             ordered_names = None
             if not exact and name_mode == "keywords" and username_template:
@@ -1282,10 +1283,6 @@ def setup_routes(app: web.Application, pool) -> None:
 
                 if seed_count or engage_count:
                     return _err("Перестановку @ используйте без автопосева и искусственного оживления", 400)
-                if len(owned) != len(acc_ids):
-                    return _err("Список доступных аккаунтов изменился. Пересоберите предпросмотр.", 409)
-                owned_set = set(owned)
-                owned = [account for account in acc_ids if account in owned_set]
                 try:
                     ordered_names = build_factory_name_plan(title, username_template, total)
                 except ValueError as exc:
@@ -1296,8 +1293,6 @@ def setup_routes(app: web.Application, pool) -> None:
 
                 if name_mode == "keywords" or seed_count or engage_count:
                     return _err("Точный @ используйте без перестановки, автопосева и оживления", 400)
-                if len(owned) != len(acc_ids):
-                    return _err("Список доступных аккаунтов изменился. Пересоберите предпросмотр.", 409)
                 if total > 500:
                     return _err("Точный формат проверяется для плана до 500 ресурсов", 400)
                 try:
@@ -1328,7 +1323,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     label=f"Массовое создание {'групп' if is_group else 'каналов'}: "
                           f"{total} шт. на {len(owned)} акк.",
                 )
-                return _json_resp({"ok": True, "op_id": op_id, "count": total})
+                return _json_resp({"ok": True, "op_id": op_id, "operation_id": str(op_id), "count": total})
             except PermissionError as exc:
                 return _err(str(exc) or "Требуется подписка", 403)
             except Exception:
@@ -1369,7 +1364,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 total_items=count,
                 label=f"Создание каналов: {count} шт. через аккаунт #{acc_id}",
             )
-            return _json_resp({"ok": True, "op_id": op_id, "count": count})
+            return _json_resp({"ok": True, "op_id": op_id, "operation_id": str(op_id), "count": count})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
         except Exception:

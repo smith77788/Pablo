@@ -21,6 +21,7 @@ function _bfSavePrefs(extra) {
 function _bfBotsWord(n) { return plural(n, 'бот', 'бота', 'ботов'); }
 
 async function openBotFactory() {
+  warmFactoryConfirm().catch(()=>{});
   // Повторный вызов после создания — обновление на месте: настройки, что
   // владелец только что выставил, не перетираем сохранёнными.
   const refresh = STACK.length && STACK[STACK.length - 1] === 's-botfactory';
@@ -89,39 +90,43 @@ async function submitBotFactory() {
   const ecosystemId = document.getElementById('bfEcosystem').value;
   const errEl = document.getElementById('bfErr');
   const btn = document.getElementById('bfBtn');
-  errEl.textContent = '';
-  if (!name) { errEl.textContent = 'Введите имя бота (можно спинтакс)'; return; }
+  const showError=text=>{errEl.textContent=text;errEl.style.display=text?'block':'none';};
+  showError('');
+  if (!name) { showError('Введите имя бота (можно спинтакс)'); return; }
 
   // РЕЖИМ «создать новых» — реальная операция через @BotFather (как в боте).
   if (_BF_MODE === 'new') {
     const accts = [...document.querySelectorAll('#bfAccts .ca-acc-cb:checked')].map(cb => +cb.value);
     const cnt = Math.max(1, parseInt(document.getElementById('bfCount').value) || 1);
-    if (!accts.length) { errEl.textContent = 'Выберите хотя бы один аккаунт для @BotFather'; return; }
+    if (!accts.length) { showError('Выберите аккаунт для @BotFather'); return; }
     const total = accts.length * cnt;
-    if (!await askConfirm(`Создать ${total} ${_bfBotsWord(total)} через @BotFather на ${accts.length} ${plural(accts.length,'аккаунте','аккаунтах','аккаунтах')}? Операция необратима — боты будут зарегистрированы в Telegram.`)) return;
-    btn.disabled = true; btn.textContent = '⏳ Ставлю в очередь...';
-    try {
-      const bfNameMode = document.getElementById('bfNameMode')?.value || 'keywords';
-      _bfSavePrefs({ count: cnt, name_mode: bfNameMode });
-      const r = await api('/api/miniapp/bot_factory/create_new', {method:'POST', body:JSON.stringify({
-        account_ids: accts, count: cnt, name_template: name, uname_template: username, name_mode: bfNameMode,
-        bot_username_suffix: document.getElementById('bfSuffix')?.value || 'bot',
-        description: desc, short_description: shortDesc,
-        ecosystem_id: ecosystemId ? Number(ecosystemId) : null,
-      })});
+    const bfNameMode = document.getElementById('bfNameMode')?.value || 'keywords';
+    const payload = {
+      account_ids: accts, count: cnt, name_template: name, uname_template: username, name_mode: bfNameMode,
+      bot_username_suffix: document.getElementById('bfSuffix')?.value || 'bot',
+      description: desc, short_description: shortDesc,
+      ecosystem_id: ecosystemId ? Number(ecosystemId) : null,
+    };
+    await guardFactoryWrite(document.getElementById('s-botfactory'),{
+      summary:`Создать ${total} ${_bfBotsWord(total)} через @BotFather на ${accts.length} аккаунтах? Боты появятся в Telegram.`,
+      extra:()=>_BF_MODE,
+      perform:()=>api('/api/miniapp/bot_factory/create_new',{method:'POST',body:JSON.stringify(payload)}),
+      success:r=>{
+      _bfSavePrefs({count:cnt,name_mode:bfNameMode});
       tg.HapticFeedback?.notificationOccurred('success');
-      toast(`🏭 Создание ${r.count || total} ${_bfBotsWord(r.count || total)} запущено · операция #${r.op_id}`);
-      if (r.op_id) pollOpResult(r.op_id, 'Фабрика ботов');
+      const id=r.operation_id||r.op_id;
+      toast(`🏭 В очереди: ${r.count || total} ${_bfBotsWord(r.count || total)} · #${id}`);
+      if (id) pollOpResult(id,'Фабрика ботов');
       openBotFactory();
-    } catch(e) {
-      errEl.textContent = errRu(e);
-      tg.HapticFeedback?.notificationOccurred('error');
-    } finally { btn.disabled = false; bfSetMode(_BF_MODE); }
+      },
+      failure:e=>showError(errRu(e)),
+      stale:()=>showError('Настройки изменились. Подтвердите заново.'),
+    });
     return;
   }
 
   // РЕЖИМ «по токену» — регистрация уже созданного бота.
-  if (!token) { errEl.textContent = 'Введите токен бота'; return; }
+  if (!token) { showError('Введите токен бота'); return; }
   btn.disabled = true; btn.textContent = '⏳ Создание...';
   try {
     const r = await api('/api/miniapp/bot_factory/create', {method:'POST', body:JSON.stringify({
@@ -134,7 +139,7 @@ async function submitBotFactory() {
     toast(r && r.already_exists
       ? 'ℹ️ Бот уже был добавлен'
       : `✅ Бот @${(r && r.username) || ''} добавлен${applied ? ` · настроек применено: ${applied}` : ''}`);
-    if (r?.settings_warnings?.length) errEl.textContent = r.settings_warnings.join(' · ');
+    if (r?.settings_warnings?.length) showError(r.settings_warnings.join(' · '));
     document.getElementById('bfToken').value = '';
     document.getElementById('bfName').value = '';
     document.getElementById('bfUsername').value = '';
@@ -142,7 +147,7 @@ async function submitBotFactory() {
     document.getElementById('bfShortDesc').value = '';
     openBotFactory();
   } catch(e) {
-    errEl.textContent = errRu(e);
+    showError(errRu(e));
     tg.HapticFeedback?.notificationOccurred('error');
   } finally { btn.disabled = false; bfSetMode(_BF_MODE); }
 }
