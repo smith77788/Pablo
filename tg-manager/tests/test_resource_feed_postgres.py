@@ -15,6 +15,27 @@ import pytest
 DSN = os.getenv('INFRAGRAM_TEST_DSN', '')
 
 
+class _FeedReads:
+    def __init__(self, pool):
+        self.pool = pool
+        self.revoke = False
+
+    def __getattr__(self, name):
+        return getattr(self.pool, name)
+
+    async def _after_query(self, result):
+        if self.revoke:
+            self.revoke = False
+            await self.pool.execute("DELETE FROM va_reference_channels WHERE owner_id=701")
+        return result
+
+    async def fetchval(self, sql, *args):
+        return await self._after_query(await self.pool.fetchval(sql, *args))
+
+    async def fetchrow(self, sql, *args):
+        return await self._after_query(await self.pool.fetchrow(sql, *args))
+
+
 @pytest.mark.skipif(not DSN, reason='Нужен INFRAGRAM_TEST_DSN')
 def test_resource_feed_http_real_sql(monkeypatch):
     async def run():
@@ -38,7 +59,8 @@ def test_resource_feed_http_real_sql(monkeypatch):
                 await pool.execute(Path(name).read_text())
             monkeypatch.setattr(M, '_get_uid', lambda r: int(r.headers.get('X-Uid', '701')) or None)
             app = web.Application()
-            R.setup_routes(app, pool)
+            reads = _FeedReads(pool)
+            R.setup_routes(app, reads)
             client = TestClient(TestServer(app))
             await client.start_server()
             await pool.execute("INSERT INTO managed_channels(owner_id,acc_id,channel_id) VALUES (701,1,11),(702,2,22),(701,1,33)")
@@ -95,8 +117,23 @@ def test_resource_feed_http_real_sql(monkeypatch):
             assert (await client.get('/api/miniapp/resource_feed',headers={'X-Uid':'0'})).status == 401
             assert (await client.get('/api/miniapp/resource_feed?offset=oops')).status == 400
             assert (await client.get('/api/miniapp/resource_feed?offset=999999999999999999999')).status == 400
+            await pool.execute("UPDATE va_reference_channels SET kind='competitor' WHERE owner_id=701")
+            work = await (await client.get('/api/miniapp/resource_feed?mode=work')).json()
+            assert work['page']['total'] == 1 and work['items'][0]['score'] == 1
+            assert work['items'][0]['topics'] == ['Рынок']
+            assert work['items'][0]['reason'].endswith('Рынок')
+            # Sources and topics remain available even when a search returns no rows.
+            absent = await (await client.get('/api/miniapp/resource_feed?q=missing')).json()
+            assert absent['page']['total'] == 0 and absent['sources'] == ['source_a']
+            assert absent['topics'] == ['Рынок']
+            # Revoke between the statements that used to supply count and rows.
+            # This in-flight page is all pre-change; the next request is all post-change.
+            reads.revoke = True
+            prior = await (await client.get('/api/miniapp/resource_feed')).json()
+            assert prior['page']['total'] == prior['page']['shown'] == 2
+            assert not prior['page']['has_more']
+            assert prior['sources'] == ['source_a']
             # Removing a reference revokes access to both cache and historical inbox.
-            await pool.execute("DELETE FROM va_reference_channels WHERE owner_id=701")
             assert (await client.post('/api/miniapp/resource_feed/translate',json={'key':item['key']})).status == 404
             assert (await (await client.get('/api/miniapp/resource_feed')).json())['page']['total'] == 0
         finally:

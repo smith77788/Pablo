@@ -511,3 +511,38 @@ From `tg-manager`: `python deploy/scripts/check_media_upload_isolation.py --pg-b
   history volumes and concurrent writers, especially with a larger log table.
 
 From `tg-manager`: `python deploy/scripts/check_ops_export_evidence.py --pg-bin /path/to/postgresql/bin`.
+
+## Editorial resource feed: one version for the page, total and filters, 4 Dec 2026
+
+- The saved-source feed now uses one PostgreSQL statement for the page,
+  exact total, available sources and editorial topics. It ranks from one
+  topic match per item and serializes only the requested slice (up to 100).
+  Orders, filters, item fields and page metadata remain compatible.
+- Signed HTTP on disposable PostgreSQL 16: after a source was removed
+  between reads, the old response contained 1 of 2, new filter chips and
+  an unusable “more” indicator. Now that in-flight request returns 2 of 2
+  with the old filters and no next page. The next request returns 1 of 1
+  with the new filters. The integration regression revokes all references
+  and catches the original 0 rows / 2 total mismatch.
+- Four database round trips became one. 6,000 saved items, 20,000
+  foreign rows, 20 topics, 60 owned sources, 30 items per response,
+  five warmups and 25 timed requests per mode. Local p95: “Added”
+  452.76 → 369.28 ms, “For work” 635.68 → 383.55 ms. A single-query
+  prototype that still matched each topic separately for display and
+  ranking gave 398.86 and 498.33 ms respectively. Not a production result.
+- 24/24 signed parallel reads showed the correct owner's sources.
+  Anonymous access stayed denied; a failed read stayed HTTP 500 rather
+  than claiming an empty feed and recovered on the next healthy read.
+  No migrations, access changes, AI calls or Telegram requests.
+  104 targeted regressions passed. A separate static ownership test
+  still reports the same two pre-existing findings on parent and candidate;
+  the feed's runtime isolation test covers the actual signed GET.
+- [Feedly's filters and article deduplication](https://docs.feedly.com/docs/personalization-reading-experience)
+  are a feature reference, not a comparison of identical datasets.
+  Next: measure review time and missing/duplicated items with live changes
+  between pages. Each response is consistent, but offset pagination
+  across separate requests can still shift when new items arrive.
+
+From `tg-manager`:
+`python deploy/scripts/check_resource_feed_snapshot.py --pg-bin /path/to/postgresql/bin`.
+Copy the script to the parent checkout and add `--baseline` to reproduce the old result.

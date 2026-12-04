@@ -47,18 +47,38 @@ WITH refs AS (
    CASE WHEN kind IN ('own','example') THEN 0 ELSE 1 END,
    CASE WHEN key LIKE 'n%' THEN 0 ELSE 1 END, key
 ), scored AS (
- SELECT u.*, ARRAY(SELECT topic FROM interests i
-   WHERE strpos(lower(u.text), lower(i.topic))>0 ORDER BY topic) AS topics,
+ SELECT u.*, m.topics,
  CASE WHEN kind IN ('own','example') THEN 2
-      WHEN EXISTS(SELECT 1 FROM interests i WHERE strpos(lower(u.text),lower(i.topic))>0)
-      THEN 1 ELSE 0 END AS score
+      WHEN cardinality(m.topics)>0 THEN 1 ELSE 0 END AS score
  FROM unique_posts u
+ CROSS JOIN LATERAL (
+    SELECT COALESCE(array_agg(i.topic ORDER BY i.topic), ARRAY[]::text[]) AS topics
+    FROM interests i WHERE strpos(lower(u.text), lower(i.topic))>0
+ ) m
 )
 """
 _FILTER = """ FROM scored WHERE ($2::text='' OR lower(source)=lower($2))
  AND ($3::text='' OR $3=ANY(topics))
  AND ($4::text='' OR strpos(lower(text),lower($4))>0 OR strpos(lower(source),lower($4))>0)
  AND ($5::text='added' OR score>0)"""
+
+
+# Count, slice and filter options must describe one version of the owner's
+# feed. A separate statement per field also repeated the deduplication and
+# ranking work. Aggregate only the capped slice into JSON for the wire.
+_PAGE = f"""
+{_BASE}, filtered AS (
+ SELECT *{_FILTER}
+), page_rows AS (
+ SELECT * FROM filtered
+ ORDER BY score DESC, published_at DESC, key DESC LIMIT $6 OFFSET $7
+)
+SELECT (SELECT count(*) FROM filtered) AS total,
+       COALESCE((SELECT jsonb_agg(to_jsonb(p) ORDER BY score DESC, published_at DESC, key DESC)
+                   FROM page_rows p), '[]'::jsonb)::text AS items,
+       ARRAY(SELECT DISTINCT source FROM unique_posts ORDER BY source) AS sources,
+       ARRAY(SELECT topic FROM interests ORDER BY topic) AS topics
+"""
 
 
 def _item(row) -> dict:
@@ -93,16 +113,10 @@ def setup_routes(app: web.Application, pool) -> None:
         except ValueError:
             return _err('Неверные параметры страницы', 400)
         try:
-            args = (uid, source, topic, search, mode)
-            total = await pool.fetchval(_BASE + 'SELECT count(*)' + _FILTER, *args)
-            rows = await pool.fetch(f'{_BASE}SELECT *{_FILTER} ORDER BY score DESC, published_at DESC, key DESC LIMIT $6 OFFSET $7',
-                                    *args, limit, offset)
-            sources = await pool.fetch(_BASE + 'SELECT DISTINCT source FROM scored ORDER BY source', uid)
-            topics = await pool.fetch(_BASE + 'SELECT topic FROM interests ORDER BY topic', uid)
-            return _json_resp({'items': [_item(r) for r in rows],
-                               'sources': [r['source'] for r in sources],
-                               'topics': [r['topic'] for r in topics],
-                               'page': _page_meta(offset, limit, len(rows), total)})
+            page = await pool.fetchrow(_PAGE, uid, source, topic, search, mode, limit, offset)
+            items = [_item(r) for r in json.loads(page['items'])]
+            return _json_resp({'items': items, 'sources': page['sources'], 'topics': page['topics'],
+                               'page': _page_meta(offset, limit, len(items), page['total'])})
         except Exception:  # noqa: BLE001 — HTTP boundary: log details, return a safe error
             log.exception('resource_feed uid=%d', uid)
             return _err('Не удалось загрузить ленту ресурсов', 500)
