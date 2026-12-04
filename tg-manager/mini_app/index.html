@@ -9806,6 +9806,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <div class="mgmt-tile-lbl">Дерево</div>
       </div>
     </div>
+    <button class="btn btn-s" style="margin-left:16px" onclick="loadNetworkInventory(this)">Сверить сетку</button>
     <div class="sec">Мои сетки</div>
     <div class="lst" id="netBuilderList"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div class="sec" style="margin-top:12px">Топология выбранной сети</div>
@@ -39478,6 +39479,17 @@ async function submitRankingAdd() {
 // ── NETWORK BUILDER ──────────────────────────────────────────────────
 // ══════════════════════════════════════════════════════════════════════
 let _currentNetId = null;
+
+async function loadNetworkInventory(btn) {
+  btn.disabled = true;
+  try {
+    const tool = await import('/miniapp/network_inventory.js' + (btn.dataset.retry || ''));
+    if (btn.closest('.screen.show')) tool.openNetworkInventory();
+  } catch (_) {
+    btn.dataset.retry = '?retry=' + Date.now();
+    toast('Не загрузилась сверка. Повторите.');
+  } finally { btn.disabled = false; }
+}
 
 async function openNetworkBuilder(projectId) {
   push('s-network-builder');
