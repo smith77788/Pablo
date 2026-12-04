@@ -2552,7 +2552,11 @@ async def _after_publish(pool, owner_id: int, channel_id: int, op_id: int, is_in
         bool(is_intro))
 
 
-async def list_drafts(pool, owner_id: int, channel_id: Optional[int] = None) -> list[dict]:
+VA_DRAFT_PAGE_SIZE = 50
+
+
+async def _list_drafts(pool, owner_id: int, channel_id: Optional[int], *,
+                       before: Optional[int], limit: int) -> list[dict]:
     q = ("SELECT d.id, d.channel_id, d.pillar, d.body, d.reasons, d.created_at, d.media_id, "
          "(SELECT description FROM va_media m WHERE m.id=d.media_id AND m.owner_id=d.owner_id "
          "AND m.channel_id=d.channel_id) AS media_description, "
@@ -2563,7 +2567,17 @@ async def list_drafts(pool, owner_id: int, channel_id: Optional[int] = None) -> 
     if channel_id is not None:
         q += " AND d.channel_id=$2"
         args.append(int(channel_id))
-    rows = await pool.fetch(q + " ORDER BY d.created_at DESC LIMIT 50", *args)
+    if before is not None:
+        cursor = f"${len(args) + 1}"
+        args.append(before)
+        scope = " AND anchor.channel_id=$2" if channel_id is not None else ""
+        # A decided anchor can still page its old position; a foreign or
+        # missing anchor selects nothing, without disclosing whose it is.
+        q += (" AND (d.created_at, d.id) < (SELECT anchor.created_at, anchor.id "
+              "FROM va_admin_drafts anchor WHERE anchor.owner_id=$1 "
+              f"AND anchor.id={cursor}{scope})")
+    args.append(limit)
+    rows = await pool.fetch(q + f" ORDER BY d.created_at DESC, d.id DESC LIMIT ${len(args)}", *args)
     out = []
     for r in rows or []:
         reasons = r["reasons"]
@@ -2572,11 +2586,24 @@ async def list_drafts(pool, owner_id: int, channel_id: Optional[int] = None) -> 
                 reasons = json.loads(reasons)
             except (ValueError, TypeError):
                 reasons = []
-        out.append({"id": r["id"], "channel_id": str(r["channel_id"]), "title": r["title"] or "",
+        out.append({"id": r["id"], "cursor_id": str(r["id"]), "channel_id": str(r["channel_id"]), "title": r["title"] or "",
                     "pillar": r["pillar"] or "", "body": r["body"], "reasons": reasons or [],
                     "media_id": r.get("media_id"), "media_description": r.get("media_description") or "",
                     "created_at": r["created_at"].isoformat() if r["created_at"] else None})
     return out
+
+
+
+async def list_drafts(pool, owner_id: int, channel_id: Optional[int] = None) -> list[dict]:
+    return await _list_drafts(pool, owner_id, channel_id, before=None, limit=VA_DRAFT_PAGE_SIZE)
+
+
+async def list_drafts_page(pool, owner_id: int, channel_id: Optional[int],
+                           before: int) -> dict:
+    rows = await _list_drafts(pool, owner_id, channel_id, before=before, limit=VA_DRAFT_PAGE_SIZE + 1)
+    drafts = rows[:VA_DRAFT_PAGE_SIZE]
+    next_cursor = drafts[-1]["cursor_id"] if len(rows) > VA_DRAFT_PAGE_SIZE else None
+    return {"drafts": drafts, "next_cursor": next_cursor}
 
 
 async def _claim_draft(pool, owner_id: int, draft_id: int, status: str) -> Optional[dict]:

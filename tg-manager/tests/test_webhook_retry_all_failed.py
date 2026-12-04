@@ -49,5 +49,5 @@ def test_filter_toggles_and_list_uses_it():
     r = _run("igToggleFailedOnly();const a=_igRenderWebhook.failedOnly;igToggleFailedOnly();"
              "console.log(JSON.stringify([a,_igRenderWebhook.failedOnly,reopened]))")
     assert r == [True, False, 2]
-    assert "const shown = _igRenderWebhook.failedOnly && failed.length ? failed : items;" in SRC
-    assert "h += shown.map(it =>" in SRC
+    assert "?failed=1" in _fn("openWebhook")
+    assert "h += items.map(it =>" in _fn("_igRenderWebhook")

@@ -1,0 +1,6 @@
+{
+  "name": "infragram-serverless-export",
+  "private": true,
+  "type": "module",
+  "devDependencies": { "@tgcloud/cli": "0.2.0" }
+}

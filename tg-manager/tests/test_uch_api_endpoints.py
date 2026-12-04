@@ -1187,7 +1187,7 @@ class TestBulkOpsEngine:
     @pytest.mark.asyncio
     async def test_bulk_set_favorite(self):
         from services.contacts_hub.bulk_ops_engine import bulk_set_favorite
-        pool = FakePool(execute_val="UPDATE 2")
+        pool = FakePool(fetch_row={"updated": 2, "owned": 2})
         result = await bulk_set_favorite(pool, 123, ["id1", "id2"], True)
         assert result["updated"] == 2
 
@@ -1311,7 +1311,7 @@ class TestBulkOpsEngine:
     @pytest.mark.asyncio
     async def test_bulk_set_importance(self):
         from services.contacts_hub.bulk_ops_engine import bulk_set_importance
-        pool = FakePool(execute_val="UPDATE 2")
+        pool = FakePool(fetch_row={"updated": 2, "owned": 2})
         result = await bulk_set_importance(pool, 123, ["id1", "id2"], 3)
         assert result["updated"] == 2
         # owner_id обязан участвовать в запросе -- иначе можно поднять importance
@@ -1323,7 +1323,7 @@ class TestBulkOpsEngine:
     @pytest.mark.asyncio
     async def test_bulk_set_rating(self):
         from services.contacts_hub.bulk_ops_engine import bulk_set_rating
-        pool = FakePool(execute_val="UPDATE 1")
+        pool = FakePool(fetch_row={"updated": 1, "owned": 1})
         result = await bulk_set_rating(pool, 123, ["id1"], 5)
         assert result["updated"] == 1
         _, query, params = pool._calls[-1]

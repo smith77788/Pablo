@@ -35,6 +35,7 @@ async def _clean(pool):
     await pool.execute("DELETE FROM managed_bots WHERE bot_id = ANY($1::bigint[])",
                        [BOT_ID, OTHER_BOT])
     for sql in (
+        "DELETE FROM network_instances WHERE owner_id = ANY($1::bigint[])",
         "DELETE FROM managed_channels WHERE owner_id = ANY($1::bigint[])",
         "DELETE FROM unified_contacts WHERE owner_id = ANY($1::bigint[])",
         "DELETE FROM operation_queue WHERE owner_id = ANY($1::bigint[])",
@@ -45,7 +46,9 @@ async def _clean(pool):
 
 async def _seed(pool):
     await _clean(pool)
-    # Слово «вега» спрятано в каждой из шести таблиц — по разным полям.
+    await pool.execute("INSERT INTO network_instances(owner_id,name) VALUES($1,'Проект Вега'),($2,'Вега чужой проект')",
+                       OWNER, STRANGER)
+    # Слово «вега» спрятано в каждой таблице — по разным полям.
     await pool.execute(
         "INSERT INTO tg_accounts(owner_id, phone, session_str, is_active, first_name) "
         "VALUES($1,'+79990000561','s',TRUE,'Вега Иванова')", OWNER)
@@ -102,8 +105,10 @@ def test_one_query_finds_every_kind_and_only_mine():
     mine, stranger, underscore, percent = _run(go())
     assert not mine["failed"], mine["failed"]
     kinds = {g["key"]: g["items"] for g in mine["groups"]}
-    assert set(kinds) == {"accounts", "bots", "channels", "contacts",
+    assert set(kinds) == {"projects", "accounts", "bots", "channels", "contacts",
                           "broadcasts", "operations"}, sorted(kinds)
+    assert kinds["projects"][0]["title"] == "Проект Вега"
+    assert kinds["projects"][0]["fn"] == "openNetworkBuilder"
     assert kinds["accounts"][0]["title"] == "Вега Иванова"
     assert kinds["bots"][0]["title"] == "@vega_shop_bot"
     assert kinds["channels"][0]["title"] == "Канал Вега"

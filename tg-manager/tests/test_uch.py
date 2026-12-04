@@ -444,7 +444,7 @@ class TestBulkOpsEngine:
     @pytest.mark.asyncio
     async def test_bulk_set_favorite(self):
         from services.contacts_hub.bulk_ops_engine import bulk_set_favorite
-        pool = FakePool(execute_val="UPDATE 2")
+        pool = FakePool(fetch_row={"updated": 2, "owned": 2})
         result = await bulk_set_favorite(pool, 123, ["id1", "id2"], True)
         assert result["updated"] == 2
 
@@ -537,14 +537,15 @@ class TestExportEngine:
         списком из одного id — кнопка «📇 Визитка» в карточке.
         """
         from services.contacts_hub.export_engine import export_vcf
+        contact_id = "c0987e54-ef14-4117-bea4-77ce4128dcfe"
         pool = FakePool(fetch_rows=[{
-            "id": "uuid-1", "first_name": "Ivan", "last_name": "Ivanov",
+            "id": contact_id, "first_name": "Ivan", "last_name": "Ivanov",
             "company": "TestCo", "position": "Dev", "phones": '["+123", "+456"]',
             "emails": '["ivan@test.com"]', "websites": '["https://ivan.com"]',
             "username": "ivan", "telegram_user_id": 123,
             "birthday": "1990-01-01", "notes": "test",
         }])
-        result = await export_vcf(pool, 123, ["uuid-1"])
+        result = await export_vcf(pool, 123, [contact_id])
         assert "BEGIN:VCARD" in result and "END:VCARD" in result
         for part in ("Ivan", "Ivanov", "TestCo", "Dev", "+123", "+456",
                      "ivan@test.com", "URL:https://ivan.com", "BDAY:1990-01-01"):
@@ -553,7 +554,9 @@ class TestExportEngine:
         # «одна реализация» без переноса полей означала бы потерю данных.
         # Запрос ушёл со списком id, а не за всем хабом.
         kind, query, args = pool._calls[0]
-        assert "id IN (" in query and args[1] == "uuid-1"
+        assert kind == "fetch"
+        assert "owner_id=$1" in query and "id IN (SELECT unnest($2::uuid[]))" in query
+        assert args == (123, [contact_id])
 
 
 # ── Identity Engine tests ─────────────────────────────────────────────────────

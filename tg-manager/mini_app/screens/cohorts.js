@@ -10,8 +10,8 @@
 
 let _coGrain = 'month';
 let _coMetric = 'ltv';
-let _coData = null;
-let _msData = null;
+let _coData = null, _coRev = 0;
+let _msData = null, _msPending = null;
 const CO_METRICS = [['ltv', 'LTV'], ['active', 'Активны'], ['buyers', 'Покупали']];
 
 // strip — полоска вкладок модуля (только у экрана когорт: он вкладка «CRM»).
@@ -21,17 +21,11 @@ function _coScreen(id, title, refresh, strip) {
   el = document.createElement('div');
   el.className = 'screen';
   el.id = id;
-  el.innerHTML =
-    '<div class="hdr">' +
-      '<div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>' +
-      '<div class="hdr-title">' + title + '</div>' +
-      (refresh ? '<div class="icon-btn" role="button" tabindex="0" aria-label="Обновить" ' +
-        'style="margin-left:auto" onclick="' + refresh + '">🔄</div>' : '') +
-    '</div>' +
-    (strip || '') +
-    '<div class="sb"><div id="' + id + '-body" style="padding:6px 0">' +
-      '<div class="spin-wrap"><div class="spin"></div></div>' +
-    '</div></div>';
+  el.innerHTML = `<div class="hdr">
+    <button class="back" onclick="back()" aria-label="Назад">←</button>
+    <div class="hdr-title">${title}</div>
+    ${refresh ? `<button class="icon-btn" aria-label="Обновить" onclick="${refresh}">🔄</button>` : ''}
+    </div>${strip || ''}<div class="sb"><div id="${id}-body"></div></div>`;
   document.body.appendChild(el);
   // Экран рождается после загрузки страницы: общий рендер вкладок его не видел.
   if (typeof _renderModuleTabs === 'function') _renderModuleTabs();
@@ -69,17 +63,13 @@ function _coRender() {
   if (!body || !d) return;
   const sym = (d.money && d.money.symbol) || '';
   const t = d.totals || {};
-  let out = '<div class="seg" style="margin:8px 16px">' +
-    [['month', 'По месяцам'], ['week', 'По неделям']].map(function (g) {
-      return '<div class="seg-opt' + (g[0] === _coGrain ? ' on' : '') + '" role="button" tabindex="0" ' +
-        'onclick="openCohorts(\'' + g[0] + '\')">' + g[1] + '</div>';
-    }).join('') + '</div>';
-
-  out += '<div class="kpi" style="padding:0 16px">' +
-    '<div class="kpi-card"><div class="kpi-val">' + _coMoney(t.ltv, sym) + '</div><div class="kpi-lbl">LTV на человека</div></div>' +
-    '<div class="kpi-card"><div class="kpi-val">' + _coPct(t.paying_share) + '</div><div class="kpi-lbl">Купили</div></div>' +
-    '<div class="kpi-card"><div class="kpi-val">' + _coMoney(t.arppu, sym) + '</div><div class="kpi-lbl">На покупателя</div></div>' +
-    '</div>';
+  let out = '<div style="margin:8px 16px">' + UI.segmented([
+    {value:'month', label:'По месяцам'}, {value:'week', label:'По неделям'},
+  ], _coGrain, 'openCohorts') + UI.stats([
+    {label:'LTV на человека', value:_coMoney(t.ltv, sym)},
+    {label:'Купили', value:_coPct(t.paying_share)},
+    {label:'На покупателя', value:_coMoney(t.arppu, sym)},
+  ]) + '</div>';
   out += '<div style="margin:2px 16px 0;font-size:12px;color:var(--hint)">' +
     num(t.people || 0) + ' человек пришли за период · ' + num(t.buyers || 0) + ' купили · выручка ' +
     _coMoney(t.revenue, sym) + '</div>';
@@ -93,7 +83,7 @@ function _coRender() {
 
   if (!t.people) {
     out += empty('📈', 'Пока некого считать',
-      'Когорта — люди, впервые пришедшие в один месяц: подписались на бота, получили рассылку или сами написали. Как только такие появятся, здесь будет видно, сколько они приносят.',
+      'Людей группируют по периоду первого касания.',
       {label: '🤖 К ботам', fn: "goTab('bots')"});
     body.innerHTML = out;
     return;
@@ -115,11 +105,8 @@ function _coRender() {
   out += '</div>';
 
   // Таблица когорт.
-  out += '<div class="sec">Когорты</div>' +
-    '<div class="seg" style="margin:0 16px 8px">' + CO_METRICS.map(function (m) {
-      return '<div class="seg-opt' + (m[0] === _coMetric ? ' on' : '') + '" role="button" tabindex="0" ' +
-        'onclick="coSetMetric(\'' + m[0] + '\')">' + m[1] + '</div>';
-    }).join('') + '</div>';
+  out += '<div class="sec">Когорты</div><div style="margin:0 16px 8px">'
+    + UI.segmented(CO_METRICS.map(([value,label]) => ({value,label})), _coMetric, 'coSetMetric') + '</div>';
   const rows = d.cohorts || [];
   let max = 0;
   rows.forEach(function (c) {
@@ -139,7 +126,7 @@ function _coRender() {
   }).join('');
   out += '</tbody></table></div>';
   out += '<div style="margin:8px 16px 0"><button class="btn btn-s" style="width:100%" onclick="coExportCsv()">⬇️ Выгрузить таблицу (CSV)</button></div>';
-  out += '<div style="margin:6px 16px 0;font-size:11px;color:var(--hint);line-height:1.45">' +
+  out += '<div style="margin:6px 16px 0">' +
     (_coMetric === 'ltv' ? 'Накопленная выручка на одного человека когорты к этому периоду.'
       : _coMetric === 'active' ? 'Доля когорты, которая в этом периоде написала или купила.'
       : 'Доля когорты, купившая в этом периоде.') +
@@ -160,8 +147,8 @@ function _coRender() {
       '</div></div>';
   }).join('');
   out += '</div>';
-  out += '<div style="margin:8px 16px 20px;font-size:11px;color:var(--hint);line-height:1.45">' +
-    'Источник — канал первого касания человека с вами. LTV — выручка оплаченных заказов ботов-продавцов на одного пришедшего, ' +
+  out += '<div style="margin:8px 16px 20px">' +
+    'Источник — первое касание. LTV — оплаченные заказы ботов на человека ' +
     'в валюте ' + esc((d.money && d.money.currency) || '') + '. ' +
     'Курс: ' + (d.money && d.money.rates_at ? 'ЦБ РФ на ' + esc(String(d.money.rates_at).slice(0, 10)) : 'ЦБ РФ недоступен, только ручные курсы') +
     (d.money && d.money.manual_rates && Object.keys(d.money.manual_rates).length ? ', есть ваши курсы' : '') + '.</div>';
@@ -194,25 +181,36 @@ async function openCohorts(grain) {
 async function _coLoad() {
   const body = document.getElementById('s-cohorts-body');
   if (!body) return;
+  const rev = ++_coRev;
+  _coData = null;
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    _coData = await api('/api/miniapp/cohorts?grain=' + _coGrain);
+    const d = await api('/api/miniapp/cohorts?grain=' + _coGrain);
+    if (rev !== _coRev) return;
+    _coData = d;
     _coRender();
   } catch (e) {
-    body.innerHTML = errHtml(errRu(e), 'openCohorts(_coGrain)');
+    if (rev === _coRev) body.innerHTML = errHtml(errRu(e), 'openCohorts(_coGrain)');
   }
 }
 
 async function openMoneySettings() {
   _coScreen('s-moneyset', '💱 Валюта отчётов', '');
   push('s-moneyset');
-  const body = document.getElementById('s-moneyset-body');
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  const state = _msData = {drafts: new Map()};
+  txt('s-moneyset-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
-    _msData = await api('/api/miniapp/money_settings');
+    if (_msPending) await _msPending.catch(() => {});
+    if (state !== _msData) return;
+    const d = await api('/api/miniapp/money_settings');
+    if (state !== _msData) return;
+    if (!d?.choices?.includes(d.currency)) throw new Error('Нет данных о валюте');
+    state.base = d;
+    state.cur = d.currency;
+    state.drafts.set(d.currency, d.manual_rates || {});
     _msRender();
   } catch (e) {
-    body.innerHTML = errHtml(errRu(e), 'openMoneySettings()');
+    if (state === _msData) txt('s-moneyset-body', errHtml(errRu(e), 'openMoneySettings()'));
   }
 }
 
@@ -225,64 +223,70 @@ const MS_CUR_NAME = {
 function _msCurLabel(c) { return MS_CUR_NAME[c] ? c + ' — ' + MS_CUR_NAME[c] : c; }
 
 function _msRender() {
-  const body = document.getElementById('s-moneyset-body');
-  const d = _msData || {};
-  const main = d.currency || 'RUB';
-  const manual = d.manual_rates || {};
-  const eff = d.effective_rates || {};
-  let out = '<div style="margin:8px 16px;font-size:13px;line-height:1.45">' +
-    'В этой валюте считаются LTV, выручка и окупаемость. Заказы в других валютах пересчитываются по курсу ЦБ РФ; ' +
-    'если вы выводите деньги по другому курсу — укажите свой, он важнее.</div>';
-  out += '<div class="sec">Основная валюта</div><div style="margin:0 16px">' +
-    '<select id="ms-cur" class="inp" style="width:100%" onchange="msChangeMain(this.value)">' +
-    (d.choices || ['RUB']).map(function (c) {
-      return '<option value="' + esc(c) + '"' + (c === main ? ' selected' : '') + '>' + esc(_msCurLabel(c)) + '</option>';
-    }).join('') + '</select></div>';
-  out += '<div class="sec">Свои курсы (1 единица = сколько ' + esc(main) + ')</div><div style="margin:0 16px">';
-  const codes = (d.choices || []).filter(function (c) { return c !== main; }).concat(['XTR']);
-  out += codes.map(function (c) {
-    const ph = eff[c] != null ? 'по ЦБ: ' + (Math.round(eff[c] * 10000) / 10000) : 'курса нет';
-    return '<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">' +
-      '<span style="width:64px;font-size:13px">' + (c === 'XTR' ? '⭐ звезда' : esc(c)) + '</span>' +
-      '<input class="inp ms-rate" data-cur="' + esc(c) + '" inputmode="decimal" style="flex:1" ' +
-        'placeholder="' + esc(ph) + '" value="' + (manual[c] != null ? esc(String(manual[c])) : '') + '"></div>';
-  }).join('');
-  out += '</div><div style="margin:4px 16px;font-size:11px;color:var(--hint)">Пустое поле — курс ЦБ. ' +
-    'Звёзды по умолчанию — по выплатному курсу Telegram через доллар.</div>';
-  out += '<div style="margin:12px 16px 20px"><button class="btn" style="width:100%" onclick="msSave()">💾 Сохранить</button></div>';
-  body.innerHTML = out;
+  const {base, cur: main, drafts} = _msData;
+  const manual = drafts.get(main) || {};
+  const rates = main === base.currency ? base.effective_rates || {} : {};
+  const codes = [...new Set([...base.choices, ...Object.keys(manual), 'XTR'])].filter(c => c !== main);
+  const opts = base.choices.map(c => `<option${c === main ? ' selected' : ''} value="${esc(c)}">${esc(_msCurLabel(c))}</option>`).join('');
+  const rows = codes.map(c => `<label class="row"><span>${c === 'XTR' ? '⭐ Звезда' : esc(c)}</span>
+    <input class="inp ms-rate" data-cur="${esc(c)}" inputmode="decimal" style="width:60%;min-height:44px"
+    aria-label="Курс ${esc(c)} в ${esc(main)}" placeholder="${esc(rates[c] ?? 'Авто')}"
+    value="${esc(String(manual[c] ?? ''))}"></label>`).join('');
+  txt('s-moneyset-body', `<form style="margin:0 16px" onsubmit="event.preventDefault();msSave()">
+    <fieldset id="ms-fields" style="border:0;margin:0;padding:0;min-width:0">
+      <label for="ms-cur">Валюта отчётов</label>
+      <select id="ms-cur" class="inp" style="width:100%;min-height:44px" onchange="msChangeMain(this.value)">${opts}</select>
+      <p class="hint">За единицу в ${esc(main)}. Пусто: авто, если курс есть.</p>
+      ${main !== base.currency ? '<p class="hint">Сохранятся курсы только новой валюты.</p>' : ''}
+      <div class="lst">${rows}</div>
+      <button class="btn btn-p" style="width:100%;margin-top:8px">Сохранить</button>
+    </fieldset><div id="ms-status" role="status" class="hint"></div></form>`);
 }
-
+function _msInputs() {
+  return Object.fromEntries(Array.from(document.querySelectorAll('#s-moneyset .ms-rate'),
+    inp => [inp.dataset.cur, inp.value]));
+}
 function msChangeMain(v) {
-  // Свои курсы заданы в старой основной валюте — при смене они теряют смысл.
-  if (!_msData) return;
-  if (Object.keys(_msData.manual_rates || {}).length) toast('Свои курсы сброшены: они были в ' + _msData.currency);
-  _msData.currency = v;
-  _msData.manual_rates = {};
-  _msData.effective_rates = {};
+  const state = _msData;
+  if (_msPending || !state?.base?.choices.includes(v) || v === state.cur) return;
+  state.drafts.set(state.cur, _msInputs());
+  state.cur = v;
   _msRender();
+  document.getElementById('ms-cur').focus();
 }
-
 async function msSave() {
-  const cur = (document.getElementById('ms-cur') || {}).value || 'RUB';
+  const state = _msData;
+  if (_msPending || !state?.base) return;
+  const fields = document.getElementById('ms-fields');
   const rates = {};
-  let bad = '';
-  document.querySelectorAll('#s-moneyset .ms-rate').forEach(function (inp) {
-    const v = String(inp.value || '').trim().replace(',', '.').replace(/\s/g, '');
-    if (!v) return;
+  for (const [code, input] of Object.entries(_msInputs())) {
+    const v = input.trim().replace(',', '.').replace(/\s/g, '');
+    if (!v) continue;
     const n = Number(v);
-    if (!isFinite(n) || n <= 0) bad = inp.dataset.cur;
-    else rates[inp.dataset.cur] = n;
-  });
-  if (bad) { toast('Курс ' + bad + ' — положительное число'); return; }
+    if (!/^[\d.e+-]+$/i.test(v) || !(n > 0 && n < 1e9)) {
+      txt('ms-status', 'Неверный курс ' + esc(code) + '.');
+      fields.querySelector('[data-cur="' + CSS.escape(code) + '"]')?.focus();
+      return;
+    }
+    rates[code] = n;
+  }
+  fields.disabled = true;
+  txt('ms-status', 'Сохранение…');
+  const currency = state.cur;
+  const request = _msPending = api('/api/miniapp/money_settings', {method:'POST',
+    body:JSON.stringify({currency, manual_rates:rates})});
   try {
-    await api('/api/miniapp/money_settings', {method: 'POST',
-      body: JSON.stringify({currency: cur, manual_rates: rates})});
-    toast('✅ Валюта отчётов: ' + cur);
+    const result = await request;
+    if (!result?.ok || result.currency !== currency) throw new Error('Сохранение не подтверждено');
+    if (state !== _msData || STACK.at(-1) !== 's-moneyset') return;
+    toast('✅ Валюта отчётов: ' + currency);
     back();
-    if (_coData) _coLoad();
+    if (STACK.at(-1) === 's-cohorts') _coLoad();
   } catch (e) {
-    toast('⚠️ ' + errRu(e, 'Не удалось сохранить'));
+    if (state === _msData) txt('ms-status', esc(errRu(e, 'Не удалось сохранить')));
+  } finally {
+    _msPending = null;
+    fields.disabled = false;
   }
 }
 

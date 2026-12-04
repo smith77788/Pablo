@@ -1,6 +1,9 @@
 """Маршруты загрузки медиа с устройства (см. services/media_uploads.py)."""
 from __future__ import annotations
 
+from math import ceil
+from time import monotonic
+
 from aiohttp import web
 
 
@@ -43,16 +46,19 @@ def setup_routes(app: web.Application, pool) -> None:
 
     async def media_get(request: web.Request) -> web.Response:
         """GET /media/u/{token}: без входа, ссылку знает только владелец."""
+        start = monotonic()
         got = await mu.load_public(pool, request.match_info.get("token", ""))
         if not got:
             return web.Response(status=404, text="not found")
-        mime, data = got
+        mime, data, ttl_seconds = got
+        # Cache time starts at the HTTP response, not when PostgreSQL read the row.
+        max_age = max(0, min(86400, ttl_seconds - ceil(monotonic() - start)))
         return web.Response(body=data, headers={
             "Content-Type": mime,
             "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "default-src 'none'; sandbox",
             "Content-Disposition": "inline",
-            "Cache-Control": "public, max-age=86400",
+            "Cache-Control": f"public, max-age={max_age}, must-revalidate",
             "Referrer-Policy": "no-referrer",
         })
 

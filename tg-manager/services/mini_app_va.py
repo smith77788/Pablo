@@ -46,6 +46,8 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         from services import channel_admin as _ca
+        if "drafts_before" in request.query:
+            return await _va_drafts_more(request, uid, None)
         include_summary = "page" not in request.query or request.query.get("summary") != "0"
         try:
             if "page" in request.query:
@@ -75,6 +77,22 @@ def setup_routes(app: web.Application, pool) -> None:
             log.warning("va_channels failed uid=%s", uid, exc_info=True)
             return _err("Не удалось загрузить каналы", 500)
         return _json_resp({"ok": True, **items, "drafts": drafts, "network": network})
+
+    async def _va_drafts_more(request: web.Request, uid: int, cid: int | None) -> web.Response:
+        from services import channel_admin as _ca
+
+        raw = request.query.get("drafts_before", "")
+        if not raw.isascii() or not raw.isdecimal() or len(raw) > 19:
+            return _err("Неверная страница черновиков", 400)
+        before = int(raw)
+        if not 0 < before < 2**63 or str(before) != raw or (cid is not None and not -(2**63) <= cid < 2**63):
+            return _err("Неверная страница черновиков", 400)
+        try:
+            result = await _ca.list_drafts_page(pool, uid, cid, before)
+        except Exception:
+            log.exception("va_drafts_more uid=%d cid=%s", uid, cid)
+            return _err("Не удалось загрузить черновики", 500)
+        return _json_resp({"ok": True, **result})
 
     async def va_posts(request: web.Request) -> web.Response:
         """История опубликованных постов виртуального администратора с переходом
@@ -165,6 +183,8 @@ def setup_routes(app: web.Application, pool) -> None:
         cid = _va_cid(request)
         if cid is None:
             return _err("Неверный канал")
+        if "drafts_before" in request.query:
+            return await _va_drafts_more(request, uid, cid)
         data = await _va_payload(uid, cid)
         if data is None:
             return _err("Канал не найден среди ваших каналов", 404)

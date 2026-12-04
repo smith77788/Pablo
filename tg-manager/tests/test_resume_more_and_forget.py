@@ -109,16 +109,22 @@ def test_the_wider_search_is_asked_for_only_when_it_helps():
     from services import mini_app_global_search as G
 
     class _Pool:
-        def __init__(self):
+        def __init__(self, rows):
+            self.rows = rows
             self.limits = []
 
-        async def fetch(self, sql, uid, pattern, limit):
+        async def fetch(self, sql, uid, pattern, limit, *args):
             self.limits.append(limit)
+            if "FROM network_instances" in sql:
+                return [dict(arg=i, title="Вега", subtitle="") for i in range(self.rows)]
             return []
 
-    pool = _Pool()
-    asyncio.new_event_loop().run_until_complete(G.search_all(pool, 1, "вега", 25))
-    assert set(pool.limits) == {25}, "ширину просят у каждой группы"
+    for rows in (25, 26):
+        pool = _Pool(rows)
+        result = asyncio.run(G.search_all(pool, 1, "вега", 25))
+        assert pool.limits == [26] * len(G._GROUPS)
+        assert result["found"] == 25 and not result["failed"]
+        assert result["capped"] == (rows == 26)
     assert "faMore()" in FA and "FA_PER = 25" in FA
     assert "d.capped" in FA, "«показать ещё» предлагается всегда, даже когда нечего"
     assert "if (next !== FA_Q) FA_PER = 0;" in FA, (

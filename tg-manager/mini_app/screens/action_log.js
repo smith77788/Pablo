@@ -23,88 +23,79 @@ const AL_VERDICTS = [
   ['skipped', '⏭ Пропущено'],
 ];
 
-async function openActionLog() {
+let alSeq=0, alTimer, alTeamSeq=0;
+function alShown() { return document.getElementById('s-actionlog').classList.contains('show'); }
+function openActionLog() {
   push('s-actionlog');
-  AL_ROWS = []; AL_OFFSET = 0; AL_PAGE = null;
-  txt('alList', '<div class="spin-wrap"><div class="spin"></div></div>');
-  await loadActionLog();
+  loadActionLog();
+  loadActionLogTeam();
 }
-
-async function loadActionLog(more) {
-  if (AL_LOADING) return;
-  AL_LOADING = true;
-  try {
-    if (!more) { AL_OFFSET = 0; AL_ROWS = []; }
-    const p = new URLSearchParams();
-    p.set('limit', AL_LIMIT);
-    p.set('offset', AL_OFFSET);
-    const d = await api('/api/miniapp/audit?' + p.toString());
-    const rows = listOf(d, 'entries');
-    AL_ROWS = AL_ROWS.concat(rows);
-    AL_OFFSET += rows.length;
-    AL_PAGE = d.page || null;
-    _alRender();
-    // Состав команды спрашиваем один раз: он не меняется от листания
-    // журнала, а лишний запрос на каждую страницу — это трафик владельца.
-    if (AL_MEMBERS === null) await loadActionLogTeam();
-  } catch (e) {
-    if (more) toast('⚠️ ' + errRu(e, 'Не удалось подгрузить журнал'));
-    else txt('alList', errHtml(errRu(e, 'Не удалось загрузить журнал действий'),
-                               retryCall('loadActionLog')));
-  } finally { AL_LOADING = false; }
-}
-
-async function loadActionLogTeam() {
-  try {
-    const d = await api('/api/miniapp/team/members?limit=200');
-    AL_MEMBERS = listOf(d, 'members');
-    AL_MEMBERS_TOTAL = (d && d.total != null) ? Number(d.total) : AL_MEMBERS.length;
-  } catch (e) {
-    // Команда — дополнение к журналу, а не он сам: её сбой не должен
-    // стирать уже показанные строки. Пустой список и молчание.
-    AL_MEMBERS = [];
-    AL_MEMBERS_TOTAL = 0;
+async function loadActionLog(more=false) {
+  clearTimeout(alTimer);
+  if(more && (AL_LOADING || !AL_PAGE?.has_more)) return;
+  const seq=++alSeq, session=TK, offset=more?AL_OFFSET:0;
+  const current=()=>seq===alSeq && session===TK && alShown();
+  AL_LOADING=true;
+  txt('alMore','Загрузка…');
+  if(!more) {
+    AL_ROWS=[]; AL_OFFSET=0; AL_PAGE=null;
+    txt('alList','');
+    _alFilters();
   }
-  _alRenderTeam();
+  try {
+    const p=new URLSearchParams({q:AL_QUERY,verdict:AL_VERDICT});
+    p.set('limit', AL_LIMIT); p.set('offset', offset);
+    const d=await api('/api/miniapp/audit?'+p);
+    if(!current()) return;
+    const rows=listOf(d,'entries');
+    AL_OFFSET=offset+rows.length;
+    AL_PAGE=d.page;
+    const seen=new Set(AL_ROWS.map(r=>r.entry_id));
+    AL_ROWS.push(...rows.filter(r=>r.entry_id==null || !seen.has(r.entry_id)));
+    _alRender();
+  } catch(e) {
+    if(current()) txt('alMore',errHtml(errRu(e),retryCall('loadActionLog',more)));
+  } finally {
+    if(seq===alSeq) AL_LOADING=false;
+  }
 }
-
-function alMore() { AL_OFFSET = AL_ROWS.length; loadActionLog(true); }
-
-function alSetVerdict(v) {
-  AL_VERDICT = (AL_VERDICT === v) ? '' : v;
-  _alRender();
+async function loadActionLogTeam() {
+  const seq=++alTeamSeq, session=TK;
+  txt('alTeam','');
+  try {
+    const d=await api('/api/miniapp/team/members?limit=200');
+    if(seq!==alTeamSeq || session!==TK || !alShown()) return;
+    AL_MEMBERS=listOf(d,'members');
+    AL_MEMBERS_TOTAL=d.total ?? AL_MEMBERS.length;
+    _alRenderTeam();
+  } catch(e) {
+    if(seq===alTeamSeq && session===TK && alShown())
+      txt('alTeam',errHtml('Не удалось загрузить команду','loadActionLogTeam()'));
+  }
 }
-
+function alMore() { loadActionLog(true); }
+function _alFilters() {
+  const box=document.getElementById('alChips');
+  if(!box.children.length) box.innerHTML=AL_VERDICTS.map(([k,label])=>
+    `<button type="button" class="chip" style="min-height:44px" data-v="${k}" onclick="alSetVerdict('${k}')">${label}</button>`).join('');
+  for(const btn of box.children) {
+    const on=btn.dataset.v===AL_VERDICT;
+    btn.classList.toggle('on',on);
+    btn.setAttribute('aria-pressed',on);
+  }
+}
+function alSetVerdict(v) { AL_VERDICT=v; loadActionLog(); }
 function alSearch(q) {
-  AL_QUERY = String(q || '').trim();
-  _alRender();
+  AL_QUERY=q.trim().slice(0,120);
+  ++alSeq;
+  clearTimeout(alTimer);
+  txt('alList',''); txt('alMore','');
+  alTimer=setTimeout(()=>loadActionLog(),250);
 }
-
 function alResetFilters() {
-  AL_VERDICT = ''; AL_QUERY = '';
-  const el = document.getElementById('alSearch');
-  if (el) el.value = '';
-  _alRender();
+  AL_VERDICT=AL_QUERY=document.getElementById('alSearch').value='';
+  loadActionLog();
 }
-
-// Отбор держим НА ФРОНТЕ по уже полученным страницам и говорим об этом
-// честной подписью: ручка журнала не принимает ни исход, ни строку поиска, и
-// «нашлось 3» по тридцати загруженным строкам из двухсот — это не ответ на
-// вопрос «сколько всего не удалось».
-function _alVisible() {
-  return AL_ROWS.filter(r => {
-    if (AL_VERDICT && String(r.status || '') !== AL_VERDICT) return false;
-    if (!AL_QUERY) return true;
-    // Регистр приводим ЗДЕСЬ, у самого сравнения, а не в обработчике ввода:
-    // сравнение — это свойство отбора, и запрос сюда приходит не только из
-    // поля (экран перерисовывается и после «Загрузить ещё»).
-    const needle = String(AL_QUERY).toLocaleLowerCase('ru-RU');
-    const hay = [r.target, r.label, r.op_type, r.message]
-      .map(x => String(x == null ? '' : x).toLocaleLowerCase('ru-RU')).join(' ');
-    return hay.includes(needle);
-  });
-}
-
 function _alVerdictIcon(st) {
   const s = String(st || '');
   if (s === 'ok' || s === 'done' || s === 'success') return '✅';
@@ -114,22 +105,13 @@ function _alVerdictIcon(st) {
 }
 
 function _alRender() {
-  txt('alChips', AL_VERDICTS.map(([k, label]) =>
-    `<span class="chip${AL_VERDICT === k ? ' on' : ''}" role="button" tabindex="0" ` +
-    `onclick="alSetVerdict('${escJs(k)}')">${esc(label)}</span>`).join(''));
-
-  const rows = _alVisible();
+  const rows=AL_ROWS;
   if (!rows.length) {
-    txt('alList', (AL_VERDICT || AL_QUERY)
-      ? empty('🔍', 'Ничего не найдено',
-              'Среди загруженных шагов нет подходящих. Загрузите ещё страницу или снимите отбор.',
-              { label: '✖️ Сбросить отбор', fn: 'alResetFilters()' })
-      : empty('🧾', 'Журнал пуст',
-              'Здесь появится каждый шаг ваших операций: кого обработали, что получилось и почему не получилось. Журнал хранится неделю.'));
-    txt('alMore', _alMoreHtml());
+    txt('alList',empty('🔍','За неделю нет совпадений','Измените запрос или исход.',
+      {label:'Сбросить',fn:'alResetFilters()'}));
+    txt('alMore','');
     return;
   }
-
   let _day = '';
   txt('alList', rows.map(r => {
     const day = nfDayLabel(r.created_at);
@@ -156,15 +138,12 @@ function _alRender() {
 
 function _alMoreHtml() {
   const shown = AL_ROWS.length;
-  const filtered = (AL_VERDICT || AL_QUERY) ? _alVisible().length : null;
-  const note = filtered === null ? '' :
-    `<div class="ui-more-note">По отбору: ${num(filtered)} из ${num(shown)} загруженных</div>`;
-  return note + UI.more({
+  return UI.more({
     shown: shown,
     total: AL_PAGE ? AL_PAGE.total : null,
     maybeMore: !!(AL_PAGE && AL_PAGE.has_more),
     fn: 'alMore()',
-    allLabel: 'Показан весь журнал за неделю',
+    allLabel: 'Совпадений за неделю',
   });
 }
 

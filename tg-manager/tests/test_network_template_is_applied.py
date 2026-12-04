@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import re
 from pathlib import Path
@@ -42,8 +43,19 @@ class _Pool:
         self.calls: list[tuple[str, tuple]] = []
         self._next_id = 100
 
+    @asynccontextmanager
+    async def acquire(self):
+        yield self
+
+    @asynccontextmanager
+    async def transaction(self):
+        yield
+
     async def fetch(self, q, *a):
         self.calls.append((q, a))
+        if "INSERT INTO network_nodes" in q:
+            # RETURNING row order is not a contract; match through the labels.
+            return [{"id": 101 + i, "label": name} for i, name in reversed(list(enumerate(a[2])))]
         return []
 
     async def fetchrow(self, q, *a):
@@ -53,7 +65,7 @@ class _Pool:
 
     async def fetchval(self, q, *a):
         self.calls.append((q, a))
-        return NET_ID
+        return len(a[1]) if "INSERT INTO network_edges" in q else NET_ID
 
     async def execute(self, q, *a):
         self.calls.append((q, a))
@@ -146,18 +158,11 @@ def test_a_template_is_deployable(key):
 def test_template_edges_bind_the_created_nodes_not_their_numbers():
     """Ребро по НОМЕРУ узла в шаблоне, а не по id из базы, связало бы чужие узлы."""
     pool = _Pool()
-    res = asyncio.run(NB.apply_template(pool, NET_ID, "chain"))
-    assert res["ok"] and res["nodes"] == 4 and res["edges"] == 3, res
-    # Пул выдаёт вставленным узлам id подряд, начиная с 101.
-    node_count = sum(1 for q, _ in pool.calls if "INSERT INTO network_nodes" in q)
-    node_ids = list(range(101, 101 + node_count))
-    edge_args = [a for q, a in pool.calls if "INSERT INTO network_edges" in q]
-    assert len(edge_args) == 3
-    for args in edge_args:
-        src, dst = args[1], args[2]
-        assert src in node_ids and dst in node_ids, (
-            f"ребро {src}→{dst} ссылается не на созданные узлы {node_ids}")
-        assert src != dst
+    res = asyncio.run(NB.apply_template(pool, NET_ID, NB.topology_template("chain")))
+    assert res["nodes"] == 4 and res["edges"] == 3, res
+    (args,) = [a for q, a in pool.calls if "INSERT INTO network_edges" in q]
+    assert args[0] == NET_ID
+    assert args[1:3] == ([101, 102, 103], [102, 103, 104])
 
 
 # ── Через эндпоинт ───────────────────────────────────────────────────────────
@@ -168,7 +173,7 @@ def test_creating_with_a_template_creates_the_topology():
     assert d["ok"] is True
     assert d["nodes"] == 5 and d["edges"] == 4, (
         f"шаблон не применён: {d} — человеку обещали сеть по шаблону")
-    assert sum(1 for q, _ in pool.calls if "INSERT INTO network_nodes" in q) == 5
+    assert sum(1 for q, _ in pool.calls if "INSERT INTO network_nodes" in q) == 1
 
 
 def test_creating_without_a_template_stays_empty():

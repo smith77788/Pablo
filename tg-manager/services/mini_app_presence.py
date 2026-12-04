@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 from aiohttp import web
 
@@ -664,11 +665,12 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("Не найдено", 404)
             targets = await pool.fetch(
                 "SELECT country, region, city, language, asset_type, planned_name, status, "
-                "       error_message, role, level, "
+                "       error_message, NULLIF(role,'__existing_channel') AS role, level, "
                 # Фактический username: запланированный мог быть занят и
                 # заменён вариантом — ссылка обязана вести на реальный объект.
                 "       COALESCE(final_username, planned_username) AS username, "
-                "       final_username, avatar_applied "
+                "       final_username, avatar_applied, result_asset_id::text AS result_asset_id_text, "
+                "       CASE WHEN role='__existing_channel' THEN 'existing' ELSE 'new' END AS source "
                 "FROM global_presence_targets WHERE plan_id=$1 "
                 "ORDER BY status, country, city, id LIMIT $2 OFFSET $3",
                 plan_id, t_lim, t_off,
@@ -700,13 +702,35 @@ def setup_routes(app: web.Application, pool) -> None:
                     "JOIN managed_channels m ON m.owner_id=$1 AND m.channel_id=t.result_asset_id "
                     "  AND m.type='channel' "
                     "LEFT JOIN va_channel_admin va ON va.owner_id=$1 AND va.channel_id=t.result_asset_id "
-                    "WHERE t.plan_id=$2 AND t.status='done'",
+                    "WHERE t.plan_id=$2 AND t.status='done' "
+                    "  AND t.role IS DISTINCT FROM '__existing_channel'",
                     uid, plan_id,
                 )
+            from services.operation_bus import get_presence_creation_operation
+
+            creation = await get_presence_creation_operation(pool, uid, plan_id)
+            public_plan = dict(plan)
+            settings = public_plan.get("geo_selection")
+            if isinstance(settings, str):
+                try:
+                    settings = json.loads(settings)
+                except (TypeError, ValueError):
+                    settings = None
+            target_rows = [dict(t) for t in targets]
+            if isinstance(settings, dict):
+                public_plan["geo_selection"] = {
+                    key: value for key, value in settings.items()
+                    if key not in ("username_alternatives", "existing_digest", "mixed_digest", "preview")}
+                if settings.get("channel_source") == "existing":
+                    for row in target_rows:
+                        row["source"] = "existing"
             return _json_resp(
                 {
-                    "plan": dict(plan),
-                    "targets": [dict(t) for t in targets],
+                    "plan": public_plan,
+                    "creation_operation": (
+                        {"id": str(creation["id"]), "status": creation["status"]} if creation else None
+                    ),
+                    "targets": target_rows,
                     "targets_total": targets_total,
                     "targets_page": {"limit": t_lim, "offset": t_off,
                                      "has_more": t_off + len(targets) < targets_total},
@@ -728,9 +752,15 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             return _err("Не удалось разобрать запрос")
         
+        if not isinstance(body, dict):
+            return _err("Проверьте данные плана")
         asset_type = body.get("asset_type", "channel")
+        mixed = "existing_assignments" in body
+        if mixed and asset_type != "channel":
+            return _err("Смешанный план доступен только для каналов")
         name_pattern = (body.get("name_pattern") or "").strip()
-        username_pattern = (body.get("username_pattern") or "").strip()
+        username_exact = body.get("username_exact") is True
+        username_pattern = str(body.get("username_pattern") or "").strip()
         description = (body.get("description") or "").strip()
         short_desc = (body.get("short_description") or "").strip()
         account_ids = body.get("account_ids") or []
@@ -748,7 +778,7 @@ def setup_routes(app: web.Application, pool) -> None:
         ref_city_slug = (body.get("reference_city_slug") or "").strip()
         if not name_pattern and ref_name:
             name_pattern = derive_pattern_from_reference(ref_name, ref_city, "{{CITY_NAME}}")
-        if not username_pattern and ref_username:
+        if not username_exact and not username_pattern and ref_username:
             username_pattern = derive_pattern_from_reference(
                 ref_username, ref_city_slug or ref_city, "{{CITY_SLUG}}")
 
@@ -767,6 +797,9 @@ def setup_routes(app: web.Application, pool) -> None:
         preset_cities = body.get("preset_cities")  # выбранное подмножество городов пресета
         geo_list: list = []
         geo_source = ""
+        if mixed and (bool(geo_preset) == bool(custom_cities) or
+                      (geo_preset and geo_preset not in GEO_PRESETS)):
+            return _err("Для смешанного плана выберите каталог городов или свой список")
         if geo_preset and geo_preset in GEO_PRESETS:
             from services.geo_selection import resolve_selection
             try:
@@ -810,6 +843,8 @@ def setup_routes(app: web.Application, pool) -> None:
             engage_count = max(0, min(int(body.get("engage_count") or 0), 200))
         except (TypeError, ValueError):
             engage_count = 0
+        if mixed and (seed_count or engage_count):
+            return _err("Для смешанной сети недоступны искусственные вступления и реакции")
         from services.geo_va_link import MAX_GEO_TARGETS, validate_config
         total_planned = len(geo_list) * per_city
         if total_planned > MAX_GEO_TARGETS:
@@ -821,37 +856,91 @@ def setup_routes(app: web.Application, pool) -> None:
         if va_error:
             return _err(va_error, 400)
 
-        acc_ids_int = [int(x) for x in account_ids if str(x).isdigit()]
-        account_geo: dict[int, str] = {}
-        if acc_ids_int:
-            # Тянем ещё и страну прокси аккаунта: build_targets привяжет цель
-            # под страну X к аккаунту из страны X, когда такой есть.
-            owned = await _safe_fetch(pool,
-                "SELECT a.id, p.geo_country "
-                "FROM tg_accounts a "
-                "LEFT JOIN user_proxies p ON p.id=a.proxy_id AND p.is_active=TRUE "
-                "WHERE a.owner_id=$1 AND a.id = ANY($2::bigint[])",
-                uid, acc_ids_int)
-            acc_ids_int = [int(r["id"]) for r in (owned or [])]
-            account_geo = {int(r["id"]): (r.get("geo_country") or "")
-                           for r in (owned or [])}
+        # Never swap, drop or replace selected accounts silently: the roster is
+        # part of the placement contract and can change while the form is open.
+        if not isinstance(account_ids, list) or not account_ids or len(account_ids) > 2000:
+            return _err("Выберите от 1 до 2000 аккаунтов для создания", 400)
+        if any(type(x) not in (int, str) or not str(x).isascii() or not str(x).isdigit()
+               or len(str(x)) > 19 or not 0 < int(x) < 2**63 for x in account_ids):
+            return _err("Не удалось прочитать выбранные аккаунты", 400)
+        acc_ids_int = sorted({int(x) for x in account_ids})
+        from services.geo_mixed_channels import RosterUnavailable, resolve_geo_accounts
 
         # Генерируем цели тем же конвейером, что и бот (build_targets → рендер
         # плейсхолдеров per-city). Раньше mini-app путь цели НЕ создавал вообще —
         # план ставился в очередь, а исполнитель находил 0 целей.
-        targets = build_targets(
-            geo_list,
-            "channel" if asset_type in ("package", "full_package") else asset_type,
-            name_pattern, username_pattern or None, acc_ids_int,
-            account_geo=account_geo,
-            per_city=per_city,
-            seo_permute=seo_permute,
-            description=description,
-            short_description=short_desc,
-            avatar_style=(body.get("avatar_style") or None),
-        )
+        if username_exact and (seo_permute or seed_count or engage_count or asset_type not in ("channel", "group")):
+            return _err("Точный @ доступен для каналов и групп без перестановки и продвижения", 400)
+        from services.strict_username_format import UsernameFormatError
+
+        bot_suffix = (body.get("bot_username_suffix") or "bot") if asset_type == "bot" else None
+        if bot_suffix not in (None, "bot", "_bot"):
+            return _err("Выберите окончание bot или _bot", 400)
+        if mixed:
+            from services.geo_mixed_channels import create_mixed_plan, resolve_mixed_slots
+
+            try:
+                slots = resolve_mixed_slots(body["existing_assignments"], geo_list, geo_source, per_city)
+                if ecosystem_id and (
+                    type(ecosystem_id) not in (str, int) or not str(ecosystem_id).isascii()
+                    or not str(ecosystem_id).isdigit() or len(str(ecosystem_id)) > 19
+                    or not 0 < int(ecosystem_id) < 2**63
+                ):
+                    return _err("Неверная экосистема")
+                saved = await create_mixed_plan(
+                    pool, uid, slots, geo_list, name_pattern, username_pattern, acc_ids_int,
+                    {"geo_source": geo_source, "per_city": per_city, "seo_permute": seo_permute,
+                     "username_exact": username_exact, "description": description, "short_description": short_desc,
+                     "first_post": first_post, "pin_first_post": pin_first_post,
+                     "seed_count": seed_count, "engage_count": engage_count, "virtual_admin": va_config},
+                    body.get("avatar_style") or None, int(ecosystem_id) if ecosystem_id else None,
+                )
+            except RosterUnavailable as exc:
+                return _err(str(exc), 409)
+            except ValueError as exc:
+                return _err(str(exc))
+            except LookupError as exc:
+                return _err(str(exc), 404)
+            except Exception:
+                log.exception("global_presence mixed plan failed uid=%d", uid)
+                return _err("Не удалось сохранить смешанный план. Повторите попытку.", 503)
+            if saved is None:
+                return _err("Выбранный канал уже привязан или недоступен. Обновите список.", 409)
+            return _json_resp({
+                "ok": True, "asset_type": asset_type, "name_pattern": name_pattern,
+                "username_pattern": username_pattern, "geo_source": geo_source, **saved,
+            })
+        try:
+            account_geo = await resolve_geo_accounts(pool, uid, acc_ids_int)
+        except RosterUnavailable as exc:
+            return _err(str(exc), 409)
+        except Exception:
+            log.exception("global_presence roster check failed")
+            return _err("Не удалось проверить аккаунты. Повторите попытку.", 503)
+
+        use_ordered_names = seo_permute and bool(username_pattern)
+        username_alternatives: dict[str, list[str]] = {}
+        try:
+            targets = build_targets(
+                geo_list,
+                "channel" if asset_type in ("package", "full_package") else asset_type,
+                name_pattern, username_pattern or None, acc_ids_int,
+                account_geo=account_geo,
+                per_city=per_city,
+                seo_permute=seo_permute,
+                username_exact=username_exact,
+                username_alternatives=username_alternatives if use_ordered_names else None,
+                compact_bot_suffix=(bot_suffix == "bot"),
+                description=description,
+                short_description=short_desc,
+                avatar_style=(body.get("avatar_style") or None),
+            )
+        except UsernameFormatError as exc:
+            return _err(str(exc), 400)
         if not targets:
             return _err("Не удалось сгенерировать цели из гео", 400)
+        if use_ordered_names and any(not t["planned_username"] for t in targets):
+            return _err("Не для всех целей составлен @адрес. Проверьте шаблон.", 400)
         # Превью первых названий/username для ответа.
         preview = [
             {"name": t.get("planned_name"), "username": t.get("planned_username")}
@@ -876,6 +965,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 username_pattern=username_pattern,
                 geo_selection={"geo_source": geo_source, "count": len(targets),
                                "per_city": per_city, "seo_permute": seo_permute,
+                               **({"username_exact": True} if username_exact else {}),
+                               **({"bot_username_suffix": bot_suffix} if bot_suffix else {}),
+                               **({"username_ordered": True,
+                                   "username_alternatives": username_alternatives} if use_ordered_names else {}),
                                "description": description,
                                "short_description": short_desc,
                                "first_post": first_post,
@@ -925,23 +1018,36 @@ def setup_routes(app: web.Application, pool) -> None:
         except (KeyError, ValueError):
             return _err("Неверный идентификатор плана", 400)
         try:
+            from services import operation_bus
+
             plan = await pool.fetchrow(
-                "SELECT * FROM global_presence_plans WHERE id=$1 AND owner_id=$2", plan_id, uid
+                "SELECT asset_type, status FROM global_presence_plans WHERE id=$1 AND owner_id=$2",
+                plan_id, uid,
             )
             if not plan:
                 return _err("План не найден", 404)
-            if plan["status"] not in ("pending", "failed"):
-                return _err("План уже запущен или завершён", 400)
-            
-            # Queue the operation
-            from services import operation_bus
-            op_type = f"global_presence_{plan['asset_type']}"
-            op_id = await operation_bus.submit(
-                pool, uid, op_type,
-                {"plan_id": plan_id, "asset_type": plan["asset_type"]},
-                total_items=0,
-            )
-            return _json_resp({"ok": True, "op_id": op_id, "plan_id": plan_id})
+            receipt = await operation_bus.get_presence_creation_operation(pool, uid, plan_id)
+            if receipt:
+                op_id = receipt["id"]
+            else:
+                if plan["status"] not in ("pending", "failed"):
+                    return _err("План уже запущен или завершён", 400)
+                remaining = await pool.fetchval(
+                    "SELECT COUNT(*) FROM global_presence_targets WHERE plan_id=$1 AND status='pending'", plan_id,
+                )
+                if remaining:
+                    op_id = await operation_bus.submit(
+                        pool, uid, f"global_presence_{plan['asset_type']}",
+                        {"plan_id": plan_id, "asset_type": plan["asset_type"]},
+                        total_items=remaining, replay_presence_creation=True,
+                    )
+                else:
+                    receipt = await operation_bus.get_presence_creation_operation(pool, uid, plan_id)
+                    if not receipt:
+                        return _err("Нет ожидающих целей для запуска", 409)
+                    op_id = receipt["id"]
+            # op_id оставлен для старых клиентов. Строка не округляется в JS.
+            return _json_resp({"ok": True, "op_id": op_id, "operation_id": str(op_id), "plan_id": plan_id})
         except PermissionError as exc:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
@@ -1065,6 +1171,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/presence_pack/{pack_id}/seed", presence_pack_seed)
     app.router.add_post("/api/miniapp/presence_pack/{pack_id}/promote", presence_pack_promote)
     app.router.add_get("/api/miniapp/global_presence", global_presence_plans)
+    from services import geo_existing_channels
+    geo_existing_channels.setup_routes(app, pool)
     app.router.add_get("/api/miniapp/global_presence/{plan_id}", global_presence_plan_detail)
     app.router.add_post("/api/miniapp/global_presence", global_presence_create)
     app.router.add_post("/api/miniapp/global_presence/{plan_id}/launch", global_presence_launch)

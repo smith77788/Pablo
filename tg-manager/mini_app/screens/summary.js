@@ -32,7 +32,8 @@ function sumSetDays(days) {
 // отдельной группой под блоком он выпадал из отступов экрана (прилипал к
 // левому краю) и читался как чужой раздел, а не как настройка этих чисел.
 function _sumPeriodRow(days) {
-  return UI.segmented(_SUM_PERIODS.map(d => ({ value: d, label: d + ' дней' })), days, 'sumSetDays');
+  return UI.segmented(_SUM_PERIODS.map(d => ({ value: d, label: d + ' дней' })), days, 'sumSetDays')
+    .replace('role="group"', 'role="group" aria-label="Период итогов"');
 }
 
 // Деньги в разных валютах не складываются: крупным числом показываем основную
@@ -111,7 +112,7 @@ function renderSummary(d) {
   const wrap = document.getElementById('summaryWrap');
   if (!wrap) return;
   d = d || {};
-  _SUM_ATT = d.attention || [];
+  _SUM_ATT = Array.isArray(d.attention) ? d.attention : [];
   const days = d.days || 7;
   const leads = d.leads || {}, replies = d.replies || {}, reach = d.reach || {};
   const statsHtml = UI.stats([
@@ -136,7 +137,7 @@ function renderSummary(d) {
       detail: 'Подключите бота или аккаунт — здесь появятся сбои и то, что требует вашего решения.',
       buttonHtml: UI.button('🔑 Подключить бота', 'openBotAddModal') });
   } else {
-    att = UI.ok('Ничего не требует внимания: операции идут, прокси и боты живы.');
+    att = UI.empty('За этот период нет карточек внимания. Это не проверка доступности сервисов.');
   }
   const more = (d.attention_total || 0) > _SUM_ATT.length
     ? { label: 'Все ' + d.attention_total + ' →', fn: 'sumOpen', args: ['attention'] } : null;
@@ -144,13 +145,42 @@ function renderSummary(d) {
   wrap.innerHTML =
     UI.block('📊 Итоги за ' + days + ' дней', _sumPeriodRow(days) + statsHtml + attention,
       { label: 'Подробнее →', fn: 'sumOpen', args: ['attention'] });
+  // The design-system links are visual spans. Keep their styling, but make
+  // these actions native buttons instead of requiring pointer input.
+  for (const link of wrap.querySelectorAll('.ui-link')) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'ui-link summary-link';
+    button.textContent = link.textContent;
+    button.addEventListener('click', () => sumOpen('attention'));
+    link.replaceWith(button);
+  }
 }
 
 async function loadSummary() {
   const wrap = document.getElementById('summaryWrap');
-  if (!wrap || loadSummary.pending) return;
-  loadSummary.pending = true;
+  if (!wrap) return;
   const days = _sumDays();
+  if (loadSummary.pending === days) return;
+  loadSummary.pending = days;
+  const request = loadSummary.request = (loadSummary.request || 0) + 1;
+  const active = document.activeElement;
+  const periodFocus = active?.matches('#summaryWrap .ui-seg-btn');
+  const retryFocus = active?.matches('#summaryDataStatus button');
+  if (wrap.ownerDocument && !document.getElementById('summaryMobileStyles')) {
+    const css = document.createElement('style');
+    css.id = 'summaryMobileStyles';
+    css.textContent = `
+      #summaryWrap {overflow-wrap:anywhere}
+      #summaryWrap .ui-stat-val {white-space:normal;overflow:visible}
+      #summaryWrap .ui-block-hdr, #summaryWrap .ui-group-hdr {flex-wrap:wrap}
+      #summaryWrap .summary-link {border:0;background:transparent;padding:0 4px}
+      #summaryWrap .ui-link, #summaryWrap .ui-btn {max-width:100%;white-space:normal}
+      #summaryWrap :is(button,[role="button"]):focus-visible {
+        outline:2px solid var(--accent);outline-offset:2px
+      }`;
+    document.head.appendChild(css);
+  }
   // У каждого периода свой кэш: иначе после переключения на месяц экран
   // сначала показал бы недельные числа под заголовком «за 30 дней».
   const cacheKey = days === 7 ? 'infragram_cache_summary' : 'infragram_cache_summary_' + days;
@@ -164,6 +194,7 @@ async function loadSummary() {
       status = document.createElement('div');
       status.id = 'summaryDataStatus';
       status.className = 'home-data-status';
+      status.tabIndex = -1;
       status.setAttribute('role', 'status');
       status.setAttribute('aria-live', 'polite');
       wrap.appendChild(status);
@@ -173,15 +204,28 @@ async function loadSummary() {
   summaryState(cached ? 'Обновляем итоги. Пока показаны предыдущие данные.' : 'Загружаем итоги…');
   try {
     const d = await api('/api/miniapp/summary?days=' + days);
+    if (request !== loadSummary.request) return;
     if (typeof setCache === 'function') setCache(cacheKey, d);
     loadSummary.lastData = d;
     renderSummary(d);
     summaryState('Итоги обновлены в ' + new Date().toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'}));
   } catch (e) {
+    if (request !== loadSummary.request) return;
     if (!cached) {
       wrap.innerHTML = UI.block('📊 Итоги за ' + days + ' дней',
-        (typeof errHtml === 'function') ? errHtml(errRu(e), 'loadSummary()') : UI.empty('Не удалось загрузить итоги'));
+        _sumPeriodRow(days) + UI.empty('Не удалось загрузить итоги'));
     }
     summaryState(cached ? 'Не удалось обновить итоги. Показаны предыдущие данные, они могут быть устаревшими.' : 'Итоги недоступны. Это не нулевые значения.', true);
-  } finally { loadSummary.pending = false; }
+  } finally {
+    if (request === loadSummary.request) {
+      loadSummary.pending = false;
+      // Replacing the panel also replaces its controls. Only restore focus
+      // when it was in a replaced control and the user hasn't moved elsewhere.
+      if (document.activeElement === document.body && !active?.isConnected) {
+        const target = periodFocus ? wrap.querySelector('.ui-seg-btn[aria-pressed="true"]')
+          : retryFocus ? document.getElementById('summaryDataStatus') : null;
+        target?.focus({preventScroll:true});
+      }
+    }
+  }
 }

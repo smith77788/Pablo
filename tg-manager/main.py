@@ -883,7 +883,7 @@ async def main() -> None:
     # proxy_fp ломается, если столбца ещё нет (лаг применения schema_v143/v146 при
     # деплое) → «нельзя добавить аккаунт/прокси», а без прокси не работает ничего.
     # create_pool применяет схемы, но это belt-and-suspenders на случай сбоя миграции.
-    for _ddl in (
+    startup_ddl = (
         "ALTER TABLE tg_accounts ADD COLUMN IF NOT EXISTS session_fp TEXT",
         "ALTER TABLE user_proxies ADD COLUMN IF NOT EXISTS proxy_fp TEXT",
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_user_proxies_owner_fp "
@@ -1147,11 +1147,13 @@ async def main() -> None:
         "acc_id BIGINT PRIMARY KEY, owner_id BIGINT NOT NULL, channel_id BIGINT NOT NULL, "
         "access_hash BIGINT NOT NULL DEFAULT 0, created_at TIMESTAMPTZ NOT NULL DEFAULT now())",
         "CREATE INDEX IF NOT EXISTS idx_tg_cloud_storekeepers_owner ON tg_cloud_storekeepers(owner_id)",
-    ):
-        try:
-            await pool.execute(_ddl)
-        except Exception:
-            log.warning("startup self-heal DDL failed: %.90s", _ddl)
+    )
+    try:
+        from database.startup_repairs import apply_startup_repairs
+
+        await apply_startup_repairs(pool, startup_ddl, log)
+    except Exception:
+        log.warning("startup: column repair pass did not finish", exc_info=True)
 
     # Обобщённый доктор схемы — покрывает ВСЕ объекты автоматически, без ручного
     # списка выше. Сверяет ожидаемую схему (из самих schema_v*.sql) с фактической
@@ -1220,15 +1222,14 @@ async def main() -> None:
             BotCommand(command="cancel", description="Отменить текущее действие"),
         ]
     )
-    _set_boot_phase("bot-commands")
-    try:
-        await bot.set_my_commands(_commands)
-    except Exception:
-        log.warning(
-            "не удалось зарегистрировать меню команд — продолжаем старт "
-            "(меню косметическое, переустановится на следующем запуске)",
-            exc_info=True,
-        )
+    async def _register_bot_commands() -> None:
+        # Меню не нужно для готовности HTTP: медленный ответ Telegram не
+        # должен удерживать Mini App или расходовать бюджет health-check.
+        try:
+            await asyncio.wait_for(bot.set_my_commands(_commands), timeout=15)
+        except Exception:
+            log.warning("не удалось обновить меню команд; HTTP продолжает работать",
+                        exc_info=True)
 
     # Общий клиент возит токены подключённых ботов и ключи ИИ — сертификат
     # проверяется. Запросы к заведомо недоверенным прокси выключают проверку
@@ -1334,6 +1335,8 @@ async def main() -> None:
         else:
             _spawn(_web_resilient("payment_webhook", payment_webhook.run, pool, bot))
 
+        _spawn(_register_bot_commands(), name="register_bot_commands")
+
         # Карта транспорта аккаунтов (релей/прокси) — через _web_resilient, то
         # есть ВО ВСЕХ ролях. Под ROLE=web фоновые циклы не запускаются вовсе, а
         # мини-апп и бот ходят к аккаунтам по своим выборкам, где cf_relay_url
@@ -1365,7 +1368,8 @@ async def main() -> None:
             _spawn(_web_resilient("uptime_heartbeat", _observability.run_heartbeat, pool, http))
         # Сторож ЗАВИСШИХ сервисов: присмотр лечит падение, а повисший проход
         # (ожидание без потолка) снаружи неотличим от работающего. Раз в минуту
-        # смотрит, на чём стоит каждый сервис; час на одном ожидании — админу.
+        # смотрит, на чём стоит каждый сервис; 15 минут на одном ожидании —
+        # админу и перезапуск прохода (порог: INFRAGRAM_SERVICE_STALL_S).
         _spawn(_web_resilient(
             "service_stall_watch", service_supervisor.run_stall_watch, _svc_alert))
 

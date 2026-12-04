@@ -66,7 +66,9 @@ def test_an_upload_gets_a_link_and_is_served_back(pool):
     _run(pool.execute("DELETE FROM media_uploads"))
     res = _run(mu.store(pool, OWNER, PNG))
     assert mu.valid_token(res["token"]) and res["mime"] == "image/png"
-    assert _run(mu.load_public(pool, res["token"])) == ("image/png", PNG)
+    mime, data, remaining = _run(mu.load_public(pool, res["token"]))
+    assert (mime, data) == ("image/png", PNG)
+    assert 86_400 < remaining <= mu.TTL_DAYS * 86_400
     assert _run(mu.load_public(pool, "x" * mu.TOKEN_LEN)) is None
 
 
@@ -93,3 +95,23 @@ def test_the_quota_holds_and_old_files_expire(pool, monkeypatch):
     _run(mu.store(pool, OWNER, PNG))  # просроченный освободил место
     assert not _run(pool.fetchval(
         "SELECT count(*) FROM media_uploads WHERE token=$1", first["token"]))
+
+
+@requires_pg
+def test_upload_does_not_wait_for_expired_row_owned_elsewhere(pool):
+    async def run():
+        await pool.execute("DELETE FROM media_uploads")
+        old = await mu.store(pool, OWNER, PNG)
+        await pool.execute(
+            "UPDATE media_uploads SET created_at=now()-interval '8 days' WHERE token=$1",
+            old["token"])
+        async with pool.acquire() as conn, conn.transaction():
+            assert await conn.fetchval(
+                "SELECT token FROM media_uploads WHERE token=$1 FOR UPDATE", old["token"])
+            new = await asyncio.wait_for(mu.store(pool, OWNER + 1, PNG), timeout=2)
+            assert (await mu.load_public(pool, new["token"]))[1] == PNG
+            assert await mu.load_public(pool, old["token"]) is None
+            assert await conn.fetchval(
+                "SELECT count(*) FROM media_uploads WHERE token=$1", old["token"]) == 1
+
+    _run(run())

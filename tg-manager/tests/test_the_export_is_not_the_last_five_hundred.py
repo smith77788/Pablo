@@ -36,7 +36,8 @@ class _Pool:
         self.queries.append((q, a))
         return [{"id": i, "op_type": "mass_publish", "label": f"Публикация {i}",
                  "status": "done", "total_items": 10, "done_items": 10,
-                 "err_cnt": 0, "created_at": None, "finished_at": None}
+                 "err_cnt": 2, "retry_count": 1, "export_total": self.total,
+                 "created_at": None, "finished_at": None}
                 for i in range(self.rows)]
 
     async def fetchrow(self, q, *a):
@@ -83,7 +84,7 @@ def _call(pool, **query):
 
 def _export_query(pool) -> tuple[str, tuple]:
     for q, a in pool.queries:
-        if "FROM operation_queue" in q and "COUNT(*)" not in q:
+        if "FROM operation_queue" in q and "ORDER BY oq.created_at" in q:
             return q, a
     raise AssertionError("запрос выгрузки не найден")
 
@@ -92,7 +93,7 @@ def test_the_cap_is_a_safety_valve_not_a_page():
     pool = _Pool(rows=120, total=120)
     _call(pool)
     q, args = _export_query(pool)
-    assert 50_000 in args, f"потолок выгрузки не пятьдесят тысяч: {args}"
+    assert args[-1] == 50_001, f"одна лишняя строка проверяет достижение границы: {args}"
     assert "LIMIT 500\n" not in q and "LIMIT 500 " not in q
 
 
@@ -106,10 +107,14 @@ def test_the_order_is_total():
 
 
 def test_the_json_format_says_how_much_there_is():
-    pool = _Pool(rows=120, total=4200)
+    pool = _Pool(rows=120, total=120)
     resp = _call(pool, format="json")
     d = json.loads(resp.body.decode("utf-8"))
-    assert d["total"] == 4200, d.keys()
+    assert d["total"] == 120, d.keys()
+    assert d["operations"][0]["err_cnt"] == 2
+    assert d["operations"][0]["retry_count"] == 1
+    assert "export_total" not in d["operations"][0]
+    assert len(pool.queries) == 1
     assert d["truncated"] is False
 
 
@@ -118,6 +123,18 @@ def test_the_json_format_admits_the_cap():
     resp = _call(pool, format="json")
     d = json.loads(resp.body.decode("utf-8"))
     assert d["truncated"] is True and d["total"] == 123_456
+
+
+def test_exactly_at_the_cap_is_complete():
+    resp = _call(_Pool(rows=50_000, total=50_000), format="json")
+    assert json.loads(resp.body.decode("utf-8"))["truncated"] is False
+
+
+def test_csv_carries_its_own_truncation_notice():
+    resp = _call(_Pool(rows=50_001, total=50_001))
+    assert "Выгрузка неполная" in resp.text.splitlines()[-1]
+    assert "Публикация 50000" not in resp.text
+    assert "Повторов запуска" in resp.text.splitlines()[0]
 
 
 def test_the_csv_still_comes_back_as_a_file():

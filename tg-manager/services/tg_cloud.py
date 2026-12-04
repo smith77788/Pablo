@@ -231,6 +231,42 @@ async def count_files(pool, owner_id: int) -> int:
         "SELECT COUNT(*) FROM tg_cloud_files WHERE owner_id=$1", owner_id) or 0)
 
 
+async def manifest_page(pool, owner_id: int, *, limit: int, offset: int):
+    """Page and total from the same snapshot, including out-of-range pages."""
+    rows = await pool.fetch(
+        """SELECT t.total, p.* FROM
+             (SELECT count(*) AS total FROM tg_cloud_files WHERE owner_id=$1) t
+           LEFT JOIN (
+             SELECT id, name, size_bytes, chunk_count, sha256, status, created_at
+             FROM tg_cloud_files WHERE owner_id=$1
+             ORDER BY id DESC LIMIT $2 OFFSET $3
+           ) p ON true ORDER BY p.id DESC""",
+        owner_id, limit, offset)
+    total = int(rows[0]["total"])
+    return [{k: v for k, v in row.items() if k != "total"}
+            for row in rows if row["id"] is not None], total
+
+
+async def manifest_durability(pool, owner_id: int, file_ids: list[int]) -> dict[int, int]:
+    """Minimum stored replicas per item, restricted to the current owner's page."""
+    if not file_ids:
+        return {}
+    rows = await pool.fetch(
+        """WITH selected AS MATERIALIZED (
+             SELECT id FROM tg_cloud_files WHERE owner_id=$1 AND id=ANY($2::bigint[])
+           ), copies AS (
+             SELECT c.file_id, count(l.id) AS live
+             FROM selected p JOIN tg_cloud_chunks c ON c.file_id=p.id AND c.owner_id=$1
+             LEFT JOIN tg_cloud_chunk_locs l
+               ON l.chunk_id=c.id AND l.owner_id=$1 AND l.status='stored'
+             GROUP BY c.file_id, c.id
+           )
+           SELECT p.id, COALESCE(min(c.live),0) AS min_live
+           FROM selected p LEFT JOIN copies c ON c.file_id=p.id GROUP BY p.id""",
+        owner_id, file_ids)
+    return {int(row["id"]): int(row["min_live"]) for row in rows}
+
+
 async def get_file(pool, owner_id: int, file_id: int) -> dict | None:
     r = await pool.fetchrow(
         "SELECT * FROM tg_cloud_files WHERE id=$1 AND owner_id=$2", file_id, owner_id)

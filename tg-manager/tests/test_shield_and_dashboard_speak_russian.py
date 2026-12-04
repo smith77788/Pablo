@@ -107,7 +107,8 @@ def test_analytics_period_is_chosen_and_remembered():
 
 
 def test_dashboard_error_can_be_retried():
-    assert "onclick=\"_udReload()\"" in _fn(DASH, "_udError")
+    assert "errHtml(errRu(e), '_udReload()')" in _fn(DASH, "_udLoad")
+    assert "_udLoad()" in _fn(DASH, "_udReload")
 
 
 def test_analytics_empty_states_explain_why():

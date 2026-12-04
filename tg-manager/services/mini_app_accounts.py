@@ -719,6 +719,32 @@ def setup_routes(app: web.Application, pool) -> None:
                             "check_restriction": "Проверка ограничений"}[op]
         return None, "Неизвестная операция"
 
+    async def _accounts_pool_plan(body, uid, where, args, requested):
+        from services import fleet_pool_plan as plans
+        from services import infra_hub as infra
+        from services.channel_change_approval import ApprovalError
+
+        raw = body.get("value")
+        mode, token = body.get("pool_plan"), body.get("confirmation")
+        if (raw is not None and not isinstance(raw, str)) or mode not in ("preview", "apply"):
+            return _err("Неверный план назначения пула", 400)
+        if mode == "apply" and (not isinstance(token, str) or not 1 <= len(token) <= 2048):
+            return _err("Сначала подтвердите предпросмотр", 400)
+        try:
+            target = infra.normalize_pool_name(raw) if raw else None
+            values = (pool, uid, target, where, args, _mass_cap(), requested)
+            data = await (plans.prepare(*values) if mode == "preview" else plans.apply(*values, token))
+            return _json_resp(data)
+        except infra.PoolNameError as e:
+            return _err(str(e), 400)
+        except plans.PoolPlanTooLarge as e:
+            return _err(str(e), 422)
+        except ApprovalError as e:
+            return _err(str(e), 409)
+        except Exception:
+            log.exception("accounts_pool_plan uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
     async def accounts_mass(request: web.Request) -> web.Response:
         """Массовое действие над выбранными аккаунтами.
         body: {op: check|scan|leave_all|name|avatar|2fa, account_ids: [..], ...}"""
@@ -746,6 +772,9 @@ def setup_routes(app: web.Application, pool) -> None:
         # чтобы админ случайно не оперировал над чужими. Платформенный срез —
         # только явным {"scope":"platform"} в теле.
         admin = _body_wants_platform_scope(uid, body)
+        planned_pool = op == "set_pool" and "pool_plan" in body
+        if planned_pool and (admin or body.get("scope") == "platform"):
+            return _err("Пул назначается только своим аккаунтам", 400)
         capped = 0
         # Режим «применить ко всему срезу»: id берём не из загруженной страницы,
         # а резолвим весь набор под текущим фильтром на сервере (тот же WHERE, что
@@ -773,6 +802,8 @@ def setup_routes(app: web.Application, pool) -> None:
             btag = _norm_tag(body.get("tag"))
             where, wargs = _accounts_where(uid, flt, stage, qterm, admin=admin,
                                            acc_pool=bpool, geo=bgeo, tag=btag)
+            if planned_pool:
+                return await _accounts_pool_plan(body, uid, where, wargs, None)
             # Потолок выборки — MASS_CAP. Сколько под фильтром сверх него,
             # отдаём в ответе (capped): операция не должна молча взять
             # меньше, чем видел владелец.
@@ -789,6 +820,14 @@ def setup_routes(app: web.Application, pool) -> None:
             if not ids:
                 return _err("Под фильтром нет аккаунтов", 404)
         else:
+            if planned_pool:
+                raw_ids = body.get("account_ids")
+                if (not isinstance(raw_ids, list) or not raw_ids or len(raw_ids) > _mass_cap()
+                        or any(type(i) is not int or not 0 < i < 2**63 for i in raw_ids)):
+                    return _err("Выберите корректный список аккаунтов в пределах лимита", 400)
+                plan_ids = sorted(set(raw_ids))
+                return await _accounts_pool_plan(
+                    body, uid, "owner_id=$1 AND id=ANY($2::bigint[])", [uid, plan_ids], len(plan_ids))
             ids_in = [int(x) for x in (body.get("account_ids") or []) if str(x).lstrip("-").isdigit()]
             if not ids_in:
                 return _err("Выберите аккаунты", 400)

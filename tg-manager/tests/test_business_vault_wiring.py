@@ -18,6 +18,7 @@ API = "\n".join(f.read_text(encoding="utf-8")
        for f in sorted((ROOT / "services").glob("mini_app*.py")))
 HANDLER = (ROOT / "bot" / "handlers" / "business_vault.py").read_text(encoding="utf-8")
 HTML = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+VAULT_JS = (Path(__file__).resolve().parents[1] / "mini_app/screens/vault_dialogs.js").read_text(encoding="utf-8")
 
 
 # ── проводка ──────────────────────────────────────────────────────────────────
@@ -67,7 +68,7 @@ def test_recent_and_export_screens():
     assert 'id="s-vaultrecent"' in HTML, "нет экрана ленты удалённых/изменённых"
     assert 'id="mo-vault-settings"' in HTML, "нет модалки настроек уведомлений"
     for fn in ("openVaultRecent", "downloadVaultExport", "setVaultFilter", "saveVaultSettings"):
-        assert re.search(rf"function {fn}\(", HTML), f"нет функции {fn}"
+        assert re.search(rf"function {fn}\(", HTML + VAULT_JS), f"нет функции {fn}"
 
 
 def test_api_owner_scoped():
@@ -86,13 +87,13 @@ def test_miniapp_screens_and_entry():
     assert 'id="s-vault"' in HTML and 'id="s-vaultchat"' in HTML, "нет экранов хранилища"
     assert "onclick=\"openVault()\"" in HTML, "нет плитки входа в Хранилище"
     assert re.search(r"function openVault\(", HTML), "нет функции openVault"
-    assert re.search(r"push\('s-vault'\)", HTML) and re.search(r"push\('s-vaultchat'\)", HTML)
+    assert re.search(r"push\('s-vault'\)", HTML) and re.search(r"push\('s-vaultchat'\)", VAULT_JS)
 
 
 def test_miniapp_reply_and_deeplink():
     # ответ из хранилища идёт на /reply
-    m = re.search(r"function sendVaultReply\(", HTML)
-    assert m and "/reply" in HTML[m.start(): m.start() + 500]
+    m = re.search(r"function sendVaultReply\(", VAULT_JS)
+    assert m and "/reply" in VAULT_JS[m.start(): m.start() + 900]
     # deep-link #vault открывает архив сразу
     assert "openVault" in HTML and "'vault'" in HTML
 

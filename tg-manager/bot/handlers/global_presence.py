@@ -6,6 +6,7 @@ from services.security import safe_csv_writer  # выгрузка без фор�
 import asyncio
 import html
 import hashlib
+import json
 import logging
 import random
 
@@ -23,6 +24,7 @@ from bot.utils.subscription import require_plan, locked_text
 from bot.keyboards import subscription_locked_markup
 from database import db
 from services.geo_data import GEO_PRESETS, parse_custom_geo_list, enrich_geo_list
+from services.geo_existing_channels import EXISTING_ROLE
 from services.presence_planner import (
     render_pattern,
     estimate_duration_minutes,
@@ -51,6 +53,22 @@ _ACC_PAGE_SIZE = 8
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────
+
+
+def _presence_role_label(role, default=""):
+    if role == EXISTING_ROLE:
+        return "Добавленный канал"
+    return infra_generator.ROLE_LIBRARY.get(role, {}).get("label", role or default)
+
+
+def _all_targets_adopted(plan):
+    selection = plan.get("geo_selection")
+    if isinstance(selection, str):
+        try:
+            selection = json.loads(selection)
+        except ValueError:
+            return False
+    return isinstance(selection, dict) and selection.get("channel_source") == "existing"
 
 
 async def _edit(cb: CallbackQuery, text: str, markup=None) -> None:
@@ -1954,7 +1972,7 @@ async def _show_preview(
     sample_lines = []
     for t in targets[:4]:
         uname = f"@{t['planned_username']}" if t["planned_username"] else "(без юзернейма)"
-        role_label = infra_generator.ROLE_LIBRARY.get(t["role"], {}).get("label", t["role"])
+        role_label = _presence_role_label(t["role"])
         sample_lines.append(
             f"  {role_label}\n"
             f"  ├ <b>{html.escape(t['planned_name'])}</b>\n"
@@ -2764,6 +2782,7 @@ async def cb_gp_report(
         await callback.answer("План не найден", show_alert=True)
         return
     await safe_answer(callback)
+    adopted_plan = _all_targets_adopted(plan)
 
     try:
         stats = await db.get_global_presence_stats(
@@ -2798,17 +2817,23 @@ async def cb_gp_report(
         by_role, done_targets, failed_targets = [], [], []
 
     role_lines = []
-    total_avatars = total_unames = 0
+    total_avatars = total_unames = adopted = 0
     for r in by_role:
-        label = infra_generator.ROLE_LIBRARY.get(r["role"], {}).get("label", r["role"])
+        label = _presence_role_label(r["role"])
         kind = {"channel": "канал", "group": "группа", "bot": "бот"}.get(
             r["asset_type"], r["asset_type"]
         )
-        total_avatars += r["with_avatar"] or 0
-        total_unames += r["with_uname"] or 0
+        is_existing = adopted_plan or r["role"] == EXISTING_ROLE
+        if is_existing:
+            label = _presence_role_label(EXISTING_ROLE)
+            adopted += r["done"] or 0
+        else:
+            total_avatars += r["with_avatar"] or 0
+            total_unames += r["with_uname"] or 0
         fail_part = f", ошибок {r['failed']}" if r["failed"] else ""
         role_lines.append(
-            f"  • {html.escape(str(label))} ({kind}): создано {r['done']}{fail_part}"
+            f"  • {html.escape(str(label))} ({kind}): "
+            f"{'добавлено' if is_existing else 'создано'} {r['done']}{fail_part}"
         )
     role_text = "\n".join(role_lines)
 
@@ -2816,7 +2841,8 @@ async def cb_gp_report(
         f"  ✅ {html.escape(t['city'] or '?')}: {html.escape(t['planned_name'] or '?')}"
         # Показываем ФАКТИЧЕСКИЙ username: запланированный мог быть занят.
         + (f" → @{html.escape(t['final_username'])}" if t["final_username"] else " <i>(без юзернейма)</i>")
-        + ("" if t["avatar_applied"] else " ⚠️ без аватара")
+        + (" · добавлен" if adopted_plan or t["role"] == EXISTING_ROLE else
+           "" if t["avatar_applied"] else " ⚠️ без аватара")
         for t in done_targets
     )
     if stats["done"] > len(done_targets):
@@ -2838,23 +2864,26 @@ async def cb_gp_report(
     # Честная сводка оформления: «создано» и «оформлено» — разные числа, и
     # объект без аватара/username хуже ранжируется, поэтому это видно в отчёте.
     dressing = ""
-    if stats["done"]:
+    created = stats["done"] - adopted
+    if created:
         dressing = (
-            f"🖼 С аватаром: {total_avatars} из {stats['done']}\n"
-            f"🔗 С юзернеймом: {total_unames} из {stats['done']}\n"
+            f"🖼 С аватаром: {total_avatars} из {created}\n"
+            f"🔗 С юзернеймом: {total_unames} из {created}\n"
         )
+    adopted_line = f"🔗 Добавлено из своих каналов: {adopted}\n" if adopted else ""
 
     text = (
         f"📊 <b>Отчёт по проекту #{plan_id}</b>\n"
         f"{'─' * 28}\n"
         f"Статус: {_status_ru.get(plan['status'], plan['status'])}\n\n"
         f"📊 Всего объектов: {stats['total']}\n"
-        f"✅ Создано: {stats['done']}\n"
+        f"✅ Создано: {created}\n"
+        f"{adopted_line}"
         f"❌ Ошибок: {stats['failed']}\n"
         f"⏳ Ожидают: {stats['pending']}\n"
         f"{dressing}"
         + (f"\n<b>По тематикам:</b>\n{role_text}\n" if role_text else "")
-        + (f"\n<b>Созданные объекты:</b>\n{done_lines}\n" if done_lines else "")
+        + (f"\n<b>Готовые объекты:</b>\n{done_lines}\n" if done_lines else "")
         + (f"\n<b>Ошибки:</b>\n{fail_lines}" if fail_lines else "")
     )
 
@@ -2900,6 +2929,7 @@ async def cb_gp_export(
         await callback.answer("План не найден", show_alert=True)
         return
     await safe_answer(callback)
+    adopted_plan = _all_targets_adopted(plan)
 
     try:
         rows = await pool.fetch(
@@ -2932,17 +2962,18 @@ async def cb_gp_export(
     )
     for r in rows:
         uname = r["uname"] or ""
+        is_existing = adopted_plan or r["role"] == EXISTING_ROLE
         writer.writerow(
             [
                 r["country"] or "", r["region"] or "", r["city"] or "",
-                infra_generator.ROLE_LIBRARY.get(r["role"], {}).get("label", r["role"] or ""),
+                _presence_role_label(EXISTING_ROLE if is_existing else r["role"]),
                 r["level"] or "", r["asset_type"] or "",
                 r["planned_name"] or "",
                 f"@{uname}" if uname else "",
                 f"https://t.me/{uname}" if uname else "",
                 r["result_asset_id"] or "",
-                "да" if r["avatar_applied"] else "нет",
-                r["status"] or "",
+                "без изменений" if is_existing else "да" if r["avatar_applied"] else "нет",
+                "добавлен" if is_existing else r["status"] or "",
                 r["phone"] or "",
                 (r["error_message"] or "")[:200],
             ]
@@ -3019,6 +3050,7 @@ async def cb_gp_catalog(
         await callback.answer("План не найден", show_alert=True)
         return
     await safe_answer(callback)
+    adopted_plan = _all_targets_adopted(plan)
 
     role, asset, status = _parse_catalog_filter(callback_data.item)
     page = max(0, callback_data.page)
@@ -3062,7 +3094,7 @@ async def cb_gp_catalog(
     has_more = len(rows) > _CAT_PAGE_SIZE
     rows = rows[:_CAT_PAGE_SIZE]
 
-    present_roles = sorted({r["role"] for r in present if r["role"]})
+    present_roles = sorted({r["role"] for r in present if r["role"] and r["role"] != EXISTING_ROLE})
     present_assets = sorted({r["asset_type"] for r in present if r["asset_type"]})
 
     kb = InlineKeyboardBuilder()
@@ -3168,6 +3200,7 @@ async def cb_gp_catalog(
         else:
             link = ""
         avatar_note = (
+            " · добавлен" if adopted_plan or r["role"] == EXISTING_ROLE else
             "" if (r["avatar_applied"] or r["status"] != "done") else " ⚠️ без аватара"
         )
         err = (
@@ -3181,7 +3214,7 @@ async def cb_gp_catalog(
 
     filt_parts = []
     if role != _CAT_ANY:
-        filt_parts.append(str(infra_generator.ROLE_LIBRARY.get(role, {}).get("label", role)))
+        filt_parts.append(str(_presence_role_label(role)))
     if asset != _CAT_ANY:
         filt_parts.append({"channel": "каналы", "group": "группы", "bot": "боты"}[asset])
     if status != _CAT_ANY:
@@ -3217,21 +3250,18 @@ _BULK_LABELS: dict[str, str] = {
 }
 
 
-async def _bulk_counts(pool: asyncpg.Pool, plan_id: int) -> dict:
-    """Сколько объектов под каждое действие. Пустой словарь — при сбое."""
-    try:
-        row = await pool.fetchrow(
-            "SELECT COUNT(*) FILTER (WHERE status='done' AND asset_type<>'bot') AS applicable, "
-            "       COUNT(*) FILTER (WHERE status='done' AND NOT avatar_applied "
-            "                        AND asset_type<>'bot') AS no_avatar, "
-            "       COUNT(*) FILTER (WHERE status='done' AND final_username IS NULL "
-            "                        AND asset_type<>'bot') AS no_username "
-            "  FROM global_presence_targets WHERE plan_id=$1",
-            plan_id,
-        )
-    except Exception:
-        log_exc_swallow(log, "_bulk_counts: подсчёт целей не удался")
-        return {}
+async def _bulk_counts(pool: asyncpg.Pool, plan_id: int, owner_id: int) -> dict:
+    """Count only owner-created targets, never an attached channel."""
+    row = await pool.fetchrow(
+        "SELECT COUNT(*) AS applicable, "
+        "       COUNT(*) FILTER (WHERE NOT t.avatar_applied) AS no_avatar, "
+        "       COUNT(*) FILTER (WHERE t.final_username IS NULL) AS no_username "
+        "FROM global_presence_targets t JOIN global_presence_plans p ON p.id=t.plan_id "
+        "WHERE t.plan_id=$1 AND p.owner_id=$2 AND t.status='done' AND t.asset_type<>'bot' "
+        "  AND t.role IS DISTINCT FROM '__existing_channel' "
+        "  AND (p.geo_selection->>'channel_source') IS DISTINCT FROM 'existing'",
+        plan_id, owner_id,
+    )
     return dict(row) if row else {}
 
 
@@ -3248,7 +3278,12 @@ async def cb_gp_bulk_menu(
         return
     await safe_answer(callback)
 
-    counts = await _bulk_counts(pool, plan_id)
+    try:
+        counts = await _bulk_counts(pool, plan_id, callback.from_user.id)
+    except Exception:
+        log_exc_swallow(log, "cb_gp_bulk_menu: подсчёт целей не удался")
+        await callback.answer("Не удалось посчитать объекты", show_alert=True)
+        return
     applicable = counts.get("applicable") or 0
     no_avatar = counts.get("no_avatar") or 0
     no_username = counts.get("no_username") or 0
@@ -3335,19 +3370,8 @@ async def _submit_bulk(
     пользователя, иначе он будет ждать выполнения, которого не начнётся.
     """
     try:
-        if action == "username":
-            n_targets = await pool.fetchval(
-                "SELECT COUNT(*) FROM global_presence_targets "
-                " WHERE plan_id=$1 AND status='done' AND asset_type<>'bot' "
-                "   AND final_username IS NULL",
-                plan_id,
-            )
-        else:
-            n_targets = await pool.fetchval(
-                "SELECT COUNT(*) FROM global_presence_targets "
-                " WHERE plan_id=$1 AND status='done' AND asset_type<>'bot'",
-                plan_id,
-            )
+        counts = await _bulk_counts(pool, plan_id, owner_id)
+        n_targets = counts.get("no_username" if action == "username" else "applicable")
     except Exception:
         log_exc_swallow(log, "_submit_bulk: подсчёт целей не удался")
         return None, 0, "Не удалось посчитать объекты"
@@ -3479,9 +3503,11 @@ async def msg_gp_bulk_post(
     sample = None
     try:
         sample = await pool.fetchrow(
-            "SELECT * FROM global_presence_targets "
-            " WHERE plan_id=$1 AND status='done' AND asset_type<>'bot' LIMIT 1",
-            plan_id,
+            "SELECT t.* FROM global_presence_targets t JOIN global_presence_plans p ON p.id=t.plan_id "
+            " WHERE t.plan_id=$1 AND p.owner_id=$2 AND t.status='done' AND t.asset_type<>'bot' "
+            " AND t.role IS DISTINCT FROM '__existing_channel' "
+            " AND (p.geo_selection->>'channel_source') IS DISTINCT FROM 'existing' ORDER BY t.id LIMIT 1",
+            plan_id, message.from_user.id,
         )
     except Exception:
         log_exc_swallow(log, "msg_gp_bulk_post: выборка образца не удалась")

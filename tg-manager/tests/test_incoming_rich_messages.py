@@ -10,6 +10,7 @@ from services import workflow_runtime as runtime
 from services.bot_rich_messages import incoming_rich_content
 
 from tests.test_auto_responder_poison_update import _FakePool
+from tests.test_vault_search_completeness import _Pool as _ArchivePool
 
 RICH = {'blocks': [{'type': 'expandable_blockquote', 'blocks': [
     {'type': 'paragraph', 'text': ['Цена ', {'type': 'bold', 'text': '1200'}]},
@@ -36,13 +37,12 @@ def test_rich_body_is_encrypted_under_the_same_owner_and_message(monkeypatch):
     row = {'chat_id': 7001, 'msg_id': 8, 'direction': 'in', 'text_enc': args[8],
         'media_type': None, 'media_name': None, 'peer_name': 'Покупатель',
         'peer_username': None, 'msg_date': None, 'is_deleted': False, 'is_edited': False}
-    pool.fetchval = AsyncMock(return_value=1)
-    pool.fetch = AsyncMock(side_effect=[[row], []])
+    archive = _ArchivePool([row])
     monkeypatch.setattr(vault, 'decrypt_token', lambda text: text.removeprefix('encrypted:'))
-    found = asyncio.run(vault.search_messages(pool, 42, 'доставка'))
+    found = asyncio.run(vault.search_messages(archive, 42, 'доставка'))
     assert found['results'][0]['text'] == EXPECTED
-    assert pool.fetch.await_args_list[0].args[1] == 42
-    assert 'WHERE owner_id=$1' in pool.fetch.await_args_list[0].args[0]
+    sql, owner = archive.cursor_args
+    assert owner == 42 and 'WHERE owner_id=$1' in sql
 
 
 def test_incoming_rich_reply_reaches_workflow_and_contact_signal():

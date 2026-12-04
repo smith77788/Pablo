@@ -63,29 +63,28 @@ async function _flTick() {
 // Первая загрузка — со скелетом; фоновая — на месте, без мигания экрана.
 async function _flLoad(silent) {
   const body = document.getElementById('udBody');
-  if (!body) return;
+  if (!body || _udTabCur !== 'live') return;
+  const current = _udRequest();
+  clearTimeout(_flSchedule.timer);
   if (!silent) body.innerHTML = UI.skeleton(6);
   try {
     const d = await api('/api/miniapp/dashboard/live');
-    if (!_flVisible() && silent) return;
-    const html = _flRender(d, _flPrev);
-    if (typeof _udTabCur !== 'undefined' && _udTabCur !== 'live') return;
-    body.innerHTML = html;
+    if (!current()) return;
+    body.innerHTML = _flRender(d, _flPrev);
     _flPrev = d;
     _flAt = Date.now();
     _flStale = false;
   } catch (e) {
-    if (!silent) {
-      body.innerHTML = UI.empty('⚠️ ' + errRu(e, 'Не удалось загрузить состояние флота')) +
-        '<div class="fl-center">' + UI.button('↺ Повторить', '_flLoad') + '</div>';
-      return;
-    }
-    // Сбой фонового обновления не затирает экран: остаются прежние цифры,
-    // а строка состояния честно говорит, что они не свежие.
-    _flStale = true;
+    if (!current()) return;
+    if (!body.querySelector('#flClock') || [401,403,404].includes(e?.status)) {
+      _flPrev = null;
+      body.innerHTML = errHtml(errRu(e), '_udReload()');
+    } else _flStale = true;
   } finally {
-    _flTickClock();
-    _flSchedule();
+    if (current()) {
+      _flTickClock();
+      _flSchedule();
+    }
   }
 }
 

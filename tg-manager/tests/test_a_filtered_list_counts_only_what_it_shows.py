@@ -164,7 +164,9 @@ def test_the_button_is_hidden_by_that_very_total():
     html = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
     assert re.search(r"CRM_TOTAL\s*=\s*d\.total", html), (
         "шапка контактов больше не берёт число из `total` ответа")
-    assert re.search(r"crm-more'?\)?\.style\.display\s*=\s*CRM_OFFSET\s*<\s*CRM_TOTAL",
+    # Пустая страница тоже скрывает кнопку: канон добавил эту защиту перед
+    # прежним обязательным сравнением с total. Проверяем обе допустимые формы.
+    assert re.search(r"crm-more'?\)?\.style\.display\s*=\s*(?:contacts\.length\s*&&\s*)?CRM_OFFSET\s*<\s*CRM_TOTAL",
                      html), (
         "кнопка «Показать ещё» больше не прячется по CRM_OFFSET < CRM_TOTAL — "
         "проверьте, что она вообще прячется")

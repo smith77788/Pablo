@@ -72,9 +72,47 @@ READY_DB_TIMEOUT_SEC = 2.0
 READY_MAX_LOOP_LAG_SEC = 5.0
 
 
-async def readiness_response(pool) -> web.Response:
-    """Ответ проверки готовности: база + цикл событий. Никогда не бросает."""
-    body = await readiness(pool)
+# Мониторы могут обратиться одновременно. Короткое переиспользование результата
+# не превращает их запросы в конкурирующие за пул подключения. Готовность
+# перепроверяется при первом запросе после истечения этого интервала.
+READY_HTTP_REUSE_SEC = 0.5
+
+
+class ReadinessProbe:
+    """Одна HTTP-проверка за раз на экземпляр приложения."""
+
+    def __init__(self, pool):
+        self._pool = pool
+        self._pending: asyncio.Task | None = None
+        self._last: dict | None = None
+        self._expires = 0.0
+
+    async def _measure(self) -> dict:
+        result = await readiness(self._pool)
+        self._last = result
+        # Отсчёт с момента результата, а не с начала медленного SELECT.
+        self._expires = asyncio.get_running_loop().time() + READY_HTTP_REUSE_SEC
+        return result
+
+    async def get(self) -> dict:
+        loop = asyncio.get_running_loop()
+        if self._last is not None and loop.time() < self._expires:
+            return self._last
+        if self._pending is None or self._pending.done():
+            self._pending = loop.create_task(self._measure())
+        # Таймаут отдельного монитора не отменяет проверку для других клиентов.
+        return await asyncio.shield(self._pending)
+
+    async def close(self, _app) -> None:
+        if self._pending is not None:
+            self._pending.cancel()
+            await asyncio.gather(self._pending, return_exceptions=True)
+            self._pending = None
+
+
+async def readiness_response(pool, *, probe: ReadinessProbe | None = None) -> web.Response:
+    """Ответ проверки готовности: база + цикл событий."""
+    body = await (probe.get() if probe is not None else readiness(pool))
     return web.json_response(body, status=200 if body["ok"] else 503,
                              headers={"Cache-Control": "no-store"})
 
@@ -114,6 +152,8 @@ async def readiness(pool) -> dict:
 
 def make_app(pool: asyncpg.Pool, bot: Bot) -> web.Application:
     app = web.Application()
+    readiness_probe = ReadinessProbe(pool)
+    app.on_cleanup.append(readiness_probe.close)
     # Apply security middleware (rate limiting + security headers)
     from services.security import security_middleware
     app.middlewares.append(security_middleware())
@@ -131,7 +171,7 @@ def make_app(pool: asyncpg.Pool, bot: Bot) -> web.Application:
         сейчас не обслуживает. Подробностей сбоя наружу не отдаём: только
         признаки и задержки.
         """
-        return await readiness_response(pool)
+        return await readiness_response(pool, probe=readiness_probe)
 
 
     async def root_redirect(request: web.Request) -> web.Response:

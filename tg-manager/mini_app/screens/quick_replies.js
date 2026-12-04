@@ -114,16 +114,23 @@ function tplInsertVariants() {
 }
 
 // ── Чат архива: быстрые ответы над полем ответа ─────────────────────────────
-let _vqTpl = null;
+let _vqTpl = null, _vqToken = null, _vqRequest = null;
 
 async function vaultQuickReplies() {
   const box = document.getElementById('vchatQuick');
+  const view = _vaultChatView;
   if (!box) return;
-  if (!VAULT_CAN_REPLY || VAULT_READ_ONLY) { box.style.display = 'none'; return; }
+  box.replaceChildren();
+  if (!vaultDraftKey(view)) { box.style.display = 'none'; return; }
   box.style.display = '';
+  if (_vqToken !== vaultSession()) { _vqTpl = null; _vqToken = vaultSession(); }
   if (!_vqTpl) {
-    try { _vqTpl = (await api('/api/miniapp/templates?limit=100')).templates || []; }
-    catch (_) { _vqTpl = []; }
+    const request = _vqRequest = {};
+    let templates;
+    try { templates = (await api('/api/miniapp/templates?limit=100')).templates || []; }
+    catch (_) { templates = []; }
+    if (!vaultDraftKey(view) || request !== _vqRequest) return;
+    _vqTpl = templates;
   }
   const all = _vqTpl = tplByUse(_vqTpl);
   const head = all.slice(0, 6);
@@ -137,39 +144,43 @@ async function vaultQuickReplies() {
 
 // Кто собеседник открытого чата: имя есть в списке диалогов, ник — только в
 // карточке диалога (/info). Карточку тянем, лишь когда шаблону нужен ник.
-async function _vaultPerson(needUsername) {
-  const c = (typeof _vaultChatById === 'function' && _vaultChatById(VAULT_CHAT)) || {};
-  let info = (VAULT_INFO && VAULT_INFO.chat_id === VAULT_CHAT) ? VAULT_INFO : null;
+async function _vaultPerson(cid, needUsername) {
+  const c = (typeof _vaultChatById === 'function' && _vaultChatById(cid)) || {};
+  let info = (VAULT_INFO && String(VAULT_INFO.chat_id) === cid) ? VAULT_INFO : null;
   if (needUsername && !info) {
-    try { info = await api(vaultPath('/api/miniapp/vault/chat/' + VAULT_CHAT + '/info')); }
+    try { info = await api(vaultPath('/api/miniapp/vault/chat/' + cid + '/info')); }
     catch (_) { info = null; }
   }
   return {
-    name: (info && info.peer_name) || c.peer_name || VAULT_NAMES[VAULT_CHAT] || '',
+    name: (info && info.peer_name) || c.peer_name || VAULT_NAMES[cid] || '',
     username: (info && info.peer_username) || '',
   };
 }
 
 async function vaultUseTpl(k) {
-  const t = _vqTpl && _vqTpl[k];
-  const inp = document.getElementById('vchatInput');
-  if (!t || !inp) return;
+  const view = _vaultChatView;
+  const t = _vqTpl?.[k], inp = document.getElementById('vchatInput');
+  if (!t || !inp || inp.disabled || !vaultDraftKey(view)) return;
   const raw = (t.template && t.template.text) || '';
-  const text = tplFill(raw, await _vaultPerson(/\{username\}/.test(raw)));
-  // Пустое поле — шаблон и есть ответ; начатый ответ не стираем, а дописываем
-  // туда, где курсор.
-  if ((inp.value || '').trim()) tplInsertAtCursor(inp, text);
-  else inp.value = text;
-  autoGrowInput(inp);
-  inp.focus();
+  const value = inp.value;
+  const text = tplFill(raw, await _vaultPerson(view.chat, /\{username\}/.test(raw)));
+  if (!vaultDraftKey(view) || inp.disabled) return;
+  if (inp.value !== value) { toast('Черновик изменился. Нажмите на шаблон ещё раз.'); return; }
+  tplInsertAtCursor(inp, text);
   tplNoteUse(t.id);
 }
 async function vaultPickTpl() {
-  const k = await tplPickFrom(_vqTpl);
-  if (k >= 0) vaultUseTpl(k);
+  const view = _vaultChatView, list = _vqTpl;
+  const k = await tplPickFrom(list);
+  if (k >= 0 && _vqTpl === list && vaultDraftKey(view)) vaultUseTpl(k);
 }
 async function vaultSaveTpl() {
-  if (await tplSaveFrom(document.getElementById('vchatInput'))) { _vqTpl = null; vaultQuickReplies(); }
+  const view = _vaultChatView;
+  if (!vaultDraftKey(view)) return;
+  if (await tplSaveFrom(document.getElementById('vchatInput'), () => vaultDraftKey(view))) {
+    tplCachesReset();
+    if (vaultViewCurrent(view)) vaultQuickReplies();
+  }
 }
 
 // Общие для «Входящих» и чата архива: выбрать шаблон из всего списка (индекс
@@ -180,11 +191,11 @@ async function tplPickFrom(list) {
   }));
   return (list || []).findIndex(function (t) { return t.id === id; });
 }
-async function tplSaveFrom(el) {
+async function tplSaveFrom(el, current) {
   const text = (el && el.value || '').trim();
   if (!text) { toast('Сначала напишите ответ'); return false; }
   const name = ((await askPrompt('Название быстрого ответа', {value: text.slice(0, 40)})) || '').trim();
-  if (!name) return false;
+  if (!name || (current && !current())) return false;
   try {
     await api('/api/miniapp/template', {method: 'POST', body: JSON.stringify({name: name, text: text})});
     toast('💾 Сохранено в шаблоны');
@@ -193,4 +204,4 @@ async function tplSaveFrom(el) {
 }
 
 // Шаблоны поменяли на экране «Шаблоны» — чипы в чате перечитают их сами.
-function tplCachesReset() { _vqTpl = null; if (typeof _ibTpl !== 'undefined') _ibTpl = null; }
+function tplCachesReset() { _vqTpl = _vqRequest = null; if (typeof _ibTpl !== 'undefined') _ibTpl = null; }

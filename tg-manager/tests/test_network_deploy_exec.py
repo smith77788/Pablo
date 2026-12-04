@@ -88,4 +88,6 @@ def test_frontend_deploy_button():
     html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
     assert "function deployNet" in html
     assert "/deploy'" in html or '/deploy"' in html
-    assert "onclick=\"deployNet()\"" in html
+    assert "import('/miniapp/network_deploy_plan.js')" in html
+    module = open(os.path.join(ROOT, "mini_app", "network_deploy_plan.js"), encoding="utf-8").read()
+    assert 'data-net-act="deploy"' in module and "deploy: () => deployNet()" in html

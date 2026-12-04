@@ -28,7 +28,7 @@ class _Conn:
     def __init__(self, log, invite):
         self._log, self._invite = log, invite
 
-    def transaction(self):
+    def transaction(self, **kwargs):
         return self
 
     async def __aenter__(self):
@@ -39,6 +39,8 @@ class _Conn:
 
     async def fetchrow(self, sql, *a):
         self._log.append(sql)
+        if "FOR UPDATE OF w" in sql and "FROM workspaces" in sql:
+            return {"id": 5, "owner_id": 777}
         return self._invite
 
     async def fetchval(self, sql, *a):
@@ -114,7 +116,7 @@ def test_join_filters_out_expired_codes():
     pool = _Pool(invite=None)
     assert _run(db.use_workspace_invite(pool, "код", 777)) is None
 
-    selects = [q for q in pool.log if "workspace_invites" in q and "SELECT" in q]
+    selects = [q for q in pool.log if "FROM workspace_invites wi" in q and "SELECT" in q]
     assert selects, "запрос приглашения не найден"
     sql = selects[0]
     assert "expires_at" in sql, "вход по коду не смотрит на срок — код вечен"
@@ -132,3 +134,25 @@ def test_expired_code_lets_nobody_in():
     assert not [q for q in pool.log if "INSERT INTO workspace_members" in q], (
         "по просроченному коду добавили участника"
     )
+
+
+def test_bot_keeps_join_form_open_when_confirmation_fails(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot.handlers.workspaces import msg_ws_invite_code
+
+    use = AsyncMock(side_effect=[TimeoutError(), 5])
+    monkeypatch.setattr(db, "use_workspace_invite", use)
+    message = SimpleNamespace(text="my-test-code", from_user=SimpleNamespace(id=777),
+                              answer=AsyncMock())
+    state = SimpleNamespace(clear=AsyncMock())
+    pool = _Pool()
+    _run(msg_ws_invite_code(message, state, pool))
+    state.clear.assert_not_awaited()
+    assert "ещё раз" in message.answer.await_args.args[0]
+    buttons = message.answer.await_args.kwargs["reply_markup"].inline_keyboard
+    assert buttons[0][0].text == "❌ Отмена"
+    _run(msg_ws_invite_code(message, state, pool))
+    state.clear.assert_awaited_once()
+    assert message.answer.await_count == 2

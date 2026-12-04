@@ -1,7 +1,18 @@
 // Поле меняется только после действия владельца: неизвестное не значит «выкл».
-const BOT_SETTINGS = {id:0, sequence:0, fields:[], changed:{}, invite:''};
+const BOT_SETTINGS = {id:0, sequence:0, fields:[], changed:{}, invite:'', saving:new Set()};
 async function openBotSettings(id, applied=false) {
-  const state=BOT_SETTINGS, sequence=++state.sequence;
+  id=String(id);
+  const state=BOT_SETTINGS;
+  if (!applied && state.saving.has(id)) return;
+  if (!applied && state.id===id && Object.keys(state.changed).length &&
+      document.getElementById('mo-bot-settings').classList.contains('show')) {
+    const rev=state.sequence;
+    state.saving.add(id);
+    try {
+      if (!await askConfirm('Обновить настройки и сбросить несохранённые изменения?') || rev!==state.sequence) return;
+    } finally { state.saving.delete(id); }
+  }
+  const sequence=++state.sequence;
   state.id=id; state.fields=[]; state.changed={}; state.invite='';
   document.getElementById('botSettingsSave').disabled=true;
   document.getElementById('botSettingsStatus').textContent='';
@@ -18,8 +29,8 @@ async function openBotSettings(id, applied=false) {
       state.invite=data.invite_link;
       const link=document.getElementById('botSettingsInvite'); link.href=state.invite; document.getElementById('botSettingsInviteBlock').style.display='block';
     }
-    document.getElementById('botSettingsFields').innerHTML=state.fields.map((field,index)=>botSettingsField(field,index,(data.settings||{})[field.key])).join('');
-    document.getElementById('botSettingsSave').disabled=false;
+    document.getElementById('botSettingsFields').innerHTML='<fieldset id="botSettingsEditor" style="border:0;padding:0;margin:0;min-width:0">'+
+      state.fields.map((field,index)=>botSettingsField(field,index,(data.settings||{})[field.key])).join('')+'</fieldset>';
   } catch(error) {
     if(sequence!==state.sequence) return;
     document.getElementById('botSettingsFields').textContent='';
@@ -49,27 +60,47 @@ function botSettingsValue(field,value) {
   return String(value)||'по умолчанию';
 }
 function botSettingsChange(index,value) {
-  const field=BOT_SETTINGS.fields[index]; if(!field) return;
+  const field=BOT_SETTINGS.fields[index];
+  if (!field || BOT_SETTINGS.saving.has(BOT_SETTINGS.id)) return;
   if(value===''&&(field.type==='boolean'||field.type==='bool'||Array.isArray(field.choices))) delete BOT_SETTINGS.changed[field.key];
   else BOT_SETTINGS.changed[field.key]=(field.type==='boolean'||field.type==='bool')?value==='true':(field.type==='integer'||field.type==='int')?Number(value):value;
-  document.getElementById('botSettingsStatus').textContent='Изменено полей: '+Object.keys(BOT_SETTINGS.changed).length;
+  const count=Object.keys(BOT_SETTINGS.changed).length;
+  document.getElementById('botSettingsSave').disabled=!count;
+  document.getElementById('botSettingsStatus').textContent=count ? 'Изменено полей: '+count : '';
 }
 async function saveBotSettings() {
   const state=BOT_SETTINGS, id=state.id, sequence=state.sequence, patch={...state.changed};
-  if(!Object.keys(patch).length) { toast('Выберите настройки для изменения'); return; }
-  const lines=state.fields.filter(x=>Object.hasOwn(patch,x.key)).map(x=>(x.label||x.key)+': '+botSettingsValue(x,patch[x.key]));
-  if(!await askConfirm('Изменить настройки бота?\n\n'+lines.join('\n'))) return;
-  if(sequence!==state.sequence) return;
-  document.getElementById('botSettingsSave').disabled=true;
+  if (state.saving.has(id) || !Object.keys(patch).length) return;
+  const modal=document.getElementById('mo-bot-settings');
+  const button=document.getElementById('botSettingsSave');
+  const editor=document.getElementById('botSettingsEditor');
+  const status=document.getElementById('botSettingsStatus');
+  const current=()=>sequence===state.sequence && modal.classList.contains('show');
+  state.saving.add(id);
+  button.disabled=true;
+  editor.disabled=true;
+  let saved=false;
   try {
+    const lines=state.fields.filter(x=>Object.hasOwn(patch,x.key)).map(x=>(x.label||x.key)+': '+botSettingsValue(x,patch[x.key]));
+    // Telegram нативно принимает не больше 256 символов в подтверждении.
+    const question='Изменить настройки бота?\n\n'+lines.join('\n');
+    if (!await askConfirm(question.length>256 ? question.slice(0,253)+'…' : question) || !current()) return;
+    status.textContent='Сохраняем настройки…';
     await api('/api/miniapp/bot/'+encodeURIComponent(id)+'/settings',{method:'POST',body:JSON.stringify({settings:patch})});
-    if(sequence!==state.sequence) return;
-    toast('Настройки применены');
-    await openBotSettings(id,true);
+    saved=true;
+    if (current()) {
+      toast('Настройки применены');
+      await openBotSettings(id,true);
+    }
   } catch(error) {
-    if(sequence!==state.sequence) return;
-    document.getElementById('botSettingsStatus').textContent=errRu(error,'Не удалось изменить настройки');
-    document.getElementById('botSettingsSave').disabled=false;
+    if (current()) status.textContent=errRu(error,'Не удалось подтвердить сохранение');
+  } finally {
+    state.saving.delete(id);
+    if (!saved && current()) {
+      editor.disabled=false;
+      button.disabled=false;
+      button.focus();
+    }
   }
 }
 function copyBotInvite() { if(BOT_SETTINGS.invite) copyText(BOT_SETTINGS.invite); }

@@ -63,24 +63,39 @@ async function loadHomeProjects() {
   const section = document.getElementById('homeProjects');
   if (!section) return;
   const request = ++homeProjectsRequest;
+  const session = TK;
+  const cached = loadHomeProjects.session === session;
   const status = document.createElement('p');
   status.className = 'hint';
+  status.style.cssText = 'margin:0 16px;color:var(--text)';
   status.setAttribute('role', 'status');
   status.textContent = 'Загружаем проекты…';
-  section.replaceChildren(status);
+  if (!cached) {
+    section.hidden = true;
+    section.replaceChildren();
+  }
+  section.querySelector('[role=status]')?.remove();
+  section.prepend(status);
   try {
     const data = await api('/api/miniapp/networks/project_overview');
     if (request !== homeProjectsRequest) return;
+    if (session !== TK) throw new Error();
     if (data.enabled) {
       section.hidden = false;
       renderHomeProjects(section, data);
+      loadHomeProjects.session = session;
     } else {
       section.hidden = true;
       section.replaceChildren();
     }
-  } catch (_) {
+  } catch (e) {
     if (request !== homeProjectsRequest) return;
-    status.textContent = 'Не удалось загрузить проекты';
-    section.append(projectOverviewButton('Повторить', loadHomeProjects));
+    if (session !== TK || [401, 403, 404].includes(e?.status)) {
+      section.hidden = true;
+      section.replaceChildren();
+      return;
+    }
+    status.textContent = status.nextSibling ? 'Проекты не обновились.' : 'Не удалось загрузить проекты.';
+    status.append(' ', projectOverviewButton('Повторить', loadHomeProjects));
   }
 }

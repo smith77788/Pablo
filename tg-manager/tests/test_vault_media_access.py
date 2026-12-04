@@ -17,6 +17,7 @@ _ROOT = pathlib.Path(__file__).resolve().parent.parent
 # Обработчики «Хранилища» вынесены в свой модуль (2026-10-02).
 _API = (_ROOT / "services" / "mini_app_vault.py").read_text(encoding="utf-8")
 _UI = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+_CHAT_UI = (pathlib.Path(__file__).resolve().parents[1] / "mini_app/screens/vault_dialogs.js").read_text(encoding="utf-8")
 
 
 class _Row(dict):
@@ -160,13 +161,13 @@ def test_bot_session_is_closed():
 
 def test_ui_opens_media_with_auth_not_a_plain_link():
     """Эндпоинт требует Bearer — простой ссылкой его не открыть."""
-    assert "function openVaultMedia" in _UI
-    assert "'Authorization': 'Bearer ' + TK" in _UI
+    assert "function openVaultMedia" in _CHAT_UI
+    assert "'Authorization': 'Bearer ' + TK" in _CHAT_UI
 
 
 def test_ui_frees_the_blob():
     """Иначе каждый просмотр держит файл в памяти вкладки."""
-    assert "revokeObjectURL" in _UI
+    assert "revokeObjectURL" in _CHAT_UI
 
 
 def test_ui_shows_media_only_when_downloadable():

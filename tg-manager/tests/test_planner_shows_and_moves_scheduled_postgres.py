@@ -292,9 +292,28 @@ def test_screen_is_reachable_and_wired_to_the_routes():
     js = (ROOT / "mini_app" / "screens" / "planner.js").read_text(encoding="utf-8")
     assert '<script src="screens/planner.js"></script>' in html
     assert 'onclick="openPlanner()"' in html and ">Запланировано<" in html
-    for url in ("/api/miniapp/planner'", "/api/miniapp/planner/broadcast/",
+    for url in ("/api/miniapp/planner?limit=", "/api/miniapp/planner/broadcast/",
                 "/api/miniapp/planner/operation/", "/stop_repeat", "/schedule'",
                 "/api/miniapp/planner/candidates"):
         assert url in js, f"экран не зовёт {url}"
     from services.task_sections import section_of_tile
     assert section_of_tile("Запланировано").key == "messages"
+
+
+def test_calendar_labels_a_truncated_upcoming_list():
+    import subprocess
+
+    script = """
+const fs=require('node:fs'), vm=require('node:vm'), assert=require('node:assert/strict');
+const ctx={UI:{stats:()=>''}, num:String, esc:String};
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'),ctx);
+vm.runInContext("_plRow=()=>''",ctx);
+const output=vm.runInContext(`_plRender({upcoming:[{status:'pending'}],counts:{upcoming:2}})`,ctx);
+assert.match(output,/Ближайшие: 1 из 2/);
+const full=vm.runInContext(`_plRender({upcoming:[{status:'pending'}],counts:{upcoming:1}})`,ctx);
+assert.doesNotMatch(full,/Ближайшие:/);
+"""
+    result = subprocess.run(["node", "-e", script, str(ROOT / "mini_app/screens/planner.js")],
+                            capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
