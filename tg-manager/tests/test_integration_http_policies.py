@@ -5,7 +5,6 @@ import config
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-
 from services import mini_app_ton_wallet as wallet
 from services.security import security_middleware
 
