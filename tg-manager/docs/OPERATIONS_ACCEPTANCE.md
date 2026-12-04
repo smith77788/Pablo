@@ -663,3 +663,28 @@ Copy the script to the parent checkout with `--baseline` to reproduce.
   [Zendesk first reply time](https://support.zendesk.com/hc/en-us/articles/4408821871642-Understanding-ticket-reply-time)
   is a reference, not a comparative result (ticket vs. dialogue). Next:
   sustained concurrent reporting and DB CPU/IO, under the same dataset and SLO.
+
+### 2026-12-04: Evidence for owned channel search positions
+- The channel ranking reader returns stable pages (default and maximum 500)
+  with exact totals, including an empty page past the end. Owners only see
+  tracked keys whose channel is still in their own registry. Counts and
+  current/previous observations are read from one PostgreSQL snapshot.
+- Timestamp and position now travel together, with deterministic ID tie
+  breaking. Reject future-dated, invalid and wrong-resource observations
+  on read. The API distinguishes `never_measured`, `unpositioned` (stored
+  row with no position), and `position_recorded`. Legacy empty results can
+  also represent a transport failure; `unpositioned` is not proof the
+  channel was absent from Telegram. A storage error returns 503, not 200
+  with no keywords. Success is private/no-store.
+- Disposable PG16: 720 of 720 accessible via API pages instead of 500 of
+  720; future outlier #1 ignored, equal-time samples #3/#5 stay ordered;
+  sixteen signed two-owner reads with overlapping IDs, only own keys.
+  15 requests after three warmups, first 500 rows: p50 6.52 → 7.80 ms.
+  This is a correctness and coverage gain, not a speed claim.
+- Reproduce `PYTHONPATH=. python deploy/scripts/check_channel_rank_evidence.py --pg-bin <pg-bin>`;
+  copy to parent with `--baseline` for comparison. No Telegram search executed,
+  no changes to check scheduling or ranking tactics.
+- Next UI: connect page navigation and put the evidence label and timestamp
+  on each row; existing Mini App still reads the first page. For a comparison,
+  [Search Console's performance reporting](https://support.google.com/webmasters/answer/17010961)
+  is an evidence-interpretation reference, not a Telegram ranking benchmark.
