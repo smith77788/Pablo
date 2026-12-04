@@ -16,6 +16,7 @@ const contact = { id: clientId, first_name: 'Проверочный клиент
   username: 'crm_fixture', phones: ['+380001234567'], tags: ['первичный'], notes: 'Черновик' };
 const writes = [];
 let failSave = true, cardView = null;
+const listRequests = [];
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://local');
   if (url.pathname.startsWith('/api/')) {
@@ -23,12 +24,15 @@ const server = http.createServer(async (req, res) => {
     let status = 200;
     if (url.pathname === '/api/miniapp/crm/contacts') {
       const q = url.searchParams.get('q');
+      const facets = url.searchParams.get('facets');
+      listRequests.push({q, facets});
       if (q === 'старый') {
         await new Promise(resolve => setTimeout(resolve, 900));
         body = { contacts: [{ ...contact, first_name: 'Старый ответ' }], total: 1, all_tags: [] };
       } else {
         body = { contacts: [{ ...contact, phone: contact.phones[0] }], total: 1, all_tags: contact.tags };
       }
+      if (facets === '0') delete body.all_tags;
     } else if (url.pathname === crmPath && req.method === 'GET') {
       cardView = url.searchParams.get('view');
       body = { contact };
@@ -131,6 +135,8 @@ try {
   await late;
   await list.getByRole('button', {name:/Обновлённый клиент/}).waitFor({state:'visible'});
   assert.equal(await list.getByText('Старый ответ').count(), 0);
+  assert.deepEqual(listRequests.filter(r => r.q), [{q:'старый',facets:'0'}, {q:'новый',facets:'0'}]);
+  await page.locator('#crmTagsBar').getByRole('button', {name:'#первичный'}).waitFor({state:'visible'});
   assert.deepEqual(errors, []);
   console.log('OK: CRM list → card → edit (failed save and retry) → deal → back; stale search ignored');
 

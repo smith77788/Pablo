@@ -557,12 +557,15 @@ def setup_routes(app: web.Application, pool) -> None:
                            and (cf.get("legacy_crm_id") or cf.get("crm_client")) else None),
                 "created_at": c.get("discovered_at") or c.get("created_at"),
             })
-        tags_row = await _safe_fetch(pool,
-            "SELECT DISTINCT unnest(tags) AS tag FROM unified_contacts "
-            "WHERE owner_id=$1 ORDER BY tag", uid)
-        all_tags = [r["tag"] for r in tags_row]
-        return _json_resp({"contacts": rows, "total": page["total"], "offset": offset,
-                           "all_tags": all_tags})
+        result = {"contacts": rows, "total": page["total"], "offset": offset}
+        # The tag catalogue is owner-wide, not a facet of the result page.
+        # New clients can reuse it; legacy requests still get all_tags.
+        if request.query.get("facets") != "0":
+            tags_row = await _safe_fetch(pool,
+                "SELECT DISTINCT unnest(tags) AS tag FROM unified_contacts "
+                "WHERE owner_id=$1 ORDER BY tag", uid)
+            result["all_tags"] = [r["tag"] for r in tags_row]
+        return _json_resp(result)
 
     async def crm_contact_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)

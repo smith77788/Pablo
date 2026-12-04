@@ -139,6 +139,13 @@ async def run(dsn):
                 result = await response.json()
                 assert response.status == 200 and result["total"] == ROWS
                 assert len(result["contacts"]) == 50
+            for query in ("offset=50", "q=Имя", "tag=demo"):
+                async with client.get(LIST+"?"+query, headers=owner) as a, \
+                           client.get(LIST+"?"+query+"&facets=0", headers=owner) as b:
+                    assert a.status == b.status == 200
+                    full_list, lean_list = await a.json(), await b.json()
+                    assert full_list.pop("all_tags")
+                    assert full_list == lean_list
             async with client.get(detail, headers=owner) as a, client.get(detail+"?view=crm-card", headers=owner) as b:
                 assert a.status == b.status == 200
                 full, thin = await a.json(), await b.json()
@@ -155,7 +162,8 @@ async def run(dsn):
                     assert res.status == status, (path, status, res.status, await res.text())
             paths = [f"{LIST}?offset={i}" for i in (0,50,100,150)]
             modes = [
-                ("list", client, paths),
+                ("list_before", client, paths),
+                ("list_after", client, [p+"&facets=0" for p in paths]),
                 ("card_before", client, [CARD+cid for cid in ids]),
                 ("card_after", client, [CARD+cid+"?view=crm-card" for cid in ids]),
             ]
@@ -167,6 +175,8 @@ async def run(dsn):
                     results[name].append(await measure(client, sample, owner, counted))
             for name, runs in results.items():
                 print(name, json.dumps({k: statistics.median(r[k] for r in runs) for k in runs[0]}))
+            assert all(run["sql_per_request"] == 3 for run in results["list_before"])
+            assert all(run["sql_per_request"] == 2 for run in results["list_after"])
             assert all(run["sql_per_request"] == 1 for run in results["card_after"])
             assert all(run["sql_per_request"] == 4 for run in results["card_before"])
     finally:

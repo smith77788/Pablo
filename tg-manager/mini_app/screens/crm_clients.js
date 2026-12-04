@@ -113,7 +113,7 @@ async function saveCrmClient(event) {
         document.getElementById('crmClientStatus').textContent = 'Изменения сохранены';
       }
     }
-    loadCRM(false);
+    loadCRM(false, true);
   } catch (e) {
     if (state === crmClient && crmClientIsVisible()) status.textContent = errRu(e);
   } finally {
@@ -132,7 +132,7 @@ async function deleteCrmClient(button) {
     await api('/api/miniapp/crm/contact/'+state.id, {method:'DELETE'});
     if (state === crmClient && crmClientIsVisible()) back();
     toast('Клиент удалён');
-    loadCRM(false);
+    loadCRM(false, true);
   } catch (e) {
     if (state === crmClient && crmClientIsVisible()) {
       document.getElementById('crmClientStatus').textContent = errRu(e);

@@ -18238,20 +18238,21 @@ async function sendNetBc() {
 
 // ── CRM ────────────────────────────────────────────────
 let CRM_OFFSET = 0, CRM_TOTAL = 0, CRM_QUERY = '', CRM_TAG = '';
-let CRM_LIST_SEQ = 0, CRM_LIST_BUSY = false, _crmTimer;
+let CRM_LIST_SEQ = 0, CRM_LIST_BUSY = false, CRM_TAGS = null, _crmTimer;
 
 function openCRM() {
   clearTimeout(_crmTimer);
-  CRM_QUERY=''; CRM_TAG='';
+  CRM_QUERY=''; CRM_TAG=''; CRM_TAGS=null;
   push('s-crm');
   document.getElementById('crmSearch').value='';
   txt('crmTagsBar','');
   loadCRM(false);
 }
 
-async function loadCRM(append = false) {
+async function loadCRM(append = false, refreshTags = false) {
   if (append && (CRM_LIST_BUSY || CRM_OFFSET >= CRM_TOTAL)) return;
   if (!append) {
+    if (refreshTags) CRM_TAGS = null;
     clearTimeout(_crmTimer);
     CRM_OFFSET = 0;
     CRM_TOTAL = 0;
@@ -18267,13 +18268,15 @@ async function loadCRM(append = false) {
     const query = new URLSearchParams({offset:String(offset)});
     if (CRM_QUERY) query.set('q', CRM_QUERY);
     if (CRM_TAG) query.set('tag', CRM_TAG);
+    if (CRM_TAGS !== null && (append || CRM_QUERY || CRM_TAG)) query.set('facets', '0');
     const d = await api('/api/miniapp/crm/contacts?'+query);
     if (seq !== CRM_LIST_SEQ) return;
     CRM_TOTAL = d.total||0;
     txt('crm-cnt', CRM_TOTAL+' контактов');
     txt('m-crm-cnt', CRM_TOTAL+' контактов');
+    if (Array.isArray(d.all_tags)) CRM_TAGS = d.all_tags;
     if (!append) {
-      const tags = d.all_tags||[];
+      const tags = CRM_TAGS||[];
       document.getElementById('crmTagsBar').innerHTML = tags.length ? [
         ['', 'Все'], ...tags.map(t=>[t,'#'+t]),
       ].map(([key,label])=>`<button type="button" class="btn btn-s" style="white-space:nowrap"
@@ -36718,7 +36721,7 @@ async function submitCrmContactCreate() {
     await api('/api/miniapp/crm/contact', {method:'POST', body:JSON.stringify(body)});
     toast('✅ Контакт добавлен');
     closeModal('mo-crm-contact');
-    loadCRM(false);
+    loadCRM(false, true);
   } catch(e) { errEl.textContent = errRu(e); }
   finally { btn.disabled = false; btn.textContent = '➕ Добавить контакт'; }
 }
