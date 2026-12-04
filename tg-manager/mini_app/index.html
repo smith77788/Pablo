@@ -3668,6 +3668,8 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <details style="margin-top:8px"><summary>Выбранные города: <span id="gpCitiesCount">0</span></summary><div id="gpGeoSelected" style="max-height:180px;overflow:auto;overflow-wrap:anywhere"></div></details>
       </div>
       
+      <button type="button" class="btn-sm" onclick="openGpExistingChannels()">Использовать свои каналы</button>
+      <div id="gpExistingPicker"></div>
       <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Аккаунты (выберите для создания)</label>
       <div id="gpAccountsList" style="max-height:120px;overflow-y:auto;border:1px solid var(--border-input);border-radius:10px;padding:8px"></div>
       
@@ -34129,26 +34131,22 @@ async function openGlobalPresence(more = false) {
 
 // Отметка «выбрать все» в этом списке накрывает ровно то, что в нём показано,
 // поэтому список обязан сказать, если показано не всё.
-async function _gpLoadAccs(q) {
-  const list = document.getElementById('gpAccountsList');
-  if (!list) return;
-  list.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+let _gpAccounts;
+async function _gpLoadAccs(q, reset = false) {
+  const box = document.getElementById('gpAccountsList');
+  const query = document.getElementById('gpAccountsList__q');
+  if (reset && query) query.value = '';
   try {
-    const r = await accPickerLoad('', q);
-    list.innerHTML = r.accs.map(a=>
-      `<label class="chk-row" style="display:flex;align-items:center;gap:8px;padding:6px 0;cursor:pointer;font-size:13px;color:var(--text)">
-        <input type="checkbox" class="gp-acc-cb" value="${a.id}" style="width:18px;height:18px">
-        <span>${esc(a.phone||a.first_name||'#'+a.id)}</span>
-        <span style="color:${a.is_active?'var(--green)':'var(--red)'};font-size:11px">${a.is_active?'🟢':'🔴'}</span>
-      </label>`
-    ).join('') || `<div style="color:var(--hint);font-size:13px">${q ? 'По запросу ничего не найдено' : 'Нет аккаунтов'}</div>`;
-    accPickerSetNote('gpAccountsList', accPickerNote(r));
-  } catch(e) {
-    // «Нет аккаунтов» и «не смогли спросить» — разные вещи. Раньше сбой рисовал
-    // пустоту, и владелец видел ровно то же, что при пустом парке.
-    list.innerHTML = errHtml(errRu(e), '_gpLoadAccs()');
-    accPickerSetNote('gpAccountsList', '');
-  }
+    const {createGeoAccountPicker} = await import('/miniapp/geo_account_picker.js');
+    _gpAccounts ||= createGeoAccountPicker({
+      list: box, load: term => accPickerLoad('', term), currentQuery: () => query?.value.trim() || '',
+      statusNote: (data, excluded) => accPickerSetNote('gpAccountsList',
+        [accPickerNote(data), excluded ? 'Недоступные аккаунты сняты: ' + excluded : ''].filter(Boolean).join(' ')),
+      showError: err => { box.innerHTML = errHtml(errRu(err), '_gpLoadAccs()'); }
+    });
+    if (reset) _gpAccounts.reset();
+    _gpAccounts.search(q ?? query?.value.trim() ?? '');
+  } catch (err) { box.innerHTML = errHtml(errRu(err), '_gpLoadAccs()'); }
 }
 
 
@@ -34170,7 +34168,8 @@ async function openGpCreateModal(presetAssetType) {
   { const _g=document.getElementById('gpGeoPreset'); if(_g) _g.value=''; gpGeoToggle(); }
   loadGpGeoPresets();
   accPickerSearchBox('gpAccountsList', _gpLoadAccs);
-  _gpLoadAccs('');
+  _gpAccounts?.reset();
+  _gpLoadAccs('', true);
   // Тот же случай, что в фабрике ботов: до ответа сервера в выпадашке лежал
   // список с прошлого открытия экрана.
   { const _gpE = document.getElementById('gpEcosystem');
@@ -34221,6 +34220,18 @@ async function loadGpGeoPresets() {
       + '<option value="__custom">✍️ Свой список городов</option>';
   }
 }
+async function openGpExistingChannels() {
+  const host = document.getElementById('gpExistingPicker');
+  try {
+    const {geoExistingScope, mountGeoExistingPicker} = await import('/miniapp/geo_existing_picker.js');
+    const readScope = () => geoExistingScope(document.getElementById('gpGeoPreset').value,
+      document.getElementById('gpCustomCities').value, GP_GEO_PICKER.selected);
+    const scope = readScope();
+    if (!scope?.cities.length) { host.textContent = 'Сначала выберите города или проверьте свой список.'; return; }
+    mountGeoExistingPicker(host, {scope, readScope, api, confirm: askConfirm, showError: errRu,
+      onSaved: (id, name) => { host.replaceChildren(); closeModal('mo-gp-create'); return openGpDetail(id,name); }});
+  } catch (e) { host.textContent = errRu(e,'Не удалось открыть подбор каналов'); }
+}
 async function submitGpCreate() {
   const assetType = document.getElementById('gpAssetType').value;
   const namePattern = document.getElementById('gpNamePattern').value.trim();
@@ -34229,7 +34240,7 @@ async function submitGpCreate() {
   const shortDesc = document.getElementById('gpShortDesc').value.trim();
   const geoPreset = document.getElementById('gpGeoPreset').value;
   const customCities = document.getElementById('gpCustomCities').value.trim();
-  const accountIds = [...document.querySelectorAll('.gp-acc-cb:checked')].map(cb=>+cb.value);
+  const accountIds = _gpAccounts?.ids() || [];
   const ecosystemId = document.getElementById('gpEcosystem').value;
   const vaEnabled = document.getElementById('gpVaEnabled').checked;
   const vaTopic = document.getElementById('gpVaTopic').value.trim();
@@ -34305,13 +34316,15 @@ async function submitGpCreate() {
   } catch(e) { errEl.textContent = errRu(e,'Ошибка'); }
 }
 let _GPD_ARGS = null, GPD_ROWS = [], GPD_OFFSET = 0;
+const _GP_LAUNCHING = new Set();
+function _gpOperationId(value) { return /^[1-9][0-9]{0,18}$/.test(value ?? '') ? String(value) : ''; }
 async function openGpDetailMore() {
   if (!_GPD_ARGS) return;
   GPD_OFFSET = GPD_ROWS.length;
   await openGpDetail(_GPD_ARGS[0], _GPD_ARGS[1], true);
 }
 async function openGpDetail(planId, planName, more = false) {
-  _GPD_ARGS = [planId, planName];
+  const request = _GPD_ARGS = [planId, planName];
   if (!more) {
     GPD_ROWS = []; GPD_OFFSET = 0;
     push('s-gpdetail');
@@ -34320,7 +34333,12 @@ async function openGpDetail(planId, planName, more = false) {
   }
   try {
     const d = await api(`/api/miniapp/global_presence/${planId}?limit=100&offset=${GPD_OFFSET}`);
+    if (_GPD_ARGS !== request || STACK[STACK.length - 1] !== 's-gpdetail') return;
     const p = d.plan;
+    const operationId = _gpOperationId(d.creation_operation?.id);
+    const operationStatus = d.creation_operation?.status;
+    const inFlight = ['pending','running','paused','scheduled','waiting_approval'].includes(operationStatus);
+    const operationLabel = {scheduled:'🕒 По расписанию',waiting_approval:'🔐 Ждёт подтверждения'}[operationStatus] || stb(operationStatus)[1];
     const selection = typeof p.geo_selection === 'string' ? JSON.parse(p.geo_selection||'{}') : (p.geo_selection||{});
     const va = selection.virtual_admin;
     const _tPage = listOf(d,'targets');
@@ -34340,10 +34358,11 @@ async function openGpDetail(planId, planName, more = false) {
       ? `${dr.with_avatar||0} из ${dr.done} с аватаром · ${dr.with_username||0} с username`
       : null;
     let html = `
+      ${operationId ? `<div style="padding:12px 16px"><button class="btn btn-p" onclick="openOpDetail('${operationId}')" style="width:100%">Открыть запуск · ${esc(operationLabel)}</button></div>` : ''}
       <div class="lst" style="margin:12px 16px 0">
         <div class="row"><div class="row-body"><div class="row-name">Тип</div><div class="row-val">${GP_TYPES[p.asset_type]||p.asset_type||'—'}</div></div></div>
         ${rolesLine?`<div class="row"><div class="row-body"><div class="row-name">Тематики</div><div class="row-val">${esc(rolesLine)}</div></div></div>`:''}
-        <div class="row"><div class="row-body"><div class="row-name">Статус</div><div class="row-val">${stb(p.status)[1]}</div></div></div>
+        <div class="row"><div class="row-body"><div class="row-name">Статус</div><div class="row-val">${esc(inFlight ? operationLabel : stb(p.status)[1])}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Паттерн</div><div class="row-val">${esc(p.name_pattern)}</div></div></div>
         ${p.username_pattern?`<div class="row"><div class="row-body"><div class="row-name">Шаблон имени</div><div class="row-val">${esc(p.username_pattern)}</div></div></div>`:''}
         ${dressLine?`<div class="row"><div class="row-body"><div class="row-name">Оформление</div><div class="row-val">${esc(dressLine)}</div></div></div>`:''}
@@ -34363,7 +34382,7 @@ async function openGpDetail(planId, planName, more = false) {
       <div class="lst" style="margin:0 16px">
     `;
     if (!targets.length) {
-      html += empty('🌍','Нет целей','Нажмите «Запустить план» для создания');
+      html += empty('🌍','Нет целей','В этом плане нет объектов для создания');
     } else {
       targets.forEach(t => {
         html += `
@@ -34380,11 +34399,14 @@ async function openGpDetail(planId, planName, more = false) {
     }
     html += '</div>';
     html += moreBtn(targets.length, targetsTotal, 'openGpDetailMore()');
-    if (p.status === 'pending' || p.status === 'failed') {
+    if (!operationId && targets.some(t => t.status === 'pending') && ['pending','failed'].includes(p.status)) {
       html += `<div style="padding:12px 16px"><button class="btn btn-p" onclick="launchGpPlan(${p.id})" style="width:100%">🚀 Запустить план</button></div>`;
     }
     txt('gpdetail-body', html);
-  } catch(e) { txt('gpdetail-body', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('openGpDetail', planId, planName, more)})); }
+  } catch(e) {
+    if (_GPD_ARGS === request && STACK[STACK.length - 1] === 's-gpdetail')
+      txt('gpdetail-body', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('openGpDetail', planId, planName, more)}));
+  }
 }
 
 async function gpRetryVa(planId) {
@@ -34414,12 +34436,33 @@ async function gpBulkApply(planId, action) {
 }
 
 async function launchGpPlan(planId) {
-  if (!await askConfirm('Запустить создание объектов? Процесс может занять время.')) return;
+  const key = String(planId);
+  if (_GP_LAUNCHING.has(key)) return;
+  _GP_LAUNCHING.add(key);
+  const stillHere = () => STACK[STACK.length - 1] === 's-gpdetail' && String(_GPD_ARGS?.[0]) === key;
   try {
-    await api(`/api/miniapp/global_presence/${planId}/launch`, {method:'POST'});
-    toast('🚀 План запущен!');
-    openGpDetail(planId);
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+    if (!await askConfirm('Запустить создание объектов? Процесс может занять время.')) return;
+    if (!stillHere()) return;
+    const route = `/api/miniapp/global_presence/${key}`;
+    try {
+      const result = await api(route+'/launch', {method:'POST'});
+      const operationId = _gpOperationId(result.operation_id);
+      if (stillHere() && operationId) openOpDetail(operationId);
+    } catch(e) {
+      if (!stillHere()) return;
+      // Ответ на POST мог потеряться, хотя операция уже поставлена в очередь.
+      // Восстанавливаем её одним чтением. POST автоматически не повторяем.
+      try {
+        const state = await api(route+'?limit=1');
+        const operationId = _gpOperationId(state.creation_operation?.id);
+        if (operationId) {
+          if (stillHere()) openOpDetail(operationId);
+          return;
+        }
+      } catch(_) {}
+      if (stillHere()) toast('⚠️ '+errRu(e,'Ошибка'));
+    }
+  } finally { _GP_LAUNCHING.delete(key); }
 }
 
 // ── Mass Ops ────────────────────────────────────────────

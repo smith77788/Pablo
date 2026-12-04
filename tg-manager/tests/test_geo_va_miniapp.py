@@ -26,6 +26,8 @@ class _Pool:
         self.calls.append((query, args))
         if "global_presence_plans" in query:
             return self.plan
+        if "FROM operation_queue" in query:
+            return None
         if "AS eligible" in query:
             return {"eligible": 2, "installed": 1, "enabled": 1}
         return {"done": 2, "with_avatar": 0, "with_username": 1, "applicable": 2}
@@ -235,3 +237,37 @@ def test_preferred_geography_in_a_later_row_is_not_used_by_a_duplicate():
     rows = build_targets([{"city_slug": "harbor"}, {"city_slug": "harbor"}, {"city_slug": "town"}],
                          "channel", "News", "news_{{CITY_SLUG}}", [7], seo_permute=True)
     assert [row["planned_username"] for row in rows] == ["news_harbor", "harbor_news", "news_town"]
+
+
+@pytest.mark.parametrize("account_ids", [[7, 8], [8], [True], ["9" * 60], []])
+def test_geo_creation_does_not_save_a_reduced_or_invalid_roster(account_ids):
+    handler = _route(_Pool(), "POST", "/api/miniapp/global_presence")
+    draft = AsyncMock(return_value=(93, False))
+    with patch("database.db.find_or_create_global_presence_plan", new=draft):
+        response = asyncio.run(handler(_Request({**_payload(1), "account_ids": account_ids})))
+    assert response.status == (409 if account_ids in ([7, 8], [8]) else 400)
+    draft.assert_not_awaited()
+
+
+def test_geo_creation_deduplicates_account_ids_and_uses_available_session_and_status():
+    pool = _Pool()
+    handler = _route(pool, "POST", "/api/miniapp/global_presence")
+    draft = AsyncMock(return_value=(93, False))
+    with patch("database.db.find_or_create_global_presence_plan", new=draft):
+        response = asyncio.run(handler(_Request({**_payload(1), "account_ids": [7, "7"]})))
+    assert response.status == 200
+    assert draft.await_args.kwargs["account_selection"] == {"account_ids": [7]}
+    sql, args = pool.calls[0]
+    assert all(condition in sql for condition in ("a.owner_id=$1", "a.is_active=TRUE", "a.session_str IS NOT NULL"))
+    assert args[:2] == (OWNER, [7]) and {"spamblock", "banned", "frozen"}.issubset(args[2])
+
+
+def test_roster_lookup_failure_is_not_a_plan_without_accounts():
+    pool = _Pool()
+    pool.fetch = AsyncMock(side_effect=RuntimeError("no database"))
+    handler = _route(pool, "POST", "/api/miniapp/global_presence")
+    draft = AsyncMock(return_value=(93, False))
+    with patch("database.db.find_or_create_global_presence_plan", new=draft):
+        response = asyncio.run(handler(_Request(_payload(1))))
+    assert response.status == 503
+    draft.assert_not_awaited()

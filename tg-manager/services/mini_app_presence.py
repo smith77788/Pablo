@@ -669,7 +669,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 # Фактический username: запланированный мог быть занят и
                 # заменён вариантом — ссылка обязана вести на реальный объект.
                 "       COALESCE(final_username, planned_username) AS username, "
-                "       final_username, avatar_applied "
+                "       final_username, avatar_applied, result_asset_id::text AS result_asset_id_text "
                 "FROM global_presence_targets WHERE plan_id=$1 "
                 "ORDER BY status, country, city, id LIMIT $2 OFFSET $3",
                 plan_id, t_lim, t_off,
@@ -704,6 +704,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     "WHERE t.plan_id=$2 AND t.status='done'",
                     uid, plan_id,
                 )
+            from services.operation_bus import get_presence_creation_operation
+
+            creation = await get_presence_creation_operation(pool, uid, plan_id)
             public_plan = dict(plan)
             settings = public_plan.get("geo_selection")
             if isinstance(settings, str):
@@ -717,6 +720,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp(
                 {
                     "plan": public_plan,
+                    "creation_operation": (
+                        {"id": str(creation["id"]), "status": creation["status"]} if creation else None
+                    ),
                     "targets": [dict(t) for t in targets],
                     "targets_total": targets_total,
                     "targets_page": {"limit": t_lim, "offset": t_off,
@@ -833,20 +839,31 @@ def setup_routes(app: web.Application, pool) -> None:
         if va_error:
             return _err(va_error, 400)
 
-        acc_ids_int = [int(x) for x in account_ids if str(x).isdigit()]
-        account_geo: dict[int, str] = {}
-        if acc_ids_int:
-            # Тянем ещё и страну прокси аккаунта: build_targets привяжет цель
-            # под страну X к аккаунту из страны X, когда такой есть.
-            owned = await _safe_fetch(pool,
-                "SELECT a.id, p.geo_country "
-                "FROM tg_accounts a "
+        # Never swap, drop or replace selected accounts silently: the roster is
+        # part of the placement contract and can change while the form is open.
+        if not isinstance(account_ids, list) or not account_ids or len(account_ids) > 2000:
+            return _err("Выберите от 1 до 2000 аккаунтов для создания", 400)
+        if any(type(x) not in (int, str) or not str(x).isascii() or not str(x).isdigit()
+               or len(str(x)) > 19 or not 0 < int(x) < 2**63 for x in account_ids):
+            return _err("Не удалось прочитать выбранные аккаунты", 400)
+        acc_ids_int = sorted({int(x) for x in account_ids})
+        from services.account_status import DEAD_STATUSES
+
+        try:
+            owned = await pool.fetch(
+                "SELECT a.id, p.geo_country FROM tg_accounts a "
                 "LEFT JOIN user_proxies p ON p.id=a.proxy_id AND p.is_active=TRUE "
-                "WHERE a.owner_id=$1 AND a.id = ANY($2::bigint[])",
-                uid, acc_ids_int)
-            acc_ids_int = [int(r["id"]) for r in (owned or [])]
-            account_geo = {int(r["id"]): (r.get("geo_country") or "")
-                           for r in (owned or [])}
+                "WHERE a.owner_id=$1 AND a.id=ANY($2::bigint[]) "
+                "AND a.is_active=TRUE AND a.session_str IS NOT NULL "
+                "AND NOT (COALESCE(a.acc_status,'active')=ANY($3::text[]))",
+                uid, acc_ids_int, sorted(DEAD_STATUSES),
+            )
+        except Exception:
+            log.exception("global_presence roster check failed")
+            return _err("Не удалось проверить аккаунты. Повторите попытку.", 503)
+        account_geo = {int(r["id"]): (r.get("geo_country") or "") for r in owned}
+        if len(account_geo) != len(acc_ids_int) or any(x not in account_geo for x in acc_ids_int):
+            return _err("Часть выбранных аккаунтов недоступна. Обновите выбор и повторите.", 409)
 
         # Генерируем цели тем же конвейером, что и бот (build_targets → рендер
         # плейсхолдеров per-city). Раньше mini-app путь цели НЕ создавал вообще —
@@ -958,23 +975,36 @@ def setup_routes(app: web.Application, pool) -> None:
         except (KeyError, ValueError):
             return _err("Неверный идентификатор плана", 400)
         try:
+            from services import operation_bus
+
             plan = await pool.fetchrow(
-                "SELECT * FROM global_presence_plans WHERE id=$1 AND owner_id=$2", plan_id, uid
+                "SELECT asset_type, status FROM global_presence_plans WHERE id=$1 AND owner_id=$2",
+                plan_id, uid,
             )
             if not plan:
                 return _err("План не найден", 404)
-            if plan["status"] not in ("pending", "failed"):
-                return _err("План уже запущен или завершён", 400)
-            
-            # Queue the operation
-            from services import operation_bus
-            op_type = f"global_presence_{plan['asset_type']}"
-            op_id = await operation_bus.submit(
-                pool, uid, op_type,
-                {"plan_id": plan_id, "asset_type": plan["asset_type"]},
-                total_items=0,
-            )
-            return _json_resp({"ok": True, "op_id": op_id, "plan_id": plan_id})
+            receipt = await operation_bus.get_presence_creation_operation(pool, uid, plan_id)
+            if receipt:
+                op_id = receipt["id"]
+            else:
+                if plan["status"] not in ("pending", "failed"):
+                    return _err("План уже запущен или завершён", 400)
+                remaining = await pool.fetchval(
+                    "SELECT COUNT(*) FROM global_presence_targets WHERE plan_id=$1 AND status='pending'", plan_id,
+                )
+                if remaining:
+                    op_id = await operation_bus.submit(
+                        pool, uid, f"global_presence_{plan['asset_type']}",
+                        {"plan_id": plan_id, "asset_type": plan["asset_type"]},
+                        total_items=remaining, replay_presence_creation=True,
+                    )
+                else:
+                    receipt = await operation_bus.get_presence_creation_operation(pool, uid, plan_id)
+                    if not receipt:
+                        return _err("Нет ожидающих целей для запуска", 409)
+                    op_id = receipt["id"]
+            # op_id оставлен для старых клиентов. Строка не округляется в JS.
+            return _json_resp({"ok": True, "op_id": op_id, "operation_id": str(op_id), "plan_id": plan_id})
         except PermissionError as exc:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
@@ -1098,6 +1128,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/presence_pack/{pack_id}/seed", presence_pack_seed)
     app.router.add_post("/api/miniapp/presence_pack/{pack_id}/promote", presence_pack_promote)
     app.router.add_get("/api/miniapp/global_presence", global_presence_plans)
+    from services import geo_existing_channels
+    geo_existing_channels.setup_routes(app, pool)
     app.router.add_get("/api/miniapp/global_presence/{plan_id}", global_presence_plan_detail)
     app.router.add_post("/api/miniapp/global_presence", global_presence_create)
     app.router.add_post("/api/miniapp/global_presence/{plan_id}/launch", global_presence_launch)

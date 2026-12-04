@@ -1006,6 +1006,18 @@ _PRESENCE_CREATION_TYPES = (
 )
 
 
+async def get_presence_creation_operation(conn, owner_id: int, plan_id: int | str):
+    """The accepted creation's owner-scoped receipt, including legacy unlinked plans."""
+    from services.op_status import IN_FLIGHT
+
+    return await conn.fetchrow(
+        """SELECT id, status FROM operation_queue
+           WHERE owner_id=$1 AND params->>'plan_id'=$2 AND op_type=ANY($3::text[])
+           ORDER BY (status=ANY($4::text[])) DESC, id DESC LIMIT 1""",
+        owner_id, str(plan_id), list(_PRESENCE_CREATION_TYPES), sorted(IN_FLIGHT),
+    )
+
+
 async def _active_presence_launch(conn, owner_id: int, plan_id: str) -> int | None:
     from services.op_status import IN_FLIGHT
 
@@ -1174,6 +1186,7 @@ async def submit(
     label: Optional[str] = None,
     bypass_plan_check: bool = False,
     dedup_window_sec: int | None = None,
+    replay_presence_creation: bool = False,
 ) -> int:
     """Поставить операцию в очередь. Возвращает op_id.
 
@@ -1201,6 +1214,9 @@ async def submit(
                      Защищает от двойного тапа и retry после таймаута, включая
                      гонку «первый запрос уже успел завершиться». 0 = отключить
                      (для намеренных серий идентичных операций).
+      replay_presence_creation — для исходного запуска из Mini App: вернуть
+                     даже завершённый запуск того же плана. Явный повтор
+                     упавших целей в боте не использует этот режим.
 
     Raises:
       ValueError — если op_type не зарегистрирован в OP_REGISTRY
@@ -1314,6 +1330,12 @@ async def submit(
                     if active is not None:
                         op_id = int(active)
                         reused = True
+                    elif replay_presence_creation:
+                        # Под тем же lock: операция может закончиться между
+                        # первоначальным чтением Mini App и постановкой.
+                        receipt = await get_presence_creation_operation(conn, owner_id, params["plan_id"])
+                        if receipt:
+                            op_id, reused = int(receipt["id"]), True
                 if op_type == "deploy_network" and params.get("instance_id") is not None:
                     await conn.execute(
                         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
