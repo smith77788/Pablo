@@ -95,6 +95,25 @@ def test_bulk_create_channels_multi_per_account_postgres(monkeypatch):
             assert [c[0] for c in calls] == ["G", "G"]      # одинаковое имя
             assert all(mg is True for _, mg in calls)       # группы
 
+            attempted = []
+
+            async def set_username(session, channel_id, username, **kwargs):
+                attempted.append(username)
+                return "USERNAME_OCCUPIED" if username == "Brand_01" else None
+
+            monkeypatch.setattr(account_manager, "set_channel_username", set_username)
+            await pool.execute("DELETE FROM managed_channels WHERE owner_id=$1", OWNER)
+            params3 = {**params2, "strict_usernames":["Brand_01", "Brand_02"]}
+            op3 = await _mk_op(params3)
+            result = await w._exec_bulk_create_channels(pool, None, op3, OWNER, params3)
+            assert attempted == ["Brand_01", "Brand_02"]
+            assert result["created"] == 2 and "Не назначено точных @: 1" in result["summary"]
+            saved = await pool.fetch("SELECT username FROM managed_channels WHERE owner_id=$1 ORDER BY channel_id", OWNER)
+            assert [row["username"] for row in saved] == [None, "Brand_02"]
+            assert await pool.fetchval(
+                "SELECT message FROM operation_log WHERE op_id=$1 AND step_num=1", op3
+            ) == "channel_id=5007 · @Brand_01 не назначен; другой адрес не подставлен"
+
             await _cl()
         finally:
             w._db_pool = _orig_pool      # восстановить прежний пул op_worker

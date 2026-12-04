@@ -730,7 +730,8 @@ def setup_routes(app: web.Application, pool) -> None:
         
         asset_type = body.get("asset_type", "channel")
         name_pattern = (body.get("name_pattern") or "").strip()
-        username_pattern = (body.get("username_pattern") or "").strip()
+        username_exact = body.get("username_exact") is True
+        username_pattern = str(body.get("username_pattern") or "").strip()
         description = (body.get("description") or "").strip()
         short_desc = (body.get("short_description") or "").strip()
         account_ids = body.get("account_ids") or []
@@ -748,7 +749,7 @@ def setup_routes(app: web.Application, pool) -> None:
         ref_city_slug = (body.get("reference_city_slug") or "").strip()
         if not name_pattern and ref_name:
             name_pattern = derive_pattern_from_reference(ref_name, ref_city, "{{CITY_NAME}}")
-        if not username_pattern and ref_username:
+        if not username_exact and not username_pattern and ref_username:
             username_pattern = derive_pattern_from_reference(
                 ref_username, ref_city_slug or ref_city, "{{CITY_SLUG}}")
 
@@ -839,17 +840,25 @@ def setup_routes(app: web.Application, pool) -> None:
         # Генерируем цели тем же конвейером, что и бот (build_targets → рендер
         # плейсхолдеров per-city). Раньше mini-app путь цели НЕ создавал вообще —
         # план ставился в очередь, а исполнитель находил 0 целей.
-        targets = build_targets(
-            geo_list,
-            "channel" if asset_type in ("package", "full_package") else asset_type,
-            name_pattern, username_pattern or None, acc_ids_int,
-            account_geo=account_geo,
-            per_city=per_city,
-            seo_permute=seo_permute,
-            description=description,
-            short_description=short_desc,
-            avatar_style=(body.get("avatar_style") or None),
-        )
+        if username_exact and (seo_permute or seed_count or engage_count or asset_type not in ("channel", "group")):
+            return _err("Точный @ доступен для каналов и групп без перестановки и продвижения", 400)
+        from services.strict_username_format import UsernameFormatError
+
+        try:
+            targets = build_targets(
+                geo_list,
+                "channel" if asset_type in ("package", "full_package") else asset_type,
+                name_pattern, username_pattern or None, acc_ids_int,
+                account_geo=account_geo,
+                per_city=per_city,
+                seo_permute=seo_permute,
+                username_exact=username_exact,
+                description=description,
+                short_description=short_desc,
+                avatar_style=(body.get("avatar_style") or None),
+            )
+        except UsernameFormatError as exc:
+            return _err(str(exc), 400)
         if not targets:
             return _err("Не удалось сгенерировать цели из гео", 400)
         # Превью первых названий/username для ответа.
@@ -876,6 +885,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 username_pattern=username_pattern,
                 geo_selection={"geo_source": geo_source, "count": len(targets),
                                "per_city": per_city, "seo_permute": seo_permute,
+                               **({"username_exact": True} if username_exact else {}),
                                "description": description,
                                "short_description": short_desc,
                                "first_post": first_post,

@@ -10620,6 +10620,7 @@ async def _exec_global_presence_channel(
         except Exception:
             _gp_sel = {}
     _gp_sel = _gp_sel if isinstance(_gp_sel, dict) else {}
+    _exact_username = _gp_sel.get("username_exact") is True
     _gp_first_post = (_gp_sel.get("first_post") or "").strip()
     _gp_pin_first = bool(_gp_sel.get("pin_first_post"))
     try:
@@ -10952,7 +10953,15 @@ async def _exec_global_presence_channel(
                 )
                 if not err:
                     applied_username = planned_username
-                if err:
+                if err and _exact_username:
+                    username_error = "Telegram не подтвердил заданный @; другой адрес не назначен"
+                    if "flood" in err.lower():
+                        import re as _rf
+
+                        match = _rf.search(r"(\d+)", err)
+                        await _note_flood_penalty(pool, int(acc["id"]), int(match[1]) + 5 if match else 60,
+                                                  "username", op_id)
+                elif err:
                     log.info(
                         "op_worker gp_channel: username '%s' failed (%s), trying variants",
                         planned_username,
@@ -12183,6 +12192,14 @@ async def _exec_bulk_create_channels_multi(
     channel_count = int(params.get("channel_count", 1))
     about = params.get("about", "")
     is_group = bool(params.get("is_group", False))
+    strict_usernames = params.get("strict_usernames")
+    if strict_usernames is not None:
+        from services.username_engine import is_valid_username
+
+        if (not isinstance(strict_usernames, list) or len(strict_usernames) != len(account_ids) * channel_count
+                or not all(isinstance(x, str) and is_valid_username(x.lower()) for x in strict_usernames)
+                or len({x.lower() for x in strict_usernames}) != len(strict_usernames)):
+            return {"status": "failed", "summary": "Точный список @ не соответствует плану. Постройте новый предпросмотр."}
     bulk_pacing = params.get("bulk_pacing", "medium")
 
     preset = _BULK_PACING_PRESETS.get(bulk_pacing, _BULK_PACING_PRESETS["medium"])
@@ -12192,6 +12209,8 @@ async def _exec_bulk_create_channels_multi(
     active_accounts = [dict(r) for r in rows]
     if not active_accounts:
         return {"status": "failed", "reason": "Нет активных аккаунтов"}
+    if strict_usernames is not None and len(active_accounts) != len(account_ids):
+        return {"status": "failed", "summary": "Набор аккаунтов изменился. Постройте новый точный план."}
 
     # Отказной захват: работаем ТОЛЬКО с реально захваченными сессиями. Раньше
     # здесь был безусловный mark_accounts_in_use — он не спрашивал арбитра, и
@@ -12201,6 +12220,9 @@ async def _exec_bulk_create_channels_multi(
         return {"status": "requeue",
                 "reason": "Все аккаунты заняты другой операцией — попробуйте позже"}
     _busy = len(active_accounts) - len(claimed_ids)
+    if strict_usernames is not None and _busy:
+        await release_accounts(claimed_ids)
+        return {"status": "requeue", "summary": "Аккаунт занят; точный план не меняется"}
     active_accounts = [a for a in active_accounts if int(a["id"]) in set(claimed_ids)]
 
     # Итоги считаем ПОСЛЕ захвата — иначе прогресс-бар обещал бы работу на
@@ -12214,6 +12236,7 @@ async def _exec_bulk_create_channels_multi(
     # раз (см. _MAX_UNMARKED_PER_PASS).
     unmarked = 0
     failed_count = 0
+    username_conflicts = 0
     global_idx = 1
     # Создание необратимо, поэтому повтор обязан знать, что уже сделано. Ключ —
     # номер шага, а не название: в режиме «одно имя на все» названия совпадают
@@ -12231,7 +12254,7 @@ async def _exec_bulk_create_channels_multi(
     _titles = name_variator.generate_titles(title_base, total_ops, seed=op_id) if _seo else None
     _uname_tpl = (params.get("username_template") or "").strip()
     _uname_gen = (name_variator.username_candidates(_uname_tpl, seed=op_id)
-                  if _uname_tpl else None)
+                  if _uname_tpl and strict_usernames is None else None)
 
     # Автопосев + первый контент (настраивается ДО старта, чтобы не делать руками).
     _first_post = (params.get("first_post") or "").strip()
@@ -12365,9 +12388,17 @@ async def _exec_bulk_create_channels_multi(
                 # машинный след. @username из вращения ключей; занятые/невалидные
                 # Telegram отвергает — берём следующий кандидат (несколько попыток).
                 _assigned_username = None
-                if _uname_gen is not None:
-                    if _WARM_MAX_S > 0:
-                        await asyncio.sleep(random.uniform(_WARM_MIN_S, _WARM_MAX_S))
+                if (strict_usernames is not None or _uname_gen is not None) and _WARM_MAX_S > 0:
+                    await asyncio.sleep(random.uniform(_WARM_MIN_S, _WARM_MAX_S))
+                if strict_usernames is not None:
+                    _exact_name = strict_usernames[task_i]
+                    _uerr = await account_manager.set_channel_username(
+                        acc["session_str"], ch_id, _exact_name, _acc=acc)
+                    if not _uerr:
+                        _assigned_username = _exact_name
+                    else:
+                        username_conflicts += 1
+                elif _uname_gen is not None:
                     _tries = 0
                     for _cand in _uname_gen:
                         _tries += 1
@@ -12471,8 +12502,11 @@ async def _exec_bulk_create_channels_multi(
                 # `completed_steps` выше решает, какие шаги повтор пропустит.
                 # Проглоченный сбой записи означал повторное создание уже
                 # созданного ресурса — действие необратимое.
+                _mark = f"channel_id={ch_id}"
+                if strict_usernames is not None and not _assigned_username:
+                    _mark += f" · @{strict_usernames[task_i]} не назначен; другой адрес не подставлен"
                 _marked = await _journal_done(
-                    pool, op_id, task_i + 1, title, f"channel_id={ch_id}")
+                    pool, op_id, task_i + 1, title, _mark)
                 created_count += 1
                 if not _marked:
                     unmarked += 1
@@ -12524,6 +12558,7 @@ async def _exec_bulk_create_channels_multi(
         "summary": (f"Создано каналов: {created_count}, ошибок: {failed_count}"
                     + (f". {_replaced_note}, ведение передано" if _replaced_note else "")
                     + (f", пропущено занятых аккаунтов: {_busy}" if _busy else "")
+                    + (f". Не назначено точных @: {username_conflicts}" if username_conflicts else "")
                     + (f". Без отметки {unmarked} — повтор может создать их "
                        f"второй раз" if unmarked else "")),
     }

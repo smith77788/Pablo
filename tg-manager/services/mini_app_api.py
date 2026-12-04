@@ -3272,10 +3272,24 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         title = validate_string(data.get("title"), max_len=128) or ""
         uname_tpl = validate_string(data.get("username_template"), max_len=64) or ""
         for_bot = bool(data.get("for_bot"))
+        username_exact = data.get("username_exact") is True
+        if username_exact:
+            uname_tpl = data.get("username_template")
         n = min(max(int(validate_integer(data.get("count", 6), min_val=1, max_val=12) or 6), 1), 12)
         titles = name_variator.generate_titles(title, n) if title else []
         usernames = []
-        if uname_tpl:
+        if username_exact:
+            from services.strict_username_format import UsernameFormatError, exact_username_plan
+
+            total = validate_integer(data.get("exact_count"), min_val=1, max_val=500)
+            if total is None:
+                return _err("Выберите число ресурсов для точного предпросмотра", 400)
+            try:
+                usernames = exact_username_plan(uname_tpl, ({"INDEX": i} for i in range(1, total + 1)),
+                                                for_bot=for_bot)[:n]
+            except UsernameFormatError as exc:
+                return _err(str(exc), 400)
+        elif uname_tpl:
             usernames = name_variator.generate_usernames(
                 uname_tpl, n, require_suffix=("bot" if for_bot else None))
         items = []

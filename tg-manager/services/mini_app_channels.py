@@ -1233,6 +1233,12 @@ def setup_routes(app: web.Application, pool) -> None:
         # ── Мульти-аккаунт: создаём у КАЖДОГО выбранного аккаунта (Фабрика в
         # мини-аппе). Тот же op bulk_create_channels — при наличии account_ids
         # исполнитель уходит в multi-путь (_exec_bulk_create_channels_multi). ──
+        if not isinstance(data, dict):
+            return _err("Не удалось разобрать запрос", 400)
+        exact = data.get("username_exact") is True
+        if exact and (not isinstance(data.get("account_ids"), list) or not 1 <= len(data["account_ids"]) <= 200
+                      or validate_integer(data.get("channel_count", 1), min_val=1, max_val=20) is None):
+            return _err("Для точного формата выберите аккаунты и от 1 до 20 ресурсов на аккаунт", 400)
         raw_ids = data.get("account_ids")
         if raw_ids:
             try:
@@ -1270,6 +1276,21 @@ def setup_routes(app: web.Application, pool) -> None:
             if not owned:
                 return _err("Нет доступных активных аккаунтов из выбранных", 400)
             total = len(owned) * channel_count
+            strict_usernames = None
+            if exact:
+                from services.strict_username_format import UsernameFormatError, exact_username_plan
+
+                if name_mode == "keywords" or seed_count or engage_count:
+                    return _err("Точный @ используйте без перестановки, автопосева и оживления", 400)
+                if len(owned) != len(acc_ids):
+                    return _err("Список доступных аккаунтов изменился. Пересоберите предпросмотр.", 409)
+                if total > 500:
+                    return _err("Точный формат проверяется для плана до 500 ресурсов", 400)
+                try:
+                    strict_usernames = exact_username_plan(data.get("username_template"), (
+                        {"INDEX": i} for i in range(1, total + 1)))
+                except UsernameFormatError as exc:
+                    return _err(str(exc), 400)
             try:
                 from services import operation_bus
                 op_id = await operation_bus.submit(
@@ -1281,6 +1302,7 @@ def setup_routes(app: web.Application, pool) -> None:
                         "channel_count": channel_count,
                         "name_mode": name_mode,
                         "username_template": username_template,
+                        **({"strict_usernames": strict_usernames} if strict_usernames is not None else {}),
                         "first_post": first_post,
                         "pin_first_post": pin_first_post,
                         "seed_count": seed_count,

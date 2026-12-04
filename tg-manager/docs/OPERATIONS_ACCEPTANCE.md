@@ -839,3 +839,31 @@ channels and groups, not automatic bot creation or community/forum recovery.
 Re-run from this directory:
 `python deploy/scripts/check_network_creation_recovery.py --pg-bin /path/to/bin`
 and `node deploy/scripts/check_network_creation_recovery_dom.mjs`.
+
+## Exact public address for owned channels and groups
+
+In the factory and Geo Network, “Точный @ без замен” uses the explicit
+template without rearranging words, truncating, or adding fallback suffixes.
+Factory variables include `{{INDEX}}` and `{{INDEX:02}}`; Geo Network also
+accepts `{{CITY_SLUG}}` and `{{COUNTRY_CODE}}`. In-plan case-insensitive
+duplicates and invalid rows prevent submission rather than altering the plan.
+The initial preview is a format check, not a proof of Telegram availability.
+The server rechecks the owned account selection and saves the exact planned
+addresses. If Telegram declines an address, the resource stays without a new
+public address; the failure is recorded rather than trying alternatives.
+
+- Signed HTTP fixture: four displayed addresses equal the exact worker list;
+  duplicate formats and combined promotion settings do not enter the queue.
+  Synthetic two-city planning keeps the zero-padded index unchanged.
+- Real disposable PostgreSQL with Telegram stub: the worker tried exactly
+  `Brand_01` and `Brand_02`; a refusal on the first left it private and did not
+  alter the selected address of the second. No live Telegram checks.
+- Chromium, production lazy build at 320 dark, 390 light and 1280 dark: exact
+  draft, stale preview rejection, cancellation with no submission, and exact
+  confirmed body. Gzip full 919303/919552; initial 186901/187392; optional
+  preview asset 1158 bytes.
+- [Telegram's username rules](https://telegram.org/faq#usernames-and-t-me)
+  are the platform benchmark, not measured competitor superiority.
+
+From this directory: `node deploy/scripts/check_exact_username_factory_dom.mjs`
+and `pytest tests/test_strict_username_format.py`.

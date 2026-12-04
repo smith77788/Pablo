@@ -336,6 +336,7 @@ def build_targets(
     description: str = "",
     short_description: str = "",
     avatar_style: str | None = None,
+    username_exact: bool = False,
 ) -> list[dict]:
     """Build list of target dicts for insertion into global_presence_targets.
 
@@ -358,6 +359,18 @@ def build_targets(
         per_city = 1
     per_city = max(1, min(per_city, MAX_PER_CITY))
     bot = (asset_type == "bot")
+    exact = None
+    if username_exact:
+        from services.strict_username_format import exact_username_plan
+
+        exact = exact_username_plan(username_pattern or "", (
+            {"CITY_SLUG": render_pattern("{{CITY_SLUG}}", geo),
+             "COUNTRY_CODE": str(geo.get("country_code") or ""),
+             "INDEX": i * per_city + j + 1}
+            for i, geo in enumerate(geo_list) for j in range(per_city)
+        ), for_bot=bot)
+        username_pattern = None
+
     # Описание на КАЖДУЮ цель: у ботов — короткое, у каналов/групп — полное.
     # Шаблон рендерится per-target (спинтакс {{A|B}} + плейсхолдеры), поэтому в
     # сети описания разные, а не одно на всех. Раньше мини-апп-путь описание
@@ -414,7 +427,7 @@ def build_targets(
                     geo, t_index + 1, name_pattern, username_pattern)
             # Валидный и уникальный в плане, с учётом «_bot» для ботов — см.
             # fit_username (общая дверь для обоих путей).
-            planned_username = fit_username(raw_username, bot=bot, taken=_taken)
+            planned_username = exact[t_index] if exact is not None else fit_username(raw_username, bot=bot, taken=_taken)
             selected_account_id = _acc_for_target[t_index]
 
             # Описание цели: рендерим шаблон с сидом от (city, индекс) → разные
