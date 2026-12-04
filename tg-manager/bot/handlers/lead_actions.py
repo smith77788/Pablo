@@ -9,8 +9,7 @@
   человек (текст владелец пишет в личке с главным ботом);
 * 👩‍💼 Написать от менеджера — с аккаунта, назначенного виртуальным
   менеджером, операцией ЛС (тот же исполнитель и защита от бана);
-* 🔗 Пригласить — ссылка на публичный канал/бота владельца, от бота или от
-  менеджера;
+* 🔗 Пригласить — подготовить публичную ссылку на ресурс владельца;
 * 📋 Карточка и история, 📊 аналитика.
 
 Кнопка несёт только id лида; владелец проверяется запросом
@@ -22,6 +21,7 @@ from __future__ import annotations
 
 import html
 import logging
+import re
 
 import aiohttp
 import asyncpg
@@ -29,7 +29,7 @@ from aiogram import Bot, F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import StorageKey
-from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
+from aiogram.types import CallbackQuery, CopyTextButton, InlineKeyboardButton, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.callbacks import LeadCb
@@ -387,77 +387,156 @@ async def cb_lead_cancel(cb: CallbackQuery, state: FSMContext) -> None:
 
 # ── 🔗 Пригласить ──────────────────────────────────────────────────────────
 
-@router.callback_query(LeadCb.filter(F.action == "inv"))
-async def cb_lead_invite(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
-                         pool: asyncpg.Pool, state: FSMContext) -> None:
-    lead = await _lead_or_refuse(cb, pool, callback_data.lead)
+_INVITE_KEY = re.compile(r"[bc][1-9][0-9]{0,18}")
+_PUBLIC_TG_LINK = re.compile(r"https://t[.]me/([A-Za-z][A-Za-z0-9_]{3,31})")
+_DB_UNAVAILABLE = "⚠️ Не удалось загрузить список. Попробуйте ещё раз."
+
+
+def _manual_invite_rows(resources: list[dict], prefix: str) -> list[tuple[str, str]]:
+    rows: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for resource in resources:
+        key = resource.get("key") or ""
+        match = _PUBLIC_TG_LINK.fullmatch(resource.get("url") or "")
+        if not key.startswith(prefix) or not _INVITE_KEY.fullmatch(key) or not match:
+            continue
+        username = match[1]
+        if username.casefold() in seen:
+            continue
+        seen.add(username.casefold())
+        title = str(resource.get("title") or "").strip()
+        # Different destinations can share a title. Keep @username visible.
+        suffix = f"@{username}"
+        text = suffix if not title or title.casefold() == suffix.casefold() else f"{title[:26]} · {suffix}"
+        rows.append((key, text))
+    return rows
+
+
+def _invite_menu_is_private(cb: CallbackQuery) -> bool:
+    chat = getattr(cb.message, "chat", None)
+    return chat is not None and chat.type == "private" and chat.id == cb.from_user.id
+
+
+async def _invite_picker(cb: CallbackQuery, lead_id: int, bot: Bot, pool, *,
+                         prefix: str, replace: bool = False) -> None:
+    lead = await _lead_or_refuse(cb, pool, lead_id)
     if not lead:
         return
-    res = await ld.invite_resources(pool, cb.from_user.id,
-                                    exclude_bot_id=int(lead.get("source_bot_id") or 0))
-    if not res:
-        await cb.answer("Нет публичных каналов или ботов, куда пригласить: "
-                        "приглашение — это ссылка, у ресурса нужен @username.",
-                        show_alert=True)
+    owner = cb.from_user.id
+    try:
+        if prefix == "c":
+            # Query each destination type separately. A full channel list must
+            # not crowd all bots out of the second menu (or vice versa).
+            destinations = await pool.fetch(
+                "SELECT DISTINCT ON (lower(username)) id, title, username FROM managed_channels "
+                "WHERE owner_id=$1 AND COALESCE(username,'')<>'' "
+                "ORDER BY lower(username), id DESC LIMIT 12", owner)
+            resources = [
+                {"key": f"c{row['id']}", "title": row["title"],
+                 "url": f"https://t.me/{row['username'].lstrip('@')}"}
+                for row in destinations
+            ]
+        else:
+            destinations = await pool.fetch(
+                "SELECT DISTINCT ON (lower(username)) bot_id, first_name, username FROM managed_bots "
+                "WHERE added_by=$1 AND is_active AND bot_id<>$2 AND COALESCE(username,'')<>'' "
+                "ORDER BY lower(username), added_at DESC LIMIT 12",
+                owner, int(lead.get("source_bot_id") or 0))
+            resources = [
+                {"key": f"b{row['bot_id']}", "title": row["first_name"],
+                 "url": f"https://t.me/{row['username'].lstrip('@')}"}
+                for row in destinations
+            ]
+    except Exception:
+        log_exc_swallow(log, "lead_actions: список публичных ссылок")
+        await cb.answer(_DB_UNAVAILABLE, show_alert=True)
         return
-    ctx = _private_ctx(state, bot, cb.from_user.id)
-    await _remember_origin(ctx, lead["id"], cb)
+    rows = _manual_invite_rows(resources, prefix)
+    if not rows:
+        await cb.answer(
+            "Нет доступной публичной ссылки. Проверьте @username и что ресурс добавлен в ваш аккаунт.",
+            show_alert=True,
+        )
+        return
     kb = InlineKeyboardBuilder()
-    for r in res:
-        kb.button(text=r["title"], callback_data=LeadCb(action="iv", lead=lead["id"],
-                                                        arg=r["key"]))
+    for key, text in rows:
+        kb.button(text=text, callback_data=LeadCb(action="iv", lead=lead_id, arg=key))
     kb.adjust(1)
-    sent = await _dm(bot, cb.from_user.id,
-                     f"🔗 Куда пригласить {ld.recipient_label(lead)}?", kb.as_markup())
+    prompt = "🔗 Выберите ресурс, чтобы скопировать публичную ссылку. Бот никому её не отправит."
+    if replace and _invite_menu_is_private(cb):
+        try:
+            await cb.message.edit_text(prompt, reply_markup=kb.as_markup())
+            await cb.answer()
+            return
+        except Exception:
+            log_exc_swallow(log, "lead_actions: возврат к списку ресурсов")
+    sent = await _dm(bot, owner, prompt, kb.as_markup())
     await cb.answer("Выберите ресурс в личке с ботом." if sent
                     else "Откройте личку с ботом и нажмите /start.", show_alert=not sent)
+
+
+@router.callback_query(LeadCb.filter(F.action == "inv"))
+async def cb_lead_invite(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
+                         pool: asyncpg.Pool) -> None:
+    await _invite_picker(cb, callback_data.lead, bot, pool, prefix="c")
 
 
 @router.callback_query(LeadCb.filter(F.action == "iv"))
 async def cb_lead_invite_pick(cb: CallbackQuery, callback_data: LeadCb,
                               pool: asyncpg.Pool) -> None:
+    owner = cb.from_user.id
+    if not _invite_menu_is_private(cb):
+        await cb.answer("Выберите ресурс в личке с ботом.", show_alert=True)
+        return
     lead = await _lead_or_refuse(cb, pool, callback_data.lead)
     if not lead:
         return
-    resource = await ld.resolve_resource(pool, cb.from_user.id, callback_data.arg)
-    if not resource:
-        await cb.answer("Ресурс не найден среди ваших.", show_alert=True)
+    key = callback_data.arg
+    if not _INVITE_KEY.fullmatch(key) or int(key[1:]) > 2**63 - 1:
+        await cb.answer("Кнопка устарела. Откройте меню ссылки заново.", show_alert=True)
+        return
+    try:
+        resource = await ld.resolve_resource(pool, owner, key)
+    except Exception:
+        log_exc_swallow(log, "lead_actions: чтение публичной ссылки")
+        await cb.answer("⚠️ Ссылка сейчас недоступна. Попробуйте ещё раз.", show_alert=True)
+        return
+    link = resource.get("url") if resource else None
+    if not link or not _PUBLIC_TG_LINK.fullmatch(link):
+        await cb.answer("Публичная ссылка недоступна. Выберите другой ресурс.", show_alert=True)
         return
     kb = InlineKeyboardBuilder()
-    if ld.bot_can_write(lead):
-        kb.button(text="🤖 От бота", callback_data=LeadCb(
-            action="ivs", lead=lead["id"], arg=f"{callback_data.arg}:bot"))
-    kb.button(text="👩‍💼 От менеджера", callback_data=LeadCb(
-        action="ivs", lead=lead["id"], arg=f"{callback_data.arg}:mgr"))
-    kb.adjust(2)
+    kb.row(InlineKeyboardButton(text="📋 Скопировать ссылку", copy_text=CopyTextButton(text=link)))
+    kb.row(InlineKeyboardButton(text="↗ Открыть ресурс", url=link))
+    kb.row(InlineKeyboardButton(text="← К списку ресурсов", callback_data=LeadCb(
+        action="ivback", lead=lead["id"], arg=key[0]).pack()))
+    try:
+        await cb.message.edit_text(
+            f"🔗 <b>{html.escape(resource['title'])}</b>\n"
+            f"<code>{html.escape(link)}</code>\n\n"
+            "Скопируйте ссылку, если человек согласился её получить. Ничего не отправлено.",
+            parse_mode="HTML", reply_markup=kb.as_markup(), disable_web_page_preview=True)
+    except Exception:
+        log_exc_swallow(log, "lead_actions: показ публичной ссылки")
+        await cb.answer("Не удалось открыть ссылку. Откройте меню заново.", show_alert=True)
+        return
     await cb.answer()
-    await cb.message.edit_text(
-        f"🔗 Приглашение в «{html.escape(resource['title'])}» для "
-        f"{ld.recipient_label(lead)}.\nОт чьего имени отправить?\n\n"
-        f"<i>{html.escape(ld.invite_text(resource))}</i>",
-        parse_mode="HTML", reply_markup=kb.as_markup(), disable_web_page_preview=True)
+
+
+@router.callback_query(LeadCb.filter(F.action == "ivback"))
+async def cb_lead_invite_back(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
+                              pool: asyncpg.Pool) -> None:
+    prefix = callback_data.arg
+    if prefix not in {"b", "c"}:
+        await cb.answer("Кнопка устарела. Откройте меню ссылки заново.", show_alert=True)
+        return
+    await _invite_picker(cb, callback_data.lead, bot, pool, prefix=prefix, replace=True)
 
 
 @router.callback_query(LeadCb.filter(F.action == "ivs"))
-async def cb_lead_invite_send(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
-                              pool: asyncpg.Pool, http: aiohttp.ClientSession,
-                              state: FSMContext) -> None:
-    lead = await _lead_or_refuse(cb, pool, callback_data.lead)
-    if not lead:
-        return
-    key, _, via = callback_data.arg.partition(":")
-    resource = await ld.resolve_resource(pool, cb.from_user.id, key)
-    if not resource:
-        await cb.answer("Ресурс не найден среди ваших.", show_alert=True)
-        return
-    if via != "bot" and not await ld.get_manager(pool, cb.from_user.id):
-        await _ask_manager(cb, bot, pool, 0)
-        return
-    result = await _deliver(bot, pool, http, cb.from_user.id, lead,
-                            "bot" if via == "bot" else "mgr", ld.invite_text(resource),
-                            action="invite", url=resource["url"], ctx=state)
-    await cb.answer()
-    await cb.message.edit_text(result, parse_mode="HTML")
+async def cb_lead_invite_legacy(cb: CallbackQuery) -> None:
+    await cb.answer("Кнопка устарела. Откройте меню, чтобы скопировать публичную ссылку.",
+                    show_alert=True)
 
 
 # ── 📋 Карточка и 📊 аналитика ────────────────────────────────────────────
@@ -606,37 +685,9 @@ async def cb_lead_stage(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
 
 
 @router.callback_query(LeadCb.filter(F.action == "ib"))
-async def cb_lead_invite_bot_menu(cb: CallbackQuery, callback_data: LeadCb,
+async def cb_lead_invite_bot_menu(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
                                   pool: asyncpg.Pool) -> None:
-    """Пригласить в ДРУГОГО бота владельца (Bot API 10.5, t.me/botinvite).
-
-    Кнопка — ссылка: Telegram сам открывает у владельца выбор людей. После
-    приглашения бот получает сервисное «доступ разрешён» и может писать
-    человеку первым; об этом придёт отдельное уведомление «Приглашён в бота».
-    """
-    lead = await _lead_or_refuse(cb, pool, callback_data.lead)
-    if not lead:
-        return
-    bots = [r for r in await ld.invite_resources(
-        pool, cb.from_user.id, exclude_bot_id=int(lead.get("source_bot_id") or 0))
-        if r.get("botinvite")]
-    if not bots:
-        await cb.answer("Других ботов с @username у вас нет — приглашать некуда.",
-                        show_alert=True)
-        return
-    kb = InlineKeyboardBuilder()
-    for r in bots:
-        kb.row(InlineKeyboardButton(text=r["title"], url=r["botinvite"]))
-    if ld.bot_can_write(lead):
-        kb.row(InlineKeyboardButton(text="✉️ Или ссылкой от бота", callback_data=LeadCb(
-            action="inv", lead=lead["id"]).pack()))
-    _back(kb, lead["id"])
-    who = ("@" + lead["username"]) if lead.get("username") else f"ID {lead['tg_user_id']}"
-    await cb.answer(f"Откроется выбор в Telegram: найдите {who}. До 10 человек сразу; "
-                    "нужно быть владельцем бота.", show_alert=True)
-    await ld.log_action(pool, cb.from_user.id, lead["id"], "invite", via="botinvite",
-                        detail="открыт выбор приглашения в бота")
-    await _swap_menu(cb, kb.as_markup())
+    await _invite_picker(cb, callback_data.lead, bot, pool, prefix="b")
 
 
 _REMIND_KB_ORDER = ("1h", "3h", "1d", "3d", "7d")
