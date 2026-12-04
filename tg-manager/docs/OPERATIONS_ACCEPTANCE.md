@@ -345,3 +345,32 @@ and synthetic workspace members. No Telegram service is used.
   documents invite-link management and revocation as a collaboration
   reference. No comparative benchmark was run; test duplicate admission and
   audit completeness after an interrupted response with equivalent roles.
+
+### Calendar integrity under accumulated history, 4 Dec 2026
+
+Read-only: `python deploy/scripts/check_planner_calendar.py --pg-bin <bin>`.
+The fixture signs Mini App requests against isolated PostgreSQL 16. No scheduler
+or sender runs; nothing is sent or changed in Telegram.
+
+- Two records due within 24 hours disappeared behind distant items and
+  history in the previous view. Both are now in the first four rows, along
+  with two still-pending overdue items. Expired time does not make a one-shot
+  schedule vanish before processing, nor does it make that operation editable.
+- Upcoming and terminal records have separate limits. The fixture has 464
+  upcoming and 420 terminal records; the response includes 400 nearest
+  pending/active items and 15 most recent results, with exact totals. The
+  first screen labels incomplete coverage instead of implying it shows all.
+- The “24 hours” count uses future waiting times only, and “Failures over two
+  weeks” includes filtered history, not just displayed rows. A finished
+  one-shot appears in history when its scheduled timestamp is recorded.
+- Both queries remain owner-scoped. Malformed legacy repeat values are no
+  longer fatal to the whole calendar. Ranking uses only IDs and metadata;
+  the large bodies are joined after selecting the displayed records.
+- Performance trade-off: 35 warmed HTTP reads in the synthetic fixture had
+  p95 5.08 ms before and 10.91–15.10 ms in the first two new runs. The
+  response grew from 215 to 415 rows; these are not equal-volume requests
+  or production results. The verified improvement is completeness, not speed.
+- [Buffer](https://support.buffer.com/en-us/articles/how-to-use-buffers-calendar-feature-FSSKbH32DN)
+  is a reference for calendar views and failed-post visibility. No
+  comparative result: test the same upcoming/finished mix and measure
+  recall of the nearest items and time to find an action.

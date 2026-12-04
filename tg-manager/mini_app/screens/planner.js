@@ -159,6 +159,7 @@ function _plRender(d) {
     {ico: '🔁', label: 'Повторяются', value: c.recurring || 0},
     {ico: '⚠️', label: 'Сбои за 2 недели', value: c.failed || 0},
   ]);
+  if (up.length < c.upcoming) h += `<div class="sec">Ближайшие: ${num(up.length)} из ${num(c.upcoming)}</div>`;
   if (!up.length) {
     h += `<div style="padding:18px 16px;text-align:center">
       <div style="font-size:34px">🗓</div>

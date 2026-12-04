@@ -44,9 +44,6 @@ MAX_TEXT = 4096
 HISTORY_DAYS = 14
 HISTORY_LIMIT = 30
 
-_ACTIVE_OP = ("pending", "scheduled", "paused", "running")
-
-
 class PlanError(ValueError):
     """Ввод не принят. Текст — по-русски, его видит владелец."""
 
@@ -145,7 +142,7 @@ def operation_item(row, *, now: _dt.datetime | None = None) -> dict:
     """Строка `operation_queue` → пункт экрана."""
     prm = _params(row.get("params"))
     try:
-        rmin = int(prm.get("repeat_interval_min") or 0)
+        rmin = int(row.get("repeat_min", prm.get("repeat_interval_min")) or 0)
     except (TypeError, ValueError):
         rmin = 0
     status = str(row["status"])
@@ -203,95 +200,108 @@ def setup_routes(app: web.Application, pool) -> None:
         except (KeyError, ValueError):
             raise PlanError("Неверный идентификатор") from None
 
-    # ── Сводка ───────────────────────────────────────────────────────────────
+    # ── Сводка: отдельные бюджеты для ожидающих и для истории ───────────────
 
     async def planner_list(request: web.Request) -> web.Response:
-        """GET /api/miniapp/planner — что запланировано и чем кончились запуски."""
+        """GET /api/miniapp/planner — ближайшие записи и недавние результаты."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
         now = _dt.datetime.now(_dt.timezone.utc)
-        # Потолок «Последних запусков» просит экран, а не запрос: раньше здесь
-        # стояло ровно тридцать строк молча — владелец с сотней прошедших
-        # запусков видел тридцать и читал их как «всё, что было».
         limit = _list_limit(request, HISTORY_LIMIT, 300)
-        # Сколько строк тянем из каждого источника. Выборка смешанная (впереди
-        # и прошедшее в одном запросе), поэтому берём с запасом и ниже честно
-        # сознаёмся, если запас кончился: тогда итог не называем.
-        row_cap = max(200, limit * 4)
-        upcoming: list[dict] = []
-        history: list[dict] = []
+        cap = max(200, limit * 4)
+        args = (uid, now, now - _dt.timedelta(days=HISTORY_DAYS), cap, limit)
+        # Rank only IDs and metadata. Fetch large texts/results after cutting
+        # the page, so an extensive retained history costs no payload.
+        rank = """
+            , ranked AS (
+                SELECT *, ROW_NUMBER() OVER (
+                    PARTITION BY upcoming ORDER BY
+                    CASE WHEN upcoming THEN slot END ASC NULLS LAST,
+                    CASE WHEN NOT upcoming THEN slot END DESC NULLS LAST,
+                    id DESC
+                ) AS rn,
+                COUNT(*) OVER scope AS total,
+                COUNT(*) FILTER (WHERE repeat_min > 0) OVER scope AS recurring,
+                COUNT(*) FILTER (WHERE status IN ('pending','scheduled')
+                      AND slot BETWEEN $2 AND $2 + interval '24 hours') OVER scope AS next_24h,
+                COUNT(*) FILTER (WHERE status IN ('failed','missed')) OVER scope AS failed
+                FROM calendar WINDOW scope AS (PARTITION BY upcoming)
+            ), page AS (
+                SELECT * FROM ranked WHERE rn <= CASE WHEN upcoming THEN $4::int ELSE $5::int END
+            )
+        """
         try:
             b_rows = await pool.fetch(
-                """SELECT sb.id, sb.bot_id, sb.message_text, sb.execute_at, sb.status,
-                          COALESCE(sb.repeat_interval_min, 0) AS repeat_interval_min,
-                          mb.username, mb.first_name,
-                          b.status AS bc_status, b.sent_count AS bc_sent,
-                          b.failed_count AS bc_failed, b.total_users AS bc_total
-                     FROM scheduled_broadcasts sb
-                     JOIN managed_bots mb ON mb.bot_id = sb.bot_id
-                          AND mb.added_by = $1 AND mb.deleted_at IS NULL
-                     LEFT JOIN broadcasts b ON b.id = sb.broadcast_id
-                    WHERE sb.created_by = $1
-                      AND (sb.status IN ('pending', 'processing')
-                           OR sb.execute_at >= now() - make_interval(days => $2))
-                    ORDER BY sb.execute_at DESC
-                    LIMIT $3""", uid, HISTORY_DAYS, row_cap)
-        except Exception:
-            log.exception("planner_list: рассылки uid=%s", uid)
-            return _err("Не удалось загрузить запланированное", 500)
-        for r in b_rows:
-            it = broadcast_item(r)
-            (upcoming if it["status"] in ("pending", "processing") else history).append(it)
-
-        try:
+                """WITH calendar AS (
+                    SELECT sb.id, sb.status, sb.execute_at AS slot,
+                           sb.repeat_interval_min AS repeat_min,
+                           sb.status IN ('pending','processing') AS upcoming
+                      FROM scheduled_broadcasts sb
+                      JOIN managed_bots mb ON mb.bot_id=sb.bot_id
+                           AND mb.added_by=$1 AND mb.deleted_at IS NULL
+                     WHERE sb.created_by=$1 AND (sb.status IN ('pending','processing')
+                           OR sb.execute_at >= $3)
+                )""" + rank + """
+                SELECT p.*, sb.bot_id, sb.message_text, p.slot AS execute_at,
+                       p.repeat_min AS repeat_interval_min, mb.username, mb.first_name,
+                       b.status AS bc_status, b.sent_count AS bc_sent,
+                       b.failed_count AS bc_failed, b.total_users AS bc_total
+                FROM page p JOIN scheduled_broadcasts sb ON sb.id=p.id
+                     JOIN managed_bots mb ON mb.bot_id=sb.bot_id
+                     LEFT JOIN broadcasts b ON b.id=sb.broadcast_id
+                          AND b.bot_id=sb.bot_id AND b.created_by=$1
+                """, *args)
             o_rows = await pool.fetch(
-                f"""SELECT id, op_type, status, label, params, total_items, done_items,
-                          scheduled_for, started_at, finished_at,
-                          LEFT({_ops.sql_error_reason()}, 200) AS error_msg
-                     FROM operation_queue
-                    WHERE owner_id = $1
-                      AND (
-                        (status IN ('pending', 'scheduled', 'paused', 'running')
-                         AND (scheduled_for > now()
-                              OR COALESCE((params->>'repeat_interval_min')::int, 0) > 0))
-                        OR
-                        (status IN ('done', 'failed', 'cancelled', 'partial')
-                         AND COALESCE((params->>'repeat_interval_min')::int, 0) > 0
-                         AND COALESCE(finished_at, created_at)
-                             >= now() - make_interval(days => $2))
-                      )
-                    ORDER BY id DESC
-                    LIMIT $3""", uid, HISTORY_DAYS, row_cap)
+                """WITH eligible AS (
+                    SELECT id, status, scheduled_for,
+                           COALESCE(finished_at,started_at,scheduled_for,created_at) AS finished,
+                           CASE WHEN params->>'repeat_interval_min' ~ '^[0-9]{1,5}$'
+                                THEN (params->>'repeat_interval_min')::int ELSE 0 END AS repeat_min,
+                           status IN ('pending','scheduled','paused','running') AS upcoming
+                      FROM operation_queue
+                     WHERE owner_id=$1 AND (status IN ('pending','scheduled','paused','running')
+                           OR (status IN ('done','failed','cancelled','partial')
+                               AND COALESCE(finished_at,started_at,scheduled_for,created_at) >= $3))
+                ), calendar AS (
+                    SELECT id, status, repeat_min, upcoming,
+                           CASE WHEN upcoming THEN scheduled_for ELSE finished END AS slot
+                      FROM eligible WHERE scheduled_for IS NOT NULL OR repeat_min>0
+                )""" + rank + f"""
+                SELECT p.*, oq.op_type, oq.label, oq.params, oq.total_items, oq.done_items,
+                       oq.scheduled_for, oq.started_at, oq.finished_at,
+                       LEFT({_ops.sql_error_reason("oq.")},200) AS error_msg
+                  FROM page p JOIN operation_queue oq ON oq.id=p.id
+                """, *args)
         except Exception:
-            log.exception("planner_list: операции uid=%s", uid)
+            log.exception("planner_list uid=%s", uid)
             return _err("Не удалось загрузить запланированное", 500)
-        for r in o_rows:
-            it = operation_item(r, now=now)
-            (upcoming if it["status"] in _ACTIVE_OP else history).append(it)
 
-        upcoming.sort(key=_first_when)
-        history.sort(key=lambda i: i.get("when") or "", reverse=True)
-        # Если хоть один источник упёрся в запас — итог неизвестен, и `None`
-        # честнее выдуманного числа: UI.more тогда пишет только показанное.
-        truncated = len(b_rows) >= row_cap or len(o_rows) >= row_cap
-        hist_total = None if truncated else len(history)
+        upcoming, history = [], []
+        counts = {"upcoming": 0, "recurring": 0, "next_24h": 0, "failed": 0}
+        hist_total = 0
+        for rows, convert in ((b_rows, broadcast_item),
+                              (o_rows, lambda row: operation_item(row, now=now))):
+            for r in rows:
+                item = convert(r)
+                if r["upcoming"]:
+                    upcoming.append(item)
+                    if r["rn"] == 1:
+                        counts["upcoming"] += r["total"]
+                        counts["recurring"] += r["recurring"]
+                        counts["next_24h"] += r["next_24h"]
+                else:
+                    item["when"] = _iso(r["slot"])
+                    history.append(item)
+                    if r["rn"] == 1:
+                        hist_total += r["total"]
+                        counts["failed"] += r["failed"]
+
+        upcoming.sort(key=lambda i: (_first_when(i), i["kind"], -i["id"]))
+        history.sort(key=lambda i: (i["when"] or "", i["kind"], i["id"]), reverse=True)
         history = history[:limit]
-        day_end = now + _dt.timedelta(hours=24)
-        next_24h = sum(1 for i in upcoming
-                       if i.get("when") and i["status"] in ("pending", "scheduled")
-                       and i["when"] <= day_end.isoformat())
-        return _json_resp({
-            "upcoming": upcoming,
-            "history": history,
-            "page": _page_meta(0, limit, len(history), hist_total),
-            "counts": {
-                "upcoming": len(upcoming),
-                "recurring": sum(1 for i in upcoming if i["repeat_min"] > 0),
-                "next_24h": next_24h,
-                "failed": sum(1 for i in history if i["status"] in ("failed", "missed")),
-            },
-        })
+        return _json_resp({"upcoming": upcoming, "history": history,
+                           "page": _page_meta(0, limit, len(history), hist_total), "counts": counts})
 
     # ── Рассылка бота: правка и отмена ───────────────────────────────────────
 
