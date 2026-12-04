@@ -45,7 +45,7 @@ function _plScreen() {
       '<div class="hdr-title">🗓 Запланировано</div>' +
       '<div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:13px" onclick="plNew()">+ Запланировать</button></div>' +
     '</div>' +
-    '<div class="sb"><div id="plBody" style="padding:6px 0">' +
+    '<div class="sb"><button class="btn btn-s" style="margin:8px 12px" id="plFindToggle" aria-expanded="false" onclick="plFindContent()">Поиск публикаций</button><div id="plBody" style="padding:6px 0">' +
       '<div class="spin-wrap"><div class="spin"></div></div>' +
     '</div></div>';
   document.body.appendChild(el);
@@ -55,6 +55,13 @@ function _plScreen() {
 async function openPlanner() {
   _plScreen();
   push('s-planner');
+  const finder = document.getElementById('plFinder');
+  if (finder && _plSearchToken !== TK) {
+    finder.remove();
+    document.getElementById('plBody').hidden = false;
+    _plFindLabel(false);
+    _plSearchSeq++;
+  } else if (finder && !finder.hidden) plFindPage();
   await plLoad();
 }
 
@@ -423,4 +430,66 @@ async function plStopRepeat(id) {
     toast('Повтор снят');
     await plLoad();
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось снять повтор')); }
+}
+
+// This path reads owned channel publication records only, without scheduling anything.
+let _plSearchSeq = 0, _plSearchTimer, _plSearchToken;
+function _plFindLabel(open) {
+  const toggle = document.getElementById('plFindToggle');
+  toggle.textContent = open ? 'К календарю' : 'Поиск публикаций';
+  toggle.setAttribute('aria-expanded',open);
+}
+function plFindContent() {
+  let pane = document.getElementById('plFinder');
+  if (!pane) {
+    pane = document.createElement('section');
+    pane.id = 'plFinder';
+    pane.style.padding = '8px 12px';
+    pane.innerHTML = `<label>Найти публикацию<input class="inp" type="search" maxlength="120"
+      placeholder="Текст, название или #ID" oninput="plFindType()" aria-label="Поиск публикаций"></label>
+      <label>Период<select class="inp" id="plFindScope" onchange="plFindPage()">
+      <option value="upcoming">В планах и в работе</option><option value="history">История за 14 дней</option>
+      </select></label><p class="field-note" role="status"></p><div id="plFound"></div>`;
+    document.getElementById('plBody').before(pane);
+  }
+  _plSearchToken = TK;
+  pane.hidden = !pane.hidden && pane.dataset.open === '1';
+  pane.dataset.open = pane.hidden ? '0' : '1';
+  document.getElementById('plBody').hidden = !pane.hidden;
+  _plFindLabel(!pane.hidden);
+  _plSearchSeq++;
+  if (!pane.hidden) { pane.querySelector('input').focus(); plFindPage(); }
+}
+function plFindType() {
+  clearTimeout(_plSearchTimer);
+  _plSearchSeq++;
+  document.getElementById('plFound').replaceChildren();
+  _plSearchTimer = setTimeout(()=>plFindPage(),250);
+}
+async function plFindPage(offset=0) {
+  const pane = document.getElementById('plFinder'), list = document.getElementById('plFound');
+  const screen = document.getElementById('s-planner');
+  if (!pane || pane.hidden || !screen?.classList.contains('show')) return;
+  const q = pane.querySelector('input').value.trim(), scope = document.getElementById('plFindScope').value;
+  const note = pane.querySelector('[role=status]'), seq = ++_plSearchSeq, token = TK;
+  list.replaceChildren();
+  if (q.length < 2) {note.textContent = 'Введите хотя бы 2 символа';return;}
+  const live = ()=>seq === _plSearchSeq && token === TK && !pane.hidden && screen.classList.contains('show');
+  note.textContent = 'Ищу по всему периоду…';
+  try {
+    const d = await api('/api/miniapp/planner?'+new URLSearchParams({content_q:q,scope,offset}));
+    if (!live()) return;
+    if (offset && !d.items.length) {plFindPage(0);return;}
+    note.textContent = d.page.total ? `${offset+1}–${offset+d.items.length} из ${d.page.total}` : 'Публикаций не найдено';
+    list.innerHTML = d.items.map(r=>`<div class="li"><div class="li-body"><div class="li-name">${esc(r.title)}</div>
+      <div class="li-sub">${esc(r.text)}</div><div class="li-sub">${esc(r.when ? new Date(r.when).toLocaleString('ru-RU') : 'Без даты')}
+      · ${esc(stb(r.status)[1])}</div></div>
+      ${/^[1-9][0-9]*$/.test(r.id)?`<button class="btn btn-s" onclick="openOpDetail(this.dataset.id)" data-id="${r.id}">Открыть</button>`:''}</div>`).join('')
+      + (offset ? `<button class="btn btn-s" onclick="plFindPage(${offset-30})">Назад по списку</button> ` : '')
+      + (d.page.has_more ? `<button class="btn btn-s" onclick="plFindPage(${offset+30})">Дальше</button>` : '');
+  } catch (e) {
+    if (!live()) return;
+    note.textContent = errRu(e,'Поиск публикаций недоступен');
+    list.innerHTML = `<button class="btn btn-s" onclick="plFindPage(${offset})">Повторить</button>`;
+  }
 }

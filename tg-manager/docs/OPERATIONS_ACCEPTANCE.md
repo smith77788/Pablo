@@ -747,3 +747,20 @@ reply per press sequence, successful and failed delayed replies, and no owner
 draft in a read-only foreign archive with the same chat ID. Drafts deliberately
 stay only in the opened Mini App; there is no synchronization or storage after
 closing or reloading it. No Telegram send or production permission test.
+
+### Поиск публикаций через календарь (2026-12-04)
+
+«Запланировано → Поиск публикаций» находит свои записи постановки публикаций
+в каналы по названию, тексту и точному ID. Периоды: в планах и в работе, либо
+запуски за 14 дней. Граница поиска не зависит от размера списка календаря.
+Здесь нет поиска рассылок, новых изменений расписания или отправки.
+
+`PYTHONPATH=.:deploy/scripts python deploy/scripts/check_planner_publication_search.py
+--pg-bin <postgres-bin>` поднимает подписанный HTTP API с одноразовым PostgreSQL.
+Один и тот же набор: на 5753e99 (`--baseline`) из двух далёких записей нет обеих;
+после поиска видны 2 из 2. Дополнительно: 74 результата — страницы 30+30+14,
+чужой владелец и 16-дневная запись закрыты, специальные символы ищутся
+буквально, расширенный ID не округляется. Статус 503 не считается пустотой.
+`node deploy/scripts/check_planner_publication_search_dom.mjs` проверяет
+320/390/1280 px, запоздавший ответ, смену периода, повтор после ошибки и
+точный переход в историю операции. Трафик Telegram не использовался.

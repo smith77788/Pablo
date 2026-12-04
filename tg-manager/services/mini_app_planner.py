@@ -176,7 +176,7 @@ def _first_when(item: dict) -> str:
 
 
 def setup_routes(app: web.Application, pool) -> None:
-    from services.mini_app_api import (_err, _get_uid, _json_resp, _list_limit,
+    from services.mini_app_api import (_err, _get_uid, _json_resp, _list_limit, _list_offset,
                                        _page_meta, log)
     from services import op_status as _ops
     from services import operation_bus as _obus
@@ -202,11 +202,64 @@ def setup_routes(app: web.Application, pool) -> None:
 
     # ── Сводка: отдельные бюджеты для ожидающих и для истории ───────────────
 
+    async def _publication_search(request, uid):
+        query = (request.query.get("content_q") or "").strip()
+        scope = request.query.get("scope", "upcoming")
+        offset = _list_offset(request)
+        if not 2 <= len(query) <= 120 or scope not in ("upcoming", "history") or offset > 100_000:
+            return _err("Укажите от 2 до 120 символов и допустимый период", 400)
+        is_history = scope == "history"
+        limit = 30
+        now = _dt.datetime.now(_dt.timezone.utc)
+        statuses = (["done", "failed", "cancelled", "partial"] if is_history else
+                    ["pending", "scheduled", "paused", "running"])
+        # Select current owner's publication IDs first. Return only display fields,
+        # not the rest of the operation params, and keep the count in the same snapshot.
+        sort = "DESC" if is_history else "ASC"
+        try:
+            rows = await pool.fetch(
+                f"""WITH eligible AS MATERIALIZED (
+                       SELECT id, CASE WHEN $4::bool
+                           THEN COALESCE(finished_at,started_at,scheduled_for,created_at)
+                           ELSE scheduled_for END AS slot
+                         FROM operation_queue
+                        WHERE owner_id=$1 AND op_type IN ('mass_publish','quick_post','bulk_post_chans')
+                          AND status=ANY($2::text[])
+                          AND (scheduled_for IS NOT NULL OR
+                               CASE WHEN params->>'repeat_interval_min' ~ '^[0-9]{{1,5}}$'
+                                THEN (params->>'repeat_interval_min')::int > 0 ELSE false END)
+                          AND (NOT $4 OR COALESCE(finished_at,started_at,scheduled_for,created_at)>=$3)
+                          AND (strpos(lower(COALESCE(label,'')),lower($5))>0
+                               OR strpos(lower(COALESCE(NULLIF(params->>'text',''),NULLIF(params->>'message_text',''),
+                                                        params->>'message','')),lower($5))>0
+                               OR id::text=ltrim($5,'#'))
+                   ), page AS (
+                       SELECT id,slot FROM eligible ORDER BY slot {sort} NULLS LAST,id DESC LIMIT $6 OFFSET $7
+                   ), tally AS (SELECT count(*) AS total FROM eligible)
+                   SELECT tally.total, page.id::text AS id, page.slot, q.label,q.status,
+                          LEFT(COALESCE(NULLIF(q.params->>'text',''),NULLIF(q.params->>'message_text',''),q.params->>'message',''),190) AS text
+                   FROM tally LEFT JOIN page ON true
+                   LEFT JOIN operation_queue q ON q.id=page.id AND q.owner_id=$1
+                   ORDER BY page.slot {sort} NULLS LAST,page.id DESC""",
+                uid, statuses, now - _dt.timedelta(days=HISTORY_DAYS), is_history, query, limit, offset,
+            )
+        except Exception:
+            log.exception("planner_publication_search owner=%s", uid)
+            return _err("Поиск публикаций временно недоступен", 503)
+        items = [{"id": r["id"], "when": _iso(r["slot"]), "title": r["label"] or "Публикация",
+                  "status": r["status"], "text": r["text"]} for r in rows if r["id"] is not None]
+        response = _json_resp({"items": items, "scope": scope,
+                               "page": _page_meta(offset,limit,len(items),rows[0]["total"] if rows else 0)})
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
     async def planner_list(request: web.Request) -> web.Response:
         """GET /api/miniapp/planner — ближайшие записи и недавние результаты."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        if "content_q" in request.query:
+            return await _publication_search(request, uid)
         now = _dt.datetime.now(_dt.timezone.utc)
         limit = _list_limit(request, HISTORY_LIMIT, 300)
         cap = max(200, limit * 4)
