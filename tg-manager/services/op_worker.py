@@ -7036,11 +7036,12 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # спам «0%» по одной и той же операции.
             # Плановая фоновая проверка (params.scheduled) — тоже без прогресса:
             # владелец её не запускал и о ходе знать не должен.
-            if op_type not in _QUIET_PROGRESS_OPS and not (
-                    isinstance(params, dict) and params.get("scheduled")):
-                progress_task = asyncio.create_task(
-                    _progress_monitor(pool, bot, op_id, owner_id, op_type)
-                )
+            _scheduled_run = isinstance(params, dict) and bool(params.get("scheduled"))
+            if op_type not in _QUIET_PROGRESS_OPS:
+                if not _scheduled_run:
+                    progress_task = asyncio.create_task(
+                        _progress_monitor(pool, bot, op_id, owner_id, op_type)
+                    )
 
             # Диспетчеризация по таблице (см. _build_dispatch выше): раньше здесь
             # стояла цепочка из ~70 `elif op_type == ...`.
