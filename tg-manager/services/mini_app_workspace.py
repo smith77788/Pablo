@@ -23,6 +23,9 @@
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import json
+
 import asyncpg
 from aiohttp import web
 
@@ -396,58 +399,75 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(_INTERNAL_ERROR, 500)
 
     async def workspace_detail(request: web.Request) -> web.Response:
-        """Состав пространства. Доступ — только участникам.
-
-        Экран списка показывал «3 участника» и кнопку выхода: кто эти трое,
-        увидеть было нельзя ни здесь, ни где-либо ещё в мини-аппе, хотя вход в
-        пространство даёт доступ к ботам владельца (токен отдаётся
-        расшифрованным) и к его каналам. Состав и выписка приглашений в
-        продукте были, но только в Telegram-боте.
-        """
+        """Load active workspace, membership and counters from one DB snapshot."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
         try:
             ws_id = int(request.match_info["ws_id"])
+            if not 0 < ws_id < 2**63:
+                raise ValueError
         except (KeyError, ValueError):
             return _err("Неверный идентификатор рабочего пространства", 400)
         try:
-            from database.db import (
-                WORKSPACE_INVITE_ROLES, WORKSPACE_INVITE_TTL_DAYS,
-                get_workspace, get_workspace_members, get_workspace_role,
+            from database.db import WORKSPACE_INVITE_ROLES, WORKSPACE_INVITE_TTL_DAYS
+
+            # All member data is reachable only through a visible workspace.
+            # Separate reads could span a role change and contradict each other.
+            row = await pool.fetchrow(
+                """
+                WITH visible_workspace AS MATERIALIZED (
+                    SELECT w.id, w.name, w.description, w.created_at, viewer.role
+                    FROM workspaces w
+                    JOIN workspace_members viewer
+                      ON viewer.workspace_id=w.id AND viewer.user_id=$2
+                    WHERE w.id=$1 AND w.is_active=TRUE
+                )
+                SELECT w.*,
+                       (SELECT COUNT(*) FROM workspace_invites wi
+                        WHERE wi.workspace_id=w.id AND wi.uses_left>0
+                          AND now() < COALESCE(wi.expires_at,
+                              wi.created_at + make_interval(days => $3::int))) AS live_invites,
+                       (SELECT json_agg(json_build_object(
+                                   'user_id', m.user_id, 'role', m.role,
+                                   'username', u.username, 'first_name', u.first_name,
+                                   'joined_at', m.joined_at)
+                                   ORDER BY m.joined_at, m.user_id)
+                        FROM workspace_members m
+                        LEFT JOIN platform_users u ON u.user_id=m.user_id
+                        WHERE m.workspace_id=w.id) AS members
+                FROM visible_workspace w
+                """,
+                ws_id, uid, WORKSPACE_INVITE_TTL_DAYS,
             )
-            role = await get_workspace_role(pool, ws_id, uid)
-            if not role:
+            if not row:
                 return _err("Пространство не найдено", 404)
-            ws = await get_workspace(pool, ws_id, viewer_id=uid)
-            if not ws:
-                return _err("Пространство не найдено", 404)
-            members = await get_workspace_members(pool, ws_id, viewer_id=uid)
-            live = await pool.fetchval(
-                "SELECT COUNT(*) FROM workspace_invites WHERE workspace_id=$1 "
-                "AND uses_left>0 AND now() < COALESCE(expires_at, created_at "
-                f"+ INTERVAL '{WORKSPACE_INVITE_TTL_DAYS} days')", ws_id)
+            members = row["members"]
+            if isinstance(members, str):
+                members = json.loads(members)
+            role = row["role"]
             return _json_resp({
                 "workspace": {
                     "id": ws_id,
-                    "name": ws.get("name") or "",
-                    "description": ws.get("description") or "",
-                    "created_at": ws["created_at"].isoformat() if ws.get("created_at") else None,
+                    "name": row["name"] or "",
+                    "description": row["description"] or "",
+                    "created_at": row["created_at"].isoformat() if row["created_at"] else None,
                 },
                 "my_role": role,
                 "can_invite": role in WORKSPACE_INVITE_ROLES,
                 "invite_ttl_days": WORKSPACE_INVITE_TTL_DAYS,
-                "live_invites": live,
+                "live_invites": row["live_invites"],
                 "members": [
                     {
                         "user_id": m["user_id"],
                         "role": m["role"] or "member",
                         "username": m["username"] or "",
                         "first_name": m["first_name"] or "",
-                        "joined_at": m["joined_at"].isoformat() if m["joined_at"] else None,
+                        "joined_at": datetime.fromisoformat(m["joined_at"]).astimezone(timezone.utc).isoformat()
+                                     if m["joined_at"] else None,
                         "is_me": int(m["user_id"]) == int(uid),
                     }
-                    for m in members
+                    for m in (members or [])
                 ],
             })
         except _workspace_unavailable_errors:
