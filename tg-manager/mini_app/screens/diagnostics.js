@@ -32,47 +32,55 @@ function dgAccStatusRu(s) { return DG_ACC_STATUS_RU[s] || String(s || ''); }
 
 async function openDiagnostics() {
   push('s-diagnostics');
-  txt('dgBody', '<div class="spin-wrap"><div class="spin"></div></div>');
   await loadDiagnostics();
 }
 
 async function loadDiagnostics() {
   if (DG_LOADING) return;
   DG_LOADING = true;
+  DG_HEALTH = DG_CIRCUIT = DG_LIVE = DG_SYS = null;
+  let pending = 4, failed = 0;
+  const check = async (path, accept) => {
+    try {
+      if (!accept(await api(path))) failed++;
+    } catch (_) { failed++; }
+    _dgRender(failed, --pending);
+  };
   try {
-    // allSettled, а не all: на экране диагностики упавшая часть — это сама
-    // диагностика. Один отказ не должен превращать весь экран в ошибку.
-    const [health, circuit, live, sys] = await Promise.allSettled([
-      api('/api/miniapp/accounts/health'),
-      api('/api/miniapp/circuit_breaker'),
-      api('/api/miniapp/analytics/realtime'),
-      api('/api/miniapp/sys_health'),
+    _dgRender(failed, pending);
+    await Promise.all([
+      check('/api/miniapp/accounts/health', d => {
+        const h = d?.summary;
+        return ['healthy','at_risk','quarantine','total'].every(k => Number.isInteger(h?.[k]) && h[k] >= 0)
+          && (DG_HEALTH = h);
+      }),
+      check('/api/miniapp/circuit_breaker', d => ['open', 'closed'].includes(d?.status) && (DG_CIRCUIT = d)),
+      check('/api/miniapp/analytics/realtime', d => Array.isArray(d?.active_operations) && (DG_LIVE = d)),
+      check('/api/miniapp/sys_health', d => ['ok', 'degraded'].includes(d?.status) && (DG_SYS = d)),
     ]);
-    DG_HEALTH = health.status === 'fulfilled' ? health.value : null;
-    DG_CIRCUIT = circuit.status === 'fulfilled' ? circuit.value : null;
-    DG_LIVE = live.status === 'fulfilled' ? live.value : null;
-    DG_SYS = sys.status === 'fulfilled' ? sys.value : null;
-    _dgRender([health, circuit, live, sys].filter(r => r.status === 'rejected').length);
   } catch (e) {
-    txt('dgBody', errHtml(errRu(e, 'Не удалось собрать диагностику'),
-                          retryCall('loadDiagnostics')));
+    txt('dgBody', errHtml(errRu(e, 'Не удалось собрать диагностику'), retryCall('loadDiagnostics')));
   } finally { DG_LOADING = false; }
 }
 
-function _dgRender(failed) {
-  txt('dgBody', _dgVerdict() + _dgCircuit() + _dgFleet() + _dgLive() +
-    (failed ? `<div class="field-note" style="margin:10px 16px">Часть проверок не ответила (${num(failed)}). Остальное показано как есть.
-      <button class="btn btn-s" style="margin-top:8px;padding:6px 10px;font-size:12px" onclick="loadDiagnostics()">Повторить</button></div>` : ''));
+function _dgRender(failed, pending) {
+  const old = document.activeElement?.getAttribute('onclick');
+  txt('dgBody', _dgVerdict(failed, pending) + _dgCircuit() + _dgFleet() + _dgLive() +
+    (!pending && failed ? '<div class="field-note" style="margin:10px 16px"><button class="btn btn-s" onclick="loadDiagnostics()">Повторить проверки</button></div>' : ''));
+  if (old && !document.activeElement?.getAttribute('onclick')) {
+    const buttons = document.querySelectorAll('#dgBody button');
+    [...buttons].find(b => b.getAttribute('onclick') === old)?.focus({preventScroll:true});
+  }
 }
 
 // Вердикт — первое, что читает владелец: «всё в порядке» или конкретная
 // причина. Порядок причин — по тому, насколько они останавливают работу.
-function _dgVerdict() {
+function _dgVerdict(failed, pending) {
   const c = DG_CIRCUIT || {}, h = (DG_HEALTH || {}), sys = DG_SYS || {};
-  let ico = '✅', head = 'Всё работает', why = 'Предохранитель закрыт, база отвечает, аккаунты в строю.';
+  let ico = '✅', head = 'Проверки пройдены', why = 'База отвечает, очередь не приостановлена.';
   if (sys.status && sys.status !== 'ok') {
     ico = '⛔'; head = 'База данных недоступна';
-    why = 'Операции сейчас не выполняются. Это со стороны платформы — ждать и не перезапускать.';
+    why = 'Проверьте позже. Не запускайте ту же операцию повторно наугад.';
   } else if (c.status === 'open') {
     const left = Number(c.cooldown_remaining_s || 0);
     ico = '🛑'; head = 'Предохранитель разомкнут';
@@ -86,12 +94,15 @@ function _dgVerdict() {
   } else if (Number(h.at_risk || 0) > 0) {
     ico = '⚠️'; head = num(h.at_risk) + ' аккаунтов в зоне риска';
     why = 'Работают, но следующая жёсткая операция может их потерять.';
+  } else if (pending || failed || !h.total) {
+    ico = '•'; head = pending ? 'Проверяем систему' : failed ? 'Нет полной картины' : 'Нет аккаунтов в сводке';
+    why = pending || failed ? 'Без ответов всех проверок нельзя подтвердить состояние.' : 'База отвечает, но здоровье аккаунтов не подтверждено.';
   }
-  return `<div class="card" style="margin:12px 16px;padding:14px">
+  return `<div class="card" role="status" style="margin:12px 16px;padding:14px">
     <div style="display:flex;gap:10px;align-items:flex-start">
       <div style="font-size:28px;line-height:1">${ico}</div>
       <div><div style="font-weight:600">${esc(head)}</div>
-      <div style="font-size:13px;color:var(--hint);line-height:1.5;margin-top:3px">${esc(why)}</div></div>
+      <div style="font-size:13px;color:var(--hint);line-height:1.5;margin-top:3px">${esc(why)}${pending ? ' · Ждём: ' + pending : ''}${failed ? ' · Не ответили: ' + failed : ''}</div></div>
     </div>
   </div>`;
 }
@@ -118,7 +129,7 @@ function _dgFleet() {
     { ico: '✅', label: 'В порядке', value: h.healthy || 0 },
     { ico: '⚠️', label: 'В зоне риска', value: h.at_risk || 0 },
     { ico: '🚫', label: 'На карантине', value: h.quarantine || 0 },
-    { ico: '📊', label: 'Средний балл', value: Math.round(Number(h.avg_score || 0)) },
+    { ico: '📊', label: 'Всего', value: total },
   ]);
   if (total && Number(h.at_risk || 0) + Number(h.quarantine || 0) > 0) {
     out += `<div style="margin:8px 16px"><button class="btn btn-s" style="width:100%" onclick="healthGoAccounts('attention')">Показать проблемные аккаунты</button></div>`;
@@ -136,13 +147,13 @@ function _dgLive() {
   let h = '<div class="sec">⚡ Прямо сейчас</div>';
   h += active.length
     ? '<div class="lst">' + active.map(o =>
-        `<div class="li" role="button" tabindex="0" onclick="openOpDetail(${Number(o.id)})">
-          <div class="ava">⚙️</div>
-          <div class="li-body"><div class="li-name">${esc(opRu(o.type) + ' #' + o.id)}</div>
-          <div class="li-sub">${esc([o.status || '', o.started_at ? ago(o.started_at) : ''].filter(Boolean).join(' · '))}</div></div>
+        `<button type="button" class="li tap" style="width:100%;text-align:left;color:inherit;font:inherit;background:transparent;border:0;border-bottom:1px solid var(--sep)" onclick="openOpDetail(${Number(o.id)})">
+          <span class="ava">⚙️</span>
+          <span class="li-body"><span class="li-name">${esc(opRu(o.type) + ' #' + o.id)}</span>
+          <span class="li-sub">${esc([o.status || '', o.started_at ? ago(o.started_at) : ''].filter(Boolean).join(' · '))}</span></span>
           <span class="chev">›</span>
-        </div>`).join('') + '</div>'
-    : '<div style="font-size:13px;color:var(--hint);padding:0 16px">Ничего не выполняется и не ждёт в очереди.</div>';
+        </button>`).join('') + '</div>'
+    : '<div style="font-size:13px;color:var(--hint);padding:0 16px">В последнем ответе нет активных операций.</div>';
 
   const qKeys = Object.keys(queue);
   if (qKeys.length) {

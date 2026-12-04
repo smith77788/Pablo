@@ -48,3 +48,29 @@ A response for an abandoned channel is ignored. Pagination only reads drafts.
   https://telepost.me/en/help/channel/editors
 
 From `tg-manager`: `node deploy/scripts/check_va_draft_pages_dom.mjs`.
+
+## System status, 4 Dec 2026
+
+Health → System status now renders each check as it arrives. An open queue
+breaker is visible even if the live metrics request has not returned.
+Missing or invalid responses are counted explicitly; a confirmed fault
+remains visible. Fleet counts use the API's actual nested summary and an
+empty summary is not an all-clear. Refresh and retry use the same path;
+the operation row is a native keyboard- and touch-operable button.
+
+- Baseline `fa95f35`: the warning was absent while one of four mocked
+  requests was held; a later partial failure produced «Всё работает»
+  despite three accounts in quarantine. New code shows the warning while
+  the held response is unresolved and shows the three accounts later.
+- Production lazy build in Chromium: 320 px dark, 390 px light, 1280 px
+  dark; verified early warning, partial errors, retry, missing/empty
+  responses, keyboard opening of an exact operation and no horizontal
+  overflow. No production or Telegram calls.
+- Gzip: full 918,968 → 919,353 bytes (cap 919,552); first-open 187,041
+  bytes (cap 187,392). Neither budget nor any server API changed.
+- [Grafana](https://grafana.com/docs/grafana/latest/alerting/fundamentals/alert-rule-evaluation/nodata-and-error-states/)
+  is a reference for distinguishing missing data from a confirmed state.
+  Compare time to the first actionable warning when one data source hangs
+  before claiming a competitive advantage; no such comparison was run.
+
+Run from `tg-manager`: `node deploy/scripts/check_diagnostics_partial.mjs`.
