@@ -6,7 +6,7 @@ const js = readFileSync(new URL('../../mini_app/geo_existing_picker.js', import.
 const browser = await (await chromiumOf()).launch(LAUNCH);
 try {
   for (const width of [320,390,1280]) {
-    const page = await browser.newPage({viewport:{width,height:800}});
+    const page = await browser.newPage({viewport:{width,height:800},colorScheme:width===390?'light':'dark'});
     page.setDefaultTimeout(3500);
     let requests=[];
     await page.route('**/*', route=>{
@@ -32,6 +32,7 @@ try {
       assert.equal(url.pathname,'/');
       return route.fulfill({contentType:'text/html',body:`
         <meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>body{font:14px system-ui;--bg:#fff;--bg2:#eef2f8;--text:#162436;--accent:#1b61b1;--border-input:#a3b2c1;background:var(--bg);color:var(--text)}@media(prefers-color-scheme:dark){body{--bg:#16202e;--bg2:#253144;--text:#f0f4ff;--accent:#8cbdfc;--border-input:#586c84}}</style>
         <div class="mbg show" id="mod"><div id="host"></div></div>
         <script type="module">
           import {mountGeoExistingPicker,geoExistingScope} from '/geo.js';
@@ -50,12 +51,12 @@ try {
       });
     });
     await page.goto('http://geo.test/');
-    await page.getByText('Harbor · @harbor_news',{exact:true}).waitFor();
+    await page.getByRole('checkbox',{name:'Harbor · @harbor_news'}).waitFor();
     const toggle=page.getByRole('checkbox',{name:'Harbor · @harbor_news'});
     await toggle.check();
     await page.getByRole('button',{name:'Дальше →'}).click();
     await page.getByRole('button',{name:'Взять с этой страницы'}).click();
-    assert.equal(await page.getByRole('button',{name:'Сохранить гео-сеть'}).isEnabled(),true);
+    assert.equal(await page.getByRole('button',{name:'Сохранить гео-сеть'}).isVisible(),false);
     const search=page.getByRole('textbox',{name:'Поиск каналов'});
     await search.fill('stale');
     await page.waitForTimeout(300);
@@ -63,6 +64,12 @@ try {
     await page.waitForTimeout(800);
     assert.equal(await page.getByText('Wrong response').count(),0);
     assert.equal(await page.getByRole('checkbox',{name:'Weather · @weather_daily'}).isChecked(),true);
+    await page.getByRole('button',{name:'Проверить раскладку'}).click();
+    assert.equal(await page.getByRole('textbox',{name:'Поиск каналов'}).isVisible(),false);
+    assert.equal(await page.getByRole('button',{name:'Сохранить гео-сеть'}).isEnabled(),true);
+    await page.getByRole('button',{name:'К выбору каналов'}).click();
+    assert.equal(await page.getByRole('checkbox',{name:'Weather · @weather_daily'}).isChecked(),true);
+    await page.getByRole('button',{name:'Проверить раскладку'}).click();
     await page.getByRole('button',{name:'Переназначить'}).first().click();
     await page.getByRole('combobox',{name:'Новый город для канала'}).selectOption('two');
     await page.getByRole('button',{name:'Подтвердить замену'}).click();
@@ -99,6 +106,7 @@ try {
     await density.selectOption('1');
     assert.equal(await density.inputValue(),'2','shrinking cannot silently remove selected channels');
     await page.getByText('Сначала уберите каналы',{exact:false}).waitFor();
+    await page.getByRole('button',{name:'Проверить раскладку'}).click();
     await page.getByRole('button',{name:'Сохранить гео-сеть'}).click();
     await page.waitForFunction(()=>window.receipt==='9007199254741010');
     assert.equal(requests.length,2);
@@ -106,6 +114,7 @@ try {
       {city_id:'one',managed_id:'9007199254741007'}, {city_id:'two',managed_id:'9007199254741008'},
       {city_id:'one',managed_id:'9007199254741009'}, {city_id:'two',managed_id:'9007199254741011'},
     ]);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     console.log(width,'owned-channel selection across pages, stale search ignored, explicit swap and density, no silent removal, cancelled confirmation sends nothing, exact IDs persisted');
     await page.close();
   }

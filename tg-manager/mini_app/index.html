@@ -3566,8 +3566,38 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div class="modal-x" onclick="closeModal('mo-gp-create')" role="button" tabindex="0" aria-label="Закрыть">✕</div>
     <div class="modal-title">🌍 Создать гео-сеть</div>
     <div>
-      <div style="font-size:12px;color:var(--hint);margin-bottom:12px">Создайте новые каналы/группы/боты по городам с локализованными названиями.</div>
+      <div style="font-size:12px;color:var(--hint);margin-bottom:12px">Выберите источник ресурсов и города.</div>
       
+      <div role="group" aria-label="Источник каналов" style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <button id="gpSourceNew" type="button" class="btn btn-p" aria-pressed="true" onclick="gpSetSource(false)">Новые ресурсы</button>
+        <button id="gpSourceExisting" type="button" class="btn btn-s" aria-pressed="false" onclick="gpSetSource(true)">Свои каналы</button>
+      </div>
+      <label for="gpGeoPreset">Где будет сеть</label>
+      <select id="gpGeoPreset" onchange="gpGeoToggle()" class="inp">
+        <option value="">— выберите пресет или свои города —</option>
+        <option value="__custom">✍️ Свой список городов</option>
+      </select>
+      <div id="gpCustomCitiesWrap" style="display:none;margin-top:8px">
+        <textarea id="gpCustomCities" aria-label="Список городов" rows="4" placeholder="Москва&#10;Санкт-Петербург&#10;Київ" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;resize:vertical"></textarea>
+        <div style="font-size:11px;color:var(--hint);margin-top:4px">По одному городу на строку. Нативные названия подтянутся автоматически</div>
+      </div>
+      <div id="gpPresetCitiesWrap" style="display:none;margin-top:8px">
+        <div id="gpGeoFilters"></div>
+        <div id="gpGeoStatus" role="status" aria-live="polite" style="font-size:12px;color:var(--hint);margin:8px 0"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <button type="button" class="btn-sm" onclick="gpToggleAllCities()">Выбрать / снять страницу</button>
+          <button type="button" class="btn-sm" onclick="gpClearCities()">Очистить выбор</button>
+        </div>
+        <div id="gpPresetCities" style="max-height:260px;overflow:auto;overflow-wrap:anywhere"></div>
+        <div id="gpGeoPages" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px"></div>
+        <details style="margin-top:8px"><summary>Выбранные города: <span id="gpCitiesCount">0</span></summary><div id="gpGeoSelected" style="max-height:180px;overflow:auto;overflow-wrap:anywhere"></div></details>
+      </div>
+
+      <div id="gpExistingFlow" hidden>
+        <button type="button" class="btn btn-p" onclick="openGpExistingChannels()">Подобрать каналы</button>
+        <div id="gpExistingPicker"></div>
+      </div>
+      <div id="gpNewFlow">
       <label style="font-size:13px;color:var(--hint);display:block;margin-bottom:4px">Тип актива *</label>
       <select id="gpAssetType" class="inp" onchange="document.getElementById('gpBotSuffixChoice').hidden=this.value!=='bot'">
         <option value="channel">📡 Канал</option>
@@ -3647,29 +3677,6 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <div style="font-size:11px;color:var(--hint);margin-top:6px">👥 Столько своих аккаунтов подпишутся на каждый ресурс (размер аудитории — главный фактор позиции в поиске). 🔥 Столько аккаунтов поставят реакцию и просмотр первому посту (нужен первый пост и публичный @). 0 — выключено.</div>
       </details>
 
-      <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Гео-пресет *</label>
-      <select id="gpGeoPreset" onchange="gpGeoToggle()" class="inp">
-        <option value="">— выберите пресет или свои города —</option>
-        <option value="__custom">✍️ Свой список городов</option>
-      </select>
-      <div id="gpCustomCitiesWrap" style="display:none;margin-top:8px">
-        <textarea id="gpCustomCities" rows="4" placeholder="Москва&#10;Санкт-Петербург&#10;Київ" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;resize:vertical"></textarea>
-        <div style="font-size:11px;color:var(--hint);margin-top:4px">По одному городу на строку. Нативные названия подтянутся автоматически</div>
-      </div>
-      <div id="gpPresetCitiesWrap" style="display:none;margin-top:8px">
-        <div id="gpGeoFilters"></div>
-        <div id="gpGeoStatus" role="status" aria-live="polite" style="font-size:12px;color:var(--hint);margin:8px 0"></div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
-          <button type="button" class="btn-sm" onclick="gpToggleAllCities()">Выбрать / снять страницу</button>
-          <button type="button" class="btn-sm" onclick="gpClearCities()">Очистить выбор</button>
-        </div>
-        <div id="gpPresetCities" style="max-height:260px;overflow:auto;overflow-wrap:anywhere"></div>
-        <div id="gpGeoPages" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px"></div>
-        <details style="margin-top:8px"><summary>Выбранные города: <span id="gpCitiesCount">0</span></summary><div id="gpGeoSelected" style="max-height:180px;overflow:auto;overflow-wrap:anywhere"></div></details>
-      </div>
-      
-      <button type="button" class="btn-sm" onclick="openGpExistingChannels()">Использовать свои каналы</button>
-      <div id="gpExistingPicker"></div>
       <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Аккаунты (выберите для создания)</label>
       <div id="gpAccountsList" style="max-height:120px;overflow-y:auto;border:1px solid var(--border-input);border-radius:10px;padding:8px"></div>
       
@@ -3698,6 +3705,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <div style="display:flex;gap:8px;margin-top:16px">
         <button class="btn btn-s" onclick="closeModal('mo-gp-create')" style="flex:1 1 auto">Отмена</button>
         <button class="btn btn-p" onclick="submitGpCreate()" style="flex:1 1 auto">🌍 Создать</button>
+      </div>
       </div>
     </div>
   </div>
@@ -34153,6 +34161,7 @@ async function _gpLoadAccs(q, reset = false) {
 
 async function openGpCreateModal(presetAssetType) {
   showModal('mo-gp-create');
+  gpSetSource(false);
   gpAvatarStylesLoad();
   // Мост из Фабрики ботов: открыть сразу на нужном типе актива (напр. 'bot').
   // gpAssetType в сброс полей ниже НЕ входит, поэтому предустановка держится.
@@ -34221,6 +34230,16 @@ async function loadGpGeoPresets() {
       + '<option value="__custom">✍️ Свой список городов</option>';
   }
 }
+function gpSetSource(existing) {
+  document.getElementById('gpNewFlow').hidden = existing;
+  document.getElementById('gpExistingFlow').hidden = !existing;
+  for (const [id,active] of [['gpSourceNew',!existing],['gpSourceExisting',existing]]) {
+    const button=document.getElementById(id);
+    button.className='btn '+(active?'btn-p':'btn-s');
+    button.setAttribute('aria-pressed',String(active));
+  }
+  gpUpdateCityCount();
+}
 async function openGpExistingChannels() {
   const host = document.getElementById('gpExistingPicker');
   try {
@@ -34228,7 +34247,11 @@ async function openGpExistingChannels() {
     const readScope = () => geoExistingScope(document.getElementById('gpGeoPreset').value,
       document.getElementById('gpCustomCities').value, GP_GEO_PICKER.selected);
     const scope = readScope();
-    if (!scope?.cities.length) { host.textContent = 'Сначала выберите города или проверьте свой список.'; return; }
+    if (!scope?.cities.length) {
+      host.textContent = 'Выберите города, затем подберите каналы.';
+      document.getElementById('gpGeoPreset').focus();
+      return;
+    }
     mountGeoExistingPicker(host, {scope, readScope, api, confirm: askConfirm, showError: errRu,
       onSaved: (id, name) => { host.replaceChildren(); closeModal('mo-gp-create'); return openGpDetail(id,name); }});
   } catch (e) { host.textContent = errRu(e,'Не удалось открыть подбор каналов'); }
