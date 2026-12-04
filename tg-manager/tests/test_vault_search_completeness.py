@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import pathlib
 
 from services import vault_service as V
@@ -40,14 +41,26 @@ class _Pool:
     def __init__(self, messages):
         self._m = messages
         self.pages = 0
+        self.cursor_args = None
 
     async def fetchval(self, q, *a):
         return len(self._m)
 
-    async def fetch(self, q, *a):
-        self.pages += 1
-        limit, offset = a[1], a[2]
-        return self._m[offset:offset + limit]
+    @asynccontextmanager
+    async def acquire(self):
+        yield self
+
+    @asynccontextmanager
+    async def transaction(self, *, isolation, readonly):
+        assert isolation == "repeatable_read" and readonly
+        yield
+
+    async def cursor(self, q, owner, limit, *, prefetch):
+        self.cursor_args = (q, owner)
+        for i in range(0, min(limit, len(self._m)), prefetch):
+            self.pages += 1
+            for row in self._m[i:min(limit, i + prefetch)]:
+                yield row
 
 
 def test_finds_message_far_beyond_the_old_4000_window():
@@ -92,6 +105,20 @@ def test_complete_flag_false_when_cap_reached():
     assert res["results"] == []
     assert res["complete"] is False
     assert res["scanned"] == 4000 and res["total"] == 20000
+
+
+def test_scan_cap_is_exact_even_when_not_a_multiple_of_prefetch():
+    archive = [_msg(i) for i in range(1000)]
+    archive[257] = _msg(257, text="счёт")
+    res = asyncio.run(V.search_messages(_Pool(archive), 1, "счёт", max_scan=257))
+    assert res["results"] == [] and res["scanned"] == 257 and res["complete"] is False
+
+
+def test_matching_result_is_decrypted_only_once(monkeypatch):
+    calls = []
+    monkeypatch.setattr(V, "decrypt_token", lambda raw: calls.append(raw) or "счёт")
+    res = asyncio.run(V.search_messages(_Pool([_msg(1, text="cipher")]), 1, "счёт"))
+    assert calls == ["cipher"] and res["results"][0]["text"] == "счёт"
 
 
 def test_stops_early_once_limit_of_hits_reached():

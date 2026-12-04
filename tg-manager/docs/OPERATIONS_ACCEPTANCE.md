@@ -399,3 +399,26 @@ or sender runs; nothing is sent or changed in Telegram.
   recover the same failed graph creation, including a lost success reply.
 
 From `tg-manager`: `python deploy/scripts/check_project_template_atomic.py --pg-bin /path/to/postgresql/bin`.
+
+## Echo Vault: archive search during concurrent updates, 4 Dec 2026
+
+- Search uses one bounded owner-scoped PostgreSQL cursor and counts the
+  same read-only snapshot. On a 32,000-row fixture with 10% encrypted rows,
+  pruning a recent row and inserting another after the first read skipped
+  one of two true matches before, even though the API said it was complete.
+  The new search found both. No plaintext index, new access, or migration.
+- The scan ceiling is enforced exactly even between fetch blocks. A match
+  is decrypted once, not twice. Result order and the Mini App contract stay
+  unchanged. Concurrent changes are visible on the next search, not the
+  current snapshot.
+- Signed local HTTP, PostgreSQL 16: steady-state p95 572.39 → 297.66 ms over
+  20 warmed queries per version, the same two results and 32,000 rows.
+  Eight parallel reads completed on a six-connection pool and returned
+  every connection. Anonymous and foreign archive requests were denied;
+  80 related tests passed and 14 environment-dependent tests skipped.
+- [Slack archive search](https://slack.com/help/articles/202528808-Search-in-Slack-Search-in-Slack-)
+  is a comparison reference for finding known phrases. Superiority is
+  unverified: compare recall and p95 under the same concurrent edits and
+  archive size, and separately profile a fully encrypted large archive.
+
+From `tg-manager`: `python deploy/scripts/check_vault_search_snapshot.py --pg-bin /path/to/postgresql/bin`.
