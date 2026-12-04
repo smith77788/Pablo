@@ -783,3 +783,23 @@ closing or reloading it. No Telegram send or production permission test.
 1600 совпадений, точный ID, отсутствие чужих и удалённых записей, честный
 503 при отказе чтения. Стартовый архив Mini App не скачивает отдельный
 модуль поиска до действия пользователя.
+
+### Cloud manifest on large owned file lists (2026-12-04)
+
+- Signed `/api/miniapp/cloud/files` for a 500-file page used 502 database
+  queries on parent 27463b7: page, total, then one durability read per file.
+  Now the page and exact total share a snapshot. A second bounded query
+  calculates replica evidence for that owner's page only (no query for empty
+  pages). No file reads, writes, downloads or Telegram calls are added.
+- Reproduce: `PYTHONPATH=. python deploy/scripts/check_cloud_manifest_page.py --pg-bin <pg-bin>`.
+  Run the same script with `--baseline` from the parent tree. Disposable
+  PostgreSQL 16.14, 620 files per owner, two owners, 500 entries requested:
+  502 → 2 queries, p95 242.70 → 27.53 ms over 16 serial reads; an eight-read
+  burst gave 381.07 → 252.12 ms. Other suites were running on the same
+  machine; absolute timings are not production estimates.
+- Signed reads return all 620 files as 500+120 with stable numeric ordering.
+  Offset at the end still returns the correct total. Existing zero-replica
+  evidence stays zero; if the bounded diagnostic query fails, the list stays
+  available and the evidence is null, not zero. Failure of the primary
+  manifest returns 500 rather than an empty list. No changes to restore or
+  access authorization.
