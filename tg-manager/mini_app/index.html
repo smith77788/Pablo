@@ -1616,6 +1616,10 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <section id="homeProjects" hidden aria-label="Проекты"></section>
     <div id="summaryWrap"></div>
     <div id="homeDataStatus" role="status" aria-live="polite" class="home-data-status"></div>
+    <div class="work-center-entry">
+      <button class="btn btn-p" type="button" onclick="openWorkCenter()">Рабочий центр</button>
+      <span>Приоритеты, рабочие пространства и состояние сервиса</span>
+    </div>
     <!-- Operation Progress -->
     <div id="opProgress" style="display:none;margin:10px 16px;background:var(--bg);border-radius:14px;padding:12px 16px;border:1px solid var(--sep)">
       <div style="font-size:13px;font-weight:600;margin-bottom:8px">⏳ Выполняется</div>
@@ -5391,6 +5395,10 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   </div>
   <div class="filter-chips mod-tabs" data-module="crm" data-tab="clients" role="tablist" aria-label="Вкладки модуля «CRM»"></div>
   <div class="sub-sb">
+    <div class="work-center-entry">
+      <button class="btn btn-s" type="button" onclick="openWorkCenter()">Задачи на сегодня</button>
+      <span>Просроченные и предстоящие напоминания</span>
+    </div>
     <div style="padding:8px 16px 4px">
       <input type="text" id="crmSearch" placeholder="🔍 Поиск по имени, нику, телефону…" style="width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:10px 13px;font-size:15px;color:var(--text);outline:none" oninput="filterCRM(this.value)">
     </div>
@@ -5398,6 +5406,42 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div class="lst" id="crmList"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div id="crm-more" style="padding:12px 16px;display:none">
       <button class="btn btn-s" id="crmMoreBtn" style="width:100%" onclick="loadMoreCRM()">Загрузить ещё</button>
+    </div>
+  </div>
+</div>
+
+<div class="screen" id="s-work-center" data-reload="loadWorkCenter">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">Рабочий центр</div>
+    <div class="hdr-meta">
+      <button class="btn btn-s" type="button" onclick="loadWorkCenter()">Обновить</button>
+    </div>
+  </div>
+  <div class="sub-sb">
+    <div class="work-center-layout">
+      <section class="work-center-panel" aria-labelledby="workCenterTasksTitle">
+        <div class="work-center-heading">
+          <div><h2 id="workCenterTasksTitle">Следующие действия</h2><p>Напоминания по вашим клиентам</p></div>
+          <button class="btn btn-s" type="button" onclick="openCrmHub('clients')">Клиенты</button>
+        </div>
+        <div id="workCenterBuckets" class="work-center-buckets" aria-label="Срок напоминания"></div>
+        <div id="workCenterTasks"></div>
+        <div id="workCenterNotice" class="work-center-notice" role="status" aria-live="polite"></div>
+      </section>
+      <aside class="work-center-sidebar" aria-label="Контекст работы">
+        <section class="work-center-panel" aria-labelledby="workCenterSpacesTitle">
+          <div class="work-center-heading">
+            <h2 id="workCenterSpacesTitle">Пространства</h2>
+            <button class="btn btn-s" type="button" onclick="openWorkspaces()">Все</button>
+          </div>
+          <div id="workCenterSpaces"></div>
+        </section>
+        <section class="work-center-panel" aria-labelledby="workCenterHealthTitle">
+          <h2 id="workCenterHealthTitle">Готовность сервиса</h2>
+          <div id="workCenterHealth" role="status" aria-live="polite"></div>
+        </section>
+      </aside>
     </div>
   </div>
 </div>
@@ -12019,6 +12063,7 @@ function back() {
   const prev = STACK.length ? STACK[STACK.length - 1] : ('s-' + CUR);
   const pel = document.getElementById(prev);
   if (pel) pel.classList.add('show');
+  if (prev === 's-work-center' && typeof loadWorkCenter === 'function') loadWorkCenter();
   // …и ровно туда, где человек его оставил (screens/ux_kit.js).
   if (typeof uxRestoreScroll === 'function') uxRestoreScroll(prev);
   if (typeof uxSyncTopButton === 'function') uxSyncTopButton(pel);
@@ -41042,6 +41087,7 @@ function renderAudSegChart(segments) {
 <script src="screens/instagram.js"></script>
 <script src="screens/instagram_crm.js"></script>
 <script src="screens/crm_clients.js"></script>
+<script src="screens/work_center.js"></script>
 <script src="screens/instagram_campaigns.js"></script>
 <script src="screens/instagram_tools.js"></script>
 <script src="screens/instagram_sync.js"></script>

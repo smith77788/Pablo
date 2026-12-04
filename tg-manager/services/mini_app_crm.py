@@ -29,6 +29,77 @@ def setup_routes(app: web.Application, pool) -> None:
         _INTERNAL_ERROR, _err, _get_uid, _json_resp, bad_body_response, log,
     )
 
+    from datetime import datetime, timezone
+    import uuid
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    from services.contacts_hub import workbench
+
+    def _workbench_zone(raw):
+        if not isinstance(raw, str) or not 1 <= len(raw) <= 80:
+            raise ValueError
+        try:
+            return ZoneInfo(raw)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError from exc
+
+    def _workbench_time(raw):
+        if not isinstance(raw, str) or not 1 <= len(raw) <= 64:
+            raise ValueError
+        value = datetime.fromisoformat(raw)
+        if value.tzinfo is None:
+            raise ValueError
+        return value
+
+    async def crm_workbench(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        bucket = request.query.get("bucket", "overdue")
+        try:
+            zone = _workbench_zone(request.query.get("tz", "UTC"))
+            offset = int(request.query.get("offset", "0"))
+            if bucket not in workbench.BUCKETS or not 0 <= offset <= 100_000:
+                raise ValueError
+        except ValueError:
+            return _err("Неверный фильтр или часовой пояс", 400)
+        return _json_resp(await workbench.queue(pool, uid, zone, datetime.now(timezone.utc), bucket, offset))
+
+    async def crm_workbench_reminder_action(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            contact_id = uuid.UUID(request.match_info["contact_id"])
+            data = await request.json()
+            if not isinstance(data, dict) or "version" not in data:
+                raise ValueError
+            due = _workbench_time(data.get("due"))
+            version = _workbench_time(data["version"]) if data["version"] is not None else None
+            action = data.get("action")
+            if action == "complete":
+                new_due = None
+            elif action == "tomorrow":
+                zone = _workbench_zone(data.get("tz", "UTC"))
+                # Preserve a reminder already scheduled past tomorrow morning.
+                target = workbench.local_morning(datetime.now(timezone.utc), zone, 9)
+                if target <= due:
+                    return _err("Срок уже позже завтрашнего утра. Выберите дату в карточке.", 400)
+                new_due = target
+            else:
+                raise ValueError
+        except (ValueError, TypeError, KeyError):
+            return _err("Некорректное напоминание или действие", 400)
+        result = await workbench.apply_reminder_action(
+            pool, uid, contact_id, due=due, version=version, new_due=new_due)
+        if result == "missing":
+            return _err("Контакт не найден", 404)
+        if result == "stale":
+            return _err("Напоминание уже изменено. Обновите рабочий центр.", 409)
+        return _json_resp({"ok": True})
+
+    app.router.add_get("/api/miniapp/crm/workbench", crm_workbench)
+    app.router.add_post("/api/miniapp/crm/workbench/{contact_id}/reminder", crm_workbench_reminder_action)
+
     def _peer(request):
         try:
             v = int(request.match_info["peer_user_id"])

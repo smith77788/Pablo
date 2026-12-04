@@ -1,0 +1,92 @@
+"""Owner-scoped follow-up queue and transactional reminder actions."""
+from __future__ import annotations
+
+from datetime import datetime, time, timedelta
+import uuid
+from zoneinfo import ZoneInfo
+
+BUCKETS = ("overdue", "today", "upcoming")
+PAGE_SIZE = 24
+
+
+def local_morning(now: datetime, zone: ZoneInfo, hour: int) -> datetime:
+    tomorrow = now.astimezone(zone).date() + timedelta(days=1)
+    return datetime.combine(tomorrow, time(hour), zone)
+
+
+async def queue(pool, uid: int, zone: ZoneInfo, now: datetime, bucket: str, offset: int) -> dict:
+    boundary = local_morning(now, zone, 0)
+    rows = await pool.fetch(
+        """
+        WITH eligible AS MATERIALIZED (
+            SELECT c.contact_id, c.stage, c.next_reminder_at, c.next_reminder_text,
+                   c.updated_at, u.first_name, u.last_name, u.username,
+                   CASE WHEN c.next_reminder_at < $2 THEN 'overdue'
+                        WHEN c.next_reminder_at < $3 THEN 'today'
+                        ELSE 'upcoming' END AS bucket
+            FROM contact_crm c
+            JOIN unified_contacts u ON u.id=c.contact_id AND u.owner_id=c.owner_id
+            WHERE c.owner_id=$1 AND c.next_reminder_at IS NOT NULL
+        ), totals AS (
+            SELECT COUNT(*) FILTER (WHERE bucket='overdue') AS overdue,
+                   COUNT(*) FILTER (WHERE bucket='today') AS today,
+                   COUNT(*) FILTER (WHERE bucket='upcoming') AS upcoming
+            FROM eligible
+        ), chosen AS (
+            SELECT * FROM eligible WHERE bucket=$4
+            ORDER BY next_reminder_at, contact_id LIMIT $5 OFFSET $6
+        )
+        SELECT totals.*, chosen.* FROM totals LEFT JOIN chosen ON TRUE
+        ORDER BY chosen.next_reminder_at, chosen.contact_id
+        """,
+        uid, now, boundary, bucket, PAGE_SIZE, offset,
+    )
+    counts = {k: int(rows[0][k]) for k in BUCKETS}
+    tasks = []
+    for r in rows:
+        if r["contact_id"] is None:
+            continue
+        name = " ".join(x for x in (r["first_name"], r["last_name"]) if x).strip()
+        tasks.append({
+            "contact_id": str(r["contact_id"]),
+            "contact_name": name or ("@" + r["username"] if r["username"] else "Без имени"),
+            "stage": r["stage"],
+            "due": r["next_reminder_at"].isoformat(),
+            "version": r["updated_at"].isoformat() if r["updated_at"] else None,
+            "note": (r["next_reminder_text"] or "")[:800],
+        })
+    return {"counts": counts, "tasks": tasks, "bucket": bucket, "offset": offset,
+            "has_more": offset + len(tasks) < counts[bucket]}
+
+
+async def apply_reminder_action(pool, uid: int, contact_id: uuid.UUID, *,
+                                due: datetime, version: datetime | None,
+                                new_due: datetime | None) -> str:
+    """One update + history statement; reject stale rows without touching them."""
+    action = "complete" if new_due is None else "snooze"
+    description = ("Напоминание выполнено" if new_due is None else "Напоминание перенесено")
+    return await pool.fetchval(
+        """
+        WITH owned AS (
+            SELECT id FROM unified_contacts WHERE id=$2 AND owner_id=$1
+        ), changed AS (
+            UPDATE contact_crm c
+            SET next_reminder_at=$5,
+                next_reminder_text=CASE WHEN $5::timestamptz IS NULL THEN NULL
+                                        ELSE c.next_reminder_text END,
+                updated_at=GREATEST(clock_timestamp(), c.updated_at+interval '1 microsecond')
+            FROM owned
+            WHERE c.owner_id=$1 AND c.contact_id=owned.id
+              AND c.next_reminder_at=$3 AND c.updated_at IS NOT DISTINCT FROM $4::timestamptz
+            RETURNING c.contact_id, c.owner_id
+        ), logged AS (
+            INSERT INTO contact_crm_activity(owner_id, contact_id, activity_type, description, metadata)
+            SELECT owner_id, contact_id, 'task', $6,
+                   jsonb_build_object('reminder_action',$7::text,'previous_due',$3::timestamptz,'next_due',$5::timestamptz)
+            FROM changed RETURNING id
+        )
+        SELECT CASE WHEN EXISTS(SELECT 1 FROM logged) THEN 'ok'
+                    WHEN EXISTS(SELECT 1 FROM owned) THEN 'stale' ELSE 'missing' END
+        """,
+        uid, contact_id, due, version, new_due, description, action,
+    )
