@@ -11840,38 +11840,17 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        from services.operation_evidence import VERDICTS, audit_page
+
+        q = (request.query.get("q") or "").strip()[:120]
+        verdict = request.query.get("verdict", "")
+        if verdict and verdict not in VERDICTS:
+            return _err("Неизвестный исход шага", 400)
+        limit = _list_limit(request, 200, 1000)
+        offset = _list_offset(request)
         try:
-            # Только операции самого пользователя (oq.owner_id = uid).
-            # Без этого фильтра юзер видел бы аудит ВСЕХ владельцев — утечка.
-            limit = _list_limit(request, 200, 1000)
-            offset = _list_offset(request)
-            # Двести строк за неделю набирает одна массовая операция, а
-            # владелец приходит сюда разбираться именно после большой: журнал
-            # обрывался на самом интересном и молчал об этом.
-            total = await _safe_count(
-                pool,
-                "SELECT COUNT(*) FROM operation_log ol "
-                "JOIN operation_queue oq ON oq.id = ol.op_id "
-                "WHERE oq.owner_id = $1 "
-                "AND ol.created_at > NOW() - INTERVAL '7 days'",
-                uid)
-            rows = await pool.fetch(
-                "SELECT ol.op_id, ol.step_num, ol.target, ol.status, ol.message, ol.created_at, "
-                "oq.owner_id, oq.op_type, oq.label "
-                "FROM operation_log ol JOIN operation_queue oq ON oq.id = ol.op_id "
-                "WHERE oq.owner_id = $1 AND ol.created_at > NOW() - INTERVAL '7 days' "
-                # Добивка — первичный ключ строки журнала: порядок внутри равного
-                # времени Postgres не обещает, а пара (op_id, step_num)
-                # уникальной не объявлена, так что страницы могли
-                # повторить одну запись и потерять другую.
-                "ORDER BY ol.created_at DESC, ol.id DESC "
-                "LIMIT $2 OFFSET $3",
-                uid, limit, offset,
-            )
-            return _json_resp({
-                "entries": [dict(r) for r in rows],
-                "page": _page_meta(offset, limit, len(rows), total),
-            })
+            entries, total = await audit_page(pool, uid, limit, offset, q, verdict)
+            return _json_resp({"entries": entries, "page": _page_meta(offset, limit, len(entries), total)})
         except Exception:
             log.exception("audit_trail")
             return _err(_INTERNAL_ERROR, 500)

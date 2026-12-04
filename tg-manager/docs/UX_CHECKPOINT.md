@@ -450,3 +450,26 @@ Copy the script to the parent checkout with `MS_BASELINE=1` for the comparison.
   is a reference for coherent search-evidence reporting, not a Telegram
   benchmark. Next compare operator time to find a specific keyword and
   misclassification rate under identical stored data.
+
+### Action log: find outcomes across the whole week (2026-12-04)
+
+- The log searches the owner's recorded steps, not just the first 50
+  loaded. It matches literal target, operation type, label or reason, and
+  includes both `error` and `failed` in “Не удалось”. Exact page counts
+  and rows come from one database statement. Offset pages still reflect a
+  changing feed between requests; the UI avoids displaying repeated IDs.
+- On 12,000 stored steps the first view with the same failure filter went
+  from 0 to both matching failures. PG16 signed API, 3 warmups then 15
+  requests: median response 12.16 → 3.47 ms for this selective filter
+  (old returned 50 unrelated rows; not a general latency comparison).
+  16 concurrent reads across two owners isolated identical search text.
+- Native 44 px keyboard filters expose pressed state. A late search
+  cannot overwrite the current query. Team lookup has its own retry and
+  does not block the log. Production lazy Chromium at 320 dark, 390 light,
+  1280 dark; 35 related tests with disposable PG, 3 optional skips.
+  Total gzip 919,408 (<919,552), first open 187,221 (<187,392).
+- Reproduce with `node deploy/scripts/check_action_evidence_dom.mjs`
+  and `PYTHONPATH=. python deploy/scripts/check_action_evidence.py --pg-bin <pg-bin>`.
+  On parent, copy the scripts and use `AL_BASELINE=1` or `--baseline`.
+  No Telegram activity was started. [GitHub audit-log search](https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/reviewing-the-audit-log-for-your-organization)
+  is a workflow reference; comparative operator time is not measured.
