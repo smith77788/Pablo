@@ -292,7 +292,7 @@ def test_screen_is_reachable_and_wired_to_the_routes():
     js = (ROOT / "mini_app" / "screens" / "planner.js").read_text(encoding="utf-8")
     assert '<script src="screens/planner.js"></script>' in html
     assert 'onclick="openPlanner()"' in html and ">Запланировано<" in html
-    for url in ("/api/miniapp/planner'", "/api/miniapp/planner/broadcast/",
+    for url in ("/api/miniapp/planner?limit=", "/api/miniapp/planner/broadcast/",
                 "/api/miniapp/planner/operation/", "/stop_repeat", "/schedule'",
                 "/api/miniapp/planner/candidates"):
         assert url in js, f"экран не зовёт {url}"

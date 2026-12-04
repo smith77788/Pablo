@@ -70,7 +70,7 @@ async function plLoad() {
   if (!body) return;
   if (!_PL_DATA) body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    _PL_DATA = await api('/api/miniapp/planner' + (_PL_LIMIT ? '?limit=' + _PL_LIMIT : ''));
+    _PL_DATA = await api('/api/miniapp/planner?limit=' + (_PL_LIMIT || 30));
     body.innerHTML = _plRender(_PL_DATA);
   } catch (e) {
     body.innerHTML = errHtml(errRu(e, 'Не удалось загрузить запланированное'), retryCall('plLoad'));
@@ -444,6 +444,7 @@ function plFindContent() {
   if (!pane) {
     pane = document.createElement('section');
     pane.id = 'plFinder';
+    pane.hidden = true;
     pane.style.padding = '8px 12px';
     pane.innerHTML = `<label>Найти публикацию<input class="inp" type="search" maxlength="120"
       placeholder="Текст, название или #ID" oninput="plFindType()" aria-label="Поиск публикаций"></label>
@@ -453,8 +454,7 @@ function plFindContent() {
     document.getElementById('plBody').before(pane);
   }
   _plSearchToken = TK;
-  pane.hidden = !pane.hidden && pane.dataset.open === '1';
-  pane.dataset.open = pane.hidden ? '0' : '1';
+  pane.hidden = !pane.hidden;
   document.getElementById('plBody').hidden = !pane.hidden;
   _plFindLabel(!pane.hidden);
   _plSearchSeq++;
@@ -477,7 +477,7 @@ async function plFindPage(offset=0) {
   const live = ()=>seq === _plSearchSeq && token === TK && !pane.hidden && screen.classList.contains('show');
   note.textContent = 'Ищу по всему периоду…';
   try {
-    const d = await api('/api/miniapp/planner?'+new URLSearchParams({content_q:q,scope,offset}));
+    const d = await api('/api/miniapp/planner?'+new URLSearchParams({content_q:q,scope:scope,offset:offset}));
     if (!live()) return;
     if (offset && !d.items.length) {plFindPage(0);return;}
     note.textContent = d.page.total ? `${offset+1}–${offset+d.items.length} из ${d.page.total}` : 'Публикаций не найдено';
@@ -490,6 +490,10 @@ async function plFindPage(offset=0) {
   } catch (e) {
     if (!live()) return;
     note.textContent = errRu(e,'Поиск публикаций недоступен');
-    list.innerHTML = `<button class="btn btn-s" onclick="plFindPage(${offset})">Повторить</button>`;
+    const retry = document.createElement('button');
+    retry.className = 'btn btn-s';
+    retry.textContent = 'Повторить';
+    retry.onclick = ()=>plFindPage(offset);
+    list.append(retry);
   }
 }

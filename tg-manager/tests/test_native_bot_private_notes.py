@@ -80,6 +80,20 @@ async def test_save_reports_actual_write_result(monkeypatch, result, message_par
     save.assert_awaited_once_with(pool, 508, 51, "Новая заметка")
     state.clear.assert_awaited_once()
     assert message_part in message.answer.await_args.args[0]
+    assert message.answer.await_args.kwargs["reply_markup"].inline_keyboard
+
+
+@pytest.mark.asyncio
+async def test_expired_editor_has_safe_route_back_without_writing(monkeypatch):
+    save = AsyncMock()
+    monkeypatch.setattr(db, "save_bot_note", save)
+    _, message = _event(51)
+    state = _state()
+    state.get_data.return_value = {}
+    await notes.msg_note_text(message, state, object())
+    save.assert_not_awaited()
+    state.clear.assert_awaited_once()
+    assert message.answer.await_args.kwargs["reply_markup"].inline_keyboard
 
 
 @pytest.mark.asyncio
@@ -93,6 +107,17 @@ async def test_too_long_input_does_not_write_or_discard_editor(monkeypatch):
     save.assert_not_awaited()
     state.clear.assert_not_awaited()
     assert "2000" in message.answer.await_args.args[0]
+    assert message.answer.await_args.kwargs["reply_markup"].inline_keyboard
+
+
+@pytest.mark.asyncio
+async def test_editor_does_not_echo_or_write_in_group(monkeypatch):
+    save = AsyncMock()
+    monkeypatch.setattr(db, "save_bot_note", save)
+    _, message = _event(51, "group", 300)
+    await notes.msg_note_text(message, _state(), object())
+    message.answer.assert_not_awaited()
+    save.assert_not_awaited()
 
 
 @pytest.mark.asyncio

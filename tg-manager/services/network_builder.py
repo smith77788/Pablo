@@ -338,7 +338,7 @@ async def project_catalog(pool, owner_id, project_id, kind, search, offset, limi
               SELECT DISTINCT n.ref_id FROM project p JOIN network_nodes n ON n.instance_id=p.id
               WHERE n.ref_id IS NOT NULL AND (n.node_type=$3 OR ($3='group' AND n.node_type='chat'))
             ), matching AS MATERIALIZED (
-              SELECT r.{key} AS numeric_id, r.{key}::text AS id,
+              SELECT r.{key} AS id,
                      COALESCE(NULLIF(r.{title},''), NULLIF(r.username,''), r.{key}::text) AS label,
                      COALESCE(r.username,'') AS username
               FROM {table} r CROSS JOIN project p
@@ -348,11 +348,11 @@ async def project_catalog(pool, owner_id, project_id, kind, search, offset, limi
                      OR (ltrim($4,'@')<>'' AND strpos(lower(COALESCE(r.username,'')),lower(ltrim($4,'@')))>0)
                      OR strpos(r.{key}::text,$4)>0)
             ), page AS (
-              SELECT * FROM matching ORDER BY numeric_id LIMIT $5 OFFSET $6
+              SELECT * FROM matching ORDER BY id LIMIT $5 OFFSET $6
             )
-            SELECT t.total,page.id,page.label,page.username FROM project
-            CROSS JOIN (SELECT count(*) AS total FROM matching) t LEFT JOIN page ON true
-            ORDER BY page.numeric_id""",
+            SELECT t.total,p.id::text AS id,p.label,p.username FROM project
+            CROSS JOIN (SELECT count(*) AS total FROM matching) t LEFT JOIN page p ON true
+            ORDER BY p.id""",
         owner_id, project_id, kind, search, limit, offset, unlinked,
     )
     if not rows:

@@ -17,6 +17,10 @@ function _botsCountLabel(n) {
 
 async function loadBots() {
   fleetToolsInit('bots');
+  if (!document.getElementById('botCatalogGo')) {
+    document.getElementById('botSearch')?.insertAdjacentHTML('afterend',
+      '<button class="btn btn-s" id="botCatalogGo" onclick="botCatalogGo(this)">Поиск по всем своим ботам</button>');
+  }
   // Последние данные — сразу, свежие заменят их, когда придут (ux_kit.uxStale
   // держит полоску «показаны последние данные»).
   if (!BOTS.length) {
@@ -241,25 +245,36 @@ async function connectOneBot(uname) {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка').substring(0,140)); }
 }
 
-// Открыть меню управления уже подключённым ботом по его username.
+// Server-backed navigation must not depend on the first page or a cached alias.
+let _botByNameSeq = 0;
 async function openBotByUsername(uname) {
+  const seq = ++_botByNameSeq, token = TK;
+  const qs = new URLSearchParams({scope:'own_bots',q:uname,exact:'1'});
   try {
-    // Наполняем тот же кэш, что и экран ботов, вместе с его счётчиками: иначе
-    // следующая «загрузить ещё» пошла бы с нулевого offset и запросила бы
-    // первую страницу заново.
-    if (!BOTS || !BOTS.length) {
-      const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=0');
-      catalogResourceMenus.bot = d.resource_menu === true;
-      BOTS = d.bots||[];
-      BOT_OFFSET = BOTS.length;
-      BOT_TOTAL = (d.total!=null?d.total:BOTS.length);
+    const d = await api('/api/miniapp/find?'+qs);
+    if (seq !== _botByNameSeq || token !== TK) return;
+    const id = d.items?.[0]?.id;
+    if(d.page?.total!==1 || !/^[1-9][0-9]*$/.test(id)) {
+      toast(d.page?.total>1?'Псевдоним неоднозначен. Найдите бота по ID.':'Бот не найден среди своих подключений');
+      return;
     }
-    const lu = String(uname).toLowerCase();
-    const b = (BOTS||[]).find(x => String(x.username||'').toLowerCase() === lu
-                                || String(x.extra_username||'').toLowerCase() === lu);
-    if (!b) { toast('⚠️ Бот ещё не появился в списке — обновите раздел «Боты»'); return; }
-    openBot(b.bot_id);
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка').substring(0,120)); }
+    openBot(id);
+  } catch(e) { if(seq===_botByNameSeq && token===TK) toast(errRu(e,'Каталог недоступен')); }
+}
+
+async function botCatalogGo(btn) {
+  const tk=TK, loadError='Не загрузился поиск. Повторите.';
+  btn.disabled=true;
+  try {
+    const catalog=await import('/miniapp/bot_catalog_search.js'+(btn.dataset.retry||''));
+    if(tk===TK && btn.closest('.screen.show')) {
+      if(_toastLast.msg===loadError)hideToast();
+      catalog.openBotCatalog(BOT_SEARCH);
+    }
+  } catch {
+    btn.dataset.retry='?retry='+Date.now();
+    if(tk===TK)toast(loadError);
+  } finally { btn.disabled=false; }
 }
 
 function renderBots() {

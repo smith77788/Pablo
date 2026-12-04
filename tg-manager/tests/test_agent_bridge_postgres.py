@@ -184,7 +184,7 @@ def test_agent_bridge_server_config_origin_fallbacks(monkeypatch):
     assert bridge._public_base(None) == ''
     monkeypatch.setenv('RAILWAY_PUBLIC_DOMAIN', 'infragram.up.railway.app')
     assert bridge._public_base(None) == 'https://infragram.up.railway.app'
-    monkeypatch.setattr(config, 'MINI_APP_URL', 'https://mini.example/miniapp/index.html')
+    monkeypatch.setattr(config, 'MINI_APP_URL', 'https://mini.example/miniapp/launch.html')
     assert bridge._public_base(None) == 'https://mini.example'
     monkeypatch.setattr(config, 'PUBLIC_BASE_URL', 'https://public.example/')
     assert bridge._public_base(None) == 'https://public.example'

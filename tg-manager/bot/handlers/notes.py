@@ -8,7 +8,7 @@ import asyncpg
 from bot.callbacks import NoteCb
 from bot.keyboards import back_to_bot
 from database import db
-from bot.utils.op_helpers import safe_answer
+from bot.utils.op_helpers import cancel_kb, safe_answer, terminal_kb
 
 router = Router()
 
@@ -69,23 +69,22 @@ async def msg_note_text(
     message: Message, state: FSMContext, pool: asyncpg.Pool
 ) -> None:
     if message.chat.type != "private" or message.chat.id != message.from_user.id:
-        await message.answer("Заметку можно редактировать только в личке с ботом.")
-        return
+        return  # Do not echo a private note or its editor in a public chat.
     data = await state.get_data()
     bot_id = data.get("bot_id")
     if not isinstance(bot_id, int) or isinstance(bot_id, bool) or bot_id <= 0:
         await state.clear()
-        await message.answer("Редактор устарел. Откройте заметку заново.")
+        await message.answer("Редактор устарел. Откройте заметку заново.", reply_markup=terminal_kb())
         return
     text = message.text.strip()
     note = "" if text == "-" else text
     if len(note) > _MAX_BOT_NOTE:
-        await message.answer("Заметка слишком длинная. Введите не более 2000 символов.")
+        await message.answer("Заметка слишком длинная. Введите не более 2000 символов.", reply_markup=cancel_kb())
         return
     saved = await db.save_bot_note(pool, bot_id, message.from_user.id, note)
     await state.clear()
     if not saved:
-        await message.answer("Заметка не сохранена: бот удалён или больше вам недоступен.")
+        await message.answer("Заметка не сохранена: бот удалён или больше вам недоступен.", reply_markup=terminal_kb())
         return
     await message.answer(
         "✅ Заметка сохранена." if note else "🗑 Заметка удалена.",

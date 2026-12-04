@@ -48,9 +48,10 @@ async def run(dsn, baseline):
     async with asyncpg.create_pool(dsn, min_size=2, max_size=3) as pool:
         await pool.execute('CREATE TABLE sample("given,name" text, family_name text)')
         await pool.execute('INSERT INTO sample VALUES ($1,$2),($3,$4)', "Ada", "Lovelace", "Grace", "Hopper")
-        for i in range(48):
-            await pool.execute(f"CREATE TABLE fixture_{i}(id int PRIMARY KEY, value text)")
-            await pool.execute(f"INSERT INTO fixture_{i} SELECT g, md5(g::text) FROM generate_series(1,60) g")
+        fixtures = tuple(f"fixture_{i}" for i in range(48))
+        for table in fixtures:
+            await pool.execute(f"CREATE TABLE {table}(id int PRIMARY KEY, value text)")
+            await pool.execute(f"INSERT INTO {table} SELECT g, md5(g::text) FROM generate_series(1,60) g")
         archive = await db_backup.create_archive(pool, exclude=set())
         await pool.execute('DROP TABLE sample; CREATE TABLE sample(family_name text, "given,name" text)')
         observed = Observed(pool)
@@ -77,14 +78,14 @@ async def run(dsn, baseline):
         if not baseline:
             assert renamed["mismatched"] == ["sample: состав столбцов отличается"]
             assert renamed["rows"] == 2880
-            await pool.execute("INSERT INTO fixture_0 VALUES (99999, 'keep')")
+            await pool.execute(f"INSERT INTO {fixtures[0]} VALUES (99999, 'keep')")
             try:
                 await db_backup.restore_archive(pool, archive)
             except ValueError as exc:
                 assert "sample" in str(exc)
             else:
                 raise AssertionError("renamed column accepted")
-            assert await pool.fetchval("SELECT value FROM fixture_0 WHERE id=99999") == "keep"
+            assert await pool.fetchval(f"SELECT value FROM {fixtures[0]} WHERE id=99999") == "keep"
             assert await pool.fetchval("SELECT count(*) FROM sample") == 2
         assert await pool.fetchval("SELECT to_regnamespace('restore_drill_tmp')") is None
         print(json.dumps({"tables": drill["tables"], "correct_values": 4 if correct else 0,

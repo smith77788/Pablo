@@ -151,6 +151,8 @@ def test_bot_keeps_join_form_open_when_confirmation_fails(monkeypatch):
     _run(msg_ws_invite_code(message, state, pool))
     state.clear.assert_not_awaited()
     assert "ещё раз" in message.answer.await_args.args[0]
+    buttons = message.answer.await_args.kwargs["reply_markup"].inline_keyboard
+    assert buttons[0][0].text == "❌ Отмена"
     _run(msg_ws_invite_code(message, state, pool))
     state.clear.assert_awaited_once()
     assert message.answer.await_count == 2

@@ -9,7 +9,10 @@
 // ПОСЛЕ основного блока, поэтому объявления глобальных переменных экрана
 // остаются в index.html.
 
+let _botCardSequence = 0;
 async function openBot(botId) {
+  const seq = ++_botCardSequence, session = TK;
+  const active = () => seq === _botCardSequence && session === TK && document.getElementById('s-botdetail')?.classList.contains('show');
   const resourceMenu = prepareResourceCardMenu('bd-resource-menu', 'bot', botId);
   const b = BOTS.find(x => catalogResourceId(x, 'bot') === String(botId));
   const name = b?(b.username?'@'+b.username:(b.first_name||'Бот #'+botId)):'Бот';
@@ -19,13 +22,13 @@ async function openBot(botId) {
   push('s-botdetail');
   try {
     const d = await api('/api/miniapp/bot/'+botId);
-    if (String(CUR_BOT?.id) !== String(botId)) return;
+    if (!active() || String(CUR_BOT?.id) !== String(botId)) return;
     CUR_BOT.d = d;
     resourceMenu(d.bot);
     txt('bd-body', buildBotDetail(d));
     modernizeIcons(document.getElementById('s-botdetail'));
   } catch(e) {
-    txt('bd-body', errHtml(errRu(e), retryCall('openBot', botId)));
+    if (active()) txt('bd-body', errHtml(errRu(e), retryCall('openBot', botId)));
   }
 }
 
