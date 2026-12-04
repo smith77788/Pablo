@@ -320,3 +320,28 @@ PostgreSQL 16 на loopback, два синтетических получате�
 - Выпуск: 11 проверок очереди, из них 8 на настоящем PostgreSQL. Для оценки
   преимущества над другим сервисом нужен одинаковый стендовый профиль
   зависших ответов, доля доставленных отчётов и p95 времени их получения.
+
+### Workspace join: safe retry and audit in the same transaction
+
+Run `python deploy/scripts/check_workspace_join_receipt.py --pg-bin <bin>`.
+This signs real Mini App HTTP requests against disposable PostgreSQL 16
+and synthetic workspace members. No Telegram service is used.
+
+- Repeat after a lost reply: 24 concurrent repeats of the same last-seat
+  join gave 1 success and 23 false “invalid” responses before; now all 24
+  confirm the same workspace, with one membership, one consumed seat and
+  one audit event under the owner. Two different valid codes for one new
+  user likewise consume one seat in total.
+- If audit cannot be written, the membership and consumed seat roll back.
+  The same controlled audit fault previously returned HTTP 200 and left
+  one membership with no journal entry. Retry succeeds after recovery.
+- An exhausted code doesn't add a new member. Expired codes and inactive
+  spaces are rejected. An existing owner's valid repeat doesn't overwrite
+  their role. No permission model, code lifetime, or database schema changed.
+- Requests with a non-object JSON body return 400; temporary database unavailability
+  returns 503 with retry guidance. The bot keeps the code form open on a
+  failed confirmation. The admission lock covers only the target workspace.
+- [Slack](https://slack.com/help/articles/360060363633-Manage-pending-invitations-and-invite-links-for-your-workspace)
+  documents invite-link management and revocation as a collaboration
+  reference. No comparative benchmark was run; test duplicate admission and
+  audit completeness after an interrupted response with equivalent roles.

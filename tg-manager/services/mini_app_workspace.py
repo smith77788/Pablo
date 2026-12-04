@@ -538,7 +538,7 @@ def setup_routes(app: web.Application, pool) -> None:
             body = await request.json()
         except Exception:
             body = {}
-        code = validate_string(body.get("code"), 100, required=True)
+        code = validate_string(body.get("code") if isinstance(body, dict) else None, 100, required=True)
         if not code:
             return _err("Введите код приглашения", 400)
         try:
@@ -548,6 +548,8 @@ def setup_routes(app: web.Application, pool) -> None:
             if not ws_id:
                 return _err("Код неверный или истёк", 404)
             return _json_resp({"ok": True, "ws_id": ws_id})
+        except _workspace_unavailable_errors:
+            return workspace_unavailable()
         except Exception:
             log.exception("workspace_join uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
