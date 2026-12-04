@@ -2,9 +2,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Optional
 
-import asyncpg
 
 log = logging.getLogger(__name__)
 
@@ -35,15 +33,40 @@ async def bulk_untag(pool, owner_id: int, contact_ids: list, tag: str) -> dict:
     return {'updated': len(rows), 'tag': tag}
 
 
+_BULK_FIELD_TYPES = {"is_favorite": "boolean", "importance_level": "integer", "user_rating": "integer"}
+
+
+async def _bulk_set_contact_field(pool, owner_id, contact_ids, column, value) -> dict:
+    # No field name is taken from the request. One statement handles the whole
+    # batch. A stable lock order serializes overlapping batches so a retry with
+    # the same value does not rewrite rows or inflate the changed count.
+    column_type = _BULK_FIELD_TYPES[column]
+    ids = list(dict.fromkeys(contact_ids))
+    if not ids:
+        return {"updated": 0, "unchanged": 0, "unavailable": 0}
+    row = await pool.fetchrow(
+        f"""WITH owned AS MATERIALIZED (
+              SELECT id, {column} FROM unified_contacts
+              WHERE owner_id=$2 AND id=ANY($1::uuid[])
+              ORDER BY id FOR NO KEY UPDATE
+            ), changed AS (
+              UPDATE unified_contacts AS c SET {column}=$3::{column_type}, updated_at=NOW()
+              FROM owned
+              WHERE c.id=owned.id AND c.owner_id=$2
+                AND owned.{column} IS DISTINCT FROM $3::{column_type}
+              RETURNING c.id
+            )
+            SELECT (SELECT count(*) FROM changed) AS updated,
+                   (SELECT count(*) FROM owned) AS owned""",
+        ids, owner_id, value,
+    )
+    updated = int(row["updated"])
+    owned = int(row["owned"])
+    return {"updated": updated, "unchanged": owned - updated, "unavailable": len(ids) - owned}
+
+
 async def bulk_set_favorite(pool, owner_id: int, contact_ids: list, is_favorite: bool) -> dict:
-    if not contact_ids:
-        return {'updated': 0}
-    placeholders = ','.join([f'${i+3}' for i in range(len(contact_ids))])
-    params = [is_favorite, owner_id] + contact_ids
-    result = await pool.execute(
-        f'UPDATE unified_contacts SET is_favorite=$1, updated_at=NOW() WHERE owner_id=$2 AND id IN ({placeholders})',
-        *params)
-    return {'updated': int(result.split()[-1]) if result.startswith('UPDATE') else 0}
+    return await _bulk_set_contact_field(pool, owner_id, contact_ids, "is_favorite", is_favorite)
 
 
 async def bulk_delete(pool, owner_id: int, contact_ids: list) -> dict:
@@ -307,28 +330,9 @@ async def bulk_remove_tags(pool, owner_id: int, contact_ids: list, tags: list) -
 
 
 async def bulk_set_importance(pool, owner_id: int, contact_ids: list, level: int) -> dict:
-    # Пустой список давал «id IN ()» — синтаксическую ошибку вместо «ничего не
-    # выбрано».
-    if not contact_ids:
-        return {'updated': 0}
-    level = int(level or 0)
-    placeholders = ','.join([f'${i+3}' for i in range(len(contact_ids))])
-    params = [level, owner_id] + contact_ids
-    result = await pool.execute(
-        f'UPDATE unified_contacts SET importance_level=$1, updated_at=NOW() WHERE owner_id=$2 AND id IN ({placeholders})',
-        *params)
-    return {'updated': int(result.split()[-1]) if result.startswith('UPDATE') else 0}
+    return await _bulk_set_contact_field(pool, owner_id, contact_ids, "importance_level", int(level or 0))
 
 
 async def bulk_set_rating(pool, owner_id: int, contact_ids: list, rating: float) -> dict:
-    # user_rating — INTEGER: дробное значение asyncpg отвергнет, а пустой
-    # список даст «id IN ()».
-    if not contact_ids:
-        return {'updated': 0}
-    rating = int(round(float(rating or 0)))
-    placeholders = ','.join([f'${i+3}' for i in range(len(contact_ids))])
-    params = [rating, owner_id] + contact_ids
-    result = await pool.execute(
-        f'UPDATE unified_contacts SET user_rating=$1, updated_at=NOW() WHERE owner_id=$2 AND id IN ({placeholders})',
-        *params)
-    return {'updated': int(result.split()[-1]) if result.startswith('UPDATE') else 0}
+    value = int(round(float(rating or 0)))
+    return await _bulk_set_contact_field(pool, owner_id, contact_ids, "user_rating", value)

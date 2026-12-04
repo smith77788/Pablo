@@ -24,6 +24,8 @@ import functools
 import os
 import re
 
+import pytest
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HTML = os.path.join(ROOT, "mini_app", "index.html")
 ENGINE = os.path.join(ROOT, "services", "contacts_hub", "bulk_ops_engine.py")
@@ -108,13 +110,20 @@ def test_zero_result_is_spoken_aloud():
     """Ноль изменённых — не ошибка, но и не молчание: кнопка выглядит нерабочей."""
     done = _js_func("_bulkDone")
     assert "nothingMsg" in done and "changed ?" in done.replace("  ", " ")
-    for fn in ("bulkUntagSelected", "bulkImportanceSelected",
-               "bulkRatingSelected", "bulkUngroupSelected"):
+    for fn in ("bulkUntagSelected", "bulkUngroupSelected"):
         body = _js_func(fn)
         i = body.find("_bulkDone(")
         assert i > 0, f"{fn} не сообщает итог"
         assert _arg_count(body, i + len("_bulkDone")) == 3, (
             f"{fn} не объясняет нулевой итог третьим аргументом")
+
+
+def test_three_bulk_fields_surface_the_actual_batch_result():
+    for fn in ("bulkFavSelected", "bulkImportanceSelected", "bulkRatingSelected"):
+        assert "_uchBulkFieldDone(r)" in _js_func(fn)
+    done = _js_func("_uchBulkFieldDone")
+    assert all(f"result.{status}" in done for status in ("updated", "unchanged", "unavailable"))
+    assert "_bulkDone(updated, summary, summary)" in done
 
 
 def test_untag_counts_only_those_who_had_the_tag():
@@ -124,19 +133,26 @@ def test_untag_counts_only_those_who_had_the_tag():
     assert "RETURNING 1" in body and "len(rows)" in body, "счётчик считает не строки"
 
 
-def test_empty_selection_does_not_reach_sql():
-    for name in ("bulk_set_importance", "bulk_set_rating", "bulk_set_favorite",
-                 "bulk_tag", "bulk_untag"):
-        body = _py_func(name)
-        assert "if not contact_ids" in body, (
-            f"{name} на пустом списке соберёт «id IN ()» и уронит запрос")
+@pytest.mark.asyncio
+async def test_empty_selection_does_not_reach_sql():
+    from services.contacts_hub import bulk_ops_engine as engine
+    for fn, value in ((engine.bulk_set_importance, 2), (engine.bulk_set_rating, 4),
+                      (engine.bulk_set_favorite, True), (engine.bulk_tag, "tag"),
+                      (engine.bulk_untag, "tag")):
+        assert (await fn(None, 123, [], value))["updated"] == 0
 
 
-def test_rating_is_an_integer():
+@pytest.mark.asyncio
+async def test_rating_is_an_integer():
     """user_rating — INTEGER; дробное значение asyncpg отвергнет."""
-    body = _py_func("bulk_set_rating")
-    assert re.search(r"rating\s*=\s*int\(", body), (
-        "оценка уходит в запрос как есть — дробную asyncpg отвергнет")
+    from services.contacts_hub.bulk_ops_engine import bulk_set_rating
+
+    class Pool:
+        async def fetchrow(self, query, ids, owner, rating):
+            assert "user_rating" in query and type(rating) is int and rating == 4
+            return {"updated": 1, "owned": 1}
+
+    assert (await bulk_set_rating(Pool(), 123, ["fixture"], 3.8))["updated"] == 1
 
 
 def test_export_links_carry_the_token():

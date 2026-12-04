@@ -444,7 +444,7 @@ class TestBulkOpsEngine:
     @pytest.mark.asyncio
     async def test_bulk_set_favorite(self):
         from services.contacts_hub.bulk_ops_engine import bulk_set_favorite
-        pool = FakePool(execute_val="UPDATE 2")
+        pool = FakePool(fetch_row={"updated": 2, "owned": 2})
         result = await bulk_set_favorite(pool, 123, ["id1", "id2"], True)
         assert result["updated"] == 2
 

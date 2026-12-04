@@ -41,7 +41,7 @@ def setup_routes(app: web.Application, pool) -> None:
     # дошло, и неразрешённое имя превратило бы любую раннюю ошибку в NameError.
     from services.contacts_hub.repository import BadDate
     from services.mini_app_api import (
-        _BAD_BODY, _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _safe_count,
+        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _safe_count,
         _safe_fetch, _safe_fetchrow, _safe_fetchval, alive_accounts, log,
         read_upload, read_upload_text, UploadTooLarge,
         bad_body_response,
@@ -2007,13 +2007,30 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("uch_bulk_untag")
             return _err(_INTERNAL_ERROR, 500)
 
+    def _bulk_field_body(data, field, default, validate):
+        if not isinstance(data, dict):
+            return None, None, "Ожидается список выбранных контактов"
+        ids = data.get("contact_ids", [])
+        if not isinstance(ids, list) or len(ids) > 10_000:
+            return None, None, "За один раз можно изменить не более 10 000 контактов"
+        if any(not isinstance(cid, str) or not _UUID_RE.fullmatch(cid) for cid in ids):
+            return None, None, "В списке есть неверный идентификатор контакта"
+        value = data.get(field, default)
+        if not validate(value):
+            return None, None, "Указано недопустимое значение"
+        return [cid.lower() for cid in ids], value, None
+
     async def uch_bulk_favorite(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
         try:
             data = await request.json()
             from services.contacts_hub.bulk_ops_engine import bulk_set_favorite
-            result = await bulk_set_favorite(pool, uid, data.get('contact_ids', []), data.get('is_favorite', True))
+            contact_ids, value, problem = _bulk_field_body(data, "is_favorite", True,
+                                                            lambda v: type(v) is bool)
+            if problem:
+                return _err(problem, 400)
+            result = await bulk_set_favorite(pool, uid, contact_ids, value)
             return _json_resp(result)
         except Exception as exc:
             _bad = bad_body_response(request, exc)
@@ -2181,10 +2198,12 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid: return _err("Unauthorized", 401)
         try:
             data = await request.json()
-            contact_ids = data.get('contact_ids', [])
-            level = data.get('level', 0)
             from services.contacts_hub.bulk_ops_engine import bulk_set_importance
-            result = await bulk_set_importance(pool, uid, contact_ids, level)
+            contact_ids, value, problem = _bulk_field_body(data, "level", 0,
+                                                            lambda v: type(v) is int and 0 <= v <= 2)
+            if problem:
+                return _err(problem, 400)
+            result = await bulk_set_importance(pool, uid, contact_ids, value)
             return _json_resp(result)
         except Exception as exc:
             _bad = bad_body_response(request, exc)
@@ -2198,10 +2217,12 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid: return _err("Unauthorized", 401)
         try:
             data = await request.json()
-            contact_ids = data.get('contact_ids', [])
-            rating = data.get('rating', 0)
             from services.contacts_hub.bulk_ops_engine import bulk_set_rating
-            result = await bulk_set_rating(pool, uid, contact_ids, rating)
+            contact_ids, value, problem = _bulk_field_body(data, "rating", 0,
+                                                            lambda v: type(v) in (int, float) and 0 <= v <= 5)
+            if problem:
+                return _err(problem, 400)
+            result = await bulk_set_rating(pool, uid, contact_ids, value)
             return _json_resp(result)
         except Exception as exc:
             _bad = bad_body_response(request, exc)
