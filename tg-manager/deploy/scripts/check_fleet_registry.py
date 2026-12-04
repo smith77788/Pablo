@@ -1,0 +1,107 @@
+"""Exercise authenticated fleet registry against disposable PostgreSQL and synthetic data."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+from pathlib import Path
+
+import asyncpg
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from check_crm_read_path import CountedPool, ROOT, measure, postgres
+
+ROUTE = "/api/miniapp/fleet/registry"
+OWNER = 301
+OTHER = 302
+SEED_SQL = """
+ALTER TABLE managed_channels ADD COLUMN type TEXT;
+ALTER TABLE managed_bots ADD COLUMN deleted_at TIMESTAMPTZ;
+INSERT INTO tg_accounts(id,owner_id,phone,session_str,first_name,username,is_active)
+ SELECT i,301,i::text,'session-never-export','Account '||i,'account'||i,i<>2
+ FROM generate_series(1,1000) i;
+INSERT INTO tg_accounts(id,owner_id,phone,session_str,first_name)
+ VALUES (1001,302,'other','other-session','Foreign account');
+INSERT INTO managed_bots(bot_id,token,first_name,added_by)
+ SELECT 9007199254740992+i,'token-never-export-'||i,'Bot '||i,301
+ FROM generate_series(1,1000) i;
+INSERT INTO managed_bots(bot_id,token,first_name,added_by,deleted_at)
+ VALUES (1,'deleted','Deleted bot',301,now()), (2,'foreign','Foreign bot',302,NULL);
+INSERT INTO managed_channels(owner_id,acc_id,channel_id,title,type)
+ SELECT 301,CASE i WHEN 1 THEN 1001 WHEN 2 THEN 2 ELSE 1 END,
+        i, CASE i WHEN 1 THEN 'Контроль % _' ELSE 'Resource '||i END,
+        CASE WHEN i=4 THEN NULL WHEN i%2=0 THEN 'supergroup' ELSE 'channel' END
+ FROM generate_series(1,2000) i;
+INSERT INTO managed_channels(owner_id,acc_id,channel_id,title,type)
+ VALUES (302,1001,1,'Foreign channel','channel');
+"""
+
+
+async def run(dsn):
+    os.environ.update({"PYTHON_DOTENV_DISABLED": "1", "DATABASE_URL": dsn,
+                       "BOT_TOKEN": "1:synthetic-fleet-registry",
+                       "MANAGER_BOT_TOKEN": "1:synthetic-fleet-registry",
+                       "TG_API_ID": "1", "TG_API_HASH": "fixture"})
+    from services import mini_app_fleet
+    from services.mini_app_auth import make_token
+
+    def auth(uid):
+        return {"Authorization": "Bearer " + make_token(uid, os.environ["BOT_TOKEN"])}
+
+    owner = auth(OWNER)
+    async with asyncpg.create_pool(dsn, min_size=2, max_size=12) as pool:
+        await pool.execute("""CREATE TABLE managed_bots (
+            bot_id bigint PRIMARY KEY, token text, first_name text, username text,
+            added_by bigint NOT NULL, is_active boolean NOT NULL DEFAULT true
+        )""")
+        for name in ("schema_v15.sql", "schema_v19.sql"):
+            await pool.execute((ROOT / name).read_text())
+        await pool.execute(SEED_SQL)
+        counted = CountedPool(pool)
+        app = web.Application()
+        mini_app_fleet.setup_routes(app, counted)
+        async with TestClient(TestServer(app)) as client:
+            async def get(suffix, headers=owner, want=200):
+                async with client.get(ROUTE + suffix, headers=headers) as response:
+                    assert response.status == want, (response.status, await response.text())
+                    return await response.json()
+
+            await get("", headers={}, want=401)
+            await get("?kind=invalid", want=400)
+            await get("?offset=-1", want=400)
+            first = await get("")
+            assert first["counts"] == {"all": 4000, "account": 1000, "bot": 1000,
+                                       "channel": 1000, "group": 999, "unknown": 1, "attention": 4}
+            assert len(first["items"]) == 50 and first["has_more"] and first["total"] == 4000
+            raw = json.dumps(first, ensure_ascii=False)
+            assert all(x not in raw for x in ("Foreign", "session-never-export", "token-never-export", "Deleted bot"))
+            attention = await get("?attention=1")
+            assert attention["total"] == 4
+            assert {r["state"] for r in attention["items"]} == {
+                "disabled", "missing_account", "disabled_account", "unknown"}
+            missing = next(r for r in attention["items"] if r["state"] == "missing_account")
+            assert missing["account_id"] is None and missing["account_title"] is None
+            assert (await get("?q=%25%20_"))["total"] == 1
+            assert (await get("?q=%40account1000&kind=account"))["total"] == 1
+            assert (await get("?kind=group&offset=999"))["total"] == 999
+            assert (await get("?kind=group&offset=999"))["items"] == []
+            assert (await get("", headers=auth(OTHER)))["total"] == 3
+            page = await get("?kind=bot")
+            more = await get("?kind=bot&offset=50")
+            assert int(page["items"][0]["id"]) > 2**53
+            assert not {r["id"] for r in page["items"]} & {r["id"] for r in more["items"]}
+            results = await measure(client, [ROUTE, ROUTE+"?q=Resource+1",
+                                             ROUTE+"?attention=1"], owner, counted)
+            assert results["sql_per_request"] == 1
+            print(json.dumps({"owner_resources": 4000, "other_owner_resources": 3,
+                              "requests": 144, "concurrency": 24, **results}))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--pg-bin", type=Path, required=True)
+    args = parser.parse_args()
+    with postgres(args.pg_bin) as fixture_dsn:
+        asyncio.run(run(fixture_dsn))

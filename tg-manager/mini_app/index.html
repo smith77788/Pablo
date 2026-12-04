@@ -1556,6 +1556,21 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   }
 </script>
 <link rel="stylesheet" href="ui_kit.css">
+<style>
+  .fleet-registry{margin:12px 14px 0}
+  .fleet-registry summary{min-height:44px;cursor:pointer;overflow-wrap:anywhere}
+  .fleet-registry-title{font-weight:700;font-size:17px}
+  .fleet-registry-subtitle{display:block;color:var(--hint);font-size:13px;margin-top:4px}
+  .fleet-registry-controls{display:flex;align-items:end;flex-wrap:wrap;gap:8px;margin:12px 0}
+  .fleet-registry-field{display:grid;gap:4px;flex:1 1 125px;min-width:0;font-size:13px}
+  .fleet-registry-field input,.fleet-registry-field select{width:100%;min-width:0;min-height:44px;padding:8px;border:1px solid var(--sep);border-radius:8px;background:var(--bg);color:var(--text);font-size:16px}
+  .fleet-registry-attention{display:flex;align-items:center;gap:6px;min-height:44px;font-size:13px}
+  .fleet-registry-attention input{width:18px;height:18px;accent-color:var(--accent)}
+  .fleet-registry-results{list-style:none;padding:0;margin:8px 0}
+  .fleet-registry-results li{padding:9px 0;border-top:1px solid var(--sep);overflow-wrap:anywhere}
+  .fleet-registry-results h3{font-size:14px;margin:0}
+  .fleet-registry-pager{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+</style>
 </head>
 <body>
 <!-- Экран фатальной ошибки старта. Лежит в разметке СТАТИЧЕСКИ: если скрипт
@@ -5419,6 +5434,27 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     </div>
   </div>
   <div class="sub-sb">
+    <details class="work-center-panel fleet-registry" id="workCenterFleet" ontoggle="workCenterFleetOpened()">
+      <summary><span class="fleet-registry-title">Парк Telegram</span><span class="fleet-registry-subtitle">Аккаунты, каналы, группы и боты в вашем реестре</span></summary>
+      <p>Реестр Infragram. Запись не подтверждает права, доступность или текущее состояние в Telegram.</p>
+      <div class="fleet-registry-controls">
+        <label class="fleet-registry-field">Поиск
+          <input id="workCenterFleetQuery" type="search" maxlength="120" placeholder="Название или @username" oninput="setWorkCenterFleetFilters(true)">
+        </label>
+        <label class="fleet-registry-field">Тип ресурса
+          <select id="workCenterFleetKind" onchange="setWorkCenterFleetFilters()">
+            <option value="all">Все типы</option><option value="account">Аккаунты</option>
+            <option value="channel">Каналы</option><option value="group">Группы</option>
+            <option value="bot">Боты</option><option value="unknown">Нераспознанные</option>
+          </select>
+        </label>
+        <label class="fleet-registry-attention">
+          <input id="workCenterFleetAttention" type="checkbox" onchange="setWorkCenterFleetFilters()"> Требуют внимания
+        </label>
+      </div>
+      <p id="workCenterFleetStatus" role="status" aria-live="polite"></p>
+      <div id="workCenterFleetBody" aria-busy="false"></div>
+    </details>
     <div class="work-center-layout">
       <section class="work-center-panel" aria-labelledby="workCenterTasksTitle">
         <div class="work-center-heading">
@@ -36864,15 +36900,6 @@ async function submitCrmContactCreate() {
   } catch(e) { errEl.textContent = errRu(e); }
   finally { btn.disabled = false; btn.textContent = '➕ Добавить контакт'; }
 }
-async function deleteCrmContact(contactId, _el) {
-  if (!await confirmDelete('Удалить контакт', _el)) return;
-  try {
-    await api('/api/miniapp/crm/contact/'+contactId, {method:'DELETE'});
-    toast('🗑 Контакт удалён');
-    openCRM();
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
-}
-
 // ── Self Promo Create Modal ────────────────────────────
 function openSelfPromoCreateModal() {
   document.getElementById('spStyle').value = 'direct';

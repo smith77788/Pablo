@@ -1,0 +1,76 @@
+"""Read-only, owner-scoped inventory. Local registration is not Telegram access."""
+from __future__ import annotations
+
+import json
+
+KINDS = frozenset(("all", "account", "channel", "group", "bot", "unknown"))
+PAGE_SIZE = 50
+
+_REGISTRY = """
+WITH accounts AS (
+    SELECT id::bigint AS id, first_name AS title, username, is_active
+    FROM tg_accounts WHERE owner_id=$1
+), inventory AS (
+    SELECT 'account'::text AS kind, id, title, username,
+           CASE WHEN is_active IS FALSE THEN 'disabled'
+                WHEN is_active IS TRUE THEN 'registered' ELSE 'unknown' END AS state,
+           NULL::text AS account_id, NULL::text AS account_title
+    FROM accounts
+    UNION ALL
+    SELECT CASE WHEN c.type IN ('group','supergroup','chat') THEN 'group'
+                WHEN c.type IN ('channel','broadcast') THEN 'channel'
+                ELSE 'unknown' END AS kind,
+           c.channel_id, c.title, c.username,
+           CASE WHEN a.id IS NULL THEN 'missing_account'
+                WHEN a.is_active IS FALSE THEN 'disabled_account'
+                WHEN a.is_active IS NULL THEN 'unknown_account'
+                WHEN c.type IS NULL OR c.type NOT IN
+                     ('group','supergroup','chat','channel','broadcast') THEN 'unknown'
+                ELSE 'registered' END AS state,
+           a.id::text, COALESCE(NULLIF(a.title,''), NULLIF(a.username,''))
+    FROM managed_channels c LEFT JOIN accounts a ON a.id=c.acc_id
+    WHERE c.owner_id=$1
+    UNION ALL
+    SELECT 'bot', bot_id, first_name, username,
+           CASE WHEN is_active IS FALSE THEN 'disabled'
+                WHEN is_active IS TRUE THEN 'registered' ELSE 'unknown' END,
+           NULL::text, NULL::text
+    FROM managed_bots WHERE added_by=$1 AND deleted_at IS NULL
+), matching AS MATERIALIZED (
+    SELECT * FROM inventory
+    WHERE $2='' OR strpos(lower(COALESCE(title,'')), lower($2)) > 0
+                OR strpos(lower(COALESCE(username,'')), lower($2)) > 0
+                OR id::text=$2
+), filtered AS MATERIALIZED (
+    SELECT * FROM matching WHERE ($3='all' OR kind=$3)
+          AND (NOT $4 OR state<>'registered')
+), page AS (
+    SELECT kind, id::text AS id, COALESCE(NULLIF(title,''), NULLIF(username,'')) AS title,
+           username, state, account_id, account_title, (state='registered') AS normal_order,
+           id AS numeric_order
+    FROM filtered ORDER BY normal_order, kind, numeric_order LIMIT $5 OFFSET $6
+)
+SELECT (SELECT count(*) FROM filtered) AS total,
+       (SELECT json_build_object(
+            'all', count(*), 'account', count(*) FILTER (WHERE kind='account'),
+            'channel', count(*) FILTER (WHERE kind='channel'),
+            'group', count(*) FILTER (WHERE kind='group'),
+            'bot', count(*) FILTER (WHERE kind='bot'),
+            'unknown', count(*) FILTER (WHERE kind='unknown'),
+            'attention', count(*) FILTER (WHERE state<>'registered'))
+        FROM matching)::text AS counts,
+       (SELECT COALESCE(json_agg(
+            json_build_object('kind', kind, 'id', id, 'title', title,
+                              'username', username, 'state', state,
+                              'account_id', account_id, 'account_title', account_title)
+            ORDER BY normal_order, kind, numeric_order), '[]'::json)
+        FROM page)::text AS items
+"""
+
+
+async def read_registry(pool, owner_id: int, query: str, kind: str,
+                        attention: bool, offset: int) -> dict:
+    row = await pool.fetchrow(_REGISTRY, owner_id, query, kind, attention, PAGE_SIZE, offset)
+    items = json.loads(row["items"])
+    return {"items": items, "counts": json.loads(row["counts"]), "total": row["total"],
+            "offset": offset, "has_more": bool(items) and offset + len(items) < row["total"]}

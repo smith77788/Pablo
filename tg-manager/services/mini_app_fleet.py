@@ -29,6 +29,35 @@ def setup_routes(app: web.Application, pool) -> None:
     )
     from services.security import validate_string
 
+    async def fleet_registry(request: web.Request) -> web.Response:
+        """Реестр прямых подключений. Статусы отражают только записи Infragram."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import fleet_registry as registry
+
+        kind = request.query.get("kind", "all")
+        attention = request.query.get("attention", "0")
+        try:
+            offset = int(request.query.get("offset", "0"))
+        except ValueError:
+            return _err("Неверный номер страницы", 400)
+        if not 0 <= offset <= 1_000_000:
+            return _err("Неверный номер страницы", 400)
+        if kind not in registry.KINDS or attention not in ("0", "1"):
+            return _err("Неизвестный фильтр реестра", 400)
+        query = (request.query.get("q") or "").strip()[:120].removeprefix("@")
+        try:
+            data = await registry.read_registry(pool, uid, query, kind, attention == "1", offset)
+        except Exception:
+            log.exception("fleet_registry uid=%s", uid)
+            response = _err("Реестр временно недоступен. Повторите запрос.", 503)
+            response.headers["Cache-Control"] = "no-store"
+            return response
+        response = _json_resp(data)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     async def fleet_diagnose(request: web.Request) -> web.Response:
         """Диагностика «почему флот не исполняет»: воронка отбора аккаунтов +
         конфиг + залипшие операции + последние реальные ошибки."""
@@ -240,6 +269,7 @@ def setup_routes(app: web.Application, pool) -> None:
         out["daily_dm_cap_max"] = fleet_governor.DAILY_DM_CAP_MAX
         return _json_resp(out)
 
+    app.router.add_get("/api/miniapp/fleet/registry", fleet_registry)
     app.router.add_get("/api/miniapp/fleet/governor", fleet_governor_status)
     app.router.add_get("/api/miniapp/fleet/safety", fleet_safety)
     app.router.add_post("/api/miniapp/fleet/safety", fleet_safety)

@@ -29,6 +29,7 @@ function loadWorkCenter() {
   loadWorkCenterTasks(false);
   loadWorkCenterSpaces(epoch);
   loadWorkCenterHealth(epoch);
+  if (document.getElementById("workCenterFleet")?.open) loadWorkCenterFleet();
 }
 
 function setWorkCenterBucket(bucket) {
@@ -170,4 +171,124 @@ async function loadWorkCenterHealth(epoch = workCenterState.epoch) {
       txt('workCenterHealth','<p>Не удалось проверить готовность</p><button type="button" class="btn btn-s" onclick="loadWorkCenterHealth()">Проверить снова</button>');
     }
   }
+}
+
+const WORK_CENTER_FLEET_KINDS = new Map([
+  ['account','Аккаунт'], ['channel','Канал'], ['group','Группа'], ['bot','Бот'], ['unknown','Тип не определён']
+]);
+const WORK_CENTER_FLEET_STATES = new Map([
+  ['registered','В реестре'],
+  ['disabled','Отключён в Infragram'],
+  ['missing_account','Привязанный аккаунт отсутствует в реестре'],
+  ['disabled_account','Привязанный аккаунт отключён в Infragram'],
+  ['unknown_account','Привязка к аккаунту не подтверждена'],
+  ['unknown','Состояние в реестре не определено']
+]);
+const WORK_CENTER_FLEET_PAGE = 50;
+let workCenterFleetRequest = 0;
+let workCenterFleetTimer;
+let workCenterFleetSnapshot = null;
+let workCenterFleetPendingOffset = 0;
+
+function workCenterFleetOpened() {
+  if (!workCenterShown()) return;
+  if (document.getElementById('workCenterFleet')?.open) loadWorkCenterFleet();
+  else {
+    clearTimeout(workCenterFleetTimer);
+    // A request from a closed panel must not modify a later view.
+    ++workCenterFleetRequest;
+  }
+}
+
+function setWorkCenterFleetFilters(debounce = false) {
+  clearTimeout(workCenterFleetTimer);
+  ++workCenterFleetRequest;
+  workCenterFleetPendingOffset = 0;
+  workCenterFleetSnapshot = null;
+  txt('workCenterFleetBody','');
+  txt('workCenterFleetStatus','Обновляю результаты…');
+  if (debounce) workCenterFleetTimer = setTimeout(loadWorkCenterFleet, 250);
+  else loadWorkCenterFleet();
+}
+
+function workCenterFleetPage(offset) {
+  if (!Number.isSafeInteger(offset) || offset < 0) return;
+  loadWorkCenterFleet(offset);
+}
+
+async function loadWorkCenterFleet(offset = workCenterFleetPendingOffset) {
+  clearTimeout(workCenterFleetTimer);
+  const panel = document.getElementById('workCenterFleet');
+  if (!panel?.open || !workCenterShown()) return;
+  const body = document.getElementById('workCenterFleetBody');
+  const q = document.getElementById('workCenterFleetQuery').value.trim().slice(0,120);
+  const kind = document.getElementById('workCenterFleetKind').value;
+  const attention = document.getElementById('workCenterFleetAttention').checked ? '1' : '0';
+  const key = JSON.stringify([q,kind,attention,offset]);
+  const seq = ++workCenterFleetRequest;
+  workCenterFleetPendingOffset = offset;
+  const previous = workCenterFleetSnapshot?.key === key ? workCenterFleetSnapshot : null;
+  txt('workCenterFleetStatus',previous ? 'Обновляю реестр. Ниже показана предыдущая загрузка.' : 'Загружаю реестр…');
+  if (!previous) txt('workCenterFleetBody','');
+  for (const button of body.querySelectorAll('button')) button.disabled = true;
+  body.setAttribute('aria-busy','true');
+  try {
+    const data = await api('/api/miniapp/fleet/registry?'+new URLSearchParams({q,kind,attention,offset:String(offset)}));
+    if (seq !== workCenterFleetRequest || !workCenterShown() || !panel.open) return;
+    if (!Array.isArray(data?.items) || !Number.isSafeInteger(data.total) || data.total < 0 ||
+        data.offset !== offset || data.items.length > WORK_CENTER_FLEET_PAGE || typeof data.has_more !== 'boolean') {
+      throw new Error('Некорректный ответ реестра');
+    }
+    // The filtered set can shrink between visits; never strand users past its end.
+    if (offset && data.items.length === 0 && data.total <= offset) {
+      return await loadWorkCenterFleet(0);
+    }
+    const date = new Date();
+    workCenterFleetSnapshot = {key,data,time:date.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})};
+    renderWorkCenterFleet(workCenterFleetSnapshot);
+  } catch (e) {
+    if (seq !== workCenterFleetRequest || !workCenterShown() || !panel.open) return;
+    const keepSnapshot = previous && ![401,403,404].includes(e?.status);
+    if (!keepSnapshot) workCenterFleetSnapshot = null;
+    txt('workCenterFleetStatus',keepSnapshot
+      ? 'Не удалось обновить реестр. Ниже показана предыдущая загрузка; данные могут устареть.'
+      : 'Не удалось загрузить реестр.');
+    if (!keepSnapshot) txt('workCenterFleetBody','<button type="button" class="btn btn-s" onclick="loadWorkCenterFleet()">Повторить</button>');
+    else {
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'btn btn-s';
+      retry.textContent = 'Повторить';
+      retry.id = 'workCenterFleetRetry';
+      retry.addEventListener('click', () => loadWorkCenterFleet());
+      document.getElementById(retry.id)?.remove();
+      body.prepend(retry);
+    }
+  } finally {
+    if (seq === workCenterFleetRequest) body.setAttribute('aria-busy','false');
+  }
+}
+
+function renderWorkCenterFleet(snapshot) {
+  const {data,time} = snapshot;
+  const {items,total,offset,has_more:hasMore} = data;
+  const numRange = items.length ? `Показано ${num(offset+1)}–${num(offset+items.length)} из ${num(total)}. ` : '';
+  txt('workCenterFleetStatus',numRange+'Загружено из реестра в '+time+'.');
+  if (!items.length) {
+    txt('workCenterFleetBody','<p>Под эти фильтры ничего не найдено.</p>');
+    return;
+  }
+  const rows = items.map(item => {
+    const kind = WORK_CENTER_FLEET_KINDS.get(item.kind) || 'Тип не определён';
+    const state = WORK_CENTER_FLEET_STATES.get(item.state) || 'Состояние в реестре не определено';
+    const username = item.username ? '@'+String(item.username).replace(/^@/, '') : '';
+    const account = item.kind !== 'account' && item.account_id != null
+      ? `<p>Аккаунт: ${esc(item.account_title || 'ID '+item.account_id)}</p>` : '';
+    return `<li><h3>${esc(item.title || username || kind)}</h3>
+      <p>${esc(kind)} · ${esc(state)}</p>
+      <p>${username ? esc(username)+' · ' : ''}ID ${esc(String(item.id ?? 'не указан'))}</p>${account}</li>`;
+  }).join('');
+  const prev = offset ? `<button type="button" class="btn btn-s" onclick="workCenterFleetPage(${Math.max(0,offset-WORK_CENTER_FLEET_PAGE)})">Предыдущие</button>` : '';
+  const next = hasMore && items.length ? `<button type="button" class="btn btn-s" onclick="workCenterFleetPage(${offset+items.length})">Следующие</button>` : '';
+  txt('workCenterFleetBody',`<ul class="fleet-registry-results">${rows}</ul><div class="fleet-registry-pager">${prev}${next}</div>`);
 }

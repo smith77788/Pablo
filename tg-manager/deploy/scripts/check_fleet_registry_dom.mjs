@@ -1,0 +1,134 @@
+// Work Center production bundle fixture; no production Telegram traffic.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { LAUNCH, chromiumOf } from './_chrome.mjs';
+
+const root = fileURLToPath(new URL('../../',import.meta.url));
+const dir = fs.mkdtempSync(path.join(os.tmpdir(),'fleet-registry-'));
+const all = Array.from({length:51},(_,i)=>({
+  kind:'channel',id:String(-1001234567000-i),title:'Канал '+(i+1),username:'test_'+i,
+  state:i===1?'missing_account':i===2?'disabled_account':'registered',account_id:'9',
+  account_title:i===1?null:'Аккаунт «Демо»',
+}));
+all[0].title='<img src=x onerror=alert(1)>';
+all.push({kind:'account',id:'9',title:'Аккаунт «Демо»',state:'registered'});
+
+let nextStatus=200, requests=[], releaseSlow;
+const server = http.createServer(async (req,res) => {
+  const url=new URL(req.url,'http://local');
+  if (url.pathname==='/health/ready' || url.pathname.startsWith('/api/')) {
+    let data={items:[],rows:[],stats:{},ok:true}, status=200;
+    if (url.pathname==='/api/miniapp/fleet/registry') {
+      const {q,kind,attention,offset}=Object.fromEntries(url.searchParams);
+      requests.push({q,kind,attention,offset,method:req.method});
+      status=nextStatus;
+      if (q==='slow') await new Promise(resolve=>{releaseSlow=resolve;setTimeout(resolve,3000).unref();});
+      const matched = q==='slow' ? [{...all[0],title:'УСТАРЕВШИЙ'}]
+        : all.filter(row=>[row.title,row.username].some(v=>v?.toLowerCase().includes(q.toLowerCase())));
+      const filtered=matched.filter(row=>(kind==='all'||kind===row.kind)&&(attention==='0'||row.state!=='registered'));
+      const n=Number(offset);
+      data={items:filtered.slice(n,n+50),counts:{all:matched.length},total:filtered.length,offset:n,has_more:n+50<filtered.length};
+    } else if (url.pathname==='/api/miniapp/workspaces') data={workspaces:[{id:1,name:'Тест пространства'}]};
+    else if (url.pathname==='/api/miniapp/crm/workbench') data={tasks:[],counts:{},has_more:false};
+    res.writeHead(status,{'Content-Type':'application/json'});
+    return res.end(JSON.stringify(data));
+  }
+  const file=path.resolve(dir,url.pathname.replace(/^\/miniapp\//,'')||'index.html');
+  if (!file.startsWith(dir+path.sep)||!fs.existsSync(file)||!fs.statSync(file).isFile()) return res.writeHead(404).end();
+  res.writeHead(200,{'Content-Type':file.endsWith('.js')?'application/javascript':file.endsWith('.css')?'text/css':'text/html'});
+  res.end(fs.readFileSync(file));
+});
+
+let browser;
+try {
+  execFileSync(process.env.PYTHON||'python3',['-c',
+    'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[1],sys.argv[2])',
+    path.join(root,'mini_app'),dir],{cwd:root});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  browser=await (await chromiumOf()).launch(LAUNCH);
+  for (const [width,theme] of [[320,'dark'],[390,'light'],[1280,'light']]) {
+    requests=[]; nextStatus=200;
+    const page=await browser.newPage({viewport:{width,height:844},isMobile:width<500});
+    page.setDefaultTimeout(10000);
+    const errors=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    page.on('dialog',dialog=>{errors.push(dialog.message());void dialog.dismiss();});
+    await page.route('**/*',route=>{
+      const url=new URL(route.request().url());
+      if (url.hostname!=='127.0.0.1') return route.abort();
+      if (url.pathname.endsWith('/telegram-web-app.js')) return route.fulfill({contentType:'application/javascript',body:''});
+      return route.continue();
+    });
+    await page.addInitScript(theme=>{
+      if (window.top!==window.self) return;
+      window.__lzNoIdle=true;
+      const noop=()=>{};
+      const wa={initData:'stub',initDataUnsafe:{user:{id:1,first_name:'Тест'}},colorScheme:theme,themeParams:{},
+        platform:'android',version:'8.0',isVersionAtLeast:()=>true,ready:noop,expand:noop,onEvent:noop,offEvent:noop,
+        setHeaderColor:noop,setBackgroundColor:noop,setBottomBarColor:noop,HapticFeedback:{impactOccurred:noop},
+        BackButton:{show:noop,hide:noop,onClick:noop}};
+      Object.defineProperty(window,'Telegram',{get:()=>({WebApp:wa}),set:noop});
+      localStorage.setItem('infragram_session_token','stub');
+    },theme);
+    await page.goto(`http://127.0.0.1:${server.address().port}/miniapp/`);
+    await page.locator('#s-home').getByRole('button',{name:'Рабочий центр',exact:true}).click();
+    await page.getByRole('button',{name:'Тест пространства'}).waitFor({state:'visible'});
+    assert.equal(requests.length,0);
+    const panel=page.locator('#workCenterFleet');
+    const list=panel.locator('.fleet-registry-results');
+    const status=panel.locator('#workCenterFleetStatus');
+    await panel.locator('summary').click();
+    await list.getByRole('heading',{name:all[0].title,exact:true}).waitFor();
+    assert.equal(await list.locator('img').count(),0);
+    assert.equal(await list.locator('li').count(),50);
+    await panel.getByRole('button',{name:'Следующие'}).click();
+    await list.getByRole('heading',{name:'Канал 51',exact:true}).waitFor();
+    assert.equal(await list.locator('li').count(),2);
+    await panel.getByLabel('Тип ресурса').selectOption('channel');
+    await list.getByRole('heading',{name:all[0].title,exact:true}).waitFor();
+    await panel.getByLabel('Требуют внимания').check();
+    await list.getByText('Привязанный аккаунт отсутствует в реестре',{exact:false}).waitFor();
+    await list.getByText('Привязанный аккаунт отключён в Infragram',{exact:false}).waitFor();
+    assert.equal(await list.locator('li').count(),2);
+    assert.deepEqual(requests.at(-1),{q:'',kind:'channel',attention:'1',offset:'0',method:'GET'});
+
+    nextStatus=500;
+    await page.locator('#s-work-center .hdr button').click();
+    await status.getByText(/данные могут устареть/).waitFor();
+    assert.equal(await list.locator('li').count(),2);
+    nextStatus=403;
+    await panel.getByRole('button',{name:'Повторить'}).click();
+    await status.getByText('Не удалось загрузить реестр.').waitFor();
+    assert.equal(await list.locator('li').count(),0);
+    await page.getByRole('button',{name:'Тест пространства'}).waitFor({state:'visible'});
+    nextStatus=200;
+    await panel.getByRole('button',{name:'Повторить'}).click();
+    await list.getByText('Привязанный аккаунт отсутствует в реестре',{exact:false}).waitFor();
+    await panel.getByLabel('Требуют внимания').uncheck();
+    await panel.getByLabel('Тип ресурса').selectOption('all');
+    const q=panel.getByRole('searchbox');
+    await q.fill('slow');
+    await page.waitForRequest(r=>new URL(r.url()).searchParams.get('q')==='slow');
+    await q.fill('Канал 51');
+    await list.getByRole('heading',{name:'Канал 51',exact:true}).waitFor();
+    const response=page.waitForResponse(r=>new URL(r.url()).searchParams.get('q')==='slow');
+    releaseSlow();
+    await response;
+    await page.waitForFunction(()=>document.querySelector('#workCenterFleetBody').textContent.includes('Канал 51'));
+    assert.equal(await list.getByText('УСТАРЕВШИЙ').count(),0);
+    assert.equal(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+    assert.ok(requests.every(r=>r.method==='GET'));
+    assert.deepEqual(errors,[]);
+    console.log(`OK: ${width} ${theme} Work Center → registry; 50/page, filters, stale response, permission loss, retry, no overflow`);
+    await page.close();
+  }
+} finally {
+  await browser?.close();
+  await new Promise(resolve=>server.close(resolve));
+  fs.rmSync(dir,{recursive:true,force:true});
+}
