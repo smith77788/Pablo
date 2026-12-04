@@ -39478,16 +39478,21 @@ async function submitRankingAdd() {
 // ══════════════════════════════════════════════════════════════════════
 // ── NETWORK BUILDER ──────────────────────────────────────────────────
 // ══════════════════════════════════════════════════════════════════════
-let _currentNetId = null;
+let _currentNetId = null, _netInventoryView = null;
 
 async function loadNetworkInventory(btn) {
+  const failure = 'Не загрузилась сверка. Повторите.';
   btn.disabled = true;
   try {
     const tool = await import('/miniapp/network_inventory.js' + (btn.dataset.retry || ''));
-    if (btn.closest('.screen.show')) tool.openNetworkInventory();
+    if (btn.closest('.screen.show')) {
+      if (_toastLast.msg === failure) hideToast();
+      const view = _netInventoryView;
+      tool.openNetworkInventory(view?.token === TK && view?.id === _currentNetId ? view.data : null);
+    }
   } catch (_) {
     btn.dataset.retry = '?retry=' + Date.now();
-    toast('Не загрузилась сверка. Повторите.');
+    toast(failure);
   } finally { btn.disabled = false; }
 }
 
@@ -39657,6 +39662,7 @@ async function selectNetwork(netId) {
   netDeployPreview = null;
   netDeployRequest++;
   _currentNetId = netId;
+  const inventory = _netInventoryView = {token:TK, id:netId, data:null};
   const publish = document.getElementById('netPublishProject');
   const journal = document.getElementById('netProjectOps');
   const history = document.getElementById('netTopologyHistory');
@@ -39673,7 +39679,8 @@ async function selectNetwork(netId) {
   txt('netEdgesList','');
   try {
     const d = await api('/api/miniapp/networks/' + netId);
-    if (_currentNetId !== netId) return;
+    if (inventory !== _netInventoryView || inventory.token !== TK) return;
+    inventory.data = d.id === netId ? d : null;
     journal.hidden = false;
     publish.hidden = !d.project_pilot;
     window._lastNetData = d;

@@ -51,32 +51,68 @@ function networkInventoryCompare(current, desired) {
   return {rows, counts};
 }
 
-export function openNetworkInventory() {
+// Use the exact local resource ID, never the rounded JS projection.
+function networkInventoryProject(data) {
+  if (!data || !Array.isArray(data.nodes)) return null;
+  const label = (value,n) => (value || '').replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]+/g,' ').trim().slice(0,n);
+  const title = label(data.name,80) || 'Сетка ' + data.id;
+  const rows = new Map();
+  let skipped = 0;
+  for (const node of data.nodes) {
+    const type = node.type === 'chat' ? 'group' : node.type, id = node.object_id_text;
+    const key = type + '-' + id;
+    if (node.resource_available !== true || !Object.hasOwn(NETWORK_INVENTORY_KINDS,type) ||
+        typeof id !== 'string' || !/^-?[1-9]\d{0,18}$/.test(id) || rows.has(key)) {
+      skipped++;
+      continue;
+    }
+    rows.set(key,[type,key,label(node.label,120) || key,title].join('\t'));
+  }
+  const text = [...rows.values()].join('\n');
+  return {title,text,count:rows.size,skipped,error:networkInventoryParse(text).error};
+}
+
+export function openNetworkInventory(project) {
   let screen = document.getElementById('s-network-inventory');
   if (!screen) {
     screen = document.createElement('section');
     screen.id = 's-network-inventory';
     screen.className = 'screen';
-    // Статическая разметка; все пользовательские значения выводятся текстом.
     screen.innerHTML = `<div class="hdr"><button class="back" type="button" aria-label="Назад">←</button>
       <div class="hdr-title">Сверка сетки</div></div><div style="padding:8px 12px 16px">
-      <p class="field-note">Сопоставьте план со списком своих ресурсов. Данные остаются в этой вкладке. Ничего не создаётся и не проверяется в Telegram.</p>
+      <p class="field-note">Сверьте план со своими ресурсами. Данные остаются во вкладке. Запросов в Telegram нет.</p>
       <details><summary>Формат для вставки из таблицы</summary><p class="field-note">4 столбца: тип (channel, group, bot, account), постоянный внутренний ключ, название, проект. Один ключ на ресурс, регистр ключа не важен. Не вставляйте пароли и токены.</p>
       <pre style="white-space:pre-wrap">channel&#9;news-ua&#9;Новости&#9;Ровно</pre></details>
       <label>Что уже есть<textarea class="inp" style="box-sizing:border-box;max-width:100%" rows="3" spellcheck="false"></textarea></label>
       <label>Что должно быть<textarea class="inp" style="box-sizing:border-box;max-width:100%" rows="3" spellcheck="false"></textarea></label>
-      <div style="display:flex;flex-wrap:wrap;gap:6px"><button type="button" class="btn btn-p">Сверить</button>
+      <p class="field-note" data-import-note></p>
+      <div style="display:flex;flex-wrap:wrap;gap:6px"><button type="button" class="btn btn-s">Взять из сетки</button>
+      <button type="button" class="btn btn-s">Скопировать в план</button>
+      <button type="button" class="btn btn-p">Сверить</button>
       <button type="button" class="btn btn-s">Очистить</button></div>
       <p class="field-note" role="status"></p><div data-inventory-report></div></div>`;
     const [current, desired] = screen.querySelectorAll('textarea');
-    const [backBtn, submit, reset] = screen.querySelectorAll('button');
+    const [backBtn, load, copy, submit, reset] = screen.querySelectorAll('button');
     const status = screen.querySelector('[role=status]');
     const report = screen.querySelector('[data-inventory-report]');
     const clear = () => { report.replaceChildren(); status.textContent = ''; };
-    const wipe = () => { current.value = desired.value = ''; clear(); };
+    const update = () => { copy.disabled = !current.value.trim(); };
+    const wipe = () => { current.value = desired.value = ''; clear(); update(); };
+    const note = screen.querySelector('[data-import-note]');
+    let source = null, token;
+    async function replace(field, value) {
+      const prev = field.value, snapshot = source, key = TK;
+      if (!value || (prev && !await askConfirm('Заменить текст в этом поле?'))) return;
+      if (TK !== key || source !== snapshot || field.value !== prev || !screen.classList.contains('show')) return;
+      field.value = value;
+      field.dispatchEvent(new Event('input'));
+      field.focus();
+    }
+    load.addEventListener('click',() => { if (!source?.error) replace(current,source?.text); });
+    copy.addEventListener('click',() => { replace(desired,current.value); });
     backBtn.addEventListener('click', () => { back(); });
     for (const field of [current, desired]) field.addEventListener('input', () => {
-      clear();
+      clear(); update();
       status.textContent = 'Списки изменены. Сверьте заново.';
     });
     reset.addEventListener('click', async () => {
@@ -102,14 +138,17 @@ export function openNetworkInventory() {
       networkInventoryRender(report, result);
     });
     document.getElementById('content').append(screen);
-    // Не сохраняем конфиденциальный текст между сессиями, в storage и URL.
-    let token;
-    screen.addEventListener('inventoryopen', () => {
+    screen.addEventListener('inventoryopen', ({detail}) => {
       if (token !== TK) wipe();
       token = TK;
+      source = networkInventoryProject(detail);
+      load.disabled = !source?.text || !!source.error;
+      note.textContent = source ? source.title + ': ' + source.count + ' связанных, пропущено ' +
+        source.skipped + '.' + (source.error ? ' ' + source.error : '') : 'Выберите сетку или вставьте список.';
+      update();
     });
   }
-  screen.dispatchEvent(new Event('inventoryopen'));
+  screen.dispatchEvent(new CustomEvent('inventoryopen',{detail:project}));
   push(screen.id);
 }
 

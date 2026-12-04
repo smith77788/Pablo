@@ -34,6 +34,10 @@ const make = (lo, hi, moved = false) => Array.from({length:hi-lo}, (_,k) => {
 }).join('\n');
 const current = make(0,5000), desired = make(200,5200,true);
 assert.ok(parse(make(0,5001)).error);
+const over = context.networkInventoryProject({name:'Проект',id:7,nodes:
+  Array.from({length:5001}, (_,i)=>({type:'channel',object_id_text:String(i+1),label:'Канал',resource_available:true}))});
+assert.equal(over.count,5001);
+assert.ok(over.error, 'A project beyond the cap must not offer partial import');
 const runs = [];
 for (let i=0; i<12; i++) {
   const start = performance.now(), result = compare(current, desired);
