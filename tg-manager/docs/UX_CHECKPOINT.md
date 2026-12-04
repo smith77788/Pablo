@@ -286,3 +286,35 @@ are useful baselines. No head-to-head result. A paired real-device task should
 measure time, corrections and lost drafts while editing a multi-currency board.
 Rotate next to an untouched workspace or resource settings path; defer broader
 CRM work and do not overlap the two in-flight Telegram drafts.
+
+## Workflow map: readable branches and version-safe editing, 4 Dec 2026
+
+- The map keeps its step widths and scrolls sideways instead of squeezing
+  every branch into the viewport. Branch legend and unreachable step numbers
+  appear before the graph. The title wraps, and the keyboard can focus the
+  scroll region and operate native step buttons. The unwired steps still have
+  a dashed border; graph transition rules and step statistics are unchanged
+  for published workflows.
+- Only the latest request can update the map; a delayed response cannot replace the
+  next workflow's name or graph. A failed read retries the same ID. Closing
+  or switching away invalidates the in-flight response. A step opens its
+  existing editor only when the visible map and editor still reference the
+  same saved step sequence. If a step has moved, the user is asked to reopen
+  the map rather than sent into a different step. Legacy maps remain read-only.
+- Drafts explicitly suppress counters from the published version. The 28-step
+  Chromium fixture showed 42 readers from the published version on the draft in 3/3 baseline
+  viewports, and none after; the published fixture still showed 42. When
+  workflow A resolved after B it overwrote B in 3/3 before, and 0/3 after.
+  Effective step label font size at 320 / 390 / 1280 px was 5.5 / 6.9 /
+  11.3 CSS pixels and is now 12 / 12 / 12. The keyboard opened the actual
+  editor at step 26, and a changed sequence blocked the stale action.
+- Tested a production lazy build in Chromium on 320 dark, 390 light and
+  1280 dark with synthetic HTTP only. No workflow writes or Telegram
+  actions. Both gzip caps kept: total 919,486 of 919,552 (before 919,508);
+  first 187,304 of 187,392 (before 187,324).
+  Run `node deploy/scripts/check_workflow_map_dom.mjs` from tg-manager.
+- [Manychat Flow Builder](https://help.manychat.com/en/articles/17741989-how-to-build-a-manychat-automation)
+  documents an interactive canvas with zoom and a separate linear editor.
+  No head-to-head result. Next comparable test: follow and correct a branch
+  in the same long flow on a real phone; compare time, wrong step opens
+  and completion without hints. Rotate to workspace/resource settings next.
