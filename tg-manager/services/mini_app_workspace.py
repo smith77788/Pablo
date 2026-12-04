@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import uuid
 
 import asyncpg
 from aiohttp import web
@@ -348,10 +349,24 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверное тело запроса", 400)
         if not name:
             return _err("Укажите название рабочего пространства", 400)
+        request_id = None
+        if body.get("request_id") is not None:
+            raw_key = body.get("request_id")
+            if not isinstance(raw_key, str) or len(raw_key) != 36:
+                return _err("Некорректный ключ запроса", 400)
+            try:
+                request_id = uuid.UUID(raw_key)
+            except ValueError:
+                return _err("Некорректный ключ запроса", 400)
+        from database.db import WorkspaceCreateConflict, create_workspace as create_workspace_with_owner
         try:
-            from database.db import create_workspace as create_workspace_with_owner
-
-            ws_id = await create_workspace_with_owner(pool, uid, name, description or None)
+            ws_id = await create_workspace_with_owner(pool, uid, name, description or None,
+                                                       request_id=request_id)
+        except WorkspaceCreateConflict:
+            return _err("Запрос уже обработан с другими данными или пространство удалено. "
+                        "Проверьте список и откройте форму заново.", 409)
+        except _workspace_unavailable_errors:
+            return workspace_unavailable()
         except Exception:
             log.exception("create_workspace uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)

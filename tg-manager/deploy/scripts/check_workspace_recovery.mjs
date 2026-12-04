@@ -12,13 +12,22 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-recovery-'));
 const workspace = { id: 91, name: 'Проверочное пространство', description: 'Стенд', member_count: 1, role: 'owner' };
 let failures = 0, workspaceReads = 0, workspaceWrites = 0;
-const server = http.createServer((req, res) => {
+const writes = [];
+const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://local');
   if (url.pathname.startsWith('/api/')) {
     const isList = url.pathname === '/api/miniapp/workspaces';
     const isDetail = url.pathname === '/api/miniapp/workspace/91';
     if (url.pathname.startsWith('/api/miniapp/workspace') && req.method !== 'GET' && req.method !== 'HEAD') {
       workspaceWrites++;
+    }
+    if (url.pathname === '/api/miniapp/workspace' && req.method === 'POST') {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      writes.push(JSON.parse(raw));
+      res.writeHead(writes.length === 1 ? 504 : 200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify(writes.length === 1
+        ? {error:'Ответ о создании потерян'} : {ok:true, ws_id:workspace.id}));
     }
     let body = { items: [], rows: [], stats: {}, ok: true };
     if (isList || isDetail) {
@@ -90,8 +99,19 @@ try {
   await detail.getByText('Проверочный владелец · это вы').waitFor({ state: 'visible' });
   assert.equal(workspaceReads, 6);
   assert.equal(workspaceWrites, 0);
+  await page.evaluate(() => { back(); openWsModal(); });
+  await page.locator('#wsName').fill('Повтор создания');
+  await page.locator('#wsSaveBtn').click();
+  await page.locator('#wsErr').waitFor({state:'visible'});
+  assert.equal(workspaceWrites, 1, 'a mutation is not retried automatically');
+  assert.equal(await page.locator('#wsName').inputValue(), 'Повтор создания');
+  await page.locator('#wsSaveBtn').click();
+  await page.locator('#wsMbg').waitFor({state:'hidden'});
+  assert.equal(workspaceWrites, 2);
+  assert.match(writes[0].request_id, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(writes[0], writes[1], 'manual retry keeps the original request key');
   assert.deepEqual(errors, []);
-  console.log('OK: automatic list recovery, actionable detail error, manual recovery, no writes');
+  console.log('OK: automatic list recovery, actionable detail error, manual retry with stable write key');
 } finally {
   await browser?.close();
   if (server.listening) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });

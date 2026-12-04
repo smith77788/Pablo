@@ -9438,7 +9438,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div class="modal-title">🏢 Новое пространство</div>
     <div class="field"><label>Название</label><input type="text" id="wsName" maxlength="100" placeholder="Напр: Команда продаж"></div>
     <div class="field"><label>Описание (необязательно)</label><input type="text" id="wsDesc" maxlength="500" placeholder="Описание…"></div>
-    <div class="field-err" id="wsErr"></div>
+    <div class="field-err" id="wsErr" role="status" aria-live="polite"></div>
     <button class="btn btn-p" data-main id="wsSaveBtn" onclick="saveWorkspace()" style="width:100%">➕ Создать</button>
   </div>
 </div>
@@ -32799,10 +32799,17 @@ async function joinWsByCode() {
   } catch(e) { toast('⚠️ '+errRu(e,'Код неверный или истёк')); }
 }
 
+let WS_CREATE_KEY = null;
 function openWsModal() {
+  WS_CREATE_KEY = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+    ? crypto.randomUUID() : null;
   document.getElementById('wsName').value='';
   document.getElementById('wsDesc').value='';
   document.getElementById('wsErr').textContent='';
+  document.getElementById('wsErr').style.display='none';
+  const btn = document.getElementById('wsSaveBtn');
+  btn.disabled=false;
+  btn.textContent='➕ Создать';
   document.getElementById('wsMbg').classList.add('show');
 }
 function closeWsModal() { document.getElementById('wsMbg').classList.remove('show'); }
@@ -32810,16 +32817,26 @@ async function saveWorkspace() {
   const name = document.getElementById('wsName').value.trim();
   const errEl = document.getElementById('wsErr');
   errEl.textContent='';
-  if (!name) { errEl.textContent='Введите название'; return; }
+  errEl.style.display='none';
+  if (!name) { errEl.textContent='Введите название'; errEl.style.display='block'; return; }
   const btn = document.getElementById('wsSaveBtn');
+  if (btn.disabled) return;
+  const key = WS_CREATE_KEY;
+  const body = {name, description:document.getElementById('wsDesc').value.trim()};
+  if (key) body.request_id = key;
   btn.disabled=true; btn.textContent='Создаю…';
   try {
-    await api('/api/miniapp/workspace', {method:'POST', body:JSON.stringify({name, description:document.getElementById('wsDesc').value.trim()})});
-    closeWsModal();
-    toast('✅ Пространство создано');
+    await api('/api/miniapp/workspace', {method:'POST', body:JSON.stringify(body)});
+    if (key === WS_CREATE_KEY && document.getElementById('wsMbg').classList.contains('show')) {
+      closeWsModal();
+      toast('✅ Пространство создано');
+    }
     loadWorkspaces();
-  } catch(e) { errEl.textContent=errRu(e,'Ошибка'); }
-  finally { btn.disabled=false; btn.textContent='➕ Создать'; }
+  } catch(e) {
+    if (key === WS_CREATE_KEY) { errEl.textContent=errRu(e,'Ошибка'); errEl.style.display='block'; }
+  } finally {
+    if (key === WS_CREATE_KEY) { btn.disabled=false; btn.textContent='➕ Создать'; }
+  }
 }
 async function leaveWs(wsId, role) {
   const msg = role==='owner' ? 'Удалить пространство? Участники потеряют доступ.' : 'Покинуть пространство?';

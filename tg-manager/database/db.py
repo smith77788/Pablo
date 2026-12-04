@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import time
+import uuid
 from contextlib import nullcontext
 from config import DATABASE_URL, PLAN_PRICES_USD, PERIOD_DISCOUNTS
 
@@ -7538,28 +7539,52 @@ async def get_pending_approvals(pool: asyncpg.Pool, owner_id: int) -> list:
 # ── Workspaces ────────────────────────────────────────────────────────────────
 
 
+class WorkspaceCreateConflict(ValueError):
+    """Запрос с таким ключом уже завершился с другими данными или был удалён."""
+
+
 async def create_workspace(
-    pool: asyncpg.Pool, owner_id: int, name: str, description: str | None = ""
+    pool: asyncpg.Pool, owner_id: int, name: str, description: str | None = "",
+    *, request_id: "uuid.UUID | None" = None,
 ) -> int:
-    """Создать пространство вместе с членством; длину проверяет вызывающий интерфейс."""
-    # Одна транзакция: workspace без строки владельца в workspace_members —
-    # это workspace, в который никто не может войти, в том числе его создатель,
-    # потому что доступ считается по членству. Обрыв между двумя вставками
-    # (передеплой, разрыв соединения) оставлял ровно такой объект.
+    """Создать пространство и владельца с опциональным ключом повтора."""
     async with pool.acquire() as conn:
         async with conn.transaction():
+            if request_id is not None:
+                import hashlib
+                fingerprint = hashlib.sha256(
+                    json.dumps([name, description], ensure_ascii=False).encode("utf-8")
+                ).hexdigest()
+                claimed = await conn.fetchval(
+                    "INSERT INTO workspace_create_receipts(owner_id, request_id, payload_sha256) "
+                    "VALUES($1,$2,$3) ON CONFLICT(owner_id, request_id) DO NOTHING "
+                    "RETURNING request_id",
+                    owner_id, request_id, fingerprint,
+                )
+                if claimed is None:
+                    receipt = await conn.fetchrow(
+                        "SELECT payload_sha256, workspace_id FROM workspace_create_receipts "
+                        "WHERE owner_id=$1 AND request_id=$2 FOR UPDATE",
+                        owner_id, request_id,
+                    )
+                    if (not receipt or receipt["payload_sha256"] != fingerprint
+                            or receipt["workspace_id"] is None):
+                        raise WorkspaceCreateConflict
+                    return receipt["workspace_id"]
             row = await conn.fetchrow(
                 "INSERT INTO workspaces (owner_id, name, description) VALUES ($1,$2,$3) RETURNING id",
-                owner_id,
-                name,
-                description,
+                owner_id, name, description,
             )
             ws_id = row["id"]
             await conn.execute(
                 "INSERT INTO workspace_members (workspace_id, user_id, role, invited_by) VALUES ($1,$2,'owner',$2)",
-                ws_id,
-                owner_id,
+                ws_id, owner_id,
             )
+            if request_id is not None:
+                await conn.execute(
+                    "UPDATE workspace_create_receipts SET workspace_id=$3 WHERE owner_id=$1 AND request_id=$2",
+                    owner_id, request_id, ws_id,
+                )
     return ws_id
 
 
