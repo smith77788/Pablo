@@ -22,6 +22,7 @@ import re
 import time
 from uuid import UUID
 
+import asyncpg
 from aiohttp import web
 
 # id контакта — UUID. Проверяем форму ДО запроса: asyncpg биндит uuid без
@@ -2009,6 +2010,16 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("uch_bulk_untag")
             return _err(_INTERNAL_ERROR, 500)
 
+    _bulk_db_unavailable_errors = (
+        ConnectionError, TimeoutError, asyncpg.PostgresConnectionError,
+        asyncpg.CannotConnectNowError, asyncpg.AdminShutdownError, asyncpg.CrashShutdownError,
+    )
+
+    def bulk_contact_unavailable() -> web.Response:
+        response = _err("База временно недоступна. После восстановления проверьте результат операции.", 503)
+        response.headers.update({"Cache-Control": "no-store", "Retry-After": "2"})
+        return response
+
     def _bulk_field_body(data, field, default, validate):
         if not isinstance(data, dict):
             return None, None, None, None, "Ожидается список выбранных контактов"
@@ -2045,6 +2056,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Подтверждённого результата пока нет. Список не изменён этим запросом.", 404)
         except BulkContactRequestConflict:
             return _err("Ключ уже принадлежит другой массовой операции", 409)
+        except _bulk_db_unavailable_errors:
+            return bulk_contact_unavailable()
         except Exception as exc:
             _bad = bad_body_response(request, exc)
             if _bad is not None:
@@ -2223,6 +2236,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Подтверждённого результата пока нет. Список не изменён этим запросом.", 404)
         except BulkContactRequestConflict:
             return _err("Ключ уже принадлежит другой массовой операции", 409)
+        except _bulk_db_unavailable_errors:
+            return bulk_contact_unavailable()
         except Exception as exc:
             _bad = bad_body_response(request, exc)
             if _bad is not None:
@@ -2247,6 +2262,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Подтверждённого результата пока нет. Список не изменён этим запросом.", 404)
         except BulkContactRequestConflict:
             return _err("Ключ уже принадлежит другой массовой операции", 409)
+        except _bulk_db_unavailable_errors:
+            return bulk_contact_unavailable()
         except Exception as exc:
             _bad = bad_body_response(request, exc)
             if _bad is not None:
