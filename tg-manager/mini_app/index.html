@@ -39589,30 +39589,12 @@ async function showNetDeployPlan(accountId) {
     const p = await api('/api/miniapp/networks/' + projectId + '/deploy_plan' + query);
     if (projectId !== _currentNetId || revision !== netDeployRequest) return;
     netDeployPreview = {projectId, plan: p};
-    const steps = p.steps||[], blocked = p.blockers||[];
-    if (!steps.length && !blocked.length && !p.local_links) { txt('netDeployPlan', empty('🔗','Нечего разворачивать','Добавьте узлы и рёбра в связку')); return; }
-    const facts = Object.entries(p.factories||{}).map(([f,n])=>`${n}× ${f}`).join(', ');
-    let h = `<div class="row" style="background:var(--bg2);border-radius:10px;margin:6px 0">
-      <div class="row-ico">${p.ready?'✅':'⚠️'}</div>
-      <div class="row-body"><div class="row-name">Создать: ${p.create}, связать: ${p.wire}</div>
-      <div class="row-val">${facts?esc(facts):''}</div></div></div>`;
-    if (blocked.length) {
-      h += `<details open><summary class="sec">Что мешает запуску · ${blocked.length}</summary><ul style="padding:0 30px;overflow-wrap:anywhere">`
-        + blocked.map(b=>`<li>${esc(b.text)}</li>`).join('') + '</ul></details>';
-    }
-    if (p.local_links) h += `<div class="field-note">Связей только в схеме: ${p.local_links}. В Telegram они ничего не меняют.</div>`;
-    h += steps.map((s,i)=>`<div class="row"><div class="row-ico" style="background:${s.kind==='create'?'var(--bg-purple-16)':'var(--bg-blue-16)'}">${i+1}</div>
-      <div class="row-body"><div class="row-name" style="font-size:13px;white-space:normal">${esc(s.text)}</div></div></div>`).join('');
-    if (p.executor) h += `<div class="hint">Исполнитель: ${esc(p.executor.label)} · #${p.executor.id}</div>`;
-    if (p.requires_account && p.ready) {
-      h += `<button class="btn btn-s" onclick="pickNetDeployAccount()">${p.executor ? 'Сменить исполнителя' : 'Выбрать исполнителя'}</button>`;
-    }
-    if (p.ready && (!p.requires_account || p.approval)) {
-      h += `<button class="btn btn-p" style="width:100%;margin-top:8px" onclick="deployNet()">🚀 Развернуть связку</button>`;
-      h += `<div class="hint" style="font-size:11px;color:var(--hint);padding:6px 2px">Постановка в очередь не означает, что Telegram создал ресурс.</div>`;
-    }
-    h += `<button class="btn btn-s" style="width:100%;margin-top:6px" onclick="folderFromNet()">📁 Собрать общую папку из каналов связки</button>`;
-    txt('netDeployPlan', h);
+    const {mountNetworkPlan} = await import('/miniapp/network_deploy_plan.js');
+    if (projectId === _currentNetId && revision === netDeployRequest) mountNetworkPlan(
+      document.getElementById('netDeployPlan'), p, esc, empty, {
+        deploy: () => deployNet(), pick: () => pickNetDeployAccount(),
+        folder: () => folderFromNet(), solve: id => reconcileNetCreation(id),
+      });
   } catch(e) {
     if (projectId !== _currentNetId || revision !== netDeployRequest) return;
     txt('netDeployPlan', empty('⚠️','Ошибка',errRu(e)||'Не удалось построить план', {label:'↺ Повторить',fn:retryCall('showNetDeployPlan')}));
@@ -39635,6 +39617,29 @@ async function pickNetDeployAccount() {
     }
   } catch(e) { toast(errRu(e, 'Не удалось загрузить аккаунты')); }
 }
+async function reconcileNetCreation(nodeId) {
+  const view = netDeployPreview, project = _currentNetId;
+  const current = () => view === netDeployPreview && project === _currentNetId && STACK.at(-1) === 's-network-builder';
+  if (!view?.plan.blockers?.some(b => b.code === 'creation_unconfirmed' && b.node_id === nodeId)) return;
+  const q = await askPrompt('Найти уже созданный канал или чат', {placeholder:'Имя, @имя или ID. Пусто — недавние.'});
+  if (q == null || !current()) return;
+  const path = '/api/miniapp/networks/' + project + '/reconcile_creation';
+  try {
+    const d = await api(path + '?' + new URLSearchParams({node_id:nodeId,q:q.trim().replace(/^@/,'')}));
+    if (!current()) return;
+    if (!d.items?.length) { toast('В каталоге нет совпадений. Сначала обновите список своих ресурсов.'); return; }
+    const id = await askChoice(d.more ? 'Первые 30. Уточните поиск, если нужного ресурса нет.' : 'Какой ресурс уже создан?', d.items.map(x => ({
+      value:x.id, label:x.title, sub:(x.username ? '@' + x.username + ' · ' : '') + '#' + x.id,
+    })));
+    const match = d.items.find(x => x.id === id);
+    if (!match || !current() || !await askConfirm('Привязать «' + match.title + '» (#' + id + ')? В Telegram ничего не создастся.') || !current()) return;
+    await api(path, {method:'POST', body:JSON.stringify({node_id:nodeId, resource_id:id})});
+    if (!current()) return;
+    toast('Ресурс подтверждён. Проверьте оставшиеся шаги.');
+    await selectNetwork(project);
+    if (project === _currentNetId && STACK.at(-1) === 's-network-builder') await showNetDeployPlan();
+  } catch(e) { if (current()) toast(errRu(e, 'Не удалось сверить ресурс')); }
+}
 async function deployNet() {
   const preview = netDeployPreview;
   if (netDeploySubmitting || !preview?.plan.ready || preview.projectId !== _currentNetId) return;
@@ -39646,8 +39651,8 @@ async function deployNet() {
     if (!await askConfirm(message) || preview !== netDeployPreview || projectId !== _currentNetId) return;
     const body = plan.requires_account ? {account_id: plan.executor.id, approval: plan.approval} : {};
     const r = await api('/api/miniapp/networks/' + projectId + '/deploy', {method:'POST', body:JSON.stringify(body)});
-    toast(`🚀 Запущено: +${r.create} объектов${r.op_id?` · операция #${r.op_id}`:''}`);
-    if (r.op_id && plan.requires_account && projectId === _currentNetId) openOpDetail(String(r.op_id));
+    toast(r.op_id ? 'Поставлено в очередь · операция #' + r.op_id : 'Запуск не подтверждён');
+    if (r.op_id && projectId === _currentNetId && STACK.at(-1) === 's-network-builder') openOpDetail(String(r.op_id));
   } catch(e) {
     toast('⚠️ '+errRu(e,'Ошибка'));
   } finally {

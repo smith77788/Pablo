@@ -151,9 +151,7 @@ def test_community_organism_and_invite_wiring():
 def test_node_type_in_deploy_plan_and_executor():
     nb = open(os.path.join(ROOT, "services", "network_builder.py"), encoding="utf-8").read()
     assert '"node":' in nb and '"community":' in nb and '"factory": "community"' in nb
-    ow = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
-    i = ow.index("async def _exec_deploy_network")
-    fn = ow[i:i + 9000]
+    fn = _func_src(os.path.join(ROOT, "services", "op_worker.py"), "_exec_deploy_network")
     assert 'ntype in ("node", "community")' in fn
     assert "create_forum_supergroup" in fn and "register_community_node" in fn
 

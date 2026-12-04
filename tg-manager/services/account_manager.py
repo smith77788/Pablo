@@ -6086,15 +6086,15 @@ async def create_channel(
         if isinstance(e, FloodWaitError):
             return {
                 "error": f"FloodWait {e.seconds}с — Telegram ограничил создание",
-                "flood_wait": e.seconds,
+                "flood_wait": e.seconds, "creation_refused": True,
             }
         if isinstance(e, PeerFloodError):
             return {
                 "error": f"PeerFlood: аккаунт ограничен — {e}",
-                "peer_flood": True,
+                "peer_flood": True, "creation_refused": True,
             }
         if isinstance(e, (UserDeactivatedBanError, UserDeactivatedError)):
-            return {"error": f"Аккаунт заблокирован Telegram: {e}", "banned": True}
+            return {"error": f"Аккаунт заблокирован Telegram: {e}", "banned": True, "creation_refused": True}
         err_str = str(e).lower()
         if "user_deactivated" in err_str or "auth_key" in err_str or "session_revoked" in err_str:
             return {"error": str(e)[:200], "banned": True}

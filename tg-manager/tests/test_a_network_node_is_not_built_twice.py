@@ -118,6 +118,8 @@ class _Pool:
         return None
 
     async def fetchval(self, sql, *args):
+        if "UPDATE network_nodes n SET status='creation_unconfirmed'" in sql:
+            return args[2]
         return None
 
 

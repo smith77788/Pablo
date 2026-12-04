@@ -212,6 +212,120 @@ def deployment_topology_digest(detail: dict) -> str:
     return hashlib.sha256(json.dumps([nodes, edges], ensure_ascii=False).encode()).hexdigest()
 
 
+# Записать неопределённость ДО запроса, который Telegram не умеет повторять
+# идемпотентно. Отметка принадлежит узлу, а не отдельному номеру операции.
+_CREATION_INTENT = "creation_unconfirmed"
+_CREATION_TYPE = {"channel": "channel", "group": "group", "chat": "group"}
+
+
+async def reserve_network_creation(pool, owner: int, project: int, node: int,
+                                   operation: int, account: int) -> bool:
+    return bool(await pool.fetchval(
+        """UPDATE network_nodes n SET status='creation_unconfirmed',
+                config=COALESCE(n.config,'{}'::jsonb) ||
+                       jsonb_build_object('creation_operation',$4::bigint,
+                                          'creation_account',$5::bigint)
+             FROM network_instances p
+            WHERE p.id=$2 AND p.owner_id=$1 AND n.instance_id=p.id AND n.id=$3
+              AND n.ref_id IS NULL AND n.status IS DISTINCT FROM 'creation_unconfirmed'
+              AND n.node_type IN ('channel','group','chat')
+            RETURNING n.id""", owner, project, node, operation, account))
+
+
+async def clear_refused_network_creation(pool, owner: int, project: int,
+                                         node: int, operation: int) -> None:
+    """Только явный отказ Telegram, никогда не потерянный ответ или таймаут."""
+    await pool.execute(
+        """UPDATE network_nodes n SET status='pending',
+                  config=n.config - 'creation_operation' - 'creation_account'
+             FROM network_instances p
+            WHERE p.id=$2 AND p.owner_id=$1 AND n.instance_id=p.id AND n.id=$3
+              AND n.ref_id IS NULL AND n.status='creation_unconfirmed'
+              AND n.config->>'creation_operation'=$4""", owner, project, node, str(operation))
+
+
+_CREATION_CATALOG_RULE = """m.is_creator IS TRUE AND m.tg_blocked_at IS NULL
+    AND m.tg_replaced_by IS NULL AND (CASE WHEN $4='channel' THEN m.type='channel'
+      ELSE m.type IN ('group','supergroup','megagroup','chat','gigagroup') END)"""
+
+
+async def network_creation_candidates(pool, owner: int, project: int, node: int, search: str) -> dict | None:
+    target = await pool.fetchrow(
+        """SELECT n.node_type,n.config->>'creation_account' AS account
+             FROM network_nodes n JOIN network_instances p ON p.id=n.instance_id
+            WHERE p.owner_id=$1 AND p.id=$2 AND n.id=$3
+              AND n.ref_id IS NULL AND n.status='creation_unconfirmed'""",
+        owner, project, node,
+    )
+    if not target or not target["account"] or target["node_type"] not in _CREATION_TYPE:
+        return None
+    rows = await pool.fetch(
+        f"""SELECT m.channel_id::text AS id,m.title,m.username
+              FROM managed_channels m
+             WHERE m.owner_id=$1 AND m.acc_id::text=$3 AND {_CREATION_CATALOG_RULE}
+               AND NOT EXISTS (SELECT 1 FROM network_nodes n WHERE n.instance_id=$2 AND n.ref_id=m.channel_id)
+               AND ($5='' OR strpos(lower(m.title),lower($5))>0
+                    OR strpos(lower(COALESCE(m.username,'')),lower($5))>0 OR m.channel_id::text=$5)
+             ORDER BY m.added_at DESC NULLS LAST,m.channel_id DESC LIMIT 31""",
+        owner, project, target["account"], _CREATION_TYPE[target["node_type"]], search,
+    )
+    return {"items": [dict(row) for row in rows[:30]], "more": len(rows) > 30}
+
+
+async def reconcile_network_creation(pool, owner: int, project: int,
+                                     node_id: int, resource: int) -> dict:
+    """Подтверждение владельцем конкретного ресурса со сверенным создателем."""
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute("SET LOCAL lock_timeout = '3s'")
+        await conn.execute("LOCK TABLE operation_queue IN SHARE ROW EXCLUSIVE MODE")
+        if not await conn.fetchval(
+            "SELECT id FROM network_instances WHERE id=$1 AND owner_id=$2 FOR UPDATE",
+            project, owner,
+        ):
+            return {"ok": False, "status": 404, "error": "Сеть не найдена"}
+        node = await conn.fetchrow(
+            """SELECT node_type,ref_id,status,
+                      config->>'creation_account' AS account
+                 FROM network_nodes WHERE id=$1 AND instance_id=$2 FOR UPDATE""",
+            node_id, project,
+        )
+        if not node:
+            return {"ok": False, "status": 404, "error": "Узел не найден"}
+        if node["ref_id"] == resource:
+            return {"ok": True, "resource_id": str(resource)}
+        if node["status"] != _CREATION_INTENT or node["ref_id"]:
+            return {"ok": False, "status": 409, "error": "Узел не ожидает сверки"}
+        if await conn.fetchval(
+            """SELECT 1 FROM operation_queue WHERE owner_id=$1 AND op_type='deploy_network'
+                 AND params->>'instance_id'=$2 AND status IN ('pending','running','paused')""",
+            owner, str(project),
+        ):
+            return {"ok": False, "status": 409, "error": "Сначала завершите развёртывание проекта"}
+        account = node["account"]
+        kind = _CREATION_TYPE.get(node["node_type"])
+        if not account or not kind or not await conn.fetchval(
+            f"""SELECT m.channel_id FROM managed_channels m
+                WHERE m.owner_id=$1 AND m.channel_id=$2 AND m.acc_id::text=$3
+                  AND {_CREATION_CATALOG_RULE}
+                FOR SHARE""", owner, resource, account, kind,
+        ):
+            return {"ok": False, "status": 404,
+                    "error": "Каталог не подтверждает, что этот ресурс создан исполнителем. Сверьте свои ресурсы в Telegram."}
+        if await conn.fetchval(
+            "SELECT 1 FROM network_nodes WHERE instance_id=$1 AND ref_id=$2 AND id<>$3 LIMIT 1",
+            project, resource, node_id,
+        ):
+            return {"ok": False, "status": 409, "error": "Ресурс уже привязан к другому узлу этой схемы"}
+        await conn.execute(
+            """UPDATE network_nodes SET ref_id=$1,status='created',
+                      config=config - 'creation_operation' - 'creation_account'
+               WHERE id=$2 AND instance_id=$3""", resource, node_id, project,
+        )
+        await _record_topology_change(conn, owner, project, "project_node_reconcile",
+                                      f"node:{node_id} {node['node_type']}:{resource}")
+    return {"ok": True, "resource_id": str(resource)}
+
+
 async def deployment_account(pool, owner_id: int, account_id: int):
     return await pool.fetchrow(
         """SELECT id, COALESCE(NULLIF(first_name,''), NULLIF(username,''), id::text) AS label
@@ -397,7 +511,7 @@ async def project_detail(pool, owner_id: int, project_id: int) -> dict | None:
               SELECT a.id,a.action,a.target,a.operation_id,a.occurred_at
               FROM project p JOIN operation_audit a ON a.owner_id=$1
               WHERE a.result='success' AND (
-                  a.action IN ('project_node_add','project_node_detach','project_edge_add','project_edge_remove')
+                  a.action IN ('project_node_add','project_node_detach','project_node_reconcile','project_edge_add','project_edge_remove')
                       AND a.target LIKE $3
                   OR a.action='restriction_cleanup_detach' AND a.target LIKE $4
               )
@@ -529,10 +643,12 @@ async def detach_node(pool, owner_id: int, node_id: int) -> dict:
         ):
             return {"ok": False, "status": 404, "error": "Сеть не найдена"}
         node = await conn.fetchrow(
-            "SELECT node_type, ref_id FROM network_nodes WHERE id=$1 AND instance_id=$2 FOR UPDATE", node_id, project_id,
+            "SELECT node_type, ref_id, status FROM network_nodes WHERE id=$1 AND instance_id=$2 FOR UPDATE", node_id, project_id,
         )
         if node is None:
             return {"ok": False, "status": 404, "error": "Узел не найден"}
+        if node["status"] == _CREATION_INTENT and node["ref_id"] is None:
+            return {"ok": False, "status": 409, "error": "Сначала сверьте результат создания этого ресурса"}
         if await conn.fetchval(
             """SELECT 1 FROM operation_queue WHERE owner_id=$1 AND status='running'
                AND (op_type IN ('mass_publish','quick_post','bulk_post_chans') AND params->>'project_id'=$2
@@ -772,6 +888,11 @@ def plan_deployment(nodes: list[dict], edges: list[dict]) -> dict:
         node_id, kind = n["id"], ntypes[n["id"]]
         meta = _NODE_FACTORY.get(kind)
         label = n.get("label") or (meta["label"] if meta else "узел")
+        if n.get("status") == _CREATION_INTENT:
+            blocked_ids.add(node_id)
+            blockers.append({"code": _CREATION_INTENT, "node_id": node_id,
+                             "text": f"{label}: Telegram мог создать ресурс. Сверьте его, прежде чем продолжить."})
+            continue
         if kind == "bot":
             text = f"{label}: привяжите существующего бота. Развёртывание сетки само ботов не создаёт."
         elif not meta:

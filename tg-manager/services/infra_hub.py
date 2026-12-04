@@ -247,6 +247,7 @@ async def rebalance_apply(pool, owner_id: int) -> dict:
 # переводится по описанию из operation_bus.OP_REGISTRY.
 ACTION_RU: dict[str, str] = {
     "project_node_add": "Узел добавлен",
+    "project_node_reconcile": "Создание ресурса сверено",
     "project_node_detach": "Узел отвязан от проекта",
     "project_edge_add": "Связь добавлена",
     "project_edge_remove": "Связь удалена",

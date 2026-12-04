@@ -19104,11 +19104,14 @@ async def _record_network_node(
                             int(owner_id), int(acc_id), int(ref_id), title,
                             username, int(access_hash or 0), asset_type,
                         )
-                    await _conn.execute(
-                        "UPDATE network_nodes SET status='created', ref_id=$1 "
-                        "WHERE id=$2",
+                    marked = await _conn.execute(
+                        "UPDATE network_nodes SET status='created', ref_id=$1, "
+                        "config=config - 'creation_operation' - 'creation_account' "
+                        "WHERE id=$2 AND (ref_id IS NULL OR ref_id=$1)",
                         int(ref_id), int(node_id),
                     )
+                    if marked != "UPDATE 1":
+                        raise RuntimeError("узел уже изменился")
             return True
         except Exception as e:
             if _attempt < 3:
@@ -19160,6 +19163,8 @@ async def _exec_deploy_network(
         if type(account_id) is not int or not await _nb.deployment_account(pool, owner_id, account_id):
             return {"status": "failed", "summary": "Выбранный аккаунт недоступен"}
     nodes, edges = d["nodes"], d["edges"]
+    if any(n.get("status") == "creation_unconfirmed" and not n.get("ref_id") for n in nodes):
+        return {"status": "failed", "summary": "Требуется сверка: откройте план проекта и привяжите уже созданный ресурс"}
 
     # Аккаунт-создатель: явный или первый живой с сессией.
     acc = None
@@ -19223,25 +19228,26 @@ async def _exec_deploy_network(
             ntype = (n.get("node_type") or "").lower()
             label = (n.get("label") or "").strip() or "Объект"
             if ntype in ("channel", "group", "chat"):
+                if not await _nb.reserve_network_creation(pool, owner_id, instance_id, n["id"],
+                                                          op_id, int(acc["id"])):
+                    return {"status": "partial" if created else "failed", "ok": created, "failed": 1,
+                            "summary": f"План изменился или узел #{n['id']} требует сверки. Откройте новый план."}
                 try:
                     res = await account_manager.create_channel(
                         acc["session_str"], label,
                         megagroup=ntype in ("group", "chat"), _acc=acc,
                         brand_promo=_brand_free and not confirmed)
-                except TimeoutError:
-                    if confirmed:
-                        return {"status": "failed", "summary": f"Требуется сверка создания узла #{n['id']}"}
-                    manual.append(f"{label}: истекло время ожидания создания")
-                    continue
-                except Exception as e:
-                    manual.append(f"{label}: ошибка создания ({type(e).__name__})")
-                    continue
-                if confirmed and isinstance(res, dict) and res.get("requires_reconciliation"):
-                    return {"status": "failed", "summary": f"Требуется сверка создания узла #{n['id']}"}
+                except Exception as exc:
+                    log.warning("network_create_uncertain op=%s node=%s kind=%s", op_id, n["id"], type(exc).__name__)
+                    res = None
                 ch_id = res.get("channel_id") if isinstance(res, dict) else None
                 if not ch_id or res.get("error"):
-                    manual.append(f"{label}: {str((res or {}).get('error') or 'не создан')[:60]}")
-                    continue
+                    if isinstance(res, dict) and res.get("creation_refused") is True:
+                        await _nb.clear_refused_network_creation(pool, owner_id, instance_id, n["id"], op_id)
+                        manual.append(f"{label}: Telegram отказал в создании")
+                        continue
+                    return {"status": "partial" if created else "failed", "ok": created, "failed": 1,
+                            "summary": f"Требуется сверка создания узла #{n['id']}. Повтор до сверки остановлен."}
                 if not await _record_network_node(
                         pool, node_id=n["id"], ref_id=int(ch_id), title=label,
                         owner_id=owner_id, acc_id=int(acc["id"]),
@@ -19250,11 +19256,9 @@ async def _exec_deploy_network(
                         asset_type=(res.get("type")
                                     or ("group" if ntype in ("group", "chat")
                                         else "channel"))):
-                    manual.append(
-                        f"{label}: создан (id {ch_id}), но узел плана его не "
-                        f"запомнил — свяжите вручную")
-                    unmarked += 1
-                    continue
+                    return {"status": "partial" if created else "failed", "ok": created, "failed": 1,
+                            "unmarked": 1, "created": created, "wired": wired,
+                            "summary": f"Требуется сверка узла #{n['id']}: Telegram вернул ID {ch_id}, но запись не подтвердилась."}
                 node_ref[n["id"]] = ch_id
                 created += 1
                 await _governed_sleep(pool, owner_id, random.uniform(30, 60))
@@ -19339,13 +19343,14 @@ async def _exec_deploy_network(
                 # Запускается по требованию/расписанию (op crosspost_run).
                 if not src_ref or not dst_ref:
                     continue
-                await _safe_execute(
+                saved = await _safe_execute(
                     pool,
                     "INSERT INTO crosspost_links(owner_id, source_channel_id, target_channel_id, account_id) "
                     "VALUES($1,$2,$3,$4) ON CONFLICT (owner_id, source_channel_id, target_channel_id) "
                     "DO UPDATE SET enabled=TRUE, account_id=EXCLUDED.account_id",
                     owner_id, int(src_ref), int(dst_ref), acc["id"])
-                wired += 1
+                if saved == "INSERT 0 1":
+                    wired += 1
 
         try:
             from services.organism import spine
@@ -19354,7 +19359,7 @@ async def _exec_deploy_network(
         except Exception:
             pass
         await _mark_progress(pool, op_id, _done_n)
-        parts = [f"🔗 Связка развёрнута: создано {created}, связано {wired}"]
+        parts = [f"🔗 Создано {created}, настроено связей {wired}"]
         if unmarked:
             # Работа была, но не доведена: объекты созданы, а план их не знает.
             # Закрывать это как «готово» нельзя — повтор создаст их заново.
@@ -19367,10 +19372,10 @@ async def _exec_deploy_network(
         # «partial» с пустыми счётчиками он превращает в «done». Незапомненный
         # узел — именно непройденная работа: объект создан, а план о нём не
         # знает, и повтор создаст его заново.
-        failed = max(unmarked, _done_n - created - wired) if confirmed else unmarked
-        status = "done"
+        failed = max(unmarked, _done_n - created - wired)
+        status = "done" if not failed else ("partial" if created + wired else "failed")
         if failed:
-            status = "partial" if created + wired or not confirmed else "failed"
+            parts.append(f"Не выполнено шагов: {failed}")
         return {"status": status,
                 "created": created, "wired": wired, "unmarked": unmarked,
                 "ok": created + wired, "failed": failed,

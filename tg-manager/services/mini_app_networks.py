@@ -558,6 +558,47 @@ def setup_routes(app: web.Application, pool) -> None:
         response.headers["Cache-Control"] = "private, no-store"
         return response
 
+    async def network_reconcile_candidates(request: web.Request) -> web.Response:
+        from services import network_builder as nb
+
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        project = validate_integer(request.match_info["net_id"], min_val=1)
+        node = validate_integer(request.query.get("node_id"), min_val=1)
+        if not project or not node:
+            return _err("Укажите узел схемы", 400)
+        search = str(request.query.get("q") or "").strip()[:100]
+        result = await nb.network_creation_candidates(pool, uid, project, node, search)
+        if result is None:
+            return _err("Узел не ожидает сверки", 404)
+        response = _json_resp(result)
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    async def network_reconcile_creation(request: web.Request) -> web.Response:
+        from services import network_builder as nb
+
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except (ValueError, web.HTTPBadRequest):
+            body = None
+        if not isinstance(body, dict):
+            return _err("Укажите узел схемы и ID ресурса", 400)
+        project = validate_integer(request.match_info["net_id"], min_val=1)
+        node = validate_integer(body.get("node_id"), min_val=1)
+        resource = validate_integer(str(body.get("resource_id")), min_val=1, max_val=2**63-1)
+        if not project or not node or not resource:
+            return _err("Укажите узел схемы и точный ID ресурса", 400)
+        try:
+            result = await nb.reconcile_network_creation(pool, uid, project, node, resource)
+        except (asyncpg.LockNotAvailableError, asyncpg.DeadlockDetectedError):
+            return _err("Схема сейчас изменяется. Повторите позже.", 409)
+        return _json_resp(result) if result["ok"] else _err(result["error"], result["status"])
+
     async def network_deploy_plan(request: web.Request) -> web.Response:
         return await _network_deployment(request, preview=True)
 
@@ -577,13 +618,14 @@ def setup_routes(app: web.Application, pool) -> None:
         if not detail:
             return _err("Сеть не найдена", 404)
         nodes = [{"id": n["id"], "type": n["node_type"], "label": n["label"],
-                  "object_id": n["ref_id"]} for n in detail["nodes"]]
+                  "object_id": n["ref_id"], "status": n.get("status")} for n in detail["nodes"]]
         edges = [{"from_id": e["source_node_id"], "to_id": e["target_node_id"],
                   "type": e["edge_type"]} for e in detail["edges"]]
         plan = nb.plan_deployment(nodes, edges)
-        if not preview and not plan["ready"]:
-            return _err("Сетка не готова: откройте предпросмотр и проверьте отмеченные узлы и связи", 400)
         pilot = nb.project_pilot_enabled(uid)
+        not_ready = "Сетка не готова: откройте предпросмотр и проверьте отмеченные узлы и связи"
+        if not preview and not pilot and not plan["ready"]:
+            return _err(not_ready, 400)
         params = {"instance_id": nid}
         if pilot:
             if preview:
@@ -620,6 +662,19 @@ def setup_routes(app: web.Application, pool) -> None:
                 params["approval_digest"] = approval.verify_deployment(token, uid, params)
             except approval.ApprovalError as exc:
                 return _err(str(exc), 409)
+            if not plan["ready"]:
+                # Потерянный HTTP-ответ о постановке не меняет уже принятую
+                # операцию. Повтор подтверждения может только найти её, не
+                # запускать заново и не обходить блокировку сверки.
+                prior = await pool.fetchval(
+                    """SELECT id FROM operation_queue WHERE owner_id=$1
+                          AND op_type='deploy_network' AND params->>'instance_id'=$2
+                          AND params->>'approval_digest'=$3 ORDER BY id DESC LIMIT 1""",
+                    uid, str(nid), params["approval_digest"],
+                )
+                if prior:
+                    return _json_resp({"ok": True, "op_id": prior, "replay": True})
+                return _err(not_ready, 400)
         elif preview:
             return _json_resp(plan)
         elif request.can_read_body:
@@ -921,6 +976,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/networks/{net_id}/catalog", network_catalog)
     app.router.add_get("/api/miniapp/networks/{net_id}/deploy_plan", network_deploy_plan)
     app.router.add_post("/api/miniapp/networks/{net_id}/deploy", network_deploy)
+    app.router.add_get("/api/miniapp/networks/{net_id}/reconcile_creation", network_reconcile_candidates)
+    app.router.add_post("/api/miniapp/networks/{net_id}/reconcile_creation", network_reconcile_creation)
     app.router.add_get("/api/miniapp/crosspost/links", crosspost_links_list)
     app.router.add_post("/api/miniapp/crosspost/run", crosspost_run)
     app.router.add_post("/api/miniapp/networks/{net_id}/nodes", network_add_node)

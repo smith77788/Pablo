@@ -803,3 +803,39 @@ closing or reloading it. No Telegram send or production permission test.
   available and the evidence is null, not zero. Failure of the primary
   manifest returns 500 rather than an empty list. No changes to restore or
   access authorization.
+
+## Restart after Telegram accepted a network creation
+
+A network channel or group now records its outstanding creation in PostgreSQL
+before requesting the Telegram write. Losing that reply leaves the affected
+node blocked across different operation IDs and restarts; it is not silently
+put back into the create set. An explicit, typed refusal clears the reservation.
+Existing pacing, account limits and the plan acknowledgment are unchanged.
+
+The plan offers “Сверить узел”. A user can choose an existing catalog entry
+with the correct type and the same owned creator account, then confirm the
+exact unrounded ID. The binding and audit are atomic; concurrent confirmations
+record one audit entry. The new preview proposes only still-missing resources.
+The resolver never sends a Telegram write and does not auto-launch the plan.
+If the catalog has no verified resource, the plan remains blocked until the
+owner refreshes inventory and can establish what happened. This pass covers
+channels and groups, not automatic bot creation or community/forum recovery.
+
+- Disposable PostgreSQL and synthetic Telegram acceptance followed by a worker
+  crash: baseline 3 Telegram creations for 2 nodes; candidate exactly 2 after
+  reconciliation and a fresh plan. 32 concurrent reservations granted 1.
+- Signed HTTP refuses another owner, another executor, a mere administrator,
+  missing evidence, or confirmation while the deployment is active. Two
+  confirmations bind once. A failed cross-post rule write is not counted.
+- Production lazy Chromium at 320 dark, 390 light and 1280 dark: cancellation
+  sends 0 writes; confirmation binds 1 exact ID and schedules 0 deployments.
+  Full common gzip 919456 → 919463 of 919552 bytes; first page
+  186870 → 186886 of 187392. Optional plan module: 1371 bytes gzip.
+- Adjacent benchmark: [Terraform imports an already existing resource into a plan](https://developer.hashicorp.com/terraform/language/import/single-resource).
+  No competitive speed claim. Next: compare time to recover from a lost reply
+  with matched fault injection, or measure with permission on an isolated
+  Telegram staging project. No live Telegram calls were made here.
+
+Re-run from this directory:
+`python deploy/scripts/check_network_creation_recovery.py --pg-bin /path/to/bin`
+and `node deploy/scripts/check_network_creation_recovery_dom.mjs`.

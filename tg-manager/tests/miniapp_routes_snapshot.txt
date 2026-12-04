@@ -308,6 +308,7 @@ GET /api/miniapp/networks/project_overview
 GET /api/miniapp/networks/{net_id}
 GET /api/miniapp/networks/{net_id}/catalog
 GET /api/miniapp/networks/{net_id}/deploy_plan
+GET /api/miniapp/networks/{net_id}/reconcile_creation
 GET /api/miniapp/new_users
 GET /api/miniapp/new_users/export
 GET /api/miniapp/next_actions
@@ -730,6 +731,7 @@ HEAD /api/miniapp/networks/project_overview
 HEAD /api/miniapp/networks/{net_id}
 HEAD /api/miniapp/networks/{net_id}/catalog
 HEAD /api/miniapp/networks/{net_id}/deploy_plan
+HEAD /api/miniapp/networks/{net_id}/reconcile_creation
 HEAD /api/miniapp/new_users
 HEAD /api/miniapp/new_users/export
 HEAD /api/miniapp/next_actions
@@ -1200,6 +1202,7 @@ POST /api/miniapp/networks
 POST /api/miniapp/networks/{net_id}/deploy
 POST /api/miniapp/networks/{net_id}/edges
 POST /api/miniapp/networks/{net_id}/nodes
+POST /api/miniapp/networks/{net_id}/reconcile_creation
 POST /api/miniapp/next_actions/apply
 POST /api/miniapp/next_actions/feedback
 POST /api/miniapp/niche/asset/{aid}/skip
