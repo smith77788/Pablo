@@ -765,7 +765,7 @@ function openChannelDescriptionPlan() {
       const totals = data.totals || {};
       const count = key => Number.isSafeInteger(totals[key]) ? totals[key] : 0;
       status.textContent = 'Предпросмотр готов. Изменения не применены.';
-      result.innerHTML = `<h3 tabindex="-1">План: ${ids.length} каналов</h3>
+      result.innerHTML = `<h3 tabindex="-1">План: ${esc(ids.length)} каналов</h3>
         <p>По реестру подходят: ${count('candidate')} · Нужна ручная проверка: ${count('manual_check')} · Недоступны: ${count('unavailable')}.</p>
         <p>${canary ? 'Предложен первый пробный канал: ' + esc(canary.title || canary.id) + '. Проба не запускалась.'
                      : 'Пробный канал не предложен.'}</p>

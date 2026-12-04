@@ -110,7 +110,7 @@ function buildBotDetail(d) {
       {ico:'🔗',lbl:'Диплинки',       fn:`openDeeplinks(${bid})`},
       {ico:'⌨️',lbl:'Команды',        requiresActive:true, fn:`openBotCommands(${bid})`},
       {ico:'🔗',lbl:'Вебхук',        requiresActive:true, fn:`openBotWebhook(${bid},'${bnJs}')`},
-      {ico:'☁️',lbl:'Telegram Serverless', fn:`openBotServerless(${bid})`},
+      {ico:'☁️',lbl:'Экспорт в Telegram Serverless', fn:`openBotServerless(${bid})`},
       {ico:'🌍',lbl:'Мультигео',      requiresActive:true, fn:`openMultigeo()`},
       {ico:'📝',lbl:'Заметка',        fn:`openBotNote(${bid})`},
       {ico:'🏷',lbl:'Доп. username',  fn:`openBotExtraUsername(${bid})`},

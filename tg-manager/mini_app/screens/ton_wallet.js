@@ -17,7 +17,7 @@ function createTonWalletCore() {
   let current = null, items = [], offset = 0, more = false, loading = false;
   const storageKey = 'infragram_ton_watch';
   const byId = id => document.getElementById(id);
-  const escape = value => String(value == null ? '' : value).replace(/[&<>"']/g,
+  const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g,
     c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   function note(message) { byId('tonStatus').textContent = message; }
   function ensureScreen() {
@@ -133,10 +133,10 @@ function createTonWalletCore() {
       items = next ? items.concat(data.items) : data.items;
       offset = data.offset + data.limit; more = data.has_more;
       const balance = formatTon(data.balance_nano);
-      byId('tonPortfolio').innerHTML = `<div class="card"><h3>${escape(balance)} TON</h3><p>${selected.network === 'testnet' ? 'Тестовая' : 'Основная'} сеть · публичный портфель</p>
-        <p>${escape(data.address)}</p><p class="hint">Источник: TONAPI · ${escape(new Date(data.updated_at).toLocaleString('ru-RU'))}</p>
+      byId('tonPortfolio').innerHTML = `<div class="card"><h3>${esc(balance)} TON</h3><p>${esc(selected.network === 'testnet' ? 'Тестовая' : 'Основная')} сеть · публичный портфель</p>
+        <p>${esc(data.address)}</p><p class="hint">Источник: TONAPI · ${esc(new Date(data.updated_at).toLocaleString('ru-RU'))}</p>
         <button class="btn btn-s" onclick="tonWalletRefresh()">Обновить</button><h3>NFT · показано ${items.length}</h3>
-        ${items.length ? items.map(item => `<div class="card"><strong>${escape(item.name)}</strong><p>${escape(item.collection)}</p><p class="hint">${escape(item.address)}</p></div>`).join('') : '<p>На этой странице NFT не найдены</p>'}
+        ${items.length ? items.map(item => `<div class="card"><strong>${esc(item.name)}</strong><p>${esc(item.collection)}</p><p class="hint">${esc(item.address)}</p></div>`).join('') : '<p>На этой странице NFT не найдены</p>'}
         ${more ? '<button class="btn btn-s" onclick="tonWalletMore()">Показать ещё NFT</button>' : ''}</div>`;
       try { sessionStorage.setItem(storageKey,JSON.stringify(selected)); } catch (_) {}
       note('Портфель обновлён. Владение адресом не подтверждено');

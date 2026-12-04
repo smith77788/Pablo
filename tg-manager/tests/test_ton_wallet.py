@@ -129,7 +129,7 @@ def test_portfolio_actual_http(monkeypatch):
                 for error in ('redirect','secret','oversize'):
                     mode['value'] = error
                     response = await client.get(path, params=query, headers=auth)
-                    assert response.status == 502
+                    assert response.status == 503
                     assert 'SECRET' not in await response.text()
                 assert all('/v2/accounts/0:' in url for url in outbound)
 

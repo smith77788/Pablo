@@ -122,7 +122,7 @@ def setup_routes(app: web.Application, pool) -> None:
             response.headers["Cache-Control"] = "no-store"
             return response
         except (aiohttp.ClientError, TimeoutError, ValueError, TypeError, KeyError):
-            return _err("Не удалось получить портфель TONAPI. Попробуйте позже", 502)
+            return _err("Не удалось получить портфель TONAPI. Попробуйте позже", 503)
 
     app.router.add_get("/api/miniapp/ton-wallet/portfolio", ton_wallet_portfolio)
     app.router.add_get("/tonconnect-manifest.json", tonconnect_manifest)

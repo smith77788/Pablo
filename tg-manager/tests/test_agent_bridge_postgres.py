@@ -17,6 +17,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from services import api_keys, mini_app_api
 from services import mini_app_agent_bridge as bridge
+from services.account_status import DEAD_STATUSES
 from yarl import URL
 
 
@@ -160,6 +161,12 @@ def test_agent_bridge_real_http_owner_auth_protocol(monkeypatch):
             await admin.execute(f'DROP SCHEMA {schema} CASCADE')
             await admin.close()
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('status', sorted(DEAD_STATUSES))
+def test_agent_bridge_keeps_canonical_account_status(status):
+    assert bridge._status(status) == status
+    assert bridge._status('private arbitrary status') == 'other'
 
 
 def test_agent_bridge_input_bounds():

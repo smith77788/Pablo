@@ -12,6 +12,7 @@ import logging
 from aiohttp import web
 
 from services import api_keys, platform_ban
+from services.account_status import DEAD_STATUSES
 from services.integration_origin import configured_origin
 from services.integration_origin import normalize_origin as _origin
 from services.secret_masking import scrub_payload
@@ -82,8 +83,8 @@ def _arguments(name, args):
 
 def _status(value):
     # Statuses are code identifiers, never free-form user content.
-    return value if value in {"active", "ok", "banned", "spamblock", "deactivated", "session_expired",
-                              "frozen", "cooldown", "pending", "running", "paused", "scheduled",
+    return value if value in DEAD_STATUSES or value in {"active", "ok",
+                              "cooldown", "pending", "running", "paused", "scheduled",
                               "waiting_approval", "done", "partial", "failed", "cancelled"} else "other"
 
 
