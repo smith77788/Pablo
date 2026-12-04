@@ -191,3 +191,31 @@ From `tg-manager`: `node deploy/scripts/check_home_projects_dom.mjs`.
   before claiming an advantage. No new access or eventual-delivery claim.
 
 From `tg-manager`: `node deploy/scripts/check_notification_filters_dom.mjs`.
+
+## Fleet dashboard: the selected tab owns the screen, 4 Dec 2026
+
+- One request generation is shared by fleet refreshes and the other hub
+  tabs. Late successes and errors cannot replace the selected tab's content
+  or action-card data. Refreshes of a closed hub are ignored.
+- The tab strip now uses native buttons with the selected state exposed
+  to assistive technology. Activation preserves focus; touch targets are
+  at least 44 px. The strip can still scroll at narrow widths, not the page.
+- A failed current load can be retried without leaving its tab. Background
+  fleet reads retain the marked last snapshot on transient trouble,
+  but 401/403/404 remove it and the associated actions. No new writes
+  or permissions; existing backend checks remain authoritative.
+- Chromium with the production lazy bundle, 320 dark, 390 light and
+  1280 dark: both a delayed failure and a delayed success overwrote the
+  tab before (2 of 2 per viewport); neither did after (0 of 2).
+  Verified keyboard activation, retry, access denial, and viewport width.
+  Synthetic before/after screenshots; no Telegram or operation writes.
+- 44 related tests passed, 3 optional checks skipped. Gzip: full
+  919,540 → 919,499 bytes (cap 919,552), first-open 187,381 → 187,383
+  (cap 187,392). Size gates unchanged.
+- [Grafana dashboard controls](https://grafana.com/docs/grafana/latest/visualizations/dashboards/build-dashboards/create-dashboard/dashboard-controls/)
+  are a reference for changing the displayed slice without leaving a dashboard.
+  No head-to-head result. Next compare wrong-screen rate and time to the
+  desired panel on the same set of delayed reads; separately test real WebView
+  focus and scroll on slow mobile devices.
+
+From `tg-manager`: `node deploy/scripts/check_dashboard_tabs_dom.mjs`.
