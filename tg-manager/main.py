@@ -883,7 +883,7 @@ async def main() -> None:
     # proxy_fp ломается, если столбца ещё нет (лаг применения schema_v143/v146 при
     # деплое) → «нельзя добавить аккаунт/прокси», а без прокси не работает ничего.
     # create_pool применяет схемы, но это belt-and-suspenders на случай сбоя миграции.
-    for _ddl in (
+    startup_ddl = (
         "ALTER TABLE tg_accounts ADD COLUMN IF NOT EXISTS session_fp TEXT",
         "ALTER TABLE user_proxies ADD COLUMN IF NOT EXISTS proxy_fp TEXT",
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_user_proxies_owner_fp "
@@ -1147,11 +1147,13 @@ async def main() -> None:
         "acc_id BIGINT PRIMARY KEY, owner_id BIGINT NOT NULL, channel_id BIGINT NOT NULL, "
         "access_hash BIGINT NOT NULL DEFAULT 0, created_at TIMESTAMPTZ NOT NULL DEFAULT now())",
         "CREATE INDEX IF NOT EXISTS idx_tg_cloud_storekeepers_owner ON tg_cloud_storekeepers(owner_id)",
-    ):
-        try:
-            await pool.execute(_ddl)
-        except Exception:
-            log.warning("startup self-heal DDL failed: %.90s", _ddl)
+    )
+    try:
+        from database.startup_repairs import apply_startup_repairs
+
+        await apply_startup_repairs(pool, startup_ddl, log)
+    except Exception:
+        log.warning("startup: column repair pass did not finish", exc_info=True)
 
     # Обобщённый доктор схемы — покрывает ВСЕ объекты автоматически, без ручного
     # списка выше. Сверяет ожидаемую схему (из самих schema_v*.sql) с фактической
