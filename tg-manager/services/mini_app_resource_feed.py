@@ -95,8 +95,7 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             args = (uid, source, topic, search, mode)
             total = await pool.fetchval(_BASE + 'SELECT count(*)' + _FILTER, *args)
-            rows = await pool.fetch(_BASE + 'SELECT *' + _FILTER +
-                                    ' ORDER BY score DESC, published_at DESC, key DESC LIMIT $6 OFFSET $7',
+            rows = await pool.fetch(f'{_BASE}SELECT *{_FILTER} ORDER BY score DESC, published_at DESC, key DESC LIMIT $6 OFFSET $7',
                                     *args, limit, offset)
             sources = await pool.fetch(_BASE + 'SELECT DISTINCT source FROM scored ORDER BY source', uid)
             topics = await pool.fetch(_BASE + 'SELECT topic FROM interests ORDER BY topic', uid)

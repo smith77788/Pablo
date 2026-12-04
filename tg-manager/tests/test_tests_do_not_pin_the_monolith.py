@@ -88,6 +88,10 @@ def _pinned() -> list[str]:
                          "test_workflow_actions_go_through_the_engine.py"):
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
+        # Имя искусственного ModuleType — регистрация тестового модуля,
+        # а не чтение исходника. Остальной текст (включая getsource) проверяем.
+        text = re.sub(r"ModuleType\(\s*[\"']services\.mini_app_api[\"']\s*\)",
+                      "ModuleType()", text)
         if PIN.search(text) or _module_file_pins(text):
             out.append(path.name)
     return out

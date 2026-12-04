@@ -73,14 +73,14 @@ def _nft_item(item: dict) -> dict | None:
 
 def setup_routes(app: web.Application, pool) -> None:
     """Маршрут доступен только авторизованному владельцу. В БД ничего не хранится."""
-    from services.mini_app_api import _err, _get_uid, _json_resp
+    from services.mini_app_api import _err, _get_uid, _json_resp, log
 
     async def tonconnect_manifest(request: web.Request) -> web.Response:
         from services.integration_origin import configured_origin
 
         base = configured_origin()
         if not base.startswith("https://"):
-            return _err("Для TON Connect нужен публичный HTTPS-адрес приложения", 503)
+            return _err("Для подключения кошелька нужен публичный защищённый адрес приложения", 503)
         return web.json_response({
             "url": base + "/miniapp/",
             "name": "Infragram",
@@ -121,7 +121,9 @@ def setup_routes(app: web.Application, pool) -> None:
             response = _json_resp(result)
             response.headers["Cache-Control"] = "no-store"
             return response
-        except (aiohttp.ClientError, TimeoutError, ValueError, TypeError, KeyError):
+        except (aiohttp.ClientError, TimeoutError, ValueError, TypeError, KeyError) as exc:
+            log.warning('Портфель кошелька недоступен: uid=%d network=%s error_type=%s',
+                        uid, network, type(exc).__name__)
             return _err("Не удалось получить портфель TONAPI. Попробуйте позже", 503)
 
     app.router.add_get("/api/miniapp/ton-wallet/portfolio", ton_wallet_portfolio)
