@@ -513,3 +513,25 @@ Copy the script to the parent checkout with `MS_BASELINE=1` for the comparison.
   к уже введённому, не проверяем Telegram в фоне и не запускаем создание.
 - Следующий непокрытый путь: сохранение черновика плана как личного
   шаблона с названием и явным повторным выбором для другого проекта.
+
+### Owner archive without leaving Telegram (2026-12-04)
+
+- Settings → My data: prepare a short-lived path-bound ticket, then open
+  Telegram's own ZIP download confirmation on a second tap. No external
+  browser on supported Telegram versions; older clients are directed to the
+  existing /my_data command. The normal web app uses an authenticated ZIP
+  response. This flow never calls deletion.
+- Chromium (production lazy, synthetic Telegram bridge), widths 320 dark,
+  390 light and 1280 dark: baseline starts an external link; candidate calls
+  the native download instead. The action stays keyboard-operable and 44 px
+  high. Cancelled, started, and abandoned requests are distinct; a ticket
+  resolving after navigation does not reopen a prompt. The native callback
+  does not establish that the whole file arrived on the device.
+- Signed ZIP route now serves the allowed Telegram web origin with existing
+  private/no-store and attachment headers. Scope and auth were not widened.
+  Reproduce via tests/test_my_data_and_region_live_in_settings.py and
+  deploy/scripts/check_owner_archive_dom.mjs (ARCHIVE_BASELINE=1 and
+  ARCHIVE_SOURCE to compare the old tree). No real Telegram action was made.
+- Native contract: https://core.telegram.org/bots/webapps#initializing-mini-apps.
+  Next: check completed ZIP and file visibility on a dedicated test Android
+  client before claiming end-to-end device download.

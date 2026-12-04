@@ -8845,7 +8845,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         </div>
         <button class="btn btn-s" onclick="resetFormMemory()" style="padding:6px 12px;font-size:12px;flex:0 0 auto">Сбросить</button>
       </div>
-      <button class="btn btn-s" onclick="exportMyData()">⬇️ Выгрузить мои данные (архив)</button>
+      <button class="btn btn-s" style="min-height:44px" aria-live="polite" onclick="exportMyData()">⬇️ Выгрузить мои данные (архив)</button>
       <button class="btn btn-r" onclick="deleteMyData()">🗑 Удалить все мои данные</button>
       <div style="font-size:11px;color:var(--hint)">В архив не попадают строки сессий, токены и прокси. Удаление стирает аккаунты, ботов, каналы, контакты и историю; платежи и подписки остаются для учёта.</div>
     </div>
@@ -38413,7 +38413,10 @@ function _fillTzSelect(cur) {
   });
 }
 async function exportMyData() {
-  await openTicketLink('/api/miniapp/my_data/export', '✅ Архив открывается для скачивания…');
+  try {
+    const {downloadOwnerArchive} = await import('/miniapp/owner_archive.js');
+    if (STACK.at(-1) === 's-settings') downloadOwnerArchive('/api/miniapp/my_data/export');
+  } catch (_) { toast('Не загрузилась выгрузка. Повторите.'); }
 }
 async function deleteMyData() {
   const word = 'ПОДТВЕРЖДАЮ';

@@ -36,6 +36,7 @@ def setup_routes(app: web.Application, pool) -> None:
             headers={
                 "Content-Disposition": _content_disposition(f"infragram_my_data_{uid}.zip"),
                 "Cache-Control": "private, no-store",
+                "Access-Control-Allow-Origin": "https://web.telegram.org",
             })
 
     async def my_data_delete(request: web.Request) -> web.Response:
