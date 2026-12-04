@@ -414,42 +414,42 @@ async function infraPoolRebalance() {
   } catch (e) { toast('⚠️ ' + errRu(e, 'Ошибка')); }
 }
 
-// Пул выбранным аккаунтам — кнопка «🗂 В пул» на панели выбора аккаунтов.
+async function pickPool(label) {
+  const d = await api('/api/miniapp/infra/pools');
+  const ch = await askChoice(label, (d.pools || []).map(p => ({
+    value:'p:'+p.pool, label:p.label,
+  })).concat([{value:'new',label:'Создать'}, {value:'none',label:'Без пула'}]));
+  if (!ch) return null;
+  if (ch !== 'new') return ch === 'none' ? '' : ch.slice(2);
+  return (await askPrompt('Название пула'))?.trim() || null;
+}
+
+let INFRA_POOL_BUSY = false;
 async function runAccPool() {
-  const selection = _massSel();
-  const n = _massSelCount();
-  if (!n) { toast('❗ Выберите хотя бы один аккаунт'); return; }
-  let target = INFRA_PENDING_POOL;
-  if (!target) {
-    try {
-      const d = await api('/api/miniapp/infra/pools');
-      INFRA_POOLS = d.pools || [];
-    } catch (e) { toast('⚠️ Список пулов не загрузился: ' + errRu(e)); }
-    const opts = INFRA_POOLS.map(p => ({value: 'p:' + p.pool, label: '🗂 ' + (p.label || infraPoolLabel(p.pool)),
-      sub: `${num(p.total)} ${plural(p.total, 'аккаунт', 'аккаунта', 'аккаунтов')}`}));
-    opts.push({value: 'new', label: '➕ Новый пул…'});
-    opts.push({value: 'none', label: '✖ Убрать из пула'});
-    const ch = await askChoice(`Пул для ${num(n)} ${plural(n, 'аккаунта', 'аккаунтов', 'аккаунтов')}`, opts);
-    if (!ch) return;
-    if (ch === 'new') {
-      const name = await askPrompt('Название нового пула', {placeholder: 'Например: Инвайт'});
-      if (!name || !name.trim()) return;
-      target = name.trim();
-    } else if (ch === 'none') {
-      target = '';
-    } else {
-      target = ch.slice(2);
-    }
-  }
+  const sel = _massSel();
+  if (INFRA_POOL_BUSY || !_massSelCount()) return;
+  INFRA_POOL_BUSY = true;
   try {
-    const r = await api('/api/miniapp/accounts/mass', {method: 'POST',
-      body: JSON.stringify({op: 'set_pool', value: target, ...selection})});
+    const value = INFRA_PENDING_POOL || await pickPool('Назначить пул');
+    if (value == null) return;
+    const send = (pool_plan, confirmation) => api('/api/miniapp/accounts/mass', {
+      method:'POST', body:JSON.stringify({op: 'set_pool', value, ...sel, pool_plan, confirmation})
+    });
+    const p = await send('preview');
+    const kept = `Без изменений: ${num(p.unchanged)} · недоступно: ${num(p.unavailable)}`;
+    if (!p.count) { toast(kept); return; }
+    if (!await askConfirm(`«${p.label}»: изменить ${num(p.count)}. ${kept}. Применить?`)) return;
+    const apply = () => send('apply', p.confirmation);
+    const r = await apply().catch(e => {
+      if (e.status && e.status < 500) throw e;
+      return apply();
+    });
     INFRA_PENDING_POOL = '';
-    toast((target ? `🗂 В пул «${r.label}»: ` : '🗂 Пул снят: ') + num(r.count || 0)
-      + (r.capped ? ` · не вошло сверх ${num(FLEET_MASS_CAP)}: ${num(r.capped)}` : ''));
-    toggleAccSelMode();
+    toast(`Изменено: ${num(r.count)}. ${kept}`);
+    if (ACC_SEL_MODE) toggleAccSelMode();
     reloadAccounts();
-  } catch (e) { toast('⚠️ ' + errRu(e, 'Ошибка')); }
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+  finally { INFRA_POOL_BUSY = false; }
 }
 
 // Строка «Пул» в карточке аккаунта: раньше пул нельзя было ни увидеть, ни
@@ -464,21 +464,9 @@ function accPoolRowHtml(a) {
       <div class="row-right">Сменить ›</div></div></div>`;
 }
 async function accSetPool(accId) {
-  let pools = [];
-  try { pools = (await api('/api/miniapp/infra/pools')).pools || []; }
-  catch (e) { toast('⚠️ Список пулов не загрузился: ' + errRu(e)); }
-  const opts = pools.map(p => ({value: 'p:' + p.pool, label: '🗂 ' + (p.label || infraPoolLabel(p.pool))}));
-  opts.push({value: 'new', label: '➕ Новый пул…'});
-  opts.push({value: 'none', label: '✖ Без пула'});
-  const ch = await askChoice('Пул аккаунта', opts);
-  if (!ch) return;
-  let target = '';
-  if (ch === 'new') {
-    const name = await askPrompt('Название нового пула', {placeholder: 'Например: Инвайт'});
-    if (!name || !name.trim()) return;
-    target = name.trim();
-  } else if (ch !== 'none') target = ch.slice(2);
   try {
+    const target = await pickPool('Пул аккаунта');
+    if (target == null) return;
     const r = await api('/api/miniapp/infra/pools/assign', {method: 'POST',
       body: JSON.stringify({pool: target, mode: 'ids', account_ids: [accId]})});
     toast(target ? `🗂 Пул: «${r.label}»` : '🗂 Пул снят');
