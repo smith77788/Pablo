@@ -639,3 +639,27 @@ to the parent checkout and add `--baseline` to reproduce the old search.
 
 From `tg-manager`: `python deploy/scripts/check_backup_column_mapping.py --pg-bin /path/to/postgresql/bin`.
 Copy the script to the parent checkout with `--baseline` to reproduce.
+
+### 2026-12-04: Archive conversation report under load
+- The signed archive analytics endpoint now returns one aggregate row from one
+  statement snapshot, replacing application-side copying/sorting of every
+  message. First reply, median reply latency, message and dialogue counts,
+  UTC peak hour, and five top peers are preserved against an independent
+  Python oracle. Ties now sort by chat ID; peer names use the latest known
+  in-window label. Null, future, and out-of-window timestamps do not count.
+- With 120,000 synthetic messages in 500 conversations, 15 sequential HTTP
+  reads after 3 warmups on disposable PostgreSQL 16: DB rows sent to app
+  120,000 → 1/request; HTTP p50 563.82 → 139.67 ms, observed p95 (max of
+  15) 693.70 → 206.20 ms; max sampled event-loop excess 504.79 → 1.15 ms;
+  application process peak RSS 256.3 → 170.4 MiB (excludes DB server).
+  Not measurements of Telegram, production load, or tail behavior at scale.
+- Sixteen concurrent signed reads by two owners sharing a chat ID retained
+  per-owner counts and names. Explicit cross-owner request denied. Backend
+  failure: false 200/zero → truthful 503; next valid read works. Empty archives
+  still return 200/zero. Success responses are private/no-store. 63 related
+  tests including disposable PostgreSQL, no Telegram calls or live data.
+- Run `PYTHONPATH=. python deploy/scripts/check_vault_report.py --pg-bin <pg-bin>`
+  inside tg-manager; copy the script to the parent checkout for `--baseline`.
+  [Zendesk first reply time](https://support.zendesk.com/hc/en-us/articles/4408821871642-Understanding-ticket-reply-time)
+  is a reference, not a comparative result (ticket vs. dialogue). Next:
+  sustained concurrent reporting and DB CPU/IO, under the same dataset and SLO.

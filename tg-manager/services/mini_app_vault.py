@@ -43,7 +43,6 @@ def setup_routes(app: web.Application, pool) -> None:
         _is_admin,
         _json_resp,
         _resolve_bot_username,
-        _safe_fetch,
         _text,
         _vault_export_html,
         log, deny_admin,
@@ -158,8 +157,7 @@ def setup_routes(app: web.Application, pool) -> None:
         })
 
     async def vault_analytics(request: web.Request) -> web.Response:
-        """Аналитика диалогов Хранилища за период: объёмы, скорость ответа, часы.
-        Свёртка — чистая vault_analytics.analyze_dialogs. fail-open."""
+        """Exact conversation metrics for the resolved archive owner."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
@@ -172,21 +170,14 @@ def setup_routes(app: web.Application, pool) -> None:
             days = 30
         days = max(1, min(days, 180))
         try:
-            rows = await _safe_fetch(
-                pool,
-                "SELECT chat_id, direction, msg_date, peer_name, peer_username "
-                "FROM vault_messages "
-                "WHERE owner_id=$1 AND msg_date > NOW() - ($2 || ' days')::interval",
-                owner_id,
-                str(days),
-            )
-            from services import vault_analytics
-            data = vault_analytics.analyze_dialogs([dict(r) for r in (rows or [])])
-            data["days"] = days
-            return _json_resp(data)
+            from services.vault_analytics import dialog_report
+
+            response = _json_resp(await dialog_report(pool, owner_id, days))
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
         except Exception:
             log.exception("vault_analytics viewer=%s owner=%s", uid, owner_id)
-            return _json_resp({"total": 0, "days": days})
+            return _err("Аналитика хранилища временно недоступна", 503)
 
     async def vault_messages(request: web.Request) -> web.Response:
         uid = _get_uid(request)
