@@ -34,6 +34,7 @@ async def run(dsn):
         await pool.execute("INSERT INTO platform_users VALUES (301),(302)")
         await pool.execute((ROOT / "schema_v138.sql").read_text())
         await pool.execute((ROOT / "schema_v406_bulk_contact_receipts.sql").read_text())
+        await pool.execute((ROOT / "schema_v407_bulk_receipt_history.sql").read_text())
         ids = [uuid4() for _ in range(2000)]
         foreign, missing = uuid4(), uuid4()
         await pool.executemany(
@@ -124,6 +125,38 @@ async def run(dsn):
             out = await post("rating", first, headers=other_auth)
             assert out == {"updated": 0, "unchanged": 0, "unavailable": 64}
             assert (await post("rating", {**first, "request_id": str(uuid4())}))["updated"] == 64
+
+            history = URL + "results"
+            async with client.get(history) as resp:
+                assert resp.status == 401
+            async with client.get(history, headers=auth) as resp:
+                assert resp.status == 200 and resp.headers["Cache-Control"] == "no-store"
+                results = (await resp.json())["results"]
+            assert len(results) == 4 and results[0]["updated"] == 64
+            assert all(set(row) == {"operation", "completed_at", "updated", "unchanged", "unavailable"}
+                       and row["operation"] == "rating" for row in results)
+            async with client.get(history, headers=other_auth) as resp:
+                other_results = (await resp.json())["results"]
+                assert len(other_results) == 1 and other_results[0]["unavailable"] == 64
+            await pool.executemany(
+                """INSERT INTO bulk_contact_receipts(owner_id, request_id, payload_sha256,
+                       operation, completed_at, result)
+                   VALUES($1,$2,'fixture',$3,$4::timestamptz,$5::jsonb)""",
+                [(OWNER, uuid4(), None, None, '{"updated": 999, "unchanged":0, "unavailable":0}')]
+            )
+            await pool.execute(
+                """INSERT INTO bulk_contact_receipts(owner_id, request_id, payload_sha256,
+                       operation, completed_at, result)
+                   SELECT $1, gen_random_uuid(),'fixture','importance', NOW()-i*interval '1 second',
+                          jsonb_build_object('updated',i,'unchanged',0,'unavailable',0)
+                   FROM generate_series(1,24) i""", OWNER,
+            )
+            async with client.get(history, headers=auth) as resp:
+                more = (await resp.json())["results"]
+            assert len(more) == 20 and all(row["updated"] != 999 for row in more)
+            assert [row["completed_at"] for row in more] == sorted(
+                (row["completed_at"] for row in more), reverse=True)
+
 
 
         print(json.dumps({"batch": 2000, "changed": 400, "no_rewrite": 1600,

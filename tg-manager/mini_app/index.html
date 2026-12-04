@@ -5473,6 +5473,11 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <p id="workCenterFleetStatus" role="status" aria-live="polite"></p>
       <div id="workCenterFleetBody" aria-busy="false"></div>
     </details>
+    <details class="work-center-panel fleet-registry" id="workCenterReceipts" ontoggle="workCenterReceiptsOpened()">
+      <summary><span class="fleet-registry-title">Массовые правки</span><span class="fleet-registry-subtitle">Последние подтверждённые результаты</span></summary>
+      <p>До 20 правок избранного, важности и оценок с момента появления истории. Здесь итог на момент правки, а не текущие значения контактов.</p>
+      <div id="workCenterReceiptList" aria-live="polite"></div>
+    </details>
     <div class="work-center-layout">
       <section class="work-center-panel" aria-labelledby="workCenterTasksTitle">
         <div class="work-center-heading">
@@ -13355,6 +13360,7 @@ function runPulseAction(a) {
   if (k==='va_channel' && _n) return openVaChannel(_n);
   if (k==='va') return openVaAdmin();
   if (k==='channels') return openChannels();
+  if (k==='workcenter') return openWorkCenter();
   // Онбординг из бота (/start новичка): к чеклисту и к подключению аккаунта.
   if (k==='onboarding') { goTab('home'); setTimeout(()=>{ const c=document.getElementById('onboardCard'); if (c) c.scrollIntoView({behavior:'smooth', block:'start'}); }, 300); return; }
   if (k==='accounts_add') return openAccImportModal();

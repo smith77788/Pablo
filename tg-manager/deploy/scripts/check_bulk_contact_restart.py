@@ -65,7 +65,8 @@ async def run(dsn: str, binaries: Path) -> None:
             # The rollback-compatible path does not require the new table.
             base = {"contact_ids": [str(contact)], "rating": 1}
             assert (await post(base))["updated"] == 1
-            migration = (ROOT / "schema_v406_bulk_contact_receipts.sql").read_text()
+            migration = "\n".join((ROOT / name).read_text() for name in
+                                  ("schema_v406_bulk_contact_receipts.sql", "schema_v407_bulk_receipt_history.sql"))
             await pool.execute(migration)
             await pool.execute(migration)
             original = {**base, "rating": 2, "request_id": str(key)}

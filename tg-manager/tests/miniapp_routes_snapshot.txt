@@ -406,6 +406,7 @@ GET /api/miniapp/topology
 GET /api/miniapp/topology/links
 GET /api/miniapp/topology/nodes
 GET /api/miniapp/transport
+GET /api/miniapp/uch/bulk/results
 GET /api/miniapp/uch/conflicts
 GET /api/miniapp/uch/contacts
 GET /api/miniapp/uch/contacts/{contact_id}
@@ -821,6 +822,7 @@ HEAD /api/miniapp/topology
 HEAD /api/miniapp/topology/links
 HEAD /api/miniapp/topology/nodes
 HEAD /api/miniapp/transport
+HEAD /api/miniapp/uch/bulk/results
 HEAD /api/miniapp/uch/conflicts
 HEAD /api/miniapp/uch/contacts
 HEAD /api/miniapp/uch/contacts/{contact_id}

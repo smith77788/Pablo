@@ -35,6 +35,23 @@ async def bulk_untag(pool, owner_id: int, contact_ids: list, tag: str) -> dict:
 
 
 _BULK_FIELD_TYPES = {"is_favorite": "boolean", "importance_level": "integer", "user_rating": "integer"}
+_BULK_FIELD_OPERATIONS = {"is_favorite": "favorite", "importance_level": "importance", "user_rating": "rating"}
+
+
+async def latest_bulk_contact_results(pool, owner_id: int) -> list[dict]:
+    rows = await pool.fetch(
+        """SELECT operation, completed_at, result->'updated' AS updated,
+                  result->'unchanged' AS unchanged, result->'unavailable' AS unavailable
+           FROM bulk_contact_receipts
+           WHERE owner_id=$1 AND completed_at IS NOT NULL
+                 AND result IS NOT NULL AND operation IS NOT NULL
+           ORDER BY completed_at DESC, request_id DESC LIMIT 20""",
+        owner_id,
+    )
+    return [{"operation": row["operation"], "completed_at": row["completed_at"].isoformat(),
+             **{key: int(row[key]) for key in ("updated", "unchanged", "unavailable")}}
+            for row in rows]
+
 
 
 class BulkContactRequestConflict(Exception):
@@ -79,8 +96,9 @@ async def _bulk_contact_request(pool, owner_id, ids, column, value, request_id, 
                 return await _existing_bulk_contact_result(conn, owner_id, request_id, digest)
             result = await _bulk_set_contact_field(conn, owner_id, canonical, column, value)
             await conn.execute(
-                "UPDATE bulk_contact_receipts SET result=$3::jsonb WHERE owner_id=$1 AND request_id=$2",
-                owner_id, request_id, json.dumps(result),
+                "UPDATE bulk_contact_receipts SET result=$3::jsonb, operation=$4, completed_at=clock_timestamp() "
+                "WHERE owner_id=$1 AND request_id=$2",
+                owner_id, request_id, json.dumps(result), _BULK_FIELD_OPERATIONS[column],
             )
     return result
 

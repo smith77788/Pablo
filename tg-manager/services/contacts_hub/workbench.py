@@ -9,6 +9,36 @@ BUCKETS = ("overdue", "today", "upcoming")
 PAGE_SIZE = 24
 
 
+_BUCKET_PREDICATES = {
+    "overdue": "c.next_reminder_at < $2",
+    "today": "c.next_reminder_at >= $2 AND c.next_reminder_at < $3",
+    "upcoming": "c.next_reminder_at >= $3 AND c.next_reminder_at >= $2",
+}
+
+# Counts and page share the statement snapshot. Count only dates, and allow
+# the page to seek directly into the owner/due index for the chosen bucket.
+# Both sides reject CRM rows whose underlying contact belongs to another owner.
+_QUEUE = """
+WITH totals AS (
+    SELECT COUNT(*) FILTER (WHERE c.next_reminder_at < $2) AS overdue,
+           COUNT(*) FILTER (WHERE c.next_reminder_at >= $2 AND c.next_reminder_at < $3) AS today,
+           COUNT(*) FILTER (WHERE c.next_reminder_at >= $3 AND c.next_reminder_at >= $2) AS upcoming
+    FROM contact_crm c
+    JOIN unified_contacts u ON u.id=c.contact_id AND u.owner_id=c.owner_id
+    WHERE c.owner_id=$1 AND c.next_reminder_at IS NOT NULL
+), chosen AS (
+    SELECT c.contact_id, c.stage, c.next_reminder_at, c.next_reminder_text,
+           c.updated_at, u.first_name, u.last_name, u.username
+    FROM contact_crm c
+    JOIN unified_contacts u ON u.id=c.contact_id AND u.owner_id=c.owner_id
+    WHERE c.owner_id=$1 AND ({predicate})
+    ORDER BY c.next_reminder_at, c.contact_id LIMIT $4 OFFSET $5
+)
+SELECT totals.*, chosen.* FROM totals LEFT JOIN chosen ON TRUE
+ORDER BY chosen.next_reminder_at, chosen.contact_id
+"""
+
+
 def local_morning(now: datetime, zone: ZoneInfo, hour: int) -> datetime:
     tomorrow = now.astimezone(zone).date() + timedelta(days=1)
     return datetime.combine(tomorrow, time(hour), zone)
@@ -16,30 +46,10 @@ def local_morning(now: datetime, zone: ZoneInfo, hour: int) -> datetime:
 
 async def queue(pool, uid: int, zone: ZoneInfo, now: datetime, bucket: str, offset: int) -> dict:
     boundary = local_morning(now, zone, 0)
+    predicate = _BUCKET_PREDICATES[bucket]
     rows = await pool.fetch(
-        """
-        WITH eligible AS MATERIALIZED (
-            SELECT c.contact_id, c.stage, c.next_reminder_at, c.next_reminder_text,
-                   c.updated_at, u.first_name, u.last_name, u.username,
-                   CASE WHEN c.next_reminder_at < $2 THEN 'overdue'
-                        WHEN c.next_reminder_at < $3 THEN 'today'
-                        ELSE 'upcoming' END AS bucket
-            FROM contact_crm c
-            JOIN unified_contacts u ON u.id=c.contact_id AND u.owner_id=c.owner_id
-            WHERE c.owner_id=$1 AND c.next_reminder_at IS NOT NULL
-        ), totals AS (
-            SELECT COUNT(*) FILTER (WHERE bucket='overdue') AS overdue,
-                   COUNT(*) FILTER (WHERE bucket='today') AS today,
-                   COUNT(*) FILTER (WHERE bucket='upcoming') AS upcoming
-            FROM eligible
-        ), chosen AS (
-            SELECT * FROM eligible WHERE bucket=$4
-            ORDER BY next_reminder_at, contact_id LIMIT $5 OFFSET $6
-        )
-        SELECT totals.*, chosen.* FROM totals LEFT JOIN chosen ON TRUE
-        ORDER BY chosen.next_reminder_at, chosen.contact_id
-        """,
-        uid, now, boundary, bucket, PAGE_SIZE, offset,
+        _QUEUE.format(predicate=predicate),
+        uid, now, boundary, PAGE_SIZE, offset,
     )
     counts = {k: int(rows[0][k]) for k in BUCKETS}
     tasks = []

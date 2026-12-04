@@ -9,7 +9,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SUITES = ("check_bulk_contact_fields.py", "check_bulk_contact_restart.py",
-          "check_workspace_remove_race.py", "check_fleet_registry.py")
+          "check_workspace_remove_race.py", "check_fleet_registry.py",
+          "check_saved_views_integrity.py")
 
 
 def git(*args: str) -> str:

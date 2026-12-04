@@ -21,7 +21,7 @@ const seed = [
   {contact_id:'42345678-1234-4234-8234-123456789abc',contact_name:'Команда · Речной',stage:'lead',
     due:'2026-12-06T13:00:00Z',version:'2026-12-03T07:00:00Z',note:'Проверить готовность к началу',bucket:'upcoming'},
 ];
-let tasks, mutations, failingSpace;
+let tasks, mutations, failingSpace, receiptRequests, failingReceipt;
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://local');
   if (url.pathname === '/health/ready') {
@@ -50,6 +50,12 @@ const server = http.createServer(async (req, res) => {
       } else if (data.action==='tomorrow') {
         task.bucket='upcoming'; task.due='2026-12-05T07:00:00Z'; task.version='2026-12-04T01:13:00Z';
       }
+    } else if (url.pathname === '/api/miniapp/uch/bulk/results') {
+      assert.equal(req.method,'GET');
+      receiptRequests++;
+      if (failingReceipt) { status=500; body={}; }
+      else body={results:[{operation:'rating',completed_at:'2026-12-04T08:00:00Z',
+                            updated:14,unchanged:12,unavailable:3}]};
     } else if (url.pathname === '/api/miniapp/workspaces') {
       if (failingSpace) { status=500; body={error:'Список временно недоступен'}; }
       else body={workspaces:[workspace]};
@@ -79,7 +85,7 @@ try {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   browser = await (await chromiumOf()).launch(LAUNCH);
   for (const [width,theme] of [[320,'dark'],[390,'dark'],[1280,'light']]) {
-  tasks=structuredClone(seed); mutations=[]; failingSpace=false;
+  tasks=structuredClone(seed); mutations=[]; failingSpace=false; receiptRequests=0; failingReceipt=true;
   const page = await browser.newPage({ viewport: { width, height: 844 }, isMobile:width<500, timezoneId:'Europe/Kyiv' });
   page.setDefaultTimeout(8000);
   const errors = [];
@@ -113,6 +119,20 @@ try {
   await spaces.getByRole('button',{name:workspace.name}).waitFor({state:'visible'});
   await page.locator('#workCenterHealth').getByText('Сервис доступен',{exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1), true);
+  assert.equal(receiptRequests,0);
+  const receiptPanel=page.locator('#workCenterReceipts');
+  await receiptPanel.locator('summary').click();
+  await receiptPanel.getByRole('button',{name:'Повторить'}).waitFor();
+  await taskList.getByText('Алексей · Север').waitFor();
+  failingReceipt=false;
+  await receiptPanel.getByRole('button',{name:'Повторить'}).click();
+  await receiptPanel.getByText('Изменено: 14 · уже так: 12 · недоступно: 3').waitFor();
+  await page.goto(`http://127.0.0.1:${server.address().port}/miniapp/?reopen=1#workcenter&tgWebAppPlatform=android`);
+  await taskList.getByText('Алексей · Север').waitFor({state:'visible'});
+  await receiptPanel.locator('summary').click();
+  await receiptPanel.getByText('Изменено: 14 · уже так: 12 · недоступно: 3').waitFor();
+  await receiptPanel.locator('summary').click();
+
   if (process.env.WORK_CENTER_SCREENSHOTS) {
     fs.mkdirSync(process.env.WORK_CENTER_SCREENSHOTS, {recursive:true});
     await page.screenshot({animations:"disabled",path:path.join(process.env.WORK_CENTER_SCREENSHOTS,`work-center-${width}-${theme}.png`)});

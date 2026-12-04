@@ -30,6 +30,7 @@ function loadWorkCenter() {
   loadWorkCenterSpaces(epoch);
   loadWorkCenterHealth(epoch);
   if (document.getElementById("workCenterFleet")?.open) loadWorkCenterFleet();
+  if (document.getElementById("workCenterReceipts")?.open) loadWorkCenterReceipts();
 }
 
 function setWorkCenterBucket(bucket) {
@@ -404,4 +405,43 @@ function renderWorkCenterFleet(snapshot) {
   const prev = offset ? `<button type="button" class="btn btn-s" onclick="workCenterFleetPage(${Math.max(0,offset-WORK_CENTER_FLEET_PAGE)})">Предыдущие</button>` : '';
   const next = hasMore && items.length ? `<button type="button" class="btn btn-s" onclick="workCenterFleetPage(${offset+items.length})">Следующие</button>` : '';
   txt('workCenterFleetBody',`<ul class="fleet-registry-results">${rows}</ul><div class="fleet-registry-pager">${prev}${next}</div>`);
+}
+
+const WORK_CENTER_RECEIPT_LABELS = new Map([
+  ['favorite','Избранное'], ['importance','Важность'], ['rating','Оценка']
+]);
+let workCenterReceiptEpoch = 0;
+
+function workCenterReceiptsOpened() {
+  if (document.getElementById('workCenterReceipts')?.open) loadWorkCenterReceipts();
+  else {
+    ++workCenterReceiptEpoch;
+    txt('workCenterReceiptList','');
+  }
+}
+
+async function loadWorkCenterReceipts() {
+  const panel = document.getElementById('workCenterReceipts');
+  if (!panel?.open || !workCenterShown()) return;
+  const epoch = ++workCenterReceiptEpoch;
+  txt('workCenterReceiptList','<p role="status">Загружаю результаты…</p>');
+  try {
+    const data = await api('/api/miniapp/uch/bulk/results');
+    if (epoch !== workCenterReceiptEpoch || !panel.open || !workCenterShown()) return;
+    if (!Array.isArray(data.results) || data.results.length > 20) throw new Error('Неверный ответ');
+    if (!data.results.length) {
+      txt('workCenterReceiptList','<p>Подтверждённых правок в новой истории пока нет.</p>');
+      return;
+    }
+    const rows = data.results.map(r => {
+      const title = WORK_CENTER_RECEIPT_LABELS.get(r.operation) || 'Правка контактов';
+      const count = n => Number.isSafeInteger(n) && n >= 0 ? num(n) : '—';
+      return `<li><h3>${title}</h3><p>${esc(workCenterTime(r.completed_at))}</p>
+        <p>Изменено: ${count(r.updated)} · уже так: ${count(r.unchanged)} · недоступно: ${count(r.unavailable)}</p></li>`;
+    }).join('');
+    txt('workCenterReceiptList',`<ul class="fleet-registry-results">${rows}</ul>`);
+  } catch (_) {
+    if (epoch !== workCenterReceiptEpoch || !panel.open || !workCenterShown()) return;
+    txt('workCenterReceiptList','<p>Не удалось загрузить историю.</p><button type="button" class="btn btn-s" onclick="loadWorkCenterReceipts()">Повторить</button>');
+  }
 }
