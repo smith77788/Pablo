@@ -75,7 +75,10 @@ function editCrmClient() {
         ? `<textarea id="${id}" maxlength="${max}" rows="4">${v}</textarea>`
         : `<input id="${id}" maxlength="${max}" value="${v}">`}</div>`;
     }).join('')}
-    <div id="crmClientStatus" style="color:var(--red)" role="status" aria-live="polite"></div>
+    <div id="crmClientStatus" style="color:var(--red);white-space:pre-wrap;overflow-wrap:anywhere"
+      role="status" aria-live="polite"></div>
+    <button type="button" class="btn btn-s" id="crmClientReviewBtn"
+      onclick="reviewCrmClient()" style="display:none;margin-top:8px">Сверить с актуальной карточкой</button>
     <div class="crm-client-actions">
       <button type="submit" id="crmClientSaveBtn" class="btn btn-p">Сохранить</button>
       <button type="button" id="crmClientCancelBtn" class="btn btn-s" onclick="renderCrmClient()">Отмена</button>
@@ -105,9 +108,12 @@ async function saveCrmClient(event) {
   save.disabled = cancel.disabled = true;
   status.textContent = 'Сохраняю…';
   try {
-    await api('/api/miniapp/uch/contacts/'+state.id, {method:'POST', body:JSON.stringify(changes)});
+    const body = {...changes};
+    if (Object.prototype.hasOwnProperty.call(state.contact, 'updated_at')) body.expected_updated_at = state.contact.updated_at;
+    const saved = await api('/api/miniapp/uch/contacts/'+state.id, {method:'POST', body:JSON.stringify(body)});
     if (state === crmClient) {
-      state.contact = {...state.contact, ...changes};
+      state.contact = {...state.contact, ...changes,
+        ...(Object.prototype.hasOwnProperty.call(saved, 'updated_at') ? {updated_at:saved.updated_at} : {})};
       if (crmClientIsVisible()) {
         renderCrmClient();
         document.getElementById('crmClientStatus').textContent = 'Изменения сохранены';
@@ -115,10 +121,48 @@ async function saveCrmClient(event) {
     }
     loadCRM(false, true);
   } catch (e) {
-    if (state === crmClient && crmClientIsVisible()) status.textContent = errRu(e);
+    if (state === crmClient && crmClientIsVisible()) {
+      status.textContent = e?.status === 409
+        ? 'Карточка изменилась. Ваш черновик на месте. Сверьте его перед сохранением.'
+        : errRu(e);
+      if (e?.status === 409) document.getElementById('crmClientReviewBtn').style.display = '';
+    }
   } finally {
     state.saving = false;
     save.disabled = cancel.disabled = false;
+  }
+}
+
+async function reviewCrmClient() {
+  const state = crmClient;
+  if (!state || state.saving) return;
+  const status = document.getElementById('crmClientStatus');
+  const buttons = ['crmClientReviewBtn','crmClientSaveBtn','crmClientCancelBtn']
+    .map(id => document.getElementById(id));
+  const original = state.contact;
+  const draft = CRM_CLIENT_FIELDS.map(([key,label])=>({
+    key,label,value:document.getElementById('crm-client-'+key).value,
+  })).filter(row=>row.value.trim()!==crmClientField(original,row.key).trim());
+  state.saving = true;
+  buttons.forEach(btn=>btn.disabled=true);
+  try {
+    const data = await api('/api/miniapp/uch/contacts/'+state.id+'?view=crm-card', {cache:'no-store'});
+    if (crmClient!==state || !crmClientIsVisible()) return;
+    if (!data.contact) throw new Error('Актуальная карточка не получена');
+    const overlap = draft.filter(row=>crmClientField(original,row.key)!==crmClientField(data.contact,row.key));
+    state.contact = data.contact;
+    state.saving = false;
+    editCrmClient();
+    for (const row of draft) document.getElementById('crm-client-'+row.key).value = row.value;
+    document.getElementById('crmClientStatus').textContent = overlap.length
+      ? 'На сервере уже изменены эти поля:\n'+overlap.map(row=>row.label+': '+(crmClientField(data.contact,row.key)||'пусто')).join('\n')+
+        '\nВаши правки оставлены в форме. Проверьте их и сохраните только если хотите заменить эти значения.'
+      : 'Карточка обновлена. Ваши правки оставлены в форме; можно проверить и сохранить.';
+  } catch(e) {
+    if (crmClient===state && crmClientIsVisible()) status.textContent = errRu(e);
+  } finally {
+    state.saving = false;
+    buttons.forEach(btn=>btn.disabled=false);
   }
 }
 

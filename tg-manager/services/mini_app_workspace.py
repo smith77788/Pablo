@@ -378,39 +378,54 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             ws_id = int(request.match_info["ws_id"])
+            if not 0 < ws_id < 2**63:
+                raise ValueError
         except (KeyError, ValueError):
             return _err("Неверный идентификатор рабочего пространства", 400)
-        # Check if owner — owners must delete instead of leave
-        try:
-            role = await pool.fetchval(
-                "SELECT role FROM workspace_members WHERE workspace_id=$1 AND user_id=$2",
-                ws_id, uid,
-            )
-        except Exception:
-            log.exception("leave_workspace role uid=%d ws=%d", uid, ws_id)
-            return _err(_INTERNAL_ERROR, 500)
-        if not role:
-            return _err("Вы не участник", 404)
         try:
             from database.db import record_manual_action
 
-            if role == "owner":
-                # Delete workspace entirely
-                await pool.execute("DELETE FROM workspaces WHERE id=$1 AND owner_id=$2", ws_id, uid)
-                # Удаление пространства снимает доступ СО ВСЕХ его участников —
-                # событие того же веса, что и вход в чужое пространство,
-                # который уже пишется (workspace_member_join).
-                await record_manual_action(
-                    pool, uid, "workspace_delete", target=f"ws:{ws_id}")
-            else:
-                await pool.execute(
-                    "DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2", ws_id, uid
-                )
-                await record_manual_action(
-                    pool, uid, "workspace_member_leave", target=f"ws:{ws_id} user:{uid}")
+            async with pool.acquire() as conn:
+                async with conn.transaction():
+                    # Serialize changes to this workspace with its owner-delete
+                    # path. Check membership again under a row lock so a removal
+                    # or role change cannot leave a stale decision.
+                    owner_id = await conn.fetchval(
+                        "SELECT owner_id FROM workspaces WHERE id=$1 AND EXISTS ("
+                        "SELECT 1 FROM workspace_members WHERE workspace_id=$1 AND user_id=$2"
+                        ") FOR UPDATE", ws_id, uid,
+                    )
+                    if owner_id is None:
+                        return _err("Вы не участник", 404)
+                    role = await conn.fetchval(
+                        "SELECT role FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 FOR UPDATE",
+                        ws_id, uid,
+                    )
+                    if not role:
+                        return _err("Вы не участник", 404)
+                    is_owner = uid == owner_id
+                    if is_owner != (role == "owner"):
+                        return _err("Роль изменилась. Обновите карточку пространства.", 409)
+                    if is_owner:
+                        deleted = await conn.fetchval(
+                            "DELETE FROM workspaces WHERE id=$1 AND owner_id=$2 RETURNING id",
+                            ws_id, uid,
+                        )
+                        action, target = "workspace_delete", f"ws:{ws_id}"
+                    else:
+                        deleted = await conn.fetchval(
+                            "DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 RETURNING id",
+                            ws_id, uid,
+                        )
+                        action, target = "workspace_member_leave", f"ws:{ws_id} user:{uid}"
+                    if deleted is None:
+                        return _err("Вы не участник", 404)
+                    await record_manual_action(conn, uid, action, target=target, require_audit=True)
             return _json_resp({"ok": True})
+        except _workspace_unavailable_errors:
+            return workspace_unavailable()
         except Exception:
-            log.exception("leave_workspace delete uid=%d ws=%d", uid, ws_id)
+            log.exception("leave_workspace uid=%d ws=%d", uid, ws_id)
             return _err(_INTERNAL_ERROR, 500)
 
     async def workspace_detail(request: web.Request) -> web.Response:

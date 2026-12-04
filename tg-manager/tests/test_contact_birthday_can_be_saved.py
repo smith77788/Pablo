@@ -116,9 +116,11 @@ def test_one_field_list_for_the_whole_card():
     """Правка, снимок версии и откат обязаны знать один и тот же набор полей."""
     assert ve.RESTORABLE_FIELDS is repo.EDITABLE_FIELDS, (
         "список полей снова размножился: добавленное поле потеряется в откате")
-    assert "EDITABLE_FIELDS" in py_function(
-        "services/contacts_hub/repository.py", "update_contact"), (
-        "правка карточки перебирает свой собственный список полей")
+    source = "services/contacts_hub/repository.py"
+    assert "EDITABLE_FIELDS" in py_function(source, "_contact_update_query")
+    for fn in ("update_contact", "update_contact_if_current"):
+        assert "_contact_update_query(" in py_function(source, fn), (
+            "правка карточки перебирает свой собственный список полей")
     assert len(repo.EDITABLE_FIELDS) >= 19, (
         f"полей стало {len(repo.EDITABLE_FIELDS)} — список усох")
 

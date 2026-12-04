@@ -151,7 +151,7 @@ async def run(dsn):
                 full, thin = await a.json(), await b.json()
                 assert len(full["history"]) == 50
                 assert set(thin) == {"contact"} and set(thin["contact"]) == {
-                    "id","first_name","last_name","username","company","position","phones","emails","tags","notes"}
+                    "id","first_name","last_name","username","company","position","phones","emails","tags","notes","updated_at"}
                 assert all(full["contact"][k] == val for k, val in thin["contact"].items())
             for path, headers, status in (
                 (detail+"?view=crm-card", outsider, 404),

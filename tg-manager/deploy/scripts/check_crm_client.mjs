@@ -12,7 +12,9 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-client-'));
 const clientId = '12345678-1234-4234-8234-123456789abc';
 const crmPath = '/api/miniapp/uch/contacts/'+clientId;
-const contact = { id: clientId, first_name: 'Проверочный клиент', last_name: 'Тестов',
+const initialVersion = '2026-12-04T00:00:00+00:00';
+const conflictVersion = '2026-12-04T00:00:20+00:00';
+const contact = { updated_at: initialVersion, id: clientId, first_name: 'Проверочный клиент', last_name: 'Тестов',
   username: 'crm_fixture', phones: ['+380001234567'], tags: ['первичный'], notes: 'Черновик' };
 const writes = [];
 let failSave = true, cardView = null;
@@ -44,8 +46,14 @@ const server = http.createServer(async (req, res) => {
       if (failSave) {
         status = 400;
         body = {error:'Проверочная ошибка сохранения'};
+      } else if (fields.expected_updated_at !== contact.updated_at) {
+        status = 409;
+        body = {error:'Карточка уже изменена'};
       } else {
-        Object.assign(contact, fields);
+        const {expected_updated_at, ...patch} = fields;
+        Object.assign(contact, patch);
+        contact.updated_at = new Date(Date.parse(expected_updated_at)+1000).toISOString();
+        body = {ok:true, updated_at:contact.updated_at};
       }
     } else if (url.pathname === crmPath+'/crm') {
       body = { crm: {stage:'lead'}, activity: [] };
@@ -116,9 +124,24 @@ try {
   await card.getByText('Изменения сохранены').waitFor({state:'visible'});
   await card.getByRole('heading', {name:'Обновлённый клиент Тестов'}).waitFor({state:'visible'});
   assert.deepEqual(writes, [
-    {first_name:'Обновлённый клиент',notes:'Договорились созвониться'},
-    {first_name:'Обновлённый клиент',notes:'Договорились созвониться'},
+    {first_name:'Обновлённый клиент',notes:'Договорились созвониться',expected_updated_at:initialVersion},
+    {first_name:'Обновлённый клиент',notes:'Договорились созвониться',expected_updated_at:initialVersion},
   ]);
+
+  await card.getByRole('button', {name:'Редактировать'}).click();
+  await card.getByLabel('Заметка').fill('Мой новый черновик');
+  contact.notes = 'Изменено другим редактором';
+  contact.updated_at = conflictVersion;
+  await card.getByRole('button', {name:'Сохранить'}).click();
+  await card.getByText(/Ваш черновик на месте/).waitFor({state:'visible'});
+  assert.equal(contact.notes, 'Изменено другим редактором');
+  await card.getByRole('button', {name:'Сверить с актуальной карточкой'}).click();
+  await card.locator('#crmClientStatus').filter({hasText:'Изменено другим редактором'}).waitFor({state:'visible'});
+  assert.equal(await card.getByLabel('Заметка').inputValue(), 'Мой новый черновик');
+  await card.getByRole('button', {name:'Сохранить'}).click();
+  await card.getByText('Изменения сохранены').waitFor({state:'visible'});
+  assert.equal(writes.at(-1).expected_updated_at, conflictVersion);
+  assert.equal(contact.notes, 'Мой новый черновик');
 
   await card.getByRole('button', {name:'Сделка и напоминания'}).click();
   await page.locator('#cdBody').getByText('Сумма сделки').waitFor({state:'visible'});

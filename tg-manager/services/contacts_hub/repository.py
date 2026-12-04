@@ -318,7 +318,7 @@ async def resolve_segment(pool, owner_id, filters: dict, limit: int = 5000) -> l
 async def get_crm_contact_card(pool, contact_id: uuid.UUID, owner_id: int) -> dict | None:
     """CRM editor fields only, without a contact's sources, history or groups."""
     row = await pool.fetchrow(
-        "SELECT id, first_name, last_name, username, company, position, phones, emails, tags, notes "
+        "SELECT id, first_name, last_name, username, company, position, phones, emails, tags, notes, updated_at "
         "FROM unified_contacts WHERE id=$1 AND owner_id=$2",
         contact_id, owner_id,
     )
@@ -492,7 +492,7 @@ def coerce_date(value):
         raise BadDate("Некорректная дата рождения")
 
 
-async def update_contact(pool, contact_id, owner_id, updates: dict) -> bool:
+def _contact_update_query(contact_id, owner_id, updates: dict):
     set_clauses = []
     params = []
     idx = 1
@@ -511,10 +511,26 @@ async def update_contact(pool, contact_id, owner_id, updates: dict) -> bool:
                 set_clauses.append(f'{field} = ${idx}')
                 params.append(val)
             idx += 1
-    set_clauses.append('updated_at = NOW()')
+    # Strictly advance the token even if the database clock has not ticked.
+    set_clauses.append("updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 microsecond')")
     params.extend([contact_id, owner_id])
-    result = await pool.execute(f'UPDATE unified_contacts SET {", ".join(set_clauses)} WHERE id=${idx} AND owner_id=${idx+1}', *params)
-    return result != 'UPDATE 0'
+    query = f'UPDATE unified_contacts SET {", ".join(set_clauses)} WHERE id=${idx} AND owner_id=${idx+1}'
+    return query, params
+
+
+async def update_contact(pool, contact_id, owner_id, updates: dict) -> bool:
+    query, params = _contact_update_query(contact_id, owner_id, updates)
+    return await pool.execute(query, *params) != 'UPDATE 0'
+
+
+async def update_contact_if_current(pool, contact_id, owner_id, updates: dict,
+                                    expected_updated_at: datetime | None) -> datetime | None:
+    query, params = _contact_update_query(contact_id, owner_id, updates)
+    version = len(params) + 1
+    return await pool.fetchval(
+        query + f' AND updated_at IS NOT DISTINCT FROM ${version}::timestamptz RETURNING updated_at',
+        *params, expected_updated_at,
+    )
 
 
 async def delete_contact(pool, contact_id, owner_id) -> bool:

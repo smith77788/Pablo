@@ -16,6 +16,7 @@ CRM, дубликаты, смарт-теги, массовые действия 
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 import json as _json
 import re
 import time
@@ -1030,8 +1031,22 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             contact_id = request.match_info['contact_id']
             data = await request.json()
+            if not isinstance(data, dict):
+                return _err("Неверное тело запроса", 400)
+            guarded = "expected_updated_at" in data
+            raw_version = data.pop("expected_updated_at", None)
+            expected = None
+            if raw_version is not None:
+                try:
+                    if not isinstance(raw_version, str) or len(raw_version) > 64:
+                        raise ValueError
+                    expected = datetime.fromisoformat(raw_version)
+                    if expected.tzinfo is None:
+                        raise ValueError
+                except ValueError:
+                    return _err("Некорректная версия карточки", 400)
             from services.contacts_hub.repository import (
-                get_contact, update_contact, log_contact_history)
+                get_contact, update_contact, update_contact_if_current, log_contact_history)
             from services.contacts_hub.versioning_engine import (
                 changed_against, create_version, snapshot_of, summary_of)
             # Снимок ДО правки. Экран «Версии» обещает «версии создаются при
@@ -1039,9 +1054,21 @@ def setup_routes(app: web.Application, pool) -> None:
             # отсюда, ни откуда-либо ещё в продукте, так что список версий был
             # пуст всегда, а откату было некуда откатываться.
             before = await get_contact(pool, contact_id, uid)
-            success = await update_contact(pool, contact_id, uid, data)
-            if not success: return _err("Не найдено", 404)
-            await log_contact_history(pool, contact_id, uid, 'edit', source='user')
+            if not before:
+                return _err("Не найдено", 404)
+            updated_at = None
+            if guarded:
+                updated_at = await update_contact_if_current(pool, contact_id, uid, data, expected)
+                if updated_at is None:
+                    return _err("Клиента уже изменили. Откройте актуальную карточку перед сохранением.", 409)
+            elif not await update_contact(pool, contact_id, uid, data):
+                return _err("Не найдено", 404)
+            try:
+                await log_contact_history(pool, contact_id, uid, 'edit', source='user')
+            except Exception as exc:
+                if not guarded:
+                    raise
+                log.warning("uch_contact_update: история недоступна: %s", type(exc).__name__)
             if before and before.get('contact'):
                 snapshot = snapshot_of(before['contact'])
                 # Только то, что правка реально меняет: экран отправляет
@@ -1060,7 +1087,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     # из-за непишущейся версии значит показать владельцу ошибку
                     # там, где всё получилось.
                     log.exception("uch_contact_update: версия не создана")
-            return _json_resp({'ok': True})
+            return _json_resp({'ok': True, 'updated_at': updated_at.isoformat()} if guarded else {'ok': True})
         except BadDate as bad:
             # Непонятная дата — это ошибка ввода, а не сбой сервера: 500 с
             # «внутренней ошибкой» заставлял владельца жать «Сохранить» снова.

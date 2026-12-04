@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import subprocess
@@ -170,11 +171,60 @@ async def marker(dsn: str, *, seed: bool = False) -> None:
         await conn.close()
 
 
+_TABLE_NAME = re.compile(r"[a-z_][a-z0-9_]{0,62}(?:\.[a-z_][a-z0-9_]{0,62})?")
+
+
+def added_table_arg(value: str) -> tuple[str, str]:
+    """Accept ordinary PostgreSQL identifiers, defaulting to public."""
+    if not _TABLE_NAME.fullmatch(value):
+        raise argparse.ArgumentTypeError("expected table or schema.table (lowercase identifiers)")
+    return tuple(value.split(".", 1)) if "." in value else ("public", value)
+
+
+async def check_added_tables(
+    dsn: str, phase: str, tables: list[tuple[str, str]], *, present: bool,
+) -> dict[str, bool]:
+    """Check the real catalogs of the disposable DB without changing schema."""
+    if not tables:
+        return {}
+    conn = await asyncpg.connect(dsn, timeout=4)
+    try:
+        states = {}
+        for schema, table in tables:
+            kind = await conn.fetchval(
+                """SELECT c.relkind::text
+                   FROM pg_catalog.pg_class c
+                   JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                   WHERE n.nspname=$1 AND c.relname=$2""",
+                schema, table,
+            )
+            name = f"{schema}.{table}"
+            valid = kind in {"r", "p"} if present else kind is None
+            if not valid:
+                expected = "a table" if present else "no existing relation"
+                found = f"relation of kind {kind!r}" if kind is not None else "nothing"
+                raise RuntimeError(f"{phase}: expected {expected} at {name}; found {found}")
+            states[name] = present
+        return states
+    finally:
+        await conn.close()
+
+
+def report_phase(result: dict, dsn: str, tables: list[tuple[str, str]], *, present: bool) -> None:
+    checked = asyncio.run(check_added_tables(dsn, result["phase"], tables, present=present))
+    if checked:
+        result["added_table_present"] = checked
+    print(json.dumps(result), flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pg-bin", required=True, type=Path)
     parser.add_argument("--previous", required=True, type=Path, help="prior checkout's tg-manager directory")
     parser.add_argument("--delay", type=float, default=8.0, help="simulated command registration wait (seconds)")
+    parser.add_argument("--expect-added-table", action="append", type=added_table_arg, default=[],
+                        metavar="SCHEMA.TABLE", help="additive table absent before upgrade and present "
+                        "after clean startup, upgrade, and rollback; repeat as needed")
     opts = parser.parse_args()
     if not 1 <= opts.delay < 15:
         parser.error("--delay must be >= 1 and < 15 seconds")
@@ -206,20 +256,23 @@ def main() -> None:
                "-o", f"-h 127.0.0.1 -p {port} -c unix_socket_directories=''",
                "-w", "-t", "15", "start")
             baseline = run_phase(previous, tmp, "previous-fresh-db", dsn, opts.delay)
-            print(json.dumps(baseline), flush=True)
+            report_phase(baseline, dsn, opts.expect_added_table, present=False)
             asyncio.run(marker(dsn, seed=True))
             fresh_dsn = asyncio.run(isolated_candidate_db(dsn))
             fresh = run_phase(candidate, tmp, "candidate-fresh-db", fresh_dsn, opts.delay)
-            print(json.dumps(fresh), flush=True)
+            report_phase(fresh, fresh_dsn, opts.expect_added_table, present=True)
             upgrade = run_phase(candidate, tmp, "candidate", dsn, opts.delay)
-            print(json.dumps(upgrade), flush=True)
+            report_phase(upgrade, dsn, opts.expect_added_table, present=True)
             asyncio.run(marker(dsn))
             rollback = run_phase(previous, tmp, "rollback", dsn, opts.delay)
-            print(json.dumps(rollback), flush=True)
+            report_phase(rollback, dsn, opts.expect_added_table, present=True)
             asyncio.run(marker(dsn))
             assert not fresh["menu_finished_at_readiness_check"], "cold candidate waits for Telegram menu"
             assert not upgrade["menu_finished_at_readiness_check"], "candidate waits for Telegram menu"
-            print("OK: release and rollback are ready; database marker survived.")
+            if opts.expect_added_table:
+                print("OK: release and rollback are ready; database marker and added tables survived.")
+            else:
+                print("OK: release and rollback are ready; database marker survived.")
         finally:
             pg("pg_ctl", "-D", str(db), "-m", "fast", "-w", "-t", "10", "stop", check=False)
 
