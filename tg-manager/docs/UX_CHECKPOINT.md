@@ -99,3 +99,26 @@ Run from `tg-manager`: `node deploy/scripts/check_diagnostics_partial.mjs`.
   time to identify a low-activity resource on the same authorized event set.
 
 From `tg-manager`: `node deploy/scripts/check_audience_per_bot_dom.mjs`.
+
+## Bot setting changes, 4 Dec 2026
+
+- In the own-bot Settings dialog, an untouched form cannot submit; one
+  confirmation is active at a time. Previously a reentrant save could open
+  two confirmations, and editing during the first request lost late input.
+- While confirmation or saving is in progress, the submitted values stay
+  fixed. Cancelling makes no request and restores keyboard focus. The
+  native confirmation gets at most 256 characters; the actual request
+  still sends the complete edited text. Unknown settings stay untouched.
+- A failed POST keeps the draft; refresh explicitly asks before discarding
+  it. A saved-but-unreadable response is distinct from a failed save.
+  Closing the modal during the request no longer reopens it on success.
+- Production lazy build with all requests intercepted in Chromium: 320 px
+  dark, 390 px light, 1280 px dark. Compared the same action with the old
+  dialog at all three sizes. No Telegram or production writes were made.
+- Gzip: full 918,914 → 919,317 bytes (cap 919,552); first-open
+  186,960 → 186,969 bytes (cap 187,392). No new API or bundle threshold.
+- [BotFather](https://core.telegram.org/bots/features#edit-bots) is the
+  native settings reference. Benchmark the same supported edit, cancel
+  and interrupted-save recovery before claiming competitive advantage.
+
+From `tg-manager`: `node deploy/scripts/check_bot_settings_save_dom.mjs`.
