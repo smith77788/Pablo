@@ -20,6 +20,7 @@ from datetime import datetime
 import json as _json
 import re
 import time
+from uuid import UUID
 
 from aiohttp import web
 
@@ -36,6 +37,7 @@ _OVERDUE_CAP = 200
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты хранилища контактов на приложении мини-аппа."""
     from services.contacts_hub import segments as _segments
+    from services.contacts_hub.bulk_ops_engine import BulkContactReceiptMissing, BulkContactRequestConflict
     # На уровне setup_routes, а не внутри обработчика: `except BadDate` в
     # обработчике вычисляется и тогда, когда до ленивого импорта дело не
     # дошло, и неразрешённое имя превратило бы любую раннюю ошибку в NameError.
@@ -2009,16 +2011,22 @@ def setup_routes(app: web.Application, pool) -> None:
 
     def _bulk_field_body(data, field, default, validate):
         if not isinstance(data, dict):
-            return None, None, "Ожидается список выбранных контактов"
+            return None, None, None, None, "Ожидается список выбранных контактов"
         ids = data.get("contact_ids", [])
         if not isinstance(ids, list) or len(ids) > 10_000:
-            return None, None, "За один раз можно изменить не более 10 000 контактов"
+            return None, None, None, None, "За один раз можно изменить не более 10 000 контактов"
         if any(not isinstance(cid, str) or not _UUID_RE.fullmatch(cid) for cid in ids):
-            return None, None, "В списке есть неверный идентификатор контакта"
+            return None, None, None, None, "В списке есть неверный идентификатор контакта"
         value = data.get(field, default)
         if not validate(value):
-            return None, None, "Указано недопустимое значение"
-        return [cid.lower() for cid in ids], value, None
+            return None, None, None, None, "Указано недопустимое значение"
+        raw_id = data.get("request_id")
+        if raw_id is not None and (not isinstance(raw_id, str) or not _UUID_RE.fullmatch(raw_id)):
+            return None, None, None, None, "Неверный ключ массовой операции"
+        receipt_only = data.get("receipt_only", False)
+        if type(receipt_only) is not bool or (receipt_only and not raw_id):
+            return None, None, None, None, "Укажите ключ для проверки прошлого результата"
+        return [cid.lower() for cid in ids], value, UUID(raw_id) if raw_id else None, receipt_only, None
 
     async def uch_bulk_favorite(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2026,12 +2034,17 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             data = await request.json()
             from services.contacts_hub.bulk_ops_engine import bulk_set_favorite
-            contact_ids, value, problem = _bulk_field_body(data, "is_favorite", True,
+            contact_ids, value, request_id, receipt_only, problem = _bulk_field_body(data, "is_favorite", True,
                                                             lambda v: type(v) is bool)
             if problem:
                 return _err(problem, 400)
-            result = await bulk_set_favorite(pool, uid, contact_ids, value)
+            result = await bulk_set_favorite(pool, uid, contact_ids, value, request_id=request_id,
+                                             receipt_only=receipt_only)
             return _json_resp(result)
+        except BulkContactReceiptMissing:
+            return _err("Подтверждённого результата пока нет. Список не изменён этим запросом.", 404)
+        except BulkContactRequestConflict:
+            return _err("Ключ уже принадлежит другой массовой операции", 409)
         except Exception as exc:
             _bad = bad_body_response(request, exc)
             if _bad is not None:
@@ -2199,12 +2212,17 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             data = await request.json()
             from services.contacts_hub.bulk_ops_engine import bulk_set_importance
-            contact_ids, value, problem = _bulk_field_body(data, "level", 0,
+            contact_ids, value, request_id, receipt_only, problem = _bulk_field_body(data, "level", 0,
                                                             lambda v: type(v) is int and 0 <= v <= 2)
             if problem:
                 return _err(problem, 400)
-            result = await bulk_set_importance(pool, uid, contact_ids, value)
+            result = await bulk_set_importance(pool, uid, contact_ids, value, request_id=request_id,
+                                             receipt_only=receipt_only)
             return _json_resp(result)
+        except BulkContactReceiptMissing:
+            return _err("Подтверждённого результата пока нет. Список не изменён этим запросом.", 404)
+        except BulkContactRequestConflict:
+            return _err("Ключ уже принадлежит другой массовой операции", 409)
         except Exception as exc:
             _bad = bad_body_response(request, exc)
             if _bad is not None:
@@ -2218,12 +2236,17 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             data = await request.json()
             from services.contacts_hub.bulk_ops_engine import bulk_set_rating
-            contact_ids, value, problem = _bulk_field_body(data, "rating", 0,
+            contact_ids, value, request_id, receipt_only, problem = _bulk_field_body(data, "rating", 0,
                                                             lambda v: type(v) in (int, float) and 0 <= v <= 5)
             if problem:
                 return _err(problem, 400)
-            result = await bulk_set_rating(pool, uid, contact_ids, value)
+            result = await bulk_set_rating(pool, uid, contact_ids, value, request_id=request_id,
+                                             receipt_only=receipt_only)
             return _json_resp(result)
+        except BulkContactReceiptMissing:
+            return _err("Подтверждённого результата пока нет. Список не изменён этим запросом.", 404)
+        except BulkContactRequestConflict:
+            return _err("Ключ уже принадлежит другой массовой операции", 409)
         except Exception as exc:
             _bad = bad_body_response(request, exc)
             if _bad is not None:

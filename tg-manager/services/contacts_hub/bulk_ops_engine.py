@@ -1,5 +1,6 @@
 from __future__ import annotations
 import asyncio
+import hashlib
 import json
 import logging
 
@@ -36,6 +37,54 @@ async def bulk_untag(pool, owner_id: int, contact_ids: list, tag: str) -> dict:
 _BULK_FIELD_TYPES = {"is_favorite": "boolean", "importance_level": "integer", "user_rating": "integer"}
 
 
+class BulkContactRequestConflict(Exception):
+    """A request key already identifies a different batch."""
+
+
+class BulkContactReceiptMissing(Exception):
+    """No committed result exists for this read-only receipt lookup."""
+
+
+async def _existing_bulk_contact_result(conn, owner_id, request_id, digest):
+    row = await conn.fetchrow(
+        "SELECT payload_sha256,result FROM bulk_contact_receipts WHERE owner_id=$1 AND request_id=$2",
+        owner_id, request_id,
+    )
+    if row is None or row["result"] is None:
+        raise BulkContactReceiptMissing
+    if row["payload_sha256"] != digest:
+        raise BulkContactRequestConflict
+    result = row["result"]
+    return {**(json.loads(result) if isinstance(result, str) else result), "replayed": True}
+
+
+async def _bulk_contact_request(pool, owner_id, ids, column, value, request_id, receipt_only):
+    if receipt_only and (request_id is None or not ids):
+        raise BulkContactReceiptMissing
+    if request_id is None or not ids:
+        return await _bulk_set_contact_field(pool, owner_id, ids, column, value)
+    canonical = sorted({str(cid).lower() for cid in ids})
+    payload = json.dumps([column, value, canonical], separators=(",", ":")).encode()
+    digest = hashlib.sha256(payload).hexdigest()
+    if receipt_only:
+        return await _existing_bulk_contact_result(pool, owner_id, request_id, digest)
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            claimed = await conn.fetchval(
+                "INSERT INTO bulk_contact_receipts(owner_id,request_id,payload_sha256) "
+                "VALUES($1,$2,$3) ON CONFLICT(owner_id,request_id) DO NOTHING RETURNING request_id",
+                owner_id, request_id, digest,
+            )
+            if claimed is None:
+                return await _existing_bulk_contact_result(conn, owner_id, request_id, digest)
+            result = await _bulk_set_contact_field(conn, owner_id, canonical, column, value)
+            await conn.execute(
+                "UPDATE bulk_contact_receipts SET result=$3::jsonb WHERE owner_id=$1 AND request_id=$2",
+                owner_id, request_id, json.dumps(result),
+            )
+    return result
+
+
 async def _bulk_set_contact_field(pool, owner_id, contact_ids, column, value) -> dict:
     # No field name is taken from the request. One statement handles the whole
     # batch. A stable lock order serializes overlapping batches so a retry with
@@ -65,8 +114,8 @@ async def _bulk_set_contact_field(pool, owner_id, contact_ids, column, value) ->
     return {"updated": updated, "unchanged": owned - updated, "unavailable": len(ids) - owned}
 
 
-async def bulk_set_favorite(pool, owner_id: int, contact_ids: list, is_favorite: bool) -> dict:
-    return await _bulk_set_contact_field(pool, owner_id, contact_ids, "is_favorite", is_favorite)
+async def bulk_set_favorite(pool, owner_id: int, contact_ids: list, is_favorite: bool, *, request_id=None, receipt_only=False) -> dict:
+    return await _bulk_contact_request(pool, owner_id, contact_ids, "is_favorite", is_favorite, request_id, receipt_only)
 
 
 async def bulk_delete(pool, owner_id: int, contact_ids: list) -> dict:
@@ -329,10 +378,10 @@ async def bulk_remove_tags(pool, owner_id: int, contact_ids: list, tags: list) -
     return {'updated': updated}
 
 
-async def bulk_set_importance(pool, owner_id: int, contact_ids: list, level: int) -> dict:
-    return await _bulk_set_contact_field(pool, owner_id, contact_ids, "importance_level", int(level or 0))
+async def bulk_set_importance(pool, owner_id: int, contact_ids: list, level: int, *, request_id=None, receipt_only=False) -> dict:
+    return await _bulk_contact_request(pool, owner_id, contact_ids, "importance_level", int(level or 0), request_id, receipt_only)
 
 
-async def bulk_set_rating(pool, owner_id: int, contact_ids: list, rating: float) -> dict:
+async def bulk_set_rating(pool, owner_id: int, contact_ids: list, rating: float, *, request_id=None, receipt_only=False) -> dict:
     value = int(round(float(rating or 0)))
-    return await _bulk_set_contact_field(pool, owner_id, contact_ids, "user_rating", value)
+    return await _bulk_contact_request(pool, owner_id, contact_ids, "user_rating", value, request_id, receipt_only)

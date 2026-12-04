@@ -2,21 +2,22 @@
 from __future__ import annotations
 
 import json
+import re
 
 KINDS = frozenset(("all", "account", "channel", "group", "bot", "unknown"))
 ROLES = frozenset(("all", "owner", "admin", "member", "unknown"))
 PAGE_SIZE = 50
 
-_REGISTRY = """
-WITH accounts AS (
-    SELECT id::bigint AS id, first_name AS title, username, is_active
+_REGISTRY_TEMPLATE = """
+WITH accounts AS {account_materialization}(
+    SELECT {account_id} AS id, first_name AS title, username, is_active
     FROM tg_accounts WHERE owner_id=$1
 ), inventory AS (
     SELECT 'account'::text AS kind, id, title, username,
            CASE WHEN is_active IS FALSE THEN 'disabled'
                 WHEN is_active IS TRUE THEN 'registered' ELSE 'unknown' END AS state,
            NULL::text AS account_id, NULL::text AS account_title, NULL::text AS recorded_role
-    FROM accounts
+    FROM accounts {account_predicate}
     UNION ALL
     SELECT CASE WHEN c.type IN ('group','supergroup','chat') THEN 'group'
                 WHEN c.type IN ('channel','broadcast') THEN 'channel'
@@ -36,13 +37,13 @@ WITH accounts AS (
                 WHEN c.is_admin IS FALSE THEN 'member'
                 ELSE 'unknown' END
     FROM managed_channels c LEFT JOIN accounts a ON a.id=c.acc_id
-    WHERE c.owner_id=$1
+    WHERE c.owner_id=$1 {channel_predicate}
     UNION ALL
     SELECT 'bot', bot_id, first_name, username,
            CASE WHEN is_active IS FALSE THEN 'disabled'
                 WHEN is_active IS TRUE THEN 'registered' ELSE 'unknown' END,
            NULL::text, NULL::text, NULL::text
-    FROM managed_bots WHERE added_by=$1 AND deleted_at IS NULL
+    FROM managed_bots WHERE added_by=$1 AND deleted_at IS NULL {bot_predicate}
 ), matching AS MATERIALIZED (
     SELECT * FROM inventory
     WHERE CASE WHEN lower($2) ~ '^(account|channel|group|bot|unknown):-?[0-9]+$'
@@ -95,9 +96,42 @@ SELECT (SELECT count(*) FROM filtered) AS total,
 """
 
 
+_REGISTRY = _REGISTRY_TEMPLATE.format(
+    account_materialization="", account_id="id::bigint", account_predicate="",
+    channel_predicate="", bot_predicate="",
+)
+# Narrow typed deep links before building the inventory, using the existing account/bot
+# ID indexes and channel (owner_id, channel_id) unique index. The shared matching
+# and projection still compute identical kinds, counts, coverage and page links.
+_TYPED_REGISTRY = _REGISTRY_TEMPLATE.format(
+    account_materialization="NOT MATERIALIZED ", account_id="id",
+    account_predicate="WHERE split_part(lower($2), ':', 1)='account' AND id=$8::bigint",
+    channel_predicate="""AND split_part(lower($2), ':', 1) IN ('channel','group','unknown')
+                         AND c.channel_id=$8::bigint""",
+    bot_predicate="AND split_part(lower($2), ':', 1)='bot' AND bot_id=$8::bigint",
+)
+_TYPED_QUERY = re.compile(r"(account|channel|group|bot|unknown):(-?[0-9]{1,19})", re.ASCII | re.IGNORECASE)
+
+
+def _typed_id(query: str) -> int | None:
+    match = _TYPED_QUERY.fullmatch(query)
+    if not match:
+        return None
+    raw_id = match[2]
+    resource_id = int(raw_id)
+    if str(resource_id) != raw_id or not -(2**63) <= resource_id < 2**63:
+        return None
+    return resource_id
+
+
 async def read_registry(pool, owner_id: int, query: str, kind: str,
                         attention: bool, offset: int, role: str = "all") -> dict:
-    row = await pool.fetchrow(_REGISTRY, owner_id, query, kind, attention, PAGE_SIZE, offset, role)
+    args = (owner_id, query, kind, attention, PAGE_SIZE, offset, role)
+    resource_id = _typed_id(query)
+    if resource_id is None:
+        row = await pool.fetchrow(_REGISTRY, *args)
+    else:
+        row = await pool.fetchrow(_TYPED_REGISTRY, *args, resource_id)
     items = json.loads(row["items"])
     return {"items": items, "counts": json.loads(row["counts"]),
             "coverage": json.loads(row["coverage"]), "total": row["total"],

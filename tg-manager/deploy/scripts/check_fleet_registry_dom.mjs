@@ -10,7 +10,7 @@ import { LAUNCH, chromiumOf } from './_chrome.mjs';
 
 const root = fileURLToPath(new URL('../../',import.meta.url));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(),'fleet-registry-'));
-const all = Array.from({length:51},(_,i)=>({
+const all = Array.from({length:101},(_,i)=>({
   kind:'channel',id:String(-1001234567000-i),title:'Канал '+(i+1),username:'test_'+i,
   state:i===1?'missing_account':i===2?'disabled_account':'registered',account_id:'9',
   account_title:i===1?null:'Аккаунт «Демо»',recorded_role:i===3?'admin':'unknown',
@@ -120,9 +120,22 @@ try {
     assert.equal(await list.getByRole('link',{name:'Открыть в Telegram'}).getAttribute('href'),'https://t.me/test_3');
     await panel.getByLabel('Роль в реестре').selectOption('all');
     await list.getByRole('heading',{name:all[0].title,exact:true}).waitFor();
+    const assertPagingDestination = async name => {
+      const heading = list.getByRole('heading',{name,exact:true});
+      await heading.waitFor();
+      assert.deepEqual(await heading.evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        const header = el.closest('.screen').querySelector('.hdr').getBoundingClientRect();
+        return {focused: document.activeElement===el, visible: rect.top>=header.bottom && rect.bottom<=innerHeight};
+      }), {focused:true, visible:true}, `wrong paging destination at ${width}px: ${name}`);
+    };
     await panel.getByRole('button',{name:'Следующие'}).click();
-    await list.getByRole('heading',{name:'Канал 51',exact:true}).waitFor();
-    assert.equal(await list.locator('li').count(),2);
+    await assertPagingDestination('Канал 51');
+    assert.equal(await list.locator('li').count(),50);
+    const previous = panel.getByRole('button',{name:'Предыдущие'});
+    await previous.focus();
+    await previous.press('Enter');
+    await assertPagingDestination(all[0].title);
     await panel.getByLabel('Тип ресурса').selectOption('channel');
     await list.getByRole('heading',{name:all[0].title,exact:true}).waitFor();
     await panel.getByLabel('Требуют внимания').check();
@@ -155,6 +168,7 @@ try {
     await response;
     await page.waitForFunction(()=>document.querySelector('#workCenterFleetBody').textContent.includes('Канал 51'));
     assert.equal(await list.getByText('УСТАРЕВШИЙ').count(),0);
+    assert.equal(await q.evaluate(el=>document.activeElement===el),true);
     assert.equal(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
     assert.ok(requests.every(r=>r.method==='GET'));
     assert.deepEqual(errors,[]);

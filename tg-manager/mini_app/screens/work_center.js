@@ -295,10 +295,10 @@ function setWorkCenterFleetFilters(debounce = false) {
 
 function workCenterFleetPage(offset) {
   if (!Number.isSafeInteger(offset) || offset < 0) return;
-  loadWorkCenterFleet(offset);
+  loadWorkCenterFleet(offset, true);
 }
 
-async function loadWorkCenterFleet(offset = workCenterFleetPendingOffset) {
+async function loadWorkCenterFleet(offset = workCenterFleetPendingOffset, moveToResults = false) {
   clearTimeout(workCenterFleetTimer);
   const panel = document.getElementById('workCenterFleet');
   if (!panel?.open || !workCenterShown()) return;
@@ -321,11 +321,21 @@ async function loadWorkCenterFleet(offset = workCenterFleetPendingOffset) {
     }
     // The filtered set can shrink between visits; never strand users past its end.
     if (offset && data.items.length === 0 && data.total <= offset) {
-      return await loadWorkCenterFleet(0);
+      return await loadWorkCenterFleet(0, moveToResults);
     }
     const date = new Date();
     workCenterFleetSnapshot = {key,data,time:date.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})};
     renderWorkCenterFleet(workCenterFleetSnapshot);
+    if (moveToResults) {
+      // Paging starts at the bottom of the old page. Bring the first new
+      // result into view and re-establish focus after replacing the buttons.
+      // Do not move focus during passive refreshes or while typing a filter.
+      const result = body.querySelector('.fleet-registry-results h3')
+        || document.getElementById('workCenterFleetStatus');
+      result.tabIndex = -1;
+      result.focus({preventScroll:true});
+      result.scrollIntoView({block:'center', inline:'nearest', behavior:'instant'});
+    }
   } catch (e) {
     if (seq !== workCenterFleetRequest || !workCenterShown() || !panel.open) return;
     const keepSnapshot = previous && ![401,403,404].includes(e?.status);

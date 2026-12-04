@@ -6,6 +6,8 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import statistics
+from unittest.mock import patch
 
 import asyncpg
 from aiohttp import web
@@ -53,7 +55,7 @@ async def run(dsn):
                        "BOT_TOKEN": "1:synthetic-fleet-registry",
                        "MANAGER_BOT_TOKEN": "1:synthetic-fleet-registry",
                        "TG_API_ID": "1", "TG_API_HASH": "fixture"})
-    from services import mini_app_fleet, mini_app_saved_views
+    from services import fleet_registry, mini_app_fleet, mini_app_saved_views
     from services.mini_app_auth import make_token
 
     def auth(uid):
@@ -133,6 +135,72 @@ async def run(dsn):
             assert results["sql_per_request"] == 1
             print(json.dumps({"owner_resources": 4000, "other_owner_resources": 3,
                               "requests": 144, "concurrency": 24, **results}))
+
+
+            # Keep the original mixed-read baseline above. Compare the exact-ID
+            # branch against the same signed HTTP route with fast matching off.
+            await pool.execute("""
+                INSERT INTO managed_channels(owner_id,acc_id,channel_id,title,type)
+                VALUES (301,1,-9223372036854775808,'Minimum ID','channel'),
+                       (301,1,9223372036854775807,'Maximum ID','supergroup'),
+                       (301,1,0,'Zero ID','new_type');
+            """)
+            typed = [
+                "?q=channel%3A3", "?q=group%3A6", "?q=account%3A1",
+                "?q=bot%3A9007199254740993", "?q=channel%3A999999",
+            ]
+            extra = [
+                "?q=channel%3A1",  # Same channel ID in both owners.
+                "?q=channel%3A2", "?q=group%3A2&attention=1",
+                "?q=BoT%3A9007199254740993&kind=bot",
+                "?q=account%3A1001", "?q=bot%3A1",  # Other owner, deleted bot.
+                "?q=group%3A6&role=member", "?q=channel%3A3&role=admin",
+                "?q=channel%3A3&offset=50", "?q=channel%3A3&kind=bot",
+                "?q=unknown%3A0", "?q=unknown%3A-0", "?q=channel%3A03",
+                "?q=channel%3A-9223372036854775808", "?q=group%3A9223372036854775807",
+                "?q=channel%3A9223372036854775808", "?q=channel%3A-9223372036854775809",
+                "?q=channel%3A%2B3", "?q=channel%3A３", "?q=Resource+1",
+            ]
+
+            async def snapshots():
+                return [
+                    await get(suffix, headers=who)
+                    for who in (owner, auth(OTHER)) for suffix in typed + extra
+                ]
+
+            assert fleet_registry._typed_id("unknown:0") == 0
+            assert fleet_registry._typed_id("CHANNEL:-9223372036854775808") == -(2**63)
+            assert fleet_registry._typed_id("channel:9223372036854775808") is None
+            assert fleet_registry._typed_id("channel:03") is None
+            with patch.object(fleet_registry, "_typed_id", new=lambda _query: None):
+                baseline = await snapshots()
+            assert baseline == await snapshots()
+
+            batches = {"baseline": [], "optimized": []}
+            paths = [ROUTE + suffix for suffix in typed]
+            # Reverse which query variant goes first across warm batches.
+            for optimized in (False, True, True, False, False, True):
+                if optimized:
+                    metrics = await measure(client, paths, owner, counted)
+                else:
+                    with patch.object(fleet_registry, "_typed_id", new=lambda _query: None):
+                        metrics = await measure(client, paths, owner, counted)
+                assert metrics["sql_per_request"] == 1
+                batches["optimized" if optimized else "baseline"].append(metrics)
+            print(json.dumps({
+                "exact_id_lookup": {
+                    variant: {
+                        metric: statistics.median(run[metric] for run in runs)
+                        for metric in runs[0]
+                    }
+                    for variant, runs in batches.items()
+                },
+                "owner_resources": 4003,
+                "comparison_cases": len(baseline),
+                "requests_per_batch": 144,
+                "batches_per_variant": 3,
+                "concurrency": 24,
+            }))
 
 
 if __name__ == "__main__":

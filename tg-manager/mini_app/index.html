@@ -23495,7 +23495,8 @@ async function bulkTagSelected() {
 
 async function bulkFavSelected() {
   try {
-    const r = await api('/api/miniapp/uch/bulk/favorite', {method:'POST', body:JSON.stringify({contact_ids:[...CONTACT_SELECTED], is_favorite:true})});
+    const r = await submitUchBulkField('/api/miniapp/uch/bulk/favorite', {contact_ids:[...CONTACT_SELECTED], is_favorite:true});
+    if (!r) return;
     _uchBulkFieldDone(r);
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
@@ -25488,6 +25489,44 @@ function _bulkDone(changed, okMsg, nothingMsg) {
   loadContacts();
 }
 
+const UCH_BULK_PENDING = new Map();
+async function submitUchBulkField(path, payload) {
+  const ids = Array.from(new Set(payload.contact_ids)).sort();
+  if (!ids.length) return {updated:0, unchanged:0, unavailable:0};
+  const planned = {...payload,contact_ids:ids};
+  const intent = JSON.stringify([path,planned]);
+  let key = UCH_BULK_PENDING.get(intent);
+  let receiptOnly = false;
+  if (key) {
+    const choice = await askChoice('Ответ на предыдущую правку не получен', [
+      {value:'check',label:'Проверить прошлый результат',sub:'Не выполнять правку заново'},
+      {value:'new',label:'Выполнить как новую правку',sub:'Может изменить более свежие значения'}
+    ]);
+    if (choice !== 'check' && choice !== 'new') return null;
+    if (choice === 'new') key = null;
+    else receiptOnly = true;
+  }
+  if (!key) {
+    if (typeof crypto === 'undefined' || typeof crypto.randomUUID !== 'function')
+      throw new Error('Обновите Telegram: безопасный ключ повтора недоступен');
+    if (!UCH_BULK_PENDING.has(intent) && UCH_BULK_PENDING.size >= 30)
+      throw new Error('Слишком много незавершённых правок. Сначала проверьте их результат.');
+    key = crypto.randomUUID();
+    UCH_BULK_PENDING.set(intent,key);
+  }
+  try {
+    const result = await api(path, {method:'POST',body:JSON.stringify({...planned,request_id:key,receipt_only:receiptOnly})});
+    if (UCH_BULK_PENDING.get(intent) === key) UCH_BULK_PENDING.delete(intent);
+    return result;
+  } catch (e) {
+    // The server may have committed before the connection dropped. Keep
+    // the same key for an explicit receipt lookup within this session.
+    if ([400,401,403,409].includes(e?.status) && UCH_BULK_PENDING.get(intent) === key)
+      UCH_BULK_PENDING.delete(intent);
+    throw e;
+  }
+}
+
 function _uchBulkFieldDone(result) {
   const updated = Number(result.updated || 0);
   const unchanged = Number(result.unchanged || 0);
@@ -25495,7 +25534,7 @@ function _uchBulkFieldDone(result) {
   const parts = ['Изменено: '+num(updated)];
   if (unchanged) parts.push('уже так: '+num(unchanged));
   if (unavailable) parts.push('недоступно: '+num(unavailable));
-  const summary = parts.join(' · ');
+  const summary = (result.replayed ? 'Прошлый результат, без новой записи. ' : '')+parts.join(' · ');
   _bulkDone(updated, summary, summary);
 }
 
@@ -25518,8 +25557,8 @@ async function bulkImportanceSelected() {
   const lvl = await askChoice('Какая важность?', CONTACT_IMPORTANCE);
   if (lvl === null) return;
   try {
-    const r = await api('/api/miniapp/uch/bulk/importance', {method:'POST',
-      body:JSON.stringify({contact_ids:[...CONTACT_SELECTED], level: Number(lvl)})});
+    const r = await submitUchBulkField('/api/miniapp/uch/bulk/importance', {contact_ids:[...CONTACT_SELECTED], level: Number(lvl)});
+    if (!r) return;
     _uchBulkFieldDone(r);
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
@@ -25530,8 +25569,8 @@ async function bulkRatingSelected() {
   const r0 = await askChoice('Какую оценку поставить?', opts);
   if (r0 === null) return;
   try {
-    const r = await api('/api/miniapp/uch/bulk/rating', {method:'POST',
-      body:JSON.stringify({contact_ids:[...CONTACT_SELECTED], rating: Number(r0)})});
+    const r = await submitUchBulkField('/api/miniapp/uch/bulk/rating', {contact_ids:[...CONTACT_SELECTED], rating: Number(r0)});
+    if (!r) return;
     _uchBulkFieldDone(r);
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }

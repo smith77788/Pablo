@@ -30,7 +30,10 @@ async def run(dsn):
 
     auth = {"Authorization": "Bearer " + make_token(OWNER, os.environ["BOT_TOKEN"])}
     async with asyncpg.create_pool(dsn, min_size=3, max_size=12) as pool:
+        await pool.execute("CREATE TABLE platform_users(user_id bigint PRIMARY KEY)")
+        await pool.execute("INSERT INTO platform_users VALUES (301),(302)")
         await pool.execute((ROOT / "schema_v138.sql").read_text())
+        await pool.execute((ROOT / "schema_v406_bulk_contact_receipts.sql").read_text())
         ids = [uuid4() for _ in range(2000)]
         foreign, missing = uuid4(), uuid4()
         await pool.executemany(
@@ -95,10 +98,33 @@ async def run(dsn):
                 END $$""")
             await pool.execute(f"""CREATE TRIGGER fixture_fail_rating BEFORE UPDATE ON unified_contacts
                 FOR EACH ROW EXECUTE FUNCTION fixture_fail_rating('{ids[24]}')""")
-            await post("rating", {"contact_ids": batch, "rating": 4}, status=500)
+            failed_key = uuid4()
+            failed_body = {"contact_ids": batch, "rating": 4, "request_id": str(failed_key)}
+            await post("rating", failed_body, status=500)
             assert await pool.fetchval("SELECT count(*) FROM unified_contacts WHERE user_rating=4") == 0
+            assert not await pool.fetchval("SELECT 1 FROM bulk_contact_receipts WHERE request_id=$1", failed_key)
             await pool.execute("DROP TRIGGER fixture_fail_rating ON unified_contacts")
-            assert (await post("rating", {"contact_ids": batch, "rating": 4}))["updated"] == 64
+            retries = await asyncio.gather(*(post("rating", failed_body) for _ in range(12)))
+            assert sum(r.get("replayed", False) for r in retries) == 11
+            assert all(r["updated"] == 64 for r in retries)
+            # Model a lost response: commit A without applying its response to
+            # the client, commit a newer B, then replay A's original key.
+            key = str(uuid4())
+            first = {"contact_ids": batch, "rating": 2, "request_id": key}
+            await post("rating", {**first, "receipt_only": True}, status=404)
+            assert await pool.fetchval("SELECT count(*) FROM unified_contacts WHERE user_rating=4") == 64
+            assert (await post("rating", first))["updated"] == 64
+            assert (await post("rating", {"contact_ids": batch, "rating": 5, "request_id": str(uuid4())}))["updated"] == 64
+            replay = await post("rating", {**first, "contact_ids": batch[::-1] + batch[:1], "receipt_only": True})
+            assert replay == {"updated": 64, "unchanged": 0, "unavailable": 0, "replayed": True}
+            assert await pool.fetchval("SELECT count(*) FROM unified_contacts WHERE user_rating=5") == 64
+            await post("importance", {"contact_ids": batch, "level": 1, "request_id": key}, status=409)
+            await post("rating", {**first, "request_id": "invalid"}, status=400)
+            other_auth = {"Authorization": "Bearer "+make_token(OUTSIDER, os.environ["BOT_TOKEN"])}
+            out = await post("rating", first, headers=other_auth)
+            assert out == {"updated": 0, "unchanged": 0, "unavailable": 64}
+            assert (await post("rating", {**first, "request_id": str(uuid4())}))["updated"] == 64
+
 
         print(json.dumps({"batch": 2000, "changed": 400, "no_rewrite": 1600,
                           "concurrent_retries": 12, "rollback_verified": True,

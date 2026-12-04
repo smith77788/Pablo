@@ -7808,28 +7808,49 @@ async def remove_workspace_member(
     а строка владельца в workspace_members — то, по чему он сам видит своё
     пространство в списке. Уйти владелец может только удалив пространство.
     """
-    role = await get_workspace_role(pool, ws_id, actor_id)
-    if role not in WORKSPACE_INVITE_ROLES:
-        log.warning(
-            "workspace remove отклонён: actor=%s ws=%s роль=%s",
-            actor_id, ws_id, role or "не участник",
-        )
-        return "forbidden"
-    target_role = await pool.fetchval(
-        "SELECT role FROM workspace_members WHERE workspace_id=$1 AND user_id=$2",
-        ws_id, target_id,
-    )
-    if not target_role:
-        return "not_found"
-    if target_role == "owner":
-        return "owner"
-    if target_id == actor_id:
-        return "self"
-    await delete_workspace_member(pool, ws_id, target_id)
-    await record_manual_action(
-        pool, actor_id, "workspace_member_remove",
-        target=f"ws:{ws_id} user:{target_id}")
-    return "ok"
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            # Match leave_workspace's lock order: workspace, then memberships.
+            # The existence check only scopes the lock; recheck each role after it.
+            owner_id = await conn.fetchval(
+                "SELECT owner_id FROM workspaces WHERE id=$1 AND is_active=TRUE "
+                "AND EXISTS (SELECT 1 FROM workspace_members "
+                "WHERE workspace_id=$1 AND user_id=$2) FOR UPDATE",
+                ws_id, actor_id,
+            )
+            if owner_id is None:
+                return "forbidden"
+            roles = {
+                row["user_id"]: row["role"]
+                for row in await conn.fetch(
+                    "SELECT user_id, role FROM workspace_members "
+                    "WHERE workspace_id=$1 AND user_id IN ($2, $3) "
+                    "ORDER BY user_id FOR UPDATE",
+                    ws_id, actor_id, target_id,
+                )
+            }
+            role = roles.get(actor_id)
+            if role not in WORKSPACE_INVITE_ROLES:
+                return "forbidden"
+            target_role = roles.get(target_id)
+            if not target_role:
+                return "not_found"
+            if target_id == owner_id or target_role == "owner":
+                return "owner"
+            if target_id == actor_id:
+                return "self"
+            deleted = await conn.fetchval(
+                "DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 RETURNING id",
+                ws_id, target_id,
+            )
+            if deleted is None:
+                return "not_found"
+            target = f"ws:{ws_id} user:{target_id}"
+            await record_manual_action(
+                conn, target_id, "workspace_member_leave", target=target, require_audit=True)
+            await record_manual_action(
+                conn, actor_id, "workspace_member_remove", target=target, require_audit=True)
+            return "ok"
 
 
 async def get_platform_setting(pool: asyncpg.Pool, key: str, default: str = "") -> str:
