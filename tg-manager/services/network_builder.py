@@ -329,20 +329,36 @@ async def project_overview(pool, owner_id: int, *, limit: int):
     return [dict(row) for row in rows]
 
 
-async def project_catalog(pool, owner_id: int, kind: str, *, search="", ids=None, limit=31):
+async def project_catalog(pool, owner_id, project_id, kind, search, offset, limit, unlinked):
     table, key, owner, title, eligible = PROJECT_RESOURCES[kind]
-    return await pool.fetch(
-        f"""SELECT {key}::text AS id, COALESCE(NULLIF({title},''), NULLIF(username,''), {key}::text) AS label,
-                   COALESCE(username,'') AS username
-              FROM {table}
-             WHERE {owner}=$1 AND ({eligible})
-               AND ($2::bigint[] IS NULL OR {key}=ANY($2::bigint[]))
-               AND ($3='' OR strpos(lower(COALESCE({title},'')), lower($3))>0
-                    OR strpos(lower(COALESCE(username,'')), lower(ltrim($3,'@')))>0
-                    OR strpos({key}::text, $3)>0)
-             ORDER BY {key} LIMIT $4""",
-        owner_id, ids, search, limit,
+    rows = await pool.fetch(
+        f"""WITH project AS MATERIALIZED (
+              SELECT id FROM network_instances WHERE id=$2 AND owner_id=$1
+            ), linked AS (
+              SELECT DISTINCT n.ref_id FROM project p JOIN network_nodes n ON n.instance_id=p.id
+              WHERE n.ref_id IS NOT NULL AND (n.node_type=$3 OR ($3='group' AND n.node_type='chat'))
+            ), matching AS MATERIALIZED (
+              SELECT r.{key} AS numeric_id, r.{key}::text AS id,
+                     COALESCE(NULLIF(r.{title},''), NULLIF(r.username,''), r.{key}::text) AS label,
+                     COALESCE(r.username,'') AS username
+              FROM {table} r CROSS JOIN project p
+              WHERE r.{owner}=$1 AND ({eligible})
+                AND (NOT $7 OR NOT EXISTS (SELECT 1 FROM linked WHERE ref_id=r.{key}))
+                AND ($4='' OR strpos(lower(COALESCE(r.{title},'')),lower($4))>0
+                     OR (ltrim($4,'@')<>'' AND strpos(lower(COALESCE(r.username,'')),lower(ltrim($4,'@')))>0)
+                     OR strpos(r.{key}::text,$4)>0)
+            ), page AS (
+              SELECT * FROM matching ORDER BY numeric_id LIMIT $5 OFFSET $6
+            )
+            SELECT t.total,page.id,page.label,page.username FROM project
+            CROSS JOIN (SELECT count(*) AS total FROM matching) t LEFT JOIN page ON true
+            ORDER BY page.numeric_id""",
+        owner_id, project_id, kind, search, limit, offset, unlinked,
     )
+    if not rows:
+        return None
+    items = [{k: row[k] for k in ("id", "label", "username")} for row in rows if row["id"] is not None]
+    return items, int(rows[0]["total"])
 
 
 def _resource_checks() -> str:

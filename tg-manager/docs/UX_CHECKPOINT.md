@@ -473,3 +473,25 @@ Copy the script to the parent checkout with `MS_BASELINE=1` for the comparison.
   On parent, copy the scripts and use `AL_BASELINE=1` or `--baseline`.
   No Telegram activity was started. [GitHub audit-log search](https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/reviewing-the-audit-log-for-your-organization)
   is a workflow reference; comparative operator time is not measured.
+
+### Project picker for a solo owner (2026-12-04)
+
+- “Add node” lists resources not already linked to the selected project.
+  Search and paging use the same owner-scoped query and exact total; a link in
+  another project does not remove a candidate. Legacy group aliases count as
+  linked. Manual ID entry remains available; no shared-access UI change.
+- Fixture: of 83 owned channels, 47 were already linked. Before, first 30
+  suggestions were already linked, with no next page. After, all 36 candidates
+  are reachable (30+6); the last can be selected and attached with the exact
+  64-bit ID. After attachment it disappears only from that project's picker.
+- Production lazy Chromium at 320 dark, 390 light and 1280 dark: stale
+  search response ignored, pagination via keyboard, 44 px rows, and exactly
+  one attachment request with the selected ID. Signed disposable PG tested
+  paging, project/owner boundaries, legacy group link and exact write.
+  27 related tests passed (3 optional skips). Gzip 919,544 / 186,876.
+- Reproduce `node deploy/scripts/check_project_picker_dom.mjs` and
+  `PYTHONPATH=. python deploy/scripts/check_project_picker.py --pg-bin <pg-bin>`;
+  use `PICKER_BASELINE=1` or `--baseline` from the parent checkout.
+  No Telegram calls. [GitHub Projects' Add items](https://docs.github.com/en/issues/planning-and-tracking-with-projects/managing-items-in-your-project/adding-items-to-your-project)
+  is a picker reference; compare operator time/items selected in the same
+  scenario before making any comparative claim.

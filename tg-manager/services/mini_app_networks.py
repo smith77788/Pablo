@@ -706,12 +706,19 @@ def setup_routes(app: web.Application, pool) -> None:
         search = (request.query.get("q") or "").strip()
         if nid is None or kind not in nb.PROJECT_RESOURCES or len(search) > 100:
             return _err("Неверные параметры каталога", 400)
-        if not await pool.fetchval(
-            "SELECT 1 FROM network_instances WHERE id=$1 AND owner_id=$2", nid, uid,
-        ):
+        offset = _list_offset(request)
+        limit = _list_limit(request, 30, 50)
+        unlinked = request.query.get("unlinked") == "1"
+        try:
+            result = await nb.project_catalog(pool, uid, nid, kind, search, offset, limit, unlinked)
+        except Exception:
+            log.exception("network_catalog owner=%s project=%s", uid, nid)
+            return _err("Каталог временно недоступен", 503)
+        if result is None:
             return _err("Сеть не найдена", 404)
-        rows = await nb.project_catalog(pool, uid, kind, search=search)
-        return _json_resp({"items": [dict(row) for row in rows[:30]], "has_more": len(rows) > 30})
+        items, total = result
+        page = _page_meta(offset, limit, len(items), total)
+        return _json_resp({"items": items, "has_more": page["has_more"], "page": page})
 
     async def network_add_node(request: web.Request) -> web.Response:
         from services import network_builder as nb

@@ -5,6 +5,12 @@ Treat component tuning as supporting work. Release a coherent user journey and
 rotate across product areas. The separate reliability and UI cadences continue;
 they should not overwrite an active release team's files.
 
+Owner direction, 2026-12-04: most operators run their own projects alone.
+Default priorities are finding and organizing owned resources, routine-free
+content and operations, and diagnosis/recovery without help from a coworker.
+Keep owner isolation secure; do not make shared access, roles, or collaboration
+the focus unless a concrete blocker or a new owner request warrants it.
+
 | Area | Outcome to test end to end |
 | --- | --- |
 | Home and navigation | From entry point to relevant next action without hunting through modules |

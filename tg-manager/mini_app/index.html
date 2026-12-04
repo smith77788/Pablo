@@ -9894,7 +9894,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     </div>
     <div class="field">
       <div id="nbCatalog" hidden>
-        <label for="nbCatalogQuery">Поиск в каталоге</label>
+        <label for="nbCatalogQuery">Ресурсы вне проекта</label>
         <input type="search" id="nbCatalogQuery" class="inp" maxlength="100" oninput="queueProjectCatalog()">
         <div id="nbCatalogItems" class="lst" style="max-height:30vh;overflow:auto"></div>
         <div id="nbCatalogStatus" class="hint" role="status"></div>
@@ -9907,7 +9907,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <input type="text" id="nbNodeLabel" placeholder="Необязательная метка" class="inp">
     </div>
     <div class="field-err" id="nbNodeErr"></div>
-    <button class="btn btn-p" data-main onclick="submitNetAddNode()" style="width:100%">➕ Добавить</button>
+    <button class="btn btn-p" data-main onclick="submitNetAddNode(this)" style="width:100%">➕ Добавить</button>
   </div>
 </div>
 
@@ -39962,75 +39962,69 @@ async function applyNetTemplate(template) {
   } catch(e) { toast('⚠️ ' + errRu(e,'Ошибка')); }
 }
 
-let projectCatalogRequest = 0;
-let projectCatalogTimer;
-
+let projectCatalogRequest=0,projectCatalogTimer,projectForm=0;
 function queueProjectCatalog() {
-  projectCatalogRequest++;
+  ++projectCatalogRequest;
   clearTimeout(projectCatalogTimer);
-  projectCatalogTimer = setTimeout(loadProjectCatalog, 200);
+  txt('nbCatalogItems','');
+  document.getElementById('nbNodeId').value='';
+  projectCatalogTimer=setTimeout(()=>loadProjectCatalog(),200);
 }
 
-async function loadProjectCatalog() {
-  const panel = document.getElementById('nbCatalog');
-  if (panel.hidden) return;
-  const projectId = _currentNetId;
-  const revision = ++projectCatalogRequest;
-  const kind = document.getElementById('nbNodeType').value;
-  const query = document.getElementById('nbCatalogQuery').value.trim();
-  const list = document.getElementById('nbCatalogItems');
-  const status = document.getElementById('nbCatalogStatus');
-  list.replaceChildren();
-  status.textContent = 'Загрузка каталога…';
+async function loadProjectCatalog(offset=0) {
+  clearTimeout(projectCatalogTimer);
+  const el=id=>document.getElementById('nb'+id), pid=_currentNetId, rev=++projectCatalogRequest;
+  if(el('Catalog').hidden) return;
+  const current=()=>rev===projectCatalogRequest && pid===_currentNetId;
+  el('NodeId').value='';
+  txt('nbCatalogItems',''); txt('nbCatalogStatus','Загрузка…');
+  const step=(name,n)=>`<button class="btn btn-s" onclick="loadProjectCatalog(${n})">${name}</button>`;
   try {
-    const params = new URLSearchParams({type: kind, q: query});
-    const result = await api(`/api/miniapp/networks/${projectId}/catalog?${params}`);
-    if (revision !== projectCatalogRequest || projectId !== _currentNetId) return;
-    for (const item of result.items) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'btn btn-s';
-      button.style.width = '100%';
-      button.textContent = item.label + (item.username ? ' · @' + item.username : '') + ' · ' + item.id;
-      button.onclick = () => {
-        if (revision !== projectCatalogRequest || projectId !== _currentNetId) return;
-        document.getElementById('nbNodeId').value = item.id;
-        status.textContent = 'Выбран ' + item.label;
-      };
-      list.append(button);
-    }
-    status.textContent = !result.items.length ? 'Ресурсы не найдены' : result.has_more ? 'Показано 30. Уточните поиск.' : '';
-  } catch (error) {
-    if (revision !== projectCatalogRequest || projectId !== _currentNetId) return;
-    status.textContent = errRu(error, 'Каталог не загрузился. Измените запрос для повтора.');
+    const p=new URLSearchParams({type:el('NodeType').value,q:el('CatalogQuery').value.trim(),offset,unlinked:1});
+    const d=await api('/api/miniapp/networks/'+pid+'/catalog?'+p);
+    if(!current()) return;
+    if(offset && !d.items.length) return loadProjectCatalog();
+    txt('nbCatalogItems',d.items.map(i=>`<button class="btn btn-s" style="width:100%;min-height:44px"
+      data-id="${esc(i.id)}" onclick="document.getElementById('nbNodeId').value=this.dataset.id">${esc(i.label)} · ${esc(i.username||i.id)}</button>`).join(''));
+    txt('nbCatalogStatus',d.items.length?`${offset+1}–${offset+d.items.length} из ${num(d.page.total)} `
+      +(offset?step('Назад',offset-30):'')+(d.page.has_more?step('Дальше',offset+d.items.length):''):'Нет непривязанных ресурсов');
+  } catch(e) {
+    if(current()) txt('nbCatalogStatus',esc(errRu(e))+' '+step('Повторить',offset));
   }
 }
 
 function openNetAddNodeModal() {
   if (!_currentNetId) { toast('❗ Выберите сеть'); return; }
+  ++projectForm;
   document.getElementById('nbNodeId').value = '';
   document.getElementById('nbCatalogQuery').value = '';
   document.getElementById('nbCatalog').hidden = !window._lastNetData?.project_pilot;
-  loadProjectCatalog();
   document.getElementById('nbNodeLabel').value = '';
   document.getElementById('nbNodeErr').style.display = 'none';
   document.getElementById('mo-net-node').classList.add('show');
+  loadProjectCatalog();
   tg.HapticFeedback?.impactOccurred('medium');
 }
 
-async function submitNetAddNode() {
+async function submitNetAddNode(btn) {
+  const project=_currentNetId, form=projectForm;
+  const current=()=>project===_currentNetId && form===projectForm;
+  if(btn?.disabled) return;
   const type = document.getElementById('nbNodeType').value;
   const object_id = document.getElementById('nbNodeId').value.trim();
   const label = document.getElementById('nbNodeLabel').value.trim();
   const errEl = document.getElementById('nbNodeErr');
   errEl.style.display = 'none';
   if (!object_id) { errEl.textContent = 'Введите ID объекта'; errEl.style.display = 'block'; return; }
+  if(btn) btn.disabled=true;
   try {
-    const r = await api(`/api/miniapp/networks/${_currentNetId}/nodes`, { method: 'POST', body: JSON.stringify({ type, object_id, label }) });
+    const r = await api(`/api/miniapp/networks/${project}/nodes`, { method: 'POST', body: JSON.stringify({ type, object_id, label }) });
+    if(!current()) return;
     closeModal('mo-net-node');
     toast(r.already_linked ? 'Ресурс уже в проекте' : '✅ Узел добавлен');
-    selectNetwork(_currentNetId);
-  } catch(e) { errEl.textContent = 'Ошибка: ' + errRu(e); errEl.style.display = 'block'; }
+    selectNetwork(project);
+  } catch(e) { if(current()) {errEl.textContent=errRu(e); errEl.style.display='block';} }
+  finally {if(btn) btn.disabled=false;}
 }
 
 async function removeNetNode(nodeId, _el) {
