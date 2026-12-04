@@ -318,3 +318,33 @@ CRM work and do not overlap the two in-flight Telegram drafts.
   No head-to-head result. Next comparable test: follow and correct a branch
   in the same long flow on a real phone; compare time, wrong step opens
   and completion without hints. Rotate to workspace/resource settings next.
+
+## Infrastructure audit: first-screen evidence and reliable filters, 4 Dec 2026
+
+- A long period summary no longer pushes the records off the first screen.
+  It is still available and explicitly labelled as not using the list's
+  filters. On the same 844px-high fixture, the first record's title moved
+  from y=1,011 to 463 at 320px, 937 to 396 at 390px, and 897 to 346 at 1,280px.
+- Native filter buttons expose selection and retain keyboard focus when
+  activated (44px minimum). A native disclosure opens a record from the
+  keyboard and reveals its complete target and technical reason; a long
+  target is abbreviated only in the collapsed row.
+- After switching filters, the old response added an unrelated record in
+  all three before runs, and in none after. Search invalidates the previous
+  list and its CSV while waiting; an empty result only says the filters
+  matched nothing, not that an entire period was incident-free.
+- Two immediate presses request the same page once. A failed page retries
+  at the same offset, preserving open details and loaded rows; a replayed
+  row is not shown twice. Only the displayed unique rows count toward
+  the CSV; new records may still shift server offsets between requests.
+- Verified production lazy Chromium with synthetic HTTP and external traffic
+  blocked on 320 dark, 390 light and 1280 dark; no Telegram writes or new API.
+  55 targeted tests passed, seven skipped without optional services/tools.
+  Full gzip 919,535 < 919,552 (before 919,486), first open 187,298 <
+  187,392 (before 187,304). Reproduce with
+  `node deploy/scripts/check_infra_audit_dom.mjs` from tg-manager, or put
+  the script on the parent checkout and run with `IA_BASELINE=1`.
+- [GitHub organization audit search](https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/reviewing-the-audit-log-for-your-organization)
+  is a benchmark reference, not a head-to-head result. Next compare the
+  time and wrong selections while locating and exporting the same failed
+  change on a phone. Rotate the next UX cycle away from audit.

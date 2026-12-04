@@ -45,31 +45,28 @@ function _auditTone(a) {
 
 // Строка журнала. Нажатие разворачивает подробности: причина сбоя по-русски,
 // исходный текст ошибки, аккаунт и операция — с переходом в них.
-function infraAuditRowHtml(a, key) {
-  const tone = _AUDIT_TONE[_auditTone(a)] || _AUDIT_TONE.fail;
+function infraAuditRowHtml(a) {
+  const kind = _auditTone(a);
+  const tone = _AUDIT_TONE[kind] || _AUDIT_TONE.fail;
   const when = a.occurred_at ? new Date(a.occurred_at).toLocaleString('ru-RU') : '';
-  const title = a.action_ru || auditRu(a.action);
-  const sub = [a.account_label, a.target, when].filter(Boolean).map(esc).join(' · ');
-  const why = (_auditTone(a) !== 'ok' && a.error_ru)
-    ? `<div class="row-val" style="color:var(--${_auditTone(a) === 'warn' ? 'orange' : 'red'})">${esc(a.error_ru)}</div>` : '';
-  return `<div class="row tap" onclick="infraAuditToggle('${escJs(key)}')" role="button" tabindex="0">
+  const short = v => v.length > 64 ? v.slice(0, 63) + '…' : v;
+  const sub = [when, a.account_label, a.target].filter(Boolean).map(v => esc(short(String(v)))).join(' · ');
+  return `<details><summary class="row tap" style="min-height:44px">
       <div class="row-ico" style="background:rgba(${tone.bg},.16)">${tone.ico}</div>
-      <div class="row-body">
-        <div class="row-name">${esc(title)}</div>
-        <div class="row-val">${sub}</div>
-        ${why}
-        <div id="iad-${esc(key)}" style="display:none">${_infraAuditDetail(a)}</div>
-      </div>
-    </div>`;
+      <div class="row-body" style="min-width:0;overflow-wrap:anywhere">
+        <div class="row-name">${esc(a.action_ru || auditRu(a.action))}</div>
+        <div class="row-val wrap">${sub}</div>
+        ${kind !== 'ok' && a.error_ru ? `<div class="row-val wrap">${esc(short(String(a.error_ru)))}</div>` : ''}
+      </div></summary>${_infraAuditDetail(a)}</details>`;
 }
 function _infraAuditDetail(a) {
   const line = (k, v) => v ? `<div style="font-size:12px;color:var(--hint);margin-top:4px"><b>${esc(k)}:</b> ${v}</div>` : '';
   const btns = [];
-  if (a.operation_id) btns.push(`<button class="mini-btn" onclick="event.stopPropagation();openOpDetail(${Number(a.operation_id)})">📋 Операция #${Number(a.operation_id)}</button>`);
-  if (a.account_id) btns.push(`<button class="mini-btn" onclick="event.stopPropagation();openAccount(${Number(a.account_id)})">👤 Аккаунт</button>`);
+  if (a.operation_id) btns.push(`<button class="mini-btn" onclick="openOpDetail(${Number(a.operation_id)})">📋 Операция #${Number(a.operation_id)}</button>`);
+  if (a.account_id) btns.push(`<button class="mini-btn" onclick="openAccount(${Number(a.account_id)})">👤 Аккаунт</button>`);
   return `<div style="margin-top:6px;padding:8px 10px;border-radius:10px;background:var(--bg)">`
     + line('Итог', esc(a.result_ru || a.result || ''))
-    + line('Объект', esc(a.target || ''))
+    + line('Объект', `<span style="overflow-wrap:anywhere">${esc(a.target || '')}</span>`)
     + line('Аккаунт', esc(a.account_label || '') + (a.account_pool ? ` · пул «${esc(infraPoolLabel(a.account_pool))}»` : ''))
     + line('Пауза Telegram', a.flood_wait_s ? `${num(a.flood_wait_s)} с` : '')
     + line('Длительность', a.duration_ms ? `${num(a.duration_ms)} мс` : '')
@@ -77,11 +74,6 @@ function _infraAuditDetail(a) {
     + (btns.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">${btns.join('')}</div>` : '')
     + `</div>`;
 }
-function infraAuditToggle(key) {
-  const el = document.getElementById('iad-' + key);
-  if (el) el.style.display = el.style.display === 'none' ? '' : 'none';
-}
-
 // ── Пулы ────────────────────────────────────────────────────────────────────
 const INFRA_SYS_POOLS = {primary: 'Основной', monitoring: 'Под наблюдением', cooldown: 'На остывании'};
 function infraPoolLabel(p) { return p ? (INFRA_SYS_POOLS[p] || p) : 'Без пула'; }
@@ -154,7 +146,7 @@ async function openInfra() {
     }
     const audit = d.audit || [];
     txt('infraAudit', audit.length
-      ? audit.map((a, i) => infraAuditRowHtml(a, 'h' + i)).join('')
+      ? audit.map(a => infraAuditRowHtml(a)).join('')
         + `<div class="row tap" onclick="openInfraAudit()" role="button" tabindex="0"><div class="row-body"><div class="row-name" style="color:var(--blue)">Весь журнал с фильтрами ›</div></div></div>`
       : empty('📋', 'Записей пока нет', 'Здесь появятся последние действия над аккаунтами и операциями'));
   } catch (e) {
@@ -504,86 +496,96 @@ function openInfraAudit(result, period, poolName) {
   IA = {result: result || 'all', period: period || '7d', pool: poolName || '', action: '', q: '',
         rows: [], total: 0, offset: 0};
   const qi = document.getElementById('iaSearch');
-  if (qi) qi.value = '';
+  if (qi) { qi.value = ''; qi.setAttribute('aria-label', 'Поиск по журналу'); }
   loadInfraAudit(true);
 }
 function iaSet(key, val) {
   IA[key] = IA[key] === val && key === 'action' ? '' : val;
   loadInfraAudit(true);
 }
-let _iaSearchT = null;
 function iaSearch(v) {
-  clearTimeout(_iaSearchT);
-  _iaSearchT = setTimeout(() => { IA.q = String(v || '').trim(); loadInfraAudit(true); }, 350);
+  IA.q = v.trim().slice(0, 64);
+  loadInfraAudit(true, 350);
+}
+function _iaButton(key, value, label) {
+  const on = IA[key] === value;
+  return `<button class="chip${on ? ' on' : ''}" style="min-height:44px;color:var(--text)"
+    aria-pressed="${on}" onclick="iaSet('${key}','${escJs(value)}')">${label}</button>`;
 }
 function _iaChips() {
-  const chip = (key, v, lbl) => `<span class="chip${IA[key] === v ? ' on' : ''}" role="button" tabindex="0" onclick="iaSet('${key}','${v}')">${lbl}</span>`;
-  return `<div class="filter-chips" style="padding:4px 16px">${IA_RESULTS.map(([v, l]) => chip('result', v, l)).join('')}</div>`
-    + `<div class="filter-chips" style="padding:4px 16px">${IA_PERIODS.map(([v, l]) => chip('period', v, l)).join('')}</div>`
-    + (IA.pool ? `<div style="padding:4px 16px;font-size:13px">Пул: <b>${esc(infraPoolLabel(IA.pool))}</b> <span class="sel-bar-link" onclick="iaSet('pool','')">убрать</span></div>` : '')
-    + (IA.action ? `<div style="padding:4px 16px;font-size:13px">Действие: <b>${esc(auditRu(IA.action))}</b> <span class="sel-bar-link" onclick="iaSet('action','')">убрать</span></div>` : '');
+  const bar = (key, pairs) => `<div class="filter-chips" style="padding:4px 16px">${pairs.map(([v,l]) => _iaButton(key,v,l)).join('')}</div>`;
+  const remove = (key, label) => IA[key] ? bar(key, [['', esc(label) + ' ×']]) : '';
+  return bar('result', IA_RESULTS) + bar('period', IA_PERIODS)
+    + remove('pool', 'Пул: ' + infraPoolLabel(IA.pool))
+    + remove('action', 'Действие: ' + auditRu(IA.action));
 }
-async function loadInfraAudit(reset) {
-  if (reset) { IA.rows = []; IA.offset = 0; }
-  txt('iaFilters', _iaChips());
+async function loadInfraAudit(reset, delay) {
   if (reset) {
-    txt('iaSummary', '<div class="spin-wrap"><div class="spin"></div></div>');
-    txt('iaList', '');
+    IA = {...IA, rows: [], offset: 0, total: 0, busy: false};
+    const focus = document.activeElement?.closest('#iaFilters button')?.getAttribute('onclick');
+    txt('iaFilters', _iaChips());
+    if (focus) Array.from(document.querySelectorAll('#iaFilters button'))
+      .find(b => b.getAttribute('onclick') === focus)?.focus({preventScroll:true});
+    txt('iaSummary', '');
+    txt('iaList', '<div role="status" class="sec">Загрузка записей…</div>');
   }
-  const p = new URLSearchParams({result: IA.result, period: IA.period, offset: String(IA.offset), limit: '30'});
-  if (IA.pool) p.set('pool', IA.pool);
-  if (IA.action) p.set('action', IA.action);
-  if (IA.q) p.set('q', IA.q);
+  const state = IA;
+  if (state.busy) return;
+  state.busy = true;
+  if (delay) await new Promise(r => setTimeout(r, delay));
+  if (state !== IA) return;
+  const {result, period, offset, pool, action, q} = state;
+  const p = new URLSearchParams({result, period, offset, limit: 30, pool, action, q});
   if (reset) p.set('summary', '1');
   try {
-    const d = await api('/api/miniapp/infra/audit?' + p.toString());
-    IA.total = d.total || 0;
-    IA.rows = IA.rows.concat(d.rows || []);
-    IA.offset = IA.rows.length;
-    if (d.summary) txt('iaSummary', _iaSummaryHtml(d.summary));
-    _iaRender();
+    const d = await api('/api/miniapp/infra/audit?' + p);
+    if (state !== IA) return;
+    if (!d || !Array.isArray(d.rows) || !Number.isInteger(d.total)) throw new Error();
+    if (!d.rows.length && offset < d.total) {
+      const msg = errHtml('Журнал изменился. Обновите выборку.', 'loadInfraAudit(true)');
+      if (reset) txt('iaList', msg);
+      else txt('iaMore', msg);
+      return;
+    }
+    IA.offset += d.rows.length;
+    IA.total = d.total;
+    const previous = IA.rows.length;
+    const seen = new Set(IA.rows.map(a => a.id));
+    IA.rows = IA.rows.concat(d.rows.filter(a => a.id == null || !seen.has(a.id)));
+    if (reset && d.summary) txt('iaSummary', _iaSummaryHtml(d.summary));
+    _iaRender(previous);
   } catch (e) {
-    txt('iaSummary', '');
-    txt('iaList', errHtml(errRu(e), 'loadInfraAudit(true)'));
+    if (state !== IA) return;
+    const error = errHtml(errRu(e, 'Журнал недоступен'), `loadInfraAudit(${reset})`);
+    if (reset) txt('iaList', error);
+    else txt('iaMore', error);
+  } finally {
+    state.busy = false;
   }
 }
 function _iaSummaryHtml(s) {
-  const card = (v, lbl, tone, res) => `<div class="kpi-card tap-card" onclick="iaSet('result','${res}')" role="button" tabindex="0">`
-    + `<div class="kpi-val"${tone ? ` style="color:var(--${tone})"` : ''}>${num(v)}</div><div class="kpi-lbl">${lbl}</div></div>`;
-  let html = `<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:8px 16px 4px">`
-    + card(s.total, 'Всего записей', '', 'all') + card(s.ok, 'Успешно', 'green', 'ok')
-    + card(s.warn, 'Предупреждений', 'orange', 'warn') + card(s.fail, 'Сбоев', 'red', 'fail') + `</div>`;
-  if (s.total) {
-    const rate = Math.round(100 * s.ok / s.total);
-    html += `<div style="padding:4px 16px 8px;font-size:13px;color:var(--hint)">Доля успешных за период: <b style="color:var(--${rate >= 80 ? 'green' : rate >= 50 ? 'orange' : 'red'})">${rate}%</b></div>`;
-  }
-  if ((s.top_errors || []).length) {
-    html += `<div class="sec">Частые причины сбоев</div><div class="lst">`
-      + s.top_errors.map(g => `<div class="row"><div class="row-ico" style="background:var(--bg-red-16)">⚠️</div>
-          <div class="row-body"><div class="row-name">${esc(g.reason)}</div>
-          <div class="row-val">${esc(g.action_ru)} · ${num(g.count)} ${plural(g.count, 'раз', 'раза', 'раз')}</div></div></div>`).join('')
-      + `</div>`;
-  }
-  if ((s.actions || []).length) {
-    html += `<div class="sec">Что делалось чаще всего · нажмите, чтобы отфильтровать</div>`
-      + `<div class="filter-chips" style="padding:4px 16px 8px;flex-wrap:wrap">`
-      + s.actions.map(a => `<span class="chip${IA.action === a.action ? ' on' : ''}" role="button" tabindex="0" onclick="iaSet('action','${escJs(a.action)}')">${esc(a.action_ru)} · ${num(a.count)}${a.fail ? ` <span style="color:var(--red)">(${num(a.fail)} ❌)</span>` : ''}</span>`).join('')
-      + `</div>`;
-  }
-  return html;
+  const stats = UI.stats([
+    {label:'Всего', value:num(s.total)}, {label:'Успешно', value:num(s.ok)},
+    {label:'Предупреждения', value:num(s.warn)}, {label:'Сбои', value:num(s.fail)},
+  ]);
+  return `<details style="margin:8px 16px"><summary class="row tap" style="min-height:44px">
+    Сводка за период · без фильтров списка</summary>${stats}
+    ${(s.top_errors || []).map(g => `<div class="sec">${esc(g.reason)} · ${num(g.count)}</div>`).join('')}
+    <div class="filter-chips">${(s.actions || []).map(a =>
+      _iaButton('action', a.action, esc(a.action_ru) + ' · ' + num(a.count))).join('')}</div></details>`;
 }
-function _iaRender() {
+function _iaRender(previous) {
   if (!IA.rows.length) {
-    txt('iaList', empty('📋', 'Под этим фильтром записей нет',
-      IA.result === 'fail' ? 'Сбоев за выбранный период не было' : 'Попробуйте другой период или уберите фильтр',
-      {label: 'Показать всё за 30 дней', fn: "iaReset()"}));
+    txt('iaList', empty('📋', 'Записей по этим фильтрам нет', 'Смените период, поиск или фильтр',
+      {label: 'Сбросить фильтры', fn: "iaReset()"}));
     return;
   }
-  txt('iaList', `<button class="btn btn-s" style="width:calc(100% - 32px);margin:4px 16px 8px" onclick="iaExportCsv()">⬇️ Выгрузить показанные в CSV · ${num(IA.rows.length)}</button>`
-    + IA.rows.map((a, i) => infraAuditRowHtml(a, 'a' + i)).join('')
-    + (IA.rows.length < IA.total
-      ? `<button class="btn btn-s" style="width:calc(100% - 32px);margin:8px 16px" onclick="loadInfraAudit(false)">Показать ещё (${num(IA.total - IA.rows.length)})</button>`
-      : `<div style="text-align:center;font-size:12px;color:var(--hint);padding:10px">Показаны все ${num(IA.total)}</div>`));
+  if (!previous) txt('iaList', '<button id="iaCsvBtn" class="btn btn-s" style="width:100%" onclick="iaExportCsv()"></button><div id="iaRows"></div><div id="iaMore"></div>');
+  const n = IA.rows.length;
+  txt('iaCsvBtn', 'CSV · ' + num(n) + ' ' + plural(n, 'запись', 'записи', 'записей'));
+  document.getElementById('iaRows').insertAdjacentHTML('beforeend',
+    IA.rows.slice(previous).map(a => infraAuditRowHtml(a)).join(''));
+  txt('iaMore', moreBtn(IA.offset, IA.total, 'loadInfraAudit(false)'));
 }
 // Журнал с теми же отборами — в таблицу: разбор сбоев с поддержкой или
 // по пулам удобнее в таблице, чем листая строки на телефоне. Причина —
