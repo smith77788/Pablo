@@ -481,3 +481,33 @@ From `tg-manager`: `python deploy/scripts/check_network_audience.py --pg-bin /pa
   cleanup lag on identical video sizes and storage quotas.
 
 From `tg-manager`: `python deploy/scripts/check_media_upload_isolation.py --pg-bin /path/to/postgresql/bin`.
+
+## Operation history: target errors and launch retries are different, 4 Dec 2026
+
+- CSV and JSON use the same recorded target errors as the operation card.
+  Internal diagnostic entries are excluded. A recovery with three retries
+  and zero target errors no longer says three errors; two recorded target
+  errors with zero retries no longer say zero. CSV and JSON preserve
+  the retry count separately. Counts describe records, not distinct
+  targets if multiple error records exist for one target.
+- JSON data and total come from a single PostgreSQL statement. In a signed
+  HTTP fixture inserting after the row query, the original response
+  returned 3 rows of 4 with no truncation; now it returns 3 of 3 and the
+  next response sees 4. Exactly 50,000 is complete; with 50,001 records the
+  CSV contains the latest 50,000 plus a visible warning in the file itself.
+- Ordering stays stable on equal timestamps, with an additional
+  CSV column for retries and a more specific error label. An anonymous
+  request was denied; the foreign project was hidden; parallel exports
+  did not mix owners. The CSV escaping behavior remained intact.
+- Batched error counting only joins logs against the selected rows.
+  With 5,000 operations and 15,000 log rows on PostgreSQL 16, 25 warmed
+  signed requests per format gave p95 47.83 → 53.41 ms for CSV and
+  52.80 → 65.79 ms for JSON. An initial per-row aggregation prototype gave
+  69.35 / 87.16 ms and was not used. This is a correctness change,
+  not a production latency claim. No migrations or executed operations.
+- [GitHub audit log export](https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/reviewing-the-audit-log-for-your-organization)
+  is a reference for scoped CSV/JSON evidence and explicit limits. No
+  comparative result. Next: validate time and completeness on the same
+  history volumes and concurrent writers, especially with a larger log table.
+
+From `tg-manager`: `python deploy/scripts/check_ops_export_evidence.py --pg-bin /path/to/postgresql/bin`.

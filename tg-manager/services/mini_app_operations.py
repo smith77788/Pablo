@@ -1458,39 +1458,50 @@ def setup_routes(app: web.Application, pool) -> None:
             return scope_error
         args = [uid, project_id] if project_id else [uid]
         where = "owner_id=$1" + (project_predicate("") if project_id else "")
-        fmt = request.query.get("format", "csv")
+        is_json = request.query.get("format") == "json"
         try:
-            # Потолок — предохранитель от выгрузки на миллион строк, а не
-            # продуктовое ограничение. Было 500: владелец скачивал
-            # operations.csv, считая, что это история, а получал последние
-            # полтораста часов работы. Выгрузку несут из приложения наружу — в
-            # отчёт, в таблицу, в переписку, — и обрезанная выгрузка хуже
-            # отказа: по ней принимают решения, не зная, что её обрезали.
             cap = 50_000
-            rows = await pool.fetch(
-                # Колонки err_cnt нет — экспорт падал всегда. Число неудачных
-                # попыток в этой схеме — retry_count.
-                f"""SELECT id, op_type, label, status, total_items, done_items,
-                          COALESCE(retry_count, 0) AS err_cnt, created_at, finished_at
-                   FROM operation_queue WHERE {where}
-                   ORDER BY created_at DESC, id DESC LIMIT ${len(args) + 1}""",
-                *args, cap,
+            count_column = (
+                f", (SELECT COUNT(*) FROM operation_queue WHERE {where}) AS export_total"
+                if is_json else ""
             )
-            if fmt == "json":
-                total = await _safe_count(pool,
-                    f"SELECT COUNT(*) FROM operation_queue WHERE {where}", *args)
-                return _json_resp({"operations": [dict(r) for r in rows],
-                                   "total": total,
-                                   "truncated": len(rows) >= cap})
-            header = ["ID", "Тип", "Метка", "Статус", "Всего", "Сделано", "Ошибок", "Создано", "Завершено"]
-            # Тип и статус — словами, которые владелец видит на экране. Раньше
-            # в файл уходили внутренние имена («mass_invite», «partial»).
+            # Choose the bounded, ordered page before looking up its target
+            # errors. Counts and data in JSON share this statement's snapshot.
+            rows = await pool.fetch(
+                f"""WITH selected AS MATERIALIZED (
+                        SELECT id, op_type, label, status, total_items, done_items,
+                               COALESCE(retry_count, 0) AS retry_count, created_at, finished_at
+                        FROM operation_queue WHERE {where}
+                        ORDER BY created_at DESC, id DESC LIMIT ${len(args) + 1}
+                    ), failures AS (
+                        SELECT ol.op_id, COUNT(*) AS n
+                        FROM selected JOIN operation_log ol ON ol.op_id=selected.id
+                        WHERE ol.status='error' {_obus.REAL_TARGET_SQL}
+                        GROUP BY ol.op_id
+                    )
+                    SELECT oq.*, COALESCE(f.n, 0) AS err_cnt{count_column}
+                    FROM selected oq LEFT JOIN failures f ON f.op_id=oq.id
+                    ORDER BY oq.created_at DESC, oq.id DESC""",
+                *args, cap if is_json else cap + 1,
+            )
+            if is_json:
+                total = int(rows[0]["export_total"]) if rows else 0
+                return _json_resp({
+                    "operations": [{k: v for k, v in r.items() if k != "export_total"} for r in rows],
+                    "total": total,
+                    "truncated": total > len(rows),
+                })
+            header = ["ID", "Тип", "Метка", "Статус", "Всего", "Сделано", "Ошибок целей",
+                      "Создано", "Завершено", "Повторов запуска"]
             data = [[
                 r["id"], _obus.OP_REGISTRY.get(r["op_type"], {}).get("description") or r["op_type"],
                 r["label"] or "", op_status.label(r["status"]),
-                r["total_items"] or 0, r["done_items"] or 0, r["err_cnt"] or 0,
-                str(r["created_at"] or ""), str(r["finished_at"] or ""),
-            ] for r in rows]
+                r["total_items"] or 0, r["done_items"] or 0, r["err_cnt"],
+                str(r["created_at"] or ""), str(r["finished_at"] or ""), r["retry_count"],
+            ] for r in rows[:cap]]
+            if len(rows) > cap:
+                data.append(["", "", f"Выгрузка неполная: показаны последние {cap:,} операций.".replace(",", " ")]
+                            + [""] * (len(header) - 3))
             return _csv_resp("operations.csv", header, data)
         except Exception:
             log.exception("operation_export")
