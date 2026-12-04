@@ -96,6 +96,34 @@ async def test_blocked_retry_can_only_recover_exact_previously_queued_operation(
         assert (await c.post(url, json=body, headers=auth)).status == 400
         pool.existing = True
         r = await c.post(url, json=body, headers=auth)
-        assert r.status == 200 and (await r.json()) == {"ok":True, "op_id":71, "replay":True}
+        assert r.status == 200 and (await r.json()) == {"ok":True, "op_id":71, "operation_id":"71", "replay":True}
         assert (await c.post(url, json={**body, "approval":approved+"x"}, headers=auth)).status == 409
     assert submit_calls == []
+
+
+@pytest.mark.asyncio
+async def test_accepted_deployment_exposes_exact_browser_receipt(monkeypatch):
+    from services import mini_app_api
+
+    operation_id = 9007199254741007
+
+    async def detail(_pool, owner, net):
+        assert (owner, net) == (38, 7)
+        return {"nodes": [{"id": 1, "node_type": "channel", "label": "News", "ref_id": None}], "edges": []}
+
+    async def submit(_pool, owner, op_type, params, **kwargs):
+        assert (owner, op_type, params["instance_id"]) == (38, "deploy_network", 7)
+        assert kwargs["total_items"] == 1
+        return operation_id
+
+    monkeypatch.setattr(mini_app_api, "_get_uid", lambda _request: 38)
+    monkeypatch.setattr(network_builder, "get_instance_detail", detail)
+    monkeypatch.setattr(network_builder, "project_pilot_enabled", lambda _owner: False)
+    monkeypatch.setattr(operation_bus, "submit", submit)
+    app = web.Application()
+    mini_app_networks.setup_routes(app, None)
+    async with TestClient(TestServer(app)) as client:
+        response = await client.post("/api/miniapp/networks/7/deploy", json={})
+        assert response.status == 200
+        result = await response.json()
+        assert result["operation_id"] == str(operation_id) and result["op_id"] == operation_id

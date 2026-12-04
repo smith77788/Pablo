@@ -1,0 +1,88 @@
+// Production lazy build; all responses synthetic and all external requests blocked.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { LAUNCH, chromiumOf } from './_chrome.mjs';
+
+const output = fs.mkdtempSync(path.join(os.tmpdir(), 'infr-network-recovery-'));
+let browser;
+try {
+  execFileSync(process.env.PYTHON || 'python3', ['-c',
+    'from services.miniapp_lazy import build_dir; import sys; build_dir("mini_app", sys.argv[1])', output]);
+  browser = await (await chromiumOf()).launch(LAUNCH);
+  for (const [width, theme] of [[320,'dark'],[390,'light'],[1280,'dark']]) {
+    const page = await browser.newPage({viewport:{width, height:844}, serviceWorkers:'block'});
+    const errors = [];
+    page.setDefaultTimeout(7000);
+    page.on('pageerror', error => errors.push(error.message));
+
+    let queued=0, detailReads=0; const exact='9007199254741007';
+    const plan={ready:true,create:1,wire:0,steps:[{kind:'create',text:'Создать канал'}]};
+    await page.route('**/*', async route=>{
+      const req=route.request(),url=new URL(req.url());
+      if(url.hostname!=='inventory.test')return route.abort();
+      const p=url.pathname;
+      if(p.endsWith('/telegram-web-app.js'))return route.fulfill({contentType:'application/javascript',body:''});
+      if(p.startsWith('/api/')){
+        if(p.endsWith('/deploy')&&req.method()==='POST'){queued++;return route.abort();}
+        if(p.endsWith('/deploy_plan'))return route.fulfill({json:plan});
+        if(p==='/api/miniapp/auth')return route.fulfill({json:{token:'stub-a',user_id:1}});
+        if(p.endsWith('/networks/7'))return route.fulfill({json:{id:7,name:'Сетка',nodes:[],edges:[],topology_history:[],...(queued?{active_launch:{id:exact,status:'running'}}:{})}});
+        if(p.endsWith('/operation/'+exact)){detailReads++;return route.fulfill({json:{id:exact,status:'running',op_type:'deploy_network',label:'Фикстура',total_items:1,done_items:0}});}
+        if(p.endsWith('/networks/8'))return route.fulfill({json:{id:8,name:'Вторая',nodes:[],edges:[],topology_history:[]}});
+        return route.fulfill({json:{ok:true}});
+      }
+      const name=p.replace(/^\/miniapp\//,'')||'index.html';
+      const file=path.resolve(output,name);
+      if(!file.startsWith(output+path.sep)||!fs.existsSync(file))return route.fulfill({status:404});
+      const types={'.html':'text/html','.js':'application/javascript','.css':'text/css'};
+      return route.fulfill({path:file,contentType:types[path.extname(file)]});
+    });
+    await page.addInitScript(color => {
+      if (window.top !== window.self) return;
+      window.__lzNoIdle = true;
+      const noop = () => {};
+      const wa = {initData:'stub', initDataUnsafe:{user:{id:1, first_name:'Test'}}, colorScheme:color,
+        themeParams:{}, platform:'android', version:'8.0', ready:noop, expand:noop, onEvent:noop, offEvent:noop,
+        setHeaderColor:noop, setBackgroundColor:noop, setBottomBarColor:noop,
+        showConfirm:(msg,callback)=>{ window.fixtureConfirm={msg,callback}; },
+        HapticFeedback:{impactOccurred:noop,notificationOccurred:noop}, BackButton:{show:noop, hide:noop, onClick:fn=>{ window.fixtureTelegramBack=fn; }}};
+      Object.defineProperty(window, 'Telegram', {get:() => ({WebApp:wa}), set:noop});
+      localStorage.setItem('infragram_session_token','stub');
+    }, theme);
+
+
+    await page.goto('http://inventory.test/miniapp/');
+    await page.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
+    await page.evaluate(async()=>{openNetworkBuilder();await selectNetwork(7);await showNetDeployPlan();});
+    const pane=page.locator('#netDeployPlan');
+    const action=pane.getByRole('button',{name:'Развернуть связку'});
+    await pane.getByText(/Создать:/).waitFor();
+    if (process.env.SCREENSHOT_DIR) await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`project-${width}-before.png`)});
+    await action.click();
+    await page.waitForFunction(()=>!!window.fixtureConfirm);
+    await page.evaluate(()=>window.fixtureConfirm.callback(true));
+    await page.waitForFunction(()=>document.querySelector('#toast.show'));
+    assert.equal(queued,1);
+    const launch = page.getByRole('button',{name:'К активному запуску', exact:true});
+    await launch.waitFor();
+    assert.equal(await action.isVisible(),false);
+    await launch.scrollIntoViewIfNeeded();
+    if (process.env.SCREENSHOT_DIR) await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`project-${width}-recovered.png`)});
+    assert.equal(await launch.getAttribute('data-op'),exact);
+    assert.equal(detailReads,0);
+    assert.equal(await page.getByRole('button',{name:'Журнал проекта',exact:true}).isVisible(),true);
+    await launch.click();
+    await page.locator('#opdetTitle').getByText('Фикстура · #'+exact).waitFor();
+    assert.equal(detailReads,1);
+    assert.equal(queued,1);
+    assert.deepEqual(errors,[]);
+    console.log(width,theme,{restored:exact,writes:queued,directOpen:detailReads});
+    await page.close();
+  }
+} finally {
+  if(browser)await browser.close();
+  fs.rmSync(output,{recursive:true,force:true});
+}

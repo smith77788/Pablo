@@ -488,6 +488,7 @@ def _resource_checks() -> str:
 
 async def project_detail(pool, owner_id: int, project_id: int) -> dict | None:
     """One owner-scoped snapshot for the project card, including its evidence."""
+    from services import op_status
     from services.infra_hub import ACTION_RU
 
     rows = await pool.fetch(
@@ -518,6 +519,12 @@ async def project_detail(pool, owner_id: int, project_id: int) -> dict | None:
                   OR a.action='restriction_cleanup_detach' AND a.target LIKE $4
               )
               ORDER BY a.occurred_at DESC NULLS LAST,a.id DESC LIMIT 30
+            ), active_launch AS (
+              SELECT oq.id, oq.status
+              FROM project p JOIN operation_queue oq ON oq.owner_id=$1
+                   AND oq.op_type='deploy_network' AND oq.params->>'instance_id'=p.id::text
+              WHERE oq.status=ANY($5::text[])
+              ORDER BY oq.id DESC LIMIT 1
             ), detail AS (
               SELECT 0 AS section,id::bigint,status AS kind,name AS label,
                      NULL::bigint AS ref_a,NULL::bigint AS ref_b,NULL::boolean AS flag,
@@ -529,12 +536,14 @@ async def project_detail(pool, owner_id: int, project_id: int) -> dict | None:
               SELECT 2,id,edge_type,NULL,source_node_id,target_node_id,valid,NULL,from_label,to_label FROM edges
               UNION ALL
               SELECT 3,id,action,target,operation_id,NULL,NULL,occurred_at,NULL,NULL FROM history
+              UNION ALL
+              SELECT 4,id,status,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM active_launch
             )
             SELECT * FROM detail ORDER BY section,
                 CASE WHEN section=1 THEN happened_at END ASC NULLS LAST,
                 CASE WHEN section=3 THEN happened_at END DESC NULLS LAST,
                 CASE WHEN section=3 THEN -id ELSE id END""",
-        owner_id, project_id, f"project:{project_id} %", f"% project:{project_id}",
+        owner_id, project_id, f"project:{project_id} %", f"% project:{project_id}", sorted(op_status.IN_FLIGHT),
     )
     if not rows:
         return None
@@ -558,6 +567,8 @@ async def project_detail(pool, owner_id: int, project_id: int) -> dict | None:
                                      "from_label": da, "to_label": db})
             else:
                 out["unresolved_edges"] += 1
+        elif section == 4:
+            out["active_launch"] = {"id": str(rid), "status": kind}
         else:
             out["topology_history"].append({"label": ACTION_RU[kind], "target": label,
                                             "operation_id": str(a) if a is not None else None,

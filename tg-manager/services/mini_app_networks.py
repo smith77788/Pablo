@@ -673,7 +673,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     uid, str(nid), params["approval_digest"],
                 )
                 if prior:
-                    return _json_resp({"ok": True, "op_id": prior, "replay": True})
+                    return _json_resp({"ok": True, "op_id": prior, "operation_id": str(prior), "replay": True})
                 return _err(not_ready, 400)
         elif preview:
             return _json_resp(plan)
@@ -690,7 +690,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 pool, uid, "deploy_network", params,
                 total_items=len(plan["steps"]),
                 label=f"Развернуть связку #{nid}: +{plan['create']} объектов")
-            return _json_resp({"ok": True, "op_id": op_id,
+            return _json_resp({"ok": True, "op_id": op_id, "operation_id": str(op_id),
                                "create": plan["create"], "wire": plan["wire"]})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
