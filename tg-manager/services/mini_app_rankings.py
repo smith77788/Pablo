@@ -36,8 +36,9 @@ def setup_routes(app: web.Application, pool) -> None:
 
         limit = _list_limit(request, 500, 500)
         offset = _list_offset(request)
+        query = (request.query.get("q") or "").strip()[:120]
         try:
-            rows, total = await channel_ranking.list_positions(pool, uid, limit, offset)
+            rows, total = await channel_ranking.list_positions(pool, uid, limit, offset, query)
             for row in rows:
                 row["channel_id"] = str(row["channel_id"])
                 for key in ("checked_at", "previous_checked_at"):

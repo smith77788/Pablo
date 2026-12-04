@@ -3888,21 +3888,20 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   <div class="hdr"><div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div><div class="hdr-title">🔎 Поиск Telegram</div></div>
   <div class="filter-chips mod-tabs" data-module="search" data-tab="channels" role="tablist" aria-label="Вкладки модуля «Поиск Telegram»"></div>
   <div class="sub-sb">
-    <div class="lst" style="margin:0 16px 12px;padding:14px">
-      <div style="font-size:12px;color:var(--hint);line-height:1.45;margin-bottom:8px">
-        Место ваших каналов/чатов в <b>топ-10</b> поиска Telegram по ключам (пользователю видны только верхние позиции). Ключ создаётся сам при создании ресурса в SEO-режиме (имя = запрос); можно добавить вручную. «Проверить» замеряет позиции живыми аккаунтами.
-      </div>
-      <button class="btn btn-p" style="width:100%;margin-bottom:8px" onclick="checkChannelRanks()">🔄 Проверить позиции сейчас</button>
-      <div style="display:flex;gap:8px;margin-bottom:6px">
-        <select id="crChannel" style="flex:1;background-color:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:14px;color:var(--text);outline:none;box-sizing:border-box"><option value="">Загружаю каналы…</option></select>
-      </div>
-      <div style="display:flex;gap:8px;margin-bottom:6px">
-        <input type="text" id="crKeyword" placeholder="Ключевое слово/фраза" style="flex:1;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box">
-        <button class="btn btn-s" style="flex:0 0 auto" onclick="addChannelKeyword()">Добавить</button>
-      </div>
-      <div id="crErr" style="color:var(--red);font-size:13px;margin-bottom:6px"></div>
+    <div style="margin:0 16px 8px">
+      <label class="fleet-registry-field">Канал или ключ
+        <input type="search" id="crQuery" maxlength="120" oninput="filterChannelRanks()">
+      </label>
+      <div id="crPage" class="fleet-registry-pager" aria-live="polite" tabindex="-1"></div>
+      <details class="lst">
+        <summary style="padding:10px">Настроить отслеживание</summary>
+        <label class="fleet-registry-field">Канал<select id="crChannel"></select></label>
+        <label class="fleet-registry-field">Ключ<input id="crKeyword"></label>
+        <button class="btn btn-s" onclick="addChannelKeyword()">Добавить</button>
+        <button class="btn btn-s" onclick="checkChannelRanks()">Проверить позиции</button>
+        <div id="crErr" role="status"></div>
+      </details>
     </div>
-    <div class="sec" style="margin-top:4px">Отслеживаемые ключи</div>
     <div class="lst" id="crList"><div class="spin-wrap"><div class="spin"></div></div></div>
   </div>
 </div>
@@ -35369,6 +35368,7 @@ async function submitChannelFactory() {
 // ── Позиции каналов в поиске ────────────────────────────
 async function openChannelRanks() {
   push('s-chranks');
+  loadChannelRanks();
   document.getElementById('crErr').textContent='';
   document.getElementById('crKeyword').value='';
   // Пока идёт запрос, в выпадашке висели каналы с ПРОШЛОГО открытия экрана —
@@ -35381,49 +35381,48 @@ async function openChannelRanks() {
     const list = Array.isArray(r) ? r : (r.channels || []);
     const sel = document.getElementById('crChannel');
     sel.innerHTML = list.length
-      ? list.map(c=>`<option value="${c.channel_id||c.id}">${esc(c.title||('@'+(c.username||''))||c.channel_id)}</option>`).join('')
+      ? list.map(c=>`<option value="${esc(catalogResourceId(c,'channel'))}">${esc(c.title||('@'+(c.username||''))||c.channel_id)}</option>`).join('')
       : '<option value="">Нет каналов — создайте в Фабрике</option>';
   } catch(_) {
     document.getElementById('crChannel').innerHTML='<option value="">Ошибка загрузки каналов</option>';
   }
-  loadChannelRanks();
 }
-async function loadChannelRanks() {
-  txt('crList','<div class="spin-wrap"><div class="spin"></div></div>');
+
+let crSeq=0, crTimer;
+function filterChannelRanks() {
+  ++crSeq;
+  clearTimeout(crTimer);
+  txt('crPage',''); txt('crList','');
+  crTimer=setTimeout(()=>loadChannelRanks(),250);
+}
+async function loadChannelRanks(offset=0,focus=false) {
+  clearTimeout(crTimer);
+  const seq=++crSeq,q=document.getElementById('crQuery').value.trim();
+  const current=()=>seq===crSeq && document.getElementById('s-chranks').classList.contains('show');
+  txt('crPage','Загрузка…'); txt('crList','');
   try {
-    const r = await api('/api/miniapp/channel_rankings');
-    const kws = (r && r.keywords) || [];
-    if (!kws.length) { txt('crList', empty('📈','Пока нет ключей','Создайте ресурсы в SEO-режиме или добавьте ключ вручную')); return; }
-    txt('crList', kws.map(k=>{
-      // В поиске Telegram видны только верхние позиции (топ-10). Всё за топ-10 —
-      // фактически вне выдачи: показываем как «вне топ-10», без цифры #30.
-      const inTop = (k.position!=null && k.position<=10);
-      let posLabel, posColor;
-      if (k.position==null) { posLabel='—'; posColor='var(--hint)'; }
-      else if (inTop) { posLabel='#'+k.position; posColor = (k.position<=3?'var(--green)':'var(--accent)'); }
-      else { posLabel='вне топ-10'; posColor='var(--hint)'; }
-      let trend = '';
-      // Тренд показываем только пока мы в топ-10 (движение по видимым местам).
-      if (inTop && k.prev_position!=null && k.prev_position<=10) {
-        if (k.position < k.prev_position) trend = ' <span style="color:var(--green)">▲</span>';
-        else if (k.position > k.prev_position) trend = ' <span style="color:var(--red)">▼</span>';
-        else trend = ' <span style="color:var(--hint)">=</span>';
-      } else if (inTop && (k.prev_position==null || k.prev_position>10)) {
-        trend = ' <span style="color:var(--green)">▲</span>';   // вошли в топ-10
-      }
-      return `<div class="row">
-        <div class="row-body">
-          <div class="row-name">${esc(k.title||'—')}</div>
-          <div class="row-val">🔎 ${esc(k.keyword)}</div>
-          <div class="row-val" style="color:var(--hint)">${k.checked_at?('замер: '+ago(k.checked_at)):'ещё не замеряли'}</div>
-        </div>
-        <div style="display:flex;align-items:center;gap:10px">
-          <div style="font-size:15px;font-weight:700;color:${posColor};white-space:nowrap">${posLabel}${trend}</div>
-          <div class="back" style="width:32px;height:32px;font-size:16px" onclick="removeChannelKeyword(${k.id}, this)" role="button" tabindex="0" aria-label="Удалить">🗑</div>
-        </div>
-      </div>`;
-    }).join(''));
-  } catch(e) { txt('crList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('loadChannelRanks')})); }
+    const d=await api('/api/miniapp/channel_rankings?'+new URLSearchParams({q,offset,limit:60}));
+    if(!current()) return;
+    const rows=d.keywords,p=d.page;
+    if(offset && !rows.length) return loadChannelRanks();
+    txt('crList',rows.map(k=>channelRankRow(k)).join('') || '<p>Нет совпадений</p>');
+    const btn=(label,n)=>`<button class="btn btn-s" onclick="loadChannelRanks(${n},true)">${label}</button>`;
+    txt('crPage',rows.length ? `${offset+1}–${offset+rows.length} из ${p.total}`
+      +(offset?btn('Назад',offset-60):'')+(p.has_more?btn('Дальше',offset+rows.length):''):'');
+    if(focus) document.getElementById('crPage').focus();
+  } catch(e) {
+    if(!current()) return;
+    txt('crPage',''); txt('crList',errHtml(errRu(e),retryCall('loadChannelRanks',offset)));
+  }
+}
+function channelRankRow(k) {
+  const found=k.observation==='position_recorded';
+  const status=found?'#'+Number(k.position):k.checked_at?'Позиция не записана':'Нет замера';
+  const move=found && k.prev_position ? k.prev_position-k.position : 0;
+  return `<div class="row"><div class="row-body">
+    <div class="row-name">${esc(k.title)}</div><div class="row-val">${esc(k.keyword)}</div>
+    <p>${status}${move>0?' ▲':move<0?' ▼':''}${k.checked_at?' · '+new Date(k.checked_at).toLocaleString('ru-RU'):''}</p></div>
+    <button class="btn btn-s" onclick="removeChannelKeyword(${Number(k.id)},this)" aria-label="Удалить ключ">✕</button></div>`;
 }
 async function addChannelKeyword() {
   const errEl = document.getElementById('crErr'); errEl.textContent='';
@@ -35432,7 +35431,7 @@ async function addChannelKeyword() {
   if (!channel_id) { errEl.textContent='Выберите канал'; return; }
   if (!keyword) { errEl.textContent='Введите ключевое слово'; return; }
   try {
-    await api('/api/miniapp/channel_rankings/add', {method:'POST', body:JSON.stringify({channel_id:+channel_id, keyword})});
+    await api('/api/miniapp/channel_rankings/add', {method:'POST', body:JSON.stringify({channel_id, keyword})});
     document.getElementById('crKeyword').value='';
     toast('✅ Ключ добавлен');
     loadChannelRanks();

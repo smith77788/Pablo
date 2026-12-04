@@ -59,6 +59,7 @@ async def run(dsn, baseline):
                    (3,-1000000000003,1,NOW()+interval '1 day'),
                    (4,-1000000000010,1,NOW()),
                    (4,-1000000000004,0,NOW());
+            UPDATE managed_channels SET title='Z demo %_ tail',username='exact_demo' WHERE owner_id=38 AND channel_id=-1000000000720;
             ANALYZE;
         """)
         pool = TestPool(db)
@@ -98,6 +99,12 @@ async def run(dsn, baseline):
                 assert not merged[0]["checked_at"]
                 assert merged[2]["position"] == 3 and merged[2]["prev_position"] == 5
                 assert merged[2]["checked_at"] == merged[2]["previous_checked_at"]
+                for q in ("%25_", "%40Exact_demo", "TAIL"):
+                    _, filtered, _ = await get(query="?limit=60&q="+q)
+                    assert [r["id"] for r in filtered["keywords"]] == [720]
+                    assert filtered["page"]["total"]==1 and not filtered["page"]["has_more"]
+                _, private, _ = await get(39, "?q=TAIL")
+                assert private["page"]["total"]==0
                 _, past, _ = await get(query="?offset=750")
                 assert not past["keywords"] and past["page"]["total"] == 720 and not past["page"]["has_more"]
             pool.fail = True

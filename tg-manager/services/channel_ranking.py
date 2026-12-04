@@ -109,7 +109,7 @@ async def record(pool, keyword_id: int, channel_id: int, position) -> None:
         log.debug("channel_ranking.record failed", exc_info=True)
 
 
-async def list_positions(pool, owner_id: int, limit: int = 500, offset: int = 0) -> tuple[list[dict], int]:
+async def list_positions(pool, owner_id: int, limit: int = 500, offset: int = 0, query: str = "") -> tuple[list[dict], int]:
     """Read the currently owned inventory and its last two observations atomically."""
     rows = await pool.fetch(
         """
@@ -119,6 +119,9 @@ async def list_positions(pool, owner_id: int, limit: int = 500, offset: int = 0)
             FROM channel_tracked_keywords k
             JOIN managed_channels mc ON mc.owner_id=k.owner_id AND mc.channel_id=k.channel_id
             WHERE k.owner_id=$1 AND k.is_active
+              AND ($4='' OR strpos(lower(k.keyword), lower($4))>0
+                   OR strpos(lower(COALESCE(mc.title,'')), lower($4))>0
+                   OR strpos(lower(COALESCE(mc.username,'')), lower(ltrim($4,'@')))>0 AND ltrim($4,'@')<>'')
         ), page AS (
             SELECT * FROM owned ORDER BY title, keyword, id LIMIT $2 OFFSET $3
         ), ranked AS (
@@ -142,7 +145,7 @@ async def list_positions(pool, owner_id: int, limit: int = 500, offset: int = 0)
         SELECT t.total, ranked.*
         FROM (SELECT COUNT(*) AS total FROM owned) t LEFT JOIN ranked ON true
         ORDER BY title, keyword, id
-        """, owner_id, limit, offset,
+        """, owner_id, limit, offset, query,
     )
     out = []
     for row in rows:

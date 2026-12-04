@@ -426,3 +426,27 @@ Copy the script to the parent checkout with `MS_BASELINE=1` for the comparison.
   from a fleet exception to its exact card; for search visibility, audit
   freshness/coverage of existing trusted measurements of owned resources,
   not ordering manipulation or automated search traffic.
+
+### Channel positions: searchable observed evidence (2026-12-04)
+
+- Saved channel/chat observations now page in the Mini App, with a range and
+  exact matching total at the top. A server-side literal lookup covers channel
+  title, username, and keyword (including % and _ as literal input).
+- With 720 synthetic tracked keywords, 500 → 720 reachable, 500 → 60
+  rows rendered per page. The last key is also reachable with one search.
+  No measurement, saved measurement without position, and recorded position
+  are separate; when present, the actual timestamp is shown. A saved blank
+  cannot distinguish a transport error from absence in Telegram search.
+- Browser regression on 320 dark, 390 light, 1280 dark (production lazy):
+  reached page 12, an old response did not overwrite a new search, and a
+  failed lookup could be retried without losing the search. Settings collapse
+  behind a disclosure. No live Telegram calls or change to the collector.
+- Reproduce with `node deploy/scripts/check_channel_rank_dom.mjs`; use
+  `CR_BASELINE=1` on the parent with that script. Disposable PG:
+  `PYTHONPATH=. python deploy/scripts/check_channel_rank_evidence.py --pg-bin <pg-bin>`
+  covers literal filtering, exact totals and tenant isolation. Gzip:
+  total 919,536 (<919,552), first-open 187,199 (<187,392).
+- [Search Console](https://support.google.com/webmasters/answer/17010961)
+  is a reference for coherent search-evidence reporting, not a Telegram
+  benchmark. Next compare operator time to find a specific keyword and
+  misclassification rate under identical stored data.
