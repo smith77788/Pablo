@@ -759,43 +759,66 @@ _EDGE_ACTION = {
 
 
 def plan_deployment(nodes: list[dict], edges: list[dict]) -> dict:
-    """Из топологии связки — упорядоченный план развёртывания (чистая функция).
-
-    nodes: [{id, type, label, object_id}] — object_id задан → объект уже
-    существует (создавать не нужно). edges: [{from_id, to_id, type, from_label,
-    to_label}]. Сначала шаги создания недостающих узлов (через фабрики), затем
-    шаги связывания. Возвращает {steps[], create, wire, factories{}, ready}.
-    """
-    by_id = {n.get("id"): n for n in (nodes or [])}
+    """Separate worker-supported steps, local-only links and launch blockers."""
+    by_id = {n["id"]: n for n in nodes}
     steps: list[dict] = []
+    blockers: list[dict] = []
     factories: dict[str, int] = {}
-    create = 0
-    for n in nodes or []:
+    blocked_ids = set()
+    ntypes = {n["id"]: (n.get("type") or "").lower() for n in nodes}
+    for n in nodes:
         if n.get("object_id"):
-            continue  # уже существует
-        meta = _NODE_FACTORY.get((n.get("type") or "").lower())
+            continue
+        node_id, kind = n["id"], ntypes[n["id"]]
+        meta = _NODE_FACTORY.get(kind)
         label = n.get("label") or (meta["label"] if meta else "узел")
-        if meta:
-            factories[meta["factory"]] = factories.get(meta["factory"], 0) + 1
-        steps.append({"kind": "create", "node_id": n.get("id"),
-                      "factory": meta["factory"] if meta else None,
-                      "text": f"Создать {label}" + (f" (фабрика: {meta['label']})" if meta else "")})
-        create += 1
-    wire = 0
-    for e in edges or []:
-        src = by_id.get(e.get("from_id"), {})
-        dst = by_id.get(e.get("to_id"), {})
-        src_l = e.get("from_label") or src.get("label") or "#"
-        dst_l = e.get("to_label") or dst.get("label") or "#"
-        tmpl = _EDGE_ACTION.get((e.get("type") or "").lower(), "Связать {src} ↔ {dst}")
-        steps.append({"kind": "wire", "edge_type": e.get("type"),
-                      "text": tmpl.format(src=src_l, dst=dst_l)})
-        wire += 1
-    # Готовность: есть ли что разворачивать и все ли рёбра ссылаются на реальные узлы.
-    dangling = any(e.get("from_id") not in by_id or e.get("to_id") not in by_id
-                   for e in (edges or []))
-    return {"steps": steps, "create": create, "wire": wire,
-            "factories": factories, "ready": bool(steps) and not dangling}
+        if kind == "bot":
+            text = f"{label}: привяжите существующего бота. Развёртывание сетки само ботов не создаёт."
+        elif not meta:
+            text = f"{label}: для этого типа нет шага создания. Привяжите свой ресурс."
+        else:
+            factory = meta["factory"]
+            factories[factory] = factories.get(factory, 0) + 1
+            steps.append({"kind": "create", "node_id": node_id, "factory": factory,
+                          "text": f"Создать {label} (фабрика: {meta['label']})"})
+            continue
+        blocked_ids.add(node_id)
+        blockers.append({"code": "missing_bot_binding" if kind == "bot" else "unsupported_node",
+                         "node_id": node_id, "text": text})
+    create = len(steps)
+    local_links = 0
+    channels = {"channel", "group", "chat"}
+    discussions = channels - {"channel"}
+    for e in edges:
+        source, target = e.get("from_id"), e.get("to_id")
+        action = (e.get("type") or "").lower()
+        src = e.get("from_label") or by_id.get(source, {}).get("label") or "#"
+        dst = e.get("to_label") or by_id.get(target, {}).get("label") or "#"
+        st, dt = ntypes.get(source), ntypes.get(target)
+        issue = None
+        if st is None or dt is None or source == target:
+            issue = "Проверьте конечные узлы связи"
+        elif action in ("ownership", "partnership"):
+            local_links += 1
+            continue
+        elif source in blocked_ids or target in blocked_ids:
+            issue = "Сначала привяжите недостающие ресурсы"
+        elif action == "admin" and not (st in ("bot", "account") and dt in channels):
+            issue = "Для связи администратора нужны бот или аккаунт и канал или чат"
+        elif action in ("attach", "link") and not (
+            (st == "channel" and dt in discussions) or (dt == "channel" and st in discussions)
+        ):
+            issue = "Обсуждение связывает канал и группу"
+        elif action == "crosspost" and not (st in channels and dt in channels):
+            issue = "Кросспостинг требует каналы или чаты"
+        elif action not in _EDGE_ACTION:
+            issue = "У связи нет поддерживаемого действия"
+        if issue:
+            blockers.append({"code": "blocked_edge", "text": f"{src} → {dst}: {issue}."})
+            continue
+        steps.append({"kind": "wire", "edge_type": action, "text": _EDGE_ACTION[action].format(src=src, dst=dst)})
+    return {"steps": steps, "create": create, "wire": len(steps)-create, "factories": factories,
+            "blockers": blockers, "local_links": local_links, "ready": bool(steps) and not blockers}
 
 
 async def get_graph_data(pool: asyncpg.Pool, owner_id: int) -> dict:

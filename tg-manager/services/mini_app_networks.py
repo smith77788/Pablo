@@ -581,6 +581,8 @@ def setup_routes(app: web.Application, pool) -> None:
         edges = [{"from_id": e["source_node_id"], "to_id": e["target_node_id"],
                   "type": e["edge_type"]} for e in detail["edges"]]
         plan = nb.plan_deployment(nodes, edges)
+        if not preview and not plan["ready"]:
+            return _err("Сетка не готова: откройте предпросмотр и проверьте отмеченные узлы и связи", 400)
         pilot = nb.project_pilot_enabled(uid)
         params = {"instance_id": nid}
         if pilot:
@@ -628,8 +630,6 @@ def setup_routes(app: web.Application, pool) -> None:
                 body = None
             if isinstance(body, dict) and ("approval" in body or "account_id" in body):
                 return _err("Доступ к пилоту отозван", 403)
-        if not plan["ready"]:
-            return _err("Проверьте узлы и связи проекта перед развёртыванием", 400)
         try:
             op_id = await operation_bus.submit(
                 pool, uid, "deploy_network", params,

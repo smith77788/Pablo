@@ -19300,7 +19300,11 @@ async def _exec_deploy_network(
         for e in edges:
             etype = (e.get("edge_type") or "").lower()
             if await _is_cancelled(pool, op_id):
-                break
+                await _mark_progress(pool, op_id, _done_n)
+                return {"status": "cancelled", "created": created, "wired": wired,
+                        "summary": f"Отменено. Создано {created}, связано {wired}."}
+            if etype in ("ownership", "partnership"):
+                continue  # local metadata, not a Telegram deployment step
             await _mark_progress(pool, op_id, _done_n)
             _done_n += 1
             s_id, t_id = e.get("source_node_id"), e.get("target_node_id")

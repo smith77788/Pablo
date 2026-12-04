@@ -39585,13 +39585,18 @@ async function showNetDeployPlan(accountId) {
     const p = await api('/api/miniapp/networks/' + projectId + '/deploy_plan' + query);
     if (projectId !== _currentNetId || revision !== netDeployRequest) return;
     netDeployPreview = {projectId, plan: p};
-    const steps = p.steps||[];
-    if (!steps.length) { txt('netDeployPlan', empty('🔗','Нечего разворачивать','Добавьте узлы и рёбра в связку')); return; }
+    const steps = p.steps||[], blocked = p.blockers||[];
+    if (!steps.length && !blocked.length && !p.local_links) { txt('netDeployPlan', empty('🔗','Нечего разворачивать','Добавьте узлы и рёбра в связку')); return; }
     const facts = Object.entries(p.factories||{}).map(([f,n])=>`${n}× ${f}`).join(', ');
     let h = `<div class="row" style="background:var(--bg2);border-radius:10px;margin:6px 0">
       <div class="row-ico">${p.ready?'✅':'⚠️'}</div>
       <div class="row-body"><div class="row-name">Создать: ${p.create}, связать: ${p.wire}</div>
-      <div class="row-val">${facts?('фабрики: '+esc(facts)):'все объекты уже существуют'}</div></div></div>`;
+      <div class="row-val">${facts?esc(facts):''}</div></div></div>`;
+    if (blocked.length) {
+      h += `<details open><summary class="sec">Что мешает запуску · ${blocked.length}</summary><ul style="padding:0 30px;overflow-wrap:anywhere">`
+        + blocked.map(b=>`<li>${esc(b.text)}</li>`).join('') + '</ul></details>';
+    }
+    if (p.local_links) h += `<div class="field-note">Связей только в схеме: ${p.local_links}. В Telegram они ничего не меняют.</div>`;
     h += steps.map((s,i)=>`<div class="row"><div class="row-ico" style="background:${s.kind==='create'?'var(--bg-purple-16)':'var(--bg-blue-16)'}">${i+1}</div>
       <div class="row-body"><div class="row-name" style="font-size:13px;white-space:normal">${esc(s.text)}</div></div></div>`).join('');
     if (p.executor) h += `<div class="hint">Исполнитель: ${esc(p.executor.label)} · #${p.executor.id}</div>`;
@@ -39600,7 +39605,7 @@ async function showNetDeployPlan(accountId) {
     }
     if (p.ready && (!p.requires_account || p.approval)) {
       h += `<button class="btn btn-p" style="width:100%;margin-top:8px" onclick="deployNet()">🚀 Развернуть связку</button>`;
-      h += `<div class="hint" style="font-size:11px;color:var(--hint);padding:6px 2px">Создаст недостающие каналы/группы и назначит admin-связи под защитой темпа. Боты — вручную через @BotFather.</div>`;
+      h += `<div class="hint" style="font-size:11px;color:var(--hint);padding:6px 2px">Постановка в очередь не означает, что Telegram создал ресурс.</div>`;
     }
     h += `<button class="btn btn-s" style="width:100%;margin-top:6px" onclick="folderFromNet()">📁 Собрать общую папку из каналов связки</button>`;
     txt('netDeployPlan', h);
@@ -39632,7 +39637,7 @@ async function deployNet() {
   const {projectId, plan} = preview;
   netDeploySubmitting = true;
   try {
-    const executor = plan.executor ? '\nИсполнитель: ' + plan.executor.label + ' · #' + plan.executor.id : '';
+    const executor = plan.executor ? '\nИсполнитель: ' + plan.executor.label + ' · #' + plan.executor.id : '\nИсполнителя выберет очередь из вашего парка.';
     const message = 'Развернуть проект #' + projectId + '?\nСоздать: ' + plan.create + ', связать: ' + plan.wire + executor;
     if (!await askConfirm(message) || preview !== netDeployPreview || projectId !== _currentNetId) return;
     const body = plan.requires_account ? {account_id: plan.executor.id, approval: plan.approval} : {};
