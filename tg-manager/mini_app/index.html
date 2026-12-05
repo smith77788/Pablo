@@ -29059,46 +29059,35 @@ async function submitGhostCreate() {
 }
 
 // ── Bot Webhook ─────────────────────────────────────────
-let WEBHOOK_BOT_ID = null;
-// Имя бота в заголовке: после удаления вебхука экран перерисовывался вызовом
-// openBotWebhook(botId,'') и заголовок становился «🔗 Вебхук · » — бот, у
-// которого только что сбросили очередь, терял имя ровно в тот момент, когда
-// важно видеть, у какого именно.
-let WEBHOOK_BOT_NAME = '';
+let botDeliveryView, botDeliveryRetry = '';
 async function openBotWebhook(botId, botName) {
-  WEBHOOK_BOT_ID = botId;
-  if (botName) WEBHOOK_BOT_NAME = botName;
-  txt('webhook-title','🔗 Вебхук · '+(WEBHOOK_BOT_NAME||''));
+  if (!/^[1-9]\d*$/.test(String(botId)) || !Number.isSafeInteger(Number(botId))) return;
+  const view = botDeliveryView = {token:TK};
+  const name = botName || 'Бот #' + botId;
+  const shortName = name.length > 44 ? name.slice(0, 42) + '…' : name;
+  const current = () => view === botDeliveryView && view.token === TK && STACK.at(-1) === 's-webhook';
+  const title = document.getElementById('webhook-title');
+  title.textContent = 'Вебхук · ' + name;
+  title.style.overflowWrap = 'anywhere';
+  const root = document.getElementById('webhookBody');
   push('s-webhook');
-  txt('webhookBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  root.textContent = 'Подготавливаем диагностику…';
+  const path = '/api/miniapp/bot/' + botId + '/webhook';
   try {
-    const d = await api(`/api/miniapp/bot/${botId}/webhook`);
-    const urlSet = d.url && d.url.length > 0;
-    txt('webhookBody',`
-      <div class="sec">Статус</div>
-      <div class="lst">
-        <div class="row"${urlSet?` onclick="copyToClipboard('${escJs(d.url)}','\ud83d\udd17 Адрес вебхука скопирован')" role="button" tabindex="0" style="cursor:pointer"`:''}><div class="row-body"><div class="row-name">URL вебхука${urlSet?' <span style="color:var(--hint);font-weight:400;font-size:11px">— нажмите, чтобы скопировать</span>':''}</div></div><div class="row-right" style="color:var(--hint);font-size:12px;max-width:60%;text-align:right;word-break:break-all">${urlSet?esc(d.url):'не установлен'}</div></div>
-        <div class="row"><div class="row-body"><div class="row-name">Ожидающих обновлений</div></div><div class="row-right" style="color:${d.pending_update_count>0?'var(--orange)':'var(--green)'}">${d.pending_update_count||0}</div></div>
-        ${d.last_error_message?`<div class="row"><div class="row-body"><div class="row-name">Последняя ошибка</div><div class="row-val" style="color:var(--red)">${esc(d.last_error_message)}</div></div></div>`:''}
-        ${d.max_connections?`<div class="row"><div class="row-body"><div class="row-name">Макс. соединений</div></div><div class="row-right">${d.max_connections}</div></div>`:''}
-      </div>
-      <div class="sec" style="margin-top:8px">Информация</div>
-      <div class="lst">
-        <div class="row"><div class="row-body"><div class="row-name">Разрешённые обновления</div><div class="row-val">${(d.allowed_updates||[]).join(', ')||'все'}</div></div></div>
-      </div>
-      ${urlSet?`<div style="padding:12px 0"><button class="btn btn-d" onclick="deleteWebhook(${botId})" style="width:100%">🗑 Удалить вебхук (сбросить очередь)</button></div>`:'<div style="padding:12px 0;color:var(--hint);font-size:13px;text-align:center">Вебхук не установлен. Бот использует polling.</div>'}
-    `);
-  } catch(e) {
-    txt('webhookBody', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('openBotWebhook', botId, botName)}));
+    const {mountBotDelivery} = await import('/miniapp/bot_delivery.js' + botDeliveryRetry);
+    if (!current()) return;
+    await mountBotDelivery(root, {
+      current,
+      read: () => api(path),
+      copy: address => copyToClipboard(address, 'Адрес скопирован'),
+      confirm: () => askConfirm('Отключить вебхук у «' + shortName + '» (#' + botId + ')? Приёмник перестанет получать обновления этим способом. Эта команда не удаляет очередь.'),
+      disconnect: () => api(path,{method:'DELETE'}),
+    });
+  } catch (_) {
+    if (!current()) return;
+    botDeliveryRetry = '?retry=' + Date.now();
+    txt('webhookBody', errHtml('Не удалось открыть диагностику', retryCall('openBotWebhook',botId,name)));
   }
-}
-async function deleteWebhook(botId) {
-  if (!await askConfirm('Удалить вебхук? Очередь обновлений будет сброшена.')) return;
-  try {
-    await api(`/api/miniapp/bot/${botId}/webhook`,{method:'DELETE'});
-    toast('🗑 Вебхук удалён');
-    openBotWebhook(botId,'');
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
 // ── Полный разбор объекта ───────────────────────────────
