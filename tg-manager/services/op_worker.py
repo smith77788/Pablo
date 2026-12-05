@@ -68,7 +68,7 @@ async def _safe_execute(pool: asyncpg.Pool, query: str, *args, log_ctx: str = ""
         return "ERROR"
 
 
-async def _mark_progress(pool: asyncpg.Pool, op_id: int, done: int) -> None:
+async def _mark_progress(pool: asyncpg.Pool, op_id: int, done: int, project_claim=None) -> None:
     """Отметить в операции, сколько единиц работы уже пройдено.
 
     Полоса прогресса в мини-аппе и в панели операций рисуется ровно по
@@ -78,6 +78,14 @@ async def _mark_progress(pool: asyncpg.Pool, op_id: int, done: int) -> None:
     Счётчик двигаем на единицу ПОЗАДИ факта (перед началом очередной единицы
     отмечаем предыдущие) — так полоса никогда не обгоняет реальность.
     """
+    if project_claim is not None:
+        await _safe_execute(
+            pool,
+            "UPDATE operation_queue SET done_items=$1 WHERE id=$2 AND owner_id=$3 "
+            "AND claimed_by=$4 AND started_at=$5 AND op_type='deploy_network' AND status='running'",
+            max(0, int(done)), op_id, *project_claim, log_ctx=f"[project_progress op={op_id}]",
+        )
+        return
     await _safe_execute(
         pool, "UPDATE operation_queue SET done_items=$1 WHERE id=$2",
         max(0, int(done)), op_id, log_ctx=f"[progress op={op_id}]",
@@ -1804,7 +1812,7 @@ async def _announce_op_outcome(
 
 async def _finish_cancelled_op(
     pool: "asyncpg.Pool", op_id: int, owner_id: int, op_type: str,
-    params: dict, result: dict, duration_s: float,
+    params: dict, result: dict, duration_s: float, *, project_claimed_at=None,
 ) -> None:
     """Закрыть отменённую операцию так же полно, как завершённую.
 
@@ -1834,13 +1842,17 @@ async def _finish_cancelled_op(
     result["status"] = op_status.CANCELLED
     # Результат записи раньше не смотрели вовсе: и «строку закрыл кто-то
     # другой», и «запись не прошла» уходили владельцу как состоявшаяся отмена.
+    project_fence = (" AND owner_id=$3 AND claimed_by=$4 AND started_at=$5 AND status='cancelled'"
+                     if project_claimed_at is not None else "")
+    project_args = ((owner_id, _WORKER_ID, project_claimed_at)
+                    if project_claimed_at is not None else ())
     if not await _op_closed_by_us(
         pool, op_id,
         "UPDATE operation_queue SET status='cancelled', "
         "finished_at=COALESCE(finished_at, now()), result=$1::jsonb, "
         "acct_wait_since=NULL WHERE id=$2 AND (status='cancelled' OR status NOT IN "
-        f"{op_status.sql_terminal_list()})",
-        json.dumps(result, ensure_ascii=False), op_id,
+        f"{op_status.sql_terminal_list()})" + project_fence,
+        json.dumps(result, ensure_ascii=False), op_id, *project_args,
         log_ctx=f"[run_op_cancelled op={op_id}]",
         final_status=op_status.CANCELLED,
     ):
@@ -7150,6 +7162,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
 
             # Диспетчеризация по таблице (см. _build_dispatch выше): раньше здесь
             # стояла цепочка из ~70 `elif op_type == ...`.
+            project_claimed_at = row.get("dispatch_claimed_at") if op_type == "deploy_network" else None
             _handler = handler_for(op_type)
             if _handler is None:
                 log.warning(
@@ -7170,8 +7183,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 from services import operation_bus as _obus_t
 
                 _timeout_s = _obus_t.timeout_for(op_type, _OP_TIMEOUT_DEFAULT_S)
-                execution = ({"claimed_at": row["dispatch_claimed_at"]}
-                             if op_type == "deploy_network" and "dispatch_claimed_at" in row else {})
+                execution = {"claimed_at": project_claimed_at} if project_claimed_at is not None else {}
                 try:
                     result = await _run_with_stall_guard(
                         pool,
@@ -7264,9 +7276,24 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                         "того же места."
                     )
 
+            project_state = None
+            if project_claimed_at is not None:
+                # A late Telegram reply can still prove a resource exists,
+                # but it cannot finish, retry or announce a successor's job.
+                current_attempt = await _retrying_fetchrow(
+                    pool,
+                    "SELECT status FROM operation_queue WHERE id=$1 AND owner_id=$2 "
+                    "AND claimed_by=$3 AND started_at=$4 AND status IN ('running','cancelled')",
+                    op_id,owner_id,_WORKER_ID,project_claimed_at,
+                    log_ctx=f"[project_outcome_attempt op={op_id}]",
+                )
+                if not current_attempt:
+                    return
+                project_state = current_attempt["status"]
+
             # Флот временно занят другими операциями — не проваливаем, а мягко
             # возвращаем в очередь (запустится, когда освободятся аккаунты).
-            if result.get("status") == "requeue":
+            if result.get("status") == "requeue" and project_state != "cancelled":
                 # defer_s задаётся, когда задержку назначил не дефицит флота, а
                 # внешнее ограничение (флуд-пауза Telegram). У таких возвратов
                 # свой путь: _requeue_op_no_accounts проваливает операцию, если
@@ -7291,8 +7318,9 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # закрывается так же полно: см. _finish_cancelled_op. Статус мог
             # поставить и сам исполнитель (вернул 'cancelled'), и владелец
             # кнопкой (в очереди уже 'cancelled') — оба случая один путь.
-            _said_cancelled = result.get("status") == "cancelled"
-            if not _said_cancelled:
+            _said_cancelled = (project_state == "cancelled" if project_state is not None
+                              else result.get("status") == "cancelled")
+            if not _said_cancelled and project_state is None:
                 current = await _retrying_fetchrow(
                     pool,
                     "SELECT status FROM operation_queue WHERE id=$1",
@@ -7303,7 +7331,8 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             if _said_cancelled:
                 await _finish_cancelled_op(
                     pool, op_id, owner_id, op_type, params, result,
-                    round(time.monotonic() - _t_start, 1))
+                    round(time.monotonic() - _t_start, 1),
+                    **({"project_claimed_at": project_claimed_at} if project_claimed_at is not None else {}))
                 return
 
             # Исполнитель уже вышел сам; ждать текущую task здесь нельзя.
@@ -7443,6 +7472,10 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # строка оставалась 'running', а код ниже рапортовал владельцу
             # «выполнена» — и через сторож зависших та же операция поднималась
             # заново, давая второй отчёт о той же работе.
+            project_fence = (" AND owner_id=$6 AND claimed_by=$7 AND started_at=$8 AND status='running'"
+                             if project_claimed_at is not None else "")
+            project_args = ((owner_id, _WORKER_ID, project_claimed_at)
+                            if project_claimed_at is not None else ())
             _closed = await _op_closed_by_us(
                 pool, op_id,
                 "UPDATE operation_queue SET status=$3, finished_at=now(), result=$1::jsonb, "
@@ -7457,12 +7490,13 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 # чтобы не отнять уже показанное.
                 "done_items=GREATEST(COALESCE(done_items, 0), $5::int), "
                 "error_msg=COALESCE($4, error_msg) "
-                f"WHERE id=$2 AND status NOT IN {op_status.sql_terminal_list()}",
+                f"WHERE id=$2 AND status NOT IN {op_status.sql_terminal_list()}" + project_fence,
                 json.dumps(result, ensure_ascii=False),
                 op_id,
                 _final_status,
                 _err_text,
                 _done_n,
+                *project_args,
                 log_ctx=f"[run_op_done op={op_id}]",
                 final_status=_final_status,
             )
@@ -19647,6 +19681,7 @@ async def _exec_deploy_network(
         return {"status": "requeue",
                 "summary": "⏳ Аккаунт занят другой операцией — попробуйте позже"}
     _claimed_acc = int(acc["id"])
+    progress_claim = ((owner_id, _WORKER_ID, claimed_at),) if claimed_at is not None else ()
 
     try:
 
@@ -19681,12 +19716,12 @@ async def _exec_deploy_network(
         _done_n = 0
         for n in nodes:
             if await _is_cancelled(pool, op_id):
-                await _mark_progress(pool, op_id, _done_n)
+                await _mark_progress(pool, op_id, _done_n, *progress_claim)
                 return {"status": "cancelled", "created": created, "wired": wired,
                         "summary": f"Отменено. Создано {created}, связано {wired}."}
             if n.get("ref_id"):
                 continue  # существующий узел шагом плана не был — счётчик не двигаем
-            await _mark_progress(pool, op_id, _done_n)
+            await _mark_progress(pool, op_id, _done_n, *progress_claim)
             _done_n += 1
             ntype = (n.get("node_type") or "").lower()
             label = (n.get("label") or "").strip() or "Объект"
@@ -19772,12 +19807,12 @@ async def _exec_deploy_network(
         for e in edges:
             etype = (e.get("edge_type") or "").lower()
             if await _is_cancelled(pool, op_id):
-                await _mark_progress(pool, op_id, _done_n)
+                await _mark_progress(pool, op_id, _done_n, *progress_claim)
                 return {"status": "cancelled", "created": created, "wired": wired,
                         "summary": f"Отменено. Создано {created}, связано {wired}."}
             if etype in ("ownership", "partnership"):
                 continue  # local metadata, not a Telegram deployment step
-            await _mark_progress(pool, op_id, _done_n)
+            await _mark_progress(pool, op_id, _done_n, *progress_claim)
             _done_n += 1
             s_id, t_id = e.get("source_node_id"), e.get("target_node_id")
             src_ref, dst_ref = node_ref.get(s_id), node_ref.get(t_id)
@@ -19829,7 +19864,7 @@ async def _exec_deploy_network(
                              {"instance_id": instance_id, "created": created, "wired": wired})
         except Exception:
             pass
-        await _mark_progress(pool, op_id, _done_n)
+        await _mark_progress(pool, op_id, _done_n, *progress_claim)
         parts = [f"🔗 Создано {created}, настроено связей {wired}"]
         if unmarked:
             # Работа была, но не доведена: объекты созданы, а план их не знает.
