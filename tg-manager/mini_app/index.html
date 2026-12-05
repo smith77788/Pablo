@@ -24299,21 +24299,26 @@ async function openContactVersions(id) {
 // Вопрос «Откатить к версии 3?» — это подпись не глядя: владелец не знал, что
 // потеряет. Сначала спрашиваем у сервера, ЧТО изменится, и называем поля.
 async function rollbackVersion(id, vnum) {
+  const list=document.getElementById('cdBody'), view=list.firstElementChild;
+  const here=()=>view===list.firstElementChild && STACK.at(-1)==='s-contactdetail';
   let prev;
   try {
     prev = await api('/api/miniapp/uch/contacts/'+id+'/rollback/'+vnum);
   } catch(e) { toast('⚠️ '+errRu(e,'Не удалось посмотреть, что изменится')); return; }
-  const ch = (prev && prev.changes) || [];
+  if (!here()) return;
+  if (!prev.rollback_revision) { toast('Обновите Mini App перед откатом'); return; }
+  const ch = prev.changes || [];
   if (!ch.length) { toast('ℹ️ Версия v'+vnum+' совпадает с текущей карточкой — менять нечего'); return; }
   const lines = ch.map(c => '• ' + c.label + ': ' + verVal(c.from) + ' → ' + verVal(c.to));
   if (!await askConfirm(
       'Откат к версии ' + vnum + ' изменит ' + num(ch.length) + ' '
       + plural(ch.length, 'поле', 'поля', 'полей') + ':\n\n' + lines.join('\n')
       + '\n\nТекущее состояние сохранится отдельной версией, так что откат можно отменить.')) return;
+  if (!here()) return;
   try {
-    await api('/api/miniapp/uch/contacts/'+id+'/rollback/'+vnum, {method:'POST'});
-    toast('✅ Контакт откачен к v'+vnum);
-    openContactDetail(id);
+    await api('/api/miniapp/uch/contacts/'+id+'/rollback/'+vnum, {method:'POST',headers:{'If-Match':prev.rollback_revision}});
+    toast('✅ Контакт восстановлен до v'+vnum);
+    if (here()) openContactDetail(id);
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 

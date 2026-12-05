@@ -28,16 +28,17 @@ from tests.miniapp_routes import registered_routes
 
 
 class _Pool:
-    """Отдаёт версию и текущую карточку, различая их по самому запросу."""
+    """Предпросмотр читает версию и карточку одним соединённым запросом."""
 
     def __init__(self, snapshot, current):
         self._snapshot = snapshot
         self._current = current
 
     async def fetchrow(self, sql, *params):
-        if 'contact_versions' in sql:
-            return {'snapshot': self._snapshot} if self._snapshot is not None else None
-        return self._current
+        assert 'contact_versions' in sql and 'unified_contacts' in sql
+        if self._snapshot is None or self._current is None:
+            return None
+        return {**self._current, 'snapshot': self._snapshot, 'restore_version_id': 3}
 
 
 CURRENT = {
@@ -101,7 +102,8 @@ def test_refusal_and_an_empty_diff_both_stop_the_request():
     assert 'if (!ch.length)' in body, (
         'при совпадении версии с карточкой откат уходит молча')
     i = body.index('if (!ch.length)')
-    j = body.index("{method:'POST'}")
+    j = body.index("method:'POST'")
+    assert "'If-Match':prev.rollback_revision" in body[j:]
     assert i < j and 'return' in body[i:i + 200], (
         "при совпадении версии с карточкой запрос всё равно уходит")
 
@@ -116,7 +118,8 @@ def test_the_preview_and_the_rollback_share_one_path():
 def test_the_preview_compares_with_the_card_not_with_the_previous_version():
     """`get_version_diff` отвечает на другой вопрос и для этого не годится."""
     body = py_function('services/contacts_hub/versioning_engine.py', 'rollback_preview')
-    assert 'unified_contacts' in body, (
-        "предпросмотр смотрит только в историю — он не знает, что в карточке сейчас")
-    assert '_norm(' in body, (
-        "сравнение без приведения: jsonb из базы — строка, и «изменится» будет всё")
+    basis = py_function('services/contacts_hub/versioning_engine.py', '_rollback_basis')
+    delta = py_function('services/contacts_hub/versioning_engine.py', 'changed_against')
+    assert '_rollback_basis' in body and 'unified_contacts' in basis
+    assert 'changed_against' in body and '_norm(' in delta
+    assert _preview(OLD)['rollback_revision'] != _preview(OLD, {**CURRENT, 'notes': 'новое'})['rollback_revision']
