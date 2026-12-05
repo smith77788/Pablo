@@ -36,13 +36,51 @@ asyncio.run(main())
 """
 
 
-@pytest.mark.parametrize("sharded", [False, True], ids=["same-process", "separate-process"])
-def test_private_lease_handoff_avoids_remaining_backoff(monkeypatch, sharded):
+_COLD_WORKER = """
+import asyncio, os, asyncpg
+from unittest.mock import AsyncMock
+from services import op_worker as worker, account_manager, brand_injection
+
+def no_client(*a, **k):
+    raise AssertionError("No live Telegram client")
+
+async def main():
+    async with asyncpg.create_pool(os.environ["INFRAGRAM_TEST_DSN"], min_size=2, max_size=10) as pool:
+        worker._db_pool = pool
+        account_manager._make_client = no_client
+        account_manager.prime_account_transport = AsyncMock()
+        brand_injection.is_user_free_tier = AsyncMock(return_value=False)
+        worker.circuit_breaker_status = AsyncMock(return_value={})
+        worker._infra_mem.is_account_quarantined = AsyncMock(return_value=False)
+        worker.session_simulator.typing_delay = AsyncMock()
+        worker.bounded_flood_sleep = AsyncMock()
+        async def create(session, title, *, about, megagroup, _acc, brand_promo):
+            assert session == "fixture" and not brand_promo
+            seq = await pool.fetchval("INSERT INTO fixture_cold_creates(account_id) VALUES($1) RETURNING id", _acc["id"])
+            return {"channel_id": 8120000 + seq, "title": title, "access_hash": 1}
+        account_manager.create_channel = create
+        scan = worker._process_pending
+        first = True
+        async def announced(*a, **k):
+            nonlocal first
+            await scan(*a, **k)
+            if first:
+                first = False
+                print(worker._WORKER_ID, flush=True)
+        worker._process_pending = announced
+        await worker.run(pool,None)
+asyncio.run(main())
+"""
+
+
+@pytest.mark.parametrize("sharded,restart", [(False,False),(True,False),(True,True)],
+                         ids=["same-process","separate-process","cold-executor"])
+def test_private_lease_handoff_avoids_remaining_backoff(monkeypatch, sharded, restart):
     from services import account_manager, brand_injection, factory_dispatch_hint, mini_app_api
     from services import op_worker as worker, operation_bus
     from services.mini_app_auth import make_token
 
-    owner = 68126003 if sharded else 68126001
+    owner = 68126005 if restart else (68126003 if sharded else 68126001)
     secret = "1:private-factory-handoff-fixture"
     for key in ("BOT_TOKEN", "MANAGER_BOT_TOKEN"):
         monkeypatch.setenv(key, secret)
@@ -84,6 +122,9 @@ def test_private_lease_handoff_avoids_remaining_backoff(monkeypatch, sharded):
         async with asyncpg.create_pool(DSN,min_size=2,max_size=10) as pool:
             monkeypatch.setattr(worker, "_db_pool", pool)
             await pool.execute("DELETE FROM executor_lease")
+            if restart:
+                await pool.execute("CREATE TABLE fixture_cold_creates("
+                                   "id bigserial, account_id bigint, at timestamptz DEFAULT clock_timestamp())")
             await pool.execute("INSERT INTO platform_users(user_id) VALUES($1)",owner)
             roster = []
             for _ in range(3):
@@ -95,7 +136,7 @@ def test_private_lease_handoff_avoids_remaining_backoff(monkeypatch, sharded):
             mini_app_api.setup_routes(app,pool)
             async with TestClient(TestServer(app)) as client:
                 loop_task = asyncio.create_task(worker.run(pool,None))
-                holder = None
+                holder = cold = None
                 try:
                     await asyncio.wait_for(first_scan.wait(),4)
                     if sharded:
@@ -133,6 +174,28 @@ def test_private_lease_handoff_avoids_remaining_backoff(monkeypatch, sharded):
                         raise AssertionError("Private batch did not persist its wait")
                     deadline=await read_wait()
                     assert not calls
+                    if restart:
+                        for _ in range(100):
+                            stored = await pool.fetchval(
+                                "SELECT wake_deadline FROM private_factory_lease_wait WHERE op_id=$1", op)
+                            if stored == deadline:
+                                break
+                            await asyncio.sleep(.025)
+                        else:
+                            raise AssertionError("Missing durable lease-wait checkpoint")
+                        loop_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await loop_task
+                        # Simulate expiry of the retired test worker's leadership;
+                        # the original task deadline and account leases stay intact.
+                        await pool.execute("DELETE FROM executor_lease")
+                        cold = await asyncio.create_subprocess_exec(
+                            sys.executable, "-c", _COLD_WORKER,
+                            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.DEVNULL,
+                        )
+                        ready = (await asyncio.wait_for(cold.stdout.readline(), 12)).decode().strip()
+                        assert ready and ready != worker._WORKER_ID and cold.pid != os.getpid()
                     await release(roster[1])
                     assert await pool.fetchval("SELECT scheduled_for FROM operation_queue WHERE id=$1",op)==deadline
                     await asyncio.sleep(.4)
@@ -140,24 +203,45 @@ def test_private_lease_handoff_avoids_remaining_backoff(monkeypatch, sharded):
                     started=perf_counter()
                     old_remaining=await pool.fetchval(
                         "SELECT EXTRACT(EPOCH FROM (scheduled_for-now())) FROM operation_queue WHERE id=$1",op)
-                    assert old_remaining > 80
+                    assert old_remaining > (60 if restart else 80)
+                    if restart:
+                        assert await pool.fetchval("SELECT count(*) FROM fixture_cold_creates") == 0
                     await release(roster[2])
-                    try:
-                        await asyncio.wait_for(boundary.wait(), worker._POLL_INTERVAL+4)
-                    except TimeoutError:
-                        print(f"baseline: no transport, prior backoff still had {old_remaining:.2f} s left")
-                        raise
-                    gap=perf_counter()-started
-                    print(f"lease handoff sharded={sharded}: original remaining {old_remaining:.2f}s, first transport {gap:.3f}s")
-                    for _ in range(100):
-                        if await pool.fetchval("SELECT status FROM operation_queue WHERE id=$1",op)=="done":
-                            break
-                        await asyncio.sleep(.025)
+                    if restart:
+                        for _ in range((worker._POLL_INTERVAL+5)*10):
+                            if await pool.fetchval(
+                                    "SELECT status FROM operation_queue WHERE id=$1",op) == "done":
+                                break
+                            await asyncio.sleep(.1)
+                        else:
+                            raise AssertionError("New worker waited on the full fallback deadline")
+                        out = await pool.fetch("SELECT account_id FROM fixture_cold_creates ORDER BY id")
+                        assert [r["account_id"] for r in out] == roster*2
+                        print(f"cold executor: fallback {old_remaining:.2f}s, completion {perf_counter()-started:.3f}s")
                     else:
-                        raise AssertionError("Private batch did not complete")
-                    assert calls==roster*2
+                        try:
+                            await asyncio.wait_for(boundary.wait(), worker._POLL_INTERVAL+4)
+                        except TimeoutError:
+                            print(f"baseline: no transport, prior backoff still had {old_remaining:.2f} s left")
+                            raise
+                        gap=perf_counter()-started
+                        print(f"lease handoff sharded={sharded}: original remaining {old_remaining:.2f}s, first transport {gap:.3f}s")
+                        for _ in range(100):
+                            if await pool.fetchval("SELECT status FROM operation_queue WHERE id=$1",op)=="done":
+                                break
+                            await asyncio.sleep(.025)
+                        else:
+                            raise AssertionError("Private batch did not complete")
+                        assert calls==roster*2
                     assert await pool.fetchval("SELECT count(*) FROM operation_log WHERE op_id=$1 AND status='ok'",op)==6
                 finally:
+                    if cold and cold.returncode is None:
+                        cold.terminate()
+                        try:
+                            await asyncio.wait_for(cold.wait(), 4)
+                        except TimeoutError:
+                            cold.kill()
+                            await cold.wait()
                     if holder:
                         holder.stdin.close()
                         try:
@@ -227,5 +311,84 @@ def test_lease_event_only_advances_the_exact_available_private_batch():
             due = await pool.fetch("SELECT id FROM operation_queue WHERE owner_id=$1 AND scheduled_for<=now()",owner)
             assert {r["id"] for r in due}=={rows["available"], rows["locked"]}
             assert rows["locked"] not in gate.waits
+
+    asyncio.run(run())
+
+
+def test_cold_tickets_do_not_restore_owner_schedules_and_keep_an_indexed_limit():
+    from services.factory_dispatch_hint import FactoryWake, QUEUE_WAIT_REASON
+    from services.factory_roster import PRIVATE_ROSTER_VERSION_KEY
+
+    async def run():
+        owner = 68126006
+        async with asyncpg.create_pool(DSN,min_size=2,max_size=5) as pool:
+            aid = await pool.fetchval(
+                "INSERT INTO tg_accounts(owner_id,phone,session_str) VALUES($1,$2,'fixture') RETURNING id",
+                owner,str(uuid4()))
+            deadline = await pool.fetchval("SELECT now()+interval '65 seconds'")
+            branch = FactoryWake(pool)
+            payload = json.dumps({PRIVATE_ROSTER_VERSION_KEY:True,"account_ids":[aid]})
+
+            async def add():
+                return await pool.fetchval(
+                    "INSERT INTO operation_queue(owner_id,op_type,status,params,scheduled_for,last_error) "
+                    "VALUES($1,'bulk_create_channels','pending',$2::jsonb,$3,$4) RETURNING id",
+                    owner,payload,deadline,QUEUE_WAIT_REASON)
+
+            available, changed, cancelled, owner_set = [await add() for _ in range(4)]
+            for op in (available,changed,cancelled):
+                # A previous wait for the same op already expired: the bounded
+                # cleanup and its replacement must not modify that row twice.
+                await pool.execute(
+                    "INSERT INTO private_factory_lease_wait VALUES($1,$2,now()-interval '2 seconds')",
+                    op,owner)
+                await branch.remember(op,owner,deadline,{aid})
+            await pool.execute("UPDATE operation_queue SET scheduled_for=scheduled_for+interval '1 hour' WHERE id=$1",changed)
+            await pool.execute("UPDATE operation_queue SET status='cancelled' WHERE id=$1",cancelled)
+            assert await pool.fetchval(
+                "SELECT count(*) FROM private_factory_lease_wait WHERE owner_id=$1 AND wake_deadline=$2",
+                owner,deadline) == 3
+            cold = FactoryWake(pool)
+            await cold.restore_waits()
+            assert set(cold.waits) == {available}
+            await cold.advance_ready_waits()
+            saved = {r["id"]: r for r in await pool.fetch(
+                "SELECT id,scheduled_for,status FROM operation_queue WHERE id=ANY($1::integer[])",
+                [available,changed,cancelled,owner_set])}
+            assert saved[available]["scheduled_for"] < deadline
+            assert saved[changed]["scheduled_for"] > deadline
+            assert saved[cancelled]["status"] == "cancelled"
+            assert saved[owner_set]["scheduled_for"] == deadline
+
+            # The expiry index owns the one boot probe, not a scan of all
+            # scheduled jobs. Restore/acquire combo on 32 of 80 marked rows.
+            sample_deadline = await pool.fetchval("SELECT now()+interval '25 seconds'")
+            await pool.execute(
+                """WITH inserted AS (
+                     INSERT INTO operation_queue(owner_id,op_type,status,scheduled_for,last_error,params)
+                     SELECT $1,'bulk_create_channels','pending',$2,$3,$4::jsonb FROM generate_series(1,80)
+                     RETURNING id
+                   )
+                   INSERT INTO private_factory_lease_wait SELECT id,$1,$2 FROM inserted""",
+                owner,sample_deadline,QUEUE_WAIT_REASON,payload)
+            await pool.execute(
+                """WITH old AS (
+                     INSERT INTO operation_queue(owner_id,op_type,status)
+                     SELECT $1,'bulk_create_channels','done' FROM generate_series(1,20000)
+                     RETURNING id
+                   )
+                   INSERT INTO private_factory_lease_wait
+                     SELECT id,$1,now()-interval '1 hour' FROM old""", owner)
+            await pool.execute("ANALYZE private_factory_lease_wait; ANALYZE operation_queue")
+            sample = []
+            for _ in range(30):
+                r = FactoryWake(pool)
+                t = perf_counter()
+                await r.restore_waits()
+                sample.append((perf_counter()-t)*1000)
+                assert len(r.waits) == 32
+            print(f"cold ticket restore: 32/80 with 20000 expired rows, p95 {sorted(sample)[28]:.2f}ms")
+            await cold.restore_waits()
+            assert not cold.waits
 
     asyncio.run(run())

@@ -38,6 +38,7 @@ class FactoryWake:
         self.ready = asyncio.Event()
         self.ids: set[int] = set()
         self.waits: dict[int, _LeaseWait] = {}
+        self._restore_attempted = False
 
     def hint(self, op_id: int) -> None:
         if len(self.ids) < 32:
@@ -59,6 +60,56 @@ class FactoryWake:
         self._expire()
         if missing and (op_id in self.waits or len(self.waits) < 32):
             self.waits[op_id] = _LeaseWait(owner_id, scheduled_for, monotonic() + 90)
+
+    async def remember(self, op_id: int, owner_id: int, deadline: datetime, missing: set[int]) -> None:
+        self.watch(op_id, owner_id, deadline, missing)
+        row = self.waits.get(op_id)
+        if not row or row.scheduled_for != deadline:
+            return
+        # The normal 90-second requeue has already committed. If this small
+        # best-effort write loses the connection, that fallback is unaffected.
+        # Trim only a bounded index range; an idle worker performs no cleanup.
+        await asyncio.wait_for(self.pool.execute(
+            """WITH expired AS (
+                SELECT op_id FROM private_factory_lease_wait
+                WHERE wake_deadline <= now() AND op_id<>$1
+                ORDER BY wake_deadline, op_id LIMIT 32 FOR UPDATE SKIP LOCKED
+            ), pruned AS (
+                DELETE FROM private_factory_lease_wait w USING expired e
+                WHERE w.op_id=e.op_id RETURNING w.op_id
+            )
+            INSERT INTO private_factory_lease_wait(op_id,owner_id,wake_deadline)
+            SELECT id,owner_id,scheduled_for FROM operation_queue
+             WHERE id=$1 AND owner_id=$2 AND scheduled_for=$3 AND scheduled_for>now()
+               AND status='pending' AND op_type='bulk_create_channels' AND last_error=$4
+            ON CONFLICT (op_id) DO UPDATE SET wake_deadline=EXCLUDED.wake_deadline
+              WHERE private_factory_lease_wait.owner_id=EXCLUDED.owner_id
+                AND private_factory_lease_wait.wake_deadline<EXCLUDED.wake_deadline""",
+            op_id, owner_id, deadline, QUEUE_WAIT_REASON, timeout=1.0,
+        ), timeout=1.0)
+
+    async def restore_waits(self) -> None:
+        if self._restore_attempted:
+            return
+        self._restore_attempted = True
+        rows = await asyncio.wait_for(self.pool.fetch(
+            """WITH recent AS MATERIALIZED (
+                SELECT op_id,owner_id,wake_deadline FROM private_factory_lease_wait
+                WHERE wake_deadline>now() AND wake_deadline<=now()+interval '90 seconds'
+                ORDER BY wake_deadline,op_id LIMIT 32
+            )
+            SELECT w.op_id,w.owner_id,w.wake_deadline FROM recent w
+               JOIN operation_queue q ON q.id=w.op_id AND q.owner_id=w.owner_id
+                AND q.scheduled_for=w.wake_deadline
+               WHERE q.status='pending' AND q.op_type='bulk_create_channels'
+                 AND q.last_error=$1 AND q.params -> $2::text = 'true'::jsonb
+                 AND q.pause_requested IS NOT TRUE AND q.requires_approval IS NOT TRUE""",
+            QUEUE_WAIT_REASON, PRIVATE_ROSTER_VERSION_KEY, timeout=1.0,
+        ), timeout=1.0)
+        for row in rows:
+            op_id = row['op_id']
+            if op_id not in self.waits and len(self.waits) < 32:
+                self.waits[op_id] = _LeaseWait(row['owner_id'], row['wake_deadline'], monotonic() + 90)
 
     def _expire(self) -> None:
         now = monotonic()

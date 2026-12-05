@@ -1278,7 +1278,10 @@ async def _requeue_op_no_accounts(
         lost="возврат в очередь по занятому флоту потерян — операция осталась в 'running'",
     )
     if wake and saved and not isinstance(saved, str):
-        wake.watch(op_id, owner_id, saved["scheduled_for"], factory_wait)
+        try:
+            await wake.remember(op_id, owner_id, saved["scheduled_for"], factory_wait)
+        except Exception as exc:
+            log_exc_swallow(log, f"private Factory wait checkpoint op={op_id}: {exc}")
 
 
 # Сколько секунд флуд-паузы ещё имеет смысл переждать ПРЯМО В ПРОГОНЕ.
@@ -5228,6 +5231,7 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
     # живости хозяина операции по нему, и операция, взятая процессом без
     # хартбита, выглядела бы брошенной.
     await _rguard.beat(pool, _WORKER_ID, _role)
+    await _maintenance_step("private_factory_lease_restore", factory_wake.restore_waits)
     _did_startup_reset = False
     _lease_denied_log_at = 0.0
     # База отсчёта для счётчиков защитных записей — локальная, не модульная.
