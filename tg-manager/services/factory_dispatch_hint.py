@@ -1,4 +1,4 @@
-"""Best-effort, same-process hints for confirmed private Factory work.
+"""Best-effort dispatch hints and bounded lease checks for private Factory work.
 
 The durable queue and its periodic scan remain authoritative. A hint is never
 authorization, a Telegram call, or permission to advance a scheduled job.
@@ -28,13 +28,13 @@ QUEUE_WAIT_REASON = "Часть выбранных аккаунтов занят
 class _LeaseWait:
     owner_id: int
     scheduled_for: datetime
-    missing: set[int]
     expires: float
 
 
 class FactoryWake:
-    def __init__(self, pool):
+    def __init__(self, pool, *, immediate: bool = True):
         self.pool = pool
+        self.immediate = immediate
         self.ready = asyncio.Event()
         self.ids: set[int] = set()
         self.waits: dict[int, _LeaseWait] = {}
@@ -58,7 +58,7 @@ class FactoryWake:
     def watch(self, op_id: int, owner_id: int, scheduled_for: datetime, missing: set[int]) -> None:
         self._expire()
         if missing and (op_id in self.waits or len(self.waits) < 32):
-            self.waits[op_id] = _LeaseWait(owner_id, scheduled_for, set(missing), monotonic() + 90)
+            self.waits[op_id] = _LeaseWait(owner_id, scheduled_for, monotonic() + 90)
 
     def _expire(self) -> None:
         now = monotonic()
@@ -66,22 +66,17 @@ class FactoryWake:
             if row.expires <= now:
                 del self.waits[op]
 
-    def released(self, ids: list[int]) -> None:
-        self._expire()
-        for row in self.waits.values():
-            row.missing.difference_update(ids)
-
     async def advance_ready_waits(self) -> None:
         self._expire()
-        ready = [(op, row) for op, row in self.waits.items() if not row.missing]
-        if not ready:
-            return  # no scan or DB traffic on idle polls or partial releases
-        for op, _ in ready:
-            del self.waits[op]
+        waits = list(self.waits.items())
+        if not waits:
+            return  # no extra query on idle polls
+        # Releases can happen in a different process. Poll only the exact
+        # bounded tickets issued here, never the whole queue or account fleet.
         # Compare the deadline issued by this exact automated wait. A user's
         # changed schedule, pause, cancel, approval or a live lease always wins.
         # The regular scanner remains the only path to actually run the job.
-        await self.pool.execute(
+        moved = await asyncio.wait_for(self.pool.fetch(
             """WITH eligible AS (
                 SELECT q.id FROM operation_queue q
                  JOIN UNNEST($1::bigint[], $2::bigint[], $3::timestamptz[]) r(id,owner_id,deadline)
@@ -105,25 +100,32 @@ class FactoryWake:
                 FOR UPDATE OF q SKIP LOCKED
             )
             UPDATE operation_queue q SET scheduled_for=now()
-              FROM eligible e WHERE q.id=e.id""",
-            [op for op, _ in ready], [row.owner_id for _, row in ready],
-            [row.scheduled_for for _, row in ready], QUEUE_WAIT_REASON, PRIVATE_ROSTER_VERSION_KEY,
+              FROM eligible e WHERE q.id=e.id RETURNING q.id""",
+            [op for op, _ in waits], [row.owner_id for _, row in waits],
+            [row.scheduled_for for _, row in waits], QUEUE_WAIT_REASON, PRIVATE_ROSTER_VERSION_KEY,
             timeout=1.0,
-        )
+        ), timeout=1.0)
+        # Keep blocked/locked tickets for a later regular poll. Drop only
+        # the version we actually moved (a new attempt could replace it).
+        observed = dict(waits)
+        for row in moved:
+            op_id = row["id"]
+            if self.waits.get(op_id) is observed.get(op_id):
+                self.waits.pop(op_id, None)
 
 
 _current: FactoryWake | None = None
 
 
-def listen(pool) -> FactoryWake:
+def listen(pool, *, immediate: bool = True) -> FactoryWake:
     global _current
-    _current = FactoryWake(pool)
+    _current = FactoryWake(pool, immediate=immediate)
     return _current
 
 
 def offer(pool, op_type, params, op_id, size) -> None:
     current = _current
-    if (not current or current.pool is not pool or op_type != "bulk_create_channels"
+    if (not current or not current.immediate or current.pool is not pool or op_type != "bulk_create_channels"
             or not 1 <= size <= 50 or params.keys() - _FIELDS
             or any(params.get(field) for field in _INACTIVE)):
         return
@@ -133,9 +135,3 @@ def offer(pool, op_type, params, op_id, size) -> None:
 def lease_wake(pool) -> FactoryWake | None:
     wake = _current
     return wake if wake and wake.pool is pool else None
-
-
-def note_lease_release(pool, ids: list[int]) -> None:
-    wake = lease_wake(pool)
-    if wake and wake.waits:
-        wake.released(ids)

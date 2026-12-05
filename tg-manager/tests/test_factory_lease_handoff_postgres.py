@@ -2,6 +2,8 @@
 
 import asyncio
 import contextlib
+import json
+import sys
 import os
 from time import perf_counter
 from unittest.mock import AsyncMock
@@ -16,17 +18,36 @@ DSN = os.getenv("INFRAGRAM_TEST_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="requires disposable PostgreSQL")
 
 
-def test_local_lease_handoff_avoids_remaining_backoff(monkeypatch):
+_RELEASE_WORKER = """
+import asyncio, os, sys, asyncpg
+from services import op_worker as worker
+
+async def main():
+    async with asyncpg.create_pool(os.environ["INFRAGRAM_TEST_DSN"], min_size=1, max_size=3) as pool:
+        worker._db_pool = pool
+        ids = [int(item) for item in sys.argv[1:]]
+        assert await worker.try_claim_accounts(ids) == ids
+        print(worker._WORKER_ID, flush=True)
+        while line := await asyncio.to_thread(sys.stdin.readline):
+            await worker.release_accounts([int(line)])
+            print("released", flush=True)
+        await worker.release_accounts(ids)
+asyncio.run(main())
+"""
+
+
+@pytest.mark.parametrize("sharded", [False, True], ids=["same-process", "separate-process"])
+def test_private_lease_handoff_avoids_remaining_backoff(monkeypatch, sharded):
     from services import account_manager, brand_injection, factory_dispatch_hint, mini_app_api
     from services import op_worker as worker, operation_bus
     from services.mini_app_auth import make_token
 
-    owner = 68126001
+    owner = 68126003 if sharded else 68126001
     secret = "1:private-factory-handoff-fixture"
     for key in ("BOT_TOKEN", "MANAGER_BOT_TOKEN"):
         monkeypatch.setenv(key, secret)
     monkeypatch.setenv("INFRAGRAM_ROLE", "all")
-    monkeypatch.setenv("OP_SHARDED_EXECUTOR", "0")
+    monkeypatch.setenv("OP_SHARDED_EXECUTOR", "1" if sharded else "0")
     monkeypatch.setattr(factory_dispatch_hint, "_current", None)
     for name in ("_enforce_min_plan", "_enforce_immunity"):
         monkeypatch.setattr(operation_bus, name, AsyncMock(return_value=False))
@@ -74,9 +95,28 @@ def test_local_lease_handoff_avoids_remaining_backoff(monkeypatch):
             mini_app_api.setup_routes(app,pool)
             async with TestClient(TestServer(app)) as client:
                 loop_task = asyncio.create_task(worker.run(pool,None))
+                holder = None
                 try:
                     await asyncio.wait_for(first_scan.wait(),4)
-                    assert set(await worker.try_claim_accounts(roster[1:]))==set(roster[1:])
+                    if sharded:
+                        holder = await asyncio.create_subprocess_exec(
+                            sys.executable, "-c", _RELEASE_WORKER, *map(str, roster[1:]),
+                            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                        )
+                        identity = (await asyncio.wait_for(holder.stdout.readline(), 8)).decode().strip()
+                        assert holder.pid != os.getpid() and identity != worker._WORKER_ID
+                        assert await pool.fetchval(
+                            "SELECT op_lease_owner FROM tg_accounts WHERE id=$1", roster[1]) == identity
+                    else:
+                        assert set(await worker.try_claim_accounts(roster[1:]))==set(roster[1:])
+
+                    async def release(aid):
+                        if holder is None:
+                            await worker.release_accounts([aid])
+                            return
+                        holder.stdin.write((str(aid) + "\n").encode())
+                        await holder.stdin.drain()
+                        assert await asyncio.wait_for(holder.stdout.readline(), 4) == b"released\n"
                     payload={"title":"North","channel_count":2,"name_mode":"num",
                              "account_ids":roster,"request_id":str(uuid4())}
                     auth={"Authorization":"Bearer "+make_token(owner,secret)}
@@ -84,7 +124,7 @@ def test_local_lease_handoff_avoids_remaining_backoff(monkeypatch):
                     assert response.status==200
                     op=int((await response.json())["operation_id"])
                     async def read_wait():
-                        for _ in range(80):
+                        for _ in range((worker._POLL_INTERVAL+4)*40):
                             q=await pool.fetchrow(
                                 "SELECT status,scheduled_for FROM operation_queue WHERE id=$1",op)
                             if q["status"]=="pending" and q["scheduled_for"]:
@@ -93,7 +133,7 @@ def test_local_lease_handoff_avoids_remaining_backoff(monkeypatch):
                         raise AssertionError("Private batch did not persist its wait")
                     deadline=await read_wait()
                     assert not calls
-                    await worker.release_accounts([roster[1]])
+                    await release(roster[1])
                     assert await pool.fetchval("SELECT scheduled_for FROM operation_queue WHERE id=$1",op)==deadline
                     await asyncio.sleep(.4)
                     assert not calls
@@ -101,14 +141,14 @@ def test_local_lease_handoff_avoids_remaining_backoff(monkeypatch):
                     old_remaining=await pool.fetchval(
                         "SELECT EXTRACT(EPOCH FROM (scheduled_for-now())) FROM operation_queue WHERE id=$1",op)
                     assert old_remaining > 80
-                    await worker.release_accounts([roster[2]])
+                    await release(roster[2])
                     try:
                         await asyncio.wait_for(boundary.wait(), worker._POLL_INTERVAL+4)
                     except TimeoutError:
                         print(f"baseline: no transport, prior backoff still had {old_remaining:.2f} s left")
                         raise
                     gap=perf_counter()-started
-                    print(f"earliest without local handoff >= {old_remaining:.2f}s, with handoff {gap:.3f}s")
+                    print(f"lease handoff sharded={sharded}: original remaining {old_remaining:.2f}s, first transport {gap:.3f}s")
                     for _ in range(100):
                         if await pool.fetchval("SELECT status FROM operation_queue WHERE id=$1",op)=="done":
                             break
@@ -118,6 +158,13 @@ def test_local_lease_handoff_avoids_remaining_backoff(monkeypatch):
                     assert calls==roster*2
                     assert await pool.fetchval("SELECT count(*) FROM operation_log WHERE op_id=$1 AND status='ok'",op)==6
                 finally:
+                    if holder:
+                        holder.stdin.close()
+                        try:
+                            await asyncio.wait_for(holder.wait(), 4)
+                        except TimeoutError:
+                            holder.kill()
+                            await holder.wait()
                     await worker.release_accounts(roster)
                     loop_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
@@ -126,8 +173,6 @@ def test_local_lease_handoff_avoids_remaining_backoff(monkeypatch):
 
 
 def test_lease_event_only_advances_the_exact_available_private_batch():
-    import json
-
     from services.factory_dispatch_hint import FactoryWake, QUEUE_WAIT_REASON
     from services.factory_roster import PRIVATE_ROSTER_VERSION_KEY
 
@@ -168,19 +213,19 @@ def test_lease_event_only_advances_the_exact_available_private_batch():
             # lease or cooldown is still active in the database.
             for clause in ("op_lease_until", "cooldown_until"):
                 await pool.execute(f"UPDATE tg_accounts SET {clause}=now()+interval '1 minute' WHERE id=$1",aid)
-                gate.released([aid])
                 await gate.advance_ready_waits()
                 assert await pool.fetchval(
                     "SELECT scheduled_for FROM operation_queue WHERE id=$1",rows["available"])==deadline
                 await pool.execute(f"UPDATE tg_accounts SET {clause}=NULL WHERE id=$1",aid)
-                for kind, op in rows.items():
-                    gate.watch(op,owner+int(kind=="wrong_owner"),deadline,{aid})
             async with pool.acquire() as locked, locked.transaction():
                 await locked.fetchval("SELECT id FROM operation_queue WHERE id=$1 FOR UPDATE",rows["locked"])
-                gate.released([aid])
                 await gate.advance_ready_waits()
             due = await pool.fetch("SELECT id FROM operation_queue WHERE owner_id=$1 AND scheduled_for<=now()",owner)
             assert [r["id"] for r in due]==[rows["available"]]
-            assert not gate.waits
+            assert rows["available"] not in gate.waits and rows["locked"] in gate.waits
+            await gate.advance_ready_waits()
+            due = await pool.fetch("SELECT id FROM operation_queue WHERE owner_id=$1 AND scheduled_for<=now()",owner)
+            assert {r["id"] for r in due}=={rows["available"], rows["locked"]}
+            assert rows["locked"] not in gate.waits
 
     asyncio.run(run())

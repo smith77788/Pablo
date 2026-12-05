@@ -942,8 +942,6 @@ async def _db_release(acc_ids: list[int]) -> None:
     if not _db_pool or not acc_ids:
         return
     try:
-        from services.factory_dispatch_hint import note_lease_release
-
         await _db_pool.execute(
             """UPDATE tg_accounts
                   SET in_operation   = FALSE,
@@ -953,7 +951,6 @@ async def _db_release(acc_ids: list[int]) -> None:
                   AND (op_lease_owner = $2 OR op_lease_owner IS NULL)""",
             [int(i) for i in acc_ids], _WORKER_ID,
         )
-        note_lease_release(_db_pool, acc_ids)
     except Exception as e:
         log.warning("op_worker: снятие аренды не удалось: %s", e)
 
@@ -5225,7 +5222,7 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
     _role = (os.getenv("INFRAGRAM_ROLE") or "all").strip().lower()
     from services.factory_dispatch_hint import listen
 
-    factory_wake = listen(pool) if _role == "all" and not sharded_mode() else None
+    factory_wake = listen(pool, immediate=_role == "all" and not sharded_mode())
     await _ensure_claimed_by_column(pool)
     # Хартбит ДО первого отбора: при горизонтальном исполнителе лидер судит о
     # живости хозяина операции по нему, и операция, взятая процессом без
@@ -5246,6 +5243,7 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
                 # разбираем — у каждой есть хозяин (claimed_by), и сторожа
                 # лидера живые операции этого процесса не трогают. Сторожей
                 # очереди и уборку на старте ведёт лидер; здесь только свои.
+                await _maintenance_step("private_factory_lease_handoff", factory_wake.advance_ready_waits)
                 await _follower_round(pool, bot, _watchdog_tick, _protective_seen)
                 await asyncio.sleep(_POLL_INTERVAL)
                 continue
@@ -5272,8 +5270,7 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
             # заново, и уборка повторится — как было до аренды.
             await _reset_stale_running(pool, bot)
             _did_startup_reset = True
-        if factory_wake:
-            await _maintenance_step("private_factory_lease_handoff", factory_wake.advance_ready_waits)
+        await _maintenance_step("private_factory_lease_handoff", factory_wake.advance_ready_waits)
         try:
             await _process_pending(pool, bot)
         except asyncio.CancelledError:
@@ -5371,7 +5368,7 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
             raise
         except Exception as e:
             log.exception("op_worker watchdog cycle error: %s", e)
-        if not factory_wake:
+        if not factory_wake.immediate:
             await asyncio.sleep(_POLL_INTERVAL)
             continue
         # One extra, scoped claim at most per normal round; watcher cadence

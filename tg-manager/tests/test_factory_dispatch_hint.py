@@ -26,9 +26,11 @@ def test_safe_scope_and_bounded_mailbox(monkeypatch):
     asyncio.run(run())
 
 
-def test_lease_waits_are_bounded_coalesced_and_do_not_poll_idle_database():
+def test_lease_waits_are_bounded_and_do_not_poll_idle_database(monkeypatch):
     from datetime import datetime, timezone
     from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(hints, '_current', None)
 
     async def run():
         pool = AsyncMock()
@@ -38,14 +40,20 @@ def test_lease_waits_are_bounded_coalesced_and_do_not_poll_idle_database():
         for op in range(1,99):
             gate.watch(op,12,now,{10,20})
         assert len(gate.waits)==32
-        gate.released([10,10,999])
+        pool.fetch.assert_not_awaited()
+        pool.fetch.return_value = []
         await gate.advance_ready_waits()
-        pool.execute.assert_not_awaited()
-        gate.released([20])
+        assert len(gate.waits)==32
+        pool.fetch.return_value = [{"id": i} for i in range(1,33)]
         await gate.advance_ready_waits()
         await gate.advance_ready_waits()
-        pool.execute.assert_awaited_once()
-        assert pool.execute.await_args.args[1] == list(range(1,33))
+        assert pool.fetch.await_count == 2
+        assert pool.fetch.await_args.args[1] == list(range(1,33))
+        assert pool.fetch.await_args.kwargs["timeout"] == 1.0
         assert not gate.waits
+
+        polling_only = hints.listen(pool, immediate=False)
+        hints.offer(pool,"bulk_create_channels",{},17,6)
+        assert await polling_only.take(.001) == []
 
     asyncio.run(run())
