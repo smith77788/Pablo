@@ -1508,6 +1508,10 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 
 .resource-actions{box-sizing:border-box;width:min(440px,calc(100% - 24px));max-height:80dvh;padding:16px;border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--bg2);color:var(--text)}
 .resource-actions::backdrop{background:rgba(0,0,0,.48)}
+#contactReview section{max-height:48dvh;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
+#contactReview dd{margin:0;white-space:pre-wrap}
+#contactReview footer{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+#contactReview button{flex:1;min-height:44px}
 .resource-actions-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
 .resource-actions-head h2{font-size:16px;margin:0;overflow-wrap:anywhere}
 .resource-actions-list{display:grid;gap:6px}
@@ -1533,6 +1537,9 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 .crm-client-card dd{margin:3px 0 12px}
 .crm-client-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px;margin:12px 0}
 .crm-client-actions .btn{white-space:normal;min-height:44px}
+:is(input,textarea).ff-control{width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px}
+textarea.ff-control{resize:vertical}
+.ff-gap{margin-top:4px}
 </style>
 <script>
   /* PWA: регистрируем service worker после загрузки — не мешаем запуску
@@ -3577,7 +3584,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <option value="__custom">✍️ Свой список городов</option>
       </select>
       <div id="gpCustomCitiesWrap" style="display:none;margin-top:8px">
-        <textarea id="gpCustomCities" aria-label="Список городов" rows="4" placeholder="Москва&#10;Санкт-Петербург&#10;Київ" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;resize:vertical"></textarea>
+        <textarea id="gpCustomCities" aria-label="Список городов" rows="4" placeholder="Москва&#10;Санкт-Петербург&#10;Київ" class="ff-control"></textarea>
         <div style="font-size:11px;color:var(--hint);margin-top:4px">По одному городу на строку. Нативные названия подтянутся автоматически</div>
       </div>
       <div id="gpPresetCitiesWrap" style="display:none;margin-top:8px">
@@ -3649,7 +3656,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <div id="gpAvatarPreview" style="margin-top:8px"></div>
 
       <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Описание (для каналов/групп)</label>
-      <textarea id="gpDescription" rows="2" placeholder="{Новости|Вести} {{CITY_NAME}} — погода, транспорт, события" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;resize:none"></textarea>
+      <textarea id="gpDescription" rows="2" placeholder="{Новости|Вести} {{CITY_NAME}} — погода, транспорт, события" class="ff-control" style="resize:none"></textarea>
       <div style="font-size:11px;color:var(--hint);margin-top:4px">Варианты — {Новости|Вести} (у каждого ресурса своё), плейсхолдеры — {{CITY_NAME}}, {{CITY_LOC}}, {{COUNTRY}}</div>
 
       <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Краткое описание (для ботов)</label>
@@ -3658,7 +3665,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <details style="margin-top:12px;border:1px solid var(--border-input);border-radius:10px;padding:10px">
         <summary style="cursor:pointer;font-size:13px">🚀 Рост после создания (первый пост, подписчики, оживление)</summary>
         <label style="font-size:13px;color:var(--hint);display:block;margin:10px 0 4px">Первый пост (необязательно)</label>
-        <textarea id="gpFirstPost" rows="2" placeholder="{Добро пожаловать|Привет}! Новости {{CITY_NAME}} — подпишитесь" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;resize:none"></textarea>
+        <textarea id="gpFirstPost" rows="2" placeholder="{Добро пожаловать|Привет}! Новости {{CITY_NAME}} — подпишитесь" class="ff-control" style="resize:none"></textarea>
         <div style="font-size:11px;color:var(--hint);margin-top:4px">Поддерживаются {A|B}, {{CITY_NAME}} и {{COUNTRY}}.</div>
         <label class="chk-row" style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-top:8px">
           <input type="checkbox" id="gpPinFirst" checked><span style="font-size:13px">📌 Закрепить первый пост</span>
@@ -4001,7 +4008,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div class="field"><label>Язык</label><select id="mg-lang" class="sel" onchange="mgLangPicked()"></select></div>
     <div id="mg-hint" style="font-size:12px;color:var(--hint);margin:-4px 0 8px"></div>
     <div class="field"><label>Имя бота <span id="mg-name-cnt" style="float:right;color:var(--hint)"></span></label><input id="mg-name" type="text" maxlength="64" placeholder="Имя на выбранном языке" class="inp" oninput="mgCount()"></div>
-    <div class="field"><label>Описание — видно в пустом чате до «Старт» <span id="mg-desc-cnt" style="float:right;color:var(--hint)"></span></label><textarea id="mg-desc" rows="4" maxlength="512" placeholder="Описание бота на выбранном языке" oninput="mgCount()" style="width:100%;resize:vertical;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px"></textarea></div>
+    <div class="field"><label>Описание — видно в пустом чате до «Старт» <span id="mg-desc-cnt" style="float:right;color:var(--hint)"></span></label><textarea id="mg-desc" rows="4" maxlength="512" placeholder="Описание бота на выбранном языке" oninput="mgCount()" class="ff-control"></textarea></div>
     <div class="field"><label>Краткое описание — в профиле и при пересылке <span id="mg-short-cnt" style="float:right;color:var(--hint)"></span></label><input id="mg-short" type="text" maxlength="120" placeholder="Краткое описание" class="inp" oninput="mgCount()"></div>
     <div class="field-err" id="mg-err"></div>
     <div style="display:flex;gap:8px">
@@ -4155,11 +4162,11 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     </div>
     <div class="field">
       <label>Описание (экран «О боте», до 512)</label>
-      <textarea id="bpoDesc" maxlength="512" rows="3" placeholder="Показывается до старта бота" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;resize:vertical"></textarea>
+      <textarea id="bpoDesc" maxlength="512" rows="3" placeholder="Показывается до старта бота" class="ff-control"></textarea>
     </div>
     <div class="field">
       <label>Краткое описание (профиль, до 120)</label>
-      <textarea id="bpoShort" maxlength="120" rows="2" placeholder="Показывается в профиле и при шаринге" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;resize:vertical"></textarea>
+      <textarea id="bpoShort" maxlength="120" rows="2" placeholder="Показывается в профиле и при шаринге" class="ff-control"></textarea>
     </div>
     <div class="field">
       <label>Аватар бота (публичный https URL картинки)</label>
@@ -4254,7 +4261,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     </div>
     <div class="field">
       <label>Текст сообщения * (поддерживает HTML)</label>
-      <textarea id="spContent" rows="5" placeholder="&lt;b&gt;Заголовок&lt;/b&gt;&#10;&#10;Текст рекламы…" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;resize:vertical"></textarea>
+      <textarea id="spContent" rows="5" placeholder="&lt;b&gt;Заголовок&lt;/b&gt;&#10;&#10;Текст рекламы…" class="ff-control"></textarea>
     </div>
     <div class="field">
       <label>Текст кнопки (CTA)</label>
@@ -4317,7 +4324,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div id="apF-name">
       <div class="field"><label>Имя *</label><input type="text" id="apFirst" placeholder="Имя" class="inp"></div>
       <div class="field"><label>Фамилия</label><input type="text" id="apLast" placeholder="(необязательно)" class="inp"></div>
-      <div class="field"><label>Bio / О себе</label><textarea id="apAbout" rows="2" placeholder="(необязательно)" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;resize:vertical"></textarea></div>
+      <div class="field"><label>Bio / О себе</label><textarea id="apAbout" rows="2" placeholder="(необязательно)" class="ff-control"></textarea></div>
     </div>
     <div id="apF-avatar">
       <div class="field"><label>Ссылка на изображение *</label><input type="text" id="apAvatar" placeholder="https://…" class="inp"><button type="button" class="btn btn-s" style="margin-top:6px;width:100%;font-size:13px;padding:8px" onclick="pickMediaInto('apAvatar', this, 'image/*')">📎 Загрузить с устройства</button></div>
@@ -4353,7 +4360,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div class="modal-x" onclick="closeModal('mo-acc-note')" role="button" tabindex="0" aria-label="Закрыть">✕</div>
     <div class="modal-title">📝 Заметка к аккаунту</div>
     <div class="field">
-      <textarea id="antText" rows="4" maxlength="500" placeholder="Пометка для себя: назначение, кластер, статус…" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;resize:vertical"></textarea>
+      <textarea id="antText" rows="4" maxlength="500" placeholder="Пометка для себя: назначение, кластер, статус…" class="ff-control"></textarea>
     </div>
     <div class="field-err" id="antErr"></div>
     <button class="btn btn-p" data-main id="antBtn" onclick="submitAccNote()" style="width:100%">Сохранить</button>
@@ -4430,7 +4437,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <option value="avatar">🖼 Аватар</option>
       </select>
     </div>
-    <div class="field"><label id="ceLbl">Новое описание *</label><textarea id="ceValue" rows="3" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;resize:vertical"></textarea>
+    <div class="field"><label id="ceLbl">Новое описание *</label><textarea id="ceValue" rows="3" class="ff-control"></textarea>
       <button type="button" id="ceAvatarPick" class="btn btn-s" style="display:none;margin-top:6px;width:100%;font-size:13px;padding:8px" onclick="pickMediaInto('ceValue', this, 'image/*')">📎 Загрузить картинку с устройства</button>
       <div id="ceAvatarHint" style="display:none;font-size:11px;color:var(--hint);margin-top:4px">Ссылка на изображение или загрузите файл. Каждому каналу сети ставится слегка уникализированный вариант.</div>
     </div>
@@ -4446,7 +4453,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div class="modal-title">📝 Новый шаблон поста</div>
     <div style="font-size:12px;color:var(--hint);margin:-4px 0 10px">Заготовки ботов, каналов и групп создаются в боте: «Шаблоны ассетов» → «Создать свой».</div>
     <div class="field"><label>Название</label><input id="at-name" type="text" placeholder="Шаблон приветствия" class="inp"></div>
-    <div class="field"><label>Текст</label><textarea id="at-text" rows="4" placeholder="Текст шаблона…" style="width:100%;resize:vertical;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px"></textarea></div>
+    <div class="field"><label>Текст</label><textarea id="at-text" rows="4" placeholder="Текст шаблона…" class="ff-control"></textarea></div>
     <div class="field-err" id="at-err"></div>
     <div style="display:flex;gap:8px">
       <button class="btn btn-d" onclick="closeModal('mo-asset-tpl')" style="flex:1 1 auto">Отмена</button>
@@ -4468,7 +4475,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <option value="new_30d">Новые (30 дней)</option>
       <option value="inactive_30d">Неактивные (30 дней)</option>
     </select></div>
-    <div class="field"><label>Первое сообщение</label><textarea id="af-msg" rows="3" placeholder="Привет! Это первое сообщение воронки…" style="width:100%;resize:vertical;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px"></textarea></div>
+    <div class="field"><label>Первое сообщение</label><textarea id="af-msg" rows="3" placeholder="Привет! Это первое сообщение воронки…" class="ff-control"></textarea></div>
     <div class="field-err" id="af-err"></div>
     <div style="display:flex;gap:8px">
       <button class="btn btn-d" onclick="closeModal('mo-autofunnel')" style="flex:1 1 auto">Отмена</button>
@@ -4652,7 +4659,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div class="modal-x" onclick="closeModal('mo-narrative')" role="button" tabindex="0" aria-label="Закрыть">✕</div>
     <div class="modal-title">📖 Новая нарратив-кампания</div>
     <div class="field"><label>Тема / заголовок</label><input id="nc-topic" type="text" placeholder="Запуск нового продукта" class="inp"></div>
-    <div class="field"><label>Ключевое послание</label><textarea id="nc-message" rows="3" placeholder="Чего вы хотите донести до аудитории" style="width:100%;resize:vertical;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px"></textarea></div>
+    <div class="field"><label>Ключевое послание</label><textarea id="nc-message" rows="3" placeholder="Чего вы хотите донести до аудитории" class="ff-control"></textarea></div>
     <div class="field"><label>Тип кампании</label><select id="nc-type" class="sel">
       <option value="trend">📈 Тренд</option>
       <option value="launch">🚀 Запуск</option>
@@ -6599,7 +6606,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <div style="padding:0 16px 8px">
         <div class="field"><label>Ниша / тематика</label><input type="text" id="growthNiche" maxlength="200" placeholder="например: фитнес, ремонт квартир, крипта" oninput="growthUpdateSummary()"></div>
         <div class="field"><label>Город / регион (необязательно)</label><input type="text" id="growthGeo" maxlength="60" placeholder="например: Москва" oninput="growthUpdateSummary()"><div style="font-size:12px;color:var(--hint);margin-top:4px;line-height:1.4">Если указать, ищем группы именно этого города.</div></div>
-        <div class="field"><label>Рекламный текст</label><textarea id="growthPromo" rows="5" maxlength="4096" placeholder="Текст, который будет опубликован в группах…" oninput="growthUpdateSummary()" style="width:100%;resize:vertical;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;box-sizing:border-box"></textarea>
+        <div class="field"><label>Рекламный текст</label><textarea id="growthPromo" rows="5" maxlength="4096" placeholder="Текст, который будет опубликован в группах…" oninput="growthUpdateSummary()" class="ff-control" style="box-sizing:border-box"></textarea>
           <div style="font-size:12px;color:var(--hint);margin-top:4px;line-height:1.4"><span id="growthPromoLen">0</span>/4096 · Чтобы тексты в группах не совпадали, пишите варианты так: <code>{Привет|Здравствуйте}</code> — каждая группа получит свой.</div></div>
         <div class="field"><label>Сколько групп за запуск</label>
           <div class="seg" id="growthGroupsSeg" style="margin:4px 0">
@@ -6617,7 +6624,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <div class="field"><label>Аккаунтов задействовать (1–10)</label><input type="number" id="growthAccCount" min="1" max="10" value="3" oninput="growthUpdateSummary()"></div>
         <details id="growthMore" style="margin:2px 0 10px">
           <summary style="font-size:13px;font-weight:600;cursor:pointer;padding:8px 0">⚙️ Тонкая настройка поиска</summary>
-          <div class="field"><label>Свои поисковые запросы (необязательно)</label><textarea id="growthKeywords" rows="3" placeholder="фитнес москва&#10;тренировки чат" style="width:100%;resize:vertical;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;box-sizing:border-box"></textarea><div style="font-size:12px;color:var(--hint);margin-top:4px;line-height:1.4">По одному на строку. Если пусто — запросы подберёт ИИ.</div></div>
+          <div class="field"><label>Свои поисковые запросы (необязательно)</label><textarea id="growthKeywords" rows="3" placeholder="фитнес москва&#10;тренировки чат" class="ff-control" style="box-sizing:border-box"></textarea><div style="font-size:12px;color:var(--hint);margin-top:4px;line-height:1.4">По одному на строку. Если пусто — запросы подберёт ИИ.</div></div>
           <div style="display:flex;gap:10px">
             <div class="field" style="flex:1"><label>Участников от</label><input type="number" id="growthMinMembers" min="0" value="50"></div>
             <div class="field" style="flex:1"><label>Участников до</label><input type="number" id="growthMaxMembers" min="0" value="0"></div>
@@ -6636,7 +6643,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div id="growthPaneComment" style="display:none">
       <div style="padding:4px 16px 8px;color:var(--hint);font-size:12px;line-height:1.45">Под свежими постами каналов аккаунты оставят комментарий, который ИИ напишет по тексту поста: по теме и на языке поста. Нужны ключи ИИ. Под одним постом мы не пишем дважды.</div>
       <div style="padding:0 16px 8px">
-        <div class="field"><label>Каналы</label><textarea id="aicChannels" rows="4" placeholder="@channel1&#10;https://t.me/channel2" oninput="aicUpdateSummary()" style="width:100%;resize:vertical;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;box-sizing:border-box"></textarea><div style="font-size:12px;color:var(--hint);margin-top:4px;line-height:1.4">По одному на строку или через запятую, до 50. У каналов должны быть включены комментарии.</div></div>
+        <div class="field"><label>Каналы</label><textarea id="aicChannels" rows="4" placeholder="@channel1&#10;https://t.me/channel2" oninput="aicUpdateSummary()" class="ff-control" style="box-sizing:border-box"></textarea><div style="font-size:12px;color:var(--hint);margin-top:4px;line-height:1.4">По одному на строку или через запятую, до 50. У каналов должны быть включены комментарии.</div></div>
         <div class="field"><label>Тематика (необязательно, подсказка для ИИ)</label><input type="text" id="aicNiche" maxlength="200" placeholder="например: крипта, фитнес"></div>
         <div class="field"><label>Тон</label>
           <select id="aicTone" class="sel">
@@ -6701,7 +6708,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   <div class="sub-sb">
     <div class="sec">Текст сценария</div>
     <div style="padding:8px 16px">
-      <div class="field"><textarea id="spinText" rows="5" placeholder="Пришлите обычный текст сообщения — соберу из него варианты…" style="width:100%;resize:vertical;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px"></textarea></div>
+      <div class="field"><textarea id="spinText" rows="5" placeholder="Пришлите обычный текст сообщения — соберу из него варианты…" class="ff-control"></textarea></div>
     </div>
     <div style="font-size:12px;color:var(--hint);padding:0 2px 4px">Синонимы в <code>{вариант1|вариант2}</code>, каждый вариант проверяется движком. Сверху — пример, снизу — сам шаблон для копирования в софт.</div>
     <div class="field-err" id="spinErr"></div>
@@ -6805,7 +6812,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       </div>
       <div class="field">
         <label>Описание</label>
-        <textarea id="bfDesc" rows="2" placeholder="{{Ваш персональный ассистент|Помощник для бизнеса}}" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;resize:none"></textarea>
+        <textarea id="bfDesc" rows="2" placeholder="{{Ваш персональный ассистент|Помощник для бизнеса}}" class="ff-control" style="resize:none"></textarea>
       </div>
       <div class="field">
         <label>Краткое описание</label>
@@ -6887,11 +6894,11 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       </div>
       <div class="field">
         <label>Биография (её же можно поставить в «О себе»)</label>
-        <textarea id="pBio" rows="2" maxlength="1000" placeholder="Краткое описание персонажа…" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;resize:vertical"></textarea>
+        <textarea id="pBio" rows="2" maxlength="1000" placeholder="Краткое описание персонажа…" class="ff-control"></textarea>
       </div>
       <div class="field">
         <label>Предыстория и манера (необязательно)</label>
-        <textarea id="pBackstory" rows="2" maxlength="2000" placeholder="Работает в банке, по вечерам торгует. Пишет коротко, без смайликов…" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;resize:vertical"></textarea>
+        <textarea id="pBackstory" rows="2" maxlength="2000" placeholder="Работает в банке, по вечерам торгует. Пишет коротко, без смайликов…" class="ff-control"></textarea>
       </div>
       <div class="field">
         <label>Интересы (через запятую)</label>
@@ -6941,7 +6948,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       </div>
       <div class="field">
         <label>Образцы речи — по одному сообщению в строке (до 30)</label>
-        <textarea id="pSamples" rows="3" placeholder="ну хз, мне зашло&#10;кто пробовал? норм вообще?" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;resize:vertical"></textarea>
+        <textarea id="pSamples" rows="3" placeholder="ну хз, мне зашло&#10;кто пробовал? норм вообще?" class="ff-control"></textarea>
         <div class="field-note">Лучший способ задать голос: с трёх образцов манера замеряется (длина, строчная буква, точка в конце, смайлики, словечки), и персона держится этих цифр. Фразы не копируются.</div>
         <button type="button" class="btn btn-o" style="width:100%;margin-top:6px;font-size:13px;padding:8px" onclick="samplesFromMyChats(this)">✍️ Взять мою манеру из моих переписок</button>
         <div class="field-note" id="pSamplesNote"></div>
@@ -7006,7 +7013,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   <div class="sub-sb">
     <div class="sec">Проверка номеров</div>
     <div style="padding:8px 16px">
-      <div class="field"><label>Номера телефонов (по одному на строке или через запятую)</label><textarea id="phoneCheckInput" rows="5" placeholder="+79001234567&#10;+79001234568&#10;+79001234569" style="width:100%;resize:vertical;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px"></textarea></div>
+      <div class="field"><label>Номера телефонов (по одному на строке или через запятую)</label><textarea id="phoneCheckInput" rows="5" placeholder="+79001234567&#10;+79001234568&#10;+79001234569" class="ff-control"></textarea></div>
       <div class="field-err" id="phoneCheckErr"></div>
       <button class="btn btn-p" data-main id="phoneCheckBtn" onclick="submitPhoneCheck()" style="width:100%">🔍 Проверить</button>
     </div>
@@ -8104,10 +8111,10 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     </select></div>
     <div style="font-size:13px;font-weight:600;margin:10px 0 6px">Вариант А</div>
     <div class="field"><label>Название варианта</label><input id="ec-va-name" type="text" value="Вариант А" class="inp"></div>
-    <div class="field"><label>Текст</label><textarea id="ec-va-text" rows="2" placeholder="Привет! 👋" style="width:100%;resize:vertical;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px"></textarea></div>
+    <div class="field"><label>Текст</label><textarea id="ec-va-text" rows="2" placeholder="Привет! 👋" class="ff-control"></textarea></div>
     <div style="font-size:13px;font-weight:600;margin:10px 0 6px">Вариант Б</div>
     <div class="field"><label>Название варианта</label><input id="ec-vb-name" type="text" value="Вариант Б" class="inp"></div>
-    <div class="field"><label>Текст</label><textarea id="ec-vb-text" rows="2" placeholder="Добро пожаловать! 🎉" style="width:100%;resize:vertical;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px"></textarea></div>
+    <div class="field"><label>Текст</label><textarea id="ec-vb-text" rows="2" placeholder="Добро пожаловать! 🎉" class="ff-control"></textarea></div>
     <div class="field-err" id="ec-err"></div>
     <div style="display:flex;gap:8px">
       <button class="btn btn-d" onclick="closeModal('mo-exp')" style="flex:1 1 auto">Отмена</button>
@@ -9252,7 +9259,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div id="accMethod-string">
       <div class="field">
         <label>Строки сессий (по одной на строку)</label>
-        <textarea id="accImportText" rows="4" placeholder="StringSession аккаунта…&#10;по одной сессии на строку" style="width:100%;resize:vertical;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;box-sizing:border-box"></textarea>
+        <textarea id="accImportText" rows="4" placeholder="StringSession аккаунта…&#10;по одной сессии на строку" class="ff-control" style="box-sizing:border-box"></textarea>
         <div class="field-note">Формат (Telethon/Pyrogram) определяется автоматически. Сессия проверяется подключением и шифруется при сохранении.</div>
       </div>
       <button class="btn btn-p" data-main id="accImportBtn" onclick="submitAccImport()" style="width:100%">➕ Импортировать</button>
@@ -9262,13 +9269,13 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
     <div id="accMethod-phone" style="display:none">
       <div class="field" id="accPhoneStep-phone">
         <label>Номер телефона</label>
-        <input type="tel" id="accPhoneNum" onkeydown="if(event.key==='Enter'){event.preventDefault();accPhoneStart()}" placeholder="+71234567890" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;box-sizing:border-box">
+        <input type="tel" id="accPhoneNum" onkeydown="if(event.key==='Enter'){event.preventDefault();accPhoneStart()}" placeholder="+71234567890" class="ff-control" style="box-sizing:border-box">
         <div class="field-note">Telegram пришлёт код в приложение на этом номере.</div>
         <button class="btn btn-p" data-main id="accPhoneStartBtn" onclick="accPhoneStart()" style="width:100%;margin-top:8px">📨 Отправить код</button>
       </div>
       <div class="field" id="accPhoneStep-code" style="display:none">
         <label>Код из Telegram</label>
-        <input type="text" inputmode="numeric" autocomplete="one-time-code" id="accPhoneCode" placeholder="12345" oninput="accCodeTyped(this)" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;box-sizing:border-box">
+        <input type="text" inputmode="numeric" autocomplete="one-time-code" id="accPhoneCode" placeholder="12345" oninput="accCodeTyped(this)" class="ff-control" style="box-sizing:border-box">
         <button class="btn btn-p" id="accPhoneCodeBtn" onclick="accPhoneCode()" style="width:100%;margin-top:8px">✅ Подтвердить код</button>
         <div style="display:flex;gap:8px;margin-top:8px">
           <button class="btn btn-s" id="accPhoneResendBtn" onclick="accPhoneResend()" style="flex:1 1 50%;font-size:13px;padding:10px 6px">🔁 Запросить ещё раз</button>
@@ -9286,7 +9293,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       </div>
       <div class="field" id="accPhoneStep-2fa" style="display:none">
         <label>Пароль 2FA (облачный пароль)</label>
-        <input type="password" id="accPhone2fa" onkeydown="if(event.key==='Enter'){event.preventDefault();accPhone2fa()}" placeholder="пароль двухфакторной защиты" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;box-sizing:border-box">
+        <input type="password" id="accPhone2fa" onkeydown="if(event.key==='Enter'){event.preventDefault();accPhone2fa()}" placeholder="пароль двухфакторной защиты" class="ff-control" style="box-sizing:border-box">
         <button class="btn btn-p" id="accPhone2faBtn" onclick="accPhone2fa()" style="width:100%;margin-top:8px">🔓 Подтвердить 2FA</button>
       </div>
     </div>
@@ -9301,7 +9308,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       </div>
       <div class="field" id="accQrStep-2fa" style="display:none">
         <label>Пароль 2FA</label>
-        <input type="password" id="accQr2fa" onkeydown="if(event.key==='Enter'){event.preventDefault();accQr2fa()}" placeholder="облачный пароль" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;box-sizing:border-box">
+        <input type="password" id="accQr2fa" onkeydown="if(event.key==='Enter'){event.preventDefault();accQr2fa()}" placeholder="облачный пароль" class="ff-control" style="box-sizing:border-box">
         <button class="btn btn-p" id="accQr2faBtn" onclick="accQr2fa()" style="width:100%;margin-top:8px">🔓 Подтвердить 2FA</button>
       </div>
     </div>
@@ -9382,7 +9389,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <option value="rule">⚙️ Правило — чего не делать никогда</option>
       </select></div>
     <div class="field"><label>Заголовок (необязательно)</label><input type="text" id="aiMemTitle" maxlength="180" placeholder="Краткое описание"></div>
-    <div class="field"><label>Содержимое</label><textarea id="aiMemBody" rows="5" maxlength="8000" placeholder="Например: «Наш основной канал — @brand, публикуем в 10:00 и 19:00 по Москве»" style="width:100%;resize:vertical;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px"></textarea></div>
+    <div class="field"><label>Содержимое</label><textarea id="aiMemBody" rows="5" maxlength="8000" placeholder="Например: «Наш основной канал — @brand, публикуем в 10:00 и 19:00 по Москве»" class="ff-control"></textarea></div>
     <div class="field"><label>Теги (через запятую, необязательно)</label><input type="text" id="aiMemTags" placeholder="канал, рассылки, цены"></div>
     <label class="chk-row" style="display:flex;gap:8px;align-items:flex-start;font-size:13px;margin:4px 0 10px;cursor:pointer">
       <input type="checkbox" id="aiMemPinned" style="margin-top:2px">
@@ -11734,6 +11741,7 @@ const TAB_SCREENS = ['s-home','s-bots','s-accounts','s-broadcasts','s-more'];
 
 function closeAllModals() {
   document.getElementById('gpEcoPicker')?.dismiss();
+  document.getElementById('contactReview')?.close();
   closeModal('mo-factory-studio');
   document.querySelectorAll('.mbg.show').forEach(el => el.classList.remove('show'));
 }
@@ -12125,6 +12133,8 @@ function push(sid) {
 }
 
 function back() {
+  const review=document.getElementById('contactReview');
+  if (review?.open) { review.close(); return; }
   const destinationPicker=document.getElementById('gpEcoPicker');
   if (destinationPicker) { destinationPicker.dismiss(); return; }
   if (document.querySelector('[data-factory-studio]')) {
@@ -24151,16 +24161,16 @@ async function loadEditForm(id) {
     const d = await api('/api/miniapp/uch/contacts/'+id);
     const c = d.contact;
     let html = `<div style="padding:12px 16px">
-      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Имя</label><input id="ef-first" value="${esc(c.first_name||'')}" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;margin-top:4px"></div>
-      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Фамилия</label><input id="ef-last" value="${esc(c.last_name||'')}" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;margin-top:4px"></div>
-      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Имя в Telegram</label><input id="ef-username" value="${esc(c.username||'')}" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;margin-top:4px"></div>
-      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Компания</label><input id="ef-company" value="${esc(c.company||'')}" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;margin-top:4px"></div>
-      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Должность</label><input id="ef-position" value="${esc(c.position||'')}" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;margin-top:4px"></div>
-      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Телефоны (через запятую)</label><input id="ef-phones" value="${esc((Array.isArray(c.phones)?c.phones:[]).join(', '))}" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;margin-top:4px"></div>
-      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Email (через запятую)</label><input id="ef-emails" value="${esc((Array.isArray(c.emails)?c.emails:[]).join(', '))}" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;margin-top:4px"></div>
-      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Сайты (через запятую)</label><input id="ef-websites" value="${esc((c.websites||[]).join(', '))}" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;margin-top:4px"></div>
-      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">День рождения</label><input id="ef-birthday" type="date" value="${esc(c.birthday||'')}" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;margin-top:4px"></div>
-      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Теги (через запятую)</label><input id="ef-tags" value="${esc((c.tags||[]).join(', '))}" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;margin-top:4px"></div>
+      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Имя</label><input id="ef-first" value="${esc(c.first_name||'')}" class="ff-control ff-gap"></div>
+      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Фамилия</label><input id="ef-last" value="${esc(c.last_name||'')}" class="ff-control ff-gap"></div>
+      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Имя в Telegram</label><input id="ef-username" value="${esc(c.username||'')}" class="ff-control ff-gap"></div>
+      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Компания</label><input id="ef-company" value="${esc(c.company||'')}" class="ff-control ff-gap"></div>
+      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Должность</label><input id="ef-position" value="${esc(c.position||'')}" class="ff-control ff-gap"></div>
+      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Телефоны (через запятую)</label><input id="ef-phones" value="${esc((Array.isArray(c.phones)?c.phones:[]).join(', '))}" class="ff-control ff-gap"></div>
+      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Email (через запятую)</label><input id="ef-emails" value="${esc((Array.isArray(c.emails)?c.emails:[]).join(', '))}" class="ff-control ff-gap"></div>
+      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Сайты (через запятую)</label><input id="ef-websites" value="${esc((c.websites||[]).join(', '))}" class="ff-control ff-gap"></div>
+      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">День рождения</label><input id="ef-birthday" type="date" value="${esc(c.birthday||'')}" class="ff-control ff-gap"></div>
+      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Теги (через запятую)</label><input id="ef-tags" value="${esc((c.tags||[]).join(', '))}" class="ff-control ff-gap"></div>
       <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Заметки</label><textarea id="ef-notes" rows="3" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;margin-top:4px;resize:vertical">${esc(c.notes||'')}</textarea></div>
       <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Цветовая метка</label>
         <div style="display:flex;gap:8px;margin-top:4px">
@@ -24295,41 +24305,52 @@ async function openContactVersions(id) {
   } catch(e) { txt('cdBody', errHtml(errRu(e), retryCall('openContactVersions', id))); }
 }
 
-// Откат перезаписывает карточку и отменяется только ещё одним откатом.
-// Вопрос «Откатить к версии 3?» — это подпись не глядя: владелец не знал, что
-// потеряет. Сначала спрашиваем у сервера, ЧТО изменится, и называем поля.
+// A preview is valid only for the displayed history and its server revision.
+const restorePending = new WeakSet();
 async function rollbackVersion(id, vnum) {
   const list=document.getElementById('cdBody'), view=list.firstElementChild;
   const here=()=>view===list.firstElementChild && STACK.at(-1)==='s-contactdetail';
-  let prev;
+  if (!view || restorePending.has(view)) return;
+  restorePending.add(view);
+  const path='/api/miniapp/uch/contacts/'+id+'/rollback/'+vnum;
   try {
-    prev = await api('/api/miniapp/uch/contacts/'+id+'/rollback/'+vnum);
-  } catch(e) { toast('⚠️ '+errRu(e,'Не удалось посмотреть, что изменится')); return; }
-  if (!here()) return;
-  if (!prev.rollback_revision) { toast('Обновите Mini App перед откатом'); return; }
-  const ch = prev.changes || [];
-  if (!ch.length) { toast('ℹ️ Версия v'+vnum+' совпадает с текущей карточкой — менять нечего'); return; }
-  const lines = ch.map(c => '• ' + c.label + ': ' + verVal(c.from) + ' → ' + verVal(c.to));
-  if (!await askConfirm(
-      'Откат к версии ' + vnum + ' изменит ' + num(ch.length) + ' '
-      + plural(ch.length, 'поле', 'поля', 'полей') + ':\n\n' + lines.join('\n')
-      + '\n\nТекущее состояние сохранится отдельной версией, так что откат можно отменить.')) return;
-  if (!here()) return;
-  try {
-    await api('/api/miniapp/uch/contacts/'+id+'/rollback/'+vnum, {method:'POST',headers:{'If-Match':prev.rollback_revision}});
+    const prev=await api(path);
+    if (!here()) return;
+    if (!prev.rollback_revision) { toast('Обновите Mini App перед откатом'); return; }
+    const ch=prev.changes || [];
+    if (!ch.length) { toast('ℹ️ Версия v'+vnum+' совпадает с текущей карточкой'); return; }
+    if (!await reviewContactRestore(vnum, ch.length, ch)) return;
+    if (!here()) return;
+    await api(path, {method:'POST',headers:{'If-Match':prev.rollback_revision}});
     toast('✅ Контакт восстановлен до v'+vnum);
     if (here()) openContactDetail(id);
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+  } catch(e) { if (here()) toast('⚠️ '+errRu(e,'Ошибка')); }
+  finally { restorePending.delete(view); }
 }
 
-// Значение поля одной строкой для вопроса об откате. Пустое поле называется
-// словом: «—» в списке «было → стало» читается как потерянная строка.
-function verVal(v) {
-  if (v === null || v === undefined || v === '' ) return 'пусто';
-  if (Array.isArray(v)) return v.length ? v.join(', ') : 'пусто';
-  if (typeof v === 'object') { try { v = JSON.stringify(v); } catch(_) { v = String(v); } }
-  v = String(v);
-  return v.length > 60 ? v.slice(0, 60) + '…' : v;
+function reviewContactRestore(vnum, count, changes) {
+  return new Promise(resolve => {
+    const d=document.createElement('dialog');
+    d.id='contactReview';
+    d.className='resource-actions';
+    d.setAttribute('aria-labelledby','contactReviewTitle');
+    const value=v=>v==null || v==='' || (Array.isArray(v) && !v.length) ? 'пусто'
+      : typeof v==='object' ? JSON.stringify(v,null,2) : String(v);
+    d.innerHTML=`<h2 id="contactReviewTitle">Восстановить v${esc(vnum)}?</h2>
+      <p>${num(count)} ${plural(count,'поле изменится','поля изменятся','полей изменятся')}. Текущая версия сохранится.</p>
+      <section aria-label="Изменения" tabindex="0">${changes.map(c=>`<article class="li"><div class="li-body">
+        <strong>${esc(c.label)}</strong><dl><dt>Сейчас</dt><dd>${esc(value(c.from))}</dd>
+        <dt>После восстановления</dt><dd>${esc(value(c.to))}</dd></dl></div></article>`).join('')}</section>
+      <footer><button class="btn btn-s" autofocus>Отмена</button><button class="btn btn-p">Восстановить</button></footer>`;
+    const [cancel,confirm]=d.querySelectorAll('button');
+    let accepted=false;
+    cancel.onclick=()=>d.close();
+    confirm.onclick=()=>{ accepted=d.open; d.close(); };
+    d.onclose=()=>{ d.remove(); resolve(accepted); };
+    document.body.append(d);
+    try { d.showModal(); }
+    catch(e) { d.remove(); throw e; }
+  });
 }
 
 // ── Типы связи между контактами: подписи и пояснения ────────────────────────
@@ -24440,7 +24461,7 @@ async function openContactCRM(id) {
           <select id="crm-currency" onchange="saveCrmValue('${id}')" style="flex:0 0 auto;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px">${crmCurrencyOptions(crm.currency)}</select>
         </div>
         <div style="font-size:11px;color:var(--hint);margin-top:3px">Сумма и валюта сохраняются, когда уводите фокус. Валюта у каждой сделки своя — итоги считаются по валютам отдельно.</div></div>
-      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Напоминание</label><input id="crm-remind" type="datetime-local" value="${crm.next_reminder_at ? toLocalInput(new Date(crm.next_reminder_at)) : ''}" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;margin-top:4px">
+      <div style="margin-bottom:10px"><label style="font-size:12px;color:var(--hint)">Напоминание</label><input id="crm-remind" type="datetime-local" value="${crm.next_reminder_at ? toLocalInput(new Date(crm.next_reminder_at)) : ''}" class="ff-control ff-gap">
         <div class="preset-row" style="margin-top:6px">
           <span class="chip" role="button" tabindex="0" onclick="crmRemindQuick('tom')">Завтра 10:00</span>
           <span class="chip" role="button" tabindex="0" onclick="crmRemindQuick('d3')">Через 3 дня</span>
@@ -26874,7 +26895,7 @@ async function openPersonaMemory(id) {
     box.innerHTML = `<div class="card" style="margin:10px 0">
       <div class="sec" style="padding:0 0 6px">🧠 Память «${esc(d.persona_name)}»${d.memory_enabled?'':' — выключена'}</div>
       <div class="field"><label>Что персона рассказала о себе</label>
-        <textarea id="pmFacts" rows="3" maxlength="900" placeholder="Пока пусто: факты появятся, когда персона наговорит о себе" style="width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px;resize:vertical">${esc(d.self_facts||'')}</textarea>
+        <textarea id="pmFacts" rows="3" maxlength="900" placeholder="Пока пусто: факты появятся, когда персона наговорит о себе" class="ff-control">${esc(d.self_facts||'')}</textarea>
         <div class="field-note">Персона держится этих фактов во всех чатах. Модель могла записать лишнее — поправьте.</div></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
         <button class="btn btn-s" style="flex:1;font-size:13px;padding:8px" onclick="savePersonaFacts(${id}, this)">💾 Сохранить факты</button>

@@ -84,23 +84,18 @@ def test_a_missing_version_is_not_an_empty_diff():
 
 def test_the_screen_asks_the_server_before_asking_the_owner():
     body = js_function('rollbackVersion')
-    i = body.index("'/api/miniapp/uch/contacts/'")
-    assert body.index('askConfirm') > i, "вопрос задаётся раньше, чем известно, что изменится"
-    # Вопрос перечисляет поля и значения, а не только номер версии.
-    assert 'c.label' in body, "подтверждение снова не называет поля"
-    assert 'verVal(c.from)' in body and 'verVal(c.to)' in body, (
-        "подтверждение не показывает, что на что меняется")
-    assert "plural(" in body and "num(" in body, "«изменит 2 поле» — так не говорят"
+    i = body.index('await api(path)')
+    assert body.index('reviewContactRestore') > i
+    dialog = js_function('reviewContactRestore')
+    assert 'esc(c.label)' in dialog
+    assert 'esc(value(c.from))' in dialog and 'esc(value(c.to))' in dialog
+    assert 'plural(count' in dialog and 'num(count)' in dialog
 
 
 def test_refusal_and_an_empty_diff_both_stop_the_request():
     body = js_function('rollbackVersion')
-    import re
-    assert re.search(r"if\s*\(\s*!\s*await askConfirm\(", body), (
-        "«Отмена» не останавливает перезапись")
-    # Совпадение с текущей карточкой — выход до запроса, а не «успешный» откат.
-    assert 'if (!ch.length)' in body, (
-        'при совпадении версии с карточкой откат уходит молча')
+    assert 'if (!await reviewContactRestore(' in body
+    assert 'if (!ch.length)' in body
     i = body.index('if (!ch.length)')
     j = body.index("method:'POST'")
     assert "'If-Match':prev.rollback_revision" in body[j:]
