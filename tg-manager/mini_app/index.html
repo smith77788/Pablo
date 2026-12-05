@@ -7635,6 +7635,10 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <div id="invPrelaunch" style="margin:0 0 8px"></div>
       <button class="btn btn-p" data-main id="massInviteBtn" onclick="submitMassInvite()" style="width:100%">🚀 Запустить инвайт</button>
     </div>
+    <details class="acc-actions" style="margin:10px 0 4px;background:var(--bg2);border-radius:12px">
+      <summary style="cursor:pointer;font-size:14px;font-weight:500;padding:13px 14px" onclick="invConsent(0)">✅ База согласий</summary>
+      <div id="invConsentBody"></div>
+    </details>
     <!-- Реестр «не приглашать»: глобальный, по всем кампаниям. Управлять им
          можно было только из бота — в мини-аппе отказ ставился поштучно из
          карточки контакта, а увидеть весь реестр или снять отказ было нельзя. -->
