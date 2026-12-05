@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 
@@ -664,82 +665,88 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Уточните поиск по целям", 400)
         needle = query.removeprefix("@").casefold()
         try:
-            plan = await pool.fetchrow(
-                "SELECT * FROM global_presence_plans WHERE id=$1 AND owner_id=$2", plan_id, uid
-            )
-            if not plan:
-                return _err("Не найдено", 404)
-            # Сводка оформления: «создано» и «оформлено» — разные числа, и
-            # объект без аватара/username хуже ранжируется.
-            dressing = await pool.fetchrow(
-                "SELECT COUNT(*) FILTER (WHERE status='done') AS done, "
-                "       COUNT(*) FILTER (WHERE status='pending') AS pending, "
-                "       COUNT(*) FILTER (WHERE status='done' AND avatar_applied) AS with_avatar, "
-                "       COUNT(*) FILTER (WHERE status='done' AND final_username IS NOT NULL) AS with_username, "
-                "       COUNT(*) FILTER (WHERE status='done' AND asset_type<>'bot') AS applicable "
-                "  FROM global_presence_targets WHERE plan_id=$1",
-                plan_id,
-            )
-            from services.geo_va_link import config_from_plan
-            admin_coverage = None
-            if config_from_plan(plan["geo_selection"]):
-                admin_coverage = await pool.fetchrow(
-                    "SELECT COUNT(*) AS eligible, "
-                    "COUNT(va.channel_id) AS installed, "
-                    "COUNT(*) FILTER (WHERE va.enabled) AS enabled "
-                    "FROM global_presence_targets t "
-                    "JOIN managed_channels m ON m.owner_id=$1 AND m.channel_id=t.result_asset_id "
-                    "  AND m.type='channel' "
-                    "LEFT JOIN va_channel_admin va ON va.owner_id=$1 AND va.channel_id=t.result_asset_id "
-                    "WHERE t.plan_id=$2 AND t.status='done' "
-                    "  AND t.role IS DISTINCT FROM '__existing_channel'",
-                    uid, plan_id,
+            # Freeze progress, membership and targets for this one read. No worker rows are locked.
+            async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+                plan = await conn.fetchrow(
+                    "SELECT * FROM global_presence_plans WHERE id=$1 AND owner_id=$2", plan_id, uid
                 )
-            from services.operation_bus import get_presence_creation_operation
-
-            from services.geo_destination import geo_destination
-            from services.geo_membership import membership_snapshot
-
-            creation = await get_presence_creation_operation(pool, uid, plan_id)
-            destination = await geo_destination(pool, uid, plan_id)
-            membership, by_target = None, {}
-            if destination and destination["active_id"]:
-                try:
-                    membership, by_target = await membership_snapshot(pool, uid, plan_id, destination["active_id"])
-                except Exception:
-                    log.exception("geo ecosystem membership read failed plan=%d uid=%d", plan_id, uid)
-                    membership = {"unavailable_check": True}
-            if link_state and not membership:
-                return _err("Выберите доступную экосистему для фильтра связей", 409)
-            if link_state and membership.get("unavailable_check"):
-                return _err("Не удалось проверить связи. Повторите поиск.", 503)
-            matches = None
-            if needle or link_state:
-                matches = [
-                    row["id"] for row in await pool.fetch(
-                        "SELECT id, country, region, city, planned_name, "
-                        "COALESCE(final_username,planned_username) AS username "
-                        "FROM global_presence_targets WHERE plan_id=$1",
-                        plan_id,
+                if not plan:
+                    return _err("Не найдено", 404)
+                # Сводка оформления: «создано» и «оформлено» — разные числа, и
+                # объект без аватара/username хуже ранжируется.
+                dressing = await conn.fetchrow(
+                    "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE status='done') AS done, "
+                    "       COUNT(*) FILTER (WHERE status='pending') AS pending, "
+                    "       COUNT(*) FILTER (WHERE status='done' AND avatar_applied) AS with_avatar, "
+                    "       COUNT(*) FILTER (WHERE status='done' AND final_username IS NOT NULL) AS with_username, "
+                    "       COUNT(*) FILTER (WHERE status='done' AND asset_type<>'bot') AS applicable "
+                    "  FROM global_presence_targets WHERE plan_id=$1",
+                    plan_id,
+                )
+                from services.geo_va_link import config_from_plan
+                admin_coverage = None
+                if config_from_plan(plan["geo_selection"]):
+                    admin_coverage = await conn.fetchrow(
+                        "SELECT COUNT(*) AS eligible, "
+                        "COUNT(va.channel_id) AS installed, "
+                        "COUNT(*) FILTER (WHERE va.enabled) AS enabled "
+                        "FROM global_presence_targets t "
+                        "JOIN managed_channels m ON m.owner_id=$1 AND m.channel_id=t.result_asset_id "
+                        "  AND m.type='channel' "
+                        "LEFT JOIN va_channel_admin va ON va.owner_id=$1 AND va.channel_id=t.result_asset_id "
+                        "WHERE t.plan_id=$2 AND t.status='done' "
+                        "  AND t.role IS DISTINCT FROM '__existing_channel'",
+                        uid, plan_id,
                     )
-                    if (not link_state or by_target.get(row["id"]) == link_state)
-                    and (not needle or any(needle in (row[field] or "").casefold()
-                                           for field in ("country", "region", "city", "planned_name", "username")))
-                ]
-            targets = await pool.fetch(
-                "SELECT id, country, region, city, language, asset_type, planned_name, status, "
-                "       error_message, NULLIF(role,'__existing_channel') AS role, level, "
-                # Фактический username: запланированный мог быть занят и
-                # заменён вариантом — ссылка обязана вести на реальный объект.
-                "       COALESCE(final_username, planned_username) AS username, "
-                "       final_username, avatar_applied, result_asset_id::text AS result_asset_id_text, "
-                "       CASE WHEN role='__existing_channel' THEN 'existing' ELSE 'new' END AS source "
-                "FROM global_presence_targets WHERE plan_id=$1 AND ($4::int[] IS NULL OR id=ANY($4)) "
-                "ORDER BY status, country, city, id LIMIT $2 OFFSET $3",
-                plan_id, t_lim, t_off, matches,
-            )
-            targets_total = len(matches) if matches is not None else await pool.fetchval(
-                "SELECT COUNT(*) FROM global_presence_targets WHERE plan_id=$1", plan_id)
+                from services.operation_bus import get_presence_creation_operation
+
+                from services.geo_destination import geo_destination
+                from services.geo_membership import membership_snapshot
+
+                creation = await get_presence_creation_operation(conn, uid, plan_id)
+                destination = await geo_destination(conn, uid, plan_id)
+                membership, by_target = None, {}
+                if destination and destination["active_id"]:
+                    try:
+                        async with conn.transaction():
+                            membership, by_target = await membership_snapshot(conn, uid, plan_id, destination["active_id"])
+                    except Exception:
+                        log.exception("geo ecosystem membership read failed plan=%d uid=%d", plan_id, uid)
+                        membership = {"unavailable_check": True}
+                if link_state and not membership:
+                    return _err("Выберите доступную экосистему для фильтра связей", 409)
+                if link_state and membership.get("unavailable_check"):
+                    return _err("Не удалось проверить связи. Повторите поиск.", 503)
+                matches = None
+                if needle or link_state:
+                    matches = [
+                        row["id"] for row in await conn.fetch(
+                            "SELECT id, country, region, city, planned_name, "
+                            "COALESCE(final_username,planned_username) AS username "
+                            "FROM global_presence_targets WHERE plan_id=$1 ORDER BY country, city, id",
+                            plan_id,
+                        )
+                        if (not link_state or by_target.get(row["id"]) == link_state)
+                        and (not needle or any(needle in (row[field] or "").casefold()
+                                               for field in ("country", "region", "city", "planned_name", "username")))
+                    ]
+                targets = await conn.fetch(
+                    "SELECT id, country, region, city, language, asset_type, planned_name, status, "
+                    "       error_message, NULLIF(role,'__existing_channel') AS role, level, "
+                    # Фактический username: запланированный мог быть занят и
+                    # заменён вариантом — ссылка обязана вести на реальный объект.
+                    "       COALESCE(final_username, planned_username) AS username, "
+                    "       final_username, avatar_applied, result_asset_id::text AS result_asset_id_text, "
+                    "       CASE WHEN role='__existing_channel' THEN 'existing' ELSE 'new' END AS source "
+                    "FROM global_presence_targets WHERE plan_id=$1 AND ($4::int[] IS NULL OR id=ANY($4)) "
+                    "ORDER BY country, city, id LIMIT $2 OFFSET $3",
+                    plan_id, t_lim, t_off, matches,
+                )
+                targets_total = len(matches) if matches is not None else dressing["total"]
+            # Filter membership can still change between requests. Signal that the client
+            # must replace, not append to, a page from a different result set.
+            revision = (hashlib.sha256(json.dumps(matches, separators=(",", ":")).encode()).hexdigest()
+                        if matches is not None else None)
             public_plan = dict(plan)
             settings = public_plan.get("geo_selection")
             if isinstance(settings, str):
@@ -770,7 +777,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     ),
                     "targets": target_rows,
                     "targets_total": targets_total,
-                    "targets_page": {"limit": t_lim, "offset": t_off,
+                    "targets_page": {"limit": t_lim, "offset": t_off, "revision": revision,
                                      "has_more": t_off + len(targets) < targets_total},
                     "dressing": dict(dressing) if dressing else {},
                     "virtual_admin_coverage": dict(admin_coverage) if admin_coverage else None,

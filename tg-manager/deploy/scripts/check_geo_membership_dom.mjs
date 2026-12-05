@@ -16,7 +16,7 @@ try{
     page.setDefaultTimeout(8000);
     const errors=[], writes=[];
     const plan=93, nextPlan=94;
-    let revision='a'.repeat(64), applied=false, stale=true, releaseSearch;
+    let revision='a'.repeat(64), applied=false, stale=true, releaseSearch, livePage=0;
     page.on('pageerror',e=>errors.push(e.message));
     await page.route('**/*',async route=>{
       const req=route.request(),u=new URL(req.url());
@@ -41,14 +41,18 @@ try{
           const shared=p.endsWith('/'+nextPlan);
           const query=u.searchParams.get('q'), link=u.searchParams.get('link');
           if(query==='старый')await new Promise(r=>{releaseSearch=r;});
+          if(query==='живой фильтр' && u.searchParams.get('offset')==='1') livePage++;
+          const moving=query==='живой фильтр';
           const narrowed=!!(query||link);
           const match=query==='Львів' && link!=='missing';
           return route.fulfill({json:{
             plan:{id:shared?nextPlan:plan,status:'done',asset_type:'channel',name_pattern:'Фикстура',geo_selection:{channel_source:'mixed'}},
             ecosystem_destination:'9007199254741987',ecosystem_name:'Гео-сеть',
             ecosystem_membership:{linked:applied?502:100,missing:applied?0:402,unavailable:4,revision,shared},
-            targets_total:narrowed?(match?1:0):507,
-            targets:narrowed?(match?[{city:'Львів',status:'done',planned_name:'Регіон_100%',
+            targets_page:{revision:moving?(livePage?'d':'c').repeat(64):null},
+            targets_total:moving?(livePage?1:2):narrowed?(match?1:0):507,
+            targets:moving?[{id:livePage?2:1,city:'Львів',status:'done',
+              planned_name:livePage?'Остался в фильтре':'Ушёл из фильтра'}]:narrowed?(match?[{city:'Львів',status:'done',planned_name:'Регіон_100%',
               ecosystem_link:'linked'}]:[]):[{city:'Прага',status:'done',planned_name:'Свой канал',source:'existing',
                       ecosystem_link:applied?'linked':'missing'},
                      {city:'Брно',status:'done',planned_name:'Новый канал',ecosystem_link:'unavailable'}],
@@ -137,6 +141,15 @@ try{
     await body.getByText('Ничего не найдено').waitFor();
     await scope.selectOption('linked');
     await body.getByText('Регіон_100%',{exact:false}).waitFor();
+    await scope.selectOption('');
+    await search.fill('живой фильтр');
+    await search.press('Enter');
+    await body.getByText('Ушёл из фильтра',{exact:false}).waitFor();
+    await body.locator('button[onclick*="openGpDetailMore"]').click();
+    await body.getByText('Остался в фильтре',{exact:false}).waitFor();
+    assert.equal(await body.getByText('Ушёл из фильтра',{exact:false}).count(),0);
+    assert.equal(livePage,1);
+    assert.equal(await search.inputValue(),'живой фильтр');
     await open(nextPlan);
     await body.getByText('Цели (показаны 2 из 507)').waitFor();
     assert.equal(await search.inputValue(),'');

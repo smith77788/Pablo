@@ -202,3 +202,88 @@ def test_geo_membership_review_and_one_local_repair(monkeypatch):
                 print(f"402 links, twelve parallel confirmations: {(perf_counter()-t0)*1000:.1f} ms")
 
     asyncio.run(scenario())
+
+
+def test_geo_paging_does_not_skip_live_targets_and_reads_one_snapshot(monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    import asyncpg
+    from services import mini_app_presence, operation_bus
+    from services.mini_app_auth import make_token
+
+    secret = "123456:synthetic-geo-pages"
+    monkeypatch.setenv("BOT_TOKEN", secret)
+    monkeypatch.setenv("MANAGER_BOT_TOKEN", secret)
+
+    async def scenario():
+        async with asyncpg.create_pool(DSN, min_size=2, max_size=6) as pool:
+            plan = await pool.fetchval(
+                """INSERT INTO global_presence_plans(owner_id,asset_type,name_pattern,status)
+                   VALUES($1,'channel','Live plan','running') RETURNING id""", OWNER)
+            await pool.execute(
+                """INSERT INTO global_presence_targets(plan_id,asset_type,status,city,planned_name)
+                   SELECT $1,'channel',CASE WHEN i<=100 THEN 'pending' ELSE 'running' END,
+                          'City '||lpad(i::text,3,'0'), 'Fixture'
+                     FROM generate_series(1,500) i""", plan)
+            simulate_update = False
+            base_operation = operation_bus.get_presence_creation_operation
+
+            async def concurrent_progress(conn, owner, plan_id):
+                nonlocal simulate_update
+                if simulate_update:
+                    simulate_update = False
+                    # Deliberately commit after the summary was read, before the page is read.
+                    await asyncio.wait_for(pool.execute(
+                        "UPDATE global_presence_targets SET status='done' WHERE plan_id=$1 AND city='City 001'",
+                        plan_id,
+                    ), timeout=2)
+                return await base_operation(conn, owner, plan_id)
+
+            monkeypatch.setattr(operation_bus, "get_presence_creation_operation", concurrent_progress)
+            app = web.Application()
+            mini_app_presence.setup_routes(app, pool)
+            async with TestClient(TestServer(app)) as client:
+                async def detail(offset=0, uid=OWNER, **filtering):
+                    async with client.get(
+                        f"{BASE}/{plan}", params={"limit": "100", "offset": str(offset), **filtering},
+                        headers={"Authorization": "Bearer " + make_token(uid, secret)},
+                    ) as r:
+                        return r.status, await r.json()
+
+                assert (await detail(uid=OTHER))[0] == 404
+                info = (await detail())[1]
+                seen = [t["id"] for t in info["targets"]]
+                await pool.execute(
+                    """UPDATE global_presence_targets SET status='done'
+                       WHERE plan_id=$1 AND city BETWEEN 'City 101' AND 'City 200'""", plan)
+                for offset in range(100, 500, 100):
+                    page = (await detail(offset))[1]
+                    seen += [t["id"] for t in page["targets"]]
+                    assert page["targets_total"] == 500
+                simulate_update = True
+                code, split = await detail()
+                assert code == 200
+                city1 = next(t for t in split["targets"] if t["city"] == "City 001")
+                print(f"{len(set(seen))} unique out of {len(seen)} Geo rows after a hundred status changes")
+                if os.getenv("GEO_PAGING_BASELINE") == "1":
+                    # Old status sorting moved a formerly pending row out of the first page.
+                    assert len(set(seen)) == 400
+                    assert split["dressing"]["done"] == 100 and city1["status"] == "done"
+                    return
+                assert len(seen) == len(set(seen)) == 500
+                assert split["dressing"]["done"] == 100 and split["dressing"]["pending"] == 100
+                assert city1["status"] == "pending"
+                fresh = (await detail())[1]
+                assert fresh["dressing"]["done"] == 101 and fresh["dressing"]["pending"] == 99
+                assert fresh["targets"][0]["status"] == "done"
+
+                earlier = (await detail(q="Fixture"))[1]["targets_page"]["revision"]
+                assert (await detail(100, q="fixture"))[1]["targets_page"]["revision"] == earlier
+                await pool.execute(
+                    "UPDATE global_presence_targets SET planned_name='Different' WHERE plan_id=$1 AND city='City 001'",
+                    plan,
+                )
+                changed = (await detail(100, q="Fixture"))[1]
+                assert changed["targets_page"]["revision"] != earlier and changed["targets_total"] == 499
+
+    asyncio.run(scenario())

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -18,6 +19,14 @@ class _Pool:
         self.calls = []
         self.plan = None
 
+    @asynccontextmanager
+    async def acquire(self):
+        yield self
+
+    @asynccontextmanager
+    async def transaction(self, **options):
+        yield
+
     async def fetch(self, query, *args):
         self.calls.append((query, args))
         return [{"id": 7}]
@@ -33,7 +42,7 @@ class _Pool:
             return None
         if "AS eligible" in query:
             return {"eligible": 2, "installed": 1, "enabled": 1}
-        return {"done": 2, "with_avatar": 0, "with_username": 1, "applicable": 2}
+        return {"total": 2, "done": 2, "with_avatar": 0, "with_username": 1, "applicable": 2}
 
     async def fetchval(self, query, *args):
         self.calls.append((query, args))

@@ -34491,7 +34491,7 @@ async function gpRepairDestination(btn) {
 }
 
 let _GPD_ARGS = null, GPD_ROWS = [], GPD_OFFSET = 0;
-let GPD_FILTER = '';
+let GPD_FILTER = '', GPD_REVISION = null;
 const _GP_LAUNCHING = new Set();
 function _gpOperationId(value) { return /^[1-9][0-9]{0,18}$/.test(value ?? '') ? String(value) : ''; }
 async function openGpDetailMore() {
@@ -34513,7 +34513,7 @@ async function openGpDetail(planId, planName, more = false) {
   const request = _GPD_ARGS = [planId, planName];
   const current = () => session === TK && _GPD_ARGS === request && STACK.at(-1) === 's-gpdetail';
   if (!more) {
-    GPD_ROWS = []; GPD_OFFSET = 0;
+    GPD_ROWS = []; GPD_OFFSET = 0; GPD_REVISION = null;
     push('s-gpdetail');
     document.getElementById('gpdetail-name').textContent = planName||'План';
     txt('gpdetail-body','<div class="spin-wrap"><div class="spin"></div></div>');
@@ -34521,6 +34521,12 @@ async function openGpDetail(planId, planName, more = false) {
   try {
     const d = await api(`/api/miniapp/global_presence/${planId}?limit=100&offset=${GPD_OFFSET}&${GPD_FILTER}`);
     if (!current()) return;
+    const revision = d.targets_page?.revision ?? null;
+    if (more && revision !== GPD_REVISION) {
+      toast('Результаты изменились. Обновляю список.');
+      return openGpDetail(...request);
+    }
+    GPD_REVISION = revision;
     form.hidden = false;
     for (const option of form.elements.link.options) {
       option.disabled = !!option.value && !d.ecosystem_membership;
