@@ -7170,12 +7170,18 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 from services import operation_bus as _obus_t
 
                 _timeout_s = _obus_t.timeout_for(op_type, _OP_TIMEOUT_DEFAULT_S)
+                execution = ({"claimed_at": row["dispatch_claimed_at"]}
+                             if op_type == "deploy_network" and "dispatch_claimed_at" in row else {})
                 try:
                     result = await _run_with_stall_guard(
                         pool,
-                        _handler(pool, bot, op_id, owner_id, params),
+                        _handler(pool, bot, op_id, owner_id, params, **execution),
                         op_id, op_type, _timeout_s,
                     )
+                except _ProjectAttemptStopped:
+                    # The cancelled or replacement attempt owns the row now.
+                    # This worker must not publish a terminal result for it.
+                    return
                 except asyncio.TimeoutError as _to:
                     # Громко: зависшая операция раньше не оставляла следа вообще.
                     log.error(
@@ -19544,8 +19550,43 @@ async def _record_network_node(
     return False
 
 
+class _ProjectAttemptStopped(Exception):
+    """This project attempt is no longer entitled to send the next step."""
+
+
+async def _project_effect_gate(pool, op_id, owner_id, claimed_at, action=None):
+    """Serialize the last local admission (and any write-ahead marker) with stop."""
+    if claimed_at is None:
+        return await action(pool) if action else True
+    try:
+        async with pool.acquire(timeout=1.0) as conn, conn.transaction():
+            current = await conn.fetchrow(
+                """SELECT pause_requested,requires_approval,scheduled_for>now() AS deferred
+                   FROM operation_queue
+                   WHERE id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4
+                     AND status='running' AND op_type='deploy_network' FOR UPDATE""",
+                op_id, owner_id, _WORKER_ID, claimed_at, timeout=1.0,
+            )
+            if current:
+                if current["pause_requested"]:
+                    status = "paused"
+                elif current["requires_approval"]:
+                    status = "waiting_approval"
+                elif current["deferred"]:
+                    status = "pending"
+                else:
+                    return await asyncio.wait_for(action(conn), timeout=1.0) if action else True
+                await conn.execute(
+                    "UPDATE operation_queue SET status=$2,started_at=NULL,claimed_by=NULL WHERE id=$1",
+                    op_id,status,timeout=1.0,
+                )
+    except TimeoutError as exc:
+        raise RuntimeError("Не удалось подтвердить допуск к шагу развёртывания") from exc
+    raise _ProjectAttemptStopped
+
+
 async def _exec_deploy_network(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
+    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict, *, claimed_at=None
 ) -> dict:
     """Развернуть связку (Фаза 2): по плану создать недостающие узлы-каналы/группы
     через фабрику, записать их id обратно в узлы, и по рёбрам «admin» назначить
@@ -19610,13 +19651,18 @@ async def _exec_deploy_network(
     try:
 
         if confirmed:
-            async with pool.acquire() as conn, conn.transaction():
-                await conn.fetchval("SELECT id FROM operation_queue WHERE id=$1 FOR UPDATE", op_id)
-                started = await conn.fetchval(
+            async def record_start(conn):
+                return await conn.fetchval(
                     """INSERT INTO operation_log(op_id,step_num,target,status,message)
                        SELECT $1,0,'deploy_start','info','Начато развёртывание подтверждённого плана'
                        WHERE NOT EXISTS (SELECT 1 FROM operation_log WHERE op_id=$1 AND target='deploy_start')
                        RETURNING id""", op_id)
+            if claimed_at is None:
+                async with pool.acquire() as conn, conn.transaction():
+                    await conn.fetchval("SELECT id FROM operation_queue WHERE id=$1 FOR UPDATE", op_id)
+                    started = await record_start(conn)
+            else:
+                started = await _project_effect_gate(pool, op_id, owner_id, claimed_at, record_start)
             if not started:
                 return {"status": "failed", "summary": "Требуется сверка результата предыдущей попытки"}
 
@@ -19645,8 +19691,12 @@ async def _exec_deploy_network(
             ntype = (n.get("node_type") or "").lower()
             label = (n.get("label") or "").strip() or "Объект"
             if ntype in ("channel", "group", "chat"):
-                if not await _nb.reserve_network_creation(pool, owner_id, instance_id, n["id"],
-                                                          op_id, int(acc["id"])):
+                reserved = await _project_effect_gate(
+                    pool, op_id, owner_id, claimed_at,
+                    lambda conn: _nb.reserve_network_creation(conn, owner_id, instance_id,
+                                                               n["id"], op_id, int(acc["id"])),
+                )
+                if not reserved:
                     return {"status": "partial" if created else "failed", "ok": created, "failed": 1,
                             "summary": f"План изменился или узел #{n['id']} требует сверки. Откройте новый план."}
                 try:
@@ -19681,6 +19731,7 @@ async def _exec_deploy_network(
                 await _governed_sleep(pool, owner_id, random.uniform(30, 60))
             elif ntype in ("node", "community"):
                 # Нода-сообщество = форум-супергруппа + регистрация community_node.
+                await _project_effect_gate(pool, op_id, owner_id, claimed_at)
                 try:
                     res = await account_manager.create_forum_supergroup(
                         acc["session_str"], label, _acc=acc, brand_promo=not confirmed)
@@ -19733,6 +19784,7 @@ async def _exec_deploy_network(
             if etype == "admin":
                 if not dst_ref or not src_ref:
                     continue
+                await _project_effect_gate(pool, op_id, owner_id, claimed_at)
                 try:
                     if await account_manager.promote_to_admin(
                             acc["session_str"], dst_ref, int(src_ref), _acc=acc):
@@ -19748,6 +19800,7 @@ async def _exec_deploy_network(
                     channel_ref, group_ref = dst_ref, src_ref
                 else:
                     channel_ref, group_ref = src_ref, dst_ref
+                await _project_effect_gate(pool, op_id, owner_id, claimed_at)
                 try:
                     if await account_manager.set_discussion_group(
                             acc["session_str"], channel_ref, group_ref, _acc=acc):
@@ -19760,6 +19813,7 @@ async def _exec_deploy_network(
                 # Запускается по требованию/расписанию (op crosspost_run).
                 if not src_ref or not dst_ref:
                     continue
+                await _project_effect_gate(pool, op_id, owner_id, claimed_at)
                 saved = await _safe_execute(
                     pool,
                     "INSERT INTO crosspost_links(owner_id, source_channel_id, target_channel_id, account_id) "
