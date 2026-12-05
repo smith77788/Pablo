@@ -1,6 +1,9 @@
 let revision = 0;
 
-export async function renderFactoryNamePreview(prefix, endpoint, api, esc, errRu) {
+export async function renderFactoryNamePreview(prefix, endpoint, api, esc, errRu, view) {
+  const root=document.getElementById('s-chanfactory');
+  const current=()=>prefix!=='cf' || (root.cfVersion===view && root.classList.contains('show'));
+  if (!current()) return;
   const ticket = ++revision, isBot = prefix === 'bf';
   const field = id => (document.getElementById(id)?.value || '').trim();
   const snapshot = () => {
@@ -16,12 +19,12 @@ export async function renderFactoryNamePreview(prefix, endpoint, api, esc, errRu
   const box = document.getElementById(isBot?'bfPreview':'cfPreview');
   if (!box) return;
   if (!sent.title && !sent.username_template) { box.textContent = 'Введите название или шаблон @ для предпросмотра.'; return; }
-  const fresh = () => ticket === revision && payload === JSON.stringify(snapshot());
+  const fresh = () => current() && ticket === revision && payload === JSON.stringify(snapshot());
   box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     const r = await api(endpoint, {method:'POST', body:payload});
     if (!fresh()) {
-      if (ticket === revision) box.textContent = 'Шаблон или количество изменились. Откройте предпросмотр ещё раз.';
+      if (current() && ticket === revision) box.textContent = 'Шаблон или количество изменились. Откройте предпросмотр ещё раз.';
       return;
     }
     const items = (r && r.items) || [];

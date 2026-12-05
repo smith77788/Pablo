@@ -24,7 +24,11 @@ def test_gp_modal_accepts_preset_asset_type():
     # Модалка Гео-сети умеет открыться на заданном типе актива (мост даёт 'bot').
     m = re.search(r"async function openGpCreateModal\(([^)]*)\)", HTML)
     assert m and "presetAssetType" in m.group(1), "openGpCreateModal должна принимать тип актива"
-    assert "if (_at && presetAssetType) _at.value = presetAssetType" in HTML
+    from tests.miniapp_source import js_function
+    body = js_function("openGpCreateModal")
+    assert "prepareGeoDraft(root,presetAssetType" in body
+    assert "if (!draft) return" in body
+    assert "getElementById('gpAssetType').value=draft.entryType" in body
 
 
 def test_geo_bot_pipeline_is_live():

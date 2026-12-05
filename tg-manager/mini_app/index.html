@@ -3847,7 +3847,7 @@ textarea.ff-control{resize:vertical}
       <input type="text" id="cfTitle" placeholder="Название (общее для всех)" style="width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box;margin-bottom:8px">
       <textarea id="cfAbout" placeholder="Описание (необязательно)" rows="2" style="width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box;resize:none;margin-bottom:8px"></textarea>
       <label class="chk-row" style="display:flex;align-items:center;gap:8px;font-size:14px;color:var(--text);margin-bottom:10px">
-        <input type="checkbox" id="cfIsGroup" onchange="_markModTab('factory', this.checked ? 'groups' : 'channels')"> Создавать группы (чаты), а не каналы
+        <input type="checkbox" id="cfIsGroup" onchange="_cfTab(this.checked)"> Создавать группы (чаты), а не каналы
       </label>
       <div style="display:flex;gap:8px;margin-bottom:8px">
         <input type="number" id="cfCount" value="1" min="1" max="20" title="Сколько на каждый аккаунт" style="flex:0 0 90px;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box">
@@ -12384,7 +12384,7 @@ async function openFactoryStudio(initial) {
     if (!current() || document.querySelector('[data-factory-studio]')) return;
     presentFactoryStudio({initial, trigger, close: id => closeModal(id),
       ordinary: {
-        channel:() => openChannelFactory(false), group:() => openChannelFactory(true),
+        channel:gate=>openChannelFactory(false,gate), group:gate=>openChannelFactory(true,gate),
         bot:async () => { await openBotFactory(); if (STACK.at(-1) === 's-botfactory') bfSetMode('new'); }
       },
       geo: {
@@ -35337,30 +35337,25 @@ function cfOpenGeo() {
   const g = document.getElementById('cfIsGroup');
   openGpCreateModal(g && g.checked ? 'group' : 'channel');
 }
-async function openChannelFactory(asGroup) {
-  initFactoryReceipt('cfReceipt',body=>api('/api/miniapp/channels/bulk_create',{method:'POST',body:JSON.stringify(body)}));
+async function openChannelFactory(asGroup, gate) {
+  const at=STACK.at(-1), tab=CUR;
+  try {
+    window._cfDraft ||= await import('/miniapp/channel_factory_draft.js');
+    if (at!==STACK.at(-1) || tab!==CUR || (gate && !gate.current())) return;
+  } catch(e) { toast(errRu(e)); return; }
   push('s-chanfactory');
-  document.getElementById('cfTitle').value='';
-  document.getElementById('cfAbout').value='';
-  document.getElementById('cfErr').textContent='';
-  // Единая фабрика для каналов и чатов: групповой вход открывает её с включённой
-  // галочкой «группы» — чтобы у чатов были те же настройки (SEO/посев/первый пост).
-  const g = document.getElementById('cfIsGroup'); if (g) g.checked = !!asGroup;
-  _markModTab('factory', asGroup ? 'groups' : 'channels');
-  _renderContactAccPicker('cfAccts', []);   // мультивыбор аккаунтов (создаём у каждого)
+  _cfTab(asGroup ?? (at==='s-chanfactory' && document.getElementById('cfIsGroup').checked), true);
+  initFactoryReceipt('cfReceipt',body=>api('/api/miniapp/channels/bulk_create',{method:'POST',body:JSON.stringify(body)}));
+  _renderContactAccPicker('cfAccts', []);
   loadCfRecent();
 }
-// Вкладки «Каналы» / «Группы» модуля «Фабрика» — один экран: если он уже
-// открыт, переключаем только галочку и не стираем набранное название.
-function _cfTab(asGroup) {
-  if (STACK[STACK.length - 1] !== 's-chanfactory') return openChannelFactory(asGroup);
-  const g = document.getElementById('cfIsGroup'); if (g) g.checked = !!asGroup;
+function _cfTab(group,reopen) {
+  const root=document.getElementById('s-chanfactory');
+  if (STACK.at(-1)!==root.id) return openChannelFactory(group);
+  window._cfDraft.switchChannelDraft(root,!!group,{reopen,write:guardFactoryWrite,toast,errRu});
+  _markModTab('factory',group?'groups':'channels');
 }
-// Отметить/снять все аккаунты в пикере фабрики каналов.
-function cfAccAll(on) {
-  // Неактивный (мёртвый или упёршийся в лимит) аккаунт «Выбрать все» не берёт.
-  document.querySelectorAll('#cfAccts .ca-acc-cb').forEach(cb => { cb.checked = !!on && !cb.disabled; });
-}
+function cfAccAll(on) { window._cfDraft.selectChannelAccounts(on); }
 // Страницы по СМЕЩЕНИЮ — см. комментарий у openNewUsers.
 let CFR_ROWS = [], CFR_OFFSET = 0;
 async function loadCfRecentMore() { CFR_OFFSET = CFR_ROWS.length; await loadCfRecent(true); }
@@ -35374,24 +35369,16 @@ async function loadCfRecent(keep) {
     const rows = CFR_ROWS;
     const cfTotal = totalOf(d, rows);
     if (!rows.length) { txt('cfRecent', empty('📢','Нет каналов','')); return; }
-    // Созданный канал открывается тапом: раньше строка была просто текстом,
-    // и к только что сделанному каналу шли через общий список каналов.
-    txt('cfRecent', rows.map(r=>`
-      <div class="row${r.channel_id?' tap':''}"${r.channel_id?` onclick="openChannel(${Number(r.channel_id)})" role="button" tabindex="0"`:''}>
-        <div class="row-body">
-          <div class="row-name">${esc(r.title)}</div>
-          <div class="row-val">${r.username?'@'+esc(r.username):'—'} · ${esc(objRu(r.type||'channel'))}</div>
-          <div class="row-val" style="color:var(--hint)">${ago(r.added_at||r.created_at)}</div>
-        </div>${r.channel_id?'<span class="chev">›</span>':''}
-      </div>
-    `).join('') + moreBtn(rows.length, cfTotal, 'loadCfRecentMore()'));
+    txt('cfRecent', window._cfDraft.recentChannels(rows,{esc,objRu,ago})
+      + moreBtn(rows.length, cfTotal, 'loadCfRecentMore()'));
   } catch(e) { txt('cfRecent', errHtml(errRu(e), 'loadCfRecent()')); }
 }
 // Живой предпросмотр генерируемых имён/@ до создания. prefix: 'cf' (каналы) | 'bf' (боты).
 async function previewFactoryNames(prefix) {
   try {
+    const version=document.getElementById('s-chanfactory').cfVersion;
     const {renderFactoryNamePreview} = await import('/miniapp/factory_name_preview.js');
-    await renderFactoryNamePreview(prefix, '/api/miniapp/factory/name_preview', api, esc, errRu);
+    await renderFactoryNamePreview(prefix, '/api/miniapp/factory/name_preview', api, esc, errRu, version);
   } catch(e) { toast('Не удалось открыть предпросмотр @'); }
 }
 
@@ -35446,7 +35433,9 @@ async function submitChannelFactory() {
       first_post: firstPost, pin_first_post: pinFirst, seed_count: seedCount,
       engage_count: engageCount,
   };
-  await guardFactoryWrite(document.getElementById('s-chanfactory'),{
+  const root=document.getElementById('s-chanfactory');
+  await guardFactoryWrite(root,{
+    extra:()=>root.cfVersion,
     summary:`Создать ${total} ${what} на ${accts.length} ${plural(accts.length,'аккаунте','аккаунтах','аккаунтах')}?${_extra?('\nПосле создания:'+_extra):''}\nОни реально появятся в Telegram — отменить создание нельзя.`,
     perform:()=>receipt.submit(payload),
     success:r=>{
@@ -35455,10 +35444,7 @@ async function submitChannelFactory() {
     const id=r.operation_id||r.op_id;
     toast(`🏭 В очереди: ${r.count || total} ${what} · #${id}`);
     if (id) pollOpResult(id,'Создание '+what);
-    document.getElementById('cfTitle').value='';
-    document.getElementById('cfAbout').value='';
-    const _u=document.getElementById('cfUname'); if(_u) _u.value='';
-    const _fp=document.getElementById('cfFirstPost'); if(_fp) _fp.value='';
+    window._cfDraft.clearChannelDraft(root);
     loadCfRecent();
     },
     failure:e=>{errEl.textContent=errRu(e,'Ошибка');},

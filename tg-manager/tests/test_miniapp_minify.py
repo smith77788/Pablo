@@ -105,6 +105,10 @@ def test_syntax_tree_is_unchanged(tmp_path):
     for f in sorted(glob.glob(os.path.join(ROOT, "mini_app", "screens", "*.js"))):
         s = open(f, encoding="utf-8").read()
         pairs.append((os.path.basename(f), s, mm.strip_js(s)))
+    for leaf in ("channel_factory_draft.js", "factory_name_preview.js", "factory_studio.js"):
+        asset = os.path.join(ROOT, "mini_app", leaf)
+        source = open(asset, encoding="utf-8").read()
+        pairs.append((leaf, source, mm.strip_js(source)))
     edge = "let a = 1, b = 2; a < ! --b; a + ++b; const f = (x) => ({x: x ? .3 : .4}); a = /a/.test('a');"
     pairs.append(("operator-boundaries", edge, mm.strip_js(edge)))
     data = tmp_path / "pairs.json"
