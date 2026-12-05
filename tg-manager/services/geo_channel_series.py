@@ -4,11 +4,15 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from datetime import timedelta
 
 from services.geo_destination import GeoDestinationBusy
 
 log = logging.getLogger(__name__)
 _WAIT = 60
+
+_PROVEN_TARGET = ("status='done' AND result_asset_id IS NOT NULL AND error_message IS NULL "
+                  "AND (NULLIF(avatar_style,'') IS NULL OR avatar_applied)")
 
 
 def _decode(raw):
@@ -33,7 +37,7 @@ async def _lock(conn, family):
 
 async def _state(conn, owner, family):
     return await conn.fetchrow(
-        "SELECT * FROM geo_channel_series WHERE owner_id=$1 AND family=$2", owner, family,
+        "SELECT *,now() AS checked_at FROM geo_channel_series WHERE owner_id=$1 AND family=$2", owner, family,
     )
 
 
@@ -43,6 +47,57 @@ def _snapshot(row):
     return {"status": row["status"], "queued_waves": row["cursor"],
             "waves": len(_decode(row["waves"])), "reason": row["reason"],
             "operation_id": str(row["current_op_id"]) if row["current_op_id"] else None}
+
+
+async def _progress(conn, row):
+    """Show evidence and an earliest possible time, never predict Telegram completion."""
+    from services.op_status import IN_FLIGHT
+
+    waves = _decode(row["waves"])
+    cursor = row["cursor"]
+    current = waves[cursor-1] if cursor else None
+    data = {"target_total": sum(w["n"] for w in waves), "confirmed": 0, "current_wave": cursor or None,
+            "phase": row["status"], "not_before": None}
+    if current:
+        counts = await conn.fetchrow(
+            f"""SELECT count(DISTINCT result_asset_id) FILTER (WHERE {_PROVEN_TARGET}) AS confirmed,
+                       count(DISTINCT result_asset_id) FILTER (WHERE plan_id=$3 AND {_PROVEN_TARGET}) AS current
+                  FROM global_presence_targets
+                 WHERE plan_id=ANY($1::int[]) AND EXISTS (
+                    SELECT 1 FROM global_presence_plans p WHERE p.id=plan_id AND p.owner_id=$2
+                 )""",
+            [w["id"] for w in waves[:cursor]], row["owner_id"], current["id"],
+        )
+        data["confirmed"] = counts["confirmed"]
+        data["current_confirmed"] = counts["current"]
+        data["current_total"] = current["n"]
+    if row["status"] != "active":
+        if row["status"] == "done" and data["confirmed"] != data["target_total"]:
+            data["phase"] = "review"
+        return data
+    if not current:
+        data["phase"] = "checking"
+        return data
+    op = await conn.fetchrow(
+        """SELECT status,finished_at,scheduled_for,pause_requested FROM operation_queue
+            WHERE id=$1 AND owner_id=$2 AND op_type='global_presence_channel'
+              AND params->>'plan_id'=$3""", row["current_op_id"], row["owner_id"], str(current["id"]),
+    )
+    if op and op["status"] in IN_FLIGHT:
+        data["phase"] = "pause_requested" if op["pause_requested"] and op["status"] != "paused" else op["status"]
+        if data["phase"] in ("pending", "scheduled") and op["scheduled_for"] and op["scheduled_for"] > row["checked_at"]:
+            data["phase"] = "scheduled"
+            data["not_before"] = op["scheduled_for"].isoformat()
+    elif not op or op["status"] != "done" or not op["finished_at"] or counts["current"] != current["n"]:
+        data["phase"] = "review"
+    elif cursor == len(waves):
+        data["phase"] = "finishing"
+    else:
+        eligible = max(op["finished_at"] + timedelta(seconds=_WAIT), row["due_at"])
+        data["phase"] = "spacing" if eligible > row["checked_at"] else "checking"
+        if data["phase"] == "spacing":
+            data["not_before"] = eligible.isoformat()
+    return data
 
 
 _WAVES_SQL = """
@@ -97,7 +152,8 @@ async def _review(conn, owner, family):
         if name is None:
             raise GeoDestinationBusy("Назначение больше недоступно.")
     return waves, {"revision": _digest([owner, family, waves]), "waves": len(waves),
-                   "channels": sum(w["n"] for w in waves), "destination": name}
+                   "channels": sum(w["n"] for w in waves), "destination": name,
+                   "minimum_gap_seconds": (len(waves)-1)*_WAIT}
 
 
 async def review(pool, owner, plan_id):
@@ -105,9 +161,9 @@ async def review(pool, owner, plan_id):
         family = await _family(conn, owner, plan_id)
         if not family:
             raise LookupError("Задание не найдено")
-        current = _snapshot(await _state(conn, owner, family))
-        if current:
-            return {"series": current}
+        row = await _state(conn, owner, family)
+        if row:
+            return {"series": _snapshot(row), "progress": await _progress(conn, row)}
         _, preview = await _review(conn, owner, family)
         return {"review": preview}
 
@@ -172,10 +228,8 @@ async def _decision(conn, row):
         if not op or op["status"] != "done" or not op["finished_at"]:
             return "held", "Последняя партия не завершилась успешно.", None
         proven = await conn.fetchval(
-            """SELECT count(*) FROM global_presence_targets
-               WHERE plan_id=$1 AND status='done' AND result_asset_id IS NOT NULL AND error_message IS NULL
-                 AND (NULLIF(avatar_style,'') IS NULL OR avatar_applied)""",
-            waves[cursor-1]["id"],
+            f"""SELECT count(DISTINCT result_asset_id) FROM global_presence_targets
+                WHERE plan_id=$1 AND {_PROVEN_TARGET}""", waves[cursor-1]["id"],
         )
         if proven != waves[cursor-1]["n"]:
             return "held", "Не все результаты последней партии подтверждены.", None

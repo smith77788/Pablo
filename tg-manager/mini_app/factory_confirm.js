@@ -144,52 +144,105 @@ export async function submitGeoFactory(root, {accounts, cities, labels, save, re
   });
 }
 
-export function mountGeoSeries(root,id,{api,askConfirm,current,errRu}){
+export function mountGeoSeries(root,id,{api,askConfirm,current,errRu,openOperation}){
   const route='/api/miniapp/global_presence/'+id+'/series';
   const alive=()=>root.isConnected && current();
   if(!alive())return;
-  const status=document.createElement('p');
+
+  const status=document.createElement('p'), detail=document.createElement('p'), controls=document.createElement('div');
   status.setAttribute('role','status');
-  const refresh=document.createElement('button'), action=document.createElement('button');
-  for(const b of [action,refresh]){b.className='btn btn-s';b.type='button';b.style.minHeight='44px';}
+  detail.className='field-note';
+  controls.style.cssText='display:flex;flex-wrap:wrap;gap:6px;margin-top:8px';
+  const refresh=document.createElement('button'), action=document.createElement('button'), operation=document.createElement('button');
+  for(const b of [action,operation,refresh]){b.className='btn btn-s';b.type='button';b.style.minHeight='44px';}
   refresh.textContent='Управлять серией';
-  root.replaceChildren(status,action,refresh);
-  action.hidden=true;
+  operation.textContent='Открыть операцию';
+  controls.append(action,operation,refresh);
+  root.replaceChildren(status,detail,controls);
+  action.hidden=operation.hidden=true;
+
+  const number=n=>Number(n).toLocaleString('ru-RU');
+  const time=iso=>{
+    const date=new Date(iso);
+    return iso&&Number.isFinite(date.valueOf()) ? date.toLocaleString('ru-RU',
+      {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}) : '';
+  };
+  const waitText=r=>{
+    if(!Number.isFinite(Number(r.minimum_gap_seconds)))return '';
+    const minutes=Math.floor(Number(r.minimum_gap_seconds)/60);
+    const gap=minutes>=60?Math.floor(minutes/60)+' ч '+minutes%60+' мин':minutes+' мин';
+    return 'Между партиями суммарно не менее '+gap+'. Паузы между каналами, оформление и ответы Telegram сюда не входят. Это не срок завершения.';
+  };
+  function render(data){
+    refresh.textContent='Обновить статус серии';
+    detail.textContent='';
+    operation.hidden=true;
+    if(data.review){
+      const r=data.review, waiting=waitText(r);
+      status.textContent='Серия приватных каналов: '+number(r.channels)+' · партий: '+number(r.waves);
+      detail.textContent=waiting;
+      action.hidden=false;action.textContent='Подтвердить всю серию';
+      action.onclick=async()=>{
+        action.disabled=refresh.disabled=true;
+        try{
+          const message='Разрешить создать '+number(r.channels)+' приватных каналов в '+number(r.waves)+
+            ' партиях?\n'+(r.destination?'Экосистема: '+r.destination:'Без экосистемы')+
+            '\nБез публикаций и приглашений. Следующая партия только после подтверждённого результата предыдущей.'+
+            (waiting?'\n'+waiting:'');
+          if(await askConfirm(message)&&alive())await run({action:'start',revision:r.revision});
+        }finally{if(alive())action.disabled=refresh.disabled=false;}
+      };
+      return;
+    }
+    const s=data.series, p=data.progress;
+    status.textContent=({active:'Серия подтверждена',done:p?.phase==='review'?'Серия закрыта. Проверьте итог':'Серия завершена',stopped:'Серия остановлена',
+      held:'Серия ждёт ручной проверки'}[s.status]||'Серия')+
+      ' · поставлено в очередь '+s.queued_waves+' из '+s.waves;
+    if(p){
+      const when=time(p.not_before);
+      const why=({checking:'Система проверит допуск перед постановкой в очередь.',
+        running:'Текущая партия выполняется.',pending:'Текущая партия в очереди.',
+        pause_requested:'Пауза запрошена. Текущая партия ещё не остановилась.',paused:'Текущая партия приостановлена.',waiting_approval:'Текущей партии нужно подтверждение.',
+        settling:'Проверяем итог последней партии.',finishing:'Проверяем итог последней партии.',
+        scheduled:'Текущая партия запланирована'+(when?' не раньше '+when:'')+'.',
+        spacing:'Штатная пауза. Следующая партия не раньше '+when+' (время устройства).',
+        review:'Подтверждены не все результаты. Автоматического повтора не будет.'}[p.phase]||'');
+      detail.textContent='Подтверждено: '+number(p.confirmed)+' из '+number(p.target_total)+'. '+
+        (p.current_wave?'Партия '+number(p.current_wave)+': '+number(p.current_confirmed)+' из '+number(p.current_total)+'. ':'')+
+        [why,s.reason].filter(Boolean).join(' ');
+    }else if(s.reason)detail.textContent=s.reason;
+    const opId=String(s.operation_id||'');
+    if(typeof openOperation==='function'&&/^[1-9][0-9]{0,18}$/.test(opId)){
+      operation.hidden=false;operation.onclick=()=>{if(alive())openOperation(opId);};
+    }
+    action.hidden=s.status!=='active';action.textContent='Не запускать следующие';
+    action.onclick=async()=>{
+      action.disabled=refresh.disabled=true;
+      try{
+        if(await askConfirm('Остановить следующие партии? Уже принятая операция не отменится.')&&alive())
+          await run({action:'stop'});
+      }finally{if(alive())action.disabled=refresh.disabled=false;}
+    };
+  }
+
   async function run(body){
     action.disabled=refresh.disabled=true;
+    let accepted;
     try{
-      const data=await api(route,body?{method:'POST',body:JSON.stringify(body)}:{});
-      if(!alive())return;
-      refresh.textContent='Обновить статус серии';
-      if(data.review){
-        const r=data.review;
-        status.textContent='Серия приватных каналов: '+r.channels+' · партий: '+r.waves;
-        action.hidden=false;action.textContent='Подтвердить всю серию';
-        action.onclick=async()=>{
-          action.disabled=true;
-          try{
-            const message='Разрешить создать '+r.channels+' приватных каналов в '+r.waves+
-              ' партиях?\n'+(r.destination?'Экосистема: '+r.destination:'Без экосистемы')+
-              '\nБез публикаций и приглашений. Следующая партия только после подтверждённого результата предыдущей.';
-            if(await askConfirm(message)&&alive())await run({action:'start',revision:r.revision});
-          }finally{if(alive())action.disabled=false;}
-        };
-      } else {
-        const s=data.series;
-        status.textContent=({active:'Серия подтверждена',done:'Серия завершена',stopped:'Серия остановлена',
-          held:'Серия ждёт ручной проверки'}[s.status]||'Серия')+
-          ' · поставлено в очередь '+s.queued_waves+' из '+s.waves+(s.reason?' · '+s.reason:'');
-        action.hidden=s.status!=='active';action.textContent='Не запускать следующие';
-        action.onclick=async()=>{
-          action.disabled=true;
-          try{
-            if(await askConfirm('Остановить следующие партии? Уже принятая операция не отменится.')&&alive())
-              await run({action:'stop'});
-          }finally{if(alive())action.disabled=false;}
-        };
+      if(body){
+        accepted=await api(route,{method:'POST',body:JSON.stringify(body)});
+        if(!alive())return;
+        render(accepted);
       }
-    }catch(e){if(alive()){status.textContent=errRu(e,'Не удалось проверить серию');action.hidden=true;}}
-    finally{if(alive())action.disabled=refresh.disabled=false;}
+      const data=await api(route);
+      if(alive())render(data);
+    }catch(e){
+      if(alive()){
+        const error=errRu(e,'Не удалось проверить серию');
+        if(accepted)detail.textContent='Действие принято. Не удалось обновить статус. '+error;
+        else {status.textContent=error;detail.textContent='';action.hidden=operation.hidden=true;}
+      }
+    }finally{if(alive())action.disabled=refresh.disabled=false;}
   }
   refresh.onclick=()=>run();
 }

@@ -15,7 +15,8 @@ try{
   for (const width of [320,390,1280]){
     const page=await browser.newPage({viewport:{width,height:800},serviceWorkers:'block'});
     page.setDefaultTimeout(12000);
-    let writes=[],errors=[],seriesWrites=[],seriesActive=false;
+    let writes=[],errors=[],seriesWrites=[],seriesState='',phase='spacing',opened=[];
+    const opId='9007199254742347';
     page.on('pageerror',e=>errors.push(e.message));
     await page.route('**/*',async route=>{
       const req=route.request(),url=new URL(req.url());
@@ -35,16 +36,23 @@ try{
         }
         if(p==='/api/miniapp/accounts')return route.fulfill({json:{accounts:[{id:9,first_name:'Fixture owner',is_active:true}],page:{has_more:false}}});
         if(p==='/api/miniapp/global_presence' && req.method()==='POST')return route.fulfill({json:{plan_id:'9007199254741011',targets:1000}});
+        if(p==='/api/miniapp/operation/'+opId){
+          opened.push(p);
+          return route.fulfill({json:{operation_id:opId,label:'Партия из серии',status:'done',total_items:50,done_items:50}});
+        }
         if(p.endsWith('/series')){
           if(req.method()==='POST'){
             const data=req.postDataJSON();
             seriesWrites.push(data);
-            seriesActive=data.action==='start';
-            return route.fulfill({json:{series:{waves:20,queued_waves:0,status:seriesActive?'active':'stopped'}}});
+            seriesState=data.action==='start'?'active':'stopped';
+            return route.fulfill({json:{series:{waves:20,queued_waves:0,status:seriesState}}});
           }
-          return route.fulfill({json:seriesActive?
-            {series:{waves:20,queued_waves:1,status:'active'}}:
-            {review:{channels:1000,waves:20,revision:'a'.repeat(64),destination:'Собственный проект'}}});
+          return route.fulfill({json:seriesState?
+            {series:{waves:20,queued_waves:1,status:seriesState,operation_id:opId},
+             progress:{phase:seriesState==='stopped'?'stopped':phase,target_total:1000,
+                       confirmed:phase==='review'?47:50,current_wave:1,current_total:50,
+                       current_confirmed:phase==='review'?47:50,not_before:'2026-12-05T12:45:00Z'}}:
+            {review:{channels:1000,waves:20,revision:'a'.repeat(64),destination:'Собственный проект',minimum_gap_seconds:1140}}});
         }
         if(/^\/api\/miniapp\/global_presence\/90071992547410[0-9]{2}$/.test(p)) {
           const rollout=Array.from({length:20},(_,i)=>({id:'90071992547410'+(i+11),wave:i+1,targets:50,status:'pending'}));
@@ -91,7 +99,8 @@ try{
     await page.locator('#gpdetail-name').getByText('Партия 20',{exact:false}).waitFor();
     await detail.getByRole('button',{name:'Запустить план'}).waitFor();
     await detail.getByRole('button',{name:'Управлять серией'}).click();
-    await detail.getByText('Серия приватных каналов: 1000').waitFor();
+    await detail.getByText(/Серия приватных каналов: 1\s000/).waitFor();
+    await detail.getByText(/Между партиями суммарно не менее 19 мин/).waitFor();
     await page.evaluate(()=>{window.allowConfirm=false});
     await detail.getByRole('button',{name:'Подтвердить всю серию'}).click();
     assert.deepEqual(seriesWrites,[]);
@@ -99,7 +108,18 @@ try{
     await detail.getByRole('button',{name:'Подтвердить всю серию'}).click();
     await detail.getByText('Серия подтверждена',{exact:false}).waitFor();
     assert.deepEqual(seriesWrites,[{action:'start',revision:'a'.repeat(64)}]);
-    assert.match(await page.evaluate(()=>window.lastConfirm), /1000 приватных каналов.*20 партиях/s);
+    assert.match(await page.evaluate(()=>window.lastConfirm), /1\s000 приватных каналов.*20 партиях/s);
+    await detail.getByText(/Подтверждено: 50 из 1\s000/).waitFor();
+    await detail.getByText(/Штатная пауза. Следующая партия не раньше/).waitFor();
+    phase='review';
+    await detail.getByRole('button',{name:'Обновить статус серии'}).click();
+    await detail.getByText(/Подтверждено: 47 из 1\s000/).waitFor();
+    await detail.getByText(/Автоматического повтора не будет/).waitFor();
+    await detail.getByRole('button',{name:'Открыть операцию'}).click();
+    await page.locator('#opdetTitle').getByText('Партия из серии · #'+opId,{exact:true}).waitFor();
+    assert.deepEqual(opened,['/api/miniapp/operation/'+opId]);
+    await page.evaluate(()=>back());
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
     const confirmStop=detail.getByRole('button',{name:'Не запускать следующие'});
     await confirmStop.click();
     await detail.getByText('Серия остановлена',{exact:false}).waitFor();

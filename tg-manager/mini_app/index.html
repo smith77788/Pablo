@@ -34620,7 +34620,7 @@ async function openGpDetail(planId, planName, more = false) {
     }
     txt('gpdetail-body', html);
     const series = document.querySelector('#gpdetail-body [data-series]');
-    if(series) loadFactoryLaunchGuard().then(m=>m.mountGeoSeries(series,planId,{api,askConfirm,current,errRu})).catch(()=>{});
+    if(series) loadFactoryLaunchGuard().then(m=>m.mountGeoSeries(series,planId,{api,askConfirm,current,errRu,openOperation:id=>openOpDetail(id)})).catch(()=>{});
   } catch(e) {
     if (current() && more) toast(errRu(e,'Не удалось загрузить следующую страницу'));
     else if (current())

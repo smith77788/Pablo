@@ -185,4 +185,100 @@ def test_large_private_manifest_review_has_exact_owner_scope(monkeypatch):
             assert await pool.fetchval("SELECT count(*) FROM operation_queue WHERE owner_id=$1",owner)==1
             assert await pool.fetchval("SELECT SUM(total_items) FROM operation_queue WHERE owner_id=$1",owner)==50
             await geo_channel_series.stop(pool,owner,anchor)
+            # Seed a late-stage snapshot to exercise the entire read surface, not execution.
+            await pool.execute(
+                """UPDATE global_presence_targets t SET status='done',result_asset_id=9007199254740992+t.id
+                    FROM global_presence_plans p WHERE p.id=t.plan_id AND p.owner_id=$1""",owner)
+            await pool.execute("UPDATE geo_channel_series SET cursor=400,status='done' WHERE owner_id=$1",owner)
+            async def sample():
+                tick=perf_counter()
+                snapshot=(await geo_channel_series.review(pool,owner,anchor))["progress"]
+                assert snapshot["confirmed"]==20000 and snapshot["target_total"]==20000
+                return (perf_counter()-tick)*1000
+            measured=sorted(await asyncio.gather(*(sample() for _ in range(16))))
+            print(f"16 concurrent late-stage progress reads, 20,000 results, p95={measured[-1]:.1f} ms")
+
     asyncio.run(scenario())
+
+
+def test_progress_shows_proven_results_and_the_actual_wait_without_enqueuing(monkeypatch):
+    from database import db
+    from services import geo_channel_series as series, mini_app_presence, operation_bus
+
+    secret="123456:series-status-fixture"
+    for key in ("BOT_TOKEN","MANAGER_BOT_TOKEN"):
+        monkeypatch.setenv(key,secret)
+    monkeypatch.setattr(operation_bus,"_enforce_min_plan",AsyncMock(return_value=False))
+    monkeypatch.setattr(operation_bus,"_enforce_immunity",AsyncMock())
+    monkeypatch.setattr("bot.utils.subscription.require_plan",AsyncMock(return_value=True))
+    owner=37942912
+
+    async def run():
+        async with asyncpg.create_pool(DSN,min_size=2,max_size=10) as pool:
+            account=await pool.fetchval("INSERT INTO tg_accounts(owner_id,phone,session_str) "
+                                        "VALUES($1,'fixture:series-status','fixture') RETURNING id",owner)
+            ids=[]
+            for i in range(1,21):
+                plan=await db.create_global_presence_plan(
+                    pool,owner,"channel","Fixture",None,{"rollout_key":"status-fixture","rollout_wave":i,"count":50},
+                    {"account_ids":[account]},status="pending")
+                await db.create_global_presence_targets(pool,plan,[
+                    {"planned_name":f"Fixture {i}-{j}","selected_account_id":account,"avatar_style":"basic"}
+                    for j in range(50)])
+                ids.append(plan)
+            app=web.Application()
+            mini_app_presence.setup_routes(app,pool)
+            headers={"Authorization":"Bearer "+make_token(owner,secret)}
+            route=f"{BASE}/{ids[0]}/series"
+            async with TestClient(TestServer(app)) as client:
+                async def read():
+                    async with client.get(route,headers=headers) as r:
+                        assert r.status==200,await r.text()
+                        return await r.json()
+
+                review=(await read())["review"]
+                assert review["minimum_gap_seconds"]==19*60 and review["channels"]==1000
+                async with client.post(route,headers=headers,json={"action":"start","revision":review["revision"]}) as r:
+                    assert r.status==200
+                initial=(await read())["progress"]
+                assert (initial["phase"],initial["confirmed"],initial["target_total"])==("checking",0,1000)
+
+                await series.advance_due(pool)
+                state=await read()
+                oid=int(state["series"]["operation_id"])
+                assert state["progress"]["confirmed"]==0 and state["progress"]["phase"]=="pending"
+                await pool.execute("UPDATE operation_queue SET scheduled_for=now()+interval '1 hour' WHERE id=$1",oid)
+                deferred=(await read())["progress"]
+                assert deferred["phase"]=="scheduled" and deferred["not_before"]
+                await pool.execute("UPDATE operation_queue SET pause_requested=true WHERE id=$1",oid)
+                assert (await read())["progress"]["phase"]=="pause_requested"
+                await pool.execute("UPDATE operation_queue SET status='paused' WHERE id=$1",oid)
+                assert (await read())["progress"]["phase"]=="paused"
+
+                await pool.execute("UPDATE operation_queue SET status='done',finished_at=now(),"
+                                   "pause_requested=false WHERE id=$1",oid)
+                await pool.execute("UPDATE global_presence_targets SET status='done',result_asset_id=1000+id,"
+                                   "avatar_applied=true WHERE plan_id=$1",ids[0])
+                waiting=(await read())["progress"]
+                assert waiting["phase"]=="spacing" and waiting["not_before"] and waiting["confirmed"]==50
+                await pool.execute("UPDATE geo_channel_series SET due_at=now() WHERE owner_id=$1",owner)
+                await pool.execute("UPDATE operation_queue SET finished_at=now()-interval '65 seconds' WHERE id=$1",oid)
+                reads=await asyncio.gather(*(read() for _ in range(12)))
+                assert all(data["progress"]["phase"]=="checking" for data in reads)
+                assert await pool.fetchval("SELECT count(*) FROM operation_queue WHERE owner_id=$1",owner)==1
+
+                # A duplicate ID and a missing requested avatar must never count as two successes.
+                await pool.execute(
+                    """UPDATE global_presence_targets SET result_asset_id=(SELECT MIN(result_asset_id)
+                         FROM global_presence_targets WHERE plan_id=$1)
+                       WHERE id=(SELECT MAX(id) FROM global_presence_targets WHERE plan_id=$1)""",ids[0])
+                assert (await read())["progress"]["confirmed"]==49
+                await pool.execute(
+                    """UPDATE global_presence_targets SET avatar_applied=false
+                       WHERE id=(SELECT MIN(id)+1 FROM global_presence_targets WHERE plan_id=$1)""",ids[0])
+                missing=(await read())["progress"]
+                assert missing["confirmed"]==48 and missing["phase"]=="review"
+                await series.advance_due(pool)
+                assert (await read())["series"]["status"]=="held"
+                assert await pool.fetchval("SELECT count(*) FROM operation_queue WHERE owner_id=$1",owner)==1
+    asyncio.run(run())
