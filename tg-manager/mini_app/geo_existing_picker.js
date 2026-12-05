@@ -71,7 +71,7 @@ const PICKER_STYLE = `
 @media (min-width:560px){.gep{padding:16px}.gep__filters{display:grid;grid-template-columns:minmax(0,2fr) minmax(116px,1fr);gap:8px}}
 `;
 
-export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, onSaved, showError, onMixedReview}) {
+export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, onSaved, showError, onMixedReview, onReviewChanged}) {
   const {cities: baseCities,payload} = scope;
   let cities = baseCities;
   const fixed = JSON.stringify(payload);
@@ -85,7 +85,10 @@ export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, on
   const cityByChannel = new Map();
   let rows = [], offset = 0, hasMore = false, revision = 0, loading = false;
   let editing = null, pending = false, finished = false, timer;
-  let step = 0, reviewPage = 0, version = 0;
+  let step = 0, reviewPage = 0, version = 0, appearance = 0, interrupted = false;
+  const visible = () => !modal || modal.classList.contains('show');
+  const edited = () => { version++; onReviewChanged?.(); };
+
   const mixed = Boolean(onMixedReview);
   const root = el('section','',{'aria-label':'Существующие каналы в гео-сети',class:'gep'});
   const head = el('header','',{class:'gep__head'});
@@ -163,7 +166,7 @@ export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, on
       return;
     }
     cities=slots;
-    version++;
+    edited();
     reviewPage=0;
     editing=null;
     error.textContent='';
@@ -186,16 +189,26 @@ export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, on
   host.replaceChildren(root);
   const modal = host.closest('.mbg');
   if (modal) {
-    const close = new MutationObserver(() => {
-      if (!modal.classList.contains('show')) {
-        close.disconnect();
+    const close = new MutationObserver(records => {
+      const shown = visible();
+      // Observe a close followed by reopen in the same turn too.
+      const wasClosed = !shown || records.some(r=>!(' '+r.oldValue+' ').includes(' show '));
+      if (wasClosed) {
+        appearance++;
         revision++;
         clearTimeout(timer);
-        root.remove();
+        interrupted ||= loading;
+        loading=false;
+      }
+      if (shown && interrupted) {
+        interrupted=false;
+        load(offset);
       }
     });
-    close.observe(modal,{attributes:true,attributeFilter:['class']});
-    cleanups.set(host,{fixed,root,stop:()=>{ close.disconnect(); clearTimeout(timer); revision++; }});
+    close.observe(modal,{attributes:true,attributeFilter:['class'],attributeOldValue:true});
+    const stop=()=>{ close.disconnect();clearTimeout(timer);revision++;appearance++;root.remove(); };
+    host.disposeGeoPicker=stop;
+    cleanups.set(host,{fixed,root,stop});
   }
   search.oninput = () => {
     clearTimeout(timer);
@@ -207,7 +220,7 @@ export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, on
   };
 
   function setPair(city, channel) {
-    version++;
+    edited();
     if (picked.has(city)) cityByChannel.delete(picked.get(city).managed_id);
     if (channel) {
       picked.set(city,channel);
@@ -334,7 +347,9 @@ export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, on
   }
 
   async function commit() {
-    if (pending || finished || step !== 1) return;
+    if (pending || finished || step !== 1 || !visible()) return;
+    const epoch=appearance;
+    const current=()=>visible() && epoch===appearance && root.isConnected;
     const unchanged = () => JSON.stringify(readScope()?.payload) === fixed;
     if (mixed) {
       if (!picked.size || picked.size === cities.length) return;
@@ -357,7 +372,7 @@ export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, on
     paint();
     try {
       if (!await confirm(`Сохранить ${picked.size} пар город → канал? Изменений в Telegram не будет.`)) return;
-      if (!unchanged() || !root.isConnected) return;
+      if (!unchanged() || !current()) return;
       const label = name.value.trim() || 'Гео-сеть из своих каналов';
       const assignments = cities.map(city=>({...city.ref,managed_id:picked.get(city.id).managed_id}));
       const result = await api('/api/miniapp/global_presence/from_existing',{
@@ -367,6 +382,13 @@ export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, on
         throw new Error('Сервер не подтвердил сохранение плана');
       }
       finished = true;
+      if (!current() || !unchanged()) {
+        if (root.isConnected) {
+          error.textContent='План сохранён.';
+          error.append(' ',button('Открыть сохранённый план',()=>onSaved(result.plan_id,label)));
+        }
+        return;
+      }
       try { await onSaved(result.plan_id,label); }
       catch {
         if (root.isConnected) {

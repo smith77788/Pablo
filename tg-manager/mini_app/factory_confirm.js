@@ -1,4 +1,6 @@
 export {wireFactoryReceipt} from './factory_receipt.js';
+import {clearGeoDraft} from './geo_draft.js';
+export {clearGeoDraft, prepareGeoDraft} from './geo_draft.js';
 
 // The action belongs to one visible form and one snapshot, not a page name.
 const pending = new WeakSet();
@@ -29,6 +31,22 @@ export async function confirmFactoryWrite(root, ask, {summary, extra, perform, s
     watcher.disconnect();
     pending.delete(root);
   }
+}
+
+export function resetGeoDraft(root, ask, reopen) {
+  const draft=root.geoDraft;
+  if (!draft) return;
+  return confirmFactoryWrite(root,ask,{
+    summary:'Очистить черновик? Несохранённые назначения и настройки будут удалены.',
+    extra:()=>[root.geoDraft===draft,draft.source],
+    perform:()=>{
+      clearGeoDraft(root);
+      return reopen(draft.entryType);
+    },
+    success:()=>{},
+    stale:()=>{},
+    failure:()=>{},
+  });
 }
 
 export async function submitGeoFactory(root, {accounts, cities, labels, save, request, wrote, errRu}) {

@@ -3562,6 +3562,8 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   <div class="modal">
     <div class="modal-x" onclick="closeModal('mo-gp-create')" role="button" tabindex="0" aria-label="Закрыть">✕</div>
     <div class="modal-title">🌍 Создать гео-сеть</div>
+    <p id="gpResumed" role="status" hidden>Продолжаете черновик этой сессии.</p>
+    <button type="button" class="btn-sm" onclick="gpResetDraft()">Начать заново</button>
     <div>
       <div style="font-size:12px;color:var(--hint);margin-bottom:12px">Выберите источник ресурсов и города.</div>
       
@@ -34171,26 +34173,29 @@ async function _gpLoadAccs(q, reset = false) {
 }
 
 
+async function gpResetDraft() {
+  const root=document.getElementById('mo-gp-create');
+  const guard=await loadFactoryLaunchGuard();
+  return guard.resetGeoDraft(root,message=>askConfirm(message),type=>openGpCreateModal(type));
+}
+
+function gpClearLocalDraft() {
+  window._factoryGuard.clearGeoDraft(document.getElementById('mo-gp-create'));
+}
+
 async function openGpCreateModal(presetAssetType) {
-  showModal('mo-gp-create');
-  loadFactoryLaunchGuard().catch(()=>{});
+  const root=document.getElementById('mo-gp-create');
+  const guard=await loadFactoryLaunchGuard().catch(()=>null);
+  if (!guard) { toast('Не удалось открыть Гео-сеть. Повторите.'); return; }
+  const draft=await guard.prepareGeoDraft(root,presetAssetType,(title,options)=>askChoice(title,options));
+  if (!draft) return;
+  document.getElementById('gpAssetType').value=draft.entryType;
   gpSetSource(false);
-  document.getElementById('mo-gp-create').geoDraft.review = null;
   gpAvatarStylesLoad();
-  // Мост из Фабрики ботов: открыть сразу на нужном типе актива (напр. 'bot').
-  // gpAssetType в сброс полей ниже НЕ входит, поэтому предустановка держится.
-  { const _at=document.getElementById('gpAssetType');
-    if (_at && presetAssetType) _at.value = presetAssetType;
-    _at?.dispatchEvent(new Event('change')); }
-  ['gpRefName','gpRefUsername','gpRefCity','gpNamePattern','gpUsernamePattern','gpCustomCities'].forEach(id=>{const e=document.getElementById(id); if(e) e.value='';});
-  { const _pc=document.getElementById('gpPerCity'); if(_pc) _pc.value='1';
-    const _sp=document.getElementById('gpSeoPermute'); if(_sp) _sp.checked=false;
-    const _fp=document.getElementById('gpFirstPost'); if(_fp) _fp.value='';
-    const _pf=document.getElementById('gpPinFirst'); if(_pf) _pf.checked=true;
-    const _sc=document.getElementById('gpSeedCount'); if(_sc) _sc.value='0';
-    const _ec=document.getElementById('gpEngageCount'); if(_ec) _ec.value='0'; }
-  { const _g=document.getElementById('gpGeoPreset'); if(_g) _g.value=''; gpGeoToggle(); }
-  loadGpGeoPresets();
+  gpGeoToggle();
+  document.getElementById('gpCreateErr').textContent='';
+  root.querySelector('.modal').scrollTop=0;
+  loadGpGeoPresets(draft);
   accPickerSearchBox('gpAccountsList', _gpLoadAccs);
   _gpAccounts?.reset();
   _gpLoadAccs('', true);
@@ -34201,6 +34206,7 @@ async function openGpCreateModal(presetAssetType) {
   // Load ecosystems
   try {
     const ecos = await api('/api/miniapp/ecosystems?limit=300');
+    if (root.geoDraft!==draft) return;
     const sel = document.getElementById('gpEcosystem');
     // Раньше /api/miniapp/ecosystems отдавал МАССИВ, а здесь читали
     // ecos.ecosystems — у массива такого поля нет, выражение всегда давало [],
@@ -34211,6 +34217,7 @@ async function openGpCreateModal(presetAssetType) {
     sel.innerHTML = '<option value="">Не привязывать</option>' +
       ecoList.map(e=>`<option value="${Number(e.id)}">${esc(e.name||'Экосистема #'+e.id)}</option>`).join('');
   } catch(e) {
+    if (root.geoDraft!==draft) return;
     const sel = document.getElementById('gpEcosystem');
     if (sel) sel.innerHTML = '<option value="">Не привязывать</option>'
       + '<option value="" disabled>⚠️ Экосистемы не загрузились</option>';
@@ -34228,20 +34235,26 @@ function gpApplyReference() {
   if (refUser) document.getElementById('gpUsernamePattern').value = refUser.replace(rx, '{{CITY_SLUG}}');
   toast('✨ Паттерны собраны — проверьте ниже');
 }
-async function loadGpGeoPresets() {
+async function loadGpGeoPresets(draft) {
   try {
     const d = await api('/api/miniapp/geo_presets');
+    if (document.getElementById('mo-gp-create').geoDraft!==draft) return;
     const sel = document.getElementById('gpGeoPreset');
+    const chosen=sel.value;
     const custom = '<option value="__custom">✍️ Свой список городов</option>';
     sel.innerHTML = '<option value="">— выберите пресет или свои города —</option>'
       + (d.presets||[]).map(p=>`<option value="${esc(p.key)}">${esc(p.label)} (${p.count})</option>`).join('')
       + custom;
+    sel.value=chosen;
   } catch(e) {
     // Свой список городов остаётся доступен — работа не встаёт, но видно, что
     // пресетов нет не потому, что их не существует.
+    if (document.getElementById('mo-gp-create').geoDraft!==draft) return;
     const sel = document.getElementById('gpGeoPreset');
+    const chosen=sel.value;
     if (sel) sel.innerHTML = '<option value="">⚠️ Пресеты не загрузились</option>'
       + '<option value="__custom">✍️ Свой список городов</option>';
+    if(chosen==='__custom') sel.value=chosen;
   }
 }
 function gpSetSource(source) {
@@ -34285,12 +34298,14 @@ function gpSetSource(source) {
   gpUpdateCityCount();
 }
 async function openGpExistingChannels() {
-  const draft=document.getElementById('mo-gp-create').geoDraft;
+  const root=document.getElementById('mo-gp-create');
+  const draft=root.geoDraft;
   const mixed = draft.source===2;
   const host = document.getElementById(mixed?'gpMixedPicker':'gpExistingPicker');
   try {
     const {geoExistingScope, mountGeoExistingPicker} = await import('/miniapp/geo_existing_picker.js');
-    const readScope = () => draft.source!==(mixed?2:true) ? null : geoExistingScope(document.getElementById('gpGeoPreset').value,
+    if (root.geoDraft!==draft || !root.classList.contains('show')) return;
+    const readScope = () => root.geoDraft!==draft || draft.source!==(mixed?2:true) ? null : geoExistingScope(document.getElementById('gpGeoPreset').value,
       document.getElementById('gpCustomCities').value, GP_GEO_PICKER.selected);
     const scope = readScope();
     if (!scope?.cities.length) {
@@ -34300,7 +34315,8 @@ async function openGpExistingChannels() {
     }
     mountGeoExistingPicker(host, {scope, readScope, api, confirm: askConfirm, showError: errRu,
       onMixedReview: mixed ? get=>{draft.review=get; gpSetSource(2); document.getElementById('gpNewFlow').scrollIntoView();} : null,
-      onSaved: (id, name) => { host.replaceChildren(); closeModal('mo-gp-create'); return openGpDetail(id,name); }});
+      onReviewChanged: mixed ? ()=>{draft.review=null;if(draft.source===2)document.getElementById('gpNewFlow').hidden=true;} : null,
+      onSaved: (id, name) => { gpClearLocalDraft(); closeModal('mo-gp-create'); return openGpDetail(id,name); }});
   } catch (e) { host.textContent = errRu(e,'Не удалось открыть подбор каналов'); }
 }
 function submitGpCreate(){
@@ -34309,7 +34325,7 @@ function submitGpCreate(){
   return window._factoryGuard.submitGeoFactory(root,{accounts:()=>_gpAccounts?.ids(),cities:()=>gpSelectedCitySlugs(),labels:GP_TYPES,
     save:(form,spec)=>guardFactoryWrite(form,spec),errRu:(e,f)=>errRu(e,f),
     request:payload=>api('/api/miniapp/global_presence',{method:'POST',body:JSON.stringify(payload)}),
-    wrote:(id,name)=>{closeModal('mo-gp-create');return openGpDetail(id,name);}
+    wrote:(id,name)=>{gpClearLocalDraft();closeModal('mo-gp-create');return openGpDetail(id,name);}
   });
 }
 
