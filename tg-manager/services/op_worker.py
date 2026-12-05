@@ -5206,6 +5206,9 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
     except Exception:
         log_exc_swallow(log, "op_worker: проверка получателя защитных алертов")
     _role = (os.getenv("INFRAGRAM_ROLE") or "all").strip().lower()
+    from services.factory_dispatch_hint import listen
+
+    factory_wake = listen(pool) if _role == "all" and not sharded_mode() else None
     await _ensure_claimed_by_column(pool)
     # Хартбит ДО первого отбора: при горизонтальном исполнителе лидер судит о
     # живости хозяина операции по нему, и операция, взятая процессом без
@@ -5349,7 +5352,20 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
             raise
         except Exception as e:
             log.exception("op_worker watchdog cycle error: %s", e)
-        await asyncio.sleep(_POLL_INTERVAL)
+        if not factory_wake:
+            await asyncio.sleep(_POLL_INTERVAL)
+            continue
+        # One extra, scoped claim at most per normal round; watcher cadence
+        # and split/sharded deployments keep their normal fallback.
+        deadline = time.monotonic() + _POLL_INTERVAL
+        hints = await factory_wake.take(_POLL_INTERVAL)
+        if hints:
+            async def dispatch_factory_hint():
+                if await _rguard.acquire_executor_lease(pool, _WORKER_ID, _role):
+                    await _process_pending(pool, bot, factory_hint_ids=hints)
+
+            await _maintenance_step("factory_dispatch_hint", dispatch_factory_hint)
+        await asyncio.sleep(max(0, deadline - time.monotonic()))
 
 
 async def _follower_round(
@@ -6027,13 +6043,13 @@ async def _is_cancelled(pool: asyncpg.Pool, op_id: int) -> bool:
 async def _admit_claimed_dispatch(pool, row: dict) -> bool:
     """Check the exact reserved attempt after preparation, before its handler."""
     op_id, owner_id, claimed_at = row["id"], row["owner_id"], row["dispatch_claimed_at"]
-    scope = """id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4 AND status='running'"""
+    scope = "id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4"
     args = (op_id, owner_id, _WORKER_ID, claimed_at)
     try:
         async with pool.acquire() as conn, conn.transaction():
             current = await conn.fetchrow(
                 "SELECT pause_requested,requires_approval,scheduled_for>now() AS deferred "
-                f"FROM operation_queue WHERE {scope} FOR UPDATE", *args,
+                f"FROM operation_queue WHERE {scope} AND status='running' FOR UPDATE", *args,
             )
             if current is None:
                 return False
@@ -6047,7 +6063,7 @@ async def _admit_claimed_dispatch(pool, row: dict) -> bool:
                 return True
             await conn.execute(
                 "UPDATE operation_queue SET status=$5,started_at=NULL,claimed_by=NULL "
-                f"WHERE {scope}", *args, next_status,
+                f"WHERE {scope} AND status='running'", *args, next_status,
             )
             return False
     except Exception:
@@ -6058,7 +6074,7 @@ async def _admit_claimed_dispatch(pool, row: dict) -> bool:
             pool,
             "UPDATE operation_queue SET status='pending',started_at=NULL,claimed_by=NULL,"
             "scheduled_for=GREATEST(scheduled_for,now()+interval '10 seconds') "
-            f"WHERE {scope}", *args,
+            f"WHERE {scope} AND status='running'", *args,
             log_ctx=f"[dispatch_admit_retry op={op_id}]",
             where="dispatch_admit_retry",
         )
@@ -6066,7 +6082,8 @@ async def _admit_claimed_dispatch(pool, row: dict) -> bool:
 
 
 async def _process_pending(pool: asyncpg.Pool, bot: Bot,
-                           slot_cap: int | None = None) -> None:
+                           slot_cap: int | None = None,
+                           *, factory_hint_ids: list[int] | None = None) -> None:
     """Разобрать очередь. slot_cap — потолок операций процесса ниже
     _MAX_PARALLEL (канарейка горизонтального исполнителя для не-лидера)."""
     if _shutting_down:
@@ -6099,11 +6116,12 @@ async def _process_pending(pool: asyncpg.Pool, bot: Bot,
     # ЗАНОВО, то есть аварийный тормоз отпускался ровно там, где операцию
     # наконец можно было остановить безопасно. Намерение владельца живёт в
     # pause_requested, и здесь оно наконец применяется.
-    await _safe_execute(
-        pool,
-        "UPDATE operation_queue SET status='paused', acct_wait_since=NULL "
-        "WHERE status='pending' AND pause_requested",
-        log_ctx="[apply_pause_requested]")
+    if factory_hint_ids is None:
+        await _safe_execute(
+            pool,
+            "UPDATE operation_queue SET status='paused', acct_wait_since=NULL "
+            "WHERE status='pending' AND pause_requested",
+            log_ctx="[apply_pause_requested]")
 
     # Атомарно захватить задачи с учетом реальной per-owner параллельности.
     # Иначе лишние задачи одного владельца получают status='running', но фактически
@@ -6187,6 +6205,9 @@ async def _process_pending(pool: asyncpg.Pool, bot: Bot,
                ORDER BY created_at ASC, id ASC
                LIMIT $3
            ),
+           normal_head AS (
+               SELECT id FROM candidates ORDER BY created_at ASC, id ASC LIMIT $1
+           ),
            picked AS (
                SELECT oq.id
                FROM operation_queue oq
@@ -6194,6 +6215,19 @@ async def _process_pending(pool: asyncpg.Pool, bot: Bot,
                WHERE oq.status = 'pending'
                  AND (oq.scheduled_for IS NULL OR oq.scheduled_for <= now())
                  AND oq.requires_approval IS NOT TRUE AND oq.pause_requested IS NOT TRUE
+                 AND ($6::bigint[] IS NULL OR (
+                     oq.id=ANY($6) AND oq.id IN (SELECT id FROM normal_head)
+                     AND EXISTS (SELECT 1 FROM executor_lease l WHERE l.id=1
+                                  AND l.worker_id=$5 AND l.expires_at>now())
+                     AND oq.op_type='bulk_create_channels' AND oq.total_items BETWEEN 1 AND 50
+                     AND COALESCE(oq.params->>'username_template','')=''
+                     AND COALESCE(oq.params->>'username_pattern','')=''
+                     AND COALESCE(oq.params->>'first_post','')=''
+                     AND COALESCE(oq.params->>'pin_first_post','false')='false'
+                     AND COALESCE(oq.params->>'seed_count','0')='0'
+                     AND COALESCE(oq.params->>'engage_count','0')='0'
+                     AND NOT (oq.params ?| ARRAY['strict_usernames','ordered_name_plan'])
+                 ))
                ORDER BY candidates.created_at ASC, oq.id ASC
                LIMIT $1
                FOR UPDATE OF oq SKIP LOCKED
@@ -6208,6 +6242,7 @@ async def _process_pending(pool: asyncpg.Pool, bot: Bot,
         candidate_window,
         (list(active_now) or None),
         _WORKER_ID,
+        factory_hint_ids,
     )
     # Несколько исполнителей (OP_SHARDED_EXECUTOR) отбирают одним и тем же
     # запросом. Лимит на владельца при этом не превышается и без отдельной

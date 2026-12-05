@@ -60,7 +60,7 @@ async def _poll(conn, slots, per_owner, window, exclude=None):
     операции для горизонтального исполнителя, schema_v370).
     """
     return await conn.fetch(_poller_sql(), slots, per_owner, window, exclude,
-                            "test-poller:0:0000")
+                            "test-poller:0:0000", None)
 
 # ── Ратчет по исходнику: работает и без Postgres ─────────────────────────────
 

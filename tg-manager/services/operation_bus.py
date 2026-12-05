@@ -1518,6 +1518,15 @@ async def submit(
             pass
         return op_id
 
+    if (factory_launch and not bypass_plan_check and factory_plan_error is None
+            and sched is None and op_type == "bulk_create_channels"):
+        try:
+            from services.factory_dispatch_hint import offer
+
+            offer(pool, op_type, stored_params, op_id, total_items)
+        except Exception:
+            # It is already committed; the next regular scan still sees it.
+            log.debug("operation_bus: optional Factory hint unavailable", exc_info=True)
     log.info(
         "operation_bus: submitted op_id=%d op_type=%s owner=%d total_items=%d",
         op_id,
