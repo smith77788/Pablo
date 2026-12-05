@@ -130,3 +130,82 @@ def response_stats(rows) -> dict:
         "owner_unanswered": unanswered,
         "turns": len(turns),
     }
+
+
+# Group messages once for the per-chat and per-hour rollups. The chat/date
+# index then gives the first reply and the latest known name of only five
+# peers. Everything is read from the same statement snapshot.
+_DIALOG_REPORT = """
+WITH window_bounds AS (
+    SELECT statement_timestamp() AS ends, statement_timestamp() - make_interval(days => $2) AS starts
+), grouped AS MATERIALIZED (
+    SELECT chat_id, EXTRACT(HOUR FROM msg_date AT TIME ZONE 'UTC')::int AS hour,
+           GROUPING(chat_id) AS hour_row,
+           COUNT(*) AS messages,
+           COUNT(*) FILTER (WHERE lower(direction) = 'out') AS outgoing,
+           MIN(msg_date) FILTER (WHERE lower(direction) IN ('in', '')) AS first_in
+    FROM vault_messages CROSS JOIN window_bounds
+    WHERE owner_id = $1 AND msg_date > starts AND msg_date <= ends
+    GROUP BY GROUPING SETS ((chat_id), (EXTRACT(HOUR FROM msg_date AT TIME ZONE 'UTC')::int))
+), replies AS (
+    SELECT g.*, EXTRACT(EPOCH FROM answered.msg_date - g.first_in)::double precision AS latency
+    FROM grouped g CROSS JOIN window_bounds w
+    LEFT JOIN LATERAL (
+        SELECT m.msg_date
+        FROM vault_messages m
+        WHERE m.owner_id = $1 AND m.chat_id = g.chat_id AND m.msg_date >= g.first_in
+          AND m.msg_date <= w.ends AND lower(m.direction) = 'out'
+        ORDER BY m.msg_date
+        LIMIT 1
+    ) answered ON true
+    WHERE g.hour_row = 0
+), peers AS (
+    SELECT t.chat_id, t.messages, n.name
+    FROM (
+        SELECT chat_id, messages
+        FROM grouped
+        WHERE hour_row = 0
+        ORDER BY messages DESC, chat_id
+        LIMIT 5
+    ) t CROSS JOIN window_bounds w
+    LEFT JOIN LATERAL (
+        SELECT COALESCE(NULLIF(m.peer_name, ''), NULLIF(m.peer_username, '')) AS name
+        FROM vault_messages m
+        WHERE m.owner_id = $1 AND m.chat_id = t.chat_id AND m.msg_date > w.starts
+          AND m.msg_date <= w.ends
+          AND (NULLIF(m.peer_name, '') IS NOT NULL OR NULLIF(m.peer_username, '') IS NOT NULL)
+        ORDER BY m.msg_date DESC, m.msg_id DESC
+        LIMIT 1
+    ) n ON true
+)
+SELECT COALESCE(SUM(messages), 0)::bigint AS total,
+       COALESCE(SUM(outgoing), 0)::bigint AS outgoing,
+       COUNT(*) AS dialogs, COUNT(first_in) AS with_in, COUNT(latency) AS replied,
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY latency) AS median_seconds,
+       (SELECT hour FROM grouped WHERE hour_row = 1 ORDER BY messages DESC, hour LIMIT 1) AS hour,
+       (SELECT json_agg(json_build_object('chat_id', chat_id, 'name', name, 'count', messages)
+                       ORDER BY messages DESC, chat_id) FROM peers) AS peers
+FROM replies
+"""
+
+
+async def dialog_report(pool, owner_id: int, days: int) -> dict:
+    import json
+
+    r = await pool.fetchrow(_DIALOG_REPORT, owner_id, days)
+    peers = r["peers"]
+    if isinstance(peers, str):
+        peers = json.loads(peers)
+    return {
+        "days": days,
+        "total": r["total"],
+        "incoming": r["total"] - r["outgoing"],
+        "outgoing": r["outgoing"],
+        "dialogs": r["dialogs"],
+        "replied_dialogs": r["replied"],
+        "unanswered_dialogs": r["with_in"] - r["replied"],
+        "reply_rate_pct": round(r["replied"] / r["with_in"] * 100, 1) if r["with_in"] else None,
+        "median_response_min": round(r["median_seconds"] / 60, 1) if r["median_seconds"] is not None else None,
+        "busiest_hour": r["hour"],
+        "top_peers": peers or [],
+    }

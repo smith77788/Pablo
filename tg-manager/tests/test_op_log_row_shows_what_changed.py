@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -111,7 +112,9 @@ def test_log_rows_open_with_full_details():
     assert 'onclick="openOpLogRow(${i})"' in render, "строку лога по-прежнему нельзя нажать"
     assert "function openOpLogRow(i)" in render
     fn = render[render.index("function openOpLogRow(i)"):]
-    assert "l.message" in fn and "created_at" in fn
+    assert "/miniapp/operation_log_row.js" in fn and "showOperationLogRow(l," in fn
+    dialog = Path(ROOT, "mini_app", "operation_log_row.js").read_text(encoding="utf-8")
+    assert "l.message" in dialog and "created_at" in dialog
 
 
 # ── «Правка ботов» (bulk_bot_edit): тот же журнал, что был у #771 ────────────

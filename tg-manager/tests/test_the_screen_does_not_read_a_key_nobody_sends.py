@@ -97,6 +97,15 @@ def _judgeable_routes() -> dict[tuple[str, str], set[str]]:
         except (OSError, TypeError):
             continue
         keys = _literal_keys(src)
+        if route.method == "GET" and path == "/api/miniapp/planner" and keys:
+            # The same route returns a different response shape in search mode.
+            # Follow the actual callable in the route's closure, not an allowlisted fake key.
+            if 'if "content_q" in request.query:' in src and "return await _publication_search(request, uid)" in src:
+                search = inspect.getclosurevars(route.handler).nonlocals.get("_publication_search")
+                assert callable(search), "режим поиска не связан с обработчиком"
+                search_keys = _literal_keys(inspect.getsource(search))
+                assert search_keys and {"items", "page"} <= search_keys
+                keys |= search_keys
         if keys:
             out[(route.method, path)] = keys
     return out

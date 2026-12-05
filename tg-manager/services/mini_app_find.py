@@ -130,8 +130,30 @@ async def find(pool, owner_id: int, q: str, per_group: int = PER_GROUP) -> dict:
             "total": sum(g["total"] for g in groups)}
 
 
+async def find_owned_bots(pool, uid, query, exact, state, offset):
+    """Page the owner's direct bot catalog; neither Telegram nor cache is used."""
+    return await pool.fetch(
+        """WITH owned AS MATERIALIZED (
+               SELECT DISTINCT ON (bot_id) bot_id,username,extra_username,first_name,is_active
+               FROM managed_bots WHERE added_by=$1 AND deleted_at IS NULL
+               ORDER BY bot_id,id DESC
+           ), matches AS MATERIALIZED (
+               SELECT * FROM owned WHERE
+                 ($4='all' OR ($4='enabled' AND is_active IS TRUE) OR ($4='paused' AND is_active IS FALSE))
+                 AND CASE WHEN $3::bool THEN lower(username)=lower($2) OR lower(extra_username)=lower($2)
+                     ELSE strpos(lower(COALESCE(username,'')),lower($2))>0
+                          OR strpos(lower(COALESCE(extra_username,'')),lower($2))>0
+                          OR strpos(lower(COALESCE(first_name,'')),lower($2))>0 OR bot_id::text=$2 END
+           ), page AS (SELECT * FROM matches ORDER BY bot_id LIMIT 30 OFFSET $5),
+           tally AS (SELECT count(*) AS total FROM matches)
+           SELECT page.bot_id::text AS id,LEFT(COALESCE(first_name,''),100) AS title,
+                  username,extra_username,is_active,total FROM tally LEFT JOIN page ON true ORDER BY bot_id""",
+        uid, query, exact, state, offset,
+    )
+
+
 def setup_routes(app: web.Application, pool) -> None:
-    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp
+    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_offset, _page_meta
 
     async def find_mine(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -140,6 +162,22 @@ def setup_routes(app: web.Application, pool) -> None:
         q = clean_query(request.query.get("q"))
         if len(q) < MIN_QUERY:
             return _err(f"Введите хотя бы {MIN_QUERY} символа", 400)
+        if request.query.get("scope") == "own_bots":
+            q = q.removeprefix("@").removeprefix("#")
+            state = request.query.get("state", "all")
+            offset = _list_offset(request)
+            if len(q) < MIN_QUERY or state not in ("all", "enabled", "paused") or offset > 100_000:
+                return _err("Уточните запрос или срез", 400)
+            try:
+                rows = await find_owned_bots(pool, uid, q, request.query.get("exact") == "1", state, offset)
+            except Exception:
+                log.exception("bot_catalog_search_failed uid=%s", uid)
+                return _err("Каталог своих ботов временно недоступен", 503)
+            items = [{k:r[k] for k in ("id","title","username","extra_username","is_active")}
+                     for r in rows if r["id"] is not None]
+            response = _json_resp({"items":items, "page":_page_meta(offset,30,len(items),rows[0]["total"] if rows else 0)})
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
         try:
             d = await find(pool, uid, q)
             # Счёт групп и общий итог — в самом ответе: список с потолком,

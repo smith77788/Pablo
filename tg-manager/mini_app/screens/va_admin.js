@@ -369,9 +369,40 @@ function _vaNetworkHtml(n) {
 
 let _vaDraftCtx = 'list';
 
-function _vaDraftsHtml(drafts, ctx) {
+function _vaDraftMoreHtml(ctx, cursor) {
+  if (!cursor || !/^[0-9]+$/.test(cursor)) return '';
+  return '<div class="lst"><button class="btn btn-s" type="button" style="width:100%" ' +
+    'data-cursor="' + cursor + '" data-context="' + ctx + '" onclick="vaDraftMore(this)">' +
+    'Показать более ранние черновики</button></div>';
+}
+
+async function vaDraftMore(btn) {
+  if (btn.disabled || !btn.isConnected) return;
+  const ctx = btn.dataset.context, cursor = btn.dataset.cursor, cid = _vaCid;
+  const box = btn.parentElement;
+  btn.disabled = true;
+  try {
+    const endpoint = ctx === 'ch' ? '/api/miniapp/va/channel/' + encodeURIComponent(cid) : '/api/miniapp/va/channels';
+    const data = await api(endpoint + '?drafts_before=' + encodeURIComponent(cursor));
+    if (!box.isConnected || (ctx === 'ch' && cid !== _vaCid)) return;
+    box.insertAdjacentHTML('beforebegin', _vaDraftsHtml(data.drafts || [], ctx, false));
+    if (/^[0-9]+$/.test(data.next_cursor || '') && data.next_cursor !== cursor) {
+      btn.dataset.cursor = data.next_cursor;
+    } else {
+      const keepFocus = document.activeElement === btn;
+      box.innerHTML = '<p class="hint" role="status" tabindex="-1">Более ранних черновиков нет</p>';
+      if (keepFocus) box.firstElementChild.focus({preventScroll:true});
+    }
+  } catch (e) {
+    if (btn.isConnected) toast('⚠️ ' + errRu(e, 'Не удалось загрузить черновики'));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function _vaDraftsHtml(drafts, ctx, firstPage = true) {
   if (!drafts.length) return '';
-  return '<div class="sec">Ждут вашего решения (' + drafts.length + ')</div>' + drafts.map(function (x) {
+  const cards = drafts.map(function (x) {
     const reasons = (x.reasons || []).length
       ? '<div style="margin-top:8px;color:var(--orange,#fb923c)">✍️ ' + x.reasons.map(esc).join('<br>✍️ ') + '</div>' : '';
     return '<div class="lst" style="padding:12px 14px">' +
@@ -387,6 +418,9 @@ function _vaDraftsHtml(drafts, ctx) {
       '<div id="vaActs' + ctx + '-' + x.id + '" style="margin-top:10px">' + _vaDraftButtons(x.id, ctx) +
       '</div><div id="vaWhy' + x.id + '"></div></div>';
   }).join('');
+  if (!firstPage) return cards;
+  const cursor = drafts.length === 50 ? drafts[drafts.length - 1].cursor_id : null;
+  return '<div class="sec">Ждут вашего решения</div>' + cards + _vaDraftMoreHtml(ctx, cursor);
 }
 
 function _vaDraftButtons(id, ctx) {

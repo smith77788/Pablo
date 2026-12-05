@@ -352,8 +352,11 @@ def test_first_open_budget(real):
     делить обвязку модернизации на ленивый кусок, а не поднимать потолок."""
     _html, sp = real
     total = len(gzip.compress(sp.html.encode(), 6))
-    for rel in ("telegram-web-app.js", "ui_kit.css"):
-        total += len(gzip.compress(_read(rel).encode(), 6))
+    # Match the gzip path in mini_app_api. Measuring raw asset source counted
+    # comments and indentation already removed by the production asset handler.
+    for rel, transform in (("telegram-web-app.js", mm.strip_js), ("ui_kit.css", mm.strip_css)):
+        asset = mm.safe(transform, _read(rel), rel)
+        total += len(gzip.compress(asset.encode(), 6))
     # Официальный SDK https://telegram.org/js/telegram-web-app.js обновлён:
     # Serverless.call и актуальный контракт Mini Apps. SDK gzip вырос с 18438
     # до 20951 байт (+2513). HTML: 158046 → 158087 (+41), прочие стили те же.

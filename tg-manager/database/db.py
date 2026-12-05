@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import time
+import uuid
 from contextlib import nullcontext
 from config import DATABASE_URL, PLAN_PRICES_USD, PERIOD_DISCOUNTS
 
@@ -667,13 +668,15 @@ async def verify_vault_key(conn, *, strict: bool = False) -> str:
 
 
 async def run_queries_on_one_connection(
-    pool: asyncpg.Pool, queries: list[tuple[str, tuple]]
+    pool: asyncpg.Pool, queries: list[tuple[str, tuple]], *, strict: bool = False
 ) -> list:
     """Выполнить несколько независимых запросов, взяв из пула ОДНО соединение.
 
     Каждый запрос — пара (sql, params). Возвращает список результатов в том же
     порядке; упавший запрос отдаёт пустой список на своём месте, чтобы одна
-    отсутствующая таблица не обнуляла весь набор.
+    отсутствующая таблица не обнуляла весь набор. strict=True нужен точным
+    отчётам: прервать пакет и вернуть исходную ошибку, не притворяться,
+    что не прочитанная секция пуста.
 
     **Почему не asyncio.gather.** Раньше здесь был gather по одному соединению —
     «параллельно и дёшево». Соединение asyncpg так не умеет: пока идёт один
@@ -697,6 +700,8 @@ async def run_queries_on_one_connection(
             try:
                 results.append(await conn.fetch(sql, *params))
             except Exception:
+                if strict:
+                    raise
                 log.debug("run_queries_on_one_connection: запрос не удался: %.100s",
                           sql, exc_info=True)
                 results.append([])
@@ -1283,15 +1288,24 @@ async def delete_bots(
     return removed
 
 
-async def save_bot_note(
-    pool: asyncpg.Pool, bot_id: int, added_by: int, note: str
-) -> None:
-    await pool.execute(
-        "UPDATE managed_bots SET note=$3 WHERE bot_id=$1 AND added_by=$2",
-        bot_id,
-        added_by,
-        note,
+async def get_owned_bot_note(pool: asyncpg.Pool, bot_id: int, owner_id: int):
+    """Read the owner's private note without loading the bot token."""
+    return await pool.fetchrow(
+        "SELECT note FROM managed_bots WHERE bot_id=$1 AND added_by=$2 AND deleted_at IS NULL",
+        bot_id, owner_id,
     )
+
+
+async def save_bot_note(
+    pool: asyncpg.Pool, bot_id: int, added_by: int, note: str | None,
+) -> bool:
+    """Return whether a note was written to a non-archived, owner-scoped row."""
+    result = await pool.execute(
+        """UPDATE managed_bots SET note=$3
+            WHERE bot_id=$1 AND added_by=$2 AND deleted_at IS NULL""",
+        bot_id, added_by, note or None,
+    )
+    return result == "UPDATE 1"
 
 
 # ── Audience ───────────────────────────────────────────────────────────────
@@ -7538,27 +7552,52 @@ async def get_pending_approvals(pool: asyncpg.Pool, owner_id: int) -> list:
 # ── Workspaces ────────────────────────────────────────────────────────────────
 
 
+class WorkspaceCreateConflict(ValueError):
+    """Запрос с таким ключом уже завершился с другими данными или был удалён."""
+
+
 async def create_workspace(
-    pool: asyncpg.Pool, owner_id: int, name: str, description: str = ""
+    pool: asyncpg.Pool, owner_id: int, name: str, description: str | None = "",
+    *, request_id: "uuid.UUID | None" = None,
 ) -> int:
-    # Одна транзакция: workspace без строки владельца в workspace_members —
-    # это workspace, в который никто не может войти, в том числе его создатель,
-    # потому что доступ считается по членству. Обрыв между двумя вставками
-    # (передеплой, разрыв соединения) оставлял ровно такой объект.
+    """Создать пространство и владельца с опциональным ключом повтора."""
     async with pool.acquire() as conn:
         async with conn.transaction():
+            if request_id is not None:
+                import hashlib
+                fingerprint = hashlib.sha256(
+                    json.dumps([name, description], ensure_ascii=False).encode("utf-8")
+                ).hexdigest()
+                claimed = await conn.fetchval(
+                    "INSERT INTO workspace_create_receipts(owner_id, request_id, payload_sha256) "
+                    "VALUES($1,$2,$3) ON CONFLICT(owner_id, request_id) DO NOTHING "
+                    "RETURNING request_id",
+                    owner_id, request_id, fingerprint,
+                )
+                if claimed is None:
+                    receipt = await conn.fetchrow(
+                        "SELECT payload_sha256, workspace_id FROM workspace_create_receipts "
+                        "WHERE owner_id=$1 AND request_id=$2 FOR UPDATE",
+                        owner_id, request_id,
+                    )
+                    if (not receipt or receipt["payload_sha256"] != fingerprint
+                            or receipt["workspace_id"] is None):
+                        raise WorkspaceCreateConflict
+                    return receipt["workspace_id"]
             row = await conn.fetchrow(
                 "INSERT INTO workspaces (owner_id, name, description) VALUES ($1,$2,$3) RETURNING id",
-                owner_id,
-                name[:64],
-                description[:256],
+                owner_id, name, description,
             )
             ws_id = row["id"]
             await conn.execute(
                 "INSERT INTO workspace_members (workspace_id, user_id, role, invited_by) VALUES ($1,$2,'owner',$2)",
-                ws_id,
-                owner_id,
+                ws_id, owner_id,
             )
+            if request_id is not None:
+                await conn.execute(
+                    "UPDATE workspace_create_receipts SET workspace_id=$3 WHERE owner_id=$1 AND request_id=$2",
+                    owner_id, request_id, ws_id,
+                )
     return ws_id
 
 
@@ -7683,52 +7722,51 @@ async def create_workspace_invite(
 async def use_workspace_invite(
     pool: asyncpg.Pool, code: str, user_id: int
 ) -> int | None:
-    """Use invite code. Returns workspace_id on success, None if invalid/expired."""
-    joined = False
+    """Join an active workspace; an existing member's valid retry is read-only."""
     async with pool.acquire() as conn:
-        async with conn.transaction():
-            invite = await conn.fetchrow(
-                # Срок жизни обязателен. Колонка expires_at была, но её никто не
-                # заполнял и никто не проверял: код на пять входов работал
-                # вечно. А вход в workspace — это доступ к ботам владельца
-                # (get_bot отдаёт их с РАСШИФРОВАННЫМ токеном) и к его каналам,
-                # так что утёкший полгода назад код оставался рабочим ключом.
-                # У старых строк expires_at пуст — считаем их живущими те же
-                # дни от создания, а не вечно.
-                "SELECT * FROM workspace_invites "
-                " WHERE invite_code=$1 AND uses_left>0 "
-                f"   AND now() < COALESCE(expires_at, created_at + INTERVAL '{WORKSPACE_INVITE_TTL_DAYS} days') "
-                " FOR UPDATE",
+        async with conn.transaction(isolation="read_committed"):
+            # Same lock order as owner delete and member remove: workspace
+            # first, then the invite/membership. Different valid codes for
+            # the same workspace must not create two join decisions.
+            workspace = await conn.fetchrow(
+                "SELECT w.id, w.owner_id FROM workspaces w "
+                "JOIN workspace_invites wi ON wi.workspace_id=w.id "
+                "WHERE wi.invite_code=$1 AND w.is_active=TRUE FOR UPDATE OF w",
                 code,
+            )
+            if not workspace:
+                return None
+            ws_id = workspace["id"]
+            invite = await conn.fetchrow(
+                "SELECT wi.id, wi.created_by, wi.uses_left, EXISTS ("
+                " SELECT 1 FROM workspace_members WHERE workspace_id=$2 AND user_id=$3"
+                ") AS already_member FROM workspace_invites wi "
+                "WHERE wi.invite_code=$1 AND wi.workspace_id=$2 AND wi.uses_left>=0 "
+                "  AND statement_timestamp() < COALESCE(wi.expires_at, "
+                "      wi.created_at + make_interval(days => $4::int)) FOR UPDATE OF wi",
+                code, ws_id, user_id, WORKSPACE_INVITE_TTL_DAYS,
             )
             if not invite:
                 return None
-            ws_id = invite["workspace_id"]
-            existing = await conn.fetchval(
-                "SELECT 1 FROM workspace_members WHERE workspace_id=$1 AND user_id=$2",
-                ws_id,
-                user_id,
+            if invite["already_member"]:
+                return ws_id
+            if invite["uses_left"] == 0:
+                return None
+            member_id = await conn.fetchval(
+                "INSERT INTO workspace_members (workspace_id, user_id, role, invited_by) "
+                "VALUES ($1,$2,'member',$3) ON CONFLICT (workspace_id,user_id) DO NOTHING RETURNING id",
+                ws_id, user_id, invite["created_by"],
             )
-            if not existing:
+            if member_id is not None:
                 await conn.execute(
-                    "INSERT INTO workspace_members (workspace_id, user_id, role, invited_by) VALUES ($1,$2,'member',$3)",
-                    ws_id,
-                    user_id,
-                    invite["created_by"],
+                    "UPDATE workspace_invites SET uses_left=uses_left-1 WHERE id=$1",
+                    invite["id"],
                 )
-                await conn.execute(
-                    "UPDATE workspace_invites SET uses_left=uses_left-1 WHERE invite_code=$1",
-                    code,
+                await record_manual_action(
+                    conn, int(workspace["owner_id"]), "workspace_member_join",
+                    target=f"ws:{ws_id} user:{user_id}", require_audit=True,
                 )
-                joined = True
-    if joined:
-        # Кто и когда вошёл в чужой workspace — это раздача доступа к ботам и
-        # каналам его владельца, самое важное событие для разбора «откуда он
-        # тут взялся». Пишем владельцу workspace, а не вошедшему.
-        await record_manual_action(
-            pool, int(invite["created_by"]), "workspace_member_join",
-            target=f"ws:{ws_id} user:{user_id}")
-    return ws_id
+            return ws_id
 
 
 async def delete_workspace_member(pool: asyncpg.Pool, ws_id: int, user_id: int) -> None:
@@ -7782,28 +7820,49 @@ async def remove_workspace_member(
     а строка владельца в workspace_members — то, по чему он сам видит своё
     пространство в списке. Уйти владелец может только удалив пространство.
     """
-    role = await get_workspace_role(pool, ws_id, actor_id)
-    if role not in WORKSPACE_INVITE_ROLES:
-        log.warning(
-            "workspace remove отклонён: actor=%s ws=%s роль=%s",
-            actor_id, ws_id, role or "не участник",
-        )
-        return "forbidden"
-    target_role = await pool.fetchval(
-        "SELECT role FROM workspace_members WHERE workspace_id=$1 AND user_id=$2",
-        ws_id, target_id,
-    )
-    if not target_role:
-        return "not_found"
-    if target_role == "owner":
-        return "owner"
-    if target_id == actor_id:
-        return "self"
-    await delete_workspace_member(pool, ws_id, target_id)
-    await record_manual_action(
-        pool, actor_id, "workspace_member_remove",
-        target=f"ws:{ws_id} user:{target_id}")
-    return "ok"
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            # Match leave_workspace's lock order: workspace, then memberships.
+            # The existence check only scopes the lock; recheck each role after it.
+            owner_id = await conn.fetchval(
+                "SELECT owner_id FROM workspaces WHERE id=$1 AND is_active=TRUE "
+                "AND EXISTS (SELECT 1 FROM workspace_members "
+                "WHERE workspace_id=$1 AND user_id=$2) FOR UPDATE",
+                ws_id, actor_id,
+            )
+            if owner_id is None:
+                return "forbidden"
+            roles = {
+                row["user_id"]: row["role"]
+                for row in await conn.fetch(
+                    "SELECT user_id, role FROM workspace_members "
+                    "WHERE workspace_id=$1 AND user_id IN ($2, $3) "
+                    "ORDER BY user_id FOR UPDATE",
+                    ws_id, actor_id, target_id,
+                )
+            }
+            role = roles.get(actor_id)
+            if role not in WORKSPACE_INVITE_ROLES:
+                return "forbidden"
+            target_role = roles.get(target_id)
+            if not target_role:
+                return "not_found"
+            if target_id == owner_id or target_role == "owner":
+                return "owner"
+            if target_id == actor_id:
+                return "self"
+            deleted = await conn.fetchval(
+                "DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 RETURNING id",
+                ws_id, target_id,
+            )
+            if deleted is None:
+                return "not_found"
+            target = f"ws:{ws_id} user:{target_id}"
+            await record_manual_action(
+                conn, target_id, "workspace_member_leave", target=target, require_audit=True)
+            await record_manual_action(
+                conn, actor_id, "workspace_member_remove", target=target, require_audit=True)
+            return "ok"
 
 
 async def get_platform_setting(pool: asyncpg.Pool, key: str, default: str = "") -> str:

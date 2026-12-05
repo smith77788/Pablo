@@ -37,11 +37,12 @@ _REF = re.compile(
 # Имена CTE (`WITH x AS (`, `, y AS (`) — это не таблицы.
 _CTE = re.compile(
     r"(?:\bWITH\b(?:\s+RECURSIVE)?|,)\s*([a-z_][a-z0-9_]*)\s+AS\s*"
-    r"(?:MATERIALIZED\s*)?\(", re.I)
+    r"(?:(?:NOT\s+)?MATERIALIZED\s*|\{\w+\}\s*)?\(", re.I)
 # `EXTRACT(EPOCH FROM col)` — FROM здесь не про таблицу.
 _EXTRACT = re.compile(r"\bEXTRACT\s*\([^)]*\)", re.I)
 # `FOR UPDATE SKIP LOCKED` — UPDATE здесь не про таблицу.
 _FOR_UPDATE = re.compile(r"\bFOR\s+(?:NO\s+KEY\s+)?(?:UPDATE|SHARE)\b", re.I)
+_DISTINCT_FROM = re.compile(r"\bIS\s+(?:NOT\s+)?DISTINCT\s+FROM\b", re.I)
 
 _CREATE_TABLE = re.compile(
     r"CREATE\s+(?:UNLOGGED\s+|TEMP(?:ORARY)?\s+)?TABLE\s+"
@@ -138,13 +139,20 @@ def _sql_literals():
                     continue
                 if sql in docs or len(sql) < 20:
                     continue
-                if not re.search(r"\b(SELECT|INSERT INTO|UPDATE|DELETE FROM)\b", sql):
+                if not re.search(r"\b(SELECT|INSERT INTO|UPDATE|DELETE FROM|CREATE TABLE)\b", sql):
                     continue
                 yield rel, node.lineno, sql
 
 
 def unknown_tables() -> dict[str, list[str]]:
     known = _declared_by_migrations() | set(RUNTIME_CREATED)
+    rehearsal_schema = set()
+    fixtures = os.path.join(ROOT, 'deploy', 'scripts', 'fixtures')
+    if os.path.isdir(fixtures):
+        for filename in os.listdir(fixtures):
+            if filename.endswith('.sql'):
+                with open(os.path.join(fixtures, filename), encoding='utf-8') as source:
+                    rehearsal_schema.update(m.group(1).lower() for m in _CREATE_TABLE.finditer(source.read()))
     out: dict[str, list[str]] = {}
     lits = list(_sql_literals())
     # Имена CTE собираем по ФАЙЛУ, а не по одному литералу. Длинный запрос —
@@ -156,12 +164,22 @@ def unknown_tables() -> dict[str, list[str]]:
     # снять ложную находку, но не спрятать настоящую опечатку — для этого
     # опечатка должна в точности совпасть с именем CTE из того же файла.
     ctes_by_file: dict[str, set[str]] = {}
+    rehearsal_tables: dict[str, set[str]] = {}
     for rel, _lineno, sql in lits:
         ctes_by_file.setdefault(rel, set()).update(
             m.group(1).lower() for m in _CTE.finditer(sql))
+        # Проверочные скрипты репетируют выпуск в отдельных БД и создают
+        # контрольные таблицы сами. Зачёт действует только внутри того же
+        # скрипта; рабочие сервисы не получают исключения из миграций.
+        if rel.startswith('deploy/scripts/check_'):
+            rehearsal_tables.setdefault(rel, set()).update(
+                m.group(1).lower() for m in _CREATE_TABLE.finditer(sql))
     for rel, lineno, sql in lits:
         ctes = ctes_by_file.get(rel, set())
-        cleaned = _FOR_UPDATE.sub(" ", _EXTRACT.sub(" ", sql))
+        local_tables = rehearsal_tables.get(rel, set())
+        if rel.startswith('deploy/scripts/'):
+            local_tables = local_tables | rehearsal_schema
+        cleaned = _DISTINCT_FROM.sub(" IS DISTINCT ", _FOR_UPDATE.sub(" ", _EXTRACT.sub(" ", sql)))
         for m in _REF.finditer(cleaned):
             name = m.group(1).lower()
             # `FROM имя(` — вызов функции, возвращающей набор строк
@@ -172,7 +190,7 @@ def unknown_tables() -> dict[str, list[str]]:
             # поэтому настоящую опечатку правило спрятать не может.
             if cleaned[m.end():].lstrip()[:1] == "(":
                 continue
-            if (name in known or name in ctes or name in _NOT_TABLES
+            if (name in known or name in ctes or name in local_tables or name in _NOT_TABLES
                     or name.startswith(_SYSTEM_PREFIXES)):
                 continue
             out.setdefault(name, []).append(f"{rel}:{lineno}")
@@ -191,6 +209,29 @@ def test_no_sql_against_tables_that_no_migration_creates():
           "И то и другое выглядит снаружи как пустой экран: запрос падает, "
           "а except Exception превращает падение в «данных нет»."
     )
+
+
+def test_rehearsal_ddl_is_local_and_does_not_excuse_a_service(monkeypatch):
+    monkeypatch.setitem(globals(), '_sql_literals', lambda: iter([
+        ('deploy/scripts/check_sample.py', 1, 'CREATE TABLE local_probe_rows (id bigint)'),
+        ('deploy/scripts/check_sample.py', 2, 'SELECT id FROM local_probe_rows'),
+        ('services/sample.py', 3, 'SELECT id FROM local_probe_rows'),
+        ('services/sample.py', 4, 'SELECT id FROM channel_canary_attempts'),
+    ]))
+    assert unknown_tables() == {
+        'local_probe_rows': ['services/sample.py:3'],
+        'channel_canary_attempts': ['services/sample.py:4'],
+    }
+
+
+def test_cte_materialization_and_distinct_from_are_not_tables(monkeypatch):
+    monkeypatch.setitem(globals(), '_sql_literals', lambda: iter([
+        ('services/sample.py', 1,
+         'WITH accounts AS {account_materialization}(SELECT 1) '
+         'SELECT * FROM accounts WHERE flag IS DISTINCT FROM FALSE'),
+        ('services/sample.py', 2, 'SELECT * FROM genuine_missing_table'),
+    ]))
+    assert unknown_tables() == {'genuine_missing_table': ['services/sample.py:2']}
 
 
 def test_migration_files_are_actually_parsed():

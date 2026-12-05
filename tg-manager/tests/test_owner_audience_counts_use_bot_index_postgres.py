@@ -15,7 +15,9 @@ JOIN и массив совпадают по смыслу, потому что b
 чужого бота, выключенного бота (аналитический дашборд считает только
 включённые), неактивного подписчика или посчитать человека дважды. Эталон
 здесь — ПРЕЖНИЕ запросы дословно, данные содержат каждую из этих ловушек, а
-сравниваются ответы настоящих ручек и функций на живой базе.
+сравниваются ответы настоящих ручек и функций на живой базе. Для новых
+подписчиков аналитического дашборда эталон отдельно учитывает первое
+появление в сети, а не только недавнее появление на любом из ботов.
 """
 from __future__ import annotations
 
@@ -57,9 +59,7 @@ OLD = {
                 "AND bu.last_seen IS NOT NULL GROUP BY 1 ORDER BY 1"),
     "dash_total": (f"SELECT COUNT(DISTINCT bu.user_id) {_JOIN} AND mb.is_active = TRUE "
                    "AND bu.is_active = TRUE"),
-    "dash_new_24h": (f"SELECT COUNT(DISTINCT bu.user_id) {_JOIN} AND mb.is_active = TRUE "
-                     "AND bu.is_active = TRUE "
-                     "AND bu.first_seen > NOW() - INTERVAL '24 hours'"),
+
 }
 
 
@@ -182,4 +182,12 @@ def test_analytics_dashboard_skips_disabled_bots_as_before(pool):
 
     d = _run(analytics_dashboard.get_dashboard_stats(pool, OWNER))
     assert d["audience"]["total_users"] == _old(pool, "dash_total")
-    assert d["audience"]["new_24h"] == _old(pool, "dash_new_24h")
+    rows = _run(pool.fetch(
+        f"""SELECT bu.user_id, bu.is_active,
+                   bu.first_seen > NOW() - INTERVAL '24 hours' AS within_day,
+                   bu.first_seen > NOW() - INTERVAL '7 days' AS within_week
+            {_JOIN} AND mb.is_active AND mb.deleted_at IS NULL""", OWNER))
+    active = {r["user_id"] for r in rows if r["is_active"]}
+    for field, flag in (("new_24h", "within_day"), ("new_7d", "within_week")):
+        existed_before = {r["user_id"] for r in rows if not r[flag]}
+        assert d["audience"][field] == len(active - existed_before)

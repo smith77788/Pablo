@@ -23,7 +23,8 @@ JS = (Path(__file__).resolve().parent.parent / "mini_app" / "screens" / "editori
 def test_channel_screen_offers_both_actions():
     assert "onclick=\"edResetToGeneral()\"" in JS
     assert "onclick=\"edCopyGeneral()\"" in JS
-    assert "api(_edPath(), {method: 'DELETE'})" in JS
+    assert "path = _edPath()" in JS
+    assert "api(path, {method: 'DELETE'})" in JS
 
 
 @pytest.mark.skipif(not DSN, reason="нужна INFRAGRAM_TEST_DSN")

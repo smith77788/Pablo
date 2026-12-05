@@ -23,6 +23,11 @@
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import json
+import uuid
+
+import asyncpg
 from aiohttp import web
 
 # Типы записей ИИ-памяти. Ассистент видит тип рядом с текстом записи
@@ -59,6 +64,17 @@ def setup_routes(app: web.Application, pool) -> None:
         _safe_fetch, log,
     )
     from services.security import validate_string
+
+    def workspace_unavailable() -> web.Response:
+        response = _err("Рабочие пространства временно недоступны. Повторите через несколько секунд.", 503)
+        response.headers.update({"Cache-Control": "no-store", "Retry-After": "2"})
+        return response
+
+    _workspace_unavailable_errors = (
+        ConnectionError, TimeoutError, asyncpg.PostgresConnectionError,
+        asyncpg.CannotConnectNowError, asyncpg.AdminShutdownError,
+        asyncpg.CrashShutdownError,
+    )
 
     _WS_REMOVE_ERR = {
         "forbidden": ("Исключать участников может только владелец или "
@@ -306,6 +322,8 @@ def setup_routes(app: web.Application, pool) -> None:
                    WHERE w.is_active=TRUE ORDER BY w.created_at DESC""",
                 uid,
             )
+        except _workspace_unavailable_errors:
+            return workspace_unavailable()
         except Exception:
             log.exception("workspaces_list uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -331,15 +349,24 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверное тело запроса", 400)
         if not name:
             return _err("Укажите название рабочего пространства", 400)
+        request_id = None
+        if body.get("request_id") is not None:
+            raw_key = body.get("request_id")
+            if not isinstance(raw_key, str) or len(raw_key) != 36:
+                return _err("Некорректный ключ запроса", 400)
+            try:
+                request_id = uuid.UUID(raw_key)
+            except ValueError:
+                return _err("Некорректный ключ запроса", 400)
+        from database.db import WorkspaceCreateConflict, create_workspace as create_workspace_with_owner
         try:
-            ws_id = await pool.fetchval(
-                "INSERT INTO workspaces(owner_id, name, description) VALUES($1,$2,$3) RETURNING id",
-                uid, name, description or None,
-            )
-            await pool.execute(
-                "INSERT INTO workspace_members(workspace_id, user_id, role, invited_by) VALUES($1,$2,'owner',$2)",
-                ws_id, uid,
-            )
+            ws_id = await create_workspace_with_owner(pool, uid, name, description or None,
+                                                       request_id=request_id)
+        except WorkspaceCreateConflict:
+            return _err("Запрос уже обработан с другими данными или пространство удалено. "
+                        "Проверьте список и откройте форму заново.", 409)
+        except _workspace_unavailable_errors:
+            return workspace_unavailable()
         except Exception:
             log.exception("create_workspace uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -351,96 +378,130 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             ws_id = int(request.match_info["ws_id"])
+            if not 0 < ws_id < 2**63:
+                raise ValueError
         except (KeyError, ValueError):
             return _err("Неверный идентификатор рабочего пространства", 400)
-        # Check if owner — owners must delete instead of leave
-        try:
-            role = await pool.fetchval(
-                "SELECT role FROM workspace_members WHERE workspace_id=$1 AND user_id=$2",
-                ws_id, uid,
-            )
-        except Exception:
-            log.exception("leave_workspace role uid=%d ws=%d", uid, ws_id)
-            return _err(_INTERNAL_ERROR, 500)
-        if not role:
-            return _err("Вы не участник", 404)
         try:
             from database.db import record_manual_action
 
-            if role == "owner":
-                # Delete workspace entirely
-                await pool.execute("DELETE FROM workspaces WHERE id=$1 AND owner_id=$2", ws_id, uid)
-                # Удаление пространства снимает доступ СО ВСЕХ его участников —
-                # событие того же веса, что и вход в чужое пространство,
-                # который уже пишется (workspace_member_join).
-                await record_manual_action(
-                    pool, uid, "workspace_delete", target=f"ws:{ws_id}")
-            else:
-                await pool.execute(
-                    "DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2", ws_id, uid
-                )
-                await record_manual_action(
-                    pool, uid, "workspace_member_leave", target=f"ws:{ws_id} user:{uid}")
+            async with pool.acquire() as conn:
+                async with conn.transaction():
+                    # Serialize changes to this workspace with its owner-delete
+                    # path. Check membership again under a row lock so a removal
+                    # or role change cannot leave a stale decision.
+                    owner_id = await conn.fetchval(
+                        "SELECT owner_id FROM workspaces WHERE id=$1 AND EXISTS ("
+                        "SELECT 1 FROM workspace_members WHERE workspace_id=$1 AND user_id=$2"
+                        ") FOR UPDATE", ws_id, uid,
+                    )
+                    if owner_id is None:
+                        return _err("Вы не участник", 404)
+                    role = await conn.fetchval(
+                        "SELECT role FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 FOR UPDATE",
+                        ws_id, uid,
+                    )
+                    if not role:
+                        return _err("Вы не участник", 404)
+                    is_owner = uid == owner_id
+                    if is_owner != (role == "owner"):
+                        return _err("Роль изменилась. Обновите карточку пространства.", 409)
+                    if is_owner:
+                        deleted = await conn.fetchval(
+                            "DELETE FROM workspaces WHERE id=$1 AND owner_id=$2 RETURNING id",
+                            ws_id, uid,
+                        )
+                        action, target = "workspace_delete", f"ws:{ws_id}"
+                    else:
+                        deleted = await conn.fetchval(
+                            "DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 RETURNING id",
+                            ws_id, uid,
+                        )
+                        action, target = "workspace_member_leave", f"ws:{ws_id} user:{uid}"
+                    if deleted is None:
+                        return _err("Вы не участник", 404)
+                    await record_manual_action(conn, uid, action, target=target, require_audit=True)
             return _json_resp({"ok": True})
+        except _workspace_unavailable_errors:
+            return workspace_unavailable()
         except Exception:
-            log.exception("leave_workspace delete uid=%d ws=%d", uid, ws_id)
+            log.exception("leave_workspace uid=%d ws=%d", uid, ws_id)
             return _err(_INTERNAL_ERROR, 500)
 
     async def workspace_detail(request: web.Request) -> web.Response:
-        """Состав пространства. Доступ — только участникам.
-
-        Экран списка показывал «3 участника» и кнопку выхода: кто эти трое,
-        увидеть было нельзя ни здесь, ни где-либо ещё в мини-аппе, хотя вход в
-        пространство даёт доступ к ботам владельца (токен отдаётся
-        расшифрованным) и к его каналам. Состав и выписка приглашений в
-        продукте были, но только в Telegram-боте.
-        """
+        """Load active workspace, membership and counters from one DB snapshot."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
         try:
             ws_id = int(request.match_info["ws_id"])
+            if not 0 < ws_id < 2**63:
+                raise ValueError
         except (KeyError, ValueError):
             return _err("Неверный идентификатор рабочего пространства", 400)
         try:
-            from database.db import (
-                WORKSPACE_INVITE_ROLES, WORKSPACE_INVITE_TTL_DAYS,
-                get_workspace, get_workspace_members, get_workspace_role,
+            from database.db import WORKSPACE_INVITE_ROLES, WORKSPACE_INVITE_TTL_DAYS
+
+            # All member data is reachable only through a visible workspace.
+            # Separate reads could span a role change and contradict each other.
+            row = await pool.fetchrow(
+                """
+                WITH visible_workspace AS MATERIALIZED (
+                    SELECT w.id, w.name, w.description, w.created_at, viewer.role
+                    FROM workspaces w
+                    JOIN workspace_members viewer
+                      ON viewer.workspace_id=w.id AND viewer.user_id=$2
+                    WHERE w.id=$1 AND w.is_active=TRUE
+                )
+                SELECT w.*,
+                       (SELECT COUNT(*) FROM workspace_invites wi
+                        WHERE wi.workspace_id=w.id AND wi.uses_left>0
+                          AND now() < COALESCE(wi.expires_at,
+                              wi.created_at + make_interval(days => $3::int))) AS live_invites,
+                       (SELECT json_agg(json_build_object(
+                                   'user_id', m.user_id, 'role', m.role,
+                                   'username', u.username, 'first_name', u.first_name,
+                                   'joined_at', m.joined_at)
+                                   ORDER BY m.joined_at, m.user_id)
+                        FROM workspace_members m
+                        LEFT JOIN platform_users u ON u.user_id=m.user_id
+                        WHERE m.workspace_id=w.id) AS members
+                FROM visible_workspace w
+                """,
+                ws_id, uid, WORKSPACE_INVITE_TTL_DAYS,
             )
-            role = await get_workspace_role(pool, ws_id, uid)
-            if not role:
+            if not row:
                 return _err("Пространство не найдено", 404)
-            ws = await get_workspace(pool, ws_id, viewer_id=uid)
-            if not ws:
-                return _err("Пространство не найдено", 404)
-            members = await get_workspace_members(pool, ws_id, viewer_id=uid)
-            live = await _safe_count(pool,
-                "SELECT COUNT(*) FROM workspace_invites WHERE workspace_id=$1 "
-                "AND uses_left>0 AND now() < COALESCE(expires_at, created_at "
-                f"+ INTERVAL '{WORKSPACE_INVITE_TTL_DAYS} days')", ws_id)
+            members = row["members"]
+            if isinstance(members, str):
+                members = json.loads(members)
+            role = row["role"]
             return _json_resp({
                 "workspace": {
                     "id": ws_id,
-                    "name": ws.get("name") or "",
-                    "description": ws.get("description") or "",
-                    "created_at": ws["created_at"].isoformat() if ws.get("created_at") else None,
+                    "name": row["name"] or "",
+                    "description": row["description"] or "",
+                    "created_at": row["created_at"].isoformat() if row["created_at"] else None,
                 },
                 "my_role": role,
                 "can_invite": role in WORKSPACE_INVITE_ROLES,
                 "invite_ttl_days": WORKSPACE_INVITE_TTL_DAYS,
-                "live_invites": live,
+                "live_invites": row["live_invites"],
                 "members": [
                     {
                         "user_id": m["user_id"],
                         "role": m["role"] or "member",
                         "username": m["username"] or "",
                         "first_name": m["first_name"] or "",
-                        "joined_at": m["joined_at"].isoformat() if m["joined_at"] else None,
+                        "joined_at": datetime.fromisoformat(m["joined_at"]).astimezone(timezone.utc).isoformat()
+                                     if m["joined_at"] else None,
                         "is_me": int(m["user_id"]) == int(uid),
                     }
-                    for m in members
+                    for m in (members or [])
                 ],
             })
+        except _workspace_unavailable_errors:
+            return workspace_unavailable()
         except Exception:
             log.exception("workspace_detail uid=%d ws=%d", uid, ws_id)
             return _err(_INTERNAL_ERROR, 500)
@@ -477,7 +538,7 @@ def setup_routes(app: web.Application, pool) -> None:
             body = await request.json()
         except Exception:
             body = {}
-        code = validate_string(body.get("code"), 100, required=True)
+        code = validate_string(body.get("code") if isinstance(body, dict) else None, 100, required=True)
         if not code:
             return _err("Введите код приглашения", 400)
         try:
@@ -487,6 +548,8 @@ def setup_routes(app: web.Application, pool) -> None:
             if not ws_id:
                 return _err("Код неверный или истёк", 404)
             return _json_resp({"ok": True, "ws_id": ws_id})
+        except _workspace_unavailable_errors:
+            return workspace_unavailable()
         except Exception:
             log.exception("workspace_join uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)

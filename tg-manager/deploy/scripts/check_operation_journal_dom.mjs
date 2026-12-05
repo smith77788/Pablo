@@ -1,0 +1,128 @@
+// Production lazy build; all responses synthetic and all external requests blocked.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { LAUNCH, chromiumOf } from './_chrome.mjs';
+
+const output = fs.mkdtempSync(path.join(os.tmpdir(), 'infr-operation-journal-'));
+let browser;
+try {
+  execFileSync(process.env.PYTHON || 'python3', ['-c',
+    'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[2], sys.argv[1])', output, process.env.OP_VIEW_SOURCE || "mini_app"]);
+  browser = await (await chromiumOf()).launch(LAUNCH);
+  for (const [width, theme] of [[320,'dark'],[390,'light'],[1280,'dark']]) {
+    const page = await browser.newPage({viewport:{width, height:844}, serviceWorkers:'block'});
+    const errors = [];
+    page.setDefaultTimeout(7000);
+    page.on('pageerror', error => errors.push(error.message));
+
+    const base=process.env.OP_VIEW_BASE === '1';
+    let mode='', reads22=0, writes=0;
+    const exact='9007199254741007';
+    let resumeFilter, gotFilter;
+    const filterOnWire=new Promise(r=>{gotFilter=r});
+    const blockedFilter=new Promise(r=>{resumeFilter=r});
+    let releaseSlow;
+    let gotSlow;
+    const slowArrived=new Promise(r=>{gotSlow=r});
+    const delayed=new Promise(r=>{releaseSlow=r});
+    await page.route('**/*', async route=>{
+      const req=route.request(),url=new URL(req.url());
+      if(url.hostname!=='inventory.test')return route.abort();
+      const p=url.pathname;
+      if(p.endsWith('/telegram-web-app.js'))return route.fulfill({contentType:'application/javascript',body:''});
+      if(p.startsWith('/api/')){
+        if (req.method() !== 'GET' && /\/operations?\b/.test(p)) writes++;
+        if(p==='/api/miniapp/auth')return route.fulfill({json:{token:'stub-a',user_id:1}});
+        if(p.endsWith('/operation/'+exact)) return route.fulfill({json:{id:Number(exact),operation_id:exact,label:'Точный журнал',status:'done',op_type:'test'}});
+        if(p.endsWith('/operation/'+exact+'/log')) return route.fulfill({json:{logs:[{id:23,target:'Точный адрес',status:'ok'}],total:1}});
+        const m=p.match(/operation\/(11|22)(\/log)?$/);
+        if(m) {
+          const id=Number(m[1]);
+          if(m[2]){
+            if(id===11){gotSlow();await delayed;}
+            if(mode==='fail')return route.fulfill({status:422,json:{error:'Журнал недоступен'}});
+            const q=url.searchParams.get('q');
+            if(q==='старый'){gotFilter();await blockedFilter;}
+            return route.fulfill({json:{logs:[{id,target:q||('Событие '+id),status:'ok',
+              message:'Полная запись '+id,created_at:'2026-12-04T00:00:00Z'}],total:1}});
+          }
+          if(id===22)reads22++;
+          return route.fulfill({json:{id,label:'Контроль '+id,status:'done',total_items:1,done_items:1,op_type:'test'}});
+        }
+        return route.fulfill({json:{ok:true}});
+      }
+      const name=p.replace(/^\/miniapp\//,'')||'index.html';
+      const file=path.resolve(output,name);
+      if(!file.startsWith(output+path.sep)||!fs.existsSync(file))return route.fulfill({status:404});
+      const types={'.html':'text/html','.js':'application/javascript','.css':'text/css'};
+      return route.fulfill({path:file,contentType:types[path.extname(file)]});
+    });
+    await page.addInitScript(color => {
+      if (window.top !== window.self) return;
+      window.__lzNoIdle = true;
+      const noop = () => {};
+      const wa = {initData:'stub', initDataUnsafe:{user:{id:1, first_name:'Test'}}, colorScheme:color,
+        themeParams:{}, platform:'android', version:'8.0', ready:noop, expand:noop, onEvent:noop, offEvent:noop,
+        setHeaderColor:noop, setBackgroundColor:noop, setBottomBarColor:noop,
+        HapticFeedback:{impactOccurred:noop,notificationOccurred:noop}, BackButton:{show:noop, hide:noop, onClick:fn=>{ window.fixtureTelegramBack=fn; }}};
+      Object.defineProperty(window, 'Telegram', {get:() => ({WebApp:wa}), set:noop});
+      localStorage.setItem('infragram_session_token','stub');
+    }, theme);
+
+
+    await page.goto('http://inventory.test/miniapp/');
+    await page.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
+    await page.evaluate(()=>{window.pendingCheck=openOpDetail(11);});
+    await slowArrived;
+    const visibleBeforeLog = !!(await page.locator('#opdetBody #opdetBadge').count());
+    await page.evaluate(()=>openOpDetail(22));
+    const review = page.locator('#opdetBody');
+    await review.getByText('Контроль 22',{exact:true}).waitFor();
+    releaseSlow();
+    await page.evaluate(()=>window.pendingCheck);
+    const body = await review.textContent();
+    const stale = body.includes('Контроль 11');
+    assert.equal(visibleBeforeLog,!base);
+    assert.equal(stale,base);
+    assert.equal(await page.locator('#opdetTitle').textContent(),'Контроль 22 · #22');
+    if(!base){
+      await review.getByText('Событие 22',{exact:true}).click();
+      await page.getByText('Полная запись 22',{exact:true}).last().waitFor();
+      await page.getByRole('button',{name:'Закрыть',exact:true}).last().click();
+      const field=review.locator('#oplogSearch');
+      await field.fill('старый');
+      await filterOnWire;
+      await field.fill('новый');
+      await review.getByText('новый',{exact:true}).waitFor();
+      const response=page.waitForResponse(r=>r.url().includes('q=')&&r.request().url().includes(encodeURIComponent('старый')));
+      resumeFilter(); await response;
+      await page.evaluate(()=>new Promise(r=>setTimeout(r,80)));
+      assert.equal(await review.getByText('старый',{exact:true}).count(),0);
+      mode='fail';
+      await page.evaluate(()=>openOpDetail(22));
+      await review.getByText('Журнал недоступен',{exact:true}).waitFor();
+      await review.getByText('Контроль 22',{exact:true}).waitFor();
+      assert.equal(reads22,2);
+      mode='';
+      await review.getByRole('button',{name:'Повторить загрузку журнала',exact:true}).click();
+      await review.getByText('новый',{exact:true}).waitFor();
+      assert.equal(reads22,2,'повтор журнала не грузит заново карточку');
+      const shots=process.env.OP_VIEW_SHOTS;
+      if(shots)await page.screenshot({path:path.join(shots,'ops-'+width+'.png')});
+      assert.ok(await review.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+      await page.evaluate(id=>openOpDetail(id),exact);
+      await review.getByText('Точный адрес',{exact:true}).waitFor();
+      assert.equal(await page.locator('#opdetTitle').textContent(),'Точный журнал · #'+exact);
+    }
+    assert.deepEqual(errors,[]);
+    assert.equal(writes,0);
+    console.log(width,theme,{visibleBeforeLog,stale,reads22,writes});
+    await page.close();
+  }
+} finally {
+  if(browser)await browser.close();
+  fs.rmSync(output,{recursive:true,force:true});
+}

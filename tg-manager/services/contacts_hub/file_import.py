@@ -301,12 +301,32 @@ def _parse_xlsx(data: bytes) -> list[dict]:
     return out
 
 
+_VCARD_ESC = re.compile(r"\\([\\;,nN])")
+_VCARD_SEPARATOR = re.compile(r"(\\[\\;,nN]|;)")
+
+
+def _unescape_vcard_text(value: str) -> str:
+    return _VCARD_ESC.sub(lambda m: "\n" if m[1] in "nN" else m[1], value)
+
+
+def _vcard_components(value: str) -> list[str]:
+    fields, current = [], []
+    for i, part in enumerate(_VCARD_SEPARATOR.split(value)):
+        if i % 2 and part == ";":
+            fields.append(_unescape_vcard_text("".join(current)).strip())
+            current.clear()
+        else:
+            current.append(part)
+    fields.append(_unescape_vcard_text("".join(current)).strip())
+    return fields
+
+
 def _parse_vcard(data: bytes) -> list[dict]:
     text = _decode(data)
     # Свёрнутые строки vCard: продолжение начинается с пробела.
     text = re.sub(r"\r?\n[ \t]", "", text)
     out = []
-    for block in re.split(r"(?i)BEGIN:VCARD", text):
+    for block in re.split(r"(?im)^BEGIN:VCARD[ \t]*\r?$", text)[1:]:
         if "END:VCARD" not in block.upper() and "TEL" not in block.upper():
             continue
         rec = _blank_rec()
@@ -314,10 +334,11 @@ def _parse_vcard(data: bytes) -> list[dict]:
             up = line.upper()
             val = line.split(":", 1)[1].strip() if ":" in line else ""
             if up.startswith("TEL"):
-                p = norm_phone(val)
+                p = norm_phone(_unescape_vcard_text(val))
                 if p and p not in rec["phones"]:
                     rec["phones"].append(p)
             elif up.startswith("EMAIL"):
+                val = _unescape_vcard_text(val)
                 if val and val not in rec["emails"]:
                     rec["emails"].append(val)
             elif up.startswith("ADR"):
@@ -325,17 +346,17 @@ def _parse_vcard(data: bytes) -> list[dict]:
                 if a:
                     rec["addresses"].append(a)
             elif up.startswith("ORG"):
-                rec["company"] = val.replace(";", " ").strip()
+                rec["company"] = " ".join(filter(None, _vcard_components(val)))
             elif up.startswith("FN"):
-                rec["display_name"] = val
+                rec["display_name"] = _unescape_vcard_text(val)
             elif up.startswith(("X-TELEGRAM", "X-SOCIALPROFILE", "IMPP", "URL")):
                 u = norm_username(val.split("telegram:", 1)[-1], bare_ok=False)
                 if u and not rec["username"]:
                     rec["username"] = u
             elif up.startswith("NOTE"):
-                rec["notes"] = (rec["notes"] + " " + val.replace("\\n", " ")).strip()
+                rec["notes"] = (rec["notes"] + " " + _unescape_vcard_text(val)).strip()
             elif up.startswith("N:") or up.startswith("N;"):
-                bits = [b.strip() for b in val.split(";")]
+                bits = _vcard_components(val)
                 if bits and bits[0]:
                     rec["last_name"] = bits[0]
                 if len(bits) > 1 and bits[1]:

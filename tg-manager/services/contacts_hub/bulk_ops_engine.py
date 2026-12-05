@@ -1,10 +1,9 @@
 from __future__ import annotations
 import asyncio
+import hashlib
 import json
 import logging
-from typing import Optional
 
-import asyncpg
 
 log = logging.getLogger(__name__)
 
@@ -35,15 +34,106 @@ async def bulk_untag(pool, owner_id: int, contact_ids: list, tag: str) -> dict:
     return {'updated': len(rows), 'tag': tag}
 
 
-async def bulk_set_favorite(pool, owner_id: int, contact_ids: list, is_favorite: bool) -> dict:
-    if not contact_ids:
-        return {'updated': 0}
-    placeholders = ','.join([f'${i+3}' for i in range(len(contact_ids))])
-    params = [is_favorite, owner_id] + contact_ids
-    result = await pool.execute(
-        f'UPDATE unified_contacts SET is_favorite=$1, updated_at=NOW() WHERE owner_id=$2 AND id IN ({placeholders})',
-        *params)
-    return {'updated': int(result.split()[-1]) if result.startswith('UPDATE') else 0}
+_BULK_FIELD_TYPES = {"is_favorite": "boolean", "importance_level": "integer", "user_rating": "integer"}
+_BULK_FIELD_OPERATIONS = {"is_favorite": "favorite", "importance_level": "importance", "user_rating": "rating"}
+
+
+async def latest_bulk_contact_results(pool, owner_id: int) -> list[dict]:
+    rows = await pool.fetch(
+        """SELECT operation, completed_at, result->'updated' AS updated,
+                  result->'unchanged' AS unchanged, result->'unavailable' AS unavailable
+           FROM bulk_contact_receipts
+           WHERE owner_id=$1 AND completed_at IS NOT NULL
+                 AND result IS NOT NULL AND operation IS NOT NULL
+           ORDER BY completed_at DESC, request_id DESC LIMIT 20""",
+        owner_id,
+    )
+    return [{"operation": row["operation"], "completed_at": row["completed_at"].isoformat(),
+             **{key: int(row[key]) for key in ("updated", "unchanged", "unavailable")}}
+            for row in rows]
+
+
+
+class BulkContactRequestConflict(Exception):
+    """A request key already identifies a different batch."""
+
+
+class BulkContactReceiptMissing(Exception):
+    """No committed result exists for this read-only receipt lookup."""
+
+
+async def _existing_bulk_contact_result(conn, owner_id, request_id, digest):
+    row = await conn.fetchrow(
+        "SELECT payload_sha256,result FROM bulk_contact_receipts WHERE owner_id=$1 AND request_id=$2",
+        owner_id, request_id,
+    )
+    if row is None or row["result"] is None:
+        raise BulkContactReceiptMissing
+    if row["payload_sha256"] != digest:
+        raise BulkContactRequestConflict
+    result = row["result"]
+    return {**(json.loads(result) if isinstance(result, str) else result), "replayed": True}
+
+
+async def _bulk_contact_request(pool, owner_id, ids, column, value, request_id, receipt_only):
+    if receipt_only and (request_id is None or not ids):
+        raise BulkContactReceiptMissing
+    if request_id is None or not ids:
+        return await _bulk_set_contact_field(pool, owner_id, ids, column, value)
+    canonical = sorted({str(cid).lower() for cid in ids})
+    payload = json.dumps([column, value, canonical], separators=(",", ":")).encode()
+    digest = hashlib.sha256(payload).hexdigest()
+    if receipt_only:
+        return await _existing_bulk_contact_result(pool, owner_id, request_id, digest)
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            claimed = await conn.fetchval(
+                "INSERT INTO bulk_contact_receipts(owner_id,request_id,payload_sha256) "
+                "VALUES($1,$2,$3) ON CONFLICT(owner_id,request_id) DO NOTHING RETURNING request_id",
+                owner_id, request_id, digest,
+            )
+            if claimed is None:
+                return await _existing_bulk_contact_result(conn, owner_id, request_id, digest)
+            result = await _bulk_set_contact_field(conn, owner_id, canonical, column, value)
+            await conn.execute(
+                "UPDATE bulk_contact_receipts SET result=$3::jsonb, operation=$4, completed_at=clock_timestamp() "
+                "WHERE owner_id=$1 AND request_id=$2",
+                owner_id, request_id, json.dumps(result), _BULK_FIELD_OPERATIONS[column],
+            )
+    return result
+
+
+async def _bulk_set_contact_field(pool, owner_id, contact_ids, column, value) -> dict:
+    # No field name is taken from the request. One statement handles the whole
+    # batch. A stable lock order serializes overlapping batches so a retry with
+    # the same value does not rewrite rows or inflate the changed count.
+    column_type = _BULK_FIELD_TYPES[column]
+    ids = list(dict.fromkeys(contact_ids))
+    if not ids:
+        return {"updated": 0, "unchanged": 0, "unavailable": 0}
+    row = await pool.fetchrow(
+        f"""WITH owned AS MATERIALIZED (
+              SELECT id, {column} FROM unified_contacts
+              WHERE owner_id=$2 AND id=ANY($1::uuid[])
+              ORDER BY id FOR NO KEY UPDATE
+            ), changed AS (
+              UPDATE unified_contacts AS c SET {column}=$3::{column_type}, updated_at=NOW()
+              FROM owned
+              WHERE c.id=owned.id AND c.owner_id=$2
+                AND owned.{column} IS DISTINCT FROM $3::{column_type}
+              RETURNING c.id
+            )
+            SELECT (SELECT count(*) FROM changed) AS updated,
+                   (SELECT count(*) FROM owned) AS owned""",
+        ids, owner_id, value,
+    )
+    updated = int(row["updated"])
+    owned = int(row["owned"])
+    return {"updated": updated, "unchanged": owned - updated, "unavailable": len(ids) - owned}
+
+
+async def bulk_set_favorite(pool, owner_id: int, contact_ids: list, is_favorite: bool, *, request_id=None, receipt_only=False) -> dict:
+    return await _bulk_contact_request(pool, owner_id, contact_ids, "is_favorite", is_favorite, request_id, receipt_only)
 
 
 async def bulk_delete(pool, owner_id: int, contact_ids: list) -> dict:
@@ -306,29 +396,10 @@ async def bulk_remove_tags(pool, owner_id: int, contact_ids: list, tags: list) -
     return {'updated': updated}
 
 
-async def bulk_set_importance(pool, owner_id: int, contact_ids: list, level: int) -> dict:
-    # Пустой список давал «id IN ()» — синтаксическую ошибку вместо «ничего не
-    # выбрано».
-    if not contact_ids:
-        return {'updated': 0}
-    level = int(level or 0)
-    placeholders = ','.join([f'${i+3}' for i in range(len(contact_ids))])
-    params = [level, owner_id] + contact_ids
-    result = await pool.execute(
-        f'UPDATE unified_contacts SET importance_level=$1, updated_at=NOW() WHERE owner_id=$2 AND id IN ({placeholders})',
-        *params)
-    return {'updated': int(result.split()[-1]) if result.startswith('UPDATE') else 0}
+async def bulk_set_importance(pool, owner_id: int, contact_ids: list, level: int, *, request_id=None, receipt_only=False) -> dict:
+    return await _bulk_contact_request(pool, owner_id, contact_ids, "importance_level", int(level or 0), request_id, receipt_only)
 
 
-async def bulk_set_rating(pool, owner_id: int, contact_ids: list, rating: float) -> dict:
-    # user_rating — INTEGER: дробное значение asyncpg отвергнет, а пустой
-    # список даст «id IN ()».
-    if not contact_ids:
-        return {'updated': 0}
-    rating = int(round(float(rating or 0)))
-    placeholders = ','.join([f'${i+3}' for i in range(len(contact_ids))])
-    params = [rating, owner_id] + contact_ids
-    result = await pool.execute(
-        f'UPDATE unified_contacts SET user_rating=$1, updated_at=NOW() WHERE owner_id=$2 AND id IN ({placeholders})',
-        *params)
-    return {'updated': int(result.split()[-1]) if result.startswith('UPDATE') else 0}
+async def bulk_set_rating(pool, owner_id: int, contact_ids: list, rating: float, *, request_id=None, receipt_only=False) -> dict:
+    value = int(round(float(rating or 0)))
+    return await _bulk_contact_request(pool, owner_id, contact_ids, "user_rating", value, request_id, receipt_only)

@@ -48,7 +48,8 @@ def test_mini_app_summary_handles_empty_project():
     src = (APP / "screens" / "summary.js").read_text(encoding="utf-8")
     assert "d.has_resources === false" in src
     i = src.index("d.has_resources === false")
-    assert src.index("прокси и боты живы") > i
+    assert src.index("Это не проверка доступности сервисов.") > i
+    assert "прокси и боты живы" not in src
 
 
 def test_list_tools_hide_while_list_is_empty():

@@ -18,6 +18,7 @@ import pytest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 QR = (ROOT / "mini_app" / "screens" / "quick_replies.js").read_text(encoding="utf-8")
 HTML = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+VAULT_JS = (pathlib.Path(__file__).resolve().parents[1] / "mini_app/screens/vault_dialogs.js").read_text(encoding="utf-8")
 INBOX = (ROOT / "mini_app" / "screens" / "crm_inbox.js").read_text(encoding="utf-8")
 
 needs_node = pytest.mark.skipif(not shutil.which("node"), reason="нужен node")
@@ -46,8 +47,8 @@ def test_vault_chat_has_quick_reply_row_and_it_is_rendered_on_open():
     assert 'id="vchatQuick"' in HTML
     # Ряд стоит над полем ответа, а не где-то ещё на экране.
     assert HTML.index('id="vchatQuick"') < HTML.index('id="vchatComposer"')
-    start = HTML.index("async function openVaultChat(")
-    body = HTML[start:HTML.index("\n}\n", start)]
+    start = VAULT_JS.index("async function openVaultChat(")
+    body = VAULT_JS[start:VAULT_JS.index("\n}\n", start)]
     assert "vaultQuickReplies()" in body
     for fn in ("vaultQuickReplies", "vaultUseTpl", "vaultPickTpl", "vaultSaveTpl"):
         assert f"function {fn}(" in QR, fn

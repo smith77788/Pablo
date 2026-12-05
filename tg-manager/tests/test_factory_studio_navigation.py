@@ -1,0 +1,30 @@
+"""Проверки маршрутизации студии к существующим полным формам."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_studio_has_only_navigation_not_resource_writes():
+    studio = (ROOT / "mini_app" / "factory_studio.js").read_text()
+    assert "export function mountFactoryStudio" in studio
+    assert "await adapter({signal: controller.signal, current})" in studio
+    assert "fetch(" not in studio
+    assert "/api/" not in studio
+    assert "type=\"submit\"" in studio and "event.preventDefault()" in studio
+
+
+@pytest.mark.skipif(not shutil.which("node") or not os.getenv("CHROME_BIN"), reason="нужен Chromium")
+def test_studio_keeps_complete_forms_for_all_choices_and_can_cancel():
+    run = subprocess.run(
+        ["node", "deploy/scripts/check_factory_studio_dom.mjs"],
+        cwd=ROOT, text=True, capture_output=True, timeout=80, check=False,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    for width in (320, 390, 1280):
+        assert str(width) in run.stdout
+    assert run.stdout.count("0 записей") == 3

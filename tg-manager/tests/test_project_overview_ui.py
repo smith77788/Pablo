@@ -14,6 +14,12 @@ const assert = require('node:assert/strict');
 function element(tag) {
   return {tag, children: [], style: {}, hidden: true,
     append(...items) { this.children.push(...items); },
+    prepend(item) {
+      item.nextSibling = this.children[0];
+      item.remove = () => { this.children = this.children.filter(child => child !== item); };
+      this.children.unshift(item);
+    },
+    querySelector() { return this.children.find(child => child.tag === 'p'); },
     replaceChildren(...items) { this.children = items; },
     setAttribute() {}};
 }
@@ -24,7 +30,7 @@ const openNetworkBuilder = id => actions.push(['project', id]);
 const openOps = id => actions.push(['journal', id]);
 const openNetBuilderCreateModal = () => actions.push(['create']);
 const openOpDetail = id => actions.push(['operation', id]);
-let reply;
+let reply, TK = "mock-a";
 const api = () => reply;
 """
     probe = r"""
@@ -54,8 +60,33 @@ const api = () => reply;
   await loadHomeProjects();
   reply = Promise.reject(Error('offline'));
   await loadHomeProjects();
-  assert.equal(section.children[0].textContent, 'Не удалось загрузить проекты');
-  assert.equal(section.children[1].textContent, 'Повторить');
+  assert.equal(section.children[0].textContent, 'Проекты не обновились.');
+  assert.equal(section.children[0].children[1].textContent, 'Повторить');
+  section.children[2].children[0].children[2].children[1].onclick();
+  assert.deepEqual(actions.at(-1), ['journal', 42]);
+  for (const status of [401, 403, 404]) {
+    reply = Promise.reject(Object.assign(Error('denied'), {status}));
+    await loadHomeProjects();
+    assert.equal(section.hidden, true);
+    assert.deepEqual(section.children, []);
+    reply = Promise.resolve(data);
+    await loadHomeProjects();
+  }
+  TK = "mock-b";
+  reply = Promise.reject(Error('offline'));
+  await loadHomeProjects();
+  assert.equal(section.hidden, true);
+  assert.equal(section.children.length, 1);
+  reply = Promise.resolve(data);
+  await loadHomeProjects();
+  let oldSession;
+  reply = new Promise(resolve => { oldSession = resolve; });
+  const readOnOldSession = loadHomeProjects();
+  TK = "mock-c";
+  oldSession(data);
+  await readOnOldSession;
+  assert.equal(section.hidden, true);
+  assert.deepEqual(section.children, []);
   reply = Promise.resolve({...data, total: 0, projects: []});
   await loadHomeProjects();
   section.children[1].children[0].onclick();

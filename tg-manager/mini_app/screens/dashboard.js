@@ -14,7 +14,12 @@
 // cmdcenter.js (_ccRender/_ccCard/_ccBar). Всё по клику — хелперы уже готовы.
 'use strict';
 
-let _udTabCur = 'infra';
+let _udTabCur = 'infra', _udEpoch = 0;
+
+function _udRequest() {
+  const id = ++_udEpoch;
+  return () => id === _udEpoch && STACK.includes('s-uni-dash');
+}
 // Последний ответ аналитики — чтобы «Скопировать сводку» собрала текст из тех
 // же чисел, что на экране, без повторного запроса.
 let _UD_ANALYTICS = null;
@@ -34,7 +39,7 @@ function _udEnsureScreen() {
     // Полоска вкладок модуля «Дашборд» (SCREEN_MODULES.overview в index.html).
     '<div class="filter-chips mod-tabs" data-module="overview" data-tab="now" role="tablist" aria-label="Вкладки модуля «Дашборд»"></div>' +
     '<div class="sb">' +
-      '<div id="udTabs" style="display:flex;gap:6px;overflow-x:auto;padding:4px 0 10px;' +
+      '<div id="udTabs" style="display:flex;gap:6px;overflow-x:auto;padding:4px 0 10px;min-height:58px;' +
         '-ms-overflow-style:none;scrollbar-width:none"></div>' +
       '<div id="udBody" style="padding:2px 0"></div>' +
     '</div>';
@@ -58,14 +63,13 @@ const _UD_TABS = [
 function _udRenderTabs() {
   const bar = document.getElementById('udTabs');
   if (!bar) return;
-  bar.innerHTML = _UD_TABS.map(t => {
-    const on = t.key === _udTabCur;
-    return `<span onclick="_udTab('${t.key}')" style="white-space:nowrap;cursor:pointer;` +
-      `padding:7px 13px;border-radius:20px;font-size:13px;font-weight:600;` +
-      (on ? 'background:var(--btn-solid);color:var(--btn-text)'
-          : 'background:rgba(128,128,128,.15);color:var(--hint)') +
-      `">${esc(t.label)}</span>`;
-  }).join('');
+  if (!bar.children.length) bar.innerHTML = _UD_TABS.map(t =>
+    `<button class="chip" onclick="_udTab('${t.key}')">${esc(t.label)}</button>`).join('');
+  _UD_TABS.forEach((t,i) => {
+    const b = bar.children[i], on = t.key === _udTabCur;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on);
+  });
 }
 
 async function openUnifiedDashboard() {
@@ -85,18 +89,6 @@ function _udTab(key) {
 }
 
 function _udReload() { _udLoad(); }
-
-function _udLoading() {
-  const b = document.getElementById('udBody');
-  if (b) b.innerHTML = '<div style="text-align:center;color:var(--hint);padding:40px">Загрузка…</div>';
-}
-function _udError(msg) {
-  // Ошибка без кнопки оставляла один путь — уйти с экрана и зайти снова.
-  const b = document.getElementById('udBody');
-  if (b) b.innerHTML = '<div style="text-align:center;color:var(--orange);padding:40px">⚠️ ' +
-    esc(msg || 'Ошибка загрузки') + '<div style="margin-top:12px">' +
-    '<button class="btn btn-s" onclick="_udReload()">↺ Повторить</button></div></div>';
-}
 
 // Период аналитики. Сервер умеет 7/30/90 дней, а экран всегда просил 7:
 // месяц к месяцу было не посмотреть. Выбор запоминается.
@@ -120,27 +112,29 @@ function _udRangeRow(cur) {
 async function _udLoad() {
   const body = document.getElementById('udBody');
   if (!body) return;
+  if (_udTabCur === 'live' && typeof _flLoad === 'function') return _flLoad();
+  const current = _udRequest();
   if (_udTabCur === 'more') { body.innerHTML = _udRenderMore(); return; }
-  if (_udTabCur === 'live' && typeof _flLoad === 'function') { await _flLoad(); return; }
-  _udLoading();
+  body.innerHTML = UI.skeleton(6);
   try {
     if (_udTabCur === 'attention') {
       const d = await api('/api/miniapp/dashboard/attention');
-      body.innerHTML = _udRenderAttention(d);
+      if (current()) body.innerHTML = _udRenderAttention(d);
     } else if (_udTabCur === 'infra') {
       const d = await api('/api/miniapp/dashboard/visual');
       // переиспользуем рендер командного центра (cmdcenter.js)
-      body.innerHTML = (typeof _ccRender === 'function')
+      if (current()) body.innerHTML = (typeof _ccRender === 'function')
         ? _ccRender(d)
         : '<div style="color:var(--hint);padding:20px">Модуль инфраструктуры не загружен</div>';
     } else if (_udTabCur === 'analytics') {
       const rng = _udRange();
       const d = await api('/api/miniapp/dashboard_realtime?range=' + rng);
+      if (!current()) return;
       _UD_ANALYTICS = d;
       body.innerHTML = _udRangeRow(rng) + _udRenderAnalytics(d, rng);
     }
   } catch (e) {
-    _udError(errRu(e, 'Не удалось загрузить сводку'));
+    if (current()) body.innerHTML = errHtml(errRu(e), '_udReload()');
   }
 }
 

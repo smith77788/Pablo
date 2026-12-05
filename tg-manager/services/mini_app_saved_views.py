@@ -13,18 +13,20 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 
 from aiohttp import web
 
 log = logging.getLogger(__name__)
 
-KINDS = ("accounts", "bots", "channels", "proxies")
+KINDS = ("accounts", "bots", "channels", "proxies", "registry")
 MAX_VIEWS = 30           # на вид списка у одного владельца
 MAX_PARAMS_BYTES = 2000
 NAME_MAX = 40
+MAX_SAFE_INTEGER = 2**53 - 1
 
 
-def clean_params(raw) -> dict | None:
+def clean_params(raw, query_limit=100) -> dict | None:
     """Параметры вида: плоский словарь строк, чисел и булевых значений."""
     if not isinstance(raw, dict):
         return None
@@ -32,11 +34,24 @@ def clean_params(raw) -> dict | None:
     for k, v in list(raw.items())[:20]:
         if not isinstance(k, str) or len(k) > 32:
             continue
-        if isinstance(v, bool) or v is None or isinstance(v, (int, float)):
+        if isinstance(v, bool) or v is None:
+            out[k] = v
+        elif isinstance(v, int) and abs(v) <= MAX_SAFE_INTEGER:
+            out[k] = v
+        elif isinstance(v, float) and math.isfinite(v):
             out[k] = v
         elif isinstance(v, str):
-            out[k] = v[:100]
-    if len(json.dumps(out, ensure_ascii=False)) > MAX_PARAMS_BYTES:
+            out[k] = v[:query_limit if k == "q" else 100]
+        else:
+            return None
+    try:
+        payload = json.dumps(out, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (UnicodeError, ValueError):
+        return None
+    if len(payload) > MAX_PARAMS_BYTES or any(
+        "\0" in key or isinstance(value, str) and "\0" in value
+        for key, value in out.items()
+    ):
         return None
     return out
 
@@ -57,7 +72,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 "ORDER BY created_at, id", uid, kind)
         except Exception:
             log.debug("saved_views: список не прочитан uid=%s", uid, exc_info=True)
-            rows = []
+            return _err("Сохранённые виды временно недоступны", 503)
         out = []
         for r in rows:
             p = r["params"]
@@ -77,25 +92,42 @@ def setup_routes(app: web.Application, pool) -> None:
             body = await request.json()
         except Exception:
             return _err("Неверный запрос", 400)
+        if not isinstance(body, dict):
+            return _err("Неверный запрос", 400)
         kind = body.get("kind")
-        name = str(body.get("name") or "").strip()[:NAME_MAX]
-        params = clean_params(body.get("params"))
         if kind not in KINDS:
             return _err("Неизвестный список", 400)
-        if not name:
+        raw_name = body.get("name")
+        if not isinstance(raw_name, str) or not (name := raw_name.strip()[:NAME_MAX]):
             return _err("Назовите вид", 400)
-        if params is None:
-            return _err("Слишком большой вид", 400)
         try:
-            n = await pool.fetchval(
-                "SELECT COUNT(*) FROM saved_views WHERE owner_id=$1 AND kind=$2 AND name<>$3",
-                uid, kind, name)
-            if int(n or 0) >= MAX_VIEWS:
-                return _err(f"Не больше {MAX_VIEWS} видов на список", 400)
-            vid = await pool.fetchval(
-                "INSERT INTO saved_views(owner_id, kind, name, params) VALUES ($1,$2,$3,$4::jsonb) "
-                "ON CONFLICT (owner_id, kind, name) DO UPDATE SET params=EXCLUDED.params "
-                "RETURNING id", uid, kind, name, json.dumps(params, ensure_ascii=False))
+            name.encode("utf-8")
+        except UnicodeError:
+            return _err("Неверное название вида", 400)
+        if "\0" in name:
+            return _err("Неверное название вида", 400)
+        params = clean_params(body.get("params"), query_limit=120 if kind == "registry" else 100)
+        if params is None:
+            return _err("Неверные или слишком большие параметры вида", 400)
+        try:
+            async with pool.acquire() as conn:
+                async with conn.transaction(isolation="read_committed"):
+                    # The next statement gets a fresh snapshot after waiting for
+                    # the previous save in this owner/list namespace to commit.
+                    await conn.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                        f"saved_views:{uid}:{kind}",
+                    )
+                    quota = await conn.fetchrow(
+                        "SELECT COUNT(*) AS total, bool_or(name=$3) AS existing "
+                        "FROM saved_views WHERE owner_id=$1 AND kind=$2",
+                        uid, kind, name)
+                    if quota["total"] >= MAX_VIEWS and not quota["existing"]:
+                        return _err(f"Не больше {MAX_VIEWS} видов на список", 400)
+                    vid = await conn.fetchval(
+                        "INSERT INTO saved_views(owner_id, kind, name, params) VALUES ($1,$2,$3,$4::jsonb) "
+                        "ON CONFLICT (owner_id, kind, name) DO UPDATE SET params=EXCLUDED.params "
+                        "RETURNING id", uid, kind, name, json.dumps(params, ensure_ascii=False))
         except Exception:
             log.exception("saved_views: не сохранён uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -107,15 +139,17 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             vid = int(request.match_info["view_id"])
+            if not 0 < vid < 2**63:
+                raise ValueError
         except (KeyError, ValueError):
             return _err("Неверный идентификатор", 400)
         try:
-            res = await pool.execute(
-                "DELETE FROM saved_views WHERE id=$1 AND owner_id=$2", vid, uid)
+            deleted = await pool.fetchval(
+                "DELETE FROM saved_views WHERE id=$1 AND owner_id=$2 RETURNING id", vid, uid)
         except Exception:
             log.exception("saved_views: не удалён uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
-        if str(res).endswith(" 0"):
+        if deleted is None:
             return _err("Вид не найден", 404)
         return _json_resp({"ok": True})
 

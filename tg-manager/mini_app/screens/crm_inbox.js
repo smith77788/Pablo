@@ -157,6 +157,7 @@ async function inboxReadAll() {
 }
 
 async function openInboxThread(i) {
+  if (typeof liveDictationCancel === 'function') liveDictationCancel();
   const t = _ibRows[i];
   if (!t) return;
   _ibPeer = t;
@@ -213,6 +214,7 @@ async function openInboxThread(i) {
         '<div class="preset-row" id="ibQuick"></div>' +
         '<textarea id="ibReplyText" class="input-bc" rows="3" maxlength="4000" placeholder="Ответ через бота… (Ctrl+Enter — отправить)" style="width:100%" ' +
           'onkeydown="sendOnCtrlEnter(event, sendInboxReply)" oninput="_ibKeepDraft()">' + esc(loadDraft(_ibDraftKey(t))) + '</textarea>' +
+        (typeof liveDictationControls === 'function' ? liveDictationControls('inbox') : '') +
         '<button class="btn" style="margin-top:6px;width:100%" onclick="sendInboxReply()">Отправить через бота</button>' +
         '</div>';
     }

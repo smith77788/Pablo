@@ -6,19 +6,12 @@
 («приглашено 12 из 20») и не мог узнать, кого именно не пригласило и почему,
 — шёл спрашивать это у поддержки. Экран `s-actionlog` эту дверь открывает.
 
-Отбор и поиск идут по УЖЕ загруженным страницам: ручка не принимает ни
-исход, ни строку. Значит, подпись обязана говорить, по чему именно считает,
-иначе «не удалось: 3» прочитается как «всего три неудачи», а не «три среди
-пятидесяти загруженных из двухсот».
-
-Проверка гоняет настоящие функции экрана через node: переписанная в тест
-логика отбора проверяла бы тест, а не экран.
+Фильтры применяются ко всем строкам владельца за неделю. Проверку
+действительного SQL и сценария в Chromium выполняют отдельные скрипты deploy.
 """
 from __future__ import annotations
 
-import json
 import re
-import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,82 +25,23 @@ def _fn(name: str) -> str:
     return m.group(0)
 
 
-def _node(js: str):
-    out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
-    assert out.returncode == 0, out.stderr
-    return json.loads(out.stdout)
+def test_lookup_is_server_scoped_and_pageable():
+    body = _fn("loadActionLog")
+    assert "q:AL_QUERY,verdict:AL_VERDICT" in body
+    assert "AL_PAGE=d.page" in body
+    assert "session===TK" in body and "seq===alSeq" in body
 
 
-_ROWS = [
-    {"op_id": 1, "status": "ok", "target": "@alpha", "op_type": "invite", "message": ""},
-    {"op_id": 1, "status": "failed", "target": "@beta", "op_type": "invite",
-     "message": "Privacy settings"},
-    {"op_id": 2, "status": "skipped", "target": "@gamma", "op_type": "broadcast",
-     "message": "уже в канале"},
-]
+def test_picker_exposes_native_actions_and_pressed_state():
+    picker = _fn("_alFilters")
+    assert '<button type="button"' in picker and "aria-pressed" in picker
 
 
-def _visible(verdict: str, query: str):
-    js = (
-        "let AL_ROWS = " + json.dumps(_ROWS) + ";\n"
-        "let AL_VERDICT = " + json.dumps(verdict) + ";\n"
-        "let AL_QUERY = " + json.dumps(query) + ";\n"
-        + _fn("_alVisible")
-        + "console.log(JSON.stringify(_alVisible().map(r => r.target)))"
-    )
-    return _node(js)
-
-
-def test_the_verdict_filter_keeps_only_that_outcome():
-    assert _visible("", "") == ["@alpha", "@beta", "@gamma"]
-    assert _visible("failed", "") == ["@beta"]
-    assert _visible("skipped", "") == ["@gamma"]
-
-
-def test_the_search_looks_at_the_reason_too():
-    """«Почему не удалось» — это текст причины, и искать надо и по нему."""
-    assert _visible("", "privacy") == ["@beta"]
-    assert _visible("", "@gamma") == ["@gamma"]
-    # Регистр и язык: владелец набирает как придётся.
-    assert _visible("", "УЖЕ В КАНАЛЕ") == ["@gamma"]
-    assert _visible("", "ничего такого") == []
-
-
-def test_the_filter_says_what_it_counted():
-    """Подпись при отборе называет и найденное, и объём, по которому искали."""
-    js = (
-        "let AL_ROWS = " + json.dumps(_ROWS) + ";\n"
-        "let AL_VERDICT = 'failed';\nlet AL_QUERY = '';\n"
-        "let AL_PAGE = {total: 200, has_more: true};\n"
-        "const num = n => String(n);\n"
-        "const UI = {more: o => '[more shown=' + o.shown + ' total=' + o.total + ']'};\n"
-        + _fn("_alVisible") + _fn("_alMoreHtml")
-        + "console.log(JSON.stringify(_alMoreHtml()))"
-    )
-    out = _node(js)
-    assert "1 из 3 загруженных" in out, out
-    # И общий итог с сервера не теряется: «загружено 3 из 200».
-    assert "total=200" in out, out
-
-
-def test_without_a_filter_there_is_no_misleading_note():
-    js = (
-        "let AL_ROWS = " + json.dumps(_ROWS) + ";\n"
-        "let AL_VERDICT = '';\nlet AL_QUERY = '';\n"
-        "let AL_PAGE = {total: 3, has_more: false};\n"
-        "const num = n => String(n);\n"
-        "const UI = {more: o => '[more]'};\n"
-        + _fn("_alVisible") + _fn("_alMoreHtml")
-        + "console.log(JSON.stringify(_alMoreHtml()))"
-    )
-    assert _node(js) == "[more]"
-
-
-def test_a_failed_team_list_does_not_wipe_the_log():
-    """Состав команды — дополнение: его сбой не стирает уже показанные строки."""
+def test_a_failed_team_list_has_its_own_retry():
     body = _fn("loadActionLogTeam")
-    assert "AL_MEMBERS = []" in body, "при сбое список команды остаётся null и запрос повторится"
-    assert "txt('alList'" not in body, "сбой состава команды не должен трогать журнал"
+    assert "errHtml(" in body and "loadActionLogTeam()" in body
+    assert "txt('alList'" not in body
+    assert "loadActionLogTeam" not in _fn("loadActionLog")
 
 
 def test_the_screen_has_a_way_in_and_its_script():

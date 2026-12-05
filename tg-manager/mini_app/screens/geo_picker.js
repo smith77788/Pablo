@@ -2,7 +2,10 @@
 const GP_GEO_PICKER = {key:'', sequence:0, cities:[], selected:new Map(), offset:0, total:0, filtered:0, next:null, max:500, loading:false, filters:{}, facetLabels:{}};
 function gpCityKey(city) { return String(city.city_id || city.city_slug || city.city || ''); }
 function gpSelectedCitySlugs() { return [...GP_GEO_PICKER.selected.keys()]; }
-function gpGeoLimit() { return Math.max(1, Math.floor(Math.min(500, GP_GEO_PICKER.max) / Math.max(1, Number(document.getElementById('gpPerCity')?.value) || 1))); }
+function gpGeoLimit() {
+  return Math.max(1, Math.floor(Math.min(500,GP_GEO_PICKER.max) /
+    (document.getElementById('gpNewFlow')?.hidden ? 1 : Math.max(1,Number(document.getElementById('gpPerCity')?.value)||1))));
+}
 function gpGeoToggle() {
   const key = document.getElementById('gpGeoPreset').value;
   document.getElementById('gpCustomCitiesWrap').style.display = key === '__custom' ? 'block' : 'none';

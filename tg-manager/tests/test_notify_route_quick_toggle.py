@@ -21,13 +21,16 @@ def test_list_row_has_quick_toggle_button():
     body = _fn("_nrRenderList")
     assert "nrouteQuickToggle(" in body
     # кнопка не открывает редактор строки
-    assert "event.stopPropagation()" in body
+    assert 'onclick="nrouteOpen(' in body
+    assert 'aria-label=' in body
+    assert '<div class="li tap" onclick' not in body
     # иконка зависит от текущего состояния
     assert "r.enabled ? '⏸' : '▶'" in body
 
 
 def test_quick_toggle_flips_enabled_via_same_endpoint():
     body = _fn("nrouteQuickToggle")
-    assert "/api/miniapp/notify_routes'" in body
+    assert "_nrWrite('', 'POST'" in body
+    assert "/api/miniapp/notify_routes'" in _fn("_nrWrite")
     assert "enabled: !r.enabled" in body
     assert "_nrLoad()" in body

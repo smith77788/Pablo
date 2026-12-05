@@ -93,7 +93,10 @@ def test_every_list_has_the_tools_and_range_select():
     assert '<script src="screens/fleet_tools.js"></script>' in html
     # Shift-диапазон: в каждый переключатель выбора приходит событие клика.
     assert "toggleAccSel(${a.id},event)" in accs
-    assert "toggleBotSel(${b.bot_id},event)" in bots
+    bot_cards = (ROOT / "mini_app" / "bot_cards.js").read_text(encoding="utf-8")
+    assert "choose: toggleBotSel" in bots
+    assert "choose(bot.bot_id, event)" in bot_cards
+    assert "BOT_SEL, id, ev)" in bots
     assert "toggleChSel('${c.channel_id}',event)" in html
     assert "togglePpSel(${p.id},event)" in html
     for fn in ("botSelWholeFilter()", "chSelWholeFilter()", "ppSelWholeFilter()",

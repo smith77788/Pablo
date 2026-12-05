@@ -1,28 +1,8 @@
-"""Поиск по своим данным: один запрос вместо шести экранов.
+"""Owner-scoped search for projects and resources already in Infragram.
 
-ЗАЧЕМ. Поиск в мини-аппе был у каждого списка свой, и чтобы найти «тот
-аккаунт», «того бота» или «ту рассылку», надо было вспомнить, в каком разделе
-искать, дойти до него и набрать запрос там. Экран «🔎 Поиск Telegram» ищет
-ЧУЖОЕ — публичные каналы и ботов; по своему хозяйству поиска не было нигде.
-Здесь он есть: номер телефона, ник, название канала, имя контакта, слово из
-рассылки или название операции — один запрос, ответ группами.
-
-КУДА ВЕДЁТ НАЙДЕННОЕ. Каждая находка несёт имя функции экрана и её аргумент
-(`fn`/`arg`) — тот же приём, которым уже присылаются быстрые действия по итогу
-операции. Экран зовёт функцию по имени и ПРОВЕРЯЕТ, что такая есть: иначе
-переименование на фронте превращало бы находку в кнопку, которая не делает
-ничего.
-
-СКОУП — В ЗАПРОСЕ, И ОТДЕЛЬНО У КАЖДОЙ ГРУППЫ. Шесть запросов по шести
-таблицам: `owner_id`/`created_by` стоит в каждом, а не в обработчике. Без
-этого поиск по «+7999» отдавал бы чужие телефоны — ровно тот класс, которым
-уже дырявилась карточка-360 (CLAUDE.md).
-
-ГРУППА ПАДАЕТ ОТДЕЛЬНО. Поиск по шести таблицам — шесть поводов упасть;
-упавшая группа отдаёт пусто и не роняет остальные: «ничего не найдено в
-аккаунтах» для владельца хуже, чем «поиск не работает», только если
-соврать — поэтому у ответа есть `failed`, и экран честно говорит, где не
-искал.
+Every group scopes its own query. A failed group is named separately, not
+reported as an empty search. Projects link to their actual numeric ID in the
+existing project screen. This route never searches Telegram.
 """
 from __future__ import annotations
 
@@ -49,9 +29,16 @@ def like(q: str) -> str:
     return f"%{s}%"
 
 
-# Группа: (ключ, подпись, значок, SQL, как собрать строку результата).
+# Группа: (ключ, подпись, значок, SQL, функция открытия).
 # SQL отдаёт поля с именами title/subtitle/arg — сборка одна на все группы.
 _GROUPS: tuple[tuple[str, str, str, str, str], ...] = (
+    ("projects", "Проекты", "🗂", """
+        SELECT id AS arg, name AS title, '' AS subtitle
+          FROM network_instances
+         WHERE owner_id = $1 AND name ILIKE $2 ESCAPE '\\'
+         ORDER BY (lower(name) = lower($4)) DESC, created_at DESC, id DESC
+         LIMIT $3
+    """, "openNetworkBuilder"),
     ("accounts", "Аккаунты", "📱", """
         SELECT id AS arg,
                COALESCE(NULLIF(first_name,''), NULLIF('@'||username,'@'), phone,
@@ -125,13 +112,18 @@ async def search_all(pool, uid: int, q: str, per_group: int = _PER_GROUP) -> dic
     groups: list[dict] = []
     failed: list[str] = []
     found = 0
+    capped = False
     for key, label, icon, sql, fn in _GROUPS:
         try:
-            rows = await pool.fetch(sql, uid, pattern, per_group)
+            args = (uid, pattern, per_group + 1)
+            if key == "projects":
+                args += (q,)
+            rows = await pool.fetch(sql, *args)
         except Exception as exc:
             log.warning("global search: группа %s uid=%s: %s", key, uid, str(exc)[:160])
             failed.append(label)
             continue
+        capped |= len(rows) > per_group
         items = [{
             "title": (r["title"] or "").strip() or "Без названия",
             "subtitle": (r["subtitle"] or "").strip(),
@@ -140,14 +132,14 @@ async def search_all(pool, uid: int, q: str, per_group: int = _PER_GROUP) -> dic
             # ЖЕ запросом в поиске истории, то есть в список найденного, а не
             # в строку, которую владельцу пришлось бы искать там заново.
             "arg": q if key == "broadcasts" else r["arg"],
-        } for r in rows]
+        } for r in rows[:per_group]]
         found += len(items)
         if items:
             groups.append({"key": key, "label": label, "icon": icon, "items": items})
     return {"q": q, "groups": groups, "found": found, "failed": failed,
             "per_group": per_group,
-            # Есть ли смысл в «показать ещё»: хоть одна группа упёрлась в потолок.
-            "capped": any(len(g["items"]) >= per_group for g in groups)}
+            # Кнопка нужна только если действительно осталась хотя бы одна запись.
+            "capped": capped}
 
 
 def setup_routes(app: web.Application, pool) -> None:

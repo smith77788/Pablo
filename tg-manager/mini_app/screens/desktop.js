@@ -21,7 +21,7 @@ function applyWideLayout() {
     // Меню всегда на экране: его надо построить заранее, а не по ☰.
     try { buildDrawer(); markDrawerActive(); } catch (_) {}
     // Оверлей-затемнение от телефонного режима не должен остаться висеть.
-    try { document.getElementById('navOverlay')?.classList.remove('on'); } catch (_) {}
+    if (!was) { try { closeDrawer(false); } catch (_) {} }
   } else if (was) {
     // Ушли с широкого на узкое: меню снова прячется за ☰.
     try { closeDrawer(); } catch (_) {}

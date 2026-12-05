@@ -22,6 +22,7 @@ import pytest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 FA = (ROOT / "mini_app" / "screens" / "find_all.js").read_text(encoding="utf-8")
 NF = (ROOT / "mini_app" / "screens" / "notifications_feed.js").read_text(encoding="utf-8")
+VIEW = (ROOT / "mini_app" / "queue_notifications_view.js").read_text(encoding="utf-8")
 HTML = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
 
 pytestmark = pytest.mark.skipif(not shutil.which("node"), reason="нужен node")
@@ -103,7 +104,7 @@ def test_the_feed_is_split_by_calendar_days():
     «вчера» берётся от локальной полуночи минус 12 часов — это вчерашний
     полдень при любом времени запуска.
     """
-    out = _run(_fn(NF, "nfDayLabel") + r"""
+    out = _run(_ESC + _fn(NF, "nfDayLabel") + VIEW.replace("export function ", "function ") + r"""
 // Фиксируем начало суток: 26 часов назад здесь уже позавчера.
 process.env.TZ = 'UTC';
 const NativeDate = Date;
@@ -115,7 +116,27 @@ global.Date = class extends NativeDate {
 const now = new Date();
 const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
 const yesterdayNoon = new Date(midnight - 12 * 3600e3).toISOString();
+const html = {};
+const document = {
+  getElementById: id => id === 'compactQueueStyles' ? {} : null,
+  querySelectorAll: () => [],
+};
+const row = (id, created_at, live = false) => ({id, created_at, live, title: 'Событие', icon: '!', kind: 'Тест'});
+renderQueueNotifications({
+  kinds: [], rows: [
+    row(1, now.toISOString(), true),
+    row(2, now.toISOString()),
+    row(3, now.toISOString()),
+    row(4, yesterdayNoon),
+    row(5, '2026-11-28T23:50:00Z'),
+  ],
+  expanded: new Set(), txt: (id, contents) => { html[id] = contents; }, esc,
+  ago: () => '', dayLabel: nfDayLabel,
+});
+const order = Array.from(html.nfList.matchAll(/class="nav-cat">([^<]+)|<details id="nf-(\d+)"/g),
+  m => m[1] || Number(m[2]));
 console.log(JSON.stringify({
+  order,
   today: nfDayLabel(now.toISOString()),
   yesterday: nfDayLabel(yesterdayNoon),
   beforeYesterday: nfDayLabel(new Date(now.getTime() - 26 * 3600e3).toISOString()),
@@ -128,7 +149,8 @@ console.log(JSON.stringify({
     assert out["beforeYesterday"] == "28 ноября"
     assert "ноября" in out["old"]
     assert out["junk"] == "" and out["none"] == ""
-    assert "nfDayLabel(it.created_at)" in NF, "лента не разделена по дням"
+    assert out["order"] == [1, "Сегодня", 2, 3, "Вчера", 4, "28 ноября", 5], (
+        "активная операция не заводит день, а обычные события сгруппированы по дате")
 
 
 def test_the_search_history_has_a_way_in_and_out():

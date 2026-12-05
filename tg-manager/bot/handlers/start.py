@@ -97,7 +97,7 @@ async def cmd_dbdiag(message: Message, pool: asyncpg.Pool) -> None:
     except Exception as e:
         await message.answer(f"❌ Не удалось опросить БД: {owner_error(e)}", reply_markup=terminal_kb())
         return
-    lines = [f"🗄 <b>Диагностика БД</b>", f"подключены к: <code>{dbname}</code>",
+    lines = ["🗄 <b>Диагностика БД</b>", f"подключены к: <code>{dbname}</code>",
              f"host: <code>{host}</code>", ""]
     for t in ("tg_accounts", "user_proxies", "operation_queue",
               "managed_channels", "managed_bots", "users", "unified_contacts"):
@@ -767,7 +767,6 @@ async def cmd_find(message: Message, pool: asyncpg.Pool | None = None) -> None:
     найдено», хотя Иван был в контактах и в сделках. Теперь сначала свои
     объекты — как строка поиска в amoCRM, — потом разделы."""
     from aiogram.utils.keyboard import InlineKeyboardBuilder
-    from aiogram.types import InlineKeyboardButton
 
     raw = (message.text or "").strip()
     query = raw.removeprefix("/find").strip().lower()
@@ -825,15 +824,34 @@ async def cmd_find(message: Message, pool: asyncpg.Pool | None = None) -> None:
 
 
 
+def _app_entry_url(value: str) -> str:
+    """Use the configured HTTPS app path, never its query or fragment."""
+    from urllib.parse import urlsplit, urlunsplit
+    from bot.handlers.botmother_menu import _valid_mini_app_url
+
+    raw = value.strip()
+    if any(c.isspace() or c == "\\" for c in raw):
+        return ""
+    try:
+        parts = urlsplit(raw)
+        if parts.scheme != "https" or not parts.hostname or parts.username is not None:
+            return ""
+        parts.port  # validates malformed netloc ports
+        if parts.hostname.lower().rstrip(".") in {"railway.app", "www.railway.app"}:
+            return ""
+        return _valid_mini_app_url(urlunsplit(parts._replace(query="", fragment="")))
+    except ValueError:
+        return ""
+
+
 @router.message(Command("app"))
 async def cmd_app(message: Message) -> None:
     """Открыть Infragram Mini App."""
     from config import MINI_APP_URL as _MINI_APP_URL
     from aiogram.utils.keyboard import InlineKeyboardBuilder
     from aiogram.types import WebAppInfo
-    from bot.handlers.botmother_menu import _valid_mini_app_url
 
-    url = _valid_mini_app_url(_MINI_APP_URL)
+    url = _app_entry_url(_MINI_APP_URL)
 
     if not url:
         # Инструкция по Railway — только администратору: клиенту она ничего не
@@ -860,6 +878,7 @@ async def cmd_app(message: Message) -> None:
 
     kb = InlineKeyboardBuilder()
     kb.button(text="🌐 Открыть приложение", web_app=WebAppInfo(url=url))
+    kb.button(text="🎛 Рабочий центр", web_app=WebAppInfo(url=f"{url}#workcenter"))
     kb.adjust(1)
     await message.answer(
         "📱 <b>Infragram Mini App</b>\n\n"

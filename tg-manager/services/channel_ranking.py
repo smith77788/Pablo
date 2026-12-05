@@ -109,31 +109,51 @@ async def record(pool, keyword_id: int, channel_id: int, position) -> None:
         log.debug("channel_ranking.record failed", exc_info=True)
 
 
-async def list_positions(pool, owner_id: int) -> list[dict]:
-    """Ключи владельца с последней и предыдущей позицией (для тренда) + имя канала."""
-    try:
-        rows = await pool.fetch(
-            """
+async def list_positions(pool, owner_id: int, limit: int = 500, offset: int = 0, query: str = "") -> tuple[list[dict], int]:
+    """Read the currently owned inventory and its last two observations atomically."""
+    rows = await pool.fetch(
+        """
+        WITH owned AS MATERIALIZED (
             SELECT k.id, k.channel_id, k.keyword,
-                   COALESCE(mc.title, mc.username, k.channel_id::text) AS title,
-                   mc.username,
-                   (SELECT position FROM channel_search_rankings r
-                      WHERE r.keyword_id=k.id ORDER BY checked_at DESC LIMIT 1) AS pos,
-                   (SELECT checked_at FROM channel_search_rankings r
-                      WHERE r.keyword_id=k.id ORDER BY checked_at DESC LIMIT 1) AS checked_at,
-                   (SELECT position FROM channel_search_rankings r
-                      WHERE r.keyword_id=k.id ORDER BY checked_at DESC OFFSET 1 LIMIT 1) AS prev_pos
-              FROM channel_tracked_keywords k
-              LEFT JOIN managed_channels mc
-                     ON mc.channel_id=k.channel_id AND mc.owner_id=k.owner_id
-             WHERE k.owner_id=$1 AND k.is_active
-             ORDER BY title, k.keyword
-             LIMIT 500
-            """, owner_id)
-        return [dict(r) for r in (rows or [])]
-    except Exception:
-        log.debug("channel_ranking.list_positions failed", exc_info=True)
-        return []
+                   COALESCE(mc.title, mc.username, k.channel_id::text) AS title, mc.username
+            FROM channel_tracked_keywords k
+            JOIN managed_channels mc ON mc.owner_id=k.owner_id AND mc.channel_id=k.channel_id
+            WHERE k.owner_id=$1 AND k.is_active
+              AND ($4='' OR strpos(lower(k.keyword), lower($4))>0
+                   OR strpos(lower(COALESCE(mc.title,'')), lower($4))>0
+                   OR strpos(lower(COALESCE(mc.username,'')), lower(ltrim($4,'@')))>0 AND ltrim($4,'@')<>'')
+        ), page AS (
+            SELECT * FROM owned ORDER BY title, keyword, id LIMIT $2 OFFSET $3
+        ), ranked AS (
+            SELECT p.*, last2.pos[1] AS position, last2.pos[2] AS prev_position,
+                   last2.checked[1] AS checked_at, last2.checked[2] AS previous_checked_at,
+                   CASE WHEN last2.checked IS NULL THEN 'never_measured'
+                        WHEN last2.pos[1] IS NULL THEN 'unpositioned'
+                        ELSE 'position_recorded' END AS observation
+            FROM page p LEFT JOIN LATERAL (
+                SELECT array_agg(position ORDER BY checked_at DESC,id DESC) AS pos,
+                       array_agg(checked_at ORDER BY checked_at DESC,id DESC) AS checked
+                FROM (
+                    SELECT position, checked_at, id FROM channel_search_rankings
+                    WHERE keyword_id=p.id AND channel_id=p.channel_id
+                      AND checked_at <= statement_timestamp()
+                      AND (position IS NULL OR position > 0)
+                    ORDER BY checked_at DESC, id DESC LIMIT 2
+                ) last_rows
+            ) last2 ON true
+        )
+        SELECT t.total, ranked.*
+        FROM (SELECT COUNT(*) AS total FROM owned) t LEFT JOIN ranked ON true
+        ORDER BY title, keyword, id
+        """, owner_id, limit, offset, query,
+    )
+    out = []
+    for row in rows:
+        if row["id"] is not None:
+            data = dict(row)
+            del data["total"]
+            out.append(data)
+    return out, int(rows[0]["total"])
 
 
 async def check_owner(pool, owner_id: int, *, bot=None) -> dict:

@@ -758,6 +758,7 @@ def security_middleware() -> Callable:
         # Add security headers
         ct = response.headers.get("Content-Type", "")
         is_html = "text/html" in ct
+        miniapp_html = is_html and request.path in {"/miniapp", "/miniapp/", "/miniapp/index.html"}
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         # Страницу мини-аппа Telegram Web (web.telegram.org) открывает во
         # фрейме, и X-Frame-Options: DENY её там просто не показывал. Для HTML
@@ -771,11 +772,22 @@ def security_middleware() -> Callable:
         # набранный адрес) перехватывается и уводится посредником.
         response.headers.setdefault(
             "Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-        response.headers.setdefault(
-            "Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+        permissions = "camera=(), microphone=(), geolocation=(), payment=()"
+        if miniapp_html:
+            # Только явная диктовка на своём origin; браузер всё равно спросит
+            # разрешение. Политика родительского Telegram iframe не обходится.
+            permissions = permissions.replace("microphone=()", "microphone=(self)")
+        response.headers.setdefault("Permissions-Policy", permissions)
 
         # CSP for HTML responses
         if is_html:
+            # Локальный реестр TON Connect ограничен четырьмя официальными
+            # кошельками. Их SSE bridges нужны только странице мини-аппа;
+            # список и иконки отдаются локально, произвольный HTTPS не разрешён.
+            connect = "'self'"
+            if miniapp_html:
+                connect += (" https://bridge.tonapi.io https://connect.tonhubapi.com"
+                            " https://walletbot.me https://tonconnectbridge.mytonwallet.org")
             response.headers.setdefault(
                 "Content-Security-Policy",
                 # img-src ОБЯЗАТЕЛЬНО перечисляет data: и blob: — без них QR-код
@@ -788,7 +800,8 @@ def security_middleware() -> Callable:
                 "script-src 'self' 'unsafe-inline'; "
                 "style-src 'self' 'unsafe-inline'; "
                 "img-src 'self' data: blob:; "
-                "connect-src 'self'; "
+                f"connect-src {connect}; "
+                + ("font-src 'self' data:; " if miniapp_html else "font-src 'self'; ") +
                 # Без плагинов, без подмены базового адреса ссылок через
                 # внедрённый <base>, формы — только к себе.
                 "object-src 'none'; "

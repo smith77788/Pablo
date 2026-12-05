@@ -28,6 +28,22 @@ from services.logger import log_exc_swallow, timed
 log = logging.getLogger(__name__)
 
 
+# A person belongs to the current audience if active on at least one enabled
+# bot. An older inactive subscription on another enabled bot still establishes
+# when they first appeared in this network. Group once, before date filtering.
+# Keep the indexed bot-ID lookup: a join can scan the entire platform.
+_OWNER_AUDIENCE = """
+    SELECT bu.user_id, MIN(bu.first_seen) AS first_seen
+    FROM bot_users bu
+    WHERE bu.bot_id = ANY(ARRAY(
+        SELECT bot_id FROM managed_bots
+        WHERE added_by = $1 AND is_active = TRUE AND deleted_at IS NULL
+    ))
+    GROUP BY bu.user_id
+    HAVING BOOL_OR(bu.is_active)
+"""
+
+
 async def get_dashboard_stats(pool: asyncpg.Pool, owner_id: int) -> dict[str, Any]:
     """Общая статистика дашборда — сводка по всем ресурсам владельца.
 
@@ -70,23 +86,19 @@ async def get_dashboard_stats(pool: asyncpg.Pool, owner_id: int) -> dict[str, An
                      AND status = 'running'""",
                 (owner_id,),
             ),
-            # Audience (all managed bots of owner). Массив ботов владельца, а
-            # не JOIN managed_bots: с JOIN база шла полным проходом по
-            # bot_users всей платформы.
+            # Current audience and first touch in the owner's enabled network.
             (
-                """SELECT
-                       COUNT(DISTINCT bu.user_id) AS total_users,
-                       COUNT(DISTINCT bu.user_id) FILTER (
-                           WHERE bu.first_seen > NOW() - INTERVAL '24 hours'
+                f"""SELECT
+                       COUNT(*) AS total_users,
+                       COUNT(*) FILTER (
+                           WHERE first_seen > NOW() - INTERVAL '24 hours'
+                             AND first_seen <= NOW()
                        ) AS new_24h,
-                       COUNT(DISTINCT bu.user_id) FILTER (
-                           WHERE bu.first_seen > NOW() - INTERVAL '7 days'
+                       COUNT(*) FILTER (
+                           WHERE first_seen > NOW() - INTERVAL '7 days'
+                             AND first_seen <= NOW()
                        ) AS new_7d
-                   FROM bot_users bu
-                   WHERE bu.bot_id = ANY(ARRAY(
-                           SELECT bot_id FROM managed_bots
-                           WHERE added_by = $1 AND is_active = TRUE))
-                     AND bu.is_active = TRUE""",
+                   FROM ({_OWNER_AUDIENCE}) audience""",
                 (owner_id,),
             ),
             # Account health
@@ -313,21 +325,10 @@ async def _run_queries(
     pool: asyncpg.Pool,
     queries: list[tuple[str, tuple]],
 ) -> list[list[asyncpg.Record]]:
-    """Несколько независимых запросов на ОДНОМ соединении из пула.
-
-    Здесь была своя копия того же gather-по-одному-соединению, что и в
-    `database.db`, с той же поломкой: всё, кроме первого запроса, молча
-    возвращало пустой список, а этот модуль берёт из результата первую строку
-    (`ops[0]["total"]`) — то есть дашборд не «показывал нули», а падал с
-    IndexError. Реализация теперь одна, в `database.db`, чтобы вторая копия не
-    разошлась снова.
-    """
+    """Do not turn a failed section of an exact report into an empty one."""
     from database.db import run_queries_on_one_connection
 
-    return [list(r) for r in await run_queries_on_one_connection(pool, queries)]
-
-
-import asyncio
+    return [list(r) for r in await run_queries_on_one_connection(pool, queries, strict=True)]
 
 
 def _int(val: Any) -> int:
@@ -431,20 +432,16 @@ async def _history_accounts(
 async def _history_audience(
     pool: asyncpg.Pool, owner_id: int, days: int
 ) -> list[dict[str, Any]]:
-    """Аудитория по дням (новые пользователи)."""
+    """Первое появление каждого человека из текущей аудитории сети."""
     rows = await pool.fetch(
-        """SELECT
-               DATE(bu.first_seen) AS day,
-               COUNT(DISTINCT bu.user_id) AS new_users
-           FROM bot_users bu
-           JOIN managed_bots mb ON mb.bot_id = bu.bot_id
-           WHERE mb.added_by = $1
-             AND mb.is_active = TRUE
-             AND bu.first_seen > NOW() - ($2 || ' days')::INTERVAL
-           GROUP BY day
-           ORDER BY day""",
+        f"""SELECT DATE(first_seen) AS day, COUNT(*) AS new_users
+            FROM ({_OWNER_AUDIENCE}) audience
+            WHERE first_seen > NOW() - make_interval(days => $2)
+              AND first_seen <= NOW()
+            GROUP BY day
+            ORDER BY day""",
         owner_id,
-        str(days),
+        days,
     )
     return [
         {"date": r["day"].isoformat(), "new_users": _int(r["new_users"])}

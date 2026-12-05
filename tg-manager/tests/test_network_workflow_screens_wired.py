@@ -7,6 +7,7 @@ list_workflows → 500. Фикс: plural-эндпоинты поверх сущ�
 """
 from __future__ import annotations
 
+import inspect
 import os
 from tests.miniapp_source import api_function, api_source
 
@@ -31,8 +32,13 @@ def test_network_plural_routes_registered():
     ]:
         assert line in api, f"нет маршрута: {line}"
     # detail отдаёт форму графа (from_id/to_id/labels)
+    from services.network_builder import project_detail
+
     seg = api_function("network_detail_plural")
-    assert '"from_id"' in seg and '"to_id"' in seg and '"from_label"' in seg
+    assert "project_detail(pool, uid, nid)" in seg
+    builder = inspect.getsource(project_detail)
+    assert '"from_id"' in builder and '"to_id"' in builder and '"from_label"' in builder
+    assert "WHERE owner_id=$1 AND id=$2" in builder
     # delete узла/ребра owner-scoped (через instance владельца)
     dseg = api_function("network_delete_node")
     assert "detach_node(pool, uid, node_id)" in dseg
@@ -65,7 +71,6 @@ def test_workflow_plural_routes_and_list_fixed():
     # весь экран деталей.
     st = api_function("workflow_add_step")
     assert "_wf.append_step(" in st
-    import inspect
     from services import workflow_engine as _wf
     eng = inspect.getsource(_wf.append_step)
     assert "validate_steps(" in eng and "already=len(steps)" in eng

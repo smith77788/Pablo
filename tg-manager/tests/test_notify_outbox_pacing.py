@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import asyncio
 
-import pytest
-
 from services import notify_outbox as nob
 
 
@@ -49,7 +47,7 @@ def _deliver(monkeypatch, rows):
     async def _claim(pool):
         return rows
 
-    async def _drop(pool, rid):
+    async def _drop(pool, rid, attempt):
         return None
 
     async def _fake_sleep(s):
