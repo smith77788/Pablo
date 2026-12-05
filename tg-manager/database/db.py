@@ -6154,6 +6154,10 @@ def gp_plan_fingerprint(targets: list[dict]) -> list[str]:
     )
 
 
+class GlobalPresenceEcosystemUnavailable(LookupError):
+    """The confirmed destination is not available to the owner."""
+
+
 async def find_or_create_global_presence_plan(
     pool: asyncpg.Pool,
     owner_id: int,
@@ -6166,6 +6170,8 @@ async def find_or_create_global_presence_plan(
     *,
     targets: list[dict],
     window_sec: int = GP_PLAN_MERGE_WINDOW_SEC,
+    ecosystem_id: int | None = None,
+    scope_ecosystem: bool = False,
     **plan_kw,
 ) -> tuple[int, bool]:
     """Создать план присутствия с целями — или вернуть свой же, только что
@@ -6201,6 +6207,9 @@ async def find_or_create_global_presence_plan(
     аллокатор username, экосистема), и владелец видит ответ позже. Намеренный
     второй план с тем же содержимым позже окна по-прежнему создаётся.
     """
+    # An explicit Mini App destination is part of the saved plan, not a
+    # best-effort action after committing it. Other callers keep their own flow.
+    scope_ecosystem = scope_ecosystem or ecosystem_id is not None
     fp = gp_plan_fingerprint(targets)
     acct_json = json.dumps(account_selection or {}, ensure_ascii=False)
     geo_json = json.dumps(geo_selection or {}, ensure_ascii=False)
@@ -6210,11 +6219,17 @@ async def find_or_create_global_presence_plan(
         json.dumps(account_selection or {}, ensure_ascii=False, sort_keys=True),
         json.dumps(geo_selection or {}, ensure_ascii=False, sort_keys=True),
         *fp,
+        *(["ecosystem", str(ecosystem_id)] if ecosystem_id is not None else []),
     ))
     async with pool.acquire() as conn:
         async with conn.transaction():
             await conn.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", identity)
+            if ecosystem_id is not None and not await conn.fetchval(
+                "SELECT id FROM ecosystems WHERE id=$1 AND owner_id=$2 FOR SHARE",
+                ecosystem_id, owner_id,
+            ):
+                raise GlobalPresenceEcosystemUnavailable("Экосистема не найдена")
             twin = await conn.fetchval(
                 """SELECT p.id FROM global_presence_plans p
                     WHERE p.owner_id = $1 AND p.asset_type = $2
@@ -6227,6 +6242,15 @@ async def find_or_create_global_presence_plan(
                       -- него два плана, различающиеся ОДНИМ описанием, слились
                       -- бы, и второе описание пропало бы молча.
                       AND p.geo_selection = $9::jsonb
+                      AND (NOT $10::boolean OR (
+                          NOT EXISTS (
+                              SELECT 1 FROM ecosystem_global_presence e
+                               WHERE e.plan_id=p.id AND e.ecosystem_id IS DISTINCT FROM $11::bigint
+                          ) AND ($11::bigint IS NULL OR EXISTS (
+                              SELECT 1 FROM ecosystem_global_presence e
+                               WHERE e.ecosystem_id=$11 AND e.plan_id=p.id
+                          ))
+                      ))
                       AND p.status IN ('draft', 'pending', 'queued', 'running')
                       AND p.created_at > now() - make_interval(secs => $7)
                       -- ORDER BY повторяет само выражение: ordinal (`ORDER
@@ -6247,7 +6271,7 @@ async def find_or_create_global_presence_plan(
                     ORDER BY p.id DESC LIMIT 1""",
                 int(owner_id), str(asset_type), str(name_pattern),
                 username_pattern, template_id, acct_json,
-                float(window_sec), fp, geo_json,
+                float(window_sec), fp, geo_json, scope_ecosystem, ecosystem_id,
             )
             if twin is not None:
                 log.warning(
@@ -6268,6 +6292,11 @@ async def find_or_create_global_presence_plan(
                 geo_selection, account_selection, template_id, **plan_kw,
             )
             await create_global_presence_targets(conn, plan_id, targets)
+            if ecosystem_id is not None:
+                await conn.execute(
+                    "INSERT INTO ecosystem_global_presence (ecosystem_id, plan_id) VALUES ($1,$2)",
+                    ecosystem_id, plan_id,
+                )
     return int(plan_id), False
 
 

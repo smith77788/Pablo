@@ -23,7 +23,7 @@ from aiohttp import web
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты экранов присутствия на приложении мини-аппа."""
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _ecosystem_is_mine, _err, _get_uid, _json_resp,
+        _INTERNAL_ERROR, _err, _get_uid, _json_resp,
         _jlist, _list_limit, _list_offset, _safe_count, _safe_fetch,
         _safe_fetchrow, log,
     )
@@ -765,6 +765,14 @@ def setup_routes(app: web.Application, pool) -> None:
         short_desc = (body.get("short_description") or "").strip()
         account_ids = body.get("account_ids") or []
         ecosystem_id = body.get("ecosystem_id")
+        if ecosystem_id not in (None, ""):
+            if (type(ecosystem_id) not in (str, int)
+                    or not str(ecosystem_id).isascii() or not str(ecosystem_id).isdigit()
+                    or len(str(ecosystem_id)) > 19 or not 0 < int(ecosystem_id) < 2**63):
+                return _err("Неверная экосистема")
+            ecosystem_id = int(ecosystem_id)
+        else:
+            ecosystem_id = None
 
         # ── Референс-унификация: из образца названия/username + города-образца
         # автоматически выводим паттерн ('Новости Москва' + 'Москва' → 'Новости
@@ -881,19 +889,13 @@ def setup_routes(app: web.Application, pool) -> None:
 
             try:
                 slots = resolve_mixed_slots(body["existing_assignments"], geo_list, geo_source, per_city)
-                if ecosystem_id and (
-                    type(ecosystem_id) not in (str, int) or not str(ecosystem_id).isascii()
-                    or not str(ecosystem_id).isdigit() or len(str(ecosystem_id)) > 19
-                    or not 0 < int(ecosystem_id) < 2**63
-                ):
-                    return _err("Неверная экосистема")
                 saved = await create_mixed_plan(
                     pool, uid, slots, geo_list, name_pattern, username_pattern, acc_ids_int,
                     {"geo_source": geo_source, "per_city": per_city, "seo_permute": seo_permute,
                      "username_exact": username_exact, "description": description, "short_description": short_desc,
                      "first_post": first_post, "pin_first_post": pin_first_post,
                      "seed_count": seed_count, "engage_count": engage_count, "virtual_admin": va_config},
-                    body.get("avatar_style") or None, int(ecosystem_id) if ecosystem_id else None,
+                    body.get("avatar_style") or None, ecosystem_id,
                 )
             except RosterUnavailable as exc:
                 return _err(str(exc), 409)
@@ -947,6 +949,8 @@ def setup_routes(app: web.Application, pool) -> None:
             for t in targets[:5]
         ]
 
+        from database.db import GlobalPresenceEcosystemUnavailable, find_or_create_global_presence_plan
+
         try:
             # status='pending' — иначе launch (требует pending/failed) отклонял бы 'draft'.
             #
@@ -955,8 +959,6 @@ def setup_routes(app: web.Application, pool) -> None:
             # вернулся, экран показал ошибку, владелец нажал снова) заводили
             # два плана с одними и теми же целями, и запуск каждого создавал
             # те же каналы заново.
-            from database.db import find_or_create_global_presence_plan
-
             plan_id, _plan_reused = await find_or_create_global_presence_plan(
                 pool,
                 owner_id=uid,
@@ -979,31 +981,16 @@ def setup_routes(app: web.Application, pool) -> None:
                 account_selection={"account_ids": acc_ids_int},
                 targets=targets,
                 status="pending",
+                ecosystem_id=ecosystem_id,
+                scope_ecosystem=True,
             )
-            # Привязка к экосистеме — с той же проверкой владения, что и в
-            # фабрике ботов: номер экосистемы приходит от клиента, а запись в
-            # чужую экосистему означает запись в чужую структуру доступа.
-            if ecosystem_id:
-                try:
-                    if not await _ecosystem_is_mine(pool, ecosystem_id, uid):
-                        from database.db import record_manual_action
-
-                        await record_manual_action(
-                            pool, uid, "ecosystem_foreign_link_refused",
-                            target=f"eco:{ecosystem_id} plan:{plan_id}",
-                            result="refused")
-                        return _err("Экосистема не найдена", 404)
-                    await pool.execute(
-                        "INSERT INTO ecosystem_global_presence (ecosystem_id, plan_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-                        int(ecosystem_id), plan_id,
-                    )
-                except Exception as e:
-                    log.warning("global_presence_create ecosystem link: %s", e)
             return _json_resp({
                 "ok": True, "plan_id": plan_id, "asset_type": asset_type,
                 "name_pattern": name_pattern, "username_pattern": username_pattern,
                 "targets": len(targets), "geo_source": geo_source, "preview": preview,
             })
+        except GlobalPresenceEcosystemUnavailable as exc:
+            return _err(str(exc), 404)
         except Exception:
             log.exception("global_presence_create uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
