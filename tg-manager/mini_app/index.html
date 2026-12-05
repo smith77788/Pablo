@@ -3561,6 +3561,16 @@ textarea.ff-control{resize:vertical}
 <!-- ══════════════════════ GLOBAL PRESENCE DETAIL ══════════════════════ -->
 <div class="screen" id="s-gpdetail">
   <div class="hdr"><div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div><div class="hdr-title" id="gpdetail-name">План</div></div>
+  <form class="card" id="gpTargetFilter" hidden onsubmit="gpFilterTargets();return false">
+    <div style="display:flex;gap:8px;margin-bottom:6px">
+      <input class="inp" name="q" type="search" maxlength="100" placeholder="Город, название или @имя" aria-label="Поиск по целям плана">
+      <button class="btn btn-s" style="min-height:44px" type="submit">Найти</button>
+    </div>
+    <select class="inp" name="link" style="min-height:44px" aria-label="Связь с экосистемой" onchange="gpFilterTargets()">
+      <option value="">Все цели</option><option value="missing">Без связи</option>
+      <option value="unavailable">Недоступные</option><option value="linked">В экосистеме</option>
+    </select>
+  </form>
   <div class="sub-sb" id="gpdetail-body"><div class="spin-wrap"><div class="spin"></div></div></div>
 </div>
 
@@ -34481,6 +34491,7 @@ async function gpRepairDestination(btn) {
 }
 
 let _GPD_ARGS = null, GPD_ROWS = [], GPD_OFFSET = 0;
+let GPD_FILTER = '';
 const _GP_LAUNCHING = new Set();
 function _gpOperationId(value) { return /^[1-9][0-9]{0,18}$/.test(value ?? '') ? String(value) : ''; }
 async function openGpDetailMore() {
@@ -34488,8 +34499,19 @@ async function openGpDetailMore() {
   GPD_OFFSET = GPD_ROWS.length;
   await openGpDetail(_GPD_ARGS[0], _GPD_ARGS[1], true);
 }
+function gpFilterTargets() {
+  const form = document.getElementById('gpTargetFilter');
+  if (!_GPD_ARGS || STACK.at(-1) !== 's-gpdetail') return;
+  GPD_FILTER = new URLSearchParams(new FormData(form)).toString();
+  openGpDetail(..._GPD_ARGS);
+}
 async function openGpDetail(planId, planName, more = false) {
+  const form = document.getElementById('gpTargetFilter'), session = TK;
+  if (String(_GPD_ARGS?.[0]) !== String(planId)) {
+    form.reset(); form.hidden = true; GPD_FILTER = '';
+  }
   const request = _GPD_ARGS = [planId, planName];
+  const current = () => session === TK && _GPD_ARGS === request && STACK.at(-1) === 's-gpdetail';
   if (!more) {
     GPD_ROWS = []; GPD_OFFSET = 0;
     push('s-gpdetail');
@@ -34497,8 +34519,12 @@ async function openGpDetail(planId, planName, more = false) {
     txt('gpdetail-body','<div class="spin-wrap"><div class="spin"></div></div>');
   }
   try {
-    const d = await api(`/api/miniapp/global_presence/${planId}?limit=100&offset=${GPD_OFFSET}`);
-    if (_GPD_ARGS !== request || STACK[STACK.length - 1] !== 's-gpdetail') return;
+    const d = await api(`/api/miniapp/global_presence/${planId}?limit=100&offset=${GPD_OFFSET}&${GPD_FILTER}`);
+    if (!current()) return;
+    form.hidden = false;
+    for (const option of form.elements.link.options) {
+      option.disabled = !!option.value && !d.ecosystem_membership;
+    }
     const p = d.plan;
     const operationId = _gpOperationId(d.creation_operation?.id);
     const operationStatus = d.creation_operation?.status;
@@ -34551,7 +34577,9 @@ async function openGpDetail(planId, planName, more = false) {
       <div class="lst" style="margin:0 16px">
     `;
     if (!targets.length) {
-      html += empty('🌍','Нет целей','В этом плане нет объектов для создания');
+      html += GPD_FILTER && (form.elements.q.value.trim() || form.elements.link.value) ?
+        empty('🔎','Ничего не найдено','Измените запрос или выберите «Все цели»') :
+        empty('🌍','Нет целей','В этом плане нет объектов для создания');
     } else {
       const links = {linked:'В экосистеме',missing:'Без связи с экосистемой',unavailable:'Недоступен в каталоге'};
       targets.forEach(t => {
@@ -34572,13 +34600,14 @@ async function openGpDetail(planId, planName, more = false) {
     }
     html += '</div>';
     html += moreBtn(targets.length, targetsTotal, 'openGpDetailMore()');
-    const pending = (mixed && p.status==='pending' && Number(selection.new_count)>0) || targets.some(t=>t.status==='pending');
+    const pending = (mixed && p.status==='pending' && Number(selection.new_count)>0) || (dr.pending ?? targets.some(t=>t.status==='pending'));
     if (!operationId && !d.ecosystem_unavailable && pending && ['pending','failed'].includes(p.status)) {
       html += `<div style="padding:12px 16px"><button class="btn btn-p" onclick="launchGpPlan(${p.id},'${_gpOperationId(d.ecosystem_destination)}')" style="width:100%">🚀 ${mixed?'Запустить только новые':'Запустить план'}</button></div>`;
     }
     txt('gpdetail-body', html);
   } catch(e) {
-    if (_GPD_ARGS === request && STACK[STACK.length - 1] === 's-gpdetail')
+    if (current() && more) toast(errRu(e,'Не удалось загрузить следующую страницу'));
+    else if (current())
       txt('gpdetail-body', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('openGpDetail', planId, planName, more)}));
   }
 }

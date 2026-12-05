@@ -658,34 +658,22 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный идентификатор плана", 400)
         t_lim = _list_limit(request, 100, 500)
         t_off = _list_offset(request)
+        query = (request.query.get("q") or "").strip()
+        link_state = request.query.get("link", "")
+        if len(query) > 100 or link_state not in ("", "linked", "missing", "unavailable"):
+            return _err("Уточните поиск по целям", 400)
+        needle = query.removeprefix("@").casefold()
         try:
             plan = await pool.fetchrow(
                 "SELECT * FROM global_presence_plans WHERE id=$1 AND owner_id=$2", plan_id, uid
             )
             if not plan:
                 return _err("Не найдено", 404)
-            targets = await pool.fetch(
-                "SELECT id, country, region, city, language, asset_type, planned_name, status, "
-                "       error_message, NULLIF(role,'__existing_channel') AS role, level, "
-                # Фактический username: запланированный мог быть занят и
-                # заменён вариантом — ссылка обязана вести на реальный объект.
-                "       COALESCE(final_username, planned_username) AS username, "
-                "       final_username, avatar_applied, result_asset_id::text AS result_asset_id_text, "
-                "       CASE WHEN role='__existing_channel' THEN 'existing' ELSE 'new' END AS source "
-                "FROM global_presence_targets WHERE plan_id=$1 "
-                "ORDER BY status, country, city, id LIMIT $2 OFFSET $3",
-                plan_id, t_lim, t_off,
-            )
-            # Экран подписывал список «показаны N из M», но M брал из спека
-            # (сколько целей ПЛАНИРОВАЛОСЬ), а дойти до целей за сотней было
-            # нечем. Итог считает запрос, страница ходит по смещению.
-            targets_total = await _safe_count(
-                pool, "SELECT COUNT(*) FROM global_presence_targets WHERE plan_id=$1",
-                plan_id)
             # Сводка оформления: «создано» и «оформлено» — разные числа, и
             # объект без аватара/username хуже ранжируется.
             dressing = await pool.fetchrow(
                 "SELECT COUNT(*) FILTER (WHERE status='done') AS done, "
+                "       COUNT(*) FILTER (WHERE status='pending') AS pending, "
                 "       COUNT(*) FILTER (WHERE status='done' AND avatar_applied) AS with_avatar, "
                 "       COUNT(*) FILTER (WHERE status='done' AND final_username IS NOT NULL) AS with_username, "
                 "       COUNT(*) FILTER (WHERE status='done' AND asset_type<>'bot') AS applicable "
@@ -721,6 +709,37 @@ def setup_routes(app: web.Application, pool) -> None:
                 except Exception:
                     log.exception("geo ecosystem membership read failed plan=%d uid=%d", plan_id, uid)
                     membership = {"unavailable_check": True}
+            if link_state and not membership:
+                return _err("Выберите доступную экосистему для фильтра связей", 409)
+            if link_state and membership.get("unavailable_check"):
+                return _err("Не удалось проверить связи. Повторите поиск.", 503)
+            matches = None
+            if needle or link_state:
+                matches = [
+                    row["id"] for row in await pool.fetch(
+                        "SELECT id, country, region, city, planned_name, "
+                        "COALESCE(final_username,planned_username) AS username "
+                        "FROM global_presence_targets WHERE plan_id=$1",
+                        plan_id,
+                    )
+                    if (not link_state or by_target.get(row["id"]) == link_state)
+                    and (not needle or any(needle in (row[field] or "").casefold()
+                                           for field in ("country", "region", "city", "planned_name", "username")))
+                ]
+            targets = await pool.fetch(
+                "SELECT id, country, region, city, language, asset_type, planned_name, status, "
+                "       error_message, NULLIF(role,'__existing_channel') AS role, level, "
+                # Фактический username: запланированный мог быть занят и
+                # заменён вариантом — ссылка обязана вести на реальный объект.
+                "       COALESCE(final_username, planned_username) AS username, "
+                "       final_username, avatar_applied, result_asset_id::text AS result_asset_id_text, "
+                "       CASE WHEN role='__existing_channel' THEN 'existing' ELSE 'new' END AS source "
+                "FROM global_presence_targets WHERE plan_id=$1 AND ($4::int[] IS NULL OR id=ANY($4)) "
+                "ORDER BY status, country, city, id LIMIT $2 OFFSET $3",
+                plan_id, t_lim, t_off, matches,
+            )
+            targets_total = len(matches) if matches is not None else await pool.fetchval(
+                "SELECT COUNT(*) FROM global_presence_targets WHERE plan_id=$1", plan_id)
             public_plan = dict(plan)
             settings = public_plan.get("geo_selection")
             if isinstance(settings, str):

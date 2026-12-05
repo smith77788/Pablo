@@ -16,7 +16,7 @@ try{
     page.setDefaultTimeout(8000);
     const errors=[], writes=[];
     const plan=93, nextPlan=94;
-    let revision='a'.repeat(64), applied=false, stale=true;
+    let revision='a'.repeat(64), applied=false, stale=true, releaseSearch;
     page.on('pageerror',e=>errors.push(e.message));
     await page.route('**/*',async route=>{
       const req=route.request(),u=new URL(req.url());
@@ -39,12 +39,17 @@ try{
         }
         if(p.endsWith('/'+plan)||p.endsWith('/'+nextPlan)){
           const shared=p.endsWith('/'+nextPlan);
+          const query=u.searchParams.get('q'), link=u.searchParams.get('link');
+          if(query==='старый')await new Promise(r=>{releaseSearch=r;});
+          const narrowed=!!(query||link);
+          const match=query==='Львів' && link!=='missing';
           return route.fulfill({json:{
             plan:{id:shared?nextPlan:plan,status:'done',asset_type:'channel',name_pattern:'Фикстура',geo_selection:{channel_source:'mixed'}},
             ecosystem_destination:'9007199254741987',ecosystem_name:'Гео-сеть',
             ecosystem_membership:{linked:applied?502:100,missing:applied?0:402,unavailable:4,revision,shared},
-            targets_total:507,
-            targets:[{city:'Прага',status:'done',planned_name:'Свой канал',source:'existing',
+            targets_total:narrowed?(match?1:0):507,
+            targets:narrowed?(match?[{city:'Львів',status:'done',planned_name:'Регіон_100%',
+              ecosystem_link:'linked'}]:[]):[{city:'Прага',status:'done',planned_name:'Свой канал',source:'existing',
                       ecosystem_link:applied?'linked':'missing'},
                      {city:'Брно',status:'done',planned_name:'Новый канал',ecosystem_link:'unavailable'}],
           }});
@@ -115,6 +120,28 @@ try{
     await body.getByText('В экосистеме',{exact:true}).waitFor();
     assert.deepEqual(writes,[{revision:'a'.repeat(64)},{revision:'b'.repeat(64)}]);
     assert.equal(await repair.count(),0);
+    const search=page.getByRole('searchbox',{name:'Поиск по целям плана'});
+    const scope=page.getByRole('combobox',{name:'Связь с экосистемой'});
+    await search.fill('старый');
+    await search.press('Enter');
+    for(let i=0;!releaseSearch&&i<80;i++)await page.waitForTimeout(25);
+    assert.ok(releaseSearch);
+    await search.fill('Львів');
+    await search.press('Enter');
+    await body.getByText('Регіон_100%',{exact:false}).waitFor();
+    const late=page.waitForResponse(r=>new URL(r.url()).searchParams.get('q')==='старый');
+    releaseSearch();
+    await (await late).finished();
+    await body.getByText('Цели (показаны 1 из 1)').waitFor();
+    await scope.selectOption('missing');
+    await body.getByText('Ничего не найдено').waitFor();
+    await scope.selectOption('linked');
+    await body.getByText('Регіон_100%',{exact:false}).waitFor();
+    await open(nextPlan);
+    await body.getByText('Цели (показаны 2 из 507)').waitFor();
+    assert.equal(await search.inputValue(),'');
+    assert.equal(await scope.inputValue(),'');
+    assert.equal(writes.length,2);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
     assert.deepEqual(errors,[]);
     console.log(JSON.stringify({width,theme,startedOps:0,linked:502,staleRecovered:true}));

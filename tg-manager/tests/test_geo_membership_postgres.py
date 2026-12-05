@@ -62,9 +62,9 @@ def test_geo_membership_review_and_one_local_repair(monkeypatch):
                           ('1:georemoved',8800047212,'test_geo_removed_bot',$1,now())""", OWNER)
             await pool.execute(
                 """INSERT INTO global_presence_targets
-                      (plan_id,asset_type,planned_name,status,result_asset_id,role)
+                      (plan_id,asset_type,planned_name,status,result_asset_id,role,city)
                    SELECT $1,'channel','Канал '||i,'done',$2::bigint+i,
-                          CASE WHEN i<250 THEN '__existing_channel' END
+                          CASE WHEN i<250 THEN '__existing_channel' END, 'A'||lpad(i::text,3,'0')
                      FROM generate_series(1,500) AS i""", plan, FIRST_CHANNEL)
             await pool.execute(
                 """INSERT INTO global_presence_targets(plan_id,asset_type,status,result_asset_id)
@@ -76,6 +76,11 @@ def test_geo_membership_review_and_one_local_repair(monkeypatch):
                 """INSERT INTO ecosystem_members(ecosystem_id,owner_id,object_type,object_id)
                    SELECT $1,$2,'channel',$3::bigint+i FROM generate_series(1,100) AS i""",
                 chosen, OWNER, FIRST_CHANNEL)
+            await pool.execute(
+                """UPDATE global_presence_targets
+                     SET city='Львів',planned_name='Регіон_100%',planned_username='old_place',
+                         final_username='Actual_Place'
+                   WHERE plan_id=$1 AND result_asset_id=$2""", plan, FIRST_CHANNEL+500)
             app = web.Application()
             mini_app_presence.setup_routes(app, pool)
             url = f"{BASE}/{plan}"
@@ -85,8 +90,9 @@ def test_geo_membership_review_and_one_local_repair(monkeypatch):
                 return {"Authorization": "Bearer " + make_token(uid, secret)}
 
             async with TestClient(TestServer(app)) as client:
-                async def detail(uid=OWNER, offset=0):
-                    async with client.get(url, params={"limit": "2", "offset": str(offset)}, headers=auth(uid)) as r:
+                async def detail(uid=OWNER, offset=0, **filtering):
+                    params = {"limit": "2", "offset": str(offset), **filtering}
+                    async with client.get(url, params=params, headers=auth(uid)) as r:
                         return r.status, await r.json()
 
                 async def apply(revision, uid=OWNER):
@@ -112,12 +118,28 @@ def test_geo_membership_review_and_one_local_repair(monkeypatch):
                         assert r.status == 404
                     print("baseline: 100 of 502 eligible linked, no repair endpoint")
                     return
+                if os.getenv("GEO_SEARCH_BASELINE") == "1":
+                    _, before = await detail(q="львів", link="missing")
+                    assert before["targets_total"] == 507
+                    assert all(t["city"] != "Львів" for t in before["targets"])
+                    print("baseline: server ignored search, 507 unfiltered results, first page did not show target")
+                    return
                 m = visible["ecosystem_membership"]
                 print(f"geo membership detail first local sample: {(perf_counter()-t0)*1000:.1f} ms")
                 assert (m["linked"], m["missing"], m["unavailable"], m["shared"]) == (100,402,4,False)
                 assert [t["ecosystem_link"] for t in visible["targets"]] == ["linked", "linked"]
                 later = (await detail(offset=99))[1]["targets"]
                 assert [t["ecosystem_link"] for t in later] == ["linked", "missing"]
+                for query in ("львів", "РЕГІОН_100%", "@actual_place"):
+                    code, filtered = await detail(q=query, link="missing")
+                    assert code == 200 and filtered["targets_total"] == 1
+                    assert filtered["targets"][0]["result_asset_id_text"] == str(FIRST_CHANNEL+500)
+                    assert not filtered["targets_page"]["has_more"]
+                assert (await detail(q="@old_place"))[1]["targets_total"] == 0
+                assert (await detail(q="Регіон_100"))[1]["targets_total"] == 1
+                assert (await detail(link="unavailable"))[1]["targets_total"] == 4
+                assert (await detail(link="unknown"))[0] == 400
+                assert (await detail(uid=OTHER, q="львів"))[0] == 404
                 assert (await detail(OTHER))[0] == 404
                 assert (await apply(m["revision"], OTHER))[0] == 404
                 assert (await apply("not-confirmed"))[0] == 400
@@ -175,6 +197,8 @@ def test_geo_membership_review_and_one_local_repair(monkeypatch):
                 assert await pool.fetchval("SELECT count(*) FROM global_presence_targets WHERE plan_id=$1",plan)==507
                 m3 = (await detail())[1]["ecosystem_membership"]
                 assert (m3["linked"],m3["missing"],m3["unavailable"]) == (502,0,4)
+                assert (await detail(q="львів", link="missing"))[1]["targets_total"] == 0
+                assert (await detail(q="львів", link="linked"))[1]["targets_total"] == 1
                 print(f"402 links, twelve parallel confirmations: {(perf_counter()-t0)*1000:.1f} ms")
 
     asyncio.run(scenario())
