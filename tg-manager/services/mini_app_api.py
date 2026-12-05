@@ -9474,6 +9474,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             cid = int(raw)
         except ValueError:
             return None
+        if not -(2**63) <= cid < 2**63:
+            return None
         from services import channel_admin as _ca
         return str(cid) if await _ca.channel_row(pool, uid, cid) else None
 
@@ -9485,8 +9487,18 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         key = await _editorial_key(request, uid)
         if key is None:
             return _err("Канал не найден среди ваших каналов", 404)
-        brain = await _cbs.get_profile(pool, uid, key)
-        return _json_resp({"ok": True, "policy": _cbs.to_public(brain),
+        try:
+            brain = await _cbs.get_profile(pool, uid, key, strict=True)
+            inherited = brain is None and key != _cbs.OWNER_DEFAULT_KEY
+            if inherited:
+                brain = await _cbs.get_profile(pool, uid, _cbs.OWNER_DEFAULT_KEY, strict=True)
+        except Exception:
+            log.exception("editorial_policy_get uid=%s", uid)
+            return _err("Правила пока недоступны", 503)
+        policy = _cbs.to_public(brain)
+        if inherited:
+            policy["configured"] = False
+        return _json_resp({"ok": True, "policy": policy,
                            "next_pillar": await _editorial_next_pillar(uid, brain)})
 
     async def _editorial_next_pillar(uid: int, brain) -> str | None:
@@ -9573,11 +9585,30 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             body = await request.json()
         except Exception:
             return _err("Не удалось разобрать запрос")
+        if not isinstance(body, dict):
+            return _err("Ожидался объект с текстом")
         text = validate_string(body.get("text"), max_len=4096)
         if not text:
             return _err("Нужен текст")
         from services import editorial_review as _er
-        verdict = await _er.review_draft(pool, uid, text)
+        if "policy" not in body:
+            verdict = await _er.review_draft(pool, uid, text)
+            return _json_resp({"ok": True, **_er.verdict_to_public(verdict)})
+        from services import channel_brain_store as _cbs
+        policy, errors = _cbs.validate_policy(body["policy"])
+        if errors:
+            return _err("; ".join(errors[:5]), 400)
+        try:
+            key = await _editorial_key(request, uid)
+            if key is None:
+                return _err("Канал не найден среди ваших каналов", 404)
+            verdict = await _er.review_draft(
+                pool, uid, text, preview_policy=policy,
+                channel_key=None if key == _cbs.OWNER_DEFAULT_KEY else key,
+            )
+        except Exception:
+            log.exception("editorial_preview uid=%s", uid)
+            return _err("Проверка временно недоступна", 503)
         return _json_resp({"ok": True, **_er.verdict_to_public(verdict)})
 
     # ── Виртуальный администратор канала (свой на каждый канал) ─────────────

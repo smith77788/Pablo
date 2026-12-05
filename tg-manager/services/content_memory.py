@@ -79,6 +79,7 @@ async def recent_texts(
     channel_key: str,
     *,
     limit: int = 20,
+    strict: bool = False,
 ) -> list[str]:
     """Последние тела постов канала (свежие сверху). Fail-soft: сбой → []."""
     n = max(1, min(int(limit), _MAX_WINDOW))
@@ -90,6 +91,8 @@ async def recent_texts(
             int(owner_id), str(channel_key), n,
         )
     except Exception:
+        if strict:
+            raise
         log.debug("content_memory.recent_texts failed owner=%s ch=%s",
                   owner_id, channel_key, exc_info=True)
         return []
@@ -101,6 +104,7 @@ async def recent_texts_for_owner(
     owner_id: int,
     *,
     limit: int = 20,
+    strict: bool = False,
 ) -> list[str]:
     """Последние тела постов владельца ПО ВСЕМ каналам (свежие сверху). Fail-soft → [].
 
@@ -117,6 +121,8 @@ async def recent_texts_for_owner(
             int(owner_id), n,
         )
     except Exception:
+        if strict:
+            raise
         log.debug("content_memory.recent_texts_for_owner failed owner=%s",
                   owner_id, exc_info=True)
         return []

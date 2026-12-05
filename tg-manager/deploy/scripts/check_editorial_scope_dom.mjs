@@ -20,13 +20,24 @@ try {
 
     const A='-10026001', B='-10026002', C='-10026003';
     let slow, copy, write, copied=false, configured=false;
-    const reads=[], saves=[], deletes=[];
+    const reads=[], saves=[], deletes=[], previews=[];
+    let heldPreview, previewMode='ok';
+    const whatifBase=!!process.env.ED_PREVIEW_BASELINE;
     await page.route('**/*',async route=>{
       const url=new URL(route.request().url());
       if (url.hostname!=='editorial.test') return route.abort();
       if (url.pathname.endsWith('/telegram-web-app.js')) return route.fulfill({contentType:'application/javascript',body:''});
       if (url.pathname.startsWith('/api/')) {
         if (url.pathname==='/api/miniapp/auth') return route.fulfill({json:{token:'stub-a',user_id:1}});
+        if (url.pathname === '/api/miniapp/editorial/review') {
+          const body=route.request().postDataJSON();
+          previews.push({channel:url.searchParams.get('channel'),body});
+          if(previewMode==='hold') await new Promise(resolve=>{heldPreview=resolve;});
+          if(previewMode==='down') return route.fulfill({status:503,json:{error:'Проверка временно недоступна'}});
+          const word=body.policy?.forbidden_words?.[0];
+          const hit=!!word && body.text.includes(word);
+          return route.fulfill({json:{needs_review:hit,reasons:hit?['Найдено «'+word+'»']:[]}});
+        }
         if (url.pathname === '/api/miniapp/editorial/policy') {
           const channel = url.searchParams.get('channel');
           const method = route.request().method();
@@ -93,6 +104,23 @@ try {
       await page.waitForTimeout(130);
     };
 
+    if (whatifBase) {
+      await read(B);
+      await words.waitFor();
+      await words.fill('Фикстура');
+      await screen.locator('#edTry').fill('Фикстура в тексте поста');
+      await screen.locator('#edTryBtn').click();
+      await until(()=>previews.length===1);
+      await screen.locator('#edTryOut').getByText(/Замечаний нет/).waitFor();
+      assert.equal(previews[0].channel,null);
+      assert.equal(previews[0].body.policy,undefined);
+      await screen.locator('#edTry').scrollIntoViewIfNeeded();
+      await screenshot('preview-before');
+      console.log(`BEFORE ${width} ${theme}: typed rule ignored, no channel sent`);
+      await page.close();
+      continue;
+    }
+
     await read(A);
     const retry=screen.getByRole('button',{name:/Повторить/});
     await retry.focus();
@@ -155,6 +183,46 @@ try {
     await page.evaluate(()=>window.__edConfirm(true));
     await screen.getByRole('button',{name:/Взять общие правила/}).waitFor();
     assert.deepEqual(deletes,[B]);
+    const draft=screen.getByRole('textbox',{name:'Текст поста'});
+    const check=screen.getByRole('button',{name:/Проверить/,exact:false});
+    const result=screen.locator('#edTryOut');
+    await words.fill('Фикстура');
+    await draft.fill('Фикстура в тексте поста');
+    assert.ok(await check.evaluate(el=>el.offsetHeight>=44));
+    await check.focus();
+    await page.keyboard.press('Enter');
+    await result.getByText(/Найдено/).waitFor();
+    assert.equal(previews.at(-1).channel,B);
+    assert.deepEqual(previews.at(-1).body.policy.forbidden_words,['Фикстура']);
+    assert.equal(saves.length,2,'preview must not write');
+    await result.scrollIntoViewIfNeeded();
+    await screenshot('preview-after');
+
+    previewMode='hold';
+    await check.click();
+    await until(()=>heldPreview);
+    await draft.fill('Новый текст');
+    await settle(heldPreview,r=>r.url().includes('/editorial/review'));
+    assert.equal(await result.innerText(),'','late result after edit must not display');
+    await page.waitForFunction(()=>!document.querySelector('#edTryBtn').disabled);
+    previewMode='down';
+    await check.click();
+    await result.getByText('Проверка временно недоступна').waitFor();
+    assert.equal(await draft.inputValue(),'Новый текст');
+    previewMode='ok';
+    await result.getByRole('button',{name:/Повторить/}).click();
+    await result.getByText('Замечаний нет',{exact:true}).waitFor();
+    assert.equal(previews.at(-1).body.text,'Новый текст');
+
+    heldPreview=null;
+    previewMode='hold';
+    await check.click();
+    await until(()=>heldPreview);
+    await read(A);
+    await page.waitForFunction(a=>document.querySelector('#edWords')?.value==='Слова '+a,A);
+    await settle(heldPreview,r=>r.url().includes('/editorial/review'));
+    assert.equal(await result.innerText(),'','late result must not move to another channel');
+    console.log(`PREVIEW ${width} ${theme}: edited rules observed with no write, retry kept draft, stale form/channel fenced`);
     assert.ok(await screen.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     assert.deepEqual(errors,[]);
     console.log(`AFTER ${width} ${theme}: scoped retry, 1 keyboard save, stale read/copy/reset fenced, retry preserves draft`);
