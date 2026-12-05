@@ -79,6 +79,7 @@ def setup_routes(app: web.Application, pool) -> None:
                SELECT channel_id AS id, channel_id, username, title, member_count,
                       type, added_at, is_admin, is_creator,
                       tg_blocked_at, tg_block_reason, tg_replaced_by,
+                      tg_partial_reason, tg_search_hidden_at,
                       CASE
                           WHEN is_creator THEN 'owner'
                           WHEN is_admin THEN 'admin'
@@ -129,7 +130,8 @@ def setup_routes(app: web.Application, pool) -> None:
         # заблокировано и не было ли недавно волны «упало N разом».
         from services import tg_block_watch
         rows = [{**dict(row), "channel_id_text": str(row["channel_id"]),
-                 "tg_block": _tg_block.describe_block(dict(row))}
+                 "tg_block": _tg_block.describe_block(dict(row)),
+                 "tg_limits": _tg_block.describe_limits(dict(row))}
                 for row in (rows or [])]
         blocks = await tg_block_watch.block_summary(pool, uid)
         return _json_resp({"channels": rows, "total": int(total or 0),
@@ -378,7 +380,8 @@ def setup_routes(app: web.Application, pool) -> None:
             """SELECT channel_id, username, title, type,
                       COALESCE(members_count, 0) AS member_count,
                       acc_id, added_at, is_admin, is_creator,
-                      tg_blocked_at, tg_block_reason, tg_replaced_by
+                      tg_blocked_at, tg_block_reason, tg_replaced_by,
+                      tg_partial_reason, tg_search_hidden_at
                FROM managed_channels WHERE channel_id=$1 AND owner_id=$2""", ch_id, uid)
         if not ch:
             return _err("Канал не найден", 404)
@@ -436,7 +439,8 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({
             "channel": {**dict(ch), "channel_id_text": str(ch["channel_id"]),
                         "role": managed_channel_role(ch),
-                        "tg_block": _tg_block.describe_block(dict(ch))},
+                        "tg_block": _tg_block.describe_block(dict(ch)),
+                        "tg_limits": _tg_block.describe_limits(dict(ch))},
             "linked_account": acc,
             "recent_ops": recent_ops,
             "member_growth": member_growth,
