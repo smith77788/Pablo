@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 
 from aiohttp import web
 
@@ -664,7 +665,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if not plan:
                 return _err("Не найдено", 404)
             targets = await pool.fetch(
-                "SELECT country, region, city, language, asset_type, planned_name, status, "
+                "SELECT id, country, region, city, language, asset_type, planned_name, status, "
                 "       error_message, NULLIF(role,'__existing_channel') AS role, level, "
                 # Фактический username: запланированный мог быть занят и
                 # заменён вариантом — ссылка обязана вести на реальный объект.
@@ -709,9 +710,17 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.operation_bus import get_presence_creation_operation
 
             from services.geo_destination import geo_destination
+            from services.geo_membership import membership_snapshot
 
             creation = await get_presence_creation_operation(pool, uid, plan_id)
             destination = await geo_destination(pool, uid, plan_id)
+            membership, by_target = None, {}
+            if destination and destination["active_id"]:
+                try:
+                    membership, by_target = await membership_snapshot(pool, uid, plan_id, destination["active_id"])
+                except Exception:
+                    log.exception("geo ecosystem membership read failed plan=%d uid=%d", plan_id, uid)
+                    membership = {"unavailable_check": True}
             public_plan = dict(plan)
             settings = public_plan.get("geo_selection")
             if isinstance(settings, str):
@@ -719,7 +728,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     settings = json.loads(settings)
                 except (TypeError, ValueError):
                     settings = None
-            target_rows = [dict(t) for t in targets]
+            target_rows = [{**t, "ecosystem_link": by_target.get(t["id"])} for t in targets]
             if isinstance(settings, dict):
                 public_plan["geo_selection"] = {
                     key: value for key, value in settings.items()
@@ -746,6 +755,7 @@ def setup_routes(app: web.Application, pool) -> None:
                                      "has_more": t_off + len(targets) < targets_total},
                     "dressing": dict(dressing) if dressing else {},
                     "virtual_admin_coverage": dict(admin_coverage) if admin_coverage else None,
+                    "ecosystem_membership": membership,
                 }
             )
         except Exception:
@@ -1097,6 +1107,30 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("global_presence_launch uid=%d plan=%d", uid, plan_id)
             return _err(_INTERNAL_ERROR, 500)
 
+    async def global_presence_restore_members(request: web.Request) -> web.Response:
+        from services.geo_membership import GeoMembershipChanged, restore_membership
+
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            plan_id = int(request.match_info["plan_id"])
+            body = await request.json()
+        except (KeyError, ValueError, TypeError):
+            return _err("Проверьте подтверждение связей", 400)
+        revision = body.get("revision") if isinstance(body, dict) else None
+        if not 0 < plan_id < 2**31 or not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{64}", revision):
+            return _err("Сначала проверьте связи в карточке плана", 400)
+        try:
+            return _json_resp(await restore_membership(pool, uid, plan_id, revision))
+        except LookupError as exc:
+            return _err(str(exc), 404)
+        except GeoMembershipChanged as exc:
+            return _err(str(exc), 412)
+        except Exception:
+            log.exception("geo ecosystem membership restore failed plan=%d uid=%d", plan_id, uid)
+            return _err("Не удалось сохранить связи. Проверьте их в карточке плана.", 503)
+
     async def global_presence_va_retry(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -1216,6 +1250,7 @@ def setup_routes(app: web.Application, pool) -> None:
     geo_existing_channels.setup_routes(app, pool)
     app.router.add_get("/api/miniapp/global_presence/{plan_id}", global_presence_plan_detail)
     app.router.add_put("/api/miniapp/global_presence/{plan_id}/ecosystem", global_presence_repair_destination)
+    app.router.add_post("/api/miniapp/global_presence/{plan_id}/ecosystem/members", global_presence_restore_members)
     app.router.add_post("/api/miniapp/global_presence", global_presence_create)
     app.router.add_post("/api/miniapp/global_presence/{plan_id}/launch", global_presence_launch)
     app.router.add_post("/api/miniapp/global_presence/{plan_id}/virtual_admin/retry", global_presence_va_retry)

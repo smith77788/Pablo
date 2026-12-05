@@ -34536,6 +34536,7 @@ async function openGpDetail(planId, planName, more = false) {
         ${facts.map(([name,value])=>`<div class="row"><div class="row-body"><div class="row-name">${name}</div><div class="row-val">${esc(value)}</div></div></div>`).join('')}
         ${va?.enabled?`<div class="row"><div class="row-body"><div class="row-name">Администратор</div><div class="row-val">${esc(va.topic)} · ${va.publish_mode==='auto'?'авто':'проверка'}${va.lead_contact?' · '+esc(va.lead_contact):''}</div><div class="row-val">Подключено: ${vaCoverage.installed||0} из ${vaCoverage.eligible||0}, активно: ${vaCoverage.enabled||0}</div></div></div>`:''}
       </div>
+      ${gpMembershipCard(d.ecosystem_membership)}
       ${dr.applicable && selection.channel_source!=='existing' ? `
       <div class="sec" style="margin-top:8px">${mixed?'Оформление новых каналов':'Пакетные операции'}</div>
       <div style="padding:0 16px;display:flex;flex-wrap:wrap;gap:8px">
@@ -34552,6 +34553,7 @@ async function openGpDetail(planId, planName, more = false) {
     if (!targets.length) {
       html += empty('🌍','Нет целей','В этом плане нет объектов для создания');
     } else {
+      const links = {linked:'В экосистеме',missing:'Без связи с экосистемой',unavailable:'Недоступен в каталоге'};
       targets.forEach(t => {
         const retained=t.source==='existing';
         const sourceLabel=retained?' · Свой канал':mixed?' · Новый канал':'';
@@ -34562,6 +34564,7 @@ async function openGpDetail(planId, planName, more = false) {
               <div class="row-val">${esc(t.planned_name||'—')} · <span class="badge ${stCls[t.status]||'b-gy'}">${stb(t.status)[1]}</span>${sourceLabel}</div>
               ${t.final_username?`<div class="row-val"><a href="https://t.me/${esc(t.final_username)}" target="_blank">@${esc(t.final_username)}</a>${retained||t.avatar_applied?'':' · <span style="color:var(--or)">без аватара</span>'}</div>`:(t.status==='done'?`<div class="row-val" style="opacity:.7">без @адреса</div>`:(t.username?`<div class="row-val">План: @${esc(t.username)}</div>`:''))}
               ${t.error_message?`<div class="row-val" style="color:var(--red)">${esc(t.error_message)}</div>`:''}
+              ${links[t.ecosystem_link]?`<div class="row-val">${esc(links[t.ecosystem_link])}</div>`:''}
             </div>
           </div>
         `;
@@ -34578,6 +34581,37 @@ async function openGpDetail(planId, planName, more = false) {
     if (_GPD_ARGS === request && STACK[STACK.length - 1] === 's-gpdetail')
       txt('gpdetail-body', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('openGpDetail', planId, planName, more)}));
   }
+}
+
+function gpMembershipCard(m) {
+  if (!m) return '';
+  const state = m.unavailable_check ? 'Не удалось проверить связи. Откройте план заново.' :
+    `В экосистеме: ${num(m.linked)} · Без связи: ${num(m.missing)}` +
+    (m.unavailable ? ` · Недоступно в каталоге: ${num(m.unavailable)}` : '');
+  return '<div class="card"><strong>Ресурсы в экосистеме</strong><p role="status">' + state + '</p>' +
+    (m.shared ? '<p class="hint">Связи общей экосистемы проверяются вручную.</p>' :
+      m.missing && /^[a-f0-9]{64}$/.test(m.revision) ?
+      `<button class="btn btn-s" style="min-height:44px" onclick="gpRestoreMembership(this,'${m.revision}',${Number(m.missing)})">Связать готовые ресурсы</button>` : '') + '</div>';
+}
+
+async function gpRestoreMembership(button, revision, count) {
+  const view = _GPD_ARGS, session = TK;
+  const active = () => session === TK && view === _GPD_ARGS && STACK[STACK.length - 1] === 's-gpdetail' && button.isConnected;
+  if (!view || button.disabled || !active()) return;
+  button.disabled = true;
+  try {
+    if (!await askConfirm(`Добавить связей: ${num(count)}? В Telegram ничего не изменится.`) || !active()) return;
+    const result = await api('/api/miniapp/global_presence/'+view[0]+'/ecosystem/members',
+      {method:'POST',body:JSON.stringify({revision})});
+    if (!active()) return;
+    toast(result.added ? `Добавлено связей: ${num(result.added)}` : 'Все доступные ресурсы уже связаны');
+    await openGpDetail(...view);
+  } catch(e) {
+    if (active()) {
+      toast(errRu(e,'Не удалось сохранить связи'));
+      await openGpDetail(...view);
+    }
+  } finally { button.disabled=false; }
 }
 
 async function gpRetryVa(planId) {
