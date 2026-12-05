@@ -89,6 +89,35 @@ def setup_routes(app: web.Application, pool) -> None:
         limit = _list_limit(request, 30, 300)
         offset = _list_offset(request)
         try:
+            if request.query.get("geo_choices") == "1":
+                query = (request.query.get("q") or "").strip()
+                if len(query) > 100 or "\0" in query:
+                    return _err("Введите не более 100 символов", 400)
+                # Only fields needed to choose a destination. Membership is
+                # neither grouped nor read; the normal overview is unchanged.
+                # PostgreSQL in C locale only folds ASCII. Preserve RU/UA
+                # matching on such installations without requiring ICU.
+                upper = "АБВГҐДЕЁЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯЎ"
+                rows = await pool.fetch(
+                    """
+                    SELECT id::text AS id_text, name, region
+                    FROM ecosystems
+                    CROSS JOIN LATERAL (
+                        SELECT lower(translate(name,$5,$6)) AS folded_name,
+                               lower(translate(COALESCE(region,''),$5,$6)) AS folded_region
+                    ) AS choice
+                    WHERE owner_id=$1 AND status='active'
+                      AND ($2='' OR strpos(folded_name,$2)>0
+                           OR strpos(folded_region,$2)>0 OR id::text=$2)
+                    ORDER BY (id::text=$2) DESC, (folded_name=$2) DESC NULLS LAST,
+                             updated_at DESC NULLS LAST, id DESC
+                    LIMIT $3 OFFSET $4
+                    """,
+                    uid, query.lower(), limit+1, offset, upper, upper.lower(),
+                )
+                page = _page_meta(offset, limit, min(len(rows), limit))
+                page["has_more"] = len(rows) > limit
+                return _json_resp({"ecosystems": [dict(r) for r in rows[:limit]], "page": page})
             total = await _safe_count(
                 pool, "SELECT COUNT(*) FROM ecosystems WHERE owner_id=$1", uid)
             rows = await pool.fetch(

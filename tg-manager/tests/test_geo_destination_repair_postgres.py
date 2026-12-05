@@ -99,3 +99,88 @@ def test_repair_preserves_targets_and_is_serialized_with_first_launch(monkeypatc
                 assert await pool.fetchval("SELECT count(*) FROM operation_queue WHERE owner_id=$1", OWNER) == 1
                 print("retained_targets=500 repair_requests_after_loss=6 launch_before_confirm=0 launch_after_confirm=1")
     asyncio.run(scenario())
+
+
+def test_geo_destination_search_reaches_old_exact_id_and_never_returns_foreign_or_archived(monkeypatch):
+    from time import perf_counter
+    from statistics import median
+    from services import mini_app_api
+
+    secret = "123456:synthetic-geo-search"
+    monkeypatch.setenv("BOT_TOKEN", secret)
+    owner, other = OWNER+10, OTHER+10
+    exact_id = 9007199254741099
+
+    async def scenario():
+        async with asyncpg.create_pool(DSN, min_size=2, max_size=5) as pool:
+            await pool.execute(
+                """INSERT INTO ecosystems (owner_id,name,status,region,updated_at)
+                   SELECT $1,'План '||i::text,'active','Центр',now() - i*interval '1 minute'
+                   FROM generate_series(1,1000) i""", owner)
+            await pool.executemany("""
+                INSERT INTO ecosystems (id,owner_id,name,status,region,updated_at)
+                VALUES ($1,$2,$3,$4,$5,now()-interval '5 days')
+            """, [
+                (exact_id,owner,"Север 100%_","active","Полесье"),
+                (exact_id+1,owner,"Север 100%_","archived","Полесье"),
+                (exact_id+2,other,"Север 100%_","active","Полесье"),
+                (exact_id+3,owner,"Север 100XY","active","Юг"),
+            ])
+            account = await pool.fetchval(
+                "INSERT INTO tg_accounts(owner_id,phone,session_str) VALUES($1,'fixture:exact-destination','test') RETURNING id",
+                owner,
+            )
+            app=web.Application()
+            mini_app_api.setup_routes(app, pool)
+            async with TestClient(TestServer(app)) as client:
+                async def req(method,path,uid=owner,**kwargs):
+                    auth={"Authorization":"Bearer "+make_token(uid,secret)} if uid else {}
+                    async with client.request(method,path,headers=auth,**kwargs) as r:
+                        return r.status,await r.json()
+
+                path="/api/miniapp/ecosystems"
+                assert (await req("GET",path+"?geo_choices=1",uid=None))[0]==401
+                assert (await req("GET",path,params={"geo_choices":"1","q":"x"*101}))[0]==400
+                code,normal=await req("GET",path+"?limit=300")
+                assert code==200 and len(normal["ecosystems"])==300 and normal["page"]["total"]==1003
+                assert not any(x["id_text"]==str(exact_id) for x in normal["ecosystems"])
+
+                async def search(query="",limit=30,offset=0,uid=owner):
+                    code,data=await req("GET",path,uid,params={
+                        "geo_choices":"1","q":query,"limit":limit,"offset":offset})
+                    assert code==200,data
+                    return data
+                exact=(await search(str(exact_id)))["ecosystems"]
+                assert exact==[{"id_text":str(exact_id),"name":"Север 100%_","region":"Полесье"}]
+                for text in ("полесье","север 100%_","100%_"):
+                    assert (await search(text))["ecosystems"]==exact
+                assert (await search(str(exact_id+1)))["ecosystems"]==[]
+                assert (await search(str(exact_id),uid=other))["ecosystems"]==[]
+                assert (await search("план 2",1))["page"]["has_more"]
+                assert (await search("север 100%_",1))["page"]["has_more"] is False
+                last=await search("",30,1001)
+                assert len(last["ecosystems"])==1 and last["page"]["has_more"] is False
+
+                query_ms,normal_ms=[],[]
+                for _ in range(8):
+                    start=perf_counter()
+                    await req("GET",path+"?limit=300")
+                    normal_ms.append((perf_counter()-start)*1e3)
+                    start=perf_counter()
+                    await search("Полесье")
+                    query_ms.append((perf_counter()-start)*1e3)
+                print(f"geo 1000 owned: 300-row legacy list {median(normal_ms):.1f}ms; "
+                      f"filtered destination {median(query_ms):.1f}ms (different payloads)")
+
+                code,plan=await req("POST","/api/miniapp/global_presence",json={
+                    "name_pattern":"Fixture {{CITY_NAME}}","asset_type":"channel",
+                    "account_ids":[account],"ecosystem_id":exact[0]["id_text"],
+                    "custom_cities":"Rivne, Ukraine, ua"})
+                assert code==200,plan
+                assert await pool.fetchval(
+                    "SELECT ecosystem_id FROM global_presence_plans WHERE owner_id=$1 AND id=$2",
+                    owner, plan["plan_id"])==exact_id
+                assert await pool.fetchval(
+                    "SELECT count(*) FROM operation_queue WHERE owner_id=$1",owner)==0
+
+    asyncio.run(scenario())

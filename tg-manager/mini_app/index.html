@@ -3679,10 +3679,9 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Аккаунты (выберите для создания)</label>
       <div id="gpAccountsList" style="max-height:120px;overflow-y:auto;border:1px solid var(--border-input);border-radius:10px;padding:8px"></div>
       
-      <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Привязать к экосистеме</label>
-      <select id="gpEcosystem" class="inp">
-        <option value="">Не привязывать</option>
-      </select>
+      <label for="gpEcoPick" class="field-note">Привязать к экосистеме</label>
+      <input type="hidden" id="gpEcosystem" value="">
+      <button type="button" id="gpEcoPick" class="btn btn-s" style="width:100%;min-height:44px;overflow-wrap:anywhere" onclick="gpChooseDestination(this)">Без экосистемы</button>
 
       <details style="margin-top:12px;border:1px solid var(--border-input);border-radius:10px;padding:10px">
         <summary style="cursor:pointer;font-size:13px">Виртуальный администратор</summary>
@@ -11733,6 +11732,7 @@ function filterMore(q) {
 const TAB_SCREENS = ['s-home','s-bots','s-accounts','s-broadcasts','s-more'];
 
 function closeAllModals() {
+  document.getElementById('gpEcoPicker')?.dismiss();
   closeModal('mo-factory-studio');
   document.querySelectorAll('.mbg.show').forEach(el => el.classList.remove('show'));
 }
@@ -12124,6 +12124,8 @@ function push(sid) {
 }
 
 function back() {
+  const destinationPicker=document.getElementById('gpEcoPicker');
+  if (destinationPicker) { destinationPicker.dismiss(); return; }
   if (document.querySelector('[data-factory-studio]')) {
     closeModal('mo-factory-studio');
     return;
@@ -34228,15 +34230,7 @@ async function openGpCreateModal(presetAssetType) {
   accPickerSearchBox('gpAccountsList', _gpLoadAccs);
   _gpAccounts?.reset();
   _gpLoadAccs('', true);
-  const sel=document.getElementById('gpEcosystem');
-  sel.innerHTML='<option>Загрузка…</option>';
-  try {
-    const items=await gpEcosystems(300);
-    if (root.geoDraft===draft) sel.innerHTML='<option value="">Без экосистемы</option>'+items.map(e=>
-      `<option value="${e.value}">${esc(e.label)}</option>`).join('');
-  } catch(e) {
-    if (root.geoDraft===draft) sel.innerHTML='<option value="">Экосистемы не загрузились</option>';
-  }
+  document.getElementById('gpEcoPick').textContent='Без экосистемы';
 }
 
 function gpApplyReference() {
@@ -34344,38 +34338,111 @@ function submitGpCreate(){
   });
 }
 
-async function gpEcosystems(limit, offset=0) {
-  const d=await api(`/api/miniapp/ecosystems?limit=${limit}&offset=${offset}`);
-  const rows=listOf(d,'ecosystems');
-  const items=rows.filter(e=>(!e.status||e.status==='active') && _gpOperationId(e.id_text??e.id))
-    .map(e=>({value:String(e.id_text??e.id),label:e.name||'Экосистема #'+e.id}));
-  if(d.page?.has_more && rows.length) items.next=offset+rows.length;
-  return items;
+// Shared by the unsaved draft and the saved-plan repair.
+function gpPickDestination(anchor, here) {
+  return new Promise(resolve => {
+    const bg=document.createElement('div');
+    bg.id='gpEcoPicker';
+    bg.className='mbg show';
+    bg.style.zIndex='9999';
+    bg.innerHTML=`<div class="modal" role="dialog" aria-modal="true" aria-labelledby="gpEcoTitle">
+      <div class="modal-title" id="gpEcoTitle">Выберите экосистему</div>
+      <input class="inp" type="search" aria-label="Поиск экосистем" maxlength="100" placeholder="Название, регион или ID">
+      <div class="field-note" role="status"></div>
+      <div style="overflow:auto;max-height:34vh"></div>
+      <button class="btn btn-s" style="width:100%;min-height:44px">Без экосистемы</button>
+      <button class="btn btn-d" style="width:100%;min-height:44px">Отмена</button></div>`;
+    document.body.append(bg);
+    const [query,status,list,none,cancel]=[...bg.firstElementChild.children].slice(1);
+    let turn=0,timer;
+    const done=value=>{
+      clearTimeout(timer);
+      bg.remove();
+      if(here()) anchor.focus();
+      resolve(value);
+    };
+    const row=(label,action)=>{
+      const b=document.createElement('button');
+      b.className='btn btn-s';
+      b.style='display:block;text-align:left;width:100%;min-height:44px;overflow-wrap:anywhere;margin-bottom:4px';
+      b.textContent=label;
+      b.onclick=action;
+      list.append(b);
+    };
+    async function refresh(offset=0) {
+      const version=++turn;
+      status.textContent='Ищем…';
+      list.replaceChildren();
+      try {
+        const page=await api('/api/miniapp/ecosystems?geo_choices=1&limit=30&offset='+offset+'&q='+encodeURIComponent(query.value.trim()));
+        if(!bg.isConnected || version!==turn) return;
+        if(!here()) return done(null);
+        const items=listOf(page,'ecosystems');
+        let n=0;
+        for(const e of items) {
+          const value=_gpOperationId(e.id_text);
+          if(!value) continue;
+          const label=e.name || 'Экосистема #'+value;
+          row(label+' · '+[e.region,'#'+value].filter(Boolean).join(' · '),()=>done({value,label}));
+          n++;
+        }
+        status.textContent=n?'':'Активные экосистемы не найдены';
+        if(offset) row('Предыдущая страница',()=>refresh(Math.max(0,offset-30)));
+        if(page.page?.has_more && items.length) row('Следующая страница',()=>refresh(offset+items.length));
+      } catch(e) {
+        if(!bg.isConnected || version!==turn) return;
+        if(!here()) return done(null);
+        status.textContent=errRu(e,'Экосистемы не загрузились');
+        row('Повторить поиск',()=>refresh(offset));
+      }
+    }
+    query.oninput=()=>{
+      turn++;
+      clearTimeout(timer);
+      list.replaceChildren();
+      status.textContent='Ищем…';
+      timer=setTimeout(()=>refresh(),220);
+    };
+    query.onkeydown=e=>{
+      if(e.key==='Enter') {e.preventDefault();clearTimeout(timer);refresh();}
+    };
+    bg.dismiss=cancel.onclick=()=>done(null);
+    none.onclick=()=>done({value:'',label:'Без экосистемы'});
+    bg.onkeydown=e=>{
+      if(e.key==='Escape') {e.preventDefault();e.stopPropagation();done(null);}
+      if(e.key==='Tab') {
+        const edge=e.shiftKey?query:cancel;
+        if(document.activeElement===edge) {e.preventDefault();(e.shiftKey?cancel:query).focus();}
+      }
+    };
+    bg.onclick=e=>{if(e.target===bg)done(null);};
+    cancel.focus();
+    refresh();
+  });
+}
+async function gpChooseDestination(btn) {
+  const root=document.getElementById('mo-gp-create'), draft=root.geoDraft;
+  const here=()=>root.geoDraft===draft && root.classList.contains('show');
+  if(document.getElementById('gpEcoPicker')) return;
+  const chosen=await gpPickDestination(btn,here);
+  if(!chosen || !here()) return;
+  document.getElementById('gpEcosystem').value=chosen.value;
+  btn.textContent=chosen.label;
 }
 async function gpRepairDestination(btn) {
-  const request=_GPD_ARGS;
-  let offset=0;
-  const error=btn.nextElementSibling;
+  const request=_GPD_ARGS, error=btn.nextElementSibling;
+  const here=()=>btn.isConnected && _GPD_ARGS===request && STACK.at(-1)==='s-gpdetail';
   error.textContent='';
   btn.disabled=true;
   try {
-    const here=()=>btn.isConnected && _GPD_ARGS===request && STACK.at(-1)==='s-gpdetail';
-    for (;;) {
-      const items=await gpEcosystems(48,offset);
-      if (!here()) return;
-      const value=await askChoice('Сохранить назначение',[
-        {value:'',label:'Без экосистемы'},...items,...(items.next?[{value:'next',label:'Следующая страница'}]:[]),
-      ]);
-      if (!here() || value===null) return;
-      if (value==='next') {offset=items.next;continue;}
-      await api(`/api/miniapp/global_presence/${request[0]}/ecosystem`,{
-        method:'PUT',body:JSON.stringify({ecosystem_id:value||null}),
-      });
-      if (here()) return openGpDetail(...request);
-      return;
-    }
-  } catch(e) { if (btn.isConnected) error.textContent=errRu(e); }
-  finally { btn.disabled=false; }
+    const chosen=await gpPickDestination(btn,here);
+    if(!chosen || !here()) return;
+    await api(`/api/miniapp/global_presence/${request[0]}/ecosystem`,{
+      method:'PUT',body:JSON.stringify({ecosystem_id:chosen.value||null}),
+    });
+    if(here()) return openGpDetail(...request);
+  } catch(e) { if(here()) error.textContent=errRu(e); }
+  finally { btn.disabled=false; if(here()) btn.focus(); }
 }
 
 let _GPD_ARGS = null, GPD_ROWS = [], GPD_OFFSET = 0;

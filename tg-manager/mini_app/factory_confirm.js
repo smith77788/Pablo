@@ -62,6 +62,7 @@ export async function submitGeoFactory(root, {accounts, cities, labels, save, re
   const customCities = document.getElementById('gpCustomCities').value.trim();
   const accountIds = accounts() || [];
   const ecosystemId = document.getElementById('gpEcosystem').value;
+  const destination = ecosystemId ? document.getElementById('gpEcoPick').textContent+' · #'+ecosystemId : 'Без экосистемы';
   const vaEnabled = document.getElementById('gpVaEnabled').checked;
   const vaTopic = document.getElementById('gpVaTopic').value.trim();
   const vaContact = document.getElementById('gpVaContact').value.trim();
@@ -96,7 +97,7 @@ export async function submitGeoFactory(root, {accounts, cities, labels, save, re
   if (firstPost) _growthLine += `\nПервый пост${pinFirst?' + закреп':''}`;
   if (seedCount>0) _growthLine += `\nАвтопосев: +${seedCount} на каждый`;
   if (engageCount>0) _growthLine += `\nОживление: ${engageCount} аккаунтов`;
-  const preview = `${mix?'Параметры новых каналов':('Сохранить план: '+(labels[assetType]||assetType)+'?')}\n\nНазвание: ${namePattern}\nUsername: ${usernamePattern || '(авто)'}\nГео: ${geoLbl}\nГородов: ${geoPreset==='__custom' ? customCities.split(/\r?\n/).filter(Boolean).length : cities().length}\nНа город: ${perCity}${seoPermute?' (перестановка ключей)':''}\nАккаунтов: ${accountIds.length}${_growthLine}${vaEnabled?'\nАдминистратор: '+vaTopic+' ('+(vaMode==='review'?'проверка':'авто')+')':''}`;
+  const preview = `${mix?'Параметры новых каналов':('Сохранить план: '+(labels[assetType]||assetType)+'?')}\n\nНазвание: ${namePattern}\nUsername: ${usernamePattern || '(авто)'}\nГео: ${geoLbl}\nГородов: ${geoPreset==='__custom' ? customCities.split(/\r?\n/).filter(Boolean).length : cities().length}\nНа город: ${perCity}${seoPermute?' (перестановка ключей)':''}\nАккаунтов: ${accountIds.length}\nНазначение: ${destination}${_growthLine}${vaEnabled?'\nАдминистратор: '+vaTopic+' ('+(vaMode==='review'?'проверка':'авто')+')':''}`;
   const summary = mix ? `Сохранить смешанный план?\nСвои каналы: ${mixPlan.assignments.length} (без изменений)\nНовые: ${mixPlan.total-mixPlan.assignments.length} (только для них применятся настройки).\n\n${preview}` : preview;
   const payload = {
     asset_type: assetType,
@@ -114,7 +115,7 @@ export async function submitGeoFactory(root, {accounts, cities, labels, save, re
     pin_first_post: pinFirst,
     seed_count: seedCount,
     engage_count: engageCount,
-    ecosystem_id: ecosystemId ? +ecosystemId : null,
+    ecosystem_id: ecosystemId || null,
     virtual_admin: vaEnabled ? {enabled:true, topic:vaTopic, lead_contact:vaContact, publish_mode:vaMode, posts_per_day:vaPosts} : null,
     // Стиль аватаров: дверь принимала его с самого начала, а экран не
     // отправлял — всё создавалось стилем по умолчанию.
