@@ -9851,6 +9851,7 @@ textarea.ff-control{resize:vertical}
       <button id="netPublishProject" class="btn btn-s" style="margin:8px 16px" hidden onclick="openMassPub(_currentNetId)">Публикация в каналы проекта</button>
       <button id="netProjectOps" class="btn btn-s" style="margin:8px 16px" hidden onclick="openOps(_currentNetId)">Журнал проекта</button>
       <button id="netActiveLaunch" class="btn btn-p" style="margin:8px 16px" hidden onclick="openOpDetail(this.dataset.op)">К активному запуску</button>
+      <button id="netLaunchReceipt" class="btn btn-s" style="margin:8px 16px" hidden>Проверить предыдущий запуск</button>
       <div id="netDeployPlan" style="padding:0 16px"></div>
       <div class="lst" id="netNodesList"></div>
       <div class="lst" id="netEdgesList" style="margin-top:8px"></div>
@@ -39958,6 +39959,42 @@ function setNetActiveLaunch(ref) {
   const deploy = document.querySelector('#netDeployPlan [data-net-act="deploy"]');
   if (deploy) deploy.style.display = link.hidden ? '' : 'none';
 }
+async function offerNetLaunchReceipt(view) {
+  if (!view.data?.project_pilot) return;
+  try {
+    if (!localStorage.getItem('infragram_project_launch_receipts')) return;
+    const store = await import('/miniapp/project_launch_resume.js');
+    const current = () => view === _netInventoryView && view.token === TK && STACK.at(-1) === 's-network-builder';
+    if (!current()) return;
+    const id = view.id, digest = store.pendingProjectLaunch(id);
+    if (!digest) return;
+    const button = document.getElementById('netLaunchReceipt');
+    button.hidden = false;
+    button.onclick = async () => {
+      if (!current() || button.disabled) return;
+      if (store.pendingProjectLaunch(id) !== digest) {
+        button.hidden = true;
+        toast('Срок проверки истёк. Откройте журнал проекта.');
+        return;
+      }
+      button.disabled = true;
+      try {
+        const r = await api('/api/miniapp/networks/' + id + '/deploy_receipt',
+          {method:'POST',body:JSON.stringify({digest})});
+        if (!current()) return;
+        if (!/^[1-9]\d*$/.test(r.operation_id)) throw Error();
+        store.forgetProjectLaunch(id,digest);
+        button.hidden = true;
+        openOpDetail(r.operation_id);
+      } catch (_) {
+        if (current()) toast('Пока не удалось подтвердить запуск. Можно проверить ещё раз.');
+      } finally {
+        if (current()) button.disabled = false;
+      }
+    };
+  } catch (_) {}
+}
+
 async function deployNet() {
   if (document.getElementById('netActiveLaunch').dataset.op) return;
   const preview = netDeployPreview;
@@ -39967,15 +40004,32 @@ async function deployNet() {
   const current = () => view === _netInventoryView && view.token === TK && projectId === _currentNetId && STACK.at(-1) === 's-network-builder';
   const path = '/api/miniapp/networks/' + projectId;
   const body = JSON.stringify(plan.requires_account ? {account_id: plan.executor.id, approval: plan.approval} : {});
+  let resume, digest;
+  const resolved = () => {
+    if (!digest) return;
+    resume.forgetProjectLaunch(projectId,digest);
+    if (current()) {
+      const button = document.getElementById('netLaunchReceipt');
+      if (button) button.hidden = true;
+    }
+  };
   netDeploySubmitting = true;
   try {
     const executor = plan.executor ? '\nИсполнитель: ' + plan.executor.label + ' · #' + plan.executor.id : '\nИсполнителя выберет очередь из вашего парка.';
     const message = 'Развернуть проект #' + projectId + '?\nСоздать: ' + plan.create + ', связать: ' + plan.wire + executor;
     if (!await askConfirm(message) || preview !== netDeployPreview || !current()) return;
+    if (plan.requires_account && globalThis.crypto?.subtle) {
+      try {
+        resume = await import('/miniapp/project_launch_resume.js');
+        digest = await resume.rememberProjectLaunch(projectId,plan.approval,current);
+      } catch (_) {}
+      if (preview !== netDeployPreview || !current()) { resolved(); return; }
+    }
     const r = await api(path + '/deploy', {method:'POST', body});
     if (!current()) return;
     const id = r.operation_id || (Number.isSafeInteger(r.op_id) ? String(r.op_id) : '');
     if (!id) throw Error('Запуск не подтверждён');
+    resolved();
     setNetActiveLaunch({id});
     toast('Поставлено в очередь · операция #' + id);
     openOpDetail(id);
@@ -39986,10 +40040,14 @@ async function deployNet() {
         const r = await api(path + '/deploy_receipt', {method:'POST', body});
         if (!current()) return;
         if (!/^[1-9]\d*$/.test(r.operation_id)) throw Error();
+        resolved();
         if (r.in_flight) setNetActiveLaunch({id:r.operation_id});
         openOpDetail(r.operation_id);
       } catch (_) {
-        if (current()) toast('Статус запуска не подтверждён. Проверьте журнал проекта перед повтором.');
+        if (current()) {
+          toast('Статус запуска не подтверждён. Проверьте журнал проекта перед повтором.');
+          if (digest) offerNetLaunchReceipt(view);
+        }
       }
       return;
     }
@@ -40032,6 +40090,10 @@ async function selectNetwork(netId) {
   const publish = document.getElementById('netPublishProject');
   const journal = document.getElementById('netProjectOps');
   const history = document.getElementById('netTopologyHistory');
+  const receipt = document.getElementById('netLaunchReceipt');
+  receipt.hidden = true;
+  receipt.disabled = false;
+  receipt.onclick = null;
   history.hidden = true;
   history.open = false;
   journal.hidden = publish.hidden = true;
@@ -40054,6 +40116,7 @@ async function selectNetwork(netId) {
     journal.hidden = false;
     publish.hidden = !d.project_pilot;
     setNetActiveLaunch(inventory.data?.active_launch);
+    offerNetLaunchReceipt(inventory);
     window._lastNetData = d;
     renderNetTopology(d);
     renderNetNodesEdges(d);

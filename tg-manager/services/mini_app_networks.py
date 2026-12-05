@@ -656,26 +656,33 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверные параметры проверки запуска", 400)
         if nid is None or not isinstance(body, dict):
             return _err("Неверные параметры проверки запуска", 400)
-        account_id = validate_integer(str(body.get("account_id")), min_val=1)
-        token = body.get("approval")
-        if account_id is None or not isinstance(token, str) or not token or len(token) > 1024:
-            return _err("Нужно подтверждение запуска", 400)
-        try:
-            # Topology may have changed because the operation already ran.
-            # Unlike admission, this path only reads an exact stored token hash.
-            digest = approval.verify_deployment(token, uid, {"instance_id": nid, "account_id": account_id})
-        except approval.ApprovalError as exc:
-            return _err(str(exc), 409)
+        account_id = None
+        if set(body) == {"digest"}:
+            # Same owner's read-only receipt after Mini App is reopened. The
+            # client never stores the signed approval that can submit a job.
+            digest = body["digest"]
+            if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                return _err("Неверный номер квитанции", 400)
+        else:
+            account_id = validate_integer(str(body.get("account_id")), min_val=1)
+            token = body.get("approval")
+            if account_id is None or not isinstance(token, str) or not token or len(token) > 1024:
+                return _err("Нужно подтверждение запуска", 400)
+            try:
+                # Topology may have changed because the operation already ran.
+                digest = approval.verify_deployment(token, uid, {"instance_id": nid, "account_id": account_id})
+            except approval.ApprovalError as exc:
+                return _err(str(exc), 409)
         try:
             receipt = await pool.fetchrow(
                 """SELECT q.id, q.status
                    FROM network_instances n JOIN operation_queue q ON q.owner_id=n.owner_id
                    WHERE n.id=$2 AND n.owner_id=$1 AND q.op_type='deploy_network'
                      AND q.created_at >= now() - interval '1 hour'
-                     AND q.params->>'instance_id'=$3 AND q.params->>'account_id'=$4
+                     AND q.params->>'instance_id'=$3 AND ($4::text IS NULL OR q.params->>'account_id'=$4)
                      AND q.params->>'approval_digest'=$5
                    ORDER BY q.created_at DESC LIMIT 1""",
-                uid, nid, str(nid), str(account_id), digest,
+                uid, nid, str(nid), str(account_id) if account_id is not None else None, digest,
             )
         except Exception:
             log.exception("network_deploy_receipt uid=%s project=%s", uid, nid)

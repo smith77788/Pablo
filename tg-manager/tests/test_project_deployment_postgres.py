@@ -1,5 +1,6 @@
 """Подписанный HTTP, настоящая очередь PostgreSQL и имитация Telegram."""
 import asyncio
+import hashlib
 import json
 import os
 import statistics
@@ -107,6 +108,15 @@ def test_project_deployment_confirms_exact_topology_and_executor(monkeypatch):
                 assert found.status == 200, await found.text()
                 assert await found.json() == {"operation_id": str(op_id), "in_flight": False}
                 monkeypatch.setenv("INFRAGRAM_PROJECT_PILOT_IDS", f"{OWNER},{OWNER + 1}")
+                digest_only = {"digest": hashlib.sha256(approval["approval"].encode()).hexdigest()}
+                exact = await receipt(digest_only)
+                assert exact.status == 200 and await exact.json() == await found.json()
+                assert (await receipt(digest_only, outsider)).status == 404
+                assert (await receipt(digest_only, auth={})).status == 401
+                assert (await receipt(digest_only, url="/api/miniapp/networks/123456789/deploy_receipt")).status == 404
+                assert (await receipt({"digest": "x" * 64})).status == 400
+                assert (await receipt({"digest": "0" * 64})).status == 404
+                assert (await submit(digest_only)).status == 400
                 assert (await receipt(auth=outsider)).status == 409
                 assert (await receipt(auth={})).status == 401
                 with monkeypatch.context() as clock:
@@ -128,14 +138,14 @@ def test_project_deployment_confirms_exact_topology_and_executor(monkeypatch):
                     await pool.execute("ANALYZE operation_queue")
                 elapsed = []
 
-                async def millisecond_probe():
+                async def millisecond_probe(use_digest):
                     start = time.perf_counter()
-                    response = await receipt()
+                    response = await receipt(digest_only if use_digest else approval)
                     assert await response.json() == {"operation_id": str(op_id), "in_flight": False}
                     elapsed.append((time.perf_counter() - start) * 1000)
 
                 for _ in range(5):
-                    await asyncio.gather(*(millisecond_probe() for _ in range(24)))
+                    await asyncio.gather(*(millisecond_probe(i % 2 == 0) for i in range(24)))
                 print(f"project receipt 5×24: p95={statistics.quantiles(elapsed, n=100)[94]:.2f} ms")
                 if os.getenv("INFRAGRAM_BENCH_PROJECT_RECEIPT") == "1":
                     await pool.execute(
@@ -146,6 +156,7 @@ def test_project_deployment_confirms_exact_topology_and_executor(monkeypatch):
                 await pool.execute("UPDATE network_nodes SET ref_id=NULL WHERE id=$1", node)
                 await pool.execute("UPDATE tg_accounts SET is_active=TRUE WHERE id=$1", executor)
                 unstaged = await preview(other)
+                assert (await receipt({"digest": hashlib.sha256(unstaged["approval"].encode()).hexdigest()})).status == 404
                 missing = await receipt(unstaged)
                 assert missing.status == 404
                 assert await pool.fetchval(
