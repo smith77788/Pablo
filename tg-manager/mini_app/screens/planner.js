@@ -9,18 +9,18 @@
 // повтора, снятие повтора, отмена и итог последних запусков. Сервер —
 // services/mini_app_planner.py; запускают по-прежнему scheduler.py и op_worker.
 
-let _PL_DATA = null;
+let _PL_DATA, _PL_VIEW, _PL_TOKEN, _PL_READ = 0;
 // Сколько прошедших запусков просим у сервера. Экран рос из «тридцати
 // последних», и тридцать из ста выглядели ровно как сто из ста.
 let _PL_LIMIT = 0;
 let _PL_FORM = null;
 
-const PL_REPEAT = [
-  [0, 'Один раз'], [60, 'Каждый час'], [180, 'Каждые 3 часа'], [360, 'Каждые 6 часов'],
-  [720, 'Каждые 12 часов'], [1440, 'Ежедневно'], [10080, 'Еженедельно'],
-];
-// Рассылку бота создаёт прежняя ручка, она знает только «разово/день/неделя».
-const PL_REPEAT_BOT_NEW = [[0, 'Один раз', 'none'], [1440, 'Ежедневно', 'daily'], [10080, 'Еженедельно', 'weekly']];
+function _plRepeatList(bot = false) {
+  // Списки раскрываются только при входе в редактор.
+  return bot ? [[0,'Один раз','none'],[1440,'Ежедневно','daily'],[10080,'Еженедельно','weekly']]
+    : [[0,'Один раз'],[60,'Каждый час'],[180,'Каждые 3 часа'],[360,'Каждые 6 часов'],
+       [720,'Каждые 12 часов'],[1440,'Ежедневно'],[10080,'Еженедельно']];
+}
 
 function plRepeatLabel(min) {
   const m = Number(min) || 0;
@@ -55,6 +55,7 @@ function _plScreen() {
 async function openPlanner() {
   _plScreen();
   push('s-planner');
+  if (_PL_TOKEN !== TK) { _PL_DATA = _PL_VIEW = null; _PL_TOKEN = TK; _PL_LIMIT = 0; }
   const finder = document.getElementById('plFinder');
   if (finder && _plSearchToken !== TK) {
     finder.remove();
@@ -66,141 +67,33 @@ async function openPlanner() {
 }
 
 async function plLoad() {
-  const body = document.getElementById('plBody');
+  const body = document.querySelector('#s-planner.show #plBody');
   if (!body) return;
-  if (!_PL_DATA) body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  const seq = ++_PL_READ, token = TK;
+  const live = () => seq === _PL_READ && token === TK && body.closest('.screen.show');
+  if (!_PL_DATA) body.innerHTML = '<p role="status">Загрузка…</p>';
   try {
-    _PL_DATA = await api('/api/miniapp/planner?limit=' + (_PL_LIMIT || 30));
-    body.innerHTML = _plRender(_PL_DATA);
+    const [data,{mountPlannerAgenda}] = await Promise.all([
+      api('/api/miniapp/planner?limit=' + (_PL_LIMIT || 30)), import('/miniapp/planner_agenda.js')
+    ]);
+    if (!live()) return;
+    _PL_DATA = data;
+    _PL_VIEW ||= {};
+    mountPlannerAgenda(body, data, _PL_VIEW, {
+      esc:x=>esc(x), num:x=>num(x), stb:x=>stb(x), plRepeatLabel:x=>plRepeatLabel(x),
+      title:x=>_plTitle(x), more:()=>plHistMore(),
+      edit:(k,id)=>plEdit(k,id), cancel:(k,id)=>plCancel(k,id),
+      stop:(_,id)=>plStopRepeat(id), detail:(_,id)=>openOpDetail(id),
+    });
   } catch (e) {
+    if (!live()) return;
+    _PL_DATA = null;
     body.innerHTML = errHtml(errRu(e, 'Не удалось загрузить запланированное'), retryCall('plLoad'));
   }
 }
 
-function _plDayLabel(d) {
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  const day = new Date(d); day.setHours(0, 0, 0, 0);
-  const diff = Math.round((day - today) / 86400000);
-  if (diff === 0) return 'Сегодня';
-  if (diff === 1) return 'Завтра';
-  if (diff < 0) return 'Уже подошло';
-  return day.toLocaleDateString('ru-RU', {weekday: 'long', day: 'numeric', month: 'long'});
-}
-
-function _plTime(iso) {
-  if (!iso) return '';
-  return new Date(iso).toLocaleTimeString('ru-RU', {hour: '2-digit', minute: '2-digit'});
-}
-
 function _plTitle(it) {
-  if (it.kind === 'broadcast') return it.title;
   return it.title || opRu(it.op_type);
-}
-
-function _plStatus(it) {
-  if (it.kind === 'broadcast') {
-    const map = {pending: ['b-or', '⏳ Ждёт'], processing: ['b-gr', '▶ Отправляется'],
-                 done: ['b-bl', '✓ Отправлено'], cancelled: ['b-gy', '— Отменено'],
-                 missed: ['b-rd', '⚠ Пропущено']};
-    return map[it.status] || stb(it.status);
-  }
-  if (it.status === 'pending' || it.status === 'scheduled') return ['b-or', '⏳ Ждёт'];
-  return stb(it.status);
-}
-
-function _plResult(it) {
-  const r = it.result;
-  if (!r) return it.status === 'missed' ? 'Время прошло, пока бот был недоступен' : '';
-  if (it.kind === 'broadcast') {
-    const tail = r.failed ? ' · не доставлено ' + num(r.failed) : '';
-    return 'Доставлено ' + num(r.sent) + (r.total ? ' из ' + num(r.total) : '') + tail;
-  }
-  if (r.error && (it.status === 'failed' || it.status === 'partial')) return r.error;
-  if (r.total) return 'Выполнено ' + num(r.done) + ' из ' + num(r.total);
-  return '';
-}
-
-function _plActions(it) {
-  const a = [];
-  const k = it.kind === 'broadcast' ? 'b' : 'o';
-  if (it.editable) a.push(`<span class="ui-btn" role="button" tabindex="0" onclick="plEdit('${k}',${Number(it.id)})">✏️ Изменить</span>`);
-  if (it.kind === 'operation' && it.repeat_min > 0) a.push(`<span class="ui-btn" role="button" tabindex="0" onclick="plStopRepeat(${Number(it.id)})">⏹ Снять повтор</span>`);
-  if (it.cancellable) a.push(`<span class="ui-btn" role="button" tabindex="0" style="color:var(--red)" onclick="plCancel('${k}',${Number(it.id)})">✕ Отменить</span>`);
-  if (it.kind === 'operation') a.push(`<span class="ui-btn" role="button" tabindex="0" onclick="openOpDetail(${Number(it.id)})">Подробнее ›</span>`);
-  return a.length ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">${a.join('')}</div>` : '';
-}
-
-function _plRow(it, withDate) {
-  const [bc, bl] = _plStatus(it);
-  const ico = it.kind === 'broadcast' ? '📨' : '⚙️';
-  const live = it.status === 'running' || it.status === 'processing';
-  const when = live && !withDate ? 'Идёт' : (it.when ? (withDate
-    ? new Date(it.when).toLocaleString('ru-RU', {dateStyle: 'short', timeStyle: 'short'})
-    : _plTime(it.when)) : 'Без времени');
-  const rep = plRepeatLabel(it.repeat_min);
-  const preview = (it.text || '').substring(0, 90);
-  // Итог «выполнено 0 из 14» у ещё не начатого запуска — шум, не итог.
-  const res = (it.status === 'pending' || it.status === 'scheduled') ? '' : _plResult(it);
-  return `<div class="li" style="display:block;cursor:default;padding:11px 14px">
-    <div style="display:flex;align-items:flex-start;gap:10px">
-      <div class="ava ava-orange">${ico}</div>
-      <div class="li-body">
-        <div class="li-name">${esc(when)} · ${esc(_plTitle(it))}</div>
-        ${(rep || preview) ? `<div class="li-sub">${rep ? '🔁 ' + esc(rep) + (preview ? ' · ' : '') : ''}${esc(preview)}${(it.text || '').length > 90 ? '…' : ''}</div>` : ''}
-        <div class="li-sub" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          <span class="badge ${bc}">${esc(bl)}</span>${res ? `<span>${esc(res)}</span>` : ''}
-        </div>
-      </div>
-    </div>
-    ${_plActions(it)}
-  </div>`;
-}
-
-function _plRender(d) {
-  const c = d.counts || {};
-  const up = d.upcoming || [];
-  const hist = d.history || [];
-  let h = UI.stats([
-    {ico: '🗓', label: 'Впереди', value: c.upcoming || 0},
-    {ico: '⏰', label: 'За 24 часа', value: c.next_24h || 0},
-    {ico: '🔁', label: 'Повторяются', value: c.recurring || 0},
-    {ico: '⚠️', label: 'Сбои за 2 недели', value: c.failed || 0},
-  ]);
-  if (up.length < c.upcoming) h += `<div class="sec">Ближайшие: ${num(up.length)} из ${num(c.upcoming)}</div>`;
-  if (!up.length) {
-    h += `<div style="padding:18px 16px;text-align:center">
-      <div style="font-size:34px">🗓</div>
-      <div style="font-weight:600;margin:6px 0 4px">Ничего не запланировано</div>
-      <button class="btn btn-p" style="margin-top:12px" onclick="plNew()">+ Запланировать</button>
-    </div>`;
-  } else {
-    // Группировка по дням: «что будет завтра» — главный вопрос к экрану.
-    // Идущие круги (без времени впереди) — отдельной группой сверху.
-    const groups = [];
-    const byKey = {};
-    up.forEach(it => {
-      const running = it.status === 'running' || it.status === 'processing' || it.status === 'paused';
-      const key = running ? '__now' : (it.when ? new Date(it.when).toDateString() : '__none');
-      if (!byKey[key]) {
-        byKey[key] = {title: running ? 'Сейчас' : (it.when ? _plDayLabel(it.when) : 'Без времени'), items: []};
-        groups.push(key);
-      }
-      byKey[key].items.push(it);
-    });
-    groups.sort((a, b) => (a === '__now' ? -1 : b === '__now' ? 1 : 0));
-    groups.forEach(k => {
-      const g = byKey[k];
-      h += `<div class="sec">${esc(g.title)}</div><div class="lst">${g.items.map(it => _plRow(it, false)).join('')}</div>`;
-    });
-  }
-  if (hist.length) {
-    const pg = d.page || null;
-    h += `<div class="sec" style="margin-top:12px">Последние запуски</div><div class="lst">${hist.map(it => _plRow(it, true)).join('')}</div>`
-      + UI.more({shown: hist.length, total: pg ? pg.total : null,
-                 maybeMore: !!(pg && pg.has_more), fn: 'plHistMore()',
-                 allLabel: 'Показаны все запуски за две недели'});
-  }
-  return h;
 }
 
 // «Загрузить ещё» для истории: сервер отдаёт её одним куском (две выборки
@@ -213,7 +106,7 @@ async function plHistMore() {
 
 function _plFind(k, id) {
   const all = ((_PL_DATA && _PL_DATA.upcoming) || []);
-  return all.find(it => it.id === id && (k === 'b' ? it.kind === 'broadcast' : it.kind === 'operation'));
+  return all.find(it => String(it.id) === String(id) && (k === 'b' ? it.kind === 'broadcast' : it.kind === 'operation'));
 }
 
 // ── Форма: изменить / создать ────────────────────────────────────────────────
@@ -293,8 +186,9 @@ function plEdit(k, id) {
 // Нестандартный период (заведённый в другом месте) не теряется при правке.
 function _plRepeatOpts(cur) {
   const m = Number(cur) || 0;
-  if (PL_REPEAT.some(o => o[0] === m)) return PL_REPEAT;
-  return PL_REPEAT.concat([[m, plRepeatLabel(m)]]);
+  const opts = _plRepeatList();
+  if (!opts.some(o => o[0] === m)) opts.push([m, plRepeatLabel(m)]);
+  return opts;
 }
 
 function plNew() {
@@ -327,7 +221,7 @@ function plNewBroadcast(botId) {
   _PL_FORM = {mode: 'new-b', id: botId};
   _plShow(_plForm({
     title: '📨 Рассылка по расписанию', text: '', when: _plDefaultWhen(),
-    repeat: 0, repeatOpts: PL_REPEAT_BOT_NEW, btn: '⏰ Запланировать',
+    repeat: 0, repeatOpts: _plRepeatList(true), btn: '⏰ Запланировать',
   }));
 }
 
@@ -361,7 +255,7 @@ function plNewOp(opId) {
   _PL_FORM = {mode: 'new-o', id: opId};
   _plShow(_plForm({
     title: '🔁 Повторить по расписанию', sub: 'Та же работа, те же цели — в выбранное время',
-    when: _plDefaultWhen(), repeat: 1440, repeatOpts: PL_REPEAT, btn: '⏰ Запланировать',
+    when: _plDefaultWhen(), repeat: 1440, repeatOpts: _plRepeatList(), btn: '⏰ Запланировать',
   }));
 }
 
@@ -390,7 +284,7 @@ async function plSave() {
       headers={'If-Match':f.revision};
       path=(f.mode==='edit-b'?'/api/miniapp/planner/broadcast/':'/api/miniapp/planner/operation/')+f.id;
     } else if (f.mode === 'new-b') {
-      const kind=PL_REPEAT_BOT_NEW.find(o=>o[0]===repeat)?.[2]||'none';
+      const kind=_plRepeatList(true).find(o=>o[0]===repeat)?.[2]||'none';
       path='/api/miniapp/bot/'+f.id+'/schedule';
       payload={text,execute_at:run_at,repeat:kind};
     } else {

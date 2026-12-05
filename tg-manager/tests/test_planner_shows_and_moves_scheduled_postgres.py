@@ -304,17 +304,18 @@ def test_calendar_labels_a_truncated_upcoming_list():
     import subprocess
 
     script = """
-const fs=require('node:fs'), vm=require('node:vm'), assert=require('node:assert/strict');
-const ctx={UI:{stats:()=>''}, num:String, esc:String};
-vm.createContext(ctx);
-vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'),ctx);
-vm.runInContext("_plRow=()=>''",ctx);
-const output=vm.runInContext(`_plRender({upcoming:[{status:'pending'}],counts:{upcoming:2}})`,ctx);
-assert.match(output,/Ближайшие: 1 из 2/);
-const full=vm.runInContext(`_plRender({upcoming:[{status:'pending'}],counts:{upcoming:1}})`,ctx);
-assert.doesNotMatch(full,/Ближайшие:/);
+const fs=require('node:fs'), assert=require('node:assert/strict');
+(async()=>{
+  const url='data:text/javascript;base64,'+fs.readFileSync(process.argv[1]).toString('base64');
+  const {plannerAgendaHTML}=await import(url);
+  const ctx={num:String,esc:String,stb:()=>['b-gy','—'],plRepeatLabel:()=>'',title:()=>'Пункт'};
+  const output=plannerAgendaHTML({upcoming:[{status:'pending'}],counts:{upcoming:2}},{},ctx);
+  assert.match(output,/Ближайшие: 1 из 2/);
+  const full=plannerAgendaHTML({upcoming:[{status:'pending'}],counts:{upcoming:1}},{},ctx);
+  assert.doesNotMatch(full,/Ближайшие:/);
+})().catch(e=>{console.error(e);process.exitCode=1;});
 """
-    result = subprocess.run(["node", "-e", script, str(ROOT / "mini_app/screens/planner.js")],
+    result = subprocess.run(["node", "-e", script, str(ROOT / "mini_app/planner_agenda.js")],
                             capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
 
