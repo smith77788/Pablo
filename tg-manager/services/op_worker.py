@@ -280,8 +280,8 @@ async def _journal_writemany(
 async def _retrying_execute(
     pool: asyncpg.Pool, query: str, *args, log_ctx: str = "", where: str = "",
     metric: str = "infragram_requeue_write_failures_total",
-    lost: str = "автоматический повтор потерян",
-) -> str:
+    lost: str = "автоматический повтор потерян", returning: bool = False,
+) -> "str | asyncpg.Record | None":
     """Записать РЕШЕНИЕ о судьбе операции: один повтор, затем громко.
 
     Отличие от `_journal_write` — в том, что теряется. Там пропадает отметка
@@ -296,6 +296,8 @@ async def _retrying_execute(
     last: Exception | None = None
     for attempt in (1, 2):
         try:
+            if returning:
+                return await pool.fetchrow(query, *args)
             return await pool.execute(query, *args)
         except asyncio.CancelledError:
             _note_protective_write_cancelled(
@@ -940,6 +942,8 @@ async def _db_release(acc_ids: list[int]) -> None:
     if not _db_pool or not acc_ids:
         return
     try:
+        from services.factory_dispatch_hint import note_lease_release
+
         await _db_pool.execute(
             """UPDATE tg_accounts
                   SET in_operation   = FALSE,
@@ -949,6 +953,7 @@ async def _db_release(acc_ids: list[int]) -> None:
                   AND (op_lease_owner = $2 OR op_lease_owner IS NULL)""",
             [int(i) for i in acc_ids], _WORKER_ID,
         )
+        note_lease_release(_db_pool, acc_ids)
     except Exception as e:
         log.warning("op_worker: снятие аренды не удалось: %s", e)
 
@@ -1199,6 +1204,7 @@ async def _notify_owner_about_op(
 async def _requeue_op_no_accounts(
     pool: "asyncpg.Pool", op_id: int, defer_s: int = 90,
     bot=None, owner_id: int | None = None, reason: str = "",
+    factory_wait: set[int] | None = None, factory_claimed_at=None,
 ) -> None:
     """Флот временно занят другими операциями — вернуть op в очередь с задержкой,
     а не проваливать. Ограничено по времени: если операция ждёт свободные
@@ -1248,23 +1254,34 @@ async def _requeue_op_no_accounts(
                 pool, op_id, owner_id,
                 waited_min=int(waited.total_seconds() // 60), bot=bot)
             return
-    await _retrying_execute(
+    wake = None
+    if factory_wait and owner_id and factory_claimed_at is not None:
+        from services.factory_dispatch_hint import QUEUE_WAIT_REASON, lease_wake
+
+        if reason == QUEUE_WAIT_REASON:
+            wake = lease_wake(pool)
+    # Bind the optional wake to the deadline written by this exact attempt.
+    # A later SELECT could acquire the owner's new schedule.
+    owned = (owner_id, _WORKER_ID, factory_claimed_at) if wake else ()
+    fence = (" AND owner_id=$4 AND status='running' AND claimed_by=$5 "
+             "AND started_at=$6 RETURNING scheduled_for") if wake else ""
+    saved = await _retrying_execute(
         pool,
         "UPDATE operation_queue SET status='pending', started_at=NULL, done_items=0, "
-        # COALESCE: отметку ставит ПЕРВОЕ откладывание и дальше её не сдвигает,
-        # иначе предел не наступал бы никогда и вечный цикл вернулся бы.
+        # COALESCE: отметку ставит ПЕРВОЕ откладывание и дальше её не сдвигает.
         "acct_wait_since = COALESCE(acct_wait_since, now()), "
-        # Причина — последняя, а не первая: помеха может смениться, и владельцу
-        # важна та, на которой ожидание закончилось. COALESCE здесь был бы
-        # ошибкой по той же причине, по которой он нужен у отметки времени.
+        # Последняя причина нужна владельцу, если очередь так и не стартует.
         "last_error = COALESCE(NULLIF($3, ''), last_error), "
         "scheduled_for = now() + make_interval(secs => $2) WHERE id=$1"
-        f" AND status NOT IN {op_status.sql_terminal_list()}",
-        op_id, float(defer_s), str(reason or "")[:300],
+        f" AND status NOT IN {op_status.sql_terminal_list()}" + fence,
+        op_id, float(defer_s), str(reason or "")[:300], *owned,
+        returning=bool(wake),
         log_ctx=f"[requeue_no_acc op={op_id}]",
         where="requeue_no_accounts",
         lost="возврат в очередь по занятому флоту потерян — операция осталась в 'running'",
     )
+    if wake and saved and not isinstance(saved, str):
+        wake.watch(op_id, owner_id, saved["scheduled_for"], factory_wait)
 
 
 # Сколько секунд флуд-паузы ещё имеет смысл переждать ПРЯМО В ПРОГОНЕ.
@@ -5255,6 +5272,8 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
             # заново, и уборка повторится — как было до аренды.
             await _reset_stale_running(pool, bot)
             _did_startup_reset = True
+        if factory_wake:
+            await _maintenance_step("private_factory_lease_handoff", factory_wake.advance_ready_waits)
         try:
             await _process_pending(pool, bot)
         except asyncio.CancelledError:
@@ -7257,7 +7276,8 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                         pool, op_id, bot=bot, owner_id=owner_id,
                         # Слова исполнителя о помехе: по истечении предела их
                         # сообщают владельцу вместо выдуманной причины.
-                        reason=str(result.get("reason") or ""))
+                        reason=str(result.get("reason") or ""),
+                        factory_wait=result.get("factory_wait"), factory_claimed_at=row.get("dispatch_claimed_at"))
                 return
 
             # Отмена — такой же терминальный статус, как done/partial/failed, и
@@ -12436,10 +12456,12 @@ async def _exec_bulk_create_channels_multi(
     # занятый аккаунт всё равно шёл в работу (вторая сессия → AUTH_KEY_DUPLICATED).
     claimed_ids = await try_claim_accounts([int(a["id"]) for a in active_accounts])
     if confirmed_roster and set(claimed_ids) != set(account_ids) - stopped:
+        from services.factory_dispatch_hint import QUEUE_WAIT_REASON
+
         if claimed_ids:
             await release_accounts(claimed_ids)
-        return {"status": "requeue",
-                "reason": "Часть выбранных аккаунтов занята. Ждём весь подтверждённый набор, цели сохранены."}
+        return {"status": "requeue", "reason": QUEUE_WAIT_REASON,
+                "factory_wait": set(account_ids) - stopped - set(claimed_ids)}
     if not claimed_ids:
         return {"status": "requeue",
                 "reason": "Все аккаунты заняты другой операцией — попробуйте позже"}

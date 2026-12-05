@@ -24,3 +24,28 @@ def test_safe_scope_and_bounded_mailbox(monkeypatch):
         assert await box.take(.001)==[]
 
     asyncio.run(run())
+
+
+def test_lease_waits_are_bounded_coalesced_and_do_not_poll_idle_database():
+    from datetime import datetime, timezone
+    from unittest.mock import AsyncMock
+
+    async def run():
+        pool = AsyncMock()
+        gate = hints.FactoryWake(pool)
+        now = datetime.now(timezone.utc)
+        await gate.advance_ready_waits()
+        for op in range(1,99):
+            gate.watch(op,12,now,{10,20})
+        assert len(gate.waits)==32
+        gate.released([10,10,999])
+        await gate.advance_ready_waits()
+        pool.execute.assert_not_awaited()
+        gate.released([20])
+        await gate.advance_ready_waits()
+        await gate.advance_ready_waits()
+        pool.execute.assert_awaited_once()
+        assert pool.execute.await_args.args[1] == list(range(1,33))
+        assert not gate.waits
+
+    asyncio.run(run())

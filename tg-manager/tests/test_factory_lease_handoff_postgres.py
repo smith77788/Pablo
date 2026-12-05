@@ -1,0 +1,186 @@
+"""Exercise the real queue and private Factory receipts with no Telegram connection."""
+
+import asyncio
+import contextlib
+import os
+from time import perf_counter
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import asyncpg
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+DSN = os.getenv("INFRAGRAM_TEST_DSN")
+pytestmark = pytest.mark.skipif(not DSN, reason="requires disposable PostgreSQL")
+
+
+def test_local_lease_handoff_avoids_remaining_backoff(monkeypatch):
+    from services import account_manager, brand_injection, factory_dispatch_hint, mini_app_api
+    from services import op_worker as worker, operation_bus
+    from services.mini_app_auth import make_token
+
+    owner = 68126001
+    secret = "1:private-factory-handoff-fixture"
+    for key in ("BOT_TOKEN", "MANAGER_BOT_TOKEN"):
+        monkeypatch.setenv(key, secret)
+    monkeypatch.setenv("INFRAGRAM_ROLE", "all")
+    monkeypatch.setenv("OP_SHARDED_EXECUTOR", "0")
+    monkeypatch.setattr(factory_dispatch_hint, "_current", None)
+    for name in ("_enforce_min_plan", "_enforce_immunity"):
+        monkeypatch.setattr(operation_bus, name, AsyncMock(return_value=False))
+    monkeypatch.setattr(account_manager, "prime_account_transport", AsyncMock())
+    monkeypatch.setattr(brand_injection, "is_user_free_tier", AsyncMock(return_value=False))
+    monkeypatch.setattr(worker, "circuit_breaker_status", AsyncMock(return_value={}))
+    monkeypatch.setattr(worker._infra_mem, "is_account_quarantined", AsyncMock(return_value=False))
+    monkeypatch.setattr(worker.session_simulator, "typing_delay", AsyncMock())
+    monkeypatch.setattr(worker, "bounded_flood_sleep", AsyncMock())
+    monkeypatch.setattr(worker, "_shutting_down", False)
+
+    def no_client(*a, **k):
+        raise AssertionError("No live Telegram client")
+    monkeypatch.setattr(account_manager, "_make_client", no_client)
+
+    async def run():
+        first_scan = asyncio.Event()
+        boundary = asyncio.Event()
+        calls = []
+        scan = worker._process_pending
+
+        async def watch_scan(*a, **k):
+            await scan(*a, **k)
+            first_scan.set()
+        monkeypatch.setattr(worker, "_process_pending", watch_scan)
+
+        async def create(session, title, *, about, megagroup, _acc, brand_promo):
+            assert session == "fixture" and not brand_promo
+            calls.append(_acc["id"])
+            boundary.set()
+            return {"channel_id": owner * 10 + len(calls), "title": title, "access_hash": 1}
+        monkeypatch.setattr(account_manager, "create_channel", create)
+
+        async with asyncpg.create_pool(DSN,min_size=2,max_size=10) as pool:
+            monkeypatch.setattr(worker, "_db_pool", pool)
+            await pool.execute("DELETE FROM executor_lease")
+            await pool.execute("INSERT INTO platform_users(user_id) VALUES($1)",owner)
+            roster = []
+            for _ in range(3):
+                roster.append(await pool.fetchval(
+                    "INSERT INTO tg_accounts(owner_id,phone,session_str,added_at,trust_score) "
+                    "VALUES($1,$2,'fixture',now()-interval '60 days',.9) RETURNING id", owner, str(uuid4()),
+                ))
+            app = web.Application()
+            mini_app_api.setup_routes(app,pool)
+            async with TestClient(TestServer(app)) as client:
+                loop_task = asyncio.create_task(worker.run(pool,None))
+                try:
+                    await asyncio.wait_for(first_scan.wait(),4)
+                    assert set(await worker.try_claim_accounts(roster[1:]))==set(roster[1:])
+                    payload={"title":"North","channel_count":2,"name_mode":"num",
+                             "account_ids":roster,"request_id":str(uuid4())}
+                    auth={"Authorization":"Bearer "+make_token(owner,secret)}
+                    response=await client.post("/api/miniapp/channels/bulk_create",json=payload,headers=auth)
+                    assert response.status==200
+                    op=int((await response.json())["operation_id"])
+                    async def read_wait():
+                        for _ in range(80):
+                            q=await pool.fetchrow(
+                                "SELECT status,scheduled_for FROM operation_queue WHERE id=$1",op)
+                            if q["status"]=="pending" and q["scheduled_for"]:
+                                return q["scheduled_for"]
+                            await asyncio.sleep(.025)
+                        raise AssertionError("Private batch did not persist its wait")
+                    deadline=await read_wait()
+                    assert not calls
+                    await worker.release_accounts([roster[1]])
+                    assert await pool.fetchval("SELECT scheduled_for FROM operation_queue WHERE id=$1",op)==deadline
+                    await asyncio.sleep(.4)
+                    assert not calls
+                    started=perf_counter()
+                    old_remaining=await pool.fetchval(
+                        "SELECT EXTRACT(EPOCH FROM (scheduled_for-now())) FROM operation_queue WHERE id=$1",op)
+                    assert old_remaining > 80
+                    await worker.release_accounts([roster[2]])
+                    try:
+                        await asyncio.wait_for(boundary.wait(), worker._POLL_INTERVAL+4)
+                    except TimeoutError:
+                        print(f"baseline: no transport, prior backoff still had {old_remaining:.2f} s left")
+                        raise
+                    gap=perf_counter()-started
+                    print(f"earliest without local handoff >= {old_remaining:.2f}s, with handoff {gap:.3f}s")
+                    for _ in range(100):
+                        if await pool.fetchval("SELECT status FROM operation_queue WHERE id=$1",op)=="done":
+                            break
+                        await asyncio.sleep(.025)
+                    else:
+                        raise AssertionError("Private batch did not complete")
+                    assert calls==roster*2
+                    assert await pool.fetchval("SELECT count(*) FROM operation_log WHERE op_id=$1 AND status='ok'",op)==6
+                finally:
+                    await worker.release_accounts(roster)
+                    loop_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await loop_task
+    asyncio.run(run())
+
+
+def test_lease_event_only_advances_the_exact_available_private_batch():
+    import json
+
+    from services.factory_dispatch_hint import FactoryWake, QUEUE_WAIT_REASON
+    from services.factory_roster import PRIVATE_ROSTER_VERSION_KEY
+
+    async def run():
+        owner=68126002
+        async with asyncpg.create_pool(DSN,min_size=2,max_size=4) as pool:
+            aid=await pool.fetchval(
+                "INSERT INTO tg_accounts(owner_id,phone,session_str) VALUES($1,$2,'fixture') RETURNING id",
+                owner, str(uuid4()))
+            foreign=await pool.fetchval(
+                "INSERT INTO tg_accounts(owner_id,phone,session_str) VALUES($1,$2,'fixture') RETURNING id",
+                owner+1, str(uuid4()))
+            deadline=await pool.fetchval("SELECT now()+interval '80 seconds'")
+            gate=FactoryWake(pool)
+            guards={
+                "available":{}, "cancelled":{}, "paused":{}, "approval":{}, "reschedule":{},
+                "wrong_owner":{}, "foreign_account":{"account_ids":[foreign]}, "public":{"username_template":"demo"},
+                "promotion":{"engage_count":1}, "no_marker":{PRIVATE_ROSTER_VERSION_KEY:False},
+                "different_wait":{}, "wrong_type":{}, "locked":{},
+            }
+            rows={}
+            for kind, change in guards.items():
+                op=await pool.fetchval(
+                    "INSERT INTO operation_queue(owner_id,op_type,status,params,scheduled_for,last_error) "
+                    "VALUES($1,$2,$3,$4::jsonb,$5,$6) RETURNING id", owner,
+                    "check_accounts_health" if kind=="wrong_type" else "bulk_create_channels",
+                    "cancelled" if kind=="cancelled" else "pending",
+                    json.dumps({PRIVATE_ROSTER_VERSION_KEY:True,"account_ids":[aid],**change}),
+                    deadline, "Другая отсрочка" if kind=="different_wait" else QUEUE_WAIT_REASON)
+                rows[kind]=op
+                gate.watch(op,owner+int(kind=="wrong_owner"),deadline,{aid})
+            await pool.execute("UPDATE operation_queue SET scheduled_for=scheduled_for+interval '1 hour' WHERE id=$1",
+                               rows["reschedule"])
+            await pool.execute("UPDATE operation_queue SET pause_requested=true WHERE id=$1",rows["paused"])
+            await pool.execute("UPDATE operation_queue SET requires_approval=true WHERE id=$1",rows["approval"])
+
+            # Spurious/early release signal cannot change the deadline if a
+            # lease or cooldown is still active in the database.
+            for clause in ("op_lease_until", "cooldown_until"):
+                await pool.execute(f"UPDATE tg_accounts SET {clause}=now()+interval '1 minute' WHERE id=$1",aid)
+                gate.released([aid])
+                await gate.advance_ready_waits()
+                assert await pool.fetchval(
+                    "SELECT scheduled_for FROM operation_queue WHERE id=$1",rows["available"])==deadline
+                await pool.execute(f"UPDATE tg_accounts SET {clause}=NULL WHERE id=$1",aid)
+                for kind, op in rows.items():
+                    gate.watch(op,owner+int(kind=="wrong_owner"),deadline,{aid})
+            async with pool.acquire() as locked, locked.transaction():
+                await locked.fetchval("SELECT id FROM operation_queue WHERE id=$1 FOR UPDATE",rows["locked"])
+                gate.released([aid])
+                await gate.advance_ready_waits()
+            due = await pool.fetch("SELECT id FROM operation_queue WHERE owner_id=$1 AND scheduled_for<=now()",owner)
+            assert [r["id"] for r in due]==[rows["available"]]
+            assert not gate.waits
+
+    asyncio.run(run())
