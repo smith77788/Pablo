@@ -6019,6 +6019,47 @@ async def _is_cancelled(pool: asyncpg.Pool, op_id: int) -> bool:
     return result
 
 
+async def _admit_claimed_dispatch(pool, row: dict) -> bool:
+    """Check the exact reserved attempt after preparation, before its handler."""
+    op_id, owner_id, claimed_at = row["id"], row["owner_id"], row["dispatch_claimed_at"]
+    scope = """id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4 AND status='running'"""
+    args = (op_id, owner_id, _WORKER_ID, claimed_at)
+    try:
+        async with pool.acquire() as conn, conn.transaction():
+            current = await conn.fetchrow(
+                "SELECT pause_requested,requires_approval,scheduled_for>now() AS deferred "
+                f"FROM operation_queue WHERE {scope} FOR UPDATE", *args,
+            )
+            if current is None:
+                return False
+            if current["pause_requested"]:
+                next_status = "paused"
+            elif current["requires_approval"]:
+                next_status = "waiting_approval"
+            elif current["deferred"]:
+                next_status = "pending"
+            else:
+                return True
+            await conn.execute(
+                "UPDATE operation_queue SET status=$5,started_at=NULL,claimed_by=NULL "
+                f"WHERE {scope}", *args, next_status,
+            )
+            return False
+    except Exception:
+        # Never dispatch on uncertainty. Defer only our exact attempt, without
+        # changing retry history or overwriting another process's claim.
+        log_exc_swallow(log, f"op_worker: допуск к исполнению не подтверждён op={op_id}")
+        await _retrying_execute(
+            pool,
+            "UPDATE operation_queue SET status='pending',started_at=NULL,claimed_by=NULL,"
+            "scheduled_for=GREATEST(scheduled_for,now()+interval '10 seconds') "
+            f"WHERE {scope}", *args,
+            log_ctx=f"[dispatch_admit_retry op={op_id}]",
+            where="dispatch_admit_retry",
+        )
+        return False
+
+
 async def _process_pending(pool: asyncpg.Pool, bot: Bot,
                            slot_cap: int | None = None) -> None:
     """Разобрать очередь. slot_cap — потолок операций процесса ниже
@@ -6112,7 +6153,7 @@ async def _process_pending(pool: asyncpg.Pool, bot: Bot,
                       oq.created_at,
                       ROW_NUMBER() OVER (
                           PARTITION BY oq.owner_id
-                          ORDER BY oq.created_at ASC
+                          ORDER BY oq.created_at ASC, oq.id ASC
                       ) AS owner_pending_rank,
                       COALESCE(owner_running.running_count, 0) AS running_count
                FROM operation_queue oq
@@ -6138,7 +6179,7 @@ async def _process_pending(pool: asyncpg.Pool, bot: Bot,
                SELECT id, created_at
                FROM ranked
                WHERE running_count + owner_pending_rank <= $2
-               ORDER BY created_at ASC
+               ORDER BY created_at ASC, id ASC
                LIMIT $3
            ),
            picked AS (
@@ -6146,14 +6187,16 @@ async def _process_pending(pool: asyncpg.Pool, bot: Bot,
                FROM operation_queue oq
                JOIN candidates ON candidates.id = oq.id
                WHERE oq.status = 'pending'
-               ORDER BY candidates.created_at ASC
+                 AND (oq.scheduled_for IS NULL OR oq.scheduled_for <= now())
+                 AND oq.requires_approval IS NOT TRUE AND oq.pause_requested IS NOT TRUE
+               ORDER BY candidates.created_at ASC, oq.id ASC
                LIMIT $1
                FOR UPDATE OF oq SKIP LOCKED
            )
            UPDATE operation_queue
            SET status = 'running', started_at = now(), claimed_by = $5
            WHERE id IN (SELECT id FROM picked)
-           RETURNING id, owner_id, op_type, params""")
+           RETURNING id, owner_id, op_type, params, started_at AS dispatch_claimed_at""")
     _claim_args = (
         available_slots,
         _MAX_PARALLEL_PER_OWNER,
@@ -6983,9 +7026,10 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                     bot,
                     owner_id,
                     "op_complete",
-                    f"⚙️ <b>Операция #{op_id}</b> запущена: <code>{op_type}</code>{_pred_line}",
+                    f"⚙️ <b>Операция #{op_id}</b> принята исполнителем: <code>{op_type}</code>{_pred_line}",
                     reply_markup=start_kb.as_markup(),
                     dedup_key=f"start:{op_id}",
+                    **({"defer_operation_start": True} if op_type == "global_presence_channel" else {}),
                 )
             except Exception:
                 log_exc_swallow(
@@ -7030,6 +7074,11 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 await _fe.hydrate_states(pool, _acc_ids)
             except Exception:
                 log_exc_swallow(log, f"hydrate flood-state op#{op_id}")
+
+            # Only the queue adds the attempt timestamp. Recheck after all
+            # potentially slow preparation and before starting any executor.
+            if "dispatch_claimed_at" in row and not await _admit_claimed_dispatch(pool, row):
+                return
 
             # Запустить фоновый монитор прогресса для длинных операций.
             # Обслуживающие op-типы (contacts_sync) НЕ мониторим — иначе поминутный
@@ -10525,7 +10574,24 @@ async def _claim_gp_target(pool: asyncpg.Pool, target_id: int) -> bool:
     raise RuntimeError(f"Не удалось занять цель Global Presence №{target_id}")
 
 
-async def _revive_abandoned_gp_targets(pool: asyncpg.Pool, plan_id: int, what: str) -> None:
+async def _mark_staged_geo_request(pool, plan_id, target_id):
+    result = await _safe_execute(
+        pool, "UPDATE global_presence_targets SET retryable=FALSE "
+        "WHERE id=$1 AND plan_id=$2 AND status='running' AND result_asset_id IS NULL",
+        target_id, plan_id, log_ctx=f"[staged_geo_ready target={target_id}]",
+    )
+    if result != "UPDATE 1":
+        raise RuntimeError("Не подтверждена запись о начале создания канала")
+
+
+_STAGED_GEO_AMBIGUOUS = (
+    "Telegram не подтвердил исход создания. Сверьте каталог своих каналов. "
+    "Эта цель не будет создана повторно автоматически."
+)
+
+
+async def _revive_abandoned_gp_targets(pool: asyncpg.Pool, plan_id: int, what: str,
+                                      *, staged: bool = False) -> None:
     """Расклинить цели плана Global Presence, брошенные прошлым прогоном.
 
     Цель берётся атомарным переводом pending → running, и снимает этот статус
@@ -10549,10 +10615,17 @@ async def _revive_abandoned_gp_targets(pool: asyncpg.Pool, plan_id: int, what: s
     Не бросает: это расклинивание, а не критический путь.
     """
     try:
+        if staged:
+            await _safe_execute(
+                pool, "UPDATE global_presence_targets SET status='failed',error_message=$2 "
+                "WHERE plan_id=$1 AND status='running' AND result_asset_id IS NULL AND retryable=FALSE",
+                plan_id, _STAGED_GEO_AMBIGUOUS, log_ctx=f"[staged_geo_review plan={plan_id}]",
+            )
         requeued = await _safe_execute(
             pool,
             "UPDATE global_presence_targets SET status='pending' "
-            " WHERE plan_id=$1 AND status='running' AND result_asset_id IS NULL",
+            " WHERE plan_id=$1 AND status='running' AND result_asset_id IS NULL"
+            + (" AND retryable IS NOT FALSE" if staged else ""),
             plan_id, log_ctx=f"[gp_revive_pending plan={plan_id}]",
         )
         closed = await _safe_execute(
@@ -10623,6 +10696,7 @@ async def _exec_global_presence_channel(
     _gp_sel = _gp_sel if isinstance(_gp_sel, dict) else {}
     _exact_username = _gp_sel.get("username_exact") is True
     _ordered_username = _gp_sel.get("username_ordered") is True and not _exact_username
+    _gp_staged = bool(_gp_sel.get("rollout_key"))
     _gp_first_post = (_gp_sel.get("first_post") or "").strip()
     _gp_pin_first = bool(_gp_sel.get("pin_first_post"))
     try:
@@ -10657,14 +10731,26 @@ async def _exec_global_presence_channel(
 
     # Цели, брошенные прошлым прогоном, застревают в 'running' и в выборку ниже
     # уже не попадают — план молча не достраивается. Расклиниваем их до выборки.
-    await _revive_abandoned_gp_targets(pool, plan_id, "channel")
+    await _revive_abandoned_gp_targets(pool, plan_id, "channel", staged=_gp_staged)
 
+    unresolved = (await pool.fetchval(
+        "SELECT count(*) FROM global_presence_targets "
+        "WHERE plan_id=$1 AND status='failed' AND retryable=FALSE AND error_message=$2",
+        plan_id, _STAGED_GEO_AMBIGUOUS,
+    ) if _gp_staged else 0)
     targets = await _safe_fetch(
             pool,
         "SELECT * FROM global_presence_targets WHERE plan_id=$1 AND status='pending' ORDER BY id",
         plan_id,
     )
     if not targets:
+        if unresolved:
+            await pool.execute(
+                "UPDATE global_presence_plans SET status='failed', updated_at=now() WHERE id=$1",
+                plan_id,
+            )
+            return {"status": "failed", "created": 0, "failed": unresolved,
+                    "summary": f"Требуют сверки: {unresolved}. Повторного создания не было."}
         await _safe_execute(
                 pool,
             "UPDATE global_presence_plans SET status='done', updated_at=now() WHERE id=$1",
@@ -10688,7 +10774,8 @@ async def _exec_global_presence_channel(
     # существующему accounts_rows — операция падала с NameError, не создав
     # ни одного канала.
     accounts_rows = await resource_selector.select_all_active(
-        pool, owner_id, include_ids=acc_ids, respect_cooldown=False
+        pool, owner_id, include_ids=acc_ids, respect_cooldown=_gp_staged,
+        respect_daily_budget=_gp_staged, action_type="create_channel" if _gp_staged else "default"
     )
     if not accounts_rows:
         return {"status": "failed", "reason": "Нет доступных аккаунтов для выполнения"}
@@ -10706,12 +10793,13 @@ async def _exec_global_presence_channel(
         acc_by_id = {a["id"]: dict(a) for a in accounts_rows}
 
         created_count = 0
-        failed_count = 0
+        failed_count = unresolved
         total = len(targets)
         _gp_eco_id: int | None = None  # lazily loaded from plan
         await _safe_execute(
                 pool,
-            "UPDATE operation_queue SET total_items=$1 WHERE id=$2", total, op_id
+            "UPDATE operation_queue SET total_items=$1,done_items=$3 WHERE id=$2",
+            total + unresolved, op_id, unresolved
         )
 
         for i, target in enumerate(targets):
@@ -10767,6 +10855,16 @@ async def _exec_global_presence_channel(
                 # Карантин всего списка — одним запросом: перебор с запросом на
                 # кандидата упирался в round-trip на каждом шаге поиска.
                 alt_acc = None
+                if _gp_staged:
+                    await _safe_execute(
+                        pool, "UPDATE global_presence_targets SET status='failed',error_message=$1 WHERE id=$2",
+                        "Выбранный аккаунт сейчас недоступен. Аккаунт не подменён.", target["id"],
+                    )
+                    failed_count += 1
+                    await _safe_execute(
+                        pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id,
+                    )
+                    continue
                 _alt_quar = await _infra_mem.quarantined_accounts(
                     pool, [a["id"] for a in accounts_rows])
                 for a in accounts_rows:
@@ -10831,6 +10929,11 @@ async def _exec_global_presence_channel(
             # ── Умная задержка перед созданием ──
             await session_simulator.typing_delay(title)  # 0.5-2с для натуральности
 
+            if _gp_staged:
+                # Persist the point of no automatic return before sending the
+                # non-idempotent RPC. A missing response is not a refusal.
+                await _mark_staged_geo_request(pool, plan_id, target["id"])
+
             t0_gp = time.monotonic()
             result = await account_manager.create_channel(
                 acc["session_str"], title, about=_about, megagroup=is_group, _acc=acc,
@@ -10869,6 +10972,8 @@ async def _exec_global_presence_channel(
                         brand_promo=_brand_free,
                     )
 
+            if _gp_staged and not result.get("error") and not result.get("channel_id"):
+                result = {"error": _STAGED_GEO_AMBIGUOUS}
             if result.get("error"):
                 err_str = str(result["error"])
                 # Немедленно деактивировать аккаунт при AUTH_KEY/SESSION ошибке
@@ -10889,12 +10994,21 @@ async def _exec_global_presence_channel(
                         )
                     except Exception as _dbe:
                         log.warning("op_worker gp_channel: deactivate failed: %s", _dbe)
-                await _safe_execute(
+                if _gp_staged:
+                    refused = result.get("creation_refused") is True
+                    await _safe_execute(
                         pool,
-                    "UPDATE global_presence_targets SET status='failed', error_message=$1 WHERE id=$2",
-                    err_str[:500],
-                    target["id"],
-                )
+                        "UPDATE global_presence_targets SET status='failed',error_message=$1,retryable=$2 "
+                        "WHERE id=$3 AND status='running'",
+                        err_str[:500] if refused else _STAGED_GEO_AMBIGUOUS, refused, target["id"],
+                    )
+                else:
+                    await _safe_execute(
+                            pool,
+                        "UPDATE global_presence_targets SET status='failed', error_message=$1 WHERE id=$2",
+                        err_str[:500],
+                        target["id"],
+                    )
                 failed_count += 1
                 _infra_mem.record_account_op(
                     acc["id"],
@@ -11356,7 +11470,7 @@ async def _exec_global_presence_channel(
 
         _unit = "групп" if plan_is_group else "активов"
         return {
-            "status": "done",
+            "status": final_status if _gp_staged else "done",
             "ok": created_count,
             "created": created_count,
             "failed": failed_count,

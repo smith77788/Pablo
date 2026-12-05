@@ -80,20 +80,23 @@ export async function submitGeoFactory(root, {accounts, cities, labels, save, re
   if (vaEnabled && !['channel','package','full_package'].includes(assetType)) { errEl.textContent = 'Администратор подключается только к каналам'; return; }
   if (vaEnabled && !vaTopic) { errEl.textContent = 'Укажите тематику администратора'; return; }
   if (vaEnabled && (!Number.isInteger(vaPosts) || vaPosts < 1 || vaPosts > 12)) { errEl.textContent = 'Укажите от 1 до 12 публикаций в день'; return; }
-  if (geoPreset==='__custom' && customCities.split(/\r?\n/).filter(Boolean).length > 500) { errEl.textContent = 'В одном плане не более 500 городов'; return; }
-
   const geoLbl = geoPreset==='__custom' ? 'свои города' : document.getElementById('gpGeoPreset').selectedOptions[0].textContent;
   const perCity = mixPlan?.perCity ?? Math.max(1, Math.min(50, parseInt(document.getElementById('gpPerCity')?.value) || 1));
-  if (geoPreset !== '__custom') {
-    if (!cities().length) { errEl.textContent = 'Выберите хотя бы один город пресета'; return; }
-    if (cities().length * perCity > 500) { errEl.textContent = 'Не более 500 целей: уменьшите число городов или ресурсов на город'; return; }
-  }
+  const cityCount = geoPreset==='__custom' ? customCities.split(/\r?\n/).filter(line=>line.trim()).length : cities().length;
+  if (!cityCount) { errEl.textContent = 'Выберите хотя бы один город'; return; }
+  const count = cityCount * perCity, capacity = !mix && assetType==='channel' ? 20000 : 500;
+  if (count > capacity) { errEl.textContent = 'Не более '+capacity+' целей: уменьшите количество'; return; }
+  const staged = count > 500;
   const seoPermute = !!document.getElementById('gpSeoPermute')?.checked;
   const firstPost = (document.getElementById('gpFirstPost')?.value || '').trim();
   const pinFirst = !!document.getElementById('gpPinFirst')?.checked;
   const seedCount = mix ? 0 : Math.max(0, Math.min(200, parseInt(document.getElementById('gpSeedCount')?.value) || 0));
   const engageCount = mix ? 0 : Math.max(0, Math.min(200, parseInt(document.getElementById('gpEngageCount')?.value) || 0));
-  let _growthLine = '';
+  if (staged && (seedCount || engageCount)) {
+    errEl.textContent='Отключите автопосев и оживление для большого задания.';
+    return;
+  }
+  let _growthLine = staged ? '\nЦелей: '+count+' · партиями до 50. Сохранение ничего не запускает.' : '';
   if (firstPost) _growthLine += `\nПервый пост${pinFirst?' + закреп':''}`;
   if (seedCount>0) _growthLine += `\nАвтопосев: +${seedCount} на каждый`;
   if (engageCount>0) _growthLine += `\nОживление: ${engageCount} аккаунтов`;
@@ -101,6 +104,7 @@ export async function submitGeoFactory(root, {accounts, cities, labels, save, re
   const summary = mix ? `Сохранить смешанный план?\nСвои каналы: ${mixPlan.assignments.length} (без изменений)\nНовые: ${mixPlan.total-mixPlan.assignments.length} (только для них применятся настройки).\n\n${preview}` : preview;
   const payload = {
     asset_type: assetType,
+    ...(staged?{staged_channels:true}:{}),
     ...(mix?{existing_assignments:mixPlan.assignments}:{}),
     name_pattern: namePattern,
     username_pattern: usernamePattern,

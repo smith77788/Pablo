@@ -3602,6 +3602,8 @@ textarea.ff-control{resize:vertical}
         <div id="gpGeoStatus" role="status" aria-live="polite" style="font-size:12px;color:var(--hint);margin:8px 0"></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
           <button type="button" class="btn-sm" onclick="gpToggleAllCities()">Выбрать / снять страницу</button>
+          <div id="gpGeoRange" hidden><input type="number" class="inp" id="gpGeoTake" min="1" max="20000" value="1000" aria-label="Сколько городов выбрать">
+            <button type="button" class="btn-sm" onclick="gpGeoSelectCount(this)" style="min-height:44px">Заменить выбор по фильтрам</button></div>
           <button type="button" class="btn-sm" onclick="gpClearCities()">Очистить выбор</button>
         </div>
         <div id="gpPresetCities" style="max-height:260px;overflow:auto;overflow-wrap:anywhere"></div>
@@ -3615,7 +3617,7 @@ textarea.ff-control{resize:vertical}
       </div>
       <div id="gpNewFlow">
       <label style="font-size:13px;color:var(--hint);display:block;margin-bottom:4px">Тип актива *</label>
-      <select id="gpAssetType" class="inp" onchange="document.getElementById('gpBotSuffixChoice').hidden=this.value!=='bot'">
+      <select id="gpAssetType" class="inp" onchange="document.getElementById('gpBotSuffixChoice').hidden=this.value!=='bot';gpUpdateCityCount()">
         <option value="channel">📡 Канал</option>
         <option value="group">👥 Группа</option>
         <option value="bot">🤖 Бот (BotFather)</option>
@@ -3647,7 +3649,7 @@ textarea.ff-control{resize:vertical}
       <div style="display:flex;gap:10px;margin-top:12px;align-items:flex-end">
         <div style="flex:0 0 130px">
           <label style="font-size:13px;color:var(--hint);display:block;margin-bottom:4px">Ресурсов на город</label>
-          <input type="number" id="gpPerCity" class="inp" min="1" max="50" value="1">
+          <input type="number" id="gpPerCity" class="inp" min="1" max="50" value="1" onchange="gpUpdateCityCount()">
         </div>
         <label class="chk-row" style="flex:1;display:flex;align-items:center;gap:8px;cursor:pointer;padding-bottom:9px">
           <input type="checkbox" id="gpSeoPermute">
@@ -34568,6 +34570,12 @@ async function openGpDetail(planId, planName, more = false) {
         ${facts.map(([name,value])=>`<div class="row"><div class="row-body"><div class="row-name">${name}</div><div class="row-val">${esc(value)}</div></div></div>`).join('')}
         ${va?.enabled?`<div class="row"><div class="row-body"><div class="row-name">Администратор</div><div class="row-val">${esc(va.topic)} · ${va.publish_mode==='auto'?'авто':'проверка'}${va.lead_contact?' · '+esc(va.lead_contact):''}</div><div class="row-val">Подключено: ${vaCoverage.installed||0} из ${vaCoverage.eligible||0}, активно: ${vaCoverage.enabled||0}</div></div></div>`:''}
       </div>
+      ${d.rollout?.length ? `<div class="card">
+        <strong>Задание: ${d.rollout.reduce((n,w)=>n+Number(w.targets),0).toLocaleString('ru-RU')} каналов · ${d.rollout.length} партий</strong>
+        <select class="inp" aria-label="Партия задания" style="min-height:44px" onchange="openGpDetail(this.value,this.selectedOptions[0].textContent)">
+          ${d.rollout.filter(w=>_gpOperationId(w.id)).map(w=>`<option value="${w.id}" ${String(w.id)===String(planId)?'selected':''}>
+          Партия ${Number(w.wave)} · ${num(w.targets)} · ${esc(stb(w.status)[1])}</option>`).join('')}
+        </select></div>` : ''}
       ${gpMembershipCard(d.ecosystem_membership)}
       ${dr.applicable && selection.channel_source!=='existing' ? `
       <div class="sec" style="margin-top:8px">${mixed?'Оформление новых каналов':'Пакетные операции'}</div>

@@ -2,8 +2,12 @@
 const GP_GEO_PICKER = {key:'', sequence:0, cities:[], selected:new Map(), offset:0, total:0, filtered:0, next:null, max:500, loading:false, filters:{}, facetLabels:{}};
 function gpCityKey(city) { return String(city.city_id || city.city_slug || city.city || ''); }
 function gpSelectedCitySlugs() { return [...GP_GEO_PICKER.selected.keys()]; }
+function gpGeoCanStage() {
+  return document.getElementById('mo-gp-create')?.geoDraft?.source === false
+    && document.getElementById('gpAssetType')?.value === 'channel';
+}
 function gpGeoLimit() {
-  return Math.max(1, Math.floor(Math.min(500,GP_GEO_PICKER.max) /
+  return Math.max(1, Math.floor((gpGeoCanStage() ? 20000 : Math.min(500,GP_GEO_PICKER.max)) /
     (document.getElementById('gpNewFlow')?.hidden ? 1 : Math.max(1,Number(document.getElementById('gpPerCity')?.value)||1))));
 }
 function gpGeoToggle() {
@@ -103,11 +107,28 @@ function gpToggleAllCities() {
   if(capped) toast('Выбрано до лимита ресурсов. Остальные города можно включить в следующий план');
   gpGeoRenderCities();
 }
+async function gpGeoSelectCount(button) {
+  const s=GP_GEO_PICKER, seq=s.sequence, value=Number(document.getElementById('gpGeoTake').value);
+  if(s.loading||!gpGeoCanStage()||!Number.isInteger(value)||value<1||value>gpGeoLimit())
+    return toast('Укажите число городов в пределах лимита');
+  button.disabled=true;
+  try {
+    const q=new URLSearchParams({cities:s.key,...s.filters,take:String(value)});
+    const d=await api('/api/miniapp/geo_presets?'+q);
+    if(seq!==s.sequence||!gpGeoCanStage()||value>gpGeoLimit())return;
+    if(!Array.isArray(d.cities)||new Set(d.cities.map(gpCityKey)).size!==value)
+      return toast('По этим фильтрам меньше '+value+' городов');
+    s.selected=new Map(d.cities.map(c=>[gpCityKey(c),c]));
+    gpGeoRenderCities();
+  } catch(e){if(seq===s.sequence)toast(errRu(e,'Не удалось выбрать города'));}
+  finally{button.disabled=false;}
+}
 function gpClearCities() { GP_GEO_PICKER.selected.clear(); gpGeoRenderCities(); }
 function gpGeoRemoveSelected(index) { const key=gpSelectedCitySlugs()[index]; GP_GEO_PICKER.selected.delete(key); gpGeoRenderCities(); }
 function gpUpdateCityCount() {
   const state=GP_GEO_PICKER;
+  const range=document.getElementById('gpGeoRange'); if(range)range.hidden=!gpGeoCanStage();
   const count=document.getElementById('gpCitiesCount'); if(count) count.textContent=state.selected.size;
   const status=document.getElementById('gpGeoStatus'); if(status) status.textContent=`В каталоге: ${state.total}. По фильтрам: ${esc(state.filtered)}. Выбрано: ${state.selected.size} / ${gpGeoLimit()}. Выбор сохраняется между страницами.`;
-  const selected=document.getElementById('gpGeoSelected'); if(selected) selected.innerHTML=[...state.selected.values()].map((city,index)=>`<button type="button" class="btn-sm" style="max-width:100%;white-space:normal;margin:3px" onclick="gpGeoRemoveSelected(${esc(index)})" aria-label="Убрать ${esc(city.city_native||city.city)}">${esc(city.city_native||city.city)} ×</button>`).join('') || '<div style="padding:8px;color:var(--hint)">Пока ничего не выбрано</div>';
+  const selected=document.getElementById('gpGeoSelected'); if(selected) selected.innerHTML=[...state.selected.values()].slice(0,100).map((city,index)=>`<button type="button" class="btn-sm" style="max-width:100%;white-space:normal;margin:3px" onclick="gpGeoRemoveSelected(${esc(index)})" aria-label="Убрать ${esc(city.city_native||city.city)}">${esc(city.city_native||city.city)} ×</button>`).join('') || '<div style="padding:8px;color:var(--hint)">Пока ничего не выбрано</div>';
 }

@@ -31,6 +31,8 @@ def setup_routes(app: web.Application, pool) -> None:
     )
     from services.security import validate_integer, validate_string
 
+    geo_rollout_builds = asyncio.Semaphore(2)
+
     _GHOST_PERSONAS = ("ghost", "watcher", "active")
 
 
@@ -619,18 +621,28 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             rows = await pool.fetch(
                 """
-                SELECT gpp.id, gpp.asset_type, gpp.name_pattern, gpp.status,
-                       gpp.created_at, gpp.updated_at,
-                       COUNT(gpt.id) AS total_targets,
-                       COUNT(gpt.id) FILTER (WHERE gpt.status='done') AS done_targets,
-                       COUNT(gpt.id) FILTER (WHERE gpt.status='failed') AS failed_targets
-                FROM global_presence_plans gpp
-                LEFT JOIN global_presence_targets gpt ON gpt.plan_id = gpp.id
-                WHERE gpp.owner_id=$1
-                GROUP BY gpp.id, gpp.asset_type, gpp.name_pattern,
-                         gpp.status, gpp.created_at, gpp.updated_at
-                ORDER BY gpp.created_at DESC, gpp.id DESC
-                LIMIT $2 OFFSET $3
+                WITH visible AS (
+                    SELECT id,asset_type,name_pattern,status,created_at,updated_at,
+                           geo_selection->>'rollout_key' AS family
+                      FROM global_presence_plans
+                     WHERE owner_id=$1 AND COALESCE(geo_selection->>'rollout_wave','1')='1'
+                     ORDER BY created_at DESC,id DESC LIMIT $2 OFFSET $3
+                )
+                SELECT v.id,v.asset_type,v.name_pattern,v.created_at,MAX(p.updated_at) AS updated_at,
+                       CASE WHEN v.family IS NULL THEN v.status
+                            WHEN bool_or(p.status IN ('queued','running')) THEN 'running'
+                            WHEN bool_and(p.status='done') THEN 'done'
+                            WHEN bool_or(p.status IN ('pending','draft','paused')) THEN 'pending'
+                            ELSE 'failed' END AS status,
+                       COUNT(t.id) AS total_targets,
+                       COUNT(t.id) FILTER (WHERE t.status='done') AS done_targets,
+                       COUNT(t.id) FILTER (WHERE t.status='failed') AS failed_targets
+                  FROM visible v
+                  JOIN global_presence_plans p ON p.owner_id=$1 AND
+                       (p.id=v.id OR v.family IS NOT NULL AND p.geo_selection->>'rollout_key'=v.family)
+                  LEFT JOIN global_presence_targets t ON t.plan_id=p.id
+                 GROUP BY v.id,v.asset_type,v.name_pattern,v.created_at,v.status,v.family
+                 ORDER BY v.created_at DESC,v.id DESC
                 """,
                 uid, lim, off,
             )
@@ -638,8 +650,8 @@ def setup_routes(app: web.Application, pool) -> None:
             # (длина страницы), остальные не открывались никак, и кнопки
             # «показать ещё» быть не могло — итога в ответе не было вовсе.
             total = await _safe_count(
-                pool, "SELECT COUNT(*) FROM global_presence_plans WHERE owner_id=$1",
-                uid)
+                pool, "SELECT COUNT(*) FROM global_presence_plans "
+                "WHERE owner_id=$1 AND COALESCE(geo_selection->>'rollout_wave','1')='1'", uid)
             return _json_resp({
                 "plans": [dict(r) for r in rows], "total": total,
                 "page": {"limit": lim, "offset": off,
@@ -743,6 +755,14 @@ def setup_routes(app: web.Application, pool) -> None:
                     plan_id, t_lim, t_off, matches,
                 )
                 targets_total = len(matches) if matches is not None else dressing["total"]
+                raw_settings = plan["geo_selection"]
+                rollout_spec = json.loads(raw_settings) if isinstance(raw_settings, str) else raw_settings
+                rollout_key = rollout_spec.get("rollout_key") if isinstance(rollout_spec, dict) else None
+                rollout = None
+                if rollout_key:
+                    from services.geo_channel_rollout import list_waves
+
+                    rollout = await list_waves(conn, uid, rollout_key)
             # Filter membership can still change between requests. Signal that the client
             # must replace, not append to, a page from a different result set.
             revision = (hashlib.sha256(json.dumps(matches, separators=(",", ":")).encode()).hexdigest()
@@ -781,7 +801,7 @@ def setup_routes(app: web.Application, pool) -> None:
                                      "has_more": t_off + len(targets) < targets_total},
                     "dressing": dict(dressing) if dressing else {},
                     "virtual_admin_coverage": dict(admin_coverage) if admin_coverage else None,
-                    "ecosystem_membership": membership,
+                    "ecosystem_membership": membership, "rollout": rollout,
                 }
             )
         except Exception:
@@ -802,6 +822,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Проверьте данные плана")
         asset_type = body.get("asset_type", "channel")
         mixed = "existing_assignments" in body
+        staged = asset_type == "channel" and not mixed and body.get("staged_channels") is True
+        from services.geo_channel_rollout import MAX_ROLLOUT_TARGETS, save_rollout
         if mixed and asset_type != "channel":
             return _err("Смешанный план доступен только для каналов")
         name_pattern = (body.get("name_pattern") or "").strip()
@@ -859,7 +881,7 @@ def setup_routes(app: web.Application, pool) -> None:
             try:
                 geo_list = await asyncio.to_thread(
                     resolve_selection, geo_preset, preset_cities,
-                    explicit=True,
+                    explicit=True, maximum=MAX_ROLLOUT_TARGETS if staged else None,
                 )
             except ValueError as exc:
                 return _err(str(exc), 400)
@@ -901,11 +923,15 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Для смешанной сети недоступны искусственные вступления и реакции")
         from services.geo_va_link import MAX_GEO_TARGETS, validate_config
         total_planned = len(geo_list) * per_city
-        if total_planned > MAX_GEO_TARGETS:
+        target_cap = MAX_ROLLOUT_TARGETS if staged else MAX_GEO_TARGETS
+        if total_planned > target_cap:
             return _err(
-                f"В одном плане не более {MAX_GEO_TARGETS} ресурсов "
+                f"В одном задании не более {target_cap} ресурсов "
                 f"(городов {len(geo_list)} × {per_city} на город = {total_planned})",
                 400)
+        staged = staged and total_planned > MAX_GEO_TARGETS
+        if staged and (seed_count or engage_count):
+            return _err("Большое задание создаёт каналы без искусственных вступлений и реакций")
         va_config, va_error = validate_config(body.get("virtual_admin"), asset_type)
         if va_error:
             return _err(va_error, 400)
@@ -968,8 +994,8 @@ def setup_routes(app: web.Application, pool) -> None:
 
         use_ordered_names = seo_permute and bool(username_pattern)
         username_alternatives: dict[str, list[str]] = {}
-        try:
-            targets = build_targets(
+        def render_targets():
+            return build_targets(
                 geo_list,
                 "channel" if asset_type in ("package", "full_package") else asset_type,
                 name_pattern, username_pattern or None, acc_ids_int,
@@ -983,6 +1009,12 @@ def setup_routes(app: web.Application, pool) -> None:
                 short_description=short_desc,
                 avatar_style=(body.get("avatar_style") or None),
             )
+        try:
+            if staged:
+                async with geo_rollout_builds:
+                    targets = await asyncio.to_thread(render_targets)
+            else:
+                targets = render_targets()
         except UsernameFormatError as exc:
             return _err(str(exc), 400)
         if not targets:
@@ -1005,13 +1037,7 @@ def setup_routes(app: web.Application, pool) -> None:
             # вернулся, экран показал ошибку, владелец нажал снова) заводили
             # два плана с одними и теми же целями, и запуск каждого создавал
             # те же каналы заново.
-            plan_id, _plan_reused = await find_or_create_global_presence_plan(
-                pool,
-                owner_id=uid,
-                asset_type=asset_type,
-                name_pattern=name_pattern,
-                username_pattern=username_pattern,
-                geo_selection={"geo_source": geo_source, "count": len(targets),
+            settings = {"geo_source": geo_source, "count": len(targets),
                                "per_city": per_city, "seo_permute": seo_permute,
                                **({"username_exact": True} if username_exact else {}),
                                **({"bot_username_suffix": bot_suffix} if bot_suffix else {}),
@@ -1023,18 +1049,26 @@ def setup_routes(app: web.Application, pool) -> None:
                                "pin_first_post": pin_first_post,
                                "seed_count": seed_count,
                                "engage_count": engage_count,
-                               "virtual_admin": va_config},
-                account_selection={"account_ids": acc_ids_int},
-                targets=targets,
-                status="pending",
-                ecosystem_id=ecosystem_id,
-                scope_ecosystem=True,
-            )
+                               "virtual_admin": va_config}
+            accounts = {"account_ids": acc_ids_int}
+            if staged:
+                waves = await save_rollout(pool, uid, name_pattern, username_pattern, settings,
+                                           accounts, targets, ecosystem_id)
+                plan_id = waves[0]["id"]
+            else:
+                waves = None
+                plan_id, _plan_reused = await find_or_create_global_presence_plan(
+                    pool, owner_id=uid, asset_type=asset_type, name_pattern=name_pattern,
+                    username_pattern=username_pattern, geo_selection=settings, account_selection=accounts,
+                    targets=targets, status="pending", ecosystem_id=ecosystem_id, scope_ecosystem=True,
+                )
             return _json_resp({
                 "ok": True, "plan_id": plan_id, "asset_type": asset_type,
                 "name_pattern": name_pattern, "username_pattern": username_pattern,
-                "targets": len(targets), "geo_source": geo_source, "preview": preview,
+                "targets": len(targets), "geo_source": geo_source, "preview": preview, "rollout": waves,
             })
+        except ValueError as exc:
+            return _err(str(exc), 409)
         except GlobalPresenceEcosystemUnavailable as exc:
             return _err(str(exc), 404)
         except Exception:
@@ -1083,7 +1117,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("Проверьте выбранную экосистему")
         except (KeyError, ValueError, AttributeError, web.HTTPException):
             return _err("Неверный идентификатор плана", 400)
-        from services.geo_destination import GeoDestinationUnavailable, geo_destination
+        from services.geo_destination import GeoDestinationBusy, GeoDestinationUnavailable, geo_destination
 
         try:
             from services import operation_bus
@@ -1123,7 +1157,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     op_id = receipt["id"]
             # op_id оставлен для старых клиентов. Строка не округляется в JS.
             return _json_resp({"ok": True, "op_id": op_id, "operation_id": str(op_id), "plan_id": plan_id})
-        except GeoDestinationUnavailable as exc:
+        except (GeoDestinationBusy, GeoDestinationUnavailable) as exc:
             return _err(str(exc), 409)
         except PermissionError as exc:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:

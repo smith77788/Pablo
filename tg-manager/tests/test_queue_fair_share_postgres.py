@@ -24,6 +24,7 @@ tests/test_invite_e2e_postgres.py; переменная та же, INFRAGRAM_TES
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import glob
 import os
@@ -40,10 +41,11 @@ def _poller_sql() -> str:
     """Тот самый запрос захвата из op_worker._process_pending, слово в слово."""
     with open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8") as f:
         src = f.read()
-    start = src.index("async def _process_pending")
-    head = src.index('"""WITH owner_running', start)
-    tail = src.index('RETURNING id, owner_id, op_type, params"""', head)
-    return src[head + 3:tail] + "RETURNING id, owner_id, op_type, params"
+    fn = next(n for n in ast.parse(src).body
+              if isinstance(n, ast.AsyncFunctionDef) and n.name == "_process_pending")
+    assign = next(n for n in fn.body if isinstance(n, ast.Assign)
+                  and any(isinstance(t, ast.Name) and t.id == "_claim_sql" for t in n.targets))
+    return ast.literal_eval(assign.value)
 
 
 async def _poll(conn, slots, per_owner, window, exclude=None):
@@ -75,6 +77,7 @@ def test_rank_is_computed_before_the_window_not_inside_it():
     assert "PARTITION BY oq.owner_id" in sql, (
         "ранг считается не по всей очереди ожидающих"
     )
+    assert "ORDER BY oq.created_at ASC, oq.id ASC" in sql
     assert "FOR UPDATE OF oq SKIP LOCKED" in sql, (
         "без SKIP LOCKED две реплики возьмут одну операцию дважды"
     )

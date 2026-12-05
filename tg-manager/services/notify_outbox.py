@@ -56,7 +56,7 @@ _DELAYED_NOTE = "⏳ <i>Отчёт задержался: Telegram не прин�
 # Запланированные напоминания (lead_desk.schedule_reminder) ложатся в ту же
 # очередь со сроком в будущем: доставка в срок — их смысл, а не задержка,
 # поэтому подписи «Отчёт задержался» у них нет.
-SCHEDULED_PREFS = frozenset({"lead_reminder"})
+SCHEDULED_PREFS = frozenset({"lead_reminder", "op_started"})
 
 
 def _metric(name: str, **labels) -> None:

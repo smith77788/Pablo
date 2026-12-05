@@ -146,12 +146,18 @@ def query_cities(
     sort="population",
     offset=0,
     limit=100,
+    selection_ids=False,
 ):
     query = _normal(search).strip()
     import heapq
 
     offset = max(0, int(offset))
-    limit = max(1, min(500, int(limit)))
+    if selection_ids:
+        from services.geo_channel_rollout import MAX_ROLLOUT_TARGETS
+
+        limit = max(1, min(MAX_ROLLOUT_TARGETS, int(limit)))
+    else:
+        limit = max(1, min(500, int(limit)))
     counts = {
         name: Counter()
         for name in ("countries", "regions", "timezones", "admin_levels")
@@ -225,10 +231,13 @@ def query_cities(
             key(city),
             city.get("country_code", ""),
             city.get("city_id", city["city_slug"]),
+            (city.get("city_native") or city["city"]) if selection_ids else "",
         )
         for city in matching()
     )
     page = heapq.nsmallest(offset + limit, candidates)[offset : offset + limit]
+    if selection_ids:
+        return {"cities": [{"city_id": item[2], "city": item[3]} for item in page], "total": total}
     wanted = {item[2] for item in page}
     resolved = {}
     if isinstance(cities, CityCollection):

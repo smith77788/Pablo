@@ -1373,6 +1373,10 @@ async def submit(
 
                             await lock_geo_launch_destination(conn, owner_id, params["plan_id"],
                                                               params.get("confirmed_destination"))
+                if not reused and op_type == "global_presence_channel" and params.get("plan_id"):
+                    from services.geo_channel_rollout import guard_wave_launch
+
+                    await guard_wave_launch(conn, owner_id, params["plan_id"])
                 if op_type == "deploy_network" and params.get("instance_id") is not None:
                     await conn.execute(
                         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",

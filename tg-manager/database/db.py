@@ -5811,6 +5811,7 @@ async def notify_if_enabled(
     dedup_key: str | None = None,
     link: dict | None = None,
     live_key: str | None = None,
+    defer_operation_start: bool = False,
 ) -> bool:
     """Send a notification to user only if the given preference flag is True.
 
@@ -5885,6 +5886,18 @@ async def notify_if_enabled(
                 return True
             if await _qh.hold(pool, user_id, pref, text):
                 return True
+        if defer_operation_start:
+            # Recording the notice should not wait on Telegram before an
+            # owned channel creation starts. Quiet hours and preferences
+            # above still apply, and the outbox is durable across restarts.
+            from services import notify_outbox
+
+            if bot is None:
+                return True  # The Mini App feed already has the notification.
+            queued = await notify_outbox.enqueue(pool, user_id, "op_started", text, reply_markup)
+            if not queued:
+                _notify_cooldown.pop(key, None)
+            return queued
         _last_exc: "Exception | None" = None
         if bot is None:
             # Отправлять нечем — и повтор этого не изменит. Раньше `None.
