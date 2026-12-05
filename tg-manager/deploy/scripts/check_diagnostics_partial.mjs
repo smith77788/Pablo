@@ -17,10 +17,13 @@ try {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     let mode = 'open', release;
+    let paths = [];
     await page.route('**/*', async route => {
       const url = new URL(route.request().url());
       if (url.hostname !== 'diagnostics.test') return route.abort();
       if (url.pathname.endsWith('/telegram-web-app.js')) return route.fulfill({contentType:'application/javascript', body:''});
+      const zone = url.pathname.replace('/api/miniapp/', '');
+      if (['accounts/health','circuit_breaker','analytics/realtime','sys_health'].includes(zone)) paths.push(zone);
       if (mode === 'unknown' && ['/accounts/health','/circuit_breaker','/analytics/realtime','/sys_health']
           .some(s => url.pathname === '/api/miniapp' + s)) {
         return route.fulfill({json:{unexpected:true}});
@@ -42,6 +45,7 @@ try {
             break;
           case 'sys_health':
             body = mode === 'down' ? {status:'degraded', db:'error'} : {status:'ok', db:'ok'};
+            if (mode === 'retry') await new Promise(resolve => { release = resolve; });
             if (mode === 'partial') { status = 500; body = {error:'test'}; }
             break;
         }
@@ -79,15 +83,32 @@ try {
     await page.evaluate(() => loadDiagnostics());
     assert.match(await dg.getByRole('status').innerText(), /3 на карантине/);
     assert.match(await dg.getByRole('status').innerText(), /Не ответили: 1/);
+    assert.match(await dg.getByRole('status').innerText(), /Не ответили: 1 \(База данных\)/);
     if (process.env.DIAG_SCREENSHOTS) await page.screenshot({path: path.join(process.env.DIAG_SCREENSHOTS, `diagnostics-${width}-${theme}.png`)});
-    if (process.env.DIAG_SCREENSHOTS) await page.screenshot({path:path.join(process.env.DIAG_SCREENSHOTS, width+'-'+theme+'.png')});
-    const retry = dg.getByRole('button',{name:'Повторить проверки'});
+    const retry = dg.getByRole('button',{name:'Повторить недоступные'});
     assert.equal(await retry.isVisible(), true);
 
+    paths = [];
+    release = null;
+    mode = 'retry';
+    await retry.focus();
+    await page.keyboard.press('Enter');
+    await dg.getByText('Ждём: 1',{exact:false}).waitFor();
+    assert.match(await dg.getByRole('status').innerText(), /3 на карантине/);
+    assert.equal(await dg.getByRole('button',{name:/#12/}).isVisible(), true);
+    assert.ok(release);
+    release();
+    await page.waitForFunction(() => !DG_LOADING);
+    assert.deepEqual(paths, ['sys_health']);
+    assert.equal(await dg.getByRole('status').evaluate(el => document.activeElement === el), true);
+    assert.match(await dg.getByRole('status').innerText(), /3 на карантине/);
+
     mode = 'down';
-    await retry.click();
+    paths = [];
+    await page.locator('#s-diagnostics').getByRole('button',{name:'Обновить',exact:true}).click();
     await dg.getByText('База данных недоступна',{exact:true}).waitFor();
     await page.waitForFunction(() => !DG_LOADING);
+    assert.equal(paths.length, 4, 'manual refresh still checks every source');
 
     mode = 'unknown';
     await page.evaluate(() => loadDiagnostics());
@@ -108,6 +129,18 @@ try {
     await page.keyboard.press('Enter');
     assert.equal(await page.evaluate(() => window.diagOperation), 12);
     assert.ok(await dg.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    mode = 'retry';
+    release = null;
+    await page.evaluate(() => { window.diagOpen = loadDiagnostics(); });
+    await page.waitForFunction(() => dgRun.pending === 1);
+    const oldRelease = release;
+    assert.ok(oldRelease);
+    mode = 'unknown';
+    await page.evaluate(() => { TK = 'other-synthetic-token'; return loadDiagnostics(); });
+    oldRelease();
+    await page.evaluate(() => window.diagOpen);
+    assert.match(await dg.getByRole('status').innerText(), /Не ответили: 4/);
+    assert.equal(await dg.getByRole('button',{name:/#12/}).count(), 0);
     assert.deepEqual(errors, []);
     console.log(`OK ${width} ${theme}: early warning, partial failure, retry, empty cut, operation keyboard route`);
     await page.close();

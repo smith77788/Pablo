@@ -17,7 +17,16 @@
 'use strict';
 
 let DG_HEALTH = null, DG_CIRCUIT = null, DG_LIVE = null, DG_SYS = null,
-    DG_LOADING = false;
+    DG_LOADING = false, dgRun;
+const dgChecks = [
+  ["/api/miniapp/accounts/health", "Аккаунты", d => {
+    const h = d?.summary;
+    return ["healthy", "at_risk", "quarantine", "total"].every(k => Number.isInteger(h?.[k]) && h[k] >= 0) && (DG_HEALTH = h);
+  }],
+  ["/api/miniapp/circuit_breaker", "Очередь", d => ["open", "closed"].includes(d?.status) && (DG_CIRCUIT = d)],
+  ["/api/miniapp/analytics/realtime", "Активность", d => Array.isArray(d?.active_operations) && (DG_LIVE = d)],
+  ["/api/miniapp/sys_health", "База данных", d => ["ok", "degraded"].includes(d?.status) && (DG_SYS = d)],
+];
 
 // Все мёртвые статусы (services/account_status.DEAD_STATUSES) обязаны быть
 // здесь: пропущенный показался бы владельцу английским ключом из базы.
@@ -35,41 +44,45 @@ async function openDiagnostics() {
   await loadDiagnostics();
 }
 
-async function loadDiagnostics() {
-  if (DG_LOADING) return;
+function loadDiagnostics() { return _dgLoad(); }
+
+async function _dgLoad(retry) {
+  const prev = dgRun;
+  if (DG_LOADING && prev?.session === TK) return;
+  const subset = retry === true && prev?.session === TK && prev.failed.length;
+  const checks = subset ? prev.failed : dgChecks;
+  if (!subset) DG_HEALTH = DG_CIRCUIT = DG_LIVE = DG_SYS = null;
+  const run = dgRun = {session: TK, failed: [], pending: checks.length};
   DG_LOADING = true;
-  DG_HEALTH = DG_CIRCUIT = DG_LIVE = DG_SYS = null;
-  let pending = 4, failed = 0;
-  const check = async (path, accept) => {
-    try {
-      if (!accept(await api(path))) failed++;
-    } catch (_) { failed++; }
-    _dgRender(failed, --pending);
-  };
-  try {
-    _dgRender(failed, pending);
-    await Promise.all([
-      check('/api/miniapp/accounts/health', d => {
-        const h = d?.summary;
-        return ['healthy','at_risk','quarantine','total'].every(k => Number.isInteger(h?.[k]) && h[k] >= 0)
-          && (DG_HEALTH = h);
-      }),
-      check('/api/miniapp/circuit_breaker', d => ['open', 'closed'].includes(d?.status) && (DG_CIRCUIT = d)),
-      check('/api/miniapp/analytics/realtime', d => Array.isArray(d?.active_operations) && (DG_LIVE = d)),
-      check('/api/miniapp/sys_health', d => ['ok', 'degraded'].includes(d?.status) && (DG_SYS = d)),
-    ]);
-  } catch (e) {
-    txt('dgBody', errHtml(errRu(e, 'Не удалось собрать диагностику'), retryCall('loadDiagnostics')));
-  } finally { DG_LOADING = false; }
+  _dgRender(run);
+  await Promise.all(checks.map(async check => {
+    let data;
+    try { data = await api(check[0]); } catch (_) {}
+    if (run !== dgRun) return;
+    if (TK !== run.session) {
+      dgRun = null;
+      DG_LOADING = false;
+      txt('dgBody', '');
+      return;
+    }
+    if (!check[2](data)) run.failed.push(check);
+    DG_LOADING = Boolean(--run.pending);
+    _dgRender(run);
+  }));
 }
 
-function _dgRender(failed, pending) {
-  const old = document.activeElement?.getAttribute('onclick');
-  txt('dgBody', _dgVerdict(failed, pending) + _dgCircuit() + _dgFleet() + _dgLive() +
-    (!pending && failed ? '<div class="field-note" style="margin:10px 16px"><button class="btn btn-s" onclick="loadDiagnostics()">Повторить проверки</button></div>' : ''));
-  if (old && !document.activeElement?.getAttribute('onclick')) {
-    const buttons = document.querySelectorAll('#dgBody button');
-    [...buttons].find(b => b.getAttribute('onclick') === old)?.focus({preventScroll:true});
+function _dgRender({failed, pending}) {
+  const active = document.activeElement, body = document.getElementById('dgBody');
+  const retainFocus = body.contains(active);
+  try {
+    txt('dgBody', _dgVerdict(failed, pending) + _dgCircuit() + _dgFleet() + _dgLive());
+  } catch (e) {
+    txt('dgBody', errHtml(errRu(e, 'Не удалось показать сводку'), retryCall('loadDiagnostics')));
+  }
+  if (retainFocus) {
+    const old = active.getAttribute('onclick');
+    ((old && [...body.querySelectorAll('button')].find(b => b.getAttribute('onclick') === old))
+      || body.querySelector('[role=status]'))?.focus({preventScroll:true});
   }
 }
 
@@ -77,33 +90,34 @@ function _dgRender(failed, pending) {
 // причина. Порядок причин — по тому, насколько они останавливают работу.
 function _dgVerdict(failed, pending) {
   const c = DG_CIRCUIT || {}, h = (DG_HEALTH || {}), sys = DG_SYS || {};
-  let ico = '✅', head = 'Проверки пройдены', why = 'База отвечает, очередь не приостановлена.';
+  let ico = '✅', head = 'Проверки пройдены', why = 'База и очередь отвечают.';
   if (sys.status && sys.status !== 'ok') {
     ico = '⛔'; head = 'База данных недоступна';
-    why = 'Проверьте позже. Не запускайте ту же операцию повторно наугад.';
+    why = 'Не перезапускайте операции наугад.';
   } else if (c.status === 'open') {
     const left = Number(c.cooldown_remaining_s || 0);
     ico = '🛑'; head = 'Предохранитель разомкнут';
     why = 'Операции приостановлены после ' + num(c.failures || 0) + ' отказов подряд. ' +
-      (left > 0 ? 'Сам включится через ' + Math.ceil(left / 60) + ' мин.'
+      (left > 0 ? 'Автопроверка через ' + Math.ceil(left / 60) + ' мин.'
                 : 'Включится при следующей попытке.') +
-      ' Это защита от выжигания аккаунтов, а не поломка.';
+      ' Защита остановила очередь.';
   } else if (Number(h.quarantine || 0) > 0) {
     ico = '⚠️'; head = num(h.quarantine) + ' на карантине';
-    why = 'Эти аккаунты в операциях не участвуют, пока карантин не кончится.';
+    why = 'Эти аккаунты временно не участвуют в операциях.';
   } else if (Number(h.at_risk || 0) > 0) {
     ico = '⚠️'; head = num(h.at_risk) + ' аккаунтов в зоне риска';
-    why = 'Работают, но следующая жёсткая операция может их потерять.';
-  } else if (pending || failed || !h.total) {
-    ico = '•'; head = pending ? 'Проверяем систему' : failed ? 'Нет полной картины' : 'Нет аккаунтов в сводке';
-    why = pending || failed ? 'Без ответов всех проверок нельзя подтвердить состояние.' : 'База отвечает, но здоровье аккаунтов не подтверждено.';
+    why = 'Проверьте аккаунты перед запуском.';
+  } else if (pending || failed.length || !h.total) {
+    ico = '•'; head = pending ? 'Проверяем систему' : failed.length ? 'Нет полной картины' : 'Нет аккаунтов в сводке';
+    why = pending || failed.length ? 'Состояние подтверждено не полностью.' : 'Нет данных об аккаунтах.';
   }
-  return `<div class="card" role="status" style="margin:12px 16px;padding:14px">
+  return `<div class="card" role="status" tabindex="-1" style="margin:12px 16px;padding:14px">
     <div style="display:flex;gap:10px;align-items:flex-start">
       <div style="font-size:28px;line-height:1">${ico}</div>
       <div><div style="font-weight:600">${esc(head)}</div>
-      <div style="font-size:13px;color:var(--hint);line-height:1.5;margin-top:3px">${esc(why)}${pending ? ' · Ждём: ' + pending : ''}${failed ? ' · Не ответили: ' + failed : ''}</div></div>
+      <div style="font-size:13px;color:var(--hint);line-height:1.5;margin-top:3px">${esc(why)}${pending ? ' · Ждём: ' + pending : ''}${failed.length ? ' · Не ответили: ' + failed.length + ' (' + failed.map(c => c[1]).join(', ') + ')' : ''}</div></div>
     </div>
+    ${!pending && failed.length ? '<button class="btn btn-s" style="margin-top:8px" onclick="_dgLoad(true)">Повторить недоступные</button>' : ''}
   </div>`;
 }
 
@@ -117,7 +131,6 @@ function _dgCircuit() {
         Состояние: <b>${open ? 'разомкнут' : 'закрыт'}</b><br>
         Отказов подряд: <b>${num(c.failures || 0)}</b>${open && c.cooldown_remaining_s ? `<br>Включится через: <b>${Math.ceil(Number(c.cooldown_remaining_s) / 60)} мин</b>` : ''}
       </div>
-      <div style="font-size:12px;color:var(--hint);margin-top:8px">Предохранитель останавливает очередь, когда операции начинают отказывать одна за другой: продолжать значило бы терять аккаунты.</div>
     </div>`;
 }
 
