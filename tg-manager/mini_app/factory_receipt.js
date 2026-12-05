@@ -1,4 +1,4 @@
-// Only the opaque request ID is kept on the device, never the factory form.
+// Keep opaque request and operation IDs only, never the factory form.
 const receipts = new Map();
 
 function receiptStore(scope, key) {
@@ -17,9 +17,16 @@ function receiptStore(scope, key) {
   } catch (_) { if (key) receipts.set(scope,key); }
 }
 
+function confirmedId(value) {
+  if (typeof value !== 'string' && !Number.isSafeInteger(value)) return '';
+  const id = String(value);
+  return /^[1-9]\d{0,18}$/.test(id) ? id : '';
+}
+
 export function wireFactoryReceipt(panel, {scope, send, opened}) {
   let inFlight = false;
-  const render = (message, allowClose=false) => {
+  const lastScope = 'last:' + scope;
+  const render = (message, allowClose=false, id='', busy=false) => {
     panel.hidden = !message;
     panel.replaceChildren();
     if (!message) return;
@@ -28,7 +35,6 @@ export function wireFactoryReceipt(panel, {scope, send, opened}) {
     explanation.textContent = message;
     explanation.style.margin = '0 0 8px';
     panel.append(explanation);
-    if (!receiptStore(scope)) return;
     const add = (label, handler) => {
       const button = document.createElement('button');
       button.type = 'button';
@@ -38,14 +44,26 @@ export function wireFactoryReceipt(panel, {scope, send, opened}) {
       button.onclick = handler;
       panel.append(button);
     };
-    add('Проверить запуск',()=>resolve(false));
-    if (allowClose) add('Закрыть запрос без запуска',()=>resolve(true));
+    if (id) add('Открыть операцию',()=>opened(id));
+    else if (!busy && receiptStore(scope)) {
+      add('Проверить запуск',()=>resolve(false));
+      if (allowClose) add('Закрыть запрос без запуска',()=>resolve(true));
+    }
+  };
+  const resultId = data => confirmedId(data.operation_id ?? data.op_id);
+  const showAccepted = (id, focus=false) => {
+    render('Запуск принят · №' + id + '. Итог будет в операции.',false,id);
+    if (focus && panel.getClientRects().length) panel.querySelector('button')?.focus();
+  };
+  const remember = (id,focus=false) => {
+    if (!scope.startsWith('device:')) receiptStore(lastScope,id);
+    showAccepted(id,focus);
   };
   const unknown = 'Ответ на запуск не получен. Проверьте его, прежде чем запускать ещё раз.';
   const resolved = data => {
-    if (data.operation_id || data.op_id) {
-      render('');
-      opened(data.operation_id || data.op_id);
+    const id = resultId(data);
+    if (id) {
+      remember(id,true);
     } else {
       render(data.abandoned ? 'Запрос закрыт. Можно подтвердить новый запуск.' :
         'Запуск был принят, но его запись удалена из журнала.');
@@ -55,11 +73,10 @@ export function wireFactoryReceipt(panel, {scope, send, opened}) {
     const key = receiptStore(scope);
     if (inFlight || !key) return;
     inFlight = true;
-    render('Проверяем предыдущий запуск…');
-    panel.querySelectorAll('button').forEach(button=>button.disabled=true);
+    render('Проверяем предыдущий запуск…',false,'',true);
     try {
       const result = await send({request_id:key,[abandon?'abandon_request':'receipt_only']:true});
-      if (!result.operation_id && !result.op_id && !result.abandoned && !result.removed) {
+      if (!resultId(result) && !result.abandoned && !result.removed) {
         throw new Error('Сервер не подтвердил результат.');
       }
       if (receiptStore(scope) === key) receiptStore(scope,null);
@@ -71,7 +88,10 @@ export function wireFactoryReceipt(panel, {scope, send, opened}) {
       inFlight = false;
     }
   };
-  render(receiptStore(scope) ? unknown : '');
+  const lastId = confirmedId(receiptStore(lastScope));
+  if (receiptStore(scope)) render(unknown);
+  else if (lastId && !scope.startsWith('device:')) showAccepted(lastId);
+  else render('');
   return {
     blocked() {
       if (!receiptStore(scope)) return false;
@@ -81,16 +101,18 @@ export function wireFactoryReceipt(panel, {scope, send, opened}) {
     },
     acknowledge(result) {
       if (receiptStore(scope) === result.factoryRequest) receiptStore(scope,null);
-      render('');
+      const id = resultId(result);
+      if (id) remember(id);
     },
     async submit(payload) {
       if (receiptStore(scope)) { render(unknown); return null; }
       const key = crypto.randomUUID?.();
       if (!key) throw new Error('Обновите Telegram: безопасный запуск недоступен.');
       receiptStore(scope,key);
+      render('Отправляем подтверждённый запуск…',false,'',true);
       try {
         const result = await send({...payload,request_id:key});
-        if (!result.operation_id && !result.op_id && !result.abandoned && !result.removed) {
+        if (!resultId(result) && !result.abandoned && !result.removed) {
           throw new Error('Сервер не подтвердил запуск.');
         }
         if (result.abandoned || result.removed) {
@@ -100,11 +122,14 @@ export function wireFactoryReceipt(panel, {scope, send, opened}) {
         }
         // The caller may have left or edited the form while awaiting the
         // response. Keep the receipt unless it actually displayed success.
-        render('Запуск принят. Откройте его в журнале.');
+        render('Запуск принят. Можно открыть операцию после проверки.');
         return {...result,factoryRequest:key};
       } catch (error) {
         if ([400,403,409].includes(error.status) || error.paywall || error.cancelled) {
           if (receiptStore(scope) === key) receiptStore(scope,null);
+          const last = confirmedId(receiptStore(lastScope));
+          if (last) showAccepted(last);
+          else render('');
           throw error;
         }
         render(unknown);
