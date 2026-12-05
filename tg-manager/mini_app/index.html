@@ -21553,9 +21553,7 @@ function pickSetterAvatars(btn) {
       btn.textContent = `⏳ Загружаю ${i+1} из ${files.length}…`;
       if (file.size > MEDIA_UPLOAD_MAX) { toast('⚠️ Файл больше 20 МБ пропущен'); continue; }
       try {
-        const fd = new FormData();
-        fd.append('file', file, file.name || 'avatar.jpg');
-        const d = await api('/api/miniapp/media/upload', { method:'POST', body:fd, timeoutMs:120000 });
+        const d = await uploadInlineMedia(file, 120000);
         if (d.url && ta) { ta.value = (ta.value.trim() ? ta.value.trim()+'\n' : '') + d.url; ok++; }
       } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось загрузить')); }
     }
@@ -26006,6 +26004,39 @@ let _CLOUD_MAX_UPLOAD = 0;
 // получает публичную ссылку, она и встаёт в поле. Всё, что берёт медиа по
 // ссылке, работает с ней без изменений.
 const MEDIA_UPLOAD_MAX = 20 * 1024 * 1024;
+async function uploadInlineMedia(file, timeoutMs) {
+  const uploadToken = TK;
+  const fd = new FormData();
+  fd.append('file', file, file.name || 'file');
+  try {
+    const result = await api('/api/miniapp/media/upload', { method:'POST', body:fd, timeoutMs });
+    if (result.url) return result;
+    throw new Error('Сервер не вернул ссылку');
+  } catch (error) {
+    if ((error.status && error.status < 500) || error.paywall || error.cancelled ||
+        TK !== uploadToken || !globalThis.crypto?.subtle || !file.arrayBuffer) throw error;
+    // The upload may already be committed. Only the digest goes over the wire.
+    try {
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()));
+      const sha256 = Array.from(digest, b => b.toString(16).padStart(2,'0')).join('');
+      for (let attempt = 0; attempt < 2 && TK === uploadToken; attempt++) {
+        try {
+          const receipt = await api('/api/miniapp/media/receipt', {
+            method:'POST', body:JSON.stringify({sha256}), timeoutMs:3500
+          });
+          if (receipt.url) return receipt;
+          break;
+        } catch (checkError) {
+          if (checkError.status !== 404 || attempt) throw checkError;
+          await new Promise(resolve => setTimeout(resolve, 450));
+        }
+      }
+    } catch (checkError) {
+      console.warn('media receipt unavailable', checkError.status || 'network');
+    }
+    throw error;
+  }
+}
 function pickMediaInto(inputId, btn, accept) {
   const picker = document.createElement('input');
   picker.type = 'file';
@@ -26019,10 +26050,8 @@ function pickMediaInto(inputId, btn, accept) {
     const label = btn.textContent;
     btn.disabled = true; btn.textContent = '⏳ Загружаю…';
     try {
-      const fd = new FormData();
-      fd.append('file', file, file.name || 'file');
       const budget = Math.min(10 * 60 * 1000, 60000 + (file.size / 1024 / 50) * 1000);
-      const d = await api('/api/miniapp/media/upload', { method: 'POST', body: fd, timeoutMs: budget });
+      const d = await uploadInlineMedia(file, budget);
       const inp = document.getElementById(inputId);
       if (inp) { inp.value = d.url || ''; inp.dispatchEvent(new Event('input')); }
       toast('✅ Файл загружен, ссылка подставлена');

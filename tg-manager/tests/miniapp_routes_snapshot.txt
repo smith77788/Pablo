@@ -1190,6 +1190,7 @@ POST /api/miniapp/mailboxes/{mailbox_id}/enable
 POST /api/miniapp/mass_invite
 POST /api/miniapp/mass_publish
 POST /api/miniapp/mass_report
+POST /api/miniapp/media/receipt
 POST /api/miniapp/media/upload
 POST /api/miniapp/mesh/task
 POST /api/miniapp/mesh/task/{task_id}/drop

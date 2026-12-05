@@ -74,7 +74,7 @@ async def store(pool, owner_id: int, blob: bytes) -> dict:
                            owner_id % 2_000_000_000)
         used = await conn.fetchrow(
             """SELECT count(*) AS n, COALESCE(sum(size_bytes), 0) AS bytes,
-                      (array_agg(token ORDER BY created_at DESC) FILTER (
+                      (array_agg(token ORDER BY created_at DESC, token DESC) FILTER (
                           WHERE content_sha256=$3 AND created_at >= now() - interval '10 minutes'
                       ))[1] AS recent_token
                FROM media_uploads WHERE owner_id=$1
@@ -106,6 +106,17 @@ async def store(pool, owner_id: int, blob: bytes) -> dict:
             TTL_DAYS, _CLEANUP_BATCH,
         )
     return {"token": token, "mime": mime, "size": len(blob)}
+
+
+async def find_recent(pool, owner_id: int, fingerprint: bytes) -> dict | None:
+    """Read a committed link without transferring the media, changing quota or TTL."""
+    row = await pool.fetchrow(
+        """SELECT token, mime, size_bytes FROM media_uploads
+           WHERE owner_id=$1 AND content_sha256=$2
+             AND created_at >= now() - interval '10 minutes'
+           ORDER BY created_at DESC, token DESC
+           LIMIT 1""", owner_id, fingerprint)
+    return {"token": row["token"], "mime": row["mime"], "size": row["size_bytes"]} if row else None
 
 
 async def load_public(pool, token: str) -> tuple[str, bytes, int] | None:
