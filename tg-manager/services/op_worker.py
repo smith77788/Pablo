@@ -7291,6 +7291,21 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                     return
                 project_state = current_attempt["status"]
 
+            if (project_claimed_at is not None and project_state == "running"
+                    and result.get("status") == "project_local_repair"):
+                await _retrying_execute(
+                    pool,
+                    "UPDATE operation_queue SET status='pending',started_at=NULL,claimed_by=NULL,"
+                    "scheduled_for=now()+interval '10 seconds', "
+                    "last_error='Ответ Telegram сохранён; повторится только запись в каталог' "
+                    "WHERE id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4 AND status='running' "
+                    "AND pause_requested IS NOT TRUE AND requires_approval IS NOT TRUE "
+                    "AND (scheduled_for IS NULL OR scheduled_for<=now())",
+                    op_id,owner_id,_WORKER_ID,project_claimed_at,
+                    log_ctx=f"[project_local_repair op={op_id}]",where="project_local_repair",
+                )
+                return
+
             # Флот временно занят другими операциями — не проваливаем, а мягко
             # возвращаем в очередь (запустится, когда освободятся аккаунты).
             if result.get("status") == "requeue" and project_state != "cancelled":
@@ -19519,10 +19534,93 @@ async def _exec_reclassify_channels(
         await release_accounts(claimed_ids)
 
 
+async def _persist_network_node(
+    conn, *, node_id, ref_id, title, owner_id, acc_id, username, access_hash, asset_type,
+    keep_catalog=False,
+):
+    if owner_id is not None and acc_id is not None:
+        conflict = ("DO NOTHING" if keep_catalog
+                    else "DO UPDATE SET title=$4, access_hash=$6, type=$7")
+        await conn.execute(
+            "INSERT INTO managed_channels(owner_id, acc_id, "
+            "channel_id, title, username, access_hash, type) "
+            "VALUES($1,$2,$3,$4,$5,$6,$7) "
+            "ON CONFLICT(owner_id, channel_id) " + conflict,
+            int(owner_id), int(acc_id), int(ref_id), title,
+            username, int(access_hash or 0), asset_type,
+        )
+    marked = await conn.execute(
+        "UPDATE network_nodes SET status='created', ref_id=$1, "
+        "config=config - 'creation_operation' - 'creation_account' "
+        "WHERE id=$2 AND (ref_id IS NULL OR ref_id=$1)",
+        int(ref_id), int(node_id),
+    )
+    if marked != "UPDATE 1":
+        raise RuntimeError("узел уже изменился")
+
+
+async def _store_project_create_receipt(pool, project, op, fields):
+    # Factual evidence only. The operation may have been cancelled while
+    # Telegram answered; this insert never authorizes another Telegram call.
+    try:
+        saved = await asyncio.wait_for(pool.fetchval(
+            """INSERT INTO project_create_receipts
+                       (node_id,project_id,owner_id,op_id,account_id,target_id,title,username,access_hash,asset_type)
+                 SELECT n.id,p.id,p.owner_id,$4,$5,$6,$7,$8,$9,$10
+                   FROM network_nodes n JOIN network_instances p ON p.id=n.instance_id
+                   JOIN operation_queue q ON q.id=$4 AND q.owner_id=p.owner_id AND q.op_type='deploy_network'
+                  WHERE n.id=$1 AND p.id=$2 AND p.owner_id=$3
+                    AND n.ref_id IS NULL AND n.status='creation_unconfirmed'
+                    AND n.config->>'creation_operation'=$4::bigint::text
+                    AND n.config->>'creation_account'=$5::bigint::text
+                    AND q.params->>'instance_id'=$2::bigint::text
+                    AND q.params->>'account_id'=$5::bigint::text
+                 ON CONFLICT (node_id) DO NOTHING RETURNING node_id""",
+            fields["node_id"],project,fields["owner_id"],op,fields["acc_id"],fields["ref_id"],
+            fields["title"],fields["username"],fields["access_hash"],fields["asset_type"],timeout=1.,
+        ), timeout=1.)
+        return bool(saved)
+    except Exception as exc:
+        log.warning("project receipt unavailable op=%s error=%s", op, type(exc).__name__)
+        return False
+
+
+async def _restore_project_create_receipt(conn, owner, project, op, account):
+    # Called under the exact-claim gate, on the same transaction. Neither a
+    # guessed ID nor an ID from another operation can be used here.
+    row = await conn.fetchrow(
+        """SELECT r.node_id,r.target_id AS ref_id,r.title,r.owner_id,r.account_id AS acc_id,
+                  r.username,r.access_hash,r.asset_type
+             FROM project_create_receipts r JOIN network_nodes n ON n.id=r.node_id
+             JOIN network_instances p ON p.id=n.instance_id AND p.id=r.project_id AND p.owner_id=r.owner_id
+            WHERE r.owner_id=$1 AND r.project_id=$2 AND r.op_id=$3 AND r.account_id=$4
+              AND n.ref_id IS NULL AND n.status='creation_unconfirmed'
+              AND n.config->>'creation_operation'=r.op_id::text
+              AND n.config->>'creation_account'=r.account_id::text
+              AND COALESCE(NULLIF(btrim(n.label),''),'Объект')=r.title
+              AND ((n.node_type='channel' AND r.asset_type='channel')
+                   OR (n.node_type IN ('group','chat')
+                       AND r.asset_type IN ('group','chat','supergroup','megagroup','gigagroup')))
+            ORDER BY r.node_id LIMIT 1 FOR UPDATE OF n,r""",
+        owner,project,op,account,
+    )
+    if not row:
+        return None
+    await _persist_network_node(conn, **dict(row), keep_catalog=True)
+    await conn.execute("DELETE FROM project_create_receipts WHERE node_id=$1 AND op_id=$2",
+                       row["node_id"],op)
+    await conn.execute(
+        "UPDATE operation_queue SET done_items=CASE WHEN total_items>0 "
+        "THEN LEAST(total_items,COALESCE(done_items,0)+1) ELSE COALESCE(done_items,0)+1 END "
+        "WHERE id=$1",op,
+    )
+    return row["node_id"]
+
+
 async def _record_network_node(
     pool, *, node_id: int, ref_id: int, title: str = "",
     owner_id: int | None = None, acc_id: int | None = None,
-    username=None, access_hash: int = 0, asset_type: str = "channel",
+    username=None, access_hash: int = 0, asset_type: str = "channel", receipt_op=None,
 ) -> bool:
     """Записать СОЗДАННЫЙ узел связки: каталог и отметку узла одной транзакцией.
 
@@ -19551,24 +19649,15 @@ async def _record_network_node(
         try:
             async with pool.acquire() as _conn:
                 async with _conn.transaction():
-                    if owner_id is not None and acc_id is not None:
-                        await _conn.execute(
-                            "INSERT INTO managed_channels(owner_id, acc_id, "
-                            "channel_id, title, username, access_hash, type) "
-                            "VALUES($1,$2,$3,$4,$5,$6,$7) "
-                            "ON CONFLICT(owner_id, channel_id) DO UPDATE "
-                            "SET title=$4, access_hash=$6, type=$7",
-                            int(owner_id), int(acc_id), int(ref_id), title,
-                            username, int(access_hash or 0), asset_type,
-                        )
-                    marked = await _conn.execute(
-                        "UPDATE network_nodes SET status='created', ref_id=$1, "
-                        "config=config - 'creation_operation' - 'creation_account' "
-                        "WHERE id=$2 AND (ref_id IS NULL OR ref_id=$1)",
-                        int(ref_id), int(node_id),
+                    await _persist_network_node(
+                        _conn,node_id=node_id,ref_id=ref_id,title=title,owner_id=owner_id,
+                        acc_id=acc_id,username=username,access_hash=access_hash,asset_type=asset_type,
                     )
-                    if marked != "UPDATE 1":
-                        raise RuntimeError("узел уже изменился")
+                    if receipt_op is not None:
+                        await _conn.execute(
+                            "DELETE FROM project_create_receipts WHERE node_id=$1 AND op_id=$2",
+                            node_id,receipt_op,
+                        )
             return True
         except Exception as e:
             if _attempt < 3:
@@ -19576,8 +19665,8 @@ async def _record_network_node(
                 continue
             log.error(
                 "deploy_network: объект «%s» (id %s) создан, но узел %s его НЕ "
-                "запомнил (%s) — следующий прогон счёл бы узел незапущенным и "
-                "создал второй такой же",
+                "запомнил (%s) — нужно восстановить подтверждённую запись, "
+                "не создавая ресурс повторно",
                 title or "узел", ref_id, node_id, e,
             )
     _reliability_metric("infragram_network_node_mark_write_failures_total")
@@ -19650,12 +19739,33 @@ async def _exec_deploy_network(
         account_id = params.get("account_id")
         if not _nb.project_pilot_enabled(owner_id):
             return {"status": "failed", "summary": "Доступ к пилоту отозван"}
-        if params["topology_digest"] != _nb.deployment_topology_digest(d):
-            return {"status": "failed", "summary": "Топология изменилась. Сверьте результат и откройте новый предпросмотр."}
         if type(account_id) is not int or not await _nb.deployment_account(pool, owner_id, account_id):
             return {"status": "failed", "summary": "Выбранный аккаунт недоступен"}
     nodes, edges = d["nodes"], d["edges"]
-    if any(n.get("status") == "creation_unconfirmed" and not n.get("ref_id") for n in nodes):
+    unresolved = any(n.get("status") == "creation_unconfirmed" and not n.get("ref_id") for n in nodes)
+    if unresolved:
+        if confirmed and claimed_at is not None:
+            try:
+                recovered = await _project_effect_gate(
+                    pool,op_id,owner_id,claimed_at,
+                    lambda conn: _restore_project_create_receipt(conn,owner_id,instance_id,op_id,account_id),
+                )
+            except _ProjectAttemptStopped:
+                raise
+            except Exception as exc:
+                log.warning("project local repair failed op=%s error=%s",op_id,type(exc).__name__)
+                return {"status":"failed","summary":"Требуется сверка: не удалось записать подтверждённый ресурс."}
+            if recovered is not None:
+                left = sum(not n.get("ref_id") and n["id"] != recovered for n in nodes)
+                left += sum((e.get("edge_type") or "").lower() not in ("ownership","partnership") for e in edges)
+                note = "Созданный ресурс привязан по сохранённому ответу Telegram."
+                return {"status":"partial" if left else "done","created":1,"ok":1,"failed":left,
+                        "summary":note + (f" Осталось шагов: {left}. Откройте новый план." if left else "")}
+    # Earlier successful nodes can change the digest before a local-only
+    # repair. An old digest is still never used to send further Telegram work.
+    if confirmed and params["topology_digest"] != _nb.deployment_topology_digest(d):
+        return {"status": "failed", "summary": "Топология изменилась. Сверьте результат и откройте новый предпросмотр."}
+    if unresolved:
         return {"status": "failed", "summary": "Требуется сверка: откройте план проекта и привяжите уже созданный ресурс"}
 
     # Аккаунт-создатель: явный или первый живой с сессией.
@@ -19750,14 +19860,17 @@ async def _exec_deploy_network(
                         continue
                     return {"status": "partial" if created else "failed", "ok": created, "failed": 1,
                             "summary": f"Требуется сверка создания узла #{n['id']}. Повтор до сверки остановлен."}
-                if not await _record_network_node(
-                        pool, node_id=n["id"], ref_id=int(ch_id), title=label,
-                        owner_id=owner_id, acc_id=int(acc["id"]),
-                        username=res.get("username") or None,
-                        access_hash=int(res.get("access_hash") or 0),
-                        asset_type=(res.get("type")
-                                    or ("group" if ntype in ("group", "chat")
-                                        else "channel"))):
+                fields = dict(
+                    node_id=n["id"],ref_id=int(ch_id),title=label,owner_id=owner_id,acc_id=int(acc["id"]),
+                    username=res.get("username") or None,access_hash=int(res.get("access_hash") or 0),
+                    asset_type=res.get("type") or ("group" if ntype in ("group","chat") else "channel"),
+                )
+                receipt = (confirmed and claimed_at is not None
+                           and await _store_project_create_receipt(pool,instance_id,op_id,fields))
+                if not await _record_network_node(pool, **fields, **({"receipt_op":op_id} if receipt else {})):
+                    if receipt:
+                        return {"status":"project_local_repair","created":created,"ok":created,
+                                "summary":"Ответ Telegram сохранён. Повторим только запись в каталог."}
                     return {"status": "partial" if created else "failed", "ok": created, "failed": 1,
                             "unmarked": 1, "created": created, "wired": wired,
                             "summary": f"Требуется сверка узла #{n['id']}: Telegram вернул ID {ch_id}, но запись не подтвердилась."}
