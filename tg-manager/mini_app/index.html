@@ -17680,10 +17680,10 @@ function renderOpLog() {
   const el = document.getElementById('oplogList');
   if (el) {
     el.innerHTML = OPLOG_ROWS.length
-      ? OPLOG_ROWS.map((l,i)=>`<div class="row" style="cursor:pointer" role="button" tabindex="0" onclick="openOpLogRow(${i})"><div class="row-body">
-          <div class="row-name">${esc(l.target||'')}</div>
-          <div class="row-val" style="white-space:normal">${esc((l.message||'').replace(/\n/g,'; ')).substring(0,160)}${(l.message||'').length>160?'…':''} <span class="badge ${_opLogBadge(l.status)}">${esc(_opLogStRu(l.status))}</span></div>${(l.acc_name && !OPLOG_ACC) ? `<div class="row-val" style="color:var(--hint)">Аккаунт: ${esc(l.acc_name)}</div>` : ''}
-        </div><div class="row-right"><span class="chev">›</span></div></div>`).join('')
+      ? OPLOG_ROWS.map((l,i)=>`<button class="row tap" style="width:100%;border-width:0 0 1px;background:none;text-align:left;color:inherit" onclick="openOpLogRow(${i})"><span class="row-body" style="display:block;overflow-wrap:anywhere">
+          <span class="row-name" style="display:block">${esc(l.target)}</span>
+          <span class="row-val" style="display:block">${esc((l.message||'').replace(/\n/g,'; ')).substring(0,160)}${(l.message||'').length>160?'…':''} <span class="badge ${_opLogBadge(l.status)}">${esc(_opLogStRu(l.status))}</span></span>${(l.acc_name && !OPLOG_ACC) ? `<span class="row-val" style="display:block;color:var(--hint)">Аккаунт: ${esc(l.acc_name)}</span>` : ''}
+        </span><span class="chev">›</span></button>`).join('')
       : `<div style="padding:14px;font-size:13px;color:var(--hint);text-align:center">${OPLOG_Q ? 'По этому поиску записей нет.' : 'По этому срезу записей нет.'}</div>`;
   }
   renderOpLogMore();
@@ -17696,7 +17696,7 @@ async function openOpLogRow(i) {
   if (!l) return;
   try {
     const {showOperationLogRow} = await import('/miniapp/operation_log_row.js');
-    if (_opDetailCurrent(run) && OPLOG_ROWS[i] === l) showOperationLogRow(l, _opLogBadge(l.status), _opLogStRu(l.status), esc);
+    if (_opDetailCurrent(run) && OPLOG_ROWS[i] === l) showOperationLogRow(l, i, OPLOG_ROWS, _opLogBadge, _opLogStRu);
   } catch(e) { if (_opDetailCurrent(run)) toast(errRu(e)); }
 }
 function renderOpLogChips() {
