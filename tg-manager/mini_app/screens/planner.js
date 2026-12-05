@@ -171,7 +171,6 @@ function _plRender(d) {
     h += `<div style="padding:18px 16px;text-align:center">
       <div style="font-size:34px">🗓</div>
       <div style="font-weight:600;margin:6px 0 4px">Ничего не запланировано</div>
-      <div style="font-size:13px;color:var(--hint);line-height:1.5">Поставьте рассылку бота или публикацию на время, или повторяйте прошедшую операцию по расписанию — всё появится здесь.</div>
       <button class="btn btn-p" style="margin-top:12px" onclick="plNew()">+ Запланировать</button>
     </div>`;
   } else {
@@ -255,7 +254,7 @@ function _plForm({title, sub, text, when, repeat, repeatOpts, btn}) {
         <span class="chip" role="button" tabindex="0" onclick="plQuickWhen('week')">Через неделю</span>
       </div></div>
     <div class="field"><label>Повтор</label>${_plRepeatSelect(repeatOpts, repeat)}
-      <div class="field-note">Повторяемое действие само ставит следующий запуск. Снять повтор можно в любой момент.</div></div>
+      <div class="field-note">Повтор добавляет следующий запуск.</div></div>
     <div class="field-err" id="plErr"></div>
     <button class="btn btn-p" data-main id="plBtn" onclick="plSave()" style="width:100%">${esc(btn)}</button>`;
 }
@@ -282,7 +281,7 @@ function _plDefaultWhen() {
 function plEdit(k, id) {
   const it = _plFind(k, id);
   if (!it) { toast('⚠️ Пункт уже не в расписании — обновите экран'); return; }
-  _PL_FORM = {mode: k === 'b' ? 'edit-b' : 'edit-o', id};
+  _PL_FORM = {mode: k === 'b' ? 'edit-b' : 'edit-o', id, revision: it.edit_revision};
   _plShow(_plForm({
     title: '✏️ Изменить запуск', sub: _plTitle(it),
     text: k === 'b' ? (it.text || '') : undefined,
@@ -374,35 +373,32 @@ async function plSave() {
   errEl.style.display = 'none';
   const whenVal = document.getElementById('plWhen').value;
   const dt = new Date(whenVal);  // datetime-local — локальное время устройства
-  if (!whenVal || isNaN(dt.getTime())) return fail('Выберите дату и время');
+  if (isNaN(dt.getTime())) return fail('Выберите дату и время');
   if (dt <= new Date()) return fail('Время должно быть в будущем');
   const repeat = Number(document.getElementById('plRepeat').value) || 0;
   const textEl = document.getElementById('plText');
-  const text = textEl ? textEl.value.trim() : undefined;
+  const text = textEl?.value.trim();
   if (textEl && !text) return fail('Введите текст');
   const btn = document.getElementById('plBtn');
   const label = btn.textContent;
   btn.disabled = true; btn.textContent = '⏳ Сохранение…';
   try {
-    let msg = '✅ Сохранено';
-    if (f.mode === 'edit-b') {
-      await api('/api/miniapp/planner/broadcast/' + f.id, {method: 'POST',
-        body: JSON.stringify({run_at: dt.toISOString(), repeat_min: repeat, text})});
-    } else if (f.mode === 'edit-o') {
-      await api('/api/miniapp/planner/operation/' + f.id, {method: 'POST',
-        body: JSON.stringify({run_at: dt.toISOString(), repeat_min: repeat})});
+    const editing=f.mode.startsWith('edit-'), run_at=dt.toISOString();
+    let path, headers, payload={run_at,repeat_min:repeat,text};
+    if (editing) {
+      if (!f.revision) return fail('Обновите календарь.');
+      headers={'If-Match':f.revision};
+      path=(f.mode==='edit-b'?'/api/miniapp/planner/broadcast/':'/api/miniapp/planner/operation/')+f.id;
     } else if (f.mode === 'new-b') {
-      const kind = (PL_REPEAT_BOT_NEW.find(o => o[0] === repeat) || PL_REPEAT_BOT_NEW[0])[2];
-      await api('/api/miniapp/bot/' + f.id + '/schedule', {method: 'POST',
-        body: JSON.stringify({text, execute_at: dt.toISOString(), repeat: kind})});
-      msg = '✅ Рассылка запланирована';
-    } else if (f.mode === 'new-o') {
-      await api('/api/miniapp/planner/operation/' + f.id + '/schedule', {method: 'POST',
-        body: JSON.stringify({run_at: dt.toISOString(), repeat_min: repeat})});
-      msg = '✅ Операция запланирована';
+      const kind=PL_REPEAT_BOT_NEW.find(o=>o[0]===repeat)?.[2]||'none';
+      path='/api/miniapp/bot/'+f.id+'/schedule';
+      payload={text,execute_at:run_at,repeat:kind};
+    } else {
+      path='/api/miniapp/planner/operation/'+f.id+'/schedule';
     }
-    plClose();
-    toast(msg);
+    await api(path,{method:'POST',headers,body:JSON.stringify(payload)});
+    if (_PL_FORM===f) plClose();
+    toast(editing?'✅ Сохранено':'✅ Запланировано');
     await plLoad();
   } catch (e) {
     fail(errRu(e, 'Не удалось сохранить'));
