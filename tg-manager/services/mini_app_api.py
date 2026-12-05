@@ -4626,6 +4626,21 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
         if not isinstance(data, dict):
             return _err("Не удалось разобрать запрос", 400)
+
+        from services.factory_launch_receipts import (
+            FactoryReceiptConflict, factory_receipt_response, find_factory_receipt, inspect_factory_launch,
+        )
+
+        try:
+            launch, receipt, read_only = await inspect_factory_launch(pool, uid, "bot_factory", data)
+        except FactoryReceiptConflict as exc:
+            return _err(str(exc), 409)
+        except ValueError as exc:
+            return _err(str(exc), 400)
+        if receipt is not None:
+            return _json_resp(factory_receipt_response(receipt))
+        if read_only:
+            return _err("Подтверждение пока не найдено", 404)
         suffix = data.get("bot_username_suffix") or "bot"
         if suffix not in ("bot", "_bot"):
             return _err("Выберите окончание bot или _bot", 400)
@@ -4694,9 +4709,15 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                         **({"profile": profile} if profile else {}),
                     },
                     total_items=total,
+                    factory_launch=launch,
                     label=f"Фабрика ботов: {total} шт. на {len(owned)} акк.",
                 )
+                if not op_id and launch:
+                    row = await find_factory_receipt(pool, uid, "bot_factory", launch.key)
+                    return _json_resp(factory_receipt_response(row))
                 return _json_resp({"ok": True, "op_id": op_id, "operation_id": str(op_id), "count": total})
+            except FactoryReceiptConflict as exc:
+                return _err(str(exc), 409)
             except PermissionError as exc:
                 return _err(str(exc) or "Требуется подписка", 403)
             except Exception:
@@ -4746,9 +4767,15 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     **({"profile": profile} if profile else {}),
                 },
                 total_items=count,
+                factory_launch=launch,
                 label=f"Фабрика ботов: {count} шт. через аккаунт #{acc_id}",
             )
+            if not op_id and launch:
+                row = await find_factory_receipt(pool, uid, "bot_factory", launch.key)
+                return _json_resp(factory_receipt_response(row))
             return _json_resp({"ok": True, "op_id": op_id, "operation_id": str(op_id), "count": count})
+        except FactoryReceiptConflict as exc:
+            return _err(str(exc), 409)
         except PermissionError as exc:
             # operation_bus.PlanRequiredError наследует PermissionError:
             # отказ по тарифу отдаём честным 403, а не сырым 500.

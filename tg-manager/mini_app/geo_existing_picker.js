@@ -1,4 +1,3 @@
-const BASE = '/api/miniapp/global_presence';
 const LIMIT = 40;
 const MAX = 500;
 const cleanups = new WeakMap();
@@ -312,7 +311,7 @@ export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, on
     error.textContent = '';
     paint();
     try {
-      const result = await api(`${BASE}/existing_channels?${new URLSearchParams({
+      const result = await api(`/api/miniapp/global_presence/existing_channels?${new URLSearchParams({
         q:search.value.trim(),limit:String(LIMIT),offset:String(start),
       })}`);
       if (version !== revision || !root.isConnected) return;
@@ -361,7 +360,7 @@ export function mountGeoExistingPicker(host, {scope, readScope, api, confirm, on
       if (!unchanged() || !root.isConnected) return;
       const label = name.value.trim() || 'Гео-сеть из своих каналов';
       const assignments = cities.map(city=>({...city.ref,managed_id:picked.get(city.id).managed_id}));
-      const result = await api(BASE+'/from_existing',{
+      const result = await api('/api/miniapp/global_presence/from_existing',{
         method:'POST',body:JSON.stringify({...payload,assignments,name_pattern:label}),
       });
       if (!result?.ok || !/^[1-9][0-9]{0,18}$/.test(String(result.plan_id ?? ''))) {

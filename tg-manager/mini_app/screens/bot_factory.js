@@ -21,7 +21,7 @@ function _bfSavePrefs(extra) {
 function _bfBotsWord(n) { return plural(n, 'бот', 'бота', 'ботов'); }
 
 async function openBotFactory() {
-  warmFactoryConfirm().catch(()=>{});
+  initFactoryReceipt('bfReceipt',body=>api('/api/miniapp/bot_factory/create_new',{method:'POST',body:JSON.stringify(body)}));
   // Повторный вызов после создания — обновление на месте: настройки, что
   // владелец только что выставил, не перетираем сохранёнными.
   const refresh = STACK.length && STACK[STACK.length - 1] === 's-botfactory';
@@ -96,6 +96,8 @@ async function submitBotFactory() {
 
   // РЕЖИМ «создать новых» — реальная операция через @BotFather (как в боте).
   if (_BF_MODE === 'new') {
+    const receipt=document.getElementById('bfReceipt').factoryReceipt;
+    if (!receipt || receipt.blocked()) return;
     const accts = [...document.querySelectorAll('#bfAccts .ca-acc-cb:checked')].map(cb => +cb.value);
     const cnt = Math.max(1, parseInt(document.getElementById('bfCount').value) || 1);
     if (!accts.length) { showError('Выберите аккаунт для @BotFather'); return; }
@@ -110,8 +112,10 @@ async function submitBotFactory() {
     await guardFactoryWrite(document.getElementById('s-botfactory'),{
       summary:`Создать ${total} ${_bfBotsWord(total)} через @BotFather на ${accts.length} аккаунтах? Боты появятся в Telegram.`,
       extra:()=>_BF_MODE,
-      perform:()=>api('/api/miniapp/bot_factory/create_new',{method:'POST',body:JSON.stringify(payload)}),
+      perform:()=>receipt.submit(payload),
       success:r=>{
+      if (!r) return;
+      receipt.acknowledge(r);
       _bfSavePrefs({count:cnt,name_mode:bfNameMode});
       tg.HapticFeedback?.notificationOccurred('success');
       const id=r.operation_id||r.op_id;

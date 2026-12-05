@@ -94,10 +94,9 @@ _ASSEMBLED_TAILS = frozenset({
 
 
 def _front_source() -> str:
-    return "\n".join(
-        [(ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")]
-        + [p.read_text(encoding="utf-8")
-           for p in sorted((ROOT / "mini_app" / "screens").glob("*.js"))])
+    app = ROOT / "mini_app"
+    scripts = sorted([*app.glob("*.js"), *(app / "screens").glob("*.js")])
+    return "\n".join(p.read_text(encoding="utf-8") for p in [app / "index.html", *scripts])
 
 
 def _miniapp_paths() -> list[str]:

@@ -3877,6 +3877,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
         <button class="btn btn-s" style="flex:1 1 auto;font-size:12px;padding:6px" onclick="cfAccAll(false)">🗑 Очистить</button>
       </div>
       <div id="cfAccts" style="max-height:200px;overflow-y:auto;background:var(--bg2);border:1px solid var(--sep);border-radius:10px;padding:8px 12px;margin-bottom:10px"></div>
+      <div id="cfReceipt" class="card" hidden></div>
       <button class="btn btn-p" data-main style="width:100%" onclick="submitChannelFactory()">🏭 Создать</button>
       <div id="cfErr" style="color:var(--red);font-size:13px;margin-top:6px"></div>
     </div>
@@ -6815,6 +6816,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
           <option value="">Не привязывать</option>
         </select>
       </div>
+      <div id="bfReceipt" class="card" hidden></div>
       <div class="field-err" id="bfErr"></div>
       <button class="btn btn-p" data-main id="bfBtn" onclick="submitBotFactory()" style="width:100%">🏭 Создать ботов</button>
     </div>
@@ -34171,7 +34173,7 @@ async function _gpLoadAccs(q, reset = false) {
 
 async function openGpCreateModal(presetAssetType) {
   showModal('mo-gp-create');
-  warmFactoryConfirm().catch(()=>{});
+  loadFactoryLaunchGuard().catch(()=>{});
   gpSetSource(false);
   document.getElementById('mo-gp-create').geoDraft.review = null;
   gpAvatarStylesLoad();
@@ -34303,7 +34305,7 @@ async function openGpExistingChannels() {
 }
 function submitGpCreate(){
   const root=document.getElementById('mo-gp-create');
-  if (!window._factoryGuard) return warmFactoryConfirm().catch(()=>toast('Проверка недоступна.'));
+  if (!window._factoryGuard) return loadFactoryLaunchGuard().catch(()=>toast('Проверка недоступна.'));
   return window._factoryGuard.submitGeoFactory(root,{accounts:()=>_gpAccounts?.ids(),cities:()=>gpSelectedCitySlugs(),labels:GP_TYPES,
     save:(form,spec)=>guardFactoryWrite(form,spec),errRu:(e,f)=>errRu(e,f),
     request:payload=>api('/api/miniapp/global_presence',{method:'POST',body:JSON.stringify(payload)}),
@@ -35170,7 +35172,7 @@ function cfOpenGeo() {
   openGpCreateModal(g && g.checked ? 'group' : 'channel');
 }
 async function openChannelFactory(asGroup) {
-  warmFactoryConfirm().catch(()=>{});
+  initFactoryReceipt('cfReceipt',body=>api('/api/miniapp/channels/bulk_create',{method:'POST',body:JSON.stringify(body)}));
   push('s-chanfactory');
   document.getElementById('cfTitle').value='';
   document.getElementById('cfAbout').value='';
@@ -35227,16 +35229,29 @@ async function previewFactoryNames(prefix) {
   } catch(e) { toast('Не удалось открыть предпросмотр @'); }
 }
 
-function warmFactoryConfirm(){
+function loadFactoryLaunchGuard(){
   return import('/miniapp/factory_confirm.js').then(m=>window._factoryGuard=m);
 }
 function guardFactoryWrite(root,spec){
-  if(window._factoryGuard) return window._factoryGuard.confirmFactoryWrite(root,askConfirm,spec);
-  warmFactoryConfirm().catch(spec.failure);
+  if(window._factoryGuard) return window._factoryGuard.confirmFactoryWrite(root,message=>askConfirm(message),spec);
+  loadFactoryLaunchGuard().catch(spec.failure);
   toast('Подождите…');
 }
 
+function initFactoryReceipt(panelId,send) {
+  const panel=document.getElementById(panelId);
+  return loadFactoryLaunchGuard().then(m=>{
+    if (!panel.factoryReceipt) panel.factoryReceipt=m.wireFactoryReceipt(panel,{
+      scope:[tg.initDataUnsafe?.user?.id || 'device',panelId].join(':'),
+      send,
+      opened:id=>{ toast('Запуск найден · #'+id); openOpDetail(id); },
+    });
+  }).catch(()=>{});
+}
+
 async function submitChannelFactory() {
+  const receipt=document.getElementById('cfReceipt').factoryReceipt;
+  if (!receipt || receipt.blocked()) return;
   const title = document.getElementById('cfTitle').value.trim();
   const about = document.getElementById('cfAbout').value.trim();
   const errEl = document.getElementById('cfErr');
@@ -35267,8 +35282,10 @@ async function submitChannelFactory() {
   };
   await guardFactoryWrite(document.getElementById('s-chanfactory'),{
     summary:`Создать ${total} ${what} на ${accts.length} ${plural(accts.length,'аккаунте','аккаунтах','аккаунтах')}?${_extra?('\nПосле создания:'+_extra):''}\nОни реально появятся в Telegram — отменить создание нельзя.`,
-    perform:()=>api('/api/miniapp/channels/bulk_create',{method:'POST',body:JSON.stringify(payload)}),
+    perform:()=>receipt.submit(payload),
     success:r=>{
+    if (!r) return;
+    receipt.acknowledge(r);
     const id=r.operation_id||r.op_id;
     toast(`🏭 В очереди: ${r.count || total} ${what} · #${id}`);
     if (id) pollOpResult(id,'Создание '+what);

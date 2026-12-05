@@ -1235,6 +1235,21 @@ def setup_routes(app: web.Application, pool) -> None:
         # исполнитель уходит в multi-путь (_exec_bulk_create_channels_multi). ──
         if not isinstance(data, dict):
             return _err("Не удалось разобрать запрос", 400)
+
+        from services.factory_launch_receipts import (
+            FactoryReceiptConflict, factory_receipt_response, find_factory_receipt, inspect_factory_launch,
+        )
+
+        try:
+            launch, receipt, read_only = await inspect_factory_launch(pool, uid, "bulk_create_channels", data)
+        except FactoryReceiptConflict as exc:
+            return _err(str(exc), 409)
+        except ValueError as exc:
+            return _err(str(exc), 400)
+        if receipt is not None:
+            return _json_resp(factory_receipt_response(receipt))
+        if read_only:
+            return _err("Подтверждение пока не найдено", 404)
         exact = data.get("username_exact") is True
         if exact and (not isinstance(data.get("account_ids"), list) or not 1 <= len(data["account_ids"]) <= 200
                       or validate_integer(data.get("channel_count", 1), min_val=1, max_val=20) is None):
@@ -1320,10 +1335,16 @@ def setup_routes(app: web.Application, pool) -> None:
                         "is_group": is_group,
                     },
                     total_items=total,
+                    factory_launch=launch,
                     label=f"Массовое создание {'групп' if is_group else 'каналов'}: "
                           f"{total} шт. на {len(owned)} акк.",
                 )
+                if not op_id and launch:
+                    row = await find_factory_receipt(pool, uid, "bulk_create_channels", launch.key)
+                    return _json_resp(factory_receipt_response(row))
                 return _json_resp({"ok": True, "op_id": op_id, "operation_id": str(op_id), "count": total})
+            except FactoryReceiptConflict as exc:
+                return _err(str(exc), 409)
             except PermissionError as exc:
                 return _err(str(exc) or "Требуется подписка", 403)
             except Exception:
@@ -1362,9 +1383,15 @@ def setup_routes(app: web.Application, pool) -> None:
                     "acc_id": int(acc_id),
                 },
                 total_items=count,
+                factory_launch=launch,
                 label=f"Создание каналов: {count} шт. через аккаунт #{acc_id}",
             )
+            if not op_id and launch:
+                row = await find_factory_receipt(pool, uid, "bulk_create_channels", launch.key)
+                return _json_resp(factory_receipt_response(row))
             return _json_resp({"ok": True, "op_id": op_id, "operation_id": str(op_id), "count": count})
+        except FactoryReceiptConflict as exc:
+            return _err(str(exc), 409)
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
         except Exception:

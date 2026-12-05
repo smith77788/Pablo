@@ -1,3 +1,5 @@
+export {wireFactoryReceipt} from './factory_receipt.js';
+
 // The action belongs to one visible form and one snapshot, not a page name.
 const pending = new WeakSet();
 

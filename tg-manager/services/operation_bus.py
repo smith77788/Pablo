@@ -20,6 +20,8 @@ from typing import Any, Optional
 
 import asyncpg
 
+from services.factory_launch_receipts import FactoryLaunch, find_factory_receipt, lock_factory_launch
+
 log = logging.getLogger(__name__)
 
 def _dedup_status_sql() -> str:
@@ -1187,6 +1189,7 @@ async def submit(
     bypass_plan_check: bool = False,
     dedup_window_sec: int | None = None,
     replay_presence_creation: bool = False,
+    factory_launch: "FactoryLaunch | None" = None,
 ) -> int:
     """Поставить операцию в очередь. Возвращает op_id.
 
@@ -1227,6 +1230,10 @@ async def submit(
             f"operation_bus: unknown op_type={op_type!r}. Register in OP_REGISTRY first."
         )
 
+    if factory_launch:
+        if op_type not in ("bulk_create_channels", "bot_factory"):
+            raise ValueError("factory receipt on unsupported operation")
+
     publication_source = None
     publication_copy = False
     if op_type in CATALOG_PUBLICATION_TYPES:
@@ -1253,19 +1260,33 @@ async def submit(
     # объявленный min_plan становится авторитетным — free-юзер не поставит
     # платную операцию, даже если какой-то хендлер забыл проверку.
     _by_quota = False
+    factory_plan_error = None
     if not bypass_plan_check:
-        _by_quota = await _enforce_min_plan(pool, owner_id, op_type, meta,
-                                            consume_quota=True)
+        if factory_launch:
+            try:
+                await _enforce_min_plan(pool, owner_id, op_type, meta)
+            except PlanRequiredError as exc:
+                # A simultaneous replay must not fail because the original
+                # request used the last free unit. Charge only after the
+                # receipt lookup, in the same transaction as the insert.
+                factory_plan_error = exc
+        else:
+            _by_quota = await _enforce_min_plan(pool, owner_id, op_type, meta,
+                                               consume_quota=True)
 
-    # Предохранитель Ban Weather: если этот тип операции прямо сейчас массово
-    # убивает аккаунты владельца — не ставим новые, пока волна не спадёт.
-    # Замыкает петлю «исход → причина → защита»: без этого детектор вспышек
-    # оставался бы просто дашбордом. Fail-open внутри.
+    factory_immunity_error = None
     try:
         await _enforce_immunity(pool, owner_id, op_type)
+    except ImmunityBlockedError as exc:
+        if factory_launch:
+            factory_immunity_error = exc
+        else:
+            if _by_quota:
+                from services import free_quota
+                await free_quota.refund(pool, owner_id)
+            raise
     except Exception:
         if _by_quota:
-            # Операция не встала — единица квоты бесплатного тарифа не сгорает.
             from services import free_quota
             await free_quota.refund(pool, owner_id)
         raise
@@ -1303,6 +1324,17 @@ async def submit(
         reused = False
         async with pool.acquire() as conn:
             async with conn.transaction():
+                factory_replay = False
+                if factory_launch:
+                    await lock_factory_launch(conn, owner_id, factory_launch.key)
+                    receipt = await find_factory_receipt(
+                        conn, owner_id, op_type, factory_launch.key, factory_launch.digest,
+                    )
+                    if receipt:
+                        op_id, reused = receipt["op_id"] or 0, True
+                        factory_replay = True
+                    elif factory_immunity_error:
+                        raise factory_immunity_error
                 if op_type == "instagram_sync":
                     from services.instagram_sync import find_submitted_sync
                     sync_op = await find_submitted_sync(conn, owner_id, params)
@@ -1410,6 +1442,12 @@ async def submit(
                         op_id = int(existing)
                         reused = True
                 if not reused:
+                    if factory_plan_error:
+                        from services import free_quota as _factory_quota
+                        if not await _factory_quota.consume(conn, owner_id, op_type):
+                            if _factory_quota.covers(op_type):
+                                raise PlanRequiredError(op_type, factory_plan_error.required_plan, quota_spent=True)
+                            raise factory_plan_error
                     row = await conn.fetchrow(
                         """INSERT INTO operation_queue
                                (owner_id, op_type, status, params,
@@ -1423,6 +1461,13 @@ async def submit(
                         template_id, retries, op_label,
                     )
                     op_id = int(row["id"])
+                if factory_launch and not factory_replay:
+                    await conn.execute(
+                        """INSERT INTO factory_launch_receipts
+                           (owner_id, request_id, op_type, payload_sha256, op_id, resource_count)
+                           VALUES($1, $2, $3, $4, $5, $6)""",
+                        owner_id, factory_launch.key, op_type, factory_launch.digest, op_id, total_items,
+                    )
                 if op_type == "instagram_sync":
                     from services.instagram_sync import record_submitted_sync
                     await record_submitted_sync(conn, owner_id, params, op_id)
