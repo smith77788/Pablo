@@ -13,6 +13,8 @@ _WAIT = 60
 
 _PROVEN_TARGET = ("status='done' AND result_asset_id IS NOT NULL AND error_message IS NULL "
                   "AND (NULLIF(avatar_style,'') IS NULL OR avatar_applied)")
+_WAVE_OP_SCOPE = ("id=$1 AND owner_id=$2 AND op_type='global_presence_channel' "
+                  "AND params->>'plan_id'=$3 AND params->'geo_series_private'='true'::jsonb")
 
 
 def _decode(raw):
@@ -79,9 +81,8 @@ async def _progress(conn, row):
         data["phase"] = "checking"
         return data
     op = await conn.fetchrow(
-        """SELECT status,finished_at,scheduled_for,pause_requested FROM operation_queue
-            WHERE id=$1 AND owner_id=$2 AND op_type='global_presence_channel'
-              AND params->>'plan_id'=$3""", row["current_op_id"], row["owner_id"], str(current["id"]),
+        f"SELECT status,finished_at,scheduled_for,pause_requested FROM operation_queue WHERE {_WAVE_OP_SCOPE}",
+        row["current_op_id"], row["owner_id"], str(current["id"]),
     )
     if op and op["status"] in IN_FLIGHT:
         data["phase"] = "pause_requested" if op["pause_requested"] and op["status"] != "paused" else op["status"]
@@ -213,39 +214,45 @@ async def stop(pool, owner, plan_id):
 
 
 async def _decision(conn, row):
-    """Caller owns the family lock. Return (state, reason, reviewed_wave)."""
+    """Caller owns the family lock. Return (state, reason, reviewed_wave, next_check)."""
     waves = _decode(row["waves"])
     cursor = row["cursor"]
     if row["current_op_id"]:
         from services.op_status import IN_FLIGHT
 
+        previous = waves[cursor-1]
         op = await conn.fetchrow(
-            "SELECT status,finished_at FROM operation_queue WHERE id=$1 AND owner_id=$2",
-            row["current_op_id"], row["owner_id"],
+            f"SELECT status,finished_at FROM operation_queue WHERE {_WAVE_OP_SCOPE}",
+            row["current_op_id"], row["owner_id"], str(previous["id"]),
         )
         if op and op["status"] in IN_FLIGHT:
-            return "wait", None, None
+            return "wait", None, None, row["checked_at"] + timedelta(seconds=_WAIT)
         if not op or op["status"] != "done" or not op["finished_at"]:
-            return "held", "Последняя партия не завершилась успешно.", None
+            return "held", "Последняя партия не завершилась успешно.", None, None
         proven = await conn.fetchval(
-            f"""SELECT count(DISTINCT result_asset_id) FROM global_presence_targets
-                WHERE plan_id=$1 AND {_PROVEN_TARGET}""", waves[cursor-1]["id"],
+            f"""SELECT count(DISTINCT result_asset_id) FROM global_presence_targets t
+                 WHERE t.plan_id=$1 AND {_PROVEN_TARGET} AND EXISTS (
+                       SELECT 1 FROM global_presence_plans p WHERE p.id=t.plan_id
+                         AND p.owner_id=$2 AND p.asset_type='channel')""",
+            previous["id"], row["owner_id"],
         )
-        if proven != waves[cursor-1]["n"]:
-            return "held", "Не все результаты последней партии подтверждены.", None
+        if proven != previous["n"]:
+            return "held", "Не все результаты последней партии подтверждены.", None, None
         if cursor == len(waves):
-            return "done", None, None
-        if not await conn.fetchval("SELECT $1::timestamptz <= now()-make_interval(secs=>$2)",
-                                   op["finished_at"], float(_WAIT)):
-            return "wait", None, None
+            return "done", None, None, None
+        earliest = op["finished_at"] + timedelta(seconds=_WAIT)
+        if earliest > row["checked_at"]:
+            # A completed wave has a known deadline. Do not restart its
+            # full cooldown every time the scheduler checks a little early.
+            return "wait", None, None, earliest
     expected = waves[cursor]
     found = await conn.fetchrow(_WAVES_SQL, row["owner_id"], row["family"], expected["id"])
     try:
         if not found or _wave(found) != expected:
-            return "held", "Настройки следующей партии изменились после подтверждения.", None
+            return "held", "Настройки следующей партии изменились после подтверждения.", None, None
     except GeoDestinationBusy:
-        return "held", "Следующая партия больше не соответствует подтверждённому составу.", None
-    return "next", None, expected
+        return "held", "Следующая партия больше не соответствует подтверждённому составу.", None, None
+    return "next", None, expected, None
 
 
 async def admit(conn, owner, family, plan_id, step):
@@ -257,7 +264,7 @@ async def admit(conn, owner, family, plan_id, step):
         return
     if not row or row["status"] != "active" or step != (row["revision"], row["cursor"]):
         raise GeoDestinationBusy("Подтверждение серии изменилось или серия остановлена.")
-    action, _, wave = await _decision(conn, row)
+    action, _, wave, _ = await _decision(conn, row)
     if action != "next" or wave["id"] != int(plan_id):
         raise GeoDestinationBusy("Партия ещё не готова к постановке в очередь.")
     return wave
@@ -277,13 +284,13 @@ async def _prepare(pool, owner, family):
         row = await _state(conn, owner, family)
         if not row or row["status"] != "active":
             return None
-        action, reason, wave = await _decision(conn, row)
+        action, reason, wave, next_check = await _decision(conn, row)
         if action == "next":
             return (row["revision"], row["cursor"]), wave
         if action == "wait":
             await conn.execute(
-                "UPDATE geo_channel_series SET due_at=now()+make_interval(secs=>$3) "
-                "WHERE owner_id=$1 AND family=$2", owner, family, float(_WAIT),
+                "UPDATE geo_channel_series SET due_at=$3 "
+                "WHERE owner_id=$1 AND family=$2", owner, family, next_check,
             )
         else:
             await conn.execute(

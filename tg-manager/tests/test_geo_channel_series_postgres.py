@@ -282,3 +282,83 @@ def test_progress_shows_proven_results_and_the_actual_wait_without_enqueuing(mon
                 assert (await read())["series"]["status"]=="held"
                 assert await pool.fetchval("SELECT count(*) FROM operation_queue WHERE owner_id=$1",owner)==1
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("case", ["eligible", "wrong_type", "wrong_plan", "foreign_owner", "not_private", "string_flag"])
+def test_wave_deadline_uses_real_completion_and_checks_operation_identity(monkeypatch, case):
+    """An early scheduler check neither restarts the wait nor trusts an unrelated receipt."""
+    from database import db
+    from services import geo_channel_series as series, operation_bus
+
+    monkeypatch.setattr(operation_bus, "_enforce_min_plan", AsyncMock(return_value=False))
+    monkeypatch.setattr(operation_bus, "_enforce_immunity", AsyncMock())
+    monkeypatch.setattr("bot.utils.subscription.require_plan", AsyncMock(return_value=True))
+    owner = 37943000 + ["eligible", "wrong_type", "wrong_plan", "foreign_owner", "not_private", "string_flag"].index(case)
+    family = f"series-deadline-{case}"
+
+    async def run():
+        async with asyncpg.create_pool(DSN, min_size=2, max_size=8) as pool:
+            account = await pool.fetchval(
+                "INSERT INTO tg_accounts(owner_id,phone,session_str) VALUES($1,$2,'fixture') RETURNING id",
+                owner, family,
+            )
+            plans = []
+            for i in (1, 2):
+                plan = await db.create_global_presence_plan(
+                    pool, owner, "channel", "Fixture", None,
+                    {"rollout_key": family, "rollout_wave": i, "count": 1},
+                    {"account_ids": [account]}, status="pending",
+                )
+                await db.create_global_presence_targets(pool, plan, [
+                    {"planned_name": f"Fixture {i}", "selected_account_id": account},
+                ])
+                plans.append(plan)
+            first, second = plans
+            review = (await series.review(pool, owner, first))["review"]
+            await series.start(pool, owner, first, review["revision"])
+            await series.advance_due(pool)
+            oid = await pool.fetchval(
+                "SELECT current_op_id FROM geo_channel_series WHERE owner_id=$1 AND family=$2", owner, family,
+            )
+            assert oid
+            await pool.execute(
+                "UPDATE global_presence_targets SET status='done',result_asset_id=200000+id WHERE plan_id=$1", first,
+            )
+            due = await pool.fetchval(
+                """UPDATE operation_queue SET status='done',finished_at=now()-interval '58.5 seconds',
+                       owner_id=$2, op_type=$3, params=jsonb_build_object('plan_id',$4::int,'geo_series_private',$5::jsonb)
+                   WHERE id=$1 RETURNING finished_at+interval '60 seconds'""",
+                oid, owner + 9000 if case == "foreign_owner" else owner,
+                "bulk_create_channels" if case == "wrong_type" else "global_presence_channel",
+                second if case == "wrong_plan" else first,
+                {"not_private": "false", "string_flag": '"true"'}.get(case, "true"),
+            )
+            await pool.execute("UPDATE geo_channel_series SET due_at=now() WHERE owner_id=$1", owner)
+            await series.advance_due(pool)
+            if case != "eligible":
+                assert (await series.review(pool, owner, first))["series"]["status"] == "held"
+                assert await pool.fetchval(
+                    "SELECT count(*) FROM operation_queue WHERE id<>$2 AND op_type='global_presence_channel' "
+                    "AND params->>'plan_id'=$1", str(second), oid,
+                ) == 0
+                return
+            status = await series.review(pool, owner, first)
+            assert status["series"]["queued_waves"] == 1
+            saved = await pool.fetchval("SELECT due_at FROM geo_channel_series WHERE owner_id=$1", owner)
+            print(f"Internal delay beyond minimum gap: {(saved-due).total_seconds():.3f} seconds")
+            assert status["progress"]["not_before"] == due.isoformat()
+            assert saved == due
+            await asyncio.gather(*(series.advance_due(pool) for _ in range(8)))
+            assert (await series.review(pool, owner, first))["series"]["queued_waves"] == 1
+            # Wait using the same clock as the DB, then race 8 schedulers on the deadline.
+            await pool.execute("SELECT pg_sleep(GREATEST(0,extract(epoch FROM $1::timestamptz-clock_timestamp())))", due)
+            await asyncio.gather(*(series.advance_due(pool) for _ in range(8)))
+            queued = await pool.fetch(
+                "SELECT params->>'plan_id' AS plan,created_at FROM operation_queue WHERE owner_id=$1 ORDER BY id", owner,
+            )
+            assert [r["plan"] for r in queued] == list(map(str, plans))
+            assert 0 <= (queued[1]["created_at"] - due).total_seconds() < 2
+            print(f"Next wave queued {(queued[1]['created_at']-due).total_seconds()*1000:.1f} ms after legal deadline")
+            await series.stop(pool, owner, first)
+
+    asyncio.run(run())
