@@ -17422,6 +17422,7 @@ async function openOpDetail(opId) {
     if (!_sameOp) { OPLOG_FILTER = ''; OPLOG_Q = ''; OPLOG_ACC = 0; OPLOG_ACC_NAME = ''; }
     OPLOG_ROWS = []; OPLOG_TOTAL = 0; OPLOG_COUNTS = {}; OPLOG_LOADING = false;
     let html = `<div id="opdetLive">${_opDetLiveHtml(o)}</div>
+      <div id="opdetReview" hidden style="padding:8px 16px 0"></div>
       <div class="lst" style="margin:12px 16px 0">
         <div class="row"><div class="row-body"><div class="row-name">Тип</div><div class="row-val">${esc(o.label || opRu(o.op_type) || '')}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Статус</div><div class="row-val"><span class="badge ${bc}" id="opdetBadge">${bl}</span></div></div></div>
@@ -17553,6 +17554,7 @@ async function openOpDetail(opId) {
         again.textContent = 'Повторить загрузку журнала';
         again.onclick = readJournal;
         panel.appendChild(again);
+        drawReview(null, true);
         return;
       }
       if (!_opDetailCurrent(run)) return;
@@ -17573,6 +17575,36 @@ async function openOpDetail(opId) {
       } else {
         txt('opdetJournal', '<div class="field-note">'+(logs.journal_pruned?'Срок хранения журнала истёк.':'В журнале пока нет записей.')+'</div>');
       }
+      drawReview(logs, false);
+    }
+
+    async function drawReview(packet, error) {
+      if (_opIsLive(o)) return;
+      const scoped = Boolean(OPLOG_Q || OPLOG_ACC);
+      const reviewRev = OPLOG_REV, token = TK;
+      try {
+        const {renderOperationReview} = await import('/miniapp/operation_review.js');
+        if (!_opDetailCurrent(run) || token !== TK || reviewRev !== OPLOG_REV) return;
+        renderOperationReview(document.getElementById('opdetReview'), {
+          packet, error, scoped, terminalIssue: ['failed','partial'].includes(o.status),
+        }, async key => {
+          if (!_opDetailCurrent(run) || token !== TK) return;
+          const focus = () => {
+            const heading = document.getElementById('oplogSec') || document.getElementById('opdetJournal');
+            heading.tabIndex = -1;
+            heading.focus();
+            heading.scrollIntoView({block:'start'});
+          };
+          if (key === null) { focus(); return; }
+          clearTimeout(OPLOG_T);
+          OPLOG_Q = ''; OPLOG_ACC = 0; OPLOG_ACC_NAME = '';
+          const search = document.getElementById('oplogSearch');
+          if (search) search.value = '';
+          const pending = filterOpLog(key);
+          await pending;
+          if (_opDetailCurrent(run) && token === TK && OPLOG_FILTER === key && !OPLOG_Q && !OPLOG_ACC) focus();
+        });
+      } catch (_) {}
     }
   } catch(e) {
     if (_opDetailCurrent(run)) txt('opdetBody', errHtml(errRu(e), retryCall('openOpDetail', opId)));
