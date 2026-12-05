@@ -21,6 +21,7 @@ import html as _html
 import json as _json
 import logging
 import re
+from datetime import datetime, timezone
 
 from aiohttp import web
 
@@ -102,6 +103,25 @@ def title_and_body(raw: str) -> tuple[str, str]:
     return head.strip()[:120], rest.strip()
 
 
+def _feed_id(value) -> int | None:
+    if type(value) not in (int, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", str(value)):
+        return None
+    result = int(value)
+    return result if result < 2**63 else None
+
+
+def _feed_boundary(cursor: str) -> tuple[datetime, int] | None:
+    timestamp, sep, ident = cursor.partition(",") if len(cursor) <= 64 else ("", "", "")
+    row_id = _feed_id(ident)
+    if not sep or row_id is None or not timestamp.endswith("+00:00"):
+        return None
+    try:
+        when = datetime.fromisoformat(timestamp)
+    except ValueError:
+        return None
+    return (when, row_id) if when.tzinfo == timezone.utc else None
+
+
 def setup_routes(app: web.Application, pool) -> None:
     from services.mini_app_api import (
         _err, _get_uid, _json_resp, _list_limit, _list_offset,
@@ -122,6 +142,13 @@ def setup_routes(app: web.Application, pool) -> None:
         if pref in PREF_LABELS:
             args.append(pref)
             where.append(f"pref = ${len(args)}")
+        cursor = request.query.get("before")
+        if cursor is not None:
+            boundary = _feed_boundary(cursor)
+            if boundary is None or offset:
+                return _err("Некорректная страница уведомлений", 400)
+            args.extend(boundary)
+            where.append(f"(created_at, id) < (${len(args) - 1}::timestamptz, ${len(args)}::bigint)")
         cond = " AND ".join(where)
         try:
             # +1 строка сверх страницы — честный признак «есть ещё» без второго
@@ -144,6 +171,7 @@ def setup_routes(app: web.Application, pool) -> None:
             head, body = title_and_body(r["text"])
             items.append({
                 "id": int(r["id"]),
+                "id_text": str(r["id"]),
                 "pref": r["pref"] or "",
                 "kind": PREF_LABELS.get(r["pref"] or "", "Событие"),
                 "icon": PREF_ICONS.get(r["pref"] or "", "🔔"),
@@ -161,10 +189,15 @@ def setup_routes(app: web.Application, pool) -> None:
                 # «операция встала».
                 "live": bool(r["live_key"]),
             })
+        boundary_cursor = None
+        if has_more:
+            last = rows[limit - 1]
+            boundary_cursor = f"{last['created_at'].isoformat()},{last['id']}"
         return _json_resp({
             "items": items,
             "unread": int(unread or 0),
-            "page": {"has_more": has_more, "offset": offset, "limit": limit},
+            "page": {"has_more": has_more, "offset": offset, "limit": limit,
+                     "next_cursor": boundary_cursor},
             "kinds": [{"key": k, "label": v, "icon": PREF_ICONS.get(k, "🔔")}
                       for k, v in PREF_LABELS.items()],
         })
@@ -182,6 +215,8 @@ def setup_routes(app: web.Application, pool) -> None:
             data = await request.json()
         except Exception:
             data = {}
+        if not isinstance(data, dict):
+            return _err("Некорректный запрос", 400)
         ids = data.get("ids")
         try:
             if data.get("all"):
@@ -189,12 +224,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     "UPDATE notification_feed SET read_at = now() "
                     "WHERE owner_id=$1 AND read_at IS NULL", uid)
             elif isinstance(ids, list) and ids:
-                clean = []
-                for v in ids[:_MAX_PAGE]:
-                    try:
-                        clean.append(int(v))
-                    except (TypeError, ValueError):
-                        continue
+                clean = [parsed for raw in ids[:_MAX_PAGE] if (parsed := _feed_id(raw)) is not None]
                 if not clean:
                     return _err("Нечего отмечать: список id пуст")
                 await pool.execute(

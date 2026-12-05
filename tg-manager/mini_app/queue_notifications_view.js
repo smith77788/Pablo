@@ -24,14 +24,15 @@ export function renderQueueCounters({all, done, running, pending, paused, failed
 }
 
 export function renderQueueNotifications({
-  unread, kinds, pref, unreadOnly, rows, hasMore, expanded, txt, esc, empty, num, ago, dayLabel, read, setKind, toggleUnread, resetFilters, loadMore,
+  unread, kinds, pref, unreadOnly, rows, hasMore, expanded, txt, esc, empty, num, ago, dayLabel, read, setKind, toggleUnread, resetFilters, reload, loadMore,
 }) {
   compactQueueStyles();
   const focus = document.activeElement?.id;
   txt('nfChips', `<select class="inp" id="nfCategory" aria-label="Категория уведомлений">
     <option value="">Все категории</option>${kinds.map(k =>
       `<option value="${esc(k.key)}"${pref===k.key?' selected':''}>${esc(k.label)}</option>`).join('')}</select>
-    <button class="btn btn-s" id="nfUnread" aria-label="Только непрочитанные" aria-pressed="${unreadOnly}">Новые${unread ? ' · '+num(unread) : ''}</button>`);
+    <button class="btn btn-s" id="nfUnread" aria-label="Только непрочитанные" aria-pressed="${unreadOnly}">Новые${unread ? ' · '+num(unread) : ''}</button><button class="btn btn-s" id="nfRefresh" aria-label="Обновить уведомления">↻</button>`);
+  document.getElementById('nfRefresh')?.addEventListener('click', reload);
   document.getElementById('nfCategory')?.addEventListener('change', e => setKind(e.currentTarget.value));
   document.getElementById('nfUnread')?.addEventListener('click', toggleUnread);
   const act = document.getElementById('nfReadAll');
@@ -55,8 +56,8 @@ export function renderQueueNotifications({
   // строк «2 часа назад / вчера / 12 ноября» сливаются в одну стену.
   let dayBefore = '';
   txt('nfList', rows.map(it => {
-    const id = Number(it.id), day = dayLabel(it.created_at);
-    if (!Number.isSafeInteger(id) || id <= 0) return '';
+    const id = it.id, day = dayLabel(it.created_at);
+    if (!/^[1-9][0-9]{0,18}$/.test(id)) return '';
     const when = it.live ? 'идёт сейчас' : (it.created_at ? ago(it.created_at) : '');
     const sep = !it.live && day && day !== dayBefore ? `<div class="nav-cat">${esc(day)}</div>` : '';
     if (!it.live && day) dayBefore = day;
@@ -69,7 +70,7 @@ export function renderQueueNotifications({
       </summary><div class="nf-extra">${esc(it.body || '')}${notificationDoor(it.link) ? '<div><button class="btn btn-s" data-nf-open>Открыть →</button></div>' : ''}</div></details>`;
   }).join(''));
   document.querySelectorAll('#nfList details').forEach(el => {
-    const id = Number(el.id.slice(3));
+    const id = el.id.slice(3);
     el.querySelector('summary').addEventListener('click', () => {
       if (!el.open) read(id);
     });

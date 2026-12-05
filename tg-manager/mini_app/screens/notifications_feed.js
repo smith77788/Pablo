@@ -9,15 +9,15 @@
 // Текст приходит уже БЕЗ HTML-разметки Telegram: снимает её сервер.
 'use strict';
 
-let NF_ROWS = [], NF_HAS_MORE = false, NF_KINDS = [], NF_EPOCH = 0,
+let NF_ROWS = [], NF_HAS_MORE = false, NF_CURSOR, NF_KINDS = [], NF_EPOCH = 0,
     NF_PREF = '', NF_UNREAD_ONLY = false, NF_LOADING = false, NF_RENDER = 0, NF_APPEND;
 const NF_PAGE = 30;
 const NF_READING = new Set();
 
-function _nfQuery(offset) {
-  const p = new URLSearchParams();
-  p.set('limit', NF_PAGE);
-  p.set('offset', offset);
+function _nfQuery(append) {
+  const p = new URLSearchParams({limit:NF_PAGE});
+  if (append && NF_CURSOR) p.set('before', NF_CURSOR);
+  else if (append) p.set('offset', NF_ROWS.length);
   if (NF_PREF) p.set('pref', NF_PREF);
   if (NF_UNREAD_ONLY) p.set('unread', '1');
   return '/api/miniapp/notifications?' + p.toString();
@@ -35,18 +35,24 @@ async function loadNotificationsFeed(append = false, keep = true) {
   NF_LOADING = true;
   if (!append) {
     NF_ROWS = [];
+    NF_CURSOR = null;
+    NF_HAS_MORE = false;
     txt('nfMore', '');
     txt('nfList', '<p role="status">Загружаем…</p>');
   }
-  const request = api(_nfQuery(append ? NF_ROWS.filter(x => !NF_UNREAD_ONLY || x.unread).length : 0));
+  const request = api(_nfQuery(append));
   if (append) NF_APPEND = request;
   try {
     const d = await request;
     if (epoch !== NF_EPOCH) return;
     const known = new Set(NF_ROWS.map(x => x.id));
-    NF_ROWS.push(...(d.items || []).filter(x => !known.has(x.id)));
+    for (const row of d.items || []) {
+      row.id = row.id_text || String(row.id);
+      if (!known.has(row.id)) { NF_ROWS.push(row); known.add(row.id); }
+    }
     NF_KINDS = d.kinds || [];
     NF_HAS_MORE = !!d.page?.has_more;
+    NF_CURSOR = d.page?.next_cursor;
     await _nfRender(d.unread || 0, expansion);
     setNotifBadge(d.unread || 0);
   } catch (e) {
@@ -109,7 +115,7 @@ async function _nfRender(unread, expansion = _nfExpanded()) {
     renderQueueNotifications({unread, kinds:NF_KINDS, pref:NF_PREF, unreadOnly:NF_UNREAD_ONLY,
       rows:NF_ROWS, hasMore:NF_HAS_MORE, expanded:expansion, txt, esc, empty, num, ago,
       dayLabel:nfDayLabel, read:nfRead, setKind:nfSetKind, toggleUnread:nfToggleUnread,
-      resetFilters:nfResetFilters, loadMore:() => loadNotificationsFeed(true)});
+      resetFilters:nfResetFilters, reload:() => loadNotificationsFeed(), loadMore:() => loadNotificationsFeed(true)});
   } catch(e) {
     if (render === NF_RENDER && epoch === NF_EPOCH) txt('nfList', errHtml(errRu(e), 'loadNotificationsFeed()'));
   }
