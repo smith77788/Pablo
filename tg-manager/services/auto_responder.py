@@ -1167,6 +1167,12 @@ async def _process_bot(
             # тип не запрашивался и не разбирался: владелец не узнавал о заявке.
             cjr = upd.get("chat_join_request")
             if cjr:
+                # Заявка по ссылке кампании «приглашение по согласию» от
+                # человека из базы согласий одобряется сразу — владельцу о ней
+                # не пишем. Остальные заявки — владельцу на решение, как было.
+                from services import consent_campaign as _ccamp
+                if await _ccamp.try_auto_approve(pool, http, token, cjr):
+                    continue
                 if main_bot and bot_row and bot_row.get("added_by"):
                     try:
                         await _ben.notify_join_request(
@@ -1284,6 +1290,17 @@ async def _process_bot(
                 log.info("auto_responder: bot=%s user=%s отписан от %d воронок",
                          bot_id, chat_id, _dropped)
                 await _vl_signal(chat_id, "unsubscribed", 0.9)
+                # «Стоп» — это и отказ от приглашений: человек попадает в
+                # реестр «не приглашать» и выпадает из будущих кампаний по
+                # базе согласий и из инвайтов флота.
+                if bot_row and bot_row.get("added_by"):
+                    try:
+                        from services import contact_opt_out as _optout
+                        await _optout.add(pool, int(bot_row["added_by"]), str(int(chat_id)),
+                                          reason="написал боту «стоп»", source="unsubscribe")
+                    except Exception:
+                        log.exception("auto_responder: «стоп» не записан в реестр отказов "
+                                      "bot=%s user=%s", bot_id, chat_id)
                 # «Стоп» останавливает и сценарии, а не только воронки.
                 try:
                     await _wf_rt.cancel_for_contact(pool, bot_id, chat_id)

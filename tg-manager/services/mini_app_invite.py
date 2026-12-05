@@ -920,6 +920,121 @@ def setup_routes(app: web.Application, pool) -> None:
     # поштучно из карточки контакта, а увидеть весь реестр или снять отказ
     # было нельзя вообще.
 
+    async def invite_consent_import(request: web.Request) -> web.Response:
+        """База согласий: файл (колонки ник/id/телефон, согласие, источник,
+        дата) → consent_contacts. Без колонки согласия файл принимается только
+        с полем source — владелец так подтверждает согласие всего списка."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import consent_base as _cb
+        try:
+            reader = await request.multipart()
+        except Exception:
+            return _err("Ожидался файл (multipart/form-data)", 400)
+        filename, data, source = "base.csv", b"", ""
+        try:
+            async for field in reader:
+                if field.name == "file":
+                    filename = field.filename or "base.csv"
+                    data = await read_upload(field, _cb.MAX_FILE_BYTES)
+                elif field.name == "source":
+                    source = (await read_upload_text(field)).strip()[:200]
+        except UploadTooLarge:
+            return _err("Файл слишком большой (>%d МБ)" % (_cb.MAX_FILE_BYTES // (1024 * 1024)), 413)
+        except Exception:
+            return _err("Не удалось прочитать загрузку", 400)
+        try:
+            parsed = await asyncio.to_thread(_cb.parse_file, filename, data, source or None)
+        except ValueError as exc:
+            return _err("Файл не прочитан: " + str(exc), 400)
+        if not parsed["rows"]:
+            hint = ("В файле нет колонки согласия — укажите источник согласия для всего файла"
+                    if parsed["no_source"] else "В файле не нашлось ни одного человека с согласием")
+            return _err(hint, 400)
+        try:
+            saved = await _cb.import_rows(pool, uid, parsed["rows"])
+        except Exception:
+            log.exception("consent import failed")
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, "saved": saved["saved"], "batch_id": saved["batch_id"],
+                           "no_consent": parsed["no_consent"], "unclear": parsed["unclear"],
+                           "no_source": parsed["no_source"], "bad_target": parsed["bad_target"]})
+
+    async def invite_consent_summary(request: web.Request) -> web.Response:
+        """Сводка базы согласий: кому ботом, кому флотом, кто отказался, и
+        сколько дней флот будет добавлять остаток в безопасном темпе."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import consent_base as _cb
+        kind = request.query.get("kind", "group")
+        kind = "channel" if kind == "channel" else "group"
+        try:
+            rep = await _cb.reconcile(pool, uid, kind)
+        except Exception:
+            log.exception("consent summary failed")
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, **rep,
+                           "channel_cap": _cb.CHANNEL_DIRECT_ADD_CAP})
+
+    async def invite_consent_campaign(request: web.Request) -> web.Response:
+        """Запуск приглашения по базе согласий: бот-админ чата создаёт
+        ссылку-заявку, боты владельца рассылают её своим подписчикам из базы."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import consent_campaign as _cc
+        try:
+            body = await request.json()
+            bot_id = int(body.get("bot_id") or 0)
+        except (TypeError, ValueError):
+            return _err("Неверный запрос", 400)
+        except Exception:
+            return _err("Неверный запрос", 400)
+        if not bot_id:
+            return _err("Выберите бота-админа чата", 400)
+        import aiohttp as _aiohttp
+        try:
+            async with _aiohttp.ClientSession() as http:
+                res = await _cc.launch(pool, http, uid, chat=str(body.get("chat") or ""),
+                                       link_bot_id=bot_id, text=str(body.get("text") or ""))
+        except _cc.CampaignError as exc:
+            return _err(str(exc), 400)
+        except Exception:
+            log.exception("consent campaign launch failed")
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, **res})
+
+    async def invite_consent_campaigns(request: web.Request) -> web.Response:
+        """Отчёт по кампаниям: назначено, доставлено, вступило, отписалось."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import consent_campaign as _cc
+        limit = _list_limit(request, 10, 50)
+        try:
+            items = await _cc.report(pool, uid, limit=limit)
+            total = await _safe_count(
+                pool, "SELECT COUNT(*) FROM consent_campaigns WHERE owner_id=$1", uid)
+        except Exception:
+            log.exception("consent campaigns report failed")
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, "items": items, "total": total})
+
+    async def invite_consent_fleet(request: web.Request) -> web.Response:
+        """Цели базы, которых бот не достанет, — список для обычного инвайта."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import consent_campaign as _cc
+        try:
+            targets = await _cc.fleet_remainder(pool, uid)
+        except Exception:
+            log.exception("consent fleet remainder failed")
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, "targets": targets, "total": len(targets)})
+
     async def invite_optout_list(request: web.Request) -> web.Response:
         """Страница реестра «не приглашать» с общим числом."""
         uid = _get_uid(request)
@@ -1023,5 +1138,10 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/invite/account/{acc_id}", invite_account_card)
     app.router.add_get("/api/miniapp/invite/retention", invite_retention_overview)
     app.router.add_get("/api/miniapp/invite/optout", invite_optout_list)
+    app.router.add_post("/api/miniapp/invite/consent/import", invite_consent_import)
+    app.router.add_get("/api/miniapp/invite/consent/summary", invite_consent_summary)
+    app.router.add_post("/api/miniapp/invite/consent/campaign", invite_consent_campaign)
+    app.router.add_get("/api/miniapp/invite/consent/campaigns", invite_consent_campaigns)
+    app.router.add_get("/api/miniapp/invite/consent/fleet", invite_consent_fleet)
     app.router.add_post("/api/miniapp/invite/optout/add", invite_optout_add)
     app.router.add_post("/api/miniapp/invite/optout/remove", invite_optout_remove)

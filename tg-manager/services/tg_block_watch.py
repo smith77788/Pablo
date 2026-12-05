@@ -295,7 +295,7 @@ async def adopt_replacement(pool: asyncpg.Pool, owner_id: int, old_channel_id: i
         return False
 
 
-# ── Ограничение на отдельных платформах, скрытие из поиска, боты (v410) ──────
+# ── Ограничение на отдельных платформах, скрытие из поиска, боты (v412) ──────
 
 async def sync_partial(pool: asyncpg.Pool, owner_id: int, partial: dict,
                        clean_ids: list) -> None:
