@@ -73,25 +73,19 @@ def test_search_strips_the_at_sign():
 def test_counts_are_recomputed_over_the_same_selection():
     """Иначе чип «Все 2000» стоял бы над тремя найденными строками."""
     h = _handler("operation_log")
-    agg = h[h.index("SELECT status, COUNT(*)"):h.index("GROUP BY status") + 20]
-    assert "{_qc}" in agg, "агрегат считается без учёта поиска"
-    rows = h[h.index("if status:"):]
-    assert rows.count("{_qc}") >= 2, "строки и агрегат отбираются по-разному"
+    assert "matching AS NOT MATERIALIZED" in h and "matched_once AS MATERIALIZED" in h
+    assert "WHERE op_id=(SELECT id FROM owned){narrowed}" in h
+    assert "FROM {scope} GROUP BY status" in h
+    assert "FROM {scope} {page_status}" in h
 
 
 def test_placeholders_shift_with_the_search_parameter():
-    """Номера плейсхолдеров сдвигаются, когда добавляется параметр поиска:
-    жёсткие $2/$3 привязали бы статус к строке поиска."""
+    """Status and pagination must follow the optional search and executor."""
     h = _handler("operation_log")
-    assert "_n = len(_qa)" in h
-    # Ни в одной из двух выборок строк не должно остаться жёсткого номера:
-    # с параметром поиска он указывал бы на строку поиска вместо статуса.
-    # Окно — только две выборки строк (до `shown_total = total`): ниже идёт
-    # отдельный запрос имён аккаунтов со своими $1/$2, поиск в нём не участвует.
-    rows = h[h.index("if status:"):h.index("shown_total = total")]
-    hard = re.findall(r"(?<!_n \+ )\$([234])\b", rows.replace("${_n + 2}", "").replace("${_n + 3}", "").replace("${_n + 4}", ""))
-    assert not hard, f"жёсткие номера плейсхолдеров в выборке строк: {hard}"
-    assert rows.count("${_n + 2}") == 2, "сдвиг применён не в обеих выборках"
+    assert h.index("args.append(acc_f)") < h.index("args.extend([limit, offset])")
+    assert "{comparison}(${len(args)}::text[])" in h
+    assert "LIMIT {lim} OFFSET {off}" in h
+    assert "*args," in h
 
 
 def test_search_is_length_capped():

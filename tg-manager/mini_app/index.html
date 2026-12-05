@@ -17532,7 +17532,7 @@ async function openOpDetail(opId) {
         return;
       }
       if (!_opDetailCurrent(run)) return;
-      if (logs.logs.length || OPLOG_Q || OPLOG_FILTER || OPLOG_ACC) {
+      if (logs.logs.length || !logs.journal_pruned && (OPLOG_Q || OPLOG_FILTER || OPLOG_ACC)) {
         OPLOG_ROWS = logs.logs.slice();
         OPLOG_TOTAL = (logs.total != null) ? logs.total : OPLOG_ROWS.length;
         OPLOG_COUNTS = logs.counts || {};
@@ -17547,7 +17547,7 @@ async function openOpDetail(opId) {
           <div class="lst-more" id="oplogMore"></div>`);
         renderOpLog();
       } else {
-        txt('opdetJournal', '<div class="field-note">В журнале пока нет записей.</div>');
+        txt('opdetJournal', '<div class="field-note">'+(logs.journal_pruned?'Срок хранения журнала истёк.':'В журнале пока нет записей.')+'</div>');
       }
     }
   } catch(e) {
@@ -17635,7 +17635,7 @@ function _opLogBadge(st) {
 // не спрятать то, чего мы не поняли.
 const OPLOG_ST_RU = {ok:'Успешно', failed:'Ошибка', fail:'Ошибка', error:'Ошибка',
                      skipped:'Пропущено', skip:'Пропущено', retry:'Повтор', started:'Запрос подготовлен',
-                     info:'Событие',
+                     info:'Событие', unknown:'Другие',
                      timeout:'Таймаут', flood:'Лимит Telegram'};
 function _opLogStRu(st) {
   const k = String(st||'').toLowerCase();

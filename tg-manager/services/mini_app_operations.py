@@ -637,135 +637,119 @@ def setup_routes(app: web.Application, pool) -> None:
         return out
 
     async def operation_log(request: web.Request) -> web.Response:
-        """Пошаговый лог одной операции (per-target: канал/бот/аккаунт → статус).
-
-        Фронт (openOpDetail) рендерит секцию «📋 Лог» из этого ответа. Раньше
-        маршрут не был зарегистрирован → api() ловил 404 через .catch и секция
-        лога ВСЕГДА была пустой (мёртвая кнопка). Скоуп по owner_id обязателен —
-        иначе можно прочитать лог чужой операции по её id.
-        """
+        """Read one owned journal page and its counters from the same snapshot."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
-        try:
-            op_id = int(request.match_info["op_id"])
-        except (KeyError, ValueError):
+        op_id = validate_integer(request.match_info.get("op_id"), min_val=1)
+        if op_id is None:
             return _err("Неверный идентификатор операции", 400)
-        # Проверяем владение операцией перед чтением её лога.
-        owns = await _safe_fetchrow(pool,
-            "SELECT 1 FROM operation_queue WHERE id=$1 AND owner_id=$2", op_id, uid)
-        if not owns:
-            return _err("Операция не найдена", 404)
-        # Лог отдавался одним куском на 500 строк, а фронт писал в заголовок его
-        # длину: у операции на 2000 целей секция называлась «Лог (500)» и это
-        # выдавалось за весь лог. Найти среди них неудачные цели было нечем —
-        # а ради них на лог и смотрят. Теперь: страница, общее число и счётчики
-        # по статусам, плюс фильтр по статусу.
-        try:
-            limit = min(validate_integer(request.query.get("limit", "200"),
-                                         min_val=1, max_val=1000) or 200, 1000)
-        except (ValueError, TypeError):
-            limit = 200
-        try:
-            offset = max(validate_integer(request.query.get("offset", "0"),
-                                          min_val=0, max_val=1000000) or 0, 0)
-        except (ValueError, TypeError):
-            offset = 0
-        status = (request.query.get("status") or "").strip().lower()
-        if status not in ("ok", "fail", "failed", "error", "skip", "skipped", "started"):
-            status = ""
-        # Поиск по цели. У операции на 2000 целей вопрос «а @ivan-то позвали?»
-        # иначе решается прокруткой. Ищем и по сообщению: причина отказа
-        # («Privacy restricted») — второй способ найти нужные строки.
+        limit = validate_integer(request.query.get("limit"), min_val=1, max_val=1000) or 200
+        offset = validate_integer(request.query.get("offset"), max_val=1_000_000) or 0
+        aliases = {"failed": "error", "fail": "error", "skip": "skipped"}
+        known = ("ok", "error", "skipped", "started", "info", "retry", "timeout", "flood")
+        raw_status = (request.query.get("status") or "").strip().lower()
+        status = aliases.get(raw_status, raw_status)
+        if status and status != "unknown" and status not in known:
+            return _err("Неизвестный статус журнала", 400)
+        acc_f = validate_integer(request.query.get("acc") or 0, max_val=2**63 - 1)
+        if acc_f is None:
+            return _err("Неверный идентификатор аккаунта", 400)
         needle = (request.query.get("q") or "").strip()[:64].lstrip("@").strip()
 
-        # Счётчики и общее число считаются ПО ТОЙ ЖЕ выборке, что и строки:
-        # разойдись они — шапка «N из M» описывала бы один набор, а список
-        # показывал другой.
-        _qc = " AND (target ILIKE $2 OR message ILIKE $2)" if needle else ""
-        _qa: list = [f"%{needle}%"] if needle else []
-        # Срез по аккаунту: из итога исполнителя («сделано 3 · ошибок 40»)
-        # владелец переходит к строкам именно этого аккаунта. Аккаунт пишется
-        # в журнал с schema_v396; старые строки без него в срез не попадают.
-        try:
-            acc_f = int(request.query.get("acc") or 0)
-        except (TypeError, ValueError):
-            acc_f = 0
-        if acc_f > 0:
-            _qa.append(acc_f)
-            _qc += f" AND acc_id=${len(_qa) + 1}"
-        counts: dict = {}
-        total = 0
-        try:
-            agg = await pool.fetch(
-                "SELECT status, COUNT(*) AS n FROM operation_log "
-                f"WHERE op_id=$1{_qc} GROUP BY status", op_id, *_qa)
-            for r in agg:
-                counts[(r["status"] or "").lower() or "unknown"] = int(r["n"] or 0)
-            total = sum(counts.values())
-        except Exception as exc:
-            log.warning("operation_log op=%d: агрегат недоступен: %s", op_id, exc)
-            total = await _safe_count(
-                pool, f"SELECT COUNT(*) FROM operation_log WHERE op_id=$1{_qc}",
-                op_id, *_qa)
-
-        _n = len(_qa)
+        # Compose only fixed SQL fragments. Percent and underscore typed by
+        # the owner are literal characters (for example in a @username).
+        args = [op_id, uid]
+        predicates = []
+        if needle:
+            like = re.sub(r"([\\%_])", r"\\\1", needle)
+            args.append(f"%{like}%")
+            predicates.append(f"(target ILIKE ${len(args)} OR message ILIKE ${len(args)})")
+        if acc_f:
+            args.append(acc_f)
+            predicates.append(f"acc_id=${len(args)}")
+        narrowed = "".join(f" AND {p}" for p in predicates)
+        page_status = ""
         if status:
-            rows = await _safe_fetch(pool,
-                "SELECT step_num, target, status, message, created_at, acc_id "
-                f"FROM operation_log WHERE op_id=$1{_qc} AND lower(status)=${_n + 2} "
-                f"ORDER BY step_num, id LIMIT ${_n + 3} OFFSET ${_n + 4}",
-                op_id, *_qa, status, limit, offset)
-            shown_total = counts.get(status, len(rows) + offset)
-        else:
-            rows = await _safe_fetch(pool,
-                "SELECT step_num, target, status, message, created_at, acc_id "
-                f"FROM operation_log WHERE op_id=$1{_qc} "
-                f"ORDER BY step_num, id LIMIT ${_n + 2} OFFSET ${_n + 3}",
-                op_id, *_qa, limit, offset)
-            shown_total = total
-        # Числовой target у операций по аккаунтам — это id аккаунта. Резолвим в
-        # имя (first_name/@username/телефон), чтобы владелец видел, КТО отработал,
-        # а не голый номер. Owner-scoped; нерезолвленные остаются как есть.
-        _num_t: set[int] = set()
-        for _r in rows:
-            _t = str(_r["target"] or "").strip()
-            if _t.isdigit():
-                try:
-                    _num_t.add(int(_t))
-                except ValueError:
-                    pass
-            if _r.get("acc_id") is not None:
-                _num_t.add(int(_r["acc_id"]))
-        _tmap: dict[int, str] = {}
-        if _num_t:
-            try:
-                _trows = await _safe_fetch(pool,
+            args.append([*known, *aliases] if status == "unknown" else
+                        [status, *(k for k, v in aliases.items() if v == status)])
+            comparison = "<> ALL" if status == "unknown" else "= ANY"
+            page_status = f"WHERE coalesce(lower(status),'') {comparison}(${len(args)}::text[])"
+        args.extend([limit, offset])
+        lim, off = f"${len(args) - 1}", f"${len(args)}"
+
+        # Materialize narrow keys only for text search: scan the expensive
+        # target/message match once, and fetch bodies for the bounded page.
+        # Both the page and counts always see one committed snapshot.
+        scope = "matched_once" if needle else "matching"
+        try:
+            entry = await pool.fetchrow(
+                f"""WITH owned AS MATERIALIZED (
+                        SELECT id, journal_pruned FROM operation_queue WHERE id=$1 AND owner_id=$2
+                    ), matching AS NOT MATERIALIZED (
+                        SELECT id, step_num, status FROM operation_log
+                        WHERE op_id=(SELECT id FROM owned){narrowed}
+                    ), matched_once AS MATERIALIZED (
+                        SELECT * FROM matching
+                    ), tally AS (
+                        SELECT json_agg(grouped) AS counts FROM (
+                            SELECT status, count(*) AS n FROM {scope} GROUP BY status
+                        ) grouped
+                    )
+                    SELECT owned.journal_pruned, tally.counts, (
+                        SELECT json_agg(page ORDER BY step_num,id) FROM (
+                            SELECT log.id,log.step_num,log.target,log.status,log.message,
+                                   log.created_at,log.acc_id
+                            FROM (
+                                SELECT id FROM {scope} {page_status}
+                                ORDER BY step_num,id LIMIT {lim} OFFSET {off}
+                            ) k JOIN operation_log log ON log.id=k.id
+                        ) page
+                    ) AS logs
+                    FROM owned CROSS JOIN tally""",
+                *args,
+            )
+            if entry is None:
+                return _err("Операция не найдена", 404)
+            counts: dict[str, int] = {}
+            for group in _json.loads(entry["counts"] or "[]"):
+                raw = (group["status"] or "").lower()
+                bucket = aliases.get(raw, raw)
+                if bucket not in known:
+                    bucket = "unknown"
+                counts[bucket] = counts.get(bucket, 0) + group["n"]
+            rows = _json.loads(entry["logs"] or "[]")
+            targets = ((row["target"] or "").strip() for row in rows)
+            target_ids = [validate_integer(t, min_val=1) if t.isdigit() else None for t in targets]
+            ids = {n for n in target_ids if n is not None}
+            ids.update(r["acc_id"] for r in rows if r["acc_id"] is not None)
+            labels = {}
+            if ids:
+                accounts = await pool.fetch(
                     "SELECT id, first_name, username, phone FROM tg_accounts "
-                    "WHERE owner_id=$1 AND id = ANY($2::bigint[])",
-                    uid, list(_num_t))
-                for _tr in (_trows or []):
-                    _tmap[int(_tr["id"])] = (_tr["first_name"] or "").strip() or (
-                        ("@" + _tr["username"]) if _tr["username"] else "") or (
-                        _tr["phone"] or "") or f"#{_tr['id']}"
-            except Exception:
-                _tmap = {}
-        _logs = []
-        for _r in rows:
-            _row = dict(_r)
-            _t = str(_row.get("target") or "").strip()
-            if _t.isdigit() and int(_t) in _tmap:
-                _row["target"] = _tmap[int(_t)]
-            _a = _row.get("acc_id")
-            _row["acc_name"] = (_tmap.get(int(_a)) or f"#{_a}") if _a is not None else None
-            _logs.append(_row)
+                    "WHERE owner_id=$1 AND id=ANY($2::bigint[])", uid, list(ids))
+                labels = {a["id"]: (a["first_name"] or "").strip()
+                          or (f"@{a['username']}" if a["username"] else a["phone"])
+                          for a in accounts}
+        except Exception:
+            log.exception("operation_log op=%s", op_id)
+            return _err("Не удалось загрузить журнал. Повторите попытку.", 503)
+
+        for row, target_id in zip(rows, target_ids):
+            row.pop("id")
+            row["target"] = labels.get(target_id) or row["target"]
+            acc_id = row["acc_id"]
+            row["acc_name"] = (labels.get(acc_id) or f"#{acc_id}") if acc_id is not None else None
+        total = sum(counts.values())
+        shown_total = counts.get(status, 0) if status else total
         return _json_resp({
-            "logs": _logs,
+            "logs": rows,
             "total": total,
             "counts": counts,
             "status": status,
             "q": needle or None,
             "acc": acc_f or None,
+            "journal_pruned": entry["journal_pruned"],
             "page": {"offset": offset, "limit": limit,
                      "has_more": offset + len(rows) < shown_total},
         })

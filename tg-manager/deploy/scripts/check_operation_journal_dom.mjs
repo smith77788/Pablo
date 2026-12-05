@@ -43,7 +43,16 @@ try {
           const id=Number(m[1]);
           if(m[2]){
             if(id===11){gotSlow();await delayed;}
-            if(mode==='fail')return route.fulfill({status:422,json:{error:'Журнал недоступен'}});
+            if(mode==='fail')return route.fulfill({status:503,json:{error:'Журнал недоступен'}});
+            if(mode==='expired')return route.fulfill({json:{logs:[],total:0,journal_pruned:true}});
+            if(mode==='new-empty')return route.fulfill({json:{logs:[],total:0,journal_pruned:false}});
+            if(mode==='counts'){
+              const filter=url.searchParams.get('status'), counts={ok:1,error:3,info:1,skipped:2,unknown:1};
+              const logs=[{target:'Точное событие',status:'info'},{target:'Новая ошибка',status:'error'},
+                {target:'Ошибка из старого журнала',status:'FAILED'},{target:'Старая запись об ошибке',status:'fail'}];
+              const matching=filter==='error'?logs.slice(1):filter==='info'?logs.slice(0,1):logs;
+              return route.fulfill({json:{logs:matching,total:8,counts}});
+            }
             const q=url.searchParams.get('q');
             if(q==='старый'){gotFilter();await blockedFilter;}
             return route.fulfill({json:{logs:[{id,target:q||('Событие '+id),status:'ok',
@@ -110,6 +119,27 @@ try {
       await review.getByRole('button',{name:'Повторить загрузку журнала',exact:true}).click();
       await review.getByText('новый',{exact:true}).waitFor();
       assert.equal(reads22,2,'повтор журнала не грузит заново карточку');
+      await field.fill('');
+      await field.blur();
+      await review.getByText('Событие 22',{exact:true}).waitFor();
+      mode='counts';
+      await page.evaluate(()=>openOpDetail(22));
+      const chips=review.locator('#oplogChips');
+      await chips.getByRole('button',{name:'Событие 1',exact:false}).click();
+      await review.getByText('Точное событие',{exact:true}).waitFor();
+      assert.equal(await review.getByText('Новая ошибка',{exact:true}).count(),0);
+      assert.match(await review.locator('#oplogSec').textContent(),/1 из 1/);
+      await chips.getByRole('button',{name:'Ошибка 3',exact:false}).click();
+      await review.getByText('Ошибка из старого журнала',{exact:true}).waitFor();
+      assert.match(await review.locator('#oplogSec').textContent(),/3 из 3/);
+      await chips.getByRole('button',{name:'Все 8',exact:true}).click();
+      await chips.getByRole('button',{name:'Все 8',exact:true}).waitFor();
+      mode='expired';
+      await page.evaluate(()=>openOpDetail(22));
+      await review.getByText('Срок хранения журнала истёк.',{exact:true}).waitFor();
+      mode='new-empty';
+      await page.evaluate(()=>openOpDetail(22));
+      await review.getByText('В журнале пока нет записей.',{exact:true}).waitFor();
       const shots=process.env.OP_VIEW_SHOTS;
       if(shots)await page.screenshot({path:path.join(shots,'ops-'+width+'.png')});
       assert.ok(await review.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
