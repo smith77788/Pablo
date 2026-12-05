@@ -4,7 +4,7 @@
 * вырезаются комментарии JS (// и /* */), CSS и HTML и отступы, а «//» в
   строках, URL, шаблонных строках с ${...} и регэкспах остаётся;
 * на настоящем index.html и всех screens/*.js синтаксическое дерево до и
-  после совпадает один в один (печать дерева TypeScript без комментариев);
+  после совпадает один в один, включая точный текст токенов;
 * отдача сервером идёт через минификатор, сбой минификатора — исходник;
 * сжатый размер первого открытия стал меньше.
 """
@@ -71,13 +71,24 @@ _CHECK = r"""
 const ts = require(process.argv[1]);
 const fs = require('fs');
 const pairs = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const pr = ts.createPrinter({ removeComments: true });
 const bad = [];
+const diagnostic = d => [d.code, ts.flattenDiagnosticMessageText(d.messageText, '\\n')];
+// The printer changes layout according to source positions. Compare the
+// parsed nodes and actual tokens instead, keeping literals and ASI structure.
+function same(a, b, pa, pb) {
+  if (a.kind !== b.kind || a.flags !== b.flags) return false;
+  const left = a.getChildren(pa).filter(n => !ts.isJSDoc(n));
+  const right = b.getChildren(pb).filter(n => !ts.isJSDoc(n));
+  if (left.length !== right.length) return false;
+  if (!left.length) return a.getText(pa) === b.getText(pb);
+  return left.every((n, i) => same(n, right[i], pa, pb));
+}
 pairs.forEach(([name, a, b]) => {
   const pa = ts.createSourceFile('a.js', a, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   const pb = ts.createSourceFile('b.js', b, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-  if (pa.parseDiagnostics.length !== pb.parseDiagnostics.length) bad.push(name + ': ошибки разбора');
-  else if (pr.printFile(pa) !== pr.printFile(pb)) bad.push(name + ': дерево изменилось');
+  if (JSON.stringify(pa.parseDiagnostics.map(diagnostic)) !== JSON.stringify(pb.parseDiagnostics.map(diagnostic))) {
+    bad.push(name + ': ошибки разбора');
+  } else if (!same(pa, pb, pa, pb)) bad.push(name + ': дерево изменилось');
 });
 console.log(JSON.stringify({ checked: pairs.length, bad }));
 """
@@ -105,19 +116,28 @@ def test_syntax_tree_is_unchanged(tmp_path):
     for f in sorted(glob.glob(os.path.join(ROOT, "mini_app", "screens", "*.js"))):
         s = open(f, encoding="utf-8").read()
         pairs.append((os.path.basename(f), s, mm.strip_js(s)))
-    for leaf in ("channel_factory_draft.js", "factory_name_preview.js", "factory_studio.js"):
+    for leaf in ("channel_factory_draft.js", "factory_name_preview.js",
+                 "factory_studio.js", "telegram-web-app.js"):
         asset = os.path.join(ROOT, "mini_app", leaf)
         source = open(asset, encoding="utf-8").read()
         pairs.append((leaf, source, mm.strip_js(source)))
     edge = "let a = 1, b = 2; a < ! --b; a + ++b; const f = (x) => ({x: x ? .3 : .4}); a = /a/.test('a');"
     pairs.append(("operator-boundaries", edge, mm.strip_js(edge)))
+    # Prove the oracle rejects changed ASI, literal bytes and identifier tokens.
+    pairs += [
+        ("changed-asi", "function f(){return\nx;}", "function f(){return x;}"),
+        ("changed-literal", "const a = `a\nb`;", "const a = `a b`;"),
+        ("changed-token", "const o={a: 2};", "const o={b: 2};"),
+    ]
     data = tmp_path / "pairs.json"
     data.write_text(json.dumps(pairs), encoding="utf-8")
     proc = subprocess.run(["node", "-e", _CHECK, ts, str(data)],
                           capture_output=True, text=True, timeout=600)
     assert proc.stdout.strip(), proc.stderr[-800:]
     r = json.loads(proc.stdout.strip().splitlines()[-1])
-    assert r["checked"] >= 30 and r["bad"] == [], r["bad"]
+    assert r["checked"] >= 30 and r["bad"] == [
+        f"changed-{kind}: дерево изменилось" for kind in ("asi", "literal", "token")
+    ], r["bad"]
 
 
 def test_first_open_budget():
@@ -407,3 +427,12 @@ def test_delimiter_spacing_preserves_literals_operators_and_line_breaks():
     assert "a+ ++b" in result and "return\r value" in result
     assert "a< ! --b" in result
     assert "' a , b '" in result
+
+
+def test_explicit_semicolon_can_share_line_but_asi_and_html_comment_cannot():
+    source = "let a = 1;\nlet b = 2;\nfunction f(){\nreturn\n{x,y};\n}\na();\n  --> comment\nb();"
+    compact = mm.strip_js(source)
+    assert "a=1;let b=2;function" in compact
+    assert "return\n{x,y};\n}" in compact
+    assert "a();\n-->" in compact and "\nb();" in compact
+    assert ";\n}" in compact

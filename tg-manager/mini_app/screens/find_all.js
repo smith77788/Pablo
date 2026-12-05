@@ -102,15 +102,22 @@ function faSearch(v) {
 
 async function _faGo() {
   const q = FA_Q, rev = ++FA_REV;
+  const telegram = /^(https?:\/\/)?(t\.me|telegram\.me)\//i.exec(q);
+  const query = telegram ? q.split(/[?#]/, 1)[0] : q;
+  // Invitation codes and deep-link parameters aren't part of an address.
+  if (telegram && !/^(?!(s\/)?c\/)(s\/)?[a-z][\da-z_]{0,31}(\/\d+){0,2}\/?$/i.test(query.slice(telegram[0].length))) {
+    _faRender({direct:true});
+    return;
+  }
   txt('faResults', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/search/everything?q=' + encodeURIComponent(q)
+    const d = await api('/api/miniapp/search/everything?q=' + encodeURIComponent(query)
       + (FA_PER ? '&per=' + FA_PER : ''));
     if (rev !== FA_REV) return;          // человек уже набрал дальше
     FA_LAST = d;
     // Запоминаем только то, что НАШЛОСЬ: история из промахов — это список
     // мест, где уже искали впустую.
-    if ((d.found || 0) > 0) faRemember(q);
+    if ((d.found || 0) > 0) faRemember(d.direct ? d.q : q);
     _faRender(d);
   } catch (e) {
     if (rev === FA_REV) txt('faResults', errHtml(errRu(e), '_faGo()'));
@@ -119,6 +126,13 @@ async function _faGo() {
 
 function _faHint(text) {
   return '<div class="hint" style="padding:12px">' + esc(text) + '</div>';
+}
+
+function _faRow(it, go, q) {
+  return '<div class="nav-item has-desc"' + (go ? ' role="button" tabindex="0" onclick="' + esc(go) + '"' : '') +
+    '><span class="ni-ico">' + esc(it.icon || '•') + '</span><span class="ni-body"><span>' +
+    faMark(it.title, q) + '</span>' + (it.subtitle ? '<span class="ni-desc">' +
+      faMark(it.subtitle, q) + '</span>' : '') + '</span></div>';
 }
 
 // Кнопка строится ровно так же, как быстрые действия по итогу операции:
@@ -151,45 +165,29 @@ function faSections(q) {
     const ico = (icoEl && (icoEl.dataset.emoji || icoEl.textContent || '').trim()) || '•';
     // Обработчик берём из НАШЕЙ разметки — это тот же переход, что у плитки
     // каталога, поэтому раздел не разъедется с каталогом при переименовании.
-    out.push({ title: lbl, subtitle: desc, ico, go: tile.getAttribute('onclick') || '' });
+    out.push({ title: lbl, subtitle: desc, icon: ico, go: tile.getAttribute('onclick') || '' });
   });
   return out;
 }
 
 function _faRender(d) {
   const groups = (d.groups || []).filter(g => (g.items || []).length);
-  const sections = faSections(d.q);
+  const sections = d.direct ? [] : faSections(d.q);
   let html = d.failed?.length
     ? errHtml('Не удалось проверить: ' + d.failed.join(', '), '_faGo()') : '';
   if (!groups.length && !sections.length && !html) {
-    txt('faResults', _faHint('Совпадений нет'));
+    txt('faResults', _faHint(!d.direct ? 'Совпадений нет' :
+      d.q ? d.q + ' не найден у вас' : 'Вставьте публичную ссылку или @имя'));
     return;
   }
   if (sections.length) {
     html += '<div class="nav-cat">🧭 Разделы приложения · ' + String(sections.length) + '</div>';
-    html += sections.map(it =>
-      '<div class="nav-item has-desc" role="button" tabindex="0" onclick="' + esc(it.go) + '">' +
-      '<span class="ni-ico">' + esc(it.ico) + '</span>' +
-      '<span class="ni-body"><span>' + faMark(it.title, d.q) + '</span>' +
-      (it.subtitle ? '<span class="ni-desc">' + faMark(it.subtitle, d.q) + '</span>' : '') +
-      '</span></div>').join('');
+    html += sections.map(it => _faRow(it, it.go, d.q)).join('');
   }
   for (const g of groups) {
     html += '<div class="nav-cat">' + esc(g.icon) + ' ' + esc(g.label) +
       ' · ' + String(g.items.length) + '</div>';
-    html += g.items.map(it => {
-      const go = _faClick(it);
-      const body = '<span class="ni-body"><span>' + faMark(it.title, d.q) + '</span>' +
-        (it.subtitle ? '<span class="ni-desc">' + faMark(it.subtitle, d.q) + '</span>' : '') +
-        '</span>';
-      // Находка без рабочей двери остаётся видимой, но не притворяется
-      // кнопкой: молча пропасть хуже, чем не нажиматься.
-      return go
-        ? '<div class="nav-item has-desc" role="button" tabindex="0" onclick="' + esc(go) + '">' +
-          '<span class="ni-ico">' + esc(it.icon || '•') + '</span>' + body + '</div>'
-        : '<div class="nav-item" style="opacity:.6">' +
-          '<span class="ni-ico">•</span>' + body + '</div>';
-    }).join('');
+    html += g.items.map(it => _faRow(it, _faClick(it), d.q)).join('');
   }
   // «Показать ещё» имеет смысл, только если какая-то группа упёрлась в потолок.
   if (d.capped) html += FA_PER ? _faHint('Найдено больше. Уточните запрос.') :

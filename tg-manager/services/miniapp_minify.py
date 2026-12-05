@@ -61,10 +61,15 @@ def strip_js(src: str) -> str:
             i += 1; continue
         at_line_start = False
         if c == "\n":
-            # Пустые строки схлопываем: перевод строки один (он нужен для ASI).
-            if not out or out[-1].endswith("\n"):
-                pass
-            else:
+            # An explicit semicolon already separates statements. Preserve
+            # line breaks at ASI boundaries and before HTML-style comments.
+            following = i + 1
+            while following < n and src[following] in " \t":
+                following += 1
+            keep_break = src.startswith(("}", "-->", "<!--"), following)
+            if out and not out[-1].endswith("\n") and (
+                keep_break or not out[-1].endswith(";")
+            ):
                 emit("\n")
             i += 1; at_line_start = True; continue
         if c in " \t":
