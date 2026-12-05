@@ -1167,6 +1167,41 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("global_presence_launch uid=%d plan=%d", uid, plan_id)
             return _err(_INTERNAL_ERROR, 500)
 
+    async def global_presence_series(request: web.Request) -> web.Response:
+        from services import geo_channel_series
+        from services.geo_destination import GeoDestinationBusy
+
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            plan_id = int(request.match_info["plan_id"])
+            if not 0 < plan_id < 2**31:
+                return _err("Неверный идентификатор плана", 400)
+            if request.method in ("GET", "HEAD"):
+                return _json_resp(await geo_channel_series.review(pool, uid, plan_id))
+            body = await request.json()
+            if not isinstance(body, dict):
+                return _err("Проверьте подтверждение", 400)
+            if body.get("action") == "stop":
+                return _json_resp(await geo_channel_series.stop(pool, uid, plan_id))
+            revision = body.get("revision")
+            if (body.get("action") != "start" or not isinstance(revision, str)
+                    or not re.fullmatch(r"[a-f0-9]{64}", revision)):
+                return _err("Сначала проверьте состав серии", 400)
+            return _json_resp(await geo_channel_series.start(pool, uid, plan_id, revision))
+        except (ValueError, web.HTTPException):
+            return _err("Неверные параметры серии", 400)
+        except LookupError as exc:
+            return _err(str(exc), 404)
+        except PermissionError as exc:
+            return _err(str(exc), 403)
+        except GeoDestinationBusy as exc:
+            return _err(str(exc), 409)
+        except Exception:
+            log.exception("Geo series request failed owner=%d", uid)
+            return _err("Серия временно недоступна. Повторите попытку.", 503)
+
     async def global_presence_restore_members(request: web.Request) -> web.Response:
         from services.geo_membership import GeoMembershipChanged, restore_membership
 
@@ -1310,6 +1345,8 @@ def setup_routes(app: web.Application, pool) -> None:
     geo_existing_channels.setup_routes(app, pool)
     app.router.add_get("/api/miniapp/global_presence/{plan_id}", global_presence_plan_detail)
     app.router.add_put("/api/miniapp/global_presence/{plan_id}/ecosystem", global_presence_repair_destination)
+    app.router.add_get("/api/miniapp/global_presence/{plan_id}/series", global_presence_series)
+    app.router.add_post("/api/miniapp/global_presence/{plan_id}/series", global_presence_series)
     app.router.add_post("/api/miniapp/global_presence/{plan_id}/ecosystem/members", global_presence_restore_members)
     app.router.add_post("/api/miniapp/global_presence", global_presence_create)
     app.router.add_post("/api/miniapp/global_presence/{plan_id}/launch", global_presence_launch)

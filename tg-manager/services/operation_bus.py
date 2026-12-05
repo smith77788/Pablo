@@ -1190,6 +1190,7 @@ async def submit(
     dedup_window_sec: int | None = None,
     replay_presence_creation: bool = False,
     factory_launch: "FactoryLaunch | None" = None,
+    geo_series_step: tuple[str, int] | None = None,
 ) -> int:
     """Поставить операцию в очередь. Возвращает op_id.
 
@@ -1272,7 +1273,7 @@ async def submit(
                 factory_plan_error = exc
         else:
             _by_quota = await _enforce_min_plan(pool, owner_id, op_type, meta,
-                                               consume_quota=True)
+                                               consume_quota=geo_series_step is None)
 
     factory_immunity_error = None
     try:
@@ -1373,10 +1374,11 @@ async def submit(
 
                             await lock_geo_launch_destination(conn, owner_id, params["plan_id"],
                                                               params.get("confirmed_destination"))
+                geo_series_family = None
                 if not reused and op_type == "global_presence_channel" and params.get("plan_id"):
                     from services.geo_channel_rollout import guard_wave_launch
 
-                    await guard_wave_launch(conn, owner_id, params["plan_id"])
+                    geo_series_family = await guard_wave_launch(conn, owner_id, params["plan_id"], geo_series_step)
                 if op_type == "deploy_network" and params.get("instance_id") is not None:
                     await conn.execute(
                         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
@@ -1466,10 +1468,16 @@ async def submit(
                                    $4, 0,
                                    $5::timestamptz, $6, $7, $8, NOW())
                            RETURNING id""",
-                        owner_id, op_type, params_json, total_items, sched,
+                        owner_id, op_type,
+                        (json.dumps({**stored_params, "geo_series_private": True}, ensure_ascii=False)
+                         if geo_series_family else params_json), total_items, sched,
                         template_id, retries, op_label,
                     )
                     op_id = int(row["id"])
+                    if geo_series_family:
+                        from services.geo_channel_series import record_claim
+
+                        await record_claim(conn, owner_id, geo_series_family, op_id)
                 if factory_launch and not factory_replay:
                     await conn.execute(
                         """INSERT INTO factory_launch_receipts

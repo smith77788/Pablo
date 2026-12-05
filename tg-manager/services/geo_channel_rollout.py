@@ -63,7 +63,7 @@ async def save_rollout(pool, owner_id, name, username, settings, accounts, targe
             waves.append({"id": str(plan), "wave": i, "targets": len(part), "status": "pending"})
         return waves
 
-async def guard_wave_launch(conn, owner_id, plan_id):
+async def guard_wave_launch(conn, owner_id, plan_id, series_step=None):
     from services.geo_destination import GeoDestinationBusy
     from services.op_status import IN_FLIGHT
 
@@ -72,7 +72,9 @@ async def guard_wave_launch(conn, owner_id, plan_id):
         int(plan_id), owner_id,
     )
     if not key:
-        return
+        if series_step is not None:
+            raise GeoDestinationBusy("Подтверждённое задание не найдено.")
+        return None
     await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", f"geo-rollout-run:{key}")
     if await conn.fetchval(
         """SELECT EXISTS (
@@ -83,3 +85,7 @@ async def guard_wave_launch(conn, owner_id, plan_id):
            )""", owner_id, int(plan_id), key, sorted(IN_FLIGHT),
     ):
         raise GeoDestinationBusy("Другая партия этого задания уже в очереди. Дождитесь её завершения.")
+    from services.geo_channel_series import admit
+
+    wave = await admit(conn, owner_id, key, plan_id, series_step)
+    return key if wave else None

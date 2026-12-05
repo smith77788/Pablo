@@ -34575,7 +34575,7 @@ async function openGpDetail(planId, planName, more = false) {
         <select class="inp" aria-label="Партия задания" style="min-height:44px" onchange="openGpDetail(this.value,this.selectedOptions[0].textContent)">
           ${d.rollout.filter(w=>_gpOperationId(w.id)).map(w=>`<option value="${w.id}" ${String(w.id)===String(planId)?'selected':''}>
           Партия ${Number(w.wave)} · ${num(w.targets)} · ${esc(stb(w.status)[1])}</option>`).join('')}
-        </select></div>` : ''}
+        </select>${p.username_pattern?'':'<div data-series></div>'}</div>` : ''}
       ${gpMembershipCard(d.ecosystem_membership)}
       ${dr.applicable && selection.channel_source!=='existing' ? `
       <div class="sec" style="margin-top:8px">${mixed?'Оформление новых каналов':'Пакетные операции'}</div>
@@ -34619,6 +34619,8 @@ async function openGpDetail(planId, planName, more = false) {
       html += `<div style="padding:12px 16px"><button class="btn btn-p" onclick="launchGpPlan(${p.id},'${_gpOperationId(d.ecosystem_destination)}')" style="width:100%">🚀 ${mixed?'Запустить только новые':'Запустить план'}</button></div>`;
     }
     txt('gpdetail-body', html);
+    const series = document.querySelector('#gpdetail-body [data-series]');
+    if(series) loadFactoryLaunchGuard().then(m=>m.mountGeoSeries(series,planId,{api,askConfirm,current,errRu})).catch(()=>{});
   } catch(e) {
     if (current() && more) toast(errRu(e,'Не удалось загрузить следующую страницу'));
     else if (current())

@@ -235,6 +235,7 @@ GET /api/miniapp/gifts/recipients
 GET /api/miniapp/global_presence
 GET /api/miniapp/global_presence/existing_channels
 GET /api/miniapp/global_presence/{plan_id}
+GET /api/miniapp/global_presence/{plan_id}/series
 GET /api/miniapp/graph
 GET /api/miniapp/graph/overlaps
 GET /api/miniapp/growth/goal/{gid}/plan
@@ -662,6 +663,7 @@ HEAD /api/miniapp/gifts/recipients
 HEAD /api/miniapp/global_presence
 HEAD /api/miniapp/global_presence/existing_channels
 HEAD /api/miniapp/global_presence/{plan_id}
+HEAD /api/miniapp/global_presence/{plan_id}/series
 HEAD /api/miniapp/graph
 HEAD /api/miniapp/graph/overlaps
 HEAD /api/miniapp/growth/goal/{gid}/plan
@@ -1121,6 +1123,7 @@ POST /api/miniapp/global_presence/from_existing
 POST /api/miniapp/global_presence/{plan_id}/bulk_apply
 POST /api/miniapp/global_presence/{plan_id}/ecosystem/members
 POST /api/miniapp/global_presence/{plan_id}/launch
+POST /api/miniapp/global_presence/{plan_id}/series
 POST /api/miniapp/global_presence/{plan_id}/virtual_admin/retry
 POST /api/miniapp/global_search
 POST /api/miniapp/groups/announce

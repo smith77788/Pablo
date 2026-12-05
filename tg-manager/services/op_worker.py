@@ -5316,6 +5316,11 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
                 await _maintenance_step(
                     "watchdog_cancelled_orphans",
                     lambda: _watchdog_cancelled_orphans(pool, bot))
+            if _watchdog_tick % 3 == 0:
+                from services.geo_channel_series import advance_due
+
+                await _maintenance_step("geo_channel_series",
+                                        lambda: asyncio.wait_for(advance_due(pool), timeout=3))
             # Alert admins about stuck operations every ~5 minutes (30 cycles)
             if _watchdog_tick % 30 == 0:
                 await _maintenance_step(
@@ -10697,6 +10702,7 @@ async def _exec_global_presence_channel(
     _exact_username = _gp_sel.get("username_exact") is True
     _ordered_username = _gp_sel.get("username_ordered") is True and not _exact_username
     _gp_staged = bool(_gp_sel.get("rollout_key"))
+    private_series = _gp_staged and params.get("geo_series_private") is True
     _gp_first_post = (_gp_sel.get("first_post") or "").strip()
     _gp_pin_first = bool(_gp_sel.get("pin_first_post"))
     try:
@@ -10707,6 +10713,9 @@ async def _exec_global_presence_channel(
         _gp_engage_count = max(0, min(int(_gp_sel.get("engage_count") or 0), 200))
     except (TypeError, ValueError):
         _gp_engage_count = 0
+    if private_series:
+        _gp_seed_count = _gp_engage_count = 0
+        va_config = None
     # Пул аккаунтов для посева/оживления — ДРУГИЕ аккаунты флота (не создатель).
     # Строим один раз; тот же проверенный путь, что в фабрике каналов.
     _gp_seed_pool: list[int] = []
@@ -10937,7 +10946,7 @@ async def _exec_global_presence_channel(
             t0_gp = time.monotonic()
             result = await account_manager.create_channel(
                 acc["session_str"], title, about=_about, megagroup=is_group, _acc=acc,
-                brand_promo=_brand_free,
+                brand_promo=_brand_free and not private_series,
             )
 
             if result.get("error") and result.get("flood_wait"):
@@ -10969,7 +10978,7 @@ async def _exec_global_presence_channel(
                         about=_about,
                         megagroup=is_group,
                         _acc=acc,
-                        brand_promo=_brand_free,
+                        brand_promo=_brand_free and not private_series,
                     )
 
             if _gp_staged and not result.get("error") and not result.get("channel_id"):
@@ -11049,7 +11058,7 @@ async def _exec_global_presence_channel(
                 await _mark_gp_asset(pool, target["id"], channel_id, "channel")
 
             username_error = None
-            planned_username = target.get("planned_username")
+            planned_username = None if private_series else target.get("planned_username")
             # Какой username РЕАЛЬНО встал. Раньше в каталог писался planned_*
             # независимо от исхода: при занятом имени канал уходил в managed_channels
             # с username, которого у него нет, — ссылки из отчёта вели в никуда.
@@ -11297,44 +11306,45 @@ async def _exec_global_presence_channel(
             # иначе дженерик-welcome. Закреп/оживление/посев — паритет с Фабрикой,
             # через те же проверенные boost_*-операции шины.
             _gp_msg_id = 0
-            try:
-                if _gp_first_post:
-                    _geo_i = {"city": target.get("city") or "",
-                              "city_native": target.get("city") or "",
-                              "city_slug": target.get("city_slug") or "",
-                              "country": target.get("country") or "",
-                              "country_code": target.get("country_code") or "",
-                              "region": target.get("region") or "",
-                              "index": 1}
-                    from services.infra_generator import render_text as _rt
-                    _post_text = _rt(_gp_first_post, _geo_i,
-                                     random.Random(f"gpfp:{channel_id}")) or _gp_first_post
-                else:
-                    _post_text = f"{'👥' if is_group else '📢'} {title}"
-                    if _geo_label:
-                        _post_text += f"\n\n📍 {_geo_label}"
-                # Пауза перед первым постом остаётся ЦЕЛОЙ (зарегистрирована в
-                # _MUST_STAY_WHOLE): это не виток цикла, а разнос «создан»→«ожил»,
-                # укорачивать её нельзя — она и есть анти-детект-след.
-                _post_delay = random.uniform(30, 60) * session_simulator.chaos_factor()
-                await asyncio.sleep(_post_delay)
-                _pr = await account_manager.post_to_channel(
-                    acc["session_str"], channel_id, _post_text[:4000],
-                    access_hash=channel_access_hash, _acc=dict(acc))
-                if isinstance(_pr, dict) and _pr.get("msg_id"):
-                    _gp_msg_id = int(_pr["msg_id"])
-                if _gp_pin_first and _gp_msg_id:
-                    try:
-                        await account_manager.pin_last_channel_post(
-                            acc["session_str"], channel_id,
-                            access_hash=channel_access_hash, _acc=dict(acc))
-                    except Exception:
-                        log_exc_swallow(log, f"gp_channel pin failed ch={channel_id}")
-                log.info(
-                    "op_worker gp_channel: first post sent to channel_id=%s", channel_id
-                )
-            except Exception:
-                log_exc_swallow(log, f"first post failed for channel_id={channel_id}")
+            if not private_series:
+                try:
+                    if _gp_first_post:
+                        _geo_i = {"city": target.get("city") or "",
+                                  "city_native": target.get("city") or "",
+                                  "city_slug": target.get("city_slug") or "",
+                                  "country": target.get("country") or "",
+                                  "country_code": target.get("country_code") or "",
+                                  "region": target.get("region") or "",
+                                  "index": 1}
+                        from services.infra_generator import render_text as _rt
+                        _post_text = _rt(_gp_first_post, _geo_i,
+                                         random.Random(f"gpfp:{channel_id}")) or _gp_first_post
+                    else:
+                        _post_text = f"{'👥' if is_group else '📢'} {title}"
+                        if _geo_label:
+                            _post_text += f"\n\n📍 {_geo_label}"
+                    # Пауза перед первым постом остаётся ЦЕЛОЙ (зарегистрирована в
+                    # _MUST_STAY_WHOLE): это не виток цикла, а разнос «создан»→«ожил»,
+                    # укорачивать её нельзя — она и есть анти-детект-след.
+                    _post_delay = random.uniform(30, 60) * session_simulator.chaos_factor()
+                    await asyncio.sleep(_post_delay)
+                    _pr = await account_manager.post_to_channel(
+                        acc["session_str"], channel_id, _post_text[:4000],
+                        access_hash=channel_access_hash, _acc=dict(acc))
+                    if isinstance(_pr, dict) and _pr.get("msg_id"):
+                        _gp_msg_id = int(_pr["msg_id"])
+                    if _gp_pin_first and _gp_msg_id:
+                        try:
+                            await account_manager.pin_last_channel_post(
+                                acc["session_str"], channel_id,
+                                access_hash=channel_access_hash, _acc=dict(acc))
+                        except Exception:
+                            log_exc_swallow(log, f"gp_channel pin failed ch={channel_id}")
+                    log.info(
+                        "op_worker gp_channel: first post sent to channel_id=%s", channel_id
+                    )
+                except Exception:
+                    log_exc_swallow(log, f"first post failed for channel_id={channel_id}")
 
             # Оживление: реакции + просмотры флотом. Только публичный канал (@) и
             # когда есть пост — аккаунты должны видеть его без вступления.

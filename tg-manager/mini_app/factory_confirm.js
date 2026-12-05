@@ -143,3 +143,53 @@ export async function submitGeoFactory(root, {accounts, cities, labels, save, re
     stale:()=>{errEl.textContent='Настройки изменились. Подтвердите план заново.';},
   });
 }
+
+export function mountGeoSeries(root,id,{api,askConfirm,current,errRu}){
+  const route='/api/miniapp/global_presence/'+id+'/series';
+  const alive=()=>root.isConnected && current();
+  if(!alive())return;
+  const status=document.createElement('p');
+  status.setAttribute('role','status');
+  const refresh=document.createElement('button'), action=document.createElement('button');
+  for(const b of [action,refresh]){b.className='btn btn-s';b.type='button';b.style.minHeight='44px';}
+  refresh.textContent='Управлять серией';
+  root.replaceChildren(status,action,refresh);
+  action.hidden=true;
+  async function run(body){
+    action.disabled=refresh.disabled=true;
+    try{
+      const data=await api(route,body?{method:'POST',body:JSON.stringify(body)}:{});
+      if(!alive())return;
+      refresh.textContent='Обновить статус серии';
+      if(data.review){
+        const r=data.review;
+        status.textContent='Серия приватных каналов: '+r.channels+' · партий: '+r.waves;
+        action.hidden=false;action.textContent='Подтвердить всю серию';
+        action.onclick=async()=>{
+          action.disabled=true;
+          try{
+            const message='Разрешить создать '+r.channels+' приватных каналов в '+r.waves+
+              ' партиях?\n'+(r.destination?'Экосистема: '+r.destination:'Без экосистемы')+
+              '\nБез публикаций и приглашений. Следующая партия только после подтверждённого результата предыдущей.';
+            if(await askConfirm(message)&&alive())await run({action:'start',revision:r.revision});
+          }finally{if(alive())action.disabled=false;}
+        };
+      } else {
+        const s=data.series;
+        status.textContent=({active:'Серия подтверждена',done:'Серия завершена',stopped:'Серия остановлена',
+          held:'Серия ждёт ручной проверки'}[s.status]||'Серия')+
+          ' · поставлено в очередь '+s.queued_waves+' из '+s.waves+(s.reason?' · '+s.reason:'');
+        action.hidden=s.status!=='active';action.textContent='Не запускать следующие';
+        action.onclick=async()=>{
+          action.disabled=true;
+          try{
+            if(await askConfirm('Остановить следующие партии? Уже принятая операция не отменится.')&&alive())
+              await run({action:'stop'});
+          }finally{if(alive())action.disabled=false;}
+        };
+      }
+    }catch(e){if(alive()){status.textContent=errRu(e,'Не удалось проверить серию');action.hidden=true;}}
+    finally{if(alive())action.disabled=refresh.disabled=false;}
+  }
+  refresh.onclick=()=>run();
+}

@@ -15,7 +15,7 @@ try{
   for (const width of [320,390,1280]){
     const page=await browser.newPage({viewport:{width,height:800},serviceWorkers:'block'});
     page.setDefaultTimeout(12000);
-    let writes=[],errors=[];
+    let writes=[],errors=[],seriesWrites=[],seriesActive=false;
     page.on('pageerror',e=>errors.push(e.message));
     await page.route('**/*',async route=>{
       const req=route.request(),url=new URL(req.url());
@@ -23,7 +23,7 @@ try{
       const p=url.pathname;
       if(p.endsWith('telegram-web-app.js'))return route.fulfill({contentType:'application/javascript',body:''});
       if(p.startsWith('/api/')){
-        if(req.method()==='POST'&&p.includes('global_presence'))writes.push([p,req.postDataJSON()]);
+        if(req.method()==='POST'&&p.includes('global_presence')&&!p.endsWith('/series'))writes.push([p,req.postDataJSON()]);
         if(p==='/api/miniapp/auth')return route.fulfill({json:{token:'stub',user_id:1}});
         if(p==='/api/miniapp/geo_presets'){
           const take=Number(url.searchParams.get('take'));
@@ -35,6 +35,17 @@ try{
         }
         if(p==='/api/miniapp/accounts')return route.fulfill({json:{accounts:[{id:9,first_name:'Fixture owner',is_active:true}],page:{has_more:false}}});
         if(p==='/api/miniapp/global_presence' && req.method()==='POST')return route.fulfill({json:{plan_id:'9007199254741011',targets:1000}});
+        if(p.endsWith('/series')){
+          if(req.method()==='POST'){
+            const data=req.postDataJSON();
+            seriesWrites.push(data);
+            seriesActive=data.action==='start';
+            return route.fulfill({json:{series:{waves:20,queued_waves:0,status:seriesActive?'active':'stopped'}}});
+          }
+          return route.fulfill({json:seriesActive?
+            {series:{waves:20,queued_waves:1,status:'active'}}:
+            {review:{channels:1000,waves:20,revision:'a'.repeat(64),destination:'Собственный проект'}}});
+        }
         if(/^\/api\/miniapp\/global_presence\/90071992547410[0-9]{2}$/.test(p)) {
           const rollout=Array.from({length:20},(_,i)=>({id:'90071992547410'+(i+11),wave:i+1,targets:50,status:'pending'}));
           return route.fulfill({json:{plan:{id:p.split('/').at(-1),status:'pending',asset_type:'channel',geo_selection:{}},
@@ -79,6 +90,20 @@ try{
     await detail.getByRole('combobox',{name:'Партия задания'}).selectOption('9007199254741030');
     await page.locator('#gpdetail-name').getByText('Партия 20',{exact:false}).waitFor();
     await detail.getByRole('button',{name:'Запустить план'}).waitFor();
+    await detail.getByRole('button',{name:'Управлять серией'}).click();
+    await detail.getByText('Серия приватных каналов: 1000').waitFor();
+    await page.evaluate(()=>{window.allowConfirm=false});
+    await detail.getByRole('button',{name:'Подтвердить всю серию'}).click();
+    assert.deepEqual(seriesWrites,[]);
+    await page.evaluate(()=>{window.allowConfirm=true});
+    await detail.getByRole('button',{name:'Подтвердить всю серию'}).click();
+    await detail.getByText('Серия подтверждена',{exact:false}).waitFor();
+    assert.deepEqual(seriesWrites,[{action:'start',revision:'a'.repeat(64)}]);
+    assert.match(await page.evaluate(()=>window.lastConfirm), /1000 приватных каналов.*20 партиях/s);
+    const confirmStop=detail.getByRole('button',{name:'Не запускать следующие'});
+    await confirmStop.click();
+    await detail.getByText('Серия остановлена',{exact:false}).waitFor();
+    assert.deepEqual(seriesWrites,[{action:'start',revision:'a'.repeat(64)},{action:'stop'}]);
     assert.equal(writes.length,1);
     assert.deepEqual(errors,[]);
     console.log(width,'preset → 1000 explicit selections → one save → choose wave 20, zero launches');
