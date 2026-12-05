@@ -520,12 +520,13 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         try:
-            rows = await _safe_fetch(pool,
+            # A database error must not be presented as an empty project catalog.
+            rows = await pool.fetch(
                 """SELECT ni.id, ni.name, COALESCE(ni.status,'active') AS status,
                      COALESCE(ni.description,'') AS description,
                      (SELECT COUNT(*) FROM network_nodes n WHERE n.instance_id=ni.id) AS node_count,
                      (SELECT COUNT(*) FROM network_edges e WHERE e.instance_id=ni.id) AS edge_count
-                   FROM network_instances ni WHERE ni.owner_id=$1 ORDER BY ni.created_at DESC""",
+                   FROM network_instances ni WHERE ni.owner_id=$1 ORDER BY ni.created_at DESC, ni.id DESC""",
                 uid)
             return _json_resp({"networks": [dict(r) for r in (rows or [])],
                                "resource_menu": True})

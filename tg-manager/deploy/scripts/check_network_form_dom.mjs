@@ -70,6 +70,8 @@ try {
     await page.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
     await page.evaluate(()=>{openNetworkBuilder();window.askConfirm=async()=>true;});
     const base = process.env.NET_FORM_BASE === '1';
+    const templates = page.locator('#s-network-builder summary').getByText('Шаблоны сеток', {exact:true});
+    if (await templates.count()) await templates.click();
     const shortcut = page.getByText('Цепочка',{exact:true}).first();
     await shortcut.click();
     const modal = page.locator('#mo-net-create');

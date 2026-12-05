@@ -9812,7 +9812,7 @@ textarea.ff-control{resize:vertical}
       <div class="acc-kpi-card"><div class="acc-kpi-num" id="nb-edges" style="color:var(--green)">—</div><div class="acc-kpi-lbl">Рёбер</div></div>
       <div class="acc-kpi-card"><div class="acc-kpi-num" id="nb-active" style="color:var(--orange)">—</div><div class="acc-kpi-lbl">Активных</div></div>
     </div>
-    <div class="sec">Шаблоны сеток</div>
+    <details style="margin:0 16px"><summary style="cursor:pointer;padding:12px 0">Шаблоны сеток</summary>
     <div style="display:flex;gap:8px;padding:4px 16px 8px;overflow-x:auto">
       <button type="button" class="mgmt-tile" onclick="openNetBuilderCreateModal('hub_spoke',this)" style="min-width:100px;flex:1">
         <div class="mgmt-tile-ico">🎯</div>
@@ -9831,10 +9831,11 @@ textarea.ff-control{resize:vertical}
         <div class="mgmt-tile-lbl">Дерево</div>
       </button>
     </div>
-    <button class="btn btn-s" style="margin-left:16px" onclick="loadNetworkInventory(this)">Сверить сетку</button>
+    </details>
     <div class="sec">Мои сетки</div>
     <div class="lst" id="netBuilderList"><div class="spin-wrap"><div class="spin"></div></div></div>
-    <div class="sec" style="margin-top:12px">Топология выбранной сети</div>
+    <button class="btn btn-s" style="margin-left:16px" onclick="loadNetworkInventory(this)">Сверить сетку</button>
+    <h2 class="sec" id="netTopologyTitle" tabindex="-1" style="margin-top:12px">Топология выбранной сети</h2>
     <div style="margin:0 16px;background:var(--bg2);border-radius:var(--radius-lg);padding:12px;min-height:180px">
       <div id="netTopologyCanvas" style="width:100%;height:180px;position:relative">
         <div id="netTopologyEmpty" style="text-align:center;color:var(--hint);font-size:13px;padding:40px 0">Выберите сеть для просмотра топологии</div>
@@ -39872,39 +39873,54 @@ async function runCrosspost() {
   }
 }
 
+let netFinderRequest = 0, netFinderToken, netFinderState, netFinderRetry = '';
 async function loadNetworkBuilder() {
-  txt('netBuilderList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  const request = ++netFinderRequest, token = TK;
+  const current = () => request === netFinderRequest && token === TK && STACK.at(-1) === 's-network-builder';
+  if (netFinderToken !== token || !netFinderState) {
+    netFinderToken = token;
+    netFinderState = {query:'', page:0};
+  }
+  const root = document.getElementById('netBuilderList');
+  const restore = root.contains(document.activeElement);
+  root.innerHTML = '<div class="spin-wrap" role="status" aria-label="Загружаем сетки"><div class="spin"></div></div>';
+  for (const id of ['nb-total','nb-nodes','nb-edges','nb-active']) document.getElementById(id).textContent = '—';
   try {
     const d = await api('/api/miniapp/networks');
-    const nets = d.networks || [];
+    if (!current()) return;
+    const nets = d.networks;
+    if (!Array.isArray(nets)) throw Error('Не удалось загрузить сетки');
     document.getElementById('nb-total').textContent = nets.length;
     document.getElementById('nb-nodes').textContent = nets.reduce((s, n) => s + (n.node_count || 0), 0);
     document.getElementById('nb-edges').textContent = nets.reduce((s, n) => s + (n.edge_count || 0), 0);
     document.getElementById('nb-active').textContent = nets.filter(n => n.status === 'active').length;
-
     if (!nets.length) {
       txt('netBuilderList', empty('🕸️', 'Нет сеток', 'Создайте первую сеть', {label:'🕸️ Создать сеть', fn:'openNetBuilderCreateModal()'}));
       return;
     }
-    const menu = d.resource_menu === true;
-    txt('netBuilderList', nets.map(n => {
-      const status = n.status === 'active' ? '🟢' : n.status === 'paused' ? '🟡' : '⚪';
-      return `<div class="li tap" ${menu ? `data-resource-node="${esc(n.id)}"` : ''} onclick="selectNetwork(${n.id})">
-        <div class="ava ava-teal">🕸️</div>
-        <div class="li-body">
-          <div class="li-name">${esc(n.name)}</div>
-          <div class="li-sub">${n.node_count || 0} узлов · ${n.edge_count || 0} рёбер</div>
-          ${n.description ? `<div class="li-sub">${esc(n.description)}</div>` : ''}
-        </div>
-        <div class="li-right"><span>${status}</span><span class="chev">›</span>${menu ? resourceMenuButton() : ''}</div>
-      </div>`;
-    }).join(''));
-    if (menu) bindResourceActionRows(document.getElementById('netBuilderList'), (id, trigger) => {
-      const project = nets.find(item => String(item.id) === id);
-      if (project) openNetworkResourceActions(project, trigger);
+    let finder;
+    try { finder = await import('/miniapp/project_finder.js' + netFinderRetry); }
+    catch (error) { netFinderRetry = '?retry=' + Date.now(); throw error; }
+    if (!current()) return;
+    finder.mountProjectFinder(root, nets, netFinderState, {
+      current,
+      open: async id => {
+        const detail = await selectNetwork(id);
+        if (detail && current() && _currentNetId === id) {
+          const heading = document.getElementById('netTopologyTitle');
+          heading.focus({preventScroll:true});
+          heading.scrollIntoView({block:'start'});
+        }
+      },
+      menuMarkup: d.resource_menu === true ? resourceMenuButton() : '',
+      bindMenu: d.resource_menu === true ? results => bindResourceActionRows(results, (id, trigger) => {
+        const n = nets.find(item => String(item.id) === id);
+        if (n && current()) openNetworkResourceActions(n, trigger);
+      }) : null,
     });
+    if (restore) root.querySelector('input')?.focus({preventScroll:true});
   } catch(e) {
-    txt('netBuilderList', errHtml(errRu(e), retryCall('loadNetworkBuilder')));
+    if (current()) txt('netBuilderList', errHtml(errRu(e), retryCall('loadNetworkBuilder')));
   }
 }
 
@@ -40040,6 +40056,9 @@ async function selectNetwork(netId) {
   netDeployRequest++;
   _currentNetId = netId;
   const inventory = _netInventoryView = {token:TK, id:netId, data:null};
+  const title = document.getElementById('netTopologyTitle');
+  title.textContent = 'Загружаем схему…';
+  document.getElementById('netTopologyCanvas').replaceChildren();
   const publish = document.getElementById('netPublishProject');
   const journal = document.getElementById('netProjectOps');
   const history = document.getElementById('netTopologyHistory');
@@ -40048,7 +40067,7 @@ async function selectNetwork(netId) {
   journal.hidden = publish.hidden = true;
   setNetActiveLaunch();
   const el = document.getElementById('netTopologyNodes');
-  el.style.display = 'block';
+  el.style.display = 'none';
   const placeholder = document.getElementById('netTopologyEmpty');
   if (placeholder) placeholder.hidden = true;
   window._lastNetData = null;
@@ -40058,7 +40077,10 @@ async function selectNetwork(netId) {
   try {
     const d = await api('/api/miniapp/networks/' + netId);
     if (inventory !== _netInventoryView || inventory.token !== TK) return;
-    inventory.data = d.id === netId ? d : null;
+    if (d.id !== netId) throw Error('Схема не подтверждена');
+    inventory.data = d;
+    title.textContent = d.name || ('Сеть #' + netId);
+    el.style.display = 'block';
     journal.hidden = false;
     publish.hidden = !d.project_pilot;
     setNetActiveLaunch(inventory.data?.active_launch);
@@ -40067,7 +40089,12 @@ async function selectNetwork(netId) {
     renderNetNodesEdges(d);
     renderProjectTopologyHistory(d.topology_history);
     history.hidden = false;
-  } catch(e) { toast('⚠️ ' + errRu(e,'Ошибка')); }
+    return true;
+  } catch(e) {
+    if (inventory !== _netInventoryView || inventory.token !== TK) return;
+    title.textContent = 'Не удалось открыть схему';
+    toast('⚠️ ' + errRu(e,'Ошибка'));
+  }
 }
 
 function renderProjectTopologyHistory(entries) {

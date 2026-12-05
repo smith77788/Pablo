@@ -524,3 +524,39 @@ def test_project_publication_retry_cannot_add_unconfirmed_targets(monkeypatch):
             await operation_bus.submit(pool, OWNER, "mass_publish", {**original, "channel_ids": [CHANNEL]})
 
     asyncio.run(_run(scenario))
+
+
+def test_network_catalog_distinguishes_database_failure_and_empty_workspace(monkeypatch):
+    from types import SimpleNamespace
+
+    secret = "123456:synthetic-project-catalog"
+    monkeypatch.setenv("BOT_TOKEN", secret)
+
+    async def scenario(pool, _op_id):
+        fake = SimpleNamespace(fetch=AsyncMock(side_effect=TimeoutError("test connection")))
+        app = web.Application()
+        mini_app_api.setup_routes(app, fake)
+        path = "/api/miniapp/networks"
+        owner = {"Authorization": f"Bearer {make_token(OWNER, secret)}"}
+        async with TestClient(TestServer(app)) as client:
+            assert (await client.get(path, headers=owner)).status == 500
+            fake.fetch.side_effect = None
+            fake.fetch.return_value = []
+            response = await client.get(path, headers=owner)
+            assert response.status == 200
+            assert await response.json() == {"networks": [], "resource_menu": True}
+            assert fake.fetch.await_args.args[1:] == (OWNER,)
+            assert "WHERE ni.owner_id=$1" in fake.fetch.await_args.args[0]
+        foreign = await pool.fetchval(
+            "INSERT INTO network_instances(owner_id,name) VALUES($1,'Чужая сеть') RETURNING id", OWNER+1)
+        try:
+            real_app = web.Application()
+            mini_app_api.setup_routes(real_app, pool)
+            async with TestClient(TestServer(real_app)) as client:
+                response = await client.get(path, headers=owner)
+                assert response.status == 200
+                assert foreign not in {row["id"] for row in (await response.json())["networks"]}
+        finally:
+            await pool.execute("DELETE FROM network_instances WHERE id=$1 AND owner_id=$2", foreign, OWNER+1)
+
+    asyncio.run(_run(scenario))
