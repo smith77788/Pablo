@@ -39997,13 +39997,14 @@ async function deployNet() {
   const {projectId, plan} = preview;
   const view = _netInventoryView;
   const current = () => view === _netInventoryView && view.token === TK && projectId === _currentNetId && STACK.at(-1) === 's-network-builder';
+  const path = '/api/miniapp/networks/' + projectId;
+  const body = JSON.stringify(plan.requires_account ? {account_id: plan.executor.id, approval: plan.approval} : {});
   netDeploySubmitting = true;
   try {
     const executor = plan.executor ? '\nИсполнитель: ' + plan.executor.label + ' · #' + plan.executor.id : '\nИсполнителя выберет очередь из вашего парка.';
     const message = 'Развернуть проект #' + projectId + '?\nСоздать: ' + plan.create + ', связать: ' + plan.wire + executor;
     if (!await askConfirm(message) || preview !== netDeployPreview || !current()) return;
-    const body = plan.requires_account ? {account_id: plan.executor.id, approval: plan.approval} : {};
-    const r = await api('/api/miniapp/networks/' + projectId + '/deploy', {method:'POST', body:JSON.stringify(body)});
+    const r = await api(path + '/deploy', {method:'POST', body});
     if (!current()) return;
     const id = r.operation_id || (Number.isSafeInteger(r.op_id) ? String(r.op_id) : '');
     if (!id) throw Error('Запуск не подтверждён');
@@ -40012,9 +40013,21 @@ async function deployNet() {
     openOpDetail(id);
   } catch(e) {
     if (!current()) return;
+    if (plan.requires_account) {
+      try {
+        const r = await api(path + '/deploy_receipt', {method:'POST', body});
+        if (!current()) return;
+        if (!/^[1-9]\d*$/.test(r.operation_id)) throw Error();
+        if (r.in_flight) setNetActiveLaunch({id:r.operation_id});
+        openOpDetail(r.operation_id);
+      } catch (_) {
+        if (current()) toast('Статус запуска не подтверждён. Проверьте журнал проекта перед повтором.');
+      }
+      return;
+    }
     let running;
     try {
-      const d = await api('/api/miniapp/networks/' + projectId);
+      const d = await api(path);
       if (d.id === projectId) running = d.active_launch;
     } catch (_) {
       if (current()) toast('⚠️ Не удалось проверить запуск. Обновите карточку проекта.');

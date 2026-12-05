@@ -640,6 +640,51 @@ def setup_routes(app: web.Application, pool) -> None:
     async def network_deploy(request: web.Request) -> web.Response:
         return await _network_deployment(request, preview=False)
 
+    async def network_deploy_receipt(request: web.Request) -> web.Response:
+        """Recover the exact accepted operation, without the ability to launch."""
+        from services import channel_change_approval as approval, network_builder as nb, op_status
+
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        if not nb.project_pilot_enabled(uid):
+            return _err("Доступ к пилоту отозван", 403)
+        nid = validate_integer(request.match_info["net_id"], min_val=1)
+        try:
+            body = await request.json()
+        except (ValueError, web.HTTPBadRequest):
+            return _err("Неверные параметры проверки запуска", 400)
+        if nid is None or not isinstance(body, dict):
+            return _err("Неверные параметры проверки запуска", 400)
+        account_id = validate_integer(str(body.get("account_id")), min_val=1)
+        token = body.get("approval")
+        if account_id is None or not isinstance(token, str) or not token or len(token) > 1024:
+            return _err("Нужно подтверждение запуска", 400)
+        try:
+            # Topology may have changed because the operation already ran.
+            # Unlike admission, this path only reads an exact stored token hash.
+            digest = approval.verify_deployment(token, uid, {"instance_id": nid, "account_id": account_id})
+        except approval.ApprovalError as exc:
+            return _err(str(exc), 409)
+        try:
+            receipt = await pool.fetchrow(
+                """SELECT q.id, q.status
+                   FROM network_instances n JOIN operation_queue q ON q.owner_id=n.owner_id
+                   WHERE n.id=$2 AND n.owner_id=$1 AND q.op_type='deploy_network'
+                     AND q.created_at >= now() - interval '1 hour'
+                     AND q.params->>'instance_id'=$3 AND q.params->>'account_id'=$4
+                     AND q.params->>'approval_digest'=$5
+                   ORDER BY q.created_at DESC LIMIT 1""",
+                uid, nid, str(nid), str(account_id), digest,
+            )
+        except Exception:
+            log.exception("network_deploy_receipt uid=%s project=%s", uid, nid)
+            return _err(_INTERNAL_ERROR, 500)
+        if not receipt:
+            # The original POST could still be running. A miss is not rejection.
+            return _err("Пока не удалось подтвердить запуск", 404)
+        return _json_resp({"operation_id": str(receipt["id"]), "in_flight": receipt["status"] in op_status.IN_FLIGHT})
+
     async def _network_deployment(request: web.Request, *, preview: bool) -> web.Response:
         from services import channel_change_approval as approval, network_builder as nb, operation_bus
 
@@ -1011,6 +1056,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/networks/{net_id}/catalog", network_catalog)
     app.router.add_get("/api/miniapp/networks/{net_id}/deploy_plan", network_deploy_plan)
     app.router.add_post("/api/miniapp/networks/{net_id}/deploy", network_deploy)
+    app.router.add_post("/api/miniapp/networks/{net_id}/deploy_receipt", network_deploy_receipt)
     app.router.add_get("/api/miniapp/networks/{net_id}/reconcile_creation", network_reconcile_candidates)
     app.router.add_post("/api/miniapp/networks/{net_id}/reconcile_creation", network_reconcile_creation)
     app.router.add_get("/api/miniapp/crosspost/links", crosspost_links_list)

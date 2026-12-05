@@ -1,12 +1,16 @@
 """Подписанный HTTP, настоящая очередь PostgreSQL и имитация Telegram."""
 import asyncio
 import json
+import os
+import statistics
+import time
 from unittest.mock import AsyncMock
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from services import account_manager, mini_app_networks, mini_app_operations, op_worker, operation_bus
+from services import (account_manager, channel_change_approval, mini_app_networks,
+                      mini_app_operations, op_worker, operation_bus)
 from services.mini_app_auth import make_token
 from tests.test_restriction_cleanup_postgres import OWNER, _run, pytestmark
 
@@ -84,6 +88,73 @@ def test_project_deployment_confirms_exact_topology_and_executor(monkeypatch):
                 assert (await client.get(operation, headers=outsider)).status == 404
                 assert (await client.post(operation + "/retry", headers=headers)).status == 409
                 assert (await client.post(operation + "/clone", headers=headers, json={})).status == 409
+
+                receipt_path = path + "/deploy_receipt"
+
+                async def receipt(body=approval, auth=headers, url=receipt_path):
+                    return await client.post(url, headers=auth, json=body)
+
+                # Launch acknowledged on the server but not on the client.
+                # At lookup time the original operation has already finished,
+                # edited the project itself and released the old executor.
+                await pool.execute(
+                    "UPDATE operation_queue SET status='done' WHERE id=$1", op_id)
+                await pool.execute("UPDATE network_nodes SET ref_id=123456789 WHERE id=$1", node)
+                assert (await submit(approval)).status == 409  # old POST cannot resolve against the new topology
+                await pool.execute("UPDATE tg_accounts SET is_active=FALSE WHERE id=$1", executor)
+                assert (await submit(approval)).status == 404
+                found = await receipt()
+                assert found.status == 200, await found.text()
+                assert await found.json() == {"operation_id": str(op_id), "in_flight": False}
+                monkeypatch.setenv("INFRAGRAM_PROJECT_PILOT_IDS", f"{OWNER},{OWNER + 1}")
+                assert (await receipt(auth=outsider)).status == 409
+                assert (await receipt(auth={})).status == 401
+                with monkeypatch.context() as clock:
+                    clock.setattr(channel_change_approval, "time",
+                                  type("Clock", (), {"time": staticmethod(lambda: time.time() + 601)}))
+                    assert (await receipt()).status == 409
+                assert (await receipt({**approval, "account_id": other})).status == 409
+                assert (await receipt({**approval, "approval": approval["approval"] + "0"})).status == 409
+                assert (await receipt(url="/api/miniapp/networks/123456789/deploy_receipt")).status == 409
+                await pool.execute("UPDATE operation_queue SET status='running' WHERE id=$1", op_id)
+                assert (await (await receipt()).json())["in_flight"] is True
+                await pool.execute("UPDATE operation_queue SET status='cancelled' WHERE id=$1", op_id)
+                assert (await (await receipt()).json())["in_flight"] is False
+                if os.getenv("INFRAGRAM_BENCH_PROJECT_RECEIPT") == "1":
+                    await pool.execute(
+                        """INSERT INTO operation_queue(owner_id,op_type,status,params,created_at)
+                           SELECT $1,'deploy_network','done','{"instance_id":1}',now()-interval '2 days'
+                           FROM generate_series(1,50000)""", OWNER)
+                    await pool.execute("ANALYZE operation_queue")
+                elapsed = []
+
+                async def millisecond_probe():
+                    start = time.perf_counter()
+                    response = await receipt()
+                    assert await response.json() == {"operation_id": str(op_id), "in_flight": False}
+                    elapsed.append((time.perf_counter() - start) * 1000)
+
+                for _ in range(5):
+                    await asyncio.gather(*(millisecond_probe() for _ in range(24)))
+                print(f"project receipt 5×24: p95={statistics.quantiles(elapsed, n=100)[94]:.2f} ms")
+                if os.getenv("INFRAGRAM_BENCH_PROJECT_RECEIPT") == "1":
+                    await pool.execute(
+                        "DELETE FROM operation_queue WHERE owner_id=$1 AND created_at < now()-interval '1 day'",
+                        OWNER,
+                    )
+                # Even a valid confirmation not used to submit is read-only.
+                await pool.execute("UPDATE network_nodes SET ref_id=NULL WHERE id=$1", node)
+                await pool.execute("UPDATE tg_accounts SET is_active=TRUE WHERE id=$1", executor)
+                unstaged = await preview(other)
+                missing = await receipt(unstaged)
+                assert missing.status == 404
+                assert await pool.fetchval(
+                    "SELECT count(*) FROM operation_queue WHERE owner_id=$1 AND op_type='deploy_network'", OWNER
+                ) == 2
+                monkeypatch.setenv("INFRAGRAM_PROJECT_PILOT_IDS", "")
+                assert (await receipt()).status == 403
+                monkeypatch.setenv("INFRAGRAM_PROJECT_PILOT_IDS", str(OWNER))
+                await pool.execute("UPDATE operation_queue SET status='pending' WHERE id=$1", op_id)
 
                 await pool.execute("UPDATE network_nodes SET label='Изменён' WHERE id=$1", node)
                 stale = await op_worker._exec_deploy_network(pool, None, op_id, OWNER, params)
