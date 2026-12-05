@@ -1368,6 +1368,10 @@ async def submit(
                         receipt = await get_presence_creation_operation(conn, owner_id, params["plan_id"])
                         if receipt:
                             op_id, reused = int(receipt["id"]), True
+                        else:
+                            from services.geo_destination import lock_geo_launch_destination
+
+                            await lock_geo_launch_destination(conn, owner_id, params["plan_id"])
                 if op_type == "deploy_network" and params.get("instance_id") is not None:
                     await conn.execute(
                         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",

@@ -385,6 +385,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 raise ValueError
         except (KeyError, ValueError):
             return _err("Неверный идентификатор экосистемы", 400)
+        from services.geo_destination import GeoDestinationBusy, unlink_deleted_geo_destination
+
         try:
             # Removing the ecosystem also removes its live links/membership.
             # Only an actual owner-scoped deletion gets a success audit entry.
@@ -398,9 +400,12 @@ def setup_routes(app: web.Application, pool) -> None:
                     )
                     if deleted is None:
                         return _err("Экосистема не найдена", 404)
+                    await unlink_deleted_geo_destination(conn, uid, eco_id)
                     await record_manual_action(
                         conn, uid, "ecosystem_delete", target=str(eco_id), require_audit=True)
             return _json_resp({"ok": True})
+        except GeoDestinationBusy as exc:
+            return _err(str(exc), 409)
         except Exception:
             log.exception("ecosystem_delete uid=%d eco=%d", uid, eco_id)
             return _err(_INTERNAL_ERROR, 500)

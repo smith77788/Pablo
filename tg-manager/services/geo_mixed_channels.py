@@ -88,6 +88,11 @@ async def create_mixed_plan(
     digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
     async with pool.acquire() as conn, conn.transaction():
         await lock_geo_inventory(conn, owner)
+        if ecosystem_id is not None and not await conn.fetchval(
+            "SELECT id FROM ecosystems WHERE owner_id=$1 AND id=$2 AND status='active' FOR SHARE", owner, ecosystem_id,
+        ):
+            raise LookupError("Экосистема не найдена")
+
         prior = await conn.fetchrow(
             """SELECT id,status,geo_selection->'preview' AS preview FROM global_presence_plans
                  WHERE owner_id=$1 AND geo_selection->>'channel_source'='mixed'
@@ -100,11 +105,6 @@ async def create_mixed_plan(
             data = prior["preview"]
             return {**counts, "plan_id": prior["id"], "reused": True, "status": prior["status"],
                     "preview": json.loads(data) if isinstance(data, str) else data}
-        if ecosystem_id is not None and not await conn.fetchval(
-            "SELECT id FROM ecosystems WHERE owner_id=$1 AND id=$2 FOR SHARE", owner, ecosystem_id,
-        ):
-            raise LookupError("Экосистема не найдена")
-
         account_geo = await resolve_geo_accounts(conn, owner, account_ids)
         available = await lock_free_existing_channels(conn, owner, sorted(slots.values()))
         if len(available) != len(slots):
@@ -131,7 +131,7 @@ async def create_mixed_plan(
         }
         plan = await create_global_presence_plan(
             conn, owner, "channel", name_pattern, username_pattern, config,
-            {"account_ids": account_ids}, status="pending",
+            {"account_ids": account_ids}, status="pending", ecosystem_id=ecosystem_id,
         )
         await create_global_presence_targets(conn, plan, fresh)
         await conn.executemany(

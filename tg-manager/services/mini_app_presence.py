@@ -708,7 +708,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 )
             from services.operation_bus import get_presence_creation_operation
 
+            from services.geo_destination import geo_destination
+
             creation = await get_presence_creation_operation(pool, uid, plan_id)
+            destination = await geo_destination(pool, uid, plan_id)
             public_plan = dict(plan)
             settings = public_plan.get("geo_selection")
             if isinstance(settings, str):
@@ -727,6 +730,12 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp(
                 {
                     "plan": public_plan,
+                    "ecosystem_destination": (
+                        str(destination["active_id"]) if destination and destination["active_id"] else None
+                    ),
+                    "ecosystem_unavailable": bool(
+                        destination and destination["required"] and destination["active_id"] is None
+                    ),
                     "creation_operation": (
                         {"id": str(creation["id"]), "status": creation["status"]} if creation else None
                     ),
@@ -1004,6 +1013,8 @@ def setup_routes(app: web.Application, pool) -> None:
             plan_id = int(request.match_info["plan_id"])
         except (KeyError, ValueError):
             return _err("Неверный идентификатор плана", 400)
+        from services.geo_destination import GeoDestinationUnavailable, geo_destination
+
         try:
             from services import operation_bus
 
@@ -1019,6 +1030,11 @@ def setup_routes(app: web.Application, pool) -> None:
             else:
                 if plan["status"] not in ("pending", "failed"):
                     return _err("План уже запущен или завершён", 400)
+                destination = await geo_destination(pool, uid, plan_id)
+                if destination and destination["required"] and destination["active_id"] is None:
+                    raise GeoDestinationUnavailable(
+                        "Выбранная экосистема недоступна. Сохраните новый план с другим назначением."
+                    )
                 remaining = await pool.fetchval(
                     "SELECT COUNT(*) FROM global_presence_targets WHERE plan_id=$1 AND status='pending'", plan_id,
                 )
@@ -1035,6 +1051,8 @@ def setup_routes(app: web.Application, pool) -> None:
                     op_id = receipt["id"]
             # op_id оставлен для старых клиентов. Строка не округляется в JS.
             return _json_resp({"ok": True, "op_id": op_id, "operation_id": str(op_id), "plan_id": plan_id})
+        except GeoDestinationUnavailable as exc:
+            return _err(str(exc), 409)
         except PermissionError as exc:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.

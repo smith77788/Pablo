@@ -6035,6 +6035,7 @@ async def create_global_presence_plan(
     avatar_style: str | None = None,
     plan_seed: int | None = None,
     status: str = "queued",
+    ecosystem_id: int | None = None,
 ) -> int:
     """Create a plan and return its id.
 
@@ -6050,10 +6051,10 @@ async def create_global_presence_plan(
                (owner_id, asset_type, name_pattern, username_pattern,
                 geo_selection, account_selection, template_id, status,
                 project_name, roles, levels, name_pool, username_pool,
-                about_pool, avatar_style, plan_seed)
+                about_pool, avatar_style, plan_seed, ecosystem_id)
            VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$16,
                    $8,$9::jsonb,$10::jsonb,$11::jsonb,$12::jsonb,
-                   $13::jsonb,$14,$15)
+                   $13::jsonb,$14,$15,$17)
            RETURNING id""",
         owner_id,
         asset_type,
@@ -6074,6 +6075,7 @@ async def create_global_presence_plan(
         # запуска принимает pending/failed), бот — сразу в 'queued'. Раньше
         # мини-апп из-за этого вставлял план своим SQL в обход общей функции.
         str(status or "queued"),
+        ecosystem_id,
     )
 
 
@@ -6226,7 +6228,7 @@ async def find_or_create_global_presence_plan(
             await conn.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", identity)
             if ecosystem_id is not None and not await conn.fetchval(
-                "SELECT id FROM ecosystems WHERE id=$1 AND owner_id=$2 FOR SHARE",
+                "SELECT id FROM ecosystems WHERE id=$1 AND owner_id=$2 AND status='active' FOR SHARE",
                 ecosystem_id, owner_id,
             ):
                 raise GlobalPresenceEcosystemUnavailable("Экосистема не найдена")
@@ -6243,7 +6245,7 @@ async def find_or_create_global_presence_plan(
                       -- бы, и второе описание пропало бы молча.
                       AND p.geo_selection = $9::jsonb
                       AND (NOT $10::boolean OR (
-                          NOT EXISTS (
+                          (p.ecosystem_id IS NULL OR p.ecosystem_id=$11) AND NOT EXISTS (
                               SELECT 1 FROM ecosystem_global_presence e
                                WHERE e.plan_id=p.id AND e.ecosystem_id IS DISTINCT FROM $11::bigint
                           ) AND ($11::bigint IS NULL OR EXISTS (
@@ -6289,7 +6291,7 @@ async def find_or_create_global_presence_plan(
                 return int(twin), True
             plan_id = await create_global_presence_plan(
                 conn, owner_id, asset_type, name_pattern, username_pattern,
-                geo_selection, account_selection, template_id, **plan_kw,
+                geo_selection, account_selection, template_id, ecosystem_id=ecosystem_id, **plan_kw,
             )
             await create_global_presence_targets(conn, plan_id, targets)
             if ecosystem_id is not None:

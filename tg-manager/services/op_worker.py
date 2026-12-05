@@ -11272,36 +11272,18 @@ async def _exec_global_presence_channel(
                     except Exception:
                         log_exc_swallow(log, "gp_channel: seed submit failed")
 
-            # Link to ecosystem if one exists for this owner
-            try:
-                ecos = await pool.fetch(
-                    "SELECT id FROM ecosystems WHERE owner_id=$1 AND ecosystem_type='global_presence' AND status='active' ORDER BY created_at DESC LIMIT 1",
-                    owner_id,
-                )
-                if ecos and channel_id:
-                    from services import ecosystem_brain as _eb
-
-                    eco_id = ecos[0]["id"]
-                    obj_type = "group" if is_group else "channel"
-                    await _eb.add_member(pool, eco_id, owner_id, obj_type, channel_id)
-            except Exception as e:
-                log_exc_swallow(log, f"gp_channel ecosystem add_member failed for ch={channel_id}: {e}")
-
             created_count += 1
 
-            # Add created channel to ecosystem
+            # Local enrollment uses only the explicitly selected project.
             try:
-                if _gp_eco_id is None:
-                    _eco_row = await pool.fetchrow(
-                        "SELECT ecosystem_id FROM global_presence_plans WHERE id=$1",
-                        plan_id,
-                    )
-                    _gp_eco_id = (_eco_row["ecosystem_id"] if _eco_row else None) or 0
-                if _gp_eco_id:
-                    from services import ecosystem_brain as _eb
+                from services.geo_destination import attach_geo_members, geo_destination
 
-                    await _eb.add_member(pool, _gp_eco_id, owner_id, "channel", channel_id)
-                    await _eb.add_member(pool, _gp_eco_id, owner_id, "account", acc["id"])
+                if _gp_eco_id is None:
+                    destination = await geo_destination(pool, owner_id, plan_id)
+                    _gp_eco_id = (destination["active_id"] if destination else None) or 0
+                if _gp_eco_id:
+                    await attach_geo_members(pool, owner_id, _gp_eco_id,
+                                             "group" if is_group else "channel", channel_id, acc["id"])
             except Exception as e:
                 log_exc_swallow(log, f"gp_channel ecosystem add_member to plan {plan_id} failed: {e}")
 
@@ -12127,24 +12109,16 @@ async def _exec_global_presence_bot(
                 duration_ms=int((time.monotonic() - t0_gp_bot) * 1000),
             )
 
-            # Add created bot to ecosystem
+            # Local enrollment never falls back to an unrelated project.
             try:
-                if _gp_bot_eco_id is None:
-                    _eco_row = await pool.fetchrow(
-                        "SELECT ecosystem_id FROM global_presence_plans WHERE id=$1",
-                        plan_id,
-                    )
-                    _gp_bot_eco_id = (_eco_row["ecosystem_id"] if _eco_row else None) or 0
-                if _gp_bot_eco_id and token and ":" in token:
-                    from services import ecosystem_brain as _eb
+                from services.geo_destination import attach_geo_members, geo_destination
 
-                    _bot_id_for_eco = int(token.split(":")[0])
-                    await _eb.add_member(
-                        pool, _gp_bot_eco_id, owner_id, "bot", _bot_id_for_eco
-                    )
-                    await _eb.add_member(
-                        pool, _gp_bot_eco_id, owner_id, "account", acc["id"]
-                    )
+                if _gp_bot_eco_id is None:
+                    destination = await geo_destination(pool, owner_id, plan_id)
+                    _gp_bot_eco_id = (destination["active_id"] if destination else None) or 0
+                if _gp_bot_eco_id and token and ":" in token:
+                    await attach_geo_members(pool, owner_id, _gp_bot_eco_id,
+                                             "bot", int(token.split(":")[0]), acc["id"])
             except Exception as e:
                 log_exc_swallow(log, f"gp_bot ecosystem add_member to plan {plan_id} failed: {e}")
 
