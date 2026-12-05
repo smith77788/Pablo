@@ -57,7 +57,7 @@ async function _dgLoad(retry) {
   _dgRender(run);
   await Promise.all(checks.map(async check => {
     let data;
-    try { data = await api(check[0]); } catch (_) {}
+    try { data = await api(check[0]); } catch (_) { data = null; }
     if (run !== dgRun) return;
     if (TK !== run.session) {
       dgRun = null;

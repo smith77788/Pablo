@@ -1,13 +1,13 @@
 """Медиа с устройства: тип по содержимому, квота, срок жизни (живой Postgres)."""
 import asyncio
 import os
+from pathlib import Path
 
 import pytest
-
 from services import media_uploads as mu
 
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = Path(__file__).resolve().parents[1]
 OWNER = 661001
 requires_pg = pytest.mark.skipif(not DSN, reason="нужен живой Postgres: задайте INFRAGRAM_TEST_DSN")
 
@@ -40,6 +40,10 @@ def test_type_comes_from_the_bytes_not_the_name():
 def pool():
     import asyncpg
 
+    sql = "\n".join((ROOT / filename).read_text() for filename in (
+        "schema_v296_media_uploads.sql", "schema_v413_media_retry_fingerprint.sql",
+    ))
+
     async def _mk():
         setup = await asyncpg.connect(DSN)
         try:
@@ -48,11 +52,7 @@ def pool():
             await setup.close()
         p = await asyncpg.create_pool(DSN, min_size=1, max_size=4,
                                       server_settings={"search_path": "mediatest"})
-        sql = open(os.path.join(ROOT, "schema_v296_media_uploads.sql"), encoding="utf-8").read()
-        for chunk in sql.split(";"):
-            body = "\n".join(ln for ln in chunk.split("\n") if not ln.strip().startswith("--")).strip()
-            if body:
-                await p.execute(body)
+        await p.execute(sql)
         return p
 
     p = _run(_mk())
@@ -86,13 +86,13 @@ def test_the_quota_holds_and_old_files_expire(pool, monkeypatch):
     first = _run(mu.store(pool, OWNER, MP4))
     _run(mu.store(pool, OWNER, PNG))
     with pytest.raises(mu.UploadRejected):
-        _run(mu.store(pool, OWNER, PNG))
+        _run(mu.store(pool, OWNER, PNG + b"new"))
     _run(mu.store(pool, OWNER + 1, PNG))  # квота — своя у каждого
     _run(pool.execute(
         "UPDATE media_uploads SET created_at = now() - interval '8 days' WHERE token=$1",
         first["token"]))
     assert _run(mu.load_public(pool, first["token"])) is None
-    _run(mu.store(pool, OWNER, PNG))  # просроченный освободил место
+    _run(mu.store(pool, OWNER, MP4))  # просроченный освободил место
     assert not _run(pool.fetchval(
         "SELECT count(*) FROM media_uploads WHERE token=$1", first["token"]))
 
@@ -113,5 +113,48 @@ def test_upload_does_not_wait_for_expired_row_owned_elsewhere(pool):
             assert await mu.load_public(pool, old["token"]) is None
             assert await conn.fetchval(
                 "SELECT count(*) FROM media_uploads WHERE token=$1", old["token"]) == 1
+
+    _run(run())
+
+
+@requires_pg
+def test_same_upload_can_be_recovered_at_quota_without_extending_its_link(pool, monkeypatch):
+    async def run():
+        await pool.execute("DELETE FROM media_uploads")
+        first = await mu.store(pool, OWNER, PNG)
+        created = await pool.fetchval("SELECT created_at FROM media_uploads WHERE token=$1", first["token"])
+        for result in await asyncio.gather(*(mu.store(pool, OWNER, PNG) for _ in range(12))):
+            assert result == first
+        with pytest.raises(mu.UploadRejected):
+            await mu.store(pool, OWNER, PNG[:-1] + b"x")
+        assert await pool.fetchval("SELECT created_at FROM media_uploads WHERE token=$1", first["token"]) == created
+        assert await pool.fetchval("SELECT count(*) FROM media_uploads WHERE owner_id=$1", OWNER) == 1
+        other = await mu.store(pool, OWNER + 1, PNG)
+        assert other["token"] != first["token"]
+        assert (await mu.load_public(pool, other["token"]))[1] == PNG
+
+    monkeypatch.setattr(mu, "OWNER_MAX_FILES", 1)
+    monkeypatch.setattr(mu, "OWNER_QUOTA_BYTES", len(PNG))
+    _run(run())
+
+
+@requires_pg
+def test_old_rows_and_links_remain_usable_but_are_not_reused(pool):
+    async def run():
+        await pool.execute("DELETE FROM media_uploads")
+        # Exact old writer contract: no digest sent.
+        legacy = "L" * mu.TOKEN_LEN
+        await pool.execute("""
+            INSERT INTO media_uploads (token, owner_id, mime, size_bytes, data)
+            VALUES ($1,$2,'image/png',$3,$4)
+        """, legacy, OWNER, len(PNG), PNG)
+        first = await mu.store(pool, OWNER, PNG)
+        assert first["token"] != legacy
+        await pool.execute(
+            "UPDATE media_uploads SET created_at=now()-interval '11 minutes' WHERE token=$1", first["token"])
+        latest = await mu.store(pool, OWNER, PNG)
+        assert len({legacy, first["token"], latest["token"]}) == 3
+        for token in (legacy, first["token"], latest["token"]):
+            assert (await mu.load_public(pool, token))[1] == PNG
 
     _run(run())
