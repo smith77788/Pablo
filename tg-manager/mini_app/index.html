@@ -12167,6 +12167,8 @@ function back() {
   const pel = document.getElementById(prev);
   if (pel) pel.classList.add('show');
   if (prev === 's-work-center' && typeof loadWorkCenter === 'function') loadWorkCenter();
+  if (gpRefresh && prev === 's-globalpresence') openGlobalPresence(false,true);
+  if (gpRefresh && prev === 's-gpdetail' && _GPD_ARGS) openGpDetail(..._GPD_ARGS);
   // …и ровно туда, где человек его оставил (screens/ux_kit.js).
   if (typeof uxRestoreScroll === 'function') uxRestoreScroll(prev);
   if (typeof uxSyncTopButton === 'function') uxSyncTopButton(pel);
@@ -17787,6 +17789,7 @@ async function loadMoreOpLog() {
 // не случилось. Сервер отмену уже подтвердил — говорим об этом сразу, не
 // выдумывая состояния: следующее событие SSE строку всё равно уберёт.
 function _opProgressMarkCancelled(id) {
+  gpRefresh = true;
   const row = document.getElementById('op-prog-' + Number(id));
   if (!row) return;
   row.style.opacity = '.55';
@@ -34189,18 +34192,20 @@ function pmCoverageHelp(level) {
 // Планы отдавались голым массивом из двадцати: плитка писала «20 планов»
 // (длину страницы), а двадцать первый не открывался никак. Теперь страницы по
 // смещению и честный итог с сервера.
-let GP_ROWS = [], GP_OFFSET = 0;
-async function openGlobalPresence(more = false) {
+let GP_ROWS = [], GP_OFFSET = 0, gpRefresh = false;
+async function openGlobalPresence(more = false, refresh = false) {
   if (more) { GP_OFFSET = GP_ROWS.length; }
-  else {
+  else if (!refresh) {
     GP_ROWS = []; GP_OFFSET = 0;
     push('s-globalpresence');
     txt('gpList','<div class="spin-wrap"><div class="spin"></div></div>');
   }
   try {
-    const d = await api('/api/miniapp/global_presence?limit=20&offset='+GP_OFFSET);
+    const offset = refresh ? 0 : GP_OFFSET;
+    const d = await api('/api/miniapp/global_presence?limit='+(refresh ? Math.max(20,Math.min(200,GP_ROWS.length)) : 20)+'&offset='+offset);
     const _page = listOf(d,'plans');
-    GP_ROWS = GP_OFFSET ? GP_ROWS.concat(_page) : _page;
+    gpRefresh = false;
+    GP_ROWS = offset ? GP_ROWS.concat(_page) : _page;
     const rows = GP_ROWS;
     const gpTotal = totalOf(d, rows);
     if (!rows.length) { txt('gpList', empty('🌍','Планов нет','Нажмите + Создать в шапке экрана', {label:'🌍 Создать план', fn:'openGpCreateModal()'})); return; }

@@ -17,16 +17,11 @@ function workCenterTime(raw) {
     : 'Дата не указана';
 }
 
-function openWorkCenter() {
-  const side = document.querySelector('#s-work-center .work-center-sidebar');
-  const fleet = document.getElementById('workCenterFleet');
-  if (side && fleet && fleet.parentNode !== side) {
-    side.prepend(fleet, document.getElementById('workCenterReceipts'));
-    document.getElementById('workCenterTasksTitle').textContent = 'Что требует внимания';
-    document.querySelector('#workCenterTasksTitle + p').textContent = 'Напоминания по клиентам';
-    document.querySelector('#workCenterTasksTitle').parentNode.parentNode.insertAdjacentHTML('beforeend',
-      '<button class="btn btn-s" type="button" onclick="openWorkCenterFleetIssues()">Проблемы парка</button>');
-  }
+async function openWorkCenter() {
+  try {
+    const {prepareWorkCenterPark} = await import('/miniapp/work_center_park.js');
+    prepareWorkCenterPark(openWorkCenterFleetIssues);
+  } catch (_) { /* Existing controls remain available. */ }
   push('s-work-center');
   workCenterState.manual = false;
   workCenterState.counts = null;
@@ -64,6 +59,7 @@ function setWorkCenterBucket(bucket) {
 
 function renderWorkCenterBuckets() {
   const counts = workCenterState.counts || {};
+  if (workCenterState.counts && Object.values(counts).every(n=>n===0)) return txt('workCenterBuckets','');
   txt('workCenterBuckets', Object.entries(WORK_CENTER_BUCKETS).map(([key,label]) =>
     `<button type="button" class="btn btn-s" aria-pressed="${key===workCenterState.bucket}"
        onclick="setWorkCenterBucket('${key}')">${label}<strong>${counts[key] == null ? '·' : num(counts[key])}</strong></button>`
@@ -114,7 +110,7 @@ function renderWorkCenterTasks() {
   const state = workCenterState;
   if (!state.tasks.length) {
     const allEmpty = Object.values(state.counts || {}).every(count => count === 0);
-    txt('workCenterTasks', '<p>'+(allEmpty ? 'Напоминаний нет. Новые можно добавить в карточке клиента.'
+    txt('workCenterTasks', '<p>'+(allEmpty ? 'Напоминаний нет.'
       : 'В этом разделе нет напоминаний. Выберите другой срок выше.')+'</p>');
     return;
   }

@@ -17,6 +17,7 @@ try{
     page.setDefaultTimeout(12000);
     let writes=[],errors=[],seriesWrites=[],seriesState='',phase='spacing',opened=[];
     const opId='9007199254742347';
+    let cancelState='running', cancelCalls=0, listReads=0;
     page.on('pageerror',e=>errors.push(e.message));
     await page.route('**/*',async route=>{
       const req=route.request(),url=new URL(req.url());
@@ -36,6 +37,19 @@ try{
         }
         if(p==='/api/miniapp/accounts')return route.fulfill({json:{accounts:[{id:9,first_name:'Fixture owner',is_active:true}],page:{has_more:false}}});
         if(p==='/api/miniapp/global_presence' && req.method()==='POST')return route.fulfill({json:{plan_id:'9007199254741011',targets:1000}});
+        if(p==='/api/miniapp/global_presence' && req.method()==='GET') {
+          listReads++;
+          return route.fulfill({json:{plans:[{id:94,asset_type:'channel',name_pattern:'Стенд отмены',
+            status:cancelState,done_targets:1,total_targets:250}],total:1}});
+        }
+        if(p==='/api/miniapp/global_presence/94') return route.fulfill({json:{
+          plan:{id:94,status:cancelState,asset_type:'channel',geo_selection:{}},
+          targets:[],targets_total:250,creation_operation:{id:'190',status:cancelState}}});
+        if(p==='/api/miniapp/operation/190/cancel'){
+          assert.equal(req.method(),'POST'); cancelCalls++; cancelState='cancelled'; return route.fulfill({json:{ok:true}});
+        }
+        if(p==='/api/miniapp/operation/190') return route.fulfill({json:{
+          operation_id:'190',label:'Создание на стенде',status:cancelState,total_items:250,done_items:1}});
         if(p==='/api/miniapp/operation/'+opId){
           opened.push(p);
           return route.fulfill({json:{operation_id:opId,label:'Партия из серии',status:'done',total_items:50,done_items:50}});
@@ -125,6 +139,21 @@ try{
     await detail.getByText('Серия остановлена',{exact:false}).waitFor();
     assert.deepEqual(seriesWrites,[{action:'start',revision:'a'.repeat(64)},{action:'stop'}]);
     assert.equal(writes.length,1);
+    await page.evaluate(()=>openGlobalPresence());
+    const geoList=page.locator('#gpList');
+    await geoList.getByText('Работает',{exact:false}).waitFor();
+    await geoList.getByText('Стенд отмены',{exact:true}).click();
+    await detail.getByRole('button',{name:/Открыть запуск.*Работает/}).click();
+    await page.locator('#opdetTitle').getByText('Создание на стенде · #190',{exact:true}).waitFor();
+    await page.evaluate(()=>cancelOp('190',false));
+    await page.evaluate(()=>back());
+    await detail.getByRole('button',{name:/Открыть запуск.*Отменено/}).waitFor();
+    await page.evaluate(()=>back());
+    await geoList.getByText('Отменено',{exact:false}).waitFor();
+    assert.equal(await geoList.getByText('Работает',{exact:false}).count(),0);
+    assert.equal(cancelCalls,1);
+    assert.equal(listReads,2);
+
     assert.deepEqual(errors,[]);
     console.log(width,'preset → 1000 explicit selections → one save → choose wave 20, zero launches');
     await page.close();

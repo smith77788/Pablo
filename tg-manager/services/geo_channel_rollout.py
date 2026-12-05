@@ -9,13 +9,26 @@ WAVE_SIZE = 50
 
 
 async def list_waves(conn, owner_id: int, key: str):
+    from services.op_status import IN_FLIGHT
+    from services.operation_bus import _PRESENCE_CREATION_TYPES
+
     rows = await conn.fetch(
-        """SELECT id::text AS id,status,
-                  (geo_selection->>'rollout_wave')::int AS wave,
-                  (geo_selection->>'count')::int AS targets
-             FROM global_presence_plans
-            WHERE owner_id=$1 AND asset_type='channel' AND geo_selection->>'rollout_key'=$2
-            ORDER BY wave""", owner_id, key,
+        """WITH waves AS (
+               SELECT id::text AS id,status,
+                      (geo_selection->>'rollout_wave')::int AS wave,
+                      (geo_selection->>'count')::int AS targets
+                 FROM global_presence_plans
+                WHERE owner_id=$1 AND asset_type='channel' AND geo_selection->>'rollout_key'=$2
+           ), receipts AS (
+               SELECT DISTINCT ON (w.id) w.id,q.status
+                 FROM waves w JOIN operation_queue q ON q.params->>'plan_id'=w.id
+                WHERE q.owner_id=$1 AND q.op_type=ANY($3::text[])
+                ORDER BY w.id,(q.status=ANY($4::text[])) DESC,q.id DESC
+           )
+           SELECT w.id,COALESCE(r.status,w.status) AS status,w.wave,w.targets
+             FROM waves w LEFT JOIN receipts r ON r.id=w.id
+            ORDER BY w.wave""",
+        owner_id, key, list(_PRESENCE_CREATION_TYPES), sorted(IN_FLIGHT),
     )
     return [dict(row) for row in rows]
 

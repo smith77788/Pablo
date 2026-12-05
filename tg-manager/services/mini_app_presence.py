@@ -618,6 +618,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         lim = _list_limit(request, 20, 200)
         off = _list_offset(request)
+        from services.op_status import IN_FLIGHT
+        from services.operation_bus import _PRESENCE_CREATION_TYPES
+
         try:
             rows = await pool.fetch(
                 """
@@ -627,24 +630,46 @@ def setup_routes(app: web.Application, pool) -> None:
                       FROM global_presence_plans
                      WHERE owner_id=$1 AND COALESCE(geo_selection->>'rollout_wave','1')='1'
                      ORDER BY created_at DESC,id DESC LIMIT $2 OFFSET $3
+                ), members AS (
+                    SELECT v.id AS root_id,p.id,p.status,p.updated_at
+                      FROM visible v
+                      JOIN global_presence_plans p ON p.owner_id=$1 AND
+                           (p.id=v.id OR v.family IS NOT NULL AND p.geo_selection->>'rollout_key'=v.family)
+                ), receipts AS (
+                    SELECT DISTINCT ON (q.params->>'plan_id')
+                           q.params->>'plan_id' AS plan_id,q.status
+                      FROM operation_queue q
+                      JOIN (SELECT DISTINCT id::text AS plan_id FROM members) m
+                        ON m.plan_id=q.params->>'plan_id'
+                     WHERE q.owner_id=$1 AND q.op_type=ANY($4::text[])
+                     ORDER BY q.params->>'plan_id',(q.status=ANY($5::text[])) DESC,q.id DESC
+                ), states AS (
+                    SELECT m.root_id,m.id,m.updated_at,COALESCE(r.status,m.status) AS status,
+                           r.plan_id IS NOT NULL AS accepted
+                      FROM members m LEFT JOIN receipts r ON r.plan_id=m.id::text
                 )
                 SELECT v.id,v.asset_type,v.name_pattern,v.created_at,MAX(p.updated_at) AS updated_at,
-                       CASE WHEN v.family IS NULL THEN v.status
-                            WHEN bool_or(p.status IN ('queued','running')) THEN 'running'
+                       CASE WHEN v.family IS NULL THEN MAX(CASE WHEN p.status IN ('scheduled','waiting_approval')
+                                                                 THEN 'pending' ELSE p.status END)
+                            WHEN bool_or(p.status='running') THEN 'running'
+                            WHEN bool_or(p.accepted AND p.status IN ('pending','scheduled','waiting_approval'))
+                                 OR bool_or(p.status='queued') THEN 'pending'
+                            WHEN bool_or(p.status='paused') THEN 'paused'
                             WHEN bool_and(p.status='done') THEN 'done'
-                            WHEN bool_or(p.status IN ('pending','draft','paused')) THEN 'pending'
+                            WHEN bool_or(p.status='cancelled') THEN 'cancelled'
+                            WHEN bool_or(p.status='partial') THEN 'partial'
+                            WHEN bool_or(p.status IN ('pending','draft')) THEN 'pending'
                             ELSE 'failed' END AS status,
                        COUNT(t.id) AS total_targets,
                        COUNT(t.id) FILTER (WHERE t.status='done') AS done_targets,
                        COUNT(t.id) FILTER (WHERE t.status='failed') AS failed_targets
                   FROM visible v
-                  JOIN global_presence_plans p ON p.owner_id=$1 AND
-                       (p.id=v.id OR v.family IS NOT NULL AND p.geo_selection->>'rollout_key'=v.family)
+                  JOIN states p ON p.root_id=v.id
                   LEFT JOIN global_presence_targets t ON t.plan_id=p.id
-                 GROUP BY v.id,v.asset_type,v.name_pattern,v.created_at,v.status,v.family
+                 GROUP BY v.id,v.asset_type,v.name_pattern,v.created_at,v.family
                  ORDER BY v.created_at DESC,v.id DESC
                 """,
-                uid, lim, off,
+                uid, lim, off, list(_PRESENCE_CREATION_TYPES), sorted(IN_FLIGHT),
             )
             # Было — голый массив из двадцати планов: экран писал «20 планов»
             # (длина страницы), остальные не открывались никак, и кнопки
@@ -768,6 +793,8 @@ def setup_routes(app: web.Application, pool) -> None:
             revision = (hashlib.sha256(json.dumps(matches, separators=(",", ":")).encode()).hexdigest()
                         if matches is not None else None)
             public_plan = dict(plan)
+            if creation:
+                public_plan["status"] = creation["status"]
             settings = public_plan.get("geo_selection")
             if isinstance(settings, str):
                 try:
