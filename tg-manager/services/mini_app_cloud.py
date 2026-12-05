@@ -68,11 +68,24 @@ def setup_routes(app: web.Application, pool) -> None:
         """Список файлов владельца (манифест + здоровье избыточности, без содержимого)."""
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
+        term = ""
+        if request.method == "POST":
+            # Фрагмент имени — в теле, не в URL и обычных access-логах.
+            try:
+                payload = await request.json()
+            except (ValueError, web.HTTPBadRequest):
+                return _err("Неверные параметры поиска", 400)
+            if not isinstance(payload, dict):
+                return _err("Неверные параметры поиска", 400)
+            term = payload.get("name", "")
+            if not isinstance(term, str) or len(term) > 200 or "\x00" in term:
+                return _err("Неверное имя для поиска", 400)
+            term = term.strip()
         try:
             from services import tg_cloud
             lim = _list_limit(request, 200, 500)
             off = _list_offset(request)
-            files, total = await tg_cloud.manifest_page(pool, uid, limit=lim, offset=off)
+            files, total = await tg_cloud.manifest_page(pool, uid, limit=lim, offset=off, name_query=term)
             try:
                 # Диагностика копий не задерживает и не прячет список файлов.
                 async with asyncio.timeout(1.5):
@@ -253,6 +266,7 @@ def setup_routes(app: web.Application, pool) -> None:
 
     app.router.add_get("/api/miniapp/cloud/status", cloud_status)
     app.router.add_get("/api/miniapp/cloud/files", cloud_list)
+    app.router.add_post("/api/miniapp/cloud/files", cloud_list)
     app.router.add_post("/api/miniapp/cloud/upload", cloud_upload)
     app.router.add_get("/api/miniapp/cloud/file/{file_id}/download", cloud_download)
     app.router.add_post("/api/miniapp/cloud/file/{file_id}/delete", cloud_delete)

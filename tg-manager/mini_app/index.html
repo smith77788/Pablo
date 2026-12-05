@@ -25921,11 +25921,19 @@ function _cloudBytes(n) {
   return (n / 1024 / 1024 / 1024).toFixed(2).replace('.',',') + ' ГБ';
 }
 
+let cloudView;
 async function openCloud() {
-  push('s-cloud');
+  const same = STACK.at(-1) === 's-cloud';
+  const token = TK, previous = same && cloudView?.token === TK ? cloudView.draft?.() : '';
+  const view = {token};
+  cloudView = view;
+  _CLOUD_FILES = {};
+  const current = () => cloudView === view && TK === token && STACK.at(-1) === 's-cloud';
+  if (!same) push('s-cloud');
   txt('cloudBody', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
     const st = await api('/api/miniapp/cloud/status');
+    if (!current()) return;
     if (!st.access) {
       txt('cloudBody', `<div style="padding:16px">
         <div style="font-size:14px;line-height:1.6;color:var(--hint)">
@@ -25968,12 +25976,19 @@ async function openCloud() {
         _CLOUD_MAX_UPLOAD ? 'Один файл — до ' + _cloudBytes(_CLOUD_MAX_UPLOAD) : ''}</div>
       <!-- Обёртка уже держит боковой отступ 16px, а .sec добавляет свой:
            заголовок секции уезжал вправо на 32px, вдвое дальше остального. -->
-      <div class="sec" style="padding-left:0;padding-right:0">Мои файлы</div>
       <div id="cloudFiles"></div>
     </div>`;
     txt('cloudBody', head);
-    await cloudRefreshList();
-  } catch (e) { txt('cloudBody', errHtml(errRu(e), 'openCloud()')); }
+    const {mountCloudCatalog} = await import('/miniapp/cloud_catalog.js');
+    if (!current()) return;
+    const catalog = mountCloudCatalog(document.getElementById('cloudFiles'), previous, {
+      read:(...args)=>api(...args), current, bytes:n=>_cloudBytes(n), kind:n=>_cloudKind(n), icon:n=>_cloudIcon(n),
+      files: rows => { _CLOUD_FILES = Object.fromEntries(rows.map(f => [f.id,f])); },
+      save:id=>cloudSave(id), preview:id=>cloudOpenFile(id), remove:id=>cloudDelete(id), heal:id=>cloudHeal(id),
+    });
+    Object.assign(view,catalog);
+    await view.refresh();
+  } catch (e) { if (current()) txt('cloudBody', errHtml(errRu(e), 'openCloud()')); }
 }
 
 // Тип файла по расширению имени → вид/иконка (для различения файлов в списке
@@ -25993,58 +26008,8 @@ function _cloudKind(name) {
 function _cloudIcon(name) {
   return { img:'🖼', video:'🎬', audio:'🎵', pdf:'📕', doc:'📄', sheet:'📊', arch:'📦', file:'📎' }[_cloudKind(name)] || '📎';
 }
-let _CLOUD_FILES = {};   // id → запись файла (имя берём отсюда, без экранирования в onclick)
-
-// Файлы приходили одной страницей по двести, и потолок стоял в значении по
-// умолчанию движка. Двести первый файл нельзя было ни скачать, ни удалить, ни
-// починить ему копии — а щит «⚠️ кусок недоступен» живёт в строке, то есть про
-// недоступный кусок владелец бы и не узнал.
-let CLD_ROWS = [], CLD_OFFSET = 0, CLD_TOTAL = 0;
-async function cloudLoadMore() {
-  CLD_OFFSET = CLD_ROWS.length;
-  await cloudRefreshList(true);
-}
-async function cloudRefreshList(keep) {
-  const box = document.getElementById('cloudFiles');
-  if (!box) return;
-  if (!keep) { CLD_ROWS = []; CLD_OFFSET = 0; CLD_TOTAL = 0; }
-  try {
-    const d = await api('/api/miniapp/cloud/files?limit=200&offset=' + CLD_OFFSET);
-    const _page = listOf(d, 'files');
-    CLD_ROWS = CLD_OFFSET ? CLD_ROWS.concat(_page) : _page;
-    CLD_TOTAL = totalOf(d, CLD_ROWS);
-    const files = CLD_ROWS;
-    _CLOUD_FILES = {};
-    files.forEach(f => { _CLOUD_FILES[f.id] = f; });
-    if (!files.length) { box.innerHTML = empty('☁️','Пока пусто','Загрузите первый файл кнопкой выше'); return; }
-    const tgt = Number(d.target_replicas) || 2;
-    box.innerHTML = files.map(f => {
-      const mr = f.min_replicas;            // минимум живых копий среди кусков
-      let shield, degraded = false;
-      if (mr === null || mr === undefined) { shield = ''; }
-      else if (mr <= 0) { shield = '<span style="color:var(--red)">⚠️ кусок недоступен</span>'; degraded = true; }
-      else if (mr < tgt) { shield = `<span style="color:#c90">🛡 ${mr}/${tgt} копии</span>`; degraded = true; }
-      else { shield = `<span style="color:var(--accent)">🛡 ${mr} копии</span>`; }
-      const healBtn = degraded
-        ? `<button class="btn btn-s" style="padding:6px 10px;font-size:12px" onclick="cloudHeal(${f.id})" title="Восстановить копии">♻️</button>` : '';
-      const date = f.created_at ? new Date(f.created_at).toLocaleDateString('ru-RU') : '';
-      const kind = _cloudKind(f.name);
-      const canPreview = (kind === 'img' || kind === 'video' || kind === 'audio');
-      return `
-      <div style="display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--sep)">
-        <div style="font-size:22px;flex:0 0 auto;width:26px;text-align:center">${_cloudIcon(f.name)}</div>
-        <div style="flex:1;min-width:0" class="tap" onclick="cloudOpenFile(${f.id})">
-          <div style="font-size:13px;font-weight:600;word-break:break-word;line-height:1.25">${esc(f.name || 'файл')}</div>
-          <div style="font-size:11px;color:var(--hint);margin-top:2px">${_cloudBytes(f.size_bytes)}${date ? ' · ' + date : ''}${shield ? ' · ' + shield : ''}${canPreview ? ' · 👁 просмотр' : ''}</div>
-        </div>
-        ${healBtn}
-        <button class="btn btn-s" style="padding:6px 10px;font-size:12px" onclick="cloudSave(${f.id})" title="Сохранить">⬇️</button>
-        <button class="icon-btn sm danger" onclick="cloudDelete(${f.id})" aria-label="Удалить" title="Удалить">🗑</button>
-      </div>`;
-    }).join('')
-      + moreBtn(files.length, CLD_TOTAL, 'cloudLoadMore()');   // «Показать ещё · N из M»
-  } catch (e) { box.innerHTML = `<div style="color:var(--red);font-size:13px">${esc(errRu(e,'Ошибка'))}</div>`; }
-}
+let _CLOUD_FILES = {};
+async function cloudRefreshList() { await cloudView?.refresh?.(); }
 
 // Потолок одной загрузки — с сервера (см. openCloud). 0 = ещё не знаем.
 let _CLOUD_MAX_UPLOAD = 0;
@@ -26222,11 +26187,14 @@ async function cloudOpenFile(fileId) {
 }
 
 async function cloudDelete(fileId) {
-  if (!await askConfirm('Удалить файл из облака безвозвратно?')) return;
+  const file = _CLOUD_FILES[fileId], token = TK, view = cloudView;
+  if (!file || !await askConfirm('Удалить безвозвратно «' + file.name.slice(0, 64) + '»?') ||
+      TK !== token || STACK.at(-1) !== 's-cloud' || _CLOUD_FILES[fileId] !== file) return;
   try {
     await api('/api/miniapp/cloud/file/' + fileId + '/delete', { method: 'POST', body: '{}' });
-    toast('✅ Удалено');
-    await openCloud();
+    if (cloudView === view && TK === token && STACK.at(-1) === 's-cloud') {
+      toast('✅ Удалено'); await openCloud();
+    }
   } catch (e) { toast(errRu(e,'Ошибка')); }
 }
 
