@@ -1464,6 +1464,7 @@ PUT /api/miniapp/funnel/{funnel_id}/toggle
 PUT /api/miniapp/ghost/bulk_toggle
 PUT /api/miniapp/ghost/{profile_id}
 PUT /api/miniapp/ghost/{profile_id}/toggle
+PUT /api/miniapp/global_presence/{plan_id}/ecosystem
 PUT /api/miniapp/persona/{persona_id}
 PUT /api/miniapp/persona/{persona_id}/memory
 PUT /api/miniapp/persona/{persona_id}/peer/{peer_id}

@@ -10,7 +10,7 @@ async def geo_destination(pool, owner_id: int, plan_id: int):
     ecosystem. Consumers receive only a verified active ID.
     """
     return await pool.fetchrow(
-        """SELECT e.id AS active_id,
+        """SELECT e.id AS active_id, e.name AS active_name,
                   (p.ecosystem_id IS NOT NULL OR l.n > 0) AS required
              FROM global_presence_plans p
              CROSS JOIN LATERAL (
@@ -35,17 +35,55 @@ class GeoDestinationBusy(RuntimeError):
     """A plan for the destination already has work in the queue."""
 
 
-async def lock_geo_launch_destination(conn, owner_id, plan_id):
+async def lock_geo_launch_destination(conn, owner_id, plan_id, confirmed=None):
     destination = await geo_destination(conn, owner_id, int(plan_id))
+    active = destination["active_id"] if destination else None
+    if confirmed is not None and confirmed != (str(active) if active is not None else ""):
+        raise GeoDestinationUnavailable("Назначение изменилось. Проверьте его и подтвердите запуск снова.")
     if destination and destination["required"]:
-        active = destination["active_id"]
         if active is None or not await conn.fetchval(
             "SELECT id FROM ecosystems WHERE id=$1 AND owner_id=$2 AND status='active' FOR SHARE",
             active, owner_id,
         ):
             raise GeoDestinationUnavailable(
-                "Выбранная экосистема недоступна. Сохраните новый план с другим назначением."
+                "Выбранная экосистема недоступна. Выберите новое назначение в карточке плана."
             )
+
+
+async def repair_geo_destination(pool, owner_id: int, plan_id: int, ecosystem_id: int | None):
+    """Repair an unlaunched plan without re-reserving targets or rewriting the draft."""
+    from services.operation_bus import get_presence_creation_operation
+
+    async with pool.acquire() as conn, conn.transaction():
+        # Same mutex as first launch: neither surface can change what the other confirmed.
+        await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                           f"global-presence|{owner_id}|{plan_id}")
+        plan = await conn.fetchrow(
+            "SELECT status FROM global_presence_plans WHERE id=$1 AND owner_id=$2 FOR NO KEY UPDATE",
+            plan_id, owner_id,
+        )
+        if not plan:
+            raise LookupError("План не найден")
+        if plan["status"] not in ("pending", "draft", "failed") or await get_presence_creation_operation(
+            conn, owner_id, plan_id,
+        ):
+            raise GeoDestinationBusy("Операция уже принята. Назначение не изменилось.")
+        old = await geo_destination(conn, owner_id, plan_id)
+        if ecosystem_id is not None and not await conn.fetchval(
+            "SELECT id FROM ecosystems WHERE id=$1 AND owner_id=$2 AND status='active' FOR SHARE",
+            ecosystem_id, owner_id,
+        ):
+            raise LookupError("Экосистема не найдена или недоступна")
+        if old["active_id"] == ecosystem_id and (ecosystem_id is not None or not old["required"]):
+            return
+        if old["active_id"] is not None or not old["required"]:
+            raise GeoDestinationBusy("Назначение уже восстановлено. Проверьте карточку плана.")
+        await conn.execute("UPDATE global_presence_plans SET ecosystem_id=$1,updated_at=now() WHERE id=$2",
+                           ecosystem_id, plan_id)
+        await conn.execute("DELETE FROM ecosystem_global_presence WHERE plan_id=$1", plan_id)
+        if ecosystem_id is not None:
+            await conn.execute("INSERT INTO ecosystem_global_presence (ecosystem_id,plan_id) VALUES ($1,$2)",
+                               ecosystem_id, plan_id)
 
 
 async def attach_geo_members(pool, owner_id, ecosystem_id, object_type, object_id, account_id):

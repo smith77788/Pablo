@@ -26,7 +26,7 @@ class _Pool:
         self.calls.append((query, args))
         if "AS active_id" in query:
             assert args == (OWNER, 93)
-            return {"active_id": 204, "required": True}
+            return {"active_id": 204, "required": True, "active_name": "Отдел"}
         if "global_presence_plans" in query:
             return self.plan
         if "FROM operation_queue" in query:

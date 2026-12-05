@@ -34199,28 +34199,14 @@ async function openGpCreateModal(presetAssetType) {
   accPickerSearchBox('gpAccountsList', _gpLoadAccs);
   _gpAccounts?.reset();
   _gpLoadAccs('', true);
-  // Тот же случай, что в фабрике ботов: до ответа сервера в выпадашке лежал
-  // список с прошлого открытия экрана.
-  { const _gpE = document.getElementById('gpEcosystem');
-    if (_gpE) _gpE.innerHTML = '<option value="">Загрузка экосистем…</option>'; }
-  // Load ecosystems
+  const sel=document.getElementById('gpEcosystem');
+  sel.innerHTML='<option>Загрузка…</option>';
   try {
-    const ecos = await api('/api/miniapp/ecosystems?limit=300');
-    if (root.geoDraft!==draft) return;
-    const sel = document.getElementById('gpEcosystem');
-    // Раньше /api/miniapp/ecosystems отдавал МАССИВ, а здесь читали
-    // ecos.ecosystems — у массива такого поля нет, выражение всегда давало [],
-    // и в выпадашке навсегда оставалось одно «Не привязывать». С 25.11.2026
-    // ручка отдаёт конверт страницы ({ecosystems, page}), поэтому читаем обе
-    // формы одной дверью listOf — она и есть защита от следующей такой смены.
-    const ecoList = listOf(ecos, 'ecosystems');
-    sel.innerHTML = '<option value="">Не привязывать</option>' +
-      ecoList.map(e=>`<option value="${Number(e.id)}">${esc(e.name||'Экосистема #'+e.id)}</option>`).join('');
+    const items=await gpEcosystems(300);
+    if (root.geoDraft===draft) sel.innerHTML='<option value="">Без экосистемы</option>'+items.map(e=>
+      `<option value="${e.value}">${esc(e.label)}</option>`).join('');
   } catch(e) {
-    if (root.geoDraft!==draft) return;
-    const sel = document.getElementById('gpEcosystem');
-    if (sel) sel.innerHTML = '<option value="">Не привязывать</option>'
-      + '<option value="" disabled>⚠️ Экосистемы не загрузились</option>';
+    if (root.geoDraft===draft) sel.innerHTML='<option value="">Экосистемы не загрузились</option>';
   }
 }
 
@@ -34329,6 +34315,40 @@ function submitGpCreate(){
   });
 }
 
+async function gpEcosystems(limit, offset=0) {
+  const d=await api(`/api/miniapp/ecosystems?limit=${limit}&offset=${offset}`);
+  const rows=listOf(d,'ecosystems');
+  const items=rows.filter(e=>(!e.status||e.status==='active') && _gpOperationId(e.id_text??e.id))
+    .map(e=>({value:String(e.id_text??e.id),label:e.name||'Экосистема #'+e.id}));
+  if(d.page?.has_more && rows.length) items.next=offset+rows.length;
+  return items;
+}
+async function gpRepairDestination(btn) {
+  const request=_GPD_ARGS;
+  let offset=0;
+  const error=btn.nextElementSibling;
+  error.textContent='';
+  btn.disabled=true;
+  try {
+    const here=()=>btn.isConnected && _GPD_ARGS===request && STACK.at(-1)==='s-gpdetail';
+    for (;;) {
+      const items=await gpEcosystems(48,offset);
+      if (!here()) return;
+      const value=await askChoice('Сохранить назначение',[
+        {value:'',label:'Без экосистемы'},...items,...(items.next?[{value:'next',label:'Следующая страница'}]:[]),
+      ]);
+      if (!here() || value===null) return;
+      if (value==='next') {offset=items.next;continue;}
+      await api(`/api/miniapp/global_presence/${request[0]}/ecosystem`,{
+        method:'PUT',body:JSON.stringify({ecosystem_id:value||null}),
+      });
+      if (here()) return openGpDetail(...request);
+      return;
+    }
+  } catch(e) { if (btn.isConnected) error.textContent=errRu(e); }
+  finally { btn.disabled=false; }
+}
+
 let _GPD_ARGS = null, GPD_ROWS = [], GPD_OFFSET = 0;
 const _GP_LAUNCHING = new Set();
 function _gpOperationId(value) { return /^[1-9][0-9]{0,18}$/.test(value ?? '') ? String(value) : ''; }
@@ -34372,15 +34392,17 @@ async function openGpDetail(planId, planName, more = false) {
     const dressLine = dr.done
       ? `${dr.with_avatar||0} из ${dr.done} с аватаром · ${dr.with_username||0} с username`
       : null;
+    const status=inFlight?operationLabel:stb(p.status)[1];
+    const facts=[['Тип',GP_TYPES[p.asset_type]||p.asset_type],['Тематики',rolesLine],
+      ['Статус',status],['Паттерн',p.name_pattern],['Шаблон имени',p.username_pattern],
+      ['Экосистема',d.ecosystem_unavailable?null:d.ecosystem_name||'Без экосистемы'],['Оформление',dressLine]].filter(r=>r[1]);
     let html = `
       ${operationId ? `<div style="padding:12px 16px"><button class="btn btn-p" onclick="openOpDetail('${operationId}')" style="width:100%">Открыть запуск · ${esc(operationLabel)}</button></div>` : ''}
+      ${!operationId&&d.ecosystem_unavailable?`<div class="card" role="status">
+        <p>Экосистема недоступна. Города и настройки сохранены.</p>
+        <button class="btn btn-p" style="width:100%;min-height:44px" onclick="gpRepairDestination(this)">Сменить экосистему</button><div class="field-note" role="alert"></div></div>`:''}
       <div class="lst" style="margin:12px 16px 0">
-        <div class="row"><div class="row-body"><div class="row-name">Тип</div><div class="row-val">${GP_TYPES[p.asset_type]||p.asset_type||'—'}</div></div></div>
-        ${rolesLine?`<div class="row"><div class="row-body"><div class="row-name">Тематики</div><div class="row-val">${esc(rolesLine)}</div></div></div>`:''}
-        <div class="row"><div class="row-body"><div class="row-name">Статус</div><div class="row-val">${esc(inFlight ? operationLabel : stb(p.status)[1])}</div></div></div>
-        <div class="row"><div class="row-body"><div class="row-name">Паттерн</div><div class="row-val">${esc(p.name_pattern)}</div></div></div>
-        ${p.username_pattern?`<div class="row"><div class="row-body"><div class="row-name">Шаблон имени</div><div class="row-val">${esc(p.username_pattern)}</div></div></div>`:''}
-        ${dressLine?`<div class="row"><div class="row-body"><div class="row-name">Оформление</div><div class="row-val">${esc(dressLine)}</div></div></div>`:''}
+        ${facts.map(([name,value])=>`<div class="row"><div class="row-body"><div class="row-name">${name}</div><div class="row-val">${esc(value)}</div></div></div>`).join('')}
         ${va?.enabled?`<div class="row"><div class="row-body"><div class="row-name">Администратор</div><div class="row-val">${esc(va.topic)} · ${va.publish_mode==='auto'?'авто':'проверка'}${va.lead_contact?' · '+esc(va.lead_contact):''}</div><div class="row-val">Подключено: ${vaCoverage.installed||0} из ${vaCoverage.eligible||0}, активно: ${vaCoverage.enabled||0}</div></div></div>`:''}
       </div>
       ${dr.applicable && selection.channel_source!=='existing' ? `
@@ -34417,8 +34439,8 @@ async function openGpDetail(planId, planName, more = false) {
     html += '</div>';
     html += moreBtn(targets.length, targetsTotal, 'openGpDetailMore()');
     const pending = (mixed && p.status==='pending' && Number(selection.new_count)>0) || targets.some(t=>t.status==='pending');
-    if (!operationId && pending && ['pending','failed'].includes(p.status)) {
-      html += `<div style="padding:12px 16px"><button class="btn btn-p" onclick="launchGpPlan(${p.id})" style="width:100%">🚀 ${mixed?'Запустить только новые':'Запустить план'}</button></div>`;
+    if (!operationId && !d.ecosystem_unavailable && pending && ['pending','failed'].includes(p.status)) {
+      html += `<div style="padding:12px 16px"><button class="btn btn-p" onclick="launchGpPlan(${p.id},'${_gpOperationId(d.ecosystem_destination)}')" style="width:100%">🚀 ${mixed?'Запустить только новые':'Запустить план'}</button></div>`;
     }
     txt('gpdetail-body', html);
   } catch(e) {
@@ -34453,7 +34475,7 @@ async function gpBulkApply(planId, action) {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
-async function launchGpPlan(planId) {
+async function launchGpPlan(planId, confirmed_destination) {
   const key = String(planId);
   if (_GP_LAUNCHING.has(key)) return;
   _GP_LAUNCHING.add(key);
@@ -34463,7 +34485,7 @@ async function launchGpPlan(planId) {
     if (!stillHere()) return;
     const route = `/api/miniapp/global_presence/${key}`;
     try {
-      const result = await api(route+'/launch', {method:'POST'});
+      const result = await api(route+'/launch', {method:'POST',body:JSON.stringify({confirmed_destination})});
       const operationId = _gpOperationId(result.operation_id);
       if (stillHere() && operationId) openOpDetail(operationId);
     } catch(e) {
@@ -34477,7 +34499,12 @@ async function launchGpPlan(planId) {
           if (stillHere()) openOpDetail(operationId);
           return;
         }
-      } catch(_) {}
+        if (stillHere() && (state.ecosystem_unavailable || confirmed_destination!==undefined
+            && (state.ecosystem_destination||'')!==confirmed_destination)) return openGpDetail(..._GPD_ARGS);
+      } catch(_) {
+        if (stillHere()) toast('⚠️ Не удалось проверить запуск. Обновите карточку плана.');
+        return;
+      }
       if (stillHere()) toast('⚠️ '+errRu(e,'Ошибка'));
     }
   } finally { _GP_LAUNCHING.delete(key); }
@@ -38273,11 +38300,11 @@ function askChoice(title, options) {
     const rows = options.map((o, i) =>
       // display:block — у .btn строка-flex, и подпись вставала СБОКУ от
       // названия, сжимая обе в узкие колонки.
-      '<button class="btn btn-s _acr" data-i="' + i + '" style="display:block;width:100%;text-align:left;margin-bottom:6px">'
+      '<button class="btn btn-s _acr" data-i="' + i + '" style="display:block;width:100%;text-align:left;margin-bottom:6px;min-height:44px;overflow-wrap:anywhere">'
       + esc(o.label || String(o.value))
       + (o.sub ? '<div style="font-size:11px;color:var(--hint);margin-top:2px">' + esc(o.sub) + '</div>' : '')
       + '</button>').join('');
-    bg.innerHTML = '<div class="modal"><div class="modal-title">' + esc(title || 'Выберите') + '</div>'
+    bg.innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="_act"><div class="modal-title" id="_act">' + esc(title || 'Выберите') + '</div>'
       + '<div style="max-height:52vh;overflow-y:auto;margin-top:8px">' + rows + '</div>'
       + '<button class="btn btn-d" id="_acc" style="width:100%;margin-top:8px">Отмена</button></div>';
     document.body.appendChild(bg);
@@ -38285,7 +38312,10 @@ function askChoice(title, options) {
     bg.querySelectorAll('._acr').forEach(b => {
       b.onclick = () => done(options[Number(b.dataset.i)].value);
     });
-    bg.querySelector('#_acc').onclick = () => done(null);
+    const cancel=bg.querySelector('#_acc');
+    cancel.onclick=()=>done(null);
+    cancel.focus();
+    bg.onkeydown=e=>{if(e.key==='Escape')done(null);};
     bg.onclick = e => { if (e.target === bg) done(null); };
   });
 }
@@ -39780,7 +39810,10 @@ async function deployNet() {
     try {
       const d = await api('/api/miniapp/networks/' + projectId);
       if (d.id === projectId) running = d.active_launch;
-    } catch (_) {}
+    } catch (_) {
+      if (current()) toast('⚠️ Не удалось проверить запуск. Обновите карточку проекта.');
+      return;
+    }
     if (!current()) return;
     setNetActiveLaunch(running);
     toast(running ? 'У проекта уже есть активный запуск' : '⚠️ ' + errRu(e,'Запуск не подтверждён'));

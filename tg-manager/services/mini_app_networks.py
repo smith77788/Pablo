@@ -93,7 +93,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 pool, "SELECT COUNT(*) FROM ecosystems WHERE owner_id=$1", uid)
             rows = await pool.fetch(
                 """
-                SELECT e.id, e.name, e.ecosystem_type, e.status, e.health_score,
+                SELECT e.id, e.id::text AS id_text, e.name, e.ecosystem_type, e.status, e.health_score,
                        e.risk_level, e.region, e.created_at, e.updated_at,
                        COUNT(em.id) AS member_count
                 FROM ecosystems e

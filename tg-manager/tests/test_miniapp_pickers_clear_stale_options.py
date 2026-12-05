@@ -52,11 +52,16 @@ def _body(fn: str) -> str:
     raise AssertionError(f"не закрылось тело {fn}")
 
 
+def _read_marker(fn: str) -> str:
+    return "await gpEcosystems(" if fn == "openGpCreateModal" else "await api("
+
+
 @pytest.mark.parametrize("sel_id,fn", sorted(CASES.items()))
 def test_select_is_cleared_before_the_request(sel_id, fn):
     body = _body(fn)
-    assert "await api(" in body, f"{fn} больше не ходит в сеть — проверка устарела"
-    head = body[:body.index("await api(")]
+    marker = _read_marker(fn)
+    assert marker in body, f"{fn} больше не ходит в сеть — проверка устарела"
+    head = body[:body.index(marker)]
     assert sel_id in head, (
         f"{fn} уходит в сеть, не тронув выпадашку {sel_id}: до ответа сервера там "
         "лежит список с прошлого открытия экрана, и по нему можно выбрать"
@@ -70,6 +75,7 @@ def test_select_is_cleared_before_the_request(sel_id, fn):
 def test_select_is_actually_filled_from_the_response(sel_id, fn):
     """Иначе проверка выше стерегла бы выпадашку, которую никто не наполняет."""
     body = _body(fn)
-    tail = body[body.index("await api("):]
-    assert sel_id in tail, f"{sel_id} больше не наполняется ответом в {fn}"
+    tail = body[body.index(_read_marker(fn)):]
+    target = "sel.innerHTML" if fn == "openGpCreateModal" else sel_id
+    assert target in tail, f"{sel_id} больше не наполняется ответом в {fn}"
     assert "<option" in tail, f"в {fn} после запроса не кладут <option>"

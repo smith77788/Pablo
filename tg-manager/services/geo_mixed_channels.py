@@ -102,6 +102,11 @@ async def create_mixed_plan(
         counts = {"targets": len(geo) * per_city, "reused_targets": len(slots),
                   "new_targets": len(geo) * per_city - len(slots), "channel_source": "mixed"}
         if prior is not None:
+            from services.geo_destination import geo_destination
+
+            current = await geo_destination(conn, owner, prior["id"])
+            if current["active_id"] != ecosystem_id or (ecosystem_id is None and current["required"]):
+                raise LookupError("Назначение этого плана уже изменилось. Откройте сохранённый план.")
             data = prior["preview"]
             return {**counts, "plan_id": prior["id"], "reused": True, "status": prior["status"],
                     "preview": json.loads(data) if isinstance(data, str) else data}

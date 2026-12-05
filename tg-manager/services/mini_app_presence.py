@@ -733,6 +733,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     "ecosystem_destination": (
                         str(destination["active_id"]) if destination and destination["active_id"] else None
                     ),
+                    "ecosystem_name": destination["active_name"] if destination else None,
                     "ecosystem_unavailable": bool(
                         destination and destination["required"] and destination["active_id"] is None
                     ),
@@ -1004,6 +1005,34 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("global_presence_create uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
 
+    async def global_presence_repair_destination(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services.geo_destination import GeoDestinationBusy, repair_geo_destination
+
+        try:
+            plan_id = int(request.match_info["plan_id"])
+            body = await request.json()
+            raw = body["ecosystem_id"]
+            if not 0 < plan_id < 2**31 or (raw is not None and (
+                type(raw) not in (str, int) or not str(raw).isascii() or not str(raw).isdigit()
+                or len(str(raw)) > 19 or not 0 < int(raw) < 2**63
+            )):
+                raise ValueError
+        except (TypeError, ValueError, KeyError, web.HTTPException):
+            return _err("Проверьте план и экосистему")
+        try:
+            await repair_geo_destination(pool, uid, plan_id, None if raw is None else int(raw))
+            return _json_resp({"ok": True, "plan_id": plan_id})
+        except LookupError as exc:
+            return _err(str(exc), 404)
+        except GeoDestinationBusy as exc:
+            return _err(str(exc), 409)
+        except Exception:
+            log.exception("geo_destination_repair uid=%d plan=%d", uid, plan_id)
+            return _err(_INTERNAL_ERROR, 500)
+
     async def global_presence_launch(request: web.Request) -> web.Response:
         """Launch a Global Presence plan — creates targets and queues operations."""
         uid = _get_uid(request)
@@ -1011,7 +1040,12 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             plan_id = int(request.match_info["plan_id"])
-        except (KeyError, ValueError):
+            body = await request.json() if getattr(request, "can_read_body", False) else {}
+            confirmed = body.get("confirmed_destination")
+            if confirmed is not None and (not isinstance(confirmed, str) or len(confirmed) > 19
+                                          or confirmed and not (confirmed.isascii() and confirmed.isdigit())):
+                return _err("Проверьте выбранную экосистему")
+        except (KeyError, ValueError, AttributeError, web.HTTPException):
             return _err("Неверный идентификатор плана", 400)
         from services.geo_destination import GeoDestinationUnavailable, geo_destination
 
@@ -1033,15 +1067,17 @@ def setup_routes(app: web.Application, pool) -> None:
                 destination = await geo_destination(pool, uid, plan_id)
                 if destination and destination["required"] and destination["active_id"] is None:
                     raise GeoDestinationUnavailable(
-                        "Выбранная экосистема недоступна. Сохраните новый план с другим назначением."
+                        "Выбранная экосистема недоступна. Выберите новое назначение в карточке плана."
                     )
                 remaining = await pool.fetchval(
                     "SELECT COUNT(*) FROM global_presence_targets WHERE plan_id=$1 AND status='pending'", plan_id,
                 )
                 if remaining:
+                    params = {"plan_id": plan_id, "asset_type": plan["asset_type"]}
+                    if confirmed is not None:
+                        params["confirmed_destination"] = confirmed
                     op_id = await operation_bus.submit(
-                        pool, uid, f"global_presence_{plan['asset_type']}",
-                        {"plan_id": plan_id, "asset_type": plan["asset_type"]},
+                        pool, uid, f"global_presence_{plan['asset_type']}", params,
                         total_items=remaining, replay_presence_creation=True,
                     )
                 else:
@@ -1179,6 +1215,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import geo_existing_channels
     geo_existing_channels.setup_routes(app, pool)
     app.router.add_get("/api/miniapp/global_presence/{plan_id}", global_presence_plan_detail)
+    app.router.add_put("/api/miniapp/global_presence/{plan_id}/ecosystem", global_presence_repair_destination)
     app.router.add_post("/api/miniapp/global_presence", global_presence_create)
     app.router.add_post("/api/miniapp/global_presence/{plan_id}/launch", global_presence_launch)
     app.router.add_post("/api/miniapp/global_presence/{plan_id}/virtual_admin/retry", global_presence_va_retry)
