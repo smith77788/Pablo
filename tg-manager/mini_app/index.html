@@ -10216,7 +10216,8 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
       <input type="number" id="wfStepWhRetries" min="0" max="5" placeholder="Повторов при сбое (по умолчанию 3)" class="inp" style="margin-top:6px">
       <input type="number" id="wfStepWhElseGoto" min="1" placeholder="Если не удалось — перейти к шагу № (пусто = дальше)" class="inp" style="margin-top:6px">
     </div>
-    <div class="field-err" id="wfStepErr"></div>
+    <div class="field-err" id="wfStepErr" role="alert"></div>
+    <button class="btn btn-s" id="wfRefreshSteps" type="button" style="display:none;width:100%;min-height:44px" onclick="refreshWorkflowEditor()">Обновить шаги</button>
     <button class="btn btn-p" data-main id="wfStepSubmitBtn" onclick="submitWfAddStep()" style="width:100%">➕ Добавить шаг</button>
   </div>
 </div>
@@ -40191,7 +40192,7 @@ async function removeNetEdge(edgeId, _el) {
 // ══════════════════════════════════════════════════════════════════════
 // ── WORKFLOW ENGINE ──────────────────────────────────────────────────
 // ══════════════════════════════════════════════════════════════════════
-let _currentWfId = null;
+let _currentWfId = null, _wfView, _wfForm;
 
 async function openWorkflows() {
   push('s-workflows');
@@ -40381,11 +40382,14 @@ async function submitWfTemplate() {
 
 async function openWorkflowDetail(wfId, wfName) {
   _currentWfId = wfId;
+  const view = _wfView = {wfId};
   push('s-workflow-detail');
   document.getElementById('wfd-name').textContent = '🔄 ' + wfName;
   txt('wfd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
     const d = await api('/api/miniapp/workflows/' + wfId);
+    if (!_wfHere(view)) return;
+    view.revision = d.edit_revision;
     const steps = d.steps || [];
     _wfSteps = steps;
     // Зеркало воронки или автоворонки: шаги, включение и удаление живут в их
@@ -40576,7 +40580,7 @@ async function openWorkflowDetail(wfId, wfName) {
     txt('wfd-body', html);
     wfTriggerHint('wfd');
     wfGoalHint();
-  } catch(e) { txt('wfd-body', errHtml(errRu(e), retryCall('openWorkflowDetail', wfId, wfName))); }
+  } catch(e) { if (!_wfHere(view)) return; txt('wfd-body', errHtml(errRu(e), retryCall('openWorkflowDetail', wfId, wfName))); }
 }
 
 // Сумма оплаты для экрана: звёзды целыми, валюта — из копеек/центов.
@@ -40709,32 +40713,57 @@ async function runWorkflowTest(wfId, el) {
   finally { if (el) el.disabled = false; }
 }
 
+function _wfHere(view) {
+  return view && view===_wfView && STACK.at(-1)==='s-workflow-detail';
+}
+function _wfVersion(view) {
+  if (!view?.revision) throw Object.assign(new Error('Откройте свежую версию сценария'),{status:412});
+  return {'If-Match':view.revision};
+}
+function _wfWriteError(error,view) {
+  if (!_wfHere(view)) return;
+  toast('⚠️ '+errRu(error,'Ошибка'));
+  if (error.status===412 && !document.getElementById('mo-wf-step').classList.contains('show')) _wfReopen();
+}
+async function refreshWorkflowEditor() {
+  const form=_wfForm;
+  if (!await askConfirm('Обновить шаги? Скопируйте введённый текст, если хотите перенести его в свежую версию.')) return;
+  if (form!==_wfForm || !document.getElementById('mo-wf-step').classList.contains('show')) return;
+  closeModal('mo-wf-step');
+  if (_wfHere(_wfView)) _wfReopen();
+}
 async function deleteWorkflowStep(wfId, idx, el) {
-  if (!await confirmDelete('Удалить шаг ' + (idx + 1), el)) return;
+  const view=_wfView;
+  if (!_wfHere(view) || String(view.wfId)!==String(wfId)) return;
+  if (!await confirmDelete('Удалить шаг ' + (idx + 1), el) || !_wfHere(view)) return;
   try {
-    await api(`/api/miniapp/workflows/${wfId}/steps/${idx}`, { method: 'DELETE' });
+    await api(`/api/miniapp/workflows/${wfId}/steps/${idx}`, { method: 'DELETE', headers:_wfVersion(view) });
     toast('🗑 Шаг удалён');
-    _wfReopen();
-  } catch(e) { toast('⚠️ ' + errRu(e, 'Ошибка')); }
+    if (_wfHere(view)) _wfReopen();
+  } catch(e) { _wfWriteError(e,view); }
 }
 
 async function publishWorkflowDraft(wfId, el) {
+  const view=_wfView;
+  if (!_wfHere(view) || String(view.wfId)!==String(wfId)) return;
   if (el) el.disabled = true;
   try {
-    const r = await api(`/api/miniapp/workflows/${wfId}/publish`, { method: 'POST', body: '{}' });
+    const r = await api(`/api/miniapp/workflows/${wfId}/publish`, { method: 'POST', headers:_wfVersion(view), body: '{}' });
     toast('🚀 Опубликована версия ' + ((r && r.steps_version) || '') + ': новые люди пойдут по ней');
-    _wfReopen();
-  } catch(e) { toast('⚠️ ' + errRu(e, 'Ошибка')); }
+    if (_wfHere(view)) _wfReopen();
+  } catch(e) { _wfWriteError(e,view); }
   finally { if (el) el.disabled = false; }
 }
 
 async function discardWorkflowDraft(wfId, el) {
-  if (!await confirmDelete('Отменить черновик', el)) return;
+  const view=_wfView;
+  if (!_wfHere(view) || String(view.wfId)!==String(wfId)) return;
+  if (!await confirmDelete('Отменить черновик', el) || !_wfHere(view)) return;
   try {
-    await api(`/api/miniapp/workflows/${wfId}/discard_draft`, { method: 'POST', body: '{}' });
+    await api(`/api/miniapp/workflows/${wfId}/discard_draft`, { method: 'POST', headers:_wfVersion(view), body: '{}' });
     toast('↩️ Черновик отменён');
-    _wfReopen();
-  } catch(e) { toast('⚠️ ' + errRu(e, 'Ошибка')); }
+    if (_wfHere(view)) _wfReopen();
+  } catch(e) { _wfWriteError(e,view); }
 }
 
 // Упавший прогон продолжается с шага, на котором сломался: уже
@@ -40895,12 +40924,14 @@ async function submitWfBots() {
 }
 
 async function moveWorkflowStep(wfId, from, to, el) {
+  const view=_wfView;
+  if (!_wfHere(view) || String(view.wfId)!==String(wfId)) return;
   if (el) el.style.pointerEvents = 'none';
   try {
-    const r = await api(`/api/miniapp/workflows/${wfId}/steps/${from}/move`, { method: 'POST', body: JSON.stringify({ to }) });
+    const r = await api(`/api/miniapp/workflows/${wfId}/steps/${from}/move`, { method: 'POST', headers:_wfVersion(view), body: JSON.stringify({ to }) });
     toast(r && r.draft ? '↕️ Шаг переставлен в черновике' : '↕️ Шаг переставлен');
-    _wfReopen();
-  } catch(e) { toast('⚠️ ' + errRu(e, 'Ошибка')); if (el) el.style.pointerEvents = ''; }
+    if (_wfHere(view)) _wfReopen();
+  } catch(e) { _wfWriteError(e,view); if (el) el.style.pointerEvents = ''; }
 }
 
 // Шаг → поля модалки: та же форма, что при добавлении, только заполненная.
@@ -40940,8 +40971,11 @@ function _wfFillStepModal(s) {
 }
 
 function openWfAddStepModal(editIdx) {
-  if (!_currentWfId) return;
+  if (!_wfHere(_wfView)) return;
   _wfEditIdx = (typeof editIdx === 'number' && _wfSteps[editIdx]) ? editIdx : null;
+  _wfForm={view:_wfView, idx:_wfEditIdx};
+  document.getElementById('wfRefreshSteps').style.display='none';
+  document.getElementById('wfStepSubmitBtn').disabled=false;
   ['wfStepMsg', 'wfStepDelay', 'wfStepConditionVal', 'wfStepButtons', 'wfStepSaveAs', 'wfStepMedia',
    'wfStepElseGoto', 'wfStepActionVal', 'wfStepInvTitle', 'wfStepInvAmount', 'wfStepUrl',
    'wfStepWhSaveAs', 'wfStepWhRetries', 'wfStepWhElseGoto',
@@ -41000,7 +41034,9 @@ function _wfParseButtons(raw) {
 }
 
 async function submitWfAddStep() {
-  if (!_currentWfId) return;
+  const form=_wfForm, modal=document.getElementById('mo-wf-step');
+  const btn=document.getElementById('wfStepSubmitBtn');
+  if (!form || btn.disabled || !modal.classList.contains('show')) return;
   const val = id => (document.getElementById(id).value || '').trim();
   const type = val('wfStepType');
   const text = val('wfStepMsg');
@@ -41064,17 +41100,30 @@ async function submitWfAddStep() {
     const weg = parseInt(val('wfStepWhElseGoto'), 10);
     if (weg) payload.else_goto = weg;
   }
+  let stale=false;
+  btn.disabled=true;
+  const here=()=>_wfForm===form && modal.classList.contains('show');
   try {
-    const editing = _wfEditIdx !== null;
-    const r = editing
-      ? await api(`/api/miniapp/workflows/${_currentWfId}/steps/${_wfEditIdx}`, { method: 'PUT', body: JSON.stringify(payload) })
-      : await api(`/api/miniapp/workflows/${_currentWfId}/steps`, { method: 'POST', body: JSON.stringify(payload) });
+    if (!_wfHere(form.view)) throw Object.assign(new Error(),{status:412});
+    const editing = form.idx !== null;
+    const opts={headers:_wfVersion(form.view),body:JSON.stringify(payload)};
+    const r=editing
+      ? await api(`/api/miniapp/workflows/${form.view.wfId}/steps/${form.idx}`,{...opts,method:'PUT'})
+      : await api(`/api/miniapp/workflows/${form.view.wfId}/steps`,{...opts,method:'POST'});
+    if (!here() || !_wfHere(form.view)) return;
     closeModal('mo-wf-step');
     _wfEditIdx = null;
     toast(editing ? (r && r.draft ? '✅ Шаг изменён в черновике' : '✅ Шаг изменён')
                   : (r && r.draft ? '✅ Шаг добавлен в черновик' : '✅ Шаг добавлен'));
     _wfReopen();
-  } catch(e) { fail('Ошибка: ' + errRu(e)); }
+  } catch(e) {
+    if (!here()) return;
+    stale=e.status===412;
+    fail(stale?'Сценарий изменился. Введённое осталось в форме. Скопируйте правку и обновите шаги.':'Ошибка: '+errRu(e));
+    if(stale) document.getElementById('wfRefreshSteps').style.display='';
+  } finally {
+    if (_wfForm===form && !stale) btn.disabled=false;
+  }
 }
 
 // ══════════════════════════════════════════════════════════════════════

@@ -4,6 +4,7 @@ Manages workflow definitions, execution, and status tracking.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -533,7 +534,7 @@ async def execute_workflow(
 
 
 async def delete_step(pool: asyncpg.Pool, owner_id: int, workflow_id: int,
-                      index: int) -> int | None:
+                      index: int, *, expected_revision: str | None = None) -> int | None:
     """Удалить шаг по индексу (с нуля). Число оставшихся шагов или None —
     нет такого сценария или шага.
 
@@ -543,7 +544,7 @@ async def delete_step(pool: asyncpg.Pool, owner_id: int, workflow_id: int,
     """
     async with pool.acquire() as conn:
         async with conn.transaction():
-            target = await _edit_target(conn, owner_id, workflow_id)
+            target = await _edit_target(conn, owner_id, workflow_id, expected_revision)
             if target is None:
                 return None
             column, steps = target
@@ -631,7 +632,8 @@ def _after_permutation(order: list[int], old_len: int):
 
 
 async def update_step(pool: asyncpg.Pool, owner_id: int, workflow_id: int,
-                      index: int, raw_step: dict) -> tuple[dict, bool] | None:
+                      index: int, raw_step: dict, *,
+                      expected_revision: str | None = None) -> tuple[dict, bool] | None:
     """Заменить шаг на месте. (шаг, ушёл ли в черновик) или None — нет
     сценария или шага. ValueError — шаг не прошёл проверку.
 
@@ -640,7 +642,7 @@ async def update_step(pool: asyncpg.Pool, owner_id: int, workflow_id: int,
     заготовками."""
     async with pool.acquire() as conn:
         async with conn.transaction():
-            target = await _edit_target(conn, owner_id, workflow_id)
+            target = await _edit_target(conn, owner_id, workflow_id, expected_revision)
             if target is None:
                 return None
             column, steps = target
@@ -655,13 +657,14 @@ async def update_step(pool: asyncpg.Pool, owner_id: int, workflow_id: int,
 
 
 async def move_step(pool: asyncpg.Pool, owner_id: int, workflow_id: int,
-                    index: int, to: int) -> tuple[int, bool] | None:
+                    index: int, to: int, *,
+                    expected_revision: str | None = None) -> tuple[int, bool] | None:
     """Переставить шаг с места `index` на место `to` (оба с нуля), переходы
     едут вместе с шагами. (новое место, черновик ли) или None — нет
     сценария или такого шага."""
     async with pool.acquire() as conn:
         async with conn.transaction():
-            target = await _edit_target(conn, owner_id, workflow_id)
+            target = await _edit_target(conn, owner_id, workflow_id, expected_revision)
             if target is None:
                 return None
             column, steps = target
@@ -915,29 +918,49 @@ def _steps_list(raw) -> list:
     return list(raw) if isinstance(raw, list) else []
 
 
-async def _edit_target(conn, owner_id: int, workflow_id: int) -> tuple[str, list] | None:
-    """Что правит владелец: ('draft_steps' | 'steps', текущие шаги). None —
-    сценария нет у владельца. Вызывать в транзакции: строка блокируется."""
+class WorkflowRevisionConflict(Exception):
+    """The instructions were drafted against a different editor snapshot."""
+
+
+def edit_revision(row) -> str:
+    """Revision of editable steps, live/draft boundary, and publication."""
+    draft = row.get("draft_steps")
+    snapshot = [_steps_list(row["steps"]), None if draft is None else _steps_list(draft),
+                bool(row["is_active"]), row.get("steps_version") or 1]
+    encoded = json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode()
+    return '"' + hashlib.sha256(encoded).hexdigest() + '"'
+
+
+async def _editor_row(conn, owner_id: int, workflow_id: int, expected_revision: str | None):
     row = await conn.fetchrow(
-        """SELECT steps, draft_steps, COALESCE(is_active, FALSE) AS active
-             FROM workflow_definitions
-            WHERE id=$1 AND owner_id=$2 FOR UPDATE""", workflow_id, owner_id)
+        """SELECT steps, draft_steps, COALESCE(is_active, FALSE) AS is_active, steps_version, legacy_kind
+             FROM workflow_definitions WHERE id=$1 AND owner_id=$2 FOR UPDATE""", workflow_id, owner_id)
+    if row is not None and expected_revision is not None:
+        if row.get("legacy_kind") or edit_revision(row) != expected_revision:
+            raise WorkflowRevisionConflict()
+    return row
+
+
+async def _edit_target(conn, owner_id: int, workflow_id: int,
+                       expected_revision: str | None) -> tuple[str, list] | None:
+    """Текущие шаги для изменения. Проверка и запись под одним замком."""
+    row = await _editor_row(conn, owner_id, workflow_id, expected_revision)
     if row is None:
         return None
     if row.get("draft_steps") is not None:
         return "draft_steps", _steps_list(row["draft_steps"])
-    if row.get("active"):
+    if row.get("is_active"):
         return "draft_steps", _steps_list(row["steps"])
     return "steps", _steps_list(row["steps"])
 
 
 async def append_step(pool: asyncpg.Pool, owner_id: int, workflow_id: int,
-                      raw_step: dict) -> tuple[dict, bool] | None:
+                      raw_step: dict, *, expected_revision: str | None = None) -> tuple[dict, bool] | None:
     """Добавить шаг. (шаг, ушёл ли в черновик) или None — сценария нет.
     ValueError — шаг не прошёл проверку."""
     async with pool.acquire() as conn:
         async with conn.transaction():
-            target = await _edit_target(conn, owner_id, workflow_id)
+            target = await _edit_target(conn, owner_id, workflow_id, expected_revision)
             if target is None:
                 return None
             column, steps = target
@@ -951,26 +974,34 @@ async def append_step(pool: asyncpg.Pool, owner_id: int, workflow_id: int,
     return step, column == "draft_steps"
 
 
-async def publish_draft(pool: asyncpg.Pool, owner_id: int,
-                        workflow_id: int) -> int | None:
-    """Опубликовать черновик: новые люди пойдут по нему. Номер версии или
-    None — черновика нет. Идущие прогоны доходят по своей версии (снимок)."""
-    return await pool.fetchval(
-        """UPDATE workflow_definitions
-              SET steps = draft_steps, draft_steps = NULL,
-                  steps_version = COALESCE(steps_version, 1) + 1,
-                  published_at = now(), updated_at = now()
-            WHERE id=$1 AND owner_id=$2 AND draft_steps IS NOT NULL
-        RETURNING steps_version""", workflow_id, owner_id)
+async def publish_draft(pool: asyncpg.Pool, owner_id: int, workflow_id: int, *,
+                        expected_revision: str | None = None) -> int | None:
+    """Опубликовать черновик; идущие прогоны сохраняют свой снимок."""
+    async with pool.acquire() as conn, conn.transaction():
+        row = await _editor_row(conn, owner_id, workflow_id, expected_revision)
+        if row is None or row["draft_steps"] is None:
+            return None
+        return await conn.fetchval(
+            """UPDATE workflow_definitions
+                  SET steps = draft_steps, draft_steps = NULL,
+                      steps_version = COALESCE(steps_version, 1) + 1,
+                      published_at = now(), updated_at = now()
+                WHERE id=$1 AND owner_id=$2 AND draft_steps IS NOT NULL
+            RETURNING steps_version""", workflow_id, owner_id)
 
 
-async def discard_draft(pool: asyncpg.Pool, owner_id: int, workflow_id: int) -> bool:
-    """Выбросить черновик. False — черновика нет."""
-    res = await pool.execute(
-        """UPDATE workflow_definitions SET draft_steps=NULL, updated_at=now()
-            WHERE id=$1 AND owner_id=$2 AND draft_steps IS NOT NULL""",
-        workflow_id, owner_id)
-    return isinstance(res, str) and res.endswith(" 1")
+async def discard_draft(pool: asyncpg.Pool, owner_id: int, workflow_id: int, *,
+                        expected_revision: str | None = None) -> bool:
+    """Выбросить именно виденный черновик. False — черновика нет."""
+    async with pool.acquire() as conn, conn.transaction():
+        row = await _editor_row(conn, owner_id, workflow_id, expected_revision)
+        if row is None or row["draft_steps"] is None:
+            return False
+        res = await conn.execute(
+            """UPDATE workflow_definitions SET draft_steps=NULL, updated_at=now()
+                WHERE id=$1 AND owner_id=$2 AND draft_steps IS NOT NULL""",
+            workflow_id, owner_id)
+        return isinstance(res, str) and res.endswith(" 1")
 
 
 async def set_trigger(pool: asyncpg.Pool, owner_id: int, workflow_id: int,
