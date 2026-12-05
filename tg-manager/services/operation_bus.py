@@ -1303,6 +1303,15 @@ async def submit(
     # Свои для типа ключи вне личности (`dedup_ignore_keys` в OP_REGISTRY):
     # id записи, которую вызывающий заводит ДО постановки, у каждого тапа свой.
     _excluded = _DEDUP_EXCLUDED_KEYS + tuple(meta.get("dedup_ignore_keys") or ())
+    if op_type == "bulk_create_channels":
+        from services.factory_roster import PRIVATE_ROSTER_VERSION_KEY, is_private_roster_candidate
+
+        # Existing journal step numbers used selector order. Opt in only on
+        # new paid private confirmations; never reinterpret an in-flight plan.
+        _excluded += (PRIVATE_ROSTER_VERSION_KEY,)
+        if (factory_launch and not bypass_plan_check and factory_plan_error is None
+                and is_private_roster_candidate(params)):
+            params = {**params, PRIVATE_ROSTER_VERSION_KEY: True}
     _outside_identity = {k: params[k] for k in _excluded
                          if k in params}
     stored_params, sensitive_params_fp = seal_operation_params(

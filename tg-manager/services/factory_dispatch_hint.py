@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import asyncio
 
+from services.factory_roster import PRIVATE_ROSTER_VERSION_KEY
+
 _FIELDS = frozenset({
     "account_ids", "title", "about", "channel_count", "name_mode",
     "username_template", "first_post", "pin_first_post", "seed_count", "engage_count", "is_group",
-    "prefix", "count", "username_pattern", "acc_id",
+    "prefix", "count", "username_pattern", "acc_id", PRIVATE_ROSTER_VERSION_KEY,
 })
 _INACTIVE = ("username_template", "username_pattern", "first_post",
              "pin_first_post", "seed_count", "engage_count")

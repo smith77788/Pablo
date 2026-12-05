@@ -12355,6 +12355,9 @@ async def _exec_bulk_create_channels_multi(
 ) -> dict:
     """Multi-account round-robin bulk channel creation (from UI handler via operation_bus)."""
     from services import account_manager
+    from services.factory_roster import PRIVATE_ROSTER_VERSION_KEY
+
+    confirmed_roster = params.get(PRIVATE_ROSTER_VERSION_KEY) is True
 
     account_ids = [int(x) for x in (params.get("account_ids") or [])]
     if not account_ids:
@@ -12388,6 +12391,41 @@ async def _exec_bulk_create_channels_multi(
     rows = await resource_selector.select_all_active(
         pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0)
     active_accounts = [dict(r) for r in rows]
+    stopped: set[int] = set()
+    if confirmed_roster:
+        # Account ranking is not the identity/order of the confirmed plan.
+        # A removal explicitly requested by the owner drops only its own slots.
+        stopped = await _owner_stopped_accounts(op_id)
+        eligible = {int(a["id"]): a for a in active_accounts}
+        required = [aid for aid in account_ids if aid not in stopped]
+        missing = set(required) - eligible.keys()
+        if missing:
+            # One owner-scoped read on the exceptional path only. Do not widen
+            # the eligible roster. A known cooldown determines when to recheck.
+            cooldown = await pool.fetchrow(
+                """SELECT count(*) AS n,
+                          ceil(extract(epoch FROM (max(cooldown_until) - now())))::bigint AS seconds
+                     FROM tg_accounts
+                    WHERE owner_id=$1 AND id=ANY($2::bigint[])
+                      AND is_active IS TRUE AND session_str IS NOT NULL AND cooldown_until>now()""",
+                owner_id, sorted(missing),
+            )
+            if cooldown["n"] == len(missing) and cooldown["seconds"]:
+                return {"status": "requeue", "defer_s": cooldown["seconds"],
+                        "defer_cause": "factory_account_cooldown",
+                        "reason": "У выбранных аккаунтов действует пауза. Цели сохранены."}
+            total = len(account_ids) * channel_count
+            done = sum(1 for step in await completed_steps(pool, op_id) if 1 <= step <= total)
+            await _safe_execute(
+                pool, "UPDATE operation_queue SET total_items=$1,done_items=$2 WHERE id=$3",
+                total, done, op_id)
+            return {
+                "status": "partial" if done else "failed", "ok": done, "created": done,
+                "failed": total - done,
+                "summary": (f"Создано: {done} из {total}. Часть выбранных аккаунтов "
+                            "недоступна для создания. Другие аккаунты не подставлены."),
+            }
+        active_accounts = [eligible[aid] for aid in required]
     if not active_accounts:
         return {"status": "failed", "reason": "Нет активных аккаунтов"}
     if (strict_usernames is not None or ordered_names is not None) and len(active_accounts) != len(account_ids):
@@ -12397,6 +12435,11 @@ async def _exec_bulk_create_channels_multi(
     # здесь был безусловный mark_accounts_in_use — он не спрашивал арбитра, и
     # занятый аккаунт всё равно шёл в работу (вторая сессия → AUTH_KEY_DUPLICATED).
     claimed_ids = await try_claim_accounts([int(a["id"]) for a in active_accounts])
+    if confirmed_roster and set(claimed_ids) != set(account_ids) - stopped:
+        if claimed_ids:
+            await release_accounts(claimed_ids)
+        return {"status": "requeue",
+                "reason": "Часть выбранных аккаунтов занята. Ждём весь подтверждённый набор, цели сохранены."}
     if not claimed_ids:
         return {"status": "requeue",
                 "reason": "Все аккаунты заняты другой операцией — попробуйте позже"}
@@ -12404,11 +12447,14 @@ async def _exec_bulk_create_channels_multi(
     if (strict_usernames is not None or ordered_names is not None) and _busy:
         await release_accounts(claimed_ids)
         return {"status": "requeue", "summary": "Аккаунт занят; точный план не меняется"}
-    active_accounts = [a for a in active_accounts if int(a["id"]) in set(claimed_ids)]
+    claimed_set = set(claimed_ids)
+    active_accounts = [a for a in active_accounts if int(a["id"]) in claimed_set]
+    retired = set(stopped)
+    by_id = {int(a["id"]): a for a in active_accounts} if confirmed_roster else {}
 
     # Итоги считаем ПОСЛЕ захвата — иначе прогресс-бар обещал бы работу на
     # аккаунтах, которые нам не достались.
-    total_ops = len(active_accounts) * channel_count
+    total_ops = (len(account_ids) if confirmed_roster else len(active_accounts)) * channel_count
     await _safe_execute(
             pool,"UPDATE operation_queue SET total_items=$1 WHERE id=$2", total_ops, op_id)
 
@@ -12419,6 +12465,7 @@ async def _exec_bulk_create_channels_multi(
     failed_count = 0
     username_conflicts = 0
     global_idx = 1
+    transport_attempts = 0
     # Создание необратимо, поэтому повтор обязан знать, что уже сделано. Ключ —
     # номер шага, а не название: в режиме «одно имя на все» названия совпадают
     # у всего пакета, а в SEO-режиме генерируются.
@@ -12497,8 +12544,13 @@ async def _exec_bulk_create_channels_multi(
                 failed_count += total_ops - task_i
                 break
 
-            acc = active_accounts[task_i % len(active_accounts)]
-            acc_label = acc.get("first_name") or acc.get("phone") or str(acc["id"])
+            if confirmed_roster:
+                aid = account_ids[task_i % len(account_ids)]
+                acc = by_id.get(aid, {})
+            else:
+                acc = active_accounts[task_i % len(active_accounts)]
+                aid = int(acc["id"])
+            acc_label = acc.get("first_name") or acc.get("phone") or str(aid)
 
             if ordered_names is not None:
                 title = ordered_names[task_i]["title"]
@@ -12511,6 +12563,23 @@ async def _exec_bulk_create_channels_multi(
             else:
                 title = title_base
 
+            if confirmed_roster and aid in retired:
+                # Keep the slot, not the dead session. Reassigning the slot to
+                # another account creates the wrong number of resources there.
+                await _journal_write(
+                    pool,
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message)"
+                    " VALUES($1,$2,$3,'error',$4)",
+                    op_id, task_i + 1, title,
+                    ("Аккаунт снят владельцем" if aid in stopped else "Выбранный аккаунт потерял доступ"),
+                    log_ctx=f" [confirmed private roster op={op_id}]",
+                )
+                failed_count += 1
+                global_idx += 1
+                await pool.execute(
+                    "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
+                continue
+
             await session_simulator.typing_delay(title)
 
             # SEO-описание: разнообразим по ресурсам вариантами {а|б} (spintax).
@@ -12522,6 +12591,7 @@ async def _exec_bulk_create_channels_multi(
                 except Exception:
                     _about_i = about
 
+            transport_attempts += 1
             result = await account_manager.create_channel(
                 acc["session_str"], title, about=_about_i, megagroup=is_group, _acc=acc,
                 brand_promo=_brand_free,
@@ -12538,7 +12608,17 @@ async def _exec_bulk_create_channels_multi(
                 result.get("error") if isinstance(result, dict) else str(result)
             ):
                 await db.deactivate_account(pool, acc["id"], "banned/dead in bulk_create_channels")
-                active_accounts = [a for a in active_accounts if a["id"] != acc["id"]]
+                if confirmed_roster:
+                    retired.add(int(acc["id"]))
+                    await _journal_write(
+                        pool,
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message)"
+                        " VALUES($1,$2,$3,'error',$4)",
+                        op_id, task_i + 1, title, "Выбранный аккаунт потерял доступ",
+                        log_ctx=f" [confirmed private roster op={op_id}]",
+                    )
+                else:
+                    active_accounts = [a for a in active_accounts if a["id"] != acc["id"]]
                 failed_count += 1
             elif isinstance(result, dict) and result.get("channel_id") and not result.get("error"):
                 ch_id = result["channel_id"]
@@ -12735,7 +12815,10 @@ async def _exec_bulk_create_channels_multi(
 
             if task_i < total_ops - 1:
                 cooldown_every = preset["cooldown_every"]
-                if (task_i + 1) % cooldown_every == 0:
+                # A skipped slot never counts as a Telegram attempt. Do not
+                # shift the long pause away from the Nth real create call.
+                pacing_position = transport_attempts if confirmed_roster else task_i + 1
+                if pacing_position % cooldown_every == 0:
                     delay = random.uniform(*preset["cooldown_delay"])
                 else:
                     delay = random.uniform(*preset["item_delay"])

@@ -2,6 +2,7 @@
 import asyncio
 
 from services import factory_dispatch_hint as hints
+from services.factory_roster import PRIVATE_ROSTER_VERSION_KEY
 
 
 def test_safe_scope_and_bounded_mailbox(monkeypatch):
@@ -17,7 +18,7 @@ def test_safe_scope_and_bounded_mailbox(monkeypatch):
         hints.offer(pool,"bulk_create_channels",{},11,51)
         assert not box.ready.is_set()
         for op in range(1,50):
-            hints.offer(pool,"bulk_create_channels",{"first_post":"","is_group":True},op,50)
+            hints.offer(pool,"bulk_create_channels",{"first_post":"","is_group":True,PRIVATE_ROSTER_VERSION_KEY:True},op,50)
         assert set(await box.take(.2))==set(range(1,33))
         assert not box.ready.is_set()
         assert await box.take(.001)==[]
