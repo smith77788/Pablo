@@ -89,9 +89,13 @@ class TimingInventoryTests(unittest.TestCase):
         t = report(inventory(cancelled, running, pending), "contacts_sync")
         self.assertEqual(t.phases["enqueue_to_claim"].reasons, {"claim_not_recorded": 2})
         self.assertEqual(t.phases["claim_to_terminal"].reasons,
-                         {"claim_not_recorded": 2, "operation_not_terminal": 1})
-        self.assertEqual(t.phases["enqueue_to_terminal"].p50_ms, 15_000)
-        self.assertEqual(t.phases["enqueue_to_terminal"].reasons, {"operation_not_terminal": 2})
+                         {"cancellation_closure_not_recorded": 1, "claim_not_recorded": 1, "operation_not_terminal": 1})
+        self.assertIsNone(t.phases["enqueue_to_terminal"].p50_ms)
+        self.assertEqual(t.phases["enqueue_to_terminal"].reasons,
+                         {"cancellation_closure_not_recorded": 1, "operation_not_terminal": 2})
+        self.assertEqual(t.phases["enqueue_to_recorded_cancellation"].p50_ms, 15_000)
+        self.assertEqual(t.phases["enqueue_to_recorded_cancellation"].reasons,
+                         {"operation_not_cancelled": 2})
         self.assertEqual(t.phases["recorded_schedule_to_claim"].reasons,
                          {"schedule_not_recorded": 3})
 

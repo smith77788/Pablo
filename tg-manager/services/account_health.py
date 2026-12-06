@@ -223,7 +223,9 @@ def update_after_failure(
     health.last_updated = time.monotonic()
 
 
-async def load_from_db(pool: asyncpg.Pool, owner_id: int) -> int:
+async def load_from_db(
+    pool: asyncpg.Pool, owner_id: int, *, snapshot_cohort: dict[int, int] | None = None,
+) -> int:
     """Загружает статистику здоровья всех аккаунтов из БД.
 
     Объединяет данные из tg_accounts, account_flood_log, operation_audit
@@ -303,6 +305,8 @@ async def load_from_db(pool: asyncpg.Pool, owner_id: int) -> int:
             health.suitability["dm"] = False
             health.suitability["invite"] = False
 
+        if snapshot_cohort is not None:
+            snapshot_cohort[int(acc_id)] = int(owner_id)
         loaded += 1
 
     log.info("account_health: loaded %d accounts for owner=%d", loaded, owner_id)
@@ -386,6 +390,7 @@ def get_health_summary(account_ids: list[int]) -> list[dict]:
 
 async def _persist_health_snapshots(
     pool: asyncpg.Pool, owner_id: int | None = None,
+    *, snapshot_cohort: dict[int, int] | None = None,
 ) -> int:
     """Сохраняет текущие health_score из in-memory кеша в account_health_history.
 
@@ -400,13 +405,19 @@ async def _persist_health_snapshots(
     него и переписывала снимки ВСЕГО флота платформы: кеш общий на процесс.
     Десять проверок подряд — десять копий истории всех аккаунтов всех
     клиентов (на стенде 96 тыс. строк за минуту вместо ~2 тыс.).
+
+    Плановый запуск передаёт пары аккаунт/владелец, пересчитанные именно
+    в этом цикле. Старый кеш не выдаём за новую проверку.
     """
     if not _health_cache:
         return 0
 
     import json as _json
 
-    items = list(_health_cache.items())
+    items = [(aid, h) for aid, h in _health_cache.items()
+             if snapshot_cohort is None or aid in snapshot_cohort]
+    if not items:
+        return 0
     acc_ids = [int(acc_id) for acc_id, _ in items]
     # owner_id и trust_score — одним запросом, и там же отбор по владельцу:
     # кеш про владельца не знает, база знает.
@@ -423,7 +434,7 @@ async def _persist_health_snapshots(
     cols: list[list] = [[] for _ in range(10)]
     for acc_id, health in items:
         info = info_map.get(int(acc_id))
-        if info is None:
+        if info is None or (snapshot_cohort is not None and snapshot_cohort[acc_id] != info[0]):
             continue
         row = (
             int(acc_id), info[0],
@@ -439,7 +450,7 @@ async def _persist_health_snapshots(
     if not cols[0]:
         return 0
     try:
-        await pool.execute(
+        inserted = await pool.execute(
             """INSERT INTO account_health_history
                    (account_id, owner_id, health_score, load_score, trust_score,
                     flood_events_7d, success_ops, fail_ops, warmup_state, suitability)
@@ -447,8 +458,12 @@ async def _persist_health_snapshots(
                  FROM unnest($1::int[], $2::bigint[], $3::numeric[], $4::numeric[],
                              $5::numeric[], $6::int[], $7::int[], $8::int[],
                              $9::text[], $10::text[])
-                      AS u(a, o, h, l, t, f, s, x, w, j)""",
-            *cols,
+                      AS u(a, o, h, l, t, f, s, x, w, j)
+                WHERE NOT $11::boolean OR EXISTS (
+                    SELECT 1 FROM tg_accounts live
+                    WHERE live.id = u.a AND live.owner_id = u.o AND live.is_active IS TRUE
+                )""",
+            *cols, snapshot_cohort is not None,
         )
     except Exception:
         log_exc_swallow(
@@ -457,7 +472,8 @@ async def _persist_health_snapshots(
             accounts=len(cols[0]),
         )
         return 0
-    return len(cols[0])
+    # The INSERT may have skipped a now-inactive or transferred account.
+    return int(inserted.rsplit(" ", 1)[-1])
 
 
 async def _cleanup_old_health_history(pool: asyncpg.Pool) -> int:
@@ -681,17 +697,12 @@ async def run_health_check_loop(pool: asyncpg.Pool, interval_s: int = 3600) -> N
             owners = await pool.fetch(
                 "SELECT DISTINCT owner_id FROM tg_accounts WHERE is_active=TRUE"
             )
-            total_loaded = 0
+            snapshot_cohort: dict[int, int] = {}
             for row in owners:
-                total_loaded += await load_from_db(pool, row["owner_id"])
+                await load_from_db(pool, row["owner_id"], snapshot_cohort=snapshot_cohort)
 
-            # Сохраняем снапшоты health_score в БД для трендов.
-            # Вызываем безусловно: _persist_health_snapshots сама проверяет
-            # наличие данных в кеше, поэтому пустой вызов безопасен.
-            # Ранее условие total_loaded > 0 не давало записывать снапшоты
-            # для аккаунтов, обновлённых только через in-memory (record_flood
-            # и update_after_success/failure) без полной перезагрузки из БД.
-            written = await _persist_health_snapshots(pool)
+            # Missing inputs must not refresh the plot with old process cache.
+            written = await _persist_health_snapshots(pool, snapshot_cohort=snapshot_cohort)
             if written:
                 log.debug("account_health: persisted %d snapshots", written)
 

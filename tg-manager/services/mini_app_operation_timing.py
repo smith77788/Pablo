@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter, defaultdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from aiohttp import web
 
@@ -27,7 +27,10 @@ log = logging.getLogger(__name__)
 
 DEFINITIONS = {
     "launch": "Operation receipt creation in our queue, not the client tap or request transit.",
-    "terminal": "Persisted terminal receipt timestamp; not time until the result is read by the owner.",
+    "terminal": "Persisted terminal receipt timestamp; not time until the result is read by the owner. "
+                "Cancellation closure time is not recorded.",
+    "recorded_cancellation_elapsed": "Creation to recorded cancellation. It can precede a worker stopping "
+                                     "or saving a final result; it is not elapsed time to either.",
     "success": "Only done receipts are successful. Partial, failed and cancelled are separate outcomes.",
     "enqueue_to_claim": "Creation to recorded claim. Can include intentional scheduling, pauses, approval or retries.",
     "queue_proxy": "Subset with no recorded schedule, approval, pause or known/ambiguous retry. "
@@ -53,11 +56,17 @@ def _time(raw: str | None) -> datetime:
 
 def _params(query, as_of: datetime) -> tuple[datetime, datetime, int]:
     keys = set(query)
-    if not {"start", "end"} <= keys <= {"start", "end", "limit"}:
-        raise ValueError("invalid query fields")
     if any(len(query.getall(key)) != 1 for key in keys):
         raise ValueError("repeated query fields")
-    start, end = _time(query["start"]), _time(query["end"])
+    selection = keys - {"limit"}
+    if selection == {"days"} and query["days"] in ("1", "7", "30"):
+        # Compute the same bounded interval despite an incorrect device clock.
+        end = as_of
+        start = end - timedelta(days=int(query["days"]))
+    elif selection == {"start", "end"}:
+        start, end = _time(query["start"]), _time(query["end"])
+    else:
+        raise ValueError("invalid query fields")
     if not start < end <= as_of or end - start > MAX_WINDOW:
         raise ValueError("invalid window")
     raw_limit = query.get("limit", str(DEFAULT_SAMPLE))
@@ -119,6 +128,9 @@ def _body(sample) -> dict:
             "type": kind, "size": size, "status": status, "count": cohort.samples,
             "terminal_elapsed": terminal,
             "successful_elapsed": terminal if status == op_status.DONE else None,
+            "recorded_cancellation_elapsed": (
+                _compact(phases["enqueue_to_recorded_cancellation"]) if status == op_status.CANCELLED else None
+            ),
             "enqueue_to_claim": _compact(phases["enqueue_to_claim"]),
             "recorded_schedule_to_claim": _compact(phases["recorded_schedule_to_claim"]),
             "claim_to_terminal": _compact(phases["claim_to_terminal"]),

@@ -25,7 +25,8 @@ PHASE_NOTES = {
     "enqueue_to_claim": "Creation to recorded claim; includes scheduling, approvals or retries.",
     "recorded_schedule_to_claim": "Stored scheduled_for to recorded claim, not a complete readiness history.",
     "claim_to_terminal": "Recorded claim to terminal receipt, not active worker or Telegram time.",
-    "enqueue_to_terminal": "Creation to terminal receipt, including any waiting.",
+    "enqueue_to_terminal": "Creation to terminal receipt, including any waiting; cancellation closure is not recorded.",
+    "enqueue_to_recorded_cancellation": "Creation to recorded cancellation, which might precede the actual stop.",
     "active_handler": "Handler-entry and handler-exit timestamps are not in this receipt.",
     "telegram": "Telegram call timing is not in this receipt.",
     "terminal_persistence": "Handler-exit to terminal commit is not independently recorded in this receipt.",
@@ -143,10 +144,6 @@ def _phases(row: ReceiptTiming, as_of: datetime) -> dict[str, int | str]:
     created = _edge("enqueue", row.created_at, as_of)
     scheduled = _edge("schedule", row.scheduled_for, as_of)
     started = _edge("claim", row.started_at, as_of)
-    finished = (
-        _edge("terminal", row.finished_at, as_of) if status in op_status.TERMINAL
-        else "operation_not_terminal"
-    )
     # Reject temporally impossible claim intervals, independently of whether
     # a terminal timestamp can establish a valid enqueue-to-terminal span.
     if isinstance(created, datetime):
@@ -154,11 +151,26 @@ def _phases(row: ReceiptTiming, as_of: datetime) -> dict[str, int | str]:
             started = "timestamps_reversed"
         if isinstance(scheduled, datetime) and scheduled < created:
             scheduled = "schedule_precedes_enqueue"
+    if status == op_status.CANCELLED:
+        # cancel() writes finished_at before the worker's final receipt;
+        # that worker preserves the first timestamp. Neither row proves closure time.
+        terminal_gap = "cancellation_closure_not_recorded"
+        claim_to_terminal = enqueue_to_terminal = terminal_gap
+        enqueue_to_cancellation = _duration(created, _edge("cancellation", row.finished_at, as_of))
+    else:
+        finished = (
+            _edge("terminal", row.finished_at, as_of) if status in op_status.TERMINAL
+            else "operation_not_terminal"
+        )
+        enqueue_to_terminal = _duration(created, finished)
+        claim_to_terminal = _duration(started, finished)
+        enqueue_to_cancellation = "operation_not_cancelled"
     return {
         "enqueue_to_claim": _duration(created, started),
         "recorded_schedule_to_claim": _duration(scheduled, started),
-        "claim_to_terminal": _duration(started, finished),
-        "enqueue_to_terminal": _duration(created, finished),
+        "claim_to_terminal": claim_to_terminal,
+        "enqueue_to_terminal": enqueue_to_terminal,
+        "enqueue_to_recorded_cancellation": enqueue_to_cancellation,
         **_DISTINCT_GAPS,
     }
 

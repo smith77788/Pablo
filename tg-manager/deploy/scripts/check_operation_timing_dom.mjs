@@ -1,0 +1,154 @@
+// Offline Chromium checks of the production-lazy build using synthetic owner timing.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {test,before,after} from 'node:test';
+import {LAUNCH,chromiumOf} from './_chrome.mjs';
+const root=fileURLToPath(new URL('../../',import.meta.url));
+const phase=(observed,unobserved,p50_ms=null,p95_ms=null)=>({observed,unobserved,p50_ms,p95_ms});
+const row=(status,count,metric,queue=metric)=>({
+  type:'global_presence_channel',size:'2_to_20',status,count,
+  terminal_elapsed:metric, enqueue_to_claim:queue, claim_to_terminal:metric,
+  recorded_schedule_to_claim:phase(0,count),queue_proxy:queue,queue_proxy_excluded:0,
+  recorded_cancellation_elapsed:null,
+});
+const rows=[row('done',21,phase(20,1,2600,11320)),
+  row('partial',2,phase(1,1,4000,4000)),
+  {...row('cancelled',2,phase(0,2),phase(1,1,1000,1000)),recorded_cancellation_elapsed:phase(2,0,100,200)},
+  row('running',1,phase(0,1),phase(1,0,1000,1000)),
+  {...row('done',2,phase(2,0,9000,13000)),size:'21_to_100'},
+];
+const end=Date.parse('2026-12-06T05:00:00Z');
+const serverIso=ms=>new Date(ms).toISOString().replace('.000Z','.123456Z');
+const packet=u=>({ok:true,version:1,sample:{
+  window_start:serverIso(end-Number(u.searchParams.get('days'))*86400000),window_end:serverIso(end),
+  observed_at:serverIso(end),
+  limit:1000,count:28,truncated:false,unknown_type_count:0,
+},cohorts:rows});
+const defer=()=>{let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};};
+let temp,browser;
+before(async()=>{
+  temp=fs.mkdtempSync(path.join(os.tmpdir(),'operation-timing-ui-'));
+  execFileSync(process.env.PYTHON||'python3',['-c',
+    'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[1], sys.argv[2])',
+    path.join(root,'mini_app'),temp],{cwd:root});
+  browser=await (await chromiumOf()).launch(LAUNCH);
+});
+after(async()=>{await browser?.close();if(temp) fs.rmSync(temp,{recursive:true,force:true});});
+async function fixture(t,width) {
+  const p=await browser.newPage({viewport:{width,height:830},isMobile:true,hasTouch:true,serviceWorkers:'block'});
+  t.after(()=>p.close());
+  p.setDefaultTimeout(7000);
+  const queries=[],asset=[],writes=[];
+  let behavior=async u=>({json:packet(u)});
+  await p.route('**/*',async r=>{
+    const req=r.request(),u=new URL(req.url()),route=u.pathname;
+    if(route.endsWith('/telegram-web-app.js')) return r.fulfill({contentType:'application/javascript',body:''});
+    if(u.hostname!=='fixture.invalid') return r.abort();
+    if(route==='/api/miniapp/auth') return r.fulfill({json:{token:'offline-owner'}});
+    if(route==='/api/miniapp/operation_timing') {
+      if(req.method()!=='GET') writes.push(req.method());
+      queries.push({u,method:req.method(),auth:req.headers()['authorization']});
+      return r.fulfill(await behavior(u)).catch(()=>{});
+    }
+    if(route.startsWith('/api/')) return r.fulfill({json:{ok:true,rows:[],items:[],stats:{}}});
+    if(route.endsWith('/operation_timing_view.js')) asset.push(route);
+    const f=path.resolve(temp,route.replace(/^\/miniapp\//,'')||'index.html');
+    if(!f.startsWith(temp+path.sep)||!fs.existsSync(f)||!fs.statSync(f).isFile()) return r.fulfill({status:404});
+    return r.fulfill({path:f});
+  });
+  await p.addInitScript(width=>{
+    if(window.top!==window.self) return;
+    window.__lzNoIdle=true;
+    const noop=()=>{};
+    const wa={initData:'fixture',initDataUnsafe:{user:{id:1}},colorScheme:width===320?'dark':'light',themeParams:{},
+      platform:'android',version:'8.0',ready:noop,expand:noop,onEvent:noop,offEvent:noop,
+      setHeaderColor:noop,setBackgroundColor:noop,HapticFeedback:{impactOccurred:noop},
+      BackButton:{show:noop,hide:noop,onClick:noop}};
+    Object.defineProperty(window,'Telegram',{get:()=>({WebApp:wa}),set:noop});
+  },width);
+  await p.goto('https://fixture.invalid/miniapp/');
+  await p.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
+  await p.waitForFunction(()=>window.loadSummary?.request>0&&!window.loadSummary.pending);
+  await p.evaluate(()=>openOps());
+  return {p,queries,asset,writes,set:f=>{behavior=f;}};
+}
+const part=p=>p.locator('#opsTiming');
+const button=p=>part(p).getByRole('button',{name:'Рассчитать'});
+const report=p=>p.locator('#opsTimingReport');
+const status=p=>part(p).getByRole('status');
+for (const width of [320,390]) {
+  test(width+'px: explicit signed read, isolated outcomes and sizes, no automatic requests',async t=>{
+    const {p,queries,asset,writes}=await fixture(t,width);
+    await p.clock.setFixedTime(new Date('2080-01-01T00:00:00Z'));
+    assert.deepEqual(queries,[]);
+    assert.deepEqual(asset,[]);
+    const disclosure=part(p).locator('summary').first();
+    assert.ok((await disclosure.boundingBox()).height>=44);
+    await disclosure.press('Enter');
+    assert.equal(queries.length,0);
+    await button(p).click();
+    await report(p).getByText('Операций в группе: 21.',{exact:true}).waitFor();
+    assert.equal(queries.length,1);
+    assert.equal(queries[0].auth,'Bearer offline-owner');
+    assert.equal(queries[0].method,'GET');
+    assert.deepEqual([...queries[0].u.searchParams],[['days','7'],['limit','1000']]);
+    assert.match(await report(p).locator('dd').first().textContent(),/Замеров: 20; без замера: 1.*p95: 11,32 с/);
+    const select=report(p).getByLabel('Тип · размер · исход');
+    await select.selectOption({index:1});
+    assert.match(await report(p).locator('dd').first().textContent(),/Медиана: 9 с.*p95 требует/);
+    await select.selectOption({index:2});
+    assert.match(await report(p).textContent(),/не успех/);
+    await select.selectOption({index:3});
+    assert.match(await report(p).textContent(),/остановки неизвестен/);
+    assert.match(await report(p).textContent(),/до отметки об отмене \(не до остановки\)/);
+    await select.selectOption({index:4});
+    assert.match(await report(p).textContent(),/не является сохранённым итогом/);
+    assert.equal(queries.length,1);
+    assert.equal(asset.length,1);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    assert.deepEqual(writes,[]);
+  });
+}
+test('project journal has no owner report; a late superseded window cannot render',async t=>{
+  const {p,queries,set}=await fixture(t,390);
+  await p.evaluate(()=>openOps(17,'test project'));
+  assert.equal(await part(p).isVisible(),false);
+  await p.evaluate(()=>openOps());
+  await part(p).locator('summary').first().click();
+  const signal=defer(), started=defer();
+  set(async u=>{started.resolve();await signal.promise;return {json:packet(u)};});
+  await button(p).click();
+  await started.promise;
+  assert.equal(queries.length,1);
+  await p.locator('#opsTimingDays').selectOption('1');
+  set(async u=>({json:{...packet(u),sample:{...packet(u).sample,count:0},cohorts:[]}}));
+  await button(p).click();
+  await report(p).getByText(/Операций, поставленных в очередь/).waitFor();
+  const old=p.waitForResponse(r=>r.url()===queries[0].u.href);
+  signal.resolve(); await old;
+  assert.match(await report(p).textContent(),/Записей в выборке: 0/);
+});
+test('failed or inconsistent payload is not shown as zero; truncation is disclosed',async t=>{
+  const {p,set}=await fixture(t,390);
+  await part(p).locator('summary').first().click();
+  set(async()=>({status:503}));
+  await button(p).click();
+  await status(p).getByText(/Отчёт недоступен/).waitFor();
+  assert.equal(await report(p).textContent(),'');
+  set(async u=>({json:{...packet(u),cohorts:[...rows,rows[0]]}}));
+  await button(p).click();
+  await status(p).getByText(/Отчёт недоступен/).waitFor();
+  assert.equal(await report(p).textContent(),'');
+  set(async u=>({json:{...packet(u),sample:{...packet(u).sample,window_start:packet(u).sample.window_start.replace('123456Z','123455Z')}}}));
+  await button(p).click();
+  await status(p).getByText(/Отчёт недоступен/).waitFor();
+  assert.equal(await report(p).textContent(),'');
+  set(async u=>({json:{...packet(u),sample:{...packet(u).sample,truncated:true,count:1000,unknown_type_count:972}}}));
+  await button(p).click();
+  await report(p).getByText(/это не полный отчёт/).waitFor();
+  assert.match(await report(p).textContent(),/Без известного типа: 972/);
+});

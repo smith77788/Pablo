@@ -5055,6 +5055,18 @@ textarea.ff-control{resize:vertical}
   </div>
   <div class="sub-sb">
     <div id="opsKpi"></div>
+    <details id="opsTiming" class="card" style="margin:8px 0">
+      <summary style="min-height:44px;align-content:center;cursor:pointer;font-weight:600">Время от запуска до результата</summary>
+      <p>По всем вашим операциям. Фильтры журнала не применяются.</p>
+      <label>Период запуска
+        <select class="inp" id="opsTimingDays">
+          <option value="1">24 часа</option><option value="7" selected>7 дней</option><option value="30">30 дней</option>
+        </select>
+      </label>
+      <button type="button" class="btn btn-s" id="opsTimingRead">Рассчитать</button>
+      <div id="opsTimingMessage" role="status"></div>
+      <div id="opsTimingReport" style="overflow-wrap:anywhere"></div>
+    </details>
     <input class="inp lst-search" id="opsSearch" type="text" oninput="onOpsSearch(this.value)"
            placeholder="🔍 Поиск: название или тип операции" autocomplete="off"
            aria-label="Поиск по операциям">
@@ -16962,10 +16974,66 @@ const OPS_STATUS_LABELS = {pending:'ожидают', running:'работают',
                            active:'в работе'};
 function OPS_STATUS_RU(s) { return OPS_STATUS_LABELS[s] || s; }
 let OPS_PROJECT_ID = null;
+let OPS_TIMING_RUN = 0;
+function _resetOpsTiming() {
+  ++OPS_TIMING_RUN;
+  const section = document.getElementById('opsTiming');
+  section.open = false;
+  section.hidden = OPS_PROJECT_ID !== null;
+  elOpsTiming('Read').disabled = false;
+  elOpsTiming('Report').replaceChildren();
+  elOpsTiming('Message').textContent = '';
+}
+function elOpsTiming(suffix) { return document.getElementById('opsTiming' + suffix); }
+elOpsTiming('Days').addEventListener('change', () => {
+  ++OPS_TIMING_RUN;
+  elOpsTiming('Read').disabled = false;
+  elOpsTiming('Report').replaceChildren();
+  elOpsTiming('Message').textContent = 'Период изменён. Нажмите «Рассчитать».';
+});
+elOpsTiming('Read').addEventListener('click', async () => {
+  const token = TK, button = elOpsTiming('Read'), section = elOpsTiming('');
+  if (button.disabled || !section.open || OPS_PROJECT_ID !== null || STACK.at(-1) !== 's-ops') return;
+  const host = elOpsTiming('Report'), message = elOpsTiming('Message');
+  host.replaceChildren();
+  if (!token) { message.textContent = 'Откройте Mini App заново для доступа к отчёту.'; return; }
+  const days = Number(elOpsTiming('Days').value);
+  if (![1, 7, 30].includes(days)) return;
+  const run = ++OPS_TIMING_RUN;
+  const current = () => run === OPS_TIMING_RUN && TK === token
+    && OPS_PROJECT_ID === null && STACK.at(-1) === 's-ops';
+  button.disabled = true;
+  message.textContent = 'Считаем время по журналу…';
+  try {
+    const { renderOwnerOperationTiming } = await import('/miniapp/operation_timing_view.js');
+    if (!current()) return;
+    const r = await fetchT('/api/miniapp/operation_timing?' +
+      new URLSearchParams({days:String(days),limit:'1000'}), {
+        method:'GET',headers:{Authorization:'Bearer '+token},cache:'no-store',
+      },5000);
+    if (!r.ok) throw Object.assign(new Error('timing unavailable'),{status:r.status});
+    const body = await r.json();
+    if (!current()) return;
+    renderOwnerOperationTiming(host,body,{days,label:opRu});
+    message.textContent = 'Расчёт завершён.';
+  } catch (e) {
+    if (!current()) return;
+    message.textContent = e?.status === 401 ? 'Нет доступа. Откройте Mini App заново.'
+      : e?.status === 400 ? 'Сервер отклонил период. Выберите другой период или обновите Mini App.'
+      : 'Отчёт недоступен. Нажмите «Рассчитать», чтобы повторить.';
+  } finally {
+    if (run === OPS_TIMING_RUN) {
+      button.disabled = false;
+      if (!current()) message.textContent = '';
+    }
+  }
+});
+
 function openOps(projectId, projectName) {
   const nextProject = Number.isSafeInteger(projectId) && projectId > 0 ? projectId : null;
   const changed = OPS_PROJECT_ID !== nextProject;
   OPS_PROJECT_ID = nextProject;
+  _resetOpsTiming();
   // Заголовок называет проект по имени, когда его знает тот, кто открыл
   // журнал: «Журнал проекта #17» не говорил, какой это проект.
   const pname = (typeof projectName === 'string' && projectName.trim()) ? projectName.trim() : '';
@@ -17150,6 +17218,7 @@ function onOpsSearch(v) {
 function opsGo(status) {
   if (OPS_PROJECT_ID !== null) OPS_SEL.clear();
   OPS_PROJECT_ID = null;
+  _resetOpsTiming();
   document.getElementById('opsTitle').textContent = '⚙️ Операции';
   OPS_SEARCH = ''; OPS_FILTER = status || null;
   const i = document.getElementById('opsSearch'); if (i) i.value = '';
@@ -17271,8 +17340,8 @@ function renderOps() {
       const [bc,bl]=_opLifeBadge(o);
       const schedule = o.lifecycle==='waiting' ? _opDetTime(o.scheduled_for) : '';
       const waitNote = schedule ? ' · не раньше ' + esc(schedule) : '';
-      const wall = _opSnapshotTiming(o).wall;
-      const elapsed = wall === null ? '' : ' · Всего с создания: ' + esc(_opDuration(wall));
+      const {wall,stopping} = _opSnapshotTiming(o);
+      const elapsed = wall === null ? '' : ' · ' + (stopping ? 'К обновлению с создания: ' : 'Всего с создания: ') + esc(_opDuration(wall));
       // Приостановленную тоже можно отменить — иначе она висит в очереди, пока
       // пользователь не возобновит ВСЮ очередь целиком.
       const canCancel = o.status==='pending'||o.status==='running'||o.status==='paused';
@@ -17341,18 +17410,24 @@ function _opSnapshotStamp(value) {
 }
 function _opSnapshotTiming(o) {
   const state = o.lifecycle || o.status;
-  const terminal = ['done','partial','failed','stopped'].includes(state);
+  // Отмена пишет finished_at ещё до завершения исполнителя; итог может
+  // сохранить именно эту отметку. Это не длительность до остановки.
+  const cancelled = o.status==='cancelled' || state==='stopping' || state==='stopped' || state==='cancelled';
+  const stopping = state==='stopping';
+  const terminal = !cancelled && ['done','partial','failed'].includes(state);
   const live = ['waiting','pending','scheduled','waiting_approval','running','pausing','paused','stopping','needs_review'].includes(state);
   const created = _opSnapshotStamp(o.created_at);
   const finished = terminal ? _opSnapshotStamp(o.finished_at) : null;
-  const end = terminal ? finished : live ? Date.now() : null;
-  if (created === null || end === null || end < created) return {wall:null,attempt:null,finished};
+  const mark = cancelled ? _opSnapshotStamp(o.finished_at) : null;
+  const cancellation = mark !== null && (created === null || mark >= created) ? mark : null;
+  const end = terminal ? finished : live && (!cancelled || stopping) ? Date.now() : null;
+  if (created === null || end === null || end < created) return {wall:null,attempt:null,finished,cancellation,cancelled,stopping};
   const wall = Math.floor((end-created)/1000);
   const started = _opSnapshotStamp(o.started_at);
   const elapsed = started !== null && started > created && started <= end ? Math.floor((end-started)/1000) : null;
   const attempt = state==='running' && o.status==='running' && !o.active_wait && !_opDetTime(o.scheduled_for)
     && elapsed !== null && elapsed < wall ? {elapsed,started} : null;
-  return {wall,attempt,finished};
+  return {wall,attempt,finished,cancellation,cancelled,stopping};
 }
 function _opQueueScope(o) {
   return String(o.op_type||'').startsWith('global_presence_')
@@ -17416,8 +17491,11 @@ function _opDetLiveHtml(o) {
   if (total > 0) h += `<div class="prog" style="margin:8px 0 2px" aria-hidden="true"><div class="prog-fill" data-op-bar="${o.id}" style="width:${pct}%"></div></div>
     <div class="field-note">${t ? 'По журналу целей' : 'По счётчику очереди'}, не доля исходного плана.</div>`;
   if (now) h += `<div id="opdetNow" style="font-size:13px;margin-top:8px;white-space:pre-line">${esc(now)}</div>`;
-  h += `<div data-op-wall class="field-note">Всего с создания: ${timing.wall === null
-    ? 'не подтверждено' : esc(_opDuration(timing.wall)) + ' · включая ожидание'}</div>`;
+  if (timing.cancellation !== null) h += `<div data-op-cancellation class="field-note">Отметка об отмене: ${esc(new Date(timing.cancellation).toLocaleString('ru-RU'))}</div>`;
+  const wallLabel = timing.stopping ? 'Прошло с создания к обновлению' : 'Всего с создания';
+  const wallText = timing.cancelled && !timing.stopping ? 'Время окончательной остановки не записано.'
+    : wallLabel + ': ' + (timing.wall === null ? 'не подтверждено' : _opDuration(timing.wall) + ' · включая ожидание');
+  h += `<div data-op-wall class="field-note">${esc(wallText)}</div>`;
   if (timing.attempt) h += `<div data-op-attempt class="field-note">Текущая попытка: ${esc(_opDuration(timing.attempt.elapsed))}
     · с ${esc(_opClock(timing.attempt.started))}</div>`;
   h += _opLastEventHtml(o);
@@ -18130,20 +18208,37 @@ async function runNowOp(id) {
 // а не только «поставлено в очередь». Для единичных действий: устраняет ощущение
 // «ничего не происходит» при тихом фоновом провале (мёртвый аккаунт/прокси).
 async function pollOpResult(opId, label, onDone){
-  if(!opId) return;
-  for(let i=0;i<24;i++){            // ~24 × 2.5с ≈ 60с
+  if ((typeof opId !== 'string' && !Number.isSafeInteger(opId))
+      || !/^[1-9][0-9]{0,9}$/.test(String(opId)) || Number(opId) > 2147483647) return;
+  opId = String(opId);
+  const waiting = {
+    pending:{waiting:'в очереди'}, scheduled:{waiting:'отложена'},
+    waiting_approval:{needs_review:'ждёт подтверждения'},
+    paused:{paused:'на паузе'}, running:{running:'выполнялась',pausing:'приостановка запрошена'},
+    cancelled:{stopping:'остановка запрошена'},
+  };
+  let lastKnown = '', lastReadConfirmed = false;
+  for(let i=0;i<24;i++){            // ~24 × 2.5с ≈ 60с, без времени запросов
     await new Promise(r=>setTimeout(r,2500));
+    lastReadConfirmed = false;
     let d;
-    try { d = await api('/api/miniapp/operation/'+opId); } catch(_){ continue; }
-    if(d.status==='done'){ toast('✅ '+(label||'Готово')+': '+(d.summary||'выполнено')); if(typeof onDone==='function'){ try{ onDone(); }catch(_){} } return; }
-    // 'partial' — завершённое состояние недоведённой работы (services/op_status.py).
-    // Опрос обязан на нём остановиться: иначе частично выполненная операция
-    // висела бы все 60с и врала «ещё выполняется», хотя она уже закончилась.
-    if(d.status==='partial'){ toast('⚠️ '+(label||'Частично')+': '+(d.summary||'выполнено не полностью')); if(typeof onDone==='function'){ try{ onDone(); }catch(_){} } return; }
-    if(d.status==='failed'){ toast('❌ '+(label||'Ошибка')+': '+(d.error_msg||d.summary||'не выполнено')); return; }
-    if(d.status==='cancelled'){ toast('⏹ '+(label||'Отменено')); return; }
+    try { d = await api('/api/miniapp/operation/'+opId, {cache:'no-store'}); } catch(_){ continue; }
+    if (!d || Array.isArray(d) || typeof d !== 'object'
+        || d.operation_id !== opId || (d.id != null && String(d.id) !== opId)
+        || typeof d.status !== 'string' || typeof d.lifecycle !== 'string') continue;
+    if(d.status==='done' && d.lifecycle==='done'){ toast('✅ '+(label||'Готово')+': '+(d.summary||'выполнено')); if(typeof onDone==='function'){ try{ onDone(); }catch(_){} } return; }
+    if(d.status==='partial' && d.lifecycle==='partial'){ toast('⚠️ '+(label||'Частично')+': '+(d.summary||'выполнено не полностью')); if(typeof onDone==='function'){ try{ onDone(); }catch(_){} } return; }
+    if(d.status==='failed' && d.lifecycle==='failed'){ toast('❌ '+(label||'Ошибка')+': '+(d.error_msg||d.summary||'не выполнено')); return; }
+    if(d.status==='cancelled' && d.lifecycle==='stopped'){ toast('⏹ '+(label||'Операция')+': остановлена'); return; }
+    const states = Object.hasOwn(waiting,d.status) ? waiting[d.status] : null;
+    if (!states || !Object.hasOwn(states,d.lifecycle)) continue;
+    lastKnown = states[d.lifecycle];
+    lastReadConfirmed = true;
   }
-  toast('⏳ '+(label||'Операция')+' ещё выполняется — см. Очередь операций');
+  const name = label || 'Операция';
+  if (!lastKnown) toast('⚠️ '+name+': не удалось проверить статус. См. «Очередь операций».');
+  else if (!lastReadConfirmed) toast('⚠️ '+name+': статус не обновился. Последний известный: '+lastKnown+'. См. «Очередь операций».');
+  else toast('⏳ '+name+': на последней проверке '+lastKnown+'. См. «Очередь операций».');
 }
 
 // «Упавшая» для человека — это не статус в базе, а недоведённая работа.
