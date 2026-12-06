@@ -14,6 +14,7 @@ from aiogram.types import (
     Message,
 )
 
+from services.channel_editorial import POSTS
 from services.inline_catalog import (
     BY_CARD_KEY, CARDS, CATEGORIES, SHARE_START_PARAMS, Card, PREVIEW_CARD_PREFIX,
     PREVIEW_CATEGORY_PREFIX, PREVIEW_SEARCH_PREFIX, find_cards, preview_page, preview_start,
@@ -30,10 +31,28 @@ _publish_previews = PublishPreviews()
 
 
 def card_text(card: Card) -> str:
-    return f"<b>{escape(card.title)}</b>\n\n{escape(card.body)}"
+    post = POSTS.get(card.key)
+    if not post:
+        return f"<b>{escape(card.title)}</b>\n\n{escape(card.body)}"
+    return (
+        f"<i>{escape(post.series)}</i>\n\n"
+        f"<b>{escape(post.headline)}</b>\n\n"
+        f"{escape(post.lead)}\n\n"
+        f"<blockquote><b>{escape(post.quote_title)}</b>\n{escape(post.quote)}</blockquote>\n\n"
+        f"{escape(post.takeaway)}"
+    )
 
 
 def make_result(card: Card) -> InlineQueryResultArticle:
+    post = POSTS.get(card.key)
+    button_url = f"{BOT_URL}?start={card.start}"
+    keyboard = [[InlineKeyboardButton(text=post.cta, url=button_url, style="primary")]] if post else [
+        [InlineKeyboardButton(text=card.main_label, url=button_url)],
+        [InlineKeyboardButton(text="Канал и инструкции", url=CHANNEL_URL)],
+        [InlineKeyboardButton(text="Ещё из раздела «" + CATEGORIES[card.category][0] + "»",
+                              switch_inline_query_current_chat="#" + card.category)],
+        [InlineKeyboardButton(text="Поделиться карточкой", switch_inline_query="id:" + card.key)],
+    ]
     return InlineQueryResultArticle(
         id=f"infragram-public-v1-{card.key}",
         title=card.title,
@@ -43,13 +62,7 @@ def make_result(card: Card) -> InlineQueryResultArticle:
             parse_mode="HTML",
             link_preview_options=LinkPreviewOptions(is_disabled=True),
         ),
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=card.main_label, url=f"{BOT_URL}?start={card.start}")],
-            [InlineKeyboardButton(text="Канал и инструкции", url=CHANNEL_URL)],
-            [InlineKeyboardButton(text="Ещё из раздела «" + CATEGORIES[card.category][0] + "»",
-                                  switch_inline_query_current_chat="#" + card.category)],
-            [InlineKeyboardButton(text="Поделиться карточкой", switch_inline_query="id:" + card.key)],
-        ]),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard),
     )
 
 
@@ -59,10 +72,10 @@ class CardPreviewCb(CallbackData, prefix="igpv"):
     page: int = 0
 
 
-def _selector(label: str, action: str, key: str = "", page: int = 0):
+def _selector(label: str, action: str, key: str = "", page: int = 0, *, style: str | None = None):
     return InlineKeyboardButton(text=label, callback_data=CardPreviewCb(
         action=action, key=key, page=page,
-    ).pack())
+    ).pack(), style=style)
 
 
 def preview_catalog(key: str = "", page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
@@ -101,7 +114,7 @@ def preview_card(card: Card, user_id: int, page: int = 0, *,
     sent = make_result(card)
     body = f"<b>Предпросмотр · в чат ещё ничего не отправлено</b>\n\n{card_text(card)}"
     # Render the same keyboard layout, but keep its original actions inert here.
-    rows = [[_selector(button.text, "inspect") for button in row]
+    rows = [[_selector(button.text, "inspect", style=button.style) for button in row]
             for row in sent.reply_markup.inline_keyboard]
     return body, InlineKeyboardMarkup(inline_keyboard=rows + [
         [InlineKeyboardButton(text="Выбрать чат для публикации",

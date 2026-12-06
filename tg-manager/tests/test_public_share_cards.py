@@ -25,6 +25,9 @@ def test_cards_use_public_links_and_no_callbacks_or_web_app_button():
         assert r.input_message_content.parse_mode == "HTML"
         rows = r.reply_markup.inline_keyboard
         assert rows[0][0].url == cards.BOT_URL + "?start=" + c.start
+        if c.key in cards.POSTS:
+            assert len(rows) == 1 and rows[0][0].text == cards.POSTS[c.key].cta
+            continue
         assert rows[1][0].url == cards.CHANNEL_URL
         assert rows[2][0].switch_inline_query_current_chat == "#" + c.category
         assert rows[3][0].switch_inline_query == "id:" + c.key
@@ -321,10 +324,47 @@ async def test_share_preview_keeps_search_page_and_rejects_forged_position():
     await cards.browse_card_preview(cb, selected)
     text, = msg.edit_text.await_args.args
     kb = msg.edit_text.await_args.kwargs["reply_markup"]
-    assert expected[0].title in text
+    assert cards.card_text(expected[0]) in text
     assert [b.text for b in kb.inline_keyboard[-1]][0] == "← К результатам"
     await cards.browse_card_preview(cb, cards.CardPreviewCb.unpack(kb.inline_keyboard[-1][0].callback_data))
     assert msg.edit_text.await_args.kwargs["reply_markup"] == listing
     for k, p in [(f"{key}.9", page), (selected.key, 999), ("pvs_stale.0", page)]:
         await cards.browse_card_preview(cb, cards.CardPreviewCb(action="card_s", key=k, page=p))
         assert not any(b.switch_inline_query for row in msg.edit_text.await_args.kwargs["reply_markup"].inline_keyboard for b in row)
+
+
+def test_editorial_posts_use_one_navigation_only_contextual_button_and_real_routes():
+    expected = {"accounts": "section:accounts", "invite": "invite", "jobs": "operation", "geo": "geo"}
+    assert set(cards.POSTS) == set(expected)
+    for key, route in expected.items():
+        card = catalog.BY_CARD_KEY[key]
+        assert catalog.BY_START[card.start].route == route
+        result = cards.make_result(card)
+        text = result.input_message_content.message_text
+        assert all(tag in text for tag in ("<i>", "<b>", "<blockquote>"))
+        assert len(text) < 4096
+        rows = result.reply_markup.inline_keyboard
+        assert len(rows) == len(rows[0]) == 1
+        button = rows[0][0]
+        assert button.text == cards.POSTS[key].cta and button.style == "primary"
+        assert not button.callback_data and not button.web_app and not button.switch_inline_query
+        preview, preview_buttons = cards.preview_card(card, user_id=411)
+        assert preview_buttons.inline_keyboard[0][0].style == "primary"
+        assert text in preview and "ещё ничего не отправлено" in preview
+
+
+@pytest.mark.asyncio
+async def test_editorial_start_button_does_not_land_on_home(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import config
+    from bot.handlers import start
+
+    monkeypatch.setattr(config, "MINI_APP_URL", "https://example.test/miniapp/")
+    for key in cards.POSTS:
+        card = catalog.BY_CARD_KEY[key]
+        message = SimpleNamespace(answer=AsyncMock())
+        await start._open_shared_app_section(message, card)
+        keys = message.answer.await_args.kwargs["reply_markup"]
+        assert keys.inline_keyboard[0][0].text == cards.POSTS[key].cta
+        assert keys.inline_keyboard[0][0].web_app.url.endswith("#" + card.route)

@@ -893,8 +893,12 @@ async def _open_shared_app_section(message: Message, card) -> None:
     if not url:
         await cmd_app(message)
         return
-    button = InlineKeyboardButton(text=card.main_label,
-                                  web_app=WebAppInfo(url=f"{url}#{card.route}"))
+    from services.channel_editorial import POSTS
+
+    editorial = POSTS.get(card.key)
+    button = InlineKeyboardButton(text=editorial.cta if editorial else card.main_label,
+                                  web_app=WebAppInfo(url=f"{url}#{card.route}"),
+                                  style="primary" if editorial else None)
     await message.answer(f"<b>{html.escape(card.title)}</b>\n\n{html.escape(card.summary)}",
                          parse_mode="HTML",
                          reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]))
