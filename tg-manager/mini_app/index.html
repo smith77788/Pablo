@@ -8634,6 +8634,10 @@ textarea.ff-control{resize:vertical}
       <button class="btn btn-s" onclick="showParserTab('audience')" id="parserTabAudience">👥 Аудитория</button>
     </div>
     <div id="parserRunsPane">
+      <!-- Операции над базами: объединить / вычесть / снять дубли. Умение было
+           только в боте, хотя сами базы видны здесь. -->
+      <button class="btn btn-s" onclick="toggleAudOps()" style="width:100%;margin:0 0 8px;font-size:13px;padding:10px 6px">🧮 Собрать новую базу из этих</button>
+      <div id="audOpsBox" style="display:none;margin:0 0 10px;padding:10px 12px;border-radius:var(--radius);background:var(--bg2)"></div>
       <div class="lst" id="parserRunList"><div class="spin-wrap"><div class="spin"></div></div></div>
     </div>
     <div id="parserAudiencePane" style="display:none">
@@ -33287,6 +33291,99 @@ async function loadParserRuns(keep) {
       : runs.filter(r=>r.status==='done').reduce((s,r)=>s+r.total_saved,0);
     txt('m-parser-cnt', num(savedAll)+' спарсено');
   } catch(e) { txt('parserRunList', errHtml(errRu(e), 'loadParserRuns()')); }
+}
+// ── Операции над базами аудитории ──────────────────────
+// Объединить, вычесть, снять дубли. Всё это умел ТОЛЬКО бот
+// (`bot/handlers/audience_parser.py`), хотя сами базы видны на этом экране:
+// «эта группа минус те, кому уже писали» владелец получал, уходя в бота.
+// Каждая операция создаёт НОВУЮ базу и исходные не трогает, поэтому отмена —
+// это «🗑 Убрать аудиторию» у новой строки.
+let AUD_OPS_SEL = [];      // выбранные базы В ПОРЯДКЕ выбора: для вычитания
+                           // первая выбранная — основная, и порядок важен.
+let AUD_OPS_RUNS = [];
+async function toggleAudOps() {
+  const box = document.getElementById('audOpsBox');
+  if (!box) return;
+  if (box.style.display !== 'none') { box.style.display = 'none'; return; }
+  box.style.display = '';
+  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    // Свой запрос, а не PARSER_RUNS: на экране показаны первые тридцать, а
+    // собирать базу можно из любой. Берём только те, в которых есть люди —
+    // пустая база в операции не значит ничего.
+    const d = await api('/api/miniapp/parser/runs?limit=200');
+    AUD_OPS_RUNS = listOf(d, 'runs').filter(r => r.status === 'done' && r.total_saved > 0);
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e), 'toggleAudOps()');
+    return;
+  }
+  AUD_OPS_SEL = [];
+  renderAudOps();
+}
+function renderAudOps() {
+  const box = document.getElementById('audOpsBox');
+  if (!box) return;
+  if (!AUD_OPS_RUNS.length) {
+    box.innerHTML = '<div style="font-size:13px;color:var(--hint)">Готовых баз с людьми пока нет — сначала разберите источник.</div>';
+    return;
+  }
+  const rows = AUD_OPS_RUNS.map(r => {
+    const i = AUD_OPS_SEL.indexOf(r.id);
+    return '<div onclick="audOpsPick(' + r.id + ')" style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--border);cursor:pointer">'
+      + '<div style="width:22px;text-align:center;font-size:13px;font-weight:600;color:' + (i < 0 ? 'var(--hint)' : 'var(--blue)') + '">' + (i < 0 ? '○' : (i + 1)) + '</div>'
+      + '<div style="flex:1 1 auto;min-width:0"><div style="font-size:13px">' + esc(r.source || ('База #' + r.id)) + '</div>'
+      + '<div style="font-size:12px;color:var(--hint)">' + num(r.total_saved) + ' ' + plural(r.total_saved, 'человек', 'человека', 'человек') + '</div></div></div>';
+  }).join('');
+  // Что именно произойдёт — текстом, с номерами: у вычитания результат
+  // зависит от того, какую базу выбрали первой, и молчать об этом нельзя.
+  const n = AUD_OPS_SEL.length;
+  const hint = n === 0 ? 'Выберите базы — порядок выбора важен для вычитания.'
+    : (n === 1 ? 'Выбрана одна база: можно снять дубли. Для объединения и вычитания выберите ещё.'
+               : 'Основная для вычитания — №1, остальные вычитаются из неё.');
+  box.innerHTML = '<div style="font-size:13px;font-weight:600;margin-bottom:6px">🧮 Новая база из существующих</div>'
+    + '<div style="font-size:12px;color:var(--hint);margin-bottom:8px">Исходные базы не меняются — создаётся новая. Отменить можно, убрав её аудиторию.</div>'
+    + rows
+    + '<div style="font-size:12px;color:var(--hint);margin:8px 0">' + esc(hint) + '</div>'
+    + '<div style="display:flex;flex-wrap:wrap;gap:6px">'
+    + '<button class="btn btn-p" style="flex:1 1 auto;font-size:12px;padding:9px 6px" onclick="audOpsRun(\'merge\')">➕ Объединить</button>'
+    + '<button class="btn btn-s" style="flex:1 1 auto;font-size:12px;padding:9px 6px" onclick="audOpsRun(\'exclude\')">➖ Вычесть из №1</button>'
+    + '<button class="btn btn-s" style="flex:1 1 auto;font-size:12px;padding:9px 6px" onclick="audOpsRun(\'dedup\')">🧹 Снять дубли</button>'
+    + '</div>';
+}
+function audOpsPick(id) {
+  const i = AUD_OPS_SEL.indexOf(id);
+  if (i < 0) AUD_OPS_SEL.push(id); else AUD_OPS_SEL.splice(i, 1);
+  renderAudOps();
+}
+async function audOpsRun(op) {
+  const sel = AUD_OPS_SEL.slice();
+  if (op === 'merge' && sel.length < 2) { toast('Выберите минимум две базы'); return; }
+  if (op === 'exclude' && sel.length < 2) { toast('Выберите основную базу и хотя бы одну для вычитания'); return; }
+  if (op === 'dedup' && sel.length !== 1) { toast('Для снятия дублей выберите ровно одну базу'); return; }
+  const nameOf = id => {
+    const r = AUD_OPS_RUNS.find(x => x.id === id);
+    return r ? (r.source || ('База #' + id)) : ('База #' + id);
+  };
+  const what = op === 'merge' ? ('Объединить ' + sel.length + ' баз в одну?')
+    : op === 'exclude' ? ('Вычесть из «' + nameOf(sel[0]) + '» людей из ' + (sel.length - 1) + ' других баз?')
+    : ('Снять дубли в «' + nameOf(sel[0]) + '»?');
+  if (!await askConfirm(what + '\n\nИсходные базы останутся как есть — появится новая.')) return;
+  const label = await askPrompt('Название новой базы', {placeholder: 'можно не заполнять'});
+  if (label === null) return;
+  const body = op === 'merge' ? {op: op, run_ids: sel}
+    : op === 'exclude' ? {op: op, base_run_id: sel[0], minus_run_ids: sel.slice(1)}
+    : {op: op, run_id: sel[0]};
+  if (label) body.label = label;
+  try {
+    const d = await api('/api/miniapp/parser/runs/combine',
+      {method: 'POST', body: JSON.stringify(body)});
+    // Текст серверный: сколько людей в новой базе, знает только он.
+    toast(d.message || ('Готово: ' + num((d && d.count) || 0)));
+    const box = document.getElementById('audOpsBox');
+    if (box) box.style.display = 'none';
+    AUD_OPS_SEL = [];
+    await loadParserRuns();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось собрать базу')); }
 }
 // Убрать аудиторию неудачного прогона. Собранные люди не просто лежат: по
 // `parsed_audiences` считаются цели инвайта и рассылки ЛС, то есть разбор не

@@ -1294,6 +1294,7 @@ POST /api/miniapp/owner/telegram/session/trust
 POST /api/miniapp/pair
 POST /api/miniapp/pair/exchange
 POST /api/miniapp/parser/audience/delete
+POST /api/miniapp/parser/runs/combine
 POST /api/miniapp/parser/submit
 POST /api/miniapp/persona
 POST /api/miniapp/persona/preview
