@@ -7295,15 +7295,19 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 project_state = current_attempt["status"]
 
             if (project_claimed_at is not None and project_state == "running"
-                    and result.get("status") == "project_local_repair"):
+                    and result.get("project_local_repair") is True):
+                # Read pause/approval/schedule atomically with the change. A
+                # late pause must release this attempt without opening transport.
                 await _retrying_execute(
                     pool,
-                    "UPDATE operation_queue SET status='pending',started_at=NULL,claimed_by=NULL,"
-                    "acct_wait_since=NULL,scheduled_for=now()+interval '10 seconds', "
+                    "UPDATE operation_queue SET "
+                    "status=CASE WHEN pause_requested THEN 'paused' "
+                    "WHEN requires_approval THEN 'waiting_approval' ELSE 'pending' END,"
+                    "started_at=NULL,claimed_by=NULL,acct_wait_since=NULL,"
+                    "scheduled_for=CASE WHEN pause_requested OR requires_approval THEN scheduled_for "
+                    "ELSE GREATEST(scheduled_for,now()+interval '10 seconds') END,"
                     "last_error='Ответ Telegram сохранён; повторится только запись в каталог' "
-                    "WHERE id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4 AND status='running' "
-                    "AND pause_requested IS NOT TRUE AND requires_approval IS NOT TRUE "
-                    "AND (scheduled_for IS NULL OR scheduled_for<=now())",
+                    "WHERE id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4 AND status='running'",
                     op_id,owner_id,_WORKER_ID,project_claimed_at,
                     log_ctx=f"[project_local_repair op={op_id}]",where="project_local_repair",
                 )
@@ -19872,7 +19876,7 @@ async def _exec_deploy_network(
                            and await _store_project_create_receipt(pool,instance_id,op_id,fields))
                 if not await _record_network_node(pool, **fields, **({"receipt_op":op_id} if receipt else {})):
                     if receipt:
-                        return {"status":"project_local_repair","created":created,"ok":created,
+                        return {"status":"requeue","project_local_repair":True,"created":created,"ok":created,
                                 "summary":"Ответ Telegram сохранён. Повторим только запись в каталог."}
                     return {"status": "partial" if created else "failed", "ok": created, "failed": 1,
                             "unmarked": 1, "created": created, "wired": wired,

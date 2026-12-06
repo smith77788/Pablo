@@ -12,7 +12,7 @@ from tests.test_restriction_cleanup_postgres import OWNER, _run, pytestmark
 __all__ = ["pytestmark"]
 
 
-@pytest.mark.parametrize("outcome", ["recover", "cancel", "persistent-failure", "remaining-steps", "earlier-success", "renamed", "catalog-already-synced"])
+@pytest.mark.parametrize("outcome", ["recover", "cancel", "persistent-failure", "remaining-steps", "earlier-success", "renamed", "catalog-already-synced", "late-pause", "late-approval", "late-schedule"])
 def test_project_repairs_a_confirmed_receipt_without_repeating_transport(monkeypatch, outcome):
     monkeypatch.setenv("INFRAGRAM_PROJECT_PILOT_IDS", str(OWNER))
     monkeypatch.setattr(op_worker,"try_claim_account",AsyncMock(return_value=True))
@@ -61,12 +61,46 @@ def test_project_repairs_a_confirmed_receipt_without_repeating_transport(monkeyp
                 CREATE TRIGGER project_failing_catalog BEFORE INSERT OR UPDATE ON managed_channels
                 FOR EACH ROW EXECUTE FUNCTION fixture_project_catalog_error();
             """)
+            late = {
+                "late-pause": ("pause_requested=TRUE", "paused"),
+                "late-approval": ("requires_approval=TRUE", "waiting_approval"),
+                "late-schedule": ("scheduled_for=now()+interval '1 hour'", "pending"),
+            }.get(outcome)
+            if late:
+                real_record = op_worker._record_network_node
+
+                async def record_and_signal(*args, **kwargs):
+                    accepted = await real_record(*args, **kwargs)
+                    if not accepted:
+                        await pool.execute(
+                            f"UPDATE operation_queue SET {late[0]} WHERE id=$1 AND owner_id=$2",
+                            op, owner,
+                        )
+                    return accepted
+
+                monkeypatch.setattr(op_worker, "_record_network_node", record_and_signal)
             await op_worker._run_op_task(pool,None,dispatch)
-            state=await pool.fetchrow("SELECT status,scheduled_for>now() AS scheduled FROM operation_queue WHERE id=$1",op)
-            assert state["status"]=="pending" and state["scheduled"]
+            state = await pool.fetchrow(
+                """SELECT status, scheduled_for>now() AS scheduled,
+                          scheduled_for>now()+interval '55 minutes' AS not_shortened,
+                          started_at, claimed_by
+                   FROM operation_queue WHERE id=$1""", op,
+            )
+            assert state["started_at"] is None and state["claimed_by"] is None
+            if late:
+                assert state["status"] == late[1]
+                if outcome == "late-schedule":
+                    assert state["not_shortened"]
+            else:
+                assert state["status"] == "pending" and state["scheduled"]
             assert await pool.fetchval("SELECT ref_id FROM network_nodes WHERE id=$1",node) is None
             assert await pool.fetchval("SELECT target_id FROM project_create_receipts WHERE node_id=$1",node)==89844001
             assert create.await_count==expected_calls
+            if late:
+                await pool.execute(
+                    "UPDATE operation_queue SET pause_requested=FALSE,requires_approval=FALSE "
+                    "WHERE id=$1 AND owner_id=$2", op, owner,
+                )
             if outcome=="cancel":
                 assert await operation_bus.cancel(pool,op,owner)
                 await op_worker._run_op_task(pool,None,dispatch)
