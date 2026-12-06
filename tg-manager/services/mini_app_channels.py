@@ -1226,6 +1226,32 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("channels_bulk_delete uid=%d n=%d", uid, len(ch_ids))
             return _err(_INTERNAL_ERROR, 500)
 
+    async def _channel_slots_left(uid: int) -> int | None:
+        """Сколько каналов владелец ещё может завести по своему тарифу.
+
+        РАЗРЫВ. Лимит каналов тарифа (`get_channel_limit`) проверялся в трёх
+        местах — при импорте чужих каналов, в боте и в мёртвой одиночной
+        ручке `channel_factory/submit`, — и НИ РАЗУ на живом пути создания:
+        «Фабрика каналов» ставит `bulk_create_channels` и у него гейта не
+        было ни в ручке, ни в исполнителе. То есть платный лимит нельзя было
+        превысить одним каналом и можно было превысить сразу сотней.
+
+        Владелец платформы не ограничен (`get_channel_limit` отдаёт
+        UNLIMITED, счёт — 0), так что гейт его не касается.
+
+        Возвращаем None, если посчитать не удалось: закрывать создание из-за
+        сбоя подсчёта нельзя — это fail-open по смыслу, лимит тарифа не
+        защитный предохранитель, а условие продажи.
+        """
+        try:
+            from bot.utils.subscription import get_channel_limit, get_effective_channel_count
+            limit = await get_channel_limit(pool, uid)
+            used = await get_effective_channel_count(pool, uid)
+            return max(0, int(limit) - int(used))
+        except Exception:
+            log.warning("channel slots uid=%d: посчитать лимит не удалось", uid)
+            return None
+
     async def channels_bulk_create(request: web.Request) -> web.Response:
         """Массовое создание каналов аккаунтом (паритет с ботом).
 
@@ -1312,6 +1338,13 @@ def setup_routes(app: web.Application, pool) -> None:
                     ordered_names = build_factory_name_plan(title, username_template, total)
                 except ValueError as exc:
                     return _err(str(exc), 400)
+            if not is_group:
+                _left = await _channel_slots_left(uid)
+                if _left is not None and total > _left:
+                    return _err(
+                        f"По тарифу осталось мест под каналы: {_left}, "
+                        f"а в задании {total}. Уменьшите количество или "
+                        f"оформите подписку.", 403)
             strict_usernames = None
             if exact:
                 from services.strict_username_format import UsernameFormatError, exact_username_plan
@@ -1381,6 +1414,11 @@ def setup_routes(app: web.Application, pool) -> None:
         if not acc["is_active"] or not acc["session_str"]:
             return _err("Аккаунт неактивен или без сессии — выберите другой", 400)
 
+        _left = await _channel_slots_left(uid)
+        if _left is not None and count > _left:
+            return _err(
+                f"По тарифу осталось мест под каналы: {_left}, а в задании "
+                f"{count}. Уменьшите количество или оформите подписку.", 403)
         try:
             from services import operation_bus
             op_id = await operation_bus.submit(

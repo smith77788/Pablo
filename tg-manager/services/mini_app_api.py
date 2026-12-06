@@ -10464,45 +10464,20 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
     # ── Channel Factory ───────────────────────────────────────────────────────
 
-    async def channel_factory_submit(request: web.Request) -> web.Response:
-        uid = _get_uid(request)
-        if not uid:
-            return _err("Unauthorized", 401)
-        try:
-            body = await request.json()
-        except Exception:
-            return _err("Неверное тело запроса", 400)
-        title = (body.get("title") or "").strip()
-        about = (body.get("about") or "").strip()
-        account_id = body.get("account_id")
-        if not title:
-            return _err("Нужен заголовок")
-        if not account_id:
-            return _err("Нужен идентификатор аккаунта")
-        try:
-            acc = await pool.fetchrow(
-                "SELECT id FROM tg_accounts WHERE id=$1 AND owner_id=$2 AND is_active=TRUE",
-                int(account_id), uid,
-            )
-            if not acc:
-                return _err("Аккаунт не найден или неактивен", 404)
-            from bot.utils.subscription import get_channel_limit, get_effective_channel_count
-            _lim = await get_channel_limit(pool, uid)
-            if await get_effective_channel_count(pool, uid) >= _lim:
-                return _err(f"Достигнут лимит каналов ({_lim}) для вашего тарифа. Оформите подписку для снятия ограничений.", 403)
-            op_id = await _obus.submit(
-                pool, uid, "create_channel",
-                {"title": title, "about": about, "account_id": account_id},
-                total_items=1, label=f"Создать канал: {title}")
-            return _json_resp({"ok": True, "op_id": op_id})
-        except PermissionError as exc:
-            # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
-            # честный 403 с причиной вместо сырого 500 с внутренним текстом.
-            return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
-            log.exception("channel_factory_submit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
-
+    # `/api/miniapp/channel_factory/submit` удалён 06.12.2026. Он ставил
+    # операцию `create_channel` на ОДИН канал и к нему не вело ни одной
+    # двери: экран «Фабрика каналов» заводит каналы пачкой через
+    # `/api/miniapp/channels/bulk_create` (`bulk_create_channels`), то есть
+    # эта ручка была беднее живого пути рядом и ждала, пока её выберут
+    # вместо него.
+    #
+    # Но одно умение у неё было, и только у неё: ПРОВЕРКА ЛИМИТА КАНАЛОВ
+    # ТАРИФА (`get_channel_limit` + `get_effective_channel_count`). На живом
+    # пути гейта не было ни в ручке, ни в исполнителе — платный лимит нельзя
+    # было превысить одним каналом и можно было превысить сразу сотней.
+    # Умение перенесено в `services/mini_app_channels._channel_slots_left` и
+    # стоит в ОБЕИХ ветках массового создания, считая всю пачку. Порядок тот
+    # же, что у «Быстрого поста»: сначала перенести умение, потом удалять.
     async def channel_factory_recent(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -11600,7 +11575,6 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.router.add_get("/api/miniapp/mass_ops", mass_ops_overview)
     # Ecosystems
     # Channel Factory
-    app.router.add_post("/api/miniapp/channel_factory/submit", channel_factory_submit)
     app.router.add_get("/api/miniapp/channel_factory/recent", channel_factory_recent)
     # Physics Hub
     app.router.add_get("/api/miniapp/physics", physics_overview)
