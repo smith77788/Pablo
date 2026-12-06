@@ -7,8 +7,8 @@
   2. исполнитель _exec_check_accounts_health фильтровал WHERE a.owner_id=$1 —
      но админ владеет 0 из этих аккаунтов → owner=админ AND id IN(чужие) = 0 строк
      → падение 0/6.
-Фикс: submit(admin) берёт ВСЕ аккаунты; исполнитель по явному списку id
-фильтрует ТОЛЬКО по id, без owner_id.
+Фикс: submit(admin) берёт ВСЕ аккаунты; исполнитель для чужих id проверяет актуальное право
+на платформенный срез.
 
 Уточнение (сентябрь 2026): «уже авторизованный на сервере список» — это
 обещание двери, а двери расходятся. Проверка здоровья подключается к Telegram
@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import asyncio
 import re
-from pathlib import Path
 
 from services import op_worker
 from tests.miniapp_source import api_source
@@ -52,7 +51,8 @@ class CapturePool:
         return 0
 
 
-def test_executor_uses_id_only_filter_for_explicit_ids():
+def test_executor_requires_current_grant_for_foreign_explicit_ids(monkeypatch):
+    monkeypatch.delenv("ADMIN_IDS", raising=False)
     pool = CapturePool()
     # owner_id=999 (админ, владеет 0), account_ids принадлежат другим владельцам;
     # cross_owner ставит дверь после проверки прав на платформенный срез.
@@ -60,9 +60,10 @@ def test_executor_uses_id_only_filter_for_explicit_ids():
         pool, None, 1, 999, {"account_ids": [11, 22, 33], "cross_owner": True}))
     assert pool.fetch_sql is not None
     assert "a.id = ANY($1" in pool.fetch_sql, pool.fetch_sql
-    # НЕ должно быть owner_id в фильтре по явному списку (иначе чужие → 0 строк)
-    assert "owner_id" not in pool.fetch_sql.split("WHERE", 1)[1], pool.fetch_sql
-    assert pool.fetch_args == ([11, 22, 33],), pool.fetch_args
+    assert "a.owner_id=$2 OR $3::boolean OR EXISTS" in pool.fetch_sql
+    assert "platform_admin_sessions" in pool.fetch_sql
+    assert "s.expires_at > statement_timestamp()" in pool.fetch_sql
+    assert pool.fetch_args == ([11, 22, 33], 999, False), pool.fetch_args
 
 
 def test_executor_falls_back_to_owner_scope_without_ids():

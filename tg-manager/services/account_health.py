@@ -414,6 +414,7 @@ def get_health_summary(account_ids: list[int]) -> list[dict]:
 async def _persist_health_snapshots(
     pool: asyncpg.Pool, owner_id: int | None = None,
     *, snapshot_cohort: dict[int, _HealthSnapshot] | None = None,
+    require_confirmation: bool = False,
 ) -> int:
     """Сохраняет наблюдения здоровья в account_health_history.
 
@@ -431,10 +432,14 @@ async def _persist_health_snapshots(
 
     Плановая и ручная проверки передают неизменяемые наблюдения этого
     цикла, не содержимое кеша на момент записи. Старый вызов без cohort
-    по-прежнему поддерживается.
+    по-прежнему поддерживается. При require_confirmation с явно переданным
+    cohort ошибка записи пробрасывается: ноль подходящих строк и отсутствие
+    подтверждения от БД для ручной проверки означают разное.
     """
     if snapshot_cohort is not None:
-        return await _persist_observed_health_snapshots(pool, owner_id, snapshot_cohort)
+        return await _persist_observed_health_snapshots(
+            pool, owner_id, snapshot_cohort, require_confirmation=require_confirmation,
+        )
 
     items = list(_health_cache.items())
     if not items:
@@ -494,6 +499,7 @@ async def _persist_health_snapshots(
 
 async def _persist_observed_health_snapshots(
     pool: asyncpg.Pool, owner_id: int | None, cohort: dict[int, _HealthSnapshot],
+    *, require_confirmation: bool = False,
 ) -> int:
     rows = [
         (aid, h.owner_id, h.health_score, h.load_score,
@@ -525,6 +531,8 @@ async def _persist_observed_health_snapshots(
             *zip(*rows),
         )
     except Exception:
+        if require_confirmation:
+            raise
         log_exc_swallow(log, "Сбой записи наблюдений здоровья", accounts=len(rows))
         return 0
     return int(inserted.rsplit(" ", 1)[-1])

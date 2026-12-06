@@ -28,9 +28,12 @@ log = logging.getLogger(__name__)
 DEFINITIONS = {
     "launch": "Operation receipt creation in our queue, not the client tap or request transit.",
     "terminal": "Persisted terminal receipt timestamp; not time until the result is read by the owner. "
-                "Cancellation closure time is not recorded.",
+                "Cancellation uses separate receipt metrics.",
     "recorded_cancellation_elapsed": "Creation to recorded cancellation. It can precede a worker stopping "
                                      "or saving a final result; it is not elapsed time to either.",
+    "cancel_receipt_elapsed": "Creation to database timestamp set when the cancellation receipt was written. "
+                              "Older or unavailable evidence is not inferred. This is not Telegram stop time.",
+    "cancel_marker_to_receipt": "Recorded cancellation to write of its cancellation receipt; not exact commit latency.",
     "success": "Only done receipts are successful. Partial, failed and cancelled are separate outcomes.",
     "enqueue_to_claim": "Creation to recorded claim. Can include intentional scheduling, pauses, approval or retries.",
     "queue_proxy": "Subset with no recorded schedule, approval, pause or known/ambiguous retry. "
@@ -130,6 +133,12 @@ def _body(sample) -> dict:
             "successful_elapsed": terminal if status == op_status.DONE else None,
             "recorded_cancellation_elapsed": (
                 _compact(phases["enqueue_to_recorded_cancellation"]) if status == op_status.CANCELLED else None
+            ),
+            "cancel_receipt_elapsed": (
+                _compact(phases["enqueue_to_cancel_receipt"]) if status == op_status.CANCELLED else None
+            ),
+            "cancel_marker_to_receipt": (
+                _compact(phases["cancel_marker_to_receipt"]) if status == op_status.CANCELLED else None
             ),
             "enqueue_to_claim": _compact(phases["enqueue_to_claim"]),
             "recorded_schedule_to_claim": _compact(phases["recorded_schedule_to_claim"]),

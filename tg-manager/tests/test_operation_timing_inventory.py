@@ -174,3 +174,29 @@ class TimingInventoryTests(unittest.TestCase):
             build_inventory([], as_of=T0.replace(tzinfo=None), registered_types=FAMILY)
         with self.assertRaises(ValueError):
             build_inventory([], as_of=AS_OF, registered_types=FAMILY, limit=0)
+
+    def test_report_keeps_cancel_marker_and_persisted_receipt_distinct(self):
+        row = ReceiptTiming(
+            "contacts_sync", "cancelled", T0, finished_at=T0 + timedelta(seconds=3),
+            cancel_receipt_confirmed_at=T0 + timedelta(seconds=40),
+        )
+        legacy = replace(row, cancel_receipt_confirmed_at=None)
+        reversed_receipt = replace(row, cancel_receipt_confirmed_at=T0 + timedelta(seconds=2))
+        after_cutoff = replace(row, cancel_receipt_confirmed_at=AS_OF + timedelta(seconds=1))
+        bad_marker = replace(row, finished_at=T0 - timedelta(seconds=1))
+        no_marker = replace(row, finished_at=None)
+        not_cancelled = replace(row, status="done")
+        phases = report(inventory(row, legacy, reversed_receipt, after_cutoff, bad_marker,
+                                  no_marker, not_cancelled), "contacts_sync").phases
+        self.assertEqual(phases["enqueue_to_cancel_receipt"].p50_ms, 40_000)
+        self.assertEqual(phases["cancel_marker_to_receipt"].p50_ms, 37_000)
+        self.assertEqual(phases["enqueue_to_cancel_receipt"].observed, 1)
+        self.assertEqual(phases["enqueue_to_cancel_receipt"].reasons, {
+            "cancel_receipt_not_recorded": 1, "timestamps_reversed": 2,
+            "cancel_receipt_after_cutoff": 1, "cancellation_not_recorded": 1,
+            "operation_not_cancelled": 1,
+        })
+        self.assertEqual(phases["cancel_marker_to_receipt"].reasons,
+                         phases["enqueue_to_cancel_receipt"].reasons)
+        self.assertEqual(phases["enqueue_to_terminal"].observed, 1)
+        self.assertEqual(phases["enqueue_to_terminal"].p50_ms, 3000)

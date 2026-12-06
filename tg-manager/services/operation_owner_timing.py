@@ -11,6 +11,8 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from asyncpg import UndefinedColumnError
+
 from services.operation_timing_inventory import PhaseSummary, ReceiptTiming, TimingInventory, build_inventory
 
 MAX_WINDOW = timedelta(days=31)
@@ -23,6 +25,7 @@ _READ_TIMEOUT = 3
 # Only a coarse eligibility/exclusion code leaves the DB for retry/approval fields.
 _QUERY = """
 SELECT op_type, status, created_at, scheduled_for, started_at, finished_at, total_items,
+       cancel_receipt_confirmed_at,
        CASE
            WHEN scheduled_for IS NOT NULL OR status='scheduled' THEN 'scheduled'
            WHEN requires_approval IS TRUE OR approved_at IS NOT NULL OR status='waiting_approval' THEN 'approval'
@@ -42,6 +45,10 @@ WHERE owner_id=$1 AND created_at >= $2 AND created_at < $3
 ORDER BY created_at DESC, id DESC
 LIMIT $4
 """
+_PRE_RECEIPT_QUERY = _QUERY.replace(
+    "       cancel_receipt_confirmed_at,",
+    "       NULL::timestamptz AS cancel_receipt_confirmed_at,",
+)
 _QUEUE_EXCLUSIONS = frozenset({
     "scheduled", "approval", "approval_metadata_ambiguous", "paused",
     "retry_metadata_ambiguous", "retry_or_revive", "unknown_state",
@@ -163,7 +170,12 @@ async def _read_owner_sample(
     if type(limit) is not int or not 1 <= limit <= MAX_SAMPLE:
         raise ValueError("invalid owner timing sample size")
     async with asyncio.timeout(_READ_TIMEOUT):
-        rows = await pool.fetch(_QUERY, owner_id, start, end, limit + 1)
+        try:
+            rows = await pool.fetch(_QUERY, owner_id, start, end, limit + 1)
+        except UndefinedColumnError:
+            # A new API process may briefly serve with the preceding schema.
+            # Only this field becomes unavailable; unrelated failures still surface.
+            rows = await pool.fetch(_PRE_RECEIPT_QUERY, owner_id, start, end, limit + 1)
     return _OwnerTimingSample(start, end, observed_at, limit, rows)
 
 

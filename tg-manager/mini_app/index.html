@@ -17439,6 +17439,8 @@ function renderOps() {
       const [bc,bl]=_opLifeBadge(o);
       const schedule = o.lifecycle==='waiting' ? _opDetTime(o.scheduled_for) : '';
       const waitNote = schedule ? ' · не раньше ' + esc(schedule) : '';
+      const reasonTone = o.status==='failed' ? 'var(--red)' : o.status==='partial' ? 'var(--orange,#e0a040)' : 'var(--hint)';
+      const reasonPrefix = o.lifecycle==='waiting' ? 'Ожидание: ' : '';
       const {wall,stopping} = _opSnapshotTiming(o);
       const elapsed = wall === null ? '' : ' · ' + (stopping ? 'К обновлению с создания: ' : 'Всего с создания: ') + esc(_opDuration(wall));
       // Приостановленную тоже можно отменить — иначе она висит в очереди, пока
@@ -17462,7 +17464,7 @@ function renderOps() {
           </div>
         </div>
         ${o.status==='running'?`<div class="prog" style="margin-top:7px"><div class="prog-fill" data-op-bar="${o.id}" style="width:${pct}%"></div></div>`:''}
-        ${o.error_msg?`<div style="font-size:12px;color:var(--red);margin-top:5px">${esc(o.error_msg.substring(0,80))}</div>`:''}
+        ${o.error_msg?`<div style="font-size:12px;color:${reasonTone};margin-top:5px">${reasonPrefix}${esc(o.error_msg.substring(0,80))}</div>`:''}
       </div>`;
     }).join(''));
   }
@@ -17872,7 +17874,7 @@ async function openOpDetail(opId) {
         <div class="row"><div class="row-body"><div class="row-name">Создано</div><div class="row-val">${o.created_at?new Date(o.created_at).toLocaleString('ru-RU'):''}</div></div></div>
         ${finished !== null?`<div class="row"><div class="row-body"><div class="row-name">Завершено</div><div class="row-val">${new Date(finished).toLocaleString('ru-RU')}</div></div></div>`:''}
         ${(o.summary&&o.summary!==o.error_msg)?`<div class="row"><div class="row-body"><div class="row-name">Итог</div><div class="row-val" style="white-space:pre-line">${opSummaryHtml(o.summary,o.op_type)}</div></div></div>`:''}
-        ${o.error_msg?`<div class="row"><div class="row-body"><div class="row-name">${o.status==='failed'?'Причина ошибки':o.status==='partial'?'Итог':(o.status==='pending'||o.status==='running')?'Последнее событие':'Ошибка'}</div><div class="row-val" style="color:${o.status==='partial'?'var(--orange,#e0a040)':(o.status==='pending'||o.status==='running')?'var(--hint)':'var(--red)'};white-space:pre-line">${o.error_msg===o.summary?opSummaryHtml(o.error_msg,o.op_type):esc(o.error_msg)}</div></div></div>`:''}
+        ${o.error_msg?`<div class="row"><div class="row-body"><div class="row-name">${o.status==='failed'?'Причина ошибки':o.status==='partial'?'Итог':o.status==='paused'?'Причина паузы':(o.status==='pending'||o.status==='running')?'Последнее событие':'Ошибка'}</div><div class="row-val" style="color:${o.status==='partial'?'var(--orange,#e0a040)':(o.status==='pending'||o.status==='running'||o.status==='paused')?'var(--hint)':'var(--red)'};white-space:pre-line">${o.error_msg===o.summary?opSummaryHtml(o.error_msg,o.op_type):esc(o.error_msg)}</div></div></div>`:''}
       </div>
     `;
     // С какими настройками запускали — текст, цели, аккаунты, пауза.

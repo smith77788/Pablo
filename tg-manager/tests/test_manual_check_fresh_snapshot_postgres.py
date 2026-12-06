@@ -20,6 +20,8 @@ async def test_manual_check_snapshots_only_fresh_owner_accounts(monkeypatch, cas
 
     owner, other = 9718421, 9718422
     requester = other if case == "admin" else owner
+    if case == "admin":
+        monkeypatch.setenv("ADMIN_IDS", str(requester))
 
     async def nothing(*args, **kwargs):
         return None

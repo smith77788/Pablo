@@ -55,7 +55,8 @@ def test_real_owner_scope_queue_exclusions_bounded_windows_and_no_ids_returned()
                 CREATE TEMP TABLE operation_queue (
                     id bigint PRIMARY KEY, owner_id bigint NOT NULL, op_type text NOT NULL,
                     status text NOT NULL, created_at timestamptz NOT NULL, scheduled_for timestamptz,
-                    started_at timestamptz, finished_at timestamptz, total_items integer,
+                    started_at timestamptz, finished_at timestamptz, cancel_receipt_confirmed_at timestamptz,
+                    total_items integer,
                     retry_count integer DEFAULT 0, revive_count integer NOT NULL DEFAULT 0,
                     revive_total integer NOT NULL DEFAULT 0, revive_mark integer NOT NULL DEFAULT 0,
                     requires_approval boolean DEFAULT false, approved_at timestamptz,

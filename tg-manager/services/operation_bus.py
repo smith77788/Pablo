@@ -1185,6 +1185,19 @@ async def check_catalog_publish_derivation(
     return cutoff
 
 
+def is_ordinary_quick_owner_health(params: dict[str, Any]) -> bool:
+    """Recognize the exact quick own-health shape, not an authorization verdict."""
+    ids = params.get("account_ids")
+    return (
+        params.keys() <= {"account_ids", "check_spambot", "cross_owner"}
+        and params.get("cross_owner", False) is False
+        and params.get("check_spambot") is False
+        and type(ids) is list
+        and 1 <= len(ids) <= 32
+        and all(type(acc_id) is int and 0 < acc_id < 2**63 for acc_id in ids)
+    )
+
+
 async def submit(
     pool: asyncpg.Pool,
     owner_id: int,
@@ -1331,6 +1344,20 @@ async def submit(
     dedup_params_json = json.dumps(
         _dedup_identity_params(stored_params, _excluded), ensure_ascii=False)
     sched = _coerce_scheduled_for(scheduled_for)
+    ordinary_owner_health = (
+        op_type == "check_accounts_health"
+        and not bypass_plan_check
+        and scheduled_for is None
+        and template_id is None
+        and max_retries is None
+        and factory_launch is None
+        and geo_series_step is None
+        and not replay_presence_creation
+        and is_ordinary_quick_owner_health(stored_params)
+        and type(total_items) is int
+        and total_items == len(stored_params["account_ids"])
+    )
+    owner_health_committed = False
 
     # Идемпотентность постановки. Двойной тап кнопки или retry клиента после
     # таймаута НЕ должны плодить дубль-операцию: 82 вызова submit() идут через
@@ -1507,6 +1534,14 @@ async def submit(
                 if op_type == "instagram_sync":
                     from services.instagram_sync import record_submitted_sync
                     await record_submitted_sync(conn, owner_id, params, op_id)
+            if ordinary_owner_health and not reused:
+                try:
+                    # asyncpg's inner transaction could be a savepoint if a
+                    # wrapped pool supplied a connection already in a transaction.
+                    owner_health_committed = conn.is_in_transaction() is False
+                except Exception:
+                    # An unconfirmed commit can still be handled by the regular poll.
+                    pass
     except Exception:
         if _by_quota:
             from services import free_quota
@@ -1564,6 +1599,17 @@ async def submit(
                           "label": op_label, "total_items": total_items})
     except Exception:
         pass
+
+    # Avoid racing the submit-side lifecycle event with the idle worker.
+    if owner_health_committed:
+        try:
+            from services.owner_health_hint import offer
+
+            offer(op_id, pool=pool)
+        except Exception:
+            # It is already committed; the next regular scan still sees it.
+            log.debug("operation_bus: optional owner-health hint unavailable", exc_info=True)
+
     return op_id
 
 

@@ -30,8 +30,18 @@ WITH attempt AS MATERIALIZED (
            (a.is_active IS FALSE AND ($8::text='active' OR
                ($8::text='weak' AND NOT (COALESCE(a.acc_status,'active') = ANY($14::text[]))))) AS reactivate
       FROM attempt o JOIN tg_accounts a ON a.id=$5
+      LEFT JOIN user_proxies proxy ON proxy.id=a.proxy_id AND proxy.is_active=TRUE
      WHERE a.owner_id=$6 AND a.health_state_revision=$7
        AND a.op_lease_owner=$3 AND a.op_lease_until > clock_timestamp()
+       AND $8 <> 'skip'
+       AND proxy.proxy_url IS NOT DISTINCT FROM $19::text
+       AND (a.owner_id=$2 OR (
+            o.params @> '{"cross_owner":true}'::jsonb
+            AND ($20::boolean OR EXISTS (
+                SELECT 1 FROM platform_admin_sessions s
+                 WHERE s.user_id=$2 AND s.expires_at > statement_timestamp()
+            ))
+       ))
        AND NOT (COALESCE(o.params->'stopped_account_ids','[]'::jsonb) @> jsonb_build_array($5::bigint))
        AND NOT (COALESCE(o.params->'stopped_account_ids','[]'::jsonb) @> jsonb_build_array($5::bigint::text))
      FOR UPDATE OF a
@@ -49,7 +59,7 @@ WITH attempt AS MATERIALIZED (
      RETURNING p.reactivate AS reactivated
 ), logged AS (
     INSERT INTO operation_log(op_id, step_num, target, status, message)
-    SELECT id, $15, $16,
+    SELECT id, $15, CASE WHEN EXISTS(SELECT 1 FROM account) THEN $16 ELSE '#' || $5::text END,
            CASE WHEN EXISTS(SELECT 1 FROM account) THEN $17 ELSE 'skipped' END,
            CASE WHEN EXISTS(SELECT 1 FROM account) THEN $18
                 ELSE '⏸ условия проверки изменились, результат пропущен' END
@@ -71,16 +81,17 @@ async def persist(
     account_id: int, account_owner: int, revision: int, mode: str, status: str,
     reason: str | None, profile: dict | None,
     step: int, target: str, journal_status: str, message: str,
+    expected_proxy: str | None = None, permanent_admin: bool = False,
 ) -> VerdictWrite:
     """Atomically save verdict/profile, step event and count; never lock across the probe."""
-    if mode not in {"auth", "active", "weak", "status", "observe"}:
+    if mode not in {"auth", "active", "weak", "status", "observe", "skip"}:
         raise ValueError("invalid health observation mode")
     row = await pool.fetchrow(
         _SAVE, op_id, requesting_owner, worker, claimed_at,
         account_id, account_owner, revision, mode, status, reason,
         profile is not None, bool(profile and profile.get("is_premium")),
         bool(profile and profile.get("has_photo")), sorted(_status.RESTRICTED_STATUSES),
-        step, target[:64], journal_status, message[:200], timeout=3.0,
+        step, target[:64], journal_status, message[:200], expected_proxy, permanent_admin, timeout=3.0,
     )
     if not row["attempt_intact"]:
         return VerdictWrite("attempt_lost")
