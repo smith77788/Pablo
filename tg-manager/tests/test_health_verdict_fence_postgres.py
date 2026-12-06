@@ -43,6 +43,7 @@ async def test_actual_health_worker_persists_only_current_verdict(monkeypatch, c
         own, requester = 9717233, 9717233
         if case == "admin":
             requester = 9717234
+            monkeypatch.setenv("ADMIN_IDS", str(requester))
         initially_inactive = case in {"reactivate", "weak_restricted"}
         initial_status = "spamblock" if case == "weak_restricted" else "some_previous_verdict"
         aid = await pool.fetchval(

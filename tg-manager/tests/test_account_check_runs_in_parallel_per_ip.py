@@ -40,10 +40,14 @@ class _Pool:
     async def fetchrow(self, query, *a, **kw):
         if query == op_worker._HEALTH_PROBE_ADMISSION:
             return {"attempt_intact": True, "eligible_ids": a[4]}
+        if query == op_worker._HEALTH_PROBE_CURRENT:
+            stopped = await self.cancelled(self, a[0])
+            return {"status": "cancelled" if stopped else "running", "current_attempt": not stopped,
+                    "current_account": not stopped}
         assert "health_state_revision" in query
         assert kw["timeout"] > 0
         assert "INSERT INTO operation_log" in query
-        self.journal.append(a[14:])
+        self.journal.append(a[14:18])
         return {"attempt_intact": True, "account_intact": True, "reactivated": False}
 
     async def fetchval(self, q, *a):
@@ -81,10 +85,10 @@ def _run(accounts, tracker, cancelled=None, env=None):
     if cancelled is None:
         cancelled = AsyncMock(return_value=False)
     pool = _Pool(accounts)
+    pool.cancelled = cancelled
     with patch("services.account_manager.check_account_status_full", tracker), \
          patch("services.account_manager.should_persist_account_status",
                lambda *a, **k: False), \
-         patch.object(op_worker, "_is_cancelled", cancelled), \
          patch.dict("os.environ", env or {}):
         res = asyncio.run(op_worker._exec_check_accounts_health(
             pool, None, 5, 99, {"check_spambot": True}, claimed_at=CLAIMED_AT))

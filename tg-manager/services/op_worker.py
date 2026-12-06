@@ -17857,6 +17857,32 @@ SELECT EXISTS(SELECT 1 FROM opened) AS attempt_intact,
 """
 
 
+_HEALTH_PROBE_CURRENT = """
+SELECT q.status,
+       COALESCE(q.claimed_by=$3 AND q.started_at=$4 AND q.status='running'
+          AND NOT COALESCE(q.pause_requested,false)
+          AND NOT COALESCE(q.requires_approval,false)
+          AND (q.scheduled_for IS NULL OR q.scheduled_for <= statement_timestamp()), false) AS current_attempt,
+       EXISTS (
+           SELECT 1 FROM tg_accounts a
+            LEFT JOIN user_proxies p ON p.id=a.proxy_id AND p.is_active=TRUE
+            WHERE a.id=$5 AND a.owner_id=$6 AND a.health_state_revision=$7
+              AND a.op_lease_owner=$3 AND a.op_lease_until > statement_timestamp()
+              AND p.proxy_url IS NOT DISTINCT FROM $8::text
+              AND NOT (COALESCE(q.params->'stopped_account_ids','[]'::jsonb) @> jsonb_build_array(a.id::bigint))
+              AND NOT (COALESCE(q.params->'stopped_account_ids','[]'::jsonb) @> jsonb_build_array(a.id::text))
+              AND (a.owner_id=$2 OR (
+                   q.params @> '{"cross_owner":true}'::jsonb
+                   AND ($9::boolean OR EXISTS (
+                       SELECT 1 FROM platform_admin_sessions s
+                        WHERE s.user_id=$2 AND s.expires_at > statement_timestamp()
+                   ))
+              ))
+       ) AS current_account
+  FROM operation_queue q WHERE q.id=$1 AND q.owner_id=$2 AND q.op_type='check_accounts_health'
+"""
+
+
 async def _exec_check_accounts_health(
     pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict, *, claimed_at=None
 ) -> dict:
@@ -17905,9 +17931,17 @@ async def _exec_check_accounts_health(
     # Признак ставится на сервере после проверки прав; тело запроса в params не
     # попадает ни через одну дверь.
     _cross_owner = bool(params.get("cross_owner"))
+    permanent_admin = False
     if account_ids and _cross_owner:
-        _where = "WHERE a.id = ANY($1::bigint[])"
-        _args = (account_ids,)
+        from bot.utils.subscription import _admin_ids
+
+        permanent_admin = owner_id in _admin_ids()
+        _where = """WHERE a.id = ANY($1::bigint[])
+                     AND (a.owner_id=$2 OR $3::boolean OR EXISTS (
+                         SELECT 1 FROM platform_admin_sessions s
+                          WHERE s.user_id=$2 AND s.expires_at > statement_timestamp()
+                     ))"""
+        _args = (account_ids, owner_id, permanent_admin)
     elif account_ids:
         _where = "WHERE a.id = ANY($1::bigint[]) AND a.owner_id=$2"
         _args = (account_ids, owner_id)
@@ -18056,12 +18090,40 @@ async def _exec_check_accounts_health(
     # проверяются строго друг за другом, так что ни один IP не видит больше
     # одновременных подключений, чем раньше. Параллельно идут только РАЗНЫЕ
     # прокси, по `CHECK_HEALTH_PARALLEL` одновременно (1 — прежний порядок).
-    # Отмена читается перед каждым аккаунтом в каждой полосе.
+    # Не используем кэш отмены для сетевого допуска. Снимок не блокирует
+    # правки и не отзывает подключение, уже начатое после чтения.
     attempt_ended = False
+    admission_unavailable = False
+    probed = 0
 
-    async def _check_one(idx: int, acc: dict) -> None:
+    async def _check_one(idx: int, acc: dict, current_account: bool) -> None:
         nonlocal errors, deactivated, reactivated, unchanged, superseded, save_unavailable
-        nonlocal spamblock_temp, spamblock_perm, attempt_ended
+        nonlocal spamblock_temp, spamblock_perm, attempt_ended, probed
+        if not current_account:
+            # No connection was made. Advance the settled-step counter and
+            # record an explicit skip, but never persist a verdict for it.
+            try:
+                written = await _verdict_store.persist(
+                    pool, op_id=op_id, requesting_owner=owner_id, worker=_WORKER_ID,
+                    claimed_at=claimed_at, account_id=acc["id"], account_owner=acc["owner_id"],
+                    revision=acc["health_state_revision"], mode="skip", status="unknown",
+                    reason=None, profile=None, step=idx+1, target=f"#{acc['id']}",
+                    journal_status="skipped", message="",
+                )
+            except Exception as exc:
+                log.warning("check_accounts_health: cannot confirm skip (%s)", type(exc).__name__)
+                save_unavailable += 1
+                status_counts["save_unavailable"] = status_counts.get("save_unavailable", 0) + 1
+                return
+            if written.outcome == "attempt_lost":
+                attempt_ended = True
+                return
+            superseded += 1
+            unchanged += 1
+            status_counts["superseded"] = status_counts.get("superseded", 0) + 1
+            return
+
+        probed += 1
         session_str = acc.get("session_str") or ""
         result: dict = {"status": "no_session", "reason": ""}
         try:
@@ -18100,6 +18162,7 @@ async def _exec_check_accounts_health(
                 profile=profile if isinstance(profile, dict) else None,
                 step=idx+1, target=str(_acc_label),
                 journal_status="ok" if status in _HEALTHY else "error", message=_log_msg,
+                expected_proxy=acc.get("proxy_url"), permanent_admin=permanent_admin,
             )
         except Exception as exc:
             log.warning("check_accounts_health: cannot confirm save (%s)", type(exc).__name__)
@@ -18130,22 +18193,33 @@ async def _exec_check_accounts_health(
     lanes = _health_check_lanes(accounts)
     parallel = max(1, min(_health_check_parallel(), len(lanes)))
     ready = collections.deque(lanes.keys())
-    checked = 0
     cancelled = False
 
     async def _lane_worker() -> None:
-        nonlocal checked, cancelled
-        while ready and not cancelled and not attempt_ended:
+        nonlocal admission_unavailable, cancelled, attempt_ended
+        while ready and not cancelled and not attempt_ended and not admission_unavailable:
             lane = ready.popleft()
             queue = lanes[lane]
             idx, acc = queue.popleft()
-            if await _is_cancelled(pool, op_id):
+            try:
+                current = await pool.fetchrow(
+                    _HEALTH_PROBE_CURRENT, op_id, owner_id, _WORKER_ID, claimed_at,
+                    acc["id"], acc["owner_id"], acc["health_state_revision"],
+                    acc.get("proxy_url"), permanent_admin, timeout=3.0,
+                )
+            except Exception as exc:
+                log.warning("check_accounts_health: current probe admission unavailable (%s)", type(exc).__name__)
+                admission_unavailable = True
+                return
+            if op_status.stop_requested(current):
                 cancelled = True
                 return
-            try:
-                await _check_one(idx, acc)
-            finally:
-                checked += 1
+            if not current["current_attempt"]:
+                attempt_ended = True
+                return
+            if cancelled or attempt_ended or admission_unavailable:
+                return
+            await _check_one(idx, acc, current["current_account"])
             # Полоса возвращается в конец очереди: пока этот аккаунт
             # проверялся, её не брал никто другой, и разные прокси
             # чередуются по кругу.
@@ -18156,14 +18230,19 @@ async def _exec_check_accounts_health(
     if cancelled:
         return {
             "status": "cancelled",
-            "checked": checked,
-            "summary": f"Отменено. Проверено: {checked}/{n}",
+            "checked": probed,
+            "summary": f"Отменено. Проверено: {probed}/{n}",
         }
 
     if attempt_ended:
         await _verdict_store.settle_deferred_intent(pool, op_id, owner_id, _WORKER_ID, claimed_at)
-        return {"status": "partial", "checked": checked,
+        return {"status": "partial", "checked": probed,
                 "reason": "Попытка проверки перестала быть текущей"}
+
+    if admission_unavailable:
+        return {"status": "partial", "checked": probed, "superseded": superseded,
+                "save_unavailable": save_unavailable, "status_counts": status_counts,
+                "reason": "Не удалось подтвердить допуск; новые подключения остановлены"}
 
     # Вся раскладка — ОДНОЙ строкой и в порядке важности, а не по алфавиту
     # кодов. Плашка исхода показывает первые строки итога; при раскладке
@@ -18187,7 +18266,7 @@ async def _exec_check_accounts_health(
                       f"изменила их статус" if unchanged else "")
     deact_note = f"\n🔒 Деактивировано: {deactivated}" if deactivated else ""
     react_note = f"\n🔄 Восстановлено: {reactivated}" if reactivated else ""
-    summary = (f"🔍 Проверено {n} аккаунтов\n" + " · ".join(parts)
+    summary = (f"🔍 Проверено {probed} аккаунтов\n" + " · ".join(parts)
                + unchanged_note + deact_note + react_note)
 
     # Refresh only this owner's current active cohort. The process-wide
@@ -18207,7 +18286,7 @@ async def _exec_check_accounts_health(
 
     return {
         "status": "partial" if superseded or save_unavailable else "done",
-        "checked": n,
+        "checked": probed,
         "superseded": superseded,
         "save_unavailable": save_unavailable,
         "deactivated": deactivated,

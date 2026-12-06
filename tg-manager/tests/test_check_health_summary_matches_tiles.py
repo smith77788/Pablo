@@ -34,6 +34,8 @@ class _FakePool:
         return "UPDATE 1"
 
     async def fetchrow(self, query, *a, **kw):
+        if query == op_worker._HEALTH_PROBE_CURRENT:
+            return {"status": "running", "current_attempt": True, "current_account": True}
         if query == op_worker._HEALTH_PROBE_ADMISSION:
             return {"attempt_intact": True, "eligible_ids": a[4]}
         assert "health_state_revision" in query
