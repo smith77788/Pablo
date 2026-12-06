@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import re
-from tests.miniapp_source import api_function, api_source
+from tests.miniapp_source import api_function, api_source, miniapp_html, miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -47,9 +47,20 @@ def test_pagination_params_and_response():
 
 
 def test_ui_switched_to_server_side():
-    ui = _read("mini_app/index.html")
-    for fn in ("reloadAccounts", "loadMoreAccounts", "onAccSearch", "_accQuery", "renderLoadMore"):
-        assert fn in ui, f"нет функции {fn} в UI"
+    # Список аккаунтов переехал в `mini_app/screens/accounts_list.js`, поэтому
+    # ОБЪЯВЛЕНИЯ ищем по всему мини-аппу (`miniapp_source`), а не в одном
+    # index.html: иначе сторож краснеет от выноса экрана, а не от пропажи
+    # функциональности. Отдельно от этого `renderLoadMore` в списке больше
+    # нет вовсе — у экрана свой пейджер `_accListPager`, зовущий
+    # `loadMoreAccounts()`, и имени мёртвой функции здесь пинить нельзя.
+    src = miniapp_source()
+    for fn in ("reloadAccounts", "loadMoreAccounts", "onAccSearch", "_accQuery"):
+        assert re.search(r"function\s+" + re.escape(fn) + r"\s*\(", src), (
+            f"нет функции {fn} в мини-аппе")
+    # «Загрузить ещё» обязано существовать и звать серверную догрузку.
+    assert "loadMoreAccounts()" in src, (
+        "кнопка догрузки не зовёт loadMoreAccounts — страницы со второй не видно")
+    ui = miniapp_html()
     # клиентский дофильтр убран: _accFiltered отдаёт CUR_ACCS как есть
     m = re.search(r"function _accFiltered\(\)\s*\{(.*?)\}", ui, re.DOTALL)
     assert m and "return CUR_ACCS" in m.group(1), "_accFiltered всё ещё фильтрует клиентом"

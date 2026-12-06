@@ -330,6 +330,12 @@ def setup_routes(app: web.Application, pool) -> None:
             total = grouped_counts.get(status_filter, 0)
         else:
             total = sum(grouped_counts.values())
+        # Поддержан ли точечный повтор по упавшим целям. Флаг нужен именно с
+        # сервера: реестр поддерживаемых типов живёт в движке
+        # (`operation_bus.retry_targets_meta`), и кнопка, которая у половины
+        # типов отвечает «не поддержано», — тот же тупик, только с тапом.
+        for r in rows:
+            r["retry_targets_ok"] = _obus.supports_retry_failed(str(r["op_type"]))
         return _json_resp({
             "operations": rows,
             "total": int(total or 0),
@@ -517,6 +523,9 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception as _e:
             log.debug("operation_status impact op=%s: %s", op_id, _e)
             d["accounts_impact"] = []
+        # Тот же флаг, что в списке: поддержан ли точечный повтор по упавшим
+        # целям. Реестр типов — в движке, экран его не угадывает.
+        d["retry_targets_ok"] = _obus.supports_retry_failed(str(d.get("op_type") or ""))
         # Both journal projections use the same authorized operation and
         # snapshot. Keep their independent SQL orderings and index access:
         # latest meaningful event per target vs latest event overall.
@@ -1788,9 +1797,56 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("clone_operation")
             return _err(_INTERNAL_ERROR, 500)
 
+    async def retry_operation_targets(request: web.Request) -> web.Response:
+        """Повтор ТОЛЬКО по упавшим целям операции.
+
+        РАЗРЫВ. В мини-аппе кнопка «↺ Повтор» одна, и она ставит операцию
+        ЗАНОВО целиком (`params_for_retry`). У бота рядом с ней есть вторая,
+        точечная (`operation_bus.submit_retry_failed`), и её докстринг прямо
+        называет цену разницы: перезапуск целиком тратит лимиты аккаунтов и
+        повторно обрабатывает УСПЕШНЫЕ цели, то есть даёт дубли постов и
+        повторные вступления. Повторное вступление и второй пост в ту же
+        группу — это спам-сигнатура, то есть риск бана аккаунта.
+
+        То есть на главной поверхности продукта владельцу был доступен
+        дорогой повтор, а дешёвый и безопасный — только в боте. Движок, его
+        проверки (`retry_blocker`), его реестр поддерживаемых типов
+        (`retry_targets_meta`) и его отказы текстом существовали всё это
+        время — не было двери.
+
+        Причина отказа отдаётся как есть: «повторять нечего» и «для этого
+        типа точечный повтор не поддержан» — разные ответы, и подменять их
+        общим «не получилось» значит отправить человека гадать.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            op_id = int(request.match_info["op_id"])
+            if not 0 < op_id < 2**63:
+                raise ValueError
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор операции", 400)
+        try:
+            # Скоуп держит сам движок: submit_retry_failed сверяет owner_id
+            # исходной операции и отвечает «Операция не найдена» на чужую.
+            res = await _obus.submit_retry_failed(pool, uid, op_id)
+        except Exception:
+            log.exception("retry_operation_targets op_id=%d uid=%d", op_id, uid)
+            return _err(_INTERNAL_ERROR, 500)
+        if not res.get("ok"):
+            reason = str(res.get("reason") or "Повторять нечего")
+            # 404 только для «не найдена»: остальное — осознанный отказ по
+            # делу, и для экрана это разные случаи.
+            status = 404 if "не найдена" in reason.lower() else 409
+            return _err(reason, status)
+        return _json_resp({"ok": True, "op_id": res.get("op_id"),
+                           "count": int(res.get("count") or 0)})
+
     app.router.add_get("/api/miniapp/operation/{op_id}/editable", operation_editable)
     app.router.add_post("/api/miniapp/operation/{op_id}/clone", clone_operation)
     app.router.add_post("/api/miniapp/operation/{op_id}/retry", retry_operation)
+    app.router.add_post("/api/miniapp/operation/{op_id}/retry_targets", retry_operation_targets)
     app.router.add_post("/api/miniapp/operations/clear", clear_operations)
     app.router.add_post("/api/miniapp/operations/pause", pause_operations)
     app.router.add_post("/api/miniapp/operations/resume", resume_operations)

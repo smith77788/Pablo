@@ -155,9 +155,9 @@ def test_session_function_records_the_flood(fn):
 
 def test_miniapp_passes_the_pool():
     """Вызовы из мини-аппа без пула — запись паузы не доедет до БД."""
-    import os
-
-    path = os.path.join(os.path.dirname(__file__), "..", "services", "mini_app_api.py")
+    # Источник — весь слой через api_source(): путь к монолиту здесь уже
+    # не читался (строка осталась от прежней версии и ничего не делала),
+    # но держал набор в долге храповика test_tests_do_not_pin_the_monolith.
     src = api_source()
     calls = 0
     for m in re.finditer(r"account_console\.(\w+)\(", src):

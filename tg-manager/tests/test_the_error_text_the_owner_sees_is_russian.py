@@ -146,13 +146,77 @@ def test_the_paywall_marker_survives_the_cleaning():
 
 
 def test_the_login_screen_does_not_show_a_raw_exception():
+    """Поймал исключение и показал его владельцу — покажи по-русски.
+
+    Проверяется СВОЙСТВО, а не число вызовов. Раньше здесь стоял пол
+    «>= 10 вызовов `_accErr(errRu(`», и он покраснел на правке, которая
+    экран УЛУЧШИЛА: два перехвата QR свели в общий `_accQrError`, где
+    `errRu` вызывается один раз за двоих. Счётчик строк не умеет отличить
+    «перестали переводить» от «перестали дублировать».
+
+    Теперь перебираются сами перехваты: если в теле `catch (e)` поймаиная
+    ошибка уходит владельцу, она обязана пройти через `errRu` — прямо или
+    через помощника этого экрана, который переводит сам. В конце стоит
+    пробник на заведомо сломанном перехвате: измеритель, который не видит
+    даже его, сломан сам, и его «ничего не найдено» ничего не значит.
+    """
     src = open("mini_app/screens/account_login.js", encoding="utf-8").read()
     raw = re.findall(r"_accErr\(\s*String\([^)]*\.message[^)]*\)", src)
     assert not raw, f"вход показывает сырой текст исключения: {len(raw)} мест"
-    assert len(re.findall(r"_accErr\(\s*errRu\(", src)) >= 10, (
-        "места перехвата ошибок на экране входа перестали ходить через errRu"
-    )
+    assert "errRu(" in src, "экран входа вообще перестал переводить ошибки"
 
+    def _catch_sites(code: str) -> list[tuple[str, str]]:
+        """(имя переменной, тело) для каждого `catch (имя) { … }`."""
+        out = []
+        for m in re.finditer(r"catch\s*\(\s*(\w+)\s*\)\s*\{", code):
+            depth, j = 1, m.end()
+            while j < len(code) and depth:
+                depth += {"{": 1, "}": -1}.get(code[j], 0)
+                j += 1
+            out.append((m.group(1), code[m.end():j - 1]))
+        return out
+
+    def _func_body(code: str, name: str) -> str:
+        i = code.find("function " + name + "(")
+        if i < 0:
+            return ""
+        nxt = code.find("\nfunction ", i + 1)
+        return code[i:nxt if nxt > 0 else len(code)]
+
+    # Помощники экрана, которые переводят сами: передать им ошибку — законно.
+    translating = {
+        name for name in re.findall(r"function (_acc\w+)\(", src)
+        if "errRu(" in _func_body(src, name)
+    }
+    assert "_accQrError" in translating, (
+        "общий перехват QR перестал переводить ошибку — экран покажет "
+        "владельцу английский текст с сервера")
+
+    def _bad_sites(code: str, helpers: set[str]) -> list[str]:
+        bad = []
+        for var, body in _catch_sites(code):
+            if var.startswith("_"):
+                continue  # сознательно проглоченная ошибка, наружу не идёт
+            for call in re.finditer(r"(_acc\w+)\s*\(([^;]*?)\)\s*[;)}]", body):
+                fn, arg = call.group(1), call.group(2)
+                if var not in re.findall(r"\w+", arg):
+                    continue
+                if "errRu(" in arg or fn in helpers:
+                    continue
+                bad.append(f"catch ({var}) → {fn}({arg.strip()[:60]})")
+        return bad
+
+    bad = _bad_sites(src, translating)
+    assert not bad, (
+        "перехват на экране входа отдаёт владельцу непереведённую ошибку:\n  "
+        + "\n  ".join(bad))
+
+    # Пробник на заведомо сломанном перехвате.
+    probe = src + "\nasync function accProbe(){ try{ await x(); }\n" \
+                  "catch(e){ _accErr(e); } }\n"
+    assert _bad_sites(probe, translating), (
+        "измеритель не видит даже заведомо сломанный перехват — его "
+        "«ничего не найдено» ничего не доказывает")
 
 def _json_error_doors():
     """Ответы, которые несут текст ошибки МИМО `_err` — у них своя дверь."""

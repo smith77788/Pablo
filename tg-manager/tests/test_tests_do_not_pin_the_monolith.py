@@ -32,7 +32,10 @@ TESTS = ROOT / "tests"
 # вход — на новый файл). Ещё два при выносе сетей и экосистем
 # (кросспостинг, шаблоны сетей, масштаб прогона, пульт
 # вирт. администратора — на api_source/api_function). Только вниз.
-CEILING = 14
+# 06.12.2026: 14 -> 13. `test_proxy_list_contract` перечислял два файла слоя
+# руками (один из них — монолит) и брал срез хендлера окном в 4000 символов;
+# переведён на `api_source()` и `api_function("proxies")`.
+CEILING = 13
 
 # Имя файла КАК ЛИТЕРАЛ — в любом виде, которым его собирают в путь:
 # `"services/mini_app_api.py"`, `ROOT / "services" / "mini_app_api.py"`,
@@ -149,8 +152,15 @@ def _screen_only_names() -> dict[str, str]:
     out: dict[str, str] = {}
     for path in sorted((mini / "screens").glob("*.js")):
         src = path.read_text(encoding="utf-8", errors="replace")
-        for name in re.findall(r"\b(?:function|const|let|var)\s+(_?[A-Za-z][\w$]{3,})",
-                               src):
+        # Только объявления ВЕРХНЕГО уровня (с начала строки). Локальная
+        # переменная внутри функции именем не является: `const snapshot=`
+        # внутри `bot_factory.js` попадал в список экранных имён, и любой
+        # набор со строкой "snapshot" (а это ключ ответа движка организма,
+        # к экранам отношения не имеющий) объявлялся ослепшим. Измеритель,
+        # ругающийся на здоровый набор, правится сам.
+        for name in re.findall(
+                r"(?m)^(?:export\s+)?(?:async\s+)?(?:function|const|let|var)"
+                r"\s+(_?[A-Za-z][\w$]{3,})", src):
             if name not in index:
                 out.setdefault(name, path.name)
     return out

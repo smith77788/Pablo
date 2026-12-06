@@ -718,6 +718,12 @@ def setup_routes(app: web.Application, pool) -> None:
             async with aiohttp.ClientSession() as sess:
                 cmds = await bot_api.get_my_commands(sess, row["token"], strict=True)
         except bot_api.BotCommandsUnavailable:
+            # След в логе обязателен и здесь. Отказ был «мягким» — владельцу
+            # 502 и «повторите», — поэтому повторяющийся отказ Telegram по
+            # этому боту не видел НИКТО: ни владелец (он думает, что не
+            # повезло), ни тот, кто смотрит логи. warning, не exception:
+            # исключение здесь ожидаемое, стек ничего не добавит.
+            log.warning("bot_commands telegram unavailable uid=%d bot=%d", uid, bot_id)
             return _err("Не удалось получить команды из Telegram. Повторите попытку.", 502)
         except Exception:
             log.exception("bot_commands get_my_commands uid=%d bot=%d", uid, bot_id)

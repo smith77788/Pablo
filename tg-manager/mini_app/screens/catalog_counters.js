@@ -1,0 +1,82 @@
+// Живые числа на плитках каталога «Все функции».
+//
+// Место под число у плитки было всегда (`.mgmt-tile-val`, CSS прячет пустое),
+// но заполняли его сами экраны при своей загрузке — то есть число появлялось
+// только после того, как владелец уже сходил туда, куда каталог должен был
+// помочь решить идти. А у десяти плиток наполнителя не было вовсе.
+//
+// Дверь одна (`/api/miniapp/catalog_counters`), ключи приходят по отдельности,
+// и ОТСУТСТВИЕ ключа значит «не знаю»: плитка остаётся пустой, какой и была.
+// Ноль — это другое утверждение, и он печатается словами.
+
+let CAT_CNT_AT = 0;          // когда считали в последний раз
+const CAT_CNT_TTL = 60000;   // минута: каталог открывают часто, числа меняются редко
+
+function _catPlural(n, one, few, many) {
+  return (typeof plural === 'function') ? plural(n, one, few, many)
+    : (n === 1 ? one : many);
+}
+
+function _catNum(n) {
+  return (typeof num === 'function') ? num(n) : String(n);
+}
+
+function _catSize(bytes) {
+  if (bytes >= 1073741824) return (bytes / 1073741824).toFixed(1) + ' ГБ';
+  if (bytes >= 1048576) return Math.round(bytes / 1048576) + ' МБ';
+  if (bytes >= 1024) return Math.round(bytes / 1024) + ' КБ';
+  return bytes + ' Б';
+}
+
+// Ключ двери → id плитки и текст. Текст возвращается строкой; пустая строка
+// означает «печатать нечего», и плитка остаётся пустой.
+const CAT_CNT_VIEW = {
+  ops: (c) => c.running ? _catNum(c.running) + ' в работе'
+    : (c.pending ? _catNum(c.pending) + ' в очереди' : 'операций нет'),
+  dash: (c) => c.done ? _catNum(c.done) + ' '
+    + _catPlural(c.done, 'операция', 'операции', 'операций') + ' за сутки'
+    : 'за сутки тихо',
+  audience: (c) => c.total ? _catNum(c.total) + ' '
+    + _catPlural(c.total, 'контакт', 'контакта', 'контактов') : 'контактов нет',
+  notif: (c) => c.unread ? _catNum(c.unread) + ' непрочитанных' : 'всё прочитано',
+  bots: (c) => c.total ? _catNum(c.total) + ' '
+    + _catPlural(c.total, 'бот', 'бота', 'ботов') : 'ботов нет',
+  links: (c) => c.total ? _catNum(c.total) + ' · ' + _catNum(c.clicks) + ' '
+    + _catPlural(c.clicks, 'переход', 'перехода', 'переходов') : 'ссылок нет',
+  cloud: (c) => c.files ? _catNum(c.files) + ' · ' + _catSize(c.bytes) : 'пусто',
+  workflows: (c) => c.total ? (c.active ? _catNum(c.active) + ' включено'
+    : _catNum(c.total) + ' выключено') : 'сценариев нет',
+  networks: (c) => c.total ? (c.launched ? _catNum(c.launched) + ' запущено'
+    : _catNum(c.total) + ' черновиков') : 'сеток нет',
+  growth: (c) => c.active ? _catNum(c.active) + ' '
+    + _catPlural(c.active, 'цель', 'цели', 'целей') : 'целей нет',
+};
+
+// id плитки по ключу. Имена исторические (часть «-cnt», часть «-val»), и
+// переименовывать их нельзя: на них стоят наполнители самих экранов.
+const CAT_CNT_IDS = {
+  ops: 'm-ops-cnt', dash: 'm-dash-val', audience: 'm-audana-val',
+  notif: 'm-notif-cnt', bots: 'm-bots-cnt', links: 'm-links-cnt',
+  cloud: 'm-cloud-val', workflows: 'm-workflow-val',
+  networks: 'm-netbuild-val', growth: 'm-growthhub-val',
+};
+
+async function loadCatalogCounters(force) {
+  if (!force && CAT_CNT_AT && Date.now() - CAT_CNT_AT < CAT_CNT_TTL) return;
+  let d;
+  try { d = await api('/api/miniapp/catalog_counters'); }
+  catch (_) { return; }  // числа — добавка к каталогу, а не каталог
+  const c = (d && d.counters) || {};
+  CAT_CNT_AT = Date.now();
+  for (const key in CAT_CNT_IDS) {
+    if (!Object.prototype.hasOwnProperty.call(c, key)) continue;  // «не знаю»
+    const el = document.getElementById(CAT_CNT_IDS[key]);
+    if (!el) continue;
+    let text = '';
+    try { text = CAT_CNT_VIEW[key](c[key]) || ''; } catch (_) { continue; }
+    el.textContent = text;
+  }
+  // Боковое меню строится из плиток каталога (buildDrawer), поэтому после
+  // наполнения его стоит пересобрать — иначе числа видны только в каталоге.
+  if (typeof buildDrawer === 'function') { try { buildDrawer(); } catch (_) {} }
+}
