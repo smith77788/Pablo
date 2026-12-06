@@ -115,7 +115,7 @@ class _MonPool:
 
 
 def _monitor(monkeypatch, acc_status, result):
-    from services import op_worker
+    from services import op_worker, session_monitor_verdict
     writes: list[str] = []
 
     async def _check(*a, **k):
@@ -129,14 +129,18 @@ def _monitor(monkeypatch, acc_status, result):
     async def _release(_ids):
         return None
 
-    async def _set(pool, acc_id, new_status, **k):
-        writes.append(new_status)
-        return True
+    async def _settle(pool, acc, *, worker_id, result):
+        assert acc is pool.row or acc == pool.row
+        assert worker_id == op_worker._WORKER_ID
+        verdict = session_monitor_verdict.classify(acc, result)
+        if verdict.changed:
+            writes.append(verdict.status)
+        return verdict
 
     monkeypatch.setattr(account_manager, "check_account_status_full", _check)
     monkeypatch.setattr(op_worker, "try_claim_session_monitor", _claim)
     monkeypatch.setattr(op_worker, "release_accounts", _release)
-    monkeypatch.setattr(account_status, "set_status", _set)
+    monkeypatch.setattr(session_monitor_verdict, "settle", _settle)
     _run(account_manager._check_all_sessions(_MonPool(acc_status)))
     return writes
 

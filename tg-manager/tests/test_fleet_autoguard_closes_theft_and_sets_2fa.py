@@ -266,7 +266,7 @@ def test_report_is_russian_and_escapes_telegram_text():
 
 def test_the_sweep_runs_the_guard_on_the_same_connection(monkeypatch):
     """Обход флота: крючок на живом соединении, запись фактов, один отчёт."""
-    from services import op_worker
+    from services import op_worker, session_monitor_verdict
     from database import db
 
     sent = []
@@ -308,6 +308,17 @@ def test_the_sweep_runs_the_guard_on_the_same_connection(monkeypatch):
         async def execute(self, *a):
             return "UPDATE 1"
 
+    async def _current(pool, acc, *, worker_id):
+        assert isinstance(pool, _P) and worker_id == op_worker._WORKER_ID
+        assert acc["owner_id"] == 7 and acc["id"] in (1, 2)
+        return True
+
+    async def _settle(pool, acc, *, worker_id, result):
+        assert await _current(pool, acc, worker_id=worker_id)
+        return session_monitor_verdict.classify(acc, result)
+
+    monkeypatch.setattr(session_monitor_verdict, "is_current", _current)
+    monkeypatch.setattr(session_monitor_verdict, "settle", _settle)
     monkeypatch.setattr(op_worker, "try_claim_session_monitor", _claim)
     monkeypatch.setattr(op_worker, "release_accounts", _none)
     monkeypatch.setattr(am, "check_account_status_full", _check)

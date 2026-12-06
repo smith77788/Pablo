@@ -16,7 +16,7 @@ async def test_periodic_monitor_preserves_busy_session_evidence(
     monkeypatch, caplog, acc_status, known_conflict,
 ):
     from services import account_manager as am
-    from services import account_shield, account_status, op_worker, session_watch
+    from services import account_shield, op_worker, session_monitor_verdict, session_watch
 
     row = {
         "id": 845001,
@@ -34,7 +34,7 @@ async def test_periodic_monitor_preserves_busy_session_evidence(
     pool.execute = AsyncMock(return_value="UPDATE 1")
     claim = AsyncMock(return_value=True)
     release = AsyncMock()
-    set_status = AsyncMock()
+    settle = AsyncMock()
     session_record = AsyncMock()
     session_notify = AsyncMock()
     no_connector = Mock(side_effect=AssertionError("must not open another connection"))
@@ -43,7 +43,7 @@ async def test_periodic_monitor_preserves_busy_session_evidence(
     monkeypatch.setattr(op_worker, "release_accounts", release)
     monkeypatch.setattr(am, "_make_client", no_connector)
     monkeypatch.setattr(account_shield, "get_shield_config", AsyncMock(return_value=None))
-    monkeypatch.setattr(account_status, "set_status", set_status)
+    monkeypatch.setattr(session_monitor_verdict, "settle", settle)
     monkeypatch.setattr(session_watch, "record", session_record)
     monkeypatch.setattr(session_watch, "notify_lost", session_notify)
 
@@ -63,7 +63,7 @@ async def test_periodic_monitor_preserves_busy_session_evidence(
     release.assert_awaited_once_with([row["id"]])
     no_connector.assert_not_called()
     pool.execute.assert_not_awaited()
-    set_status.assert_not_awaited()
+    settle.assert_not_awaited()
     session_record.assert_not_awaited()
     session_notify.assert_not_awaited()
     assert any(
