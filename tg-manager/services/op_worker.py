@@ -17827,6 +17827,12 @@ def _health_check_lanes(accounts: list[dict]) -> "dict[str, collections.deque]":
     return lanes
 
 
+# Full-owner health history feeds fleet charts, but is not verdict evidence.
+# Bound its pool acquisition and SQL together so unrelated history locks
+# don't keep an already-completed account check running.
+_MANUAL_HEALTH_SNAPSHOT_BUDGET_S = 2.0
+
+
 _HEALTH_PROBE_ADMISSION = """
 WITH attempt AS MATERIALIZED (
     SELECT id, params FROM operation_queue
@@ -18269,20 +18275,28 @@ async def _exec_check_accounts_health(
     summary = (f"🔍 Проверено {probed} аккаунтов\n" + " · ".join(parts)
                + unchanged_note + deact_note + react_note)
 
-    # Refresh only this owner's current active cohort. The process-wide
-    # cache can still contain accounts disabled or moved since a prior load.
-    # A platform check with explicit IDs is not a snapshot of the admin's
-    # own fleet, and doesn't broaden history writes to other owners.
+    # Preserve the whole current active owner cohort: its history is used
+    # for fleet-wide charts, even when this check selected only one account.
+    # History is a separate best-effort write, not evidence for the receipt.
+    history_detail = {}
     if not (_cross_owner and account_ids):
         try:
             from services import account_health as _ah
 
-            snapshot_cohort = {}
-            await _ah.load_from_db(pool, owner_id, snapshot_cohort=snapshot_cohort)
-            if snapshot_cohort:
-                await _ah._persist_health_snapshots(pool, owner_id, snapshot_cohort=snapshot_cohort)
-        except Exception as _he:
-            log.debug("_exec_check_accounts_health: health snapshot persist failed: %s", _he)
+            async with asyncio.timeout(_MANUAL_HEALTH_SNAPSHOT_BUDGET_S):
+                snapshot_cohort = {}
+                await _ah.load_from_db(pool, owner_id, snapshot_cohort=snapshot_cohort)
+                if snapshot_cohort:
+                    await _ah._persist_health_snapshots(
+                        pool, owner_id, snapshot_cohort=snapshot_cohort, require_confirmation=True,
+                    )
+        except Exception as exc:
+            log.warning("check_accounts_health: optional history unconfirmed op_id=%s (%s)",
+                        op_id, type(exc).__name__)
+            # The statement might have committed but lost its response. Do
+            # not retry here or assert that no row was written.
+            history_detail["history_snapshot"] = "unconfirmed"
+            summary += "\nℹ️ Обновление истории здоровья не подтверждено."
 
     return {
         "status": "partial" if superseded or save_unavailable else "done",
@@ -18296,6 +18310,7 @@ async def _exec_check_accounts_health(
         "spamblock_temp": spamblock_temp,
         "spamblock_perm": spamblock_perm,
         "summary": summary,
+        **history_detail,
     }
 
 
