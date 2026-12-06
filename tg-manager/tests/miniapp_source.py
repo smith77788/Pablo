@@ -42,6 +42,37 @@ def screen_files() -> tuple[pathlib.Path, ...]:
 
 
 @functools.lru_cache(maxsize=1)
+def module_files() -> tuple[pathlib.Path, ...]:
+    """ES-модули мини-аппа: `mini_app/*.js`, которые грузятся через `import()`.
+
+    Третий слой фронта, помимо `index.html` и `screens/*.js`. Сюда уехали
+    целые куски экранов (`project_finder.js` рисует список сеток,
+    `factory_confirm.js` — подтверждение фабрики, `network_form.js` — форму
+    сети). Сторож, который их не читает, объявляет пропавшим то, что просто
+    переехало: так краснели карточка сети («не показывает описание») и
+    фабрика каналов.
+
+    Вендор (`vendor/`) и сам SDK Telegram сюда не входят — это чужой код.
+    """
+    skip = {"telegram-web-app.js", "sw.js"}
+    return tuple(sorted(p for p in MINI_APP.glob("*.js") if p.name not in skip))
+
+
+@functools.lru_cache(maxsize=1)
+def miniapp_everything() -> str:
+    """ВЕСЬ фронт мини-аппа: разметка, вынесенные экраны и ES-модули.
+
+    Берите это, когда вопрос «есть ли такое умение в мини-аппе вообще».
+    `miniapp_source()` оставлен как есть: на нём стоят сотни сторожей, часть
+    из которых проверяет ОТСУТСТВИЕ, и расширение источника поменяло бы их
+    смысл молча.
+    """
+    parts = [miniapp_source()]
+    parts += [p.read_text(encoding="utf-8") for p in module_files()]
+    return "\n".join(parts)
+
+
+@functools.lru_cache(maxsize=1)
 def miniapp_source() -> str:
     """Разметка и весь JS мини-аппа одной строкой."""
     parts = [miniapp_html()]
