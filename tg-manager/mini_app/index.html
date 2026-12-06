@@ -17234,7 +17234,23 @@ const OP_LIFE_BADGE = {
   done:['b-bl','✓ Завершена'], partial:['b-or','⚠ Частичный результат'],
   failed:['b-rd','✕ Ошибка'],
 };
+function _opDetTime(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)$/.test(value)) return '';
+  const ms = Date.parse(value);
+  if (!(ms > Date.now())) return '';
+  return new Date(ms).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'});
+}
+function _opDetActiveWait(o) {
+  if (!['running','waiting'].includes(o?.lifecycle)) return null;
+  const wait = o.active_wait;
+  if (!['local_wait','telegram_limit'].includes(wait?.kind)) return null;
+  const until = _opDetTime(wait.until);
+  return until ? {kind:wait.kind,until} : null;
+}
 function _opLifeBadge(o) {
+  const wait = _opDetActiveWait(o);
+  if (wait) return ['b-or',wait.kind==='local_wait'?'⏳ Внутренняя пауза':'⏳ Ограничение Telegram'];
+  if (o?.lifecycle==='waiting') return ['b-or',_opDetTime(o.scheduled_for)?'⏳ Отложена':'⏳ В очереди'];
   return OP_LIFE_BADGE[String((o && o.lifecycle) || '')] || stb(o && o.status);
 }
 function _opIsLive(o) {
@@ -17250,20 +17266,21 @@ function _opClock(iso) {
 // Одна строка «что происходит сейчас» — словами, по реальному состоянию.
 function _opNowLine(o) {
   const lc = String(o.lifecycle || '');
-  const why = (o.error_msg && o.error_msg !== o.summary) ? String(o.error_msg) : '';
-  const sched = o.scheduled_for && new Date(o.scheduled_for) > new Date();
+  const wait = _opDetActiveWait(o);
+  if (wait) {
+    const reason = wait.kind==='local_wait' ? 'Подтверждена внутренняя пауза.' : 'Telegram ограничил эту операцию.';
+    return reason + ' Не раньше ' + wait.until + '. Это не время завершения.';
+  }
   if (lc === 'stopping') return 'Остановка запрошена. Ожидаем завершения текущих действий — уже начатое не обрывается на полуслове.';
   if (lc === 'pausing') return 'Пауза запрошена. Операция встанет на паузу, как только исполнитель закончит текущее действие.';
   if (lc === 'paused') return 'Операция на паузе. Сделанное сохранено — после «Продолжить» она пойдёт с того места, где остановилась.';
   if (lc === 'needs_review') return 'Операция ждёт подтверждения перед запуском.';
   if (lc === 'waiting') {
-    if (sched) return 'Запустится в ' + _opClock(o.scheduled_for) + (why ? '. Причина: ' + why : '.');
-    return why ? ('Ожидает запуска. ' + why) : 'В очереди — исполнитель возьмёт её в ближайшие секунды.';
+    const sched = _opDetTime(o.scheduled_for);
+    return sched ? 'Операция отложена. Не раньше ' + sched + '. Это не время завершения.'
+      : 'Ожидает исполнителя. Время запуска не подтверждено.';
   }
-  if (lc === 'running') {
-    const busy = (o.executors || []).filter(e => e.chosen && !e.stopped).length;
-    return 'Выполняется' + (busy ? ' · аккаунтов в работе: ' + busy : '') + (why ? '. ' + why : '.');
-  }
+  if (lc === 'running') return 'По данным очереди операция в работе. Текущий шаг и время завершения не подтверждены.';
   return '';
 }
 function _opDetLiveHtml(o) {
@@ -17277,7 +17294,7 @@ function _opDetLiveHtml(o) {
     <div style="font-size:12px;color:var(--hint)">${t ? 'Выполнено' : 'Обработано'}</div>
     <div style="font-size:24px;font-weight:700;line-height:1.2">${num(doneN)} <span style="font-size:15px;font-weight:500;color:var(--hint)">из ${num(total)}</span></div>`;
   if (total > 0) h += `<div class="prog" style="margin:8px 0 2px"><div class="prog-fill" data-op-bar="${o.id}" style="width:${pct}%"></div></div>`;
-  if (now) h += `<div style="font-size:13px;margin-top:8px;white-space:pre-line">${esc(now)}</div>`;
+  if (now) h += `<div id="opdetNow" style="font-size:13px;margin-top:8px;white-space:pre-line">${esc(now)}</div>`;
   h += _opLastEventHtml(o);
   h += `<div id="opdetFresh" style="font-size:11px;color:var(--hint);margin-top:6px">Обновлено в ${esc(_opClock(new Date().toISOString()))}</div></div>`;
   // Честные счётчики по целям: каждая цель ровно в одном состоянии.
@@ -17305,7 +17322,7 @@ function _opLastEventHtml(o) {
   let h = `<div style="font-size:12px;color:var(--hint);margin-top:6px">Последнее событие: ${esc(e.target || '—')} · ${esc(_opLogStRu(e.status))} · ${esc(ago)}</div>`;
   const stall = +o.stall_min || 90;
   if (String(o.lifecycle || '') === 'running' && min >= Math.max(10, Math.round(stall / 3))) {
-    h += `<div style="font-size:12px;color:var(--orange);margin-top:4px">⚠️ Новых событий нет ${esc(_opDuration(min * 60))}. Во время паузы Telegram это нормально. Если же операция встала, через ${num(stall)} мин без движения она будет прервана и перезапущена со следующей цели, а вам придёт уведомление с местом остановки.</div>`;
+    h += `<div style="font-size:12px;color:var(--orange);margin-top:4px">⚠️ Новых записей нет ${esc(_opDuration(min * 60))}. Причина по журналу не подтверждена.</div>`;
   }
   return h;
 }
@@ -17357,7 +17374,7 @@ function _opDetExecutorsHtml(o) {
   const canStop = live && OPDET_NO_ACCOUNTS.indexOf(String(o.op_type||'')) < 0;
   const active = ex.filter(e => !e.stopped).length;
   const _bad = ex.filter(e => e.outcome && e.outcome.err && !e.outcome.ok).length;
-  let h = `<div class="sec" style="margin-top:12px">📱 Исполнители · выбрано ${num(ex.filter(e=>e.chosen).length)}, в работе ${num(active)}${ex.some(e=>e.stopped)?', снято '+num(ex.length-active):''}</div>`
+  let h = `<div class="sec" style="margin-top:12px">📱 Исполнители · выбрано ${num(ex.filter(e=>e.chosen).length)}, не снято ${num(active)}${ex.some(e=>e.stopped)?', снято '+num(ex.length-active):''}</div>`
     + (_bad ? `<div style="margin:0 16px 6px;font-size:13px;color:var(--red)">${num(_bad)} ${plural(_bad,'аккаунт','аккаунта','аккаунтов')} не сделали ни одной цели, только ошибки — они вверху списка</div>` : '')
     + `
     <div class="lst" style="margin:0 16px" id="opdetExec">` + ex.map(e => {
@@ -17402,35 +17419,85 @@ async function opDetStopAccounts(opId) {
 // остановкой операции — пишем «Данные не обновляются с …» и даём «Обновить».
 // Сменилось состояние (например, «Приостанавливается» → «Приостановлена») —
 // экран перерисовывается целиком, потому что меняются и кнопки.
-let OPDET_T = null, OPDET_OK_AT = 0, OPDET_RUN = 0;
+let OPDET_STOP = null, OPDET_OK_AT = 0, OPDET_RUN = 0;
 function _opDetailCurrent(run) { return run === OPDET_RUN && STACK.at(-1) === 's-opdetail'; }
 function _opDetWatch(o) {
-  if (OPDET_T) { clearTimeout(OPDET_T); OPDET_T = null; }
+  OPDET_STOP?.();
   OPDET_OK_AT = Date.now();
   if (!_opIsLive(o)) return;
   const id = String(o.id), lc0 = String(o.lifecycle || ''), st0 = String(o.status || ''), run = OPDET_RUN;
+  const screen = document.getElementById('s-opdetail');
+  if (!screen) return;
+  let timer = null, pending = false, stopped = false, foreground = !document.hidden;
+  const retained = () => !stopped && run === OPDET_RUN && STACK.includes('s-opdetail');
+  const current = () => retained() && _opDetailCurrent(run) && screen.classList.contains('show');
+  const clear = () => { if (timer != null) clearTimeout(timer); timer = null; };
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    clear();
+    observer.disconnect();
+    document.removeEventListener('visibilitychange', sync);
+    if (OPDET_STOP === stop) OPDET_STOP = null;
+  };
+  const schedule = () => {
+    if (!retained()) { stop(); return; }
+    if (!current() || document.hidden || pending || timer != null) return;
+    timer = setTimeout(tick, 8000);
+  };
   const tick = async () => {
-    if (!_opDetailCurrent(run)) return;
-    OPDET_T = null;
+    clear();
+    if (!retained()) { stop(); return; }
+    if (!current() || document.hidden || pending) return;
+    pending = true;
     try {
       const n = await api('/api/miniapp/operation/' + id);
-      if (!_opDetailCurrent(run)) return;
+      if (!current() || document.hidden) return;
+      if (!n || String(n.operation_id ?? n.id) !== id) throw new Error('Operation mismatch');
       if (String(n.lifecycle || '') !== lc0 || String(n.status || '') !== st0) { openOpDetail(id); return; }
       OPDET_OK_AT = Date.now();
       const live = document.getElementById('opdetLive');
-      if (live) live.innerHTML = _opDetLiveHtml(n);
+      if (live) live.innerHTML = _opDetLiveHtml({...n,id});
+      const badge = document.getElementById('opdetBadge');
+      if (badge) {
+        const [bc,bl] = _opLifeBadge(n);
+        badge.className = 'badge ' + bc;
+        if (badge.textContent !== bl) badge.textContent = bl;
+      }
     } catch(_) {
       if (!_opDetailCurrent(run)) return;
+      const now = document.getElementById('opdetNow');
+      if (now) now.textContent = 'Данные устарели. Текущее состояние и сроки не подтверждены.';
+      const badge = document.getElementById('opdetBadge');
+      if (badge) {
+        badge.className = 'badge b-gy';
+        badge.textContent = 'Не обновлено';
+      }
       const f = document.getElementById('opdetFresh');
       if (f) f.innerHTML = `<span style="color:var(--orange)">Данные не обновляются с ${esc(_opClock(new Date(OPDET_OK_AT).toISOString()))}</span> · <span role="button" tabindex="0" style="color:var(--blue);cursor:pointer" onclick="openOpDetail('${escJs(id)}')">Обновить</span>`;
+    } finally {
+      pending = false;
+      schedule();
     }
-    if (_opDetailCurrent(run)) OPDET_T = setTimeout(tick, 8000);
   };
-  OPDET_T = setTimeout(tick, 8000);
+  const sync = () => {
+    if (!retained()) { stop(); return; }
+    const shown = current() && !document.hidden;
+    if (foreground === shown) return;
+    foreground = shown;
+    if (!shown) clear();
+    else if (!pending) tick();
+  };
+  const observer = new MutationObserver(sync);
+  observer.observe(screen,{attributes:true,attributeFilter:['class']});
+  document.addEventListener('visibilitychange',sync);
+  OPDET_STOP = stop;
+  schedule();
 }
 async function openOpDetail(opId) {
   const run=++OPDET_RUN;
-  clearTimeout(OPDET_T); clearTimeout(OPLOG_T);
+  OPDET_STOP?.();
+  clearTimeout(OPLOG_T);
   OPDET_REPORT = '';
   push('s-opdetail');
   txt('opdetTitle','Операция #'+opId);
@@ -17459,12 +17526,11 @@ async function openOpDetail(opId) {
       <div class="lst" style="margin:12px 16px 0">
         <div class="row"><div class="row-body"><div class="row-name">Тип</div><div class="row-val">${esc(o.label || opRu(o.op_type) || '')}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Статус</div><div class="row-val"><span class="badge ${bc}" id="opdetBadge">${bl}</span></div></div></div>
-        <div class="row"><div class="row-body"><div class="row-name">Прогресс</div><div class="row-val"><span data-op-cnt="${o.id}">${num(dDone)} / ${num(o.total_items||0)}</span> (<span data-op-pct="${o.id}">${pct}</span>%)${_opEtaSpan(o)}</div></div></div>
+        <div class="row"><div class="row-body"><div class="row-name">Прогресс</div><div class="row-val"><span data-op-cnt="${o.id}">${num(dDone)} / ${num(o.total_items||0)}</span> (<span data-op-pct="${o.id}">${pct}</span>%)</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Создано</div><div class="row-val">${o.created_at?new Date(o.created_at).toLocaleString('ru-RU'):''}</div></div></div>
-        ${(o.scheduled_for&&new Date(o.scheduled_for)>new Date())?`<div class="row"><div class="row-body"><div class="row-name">⏰ Запланировано</div><div class="row-val" style="color:var(--orange)">${new Date(o.scheduled_for).toLocaleString('ru-RU')}</div></div></div>`:''}
         ${o.started_at?`<div class="row"><div class="row-body"><div class="row-name">Начато</div><div class="row-val">${new Date(o.started_at).toLocaleString('ru-RU')}</div></div></div>`:''}
         ${o.finished_at?`<div class="row"><div class="row-body"><div class="row-name">Завершено</div><div class="row-val">${new Date(o.finished_at).toLocaleString('ru-RU')}</div></div></div>`:''}
-        ${(o.duration_s!=null)?`<div class="row"><div class="row-body"><div class="row-name">${o.finished_at?'Длительность':'Идёт уже'}</div><div class="row-val">${esc(_opDuration(o.duration_s))}${(o.duration_s>0&&dDone>0)?' · '+esc(_opSpeed(dDone,o.duration_s)):''}</div></div></div>`:''}
+        ${(o.duration_s!=null)?`<div class="row"><div class="row-body"><div class="row-name">${o.finished_at?'Длительность':'С последнего запуска'}</div><div class="row-val">${esc(_opDuration(o.duration_s))}${(o.duration_s>0&&dDone>0)?' · '+esc(_opSpeed(dDone,o.duration_s)):''}</div></div></div>`:''}
         ${(o.summary&&o.summary!==o.error_msg)?`<div class="row"><div class="row-body"><div class="row-name">Итог</div><div class="row-val" style="white-space:pre-line">${opSummaryHtml(o.summary,o.op_type)}</div></div></div>`:''}
         ${o.error_msg?`<div class="row"><div class="row-body"><div class="row-name">${o.status==='failed'?'Причина ошибки':o.status==='partial'?'Итог':(o.status==='pending'||o.status==='running')?'Последнее событие':'Ошибка'}</div><div class="row-val" style="color:${o.status==='partial'?'var(--orange,#e0a040)':(o.status==='pending'||o.status==='running')?'var(--hint)':'var(--red)'};white-space:pre-line">${o.error_msg===o.summary?opSummaryHtml(o.error_msg,o.op_type):esc(o.error_msg)}</div></div></div>`:''}
       </div>

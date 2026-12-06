@@ -8,10 +8,8 @@ operation_log и скоупит доступ по owner_id (иначе утеч�
 """
 from __future__ import annotations
 
-import inspect
 import re
 
-from services import mini_app_api
 from tests.miniapp_source import api_source
 
 
@@ -28,10 +26,11 @@ def test_operation_log_handler_scopes_by_owner():
     m = re.search(r"async def operation_log\(.*?\n(.*?)async def ", src, re.DOTALL)
     assert m, "handler operation_log not found"
     body = m.group(1)
-    # владение проверяется до чтения лога
+    # В одном снимке страница и счётчики читаются через один CTE владельца.
+    # Реальный отказ чужому владельцу проверяет test_operation_detail_identity_postgres.
     assert "operation_queue WHERE id=$1 AND owner_id=$2" in body, (
         "operation_log должен проверять владение операцией по owner_id"
     )
-    assert "FROM operation_log WHERE op_id=$1" in body, (
-        "operation_log должен читать строки лога по op_id"
+    assert re.search(r"FROM operation_log\s+WHERE op_id=\(SELECT id FROM owned\)", body), (
+        "страница и счётчики должны читать журнал только для операции владельца"
     )

@@ -493,40 +493,43 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception as _e:
             log.debug("operation_status impact op=%s: %s", op_id, _e)
             d["accounts_impact"] = []
-        # Честные счётчики ПО ЦЕЛЯМ (op_status.target_breakdown): одна цель —
-        # одно последнее событие журнала, каждая ровно в одном состоянии.
-        # Чипы журнала считают СТРОКИ, и цель с повтором шла в два среза сразу,
-        # а цели, до которых очередь не дошла, не было видно вовсе. Скоуп
-        # владельца — в самом запросе.
+        # Both journal projections use the same authorized operation and
+        # snapshot. Keep their independent SQL orderings and index access:
+        # latest meaningful event per target vs latest event overall.
+        _journal = await _safe_fetchrow(pool,
+            "SELECT breakdown.counts, latest.target, latest.status, latest.message,"
+            " latest.age_s, latest.id AS event_id"
+            " FROM operation_queue q"
+            " CROSS JOIN LATERAL ("
+            "  SELECT jsonb_object_agg(st, n) AS counts FROM ("
+            "   SELECT st, COUNT(*) AS n FROM ("
+            "    SELECT DISTINCT ON (ol.target) COALESCE(lower(ol.status), '') AS st"
+            "    FROM operation_log ol WHERE ol.op_id=q.id"
+            "    AND ol.target IS NOT NULL"
+            "    AND lower(COALESCE(ol.status, '')) <> 'info'"
+            + _obus.REAL_TARGET_SQL.replace("target", "ol.target") +
+            "    ORDER BY ol.target, ol.created_at DESC, ol.id DESC"
+            "   ) target_status GROUP BY st"
+            "  ) states"
+            " ) breakdown"
+            " LEFT JOIN LATERAL ("
+            "  SELECT ol.id, ol.target, ol.status, ol.message,"
+            "   EXTRACT(EPOCH FROM (now() - ol.created_at))::int AS age_s"
+            "  FROM operation_log ol WHERE ol.op_id=q.id ORDER BY ol.id DESC LIMIT 1"
+            " ) latest ON true"
+            " WHERE q.id=$1 AND q.owner_id=$2", op_id, uid)
         try:
-            _tc = await _safe_fetch(pool,
-                "SELECT st, COUNT(*) AS n FROM ("
-                " SELECT DISTINCT ON (ol.target) lower(ol.status) AS st"
-                " FROM operation_log ol"
-                " WHERE ol.op_id=$1 AND ol.target IS NOT NULL"
-                " AND lower(COALESCE(ol.status, '')) <> 'info'"
-                " AND EXISTS (SELECT 1 FROM operation_queue q"
-                "             WHERE q.id=$1 AND q.owner_id=$2)"
-                + _obus.REAL_TARGET_SQL.replace("target", "ol.target") +
-                " ORDER BY ol.target, ol.created_at DESC, ol.id DESC"
-                ") t GROUP BY st", op_id, uid)
+            _counts = (_journal or {}).get("counts")
+            if isinstance(_counts, str):
+                _counts = _json.loads(_counts)
             d["targets"] = op_status.target_breakdown(
-                {r["st"]: r["n"] for r in (_tc or [])},
-                d.get("total_items"), d.get("status"), d.get("done_items"))
+                _counts or {}, d.get("total_items"), d.get("status"), d.get("done_items"))
         except Exception as _e:
             log.debug("operation_status targets op=%s: %s", op_id, _e)
             d["targets"] = None
-        # Последнее событие журнала — «на каком шаге сейчас/где встала».
-        # Пояснения ('info', например «Операция встала») тоже идут: это и
-        # есть ответ на вопрос «что с ней». Скоуп владельца — в запросе.
+        # Latest event still includes info: it may explain why work waits.
         try:
-            _le = await _safe_fetchrow(pool,
-                "SELECT ol.target, ol.status, ol.message, ol.created_at,"
-                " EXTRACT(EPOCH FROM (now() - ol.created_at))::int AS age_s"
-                " FROM operation_log ol"
-                " WHERE ol.op_id=$1 AND EXISTS (SELECT 1 FROM operation_queue q"
-                "       WHERE q.id=$1 AND q.owner_id=$2)"
-                " ORDER BY ol.id DESC LIMIT 1", op_id, uid)
+            _le = _journal if (_journal or {}).get("event_id") is not None else None
             if _le:
                 d["last_event"] = {
                     "target": str(_le["target"] or "")[:64],

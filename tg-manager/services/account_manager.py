@@ -273,25 +273,32 @@ def _wrap_client_flood_floor(client, account_id):
 
     async def _call(sender, request, *a, **k):
         names = _request_names(request)
-        _refused = _gate.refusal(aid, request)
-        if _refused is not None:
-            log.info("acc=%s: %s не отправлен — аккаунт под ограничением (%s)",
-                     aid, ",".join(names)[:80], _refused.status)
-            raise _refused
-        left = max((_fe.floor_remaining(aid, n) for n in names), default=0.0)
-        if left > _fe.FLOOR_WAIT_INLINE_S:
-            from telethon.errors import FloodWaitError
-            _fe.note_floor_refused()
-            log.info("acc=%s: %s не отправлен — Telegram просил подождать ещё %.0f с",
-                     aid, ",".join(names)[:80], left)
-            secs = int(left) + 1
-            try:
-                err = FloodWaitError(request=request, capture=secs)
-            except TypeError:  # другая сигнатура — пауза всё равно та же
-                err = FloodWaitError(f"A wait of {secs} seconds is required")
-            err.seconds = secs
-            raise err
-        if left > 0:
+        # Suspension can invalidate both decisions: another call may extend
+        # the Telegram floor or the monitor may mark the account restricted.
+        # Recheck before sending, without increasing the inline wait budget.
+        inline_budget = _fe.FLOOR_WAIT_INLINE_S
+        while True:
+            _refused = _gate.refusal(aid, request)
+            if _refused is not None:
+                log.info("acc=%s: %s не отправлен — аккаунт под ограничением (%s)",
+                         aid, ",".join(names)[:80], _refused.status)
+                raise _refused
+            left = max((_fe.floor_remaining(aid, n) for n in names), default=0.0)
+            if left > inline_budget:
+                from telethon.errors import FloodWaitError
+                _fe.note_floor_refused()
+                log.info("acc=%s: %s не отправлен — Telegram просил подождать ещё %.0f с",
+                         aid, ",".join(names)[:80], left)
+                secs = int(left) + 1
+                try:
+                    err = FloodWaitError(request=request, capture=secs)
+                except TypeError:  # другая сигнатура — пауза всё равно та же
+                    err = FloodWaitError(f"A wait of {secs} seconds is required")
+                err.seconds = secs
+                raise err
+            if left <= 0:
+                break
+            inline_budget -= left
             await asyncio.sleep(left)
         try:
             _res = await _orig_call(sender, request, *a, **k)

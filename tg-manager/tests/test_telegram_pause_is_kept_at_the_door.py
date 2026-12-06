@@ -142,3 +142,90 @@ def test_the_pause_reaches_the_database_and_is_not_lost_on_a_failed_write(fe, mo
     assert asyncio.run(pacing_store.flush_flood_floor(object())) == 1
     assert [c[0] for c in calls] == [7001, 7001] and calls[1][1] > 500
     assert asyncio.run(pacing_store.flush_flood_floor(object())) == 0
+
+
+@pytest.mark.parametrize("change", ["longer_flood", "new_restriction"])
+def test_inline_wait_rechecks_door_before_network_send(fe, monkeypatch, change):
+    from types import SimpleNamespace
+
+    from telethon.errors import FloodWaitError
+    from services import account_gate as gate, account_manager as am
+
+    account = 70123
+    request_type = type("InviteToChannelRequest", (), {})
+    now = 10.0
+    waits = []
+    monkeypatch.setattr(fe, "time", SimpleNamespace(monotonic=lambda: now, time=lambda: 1000 + now))
+    monkeypatch.setattr(gate, "_STATUS", {})
+    fe.note_floor(account, request_type.__name__, 1.0)
+
+    async def sleep(delay):
+        nonlocal now
+        waits.append(delay)
+        # The decision becomes stale while the coroutine is suspended.
+        if change == "longer_flood":
+            fe.note_floor(account, request_type.__name__, 90)
+        else:
+            gate.set_status(account, "frozen")
+        now += delay
+
+    monkeypatch.setattr(am, "asyncio", SimpleNamespace(sleep=sleep))
+    client, raw = _wrapped([], account)
+    error = FloodWaitError if change == "longer_flood" else gate.AccountRestrictedError
+    with pytest.raises(error) as info:
+        asyncio.run(client._call(None, request_type()))
+    assert raw.sent == [] and waits == [1.0]
+    if change == "longer_flood":
+        assert fe.floor_remaining(account, request_type.__name__) == 89
+        assert info.value.seconds >= 89
+
+
+def test_inline_wait_still_allows_only_after_actual_expiry(fe, monkeypatch):
+    from types import SimpleNamespace
+
+    from services import account_manager as am
+
+    now = 10.0
+    waits = []
+    monkeypatch.setattr(fe, "time", SimpleNamespace(monotonic=lambda: now, time=lambda: 1000 + now))
+    fe.note_floor(70124, "SendMessageRequest", 1.0)
+
+    async def sleep(delay):
+        nonlocal now
+        waits.append(delay)
+        # Model a short wake once; an actual expired floor is still needed.
+        now += delay / 2 if len(waits) == 1 else delay
+
+    monkeypatch.setattr(am, "asyncio", SimpleNamespace(sleep=sleep))
+    client, raw = _wrapped([], 70124)
+    assert asyncio.run(client._call(None, SendMessageRequest())) == "ok"
+    assert waits == [1.0, 0.5]
+    assert raw.sent == ["SendMessageRequest"] and now == 11.0
+
+
+def test_repeated_short_extensions_defer_without_increasing_inline_wait(fe, monkeypatch):
+    from types import SimpleNamespace
+
+    from telethon.errors import FloodWaitError
+    from services import account_manager as am
+
+    account = 70125
+    name = "SendMessageRequest"
+    now = 10.0
+    waits = []
+    monkeypatch.setattr(fe, "time", SimpleNamespace(monotonic=lambda: now, time=lambda: 1000 + now))
+    fe.note_floor(account, name, 1.5)
+
+    async def sleep(delay):
+        nonlocal now
+        waits.append(delay)
+        now += delay
+        fe.note_floor(account, name, 1.5)
+
+    monkeypatch.setattr(am, "asyncio", SimpleNamespace(sleep=sleep))
+    client, raw = _wrapped([], account)
+    with pytest.raises(FloodWaitError) as info:
+        asyncio.run(client._call(None, SendMessageRequest()))
+    assert waits == [1.5] and raw.sent == []
+    assert fe.floor_remaining(account, name) == 1.5
+    assert info.value.seconds == 2

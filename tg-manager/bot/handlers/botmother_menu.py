@@ -2487,6 +2487,12 @@ def _analyze_error(error_msg: str) -> dict:
     msg = (error_msg or "").lower()
     result = {"cause": "", "recommendation": ""}
 
+    if "все аккаунты заняты другой операцией" in msg:
+        return {
+            "cause": "Исполнитель не получил свободный аккаунт",
+            "recommendation": "Не создавайте копию операции. Проверьте активные операции и журнал.",
+        }
+
     # Flood / rate limit
     if "flood" in msg or "flood_wait" in msg or "too many" in msg:
         result["cause"] = "Превышен лимит запросов Telegram (FloodWait)"
@@ -2753,7 +2759,7 @@ async def cb_op_detail(
             # случаев (services/op_status.sql_error_reason).
             f"{_ost_reason.sql_error_reason()} AS error_msg, "
             "total_items, done_items, created_at, started_at, finished_at, "
-            "retry_count, max_retries "
+            "retry_count, max_retries, scheduled_for "
             "FROM operation_queue WHERE id=$1 AND owner_id=$2",
             op_id,
             user_id,
@@ -2798,11 +2804,11 @@ async def cb_op_detail(
         else:
             elapsed_str = f"{elapsed_s // 3600}ч {(elapsed_s % 3600) // 60}м"
 
-    _status_label = op["status"]
+    _status_label = _ost.label(op["status"])
     if _is_dead_letter:
-        _status_label = f"failed (все {_retry_count}/{_max_retries} попыток исчерпаны)"
+        _status_label = f"завершилась с ошибкой (все {_retry_count}/{_max_retries} попыток исчерпаны)"
     elif op["status"] == "failed" and _retry_count > 0:
-        _status_label = f"failed (попытка {_retry_count}/{_max_retries})"
+        _status_label = f"завершилась с ошибкой (попытка {_retry_count}/{_max_retries})"
 
     lines = [
         f"<b>📋 Операция #{op_id}</b>\n",
@@ -2818,24 +2824,19 @@ async def cb_op_detail(
         pct = round(100 * done / total) if total else 0
         bar = _format_progress_bar(done, total)
         progress_line = f"Прогресс: [{bar}] {done}/{total} ({pct}%)"
-        # ETA for running operations
-        if op["status"] == "running" and op["started_at"] and done > 0:
-            import datetime as _dt
-
-            elapsed = (
-                _dt.datetime.now(_dt.timezone.utc) - op["started_at"]
-            ).total_seconds()
-            remaining = total - done
-            eta_s = int(elapsed / done * remaining)
-            if eta_s < 3600:
-                eta_str = f"{eta_s // 60}м {eta_s % 60}с"
-            else:
-                eta_str = f"{eta_s // 3600}ч {(eta_s % 3600) // 60}м"
-            progress_line += f" · ETA: {eta_str}"
         lines.append(progress_line)
 
+    queued = op["status"] in {_ost.PENDING, _ost.SCHEDULED}
+    scheduled = op["scheduled_for"]
+    if queued and scheduled and scheduled > _dt_top.datetime.now(_dt_top.timezone.utc):
+        lines.append(f"Следующая проверка: не раньше {scheduled:%d.%m.%Y %H:%M} UTC")
+
     if op["error_msg"]:
-        if _is_dead_letter:
+        if queued:
+            lines.append(
+                f"\n⏳ <b>Причина ожидания:</b>\n<code>{html.escape(op['error_msg'][:300])}</code>"
+            )
+        elif _is_dead_letter:
             lines.append(
                 f"\n☠️ <b>Постоянная ошибка ({_retry_count}/{_max_retries} попыток):</b>\n"
                 f"<code>{html.escape(op['error_msg'][:400])}</code>"
@@ -2909,8 +2910,9 @@ async def cb_op_detail(
     try:
         steps = await pool.fetch(
             "SELECT step_num, target, status, message FROM operation_log "
-            "WHERE op_id=$1 ORDER BY step_num DESC LIMIT 5",
-            op_id,
+            "WHERE op_id=$1 AND EXISTS (SELECT 1 FROM operation_queue "
+            "WHERE id=$1 AND owner_id=$2) ORDER BY step_num DESC LIMIT 5",
+            op_id, user_id,
         )
     except Exception:
         steps = []
@@ -2934,11 +2936,12 @@ async def cb_op_detail(
             text=btn_label,
             callback_data=BmCb(action="op_retry", op_id=op_id),
         )
-    if op["status"] == "running":
+    if op["status"] in {_ost.RUNNING, _ost.PENDING, _ost.SCHEDULED}:
         kb.button(
             text="🔄 Обновить прогресс",
             callback_data=BmCb(action="op_detail", op_id=op_id),
         )
+    if op["status"] == "running":
         kb.button(
             text="🛑 Отменить операцию",
             callback_data=BmCb(action="op_cancel", op_id=op_id),
