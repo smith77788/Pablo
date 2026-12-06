@@ -6075,6 +6075,29 @@ async def _is_cancelled(pool: asyncpg.Pool, op_id: int) -> bool:
     return result
 
 
+async def _recover_claimed_dispatch(
+    pool, op_id: int, owner_id: int, claimed_at, *,
+    where: str, last_error: str | None = None,
+) -> None:
+    """Release only this attempt, preserving owner controls after uncertainty."""
+    # The owner can pause, require approval or move the schedule while the
+    # handler finishes or while an admission read is unavailable. Decide and
+    # write in one statement so we never park a paused job in pending.
+    await _retrying_execute(
+        pool,
+        "UPDATE operation_queue SET "
+        "status=CASE WHEN pause_requested THEN 'paused' "
+        "WHEN requires_approval THEN 'waiting_approval' ELSE 'pending' END,"
+        "started_at=NULL,claimed_by=NULL,acct_wait_since=NULL,"
+        "scheduled_for=CASE WHEN pause_requested OR requires_approval THEN scheduled_for "
+        "ELSE GREATEST(scheduled_for,now()+interval '10 seconds') END,"
+        "last_error=COALESCE($5::text,last_error) "
+        "WHERE id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4 AND status='running'",
+        op_id, owner_id, _WORKER_ID, claimed_at, last_error,
+        log_ctx=f"[{where} op={op_id}]", where=where,
+    )
+
+
 async def _admit_claimed_dispatch(pool, row: dict) -> bool:
     """Check the exact reserved attempt after preparation, before its handler."""
     op_id, owner_id, claimed_at = row["id"], row["owner_id"], row["dispatch_claimed_at"]
@@ -6105,13 +6128,8 @@ async def _admit_claimed_dispatch(pool, row: dict) -> bool:
         # Never dispatch on uncertainty. Defer only our exact attempt, without
         # changing retry history or overwriting another process's claim.
         log_exc_swallow(log, f"op_worker: допуск к исполнению не подтверждён op={op_id}")
-        await _retrying_execute(
-            pool,
-            "UPDATE operation_queue SET status='pending',started_at=NULL,claimed_by=NULL,"
-            "acct_wait_since=NULL,scheduled_for=GREATEST(scheduled_for,now()+interval '10 seconds') "
-            f"WHERE {scope} AND status='running'", *args,
-            log_ctx=f"[dispatch_admit_retry op={op_id}]",
-            where="dispatch_admit_retry",
+        await _recover_claimed_dispatch(
+            pool, op_id, owner_id, claimed_at, where="dispatch_admit_retry",
         )
         return False
 
@@ -7296,20 +7314,10 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
 
             if (project_claimed_at is not None and project_state == "running"
                     and result.get("project_local_repair") is True):
-                # Read pause/approval/schedule atomically with the change. A
-                # late pause must release this attempt without opening transport.
-                await _retrying_execute(
-                    pool,
-                    "UPDATE operation_queue SET "
-                    "status=CASE WHEN pause_requested THEN 'paused' "
-                    "WHEN requires_approval THEN 'waiting_approval' ELSE 'pending' END,"
-                    "started_at=NULL,claimed_by=NULL,acct_wait_since=NULL,"
-                    "scheduled_for=CASE WHEN pause_requested OR requires_approval THEN scheduled_for "
-                    "ELSE GREATEST(scheduled_for,now()+interval '10 seconds') END,"
-                    "last_error='Ответ Telegram сохранён; повторится только запись в каталог' "
-                    "WHERE id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4 AND status='running'",
-                    op_id,owner_id,_WORKER_ID,project_claimed_at,
-                    log_ctx=f"[project_local_repair op={op_id}]",where="project_local_repair",
+                await _recover_claimed_dispatch(
+                    pool, op_id, owner_id, project_claimed_at,
+                    where="project_local_repair",
+                    last_error="Ответ Telegram сохранён; повторится только запись в каталог",
                 )
                 return
 
