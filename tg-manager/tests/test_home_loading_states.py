@@ -35,7 +35,7 @@ const errRu = () => 'Нет связи', errHtml = () => 'error';
     )
     assert result.returncode == 0, result.stderr
     data = json.loads(result.stdout)
-    assert data['rendered'] == [{'bots': 0}]
+    assert data['rendered'] == [{'bots': 0, 'recent_activity': []}]
     assert data['pending'] is None
     assert data['states'][-1][2] is True
     assert 'устаревшими' in data['states'][-1][1]

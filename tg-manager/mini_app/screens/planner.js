@@ -55,7 +55,10 @@ function _plScreen() {
 async function openPlanner() {
   _plScreen();
   push('s-planner');
-  if (_PL_TOKEN !== TK) { _PL_DATA = _PL_VIEW = null; _PL_TOKEN = TK; _PL_LIMIT = 0; }
+  if (_PL_TOKEN !== TK) {
+    plClose();
+    _PL_DATA = _PL_VIEW = null; _PL_TOKEN = TK; _PL_LIMIT = _PL_PICK_LIMIT = 0;
+  }
   const finder = document.getElementById('plFinder');
   if (finder && _plSearchToken !== TK) {
     finder.remove();
@@ -136,15 +139,16 @@ function _plRepeatSelect(opts, cur) {
 }
 
 function _plForm({title, sub, text, when, repeat, repeatOpts, btn}) {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return `<div class="modal-title">${esc(title)}</div>
     ${sub ? `<div style="font-size:13px;color:var(--hint);margin:-4px 0 10px">${esc(sub)}</div>` : ''}
     ${text !== undefined ? `<div class="field"><label>Текст сообщения</label><textarea id="plText" rows="5" maxlength="4096">${esc(text)}</textarea></div>` : ''}
-    <div class="field"><label>Дата и время (по вашим часам)</label><input type="datetime-local" id="plWhen" value="${esc(when)}">
+    <div class="field"><label for="plWhen">Дата и время (${esc(zone || 'по вашим часам')})</label><input type="datetime-local" id="plWhen" value="${esc(when)}" oninput="plWhenChanged()">
       <div class="preset-row" style="margin-top:6px">
         <span class="chip" role="button" tabindex="0" onclick="plQuickWhen('h1')">Через час</span>
-        <span class="chip" role="button" tabindex="0" onclick="plQuickWhen('eve')">Сегодня 19:00</span>
+        <span class="chip" role="button" tabindex="0" onclick="plQuickWhen('eve')">Ближайшие 19:00</span>
         <span class="chip" role="button" tabindex="0" onclick="plQuickWhen('tom')">Завтра 10:00</span>
-        <span class="chip" role="button" tabindex="0" onclick="plQuickWhen('week')">Через неделю</span>
+        <span class="chip" role="button" tabindex="0" onclick="plQuickWhen('week')">Через неделю в 10:00</span>
       </div></div>
     <div class="field"><label>Повтор</label>${_plRepeatSelect(repeatOpts, repeat)}
       <div class="field-note">Повтор добавляет следующий запуск.</div></div>
@@ -156,14 +160,36 @@ function _plForm({title, sub, text, when, repeat, repeatOpts, btn}) {
 // рассылки чаще всего ставят «через час», «на вечер», «на завтра утром» или
 // «через неделю». Заполняют то же поле #plWhen локальным временем устройства.
 function plQuickWhen(kind) {
-  const d = new Date();
-  if (kind === 'h1') { d.setHours(d.getHours() + 1); d.setSeconds(0, 0); }
+  let d = new Date();
+  if (kind === 'h1') { d = new Date(Math.ceil((d.getTime() + 3600000) / 60000) * 60000); }
   else if (kind === 'eve') { d.setHours(19, 0, 0, 0); if (d <= new Date()) d.setDate(d.getDate() + 1); }
   else if (kind === 'tom') { d.setDate(d.getDate() + 1); d.setHours(10, 0, 0, 0); }
   else if (kind === 'week') { d.setDate(d.getDate() + 7); d.setHours(10, 0, 0, 0); }
   else return;
   const el = document.getElementById('plWhen');
-  if (el) el.value = toLocalInput(d);
+  if (el) {
+    el.value = toLocalInput(d);
+    if (_PL_FORM) _PL_FORM.instant = d;
+  }
+}
+
+function plWhenChanged() {
+  if (_PL_FORM) _PL_FORM.instant = null;
+}
+
+function _plParseWhen(value, known) {
+  const d = new Date(value);
+  if (isNaN(d.getTime())) return {error:'Выберите дату и время'};
+  if (known && toLocalInput(known) === value) return {date:known};
+  // Date chooses the earlier instant for a repeated wall time and advances
+  // across a gap silently. Do neither for a manually entered schedule.
+  if (toLocalInput(d) !== value) return {error:'Этого времени нет из-за перевода часов. Выберите другое.'};
+  const offset = d.getTimezoneOffset();
+  const nextOffset = new Date(d.getTime() + 86400000).getTimezoneOffset();
+  if (nextOffset > offset && toLocalInput(new Date(d.getTime() + (nextOffset - offset) * 60000)) === value) {
+    return {error:'Это время наступает дважды из-за перевода часов. Выберите другое.'};
+  }
+  return {date:d};
 }
 
 function _plDefaultWhen() {
@@ -174,11 +200,13 @@ function _plDefaultWhen() {
 function plEdit(k, id) {
   const it = _plFind(k, id);
   if (!it) { toast('⚠️ Пункт уже не в расписании — обновите экран'); return; }
-  _PL_FORM = {mode: k === 'b' ? 'edit-b' : 'edit-o', id, revision: it.edit_revision};
+  const original = it.when ? new Date(it.when) : null;
+  const instant = original && Number.isFinite(original.getTime()) ? original : null;
+  _PL_FORM = {mode: k === 'b' ? 'edit-b' : 'edit-o', id, revision: it.edit_revision, instant, token: TK};
   _plShow(_plForm({
     title: '✏️ Изменить запуск', sub: _plTitle(it),
     text: k === 'b' ? (it.text || '') : undefined,
-    when: it.when ? toLocalInput(new Date(it.when)) : _plDefaultWhen(),
+    when: instant ? toLocalInput(instant) : _plDefaultWhen(),
     repeat: it.repeat_min, repeatOpts: _plRepeatOpts(it.repeat_min), btn: '💾 Сохранить',
   }));
 }
@@ -201,24 +229,32 @@ function plNew() {
     </div>`);
 }
 
+function _plOpenPicker(title) {
+  _PL_FORM = null;
+  _plShow('<div class="modal-title">' + title + '</div><div id="plPick"><div class="spin-wrap"><div class="spin"></div></div></div>');
+  const box = document.getElementById('plPick'), token = TK;
+  return () => token === TK && box.isConnected && box.closest('.mbg.show')
+    && document.getElementById('s-planner')?.classList.contains('show') ? box : null;
+}
+
 async function plPickBot() {
-  _plShow('<div class="modal-title">📨 Выберите бота</div><div id="plPick"><div class="spin-wrap"><div class="spin"></div></div></div>');
+  const activeBox = _plOpenPicker('📨 Выберите бота');
   try {
     const d = await api('/api/miniapp/bots?limit=500');
     const bots = (d.bots || []).filter(b => b.is_active);
-    const box = document.getElementById('plPick');
+    const box = activeBox();
     if (!box) return;
     box.innerHTML = bots.length ? '<div class="lst">' + bots.map(b =>
       `<div class="li" role="button" tabindex="0" onclick="plNewBroadcast(${Number(b.bot_id)})"><div class="ava ava-orange">🤖</div><div class="li-body"><div class="li-name">@${esc(b.username || b.first_name || b.bot_id)}</div><div class="li-sub">${esc(num(b.subscriber_count || 0))} подп.</div></div><span class="chev">›</span></div>`
     ).join('') + '</div>' : '<div style="font-size:13px;color:var(--hint);padding:6px 0">Нет активных ботов — добавьте бота во вкладке «Боты».</div>';
   } catch (e) {
-    const box = document.getElementById('plPick');
+    const box = activeBox();
     if (box) box.innerHTML = errHtml(errRu(e, 'Не удалось загрузить ботов'), retryCall('plPickBot'));
   }
 }
 
 function plNewBroadcast(botId) {
-  _PL_FORM = {mode: 'new-b', id: botId};
+  _PL_FORM = {mode: 'new-b', id: botId, token: TK};
   _plShow(_plForm({
     title: '📨 Рассылка по расписанию', text: '', when: _plDefaultWhen(),
     repeat: 0, repeatOpts: _plRepeatList(true), btn: '⏰ Запланировать',
@@ -232,12 +268,12 @@ async function plPickMore() {
 }
 
 async function plPickOp() {
-  _plShow('<div class="modal-title">🔁 Какую операцию повторять?</div><div id="plPick"><div class="spin-wrap"><div class="spin"></div></div></div>');
+  const activeBox = _plOpenPicker('🔁 Какую операцию повторять?');
   try {
     const d = await api('/api/miniapp/planner/candidates?limit=' + (_PL_PICK_LIMIT || 30));
     const items = d.items || [];
     const pg = d.page || null;
-    const box = document.getElementById('plPick');
+    const box = activeBox();
     if (!box) return;
     box.innerHTML = items.length ? '<div class="lst">' + items.map(o =>
       `<div class="li" role="button" tabindex="0" onclick="plNewOp(${Number(o.id)})"><div class="ava ava-orange">⚙️</div><div class="li-body"><div class="li-name">${esc(o.title || opRu(o.op_type))}</div><div class="li-sub">${esc((o.text || '').substring(0, 70) || opRu(o.op_type))}${o.finished_at ? ' · ' + esc(ago(o.finished_at)) : ''}</div></div><span class="chev">›</span></div>`
@@ -246,13 +282,13 @@ async function plPickOp() {
         allLabel: 'Показано всё, что можно повторять'})
       : '<div style="font-size:13px;color:var(--hint);padding:6px 0">Пока нечего повторять: здесь появятся завершённые публикации, рассылки и проверки флота.</div>';
   } catch (e) {
-    const box = document.getElementById('plPick');
+    const box = activeBox();
     if (box) box.innerHTML = errHtml(errRu(e, 'Не удалось загрузить операции'), retryCall('plPickOp'));
   }
 }
 
 function plNewOp(opId) {
-  _PL_FORM = {mode: 'new-o', id: opId};
+  _PL_FORM = {mode: 'new-o', id: opId, token: TK};
   _plShow(_plForm({
     title: '🔁 Повторить по расписанию', sub: 'Та же работа, те же цели — в выбранное время',
     when: _plDefaultWhen(), repeat: 1440, repeatOpts: _plRepeatList(), btn: '⏰ Запланировать',
@@ -261,13 +297,14 @@ function plNewOp(opId) {
 
 async function plSave() {
   const f = _PL_FORM;
-  if (!f) return;
+  if (!f || f.saving) return;
   const errEl = document.getElementById('plErr');
   const fail = (m) => { errEl.textContent = m; errEl.style.display = 'block'; };
+  if (f.token !== TK) return fail('Сессия изменилась. Откройте форму заново.');
   errEl.style.display = 'none';
   const whenVal = document.getElementById('plWhen').value;
-  const dt = new Date(whenVal);  // datetime-local — локальное время устройства
-  if (isNaN(dt.getTime())) return fail('Выберите дату и время');
+  const {date:dt, error} = _plParseWhen(whenVal, f.instant);
+  if (error) return fail(error);
   if (dt <= new Date()) return fail('Время должно быть в будущем');
   const repeat = Number(document.getElementById('plRepeat').value) || 0;
   const textEl = document.getElementById('plText');
@@ -275,6 +312,7 @@ async function plSave() {
   if (textEl && !text) return fail('Введите текст');
   const btn = document.getElementById('plBtn');
   const label = btn.textContent;
+  f.saving = true;
   btn.disabled = true; btn.textContent = '⏳ Сохранение…';
   try {
     const editing=f.mode.startsWith('edit-'), run_at=dt.toISOString();
@@ -291,12 +329,14 @@ async function plSave() {
       path='/api/miniapp/planner/operation/'+f.id+'/schedule';
     }
     await api(path,{method:'POST',headers,body:JSON.stringify(payload)});
+    if (f.token !== TK) return;
     if (_PL_FORM===f) plClose();
     toast(editing?'✅ Сохранено':'✅ Запланировано');
     await plLoad();
   } catch (e) {
-    fail(errRu(e, 'Не удалось сохранить'));
+    if (_PL_FORM === f && f.token === TK) fail(errRu(e, 'Не удалось сохранить'));
   } finally {
+    f.saving = false;
     btn.disabled = false; btn.textContent = label;
   }
 }

@@ -4497,7 +4497,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
 
     async def bot_factory_create(request: web.Request) -> web.Response:
-        """Создание ботов со всеми настройками из Mini App."""
+        """Register one existing bot, then report optional settings separately."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
@@ -4505,37 +4505,48 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             data = await request.json()
         except Exception:
             return _err("Не удалось разобрать запрос", 400)
+        if not isinstance(data, dict):
+            return _err("Не удалось разобрать запрос", 400)
         token = validate_string(data.get("token"), max_len=200)
         name_template = validate_string(data.get("name"), max_len=128)
-        uname_template = validate_string(data.get("username"), max_len=32)
         description = validate_string(data.get("description"), max_len=512)
         short_desc = validate_string(data.get("short_description"), max_len=120)
-        # ВАЖНО: этот путь регистрирует ОДИН уже существующий токен и применяет
-        # оформление через Bot API — BotFather здесь не участвует. Поэтому
-        # account_id («аккаунт для BotFather») и count принимать нельзя: раньше
-        # они читались и молча игнорировались, а count ещё и возвращался в ответе,
-        # создавая иллюзию, что количество учтено. Массовое создание НОВЫХ ботов
-        # через BotFather — отдельная операция op_type="bot_factory" (в боте).
+        # Existing-bot registration accepts no factory count and never creates
+        # new Telegram bots. Ecosystem ownership is a prerequisite, not a
+        # validation error to return after the registry has already changed.
         ecosystem_id = data.get("ecosystem_id")
         if not token:
             return _err("Укажите токен бота", 400)
         if not name_template:
-            return _err("имя бота обязательно", 400)
+            return _err("Имя бота обязательно", 400)
         if not validate_bot_token(token):
             return _err("Неверный формат токена", 400)
         try:
+            if ecosystem_id is not None:
+                if isinstance(ecosystem_id, str) and re.fullmatch(r"[1-9][0-9]{0,18}", ecosystem_id):
+                    ecosystem_id = int(ecosystem_id)
+                if type(ecosystem_id) is not int or not 0 < ecosystem_id < 2**63:
+                    return _err("Неверный номер экосистемы", 400)
+                if not await _ecosystem_is_mine(pool, ecosystem_id, uid):
+                    return _err("Экосистема не найдена", 404)
+
             import aiohttp as _aio
+
             async with _aio.ClientSession() as _http:
                 async with _http.get(
                     f"https://api.telegram.org/bot{token}/getMe",
                     timeout=_aio.ClientTimeout(total=10),
                 ) as _resp:
                     me = await _resp.json()
-            if not me.get("ok"):
-                return _err(f"Telegram отказал: {me.get('description', 'неверный токен')}", 400)
-            bot_info = me["result"]
-            bot_id = bot_info["id"]
+            if not isinstance(me, dict) or me.get("ok") is not True:
+                return _err("Telegram не подтвердил токен бота", 400)
+            bot_info = me.get("result")
+            bot_id = bot_info.get("id") if isinstance(bot_info, dict) else None
+            if type(bot_id) is not int or not 0 < bot_id < 2**63:
+                return _err("Telegram не подтвердил номер бота", 502)
+
             from database import db as _db
+
             already_owned = await _safe_count(pool,
                 "SELECT COUNT(*) FROM managed_bots WHERE bot_id=$1 AND added_by=$2", bot_id, uid)
             if not already_owned:
@@ -4543,21 +4554,61 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 _lim = await get_bot_limit(pool, uid)
                 if await get_effective_bot_count(pool, uid) >= _lim:
                     return _err(f"Достигнут лимит ботов ({_lim})", 403)
+        except Exception as exc:
+            log.warning("bot_factory_create validation uid=%d error=%s", uid, type(exc).__name__)
+            return _err(_INTERNAL_ERROR, 500)
+
+        async def own_active_binding() -> bool:
+            return bool(await pool.fetchval(
+                """SELECT EXISTS (
+                       SELECT 1 FROM managed_bots WHERE bot_id=$1 AND added_by=$2 AND is_active=TRUE
+                   )""",
+                bot_id, uid,
+            ))
+
+        applied, warnings = [], []
+
+        def confirmed():
+            return _json_resp({
+                "ok": True, "bot_id": bot_id,
+                "username": bot_info.get("username", ""),
+                "first_name": bot_info.get("first_name", ""),
+                "applied_settings": applied, "settings_warnings": warnings,
+            })
+
+        try:
             result = await _db.add_bot(pool, token, bot_id, bot_info.get("username", ""), bot_info.get("first_name", ""), uid)
             if result == "taken":
                 return _err("Этот бот уже добавлен другим пользователем", 409)
             if result is False:
+                if not await own_active_binding():
+                    return _err("Подключение не подтверждено. Проверьте состояние бота в списке.", 409)
                 return _json_resp({"ok": True, "already_exists": True, "bot_id": bot_id})
+        except Exception as exc:
+            # add_bot can commit the row and then fail in referral bookkeeping.
+            # Trust a fresh owner-scoped read, not this exception alone.
+            log.warning("bot_factory_create registry uid=%d error=%s", uid, type(exc).__name__)
+            try:
+                if await own_active_binding():
+                    warnings.append("Бот есть в вашем списке. Оформление и привязка не проверялись.")
+                    return confirmed()
+            except Exception as check_exc:
+                log.warning("bot_factory_create registry check uid=%d error=%s", uid, type(check_exc).__name__)
+            return _err("Не удалось подтвердить подключение бота. Проверьте список перед повтором.", 500)
+
+        # Keep optional work outside the registry step: the user already owns
+        # the registered bot even if a later settings call fails.
+        try:
             from services import bot_api
-            applied, warnings = [], []
+
             fields = (
-                ("name", "setMyName", name_template),
-                ("description", "setMyDescription", description),
-                ("short_description", "setMyShortDescription", short_desc),
+                ("name", "setMyName", name_template, "Имя"),
+                ("description", "setMyDescription", description, "Описание"),
+                ("short_description", "setMyShortDescription", short_desc, "Краткое описание"),
             )
             async with _aio.ClientSession() as _http:
                 limited = False
-                for key, method, value in fields:
+                for key, method, value, label in fields:
                     if not value:
                         continue
                     if limited:
@@ -4567,45 +4618,47 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                         response = await bot_api._call(_http, token, method, **{key: value})
                     except (_aio.ClientError, OSError, TimeoutError, ValueError):
                         response = {}
+                    if not isinstance(response, dict):
+                        response = {}
                     if response.get("ok") is True:
                         applied.append(key)
                     else:
                         limited = str(response.get("error_code")) == "429"
-                        label = {"name":"Имя", "description":"Описание", "short_description":"Краткое описание"}[key]
                         warnings.append(f"{label} не подтверждено Telegram")
-            # Привязка к экосистеме. Номер приходит из тела запроса, то есть
-            # целиком со стороны клиента, а экосистема — структура доступа:
-            # всё, что в ней лежит, видно её владельцу (_BOTS_VISIBLE_SQL).
-            # Без проверки владения посторонний дописывал бота в ЧУЖУЮ
-            # экосистему, и тот появлялся в списке ботов её владельца. Это тот
-            # же гейт, что в ecosystem_brain.add_member, только для другой
-            # таблицы — там он есть, здесь его не было.
-            if ecosystem_id:
-                try:
-                    if not await _ecosystem_is_mine(pool, ecosystem_id, uid):
-                        from database.db import record_manual_action
+        except Exception as exc:
+            warnings.append("Не удалось подтвердить оформление бота в Telegram.")
+            log.warning("bot_factory_create profile uid=%d error=%s", uid, type(exc).__name__)
 
-                        await record_manual_action(
-                            pool, uid, "ecosystem_foreign_link_refused",
-                            target=f"eco:{ecosystem_id} bot:{bot_id}",
-                            result="refused")
-                        return _err("Экосистема не найдена", 404)
-                    await pool.execute(
-                        "INSERT INTO ecosystem_bots (ecosystem_id, bot_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-                        int(ecosystem_id), bot_id,
-                    )
+        if ecosystem_id is not None:
+            try:
+                # The link table has no foreign keys: lock both identities
+                # while establishing the binding, and recheck both owners in
+                # the very statement that inserts it. No blocking remote I/O
+                # is performed while those locks are held.
+                linked = await pool.fetchval(
+                    """WITH owned AS MATERIALIZED (
+                           SELECT e.id AS ecosystem_id, b.bot_id
+                             FROM ecosystems e CROSS JOIN managed_bots b
+                            WHERE e.id=$1 AND b.bot_id=$2
+                              AND e.owner_id=$3 AND b.added_by=$3 AND b.is_active=TRUE
+                            FOR SHARE OF e, b
+                       ), inserted AS (
+                           INSERT INTO ecosystem_bots (ecosystem_id, bot_id)
+                           SELECT ecosystem_id, bot_id FROM owned
+                           ON CONFLICT (ecosystem_id, bot_id) DO NOTHING
+                           RETURNING ecosystem_id
+                       )
+                       SELECT EXISTS (SELECT 1 FROM owned)""",
+                    ecosystem_id, bot_id, uid,
+                )
+                if linked:
                     applied.append("ecosystem")
-                except Exception as e:
-                    log.warning("bot_factory_create ecosystem link: %s", e)
-            return _json_resp({
-                "ok": True, "bot_id": bot_id,
-                "username": bot_info.get("username", ""),
-                "first_name": bot_info.get("first_name", ""),
-                "applied_settings": applied, "settings_warnings": warnings,
-            })
-        except Exception:
-            log.error("bot_factory_create failed uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+                else:
+                    warnings.append("Бот не привязан: экосистема или доступ к боту изменились.")
+            except Exception as exc:
+                warnings.append("Не удалось подтвердить привязку бота к экосистеме.")
+                log.warning("bot_factory_create ecosystem uid=%d error=%s", uid, type(exc).__name__)
+        return confirmed()
 
     async def bot_factory_create_new(request: web.Request) -> web.Response:
         """Реальное создание НОВЫХ ботов через @BotFather (паритет с ботом).

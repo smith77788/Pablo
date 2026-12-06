@@ -38,7 +38,10 @@ try {
             return route.fulfill({status:500,json:{error:'Тестовый сбой'}});
           }
           return route.fulfill({json:{bots:scenario === 'empty' ? 0 : 123, accounts:4,
-            recent_activity: scenario === 'empty' ? [] : [{action:'bot_added',created_at:'2026-11-29T10:00:00Z'}]}});
+            recent_activity: scenario === 'empty' ? [] : [
+              {action:'bot_added',created_at:new Date(Date.now()-60_000).toISOString()},
+              {action:'broadcast_sent',created_at:'2024-01-01T10:00:00Z'},
+            ]}});
         }
         if (p === '/api/miniapp/summary') {
           if (scenario === 'error') return route.fulfill({status:500,json:{error:'Тестовый сбой'}});
@@ -95,6 +98,10 @@ try {
           await retry.click();
         }
         await home.locator('#actList').getByText(scenario === 'empty' ? 'Нет активности' : 'Бот добавлен',{exact:true}).waitFor();
+        await home.locator('#miniChart').getByText(scenario === 'empty' ? 'Нет недавних операций' : '1 в срезе',
+          {exact:true}).waitFor();
+        if (scenario !== 'empty') await home.locator('#miniChart').getByText(
+          'Из последних 10 операций, не полная статистика',{exact:true}).waitFor();
         assert.equal(metricsCalls,scenario === 'error' ? 2 : 1);
         await home.locator('#homeMetricsFold summary').click();
         await home.locator('#homeMetricsFold summary').click();

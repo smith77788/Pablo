@@ -1683,7 +1683,7 @@ textarea.ff-control{resize:vertical}
     </details>
     <details class="home-fold" id="homeMetricsFold">
       <summary><span class="home-fold-title">Ресурсы и журнал событий</span>
-        <span class="home-fold-hint">Ресурсы, активность за семь дней и последние события</span></summary>
+        <span class="home-fold-hint">Ресурсы, последние операции и недавняя активность</span></summary>
       <div class="home-fold-body">
         <div id="homeDataStatus" role="status" aria-live="polite" class="home-data-status" tabindex="-1"></div>
         <div class="sec-row" style="margin-top:8px">
@@ -1699,7 +1699,7 @@ textarea.ff-control{resize:vertical}
         </div>
         <!-- Activity chart -->
         <div class="sec-row" style="margin-top:8px">
-          <div class="sec">Активность за 7 дней</div>
+          <div class="sec">Последние операции по дням</div>
           <span class="sec-btn" onclick="openUnifiedDashboard()">Подробнее →</span>
         </div>
         <div class="mini-chart-wrap" id="miniChart">
@@ -13894,22 +13894,21 @@ function renderCards(d) {
 function renderMiniChart(acts) {
   const el = document.getElementById('miniChart');
   if (!el) return;
-  const labels = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
-  const counts = [0,0,0,0,0,0,0];
-  acts.forEach(a => {
-    if (!a.created_at) return;
-    const dow = (new Date(a.created_at).getDay()+6)%7;
-    counts[dow]++;
-  });
-  const max = Math.max(...counts,1);
-  const total = counts.reduce((a,b)=>a+b,0);
-  el.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
-    <span style="font-size:12px;font-weight:600;color:var(--hint)">События по дням</span>
-    <span class="badge b-bl">${total} всего</span>
+  const days = homeActivityWeek(acts);
+  const total = days.reduce((sum, day) => sum + day.count, 0);
+  if (!total) {
+    el.innerHTML = empty('📅', 'Нет недавних операций', 'В полученной ленте нет операций за последние 7 календарных дней.');
+    return;
+  }
+  const max = Math.max(...days.map(day => day.count));
+  const label = days.map(day => day.date.toLocaleDateString('ru-RU') + ': ' + day.count).join(', ');
+  el.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;gap:8px">
+    <span style="font-size:12px;font-weight:600;color:var(--hint)">Из последних 10 операций, не полная статистика</span>
+    <span class="badge b-bl">${total} в срезе</span>
   </div>
-  <div class="mini-bars">${labels.map((l,i)=>`<div class="mini-bar-col">
-    <div class="mini-bar-item" style="height:${Math.max(3,Math.round(counts[i]/max*48))}px;background:${counts[i]>0?'linear-gradient(to top,var(--btn),rgba(96,165,250,.45))':'rgba(var(--fg-rgb),.06)'}"></div>
-    <div class="mini-bar-lbl">${l}</div>
+  <div class="mini-bars" role="img" aria-label="${esc(label)}">${days.map(({date,count})=>`<div class="mini-bar-col">
+    <div class="mini-bar-item" style="height:${Math.max(3,Math.round(count/max*48))}px;background:${count>0?'linear-gradient(to top,var(--btn),rgba(96,165,250,.45))':'rgba(var(--fg-rgb),.06)'}"></div>
+    <div class="mini-bar-lbl">${date.toLocaleDateString('ru-RU',{weekday:'short'})}</div>
   </div>`).join('')}</div>`;
 }
 

@@ -17,7 +17,28 @@
 // errRu, showModal — вызываются в момент клика, когда оба скрипта уже
 // отработали.
 
-function accStopQrPoll(){ if(_accQrTimer){ clearInterval(_accQrTimer); _accQrTimer=null; } }
+// Единственный QR-процесс на владельца. Закрытие/смена вкладки аннулирует
+// право старого запроса менять интерфейс, а не пытается отменить серверную запись.
+let _accQrGeneration=0, _accQrInFlight=null, _accQrNeeds2fa=false;
+
+function _accClearQrTimer(){
+  if(_accQrTimer!==null){ clearTimeout(_accQrTimer); _accQrTimer=null; }
+}
+
+function accStopQrPoll(){
+  ++_accQrGeneration;
+  _accQrNeeds2fa=false;
+  _accClearQrTimer();
+  const pass=document.getElementById('accQr2fa');
+  if(pass) pass.value='';
+}
+
+async function _accQrRequest(path, body){
+  const request=api(path,{method:'POST',body:JSON.stringify(body)});
+  _accQrInFlight=request;
+  try{ return await request; }
+  finally{ if(_accQrInFlight===request) _accQrInFlight=null; }
+}
 
 function accSetLoginMethod(m){
   accStopQrPoll(); accPhoneAutoStop(); _accErr('');
@@ -150,7 +171,7 @@ async function accPhonePullCode(){
     const inp=document.getElementById('accPhoneCode');
     if(inp) inp.value=code;
     _accResendNote('Код взят из служебного чата этого аккаунта. Нажмите «Подтвердить код».');
-    toast('📩 Код получен: '+code);
+    toast('📩 Код получен и подставлен в поле');
   }catch(e){ _accErr(errRu(e, 'Не удалось выполнить вход — попробуйте ещё раз')); }
   finally{ if(b){ b.disabled=false; b.textContent=prev||'📩 Взять код из моей сессии'; } }
 }
@@ -188,36 +209,87 @@ async function accPhoneAutoToggle(){
 }
 
 // Вход по QR ────────────────────────────────────────────
-async function accQrStart(){
-  _accErr(''); const box=document.getElementById('accQrBox');
-  box.innerHTML='⏳ Генерирую QR…';
-  try{
-    const r=await api('/api/miniapp/account/add/qr/start',{method:'POST',body:JSON.stringify({})});
-    box.innerHTML='<img src="'+r.qr_png+'" alt="QR" style="width:200px;height:200px;border-radius:12px;background:#fff;padding:8px">';
-    document.getElementById('accQrHint').style.display='block';
-    accStopQrPoll();
-    _accQrTimer=setInterval(accQrPoll, 3000);
-  }catch(e){ _accErr(errRu(e, 'Не удалось выполнить вход — попробуйте ещё раз')); box.innerHTML='<button class="btn btn-p" onclick="accQrStart()" style="width:100%">↺ Повторить</button>'; }
+function _accQrError(gen, error){
+  if(gen!==_accQrGeneration) return;
+  accStopQrPoll();
+  document.getElementById('accQrHint').style.display='none';
+  document.getElementById('accQrStep-2fa').style.display='none';
+  document.getElementById('accQrBox').innerHTML=
+    '<button class="btn btn-p" onclick="accQrStart()" style="width:100%">↺ Получить новый QR</button>';
+  _accErr(errRu(error, 'Не удалось выполнить вход — попробуйте ещё раз'));
 }
 
-async function accQrPoll(){
+function _accScheduleQrPoll(gen){
+  if(gen!==_accQrGeneration) return;
+  _accClearQrTimer();
+  _accQrTimer=setTimeout(()=>{
+    _accQrTimer=null;
+    if(gen===_accQrGeneration) accQrPoll(gen);
+  },3000);
+}
+
+async function accQrStart(){
+  accStopQrPoll();
+  const gen=_accQrGeneration;
+  _accErr('');
+  const box=document.getElementById('accQrBox');
+  document.getElementById('accQrHint').style.display='none';
+  document.getElementById('accQrStep-2fa').style.display='none';
+  box.textContent='⏳ Генерирую QR…';
   try{
-    const r=await api('/api/miniapp/account/add/qr/poll',{method:'POST',body:JSON.stringify({proxy_id:_accProxy().id})});
+    // Старый опрос может ещё обрабатывать состояние на сервере. Не создаём
+    // новую QR-сессию параллельно с ним (даже при закрытии и повторном открытии).
+    if(_accQrInFlight){
+      try{ await _accQrInFlight; }catch(_){ /* результат старого запроса не нужен */ }
+    }
+    if(gen!==_accQrGeneration) return;
+    const r=await _accQrRequest('/api/miniapp/account/add/qr/start',{});
+    if(gen!==_accQrGeneration) return;
+    const src=r?.qr_png;
+    if(typeof src!=='string'||!/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(src))
+      throw new Error('Сервер не вернул QR. Получите новый QR-код.');
+    const img=document.createElement('img');
+    img.src=src; img.alt='QR';
+    img.style.cssText='width:200px;height:200px;border-radius:12px;background:#fff;padding:8px';
+    box.replaceChildren(img);
+    document.getElementById('accQrHint').style.display='block';
+    _accScheduleQrPoll(gen);
+  }catch(e){ _accQrError(gen,e); }
+}
+
+async function accQrPoll(gen){
+  if(gen!==_accQrGeneration||_accQrInFlight||_accQrNeeds2fa) return;
+  try{
+    const r=await _accQrRequest('/api/miniapp/account/add/qr/poll',{proxy_id:_accProxy().id});
+    if(gen!==_accQrGeneration) return;
     if(r.status==='done'){ _accDone(r); }
-    else if(r.status==='need_2fa'){ accStopQrPoll(); document.getElementById('accQrStep-2fa').style.display='block'; toast('❗ Требуется пароль 2FA'); }
-    // pending → ждём следующий тик
-  }catch(e){ accStopQrPoll(); _accErr(errRu(e, 'Не удалось выполнить вход — попробуйте ещё раз')); }
+    else if(r.status==='need_2fa'){
+      _accQrNeeds2fa=true;
+      document.getElementById('accQrHint').style.display='none';
+      document.getElementById('accQrBox').textContent='Сканирование подтверждено.';
+      document.getElementById('accQrStep-2fa').style.display='block';
+      toast('❗ Требуется пароль 2FA');
+    }else if(r.status==='pending'){ _accScheduleQrPoll(gen); }
+    else throw new Error('Не удалось определить состояние QR. Получите новый QR-код.');
+  }catch(e){ _accQrError(gen,e); }
 }
 
 async function accQr2fa(){
-  _accErr(''); const password=document.getElementById('accQr2fa').value||'';
+  if(!_accQrNeeds2fa||_accQrInFlight) return;
+  const gen=_accQrGeneration;
+  _accErr('');
+  const input=document.getElementById('accQr2fa');
+  const password=input.value||'';
   if(!password){ _accErr('Введите пароль 2FA'); return; }
-  const b=document.getElementById('accQr2faBtn'); b.disabled=true; b.textContent='⏳ Проверяю…';
+  input.value='';
+  const b=document.getElementById('accQr2faBtn');
+  b.disabled=true; b.textContent='⏳ Проверяю…';
   try{
-    const r=await api('/api/miniapp/account/add/qr/2fa',{method:'POST',body:JSON.stringify({password,proxy_id:_accProxy().id})});
-    _accDone(r);
-  }catch(e){ _accErr(errRu(e, 'Не удалось выполнить вход — попробуйте ещё раз')); }
-  finally{ b.disabled=false; b.textContent='🔓 Подтвердить 2FA'; }
+    const r=await _accQrRequest('/api/miniapp/account/add/qr/2fa',{password,proxy_id:_accProxy().id});
+    if(gen===_accQrGeneration) _accDone(r);
+  }catch(e){
+    if(gen===_accQrGeneration) _accErr(errRu(e, 'Не удалось выполнить вход — попробуйте ещё раз'));
+  }finally{ b.disabled=false; b.textContent='🔓 Подтвердить 2FA'; }
 }
 
 async function accFileUpload(){

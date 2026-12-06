@@ -108,11 +108,13 @@ async function loadHomeMetrics() {
   try {
     const d = await api('/api/miniapp/dashboard');
     if (session !== TK) return;
-    if (!d || !Array.isArray(d.recent_activity) && !Object.hasOwn(d, 'bots')) {
+    if (!d || (!Array.isArray(d.recent_activity) &&
+        (d.recent_activity != null || !Object.prototype.hasOwnProperty.call(d, 'bots')))) {
       throw new Error('Нет данных в ответе');
     }
-    renderCards(d);
-    renderAct(d.recent_activity || []);
+    const items = (d.recent_activity || []).filter(row => row && typeof row === 'object');
+    renderCards({...d,recent_activity:items});
+    renderAct(items);
     loadHomeMetrics.lastSession = session;
     loadHomeMetrics.lastData = d;
     homeLoadState('homeDataStatus', '');
@@ -129,4 +131,23 @@ async function loadHomeMetrics() {
   } finally {
     if (loadHomeMetrics.pending === session) loadHomeMetrics.pending = null;
   }
+}
+
+// Группируем записи по локальным календарным датам, а не по номеру дня
+// недели: семь суток считаются корректно даже при переводе часов.
+function homeActivityWeek(activities, now = new Date()) {
+  const key = d => [d.getFullYear(), d.getMonth(), d.getDate()].join('-');
+  const week = Array.from({length:7}, (_, i) => ({
+    date: new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6 + i),
+    count: 0,
+  }));
+  const byDay = new Map(week.map(item => [key(item.date), item]));
+  for (const item of activities) {
+    if (!item?.created_at) continue;
+    const date = new Date(item.created_at);
+    if (!Number.isFinite(date.getTime()) || date > now) continue;
+    const day = byDay.get(key(date));
+    if (day) day.count += 1;
+  }
+  return week;
 }

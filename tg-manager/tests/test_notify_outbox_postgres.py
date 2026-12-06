@@ -225,3 +225,76 @@ def test_old_worker_cannot_delete_or_reschedule_a_new_claim(pool, monkeypatch, f
         ) == before
 
     _run(exercise())
+
+
+def test_retry_after_protects_already_queued_messages_in_later_batches(pool, monkeypatch):
+    """One Telegram rejection must not let the next batch retry that chat early."""
+    monkeypatch.setattr(notify_outbox, "_BATCH", 1)
+    other = UID + 1
+
+    class Limit(Exception):
+        retry_after = 600
+
+    class Bot:
+        def __init__(self):
+            self.sent = []
+
+        async def send_message(self, uid, text, **kwargs):
+            self.sent.append(uid)
+            if uid == UID:
+                raise Limit("Too Many Requests")
+
+    async def exercise():
+        for uid, text in ((UID, "first"), (UID, "second"),
+                          (UID, "later"), (other, "independent")):
+            assert await notify_outbox.enqueue(pool, uid, "p", text)
+        await pool.execute(
+            "UPDATE notification_outbox SET next_attempt_at=now() WHERE user_id=ANY($1::bigint[])",
+            [UID, other],
+        )
+        later = await pool.fetchval(
+            "UPDATE notification_outbox SET next_attempt_at=now()+interval '1 day' "
+            "WHERE user_id=$1 AND text='later' RETURNING next_attempt_at", UID,
+        )
+        bot = Bot()
+        assert await notify_outbox.deliver_once(pool, bot) == 0
+        assert await notify_outbox.deliver_once(pool, bot) == 1
+        assert bot.sent == [UID, other], "a Telegram wait was shortened across batch boundaries"
+        first, second, future = await pool.fetch(
+            """SELECT attempts, next_attempt_at, extract(epoch FROM next_attempt_at-now()) AS wait
+                 FROM notification_outbox WHERE user_id=$1 ORDER BY id""", UID,
+        )
+        assert first["attempts"] == 1 and second["attempts"] == 0
+        assert first["wait"] >= 600 and second["wait"] >= 600
+        assert future["next_attempt_at"] == later
+
+    _run(exercise())
+
+
+def test_acknowledged_delivery_survives_a_single_delete_failure(pool):
+    """Retry the fenced acknowledgement, never the acknowledged send."""
+    class BlipPool:
+        def __init__(self):
+            self.deletes = 0
+
+        async def execute(self, query, *args):
+            if query.startswith("DELETE FROM notification_outbox"):
+                self.deletes += 1
+                if self.deletes == 1:
+                    raise ConnectionError("lost connection before DELETE")
+            return await pool.execute(query, *args)
+
+        def __getattr__(self, key):
+            return getattr(pool, key)
+
+    async def exercise():
+        assert await notify_outbox.enqueue(pool, UID, "p", "only once")
+        await pool.execute("UPDATE notification_outbox SET next_attempt_at=now() WHERE user_id=$1", UID)
+        flaky, bot = BlipPool(), _Bot()
+        assert await notify_outbox.deliver_once(flaky, bot) == 1
+        # Even if the remaining lease would expire, there must be no row left.
+        await pool.execute("UPDATE notification_outbox SET next_attempt_at=now() WHERE user_id=$1", UID)
+        assert await notify_outbox.deliver_once(flaky, bot) == 0
+        assert flaky.deletes == 2 and len(bot.sent) == 1
+
+    _run(exercise())

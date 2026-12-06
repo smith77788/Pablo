@@ -10,6 +10,18 @@
 // остаются в index.html.
 
 let _botCardSequence = 0;
+const _botScreenReads = new Map();
+function _botStartRead(screen, botId) {
+  const read = {botId, token: TK};
+  _botScreenReads.set(screen, read);
+  return read;
+}
+function _botOwnsRead(screen, read) {
+  return !!read && _botScreenReads.get(screen) === read && read.token === TK;
+}
+function _botShowsRead(screen, read) {
+  return _botOwnsRead(screen, read) && document.getElementById(screen)?.classList.contains('show');
+}
 async function openBot(botId) {
   const seq = ++_botCardSequence, session = TK;
   const active = () => seq === _botCardSequence && session === TK && document.getElementById('s-botdetail')?.classList.contains('show');
@@ -306,6 +318,7 @@ async function submitBotProfile() {
 }
 
 async function openBotSubs(botId, botName, tag = '') {
+  _botStartRead('s-botsubs', botId);
   BS_BOT_ID = botId;
   BS_OFFSET = 0;
   BS_TAG = (tag || '');
@@ -313,15 +326,25 @@ async function openBotSubs(botId, botName, tag = '') {
   txt('bs-name', BS_TAG ? ('#'+BS_TAG+' · '+botName) : ('Подписчики · '+botName));
   txt('bs-cnt', '');
   txt('bsList', '<div class="spin-wrap"><div class="spin"></div></div>');
-  document.getElementById('bs-more').style.display='none';
+  const more = document.getElementById('bs-more');
+  more.style.display='none';
+  const btn = more.querySelector('button');
+  if (btn) btn.disabled = false;
   push('s-botsubs');
   await loadBotSubs(false);
 }
 
 async function loadBotSubs(append) {
+  const screen = 's-botsubs', read = _botScreenReads.get(screen);
+  if (!_botShowsRead(screen, read) || read.loading) return;
+  const moreBtn = document.querySelector('#bs-more button');
+  const id = read.botId, offset = BS_OFFSET, tag = BS_TAG;
+  read.loading = true;
+  if (moreBtn) moreBtn.disabled = true;
   try {
-    const d = await api('/api/miniapp/bot/'+BS_BOT_ID+'/subscribers?offset='+BS_OFFSET
-                       + (BS_TAG ? '&tag='+encodeURIComponent(BS_TAG) : ''));
+    const d = await api('/api/miniapp/bot/'+id+'/subscribers?offset='+offset
+                       + (tag ? '&tag='+encodeURIComponent(tag) : ''));
+    if (!_botShowsRead(screen, read)) return;
     const subs = d.subscribers||[];
     BS_TOTAL = d.total||0;
     txt('bs-cnt', num(BS_TOTAL)+' '+plural(BS_TOTAL,'подписчик','подписчика','подписчиков'));
@@ -354,10 +377,14 @@ async function loadBotSubs(append) {
     }
     BS_OFFSET += subs.length;
     const moreEl = document.getElementById('bs-more');
-    moreEl.style.display = (BS_OFFSET < BS_TOTAL) ? 'block' : 'none';
+    moreEl.style.display = (subs.length > 0 && BS_OFFSET < BS_TOTAL) ? 'block' : 'none';
   } catch(e) {
+    if (!_botShowsRead(screen, read)) return;
     if (!append) txt('bsList', errHtml(errRu(e), retryCall('loadBotSubs', append)));
     else toast('⚠️ '+errRu(e,'Не удалось догрузить подписчиков'));
+  } finally {
+    read.loading = false;
+    if (_botOwnsRead(screen, read) && moreBtn) moreBtn.disabled = false;
   }
 }
 
@@ -463,42 +490,81 @@ async function saveBotNote() {
 
 async function openBotCommands(botId) {
   CMD_BOT_ID = botId;
+  if (typeof closeCmdModal === 'function') closeCmdModal();
   push('s-botcommands');
   loadBotCommands();
 }
 
+function _botCommandControls(ready) {
+  const screen = document.getElementById('s-botcommands');
+  const add = screen?.querySelector('[onclick="openCmdModal()"]');
+  const clear = screen?.querySelector('[onclick="clearBotCommands()"]');
+  if (add) add.disabled = !ready;
+  if (clear) clear.disabled = !ready || !CMD_LIST.length;
+  screen?.querySelectorAll('[data-bot-cmd-delete]').forEach(btn => { btn.disabled = !ready; });
+}
+
 async function loadBotCommands() {
+  const screen = 's-botcommands';
+  if (!document.getElementById(screen)?.classList.contains('show')) return;
+  const read = _botStartRead(screen, CMD_BOT_ID);
+  CMD_LIST = [];
+  _botCommandControls(false);
   txt('cmdList', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/bot/'+CMD_BOT_ID+'/commands');
-    CMD_LIST = d.commands||[];
-    if (!CMD_LIST.length) { txt('cmdList', empty('⌨️','Нет команд','Добавьте первую команду')); return; }
-    txt('cmdList', CMD_LIST.map((c,i)=>`
+    const d = await api('/api/miniapp/bot/'+read.botId+'/commands');
+    if (!_botShowsRead(screen, read)) return;
+    if (!Array.isArray(d.commands)) throw Error('Сервер не вернул список команд');
+    read.commands = CMD_LIST = d.commands;
+    txt('cmdList', d.commands.length ? d.commands.map((c,i)=>`
       <div class="row">
         <div class="row-body">
           <div class="row-name">/${esc(c.command)}</div>
           <div class="row-val">${esc(c.description)}</div>
         </div>
-        <div class="row-right"><button class="btn btn-d" style="padding:5px 10px;min-width:0;font-size:12px" onclick="deleteCmd(${i})" aria-label="Удалить">✕</button></div>
+        <div class="row-right"><button class="btn btn-d" style="padding:8px 14px;min-width:44px;min-height:44px;font-size:12px" data-bot-cmd-delete onclick="confirmBotCommandRemoval(${i})" aria-label="Удалить команду /${esc(c.command)}">✕</button></div>
       </div>
-    `).join(''));
-  } catch(e) { txt('cmdList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('loadBotCommands')})); }
+    `).join('') : empty('⌨️','Нет команд','Добавьте первую команду'));
+    _botCommandControls(true);
+  } catch(e) {
+    if (_botShowsRead(screen, read)) txt('cmdList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('loadBotCommands')}));
+  }
 }
 
 async function clearBotCommands() {
-  // Пустое меню нечего чистить; иначе подтверждение называет, сколько уйдёт
-  // и что увидят люди: меню команд бота в Telegram опустеет.
-  const n = (CMD_LIST || []).length;
-  if (!n) { toast('ℹ️ У бота нет команд'); return; }
-  if (!await askConfirm('Удалить все ' + n + ' ' + plural(n, 'команду', 'команды', 'команд') + ' бота?\n\nМеню команд у бота в Telegram опустеет.')) return;
+  await confirmBotCommandRemoval(null);
+}
+
+async function confirmBotCommandRemoval(index) {
+  const screen = 's-botcommands', read = _botScreenReads.get(screen);
+  if (!_botShowsRead(screen, read) || !read.commands || read.mutating) return;
+  const {commands,botId} = read, n = commands.length;
+  const clear = index === null, cmd = clear ? null : commands[index];
+  if (!n || (!clear && !cmd)) return;
+  const message = clear
+    ? 'Удалить все ' + n + ' ' + plural(n, 'команду', 'команды', 'команд') + ' бота?\n\nМеню команд у бота в Telegram опустеет.'
+    : 'Удалить команду /' + cmd.command + '?';
+  read.mutating = true;
+  _botCommandControls(false);
   try {
-    await api('/api/miniapp/bot/'+CMD_BOT_ID+'/commands', {method:'PUT', body:JSON.stringify({commands:[]})});
-    toast('🗑 Все команды удалены');
-    loadBotCommands();
-  } catch(e) { toast('⚠️ '+errRu(e,'Не удалось удалить команды')); }
+    if (!await askConfirm(message) || !_botShowsRead(screen, read)) return;
+    const remaining = clear ? [] : commands.filter((_,i) => i !== index);
+    await api('/api/miniapp/bot/'+botId+'/commands', {method:'PUT', body:JSON.stringify({commands:remaining})});
+    if (!_botShowsRead(screen, read)) return;
+    toast(clear ? '🗑 Все команды удалены' : '🗑 Команда /'+cmd.command+' удалена');
+    await loadBotCommands();
+  } catch(e) {
+    if (_botShowsRead(screen, read)) toast('⚠️ '+errRu(e,'Не удалось удалить команды'));
+  } finally {
+    read.mutating = false;
+    if (_botOwnsRead(screen, read)) _botCommandControls(true);
+  }
 }
 
 async function openBotStats(botId, botName) {
+  const screen = 's-botstats', read = _botStartRead(screen, botId);
+  BSTATS_SUBS = 0;
+  window._bstatsLast = null;
   BSTATS_BOT_ID = botId;
   BSTATS_BOT_NAME = botName || '';
   txt('bstats-title', '📊 ' + (botName || 'Статистика бота'));
@@ -508,6 +574,7 @@ async function openBotStats(botId, botName) {
   txt('bstatsDetails', '');
   try {
     const d = await api('/api/miniapp/bot/'+botId+'/stats');
+    if (!_botShowsRead(screen, read)) return;
     BSTATS_SUBS = d.aud_total||0;
     window._bstatsLast = d;  // для «Скопировать сводку» — те же числа, что на экране
     // Четырнадцать чисел, из которых не нажималось ни одно: «Воронок 3» — а
@@ -556,8 +623,9 @@ async function openBotStats(botId, botName) {
       + dRow('Рост за 7 дней', '+'+num(d.aud_week), 'bstatsGo("subs")')
       + '<div style="margin-top:10px"><button class="btn btn-s" style="width:100%" onclick="botStatsCopy()">📋 Скопировать сводку</button></div>');
   } catch(e) {
+    if (!_botShowsRead(screen, read)) return;
     txt('bstatsChart', ''); txt('bstatsDetails', '');
-    txt('bstatsGrid', `<div style="grid-column:1/-1">${errHtml(errRu(e), `openBotStats(${Number(botId)}, ${JSON.stringify(String(botName||''))})`)}</div>`);
+    txt('bstatsGrid', `<div style="grid-column:1/-1">${errHtml(errRu(e), retryCall('openBotStats', botId, botName))}</div>`);
   }
 }
 
@@ -582,7 +650,9 @@ function botStatsText(d, name) {
 
 function botStatsCopy() {
   const d = window._bstatsLast;
-  if (!d) { toast('⚠️ Статистика ещё не загружена'); return; }
+  if (!d || !_botShowsRead('s-botstats', _botScreenReads.get('s-botstats'))) {
+    toast('⚠️ Статистика ещё не загружена'); return;
+  }
   copyToClipboard(botStatsText(d, BSTATS_BOT_NAME), '📋 Сводка статистики скопирована');
 }
 

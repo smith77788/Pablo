@@ -44,6 +44,8 @@ _PER_USER_CAP = 200
 # Сколько держим взятую строку, пока идёт отправка. Упавший процесс отдаёт её
 # соседу через этот срок.
 _CLAIM_S = 300
+# После подтверждённой доставки повторяем только запись в БД, не отправку.
+_ACK_RETRY_S = 0.075
 # Один зависший HTTP-ответ не держит весь проход. Лимит включает запасной
 # запрос с простым текстом. Даже 20 таймаутов укладываются в срок захвата.
 _SEND_TIMEOUT_S = 10.0
@@ -184,6 +186,7 @@ async def deliver_once(pool, bot) -> int:
     _last_to_user: dict[int, float] = {}  # когда в этом проходе слали этому uid
     retry_user_at: dict[int, float] = {}
     loop = asyncio.get_running_loop()
+    claimed_ids = [int(row["id"]) for row in rows]
     for r in rows:
         rid, uid, pref = int(r["id"]), int(r["user_id"]), r["pref"] or ""
         attempt = int(r["attempts"])
@@ -222,7 +225,22 @@ async def deliver_once(pool, bot) -> int:
             reason = str(exc) or type(exc).__name__
             retry_after = db._notify_retry_after(exc)
             if retry_after:
-                retry_user_at[uid] = loop.time() + retry_after + 1
+                wait_for_user = retry_after + 1
+                retry_user_at[uid] = loop.time() + wait_for_user
+                # Срок действует и на строки, не попавшие в этот пакет.
+                # Чужие чаты не ждут, более поздние сроки не сдвигаются.
+                # Для текущего пакета действует локальное отложение ниже
+                # или проверка retry_user_at перед отправкой.
+                try:
+                    await pool.execute(
+                        "UPDATE notification_outbox "
+                        "SET next_attempt_at = now() + make_interval(secs => $3) "
+                        "WHERE user_id = $1 AND id <> ALL($2::bigint[]) "
+                        "AND next_attempt_at < now() + make_interval(secs => $3)",
+                        uid, claimed_ids, wait_for_user,
+                    )
+                except Exception:
+                    log_exc_swallow(log, f"notify_outbox: срок ограничения чата user={uid} не записан")
             if permanent or expired:
                 if not await _drop(pool, rid, attempt):
                     continue
@@ -257,16 +275,20 @@ async def deliver_once(pool, bot) -> int:
 
 async def _drop(pool, rid: int, attempt: int) -> bool:
     """Завершить только свой захват: другой процесс мог уже повторить попытку."""
-    try:
-        return await pool.execute(
-            "DELETE FROM notification_outbox WHERE id = $1 AND attempts = $2",
-            rid, attempt,
-        ) == "DELETE 1"
-    except Exception:
-        # Не удалилась — через _CLAIM_S уйдёт повтором: лишний отчёт дешевле
-        # потерянного.
-        log_exc_swallow(log, f"notify_outbox: строка {rid} не удалена")
-        return False
+    for retry in (False, True):
+        try:
+            return await pool.execute(
+                "DELETE FROM notification_outbox WHERE id = $1 AND attempts = $2",
+                rid, attempt,
+            ) == "DELETE 1"
+        except Exception:
+            if retry:
+                # При устойчивом отказе строка вернётся после истечения
+                # захвата. Посланное не считаем потерянным.
+                log_exc_swallow(log, f"notify_outbox: строка {rid} не удалена")
+                return False
+            await asyncio.sleep(_ACK_RETRY_S)
+    return False
 
 
 async def run(pool, bot) -> None:

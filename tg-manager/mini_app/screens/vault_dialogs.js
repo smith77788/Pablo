@@ -132,15 +132,31 @@ async function vaultChatAction(cid, change) {
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не получилось')); }
 }
 
+let _vaultDialogRequest = null;
+function vaultDialogQuery() {
+  return (document.getElementById('vaultSearch')?.value || '').trim();
+}
+
 async function reloadVaultDialogs() {
-  const owner = VAULT_OWNER_ID, token = vaultSession();
-  const q = (document.getElementById('vaultSearch') || {}).value || '';
-  const d = await api(vaultPath('/api/miniapp/vault/dialogs?folder=' + encodeURIComponent(VAULT_FOLDER)
-                                + (q.trim().length >= 2 ? '&q=' + encodeURIComponent(q.trim()) : '')));
-  if (owner !== VAULT_OWNER_ID || token !== vaultSession()) return;
-  _VAULT_COUNTS = d.counts || {};
-  renderVaultChats(d.chats || []);
-  return d;
+  const list = document.getElementById('vaultList');
+  if (!list) return;
+  const request = _vaultDialogRequest = {};
+  const owner = VAULT_OWNER_ID, token = vaultSession(), folder = VAULT_FOLDER, q = vaultDialogQuery();
+  const current = () => request === _vaultDialogRequest && owner === VAULT_OWNER_ID &&
+    token === vaultSession() && folder === VAULT_FOLDER && q === vaultDialogQuery() &&
+    list === document.getElementById('vaultList');
+  try {
+    const d = await api(vaultPath('/api/miniapp/vault/dialogs?folder=' + encodeURIComponent(folder)
+                                  + (q.length >= 2 ? '&q=' + encodeURIComponent(q) : '')));
+    if (!current()) return;
+    _VAULT_COUNTS = d.counts || {};
+    renderVaultChats(d.chats || []);
+    return d;
+  } catch (e) {
+    // Existing callers show a retry option for a failed current view.
+    // An older request must not replace that view with its own failure.
+    if (current()) throw e;
+  }
 }
 
 // Подзаголовок шапки переписки: как «был(а) недавно» в Telegram, только про дело.
@@ -166,15 +182,21 @@ function _vaultDur(mins) {
 }
 
 let _vaultInfoRequest = null;
+function vaultInfoCurrent(request, cid) {
+  return !!request && request === _vaultInfoRequest && request.cid === String(cid) &&
+    request.owner === VAULT_OWNER_ID && request.token === vaultSession() &&
+    request.box === document.getElementById('vaultInfoBody') &&
+    !!document.getElementById('mo-vault-info')?.classList.contains('show');
+}
 async function openVaultDialogInfo(cid) {
   cid = cid || VAULT_CHAT;
   const box = document.getElementById('vaultInfoBody');
   if (!box) return;
   box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   showModal('mo-vault-info');
-  const request = _vaultInfoRequest = {}, owner = VAULT_OWNER_ID, token = vaultSession();
-  const current = () => request === _vaultInfoRequest && owner === VAULT_OWNER_ID && token === vaultSession() &&
-    document.getElementById('mo-vault-info')?.classList.contains('show');
+  const request = _vaultInfoRequest = {owner:VAULT_OWNER_ID, token:vaultSession(),
+                                       cid:String(cid), box, ready:false};
+  const current = () => vaultInfoCurrent(request, cid);
   try {
     const i = await api(vaultPath('/api/miniapp/vault/chat/' + cid + '/info'));
     if (!current()) return;
@@ -223,23 +245,31 @@ async function openVaultDialogInfo(cid) {
       <button class="btn btn-s" style="width:100%;margin-top:6px;font-size:12px" onclick="saveVaultNote(${cid})">Сохранить заметку</button>`}
       ${i.peer_username ? `<a class="btn btn-s" style="display:block;width:100%;margin-top:10px;font-size:12px;text-align:center;text-decoration:none" href="https://t.me/${esc(i.peer_username)}" target="_blank">✈️ Открыть в Telegram</a>` : ''}
       <div style="font-size:11px;color:var(--hint);margin-top:10px">${i.awaiting_reply ? '⏳ Ждёт вашего ответа с ' + dt(i.waiting_since) : 'Ответа не ждёт'}</div>`;
+    request.ready = true;
   } catch (e) { if (current()) box.innerHTML = errHtml(errRu(e), 'openVaultDialogInfo(' + cid + ')'); }
 }
 
 async function vaultInfoAction(cid, change) {
-  const request = _vaultInfoRequest, owner = VAULT_OWNER_ID, token = vaultSession();
+  const request = _vaultInfoRequest;
+  if (!request?.ready || VAULT_READ_ONLY || !vaultInfoCurrent(request, cid)) return;
   await vaultChatAction(cid, change);
-  if (request === _vaultInfoRequest && owner === VAULT_OWNER_ID && token === vaultSession() &&
-      document.getElementById('mo-vault-info')?.classList.contains('show')) openVaultDialogInfo(cid);
+  if (vaultInfoCurrent(request, cid)) openVaultDialogInfo(cid);
 }
 
 async function saveVaultNote(cid) {
-  const v = (document.getElementById('vaultNote') || {}).value || '';
+  const request = _vaultInfoRequest;
+  const field = document.getElementById('vaultNote');
+  if (!field || !request?.ready || VAULT_READ_ONLY || !vaultInfoCurrent(request, cid)) return;
+  const value = field.value;
+  const current = () => vaultInfoCurrent(request, cid) && !VAULT_READ_ONLY &&
+    document.getElementById('vaultNote') === field && field.value === value;
   try {
     await api(vaultPath('/api/miniapp/vault/chat/' + cid + '/state'),
-              {method: 'POST', body: JSON.stringify({note: v})});
-    toast('📝 Заметка сохранена');
-  } catch (e) { toast('⚠️ ' + errRu(e, 'Не сохранено')); }
+              {method: 'POST', body: JSON.stringify({note: value})});
+    if (current()) toast('📝 Заметка сохранена');
+  } catch (e) {
+    if (current()) toast('⚠️ ' + errRu(e, 'Не сохранено'));
+  }
 }
 
 // Разделитель дат между сообщениями — «9 ноября», как в Telegram.

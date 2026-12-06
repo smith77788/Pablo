@@ -210,6 +210,7 @@ class _QueuePool:
         self.rows = rows
         self.deleted: list[int] = []
         self.rescheduled: list[tuple] = []
+        self.deferred_recipients: list[tuple] = []
 
     async def fetch(self, query, *args):
         rows, self.rows = self.rows, []
@@ -220,7 +221,10 @@ class _QueuePool:
             self.deleted.append(args[0])
             return "DELETE 1"
         elif "next_attempt_at" in query:
-            self.rescheduled.append(args)
+            if "user_id = $1" in query:
+                self.deferred_recipients.append(args)
+            else:
+                self.rescheduled.append(args)
         return "OK"
 
 
@@ -273,6 +277,7 @@ def test_flood_wait_delays_the_same_recipient_without_blocking_others():
     assert pool.deleted == [6]
     assert [(r[0], r[1]) for r in pool.rescheduled] == [(4, 1), (5, 1)]
     assert all(row[2] >= 600 for row in pool.rescheduled)
+    assert pool.deferred_recipients == [(777200, [4, 5, 6], 601)]
 
 
 def test_outbox_plain_fallback_disables_the_bots_default_html():
