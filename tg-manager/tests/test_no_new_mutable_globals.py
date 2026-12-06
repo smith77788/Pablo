@@ -280,6 +280,7 @@ PROCESS_LOCAL: dict[str, str] = {
     "services/op_worker.py:_daily_uncertain_release_overflow": (
         "При переполнении локального списка неопределённости дневной захват закрыт."),
     "services/op_worker.py:_accounts_in_use": "быстрый локальный фильтр; арбитр — аренда в БД",
+    "services/op_worker.py:_op_account_demand": "спрос операции к фоновым циклам ЭТОГО процесса (прогрев уступает сессию); арбитр — аренда в БД, расхождение = прогрев уступит позже",
     "services/op_worker.py:_operation_account_locks": "то же, привязка операция→аккаунты",
     "services/op_worker.py:_op_started_mono": (
         "когда операция ЭТОГО процесса стартовала (monotonic) — только для "
