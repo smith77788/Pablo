@@ -310,14 +310,19 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
 
     async def _register() -> None:
         try:
-            await db.register_or_update_user(
-                pool,
-                uid,
-                message.from_user.username,
-                message.from_user.first_name or "",
+            created = await db.register_or_update_user(
+                pool, uid, message.from_user.username, message.from_user.first_name or "",
             )
         except Exception:
             log_exc_swallow(log, "Не удалось зарегистрировать или обновить пользователя")
+            return
+        if created is True:
+            try:
+                await notify_new_platform_user(
+                    message.bot, pool, uid, message.from_user.username, message.from_user.first_name or "",
+                )
+            except Exception:
+                log_exc_swallow(log, "Не удалось оповестить о новой регистрации")
 
     # Новичку регистрация нужна ДО всего остального (реферал, онбординг).
     # Вернувшемуся владельцу она — просто отметка last_seen: идёт одной пачкой
@@ -330,15 +335,7 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
         register_task = _spawn_bg(_register(), name="start_register")
 
     try:
-        if is_new:
-            await notify_new_platform_user(
-                message.bot,
-                pool,
-                uid,
-                message.from_user.username,
-                message.from_user.first_name or "",
-            )
-        elif existing and (existing.get("last_seen") or existing.get("last_active")):
+        if existing and (existing.get("last_seen") or existing.get("last_active")):
             # Record reentry if user was absent 7+ days
             last = existing.get("last_seen") or existing.get("last_active")
             if last.tzinfo is None:

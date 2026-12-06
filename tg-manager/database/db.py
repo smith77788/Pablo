@@ -6850,33 +6850,37 @@ async def count_operation_errors(pool: asyncpg.Pool, op_id: int) -> int:
 
 async def register_or_update_user(
     pool: asyncpg.Pool, user_id: int, username: str = None, first_name: str = None
-) -> None:
-    """Регистрировать нового или обновить существующего пользователя."""
+) -> bool:
+    """Return True only for the caller that actually creates the platform user.
+
+    The unique constraint elects the winner across concurrent /start handlers;
+    a separate profile read is not evidence of a new registration.
+    """
+    args = (user_id, username, first_name)
     try:
-        await pool.execute(
+        inserted = await pool.fetchval(
             """INSERT INTO platform_users (user_id, username, first_name, last_seen, trial_started_at)
                VALUES ($1, $2, $3, now(), now())
-               ON CONFLICT (user_id) DO UPDATE
-               SET username = COALESCE($2, platform_users.username),
-                   first_name = COALESCE($3, platform_users.first_name),
-                   last_seen = now()""",
-            user_id,
-            username,
-            first_name,
-        )
-    except asyncpg.UndefinedColumnError:
-        # Совместимость: старая схема v14 использует last_active
+               ON CONFLICT (user_id) DO NOTHING RETURNING TRUE""", *args)
+        if inserted:
+            return True
         await pool.execute(
+            """UPDATE platform_users
+                  SET username=COALESCE($2, username), first_name=COALESCE($3, first_name), last_seen=now()
+                WHERE user_id=$1""", *args)
+    except asyncpg.UndefinedColumnError:
+        # The pre-v39 schema used last_active instead.
+        inserted = await pool.fetchval(
             """INSERT INTO platform_users (user_id, username, first_name, last_active)
                VALUES ($1, $2, $3, now())
-               ON CONFLICT (user_id) DO UPDATE
-               SET username = COALESCE($2, platform_users.username),
-                   first_name = COALESCE($3, platform_users.first_name),
-                   last_active = now()""",
-            user_id,
-            username,
-            first_name,
-        )
+               ON CONFLICT (user_id) DO NOTHING RETURNING TRUE""", *args)
+        if inserted:
+            return True
+        await pool.execute(
+            """UPDATE platform_users
+                  SET username=COALESCE($2, username), first_name=COALESCE($3, first_name), last_active=now()
+                WHERE user_id=$1""", *args)
+    return False
 
 
 async def get_all_platform_users(
