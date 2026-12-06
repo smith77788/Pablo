@@ -12248,24 +12248,16 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
 
 
-    async def team_audit(request: web.Request) -> web.Response:
-        uid = _get_uid(request)
-        if not uid or not _is_admin(uid): return _err("Раздел только для владельца платформы", 403)
-        try:
-            rows = await pool.fetch(
-                """SELECT ol.op_id, ol.target, ol.status, ol.message, ol.created_at,
-                          oq.owner_id, oq.op_type, oq.label
-                   FROM operation_log ol
-                   JOIN operation_queue oq ON oq.id = ol.op_id
-                   WHERE ol.created_at > NOW() - INTERVAL '7 days'
-                   ORDER BY ol.created_at DESC LIMIT 200"""
-            )
-            return _json_resp({"entries": [dict(r) for r in rows]})
-        except Exception:
-            log.exception("team_audit")
-            return _err(_INTERNAL_ERROR, 500)
-
-    app.router.add_get("/api/miniapp/team/audit", team_audit)
+    # `/api/miniapp/team/audit` удалён 06.12.2026. Он был СЛОВО В СЛОВО
+    # дубль `/api/miniapp/admin/audit` (тот же join operation_log с
+    # operation_queue, та же проверка `_is_admin`, та же выдача) и отличался
+    # ровно двумя вещами: окном в 7 дней вместо суток и потолком 200 вместо
+    # 100. К нему не вело НИ ОДНОЙ двери — он полтора года ждал, пока его
+    # выберут вместо живого, а выбирают такие по имени и подписи, не по тому,
+    # кого уже зовут. Единственное его умение — окно шире суток — перенесено
+    # в живую ручку параметром `days` (1/7/30), вместе со страницами, честным
+    # итогом и серверным фильтром по типу. Тот же порядок, что у «Быстрого
+    # поста»: сначала перенести умение, потом удалять.
     # `/api/miniapp/my_activity` удалён 29.11.2026. Он отдавал последние
     # 50 строк журнала операций без смещения и без итога, то есть выдавал
     # страницу за весь журнал, и к нему не вело ни одной двери: экран

@@ -95,7 +95,8 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать админские маршруты мини-аппа."""
     from services.mini_app_api import (
         _INTERNAL_ERROR, _admin_broadcast_core, _err, _get_uid, _is_admin,
-        _json_resp, _list_limit, bad_body_response, log,
+        _json_resp, _list_limit, _list_offset, _page_meta, _safe_count,
+        _safe_fetch, bad_body_response, log,
     )
 
 
@@ -449,21 +450,57 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid or not _is_admin(uid):
             return _err("Раздел только для владельца платформы", 403)
-        try:
-            rows = await pool.fetch(
-                """SELECT ol.op_id, ol.step_num, ol.target, ol.status, ol.message, ol.created_at,
-                          oq.owner_id, oq.op_type, oq.label
-                   FROM operation_log ol
-                   JOIN operation_queue oq ON oq.id = ol.op_id
-                   WHERE ol.created_at > NOW() - INTERVAL '24 hours'
-                   ORDER BY ol.created_at DESC LIMIT 100""")
-            return _json_resp({"audit": [
+        # Окно — то же, что у сводки по типам (1/7/30 дней). Раньше лента
+        # всегда брала сутки и подписывалась «за сутки», а переключатель окна
+        # менял только сводку выше: владелец платформы переключал на 30 дней,
+        # видел сводку за месяц и ленту за сутки с подписью «за сутки» — две
+        # разные правды на одном экране. Число из адреса в SQL не подставляем,
+        # проверяем по списку до запроса.
+        days_raw = (request.query.get("days") or "1").strip()
+        if days_raw not in _OPS_STATS_DAYS:
+            return _err("Окно журнала бывает 1, 7 или 30 дней", 400)
+        days = int(days_raw)
+        # Фильтр по типу считает СЕРВЕР. Раньше экран отбирал тип среди
+        # загруженных ста строк и писал «3 из 100»: срез среза, по которому
+        # нельзя судить ни о чём. У владельца платформы строк журнала за сутки
+        # бывают тысячи.
+        op_type = (request.query.get("op_type") or "").strip()
+        if op_type and not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", op_type):
+            return _err("Неизвестный тип операции", 400)
+        limit = _list_limit(request, 100, 200)
+        offset = _list_offset(request)
+        where = "ol.created_at > NOW() - make_interval(days => $1)"
+        args: list = [days]
+        if op_type:
+            args.append(op_type)
+            where += f" AND oq.op_type = ${len(args)}"
+        rows = await _safe_fetch(pool,
+            f"""SELECT ol.op_id, ol.step_num, ol.target, ol.status, ol.message, ol.created_at,
+                       oq.owner_id, oq.op_type, oq.label
+                  FROM operation_log ol
+                  JOIN operation_queue oq ON oq.id = ol.op_id
+                 WHERE {where}
+                 ORDER BY ol.created_at DESC, ol.id DESC
+                 LIMIT ${len(args) + 1} OFFSET ${len(args) + 2}""",
+            *args, limit, offset)
+        if rows is None:
+            log.warning("admin_audit: журнал недоступен uid=%d", uid)
+            return _err("Журнал платформы временно недоступен", 503)
+        total = await _safe_count(pool,
+            f"""SELECT COUNT(*) FROM operation_log ol
+                  JOIN operation_queue oq ON oq.id = ol.op_id
+                 WHERE {where}""", *args)
+        total = max(int(total or 0), offset + len(rows))
+        return _json_resp({
+            "audit": [
                 {**dict(r), "created_at": r["created_at"].isoformat() if r["created_at"] else None}
                 for r in rows
-            ]})
-        except Exception:
-            log.exception("admin_audit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            ],
+            "days": days,
+            "op_type": op_type or None,
+            "total": total,
+            "page": _page_meta(offset, limit, len(rows), total),
+        })
 
     async def admin_ops_stats(request: web.Request) -> web.Response:
         uid = _get_uid(request)

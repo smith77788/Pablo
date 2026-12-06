@@ -39678,6 +39678,11 @@ async function loadAdminLlmQuota() {
 // кликабельно». Теперь окно выбирается (1/7/30 — список проверяет сервер),
 // строка типа фильтрует журнал целей, и есть обновление.
 let ADM_OPS_DAYS = 7, ADM_OPS_TYPE = '', ADM_OPS_FEED = [], ADM_OPS_TYPES = [];
+// Итог ленты журнала — С СЕРВЕРА. Раньше лента всегда брала сутки, фильтр по
+// типу отбирал среди загруженных ста строк («3 из 100» — срез среза), а
+// переключатель окна менял только сводку выше: на экране жили две разные
+// правды. Теперь окно, фильтр и страницы считает сервер.
+let ADM_OPS_FEED_TOTAL = null;
 const ADM_OPS_WIN = [[1, 'Сутки'], [7, '7 дней'], [30, '30 дней']];
 
 async function admOpsWindow(d) { ADM_OPS_DAYS = d; ADM_OPS_TYPE = ''; await openAdminOps(true); }
@@ -39688,31 +39693,68 @@ async function admOpsWindow(d) { ADM_OPS_DAYS = d; ADM_OPS_TYPE = ''; await open
 // Строка зовёт себя НОМЕРОМ, а не значением: сырой `op_type` в разметку не
 // попадает вовсе (его английский вид владельцу не показывают — это держит
 // tests/test_miniapp_speaks_russian.py), а тип берётся из своего списка.
-function admOpsType(i) {
+async function admOpsType(i) {
   const t = (typeof i === 'number') ? (ADM_OPS_TYPES[i] || '') : String(i || '');
   ADM_OPS_TYPE = (ADM_OPS_TYPE === t) ? '' : t;
-  admOpsFeed();
   for (const el of document.querySelectorAll('#adm-ops-body .row.tap[data-opi]')) {
     el.classList.toggle('on', !!ADM_OPS_TYPE
       && ADM_OPS_TYPES[+el.getAttribute('data-opi')] === ADM_OPS_TYPE);
   }
+  // Фильтр по типу теперь серверный: перезапрашиваем ленту, а не режем
+  // загруженную страницу. Пока ответ не пришёл, показываем, что идёт работа,
+  // — иначе непонятно, фильтр пустой или просто не нажалось.
+  ADM_OPS_FEED = []; ADM_OPS_FEED_TOTAL = null;
+  txt('adm-ops-feed', '<div class="spin-wrap" role="status"><div class="spin"></div></div>');
+  try {
+    const d = await api(_admOpsFeedQuery(0));
+    ADM_OPS_FEED = d.audit || [];
+    ADM_OPS_FEED_TOTAL = d.total != null ? d.total : ADM_OPS_FEED.length;
+    admOpsFeed();
+  } catch (e) {
+    txt('adm-ops-feed', errHtml(errRu(e, 'Не удалось загрузить журнал'),
+                                retryCall('admOpsType', ADM_OPS_TYPE)));
+  }
 }
 
+function _admOpsWinRu() {
+  return ADM_OPS_DAYS === 1 ? 'за сутки' : 'за ' + ADM_OPS_DAYS + ' дней';
+}
 function admOpsFeed() {
-  const all = ADM_OPS_FEED;
-  const rows = ADM_OPS_TYPE ? all.filter(f => f.op_type === ADM_OPS_TYPE) : all;
+  const rows = ADM_OPS_FEED;
+  const total = ADM_OPS_FEED_TOTAL == null ? rows.length : ADM_OPS_FEED_TOTAL;
+  const shown = rows.length === total ? num(total) : num(rows.length) + ' из ' + num(total);
   const head = ADM_OPS_TYPE
-    ? `<div class="sec" style="margin-top:12px">Цели за сутки · только ${esc(opRu(ADM_OPS_TYPE))} (${rows.length} из ${all.length})
+    ? `<div class="sec" style="margin-top:12px">Цели ${esc(_admOpsWinRu())} · только ${esc(opRu(ADM_OPS_TYPE))} (${shown})
          <span class="chip" onclick="admOpsType(-1)" role="button" tabindex="0" style="margin-left:8px">× Сбросить</span></div>`
-    : `<div class="sec" style="margin-top:12px">Цели за сутки (последние ${all.length})</div>`;
+    : `<div class="sec" style="margin-top:12px">Цели ${esc(_admOpsWinRu())} (${shown})</div>`;
   const body = rows.length ? '<div class="lst">' + rows.map(f => `<div class="row"><div class="row-body">
         <div class="row-name">${esc(f.label || opRu(f.op_type))} · #${f.op_id} · владелец ${esc(String(f.owner_id))}</div>
         <div class="row-val" style="white-space:normal">${esc(f.target||'')} ${f.message?'— '+esc(String(f.message).slice(0,140)):''}
           <span class="badge ${String(f.status).toLowerCase()==='ok'?'b-gr':'b-rd'}">${esc(_opLogStRu(f.status))}</span></div>
       </div></div>`).join('') + '</div>'
-    : empty('📋', ADM_OPS_TYPE ? 'За сутки целей этого типа не было' : 'За сутки целей не было',
-            ADM_OPS_TYPE ? 'Снимите фильтр, чтобы увидеть остальные' : '');
-  txt('adm-ops-feed', head + body);
+    : empty('📋', ADM_OPS_TYPE ? 'Целей этого типа ' + _admOpsWinRu() + ' не было'
+                                : 'Целей ' + _admOpsWinRu() + ' не было',
+            ADM_OPS_TYPE ? 'Снимите фильтр, чтобы увидеть остальные'
+                         : 'Переключите окно — за больший срок может быть видно');
+  txt('adm-ops-feed', head + body
+    + moreBtn(rows.length, total, 'admOpsFeedMore()'));
+}
+
+async function admOpsFeedMore() {
+  try {
+    const d = await api(_admOpsFeedQuery(ADM_OPS_FEED.length));
+    ADM_OPS_FEED = ADM_OPS_FEED.concat(d.audit || []);
+    ADM_OPS_FEED_TOTAL = d.total != null ? d.total : ADM_OPS_FEED.length;
+    admOpsFeed();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось догрузить журнал')); }
+}
+
+function _admOpsFeedQuery(offset) {
+  const p = new URLSearchParams();
+  p.set('days', ADM_OPS_DAYS);
+  if (ADM_OPS_TYPE) p.set('op_type', ADM_OPS_TYPE);
+  p.set('limit', 100); p.set('offset', offset || 0);
+  return '/api/miniapp/admin/audit?' + p.toString();
 }
 
 async function openAdminOps(keep) {
@@ -39721,7 +39763,7 @@ async function openAdminOps(keep) {
   try {
     const [st, au] = await Promise.all([
       api('/api/miniapp/admin/ops/stats?days=' + ADM_OPS_DAYS),
-      api('/api/miniapp/admin/audit').catch(() => ({audit: []})),
+      api(_admOpsFeedQuery(0)).catch(() => ({audit: [], total: null})),
     ]);
     const rows = st.stats || [];
     const win = ADM_OPS_WIN.map(([d, lbl]) => `<div class="seg-opt${d === ADM_OPS_DAYS ? ' on' : ''}"`
@@ -39743,6 +39785,7 @@ async function openAdminOps(keep) {
     html += '<div id="adm-ops-feed"></div>';
     txt('adm-ops-body', html);
     ADM_OPS_FEED = au.audit || [];
+    ADM_OPS_FEED_TOTAL = au.total != null ? au.total : ADM_OPS_FEED.length;
     admOpsFeed();
   } catch(e) { txt('adm-ops-body', errHtml(errRu(e), 'openAdminOps()')); }
 }
