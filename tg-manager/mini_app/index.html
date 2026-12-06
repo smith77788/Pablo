@@ -17529,6 +17529,38 @@ function _opDetWatch(o) {
   OPDET_STOP = stop;
   schedule();
 }
+function _opGeoCountersAllowed(op) {
+  return ['global_presence_channel','global_presence_group','global_presence_bot',
+    'global_presence_package','global_presence_full_package'].includes(op.op_type)
+    && op.id === op.id.trim() && /^[1-9]\d{0,18}$/.test(op.id)
+    && (op.id.length < 19 || op.id <= '9223372036854775807');
+}
+function _opGeoCountersMount(id,run) {
+  const details = document.getElementById('opdetGeoCounters');
+  if (!details) return;
+  const token = TK, host = details.querySelector('div');
+  const current = () => _opDetailCurrent(run) && token === TK && details.isConnected;
+  const mount = async () => {
+    if (!details.open || !current()) return;
+    details.removeEventListener('toggle',mount);
+    try {
+      const {mountGeoPlanCounters} = await import('/miniapp/geo_plan_counters_view.js');
+      if (!current()) return;
+      mountGeoPlanCounters(details,host,{current,read:async()=>{
+        const r = await fetchT('/api/miniapp/operation/'+id+'/geo_counters',{
+          method:'GET',headers:{Authorization:'Bearer '+token},cache:'no-store',
+        },5000);
+        if (!r.ok) throw Object.assign(new Error('Geo counters unavailable'),{status:r.status});
+        return r.json();
+      }});
+    } catch (_) {
+      if (!current()) return;
+      host.textContent = 'Сводка недоступна. Закройте и снова откройте блок, чтобы повторить.';
+      details.addEventListener('toggle',mount);
+    }
+  };
+  details.addEventListener('toggle',mount);
+}
 async function openOpDetail(opId) {
   const run=++OPDET_RUN;
   OPDET_STOP?.();
@@ -17556,7 +17588,9 @@ async function openOpDetail(opId) {
     OPLOG_ID = o.id;
     if (!_sameOp) { OPLOG_FILTER = ''; OPLOG_Q = ''; OPLOG_ACC = 0; OPLOG_ACC_NAME = ''; }
     OPLOG_ROWS = []; OPLOG_TOTAL = 0; OPLOG_COUNTS = {}; OPLOG_LOADING = false;
+    const geoCounters = _opGeoCountersAllowed(o);
     let html = `<div id="opdetLive">${_opDetLiveHtml(o)}</div>
+      ${geoCounters?'<details class="card" id="opdetGeoCounters" style="margin:8px 16px"><summary style="display:list-item;min-height:44px;cursor:pointer">Сводка всего плана Геосети</summary><div></div></details>':''}
       <div id="opdetReview" hidden style="padding:8px 16px 0"></div>
       <div class="lst" style="margin:12px 16px 0">
         <div class="row"><div class="row-body"><div class="row-name">Тип</div><div class="row-val">${esc(o.label || opRu(o.op_type) || '')}</div></div></div>
@@ -17668,6 +17702,7 @@ async function openOpDetail(opId) {
         </div>`;
     }
     txt('opdetBody', html + '<section id="opdetJournal" aria-label="Журнал операции"></section>');
+    if (geoCounters) _opGeoCountersMount(o.id,run);
     _opDetWatch(o);
     await readJournal();
 
