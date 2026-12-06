@@ -2988,12 +2988,10 @@ async def _failed_after_the_op_was_closed(
     Откуда там исключение (проверено по коду, а не предположено): графики,
     аудит и само уведомление бросить не могут — у `_announce_op_outcome`
     каждый канал в своём try, `_audit` обещает «никогда не бросает», а
-    `db.notify_if_enabled` повторяет отправку и глотает отказ Bot API. А вот
-    сборка клавиатуры к сообщению об итоге не защищена ничем, и у неё есть
-    свой отказ: `CallbackData.pack()` в aiogram бросает ValueError, если
-    данные кнопки длиннее 64 байт или содержат разделитель (проверено по
-    исходнику aiogram 3.30). Там же, после закрытия, стоит продление
-    расписания `_reschedule_recurring`.
+    `db.notify_if_enabled` повторяет отправку при временном отказе Bot API;
+    клавиатура отчёта может быть пропущена, если callback не собрался.
+    Здесь остаётся защита на случай неожиданного сбоя после закрытия —
+    например, при продлении расписания `_reschedule_recurring`.
 
     Сам статус в БД при этом не менялся: и запись провала, и `_maybe_requeue`
     стоят под `status NOT IN terminal`. То есть от «провала» здесь оставались
@@ -7613,71 +7611,78 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             except Exception as e:
                 log_exc_swallow(log, f"physics/compliance telemetry failed for op {op_id}: {e}")
 
-            summary = _op_summary
-            from aiogram.utils.keyboard import InlineKeyboardBuilder
-            from bot.callbacks import BmCb, StrikeCb, MassPubCb, MassOpCb
-            from services import operation_bus
-
-            kb = InlineKeyboardBuilder()
-            # Partial-fail → retry: повторить ТОЛЬКО неудавшиеся цели, а не всю
-            # операцию. Перезапуск целиком тратит лимиты аккаунтов и повторно
-            # обрабатывает успешные цели (дубли постов, повторные вступления).
-            #
-            # mass_publish имеет собственный обработчик (умеет переносить медиа);
-            # для остальных типов кнопка появляется, только если op_type объявил
-            # retry_targets — то есть operation_log.target у него однозначно
-            # обратим в цель. Молча угадывать нельзя: повтор ушёл бы не туда.
-            if op_type == "mass_publish" and _failed > 0:
-                kb.button(
-                    text=f"🔁 Повторить неудавшиеся ({_failed})",
-                    callback_data=MassPubCb(action="retry_failed", target_id=op_id),
-                )
-            elif _failed > 0 and operation_bus.supports_retry_failed(op_type):
-                kb.button(
-                    text=f"🔁 Повторить неудавшиеся ({_failed})",
-                    callback_data=MassOpCb(action="retry_targets", op_id=op_id),
-                )
-            elif _final_status == op_status.PARTIAL:
-                # Недоведённая операция с НУЛЁМ упавших целей: она остановилась
-                # до того, как дошла до остальных (кончились аккаунты, флуд,
-                # лимит). Кнопки повтора упавших здесь быть не может, и без этой
-                # ветки владелец читал «частично выполнена» вообще без выхода —
-                # продолжить можно было только через меню. Повтор безопасен:
-                # уже взятые цели исполнитель пропустит.
-                _left_items = 0
-                try:
-                    _total_items = int((_progress["total_items"] if _progress else 0) or 0)
-                    _left_items = max(0, _total_items - _done_n)
-                except (TypeError, ValueError):
-                    _left_items = 0
-                kb.button(
-                    text=("▶️ Продолжить"
-                          + (f" (осталось {_left_items})" if _left_items else "")),
-                    callback_data=MassOpCb(action="retry_op", op_id=op_id),
-                )
-            # Связка модулей: следующий шаг по тому, что операция произвела
-            # (база → инвайт, новые аккаунты → прогрев, каналы → папка/админ).
-            # Тот же источник шагов, что у плашки итога в мини-аппе.
+            summary = str(_op_summary or "")
+            # Кнопки — лишь дополнение к сохранённому результату. Ошибка
+            # упаковки callback не должна лишать владельца всего отчёта.
+            _report_markup = None
             try:
-                from services import op_chain as _op_chain
-                from bot.handlers.op_chain import add_chain_buttons
+                from aiogram.utils.keyboard import InlineKeyboardBuilder
+                from bot.callbacks import BmCb, StrikeCb, MassPubCb, MassOpCb
+                from services import operation_bus
 
-                add_chain_buttons(kb, op_id, _op_chain.steps_for(
-                    op_type, _final_status, params,
-                    result if isinstance(result, dict) else {}))
-            except Exception:
-                log_exc_swallow(log, f"op_chain: шаги для op {op_id} не собраны")
-            kb.button(
-                text="📋 Детали операции",
-                callback_data=BmCb(action="op_detail", op_id=op_id),
-            )
-            # For strike operations add a direct shortcut to strike history
-            if op_type == "strike":
+                kb = InlineKeyboardBuilder()
+                # Partial-fail → retry: повторить ТОЛЬКО неудавшиеся цели, а не всю
+                # операцию. Перезапуск целиком тратит лимиты аккаунтов и повторно
+                # обрабатывает успешные цели (дубли постов, повторные вступления).
+                #
+                # mass_publish имеет собственный обработчик (умеет переносить медиа);
+                # для остальных типов кнопка появляется, только если op_type объявил
+                # retry_targets — то есть operation_log.target у него однозначно
+                # обратим в цель. Молча угадывать нельзя: повтор ушёл бы не туда.
+                if op_type == "mass_publish" and _failed > 0:
+                    kb.button(
+                        text=f"🔁 Повторить неудавшиеся ({_failed})",
+                        callback_data=MassPubCb(action="retry_failed", target_id=op_id),
+                    )
+                elif _failed > 0 and operation_bus.supports_retry_failed(op_type):
+                    kb.button(
+                        text=f"🔁 Повторить неудавшиеся ({_failed})",
+                        callback_data=MassOpCb(action="retry_targets", op_id=op_id),
+                    )
+                elif _final_status == op_status.PARTIAL:
+                    # Недоведённая операция с НУЛЁМ упавших целей: она остановилась
+                    # до того, как дошла до остальных (кончились аккаунты, флуд,
+                    # лимит). Кнопки повтора упавших здесь быть не может, и без этой
+                    # ветки владелец читал «частично выполнена» вообще без выхода —
+                    # продолжить можно было только через меню. Повтор безопасен:
+                    # уже взятые цели исполнитель пропустит.
+                    _left_items = 0
+                    try:
+                        _total_items = int((_progress["total_items"] if _progress else 0) or 0)
+                        _left_items = max(0, _total_items - _done_n)
+                    except (TypeError, ValueError):
+                        _left_items = 0
+                    kb.button(
+                        text=("▶️ Продолжить"
+                              + (f" (осталось {_left_items})" if _left_items else "")),
+                        callback_data=MassOpCb(action="retry_op", op_id=op_id),
+                    )
+                # Связка модулей: следующий шаг по тому, что операция произвела
+                # (база → инвайт, новые аккаунты → прогрев, каналы → папка/админ).
+                # Тот же источник шагов, что у плашки итога в мини-аппе.
+                try:
+                    from services import op_chain as _op_chain
+                    from bot.handlers.op_chain import add_chain_buttons
+
+                    add_chain_buttons(kb, op_id, _op_chain.steps_for(
+                        op_type, _final_status, params,
+                        result if isinstance(result, dict) else {}))
+                except Exception:
+                    log_exc_swallow(log, f"op_chain: шаги для op {op_id} не собраны")
                 kb.button(
-                    text="📜 История жалоб",
-                    callback_data=StrikeCb(action="history"),
+                    text="📋 Детали операции",
+                    callback_data=BmCb(action="op_detail", op_id=op_id),
                 )
-            kb.adjust(1)
+                # For strike operations add a direct shortcut to strike history
+                if op_type == "strike":
+                    kb.button(
+                        text="📜 История жалоб",
+                        callback_data=StrikeCb(action="history"),
+                    )
+                kb.adjust(1)
+                _report_markup = kb.as_markup()
+            except Exception:
+                log_exc_swallow(log, f"op_worker: клавиатура отчёта op={op_id} не собрана")
             # Strike summaries can be very long (one block per target × many accounts).
             # Telegram messages cap at 4096 chars; truncate to leave room for the header.
             _notify_icon = op_status.icon(_final_status)
@@ -7691,8 +7696,9 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 owner_id,
                 "op_complete",
                 _notify_header + _summary_notify,
-                reply_markup=kb.as_markup(),
+                reply_markup=_report_markup,
                 dedup_key=f"done:{op_id}",
+                link={"fn": "openOpDetail", "arg": op_id},
             )
             # Фиксируем исход в Infrastructure Memory для всех аккаунтов из params
             try:
