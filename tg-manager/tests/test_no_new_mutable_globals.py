@@ -290,6 +290,9 @@ PROCESS_LOCAL: dict[str, str] = {
     "services/op_worker.py:_op_shares": (
         "сколько операций ЭТОГО процесса делят аккаунт; аренда в БД одна на "
         "процесс, поэтому счётчик по смыслу локален"),
+    "services/op_worker.py:_current_dispatch_attempt": (
+        "контекст точной попытки внутри задачи и её детей; владелец, процесс и время "
+        "старта сверяются с PostgreSQL перед поздним захватом, между процессами не делится"),
     "services/op_worker.py:_current_op": (
         "ContextVar: какая операция идёт в задаче — живёт в пределах задачи"),
     "services/shared_sessions.py:_entries": (
