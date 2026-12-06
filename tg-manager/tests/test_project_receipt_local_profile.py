@@ -1,0 +1,219 @@
+"""Confirmed-receipt retry, real disposable PostgreSQL, no external calls."""
+import ast
+import asyncio
+import json
+import math
+import os
+from pathlib import Path
+from statistics import median
+import time
+from urllib.parse import urlsplit
+
+import asyncpg
+import pytest
+
+OWNER, OUTSIDER = 95347211, 95347212
+TARGET = 81500777001
+
+
+class Meter:
+    def __init__(self, conn, rtt):
+        self.conn, self.rtt = conn, rtt
+        self.calls = 0
+
+    async def _call(self, fn, *args, **kwargs):
+        self.calls += 1
+        if self.rtt:
+            await asyncio.sleep(self.rtt)
+        return await fn(*args, **kwargs)
+
+    async def fetchrow(self, *args, **kwargs):
+        return await self._call(self.conn.fetchrow, *args, **kwargs)
+
+    async def execute(self, *args, **kwargs):
+        return await self._call(self.conn.execute, *args, **kwargs)
+
+
+def baseline_fn(worker):
+    path = os.getenv("INFRAGRAM_RECEIPT_BASELINE")
+    if not path:
+        return None
+    source = Path(path).read_text()
+    node = next(n for n in ast.parse(source).body if isinstance(n, ast.AsyncFunctionDef)
+                and n.name == "_restore_project_create_receipt")
+    module = dict(vars(worker))
+    exec(compile(ast.Module(body=[node], type_ignores=[]), path, "exec"), module)
+    return module[node.name]
+
+
+def summarize(values):
+    return round(median(values), 2), round(sorted(values)[math.ceil(.95*len(values))-1], 2)
+
+
+@pytest.mark.asyncio
+async def test_confirmed_receipt_retry_owned_persistence(monkeypatch):
+    dsn = os.getenv("INFRAGRAM_TEST_DSN")
+    if not dsn:
+        pytest.skip("requires local disposable PostgreSQL")
+    if urlsplit(dsn).hostname not in {"127.0.0.1", "::1", "localhost"}:
+        pytest.fail("disposable loopback only")
+    from database import db
+    from services import account_manager, network_builder, op_worker as w
+
+    async def no_dm(*args, **kwargs):
+        return False
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("confirmed local recovery must not reach Telegram")
+
+    monkeypatch.setenv("INFRAGRAM_PROJECT_PILOT_IDS", str(OWNER))
+    monkeypatch.setenv("OP_SHARDED_EXECUTOR", "0")
+    monkeypatch.setattr(db,"notify_if_enabled",no_dm)
+    monkeypatch.setattr(account_manager,"create_channel",forbidden)
+    monkeypatch.setattr(account_manager,"create_forum_supergroup",forbidden)
+    monkeypatch.setattr(account_manager,"_make_client",forbidden)
+    old = baseline_fn(w)
+    new = w._restore_project_create_receipt
+    async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
+        w.init_op_worker_pool(pool)
+        aid = await pool.fetchval("""
+            INSERT INTO tg_accounts(owner_id,phone,session_str,is_active,acc_status)
+            VALUES($1,'fixture-receipt-bench','not-a-session',true,'active') RETURNING id
+        """, OWNER)
+        far_aid = await pool.fetchval("""
+            INSERT INTO tg_accounts(owner_id,phone,session_str,is_active,acc_status)
+            VALUES($1,'fixture-receipt-foreign','not-a-session',true,'active') RETURNING id
+        """, OUTSIDER)
+        await pool.execute("""
+            INSERT INTO managed_channels(owner_id,acc_id,channel_id,title,access_hash,type)
+            VALUES($1,$2,$3,'foreign synchronous card',8,'channel')
+        """, OUTSIDER, far_aid, TARGET)
+        pending_ids = []
+        project_ids = []
+
+        async def fixture(i, already_synced=False):
+            project = await pool.fetchval("INSERT INTO network_instances(owner_id,name) VALUES($1,'Fixture') RETURNING id", OWNER)
+            project_ids.append(project)
+            nd = await pool.fetchval("""
+                INSERT INTO network_nodes(instance_id,node_type,label)
+                VALUES($1,'channel','Confirmed fixture') RETURNING id
+            """, project)
+            topo = await network_builder.get_instance_detail(pool,OWNER,project)
+            params = {"instance_id":project,"account_id":aid,"topology_digest":network_builder.deployment_topology_digest(topo)}
+            # Model the production retry starting with an already-durable
+            # receipt, never create a resource or schedule a second send.
+            oid = await pool.fetchval("""
+                INSERT INTO operation_queue(owner_id,op_type,status,params,total_items,done_items)
+                VALUES($1,'deploy_network','pending',$2::jsonb,1,0) RETURNING id
+            """,OWNER,json.dumps(params))
+            pending_ids.append(oid)
+            await pool.execute("""
+                UPDATE network_nodes SET status='creation_unconfirmed',
+                    config=jsonb_build_object('creation_operation',$2::bigint,'creation_account',$3::bigint)
+                WHERE id=$1
+            """,nd,oid,aid)
+            await pool.execute("""
+                INSERT INTO project_create_receipts(node_id,project_id,owner_id,op_id,account_id,
+                       target_id,title,asset_type,access_hash)
+                VALUES($1,$2,$3,$4,$5,$6,'Confirmed fixture','channel',5)
+            """,nd,project,OWNER,oid,aid,TARGET+i)
+            if already_synced:
+                await pool.execute("""
+                    INSERT INTO managed_channels(owner_id,acc_id,channel_id,title,access_hash,type)
+                    VALUES($1,$2,$3,'Newer synced title',19,'channel')
+                """,OWNER,aid,TARGET+i)
+            return oid, project, nd
+
+        async def attempt(handler, i, rtt):
+            oid, _, nd = await fixture(i,already_synced=i%2==1)
+            phase = []
+
+            async def measured(conn,*args):
+                meter = Meter(conn,rtt)
+                start=time.perf_counter()
+                result=await handler(meter,*args)
+                phase.append((meter.calls,(time.perf_counter()-start)*1000))
+                return result
+
+            monkeypatch.setattr(w,"_restore_project_create_receipt",measured)
+            before=time.perf_counter()
+            await w._process_pending(pool,None,slot_cap=1)
+            task, = [t for t in w._active_op_tasks if t.get_name()==f"op:{oid}"]
+            await asyncio.wait_for(asyncio.shield(task),5)
+            wall=(time.perf_counter()-before)*1000
+            result=await pool.fetchrow("""
+                SELECT status,done_items,
+                  1000*EXTRACT(EPOCH FROM (started_at-created_at))::float AS wait_ms,
+                  1000*EXTRACT(EPOCH FROM (finished_at-started_at))::float AS service_ms
+                FROM operation_queue WHERE id=$1
+            """,oid)
+            assert (result["status"],result["done_items"])==("done",1),dict(result)
+            assert await pool.fetchval("SELECT ref_id FROM network_nodes WHERE id=$1",nd)==TARGET+i
+            assert not await pool.fetchval("SELECT count(*) FROM project_create_receipts WHERE node_id=$1",nd)
+            expected=("Newer synced title",19) if i%2==1 else ("Confirmed fixture",5)
+            assert tuple(await pool.fetchrow("""
+                SELECT title,access_hash FROM managed_channels WHERE owner_id=$1 AND channel_id=$2
+            """,OWNER,TARGET+i)) == expected
+            statements, elapsed = phase[0]
+            assert statements==(5 if handler is old else 1)
+            assert len(phase)==1
+            return {"poll_to_persist":wall,"receipt_phase":elapsed,
+                    "dispatch_wait":result["wait_ms"],"claimed_to_terminal":result["service_ms"]}
+
+        try:
+            if old:
+                rec = []
+                i = 0
+                for rtt in (0,.02):
+                    runs = {"old":[], "new":[]}
+                    for j in range(12):
+                        order=[("old",old),("new",new)]
+                        for name,version in (order if j%2==0 else order[::-1]):
+                            runs[name].append(await attempt(version,i,rtt))
+                            i+=1
+                    rec.append({"per_receipt_statement_rtt_ms":rtt*1000,"versions":{
+                        name:{k:summarize([row[k] for row in rows]) for k in rows[0]}
+                        for name,rows in runs.items()
+                    }})
+                print("RECEIPT_BENCH",json.dumps(rec))
+            else:
+                await attempt(new,0,0)
+                await attempt(new,1,0)
+            assert await pool.fetchval("""
+                SELECT title FROM managed_channels WHERE owner_id=$1 AND channel_id=$2
+            """,OUTSIDER,TARGET)=="foreign synchronous card"
+
+            # Explicitly demonstrate full rollback if the last required step
+            # is suppressed after the catalogue and marker writes were staged.
+            oid, project, nd = await fixture(99)
+            stamp = await pool.fetchval("""
+                UPDATE operation_queue SET status='running',started_at=now(),claimed_by=$2
+                WHERE id=$1 RETURNING started_at
+            """,oid,w._WORKER_ID)
+            await pool.execute("""
+                CREATE FUNCTION synthetic_skip_receipt_progress() RETURNS trigger
+                LANGUAGE plpgsql AS $$ BEGIN
+                    IF NEW.owner_id=95347211 AND NEW.done_items>OLD.done_items THEN
+                        RETURN NULL;
+                    END IF;
+                    RETURN NEW;
+                END $$;
+                CREATE TRIGGER synthetic_skip_receipt_progress BEFORE UPDATE OF done_items ON operation_queue
+                    FOR EACH ROW EXECUTE FUNCTION synthetic_skip_receipt_progress();
+            """)
+            with pytest.raises(RuntimeError,match="неполная запись"):
+                await w._project_effect_gate(pool,oid,OWNER,stamp,
+                        lambda conn: new(conn,OWNER,project,oid,aid))
+            assert await pool.fetchval("SELECT ref_id FROM network_nodes WHERE id=$1",nd) is None
+            assert await pool.fetchval("SELECT count(*) FROM project_create_receipts WHERE node_id=$1",nd)==1
+            assert not await pool.fetchval("""
+                SELECT count(*) FROM managed_channels WHERE owner_id=$1 AND channel_id=$2
+            """,OWNER,TARGET+99)
+            assert await pool.fetchval("SELECT done_items FROM operation_queue WHERE id=$1",oid)==0
+        finally:
+            await pool.execute("DROP FUNCTION IF EXISTS synthetic_skip_receipt_progress() CASCADE")
+            await pool.execute("DELETE FROM operation_queue WHERE id=ANY($1::int[])",pending_ids)
+            await pool.execute("DELETE FROM network_instances WHERE id=ANY($1::int[])",project_ids)
+            await pool.execute("DELETE FROM managed_channels WHERE owner_id=ANY($1::bigint[])",[OWNER,OUTSIDER])
+            await pool.execute("DELETE FROM tg_accounts WHERE id=ANY($1::int[])",[aid,far_aid])
+            w.init_op_worker_pool(None)

@@ -19704,34 +19704,53 @@ async def _store_project_create_receipt(pool, project, op, fields):
 
 
 async def _restore_project_create_receipt(conn, owner, project, op, account):
-    # Called under the exact-claim gate, on the same transaction. Neither a
-    # guessed ID nor an ID from another operation can be used here.
+    # Called under the exact-claim gate, on its transaction. Keep receipt
+    # selection, node lock and the local repair in one server round trip.
+    # The catalogue conflict must preserve a newer, independently synced card.
     row = await conn.fetchrow(
-        """SELECT r.node_id,r.target_id AS ref_id,r.title,r.owner_id,r.account_id AS acc_id,
-                  r.username,r.access_hash,r.asset_type
-             FROM project_create_receipts r JOIN network_nodes n ON n.id=r.node_id
-             JOIN network_instances p ON p.id=n.instance_id AND p.id=r.project_id AND p.owner_id=r.owner_id
-            WHERE r.owner_id=$1 AND r.project_id=$2 AND r.op_id=$3 AND r.account_id=$4
-              AND n.ref_id IS NULL AND n.status='creation_unconfirmed'
-              AND n.config->>'creation_operation'=r.op_id::text
-              AND n.config->>'creation_account'=r.account_id::text
-              AND COALESCE(NULLIF(btrim(n.label),''),'Объект')=r.title
-              AND ((n.node_type='channel' AND r.asset_type='channel')
-                   OR (n.node_type IN ('group','chat')
-                       AND r.asset_type IN ('group','chat','supergroup','megagroup','gigagroup')))
-            ORDER BY r.node_id LIMIT 1 FOR UPDATE OF n,r""",
+        """WITH valid AS MATERIALIZED (
+               SELECT r.node_id,r.target_id,r.title,r.owner_id,r.account_id,
+                      r.username,r.access_hash,r.asset_type
+                 FROM project_create_receipts r JOIN network_nodes n ON n.id=r.node_id
+                 JOIN network_instances p
+                   ON p.id=n.instance_id AND p.id=r.project_id AND p.owner_id=r.owner_id
+                WHERE r.owner_id=$1 AND r.project_id=$2 AND r.op_id=$3 AND r.account_id=$4
+                  AND n.ref_id IS NULL AND n.status='creation_unconfirmed'
+                  AND n.config->>'creation_operation'=r.op_id::text
+                  AND n.config->>'creation_account'=r.account_id::text
+                  AND COALESCE(NULLIF(btrim(n.label),''),'Объект')=r.title
+                  AND ((n.node_type='channel' AND r.asset_type='channel')
+                       OR (n.node_type IN ('group','chat')
+                           AND r.asset_type IN ('group','chat','supergroup','megagroup','gigagroup')))
+                ORDER BY r.node_id LIMIT 1 FOR UPDATE OF n,r
+           ), catalogue AS (
+               INSERT INTO managed_channels(owner_id,acc_id,channel_id,title,username,access_hash,type)
+               SELECT owner_id,account_id,target_id,title,username,access_hash,asset_type FROM valid
+               ON CONFLICT(owner_id,channel_id) DO NOTHING
+           ), marked AS (
+               UPDATE network_nodes n SET status='created',ref_id=v.target_id,
+                      config=n.config - 'creation_operation' - 'creation_account'
+                 FROM valid v WHERE n.id=v.node_id AND (n.ref_id IS NULL OR n.ref_id=v.target_id)
+               RETURNING n.id
+           ), consumed AS (
+               DELETE FROM project_create_receipts r USING marked m
+                WHERE r.node_id=m.id AND r.op_id=$3 RETURNING r.node_id
+           ), progressed AS (
+               UPDATE operation_queue SET done_items=CASE WHEN total_items>0
+                  THEN LEAST(total_items,COALESCE(done_items,0)+1) ELSE COALESCE(done_items,0)+1 END
+                WHERE id=$3 AND owner_id=$1 AND op_type='deploy_network'
+                  AND EXISTS (SELECT 1 FROM consumed)
+               RETURNING id
+           )
+           SELECT valid.node_id, EXISTS (SELECT 1 FROM progressed) AS restored FROM valid""",
         owner,project,op,account,
     )
     if not row:
         return None
-    await _persist_network_node(conn, **dict(row), keep_catalog=True)
-    await conn.execute("DELETE FROM project_create_receipts WHERE node_id=$1 AND op_id=$2",
-                       row["node_id"],op)
-    await conn.execute(
-        "UPDATE operation_queue SET done_items=CASE WHEN total_items>0 "
-        "THEN LEAST(total_items,COALESCE(done_items,0)+1) ELSE COALESCE(done_items,0)+1 END "
-        "WHERE id=$1",op,
-    )
+    if not row["restored"]:
+        # A trigger suppressing node/receipt/progress writes cannot turn
+        # a partial repair into success; the enclosing gate rolls it back.
+        raise RuntimeError("неполная запись подтверждённого ресурса")
     return row["node_id"]
 
 
