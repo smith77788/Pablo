@@ -659,6 +659,27 @@ def setup_routes(app: web.Application, pool) -> None:
             "SELECT " + _JOURNAL_COLS + " FROM operation_queue q" + _JOURNAL_JOINS
             + " WHERE q.id=$1 AND q.owner_id=$2", op_id, uid)
         _apply_operation_journal(d, _journal, op_id)
+        if d["op_type"] == "global_presence_channel" and d["lifecycle"] == "stopped":
+            # The cancellation payload reports only the last run. Report
+            # distinct outcomes in the owned journal without treating queue
+            # position or unjournaled actions as confirmed results.
+            states = (d.get("targets") or {}).get("states", [])
+            observed = {state["key"]: state["n"] for state in states
+                        if state["key"] in ("done", "failed", "needs_check")}
+            if d.get("targets") is None:
+                d["summary"] = "Отменено. Журнал временно недоступен, итог не подтверждён."
+            elif not observed:
+                d["summary"] = "Отменено. В журнале нет подтверждённых результатов."
+            else:
+                lines = ["Отменено."]
+                for key, label in (
+                    ("done", "Успешных целей по журналу"),
+                    ("failed", "Ошибок по журналу"),
+                    ("needs_check", "Целей требуют сверки"),
+                ):
+                    if key in observed:
+                        lines.append(f"{label}: {observed[key]}.")
+                d["summary"] = " ".join(lines)
         # Исполнители: явно выбранные аккаунты операции плюс те, кого она
         # задела флуд-паузой. Экран снимает их с операции поштучно
         # (stop_operation_accounts) — до этого ручка была, а двери к ней не

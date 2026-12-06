@@ -120,3 +120,67 @@ async def test_live_card_projection_is_owned_and_exact(monkeypatch):
         finally:
             await pool.execute("DELETE FROM operation_queue WHERE id=ANY($1::int[])",op_ids)
             await pool.execute("DELETE FROM tg_accounts WHERE id=$1",account)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("journal", ["confirmed", "unavailable", "no_evidence"])
+async def test_cancelled_geo_detail_does_not_confuse_last_run_with_full_receipt(monkeypatch, journal):
+    dsn = os.getenv("INFRAGRAM_TEST_DSN")
+    if not dsn:
+        pytest.skip("full disposable PostgreSQL required")
+    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+
+    key, owner = "synthetic-cancelled-geo-receipt", 97112332
+    monkeypatch.setattr(mini_app_api, "_bot_token", lambda: key)
+    auth = {"Authorization": "Bearer " + make_token(owner, key)}
+    foreign = {"Authorization": "Bearer " + make_token(owner + 1, key)}
+    stale = "Все аккаунты заняты другой операцией"
+    last_run = "Отменено. Создано: 1, ошибок: 0"
+    async with asyncpg.create_pool(dsn, min_size=1, max_size=3) as pool:
+        op = await pool.fetchval("""
+            INSERT INTO operation_queue(owner_id,op_type,status,total_items,done_items,finished_at,params,result,last_error)
+            VALUES($1,'global_presence_channel','cancelled',88,66,now(),'{}',
+                jsonb_build_object('status','cancelled','ok',1,'summary',$2::text),$3)
+            RETURNING id
+        """, owner, last_run, stale)
+        try:
+            if journal != "no_evidence":
+                await pool.execute("""
+                    INSERT INTO operation_log(op_id,step_num,target,status,message)
+                    VALUES($1,1,'fixture A','ok','synthetic channel receipt'),
+                          ($1,2,'fixture A','ok','duplicate observation'),
+                          ($1,3,'fixture B','ok','second distinct goal')
+                """, op)
+
+            class JournalRead:
+                def __getattr__(self, name):
+                    return getattr(pool, name)
+
+                async def fetchrow(self, sql, *args, **kwargs):
+                    if journal == "unavailable" and "SELECT breakdown.counts" in sql:
+                        raise asyncpg.PostgresConnectionError("synthetic journal outage")
+                    return await pool.fetchrow(sql, *args, **kwargs)
+
+            app = web.Application()
+            mini_app_operations.setup_routes(app, JournalRead())
+            async with TestClient(TestServer(app)) as client:
+                url = f"/api/miniapp/operation/{op}"
+                async with client.get(url, headers=foreign) as response:
+                    assert response.status == 404
+                async with client.get(url, headers=auth) as response:
+                    assert response.status == 200
+                    card = await response.json()
+            if journal == "confirmed":
+                assert card["summary"] == "Отменено. Успешных целей по журналу: 2."
+            elif journal == "unavailable":
+                assert card["summary"] == "Отменено. Журнал временно недоступен, итог не подтверждён."
+                assert card["journal_unavailable"] is True
+            else:
+                assert card["summary"] == "Отменено. В журнале нет подтверждённых результатов."
+            assert card["status"] == "cancelled" and card["error_msg"] is None
+            assert card["done_items"] == 66 and card["total_items"] == 88
+            assert tuple(await pool.fetchrow(
+                "SELECT result->>'summary',last_error FROM operation_queue WHERE id=$1", op,
+            )) == (last_run, stale)
+        finally:
+            await pool.execute("DELETE FROM operation_queue WHERE id=$1", op)
