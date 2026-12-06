@@ -17685,7 +17685,7 @@ async function openOpDetail(opId) {
       <div class="lst" style="margin:12px 16px 0">
         <div class="row"><div class="row-body"><div class="row-name">Тип</div><div class="row-val">${esc(o.label || opRu(o.op_type) || '')}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Статус</div><div class="row-val"><span class="badge ${bc}" id="opdetBadge">${bl}</span></div></div></div>
-        <div class="row"><div class="row-body"><div class="row-name">Обработано по счётчику очереди</div><div class="row-val"><span data-op-cnt="${o.id}">${o.total_items>0?num(dDone)+' / '+num(o.total_items):'—'}</span></div><div class="field-note">${_opQueueScope(o)}</div></div></div>
+        <div class="row"><div class="row-body"><div class="row-name">Обработано по счётчику очереди</div><div class="row-val"><span data-op-cnt="${o.id}">${o.total_items>0?num(dDone)+' / '+num(o.total_items):'—'}</span>${_opEtaSpan(o)}</div><div class="field-note">${_opQueueScope(o)}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Создано</div><div class="row-val">${o.created_at?new Date(o.created_at).toLocaleString('ru-RU'):''}</div></div></div>
         ${finished !== null?`<div class="row"><div class="row-body"><div class="row-name">Завершено</div><div class="row-val">${new Date(finished).toLocaleString('ru-RU')}</div></div></div>`:''}
         ${(o.summary&&o.summary!==o.error_msg)?`<div class="row"><div class="row-body"><div class="row-name">Итог</div><div class="row-val" style="white-space:pre-line">${opSummaryHtml(o.summary,o.op_type)}</div></div></div>`:''}

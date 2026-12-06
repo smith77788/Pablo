@@ -11279,8 +11279,14 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_notify_routes.setup_routes(app, pool)
     from services import mini_app_crm_inbound
     crm_alert_get, crm_alert_post = mini_app_crm_inbound.make_handlers(pool)
-    app.router.add_get(mini_app_crm_inbound.PATH, crm_alert_get, allow_head=False)
-    app.router.add_post(mini_app_crm_inbound.PATH, crm_alert_post)
+    # Путь ЛИТЕРАЛОМ в одной строке (как и у mini_app_operation_timing):
+    # сторожа слоя читают исходник регуляркой `add_get("…"`, и с константой
+    # ручка невидима слепку маршрутов и сторожу «у ручки нет двери», а живой
+    # вызов с фронта читается как мёртвый — именно так и краснел
+    # test_frontend_routes_wired на этой паре.
+    app.router.add_get("/api/miniapp/crm/inbound_notifications",
+                       crm_alert_get, allow_head=False)
+    app.router.add_post("/api/miniapp/crm/inbound_notifications", crm_alert_post)
     # Лента уведомлений владельца (services/mini_app_notifications.py).
     from services import mini_app_notifications
     mini_app_notifications.setup_routes(app, pool)

@@ -51,6 +51,13 @@ _EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF☀-➿⬀-⯿]")
 _FLAG_RE = re.compile(r"[\U0001F1E6-\U0001F1FF]{2}")
 # Значения, которые подписями не являются: куски CSS, разметки, путей, чисел, а
 # также обрывки склейки строк вида «' + x + '» — в кавычки там попал код.
+# Ключи, значение которых по определению не подпись: это имена HTTP-
+# заголовков. Владелец их не видит, переводить их нельзя — сервер не поймёт.
+_TECHNICAL_KEYS = frozenset((
+    "authorization", "accept", "content-type", "cache", "credentials",
+    "x-requested-with", "user-agent", "method", "mode", "referrerpolicy",
+))
+
 _NOT_A_LABEL_RE = re.compile(
     r"[</>{}();=#]|\.(?:js|css|png|svg|mjs)\b|^var\(|^#|^\d|\s\+\s|^\s*\+|\+\s*$|\s:\s*$")
 
@@ -73,6 +80,14 @@ def _english_labels(name: str, src: str) -> list[tuple[int, str, str]]:
             continue                      # это не подпись, а код
         if _FLAG_RE.search(val):
             continue                      # название языка на самом языке
+        if key.lower() in _TECHNICAL_KEYS:
+            continue                      # имя HTTP-заголовка, а не подпись
+        # Одно слово с висящим пробелом — это ПРИСТАВКА для склейки
+        # (`Authorization: 'Bearer ' + token`), а не фраза для человека.
+        # Пробел внутри значения был единственным признаком «похоже на
+        # подпись», и такая приставка его обманывала.
+        if val != val.strip() and len(val.split()) == 1:
+            continue
         words = re.findall(r"[A-Za-z][A-Za-z\-']{2,}", val)
         if not words:
             continue

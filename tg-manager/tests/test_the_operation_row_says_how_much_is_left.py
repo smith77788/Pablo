@@ -46,6 +46,15 @@ def test_the_row_renders_the_estimate():
         "оценка вызвана не в строке списка операций")
 
 
+def test_the_card_shows_it_too():
+    """Сторож `test_operation_eta` требовал оценку на ОБОИХ экранах, и оба
+    были без неё: `_opEtaSpan` не звали ни из списка, ни из карточки."""
+    card = HTML[HTML.index("async function openOpDetail("):][:6000]
+    assert "_opEtaSpan(o)" in card, (
+        "в карточке операции нет оценки — на вопрос «успеет ли» карточка "
+        "отвечает только числом сделанного")
+
+
 def test_the_estimate_is_still_recalculated_live():
     """Пересчёт — половина смысла: застывшая оценка хуже отсутствующей."""
     assert 'data-op-eta="' in HTML, "обёртка оценки исчезла"
