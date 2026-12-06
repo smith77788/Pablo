@@ -7197,44 +7197,68 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             except Exception:
                 log_exc_swallow(log, f"Сбой отправки уведомления о запуске операции #{op_id}")
 
-            # Праймим per-owner политику прокси в кэш account_manager, чтобы
-            # массовые исполнители (словари аккаунтов несут owner_id) применяли
-            # выбор владельца strict/allow_direct, а не только процессный дефолт.
-            try:
-                from services import account_manager as _am
-                _am.set_owner_proxy_policy(owner_id, await db.get_proxy_policy(pool, owner_id))
-                # И IPv6-подсеть — по тем же причинам, но цена ошибки выше.
-                # Кэш подсети заполняется ТОЛЬКО при сохранении настройки, то есть
-                # в процессе, обслужившем запрос мини-аппа. Воркер о ней не знает
-                # и уводит аккаунт НАПРЯМУЮ с host-IP, тогда как одиночные вызовы
-                # (они читают подсеть из БД) идут с IPv6 аккаунта. Одна сессия с
-                # двух адресов — это AUTH_KEY_DUPLICATED, то есть мёртвый аккаунт,
-                # а снаружи «операция ничего не делает».
-                # ..._or_raise: сбой чтения НЕ должен выглядеть как «подсети нет» —
-                # иначе он же и уведёт аккаунт напрямую. Не прочитали — оставляем
-                # кэш как есть.
-                _am.set_owner_ipv6_subnet(
-                    owner_id, await db.get_ipv6_subnet_or_raise(pool, owner_id))
-                # И карту транспорта аккаунтов — по той же причине и с той же
-                # ценой ошибки. Массовые исполнители ходят по собственным
-                # выборкам, в которых почти нигде нет cf_relay_url: без карты
-                # аккаунт с релеем уйдёт в операции НАПРЯМУЮ, а одиночные вызовы
-                # (канонический запрос) — через релей. Два адреса на одну
-                # сессию — AUTH_KEY_DUPLICATED.
-                await _am.prime_account_transport(pool, owner_id)
-            except Exception:
-                log_exc_swallow(log, f"prime proxy_policy op#{op_id}")
+            _handler = handler_for(op_type)
+            own_health_check = (
+                _handler is _exec_check_accounts_health
+                and not (params.get("cross_owner") and params.get("account_ids"))
+            )
+            transport_failure = None
+            if own_health_check:
+                from services import health_transport_settings
+
+                try:
+                    await health_transport_settings.prime(pool, owner_id)
+                except Exception as exc:
+                    log.warning("check_accounts_health: transport unconfirmed op_id=%s (%s)",
+                                op_id, type(exc).__name__)
+                    if isinstance(exc, health_transport_settings.InvalidHealthTransportSettings):
+                        transport_failure = (
+                            "Настройки прокси или IPv6 некорректны. Аккаунты не подключались."
+                        )
+                    else:
+                        transport_failure = (
+                            "Не удалось подтвердить настройки подключения. Аккаунты не подключались."
+                        )
+            else:
+                # Праймим per-owner политику прокси в кэш account_manager, чтобы
+                # массовые исполнители (словари аккаунтов несут owner_id) применяли
+                # выбор владельца strict/allow_direct, а не только процессный дефолт.
+                try:
+                    from services import account_manager as _am
+                    _am.set_owner_proxy_policy(owner_id, await db.get_proxy_policy(pool, owner_id))
+                    # И IPv6-подсеть — по тем же причинам, но цена ошибки выше.
+                    # Кэш подсети заполняется ТОЛЬКО при сохранении настройки, то есть
+                    # в процессе, обслужившем запрос мини-аппа. Воркер о ней не знает
+                    # и уводит аккаунт НАПРЯМУЮ с host-IP, тогда как одиночные вызовы
+                    # (они читают подсеть из БД) идут с IPv6 аккаунта. Одна сессия с
+                    # двух адресов — это AUTH_KEY_DUPLICATED, то есть мёртвый аккаунт,
+                    # а снаружи «операция ничего не делает».
+                    # ..._or_raise: сбой чтения НЕ должен выглядеть как «подсети нет» —
+                    # иначе он же и уведёт аккаунт напрямую. Не прочитали — оставляем
+                    # кэш как есть.
+                    _am.set_owner_ipv6_subnet(
+                        owner_id, await db.get_ipv6_subnet_or_raise(pool, owner_id))
+                    # И карту транспорта аккаунтов — по той же причине и с той же
+                    # ценой ошибки. Массовые исполнители ходят по собственным
+                    # выборкам, в которых почти нигде нет cf_relay_url: без карты
+                    # аккаунт с релеем уйдёт в операции НАПРЯМУЮ, а одиночные вызовы
+                    # (канонический запрос) — через релей. Два адреса на одну
+                    # сессию — AUTH_KEY_DUPLICATED.
+                    await _am.prime_account_transport(pool, owner_id)
+                except Exception:
+                    log_exc_swallow(log, f"prime proxy_policy op#{op_id}")
 
             # Гидрируем flood-state владельца из БД (аудит #5): после рестарта
             # процесса накопленная осторожность по флудам (cooldown/риск) должна
             # восстановиться, а не начинаться с нуля базовым темпом.
-            try:
-                from services import flood_engine as _fe
-                _acc_ids = [int(r["id"]) for r in (await _safe_fetch(
-                    pool, "SELECT id FROM tg_accounts WHERE owner_id=$1", owner_id) or [])]
-                await _fe.hydrate_states(pool, _acc_ids)
-            except Exception:
-                log_exc_swallow(log, f"hydrate flood-state op#{op_id}")
+            if transport_failure is None:
+                try:
+                    from services import flood_engine as _fe
+                    _acc_ids = [int(r["id"]) for r in (await _safe_fetch(
+                        pool, "SELECT id FROM tg_accounts WHERE owner_id=$1", owner_id) or [])]
+                    await _fe.hydrate_states(pool, _acc_ids)
+                except Exception:
+                    log_exc_swallow(log, f"hydrate flood-state op#{op_id}")
 
             # Only the queue adds the attempt timestamp. Recheck after all
             # potentially slow preparation and before starting any executor.
@@ -7244,7 +7268,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # Запустить фоновый монитор прогресса для длинных операций.
             # Обслуживающие op-типы (contacts_sync) НЕ мониторим — иначе поминутный
             # спам «0%» по одной и той же операции.
-            if op_type not in _QUIET_PROGRESS_OPS:
+            if transport_failure is None and op_type not in _QUIET_PROGRESS_OPS:
                 progress_task = asyncio.create_task(
                     _progress_monitor(pool, bot, op_id, owner_id, op_type)
                 )
@@ -7252,7 +7276,6 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # Диспетчеризация по таблице (см. _build_dispatch выше): раньше здесь
             # стояла цепочка из ~70 `elif op_type == ...`.
             project_claimed_at = row.get("dispatch_claimed_at") if op_type == "deploy_network" else None
-            _handler = handler_for(op_type)
             # Only the built-in health executor accepts this private claim.
             # Dynamic registry handlers do not receive extra kwargs.
             health_claimed_at = (row.get("dispatch_claimed_at")
@@ -7260,7 +7283,10 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             catalogue_claimed_at = (row.get("dispatch_claimed_at")
                                     if _handler is _exec_reclassify_channels else None)
             outcome_claimed_at = project_claimed_at or health_claimed_at or catalogue_claimed_at
-            if _handler is None:
+            if transport_failure is not None:
+                result = {"status": "failed", "reason": transport_failure,
+                          "summary": transport_failure, "checked": 0}
+            elif _handler is None:
                 log.warning(
                     "op_worker: unknown op_type=%r for op_id=%s owner_id=%s — marking failed",
                     op_type,
