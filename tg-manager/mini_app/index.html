@@ -3582,7 +3582,7 @@ textarea.ff-control{resize:vertical}
     <p id="gpResumed" role="status" hidden>Продолжаете черновик этой сессии.</p>
     <button type="button" class="btn-sm" onclick="gpResetDraft()">Начать заново</button>
     <div>
-      <div style="font-size:12px;color:var(--hint);margin-bottom:12px">Выберите источник ресурсов и города.</div>
+      <div class="field-note" style="margin:10px 0">1. Выберите источник и города. 2. Настройте ресурсы. 3. Проверьте план.</div>
       
       <div role="group" aria-label="Источник каналов" style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
         <button id="gpSourceNew" type="button" class="btn btn-p" aria-pressed="true" onclick="gpSetSource(false)">Новые ресурсы</button>
@@ -3594,7 +3594,7 @@ textarea.ff-control{resize:vertical}
         <option value="__custom">✍️ Свой список городов</option>
       </select>
       <div id="gpCustomCitiesWrap" style="display:none;margin-top:8px">
-        <textarea id="gpCustomCities" aria-label="Список городов" rows="4" placeholder="Москва&#10;Санкт-Петербург&#10;Київ" class="ff-control"></textarea>
+        <textarea id="gpCustomCities" oninput="gpUpdateCityCount()" aria-label="Список городов" rows="4" placeholder="Москва&#10;Санкт-Петербург&#10;Київ" class="ff-control"></textarea>
         <div style="font-size:11px;color:var(--hint);margin-top:4px">По одному городу на строку. Нативные названия подтянутся автоматически</div>
       </div>
       <div id="gpPresetCitiesWrap" style="display:none;margin-top:8px">
@@ -3606,7 +3606,7 @@ textarea.ff-control{resize:vertical}
             <button type="button" class="btn-sm" onclick="gpGeoSelectCount(this)" style="min-height:44px">Заменить выбор по фильтрам</button></div>
           <button type="button" class="btn-sm" onclick="gpClearCities()">Очистить выбор</button>
         </div>
-        <div id="gpPresetCities" style="max-height:260px;overflow:auto;overflow-wrap:anywhere"></div>
+        <div id="gpPresetCities" style="max-height:min(190px,28vh);overflow:auto;overflow-wrap:anywhere"></div>
         <div id="gpGeoPages" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px"></div>
         <details style="margin-top:8px"><summary>Выбранные города: <span id="gpCitiesCount">0</span></summary><div id="gpGeoSelected" style="max-height:180px;overflow:auto;overflow-wrap:anywhere"></div></details>
       </div>
@@ -3616,6 +3616,7 @@ textarea.ff-control{resize:vertical}
         <div id="gpExistingPicker"></div>
       </div>
       <div id="gpNewFlow">
+      <p id="gpCreateSummary" role="status" aria-live="polite" class="field-note"></p>
       <label style="font-size:13px;color:var(--hint);display:block;margin-bottom:4px">Тип актива *</label>
       <select id="gpAssetType" class="inp" onchange="document.getElementById('gpBotSuffixChoice').hidden=this.value!=='bot';gpUpdateCityCount()">
         <option value="channel">📡 Канал</option>
@@ -3625,19 +3626,21 @@ textarea.ff-control{resize:vertical}
         <option value="full_package">🎁 Полный пакет (К+Г+Б)</option>
       </select>
       
-      <div style="border:1px solid rgba(96,165,250,.3);border-radius:10px;padding:10px;margin:12px 0;background:rgba(96,165,250,.06)">
-        <div style="font-size:13px;color:var(--blue);margin-bottom:6px">🧬 Унификация из референса</div>
+      <details style="border:1px solid var(--border-input);border-radius:10px;padding:10px;margin:12px 0">
+        <summary style="min-height:32px;padding:4px 0;cursor:pointer">Собрать шаблон из образца</summary>
         <div style="font-size:11px;color:var(--hint);margin-bottom:8px">Введите название, @ и город-образец.</div>
         <input type="text" id="gpRefName" placeholder="Название-образец: Новости Москва" style="width:100%;padding:9px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:13px;margin-bottom:6px">
         <input type="text" id="gpRefUsername" placeholder="Username-образец: novosti_moscow" style="width:100%;padding:9px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:13px;margin-bottom:6px">
         <input type="text" id="gpRefCity" placeholder="Город в образце: Москва / moscow" style="width:100%;padding:9px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:13px;margin-bottom:6px">
         <button class="btn btn-s" style="width:100%;font-size:13px;padding:8px" onclick="gpApplyReference()">✨ Собрать паттерны из референса</button>
-      </div>
+      </details>
 
       <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Шаблон названия *</label>
       <input type="text" id="gpNamePattern" placeholder="Новости {{CITY_NAME}}" class="inp">
       <div style="font-size:11px;color:var(--hint);margin-top:4px">Можно подставить: {{CITY_NAME}}, {{CITY}}, {{CITY_EN}}, {{COUNTRY}}, {{COUNTRY_CODE}}, {{INDEX}}.</div>
 
+      <details style="margin:10px 0;border:1px solid var(--border-input);border-radius:10px;padding:10px">
+        <summary style="min-height:32px;padding:4px 0;cursor:pointer">Адрес, аватар и описания</summary>
       <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Шаблон username</label>
       <input type="text" id="gpUsernamePattern" placeholder="novosti_{{CITY_SLUG}}" class="inp">
       <label class="field-note"><input type="checkbox" id="gpExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
@@ -3646,17 +3649,10 @@ textarea.ff-control{resize:vertical}
         <select id="gpBotSuffix" class="inp"><option value="bot">Слитно: …bot</option><option value="_bot">С подчёркиванием: …_bot</option></select>
       </label>
 
-      <div style="display:flex;gap:10px;margin-top:12px;align-items:flex-end">
-        <div style="flex:0 0 130px">
-          <label style="font-size:13px;color:var(--hint);display:block;margin-bottom:4px">Ресурсов на город</label>
-          <input type="number" id="gpPerCity" class="inp" min="1" max="50" value="1" onchange="gpUpdateCityCount()">
-        </div>
-        <label class="chk-row" style="flex:1;display:flex;align-items:center;gap:8px;cursor:pointer;padding-bottom:9px">
-          <input type="checkbox" id="gpSeoPermute">
-          <span style="font-size:13px">🔎 SEO: перестановка ключей</span>
-        </label>
-      </div>
-      <div style="font-size:11px;color:var(--hint);margin-top:4px">При совпадении @ сначала меняется порядок ключей, затем добавляется один символ. Для отдельных адресов по городам добавьте {{CITY_SLUG}}.</div>
+      <label class="chk-row" style="display:flex;align-items:center;gap:8px">
+        <input type="checkbox" id="gpSeoPermute"> 🔎 SEO: перестановка ключей
+      </label>
+      <div class="field-note">Для отдельных адресов по городам добавьте {{CITY_SLUG}}.</div>
 
       <!-- Стиль аватаров. Дверь присутствия принимала avatar_style, а экран
            его никогда не отправлял: мини-апп создавал объекты стилем по
@@ -3673,6 +3669,10 @@ textarea.ff-control{resize:vertical}
 
       <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Краткое описание (для ботов)</label>
       <input type="text" id="gpShortDesc" placeholder="{Помощник|Бот} {{CITY_NAME}}" class="inp">
+      </details>
+
+      <label for="gpPerCity" class="field-note">Ресурсов на город</label>
+      <input type="number" id="gpPerCity" class="inp" min="1" max="50" value="1" oninput="gpUpdateCityCount()">
 
       <details style="margin-top:12px;border:1px solid var(--border-input);border-radius:10px;padding:10px">
         <summary style="cursor:pointer;font-size:13px">🚀 Рост после создания (первый пост, подписчики, оживление)</summary>
@@ -3717,11 +3717,11 @@ textarea.ff-control{resize:vertical}
         <div class="hint" style="margin-top:6px">По умолчанию публикации требуют проверки. Для новостей нужны проверенные источники: модуль не должен выдумывать события.</div>
       </details>
       
-      <div id="gpCreateErr" style="color:var(--red);font-size:12px;margin-top:8px"></div>
+      <div id="gpCreateErr" role="alert" style="color:var(--red);font-size:12px;margin-top:8px"></div>
       
       <div style="display:flex;gap:8px;margin-top:16px">
         <button class="btn btn-s" onclick="closeModal('mo-gp-create')" style="flex:1 1 auto">Отмена</button>
-        <button class="btn btn-p" onclick="submitGpCreate()" style="flex:1 1 auto">🌍 Создать</button>
+        <button class="btn btn-p" onclick="submitGpCreate()" style="flex:1 1 auto">Проверить план</button>
       </div>
       </div>
     </div>
@@ -3877,7 +3877,8 @@ textarea.ff-control{resize:vertical}
       </div>
       <button class="btn btn-s" style="width:100%;margin-bottom:6px" onclick="previewFactoryNames('cf')">👁 Предпросмотр имён и @</button>
       <div id="cfPreview" style="margin-bottom:8px"></div>
-      <div class="sec" style="margin:6px 0 4px">Автоматизация после создания</div>
+      <details style="margin:8px 0;border:1px solid var(--border-input);border-radius:10px;padding:10px">
+        <summary style="min-height:32px;padding:4px 0;cursor:pointer">Автоматизация после создания</summary>
       <textarea id="cfFirstPost" placeholder="Первый пост (необязательно). Поддержка вариантов: {Привет|Здравствуйте}, будет закреплён" rows="2" style="width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box;resize:none;margin-bottom:6px"></textarea>
       <label class="chk-row" style="display:flex;align-items:center;gap:8px;font-size:14px;color:var(--text);margin-bottom:8px">
         <input type="checkbox" id="cfPinFirst" checked> Закрепить первый пост
@@ -3891,6 +3892,7 @@ textarea.ff-control{resize:vertical}
         <div style="font-size:12px;color:var(--hint);line-height:1.4">Оживление · 0 выключает.</div>
       </div>
 
+      </details>
       <div style="font-size:12px;color:var(--hint);margin:2px 0 6px">Аккаунты — создаём у каждого выбранного (по «на аккаунт» штук):</div>
       <div style="display:flex;gap:8px;margin-bottom:6px">
         <button class="btn btn-s" style="flex:1 1 auto;font-size:12px;padding:6px" onclick="cfAccAll(true)">Выбрать все</button>
@@ -6766,7 +6768,7 @@ textarea.ff-control{resize:vertical}
       <!-- РЕЖИМ «по токену»: регистрация уже созданного бота -->
       <div class="field" id="bfTokenField" style="display:none">
         <label>Токен бота *</label>
-        <input type="text" id="bfToken" placeholder="1234567890:AAHxxxxxxxx…" class="inp">
+        <input type="password" id="bfToken" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="1234567890:AAHxxxxxxxx…" class="inp">
         <div class="field-note">Уже создали бота у @BotFather? Вставьте токен — применим оформление и привяжем к экосистеме.</div>
       </div>
       <div class="field">
@@ -6774,6 +6776,8 @@ textarea.ff-control{resize:vertical}
         <input type="text" id="bfName" placeholder="{{Мой Ассистент|Мой Помощник|Мой Бот}}" class="inp">
         <div class="field-note">Первое слово = имя бота в Telegram. Спинтакс генерирует варианты.</div>
       </div>
+      <details style="margin:8px 0;border:1px solid var(--border-input);border-radius:10px;padding:10px">
+        <summary style="min-height:32px;padding:4px 0;cursor:pointer">Адрес, описания и экосистема</summary>
       <div class="field">
         <label>Username (без @, без bot)</label>
         <input type="text" id="bfUsername" placeholder="{{myassistant|mypowerbot|myhelper}}" class="inp">
@@ -6801,8 +6805,9 @@ textarea.ff-control{resize:vertical}
           <option value="">Не привязывать</option>
         </select>
       </div>
+      </details>
       <div id="bfReceipt" class="card" hidden></div>
-      <div class="field-err" id="bfErr"></div>
+      <div class="field-err" id="bfErr" role="alert"></div>
       <button class="btn btn-p" data-main id="bfBtn" onclick="submitBotFactory()" style="width:100%">🏭 Создать ботов</button>
     </div>
     <div class="sec" style="margin-top:8px">Последние боты</div>
@@ -34291,7 +34296,7 @@ function gpSetSource(source) {
   if (mix) count.value=String(draft.review?.()?.perCity || 1);
   type.dispatchEvent(new Event('change'));
   el('gpNewFlow').hidden=source===true || (mix && !draft.review?.());
-  el('gpNewFlow').querySelector('[onclick="submitGpCreate()"]').textContent=mix?'Сохранить план':'🌍 Создать';
+  el('gpNewFlow').querySelector('[onclick="submitGpCreate()"]').textContent=mix?'Проверить смешанный план':'Проверить план';
   el('gpExistingFlow').hidden=!source;
   el('gpExistingPicker').hidden=mix;
   el('gpMixedPicker').hidden=!mix;
@@ -34331,10 +34336,13 @@ async function openGpExistingChannels() {
       onSaved: (id, name) => { gpClearLocalDraft(); closeModal('mo-gp-create'); return openGpDetail(id,name); }});
   } catch (e) { host.textContent = errRu(e,'Не удалось открыть подбор каналов'); }
 }
-function submitGpCreate(){
-  const root=document.getElementById('mo-gp-create');
-  if (!window._factoryGuard) return loadFactoryLaunchGuard().catch(()=>toast('Проверка недоступна.'));
-  return window._factoryGuard.submitGeoFactory(root,{accounts:()=>_gpAccounts?.ids(),cities:()=>gpSelectedCitySlugs(),labels:GP_TYPES,
+async function submitGpCreate(){
+  const root=document.getElementById('mo-gp-create'), draft=root.geoDraft;
+  let guard;
+  try { guard=window._factoryGuard || await loadFactoryLaunchGuard(); }
+  catch(e) { return toast(errRu(e,'Проверка недоступна.')); }
+  if (!draft || draft!==root.geoDraft || !root.classList.contains('show')) return;
+  return guard.submitGeoFactory(root,{accounts:()=>_gpAccounts?.ids(),cities:()=>gpSelectedCitySlugs(),labels:GP_TYPES,
     save:(form,spec)=>guardFactoryWrite(form,spec),errRu:(e,f)=>errRu(e,f),
     request:payload=>api('/api/miniapp/global_presence',{method:'POST',body:JSON.stringify(payload)}),
     wrote:(id,name)=>{gpClearLocalDraft();closeModal('mo-gp-create');return openGpDetail(id,name);}
@@ -35454,7 +35462,7 @@ async function submitChannelFactory() {
   errEl.textContent='';
   const accts = [...document.querySelectorAll('#cfAccts .ca-acc-cb:checked')].map(cb => +cb.value);
   const isGroup = !!document.getElementById('cfIsGroup')?.checked;
-  const count = Math.max(1, parseInt(document.getElementById('cfCount')?.value) || 1);
+  const count = Number(document.getElementById('cfCount')?.value);
   const nameMode = document.getElementById('cfNameMode')?.value || 'num';
   const usernameTpl = (document.getElementById('cfUname')?.value || '').trim();
   const firstPost = (document.getElementById('cfFirstPost')?.value || '').trim();
@@ -35463,6 +35471,11 @@ async function submitChannelFactory() {
   const engageCount = Math.max(0, parseInt(document.getElementById('cfEngage')?.value) || 0);
   if (!title) { errEl.textContent='Укажите название'; return; }
   if (!accts.length) { errEl.textContent='Выберите хотя бы один аккаунт'; return; }
+  if (!Number.isInteger(count) || count < 1 || count > 20) {
+    errEl.textContent='Укажите целое число ресурсов на аккаунт: от 1 до 20';
+    document.getElementById('cfCount')?.focus();
+    return;
+  }
   const total = accts.length * count;
   const what = isGroup ? 'групп' : 'каналов';
   // Необратимо — каналы/группы реально появятся в Telegram.

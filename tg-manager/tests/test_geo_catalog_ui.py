@@ -49,6 +49,21 @@ assert.equal(run('GP_GEO_PICKER.cities.length'),0);
 assert.equal(run('gpSelectedCitySlugs().length'),0,'old country cannot be selected during loading');
 requests.shift().resolve(response(50));await new Promise(setImmediate);
 assert.equal(run('gpSelectedCitySlugs().length'),0);
+element('mo-gp-create').geoDraft={source:false};
+element('gpAssetType').value='channel';
+element('gpPerCity').value='1';
+element('gpGeoTake').value='1';
+const bulk=run('gpGeoSelectCount({disabled:false})');
+const bulkRequest=requests.shift();
+run('gpGeoChoose(0,true)');
+bulkRequest.resolve({cities:[{city_id:'gn:777',city:'Other'}]});await bulk;
+assert.deepEqual([...run('gpSelectedCitySlugs()')],['gn:50'],'late bulk reply must not replace newer manual choice');
+assert(element('gpCreateSummary').textContent.includes('целей: 1'));
+element('gpGeoPreset').value='__custom';
+element('gpCustomCities').value='Рівне\n  \nЛьвів';
+element('gpPerCity').value='3';
+run('gpUpdateCityCount()');
+assert.equal(element('gpCreateSummary').textContent,'Городов: 2 · на город: 3 · целей: 6');
 
 })().catch(e=>{console.error(e);process.exitCode=1});
 '''
@@ -58,7 +73,10 @@ assert.equal(run('gpSelectedCitySlugs().length'),0);
 
 def test_creation_always_sends_explicit_catalog_selection():
     html = (ROOT / 'mini_app/index.html').read_text()
-    assert 'payload.preset_cities = chosen;' in html
-    assert 'payload.geo_selection_explicit = true;' in html
-    assert 'gpSelectedCitySlugs().length * perCity > 500' in html
+    guard = (ROOT / 'mini_app/factory_confirm.js').read_text()
+    assert 'cities:()=>gpSelectedCitySlugs()' in html
+    assert 'payload.preset_cities = chosen;' in guard
+    assert 'payload.geo_selection_explicit = true;' in guard
+    assert 'const staged = count > 500;' in guard
+    assert '(staged?{staged_channels:true}:{})' in guard
     assert '<script src="screens/geo_picker.js"></script>' in html

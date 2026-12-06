@@ -51,6 +51,7 @@ export function resetGeoDraft(root, ask, reopen) {
 
 export async function submitGeoFactory(root, {accounts, cities, labels, save, request, wrote, errRu}) {
   const draft=root.geoDraft;
+  if (!draft) return;
   const source=draft.source, mix=source===2;
   if (source===true) return;
   const assetType = mix ? 'channel' : document.getElementById('gpAssetType').value;
@@ -81,8 +82,14 @@ export async function submitGeoFactory(root, {accounts, cities, labels, save, re
   if (vaEnabled && !vaTopic) { errEl.textContent = 'Укажите тематику администратора'; return; }
   if (vaEnabled && (!Number.isInteger(vaPosts) || vaPosts < 1 || vaPosts > 12)) { errEl.textContent = 'Укажите от 1 до 12 публикаций в день'; return; }
   const geoLbl = geoPreset==='__custom' ? 'свои города' : document.getElementById('gpGeoPreset').selectedOptions[0].textContent;
-  const perCity = mixPlan?.perCity ?? Math.max(1, Math.min(50, parseInt(document.getElementById('gpPerCity')?.value) || 1));
-  const cityCount = geoPreset==='__custom' ? customCities.split(/\r?\n/).filter(line=>line.trim()).length : cities().length;
+  const perCity = mixPlan?.perCity ?? Number(document.getElementById('gpPerCity')?.value);
+  if (!Number.isInteger(perCity) || perCity < 1 || perCity > 50) {
+    errEl.textContent='Укажите целое число ресурсов на город: от 1 до 50';
+    document.getElementById('gpPerCity')?.focus();
+    return;
+  }
+  const chosen = cities();
+  const cityCount = geoPreset==='__custom' ? customCities.split(/\r?\n/).filter(line=>line.trim()).length : chosen.length;
   if (!cityCount) { errEl.textContent = 'Выберите хотя бы один город'; return; }
   const count = cityCount * perCity, capacity = !mix && assetType==='channel' ? 20000 : 500;
   if (count > capacity) { errEl.textContent = 'Не более '+capacity+' целей: уменьшите количество'; return; }
@@ -100,7 +107,7 @@ export async function submitGeoFactory(root, {accounts, cities, labels, save, re
   if (firstPost) _growthLine += `\nПервый пост${pinFirst?' + закреп':''}`;
   if (seedCount>0) _growthLine += `\nАвтопосев: +${seedCount} на каждый`;
   if (engageCount>0) _growthLine += `\nОживление: ${engageCount} аккаунтов`;
-  const preview = `${mix?'Параметры новых каналов':('Сохранить план: '+(labels[assetType]||assetType)+'?')}\n\nНазвание: ${namePattern}\nUsername: ${usernamePattern || '(авто)'}\nГео: ${geoLbl}\nГородов: ${geoPreset==='__custom' ? customCities.split(/\r?\n/).filter(Boolean).length : cities().length}\nНа город: ${perCity}${seoPermute?' (перестановка ключей)':''}\nАккаунтов: ${accountIds.length}\nНазначение: ${destination}${_growthLine}${vaEnabled?'\nАдминистратор: '+vaTopic+' ('+(vaMode==='review'?'проверка':'авто')+')':''}`;
+  const preview = `${mix?'Параметры новых каналов':('Сохранить план: '+(labels[assetType]||assetType)+'?')}\n\nНазвание: ${namePattern}\nUsername: ${usernamePattern || '(авто)'}\nГео: ${geoLbl}\nГородов: ${cityCount}\nНа город: ${perCity}${seoPermute?' (перестановка ключей)':''}\nАккаунтов: ${accountIds.length}\nНазначение: ${destination}${_growthLine}${vaEnabled?'\nАдминистратор: '+vaTopic+' ('+(vaMode==='review'?'проверка':'авто')+')':''}`;
   const summary = mix ? `Сохранить смешанный план?\nСвои каналы: ${mixPlan.assignments.length} (без изменений)\nНовые: ${mixPlan.total-mixPlan.assignments.length} (только для них применятся настройки).\n\n${preview}` : preview;
   const payload = {
     asset_type: assetType,
@@ -128,7 +135,6 @@ export async function submitGeoFactory(root, {accounts, cities, labels, save, re
   if (geoPreset==='__custom') payload.custom_cities = customCities;
   else {
     payload.geo_preset = geoPreset;
-    const chosen = cities();
     payload.preset_cities = chosen;
     payload.geo_selection_explicit = true;
   }

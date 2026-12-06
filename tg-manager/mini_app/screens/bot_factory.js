@@ -82,6 +82,7 @@ async function openBotFactory() {
 }
 
 async function submitBotFactory() {
+  if (document.getElementById('bfBtn').disabled) return;
   const token = document.getElementById('bfToken').value.trim();
   const name = document.getElementById('bfName').value.trim();
   const username = document.getElementById('bfUsername').value.trim();
@@ -99,7 +100,8 @@ async function submitBotFactory() {
     const receipt=document.getElementById('bfReceipt').factoryReceipt;
     if (!receipt || receipt.blocked()) return;
     const accts = [...document.querySelectorAll('#bfAccts .ca-acc-cb:checked')].map(cb => +cb.value);
-    const cnt = Math.max(1, parseInt(document.getElementById('bfCount').value) || 1);
+    const cnt = Number(document.getElementById('bfCount').value);
+    if (!Number.isInteger(cnt) || cnt < 1 || cnt > 10) { showError('Укажите целое число ботов на аккаунт: от 1 до 10'); return; }
     if (!accts.length) { showError('Выберите аккаунт для @BotFather'); return; }
     const total = accts.length * cnt;
     const bfNameMode = document.getElementById('bfNameMode')?.value || 'keywords';
