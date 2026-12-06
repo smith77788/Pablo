@@ -4563,7 +4563,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             bot_info = me.get("result")
             bot_id = bot_info.get("id") if isinstance(bot_info, dict) else None
             if type(bot_id) is not int or not 0 < bot_id < 2**63:
-                return _err("Telegram не подтвердил номер бота", 502)
+                # 502 фронт затирает общим «Сервис временно недоступен», то
+                # есть владелец не видит, что ответил именно Telegram. 503 со
+                # своей русской причиной мини-апп печатает как есть.
+                return _err("Telegram не подтвердил номер бота", 503)
 
             from database import db as _db
 

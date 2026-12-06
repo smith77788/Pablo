@@ -74,7 +74,7 @@
     // Локальная копия SDK не открылась (обычно старый деплой без файла). Сразу
     // объясняем пользователю — экран не должен быть пустым.
     show('Не загрузился Telegram SDK',
-         'Откройте приложение заново или переключитесь между Wi-Fi и мобильным интернетом.');
+         'Откройте приложение заново. Если не помогает — сеть блокирует telegram.org: переключитесь между Wi-Fi и мобильным интернетом.');
     // Параллельно ОДИН раз пробуем официальный CDN telegram.org; если открылся —
     // перезагружаемся (блокирующий тег в <head> подхватит SDK и приложение
     // поднимется). Счётчик в sessionStorage не даёт зациклиться, если оба
@@ -40548,6 +40548,7 @@ function setNetActiveLaunch(ref) {
   const deploy = document.querySelector('#netDeployPlan [data-net-act="deploy"]');
   if (deploy) deploy.style.display = link.hidden ? '' : 'none';
 }
+let NET_RECEIPT_WARNED = false;
 async function offerNetLaunchReceipt(view) {
   if (!view.data?.project_pilot) return;
   try {
@@ -40581,7 +40582,17 @@ async function offerNetLaunchReceipt(view) {
         if (current()) button.disabled = false;
       }
     };
-  } catch (_) {}
+  } catch (e) {
+    // Молчание здесь стоило владельцу двери: у него В ХРАНИЛИЩЕ УСТРОЙСТВА
+    // лежит неподтверждённый запуск, а кнопка «подтвердить» просто не
+    // появляется — экран выглядит так, будто подтверждать нечего. Говорим
+    // один раз за открытие экрана: эта функция зовётся на каждый рендер
+    // описи, и тост на каждый был бы шумом, который учат не читать.
+    if (!NET_RECEIPT_WARNED) {
+      NET_RECEIPT_WARNED = true;
+      toast('⚠️ Не удалось проверить неподтверждённые запуски: ' + errRu(e, 'ответ не пришёл'));
+    }
+  }
 }
 
 async function deployNet() {

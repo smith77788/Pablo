@@ -23,6 +23,8 @@ from __future__ import annotations
 import pathlib
 import re
 
+from tests.miniapp_source import js_function
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 HTML = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
 TABS = (ROOT / "mini_app" / "screens" / "tab_badges.js").read_text(encoding="utf-8")
@@ -56,10 +58,15 @@ def test_zero_shows_nothing_at_all():
 
 
 def test_reading_the_feed_clears_the_tab_badge_at_once():
+    # Тело функции берём по БАЛАНСУ СКОБОК (`js_function`), а не окном в 900
+    # знаков: `nfRead` подросла, окно перестало доставать до закрывающей
+    # скобки, и регулярка не нашла функцию ВООБЩЕ — сторож покраснел на живом
+    # и правильном коде. Измеритель, который перестаёт видеть заведомо живой
+    # пример, сломан сам.
     for fn in ("nfReadAll", "nfRead"):
-        m = re.search(r"async function " + fn + r"\([\s\S]{0,900}?\n\}", FEED)
-        assert m, fn
-        assert "refreshTabBadges(true)" in m.group(0), (
+        body = js_function(fn)
+        assert body, fn
+        assert "refreshTabBadges(true)" in body, (
             f"{fn} гасит колокольчик, но не значок вкладки: он обновится только "
             f"следующим опросом, и владелец видит «значки не пропадают»")
 
