@@ -1,5 +1,5 @@
 // Каталог загружается страницами; выбор живёт отдельно от текущей страницы.
-const GP_GEO_PICKER = {key:'', sequence:0, selectionRevision:0, cities:[], selected:new Map(), offset:0, total:0, filtered:0, next:null, max:500, loading:false, hasPage:false, failure:null, facetData:{}, filters:{}, facetLabels:{}};
+const GP_GEO_PICKER = {key:'', sequence:0, selectionRevision:0, cities:[], selected:new Map(), selectedSearch:'', selectedPage:0, offset:0, total:0, filtered:0, next:null, max:500, loading:false, hasPage:false, failure:null, facetData:{}, filters:{}, facetLabels:{}};
 function gpCityKey(city) { return String(city.city_id || city.city_slug || city.city || ''); }
 function gpSelectedCitySlugs() { return [...GP_GEO_PICKER.selected.keys()]; }
 function gpGeoCanStage() {
@@ -21,6 +21,7 @@ function gpGeoToggle() {
   GP_GEO_PICKER.total = 0; GP_GEO_PICKER.filtered = 0; GP_GEO_PICKER.loading = false;
   GP_GEO_PICKER.hasPage=false; GP_GEO_PICKER.failure=null; GP_GEO_PICKER.facetData={};
   GP_GEO_PICKER.selected.clear();
+  GP_GEO_PICKER.selectedSearch=''; GP_GEO_PICKER.selectedPage=0;
   GP_GEO_PICKER.filters = {};
   GP_GEO_PICKER.facetLabels = {};
   gpUpdateCityCount();
@@ -72,7 +73,7 @@ function gpGeoRenderFilters(facets, preserveDraft=false) {
     return `<label style="display:block;min-width:0;font-size:12px">${esc(title)}<select class="inp" id="gpFilter_${esc(id)}" style="width:100%;min-width:0" onchange="${id==='country_code'?'gpGeoCountryChanged()':'gpGeoFilterDraftChanged()'}"><option value="">Все</option>${options.map(item=>`<option value="${esc(item.key)}" ${esc(selected===String(item.key)?'selected':'')}>${esc(id==='admin_level' ? labels[item.key]||'Другие типы поселений' : item.label||item.key)} (${esc(Number(item.count)||0)})</option>`).join('')}</select></label>`;
   };
   // select() собирает разметку; динамические подписи и значения экранированы выше.
-  const filtersHtml = `<label style="font-size:12px">Поиск по названию<input id="gpFilter_q" class="inp" maxlength="100" placeholder="Город или регион" oninput="gpGeoFilterDraftChanged()" value="${esc(settings.q||'')}" onkeydown="if(event.key==='Enter'){event.preventDefault();gpGeoApplyFilters()}"></label><details id="gpGeoFilterDetails"${open?' open':''} style="margin-top:8px"><summary>Настройки каталога</summary><div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0">${select('country_code','Страна',facets.countries)}${select('region','Регион',facets.regions)}${select('admin_level','Тип населённого пункта',facets.admin_levels)}${select('timezone','Часовой пояс',facets.timezones)}<label style="font-size:12px">Население от<input class="inp" id="gpFilter_min_population" type="number" min="0" max="2000000000" step="1" oninput="gpGeoFilterDraftChanged()" value="${esc(settings.min_population||'')}"></label><label style="font-size:12px">Население до<input class="inp" id="gpFilter_max_population" type="number" min="0" max="2000000000" step="1" oninput="gpGeoFilterDraftChanged()" value="${esc(settings.max_population||'')}"></label><label style="font-size:12px">Порядок<select class="inp" id="gpFilter_sort" onchange="gpGeoFilterDraftChanged()"><option value="population">По населению</option><option value="name" ${esc(settings.sort==='name'?'selected':'')}>По названию</option></select></label></div></details><button type="button" class="btn-sm" style="margin-top:8px" onclick="gpGeoApplyFilters()">Найти города</button> <button type="button" class="btn-sm" onclick="gpGeoResetFilters()">Сбросить фильтры</button><div id="gpGeoFilterFeedback" role="status" style="font-size:12px;color:var(--hint);margin-top:6px"></div>`;
+  const filtersHtml = `<label style="font-size:12px">Поиск по названию<input id="gpFilter_q" class="inp" maxlength="100" placeholder="Город или регион" oninput="gpGeoFilterDraftChanged()" value="${esc(settings.q||'')}" onkeydown="gpGeoSearchKey(event)"></label><details id="gpGeoFilterDetails"${open?' open':''} style="margin-top:8px"><summary>Настройки каталога</summary><div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0">${select('country_code','Страна',facets.countries)}${select('region','Регион',facets.regions)}${select('admin_level','Тип населённого пункта',facets.admin_levels)}${select('timezone','Часовой пояс',facets.timezones)}<label style="font-size:12px">Население от<input class="inp" id="gpFilter_min_population" type="number" min="0" max="2000000000" step="1" oninput="gpGeoFilterDraftChanged()" value="${esc(settings.min_population||'')}"></label><label style="font-size:12px">Население до<input class="inp" id="gpFilter_max_population" type="number" min="0" max="2000000000" step="1" oninput="gpGeoFilterDraftChanged()" value="${esc(settings.max_population||'')}"></label><label style="font-size:12px">Порядок<select class="inp" id="gpFilter_sort" onchange="gpGeoFilterDraftChanged()"><option value="population">По населению</option><option value="name" ${esc(settings.sort==='name'?'selected':'')}>По названию</option></select></label></div></details><button type="button" class="btn-sm" style="margin-top:8px" onclick="gpGeoApplyFilters()">Найти города</button> <button type="button" class="btn-sm" onclick="gpGeoResetFilters()">Сбросить фильтры</button><div id="gpGeoFilterFeedback" role="status" style="font-size:12px;color:var(--hint);margin-top:6px"></div>`;
   host.innerHTML=filtersHtml;
   if (focus) {
     const field=document.getElementById(focus.id);
@@ -84,6 +85,12 @@ function gpGeoRenderFilters(facets, preserveDraft=false) {
   if (preserveDraft) gpGeoFilterDraftChanged();
 }
 
+function gpGeoSearchKey(event) {
+  // Enter confirms an IME candidate first, not a search. Some engines report 229 on the final composing key.
+  if (event.key!=='Enter' || event.isComposing || event.keyCode===229 || event.repeat) return;
+  event.preventDefault();
+  gpGeoApplyFilters();
+}
 function gpGeoApplyFilters() {
   const filters=gpGeoReadFilterDraft();
   for (const field of ['min_population','max_population']) {
@@ -220,12 +227,74 @@ async function gpGeoSelectCount(button) {
     if(!Array.isArray(d.cities)||new Set(d.cities.map(gpCityKey)).size!==value)
       return toast('По этим фильтрам меньше '+value+' городов');
     s.selected=new Map(d.cities.map(c=>[gpCityKey(c),c]));
+    s.selectedSearch=''; s.selectedPage=0;
     gpGeoRenderCities();
   } catch(e){if(seq===s.sequence && revision===s.selectionRevision)toast(errRu(e,'Не удалось выбрать города'));}
   finally{button.disabled=false;}
 }
-function gpClearCities() { GP_GEO_PICKER.selectionRevision++; GP_GEO_PICKER.selected.clear(); gpGeoRenderCities(); }
-function gpGeoRemoveSelected(index) { const key=gpSelectedCitySlugs()[index]; GP_GEO_PICKER.selectionRevision++; GP_GEO_PICKER.selected.delete(key); gpGeoRenderCities(); }
+function gpClearCities() {
+  const state=GP_GEO_PICKER;
+  state.selectionRevision++;
+  state.selected.clear();
+  state.selectedSearch=''; state.selectedPage=0;
+  gpGeoRenderCities();
+}
+function gpGeoRemoveSelectedKey(key) {
+  if (!GP_GEO_PICKER.selected.has(key)) return;
+  GP_GEO_PICKER.selectionRevision++;
+  GP_GEO_PICKER.selected.delete(key);
+  gpGeoRenderCities();
+}
+function gpGeoSelectedSearch(value) {
+  GP_GEO_PICKER.selectedSearch=value.slice(0,100);
+  GP_GEO_PICKER.selectedPage=0;
+  gpGeoRenderSelected();
+}
+function gpGeoSelectedMove(delta) {
+  GP_GEO_PICKER.selectedPage+=delta;
+  gpGeoRenderSelected();
+}
+function gpGeoRenderSelected() {
+  const host=document.getElementById('gpGeoSelected');
+  if (!host) return;
+  const state=GP_GEO_PICKER;
+  if (!state.selected.size) {
+    host.innerHTML='<div style="padding:8px;color:var(--hint)">Пока ничего не выбрано</div>';
+    return;
+  }
+  const size=16, query=state.selectedSearch.trim().toLowerCase();
+  const matches=[...state.selected.entries()].filter(([key,city])=>!query || [
+    key,city.city,city.city_native,city.region,city.region_native,city.country,city.country_native,
+  ].some(name=>String(name||'').toLowerCase().includes(query)));
+  const last=Math.max(0,Math.ceil(matches.length/size)-1);
+  state.selectedPage=Math.max(0,Math.min(last,state.selectedPage));
+  const start=state.selectedPage*size;
+  const slice=matches.slice(start,start+size);
+  const results=`<div role="status" style="font-size:12px;color:var(--hint)">${matches.length
+      ?'Выбранные: '+(start+1)+'–'+(start+slice.length)+' из '+matches.length
+      :'Нет выбранных городов по этому фильтру.'}</div>
+    <div>${slice.map(([key,city])=>{
+      const label=city.city_native||city.city||key;
+      const where=[city.country_native||city.country,city.region_native||city.region].filter(Boolean).join(' · ');
+      return `<button type="button" class="btn-sm" style="max-width:100%;white-space:normal;margin:3px;min-height:44px"
+        data-gp-selected-key="${esc(key)}" onclick="gpGeoRemoveSelectedKey(this.dataset.gpSelectedKey)"
+        aria-label="Убрать ${esc(label)}${where?', '+esc(where):''}">${esc(label)}${where?' · '+esc(where):''} ×</button>`;
+    }).join('')}</div>
+    ${last?`<div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn-sm" ${state.selectedPage===0?'disabled':''} onclick="gpGeoSelectedMove(-1)">Предыдущие</button>
+      <button type="button" class="btn-sm" ${state.selectedPage===last?'disabled':''} onclick="gpGeoSelectedMove(1)">Следующие</button>
+    </div>`:''}`;
+  const existing=host.querySelector?.('#gpGeoSelectedResults');
+  if (existing) {
+    existing.innerHTML=results;
+    const input=host.querySelector('#gpGeoSelectedSearch');
+    if (input && input.value!==state.selectedSearch) input.value=state.selectedSearch;
+  } else {
+    host.innerHTML=`<label>Поиск в черновике<input type="search" class="inp" id="gpGeoSelectedSearch" maxlength="100"
+      value="${esc(state.selectedSearch)}" oninput="gpGeoSelectedSearch(this.value)"></label>
+      <div id="gpGeoSelectedResults">${results}</div>`;
+  }
+}
 function gpUpdateCityCount() {
   const state=GP_GEO_PICKER;
   const range=document.getElementById('gpGeoRange'); if(range)range.hidden=!gpGeoCanStage();
@@ -248,7 +317,7 @@ function gpUpdateCityCount() {
       : state.hasPage?`В каталоге: ${state.total}. По фильтрам: ${state.filtered}. ${selectedText}`
       : selectedText;
   }
-  const selected=document.getElementById('gpGeoSelected'); if(selected) selected.innerHTML=[...state.selected.values()].slice(0,100).map((city,index)=>`<button type="button" class="btn-sm" style="max-width:100%;white-space:normal;margin:3px" onclick="gpGeoRemoveSelected(${esc(index)})" aria-label="Убрать ${esc(city.city_native||city.city)}">${esc(city.city_native||city.city)} ×</button>`).join('') || '<div style="padding:8px;color:var(--hint)">Пока ничего не выбрано</div>';
+  gpGeoRenderSelected();
 }
 
 // Draft step is UI state only; save remains owned by the original confirmation guard.

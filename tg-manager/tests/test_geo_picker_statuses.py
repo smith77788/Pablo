@@ -98,3 +98,58 @@ requests.shift().resolve({cities:null,total:0});
 await p;
 assert.match(el('gpGeoStatus').textContent,/не загружен|не загрузились/i);
 })()""")
+
+
+def test_all_selected_cities_can_be_found_and_removed_without_a_request():
+    run_picker(r"""(()=>{
+  for(let i=1;i<=121;i++) GP_GEO_PICKER.selected.set('gn:'+i,{city_id:'gn:'+i,city:'City '+i});
+  gpUpdateCityCount();
+  assert.match(el('gpGeoSelected').innerHTML,/Выбранные: 1–16 из 121/);
+  gpGeoSelectedMove(7);
+  assert.match(el('gpGeoSelected').innerHTML,/113–121 из 121/);
+  gpGeoSelectedSearch('City 121');
+  assert.match(el('gpGeoSelected').innerHTML,/data-gp-selected-key="gn:121"/);
+  assert.doesNotMatch(el('gpGeoSelected').innerHTML,/data-gp-selected-key="gn:120"/);
+  gpGeoRemoveSelectedKey('gn:121');
+  assert.equal(GP_GEO_PICKER.selected.size,120);
+  assert.match(el('gpGeoSelected').innerHTML,/Нет выбранных городов по этому фильтру/);
+  assert.equal(requests.length,0);
+})()""")
+
+
+def test_search_enter_only_submits_after_ime_composition():
+    run_picker(r"""(()=>{
+gpGeoRenderFilters({});
+const handler=el('gpGeoFilters').innerHTML.match(/onkeydown="([^"]+)"/)[1];
+const key=(extra)=>new Function('event','gpGeoSearchKey',handler)({
+  key:'Enter', preventDefault(){prevented++}, ...extra
+},gpGeoSearchKey);
+let submissions=0,prevented=0;
+gpGeoApplyFilters=()=>submissions++;
+key({isComposing:true});
+key({keyCode:229});
+key({repeat:true});
+assert.equal(submissions,0);
+assert.equal(prevented,0);
+key({});
+assert.equal(submissions,1);
+assert.equal(prevented,1);
+})()""")
+
+
+def test_superseded_success_and_failure_cannot_replace_current_page():
+    run_picker(r"""(async()=>{
+const earlier=gpLoadPresetCities('world',0,true);
+const failed=gpLoadPresetCities('world',50);
+const latest=gpLoadPresetCities('world',100);
+requests[2].resolve(result(100));
+await latest;
+requests[1].reject(new Error('old request failed'));
+requests[0].resolve(result(0,1));
+await Promise.all([earlier,failed]);
+assert.equal(GP_GEO_PICKER.offset,100);
+assert.equal(GP_GEO_PICKER.failure,null);
+assert.equal(GP_GEO_PICKER.loading,false);
+assert.equal(GP_GEO_PICKER.selected.size,0);
+assert.match(el('gpPresetCities').innerHTML,/City 101/);
+})()""")
