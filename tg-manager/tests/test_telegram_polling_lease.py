@@ -54,7 +54,7 @@ async def test_db_unavailable_never_enters_telegram():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("handover", ["graceful", "connection-terminated", "waiter-cancelled"])
+@pytest.mark.parametrize("handover", ["graceful", "ordinary-stop", "connection-terminated", "waiter-cancelled"])
 async def test_two_replicas_share_one_lock_for_the_same_bot(handover):
     dsn = os.getenv("INFRAGRAM_TEST_DSN")
     if not dsn:
@@ -84,8 +84,11 @@ async def test_two_replicas_share_one_lock_for_the_same_bot(handover):
                 assert not second.started.is_set()
                 return
 
-            if handover == "graceful":
-                original.cancel()
+            if handover in ("graceful", "ordinary-stop"):
+                if handover == "graceful":
+                    original.cancel()
+                else:
+                    first.stop_requested.set()
                 await asyncio.wait_for(first.stop_requested.wait(), 2)
                 # A waiting replica cannot take ownership while the previous
                 # poller is still draining its active getUpdates.
@@ -93,6 +96,8 @@ async def test_two_replicas_share_one_lock_for_the_same_bot(handover):
                 assert not second.started.is_set()
                 first.allow_stop.set()
                 await asyncio.wait_for(first.stopped.wait(), 2)
+                if handover == "ordinary-stop":
+                    await asyncio.wait_for(original, 2)
             else:
                 first.allow_stop.set()
                 async with asyncpg.create_pool(dsn, min_size=1, max_size=1) as admin:

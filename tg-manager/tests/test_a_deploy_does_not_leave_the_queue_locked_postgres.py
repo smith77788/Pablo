@@ -233,12 +233,12 @@ def test_a_graceful_polling_stop_does_not_restart_polling():
     tree = ast.parse(src)
     loop = None
     for node in ast.walk(tree):
-        if isinstance(node, (ast.While,)) and any(
-                isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute)
-                and x.func.attr == "start_polling" for x in ast.walk(node)):
+        if isinstance(node, ast.While) and any(
+                isinstance(x, ast.Call) and isinstance(x.func, ast.Name)
+                and x.func.id == "run_exclusive_polling" for x in ast.walk(node)):
             loop = node
             break
-    assert loop is not None, "вызов start_polling вне цикла — проводка изменилась"
+    assert loop is not None, "запуск поллинга без аренды или вне цикла перезапуска"
     _try = next((x for x in loop.body if isinstance(x, ast.Try)), None)
     assert _try is not None, "start_polling не под try — ошибки сети уронят процесс"
     assert any(isinstance(x, ast.Break) for x in _try.body), (
