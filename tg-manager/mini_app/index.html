@@ -17654,6 +17654,11 @@ async function opDetStopAccounts(opId) {
 // экран перерисовывается целиком, потому что меняются и кнопки.
 let OPDET_STOP = null, OPDET_OK_AT = 0, OPDET_RUN = 0;
 function _opDetailCurrent(run) { return run === OPDET_RUN && STACK.at(-1) === 's-opdetail'; }
+function _opJournalRetained(run, panel) {
+  // Requests started from this journal may finish under a child screen.
+  // Keep their result for Back, but never write into a replaced/closed card.
+  return run === OPDET_RUN && panel?.isConnected && STACK.includes('s-opdetail');
+}
 function _opDetWatch(o) {
   OPDET_STOP?.();
   OPDET_OK_AT = Date.now();
@@ -17902,17 +17907,21 @@ async function openOpDetail(opId) {
     txt('opdetBody', html + '<section id="opdetJournal" aria-label="Журнал операции"></section>');
     if (geoCounters) _opGeoCountersMount(o.id,run);
     _opDetWatch(o);
+    OPLOG_READ_INITIAL.set(document.getElementById('opdetJournal'), readJournal);
     await readJournal();
 
     async function readJournal() {
+      const panel = document.getElementById('opdetJournal');
+      if (!_opJournalRetained(run, panel)) return;
+      const rev = ++OPLOG_REV;
+      const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
       txt('opdetJournal', '<div class="field-note" role="status">Загружаем журнал…</div>');
       let logs;
       try {
         logs = await api(_opLogQuery(0));
         if (!Array.isArray(logs?.logs)) throw new Error();
       } catch (err) {
-        if (!_opDetailCurrent(run)) return;
-        const panel = document.getElementById('opdetJournal');
+        if (!retained()) return;
         panel.innerHTML = errHtml(errRu(err, 'Не удалось загрузить журнал операции'), '');
         const again = document.createElement('button');
         again.className = 'btn btn-s';
@@ -17922,7 +17931,7 @@ async function openOpDetail(opId) {
         drawReview(null, true);
         return;
       }
-      if (!_opDetailCurrent(run)) return;
+      if (!retained()) return;
       if (logs.logs.length || !logs.journal_pruned && (OPLOG_Q || OPLOG_FILTER || OPLOG_ACC)) {
         OPLOG_ROWS = logs.logs.slice();
         OPLOG_TOTAL = (logs.total != null) ? logs.total : OPLOG_ROWS.length;
@@ -17946,10 +17955,10 @@ async function openOpDetail(opId) {
     async function drawReview(packet, error) {
       if (_opIsLive(o)) return;
       const scoped = Boolean(OPLOG_Q || OPLOG_ACC);
-      const reviewRev = OPLOG_REV, token = TK;
+      const reviewRev = OPLOG_REV, token = TK, panel = document.getElementById('opdetJournal');
       try {
         const {renderOperationReview} = await import('/miniapp/operation_review.js');
-        if (!_opDetailCurrent(run) || token !== TK || reviewRev !== OPLOG_REV) return;
+        if (!_opJournalRetained(run, panel) || token !== TK || reviewRev !== OPLOG_REV) return;
         renderOperationReview(document.getElementById('opdetReview'), {
           packet, error, scoped, terminalIssue: ['failed','partial'].includes(o.status),
         }, async key => {
@@ -17991,6 +18000,7 @@ function _opDuration(sec) {
 }
 
 const OPLOG_PAGE = 200;
+const OPLOG_READ_INITIAL = new WeakMap();
 let OPLOG_ID = null, OPLOG_ROWS = [], OPLOG_TOTAL = 0, OPLOG_COUNTS = {},
     OPLOG_FILTER = '', OPLOG_LOADING = false, OPLOG_Q = '', OPLOG_T = null,
     OPLOG_ACC = 0, OPLOG_ACC_NAME = '', OPLOG_REV = 0;
@@ -18113,44 +18123,53 @@ function filterOpLogAcc(id, name) {
   return filterOpLog(OPLOG_FILTER);
 }
 async function filterOpLog(status) {
-  const run = OPDET_RUN, rev = ++OPLOG_REV;
-  OPLOG_LOADING = true;
+  const run = OPDET_RUN, panel = document.getElementById('opdetJournal');
+  if (!_opJournalRetained(run, panel)) return;
   OPLOG_FILTER = status || '';
-  OPLOG_ROWS = [];
   const el = document.getElementById('oplogList');
-  if (el) el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  // Target/executor shortcuts exist before the journal's first page.
+  // Let the selected query mount the panel; the older page cannot own it.
+  if (!el) return OPLOG_READ_INITIAL.get(panel)?.();
+  const rev = ++OPLOG_REV;
+  const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
+  OPLOG_LOADING = true;
+  OPLOG_ROWS = [];
+  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     const d = await api(_opLogQuery(0));
-    if (!_opDetailCurrent(run) || rev !== OPLOG_REV) return;
+    if (!retained()) return;
     OPLOG_ROWS = d.logs || [];
     if (d.total != null) OPLOG_TOTAL = d.total;
     if (d.counts) OPLOG_COUNTS = d.counts;
   } catch(e) {
-    if (_opDetailCurrent(run) && rev === OPLOG_REV && el) el.innerHTML = errHtml(errRu(e), `filterOpLog('${OPLOG_FILTER}')`);
+    if (retained() && el) el.innerHTML = errHtml(errRu(e), `filterOpLog('${OPLOG_FILTER}')`);
     return;
   } finally {
-    if (_opDetailCurrent(run) && rev === OPLOG_REV) OPLOG_LOADING = false;
+    if (retained()) OPLOG_LOADING = false;
   }
   renderOpLog();
 }
 async function loadMoreOpLog() {
   if (OPLOG_LOADING) return;
   const run = OPDET_RUN, rev = OPLOG_REV;
+  const panel = document.getElementById('opdetJournal');
+  const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
+  if (!retained()) return;
   OPLOG_LOADING = true;
   const box = document.getElementById('oplogMore');
   if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     const d = await api(_opLogQuery(OPLOG_ROWS.length));
-    if (!_opDetailCurrent(run) || rev !== OPLOG_REV) return;
+    if (!retained()) return;
     (d.logs||[]).forEach(r => OPLOG_ROWS.push(r));
     if (d.total != null) OPLOG_TOTAL = d.total;
     if (d.counts) OPLOG_COUNTS = d.counts;
   } catch(e) {
-    if (!_opDetailCurrent(run) || rev !== OPLOG_REV) return;
+    if (!retained()) return;
     txt('oplogMore','');
-    toast('⚠️ '+errRu(e,'Не удалось догрузить лог'));
+    if (_opDetailCurrent(run)) toast('⚠️ '+errRu(e,'Не удалось догрузить лог'));
   } finally {
-    if (_opDetailCurrent(run) && rev === OPLOG_REV) {
+    if (retained()) {
       OPLOG_LOADING = false; renderOpLog();
     }
   }

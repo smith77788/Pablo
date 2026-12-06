@@ -282,3 +282,88 @@ def test_the_probe_would_notice_a_sweep_that_does_nothing(pool):
     assert calls, "уборщик не дошёл до закрытия подходящей операции"
     assert _run(_result(pool, op_id)) is None, (
         "итог появился в обход двери закрытия")
+
+
+@requires_pg
+def test_orphan_does_not_persist_zero_when_journal_read_is_unavailable(pool, monkeypatch):
+    from services import op_worker
+
+    op_id = _run(_abandoned(pool))
+    real_fetchrow = op_worker._retrying_fetchrow
+
+    async def _journal_outage(db, query, *args, **kw):
+        if "FROM operation_log" in query:
+            return None
+        return await real_fetchrow(db, query, *args, **kw)
+
+    with monkeypatch.context() as outage:
+        outage.setattr(op_worker, "_retrying_fetchrow", _journal_outage)
+        assert _sweep(pool) == 0
+        assert _run(_result(pool, op_id)) is None
+    assert _sweep(pool) == 1
+    assert _run(_result(pool, op_id))["ok"] == 3
+
+
+@requires_pg
+def test_orphan_cannot_replace_result_persisted_after_selection(pool, monkeypatch):
+    from services import op_worker
+
+    op_id = _run(_abandoned(pool))
+    current = {"status": "cancelled", "ok": 8, "failed": 1, "summary": "Итог исполнителя"}
+    real_finish = op_worker._finish_cancelled_op
+    audit = []
+
+    async def _done_before_write(db, selected, *args, **kwargs):
+        assert selected == op_id
+        await db.execute("UPDATE operation_queue SET result=$1::jsonb WHERE id=$2",
+                         json.dumps(current), selected)
+        return await real_finish(db, selected, *args, **kwargs)
+
+    async def _announce(*args, **kw):
+        audit.append(args)
+
+    monkeypatch.setattr(op_worker, "_finish_cancelled_op", _done_before_write)
+    monkeypatch.setattr(op_worker, "_announce_op_outcome", _announce)
+    assert _sweep(pool) == 0
+    assert _run(_result(pool, op_id)) == current
+    assert audit == []
+
+
+@requires_pg
+def test_orphan_only_counts_its_owners_retry_family(pool):
+    op_id = _run(_abandoned(pool))
+    related = _run(_abandoned(pool, ok_targets=4, failed_targets=0, cancelled_min_ago=0))
+    foreign = _run(_abandoned(pool, ok_targets=5, failed_targets=0, cancelled_min_ago=0))
+    try:
+        _run(pool.execute(
+            "UPDATE operation_queue SET params=jsonb_build_object('retry_of_op',$1::int) "
+            "WHERE id=ANY($2::int[])", op_id, [related, foreign]))
+        _run(pool.execute("UPDATE operation_queue SET owner_id=$1 WHERE id=$2", OWNER + 1, foreign))
+        assert _sweep(pool) == 1
+        result = _run(_result(pool, op_id))
+        assert (result["ok"], result["failed"]) == (4, 1)
+    finally:
+        _run(pool.execute("DELETE FROM operation_queue WHERE id=$1", foreign))
+
+
+@requires_pg
+def test_orphan_does_not_close_if_other_worker_becomes_live(pool, monkeypatch):
+    from services import op_worker
+
+    op_id = _run(_abandoned(pool))
+    worker = "test-other-cancel-orphan-worker"
+    _run(pool.execute("UPDATE operation_queue SET claimed_by=$1 WHERE id=$2", worker, op_id))
+    real_finish = op_worker._finish_cancelled_op
+
+    async def _heartbeat_before_write(db, *args, **kwargs):
+        await db.execute(
+            "INSERT INTO process_heartbeats (worker_id, last_seen) VALUES ($1, NOW())", worker)
+        return await real_finish(db, *args, **kwargs)
+
+    monkeypatch.setattr(op_worker, "sharded_mode", lambda: True)
+    monkeypatch.setattr(op_worker, "_finish_cancelled_op", _heartbeat_before_write)
+    try:
+        assert _sweep(pool) == 0
+        assert _run(_result(pool, op_id)) is None
+    finally:
+        _run(pool.execute("DELETE FROM process_heartbeats WHERE worker_id=$1", worker))

@@ -1714,7 +1714,9 @@ async def _single_account_parked(
     return None
 
 
-async def _journal_counters(pool: "asyncpg.Pool", op_id: int) -> "tuple[int, int]":
+async def _journal_counters(
+    pool: "asyncpg.Pool", op_id: int, *, recovery_owner_id: int | None = None,
+) -> "tuple[int, int]":
     """Сколько ЦЕЛЕЙ закрыто успехом и сколько ошибкой — по журналу операции.
 
     Единственный источник правды об объёме сделанного, когда исполнитель
@@ -1731,9 +1733,15 @@ async def _journal_counters(pool: "asyncpg.Pool", op_id: int) -> "tuple[int, int
     (`journal_op_ids` строгий). Отчёт дублей не делает: не прочитали цепочку —
     посчитаем по журналу этой операции, что честнее отказа от цифр вообще.
 
-    (0, 0) — журнала нет (этот исполнитель его не пишет) или чтение не
-    удалось; вызывающий тогда остаётся при прежнем поведении.
+    Для уже отменённой строки запасной итог не нужен: можно дождаться
+    читаемого журнала и не сохранять ложный ноль навсегда. На этом пути
+    проверяем принадлежность строк журнала владельцу.
     """
+    strict = recovery_owner_id is not None
+    owner_scope = (
+        " AND op_id IN (SELECT id FROM operation_queue WHERE owner_id=$2 "
+        "AND id = ANY($1::bigint[])) " if strict else ""
+    )
     try:
         row = await _retrying_fetchrow(
             pool,
@@ -1742,18 +1750,23 @@ async def _journal_counters(pool: "asyncpg.Pool", op_id: int) -> "tuple[int, int
             "  FROM (SELECT target, bool_or(status='ok') AS ok "
             "          FROM operation_log "
             "         WHERE op_id = ANY($1::bigint[]) AND target IS NOT NULL "
-            + _obus_reg.REAL_TARGET_SQL +
+            + _obus_reg.REAL_TARGET_SQL + owner_scope +
             "           AND status IN ('ok', 'error') "
             "         GROUP BY target) t",
-            await _obus_reg.retry_family_ids(pool, op_id),
+            await _obus_reg.retry_family_ids(pool, op_id, strict=strict),
+            *((recovery_owner_id,) if strict else ()),
             log_ctx=f"[journal_counters op={op_id}]")
     except Exception:
+        if strict:
+            raise
         log_exc_swallow(log, f"op_worker: журнал целей op={op_id} не прочитан")
         return 0, 0
     if not row:
+        if strict:
+            raise RuntimeError("итоги журнала отменённой операции не прочитаны")
         return 0, 0
-    # Разбор итогов тоже под защитой, а не только сам запрос. Докстринг обещает
-    # (0, 0) на любой неудаче чтения, и обещание должно держаться буквально:
+    # Разбор итогов тоже под защитой: обычный отчёт сохраняет запасной
+    # ответ (0, 0), а восстановление ждёт следующее чтение.
     # оба вызова этого помощника стоят на путях закрытия операции, причём на
     # пути падения — ВНУТРИ обработки чужого исключения. Вторичная ошибка там
     # не диагностика, а потеря отчёта: операция осталась бы в 'running' до
@@ -1761,6 +1774,8 @@ async def _journal_counters(pool: "asyncpg.Pool", op_id: int) -> "tuple[int, int
     try:
         return int(row["ok_n"] or 0), int(row["failed_n"] or 0)
     except (KeyError, TypeError, ValueError, IndexError):
+        if strict:
+            raise
         log_exc_swallow(log, f"op_worker: итоги журнала op={op_id} не разобраны")
         return 0, 0
 
@@ -1888,7 +1903,8 @@ async def _announce_op_outcome(
 async def _finish_cancelled_op(
     pool: "asyncpg.Pool", op_id: int, owner_id: int, op_type: str,
     params: dict, result: dict, duration_s: float, *, project_claimed_at=None,
-) -> None:
+    orphan_snapshot: tuple | None = None,
+) -> bool:
     """Закрыть отменённую операцию так же полно, как завершённую.
 
     Отмена — терминальный статус наравне с done/partial/failed, но закрывалась
@@ -1917,27 +1933,38 @@ async def _finish_cancelled_op(
     result["status"] = op_status.CANCELLED
     # Результат записи раньше не смотрели вовсе: и «строку закрыл кто-то
     # другой», и «запись не прошла» уходили владельцу как состоявшаяся отмена.
-    project_fence = (" AND owner_id=$3 AND claimed_by=$4 AND started_at=$5 AND status='cancelled'"
+    finish_fence = (" AND owner_id=$3 AND claimed_by=$4 AND started_at=$5 AND status='cancelled'"
                      if project_claimed_at is not None else "")
-    project_args = ((owner_id, _WORKER_ID, project_claimed_at)
+    finish_args = ((owner_id, _WORKER_ID, project_claimed_at)
                     if project_claimed_at is not None else ())
+    if orphan_snapshot is not None:
+        finish_fence = (
+            " AND owner_id=$3 AND finished_at=$4"
+            " AND started_at IS NOT DISTINCT FROM $5 AND claimed_by IS NOT DISTINCT FROM $6"
+            " AND status='cancelled' AND result IS NULL"
+        )
+        finish_args = (owner_id, *orphan_snapshot)
+        if sharded_mode():
+            finish_fence += " AND " + _repair_scope_sql("leader", "$7", "$8")
+            finish_args += (_WORKER_ID, float(_EXECUTOR_DEAD_S))
     if not await _op_closed_by_us(
         pool, op_id,
         "UPDATE operation_queue SET status='cancelled', "
         "finished_at=COALESCE(finished_at, now()), result=$1::jsonb, "
         "acct_wait_since=NULL WHERE id=$2 AND (status='cancelled' OR status NOT IN "
-        f"{op_status.sql_terminal_list()})" + project_fence,
-        json.dumps(result, ensure_ascii=False), op_id, *project_args,
+        f"{op_status.sql_terminal_list()})" + finish_fence,
+        json.dumps(result, ensure_ascii=False), op_id, *finish_args,
         log_ctx=f"[run_op_cancelled op={op_id}]",
         final_status=op_status.CANCELLED,
     ):
-        return
+        return False
     log.info("op_worker: op_id=%d op_type=%s → cancelled in %.1fs (ok=%s failed=%s)",
              op_id, op_type, duration_s, result.get("ok"), result.get("failed"))
     await _announce_op_outcome(
         pool, op_id, owner_id, op_type, params, op_status.CANCELLED,
         result.get("ok"), result.get("failed"), result.get("summary") or "",
         duration_s=duration_s)
+    return True
 
 
 async def _finish_fleet_starved_op(
@@ -4381,7 +4408,7 @@ async def _watchdog_cancelled_orphans(pool: asyncpg.Pool, bot=None) -> int:
             active_now: frozenset[int] = frozenset(_active_op_ids)
         rows = await _safe_fetch(
             pool,
-            """SELECT id, owner_id, op_type, params, started_at, finished_at
+            """SELECT id, owner_id, op_type, params, started_at, finished_at, claimed_by
                  FROM operation_queue
                 WHERE status = 'cancelled'
                   AND result IS NULL
@@ -4409,7 +4436,8 @@ async def _watchdog_cancelled_orphans(pool: asyncpg.Pool, bot=None) -> int:
                         params = None
                 if not isinstance(params, dict):
                     params = {}
-                ok_n, failed_n = await _journal_counters(pool, op_id)
+                owner_id = int(row["owner_id"])
+                ok_n, failed_n = await _journal_counters(pool, op_id, recovery_owner_id=owner_id)
                 # Длительность по отметкам очереди: своих счётчиков у брошенной
                 # операции нет вовсе — её исполнителя уже нет в живых.
                 started, finished = row["started_at"], row["finished_at"]
@@ -4422,16 +4450,16 @@ async def _watchdog_cancelled_orphans(pool: asyncpg.Pool, bot=None) -> int:
                         duration_s = 0.0
                 summary = (
                     f"🚫 Отменена на ходу, успело {ok_n}" if ok_n
-                    else "🚫 Отменена на ходу, сделать ничего не успела")
-                await _finish_cancelled_op(
-                    pool, op_id, int(row["owner_id"] or 0),
+                    else "🚫 Отменена на ходу. В журнале нет подтверждённых успехов")
+                if await _finish_cancelled_op(
+                    pool, op_id, owner_id,
                     str(row["op_type"] or "unknown"), params,
                     {"status": op_status.CANCELLED, "ok": ok_n,
                      "failed": failed_n, "total": ok_n + failed_n,
                      "summary": summary},
-                    duration_s,
-                )
-                closed += 1
+                    duration_s, orphan_snapshot=(finished, started, row["claimed_by"]),
+                ):
+                    closed += 1
             except Exception:
                 log_exc_swallow(
                     log, f"op_worker: итог брошенной отмены op={op_id}")
