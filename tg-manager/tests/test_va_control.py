@@ -79,6 +79,7 @@ async def test_eligible_accounts_excludes_shared_health_quarantine(monkeypatch):
     assert await va_control.eligible_accounts(pool, 7, 8) == [11]
     assert quar.await_count == 1, "карантин обязан спрашиваться одним запросом"
     assert list(quar.await_args.args[1]) == [11, 12]
+    assert quar.await_args.kwargs["strict"] is True
     sql, owner, channel = pool.fetch.call_args.args
     assert "a.owner_id=mc.owner_id" in sql and "a.is_active=TRUE" in sql
     assert (owner, channel) == (7, 8)
@@ -111,6 +112,68 @@ async def test_publish_stops_before_queue_when_no_healthy_account(monkeypatch):
     with pytest.raises(ca.ChannelAdminError, match="Нет доступного аккаунта"):
         await ca.publish(pool, 7, 8, "текст", "Польза")
     submit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked_by", ["memory_cooldown", "quarantine", "pulse_unavailable"])
+async def test_unsafe_publish_preserves_draft_without_contacting_telegram(monkeypatch, blocked_by):
+    from services import va_links
+
+    pool = AsyncMock()
+    draft = {"id": 77, "channel_id": 8, "body": "сохранённый текст",
+             "pillar": "Польза", "is_intro": False}
+    pool.fetchrow.return_value = draft
+    pulse_reads = 0
+
+    async def fetch(sql, *args):
+        nonlocal pulse_reads
+        if "restriction_events" in sql:
+            pulse_reads += 1
+            if blocked_by == "pulse_unavailable":
+                raise RuntimeError("временный сбой БД")
+            return [{"account_id": 11}] if blocked_by == "quarantine" else []
+        return [{"id": 11}]
+
+    pool.fetch.side_effect = fetch
+    monkeypatch.setattr(infra_memory, "_QUARANTINE_READ_RETRY_DELAY_S", 0)
+    monkeypatch.setattr(va_control.flood_engine, "is_account_cooling",
+                        lambda _account_id: blocked_by == "memory_cooldown")
+    submit = AsyncMock()
+    prepare_link = AsyncMock()
+    monkeypatch.setattr(operation_bus, "submit", submit)
+    monkeypatch.setattr(va_links, "prepare", prepare_link)
+
+    with pytest.raises(ca.PublishSafetyBlocked, match="Попробуйте позже"):
+        await ca.publish_draft(pool, 7, 77)
+
+    assert pulse_reads == (2 if blocked_by == "pulse_unavailable" else 1)
+    submit.assert_not_awaited()
+    prepare_link.assert_not_awaited()
+    query, draft_id, owner_id = pool.execute.await_args.args
+    assert "status='pending', decided_at=NULL" in query
+    assert "owner_id=$2" in query and "op_id IS NULL" in query
+    assert (draft_id, owner_id) == (77, 7)
+
+
+@pytest.mark.asyncio
+async def test_invite_decoration_never_uses_fallback_account_for_restricted_target(monkeypatch):
+    from services import account_manager, va_links
+
+    pool = AsyncMock()
+    pool.fetch.side_effect = [
+        [{"id": 11}],  # target channel's only registered account
+        [{"account_id": 11}],  # confirmed quarantine
+    ]
+    monkeypatch.setattr(ca, "get_admin", AsyncMock(return_value={"lead_contact": "@main_channel"}))
+    monkeypatch.setattr(va_links, "resolve_target", AsyncMock(return_value={"channel_id": 9}))
+    export = AsyncMock()
+    monkeypatch.setattr(account_manager, "export_tracked_invite", export)
+
+    original = "Наш канал @main_channel"
+    assert await va_links.prepare(pool, 7, 8, original, "Польза") == (original, None)
+    assert pool.fetch.await_count == 2
+    export.assert_not_awaited()
+    pool.fetchrow.assert_not_awaited()
 
 
 @pytest.mark.asyncio
