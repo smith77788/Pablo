@@ -11005,22 +11005,48 @@ let _sseTimer = null;
 let _sseGen = 0;
 async function openSSE() {
   clearTimeout(_sseTimer); _sseTimer = null;
-  if (SSE) { try{SSE.close()}catch(_){} SSE = null; }
   const gen = ++_sseGen;
+  const previous = SSE;
+  SSE = null;
+  if (previous) { try { previous.close(); } catch (_) {} }
+  const paintConnection = (connected, text) => {
+    const hLive = document.getElementById('hLive');
+    const sseVal = document.getElementById('sseVal');
+    if (hLive) hLive.style.display = connected ? 'flex' : 'none';
+    if (sseVal) sseVal.textContent = text;
+  };
+  paintConnection(false, '🟡 Подключение…');
+  const reconnect = delay => {
+    if (gen !== _sseGen || _sseTimer !== null) return;
+    const timer = setTimeout(() => {
+      if (gen === _sseGen && _sseTimer === timer) openSSE();
+    }, delay);
+    _sseTimer = timer;
+  };
   // Токен сессии в адрес не кладём (оседает в логах) — только пропуск на этот
   // путь (см. urlTicket). Не дали пропуск — пробуем позже, как при обрыве.
   let ticket;
   try { ticket = await urlTicket('/api/miniapp/events'); }
-  catch(_) { if (!_sseTimer) _sseTimer = setTimeout(openSSE, 15000); return; }
+  catch(_) { reconnect(15000); return; }
   if (gen !== _sseGen) return;
-  SSE = new EventSource('/api/miniapp/events?ticket='+encodeURIComponent(ticket));
-  SSE.addEventListener('stats', e => {
+  const stream = new EventSource('/api/miniapp/events?ticket='+encodeURIComponent(ticket));
+  SSE = stream;
+  const isCurrent = () => gen === _sseGen && SSE === stream;
+  const disconnect = () => {
+    SSE = null;
+    try { stream.close(); } catch (_) {}
+    paintConnection(false, '🟡 Переподключение…');
+  };
+  stream.addEventListener('stats', e => {
+    if (!isCurrent()) return;
     try { renderCards(JSON.parse(e.data)); } catch(_) {}
   });
-  SSE.addEventListener('activity', e => {
+  stream.addEventListener('activity', e => {
+    if (!isCurrent()) return;
     try { renderAct((JSON.parse(e.data).items)||[]); } catch(_) {}
   });
-  SSE.addEventListener('op_progress', e => {
+  stream.addEventListener('op_progress', e => {
+    if (!isCurrent()) return;
     try {
       const items = (JSON.parse(e.data).items)||[];
       renderOpProgress(items);
@@ -11038,34 +11064,27 @@ async function openSSE() {
   // пользователя это значило, что операция, запущенная из мини-аппа, просто
   // исчезала из прогресса; итог приходил только в чат бота. Теперь итог виден
   // там же, где операция запускалась, и ведёт в детали одним тапом.
-  SSE.addEventListener('op_complete', e => {
+  stream.addEventListener('op_complete', e => {
+    if (!isCurrent()) return;
     try { queueOpComplete(JSON.parse(e.data)); } catch(_) {}
   });
   // Токен живёт два часа, приложение — дольше. Сервер закрывает поток, когда
   // токен истёк; без этого обработчика EventSource бесконечно ломился бы с тем
   // же протухшим токеном и получал 401, а экран тихо замирал на старых цифрах.
-  SSE.addEventListener('auth_expired', () => {
-    try{SSE.close()}catch(_){}
-    SSE = null;
+  stream.addEventListener('auth_expired', () => {
+    if (!isCurrent()) return;
+    disconnect();
     _reAuth();          // получит новый токен и сам переоткроет поток
-    // Запасной ход на случай, если и обновление токена не прошло (нет связи).
-    if (!_sseTimer) _sseTimer = setTimeout(openSSE, 15000);
+    reconnect(15000);
   });
-  SSE.onopen = () => {
+  stream.onopen = () => {
+    if (!isCurrent()) return;
     _sseRetry = 0;
-    const hLive = document.getElementById('hLive');
-    const sseVal = document.getElementById('sseVal');
-    if (hLive) hLive.style.display='flex';
-    if (sseVal) sseVal.textContent='🟢 Подключено';
+    paintConnection(true, '🟢 Подключено');
   };
-  SSE.onerror = () => {
-    const hLive = document.getElementById('hLive');
-    const sseVal = document.getElementById('sseVal');
-    if (hLive) hLive.style.display='none';
-    if (sseVal) sseVal.textContent='🟡 Переподключение…';
-    // Закрываем сами: иначе браузер переподключается параллельно с нашим
-    // таймером, и на один поток приходится два соединения.
-    try{SSE.close()}catch(_){}
+  stream.onerror = () => {
+    if (!isCurrent()) return;
+    disconnect();      // браузер больше не переподключается сам
     _sseRetry = Math.min(_sseRetry + 1, 5);
     // Две неудачи подряд — скорее всего протух токен (сервер отвечает 401, и
     // это для EventSource неотличимо от обрыва связи). Обновляем его, а он сам
@@ -11073,8 +11092,7 @@ async function openSSE() {
     // openSSE() гасит таймер первым делом, поэтому удачный _reAuth отменит
     // запасное переподключение сам, а неудачный — не оставит поток мёртвым.
     if (_sseRetry === 2) _reAuth();
-    if (_sseTimer) return;
-    _sseTimer = setTimeout(openSSE, Math.min(6000 * Math.pow(2, _sseRetry - 1), 60000));
+    reconnect(Math.min(6000 * Math.pow(2, _sseRetry - 1), 60000));
   };
 }
 

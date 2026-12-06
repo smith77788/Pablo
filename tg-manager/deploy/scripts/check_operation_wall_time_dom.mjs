@@ -22,17 +22,18 @@ before(async()=>{
   browser=await (await chromiumOf()).launch(LAUNCH);
 });
 after(async()=>{await browser?.close();if(temp) fs.rmSync(temp,{recursive:true,force:true});});
-async function fixture(t,width) {
+async function fixture(t,width,{fakeStream=false}={}) {
   const p=await browser.newPage({viewport:{width,height:820},isMobile:true,hasTouch:true,timezoneId:'UTC',serviceWorkers:'block'});
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
   const writes=[];
-  let response=base;
+  let response=base, tickets=0;
   await p.route('**/*',async r=>{
     const req=r.request(),u=new URL(req.url()),route=u.pathname;
     if(route.endsWith('/telegram-web-app.js')) return r.fulfill({contentType:'application/javascript',body:''});
     if(u.hostname!=='fixture.invalid') return r.abort();
     if(route==='/api/miniapp/auth') return r.fulfill({json:{token:'synthetic-owner'}});
+    if(fakeStream && route==='/api/miniapp/url_ticket') return r.fulfill({json:{ticket:'stream-'+(++tickets)}});
     if(route.startsWith('/api/miniapp/operation')&&req.method()!=='GET') writes.push(req.method());
     if(route==='/api/miniapp/operations') return r.fulfill({json:{operations:[response],total:1}});
     if(route==='/api/miniapp/operation/987') return r.fulfill({json:response});
@@ -42,9 +43,18 @@ async function fixture(t,width) {
     if(!f.startsWith(temp+path.sep)||!fs.existsSync(f)||!fs.statSync(f).isFile()) return r.fulfill({status:404});
     return r.fulfill({path:f});
   });
-  await p.addInitScript(width=>{
+  await p.addInitScript(({width,fakeStream})=>{
     if(window.top!==window.self) return;
     window.__lzNoIdle=true;
+    if(fakeStream) {
+      window.fixtureStreams=[];
+      window.EventSource=class {
+        constructor() { this.handlers=new Map(); this.closed=0; window.fixtureStreams.push(this); }
+        addEventListener(name,fn) { this.handlers.set(name,fn); }
+        emit(name,data) { this.handlers.get(name)({data:JSON.stringify(data)}); }
+        close() { ++this.closed; }
+      };
+    }
     window.fixtureNow=Date.parse('2026-12-06T10:00:00Z');
     Date.now=()=>window.fixtureNow;
     const noop=()=>{};
@@ -53,7 +63,7 @@ async function fixture(t,width) {
       setHeaderColor:noop,setBackgroundColor:noop,HapticFeedback:{impactOccurred:noop},
       BackButton:{show:noop,hide:noop,onClick:fn=>{window.fixtureBack=fn;}}};
     Object.defineProperty(window,'Telegram',{get:()=>({WebApp:wa}),set:noop});
-  },width);
+  },{width,fakeStream});
   await p.goto('https://fixture.invalid/miniapp/');
   await p.waitForFunction(()=>window.loadSummary?.request>0&&!window.loadSummary.pending);
   await p.evaluate(()=>openOps());
@@ -151,6 +161,29 @@ if(!baseline) test('a terminal interval uses confirmed finish, never the current
   assert.match(await count(p).textContent(),/25\s*\/\s*25/);
   await update({...base,total_items:0});
   assert.equal(await count(p).textContent(),'—');
+  assert.deepEqual(writes,[]);
+});
+
+if(!baseline) test('old stream events cannot close the new stream or paint stale operation counts',async t=>{
+  const {p,writes}=await fixture(t,390,{fakeStream:true});
+  await p.waitForFunction(()=>window.fixtureStreams.length===1);
+  await p.evaluate(async()=>{
+    window.fixtureStreams[0].onopen();
+    await openSSE();
+    const [old,current]=window.fixtureStreams;
+    current.onopen();
+    current.emit('op_progress',{items:[{id:987,total:25,done:8,pct:32}]});
+    old.emit('op_progress',{items:[{id:987,total:25,done:1,pct:4}]});
+    old.onerror();
+    old.emit('auth_expired',{});
+    old.emit('op_complete',{id:987,status:'done',summary:'Устаревший результат'});
+  });
+  assert.equal(await count(p).textContent(),'8 / 25');
+  const evidence=await p.evaluate(()=>({
+    old:window.fixtureStreams[0].closed,current:window.fixtureStreams[1].closed,
+    timer:_sseTimer,complete:_opDoneBatch.length,
+  }));
+  assert.deepEqual(evidence,{old:1,current:0,timer:null,complete:0});
   assert.deepEqual(writes,[]);
 });
 
