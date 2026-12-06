@@ -147,6 +147,12 @@ class _RetryPool:
     async def fetch(self, query, *args):
         return [{"target": "@chan_a", "status": "error"}]
 
+    async def fetchval(self, query, *args):
+        # Сторож убранного журнала (`journal_pruned`) фейлится ЗАКРЫТО: пул без
+        # этого метода давал отказ «не удалось проверить сохранность журнала»,
+        # и красным был стенд, а не продукт.
+        return 0
+
     async def execute(self, query, *args):
         return "UPDATE 1"
 

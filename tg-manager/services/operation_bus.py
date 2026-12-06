@@ -310,6 +310,12 @@ async def enforce_gates(pool, owner_id: int, op_type: str) -> None:
 #     {"param": "<поле params со списком целей>",
 #      "prefix": "<префикс в operation_log.target, если есть>",
 #      "kind": "int" | "str"}
+#     "match_key": "<ключ>" — список целей состоит не из идентификаторов, а из
+#         ОБЪЕКТОВ (пара «канал + аккаунт»). Тогда повтор не собирает список
+#         заново, а ОТБИРАЕТ из исходного те элементы, у которых по этому ключу
+#         стоит упавшая цель: иначе повтор потерял бы остальные поля пары
+#         (какой аккаунт правит канал, заголовок) и ушёл бы в отказ «неверный
+#         формат».
 #     "per_account": True — цель отрабатывает КАЖДЫЙ аккаунт операции, то есть
 #         одна и та же цель попадает в лог несколько раз, по разу на аккаунт.
 #         Тогда успех одного аккаунта НЕ закрывает цель: у остальных работа
@@ -555,6 +561,10 @@ OP_REGISTRY: dict[str, dict] = {
         "min_plan": "starter",
         "max_retries": 1,
         "icon": "✏️",
+        # Журнал пишет channel_id упавшего канала, а список целей — это пары
+        # «канал + аккаунт»: повтор отбирает из исходных пар упавшие.
+        "retry_targets": {"param": "channel_acc_pairs", "kind": "int",
+                          "match_key": "channel_id"},
     },
     "bulk_post_chans": {
         "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
@@ -2288,6 +2298,26 @@ def drops_recurrence(params: dict | None) -> bool:
         return False
 
 
+def _retry_subset(original, failed, match_key: str) -> list:
+    """Отобрать из исходного списка целей-ОБЪЕКТОВ те, что упали.
+
+    Повтор массовой правки каналов обязан сохранить пару «канал + аккаунт»:
+    канал правит конкретный аккаунт (он в нём админ), и список из одних
+    channel_id исполнитель отбил бы как неверный формат. Порядок исходного
+    списка сохраняется — он и есть порядок работы.
+    """
+    if not isinstance(original, list):
+        return []
+    want = {str(t) for t in failed}
+    out = []
+    for item in original:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get(match_key)) in want:
+            out.append(item)
+    return out
+
+
 async def submit_retry_failed(
     pool: asyncpg.Pool, owner_id: int, src_op_id: int
 ) -> dict:
@@ -2331,6 +2361,14 @@ async def submit_retry_failed(
     # Поле целей заменяется, остальные параметры (текст, задержки, аккаунты)
     # переносятся как есть — повтор обязан повторять ту же операцию.
     new_params = params_for_retry(src_op_id, params)
+    if meta.get("match_key"):
+        failed = _retry_subset(params.get(meta["param"]), failed, meta["match_key"])
+        if not failed:
+            # Журнал назвал упавшие цели, но в параметрах операции их уже нет
+            # (список целей перезаписан повтором целиком). Честный отказ лучше
+            # повтора по пустому списку, который отчитался бы об успехе.
+            return {"ok": False, "op_id": None, "count": 0,
+                    "reason": "Упавшие цели не найдены в параметрах операции"}
     new_params[meta["param"]] = failed
     for alt in meta.get("alt_params") or ():
         # Исполнитель может читать альтернативное имя поля первым: если оставить
