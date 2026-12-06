@@ -15,7 +15,8 @@
 
 Строка об ошибке — НЕ основание идемпотентности: закрывают цель только
 успехи (`_journal_done` → `completed_targets`). Поэтому пишется она
-`_journal_write` и с замком от повторной вставки.
+`_journal_write` и с замком от повторной вставки. Общая дверь —
+`op_worker._journal_error`; её же зовёт пакетное применение Global Presence.
 
 ПОЧЕМУ ЖИВАЯ БАЗА. Вставка идёт с явными кастами (`$1::int,$2::int,$3::text`)
 и замком `WHERE NOT EXISTS`: на заглушке пула подтвердилась бы форма строки, а
@@ -165,7 +166,13 @@ def test_the_error_row_is_not_an_idempotency_claim(monkeypatch):
         "ошибка пишется через `_journal_done` — такая строка закрывает цель, "
         "и повтор операции пропустил бы канал, который НЕ исправлен")
     assert "already.add" not in err_part, "упавшая цель помечена как сделанная"
-    assert "NOT EXISTS" in err_part, (
+    assert "_journal_error(" in err_part, "упавшая цель не пишется в журнал"
+    # Замок от повторной вставки живёт в самой двери (её же зовёт пакетное
+    # применение Global Presence), поэтому проверяем дверь, а не место вызова.
+    door = re.search(r"async def _journal_error\(.*?(?=\nasync def )",
+                     open(os.path.join(ROOT, "services", "op_worker.py"),
+                          encoding="utf-8").read(), re.S).group(0)
+    assert "NOT EXISTS" in door, (
         "нет замка от повторной вставки: докатка оборвавшейся операции "
         "удвоила бы строки журнала")
     assert op_worker is not None
