@@ -845,12 +845,18 @@ def setup_routes(app: web.Application, pool) -> None:
 
         try:
             body = await request.json()
+        except (ValueError, TypeError):
+            return _err("Не удалось прочитать настройки плана. Откройте форму и повторите.", 400)
+
+        try:
             raw = body.get("channel_ids") if isinstance(body, dict) else None
             if not isinstance(raw, list) or not 1 <= len(raw) <= 50:
                 return _err("Выберите от 1 до 50 каналов", 400)
             if any(not isinstance(i, str) or not re.fullmatch(r"-?[0-9]{1,19}", i) for i in raw):
                 return _err("Неверный идентификатор канала", 400)
             ids = [int(i) for i in raw]
+            if any(i == 0 or not -(2**63) <= i < 2**63 for i in ids):
+                return _err("Неверный идентификатор канала", 400)
             result = await plans.new_plan(pool, uid, ids, body.get("value"))
         except (ValueError, TypeError):
             return _err("Проверьте идентификаторы и описание (до 255 знаков)", 400)
@@ -870,8 +876,12 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import channel_description_intents as plans
 
         try:
-            key = UUID(request.match_info["plan_id"])
             body = await request.json()
+        except (ValueError, TypeError):
+            return _err("Не удалось прочитать этап плана. Откройте форму и повторите.", 400)
+
+        try:
+            key = UUID(request.match_info["plan_id"])
             stage = body.get("stage") if isinstance(body, dict) else None
             if stage not in ("canary", "remaining"):
                 return _err("Укажите пробный канал или оставшуюся группу", 400)
