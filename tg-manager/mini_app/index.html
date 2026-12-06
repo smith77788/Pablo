@@ -8298,6 +8298,7 @@ textarea.ff-control{resize:vertical}
     <div class="lst" id="shieldConfig"></div>
     <div id="shieldHeldWrap" style="display:none">
       <div class="sec" style="margin-top:8px">Сейчас щит держит</div>
+      <div id="shieldHeldNote" style="font-size:11px;color:var(--hint);padding:0 16px 4px"></div>
       <div class="lst" id="shieldHeld"></div>
     </div>
     <div class="sec" style="margin-top:8px">История действий</div>
@@ -32063,13 +32064,19 @@ async function shieldPickExempt() {
 
 function shieldHistFilter(f) { SHIELD_HIST_FILTER = f; openShield(); }
 
+let SHIELD_HELD_LIMIT = 50;
+function shieldShowAllHeld() {
+  SHIELD_HELD_LIMIT = 500;
+  openShield();
+}
 async function openShield() {
   push('s-shield');
   txt('shieldStats','<div class="spin-wrap"><div class="spin"></div></div>');
   txt('shieldConfig','');
   txt('shieldHistory','');
   try {
-    const d = await api(`/api/miniapp/shield?action=${encodeURIComponent(SHIELD_HIST_FILTER || '')}`);
+    const d = await api(`/api/miniapp/shield?action=${encodeURIComponent(SHIELD_HIST_FILTER || '')}`
+      + `&limit=${SHIELD_HELD_LIMIT}`);
     const st = d.stats||{};
     const threatened = st.threatened||0;
     const total = st.total_active||0;
@@ -32199,6 +32206,14 @@ async function openShield() {
 
     const heldRows = d.held||[];
     document.getElementById('shieldHeldWrap').style.display = heldRows.length ? '' : 'none';
+    // У каждой строки своя кнопка «Вернуть», поэтому аккаунт за потолком не
+    // просто не виден — его нельзя вернуть в работу, а выглядит это как «щит
+    // больше никого не держит». Потолок назван и снимается на месте.
+    const heldTotal = Number(d.held_total != null ? d.held_total : heldRows.length);
+    txt('shieldHeldNote', heldTotal > heldRows.length
+      ? `Показано ${num(heldRows.length)} из ${num(heldTotal)} · `
+        + `<span onclick="shieldShowAllHeld()" style="color:var(--accent);cursor:pointer">показать всех</span>`
+      : '');
     txt('shieldHeld', heldRows.map(h => `
       <div class="row">
         <div class="row-ico" style="background:var(--bg-blue-16)">${h.state==='pause'?'⏸':'❄️'}</div>

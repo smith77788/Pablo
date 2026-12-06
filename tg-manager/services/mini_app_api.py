@@ -8204,18 +8204,29 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                    FROM tg_accounts WHERE owner_id=$1""",
                 uid)
             # Кого щит держит прямо сейчас — с кнопкой «Вернуть».
+            # Потолок был жёстким (50) и молчал, а это список, в котором у
+            # КАЖДОЙ строки своя кнопка «Вернуть»: аккаунт за потолком не
+            # просто не виден — его нельзя вернуть в работу, и выглядит это
+            # как «щит никого больше не держит». Щит останавливает аккаунты
+            # пачками, так что пятьдесят — обычное дело, а не предел.
+            _held_where = (
+                "a.owner_id=$1 "
+                "AND ((a.is_active = FALSE AND a.shield_paused_until > NOW()) "
+                "  OR (a.is_active = TRUE AND a.cooldown_until > NOW() "
+                "      AND a.status_reason LIKE 'Охлаждение на %'))")
+            held_limit = _list_limit(request, 50, 500)
             held = await pool.fetch(
                 """SELECT a.id, a.first_name, a.username, a.phone, a.is_active,
                           a.shield_paused_until, a.cooldown_until, a.status_reason
                    FROM tg_accounts a
-                   WHERE a.owner_id=$1
-                     AND ((a.is_active = FALSE AND a.shield_paused_until > NOW())
-                       OR (a.is_active = TRUE AND a.cooldown_until > NOW()
-                           AND a.status_reason LIKE 'Охлаждение на %'))
+                   WHERE """ + _held_where + """
                    ORDER BY COALESCE(a.shield_paused_until, a.cooldown_until) DESC
-                   LIMIT 50""",
-                uid,
+                   LIMIT $2""",
+                uid, held_limit,
             )
+            held_total = await _safe_count(
+                pool, "SELECT COUNT(*) FROM tg_accounts a WHERE " + _held_where, uid)
+            held_total = max(int(held_total or 0), len(held))
             # account_id — чтобы строка истории открывала карточку аккаунта.
             history = await pool.fetch(
                 """SELECT a.id AS account_id, sa.action, sa.risk_score,
@@ -8287,6 +8298,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 }
                 for r in held
             ],
+            "held_total": held_total,
             "exempt": [{"account_id": r["id"], "name": _nm(r)} for r in exempt],
             "security_events": sec_events,
             "attention": [

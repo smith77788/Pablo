@@ -225,3 +225,25 @@ def test_the_niche_chips_say_how_many_niches_are_hidden():
     assert "niches_total" in body and "из " in body, (
         "экран не называет, сколько ниш показано из скольких")
     assert "adIntelMarketAllNiches()" in body, "снять потолок на экране нечем"
+
+
+def test_the_shield_says_how_many_accounts_it_holds():
+    """Четвёртый случай, и самый дорогой: список «сейчас щит держит».
+
+    У каждой строки своя кнопка «Вернуть», поэтому аккаунт за потолком в
+    пятьдесят строк не просто не виден — его нельзя вернуть в работу, и
+    выглядит это как «щит больше никого не держит». Щит останавливает
+    аккаунты пачками, так что пятьдесят — обычное дело, а не предел.
+    """
+    from tests.miniapp_source import api_function, js_function
+
+    handler = api_function("shield_summary")
+    assert handler, "ручка щита исчезла — измеритель смотрит в пустоту"
+    assert '"held_total":' in handler, (
+        "ответ не говорит, сколько аккаунтов щит держит на самом деле")
+    assert "_list_limit(" in handler, "потолок снова жёстко вшит в запрос"
+
+    body = js_function("openShield")
+    assert "held_total" in body and "shieldShowAllHeld()" in body, (
+        "экран не называет остаток и не умеет его показать — кнопка "
+        "«Вернуть» для этих аккаунтов остаётся недостижимой")
