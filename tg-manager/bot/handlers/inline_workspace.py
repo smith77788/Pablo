@@ -1,6 +1,7 @@
 """Private, read-only Telegram workbench. No posting or queue mutations here."""
 import asyncio
 import logging
+from datetime import datetime, timezone
 from html import escape
 
 import asyncpg
@@ -139,17 +140,31 @@ async def read_stats(pool, user_id: int):
     )
 
 
-async def recent_ops(pool, user_id: int, before: int | None = None):
+# The same status model is used by execution and display; no result is
+# classified as a success merely because it is no longer running.
+OPS_FILTERS = {
+    "all": ("Все", None),
+    "active": ("В работе", (op_status.RUNNING, op_status.PENDING, op_status.SCHEDULED)),
+    "attention": ("Ждут решения", (op_status.PAUSED, op_status.WAITING_APPROVAL)),
+    "issues": ("С ошибками", (op_status.PARTIAL, op_status.FAILED)),
+    "done": ("Закрыты", (op_status.DONE, op_status.CANCELLED)),
+}
+
+
+async def recent_ops(pool, user_id: int, before: int | None = None, group: str = "all"):
+    _, statuses = OPS_FILTERS.get(group, OPS_FILTERS["all"])
     return await pool.fetch(
         """SELECT id, op_type, status, label FROM operation_queue
          WHERE owner_id=$1 AND ($2::integer IS NULL OR id<$2)
-         ORDER BY id DESC LIMIT 7""", user_id, before,
+           AND ($3::text[] IS NULL OR status=ANY($3::text[]))
+         ORDER BY id DESC LIMIT 7""", user_id, before, list(statuses) if statuses else None,
     )
 
 
 async def one_op(pool, user_id: int, operation_id: int):
     return await pool.fetchrow(
-        """SELECT id, op_type, status, label, done_items, total_items
+        """SELECT id, op_type, status, label, done_items, total_items,
+                    scheduled_for, requires_approval, approved_at, pause_requested, retry_count, max_retries
              FROM operation_queue WHERE owner_id=$1 AND id=$2""", user_id, operation_id,
     )
 
@@ -163,35 +178,98 @@ def stats_panel(row):
             f"В работе: <b>{int(row['running'])}</b> · В очереди: <b>{int(row['waiting'])}</b>\n"
             f"На паузе или ждут решения: <b>{int(row['attention'])}</b>\n\n"
             f"За 24 часа: завершено <b>{int(row['done'])}</b>, частично или с ошибкой <b>{int(row['issues'])}</b>.",
-            markup([[btn("Мои операции", "ops"), btn("Обновить", "stats")], [home_button()]]))
+            markup([[btn("Мои операции", "ops"), btn("Обновить", "stats")],
+                    [btn("Ждут решения", "ops", "attention"),
+                     btn("С ошибками", "ops", "issues")], [home_button()]]))
 
 
-def operations_panel(records, *, older: bool = False):
-    rows = [[btn(f"{op_status.icon(r['status'])} #{r['id']} · {_caption(r)}", "detail", str(r["id"]))]
-            for r in records[:6]]
+def ops_key(group: str, before: int | None = None) -> str:
+    group = group if group in OPS_FILTERS else "all"
+    return f"{group},{before}" if before else group
+
+
+def parse_ops_key(key: str) -> tuple[str, int | None]:
+    if not key:
+        return "all", None
+    group, sep, cursor = key.partition(",")
+    if group in OPS_FILTERS:
+        return group, _id(cursor) if sep else None
+    return "all", _id(key)  # Old Telegram buttons used only the numeric cursor.
+
+
+def parse_detail_key(key: str) -> tuple[int | None, str, int | None]:
+    ident, sep, origin = key.partition(";")
+    group, before = parse_ops_key(origin) if sep else ("all", None)
+    return _id(ident), group, before
+
+
+def operations_panel(records, *, group: str = "all", before: int | None = None):
+    group = group if group in OPS_FILTERS else "all"
+    filters = [btn(("● " if k == group else "") + label, "ops", ops_key(k),
+                   style="primary" if k == group else None)
+               for k, (label, _) in OPS_FILTERS.items()]
+    rows = [filters[:2], filters[2:4], filters[4:]]
+    rows.extend([btn(f"{op_status.icon(r['status'])} #{r['id']} · {_caption(r)}", "detail",
+                     f"{r['id']};{ops_key(group, before)}")] for r in records[:6])
     paging = []
     if len(records) > 6:
-        paging.append(btn("Раньше →", "ops", str(records[5]["id"])))
-    if older or paging:
-        paging.append(btn("Последние", "ops"))
+        paging.append(btn("Раньше →", "ops", ops_key(group, records[5]["id"])))
+    if before:
+        paging.append(btn("К новым", "ops", ops_key(group)))
     if paging:
         rows.append(paging)
-    rows.append([btn("Сводка", "stats"), home_button()])
-    return ("<b>Мои операции</b>\n\n"
-            + ("Выберите операцию, чтобы увидеть её состояние и прогресс."
-               if records else "На этой странице операций нет."), markup(rows))
+    rows.append([btn("Обновить", "ops", ops_key(group, before)), home_button()])
+    name = OPS_FILTERS[group][0]
+    body = ("Выберите операцию, чтобы увидеть её состояние и прогресс."
+            if records else "На этой странице операций нет.")
+    return f"<b>Мои операции › {escape(name)}</b>\n\n{body}", markup(rows)
 
 
-def detail_panel(row):
-    rows = [[btn("← К операциям", "ops"), home_button()]]
+def _status_hint(row) -> str:
+    status = op_status.normalize(row["status"])
+    get = row.get
+    scheduled = get("scheduled_for")
+    if status == op_status.WAITING_APPROVAL or (
+        status == op_status.PENDING and get("requires_approval") and not get("approved_at")
+    ):
+        return "Операция не начнётся, пока её не подтвердят."
+    if status == op_status.PAUSED or (status == op_status.RUNNING and get("pause_requested")):
+        return ("Запрос на паузу ещё не применён."
+                if status == op_status.RUNNING else "Операция приостановлена.")
+    if status in {op_status.PENDING, op_status.SCHEDULED} and isinstance(scheduled, datetime):
+        if scheduled.tzinfo:
+            when = scheduled.astimezone(timezone.utc).strftime("%d.%m %H:%M UTC")
+            return f"Запуск не раньше {when}."
+    if status == op_status.PARTIAL:
+        return "Обработана только часть целей. Проверьте результат перед повторным запуском."
+    if status == op_status.FAILED:
+        retries, max_retries = get("retry_count"), get("max_retries")
+        if isinstance(retries, int) and isinstance(max_retries, int) and max_retries >= 0:
+            return f"Автоповторы: {retries} из {max_retries}. Подробности доступны в Mini App."
+        return "Подробности ошибки доступны в Mini App."
+    if status == op_status.PENDING:
+        return "Ожидает свободного исполнителя."
+    return ""
+
+
+def detail_panel(row, group: str = "all", before: int | None = None):
+    origin = ops_key(group, before)
+    rows = [[btn("← К операциям", "ops", origin), home_button()]]
     if not row:
         return "Операция не найдена или недоступна этому аккаунту.", markup(rows)
     s = row["status"]
     total, done = int(row["total_items"] or 0), int(row["done_items"] or 0)
     count = f"\nОбработано: <b>{done} из {total}</b>." if total else ""
+    hint = _status_hint(row)
+    if s in op_status.UNFINISHED:
+        app = app_button("Открыть подробности", f"operation:{int(row['id'])}")
+        if app:
+            rows.insert(0, [app])
+    label = op_status.LABELS.get(op_status.normalize(s), "состояние неизвестно")
     return (f"<b>#{int(row['id'])} · {escape(_caption(row))}</b>\n\n"
-            f"{op_status.icon(s)} {escape(op_status.label(s)[:50])}.{count}",
-            markup([[btn("Обновить", "detail", str(row["id"]))], *rows]))
+            f"{op_status.icon(s)} {escape(label)}.{count}"
+            + (f"\n\n{escape(hint)}" if hint else ""),
+            markup([[btn("Обновить", "detail", f"{row['id']};{origin}")], *rows]))
 
 
 def _id(value):
@@ -241,12 +319,13 @@ async def workspace_callback(callback: CallbackQuery, callback_data: WorkspaceCb
         elif v == "stats":
             text, buttons = stats_panel(await asyncio.wait_for(read_stats(pool, uid), 4))
         elif v == "ops":
-            before = _id(k)
-            records = await asyncio.wait_for(recent_ops(pool, uid, before), 4)
-            text, buttons = operations_panel(records, older=bool(before))
+            group, before = parse_ops_key(k)
+            records = await asyncio.wait_for(recent_ops(pool, uid, before, group), 4)
+            text, buttons = operations_panel(records, group=group, before=before)
         elif v == "detail":
-            op_id = _id(k)
-            text, buttons = detail_panel(await asyncio.wait_for(one_op(pool, uid, op_id), 4) if op_id else None)
+            op_id, group, before = parse_detail_key(k)
+            row = await asyncio.wait_for(one_op(pool, uid, op_id), 4) if op_id else None
+            text, buttons = detail_panel(row, group, before)
         elif v == "share":
             from bot.handlers.share_cards import preview_catalog
             text, buttons = preview_catalog()
