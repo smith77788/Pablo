@@ -24,7 +24,7 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты очереди операций на приложении мини-аппа."""
     from services.mini_app_api import (
         _INTERNAL_ERROR, OPERATION_STATUSES, _csv_resp, _err, _get_uid,
-        _json, _json_resp, _obus, _retry_sources, _safe_count, _safe_fetch,
+        _json, _json_resp, _obus, _retry_sources, _safe_fetch,
         _safe_fetchrow, _safe_fetchval, bad_body_response, log, op_status,
     )
     from services.security import validate_integer
@@ -259,7 +259,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 types.append({"op_type": r["op_type"], "n": int(r["n"] or 0)})
         except Exception:
             log.debug("operations: список типов недоступен uid=%s", uid)
-        counts: dict = {}
+        grouped_counts: dict[str, int] | None = None
         _cwhere = "owner_id=$1" + project_sql
         _cargs = project_args.copy()
         if days:
@@ -276,8 +276,7 @@ def setup_routes(app: web.Application, pool) -> None:
             _cnt_rows = await pool.fetch(
                 f"""SELECT status, COUNT(*) AS n FROM operation_queue
                     WHERE {_cwhere} GROUP BY status""", *_cargs)
-            for r in _cnt_rows:
-                counts[str(r["status"])] = int(r["n"] or 0)
+            grouped_counts = {str(r["status"]): int(r["n"] or 0) for r in _cnt_rows}
         except Exception:
             log.debug("operations: счётчики по статусам недоступны uid=%s", uid)
         _cols = f"""oq.id, oq.op_type, oq.status, oq.label, oq.total_items, oq.done_items,
@@ -305,18 +304,36 @@ def setup_routes(app: web.Application, pool) -> None:
             _wargs.append(f"%{_q}%")
             _where += (f" AND (oq.label ILIKE ${len(_wargs)} "
                        f"OR oq.op_type ILIKE ${len(_wargs)})")
-        rows = await _safe_fetch(pool,
-            f"""SELECT {_cols}
-               FROM operation_queue oq WHERE {_where}
-               ORDER BY oq.created_at DESC, oq.id
-               LIMIT ${len(_wargs) + 1} OFFSET ${len(_wargs) + 2}""",
-            *_wargs, limit, offset)
-        total = await _safe_count(pool,
-            f"SELECT COUNT(*) FROM operation_queue oq WHERE {_where}", *_wargs)
+        try:
+            rows = [dict(row) for row in await pool.fetch(
+                f"""SELECT {_cols}
+                   FROM operation_queue oq WHERE {_where}
+                   ORDER BY oq.created_at DESC, oq.id
+                   LIMIT ${len(_wargs) + 1} OFFSET ${len(_wargs) + 2}""",
+                *_wargs, limit, offset)]
+        except Exception as exc:
+            log.warning("operations: page unavailable (%s)", type(exc).__name__)
+            return _err("Список операций временно недоступен", 503)
+        # The aggregate already scanned the same slice, except for status.
+        # Use its full-slice snapshot, not len(page). An empty aggregate is a
+        # verified zero; only a failed aggregate needs the old fallback query.
+        if grouped_counts is None:
+            try:
+                total = await pool.fetchval(
+                    f"SELECT COUNT(*) FROM operation_queue oq WHERE {_where}", *_wargs)
+            except Exception as exc:
+                log.warning("operations: total unavailable (%s)", type(exc).__name__)
+                return _err("Список операций временно недоступен", 503)
+        elif active_only:
+            total = grouped_counts.get("pending", 0) + grouped_counts.get("running", 0)
+        elif status_filter:
+            total = grouped_counts.get(status_filter, 0)
+        else:
+            total = sum(grouped_counts.values())
         return _json_resp({
             "operations": rows,
             "total": int(total or 0),
-            "counts": counts,
+            "counts": grouped_counts or {},
             "types": types,
             "days": days,
             "op_type": (",".join(op_type_filter) if op_type_filter else None),
@@ -470,11 +487,12 @@ def setup_routes(app: web.Application, pool) -> None:
                     })
         except Exception:
             d["params_view"] = []
-        # Длительность — от старта до конца (или до сейчас, пока идёт).
+        # Duration from recorded start. For cancellation, finished_at
+        # can be the request timestamp the worker preserves when it closes.
         try:
             from datetime import datetime as _dt, timezone as _tz
             _st = d.get("started_at")
-            if _st is not None:
+            if _st is not None and op_status.normalize(d.get("status")) != op_status.CANCELLED:
                 _end = d.get("finished_at") or _dt.now(_tz.utc)
                 d["duration_s"] = max(0, int((_end - _st).total_seconds()))
         except Exception:

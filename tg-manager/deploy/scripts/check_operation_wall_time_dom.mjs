@@ -122,3 +122,34 @@ if(!baseline) test('a terminal interval uses confirmed finish, never the current
   assert.equal(await count(p).textContent(),'—');
   assert.deepEqual(writes,[]);
 });
+
+if(!baseline) test('an early cancellation timestamp never becomes a completion timestamp or total',async t=>{
+  const {p,writes,update}=await fixture(t,390);
+  const cancelled={...base,status:'cancelled',finished_at:stamp('10:02:00'),duration_s:300};
+  await p.evaluate(()=>{window.fixtureNow=Date.parse('2026-12-06T10:07:00Z');});
+  await update({...cancelled,lifecycle:'stopping'});
+  assert.match(await wall(p).textContent(),/Прошло с создания к обновлению: 1 ч 7 мин/);
+  assert.match(await screen(p).locator('#opdetBadge').textContent(),/Остановка запрошена/);
+  const marker=screen(p).locator('[data-op-cancellation]');
+  assert.match(await marker.textContent(),/Отметка об отмене: .*10:02/);
+  assert.equal(await screen(p).getByText('Завершено',{exact:true}).count(),0);
+  await p.evaluate(()=>{window.fixtureNow=Date.parse('2026-12-06T10:40:00Z');});
+  await update({...cancelled,lifecycle:'stopped'});
+  assert.match(await wall(p).textContent(),/Время окончательной остановки не записано/);
+  assert.match(await screen(p).locator('#opdetBadge').textContent(),/Остановлена/);
+  assert.match(await marker.textContent(),/Отметка об отмене: .*10:02/);
+  assert.equal(await screen(p).getByText('Завершено',{exact:true}).count(),0);
+  await p.evaluate(()=>window.fixtureBack());
+  await p.evaluate(()=>openOps());
+  const listrow=p.locator('#op-row-987');
+  await listrow.getByText(/Остановлена/).waitFor();
+  assert.doesNotMatch(await listrow.textContent(),/Всего с создания|1 ч 2 мин/);
+  await update({...cancelled,lifecycle:undefined,finished_at:stamp('08:59:00')});
+  assert.match(await wall(p).textContent(),/Время окончательной остановки не записано/);
+  assert.equal(await marker.count(),0);
+  await update({...base,status:'done',lifecycle:'done',finished_at:stamp('10:04:00')});
+  assert.match(await wall(p).textContent(),/Всего с создания: 1 ч 4 мин/);
+  await screen(p).getByText('Завершено',{exact:true}).waitFor();
+  assert.equal(await marker.count(),0);
+  assert.deepEqual(writes,[]);
+});

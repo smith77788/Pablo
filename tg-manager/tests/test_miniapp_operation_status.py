@@ -153,6 +153,7 @@ def test_operation_status_distinguishes_unavailable_from_not_found(monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
 
     from services import mini_app_operations
+    from datetime import UTC, datetime, timedelta
 
     class FixturePool:
         fail_lookup = False
@@ -166,6 +167,13 @@ def test_operation_status_distinguishes_unavailable_from_not_found(monkeypatch):
                 raise asyncpg.PostgresConnectionError("SYNTHETIC_PRIVATE_DB_DETAIL")
             if args == (88, 19):
                 return {"id": 88, "op_type": "fixture", "status": "pending"}
+            if args[0] in (90, 91, 92) and args[1] == 19:
+                start = datetime(2026, 1, 1, tzinfo=UTC)
+                status = "done" if args[0] == 92 else "cancelled"
+                life = {90: "stopping", 91: "stopped", 92: "done"}[args[0]]
+                return {"id": args[0], "op_type": "fixture", "status": status,
+                        "lifecycle": life, "started_at": start,
+                        "finished_at": start + timedelta(seconds=30)}
             return None
 
         async def fetch(self, *args):
@@ -201,5 +209,12 @@ def test_operation_status_distinguishes_unavailable_from_not_found(monkeypatch):
             assert status == 200 and body["operation_id"] == "88"
             assert body["status"] == "pending"
             assert pool.lookups == [(88, 20), (89, 19), (88, 19), (88, 19)]
+            for op_id, life in ((90, "stopping"), (91, "stopped")):
+                status, body = await get(op_id, 19)
+                assert status == 200 and body["lifecycle"] == life
+                assert body["finished_at"] == "2026-01-01T00:00:30+00:00"
+                assert "duration_s" not in body, (op_id, body)
+            status, body = await get(92, 19)
+            assert status == 200 and body["duration_s"] == 30
 
     asyncio.run(scenario())
