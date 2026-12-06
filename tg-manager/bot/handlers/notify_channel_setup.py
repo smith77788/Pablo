@@ -69,26 +69,52 @@ async def verify_destination(bot, reference, owner_id: int) -> tuple[int, str]:
     return int(chat.id), str(chat.title or chat.id)
 
 
+def _crm_button(kb):
+    from bot.handlers.inline_workspace import app_button
+
+    button = app_button("📇 Открыть CRM", "deals")
+    if button is None:
+        # Keep a real, owner-scoped native CRM entry when the Mini App URL is
+        # not configured, rather than linking to an unusable or generic page.
+        kb.button(text="📇 Открыть CRM", callback_data="nroute:crm")
+    else:
+        kb.row(button)
+
+
 async def show_destinations(message, pool, owner_id: int):
+    if not _private(message):
+        return
+    kb = InlineKeyboardBuilder()
+    lines = [
+        "📡 <b>Канал новых пользователей</b>", "",
+        "Канал-приёмник получает уведомления о событиях ваших ресурсов. "
+        "Личные уведомления остаются запасным вариантом, если канал не примет сообщение.",
+        "",
+        "<b>CRM работает отдельно.</b> Канал не создаёт контакты в CRM: "
+        "если у заявки есть кнопка «В CRM», добавьте её оттуда. "
+        "Открыть CRM можно и без канала-приёмника.",
+    ]
     try:
         items = await routes.list_routes(pool, owner_id)
     except Exception:
         log.exception("notify_channel_setup: list unavailable owner=%s", owner_id)
-        await message.answer("Не удалось загрузить каналы уведомлений. Повторите /notifychannel.",
-                             reply_markup=terminal_kb(back=BmCb(action="notifications")))
-        return
-    kb = InlineKeyboardBuilder()
-    lines = ["📡 <b>Канал новых пользователей</b>", "",
-             "Здесь выбирается, куда получать события ваших ресурсов. Личные уведомления остаются страховкой."]
-    if not items:
+        lines.append("\nНе удалось проверить состояние канала-приёмника. Повторите /notifychannel.")
+        items = None
+    if items == []:
         lines.append("\nКанал-приёмник ещё не настроен.")
-    for row in items:
+    if items:
+        lines.append("\nМаршруты сохранены; это не подтверждение доставки.")
+    for row in items or ():
         title = str(row.get("chat_title") or row.get("chat_id"))
-        lines.append(f"\n{'✅' if row.get('enabled', True) else '⏸'} {html.escape(title)}")
-        if row.get("last_error"):
-            lines.append("⚠️ Канал не принял последнее сообщение. Проверьте права бота.")
+        brief = title if len(title) <= 35 else title[:34] + "…"
+        enabled = row.get("enabled", True)
+        status = "Маршрут включён" if enabled else "Маршрут на паузе"
+        issue = " · была ошибка" if row.get("last_error") else ""
+        lines.append(f"\n{html.escape(brief)} · {status}{issue}")
         kb.button(text=f"🧪 Проверить: {title}"[:64], callback_data=f"nroute:test:{int(row['id'])}")
-    kb.button(text="➕ Указать канал", callback_data="nroute:add")
+    if items is not None:
+        kb.button(text="➕ Указать канал", callback_data="nroute:add")
+    _crm_button(kb)
     kb.button(text="◀️ Уведомления", callback_data=BmCb(action="notifications"))
     kb.adjust(1)
     await message.answer("\n".join(lines), parse_mode="HTML", reply_markup=kb.as_markup())
@@ -143,12 +169,24 @@ async def _scope_keyboard(pool, owner_id: int, page: int = 0):
 
 @router.callback_query(F.data.startswith("nroute:"))
 async def cb_notify_setup(callback: CallbackQuery, pool, state: FSMContext):
-    await safe_answer(callback)
     if not _private(callback.message):
+        await safe_answer(callback)
         return
     uid = callback.from_user.id
     parts = (callback.data or "").split(":")
     action = parts[1] if len(parts) > 1 else ""
+    if action == "crm":
+        # The callback can only be followed in private chat. CRM reads use
+        # callback.from_user.id as the owner, not the destination/channel.
+        from bot.handlers.crm import cb_crm_dashboard
+
+        try:
+            await cb_crm_dashboard(callback, pool)
+        except Exception:
+            log.exception("notify_channel_setup: CRM dashboard unavailable owner=%s", uid)
+            await callback.message.answer("Не удалось открыть CRM. Откройте /notifychannel и повторите.")
+        return
+    await safe_answer(callback)
     if action == "cancel":
         await state.clear()
         await show_destinations(callback.message, pool, uid)
