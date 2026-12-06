@@ -506,7 +506,17 @@ def test_lost_account_alert_names_theft_and_the_saved_password(monkeypatch):
     sent = _patch_notify(monkeypatch)
     acc = {"id": 5, "owner_id": 7, "username": "acc5", "foreign_session_hashes": [11, 22],
            "twofa_saved": True}
-    asyncio.run(sw.notify_lost(_Pool(), acc, "session_expired", bot=object()))
+    class LostPool:
+        async def fetchval(self, sql, *args, timeout):
+            assert args[:4] == (5, 7, 9, "session_expired")
+            if sql == sw._RESERVE_LOST_NOTICE:
+                assert args[4] == "sess_expired:5"
+                return object()
+            assert sql == sw._IS_LOST_CURRENT
+            return True
+
+    asyncio.run(sw.notify_lost(LostPool(), acc, "session_expired", bot=object(),
+                               confirmed_revision=9))
     assert len(sent) == 1
     owner, pref, text, key = sent[0][:4]
     assert key == "sess_expired:5", "ключ разошёлся с частым монитором — придёт два сообщения"

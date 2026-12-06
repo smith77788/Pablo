@@ -1005,32 +1005,73 @@ async def _db_claim(acc_ids: list[int]) -> list[int]:
 
 async def _take_daily_lease(pool, owner_id: int, account_id: int) -> bool | None:
     """Confirm a DB reservation or return None when its outcome is unknown."""
+    return await _take_confirmed_background_lease(
+        pool,
+        """UPDATE tg_accounts
+              SET in_operation=TRUE, op_lease_owner=$3,
+                  op_lease_until=now()+make_interval(secs => $4)
+            WHERE id=$1 AND owner_id=$2
+              AND (op_lease_until IS NULL OR op_lease_until<now() OR op_lease_owner=$3)
+        RETURNING id""",
+        account_id, owner_id, _WORKER_ID, float(_LEASE_TTL_S),
+        purpose="Daily",
+    )
+
+
+async def _take_session_monitor_lease(pool, owner_id, account_id, revision, proxy_url, relay_url):
+    return await _take_confirmed_background_lease(
+        pool,
+        """UPDATE tg_accounts a
+              SET in_operation=TRUE, op_lease_owner=$3,
+                  op_lease_until=now()+make_interval(secs => $4)
+            WHERE a.id=$1 AND a.owner_id=$2 AND a.is_active IS TRUE
+              AND a.health_state_revision=$5 AND a.session_str IS NOT NULL
+              AND a.cf_relay_url IS NOT DISTINCT FROM $7::text
+              AND (SELECT p.proxy_url FROM user_proxies p
+                    WHERE p.id=a.proxy_id AND p.is_active IS TRUE)
+                    IS NOT DISTINCT FROM $6::text
+              AND (a.op_lease_until IS NULL OR a.op_lease_until<now())
+        RETURNING a.id""",
+        account_id, owner_id, _WORKER_ID, float(_LEASE_TTL_S), revision, proxy_url, relay_url,
+        purpose="Health monitor",
+    )
+
+
+async def _take_confirmed_background_lease(pool, sql, *args, purpose: str) -> bool | None:
     confirmed = None
     try:
         async with pool.acquire(timeout=0.5) as conn:
             async with conn.transaction():
-                granted = await conn.fetchval(
-                    """UPDATE tg_accounts
-                          SET in_operation=TRUE, op_lease_owner=$3,
-                              op_lease_until=now()+make_interval(secs => $4)
-                        WHERE id=$1 AND owner_id=$2
-                          AND (op_lease_until IS NULL OR op_lease_until<now()
-                               OR op_lease_owner=$3)
-                    RETURNING id""",
-                    account_id, owner_id, _WORKER_ID, float(_LEASE_TTL_S),
-                    timeout=0.5,
-                )
+                granted = await conn.fetchval(sql, *args, timeout=0.5)
             confirmed = granted is not None
     except Exception as exc:
         # Confirmed COMMIT remains known even when pool release/reset failed.
-        log.warning("Daily session reservation not normally acknowledged (%s)", type(exc).__name__)
+        log.warning("%s session reservation not normally acknowledged (%s)",
+                    purpose, type(exc).__name__)
     return confirmed
 
 
 async def try_claim_daily_background(owner_id: int, account_id: int) -> bool:
     """Reserve an owned account without turning a cancelled waiter into a holder."""
     pool = _db_pool
-    if (not pool or _shutting_down or type(owner_id) is not int or not 0 < owner_id < 2**63
+    return await _claim_confirmed_background_lease(
+        pool, owner_id, account_id, lambda: _take_daily_lease(pool, owner_id, account_id))
+
+
+async def try_claim_session_monitor(pool, owner_id: int, account_id: int, *,
+                                    revision: int, proxy_url: str | None,
+                                    relay_url: str | None) -> bool:
+    """Accept only the exact current account on this worker's durable lease pool."""
+    if type(revision) is not int or revision < 0:
+        return False
+    return await _claim_confirmed_background_lease(
+        pool, owner_id, account_id,
+        lambda: _take_session_monitor_lease(pool, owner_id, account_id, revision, proxy_url, relay_url))
+
+
+async def _claim_confirmed_background_lease(pool, owner_id: int, account_id: int, start) -> bool:
+    if (not pool or pool is not _db_pool or _shutting_down
+            or type(owner_id) is not int or not 0 < owner_id < 2**63
             or type(account_id) is not int or not 0 < account_id < 2**63):
         return False
     try:
@@ -1044,9 +1085,8 @@ async def try_claim_daily_background(owner_id: int, account_id: int) -> bool:
                             or account_id in _daily_uncertain_releases or _daily_uncertain_release_overflow
                             or len(_daily_provisional_leases) >= _MAX_DAILY_PROVISIONALS):
                         return False
+                    ticket = _DailyProvisionalLease(asyncio.create_task(start()))
                     _accounts_in_use.add(account_id)
-                    ticket = _DailyProvisionalLease(
-                        asyncio.create_task(_take_daily_lease(pool, owner_id, account_id)))
                     _daily_provisional_leases[account_id] = ticket
     except TimeoutError:
         return False
@@ -1057,7 +1097,7 @@ async def try_claim_daily_background(owner_id: int, account_id: int) -> bool:
         async with _accounts_lock:
             if _daily_provisional_leases.get(account_id) is not ticket:
                 return False
-            if ticket.abandoned or granted is None or _shutting_down:
+            if ticket.abandoned or granted is None or _shutting_down or pool is not _db_pool:
                 ticket.abandoned = True
                 return False
             _daily_provisional_leases.pop(account_id)
@@ -1069,7 +1109,7 @@ async def try_claim_daily_background(owner_id: int, account_id: int) -> bool:
         raise
     except Exception as exc:
         ticket.abandoned = True
-        log.warning("Unexpected daily reservation error (%s)", type(exc).__name__)
+        log.warning("Unexpected background reservation error (%s)", type(exc).__name__)
         return False
 
 

@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import html
+import json
 import logging
 import re
 from datetime import datetime, timezone
@@ -432,70 +433,137 @@ def alert_keyboard(acc_id: int, kind: str, *, twofa_on: bool | None, declined: b
     return kb.as_markup()
 
 
-async def record(pool, acc: dict, found: dict, bot=None) -> int:
-    """Записать отметки и события, отправить тревоги. → сколько событий. Не бросает."""
+_RECORD_OWNED_ALARM = """
+WITH owner_snapshot AS (
+    UPDATE tg_accounts
+       SET service_seen_msg_id = COALESCE($3, service_seen_msg_id),
+           twofa_reset_until = CASE WHEN $7::boolean THEN $4 ELSE twofa_reset_until END,
+           twofa_mismatch_at = CASE WHEN $5::boolean IS TRUE THEN now()
+                                    WHEN $5::boolean IS FALSE THEN NULL
+                                    ELSE twofa_mismatch_at END,
+           recovery_email_fp = COALESCE($6, recovery_email_fp)
+     WHERE id=$1 AND owner_id=$2 AND is_active IS TRUE
+       AND health_state_revision=$9
+     RETURNING id, owner_id, health_state_revision
+), journal AS (
+    INSERT INTO account_security_events(owner_id, account_id, kind, detail)
+    SELECT own.owner_id, own.id, entry.kind, entry.detail
+      FROM owner_snapshot own
+      CROSS JOIN jsonb_to_recordset($8::jsonb) AS entry(kind text, detail jsonb)
+    RETURNING id
+)
+SELECT health_state_revision, (SELECT count(*) FROM journal) AS event_count
+  FROM owner_snapshot
+"""
+
+
+_RESERVE_OWNED_ALERT = """
+INSERT INTO notification_dedup(user_id, dedup_key, last_sent)
+SELECT a.owner_id, $4, clock_timestamp()
+  FROM tg_accounts a
+ WHERE a.id=$1 AND a.owner_id=$2 AND a.is_active IS TRUE AND a.health_state_revision=$3
+ON CONFLICT (user_id, dedup_key) DO UPDATE SET last_sent=EXCLUDED.last_sent
+ WHERE notification_dedup.last_sent < EXCLUDED.last_sent - interval '7 days'
+RETURNING last_sent
+"""
+
+
+async def _alarm_recipient_current(pool, account_id: int, owner: int, revision: int) -> bool:
     try:
-        acc_id, owner = int(acc["id"]), int(acc["owner_id"])
-    except (KeyError, TypeError, ValueError):
-        return 0
-    events = list(found.get("events") or [])
-    reset_until = None
-    for e in events:
-        if e["kind"] == KIND_RESET_REQUESTED and not found.get("declined"):
-            reset_until = datetime.fromtimestamp(int(e["until"]), tz=timezone.utc)
+        return bool(await pool.fetchval(
+            """SELECT EXISTS (SELECT 1 FROM tg_accounts
+                  WHERE id=$1 AND owner_id=$2 AND is_active IS TRUE AND health_state_revision=$3)""",
+            account_id, owner, revision, timeout=0.5,
+        ))
+    except Exception as exc:
+        log.debug("account_alarm: recipient not confirmed (%s)", type(exc).__name__)
+        return False
+
+
+async def _release_alarm_reservation(pool, owner: int, key: str, stamp: datetime) -> None:
     try:
         await pool.execute(
-            """UPDATE tg_accounts SET
-                 service_seen_msg_id = COALESCE($3, service_seen_msg_id),
-                 twofa_reset_until = CASE WHEN $7::boolean THEN $4 ELSE twofa_reset_until END,
-                 twofa_mismatch_at = CASE WHEN $5::boolean IS TRUE THEN now()
-                                          WHEN $5::boolean IS FALSE THEN NULL
-                                          ELSE twofa_mismatch_at END,
-                 recovery_email_fp = COALESCE($6, recovery_email_fp)
-               WHERE id=$1 AND owner_id=$2""",
-            acc_id, owner, found.get("seen_id"), reset_until, found.get("mismatch"),
-            found.get("email_fp"), bool(found.get("pw_read")))
+            "DELETE FROM notification_dedup WHERE user_id=$1 AND dedup_key=$2 AND last_sent=$3",
+            owner, key, stamp, timeout=0.5,
+        )
     except Exception as exc:
-        # Без отметки «разобрано» тревога повторится на следующем проходе —
-        # не шлём её сейчас.
-        log.warning("account_alarm.record: отметки acc=%d не записались: %s", acc_id, exc)
+        log.debug("account_alarm: reservation cleanup not confirmed (%s)", type(exc).__name__)
+
+
+async def record(pool, acc: dict, found: dict, bot=None, *, confirmed_revision: int) -> int:
+    """Записать отметки и события, отправить тревоги. → сколько событий. Не бросает."""
+    acc_id, owner = acc.get("id"), acc.get("owner_id")
+    if (type(acc_id) is not int or not 0 < acc_id < 2**63
+            or type(owner) is not int or not 0 < owner < 2**63
+            or type(confirmed_revision) is not int or not 0 <= confirmed_revision < 2**63):
         return 0
-    if not events:
+    try:
+        events = list(found.get("events") or [])
+        journal = []
+        reset_until = None
+        for e in events:
+            kind = e["kind"]
+            declined = kind == KIND_RESET_REQUESTED and bool(found.get("declined"))
+            if kind == KIND_RESET_REQUESTED and not declined:
+                reset_until = datetime.fromtimestamp(int(e["until"]), tz=timezone.utc)
+            journal.append({"kind": KIND_RESET_DECLINED if declined else kind,
+                            "detail": {k: v for k, v in e.items() if k != "kind"}})
+        # Admit only the exact committed observation. A new authorization on
+        # the same owned row must not inherit the old probe's journal or marker.
+        # A journal insert failure also undoes the marker in this statement.
+        stored = await pool.fetchrow(
+            _RECORD_OWNED_ALARM, acc_id, owner, found.get("seen_id"), reset_until,
+            found.get("mismatch"), found.get("email_fp"), bool(found.get("pw_read")),
+            json.dumps(journal, ensure_ascii=False), confirmed_revision, timeout=1.0,
+        )
+    except Exception as exc:
+        log.warning("account_alarm.record: evidence not confirmed acc=%d (%s)",
+                    acc_id, type(exc).__name__)
         return 0
+    if stored is None or stored["event_count"] != len(events):
+        return 0
+    if not events or bot is None:
+        return len(events)
+    revision = stored["health_state_revision"]
     from database import db
     label = acc_label(acc)
     twofa_on = found.get("twofa_on")
     for e in events:
         kind = e["kind"]
         declined = kind == KIND_RESET_REQUESTED and bool(found.get("declined"))
-        detail = {k: v for k, v in e.items() if k != "kind"}
-        await add_event(pool, owner, acc_id, KIND_RESET_DECLINED if declined else kind, detail)
-        if bot is None:
-            continue
         key = f"accsec:{acc_id}:{kind}:{e.get('msg_id') or e.get('until') or ''}"
         try:
-            if not await db.notify_dedup_ok(pool, owner, key, 7 * 86400):
-                continue
+            if not await _alarm_recipient_current(pool, acc_id, owner, revision):
+                break
             # Секретное слово в хвост (services/owner_safeword): тревога без
             # него — подделка.
             from services import owner_safeword
             text = (build_alert(label, e, twofa_on=twofa_on, declined=declined)
                     + await owner_safeword.line(pool, owner))
+            # Reserve only for an owned, still-current snapshot. A positive
+            # acknowledgment identifies this exact reservation for cleanup.
+            stamp = await pool.fetchval(
+                _RESERVE_OWNED_ALERT, acc_id, owner, revision, key, timeout=0.5,
+            )
+            if stamp is None:
+                continue
+            if not await _alarm_recipient_current(pool, acc_id, owner, revision):
+                await _release_alarm_reservation(pool, owner, key, stamp)
+                break
             delivered = await db.notify_if_enabled(
                 pool, bot, owner, "restriction", text,
                 reply_markup=alert_keyboard(acc_id, kind, twofa_on=twofa_on, declined=declined),
                 dedup_key=key)
             if delivered is False:
-                await db.notify_dedup_forget(pool, owner, key)
+                await _release_alarm_reservation(pool, owner, key, stamp)
         except Exception as exc:
-            log.warning("account_alarm: тревога acc=%d kind=%s не ушла: %s", acc_id, kind, exc)
+            log.warning("account_alarm: тревога acc=%d не ушла (%s)", acc_id, type(exc).__name__)
     return len(events)
 
 
 async def add_event(pool, owner_id: int, account_id: int | None, kind: str,
                     detail: dict | None = None) -> None:
     """Запись в журнал безопасности (fail-soft)."""
-    import json
     try:
         await pool.execute(
             "INSERT INTO account_security_events(owner_id, account_id, kind, detail) "
@@ -518,7 +586,6 @@ def describe_event(kind: str, detail: dict | None) -> str:
 async def recent_events(pool, owner_id: int, account_id: int | None = None,
                         limit: int = 30) -> list[dict]:
     """Журнал безопасности для экрана: свежие сверху, с подписью по-русски."""
-    import json
     try:
         rows = await pool.fetch(
             """SELECT e.id, e.account_id, e.kind, e.detail, e.created_at,

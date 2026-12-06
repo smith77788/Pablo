@@ -76,8 +76,10 @@ def pool():
                                username TEXT,
                                last_real_check_at TIMESTAMPTZ,
                                session_str TEXT,
+                               health_state_revision BIGINT NOT NULL DEFAULT 0,
                                is_active BOOLEAN DEFAULT TRUE,
                                in_operation BOOLEAN DEFAULT FALSE,
+                               op_lease_owner TEXT, op_lease_until TIMESTAMPTZ,
                                acc_status TEXT,
                                status_reason TEXT,
                                device_model TEXT, system_version TEXT,
@@ -89,7 +91,7 @@ def pool():
                                id SERIAL PRIMARY KEY, proxy_url TEXT,
                                geo_country TEXT, is_active BOOLEAN DEFAULT TRUE)""")
         await p.execute("""CREATE TABLE IF NOT EXISTS account_status_events (
-                               id SERIAL PRIMARY KEY, acc_id INTEGER,
+                               id SERIAL PRIMARY KEY, acc_id INTEGER, owner_id BIGINT,
                                new_status TEXT, reason TEXT, source TEXT,
                                context JSONB, processed_at TIMESTAMPTZ)""")
         # Запасной ключ (v347) дописывает колонку и в настройки щита.
@@ -150,12 +152,33 @@ def _add(pool, n=1):
 
 def _check_all(pool, result, monkeypatch):
     """Прогнать монитор, подсунув заданный ответ проверки аккаунта."""
-    from services import account_manager as am
+    from services import account_manager as am, op_worker
 
     async def _fake(_session, _acc=None, check_spambot=False, **_kw):
         return dict(result)
 
+    async def _confirmed(claim_pool, owner_id, account_id, *, revision, proxy_url, relay_url):
+        # This reduced schema exercises actual conflict writes, not lease SQL.
+        assert claim_pool is pool and owner_id == OWNER and account_id > 0
+        assert (revision, proxy_url, relay_url) == (0, None, None)
+        granted = await pool.fetchval(
+            "UPDATE tg_accounts SET op_lease_owner=$2, op_lease_until=now()+interval '1 minute' "
+            "WHERE id=$1 AND owner_id=$3 AND op_lease_owner IS NULL RETURNING id",
+            account_id, op_worker._WORKER_ID, owner_id,
+        )
+        assert granted == account_id
+        return True
+
+    async def _release(ids):
+        assert len(ids) == 1 and ids[0] > 0
+        assert await pool.execute(
+            "UPDATE tg_accounts SET op_lease_owner=NULL, op_lease_until=NULL "
+            "WHERE id=$1 AND op_lease_owner=$2", ids[0], op_worker._WORKER_ID,
+        ) == "UPDATE 1"
+
     monkeypatch.setattr(am, "check_account_status_full", _fake)
+    monkeypatch.setattr(op_worker, "try_claim_session_monitor", _confirmed)
+    monkeypatch.setattr(op_worker, "release_accounts", _release)
     _run(am._check_all_sessions(pool))
 
 

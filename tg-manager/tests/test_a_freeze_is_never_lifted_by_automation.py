@@ -102,7 +102,9 @@ def test_connection_failure_cannot_be_reported_as_active(monkeypatch):
 
 class _MonPool:
     def __init__(self, acc_status):
-        self.row = {"id": 7, "session_str": "s" * 40, "acc_status": acc_status,
+        self.row = {"id": 7, "owner_id": 9, "session_str": "s" * 40,
+                    "health_state_revision": 0, "proxy_url": None, "cf_relay_url": None,
+                    "acc_status": acc_status,
                     "session_conflict_at": None, "phone": "+70000000007"}
 
     async def fetch(self, *a, **k):
@@ -113,26 +115,32 @@ class _MonPool:
 
 
 def _monitor(monkeypatch, acc_status, result):
-    from services import op_worker
+    from services import op_worker, session_monitor_verdict
     writes: list[str] = []
 
     async def _check(*a, **k):
         return dict(result)
 
-    async def _claim(_id):
+    async def _claim(pool, owner_id, account_id, *, revision, proxy_url, relay_url):
+        assert (owner_id, account_id, revision, proxy_url, relay_url) == (9, 7, 0, None, None)
+        assert pool.row["id"] == account_id
         return True
 
     async def _release(_ids):
         return None
 
-    async def _set(pool, acc_id, new_status, **k):
-        writes.append(new_status)
-        return True
+    async def _settle(pool, acc, *, worker_id, result):
+        assert acc is pool.row or acc == pool.row
+        assert worker_id == op_worker._WORKER_ID
+        verdict = session_monitor_verdict.classify(acc, result)
+        if verdict.changed:
+            writes.append(verdict.status)
+        return verdict
 
     monkeypatch.setattr(account_manager, "check_account_status_full", _check)
-    monkeypatch.setattr(op_worker, "try_claim_account", _claim)
+    monkeypatch.setattr(op_worker, "try_claim_session_monitor", _claim)
     monkeypatch.setattr(op_worker, "release_accounts", _release)
-    monkeypatch.setattr(account_status, "set_status", _set)
+    monkeypatch.setattr(session_monitor_verdict, "settle", _settle)
     _run(account_manager._check_all_sessions(_MonPool(acc_status)))
     return writes
 
