@@ -365,3 +365,19 @@ def test_bad_column_header_rejected_before_restore_or_upload(header):
 
 def test_csv_column_names_can_be_quoted_and_span_lines():
     assert bk._csv_columns(b'"a,b","c""d","e\nf"\r\n1,2,3\r\n') == ["a,b", 'c"d', "e\nf"]
+
+
+@pytest.mark.parametrize("metadata", [
+    b'"sequences":{"s":1},"sequence_is_called":{"s":"false"}',
+    b'"sequences":{"s":1},"sequence_is_called":{}',
+    b'"sequences":{"s":true},"sequence_is_called":{"s":true}',
+])
+def test_inconsistent_sequence_metadata_is_rejected_before_restore(metadata):
+    archive = _tiny_archive((
+        ("manifest.json", b'{"version":1,"tables":["t"],' + metadata + b"}"),
+        ("data/t.csv", b"id\n1\n"),
+    ))
+    with pytest.raises(ValueError, match="состояние последовательностей"):
+        bk.verify_payload(archive, archive)
+    with pytest.raises(ValueError, match="состояние последовательностей"):
+        _run(bk.restore_archive(object(), archive))

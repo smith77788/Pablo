@@ -178,19 +178,21 @@ async def _list_tables(conn, exclude: set[str]) -> list[str]:
     return [r["tablename"] for r in rows if r["tablename"] not in exclude]
 
 
-async def _dump_sequences(conn) -> dict[str, int]:
+async def _dump_sequences(conn) -> tuple[dict[str, int], dict[str, bool]]:
     rows = await conn.fetch(
         "SELECT sequence_name FROM information_schema.sequences WHERE sequence_schema='public'")
-    out: dict[str, int] = {}
+    values: dict[str, int] = {}
+    called: dict[str, bool] = {}
     for r in rows:
         name = r["sequence_name"]
         try:
-            val = await conn.fetchval(f"SELECT last_value FROM {_public_ident(name)}")
-            if val is not None:
-                out[name] = int(val)
+            state = await conn.fetchrow(f"SELECT last_value, is_called FROM {_public_ident(name)}")
+            if state and state["last_value"] is not None:
+                values[name] = int(state["last_value"])
+                called[name] = bool(state["is_called"])
         except Exception:
             log.debug("db_backup: секвенция %s недоступна", name)
-    return out
+    return values, called
 
 
 async def create_archive(pool, *, exclude: Optional[set[str]] = None) -> bytes:
@@ -218,7 +220,7 @@ async def create_archive(pool, *, exclude: Optional[set[str]] = None) -> bytes:
         # Так же обеспечивает консистентность pg_dump.
         async with conn.transaction(isolation="repeatable_read"):
             tables = await _list_tables(conn, exclude)
-            manifest["sequences"] = await _dump_sequences(conn)
+            manifest["sequences"], manifest["sequence_is_called"] = await _dump_sequences(conn)
             with tarfile.open(fileobj=buf, mode="w:gz") as tar:
                 for tbl in tables:
                     data = io.BytesIO()
@@ -333,6 +335,14 @@ def parse_archive(archive: bytes) -> tuple[dict, dict[str, bytes]]:
             or any(not isinstance(name, str) for name in listed)
             or len(listed) != len(set(listed)) or set(listed) != set(tables)):
         raise ValueError("таблицы в архиве не совпадают с непустым списком манифеста")
+    if "sequence_is_called" in manifest:
+        called = manifest["sequence_is_called"]
+        sequences = manifest.get("sequences")
+        if (not isinstance(called, dict) or not isinstance(sequences, dict)
+                or set(called) != set(sequences)
+                or any(type(flag) is not bool for flag in called.values())
+                or any(type(val) is not int for val in sequences.values())):
+            raise ValueError("неверное состояние последовательностей в манифесте")
     return manifest, tables
 
 
@@ -402,6 +412,8 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
                 report["restored"].append(tbl)
                 report["rows"] += int(status.removeprefix("COPY "))
             # Секвенции — после заливки данных.
+            # Legacy archives did not store whether nextval had been called.
+            called = manifest.get("sequence_is_called", {})
             for name, val in (manifest.get("sequences") or {}).items():
                 # Точка сохранения: восстановление идёт одной транзакцией, и
                 # одна отсутствующая секвенция без неё ломала всю транзакцию —
@@ -409,7 +421,7 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
                 try:
                     async with conn.transaction():
                         await conn.execute(
-                            'SELECT setval($1, $2, true)', _public_ident(name), int(val))
+                            'SELECT setval($1, $2, $3)', _public_ident(name), int(val), called.get(name, True))
                 except Exception:
                     log.debug("restore: секвенция %s не выставлена", name)
             await conn.execute("SET session_replication_role = default")
