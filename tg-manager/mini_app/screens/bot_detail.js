@@ -275,46 +275,118 @@ function fillBcastBots(selectedId) {
   sel.addEventListener('change', updateBcastRecip);
 }
 
+const _botProfileModal = 'mo-bot-profile-one';
+const _botProfileFields = [
+  ['name', 'bpoName', 'Имя'],
+  ['description', 'bpoDesc', 'Описание'],
+  ['short_description', 'bpoShort', 'Краткое описание'],
+];
+
+function _botProfileBusy(read, busy) {
+  read.busy = busy;
+  if (!_botOwnsRead(_botProfileModal, read)) return;
+  const modal = document.getElementById(_botProfileModal);
+  modal.querySelectorAll('input, textarea, button').forEach(el => { el.disabled = busy; });
+  modal.querySelector('#bpoBtn').textContent = busy && read.saving ? 'Сохраняю…' : 'Сохранить';
+}
+
+function _botProfileError(message = '') {
+  const err = document.getElementById('bpoErr');
+  err.setAttribute('role', 'alert');
+  err.textContent = message;
+  err.style.display = message ? 'block' : 'none';
+}
+
 function openBotProfile(botId) {
   BP_BOT_ID = botId;
-  ['bpoName','bpoDesc','bpoShort','bpoAvatar'].forEach(id=>{ const el=document.getElementById(id); if(el) el.value=''; });
-  const e=document.getElementById('bpoErr'); if(e) e.textContent='';
-  showModal('mo-bot-profile-one');
+  const read = _botStartRead(_botProfileModal, botId);
+  for (const id of [..._botProfileFields.map(field => field[1]), 'bpoAvatar']) {
+    document.getElementById(id).value = '';
+  }
+  _botProfileError();
+  _botProfileBusy(read, false);
+  showModal(_botProfileModal);
 }
 
 async function setBotAvatar() {
-  const url=document.getElementById('bpoAvatar').value.trim();
-  const errEl=document.getElementById('bpoErr'); errEl.textContent='';
-  if(!url){ errEl.textContent='Вставьте https URL картинки'; return; }
-  toast('🖼 Загружаю аватар…');
-  try {
-    const r=await api('/api/miniapp/bot/'+BP_BOT_ID+'/avatar',{method:'POST',body:JSON.stringify({photo_url:url})});
-    if(r.ok) toast('✅ Аватар обновлён'); else errEl.textContent='Не удалось поставить аватар';
-  } catch(e){ errEl.textContent=errRu(e,'Ошибка'); }
+  await _botChangeAvatar(false);
 }
 
 async function deleteBotAvatar() {
-  if(!await askConfirm('Удалить аватар бота?')) return;
+  await _botChangeAvatar(true);
+}
+
+async function _botChangeAvatar(remove) {
+  const read = _botScreenReads.get(_botProfileModal);
+  const active = () => _botShowsRead(_botProfileModal, read);
+  if (!active() || read.busy) return;
+  const input = document.getElementById('bpoAvatar');
+  const url = input.value.trim();
+  _botProfileError();
+  if (!remove) {
+    let parsed;
+    try { parsed = new URL(url); } catch (_) {}
+    if (parsed?.protocol !== 'https:' || parsed.username || parsed.password) {
+      _botProfileError('Вставьте публичный https URL картинки');
+      return;
+    }
+  }
+  const failure = remove ? 'Не удалось удалить аватар' : 'Не удалось поставить аватар';
+  _botProfileBusy(read, true);
   try {
-    const r=await api('/api/miniapp/bot/'+BP_BOT_ID+'/avatar',{method:'DELETE'});
-    if(r.ok) toast('✅ Аватар удалён');
-  } catch(e){ toast('⚠️ '+errRu(e,'Ошибка')); }
+    if (remove && (!await askConfirm('Удалить аватар бота?') || !active())) return;
+    const opts = remove ? {method:'DELETE'} : {method:'POST',body:JSON.stringify({photo_url:url})};
+    const r = await api('/api/miniapp/bot/'+read.botId+'/avatar', opts);
+    if (!active()) return;
+    if (r.ok === true) {
+      if (remove) input.value = '';
+      toast(remove ? '✅ Аватар удалён' : '✅ Аватар обновлён');
+    } else _botProfileError(failure);
+  } catch(e) {
+    if (active()) _botProfileError(errRu(e,failure));
+  } finally {
+    _botProfileBusy(read, false);
+  }
 }
 
 async function submitBotProfile() {
-  const errEl=document.getElementById('bpoErr'); errEl.textContent='';
-  const name=document.getElementById('bpoName').value.trim();
-  const description=document.getElementById('bpoDesc').value.trim();
-  const short_description=document.getElementById('bpoShort').value.trim();
-  if(!name && !description && !short_description){ errEl.textContent='Заполните хотя бы одно поле'; return; }
-  const btn=document.getElementById('bpoBtn'); btn.disabled=true; btn.textContent='Сохраняю…';
+  const read = _botScreenReads.get(_botProfileModal);
+  const active = () => _botShowsRead(_botProfileModal, read);
+  if (!active() || read.busy) return;
+  _botProfileError();
+  const requested = _botProfileFields.map(([key,id,label]) => ({
+    key, input:document.getElementById(id), label,
+  })).map(field => ({...field,value:field.input.value.trim()})).filter(field => field.value);
+  if (!requested.length) {
+    _botProfileError('Заполните хотя бы одно поле');
+    return;
+  }
+  const payload = Object.fromEntries(requested.map(({key,value}) => [key,value]));
+  read.saving = true;
+  _botProfileBusy(read, true);
   try {
-    const payload={}; if(name)payload.name=name; if(description)payload.description=description; if(short_description)payload.short_description=short_description;
-    const r=await api('/api/miniapp/bot/'+BP_BOT_ID+'/profile',{method:'POST',body:JSON.stringify(payload)});
-    if(r.ok){ toast('✅ Профиль бота обновлён'); closeModal('mo-bot-profile-one'); }
-    else { errEl.textContent='Telegram отклонил изменение (проверьте текст/лимиты)'; }
-  } catch(e){ errEl.textContent=errRu(e,'Ошибка'); }
-  finally { btn.disabled=false; btn.textContent='Сохранить'; }
+    const r = await api('/api/miniapp/bot/'+read.botId+'/profile',{
+      method:'POST',body:JSON.stringify(payload),
+    });
+    if (!active()) return;
+    const rejected = requested.filter(field => r.results?.[field.key] !== true);
+    if (!rejected.length && r.ok === true) {
+      toast('✅ Профиль бота обновлён');
+      closeModal(_botProfileModal);
+      return;
+    }
+    if (r.ok === true && rejected.length < requested.length && rejected.length > 0) {
+      requested.filter(field => r.results?.[field.key] === true).forEach(field => { field.input.value = ''; });
+      _botProfileError('Сохранено частично. Не удалось обновить: '+rejected.map(f=>f.label).join(', ')+'.');
+    } else {
+      _botProfileError('Не удалось подтвердить изменения профиля. Проверьте поля и повторите попытку.');
+    }
+  } catch(e) {
+    if (active()) _botProfileError(errRu(e,'Не удалось обновить профиль'));
+  } finally {
+    read.saving = false;
+    _botProfileBusy(read, false);
+  }
 }
 
 async function openBotSubs(botId, botName, tag = '') {

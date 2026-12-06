@@ -40,9 +40,10 @@ async function loadNotificationsFeed(append = false, keep = true) {
     txt('nfMore', '');
     txt('nfList', '<p role="status">Загружаем…</p>');
   }
-  const request = api(_nfQuery(append));
-  if (append) NF_APPEND = request;
+  let request;
   try {
+    request = api(_nfQuery(append));
+    if (append) NF_APPEND = request;
     const d = await request;
     if (epoch !== NF_EPOCH) return;
     const known = new Set(NF_ROWS.map(x => x.id));
@@ -54,7 +55,9 @@ async function loadNotificationsFeed(append = false, keep = true) {
     NF_HAS_MORE = !!d.page?.has_more;
     NF_CURSOR = d.page?.next_cursor;
     await _nfRender(d.unread || 0, expansion);
-    setNotifBadge(d.unread || 0);
+    // Lazy module loading is another await: a newer list may already own the
+    // screen and the badge when this render finishes.
+    if (epoch === NF_EPOCH) setNotifBadge(d.unread || 0);
   } catch (e) {
     if (epoch !== NF_EPOCH) return;
     if (append) toast('⚠️ ' + errRu(e));
@@ -99,10 +102,20 @@ async function nfRead(id) {
     if (NF_APPEND) await NF_APPEND.catch(() => {});
     const r = await api('/api/miniapp/notifications/read',
       { method: 'POST', body: JSON.stringify({ ids: [id] }) });
-    row.unread = false;
+    // The list may have been rebuilt while the server confirmed the read.
+    // Reconcile by ID with the current list, not the captured row object.
+    if (NF_UNREAD_ONLY) NF_ROWS = NF_ROWS.filter(item => item.id !== id);
+    else {
+      const current = NF_ROWS.find(item => item.id === id);
+      if (current) current.unread = false;
+    }
     setNotifBadge(r.unread || 0);
     if (typeof refreshTabBadges === 'function') refreshTabBadges(true);
-    if (!NF_LOADING) _nfRender(r.unread || 0);
+    if (NF_LOADING || (NF_UNREAD_ONLY && !NF_ROWS.length && NF_HAS_MORE)) {
+      // A concurrent read may have left an older fetch/renderer in flight.
+      // Reload after the confirmed write, invalidating that older snapshot.
+      loadNotificationsFeed();
+    } else _nfRender(r.unread || 0);
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не получилось')); }
   finally { NF_READING.delete(id); }
 }

@@ -37,7 +37,7 @@ function onBotSearch(v) { calls.push(['botSearch', v]); }
 function openDeals() { calls.push(['deals']); }
 function toast(m) { calls.push(['toast', m]); }
 function errRu() { return ''; }
-async function api() { return {total: 50, groups: [
+async function api() { return {query: 'Иван', total: 52, groups: [
   {key: 'contacts', label: 'Контакты', total: 40, has_more: true, items: [{id: 'u1', title: 'Иван'}]},
   {key: 'bots', label: 'Боты', total: 3, has_more: true, items: [{id: 1, title: '@shop'}]},
   {key: 'deals', label: 'Сделки', total: 9, has_more: true, items: [{id: 2, title: 'Сделка'}]},

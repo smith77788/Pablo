@@ -13,19 +13,26 @@ async function fixture(t) {
   const p = await browser.newPage({viewport:{width:390,height:844},hasTouch:true,isMobile:true,serviceWorkers:'block'});
   t.after(() => p.close());
   await p.route('**/*', r => r.abort());
-  await p.setContent(`<style>.screen:not(.show){display:none}</style>
+  await p.setContent(`<style>.screen:not(.show),.mbg:not(.show),.field-err{display:none}</style>
     <section class="screen" id="s-botsubs"><h2 id="bs-name"></h2><p id="bs-cnt"></p><div id="bsList"></div>
     <div id="bs-more"><button onclick="loadBotSubs(true)">Загрузить ещё</button></div></section>
     <section class="screen" id="s-botcommands"><button onclick="openCmdModal()">Добавить</button><div id="cmdList"></div><button onclick="clearBotCommands()">Удалить все</button></section>
-    <section class="screen" id="s-botstats"><h2 id="bstats-title"></h2><div id="bstatsGrid"></div><div id="bstatsChart"></div><div id="bstatsDetails"></div></section>`);
+    <section class="screen" id="s-botstats"><h2 id="bstats-title"></h2><div id="bstatsGrid"></div><div id="bstatsChart"></div><div id="bstatsDetails"></div></section>
+    <div class="mbg" id="mo-bot-profile-one">
+      <input id="bpoName"><textarea id="bpoDesc"></textarea><textarea id="bpoShort"></textarea><input id="bpoAvatar">
+      <div id="bpoErr" class="field-err"></div><button id="bpoBtn" onclick="submitBotProfile()">Сохранить</button>
+      <button onclick="deleteBotAvatar()">Удалить аватар</button>
+    </div>`);
   await p.evaluate(() => {
     Object.assign(window,{TK:'fixture',BS_BOT_ID:null,BS_TAG:'',BS_OFFSET:0,BS_NAME:'',BS_TOTAL:0,
-      CMD_LIST:[],CMD_BOT_ID:null, BSTATS_BOT_ID:null,BSTATS_BOT_NAME:'',BSTATS_SUBS:0, requests:[], notices:[], clipboard:[],
+      BP_BOT_ID:null, CMD_LIST:[],CMD_BOT_ID:null, BSTATS_BOT_ID:null,BSTATS_BOT_NAME:'',BSTATS_SUBS:0, requests:[], notices:[], clipboard:[],
       push:id=>{document.querySelector('.screen.show')?.classList.remove('show'); document.getElementById(id).classList.add('show');},
       txt:(id,html)=>{document.getElementById(id).innerHTML=html;}, num:v=>String(v ?? 0),
       esc:s=>String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),
       ago:()=>'', plural:(_,one)=>one, empty:(_,title,desc)=> `${title} ${desc || ''}`, errRu:e=>e.message, retryCall:()=>'', errHtml:s=>s,
       copyToClipboard:str=>clipboard.push(str), toast:str=>notices.push(str),
+      showModal:id=>document.getElementById(id).classList.add('show'),
+      closeModal:id=>document.getElementById(id).classList.remove('show'),
       askConfirm:()=>new Promise(resolve=>{ window.answer=resolve; }),
       api:(path,options)=>new Promise((resolve,reject)=>requests.push({path,options,resolve,reject}))
     });
@@ -105,4 +112,72 @@ test('an old confirmation cannot clear the commands of the newly opened bot', as
   await p.evaluate(async () => answer(true));
   assert.equal(await p.evaluate(()=>requests.length),2);
   assert.equal(await p.getByText('/beta').count(),1);
+});
+
+test('old profile result cannot close the new bot profile editor', async t => {
+  const p = await fixture(t);
+  await p.evaluate(() => openBotProfile(11));
+  await p.locator('#bpoName').fill('First');
+  await p.getByRole('button',{name:'Сохранить'}).tap();
+  await p.evaluate(() => openBotProfile(22));
+  await p.locator('#bpoName').fill('Second');
+  await settle(p,0,{ok:true,results:{name:true}});
+  assert.equal(await p.locator('#mo-bot-profile-one').isVisible(),true);
+  assert.equal(await p.locator('#bpoName').inputValue(),'Second');
+});
+
+test('avatar confirmation does not change the avatar of a different bot', async t => {
+  const p = await fixture(t);
+  await p.evaluate(() => openBotProfile(11));
+  await p.getByRole('button',{name:'Удалить аватар'}).tap();
+  await p.evaluate(async () => { openBotProfile(22); answer(true); });
+  assert.equal(await p.evaluate(()=>requests.length),0);
+});
+
+test('unsuccessful avatar deletion returns an inline error', async t => {
+  const p = await fixture(t);
+  await p.evaluate(() => openBotProfile(11));
+  await p.getByRole('button',{name:'Удалить аватар'}).tap();
+  await p.evaluate(async () => answer(true));
+  await settle(p,0,{ok:false});
+  const error = p.getByRole('alert');
+  assert.equal(await error.isVisible(),true);
+  assert.match(await error.textContent(),/Не удалось удалить аватар/);
+});
+
+test('partial profile response leaves rejected fields open for retry without resending accepted fields', async t => {
+  const p = await fixture(t);
+  await p.evaluate(() => openBotProfile(11));
+  await p.locator('#bpoName').fill('New name');
+  await p.locator('#bpoDesc').fill('New details');
+  await p.getByRole('button',{name:'Сохранить'}).tap();
+  await settle(p,0,{ok:true,results:{name:true,description:false,description_error:'raw upstream text'}});
+  assert.equal(await p.locator('#mo-bot-profile-one').isVisible(),true);
+  assert.equal(await p.locator('#bpoName').inputValue(),'');
+  assert.equal(await p.locator('#bpoDesc').inputValue(),'New details');
+  assert.equal(await p.getByRole('alert').isVisible(),true);
+  assert.match(await p.getByRole('alert').textContent(),/Сохранено частично.*Описание/);
+  await p.getByRole('button',{name:'Сохранить'}).tap();
+  assert.deepEqual(await p.evaluate(()=>JSON.parse(requests[1].options.body)),{description:'New details'});
+});
+
+test('a pending profile mutation ignores duplicate submission and locks input until completion', async t => {
+  const p = await fixture(t);
+  await p.evaluate(() => openBotProfile(11));
+  await p.locator('#bpoName').fill('First');
+  await p.evaluate(()=>{ submitBotProfile(); submitBotProfile(); });
+  assert.equal(await p.evaluate(()=>requests.length),1);
+  assert.equal(await p.locator('#bpoName').isDisabled(),true);
+  await settle(p,0,{ok:true,results:{name:true}});
+  assert.equal(await p.locator('#mo-bot-profile-one').isVisible(),false);
+});
+
+test('empty profile validation is visibly announced and posts nothing', async t => {
+  const p = await fixture(t);
+  await p.evaluate(() => openBotProfile(11));
+  await p.getByRole('button',{name:'Сохранить'}).tap();
+  assert.equal(await p.evaluate(()=>requests.length),0);
+  const error = p.getByRole('alert');
+  assert.equal(await error.isVisible(),true);
+  assert.match(await error.textContent(),/Заполните хотя бы одно поле/);
 });

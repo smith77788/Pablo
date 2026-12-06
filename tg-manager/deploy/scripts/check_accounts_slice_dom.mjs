@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {LAUNCH,chromiumOf} from './_chrome.mjs';
+
+const baseline=process.argv.includes('--baseline');
+const output=fs.mkdtempSync(path.join(os.tmpdir(),'infragram-accounts-list-'));
+const account=(id, first_name)=>({id,first_name,is_active:true,acc_status:'active',trust_score:85});
+const list=(accounts,total=accounts.length,has_more=false)=>({accounts,stats:{total:100,by_stage:{}},page:{filtered_total:total,has_more}});
+const hold=()=>{let ready,release;const requested=new Promise(r=>{ready=r;});const gate=new Promise(r=>{release=r;});return {ready,release,requested,gate};};
+let browser;
+try {
+  execFileSync(process.env.PYTHON||'python3',['-c',
+    'from services.miniapp_lazy import build_dir; import sys; build_dir("mini_app", sys.argv[1])',output]);
+  browser=await (await chromiumOf()).launch(LAUNCH);
+  for(const [width,color] of [[320,'dark'],[390,'light']]){
+    const page=await browser.newPage({viewport:{width,height:720},serviceWorkers:'block'});
+    page.setDefaultTimeout(9000);
+    const errors=[], reads=[], writes=[];
+    const old=hold(), olderPage=hold();
+    let slowFirst=true, midCalls=0, refreshFails=false;
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.route('**/*',async route=>{
+      const request=route.request(), url=new URL(request.url()), p=url.pathname;
+      if(url.hostname!=='acc-list.test')return route.abort();
+      if(p.endsWith('/telegram-web-app.js'))return route.fulfill({contentType:'application/javascript',body:''});
+      if(p==='/api/miniapp/auth')return route.fulfill({json:{token:'stub',user_id:1}});
+      if(p==='/api/miniapp/accounts'){
+        if(request.method()!=='GET')writes.push(p);
+        const q=url.searchParams.get('q')||'', n=Number(url.searchParams.get('offset'));
+        reads.push([q,n]);
+        if(q==='старый'&&slowFirst){slowFirst=false;old.ready();await old.gate;
+          return route.fulfill({json:list([account(49,'Устаревшая строка')])});}
+        if(q==='новый') {
+          if(refreshFails)return route.fulfill({status:500,json:{error:'offline'}});
+          return route.fulfill({json:list([account(20,'Актуальный аккаунт')],2,true)});
+        }
+        if(q==='средний'&&n===2 && midCalls++===0)return route.fulfill({status:500,json:{error:'offline'}});
+        if(q==='средний'&&n===2)return route.fulfill({json:list([account(32,'Вторая строка'),account(33,'Третья строка')],6,true)});
+        if(q==='средний'&&n===4){olderPage.ready();await olderPage.gate;
+          return route.fulfill({json:list([account(34,'Устаревшая страница')],6,true)});}
+        if(q==='средний')return route.fulfill({json:list([account(31,'Первая строка'),account(32,'Вторая строка')],6,true)});
+        if(q==='пусто')return route.fulfill({json:list([])});
+        if(q==='сбой')return route.fulfill({status:500,json:{error:'offline'}});
+        return route.fulfill({json:list([account(1,'Начальный аккаунт')],4,true)});
+      }
+      if(p.startsWith('/api/'))return route.fulfill({json:{ok:true,items:[],total:0}});
+      const file=path.resolve(output,p.replace(/^\/miniapp\//,'')||'index.html');
+      if(!file.startsWith(output+path.sep)||!fs.existsSync(file))return route.fulfill({status:404});
+      const types={'.html':'text/html','.js':'application/javascript','.css':'text/css'};
+      return route.fulfill({path:file,contentType:types[path.extname(file)]});
+    });
+    await page.addInitScript(colorScheme=>{
+      if(window.top!==window.self)return;
+      window.__lzNoIdle=true;
+      const noop=()=>{};
+      const wa={initData:'stub',initDataUnsafe:{user:{id:1,first_name:'Test'}},colorScheme,
+        themeParams:{},platform:'android',version:'8.0',ready:noop,expand:noop,onEvent:noop,offEvent:noop,
+        setHeaderColor:noop,setBackgroundColor:noop,setBottomBarColor:noop,
+        HapticFeedback:{impactOccurred:noop,notificationOccurred:noop},
+        BackButton:{show:noop,hide:noop,onClick:noop}};
+      Object.defineProperty(window,'Telegram',{get:()=>({WebApp:wa}),set:noop});
+      localStorage.setItem('infragram_session_token','stub');
+    },color);
+    await page.goto('http://acc-list.test/miniapp/');
+    await page.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
+    await page.evaluate(()=>goTab('accounts'));
+    const rows=page.locator('#accList');
+    const pager=page.locator('#accLoadMore');
+    const input=page.locator('#accSearch');
+    await rows.getByText('Начальный аккаунт',{exact:true}).waitFor();
+    await input.fill('старый');
+    if(!baseline)assert.equal(await rows.getByText('Начальный аккаунт',{exact:true}).count(),0);
+    await old.requested;
+    await input.fill('новый');
+    await rows.getByText('Актуальный аккаунт',{exact:true}).waitFor();
+    const loaded = page.waitForResponse(r=>decodeURIComponent(r.url()).includes('q=старый'));
+    old.release();
+    await loaded;
+    await page.waitForFunction(()=>document.getElementById('accList').getAttribute('aria-busy')!=='true');
+    if(baseline) {
+      await rows.getByText('Устаревшая строка',{exact:true}).waitFor();
+      console.log(JSON.stringify({width, staleApplied:true, base:'3d1d463'}));
+      await page.close();
+      continue;
+    }
+    assert.equal(await rows.getByText('Актуальный аккаунт',{exact:true}).count(),1);
+    assert.equal(await rows.getByText('Устаревшая строка',{exact:true}).count(),0);
+    refreshFails=true;
+    await page.evaluate(()=>reloadAccounts());
+    await page.getByText(/Не удалось обновить список. Показаны предыдущие данные/).waitFor();
+    assert.equal(await rows.getByText('Актуальный аккаунт',{exact:true}).count(),1);
+    assert.equal(await pager.getByRole('button').count(),0);
+    refreshFails=false;
+    await page.getByRole('button',{name:'Повторить обновление'}).click();
+    await pager.getByRole('button',{name:/Загрузить ещё/}).waitFor();
+
+    await input.fill('средний');
+    await rows.getByText('Первая строка',{exact:true}).waitFor();
+    let next=pager.getByRole('button',{name:/Загрузить ещё/});
+    assert.ok((await next.boundingBox()).height>=44);
+    await next.click();
+    await pager.getByRole('button',{name:'Повторить загрузку страницы'}).click();
+    await rows.getByText('Третья строка',{exact:true}).waitFor();
+    assert.equal(await rows.getByText('Вторая строка',{exact:true}).count(),1);
+    await pager.getByRole('button',{name:/показано 3 из 6/}).click();
+    await olderPage.requested;
+    await input.fill('пусто');
+    await rows.getByText('Ничего не найдено',{exact:true}).waitFor();
+    const oldPageRead=page.waitForResponse(r=>decodeURIComponent(r.url()).includes('q=средний') && r.url().includes('offset=4'));
+    olderPage.release();
+    await oldPageRead;
+    await rows.getByText('Ничего не найдено',{exact:true}).waitFor();
+    assert.equal(await rows.getByText('Устаревшая страница',{exact:true}).count(),0);
+    assert.equal(await input.isVisible(),true);
+    assert.equal(await pager.getByRole('button').count(),0);
+    await input.fill('сбой');
+    await page.getByText(/^Список недоступен:/).waitFor();
+    assert.equal(await rows.locator('.acc-row').count(),0);
+    assert.equal(await input.isVisible(),true);
+    assert.deepEqual(reads.filter(([q])=>q==='средний').map(([,offset])=>offset),[0,2,2,4]);
+    assert.deepEqual(writes,[]);
+    assert.deepEqual(errors,[]);
+    console.log(JSON.stringify({width, staleApplied:false, replayOffsets:[0,2,2,4], minPagerHeight:44}));
+    await page.close();
+  }
+}finally{
+  if(browser)await browser.close();
+  fs.rmSync(output,{recursive:true,force:true});
+}
