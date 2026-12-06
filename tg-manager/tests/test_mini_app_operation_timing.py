@@ -43,6 +43,11 @@ def test_signed_scope_strict_query_and_invalid_or_revoked_auth(monkeypatch):
                 ({"Authorization": "Bearer broken"}, _WINDOW | {"ticket": ticket}, 401),
                 (auth(sid="ended"), _WINDOW, 401),
                 (auth(), _WINDOW | {"owner_id": "72"}, 400),
+                (auth(), _WINDOW | {"days": "7"}, 400),
+                (auth(), {"days": "31"}, 400),
+                (auth(), {"days": "07"}, 400),
+                (auth(), {"days": "7", "start": _WINDOW["start"]}, 400),
+                ({}, {"days": "7"}, 401),
                 (auth(), _WINDOW | {"ticket": ticket}, 400),
                 (auth(), _WINDOW | {"limit": "1001"}, 400),
                 (auth(), _WINDOW | {"limit": "+2"}, 400),
@@ -56,8 +61,34 @@ def test_signed_scope_strict_query_and_invalid_or_revoked_auth(monkeypatch):
             # Literal query preserves duplicates; TestClient params may collapse them.
             repeated = _PATH + "?start=2026-01-01T00:00:00Z&end=2026-01-02T00:00:00Z&limit=5&limit=10"
             assert (await client.get(repeated, headers=auth())).status == 400
+            assert (await client.get(_PATH + "?days=1&days=7", headers=auth())).status == 400
             assert (await client.head(_PATH, headers=auth(), params=_WINDOW)).status == 405
         pool.fetch.assert_not_awaited()
+
+    asyncio.run(go())
+
+
+def test_relative_window_is_server_clocked_and_owner_bound(monkeypatch):
+    monkeypatch.setattr(mini_app_api, "_bot_token", lambda: _TEST_KEY)
+    pool = AsyncMock()
+    pool.fetch.return_value = []
+
+    async def go():
+        async with TestClient(TestServer(app_for(pool))) as client:
+            for days in (1, 7, 30):
+                before = datetime.now(UTC)
+                r = await client.get(_PATH, headers=auth(72), params={"days": str(days), "limit": "1000"})
+                assert r.status == 200
+                assert r.headers["Cache-Control"] == "no-store"
+                sample = (await r.json())["sample"]
+                start = datetime.fromisoformat(sample["window_start"])
+                end = datetime.fromisoformat(sample["window_end"])
+                assert end - start == timedelta(days=days)
+                assert before <= end <= datetime.now(UTC)
+                assert end == datetime.fromisoformat(sample["observed_at"])
+                assert pool.fetch.await_args.args[1:] == (72, start, end, 1001)
+                assert sample["count"] == 0
+        pool.execute.assert_not_awaited()
 
     asyncio.run(go())
 
@@ -98,7 +129,7 @@ def test_http_kpi_separates_success_failure_and_cancelled_by_type_size_status(mo
                     revive_total integer DEFAULT 0, revive_mark integer DEFAULT 0,
                     requires_approval boolean DEFAULT false, approved_at timestamptz,
                     pause_requested boolean DEFAULT false,
-                    params text DEFAULT 'fixture-payload-must-not-leak'
+                    params text DEFAULT 'fixture-payload-must-not-leak', result jsonb
                 );
                 CREATE INDEX ON operation_queue(owner_id, created_at DESC);
             """)
@@ -111,6 +142,7 @@ def test_http_kpi_separates_success_failure_and_cancelled_by_type_size_status(mo
                 (100006, 71, "deploy_network", "running", 24, 2, None, 0, None),
                 (100007, 72, "contacts_sync", "done", 1000, 1, 2000, 0, None),
                 (100008, 71, "raw-unknown-type", "hidden-raw-status", 2, 1, 2000, 0, None),
+                (100009, 71, "deploy_network", "cancelled", 1, 7, 45, 0, None),
             ]
             def ts(val):
                 return None if val is None else _START + timedelta(seconds=val)
@@ -120,6 +152,11 @@ def test_http_kpi_separates_success_failure_and_cancelled_by_type_size_status(mo
                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
             """, [(*row[:5], _START, ts(row[5]), ts(row[6]), row[7], ts(row[8]))
                   for row in inserts])
+            # Emulate the worker's write preserving the earlier cancellation timestamp.
+            await pool.execute("""
+                UPDATE operation_queue SET finished_at=COALESCE(finished_at,$1), result=$2::jsonb
+                WHERE id=100009
+            """, ts(600), '{"proof":"fixture-final-result-must-not-leak"}')
             async with TestClient(TestServer(app_for(pool))) as client:
                 r = await client.get(_PATH, headers=auth(), params=_WINDOW)
                 assert r.status == 200
@@ -138,7 +175,15 @@ def test_http_kpi_separates_success_failure_and_cancelled_by_type_size_status(mo
                 assert failed["successful_elapsed"] is None and failed["queue_proxy_excluded"] == 1
                 assert failed["queue_exclusions"] == {"retry_or_revive": 1}
                 cancelled = cohorts["deploy_network", "single_or_empty", "cancelled"]
-                assert cancelled["terminal_elapsed"]["p95_ms"] == 31000
+                assert cancelled["count"] == 2
+                assert cancelled["terminal_elapsed"]["p95_ms"] is None
+                assert cancelled["terminal_elapsed"]["unobserved_reasons"] == {
+                    "cancellation_closure_not_recorded": 2,
+                }
+                recorded = cancelled["recorded_cancellation_elapsed"]
+                assert recorded["observed"] == 2
+                assert (recorded["p50_ms"], recorded["p95_ms"]) == (31000, 45000)
+                assert single_done["recorded_cancellation_elapsed"] is None
                 assert cancelled["successful_elapsed"] is None
                 assert cancelled["claim_to_terminal"]["observed"] == 0
                 scheduled = cohorts["deploy_network", "21_to_100", "done"]
@@ -155,7 +200,7 @@ def test_http_kpi_separates_success_failure_and_cancelled_by_type_size_status(mo
                 assert not body["sample"]["truncated"]
                 assert "Telegram-specific timing is not recorded" in body["definitions"]["telegram"]
                 text = await r.text()
-                for value in ("raw-unknown-type", "hidden-raw-status", "fixture-payload", '"id"', '"owner_id"'):
+                for value in ("raw-unknown-type", "hidden-raw-status", "fixture-payload", "fixture-final-result", '"id"', '"owner_id"'):
                     assert value not in text
                 other = await client.get(_PATH, headers=auth(72), params=_WINDOW)
                 assert [o["type"] for o in (await other.json())["cohorts"]] == ["contacts_sync"]

@@ -5055,6 +5055,18 @@ textarea.ff-control{resize:vertical}
   </div>
   <div class="sub-sb">
     <div id="opsKpi"></div>
+    <details id="opsTiming" class="card" style="margin:8px 0">
+      <summary style="min-height:44px;align-content:center;cursor:pointer;font-weight:600">Время от запуска до результата</summary>
+      <p>По всем вашим операциям. Фильтры журнала не применяются.</p>
+      <label>Период запуска
+        <select class="inp" id="opsTimingDays">
+          <option value="1">24 часа</option><option value="7" selected>7 дней</option><option value="30">30 дней</option>
+        </select>
+      </label>
+      <button type="button" class="btn btn-s" id="opsTimingRead">Рассчитать</button>
+      <div id="opsTimingMessage" role="status"></div>
+      <div id="opsTimingReport" style="overflow-wrap:anywhere"></div>
+    </details>
     <input class="inp lst-search" id="opsSearch" type="text" oninput="onOpsSearch(this.value)"
            placeholder="🔍 Поиск: название или тип операции" autocomplete="off"
            aria-label="Поиск по операциям">
@@ -16965,10 +16977,66 @@ const OPS_STATUS_LABELS = {pending:'ожидают', running:'работают',
                            active:'в работе'};
 function OPS_STATUS_RU(s) { return OPS_STATUS_LABELS[s] || s; }
 let OPS_PROJECT_ID = null;
+let OPS_TIMING_RUN = 0;
+function _resetOpsTiming() {
+  ++OPS_TIMING_RUN;
+  const section = document.getElementById('opsTiming');
+  section.open = false;
+  section.hidden = OPS_PROJECT_ID !== null;
+  elOpsTiming('Read').disabled = false;
+  elOpsTiming('Report').replaceChildren();
+  elOpsTiming('Message').textContent = '';
+}
+function elOpsTiming(suffix) { return document.getElementById('opsTiming' + suffix); }
+elOpsTiming('Days').addEventListener('change', () => {
+  ++OPS_TIMING_RUN;
+  elOpsTiming('Read').disabled = false;
+  elOpsTiming('Report').replaceChildren();
+  elOpsTiming('Message').textContent = 'Период изменён. Нажмите «Рассчитать».';
+});
+elOpsTiming('Read').addEventListener('click', async () => {
+  const token = TK, button = elOpsTiming('Read'), section = elOpsTiming('');
+  if (button.disabled || !section.open || OPS_PROJECT_ID !== null || STACK.at(-1) !== 's-ops') return;
+  const host = elOpsTiming('Report'), message = elOpsTiming('Message');
+  host.replaceChildren();
+  if (!token) { message.textContent = 'Откройте Mini App заново для доступа к отчёту.'; return; }
+  const days = Number(elOpsTiming('Days').value);
+  if (![1, 7, 30].includes(days)) return;
+  const run = ++OPS_TIMING_RUN;
+  const current = () => run === OPS_TIMING_RUN && TK === token
+    && OPS_PROJECT_ID === null && STACK.at(-1) === 's-ops';
+  button.disabled = true;
+  message.textContent = 'Считаем время по журналу…';
+  try {
+    const { renderOwnerOperationTiming } = await import('/miniapp/operation_timing_view.js');
+    if (!current()) return;
+    const r = await fetchT('/api/miniapp/operation_timing?' +
+      new URLSearchParams({days:String(days),limit:'1000'}), {
+        method:'GET',headers:{Authorization:'Bearer '+token},cache:'no-store',
+      },5000);
+    if (!r.ok) throw Object.assign(new Error('timing unavailable'),{status:r.status});
+    const body = await r.json();
+    if (!current()) return;
+    renderOwnerOperationTiming(host,body,{days,label:opRu});
+    message.textContent = 'Расчёт завершён.';
+  } catch (e) {
+    if (!current()) return;
+    message.textContent = e?.status === 401 ? 'Нет доступа. Откройте Mini App заново.'
+      : e?.status === 400 ? 'Сервер отклонил период. Выберите другой период или обновите Mini App.'
+      : 'Отчёт недоступен. Нажмите «Рассчитать», чтобы повторить.';
+  } finally {
+    if (run === OPS_TIMING_RUN) {
+      button.disabled = false;
+      if (!current()) message.textContent = '';
+    }
+  }
+});
+
 function openOps(projectId, projectName) {
   const nextProject = Number.isSafeInteger(projectId) && projectId > 0 ? projectId : null;
   const changed = OPS_PROJECT_ID !== nextProject;
   OPS_PROJECT_ID = nextProject;
+  _resetOpsTiming();
   // Заголовок называет проект по имени, когда его знает тот, кто открыл
   // журнал: «Журнал проекта #17» не говорил, какой это проект.
   const pname = (typeof projectName === 'string' && projectName.trim()) ? projectName.trim() : '';
@@ -17153,6 +17221,7 @@ function onOpsSearch(v) {
 function opsGo(status) {
   if (OPS_PROJECT_ID !== null) OPS_SEL.clear();
   OPS_PROJECT_ID = null;
+  _resetOpsTiming();
   document.getElementById('opsTitle').textContent = '⚙️ Операции';
   OPS_SEARCH = ''; OPS_FILTER = status || null;
   const i = document.getElementById('opsSearch'); if (i) i.value = '';

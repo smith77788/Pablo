@@ -143,3 +143,63 @@ def test_single_item_callers_wire_poll_op_result():
         assert "pollOpResult(" in body, (
             f"{fn} должна вызывать pollOpResult для показа реального итога операции"
         )
+
+
+def test_operation_status_distinguishes_unavailable_from_not_found(monkeypatch):
+    import asyncio
+
+    import asyncpg
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from services import mini_app_operations
+
+    class FixturePool:
+        fail_lookup = False
+        lookups = []
+
+        async def fetchrow(self, sql, *args):
+            if "FROM operation_queue WHERE id=$1 AND owner_id=$2" not in sql:
+                return None
+            self.lookups.append(args)
+            if self.fail_lookup:
+                raise asyncpg.PostgresConnectionError("SYNTHETIC_PRIVATE_DB_DETAIL")
+            if args == (88, 19):
+                return {"id": 88, "op_type": "fixture", "status": "pending"}
+            return None
+
+        async def fetch(self, *args):
+            return []
+
+    def fixture_uid(request):
+        return int(request.headers.get("X-Fixture-UID", 0))
+
+    monkeypatch.setattr(mini_app_api, "_get_uid", fixture_uid)
+    pool = FixturePool()
+
+    async def scenario():
+        app = web.Application()
+        mini_app_operations.setup_routes(app, pool)
+        async with TestClient(TestServer(app)) as client:
+            async def get(op_id, uid=None):
+                headers = {} if uid is None else {"X-Fixture-UID": str(uid)}
+                async with client.get(f"/api/miniapp/operation/{op_id}", headers=headers) as res:
+                    return res.status, await res.json()
+
+            assert (await get(88))[0] == 401 and pool.lookups == []
+            foreign = await get(88, 20)
+            missing = await get(89, 19)
+            assert foreign == missing and missing[0] == 404
+
+            pool.fail_lookup = True
+            status, body = await get(88, 19)
+            assert status == 503, (status, body)
+            assert "SYNTHETIC_PRIVATE_DB_DETAIL" not in str(body)
+
+            pool.fail_lookup = False
+            status, body = await get(88, 19)
+            assert status == 200 and body["operation_id"] == "88"
+            assert body["status"] == "pending"
+            assert pool.lookups == [(88, 20), (89, 19), (88, 19), (88, 19)]
+
+    asyncio.run(scenario())

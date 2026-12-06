@@ -342,22 +342,28 @@ def setup_routes(app: web.Application, pool) -> None:
         _err_cnt = ("(SELECT COUNT(*) FROM operation_log ol "
                     "WHERE ol.op_id=operation_queue.id AND ol.status='error'"
                     + _obus.REAL_TARGET_SQL + ") AS err_cnt")
-        row = await _safe_fetchrow(pool,
-            "SELECT id, op_type, status, label, total_items, done_items, "
-            # Что СЕЙЧАС происходит: «Остановка запрошена» до подтверждения
-            # исполнителя, «Приостанавливается» до его остановки
-            # (op_status.lifecycle_state).
-            f"{op_status.sql_lifecycle()} AS lifecycle, "
-            "params->'stopped_account_ids' AS stopped_account_ids, "
-            # Причина честно по ОБЕИМ колонкам: error_msg — терминальный
-            # провал, last_error — почему операция ждёт (флуд-пауза, повторная
-            # попытка, рестарт воркера). Читая только первую, экран молчал о
-            # том, что операция отложена Telegram на час.
-            f"{op_status.sql_error_reason()} AS error_msg, "
-            "created_at, started_at, finished_at, scheduled_for, "
-            "COALESCE(result->>'summary', result->>'reason') AS summary, "
-            f"result AS _result, params AS _params, {_err_cnt} "
-            "FROM operation_queue WHERE id=$1 AND owner_id=$2", op_id, uid)
+        try:
+            row = await pool.fetchrow(
+                "SELECT id, op_type, status, label, total_items, done_items, "
+                # Что СЕЙЧАС происходит: «Остановка запрошена» до подтверждения
+                # исполнителя, «Приостанавливается» до его остановки
+                # (op_status.lifecycle_state).
+                f"{op_status.sql_lifecycle()} AS lifecycle, "
+                "params->'stopped_account_ids' AS stopped_account_ids, "
+                # Причина честно по ОБЕИМ колонкам: error_msg — терминальный
+                # провал, last_error — почему операция ждёт (флуд-пауза, повторная
+                # попытка, рестарт воркера). Читая только первую, экран молчал о
+                # том, что операция отложена Telegram на час.
+                f"{op_status.sql_error_reason()} AS error_msg, "
+                "created_at, started_at, finished_at, scheduled_for, "
+                "COALESCE(result->>'summary', result->>'reason') AS summary, "
+                f"result AS _result, params AS _params, {_err_cnt} "
+                "FROM operation_queue WHERE id=$1 AND owner_id=$2", op_id, uid)
+        except Exception as exc:
+            # A failed read does not prove the operation disappeared. Do not
+            # expose the exception details (which can contain DB metadata).
+            log.warning("operation_status: queue read unavailable (%s)", type(exc).__name__)
+            return _err("Статус операции временно недоступен. Попробуйте ещё раз.", 503)
         if not row:
             return _err("Операция не найдена", 404)
         d = dict(row)
