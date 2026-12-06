@@ -11153,6 +11153,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_invite.setup_routes(app, pool)
     mini_app_channels.setup_routes(app, pool)
     mini_app_notify_routes.setup_routes(app, pool)
+    from services import mini_app_crm_inbound
+    crm_alert_get, crm_alert_post = mini_app_crm_inbound.make_handlers(pool)
+    app.router.add_get(mini_app_crm_inbound.PATH, crm_alert_get, allow_head=False)
+    app.router.add_post(mini_app_crm_inbound.PATH, crm_alert_post)
     # Лента уведомлений владельца (services/mini_app_notifications.py).
     from services import mini_app_notifications
     mini_app_notifications.setup_routes(app, pool)

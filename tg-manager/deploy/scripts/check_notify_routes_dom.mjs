@@ -22,6 +22,8 @@ try {
     const chats=[{chat_id:-102,title:'Первый доступный канал'}, {chat_id:-103,title:'Второй канал'}];
     const old={id:6,name:'Синтетический маршрут',chat_id:-101,chat_title:'Недоступный канал',events:['start'],bot_ids:null,enabled:true};
     let current={...old}, posts=[], holdRead=false, holdWrite=false, readRelease, writeRelease;
+    let active=false, alertUnavailable=false;
+    const alertWrites=[];
     const list=()=>({routes:[current],chats,bots:[{bot_id:8,title:'Бот '+('ОченьДлинноеИмя'.repeat(15))}],events:{start:'Запуск бота',join:'Вступление'}});
     await page.route('**/*', async route=>{
       const req=route.request(), url=new URL(req.url());
@@ -29,6 +31,14 @@ try {
       if (url.pathname.endsWith('/telegram-web-app.js')) return route.fulfill({contentType:'application/javascript',body:''});
       if (url.pathname.startsWith('/api/')) {
         if(url.pathname==='/api/miniapp/auth') return route.fulfill({json:{token:'stub-a',user_id:1}});
+        if (url.pathname==='/api/miniapp/crm/inbound_notifications') {
+          if (alertUnavailable) return route.fulfill({status:503,json:{ok:false}});
+          if (req.method()==='POST') {
+            alertWrites.push(req.postDataJSON());
+            active=req.postDataJSON().enabled;
+          }
+          return route.fulfill({json:{ok:true,enabled:active,effective:active,delivery_mode:'batched',quiet_enabled:true}});
+        }
         if (url.pathname==='/api/miniapp/notify_routes') {
           if(req.method()==='GET') {
             const snapshot=list();
@@ -70,6 +80,24 @@ try {
     const close=modal.getByRole('button',{name:'Закрыть'});
     const wait=async fn=>{for(let i=0;i<140&&!fn();i++)await page.waitForTimeout(25);assert.ok(fn());};
     await open(); await row.waitFor();
+    if (!baseline) {
+      await modal.getByRole('button',{name:'Входящие CRM в личке бота'}).click();
+      await modal.getByRole('status').getByText('Выключены',{exact:true}).waitFor();
+      assert.deepEqual(alertWrites,[]);
+      await modal.getByRole('button',{name:'Включить уведомления'}).click();
+      await modal.getByRole('status').getByText('Включены',{exact:true}).waitFor();
+      await modal.getByRole('button',{name:'Выключить уведомления'}).click();
+      await modal.getByRole('status').getByText('Выключены',{exact:true}).waitFor();
+      assert.deepEqual(alertWrites,[{enabled:true},{enabled:false}]);
+      alertUnavailable=true;
+      await modal.getByRole('button',{name:'Назад к каналам'}).click();
+      await modal.getByRole('button',{name:'Входящие CRM в личке бота'}).click();
+      await modal.getByRole('status').getByText(/не удалось подтвердить/).waitFor();
+      assert.equal(await modal.getByRole('button',{name:'Включить уведомления'}).count(),0);
+      alertUnavailable=false;
+      await modal.getByRole('button',{name:'Назад к каналам'}).click();
+      await row.waitFor();
+    }
     const shots=process.env.NR_SHOTS;
     const shot=label=>shots&&page.screenshot({path:path.join(shots,(baseline?'before-':'after-')+label+width+'.png')});
     await shot('list-');

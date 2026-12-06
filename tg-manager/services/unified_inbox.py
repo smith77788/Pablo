@@ -69,19 +69,46 @@ async def record_incoming(pool, owner_id: int, account_id: int, peer: dict,
     апдейта Telegram (а она бывает после переподключения) дубля не даёт.
     """
     pid = peer.get("peer_user_id")
-    if not pid or not msg_id:
+    if not all(type(value) is int and 0 < value < 2**63 for value in (owner_id, account_id, pid, msg_id)):
         return False
-    from services.token_vault import encrypt_token
-    text_enc = encrypt_token(text) if text else None
+    from services.token_vault import encrypt_plaintext_token
+    text_enc = encrypt_plaintext_token(text) if text else None
     status = await pool.execute(
         """INSERT INTO inbox_messages
                (owner_id, account_id, peer_user_id, peer_name, peer_username,
                 msg_id, text_enc, msg_date)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8, now()))
+           SELECT a.owner_id, a.id, $3, $4, $5, $6, $7, COALESCE($8, now())
+             FROM tg_accounts a
+            WHERE a.owner_id=$1 AND a.id=$2
+              AND a.is_active IS TRUE AND a.listener_enabled IS TRUE
+              AND COALESCE(a.acc_status, 'active')='active'
+           FOR SHARE OF a
            ON CONFLICT (account_id, peer_user_id, msg_id) DO NOTHING""",
         int(owner_id), int(account_id), int(pid), peer.get("peer_name"),
         peer.get("peer_username"), int(msg_id), text_enc, msg_date)
     return str(status).endswith(" 1")
+
+
+async def record_incoming_with_alert(pool, owner_id: int, account_id: int, peer: dict,
+                                     msg_id: int, text: str, msg_date=None) -> bool:
+    """Persist an inbox record and, if opted in, its owner-only notification.
+
+    Alert storage is a savepoint: failure cannot discard the conversation.
+    Provider/webhook replays never duplicate the initial successful enqueue.
+    """
+    from services import crm_inbound_outbox
+
+    async with pool.acquire() as conn, conn.transaction():
+        inserted = await record_incoming(conn, owner_id, account_id, peer, msg_id, text, msg_date)
+        if not inserted:
+            return False
+        try:
+            async with conn.transaction():
+                await crm_inbound_outbox.enqueue(conn, owner_id=owner_id, account_id=account_id,
+                                                 peer_user_id=peer["peer_user_id"], msg_id=msg_id)
+        except Exception as exc:
+            log.warning("CRM inbound alert enqueue unavailable (%s)", type(exc).__name__)
+        return True
 
 
 async def mark_read(pool, owner_id: int, peer_user_id: int) -> int:

@@ -91,7 +91,35 @@ function _nrRenderList() {
   _nrModal(`<div class="modal-title">📡 Каналы уведомлений</div>
     ${routes.length ? `<div class="lst">${rows}</div>` : '<p class="li-sub">Маршрутов пока нет.</p>'}
     <button class="btn btn-p" style="width:100%;margin-top:10px" onclick="nrouteOpen(0)">Новый маршрут</button>
+    <button class="btn btn-s" style="width:100%;min-height:44px;margin-top:8px" onclick="_nrCrmAlerts()">Входящие CRM в личке бота</button>
     ${_nrHowTo()}`);
+}
+
+async function _nrCrmAlerts(enabled = null) {
+  const seq = ++_nrSeq;
+  const heading = '<div class="modal-title">Входящие CRM в личке бота</div>';
+  const back = '<button class="btn btn-s" style="min-height:44px" onclick="_nrLoad()">Назад к каналам</button>';
+  _nrModal(heading + '<p role="status">Проверяем настройку…</p>' + back);
+  try {
+    const d = await api('/api/miniapp/crm/inbound_notifications', enabled === null ? {} :
+      {method:'POST', body:JSON.stringify({enabled})});
+    if (!_nrCurrent(seq)) return;
+    if (d?.ok !== true || typeof d.enabled !== 'boolean' || typeof d.effective !== 'boolean' ||
+        !['batched','digest'].includes(d.delivery_mode)) throw Error();
+    const state = d.effective ? 'Включены' : d.enabled ?
+      'Отключена общая настройка «Лиды и заявки»' : 'Выключены';
+    _nrModal(heading +
+      '<p role="status">'+state+'</p>' +
+      '<p class="li-sub">Только новые входящие подключённых аккаунтов флота, которые уже сохраняются в CRM. Бот присылает счётчик без имён и текста, только в вашу личку. Telegram Business и старые сообщения не входят.</p>' +
+      '<p class="li-sub">'+(d.delivery_mode==='digest' ? 'Доставка по расписанию сводки.' : 'Входящие группируются; не чаще одного сообщения за пять минут.')+
+      (d.quiet_enabled ? ' Учитываются тихие часы.' : '')+'</p>' +
+      '<button class="btn btn-p" style="min-height:44px" onclick="_nrCrmAlerts('+(!d.enabled)+')">'+
+      (d.enabled ? 'Выключить уведомления' : 'Включить уведомления')+'</button> '+back);
+  } catch (_) {
+    if (!_nrCurrent(seq)) return;
+    _nrModal(heading + '<p role="status">Настройку не удалось подтвердить. Проверьте её ещё раз.</p>' +
+      '<button class="btn btn-s" style="min-height:44px" onclick="_nrCrmAlerts()">Проверить</button> '+back);
+  }
 }
 
 function nrouteOpen(id) {
