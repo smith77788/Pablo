@@ -17296,7 +17296,8 @@ function renderOps() {
             <span class="badge ${bc}">${bl}</span>
             ${o.status==='paused'?`<span style="font-size:13px;color:var(--green);cursor:pointer;font-weight:500" onclick="event.stopPropagation();resumeOp(${o.id})">▶ Возобновить</span>`:''}
             ${canCancel?`<span style="font-size:13px;color:var(--red);cursor:pointer;font-weight:500" onclick="event.stopPropagation();cancelOp(${o.id})">Отмена</span>`:''}
-            ${opCanRetry(o)?`<span style="font-size:13px;color:var(--blue);cursor:pointer;font-weight:500" onclick="event.stopPropagation();retryOp(${o.id})">↺ Повтор</span>`:''}
+            ${opCanRetryTargets(o)?`<span style="font-size:13px;color:var(--blue);cursor:pointer;font-weight:500" onclick="event.stopPropagation();retryOpTargets(${o.id},${+(o.err_cnt||0)})">↺ Только упавшие</span>`:''}
+            ${opCanRetry(o)?`<span style="font-size:13px;color:var(--hint);cursor:pointer;font-weight:500" onclick="event.stopPropagation();retryOp(${o.id})">↺ Целиком</span>`:''}
           </div>
         </div>
         ${o.status==='running'?`<div class="prog" style="margin-top:7px"><div class="prog-fill" data-op-bar="${o.id}" style="width:${pct}%"></div></div>`:''}
@@ -18170,6 +18171,30 @@ function opCanRetry(o) {
     return (+(o.err_cnt||0)) > 0;                    // завершилась с ошибками
   }
   return true;   // неизвестный статус — не запираем работу
+}
+// Точечный повтор: НОВАЯ операция того же типа, ограниченная целями со
+// status='error'. Отличается от retryOp (он ставит операцию заново целиком) и
+// ценой этой разницы: повтор целиком тратит лимиты аккаунтов и обрабатывает
+// УСПЕШНЫЕ цели второй раз, то есть даёт дубли постов и повторные вступления,
+// а это спам-сигнатура. У бота точечная кнопка была с самого начала
+// (operation_bus.submit_retry_failed), в мини-аппе — не было двери.
+//
+// Флаг `retry_targets_ok` приходит С СЕРВЕРА: реестр поддерживаемых типов
+// живёт в движке, и кнопка, которая у половины типов отвечает «не
+// поддержано», — тупик с тапом.
+function opCanRetryTargets(o) {
+  return !!o.retry_targets_ok && opCanRetry(o) && (+(o.err_cnt||0)) > 0;
+}
+async function retryOpTargets(id, errCnt) {
+  const n = +errCnt || 0;
+  const what = n ? (num(n) + ' ' + plural(n, 'цель', 'цели', 'целей')) : 'упавшие цели';
+  if (!await askConfirm('Повторить только ' + what + '?\nУспешные цели заново не берутся — повтор целиком тратил бы лимиты аккаунтов и дал бы дубли.')) return;
+  try {
+    const d = await api('/api/miniapp/operation/' + id + '/retry_targets', {method:'POST'});
+    toast('↺ Повтор поставлен: ' + num(d.count||0) + ' '
+      + plural(d.count||0, 'цель', 'цели', 'целей'));
+    loadOps();
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось поставить повтор').substring(0,120)); }
 }
 async function retryAllFailed() {
   if (!await askConfirm('Перезапустить все недоведённые операции за последнюю неделю?\nПовтор уважает дедуп: уже обработанные цели заново не берутся.')) return;

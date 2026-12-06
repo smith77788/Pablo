@@ -1266,6 +1266,7 @@ POST /api/miniapp/operation/{op_id}/clone
 POST /api/miniapp/operation/{op_id}/pause
 POST /api/miniapp/operation/{op_id}/resume
 POST /api/miniapp/operation/{op_id}/retry
+POST /api/miniapp/operation/{op_id}/retry_targets
 POST /api/miniapp/operation/{op_id}/run_now
 POST /api/miniapp/operation/{op_id}/stop_accounts
 POST /api/miniapp/operations/clear
