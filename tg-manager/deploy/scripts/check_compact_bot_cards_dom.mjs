@@ -78,6 +78,7 @@ try {
       }).length};
     }, baseline);
     if (!baseline){
+      await page.locator('.bc-open[data-bot-id="11"]').getByText('На паузе', {exact:true}).waitFor();
       await card.locator('img').waitFor();
       await page.waitForFunction(() => document.querySelector('.bc-ava img')?.naturalWidth === 8);
       assert.equal(await page.locator('.bot-card-del').count(),0);
