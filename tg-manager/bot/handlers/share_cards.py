@@ -3,9 +3,11 @@ import asyncio
 from dataclasses import dataclass
 import logging
 import os
+import re
 from html import escape
 
 from aiogram import Bot, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import (
     InlineKeyboardButton, InlineKeyboardMarkup, InlineQuery,
     InlineQueryResultArticle, InputTextMessageContent, LinkPreviewOptions,
@@ -16,7 +18,7 @@ log = logging.getLogger(__name__)
 BOT_USERNAME = "MEXAHI3MBOT"
 BOT_URL = f"https://t.me/{BOT_USERNAME}"
 CHANNEL_URL = "https://t.me/Infragram_Info"
-INLINE_PLACEHOLDER = "Выберите карточку или введите: старт, операции, модерация, тарифы"
+INLINE_PLACEHOLDER = "Карточки Infragram"
 
 
 @dataclass(frozen=True)
@@ -124,6 +126,11 @@ async def ensure_public_inline(bot: Bot) -> None:
                 log.warning("Infragram inline activation not yet reflected by Telegram")
                 return
             log.info("Infragram inline catalog enabled and verified")
+    except TelegramBadRequest as exc:
+        # Telegram's static validation detail is useful; never log the request,
+        # URL, or token even if they were reflected in the upstream error.
+        detail = re.sub(r"(?:https?://\S+|\b\d{5,}:[A-Za-z0-9_-]+)", "[redacted]", exc.message)
+        log.warning("Infragram inline activation rejected: %s", " ".join(detail.split())[:140])
     except Exception as exc:
         log.warning("Infragram inline activation deferred: %s", type(exc).__name__)
 

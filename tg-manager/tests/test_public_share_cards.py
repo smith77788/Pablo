@@ -117,6 +117,7 @@ async def test_activation_is_scoped_minimal_and_idempotent(monkeypatch, username
     from aiogram.types import BotFullInfo
 
     monkeypatch.setenv("INFRAGRAM_AUTO_INLINE", "0" if opt_out else "1")
+    assert 1 <= len(cards.INLINE_PLACEHOLDER.encode("utf-8")) <= 40
 
     class NoNetwork(AiohttpSession):
         calls = []

@@ -304,6 +304,18 @@ async def get_warnings(pool: asyncpg.Pool, chat_id: int, user_id: int) -> int:
         chat_id, user_id) or 0)
 
 
+async def cleanup_warning_snapshot(pool: asyncpg.Pool, chat_id: int) -> list[dict[str, Any]]:
+    """Recent explicit moderation evidence, never inferred profile attributes."""
+    rows = await pool.fetch(
+        """SELECT user_id, warns FROM guard_warnings
+           WHERE chat_id=$1 AND warns >= 2
+             AND updated_at >= now() - interval '30 days'
+           ORDER BY warns DESC, updated_at DESC, user_id
+           LIMIT 6""", chat_id,
+    )
+    return [dict(row) for row in rows]
+
+
 async def reset_warnings(pool: asyncpg.Pool, chat_id: int, user_id: int) -> None:
     """Обнулить предупреждения (снятие /unwarn или после наказания)."""
     await pool.execute(

@@ -1038,7 +1038,11 @@ async def cb_view(callback: CallbackQuery, callback_data: GuardCb, bot: Bot,
     status = "🟢 активна" if c["is_active"] else "⚪️ бот не в чате / без прав"
     on = lambda k: "вкл" if s.get(k) else "выкл"  # noqa: E731
     kb = InlineKeyboardBuilder()
+    if c["is_active"]:
+        kb.button(text="🔎 Предпросмотр очистки", callback_data=GuardCb(
+            action="cleanup_preview", chat_id=c["chat_id"]))
     kb.button(text="◀️ Назад", callback_data=GuardCb(action="menu"))
+    kb.adjust(1)
     await callback.message.edit_text(
         f"🛡 <b>{title}</b>\n\n"
         f"Охрана: {status}\n"
@@ -1049,3 +1053,66 @@ async def cb_view(callback: CallbackQuery, callback_data: GuardCb, bot: Bot,
         f"👋 Приветствие: {'задано' if s.get('welcome_text') else 'нет'}\n\n"
         "Менять настройки удобнее командой <code>/guard</code> внутри самого чата.",
         parse_mode="HTML", reply_markup=kb.as_markup())
+
+async def _cleanup_preview(bot: Bot, pool: asyncpg.Pool, chat_id: int,
+                           actor_id: int) -> tuple[list[tuple[int, int]], bool] | None:
+    """Return candidates to the active chat owner, otherwise disclose nothing."""
+    chat = await cg.get_chat(pool, chat_id)
+    if not chat or not chat["is_active"] or chat["owner_id"] != actor_id:
+        return None
+    if not await _is_chat_admin(bot, chat_id, actor_id):
+        return None
+
+    evidence = await cg.cleanup_warning_snapshot(pool, chat_id)
+    output: list[tuple[int, int]] = []
+    incomplete = len(evidence) > 5
+    for row in evidence[:5]:
+        user_id = int(row["user_id"])
+        if user_id == actor_id or user_id == bot.id:
+            continue
+        try:
+            chat_member = await asyncio.wait_for(bot.get_chat_member(chat_id, user_id), 2)
+        except Exception:
+            incomplete = True
+            continue
+        # Never propose administrators, creators, departed or banned members.
+        if chat_member.status == "member" or (
+            chat_member.status == "restricted" and chat_member.is_member
+        ):
+            output.append((user_id, int(row["warns"])))
+    return output, incomplete
+
+
+@router.callback_query(GuardCb.filter(F.action == "cleanup_preview"),
+                       F.message.chat.type == "private")
+async def cb_cleanup_preview(callback: CallbackQuery, callback_data: GuardCb,
+                             bot: Bot, pool: asyncpg.Pool) -> None:
+    await callback.answer("Сверяю предупреждения и права…")
+    chat_id = callback_data.chat_id
+    try:
+        result = await asyncio.wait_for(
+            _cleanup_preview(bot, pool, chat_id, callback.from_user.id), timeout=15)
+    except Exception:
+        result = None
+    kb = InlineKeyboardBuilder()
+    if result is None:
+        kb.button(text="◀️ К моим чатам", callback_data=GuardCb(action="menu"))
+        await callback.message.edit_text(
+            "Не удалось подтвердить доступ к предпросмотру. Проверьте, что охрана "
+            "чата активна и у вас есть права администратора.", reply_markup=kb.as_markup())
+        return
+    candidates, incomplete = result
+    body = ["🔎 <b>Предпросмотр очистки</b>",
+            "Критерий: два или больше предупреждений; последнее — не старше 30 дней.",
+            "Участники и сообщения не удаляются."]
+    if candidates:
+        body.append("Для ручной проверки:")
+        body.extend(f"• <code>{user_id}</code> · предупреждений: {warns}"
+                    for user_id, warns in candidates)
+    else:
+        body.append("Нет подтверждённых кандидатов в проверенной выборке.")
+    if incomplete:
+        body.append("Проверка ограничена первыми пятью записями или неполна. Это не весь список участников.")
+    kb.button(text="◀️ К настройкам чата", callback_data=GuardCb(action="view", chat_id=chat_id))
+    await callback.message.edit_text("\n\n".join(body), parse_mode="HTML",
+                                     reply_markup=kb.as_markup())
