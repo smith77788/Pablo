@@ -770,9 +770,72 @@ def shared_ops_mode(owner_id: "int | None" = None) -> bool:
         return False
 
 
+class _DailyProvisionalLease:
+    def __init__(self, task: asyncio.Task):
+        self.task = task
+        self.abandoned = False
+
+
+# Same local exclusion as a live holder, but never eligible for heartbeat.
+# Only the daily background claim path participates; all other admissions
+# keep the current semantics.
+_daily_provisional_leases: dict[int, _DailyProvisionalLease] = {}
+_MAX_DAILY_PROVISIONALS = 128
+_daily_lease_snapshot_gate = asyncio.Lock()
+_daily_releases_in_flight: dict[int, int] = {}
+_daily_uncertain_releases: set[int] = set()
+_daily_uncertain_release_overflow = False
+_MAX_DAILY_UNCERTAIN_RELEASES = 1024
+
+
+def _guard_daily_admission_during_release_locked(ids: list[int]) -> None:
+    for aid in ids:
+        _daily_releases_in_flight[aid] = _daily_releases_in_flight.get(aid, 0) + 1
+
+
+async def _finish_daily_guarded_release(ids: list[int]) -> None:
+    """Do not let daily start against a delayed release of an older holder."""
+    global _daily_uncertain_release_overflow
+    confirmed = False
+    try:
+        confirmed = await _db_release(ids) is True
+    finally:
+        # The entry was installed under _accounts_lock with local removal.
+        # Changes here contain no await and run on the same worker loop.
+        for aid in ids:
+            if not confirmed:
+                if len(_daily_uncertain_releases) < _MAX_DAILY_UNCERTAIN_RELEASES:
+                    _daily_uncertain_releases.add(aid)
+                else:
+                    _daily_uncertain_release_overflow = True
+            remaining = _daily_releases_in_flight.get(aid, 0) - 1
+            if remaining > 0:
+                _daily_releases_in_flight[aid] = remaining
+            else:
+                _daily_releases_in_flight.pop(aid, None)
+
+
+def _discard_confirmed_holder_locked(aid: int) -> bool:
+    """An unfinished daily reservation is not a releasable live session."""
+    ticket = _daily_provisional_leases.get(aid)
+    if ticket is not None:
+        ticket.abandoned = True
+        return False
+    _accounts_in_use.discard(aid)
+    return True
+
+
+def _abandon_provisionals_and_drain_confirmed_locked() -> list[int]:
+    for ticket in _daily_provisional_leases.values():
+        ticket.abandoned = True
+    held = [int(aid) for aid in _accounts_in_use if aid not in _daily_provisional_leases]
+    _accounts_in_use.difference_update(held)
+    return held
+
+
 def _shareable_locked(aid: int, op_id: "int | None") -> bool:
     """Можно ли операции op_id присоединиться к аккаунту (под _accounts_lock)."""
-    if op_id is None or aid not in _accounts_in_use:
+    if op_id is None or aid not in _accounts_in_use or aid in _daily_provisional_leases:
         return False
     n = _op_shares.get(aid, 0)
     if n <= 0 or n >= _MAX_SHARED_OPS:
@@ -787,8 +850,7 @@ def _drop_share_locked(aid: int) -> bool:
         _op_shares[aid] = n
         return False
     _op_shares.pop(aid, None)
-    _accounts_in_use.discard(aid)
-    return True
+    return _discard_confirmed_holder_locked(aid)
 
 # Опциональный пул БД для персистентных обновлений in_operation.
 # Устанавливается через init_op_worker_pool() при старте.
@@ -941,15 +1003,136 @@ async def _db_claim(acc_ids: list[int]) -> list[int]:
         return []
 
 
-async def _db_release(acc_ids: list[int]) -> None:
+async def _take_daily_lease(pool, owner_id: int, account_id: int) -> bool | None:
+    """Confirm a DB reservation or return None when its outcome is unknown."""
+    confirmed = None
+    try:
+        async with pool.acquire(timeout=0.5) as conn:
+            async with conn.transaction():
+                granted = await conn.fetchval(
+                    """UPDATE tg_accounts
+                          SET in_operation=TRUE, op_lease_owner=$3,
+                              op_lease_until=now()+make_interval(secs => $4)
+                        WHERE id=$1 AND owner_id=$2
+                          AND (op_lease_until IS NULL OR op_lease_until<now()
+                               OR op_lease_owner=$3)
+                    RETURNING id""",
+                    account_id, owner_id, _WORKER_ID, float(_LEASE_TTL_S),
+                    timeout=0.5,
+                )
+            confirmed = granted is not None
+    except Exception as exc:
+        # Confirmed COMMIT remains known even when pool release/reset failed.
+        log.warning("Daily session reservation not normally acknowledged (%s)", type(exc).__name__)
+    return confirmed
+
+
+async def try_claim_daily_background(owner_id: int, account_id: int) -> bool:
+    """Reserve an owned account without turning a cancelled waiter into a holder."""
+    pool = _db_pool
+    if (not pool or _shutting_down or type(owner_id) is not int or not 0 < owner_id < 2**63
+            or type(account_id) is not int or not 0 < account_id < 2**63):
+        return False
+    try:
+        # Existing reconciliation and renewal use local snapshots. Do not
+        # create a new daily grant between their snapshot and DB mutation.
+        async with asyncio.timeout(0.2):
+            async with _daily_lease_snapshot_gate:
+                async with _accounts_lock:
+                    if (account_id in _accounts_in_use or account_id in _daily_provisional_leases
+                            or account_id in _daily_releases_in_flight
+                            or account_id in _daily_uncertain_releases or _daily_uncertain_release_overflow
+                            or len(_daily_provisional_leases) >= _MAX_DAILY_PROVISIONALS):
+                        return False
+                    _accounts_in_use.add(account_id)
+                    ticket = _DailyProvisionalLease(
+                        asyncio.create_task(_take_daily_lease(pool, owner_id, account_id)))
+                    _daily_provisional_leases[account_id] = ticket
+    except TimeoutError:
+        return False
+    try:
+        # A cancelled waiter must never open a client. Let the transaction reach
+        # an observable boundary rather than initiating a competing release.
+        granted = await asyncio.shield(ticket.task)
+        async with _accounts_lock:
+            if _daily_provisional_leases.get(account_id) is not ticket:
+                return False
+            if ticket.abandoned or granted is None or _shutting_down:
+                ticket.abandoned = True
+                return False
+            _daily_provisional_leases.pop(account_id)
+            if not granted:
+                _accounts_in_use.discard(account_id)
+            return granted
+    except asyncio.CancelledError:
+        ticket.abandoned = True
+        raise
+    except Exception as exc:
+        ticket.abandoned = True
+        log.warning("Unexpected daily reservation error (%s)", type(exc).__name__)
+        return False
+
+
+async def _reap_daily_provisionals(pool) -> None:
+    """Drop exact abandoned markers without releasing or shortening DB leases."""
+    async with _accounts_lock:
+        resolved = {
+            aid: ticket for aid, ticket in _daily_provisional_leases.items()
+            if ticket.abandoned and ticket.task.done()
+        }
+    if not resolved:
+        return
+    clear = set()
+    inspect = []
+    for aid, ticket in resolved.items():
+        try:
+            outcome = ticket.task.result()
+        except (asyncio.CancelledError, Exception):
+            outcome = None
+        if outcome is False:
+            clear.add(aid)
+        else:
+            inspect.append(aid)
+    if inspect:
+        try:
+            # Lock visible rows before interpreting the lease; a busy row
+            # may still be committing the original grant. Missing rows are
+            # identified separately from rows skipped by SKIP LOCKED.
+            async with pool.acquire(timeout=0.2) as conn:
+                rows = await conn.fetch(
+                    """WITH requested(id) AS (SELECT unnest($1::bigint[])),
+                         locked AS MATERIALIZED (
+                           SELECT a.id, COALESCE(a.op_lease_owner=$2
+                                    AND a.op_lease_until>=statement_timestamp(),FALSE) AS own_live
+                             FROM tg_accounts a JOIN requested r ON r.id=a.id
+                            FOR UPDATE OF a SKIP LOCKED
+                         )
+                         SELECT r.id FROM requested r LEFT JOIN locked l ON l.id=r.id
+                          WHERE l.own_live IS FALSE
+                             OR NOT EXISTS (SELECT 1 FROM tg_accounts a WHERE a.id=r.id)""",
+                    inspect, _WORKER_ID, timeout=0.2,
+                )
+            clear.update(int(row["id"]) for row in rows)
+        except Exception as exc:
+            log.debug("Abandoned daily reservation still unconfirmed (%s)", type(exc).__name__)
+    async with _accounts_lock:
+        for aid in clear:
+            if _daily_provisional_leases.get(aid) is resolved.get(aid) and aid in resolved:
+                _daily_provisional_leases.pop(aid)
+                _accounts_in_use.discard(aid)
+
+
+async def _db_release(acc_ids: list[int]) -> bool:
     """Снять аренду — ТОЛЬКО со своих аккаунтов.
 
     Условие по op_lease_owner обязательно: без него рестарт/уборка одной реплики
     снимала бы in_operation с сессий, которые прямо сейчас держит другая.
     op_lease_owner IS NULL — legacy-строки до миграции аренды, их освобождаем.
     """
-    if not _db_pool or not acc_ids:
-        return
+    if not acc_ids:
+        return True
+    if not _db_pool:
+        return False
     try:
         await _db_pool.execute(
             """UPDATE tg_accounts
@@ -960,8 +1143,10 @@ async def _db_release(acc_ids: list[int]) -> None:
                   AND (op_lease_owner = $2 OR op_lease_owner IS NULL)""",
             [int(i) for i in acc_ids], _WORKER_ID,
         )
+        return True
     except Exception as e:
         log.warning("op_worker: снятие аренды не удалось: %s", e)
+        return False
 
 
 async def renew_leases() -> int:
@@ -994,47 +1179,49 @@ async def renew_leases() -> int:
     """
     if not _db_pool:
         return 0
-    async with _accounts_lock:
-        held = [int(a) for a in _accounts_in_use]
-    if not held:
-        return 0
-    try:
-        rows = await _db_pool.fetch(
-            """UPDATE tg_accounts
-                  SET op_lease_until = now() + make_interval(secs => $2)
-                WHERE op_lease_owner = $1 AND in_operation = TRUE
-                  AND id = ANY($3::int[])
-             RETURNING id""",
-            _WORKER_ID, float(_LEASE_TTL_S), held,
-        )
-        # RETURNING, а не счётчик строк: чтобы лечить расхождение, нужно знать
-        # КАКИЕ аккаунты из него выпали, а не сколько их.
-        ours = {int(r["id"]) for r in rows}
-        drifted = [a for a in held if a not in ours]
-        if not drifted:
-            return len(ours)
+    async with _daily_lease_snapshot_gate:
+        await _reap_daily_provisionals(_db_pool)
+        async with _accounts_lock:
+            held = [int(a) for a in _accounts_in_use if a not in _daily_provisional_leases]
+        if not held:
+            return 0
+        try:
+            rows = await _db_pool.fetch(
+                """UPDATE tg_accounts
+                      SET op_lease_until = now() + make_interval(secs => $2)
+                    WHERE op_lease_owner = $1 AND in_operation = TRUE
+                      AND id = ANY($3::int[])
+                 RETURNING id""",
+                _WORKER_ID, float(_LEASE_TTL_S), held,
+            )
+            # RETURNING, а не счётчик строк: чтобы лечить расхождение, нужно знать
+            # КАКИЕ аккаунты из него выпали, а не сколько их.
+            ours = {int(r["id"]) for r in rows}
+            drifted = [a for a in held if a not in ours]
+            if not drifted:
+                return len(ours)
 
-        regained = set(await _db_claim(drifted))
-        if regained:
-            log.warning(
-                "op_worker: аренда %d занятых аккаунтов пропала из БД и взята "
-                "заново (сессии работают, второго держателя нет)", len(regained),
-            )
-            _reliability_metric(
-                "infragram_account_lease_regained_total", len(regained))
-        lost = [a for a in drifted if a not in regained]
-        if lost:
-            log.error(
-                "op_worker: аренда %d из %d занятых аккаунтов не наша и взять "
-                "заново её не удалось — её держит кто-то другой, а операции "
-                "этими сессиями ещё идут", len(lost), len(held),
-            )
-            _reliability_metric(
-                "infragram_account_lease_renew_drift_total", len(lost))
-        return len(ours) + len(regained)
-    except Exception as e:
-        log.warning("op_worker: продление аренды не удалось: %s", e)
-        return 0
+            regained = set(await _db_claim(drifted))
+            if regained:
+                log.warning(
+                    "op_worker: аренда %d занятых аккаунтов пропала из БД и взята "
+                    "заново (сессии работают, второго держателя нет)", len(regained),
+                )
+                _reliability_metric(
+                    "infragram_account_lease_regained_total", len(regained))
+            lost = [a for a in drifted if a not in regained]
+            if lost:
+                log.error(
+                    "op_worker: аренда %d из %d занятых аккаунтов не наша и взять "
+                    "заново её не удалось — её держит кто-то другой, а операции "
+                    "этими сессиями ещё идут", len(lost), len(held),
+                )
+                _reliability_metric(
+                    "infragram_account_lease_renew_drift_total", len(lost))
+            return len(ours) + len(regained)
+        except Exception as e:
+            log.warning("op_worker: продление аренды не удалось: %s", e)
+            return 0
 
 
 # ── Circuit Breaker (аварийный выключатель) ──────────────────────────────────
@@ -2367,20 +2554,24 @@ async def release_accounts(acc_ids: list[int]) -> None:
                     mine.discard(aid)
                     if _drop_share_locked(aid):
                         freed.append(aid)
-                elif _op_shares.get(aid, 0) <= 0:
-                    _accounts_in_use.discard(aid)
+                elif _op_shares.get(aid, 0) <= 0 and _discard_confirmed_holder_locked(aid):
                     freed.append(aid)
             if not mine:
                 _operation_account_locks.pop(op_id, None)
-        await _db_release(freed)
+            _guard_daily_admission_during_release_locked(freed)
+        await _finish_daily_guarded_release(freed)
         return
+    confirmed_freed = []
     async with _accounts_lock:
-        for aid in acc_ids:
-            _accounts_in_use.discard(aid)
-            _op_shares.pop(int(aid), None)
+        for aid in (int(a) for a in acc_ids):
+            if not _discard_confirmed_holder_locked(aid):
+                continue
+            confirmed_freed.append(aid)
+            _op_shares.pop(aid, None)
             for locked_acc_ids in _operation_account_locks.values():
                 locked_acc_ids.discard(aid)
-    await _db_release([int(a) for a in acc_ids])
+        _guard_daily_admission_during_release_locked(confirmed_freed)
+    await _finish_daily_guarded_release(confirmed_freed)
 
 
 async def accounts_busy_now(acc_ids: list[int]) -> set[int]:
@@ -2439,7 +2630,7 @@ async def try_claim_accounts(acc_ids: list[int]) -> list[int]:
     if len(granted) != len(local):
         lost = set(local) - set(granted)
         async with _accounts_lock:
-            _accounts_in_use.difference_update(lost)   # откат непрошедших
+            _accounts_in_use.difference_update(lost - _daily_provisional_leases.keys())
     return granted
 
 
@@ -2491,9 +2682,10 @@ async def release_operation_accounts(op_id: int) -> None:
                 if _drop_share_locked(aid):
                     freed.append(aid)
                 continue
-            _accounts_in_use.discard(aid)
-            freed.append(aid)
-    await _db_release(freed)
+            if _discard_confirmed_holder_locked(aid):
+                freed.append(aid)
+        _guard_daily_admission_during_release_locked(freed)
+    await _finish_daily_guarded_release(freed)
 
 
 async def _claim_shared(op_id: int, ids: list[int]) -> list[int]:
@@ -2526,7 +2718,8 @@ async def _claim_shared(op_id: int, ids: list[int]) -> list[int]:
         async with _accounts_lock:
             held = _operation_account_locks.get(op_id, set())
             for aid in lost:
-                _accounts_in_use.discard(aid)
+                if aid not in _daily_provisional_leases:
+                    _accounts_in_use.discard(aid)
                 _op_shares.pop(aid, None)
                 held.discard(aid)
             if not held:
@@ -2656,7 +2849,7 @@ async def _claim_available_accounts(
         if len(granted) != len(acc_ids):
             lost = set(acc_ids) - granted
             async with _accounts_lock:
-                _accounts_in_use.difference_update(lost)
+                _accounts_in_use.difference_update(lost - _daily_provisional_leases.keys())
                 held = _operation_account_locks.get(op_id)
                 if held is not None:
                     held.difference_update(lost)
@@ -4691,17 +4884,18 @@ async def _reconcile_in_operation(pool: asyncpg.Pool) -> None:
     reset_stale_in_operation.
     """
     try:
-        async with _accounts_lock:
-            held = [int(a) for a in _accounts_in_use]
-        result = await pool.execute(
-            "UPDATE tg_accounts SET in_operation=FALSE, "
-            "       op_lease_until=NULL, op_lease_owner=NULL "
-            "WHERE COALESCE(in_operation, FALSE)=TRUE "
-            "  AND ($1::int[] IS NULL OR id <> ALL($1::int[])) "
-            "  AND (op_lease_owner = $2 OR op_lease_owner IS NULL "
-            "       OR op_lease_until IS NULL OR op_lease_until < now())",
-            held or None, _WORKER_ID,
-        )
+        async with _daily_lease_snapshot_gate:
+            async with _accounts_lock:
+                held = [int(a) for a in _accounts_in_use]
+            result = await pool.execute(
+                "UPDATE tg_accounts SET in_operation=FALSE, "
+                "       op_lease_until=NULL, op_lease_owner=NULL "
+                "WHERE COALESCE(in_operation, FALSE)=TRUE "
+                "  AND ($1::int[] IS NULL OR id <> ALL($1::int[])) "
+                "  AND (op_lease_owner = $2 OR op_lease_owner IS NULL "
+                "       OR op_lease_until IS NULL OR op_lease_until < now())",
+                held or None, _WORKER_ID,
+            )
         freed = int((result or "UPDATE 0").split()[-1])
         if freed:
             log.warning(
@@ -5701,13 +5895,13 @@ async def _stand_down_after_lease_loss(
                     "infragram_executor_standdown_tasks_left_total", len(left))
 
         async with _accounts_lock:
-            held = [int(a) for a in _accounts_in_use]
-            _accounts_in_use.clear()
+            held = _abandon_provisionals_and_drain_confirmed_locked()
             _operation_account_locks.clear()
             _op_shares.clear()
+            _guard_daily_admission_during_release_locked(held)
         if held:
             try:
-                await _db_release(held)
+                await _finish_daily_guarded_release(held)
                 released = len(held)
             except Exception as e:
                 log_exc_swallow(log, f"op_worker: снятие аренд при сдаче: {e}")
@@ -5847,12 +6041,12 @@ async def shutdown(
 
     # Снять СВОИ аренды немедленно, не дожидаясь TTL (см. пункт 1 выше).
     async with _accounts_lock:
-        held = [int(a) for a in _accounts_in_use]
-        _accounts_in_use.clear()
+        held = _abandon_provisionals_and_drain_confirmed_locked()
         _operation_account_locks.clear()
         _op_shares.clear()
+        _guard_daily_admission_during_release_locked(held)
     if held:
-        await _db_release(held)
+        await _finish_daily_guarded_release(held)
 
     # Отпустить аренду исполнителя: следующий процесс берёт очередь сразу, а не
     # через полторы минуты. Railway шлёт SIGTERM на каждом деплое, и ожидание

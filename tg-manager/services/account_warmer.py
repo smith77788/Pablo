@@ -2265,14 +2265,14 @@ async def _run_daily_warmup_impl(
     try:
         from services import op_worker as _opw
 
-        _leased = await _opw.try_claim_account(account_id)
+        _leased = await _opw.try_claim_daily_background(owner_id, account_id)
     except Exception:
-        log_exc_swallow(log, "warmup: try_claim_account failed")
+        log_exc_swallow(log, "warmup: daily background lease not confirmed")
         await _note_skip(pool, plan_id, "Не удалось подтвердить эксклюзивный доступ к сессии")
         return _skip_result
     if not _leased:
-        log.info("warmup: acc=%d занят операцией/циклом — пропуск прогрева", account_id)
-        await _note_skip(pool, plan_id, "busy")
+        log.info("warmup: acc=%d — эксклюзивный доступ не подтверждён", account_id)
+        await _note_skip(pool, plan_id, "Не удалось подтвердить эксклюзивный доступ к сессии")
         return _skip_result
 
     # Счётчики — ДО try: пост-try код (warmup_level/обновление плана) читает их,

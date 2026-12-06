@@ -41,8 +41,14 @@ def test_bounded_read_and_unknown_are_fail_closed(monkeypatch):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("reason", [priority.FOREGROUND, priority.UNCONFIRMED, None])
-def test_daily_yield_and_unconfirmed_claim_never_open_session(monkeypatch, reason):
+@pytest.mark.parametrize(("reason", "claim_state"), [
+    (priority.FOREGROUND, "error"),
+    (priority.UNCONFIRMED, "error"),
+    (None, "error"),
+    (None, "missing"),
+    (None, "denied"),
+])
+def test_daily_yield_and_unconfirmed_claim_never_open_session(monkeypatch, reason, claim_state):
     from services import account_manager, op_worker
 
     pool = Mock()
@@ -52,8 +58,15 @@ def test_daily_yield_and_unconfirmed_claim_never_open_session(monkeypatch, reaso
     monkeypatch.setattr(account_warmer.db, "get_account_for_telethon", AsyncMock(return_value={"session_str": "fake"}))
     monkeypatch.setattr(account_warmer, "risk_hold", AsyncMock(return_value=None))
     monkeypatch.setattr(op_worker, "is_account_in_use", Mock(return_value=False))
-    claim = AsyncMock(side_effect=ConnectionError("unconfirmed claim"))
-    monkeypatch.setattr(op_worker, "try_claim_account", claim)
+    claim = AsyncMock(return_value=False)
+    if claim_state == "missing":
+        monkeypatch.delattr(op_worker, "try_claim_daily_background", raising=False)
+    else:
+        if claim_state == "error":
+            claim.side_effect = ConnectionError("unconfirmed claim")
+        monkeypatch.setattr(op_worker, "try_claim_daily_background", claim, raising=False)
+    generic_claim = AsyncMock(side_effect=AssertionError("must not fall back to generic claim"))
+    monkeypatch.setattr(op_worker, "try_claim_account", generic_claim)
     client = Mock(side_effect=AssertionError("must not create Telegram client"))
     monkeypatch.setattr(account_manager, "_make_client", client)
     note = AsyncMock()
@@ -71,10 +84,14 @@ def test_daily_yield_and_unconfirmed_claim_never_open_session(monkeypatch, reaso
     lookup.assert_awaited_once_with(pool, OWNER, ACCOUNT)
     if reason is None:
         note.assert_awaited_once_with(pool, 19, "Не удалось подтвердить эксклюзивный доступ к сессии")
-        claim.assert_awaited_once_with(ACCOUNT)
+        if claim_state == "missing":
+            claim.assert_not_awaited()
+        else:
+            claim.assert_awaited_once_with(OWNER, ACCOUNT)
     else:
         note.assert_awaited_once_with(pool, 19, reason)
         claim.assert_not_awaited()
+    generic_claim.assert_not_awaited()
     pool.execute.assert_not_awaited()
     client.assert_not_called()
 

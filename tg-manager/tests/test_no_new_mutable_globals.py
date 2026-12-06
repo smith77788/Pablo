@@ -270,6 +270,15 @@ PROCESS_LOCAL: dict[str, str] = {
         "ContextVar режима особого прохода сторожа зависших (только свои / "
         "операции умерших исполнителей); живёт в пределах одного вызова, "
         "делить между процессами нечего"),
+    "services/op_worker.py:_daily_provisional_leases": (
+        "Необязательные локальные токены незавершённого дневного захвата; "
+        "не продлевают аренду, источник решения остаётся PostgreSQL."),
+    "services/op_worker.py:_daily_releases_in_flight": (
+        "Блокирует новый дневной захват до подтверждения запущенного освобождения."),
+    "services/op_worker.py:_daily_uncertain_releases": (
+        "Не начинаем новую фоновую сессию после неподтверждённого SQL освобождения."),
+    "services/op_worker.py:_daily_uncertain_release_overflow": (
+        "При переполнении локального списка неопределённости дневной захват закрыт."),
     "services/op_worker.py:_accounts_in_use": "быстрый локальный фильтр; арбитр — аренда в БД",
     "services/op_worker.py:_operation_account_locks": "то же, привязка операция→аккаунты",
     "services/op_worker.py:_op_started_mono": (
