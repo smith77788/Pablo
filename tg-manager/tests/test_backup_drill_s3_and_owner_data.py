@@ -358,3 +358,22 @@ def test_restored_sequence_preserves_next_id_with_quoted_name(name):
             await pool.close()
             await _drop("bkp_drill_sequence")
     _run(go())
+
+
+@needs_pg
+def test_restored_uncalled_sequence_uses_its_first_value():
+    async def go():
+        pool = await _fresh("bkp_drill_unused_sequence")
+        try:
+            await pool.execute("""
+                CREATE SEQUENCE public.ticket_id MINVALUE 1 MAXVALUE 40 START WITH 40;
+                CREATE TABLE tickets(id bigint PRIMARY KEY DEFAULT nextval('public.ticket_id'));
+            """)
+            archive = await bk.create_archive(pool, exclude=set())
+            assert await pool.fetchval("INSERT INTO tickets DEFAULT VALUES RETURNING id") == 40
+            await bk.restore_archive(pool, archive)
+            assert await pool.fetchval("INSERT INTO tickets DEFAULT VALUES RETURNING id") == 40
+        finally:
+            await pool.close()
+            await _drop("bkp_drill_unused_sequence")
+    _run(go())
