@@ -1657,60 +1657,39 @@ async def main() -> None:
             # Все остальные подсистемы давно живут под присмотром (_resilient,
             # _web_resilient); поллинг оставался единственным исключением.
             #
-            # Боты-зеркала: тот же Dispatcher, через long-poll каждого зеркала —
-            # полностью идентичный бот, а не только кнопка «открыть панель».
-            # Запускаем здесь (в процессе, что поллит основной бот — одна
-            # реплика), а не в общем блоке служб (он во всех ролях).
             from services import mirror_runtime as _mirror_rt
-            _spawn(_resilient("mirror_runtime", _mirror_rt.run,
-                              pool, dp, http, bot, _allowed_updates))
-            _poll_fail = 0
-            while True:
+            from services.telegram_polling_lease import run_exclusive_polling
+
+            async def _poll_owned_replica():
+                # Mirrors share the lifetime of the main polling lease.
+                mirror_task = _spawn(_resilient("mirror_runtime", _mirror_rt.run,
+                                               pool, dp, http, bot, _allowed_updates))
                 try:
                     await dp.start_polling(
                         bot,
                         pool=pool,
                         http=http,
-                        # drop_pending_updates здесь НЕ передаём: у
-                        # start_polling (aiogram 3) такого параметра нет, лишний
-                        # именованный аргумент молча уходит в данные
-                        # обработчиков и ничего не выбрасывает. Накопленное за
-                        # перезапуск обрабатывается; устаревшее отсекает
-                        # StaleUpdateMiddleware.
                         polling_timeout=30,
                         allowed_updates=_allowed_updates,
-                        # ПОЧЕМУ СИГНАЛЫ НЕ ОТДАЁМ aiogram. По умолчанию
-                        # start_polling сам ставит обработчики SIGTERM/SIGINT
-                        # (loop.add_signal_handler) и ЗАМЕЩАЕТ наш. Его
-                        # обработчик делает одно: останавливает поллинг. Для
-                        # процесса это выглядело как штатный выход из
-                        # start_polling — и цикл ниже тут же запускал поллинг
-                        # заново. То есть SIGTERM на деплое НЕ завершал процесс
-                        # вовсе: KeyboardInterrupt не поднимался, блок finally
-                        # не выполнялся, op_worker.shutdown не звался, и
-                        # платформа добивала контейнер SIGKILL'ом. Последствия
-                        # ровно те, от которых shutdown и написан: операции
-                        # оставались в 'running' и на старте теряли бюджет
-                        # живучести, аккаунты — in_operation до истечения
-                        # аренды (флот стоит ~15 минут после каждого выпуска),
-                        # аренда исполнителя — за мёртвым процессом, то есть
-                        # очередь не разбирал никто. Проверено настоящим
-                        # процессом: tests/test_a_deploy_does_not_leave_the_
-                        # queue_locked_postgres.py.
+                        # Our SIGTERM unwinds worker and database resources.
+                        # Keep the bot session usable after a lease handover.
                         handle_signals=False,
+                        close_bot_session=False,
                     )
-                    # Сюда можно попасть ТОЛЬКО если поллинг остановили
-                    # осознанно (dp.stop_polling): ошибки приходят
-                    # исключением. Значит процесс сворачивается — выходим в
-                    # finally, а не поднимаем поллинг заново.
+                finally:
+                    mirror_task.cancel()
+                    await asyncio.gather(mirror_task, return_exceptions=True)
+
+            _poll_fail = 0
+            while True:
+                try:
+                    await run_exclusive_polling(pool, bot.id, _poll_owned_replica, dp.stop_polling)
                     log.info("Поллинг остановлен штатно — завершаем процесс")
                     break
                 except asyncio.CancelledError:
-                    raise                    # остановка процесса — не сбой
+                    raise
                 except Exception as _pe:
                     _poll_fail += 1
-                    # Пауза растёт до минуты: при недоступном Telegram не долбим
-                    # его в цикле, но и не ждём слишком долго после блипа.
                     _delay = min(5 * _poll_fail, 60)
                     log.error(
                         "Поллинг Telegram упал (%s) — перезапуск через %dс "
