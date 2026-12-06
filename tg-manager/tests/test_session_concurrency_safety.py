@@ -148,9 +148,8 @@ def test_both_claim_paths_go_through_db_arbiter():
         )
 
 
-def test_db_claim_fails_closed_and_rolls_back_local_set():
-    """Сбой БД: захвата нет, локальный фильтр откатывается (иначе аккаунт
-    навсегда «занят» в памяти, не будучи занятым на деле)."""
+def test_db_claim_fails_closed_without_confirming_a_holder():
+    """Сбой БД: захвата нет, неизвестный исход ждёт подтверждения."""
     class _Broken:
         async def fetch(self, *_a, **_k):
             raise RuntimeError("БД недоступна")
@@ -161,8 +160,13 @@ def test_db_claim_fails_closed_and_rolls_back_local_set():
     ow._db_pool = _Broken()
     try:
         assert asyncio.run(ow.try_claim_accounts([21, 22])) == []
-        assert ow._accounts_in_use == set(), "локальный набор не откатился"
+        assert set(ow._daily_provisional_leases) == {21, 22}
+        assert all(ticket.abandoned for ticket in ow._daily_provisional_leases.values())
+        assert not (ow._accounts_in_use - ow._daily_provisional_leases.keys())
     finally:
+        for aid in (21, 22):
+            ow._daily_provisional_leases.pop(aid, None)
+            ow._accounts_in_use.discard(aid)
         ow._db_pool = saved
 
 
