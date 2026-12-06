@@ -5088,6 +5088,7 @@ textarea.ff-control{resize:vertical}
         <option value="">Всё время</option><option value="1">Сутки</option><option value="7">7 дней</option>
         <option value="30">30 дней</option><option value="90">90 дней</option>
       </select>
+      <button class="btn btn-s" id="opsErrBtn" onclick="toggleOpsErrorsOnly()" aria-pressed="false" title="Только операции, где упали цели — в том числе законченные">⚠️ С упавшими целями</button>
       <button class="btn btn-s" id="opsSelBtn" onclick="toggleOpsSelect()">☑️ Выбрать</button>
     </div>
     <div id="opsSelBar"></div>
@@ -17129,6 +17130,7 @@ function _opsQuery(offset, limit) {
   if (OPS_SEARCH) p.set('q', OPS_SEARCH);
   if (OPS_TYPE) p.set('op_type', OPS_TYPE);
   if (OPS_DAYS) p.set('days', OPS_DAYS);
+  if (OPS_ERRORS_ONLY) p.set('has_errors', '1');
   p.set('limit', Math.min(limit || OPS_PAGE, OPS_MAX)); p.set('offset', offset);
   return '/api/miniapp/operations?' + p.toString();
 }
@@ -17138,6 +17140,11 @@ let OPS_SEARCH = '';
 // или открыт журнал проекта): ими «Очистить завершённые» называет число.
 let OPS_LAST_COUNTS = null;
 let OPS_TYPE = '', OPS_DAYS = '';
+// Срез «с упавшими целями». Статуса для него нет и быть не может: операция
+// со статусом «готово» могла не добрать половину целей, и такие — самые
+// дорогие, потому что выглядят законченными. Точечный повтор по упавшим
+// целям у них есть, а найти их в очереди было нечем.
+let OPS_ERRORS_ONLY = false;
 let OPS_SEL_MODE = false;
 const OPS_SEL = new Set();
 function _opsReload() {
@@ -17237,8 +17244,23 @@ function opsGo(status) {
   txt('opsList', '<div class="spin-wrap"><div class="spin"></div></div>');
   loadOps();
 }
+function toggleOpsErrorsOnly() {
+  OPS_ERRORS_ONLY = !OPS_ERRORS_ONLY;
+  _opsErrBtnState();
+  OPS_ROWS = []; OPS_OFFSET = 0; OPS_TOTAL = 0;
+  const box = document.getElementById('opsLoadMore'); if (box) box.innerHTML = '';
+  txt('opsList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  loadOps();
+}
+function _opsErrBtnState() {
+  const b = document.getElementById('opsErrBtn');
+  if (!b) return;
+  b.classList.toggle('btn-p', OPS_ERRORS_ONLY);
+  b.setAttribute('aria-pressed', OPS_ERRORS_ONLY ? 'true' : 'false');
+}
 function resetOpsFilters() {
   OPS_SEARCH = ''; OPS_FILTER = null; OPS_TYPE = ''; OPS_DAYS = '';
+  OPS_ERRORS_ONLY = false; _opsErrBtnState();
   const i = document.getElementById('opsSearch'); if (i) i.value = '';
   const ts = document.getElementById('opsType'); if (ts) ts.value = '';
   const ds = document.getElementById('opsDays'); if (ds) ds.value = '';
@@ -17327,8 +17349,9 @@ function renderOps() {
     if (OPS_FILTER) _why.push('по фильтру «' + OPS_STATUS_RU(OPS_FILTER) + '»');
     if (OPS_TYPE) _why.push('по типу «' + opRu(OPS_TYPE) + '»');
     if (OPS_DAYS) _why.push('за ' + (OPS_DAYS==='1' ? 'сутки' : OPS_DAYS + ' дней'));
+    if (OPS_ERRORS_ONLY) _why.push('среди тех, где упали цели');
     _renderOpsSelBar();
-    txt('opsList', (OPS_SEARCH || OPS_FILTER || OPS_TYPE || OPS_DAYS)
+    txt('opsList', (OPS_SEARCH || OPS_FILTER || OPS_TYPE || OPS_DAYS || OPS_ERRORS_ONLY)
       ? empty('🔍','Ничего не найдено', _why.join(' и '),
               {label:'✖️ Сбросить поиск и фильтр', fn:'resetOpsFilters()'})
       : empty('⚙️','Нет операций',OPS_PROJECT_ID ? 'Здесь появятся операции этого проекта' : 'Запущенные задачи появятся здесь'));

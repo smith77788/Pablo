@@ -203,6 +203,12 @@ def setup_routes(app: web.Application, pool) -> None:
         # (подпись, которую человек и видит в списке) и по op_type — по нему
         # находится вся семья операций, если подписи разные.
         _q = (request.query.get("q") or "").strip()[:64]
+        # Срез «с упавшими целями». Статуса для него нет и быть не может:
+        # операция со статусом 'done' могла не добрать половину целей
+        # (partial-fail), и такие — самые дорогие, потому что выглядят
+        # законченными. Точечный повтор по упавшим целям у них уже есть, но
+        # найти их в очереди было нечем: фильтры были по статусу и по типу.
+        _errors_only = (request.query.get("has_errors") or "").strip() in ("1", "true", "yes")
         # err_cnt — число упавших под-элементов (каналов) для показа кнопки
         # «повтор неудавшихся» даже у операций со статусом 'done' (partial-fail).
         # Служебные строки журнала (выдача админки, промоут-трюк, фолбэк
@@ -304,6 +310,13 @@ def setup_routes(app: web.Application, pool) -> None:
             _wargs.append(f"%{_q}%")
             _where += (f" AND (oq.label ILIKE ${len(_wargs)} "
                        f"OR oq.op_type ILIKE ${len(_wargs)})")
+        if _errors_only:
+            # Тем же условием, что считает err_cnt в выдаче: иначе срез и
+            # цифра в строке разошлись бы — значок обещает, список не
+            # показывает.
+            _where += (" AND EXISTS (SELECT 1 FROM operation_log ol"
+                       " WHERE ol.op_id=oq.id AND ol.status='error'"
+                       + _obus.REAL_TARGET_SQL + ")")
         try:
             rows = [dict(row) for row in await pool.fetch(
                 f"""SELECT {_cols}
@@ -317,7 +330,11 @@ def setup_routes(app: web.Application, pool) -> None:
         # The aggregate already scanned the same slice, except for status.
         # Use its full-slice snapshot, not len(page). An empty aggregate is a
         # verified zero; only a failed aggregate needs the old fallback query.
-        if grouped_counts is None:
+        # Свод по статусам срез «с упавшими целями» НЕ учитывает: он считает
+        # по статусу, а здесь фильтр по журналу. Взять его итог значило бы
+        # написать над десятью строками «всего 200» — та же ложь, что
+        # «Посты (50)» над пятьюдесятью из восьмисот.
+        if grouped_counts is None or _errors_only:
             try:
                 total = await pool.fetchval(
                     f"SELECT COUNT(*) FROM operation_queue oq WHERE {_where}", *_wargs)
@@ -344,6 +361,7 @@ def setup_routes(app: web.Application, pool) -> None:
             "days": days,
             "op_type": (",".join(op_type_filter) if op_type_filter else None),
             "q": (_q or None),
+            "has_errors": (True if _errors_only else None),
             "page": {"offset": offset, "limit": limit,
                      "has_more": (offset + len(rows or [])) < int(total or 0)},
         })
