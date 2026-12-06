@@ -790,10 +790,15 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        limit = _list_limit(request, 100, 500)
+        offset = _list_offset(request)
         rows = await _safe_fetch(pool,
             "SELECT id, source_channel_id, target_channel_id, enabled, "
             "forwarded_total, last_run_at FROM crosspost_links "
-            "WHERE owner_id=$1 ORDER BY created_at DESC LIMIT 100", uid)
+            "WHERE owner_id=$1 ORDER BY created_at DESC, id DESC "
+            "LIMIT $2 OFFSET $3", uid, limit, offset)
+        total = await _safe_count(
+            pool, "SELECT COUNT(*) FROM crosspost_links WHERE owner_id=$1", uid)
         out = [dict(r) for r in (rows or [])]
         # Подмешать названия каналов, если есть в managed_channels.
         titles = {}
@@ -804,7 +809,8 @@ def setup_routes(app: web.Application, pool) -> None:
         for d in out:
             d["source_title"] = titles.get(int(d["source_channel_id"]), str(d["source_channel_id"]))
             d["target_title"] = titles.get(int(d["target_channel_id"]), str(d["target_channel_id"]))
-        return _json_resp({"links": out})
+        return _json_resp({"links": out, "total": total,
+                           "page": _page_meta(offset, limit, len(out), total)})
 
     async def crosspost_run(request: web.Request) -> web.Response:
         """Прогнать кросспостинг: op crosspost_run через шину (под губернатором)."""

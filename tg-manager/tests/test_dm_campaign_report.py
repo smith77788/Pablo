@@ -58,9 +58,18 @@ def test_report_surfaces_top_error_reasons():
 
 
 def test_report_recent_rows_are_bounded():
-    """Кампания на 20k получателей не должна выгружаться в ответ целиком."""
+    """Кампания на 20k получателей не должна выгружаться в ответ целиком.
+
+    Потолок задаётся общей дверью (`_list_limit` с максимумом), а не числом в
+    тексте запроса: проверка на литерал «LIMIT 100» краснела ровно тогда,
+    когда потолок стал ЧЕСТНЫМ — с итогом и страницей.
+    """
     body = _report_body()
-    assert "LIMIT 100" in body and "LIMIT 50" in body
+    assert body.count("_list_limit(") >= 2, (
+        "у ленты получателей и разбивки по аккаунтам нет потолка-параметра")
+    assert "LIMIT $" in body, "потолок не доехал до самого запроса"
+    assert '"recent_total"' in body and '"accounts_total"' in body, (
+        "страница выдаётся за весь список: экран не скажет «показано N из M»")
 
 
 def test_report_serialises_timestamps():

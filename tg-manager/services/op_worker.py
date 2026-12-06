@@ -12369,6 +12369,11 @@ async def _exec_gp_bulk_apply(
             access_hash = int(target.get("access_hash") or 0)
             title = target.get("planned_name") or ""
             item_failed = False
+            # Причина отказа собирается ПО МЕСТУ: сводка операции даёт только
+            # «ошибок: N», и по ней нельзя узнать, какой объект не оформлен и
+            # почему. Строка уходит в журнал целей, который читают срез целей
+            # карточки, срез очереди «с упавшими целями» и выгрузка.
+            item_reason = ""
             # Отметка в журнал ставится только за РЕАЛЬНОЕ действие. Ниже есть
             # пути, на которых объект не трогали вовсе: шаблон пустой, аллокатор
             # не дал имени, текст поста не собрался. Отметить такой объект
@@ -12399,11 +12404,13 @@ async def _exec_gp_bulk_apply(
                             )
                         else:
                             item_failed = True
+                            item_reason = "описание не применилось"
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
                         log_exc_swallow(log, f"gp_bulk_apply about target={target['id']}: {exc}")
                         item_failed = True
+                        item_reason = f"описание: {exc}"
                     await asyncio.sleep(random.uniform(3, 8) * session_simulator.chaos_factor())
 
             if action in ("avatar", "both"):
@@ -12424,6 +12431,7 @@ async def _exec_gp_bulk_apply(
                     )
                     if ph_err:
                         item_failed = True
+                        item_reason = f"аватар: {ph_err}"
                         log.info(
                             "gp_bulk_apply: аватар не применён target=%s: %s",
                             target["id"], ph_err[:120],
@@ -12440,6 +12448,7 @@ async def _exec_gp_bulk_apply(
                 except Exception as exc:
                     log_exc_swallow(log, f"gp_bulk_apply avatar target={target['id']}: {exc}")
                     item_failed = True
+                    item_reason = f"аватар: {exc}"
                 await asyncio.sleep(random.uniform(4, 10) * session_simulator.chaos_factor())
 
             if action == "post_pin":
@@ -12462,6 +12471,7 @@ async def _exec_gp_bulk_apply(
                         )
                         if isinstance(res, dict) and res.get("error"):
                             item_failed = True
+                            item_reason = f"пост: {res['error']}"
                             log.info(
                                 "gp_bulk_apply: пост не отправлен target=%s: %s",
                                 target["id"], str(res["error"])[:120],
@@ -12491,6 +12501,7 @@ async def _exec_gp_bulk_apply(
                     except Exception as exc:
                         log_exc_swallow(log, f"gp_bulk_apply post target={target['id']}: {exc}")
                         item_failed = True
+                        item_reason = f"пост: {exc}"
                     await asyncio.sleep(random.uniform(20, 45) * session_simulator.chaos_factor())
 
             if action == "admin":
@@ -12509,11 +12520,13 @@ async def _exec_gp_bulk_apply(
                         counters["admin"] += 1
                     else:
                         item_failed = True
+                        item_reason = "назначение админом не прошло"
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
                     log_exc_swallow(log, f"gp_bulk_apply admin target={target['id']}: {exc}")
                     item_failed = True
+                    item_reason = f"назначение админом: {exc}"
                 await asyncio.sleep(random.uniform(5, 12) * session_simulator.chaos_factor())
 
             if action == "username":
@@ -12536,6 +12549,7 @@ async def _exec_gp_bulk_apply(
                         )
                         if err:
                             item_failed = True
+                            item_reason = f"username '{candidate}': {err}"
                             # Имя занято кем-то снаружи — резервируем, чтобы
                             # следующим объектам оно не предлагалось повторно.
                             allocator.reserve(candidate)
@@ -12562,6 +12576,7 @@ async def _exec_gp_bulk_apply(
                     except Exception as exc:
                         log_exc_swallow(log, f"gp_bulk_apply username target={target['id']}: {exc}")
                         item_failed = True
+                        item_reason = f"username: {exc}"
                     # Присвоение username — самое чувствительное к темпу действие:
                     # Telegram трактует частые UpdateUsername как автоматизацию.
                     await _pause_watching_for_cancel(
@@ -12570,6 +12585,13 @@ async def _exec_gp_bulk_apply(
 
             if item_failed:
                 failed += 1
+                # Цель НЕ закрывается: закрывают только успехи, иначе повтор
+                # операции пропустил бы объект, который как раз и не оформлен.
+                await _journal_error(
+                    pool, op_id, int(target["id"]), f"gp_{action}:{channel_id}",
+                    item_reason or "действие не применилось",
+                    log_ctx=f"[gp_bulk_apply op={op_id}]", where="gp_bulk_apply_error",
+                )
             elif action != "post_pin" and sum(counters.values()) > _acted_before:
                 # Объект применён целиком — отмечаем, чтобы следующий прогон
                 # этой операции (потолок, деплой, повтор) его не переделывал.
@@ -17706,6 +17728,7 @@ async def _exec_bulk_chan_exec(
                 continue
 
             _ok_before = len(ok_list)
+            _err_before = len(err_list)
             chan_title = _html.escape(redact_secrets(str(row["title"] or ch_id)))
             # access_hash/username нужны, чтобы свежий клиент нашёл канал по id
             # (иначе смена названия/описания давала 0 — get_entity(id) падал).
@@ -17861,6 +17884,21 @@ async def _exec_bulk_chan_exec(
             if len(ok_list) > _ok_before:
                 if await _journal_done(pool, op_id, idx + 1, str(ch_id)):
                     already.add(str(ch_id))
+            elif len(err_list) > _err_before:
+                # УПАВШАЯ цель тоже идёт в журнал. До этого в журнал попадали
+                # только успехи и предстартовые отказы, а настоящий отказ
+                # Telegram жил ОДНОЙ строкой в сводке, да ещё и обрезанной
+                # сороковой. Последствия: в карточке операции срез целей не
+                # знал состояния «ошибка» (значит у массовой правки каналов
+                # его не бывало вовсе), срез очереди «с упавшими целями» такие
+                # операции не находил, и выгрузка по целям про них молчала.
+                # Строка — не основание идемпотентности (ею остаются только
+                # успехи), поэтому `_journal_write`, а не `_journal_done`, и с
+                # тем же замком от повторной вставки, что у отказов выше.
+                await _journal_error(
+                    pool, op_id, idx + 1, str(ch_id), str(err_list[-1]),
+                    log_ctx=f"[bulk_chan_exec op={op_id}]", where="bulk_chan_exec_error",
+                )
             await _safe_execute(
                     pool,
                 "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id
@@ -20356,6 +20394,15 @@ async def _exec_reclassify_channels(
         cnt_note = f"\n👥 Пересчитано участников: {counted}" if counted else ""
         if _need_count and not _crows:
             cnt_note = "\n👥 Не получено подтверждённых чисел участников для каталога"
+        elif _need_count and not counted:
+            # Числа пришли, но ни одно не разошлось с сохранённым: запись идёт
+            # по `IS DISTINCT FROM`, то есть ноль здесь значит «всё и так
+            # совпадало». МОЛЧАТЬ об этом нельзя: отчёт без строки про
+            # участников читается как «пересчёт не делался», и владелец
+            # запускает проверку каталога второй раз ради числа, которое уже
+            # подтверждено.
+            cnt_note = ("\n👥 Число участников не обновилось: "
+                        "подтверждённые числа совпали с сохранёнными")
         skipped_roles = len(member_candidates) - len(foreign_ids)
         guard_note = (f"\n🛡 Недостаточно данных о ролях: {skipped_roles}; карточки сохранены"
                       if skipped_roles else "")
@@ -20906,6 +20953,7 @@ async def _exec_community_add_channel(
     # проглотить: повтор создаст этот топик второй раз (см. _exec_deploy_network,
     # где этот же счёт появился после ровно такого прогона «готово»).
     unmarked = 0
+    failed_names = 0
     for _i, nm in enumerate(names):
         step = _i + 1
         if step in _done_steps:
@@ -20915,6 +20963,17 @@ async def _exec_community_add_channel(
         if await _is_cancelled(pool, op_id):
             break
         res = await nodes_engine.create_community_channel(pool, bot, owner_id, node_id, str(nm))
+        if not res:
+            # Имя, на котором Телеграм отказал, обязано быть названо. Раньше
+            # отказ не оставлял НИ СЛЕДА: сводка печатала «создано каналов 3»
+            # из пяти, и какие два имени перезапускать — владелец не знал.
+            # Строка цель не закрывает: повтор обязан попробовать это имя снова.
+            failed_names += 1
+            await _journal_error(
+                pool, op_id, step, str(nm)[:128],
+                "канал ноды не создан",
+                log_ctx=f"[community_add_channel op={op_id}]",
+                where="community_add_channel_error")
         if res:
             created += 1
             # Через общую дверь журнала, а не своим execute: по ЭТОЙ отметке
@@ -20939,11 +20998,14 @@ async def _exec_community_add_channel(
                     break
             await asyncio.sleep(random.uniform(1.5, 3.5))
     _summary = f"🖥 Ноды: создано каналов {created}"
+    if failed_names:
+        # Честный счётчик: «создано 3» при пяти именах читалось как успех.
+        _summary += f", не создано {failed_names} (имена — в журнале целей)"
     if unmarked:
         _summary += (f". Без отметки {unmarked} — повтор может создать их "
                      f"второй раз; остальные имена запустите заново")
     return {"status": "done" if created else "failed", "created": created,
-            "unmarked": unmarked, "summary": _summary}
+            "fail": failed_names, "unmarked": unmarked, "summary": _summary}
 
 
 async def _node_members_already(pool, node_id: int) -> list[int]:
@@ -22500,6 +22562,35 @@ async def _journal_done(pool, op_id: int, step_num: int, target,
             _reliability_metric("infragram_journal_write_failures_total")
             return False
     return False
+
+
+async def _journal_error(pool, op_id: int, step_num: int, target,
+                         message: str, log_ctx: str = "", where: str = "") -> None:
+    """Записать УПАВШУЮ цель в журнал операции.
+
+    Зачем отдельная дверь рядом с `_journal_done`: до неё в журнал попадали
+    почти только успехи, и состояние «ошибка» у целого ряда массовых операций
+    не возникало ВОВСЕ. Владелец видел сводку «ошибок: 7» и не мог узнать,
+    КАКИЕ семь объектов не исправлены: срез целей в карточке операции, срез
+    очереди «с упавшими целями» и выгрузка по целям читают журнал, а не сводку.
+
+    Строка об ошибке — НЕ основание идемпотентности. Цель закрывают только
+    успехи (`_journal_done` → `completed_targets`), иначе повторный прогон
+    пропустил бы объект, который как раз и НЕ исправлен. Поэтому здесь
+    `_journal_write` (громкая потеря, но без закрытия цели) и замок
+    `WHERE NOT EXISTS`: докатка оборвавшейся операции иначе удвоила бы строки.
+    """
+    await _journal_write(
+        pool,
+        """INSERT INTO operation_log(op_id, step_num, target, status, message)
+           SELECT $1::int,$2::int,$3::text,'error',$4::text WHERE NOT EXISTS (
+               SELECT 1 FROM operation_log
+                WHERE op_id=$1 AND step_num=$2 AND target=$3
+                  AND status='error' AND message=$4)""",
+        int(op_id), int(step_num), (None if target is None else str(target)),
+        str(message).lstrip("❌ ").strip()[:500] or "ошибка без описания",
+        log_ctx=log_ctx or f"[op={op_id}]", where=where or "journal_error",
+    )
 
 
 async def _record_invited_targets(pool, owner_id: int, group_key: str, op_id: int, targets) -> bool:

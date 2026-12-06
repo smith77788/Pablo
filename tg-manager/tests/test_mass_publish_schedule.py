@@ -54,12 +54,17 @@ def test_operations_list_returns_scheduled_for():
 def test_operation_status_returns_scheduled_for():
     body = _fn("operation_status")
     assert "scheduled_for" in body
-    # ISO-конвертация тоже покрывает scheduled_for
-    # Свойство, а не дословный кортеж: в списке ISO-конвертации есть
-    # scheduled_for (список растёт — добавилось started_at).
-    import re as _re
-    m = _re.search(r'for _k in \(([^)]*)\):\s*\n\s*if d\.get\(_k\) is not None and hasattr\(d\[_k\], "isoformat"\)', body)
-    assert m and '"scheduled_for"' in m.group(1), "scheduled_for не переводится в ISO"
+    # Перевод в ISO уехал в ОБЩИЙ помощник `_operation_iso` (его зовут и
+    # карточка, и живой снимок), а тест искал инлайновый цикл внутри ручки и
+    # покраснел на верном коде — ровно тот класс, что описан в CLAUDE.md:
+    # код переехал в одно место, измеритель остался смотреть на прежнюю
+    # форму. Проверяем УМЕНИЕ: ручка зовёт помощника, а помощник знает про
+    # scheduled_for.
+    assert "_operation_iso(" in body, (
+        "ручка не переводит время в ISO: экран получит сырой datetime")
+    helper = _fn("_operation_iso")
+    assert helper and '"scheduled_for"' in helper, (
+        "общий помощник перестал переводить scheduled_for")
 
 
 def test_ui_schedule_wired_with_utc_and_visibility():

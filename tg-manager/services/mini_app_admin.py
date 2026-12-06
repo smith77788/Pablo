@@ -122,13 +122,33 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid or not _is_admin(uid):
             return _err("Раздел только для владельца платформы", 403)
+        # Сто последних — это не «все пользователи платформы», а страница.
+        # Поиск тоже на сервере: искать по загруженной сотне значит не находить
+        # ровно тех, кого в ней нет.
+        limit = _list_limit(request, 100, 500)
+        offset = _list_offset(request)
+        q = (request.query.get("q") or "").strip()[:64]
         try:
             rows = await pool.fetch(
                 """SELECT user_id, username, first_name, current_plan, plan_expires_at,
                           registered_at AS created_at, last_seen AS last_active_at
-                   FROM platform_users ORDER BY registered_at DESC LIMIT 100""")
-            return _json_resp({"users": [
-                {**dict(r), "plan_ru": _plan_ru(r["current_plan"])} for r in rows]})
+                   FROM platform_users
+                    WHERE ($3 = '' OR username ILIKE '%' || $3 || '%'
+                                   OR first_name ILIKE '%' || $3 || '%'
+                                   OR user_id::text = $3)
+                    ORDER BY registered_at DESC, user_id
+                    LIMIT $1 OFFSET $2""", limit, offset, q)
+            total = await _safe_count(
+                pool,
+                "SELECT COUNT(*) FROM platform_users "
+                " WHERE ($1 = '' OR username ILIKE '%' || $1 || '%'"
+                "                OR first_name ILIKE '%' || $1 || '%'"
+                "                OR user_id::text = $1)", q)
+            return _json_resp({
+                "users": [{**dict(r), "plan_ru": _plan_ru(r["current_plan"])}
+                          for r in rows],
+                "total": total, "q": q,
+                "page": _page_meta(offset, limit, len(rows), total)})
         except Exception:
             log.exception("admin_users uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)

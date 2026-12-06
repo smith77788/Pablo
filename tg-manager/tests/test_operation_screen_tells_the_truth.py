@@ -98,9 +98,29 @@ def test_counter_opens_only_a_log_filter_the_log_understands():
 
 def test_status_endpoint_counts_targets_once_and_is_owner_scoped():
     body = OPS[OPS.index("async def operation_status"):OPS.index("async def operation_log")]
-    assert "DISTINCT ON (ol.target)" in body
+    # Запрос журнала уехал в ОБЩИЕ константы (`_JOURNAL_COLS`/`_JOURNAL_JOINS`):
+    # их делят карточка операции и живой снимок, чтобы счёт целей не разошёлся
+    # между ними. Окно между именами двух ручек такой переезд не видит, и тест
+    # покраснел на верном коде. Судим по тому, что ручка берёт общий кусок, а
+    # в самом куске стоит `DISTINCT ON` — иначе цель считалась бы по разу на
+    # каждую запись журнала.
+    assert "_JOURNAL_JOINS" in body, (
+        "ручка собирает запрос журнала сама — счёт целей разойдётся с живым "
+        "снимком")
+    joins = OPS[OPS.index("_JOURNAL_JOINS = ("):]
+    assert "DISTINCT ON (ol.target)" in joins[:4000], (
+        "общий кусок перестал брать по одной записи на цель")
     assert "q.owner_id=$2" in body
-    assert "target_breakdown(" in body
+    # Разбор журнала — тоже общий (`_apply_operation_journal`): он решает, что
+    # делать с пропавшим журналом, и один ответ на это лучше двух.
+    assert "_apply_operation_journal(" in body, (
+        "ручка разбирает журнал сама — ответ на его пропажу разойдётся с "
+        "живым снимком")
+    applier = OPS[OPS.index("def _apply_operation_journal"):]
+    assert "target_breakdown(" in applier[:2000], (
+        "общий разбор перестал считать срез целей")
+    assert "journal_unavailable" in applier[:2000], (
+        "пропавший журнал снова выдаётся за пустую историю целей")
     assert 'd["executors"]' in body
 
 
