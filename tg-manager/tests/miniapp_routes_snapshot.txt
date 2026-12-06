@@ -991,6 +991,7 @@ POST /api/miniapp/accounts/bulk_profile
 POST /api/miniapp/accounts/check
 POST /api/miniapp/accounts/check_all
 POST /api/miniapp/accounts/mass
+POST /api/miniapp/accounts/reset_cooled
 POST /api/miniapp/accounts/revive
 POST /api/miniapp/ad_intel/channel
 POST /api/miniapp/ad_intel/channel/{username}/auto

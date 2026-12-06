@@ -2624,7 +2624,48 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/account/{acc_id}/warmup/pause", pause_warmup)
     app.router.add_post("/api/miniapp/accounts/check", accounts_check)
     app.router.add_post("/api/miniapp/accounts/check_all", accounts_check)
+
+    async def accounts_reset_cooled(request: web.Request) -> web.Response:
+        """Снять кулдаун и риск-карантин со ВСЕХ остывающих аккаунтов.
+
+        В мини-аппе это делалось по одному: на флоте в сотню и тридцати
+        остывающих — тридцать нажатий, и владелец уходил делать это в бота,
+        где кнопка была (bot/handlers/health_dashboard.py). Дверь та же, что у
+        одиночного сброса и у бота — `services/account_reset`: пять шагов
+        (кулдаун в БД и в памяти flood_engine, отметка риска, транзиентный
+        acc_status, запрет suitability), и писать их заново нельзя — именно
+        так результат раньше зависел от того, откуда владелец нажал.
+
+        Набор — ровно тот, что владелец видит в срезе «Кулдаун», и не шире.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services.account_reset import cooled_account_ids, reset_all_cooled
+        try:
+            cooled = await cooled_account_ids(pool, uid)
+        except Exception:
+            log.exception("accounts_reset_cooled list uid=%d", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        if not cooled:
+            # Честный ответ вместо «сброшено 0»: нечего сбрасывать — это не
+            # сбой и не успех, и кнопка обязана сказать именно это.
+            return _json_resp({"ok": True, "reset": 0, "cooled": 0,
+                               "message": "Остывающих аккаунтов нет — сбрасывать нечего"})
+        try:
+            n = await reset_all_cooled(pool, uid)
+        except Exception:
+            log.exception("accounts_reset_cooled uid=%d", uid)
+            return _err("Сброс не удался — попробуйте позже", 500)
+        return _json_resp({
+            "ok": True, "reset": int(n), "cooled": len(cooled),
+            "message": (f"⚡ Снят кулдаун и риск-карантин: {int(n)} "
+                        f"из {len(cooled)} остывающих"
+                        if int(n) != len(cooled) else
+                        f"⚡ Кулдаун и риск-карантин сняты: {int(n)}")})
+
     app.router.add_post("/api/miniapp/accounts/mass", accounts_mass)
+    app.router.add_post("/api/miniapp/accounts/reset_cooled", accounts_reset_cooled)
     app.router.add_post("/api/miniapp/account/{acc_id}/profile", account_profile)
     app.router.add_post("/api/miniapp/account/{acc_id}/login_code", account_login_code)
     app.router.add_post("/api/miniapp/account/{acc_id}/check_restriction", account_check_restriction)

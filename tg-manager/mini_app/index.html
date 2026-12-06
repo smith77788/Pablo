@@ -1983,6 +1983,8 @@ textarea.ff-control{resize:vertical}
     <div id="accSurvival" style="display:none;margin:4px 0 8px;padding:10px 12px;border-radius:var(--radius);background:var(--bg2);font-size:13px;line-height:1.45"></div>
     <!-- Быстрое удаление невоскрешаемых (появляется, когда есть мёртвые) -->
     <button id="purgeDeadBtn" onclick="purgeDeadAccounts()" style="display:none;width:100%;margin:2px 0 8px;padding:10px;border:none;border-radius:10px;background:rgba(248,113,113,.14);color:var(--red);font-size:13px;font-weight:600;cursor:pointer">🗑 Удалить мёртвые аккаунты (<span id="purgeDeadN">0</span>)</button>
+    <!-- Снять кулдаун со всех остывающих (появляется, когда есть остывающие) -->
+    <button id="resetCooledBtn" onclick="resetAllCooled()" style="display:none;width:100%;margin:2px 0 8px;padding:10px;border:none;border-radius:10px;background:rgba(96,165,250,.14);color:var(--blue);font-size:13px;font-weight:600;cursor:pointer">⚡ Снять кулдаун со всех остывающих (<span id="resetCooledN">0</span>)</button>
     <!-- Массовые действия по аккаунтам -->
     <div style="display:flex;flex-wrap:wrap;gap:8px;padding:4px 0 8px">
       <button class="btn btn-p" onclick="massCheckAccounts()" style="flex:1 1 auto;font-size:13px;padding:10px 6px">🔍 Проверить все</button>
@@ -15130,6 +15132,11 @@ function updateAccKpi(list, stats) {
   if (pdc) pdc.style.display = pdown > 0 ? '' : 'none';
   const pb = document.getElementById('purgeDeadBtn');
   if (pb) { pb.style.display = dead>0 ? 'block' : 'none'; el('purgeDeadN', dead); }
+  // Кнопка массового сброса кулдауна. Видна только когда остывающие есть:
+  // набор на сервере шире счётчика (там же риск-карантин), поэтому число в
+  // подписи — нижняя граница, а точное «сброшено N из M» печатает сервер.
+  const rc = document.getElementById('resetCooledBtn');
+  if (rc) { rc.style.display = cd>0 ? 'block' : 'none'; el('resetCooledN', cd); }
 }
 
 // Кнопка-лечение в строке аккаунта. Что именно чинить, решает сервер
