@@ -59,11 +59,11 @@ _DELAYED_NOTE = "⏳ <i>Отчёт задержался: Telegram не прин�
 SCHEDULED_PREFS = frozenset({"lead_reminder", "op_started"})
 
 
-def _metric(name: str, **labels) -> None:
+def _metric(name: str, *, count: int = 1, **labels) -> None:
     try:
         from services import metrics as _m
 
-        _m.inc(name, labels or None)
+        _m.inc(name, labels or None, count)
     except Exception:
         pass
 
@@ -166,7 +166,7 @@ async def _send(bot, user_id: int, text: str, markup, *, late: bool = True) -> N
     plain = db._html_to_plain(body)
     if len(plain) > db._TG_MESSAGE_LIMIT:
         plain = plain[:db._TG_MESSAGE_LIMIT - 1].rstrip() + "…"
-    await bot.send_message(user_id, plain, reply_markup=markup)
+    await bot.send_message(user_id, plain, parse_mode=None, reply_markup=markup)
 
 
 async def deliver_once(pool, bot) -> int:
@@ -182,9 +182,26 @@ async def deliver_once(pool, bot) -> int:
         return 0
     delivered = 0
     _last_to_user: dict[int, float] = {}  # когда в этом проходе слали этому uid
+    retry_user_at: dict[int, float] = {}
+    loop = asyncio.get_running_loop()
     for r in rows:
         rid, uid, pref = int(r["id"]), int(r["user_id"]), r["pref"] or ""
         attempt = int(r["attempts"])
+        remaining = retry_user_at.get(uid, 0.0) - loop.time()
+        if remaining > 0:
+            # Telegram уже сообщил срок для этого получателя. Не расходуем на
+            # соседнюю строку запрос; остальные чаты продолжаем. Не меняем
+            # номер захвата: его монотонность защищает от запоздалых воркеров.
+            try:
+                await pool.execute(
+                    "UPDATE notification_outbox "
+                    "SET next_attempt_at = now() + make_interval(secs => $3) "
+                    "WHERE id = $1 AND attempts = $2",
+                    rid, attempt, remaining,
+                )
+            except Exception:
+                log_exc_swallow(log, f"notify_outbox: срок ограничения для {rid} не записан")
+            continue
         # Под лимит Telegram на чат: если этому владельцу только что слали в этом
         # же проходе, выдержим паузу — иначе весь его батч словит 429 и уедет в
         # перенос. На первого для uid паузы нет, разных uid не тормозим.
@@ -203,6 +220,9 @@ async def deliver_once(pool, bot) -> int:
                          or db._notify_failure_is_content_error(exc))
             expired = float(r["age_s"] or 0) >= _MAX_AGE_S
             reason = str(exc) or type(exc).__name__
+            retry_after = db._notify_retry_after(exc)
+            if retry_after:
+                retry_user_at[uid] = loop.time() + retry_after + 1
             if permanent or expired:
                 if not await _drop(pool, rid, attempt):
                     continue
@@ -217,13 +237,7 @@ async def deliver_once(pool, bot) -> int:
                         "notify_outbox: НЕ ДОСТАВЛЕНО user=%s pref=%s после %s "
                         "попыток: %s", uid, pref, attempt, reason[:200])
                 continue
-            wait = backoff_for(attempt + 1)
-            retry_after = getattr(exc, "retry_after", None)
-            try:
-                if retry_after:
-                    wait = max(wait, int(float(retry_after)) + 1)
-            except (TypeError, ValueError):
-                pass
+            wait = max(backoff_for(attempt + 1), retry_after + 1 if retry_after else 0)
             try:
                 await pool.execute(
                     "UPDATE notification_outbox "
@@ -237,7 +251,7 @@ async def deliver_once(pool, bot) -> int:
         delivered += 1
         await _drop(pool, rid, attempt)
     if delivered:
-        _metric("infragram_notifications_redelivered_total")
+        _metric("infragram_notifications_redelivered_total", count=delivered)
     return delivered
 
 

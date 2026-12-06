@@ -29,6 +29,8 @@
 """
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+
 import asyncio
 
 import pytest
@@ -49,6 +51,15 @@ class _OutboxPool:
     def __init__(self, accept=True):
         self.accept = accept
         self.inserted: list[tuple] = []
+
+    @asynccontextmanager
+    async def acquire(self):
+        yield self
+
+    @asynccontextmanager
+    async def transaction(self, *, isolation):
+        assert isolation == "read_committed"
+        yield
 
     async def fetchrow(self, query, *args):
         return None
@@ -123,6 +134,69 @@ def test_a_long_telegram_limit_is_not_waited_out_inline():
     assert pool.inserted[0][5] >= 600, "очередь должна ждать срок Telegram"
 
 
+def test_final_inline_attempt_keeps_telegram_retry_after():
+    class Limit(Exception):
+        retry_after = 600
+
+    class Bot:
+        calls = 0
+
+        async def send_message(self, *a, **kw):
+            self.calls += 1
+            if self.calls < 3:
+                raise RuntimeError("Bad Gateway")
+            raise Limit("Too Many Requests")
+
+    pool, bot = _OutboxPool(), Bot()
+    assert asyncio.run(db.notify_if_enabled(pool, bot, 777104, "op_complete", "x"))
+    assert bot.calls == 3 and pool.inserted[0][5] >= 600
+
+
+def test_handoff_holds_the_dedup_slot_before_and_after_commit():
+    async def scenario():
+        inserting = asyncio.Event()
+        release = asyncio.Event()
+
+        class Pool(_OutboxPool):
+            async def fetchval(self, query, *args):
+                if "INSERT INTO notification_outbox" in query:
+                    inserting.set()
+                    await release.wait()
+                return await super().fetchval(query, *args)
+
+        pool, bot = Pool(), _DownBot()
+
+        async def notify():
+            return await db.notify_if_enabled(
+                pool, bot, 777105, "op_complete", "same report", dedup_key="op:105")
+
+        first = asyncio.create_task(notify())
+        try:
+            await asyncio.wait_for(inserting.wait(), 1)
+            assert await asyncio.wait_for(notify(), 1)
+            assert bot.calls == 3  # No attempt while the first handoff is in flight.
+        finally:
+            release.set()
+            assert await first
+        assert await notify()  # Nor immediately after its commit.
+        assert len(pool.inserted) == 1 and bot.calls == 3
+
+    asyncio.run(scenario())
+
+
+def test_failed_handoff_releases_the_slot_for_a_legitimate_retry():
+    async def scenario():
+        pool = _OutboxPool(accept=False)
+        assert not await db.notify_if_enabled(
+            pool, _DownBot(), 777106, "op_complete", "same report", dedup_key="op:106")
+        bot = _OkBot()
+        assert await db.notify_if_enabled(
+            pool, bot, 777106, "op_complete", "same report", dedup_key="op:106")
+        assert bot.sent == ["same report"]
+
+    asyncio.run(scenario())
+
+
 def test_a_blocked_bot_does_not_fill_the_outbox():
     pool = _OutboxPool()
     asyncio.run(db.notify_if_enabled(
@@ -144,6 +218,7 @@ class _QueuePool:
     async def execute(self, query, *args):
         if query.startswith("DELETE FROM notification_outbox"):
             self.deleted.append(args[0])
+            return "DELETE 1"
         elif "next_attempt_at" in query:
             self.rescheduled.append(args)
         return "OK"
@@ -173,9 +248,47 @@ def test_the_outbox_backs_off_on_a_transient_failure():
     pool = _QueuePool([_row(2, attempts=3)])
     asyncio.run(notify_outbox.deliver_once(pool, _DownBot()))
     assert pool.deleted == []
-    rid, wait, _err = pool.rescheduled[0]
-    assert rid == 2 and wait == notify_outbox.backoff_for(4)
+    rid, attempt, wait, _err = pool.rescheduled[0]
+    assert rid == 2 and attempt == 3 and wait == notify_outbox.backoff_for(4)
     assert _counter("infragram_notifications_undelivered_total") == 0
+
+
+def test_flood_wait_delays_the_same_recipient_without_blocking_others():
+    class Limit(Exception):
+        retry_after = 600
+
+    class Bot:
+        def __init__(self):
+            self.calls = []
+
+        async def send_message(self, uid, text, **kwargs):
+            self.calls.append(uid)
+            if uid == 777200:
+                raise Limit("Too Many Requests")
+
+    bot = Bot()
+    pool = _QueuePool([_row(4), _row(5), {**_row(6), "user_id": 777201}])
+    assert asyncio.run(notify_outbox.deliver_once(pool, bot)) == 1
+    assert bot.calls == [777200, 777201]
+    assert pool.deleted == [6]
+    assert [(r[0], r[1]) for r in pool.rescheduled] == [(4, 1), (5, 1)]
+    assert all(row[2] >= 600 for row in pool.rescheduled)
+
+
+def test_outbox_plain_fallback_disables_the_bots_default_html():
+    omitted = object()
+
+    class HtmlDefaultBot:
+        calls = []
+
+        async def send_message(self, uid, text, *, parse_mode=omitted, **kw):
+            self.calls.append(parse_mode)
+            if parse_mode is omitted or parse_mode == "HTML":
+                raise RuntimeError("Bad Request: can't parse entities")
+
+    pool, bot = _QueuePool([_row(7)]), HtmlDefaultBot()
+    assert asyncio.run(notify_outbox.deliver_once(pool, bot)) == 1
+    assert bot.calls == ["HTML", None]
 
 
 def test_the_outbox_gives_up_after_a_day_and_says_so():

@@ -15,6 +15,7 @@ import asyncpg
 import glob
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -5589,6 +5590,15 @@ _NOTIFY_PERMANENT_MARKS = (
 )
 
 
+def _notify_retry_after(exc: Exception) -> float:
+    """Validate a Telegram retry interval before passing it to sleep or SQL."""
+    try:
+        delay = float(getattr(exc, "retry_after", 0) or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return delay if math.isfinite(delay) and delay > 0 else 0.0
+
+
 def _notify_failure_is_permanent(exc: Exception) -> bool:
     """Повторять такую доставку бессмысленно — причина не во временном сбое."""
     text = str(exc).lower()
@@ -5844,12 +5854,12 @@ async def notify_if_enabled(
     """
     key = (user_id, pref, dedup_key)
     _outbox_delay = 0.0
+    now = time.monotonic()
     try:
         # Rate-limit check (in-memory, process-scoped)
         _cleanup_notify_cooldown()
-        now = time.monotonic()
-        last_sent = _notify_cooldown.get(key, 0.0)
-        if not live_key and now - last_sent < _NOTIFY_COOLDOWN_SECONDS:
+        last_sent = _notify_cooldown.get(key)
+        if not live_key and last_sent is not None and now - last_sent < _NOTIFY_COOLDOWN_SECONDS:
             return True
         # Слот занимаем ДО отправки — иначе два события одного типа, пришедшие
         # одновременно, оба прошли бы проверку. Но при неудаче слот возвращаем
@@ -5938,7 +5948,7 @@ async def notify_if_enabled(
                         if len(_plain) > _TG_MESSAGE_LIMIT:
                             _plain = _plain[:_TG_MESSAGE_LIMIT - 1].rstrip() + "…"
                         await bot.send_message(
-                            user_id, _plain, reply_markup=reply_markup)
+                            user_id, _plain, parse_mode=None, reply_markup=reply_markup)
                         return True
                     except Exception as exc2:
                         # Простой текст тоже не ушёл — дальше по общей логике.
@@ -5946,20 +5956,13 @@ async def notify_if_enabled(
                 _last_exc = exc
                 if _notify_failure_is_permanent(exc) or _notify_failure_is_content_error(exc):
                     break
-                if _attempt >= len(_NOTIFY_RETRY_DELAYS):
+                # Даже последняя попытка может вернуть срок Telegram.
+                # Передаём его в outbox до проверки бюджета попыток.
+                _outbox_delay = _notify_retry_after(exc)
+                if (_outbox_delay > _NOTIFY_INLINE_WAIT_MAX_S
+                        or _attempt >= len(_NOTIFY_RETRY_DELAYS)):
                     break
-                # Telegram сам говорит, сколько ждать — уважаем его цифру.
-                _wait = getattr(exc, "retry_after", None)
-                try:
-                    _wait = float(_wait) if _wait else _NOTIFY_RETRY_DELAYS[_attempt]
-                except (TypeError, ValueError):
-                    _wait = _NOTIFY_RETRY_DELAYS[_attempt]
-                if _wait > _NOTIFY_INLINE_WAIT_MAX_S:
-                    # Ждать здесь дольше нельзя (вызывающий — исполнитель
-                    # операции), а повтор раньше срока Telegram отобьёт снова.
-                    # Отдаём очереди с ЕГО сроком (ниже, в except).
-                    _outbox_delay = _wait
-                    break
+                _wait = _outbox_delay or _NOTIFY_RETRY_DELAYS[_attempt]
                 log.warning(
                     "notify_if_enabled: попытка %d не удалась user=%s pref=%s "
                     "(%s), повтор через %.0fс",
@@ -5967,10 +5970,8 @@ async def notify_if_enabled(
                 await asyncio.sleep(min(_wait, 30.0))
         raise _last_exc if _last_exc else RuntimeError("доставка не удалась")
     except Exception as exc:
-        # Слот освобождаем: причина сбоя могла быть временной, и следующий
-        # обоснованный повод сообщить владельцу не должен молча пропасть из-за
-        # нашей же защиты от спама.
-        _notify_cooldown.pop(key, None)
+        # Пока outbox подтверждает приём, слот остаётся занятым: параллельная
+        # копия того же события не должна отправляться или вставляться снова.
         # Доставка уведомлений — критичный путь. Уведомление об итоге операции
         # вообще единственный отчёт о работе, сделанной аккаунтами владельца,
         # поэтому недоставку видно не только в логе, но и в метриках.
@@ -6007,6 +6008,10 @@ async def notify_if_enabled(
                     return True
             except Exception:
                 log_exc_swallow(log, "notify_if_enabled: очередь доставки")
+        if _worth_retrying and _notify_cooldown.get(key) == now:
+            # Запись outbox не состоялась. Не держим блок на повторе и не
+            # снимаем слот, который могла занять более свежая попытка.
+            _notify_cooldown.pop(key, None)
         try:
             from services import metrics as _m
 
