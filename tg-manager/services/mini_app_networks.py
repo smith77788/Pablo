@@ -17,6 +17,23 @@ import asyncpg
 from aiohttp import web
 
 
+# Типы слепка ДНК и подписи полей — по-русски и на сервере: экран, печатающий
+# `ecosystem_type`, владелец читать не должен (он не понимает английского).
+_DNA_TYPE_RU = {
+    "custom": "Свой слепок",
+    "regional": "Региональная сеть",
+    "publishing": "Издательская сеть",
+    "visibility": "Сеть присутствия",
+}
+_DNA_FIELD_RU = {
+    "ecosystem_type": "Тип экосистемы",
+    "region": "Регион",
+    "description": "Описание",
+    "name": "Название",
+    "meta": "Настройки",
+}
+
+
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты сетей и экосистем на приложении мини-аппа."""
     from services.mini_app_api import (
@@ -1051,6 +1068,170 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("network_stats")
             return _err(_INTERNAL_ERROR, 500)
 
+
+    # ── ДНК экосистемы: снять слепок, применить, клонировать ────────────────
+    # Эти три умения существовали ТОЛЬКО в боте (bot/handlers/ecosystems.py),
+    # а движок (`ecosystem_brain`) один и тот же. В мини-аппе экосистему можно
+    # было создать, переименовать, наполнить и удалить — но не снять с удачной
+    # слепок и не раскатать его на остальные, то есть ровно то, ради чего ДНК
+    # и заведена. Владелец не понимает английского и работает в мини-аппе;
+    # умение, доступное только в боте, для него почти не существует.
+
+    async def ecosystem_dna_list(request: web.Request) -> web.Response:
+        """Слепки ДНК владельца (и публичные) — страницей с честным итогом."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        limit = _list_limit(request, 50, 300)
+        offset = _list_offset(request)
+        rows = await _safe_fetch(
+            pool,
+            """SELECT id, name, dna_type, is_public, created_at, owner_id
+                 FROM ecosystem_dna
+                WHERE owner_id=$1 OR is_public=TRUE
+                ORDER BY created_at DESC, id DESC
+                LIMIT $2 OFFSET $3""", uid, limit, offset)
+        total = await _safe_count(
+            pool,
+            "SELECT COUNT(*) FROM ecosystem_dna WHERE owner_id=$1 OR is_public=TRUE",
+            uid)
+        out = []
+        for r in (rows or []):
+            d = dict(r)
+            d["mine"] = (int(d.pop("owner_id") or 0) == int(uid))
+            d["type_ru"] = _DNA_TYPE_RU.get(str(d.get("dna_type") or ""), "Свой слепок")
+            out.append(d)
+        return _json_resp({"items": out, "total": total,
+                           "page": _page_meta(offset, limit, len(out), total)})
+
+    async def ecosystem_dna_capture(request: web.Request) -> web.Response:
+        """Снять слепок с экосистемы: {name, dna_type}."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            eco_id = int(request.match_info["eco_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор экосистемы", 400)
+        try:
+            body = await request.json()
+        except Exception as exc:
+            bad = bad_body_response(request, exc)
+            return bad if bad is not None else _err("Не удалось разобрать запрос", 400)
+        name = (validate_string(body.get("name"), max_len=64) or "").strip()
+        if not name:
+            return _err("Назовите слепок — по имени его потом и выбирают", 400)
+        dna_type = (validate_string(body.get("dna_type"), max_len=32) or "custom").strip()
+        if dna_type not in _DNA_TYPE_RU:
+            return _err("Неизвестный тип слепка", 400)
+        from services import ecosystem_brain
+        try:
+            dna_id = await ecosystem_brain.capture_dna_from_ecosystem(
+                pool, eco_id, uid, name, dna_type)
+        except ValueError:
+            # Движок так сообщает «не ваша или нет такой»: это 404, а не 500.
+            return _err("Экосистема не найдена", 404)
+        except Exception:
+            log.exception("ecosystem_dna_capture uid=%s eco=%s", uid, eco_id)
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, "dna_id": int(dna_id),
+                           "message": f"Слепок «{name}» снят"})
+
+    async def ecosystem_dna_apply(request: web.Request) -> web.Response:
+        """Применить слепок к экосистеме: {dna_id}. Отвечает, что изменилось."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            eco_id = int(request.match_info["eco_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор экосистемы", 400)
+        try:
+            body = await request.json()
+        except Exception as exc:
+            bad = bad_body_response(request, exc)
+            return bad if bad is not None else _err("Не удалось разобрать запрос", 400)
+        try:
+            dna_id = validate_integer(body.get("dna_id"), min_val=1, max_val=2 ** 31 - 1)
+        except (TypeError, ValueError):
+            dna_id = None
+        if not dna_id:
+            return _err("Выберите слепок", 400)
+        own = await _safe_fetchrow(
+            pool, "SELECT id FROM ecosystems WHERE id=$1 AND owner_id=$2", eco_id, uid)
+        if not own:
+            return _err("Экосистема не найдена", 404)
+        from services import ecosystem_brain
+        try:
+            changes = await ecosystem_brain.apply_dna_to_ecosystem(
+                pool, int(dna_id), eco_id, uid)
+        except ValueError:
+            return _err("Слепок не найден", 404)
+        except Exception:
+            log.exception("ecosystem_dna_apply uid=%s eco=%s dna=%s", uid, eco_id, dna_id)
+            return _err(_INTERNAL_ERROR, 500)
+        # Подписи полей — по-русски и НА СЕРВЕРЕ: экран печатал бы имена
+        # столбцов (ecosystem_type, region), как это уже было с историей правок.
+        # `dna_id` движок возвращает служебно — это не изменённое поле, и в
+        # списке «что изменилось» он выглядел бы как поле с английским именем.
+        # Поле без русской подписи тоже не печатаем именем столбца: владелец
+        # не читает английского, так уже было с историей правок контакта.
+        changed = [{"field": k, "label": _DNA_FIELD_RU.get(k) or "Настройки",
+                    "value": str(v)}
+                   for k, v in (changes or {}).items() if k != "dna_id"]
+        return _json_resp({
+            "ok": True, "changed": changed, "changed_count": len(changed),
+            "message": ("Слепок применён: " + ", ".join(c["label"] for c in changed)
+                        if changed else
+                        "Слепок применён, но менять было нечего — "
+                        "настройки уже совпадали")})
+
+    async def ecosystem_clone(request: web.Request) -> web.Response:
+        """Клонировать экосистему вместе с составом: {name}."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            eco_id = int(request.match_info["eco_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор экосистемы", 400)
+        try:
+            body = await request.json()
+        except Exception as exc:
+            bad = bad_body_response(request, exc)
+            return bad if bad is not None else _err("Не удалось разобрать запрос", 400)
+        name = (validate_string(body.get("name"), max_len=64) or "").strip()
+        if not name:
+            return _err("Назовите копию", 400)
+        from services import ecosystem_brain
+        try:
+            new_id = await ecosystem_brain.clone_ecosystem(pool, eco_id, uid, name)
+        except ValueError:
+            return _err("Экосистема не найдена", 404)
+        except Exception:
+            log.exception("ecosystem_clone uid=%s eco=%s", uid, eco_id)
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, "eco_id": int(new_id),
+                           "message": f"Копия «{name}» создана"})
+
+    async def ecosystem_dna_delete(request: web.Request) -> web.Response:
+        """Удалить свой слепок. Публичный чужой не удаляется — он не ваш."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            dna_id = int(request.match_info["dna_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор слепка", 400)
+        own = await _safe_fetchrow(
+            pool, "SELECT id FROM ecosystem_dna WHERE id=$1 AND owner_id=$2", dna_id, uid)
+        if not own:
+            return _err("Слепок не найден", 404)
+        from services import ecosystem_brain
+        await ecosystem_brain.delete_dna(pool, dna_id, uid)
+        return _json_resp({"ok": True})
+
+
     app.router.add_get("/api/miniapp/network", network_overview)
     app.router.add_get("/api/miniapp/ecosystems", ecosystems_list)
     app.router.add_get("/api/miniapp/ecosystem/{eco_id}", ecosystem_detail)
@@ -1060,6 +1241,11 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/ecosystem", ecosystem_create)
     app.router.add_delete("/api/miniapp/ecosystem/{eco_id}", ecosystem_delete)
     app.router.add_put("/api/miniapp/ecosystem/{eco_id}", ecosystem_update)
+    app.router.add_get("/api/miniapp/ecosystem_dna", ecosystem_dna_list)
+    app.router.add_delete("/api/miniapp/ecosystem_dna/{dna_id}", ecosystem_dna_delete)
+    app.router.add_post("/api/miniapp/ecosystem/{eco_id}/dna/capture", ecosystem_dna_capture)
+    app.router.add_post("/api/miniapp/ecosystem/{eco_id}/dna/apply", ecosystem_dna_apply)
+    app.router.add_post("/api/miniapp/ecosystem/{eco_id}/clone", ecosystem_clone)
     app.router.add_get("/api/miniapp/networks", networks_list)
     app.router.add_post("/api/miniapp/networks", network_create_plural)
     app.router.add_delete("/api/miniapp/networks/nodes/{node_id}", network_delete_node)

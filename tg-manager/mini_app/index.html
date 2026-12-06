@@ -5752,6 +5752,14 @@ textarea.ff-control{resize:vertical}
       </div>
       <div class="field" id="mpPickWrap" style="display:none;margin-bottom:12px">
         <label>Отметьте каналы (<span id="mpPickCount">0</span>)</label>
+        <!-- Поиск и отбор «все найденные»: окошко в 260 точек на двух сотнях
+             каналов означало, что нужный ищут прокруткой, а отметить сто —
+             сто нажатий. Поиск идёт НА СЕРВЕРЕ (параметр search), иначе за
+             потолком страницы канала просто нет. -->
+        <input id="mpChanQ" type="search" placeholder="Найти канал: название или @ник"
+               oninput="mpChanSearch()" aria-label="Поиск по каналам"
+               style="width:100%;margin-top:6px;padding:8px 10px;font-size:13px">
+        <div id="mpChanNote" class="field-note"></div>
         <div id="mpChannels" class="lst" style="max-height:260px;overflow:auto;margin-top:6px"><div class="spin-wrap"><div class="spin"></div></div></div>
       </div>
       <!-- Экран обещал «во ВСЕ каналы» и спрашивал подтверждение, ни разу не
@@ -19936,20 +19944,66 @@ function mpScopeToggle() {
     if (canaryField) canaryField.style.display = scope === 'project' ? 'none' : '';
   }
 }
-async function loadMpChannelPicker() {
+let MP_CHAN_Q = '', MP_CHAN_LIMIT = 200, MP_CHAN_SHOWN = [], _mpChanT = null;
+function mpChanSearch() {
+  clearTimeout(_mpChanT);
+  _mpChanT = setTimeout(() => {
+    const el = document.getElementById('mpChanQ');
+    MP_CHAN_Q = el ? el.value.trim() : '';
+    MP_CHAN_LIMIT = 200;
+    loadMpChannelPicker(true);
+  }, 350);
+}
+function mpChanMore() { MP_CHAN_LIMIT += 300; loadMpChannelPicker(true); }
+function mpChanPickAll() {
+  // Отметить всё, что в отборе: на сотне каналов это сто нажатий вручную.
+  // Отметки по другим отборам НЕ снимаются — выбор копится, как и был.
+  for (const id of MP_CHAN_SHOWN) if (!MP_PICKED.has(id)) toggleMpChannel(id);
+}
+function mpChanPickNone() {
+  for (const id of MP_CHAN_SHOWN) if (MP_PICKED.has(id)) toggleMpChannel(id);
+}
+async function loadMpChannelPicker(force) {
   const box = document.getElementById('mpChannels');
-  if (!box || box.dataset.loaded === '1') return;
+  if (!box || (!force && box.dataset.loaded === '1')) return;
+  if (force) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/channels');
-    const chs = d.channels || [];
-    if (!chs.length) { box.innerHTML = empty('📢','Нет каналов','Создайте канал в «Фабрике каналов» или импортируйте'); return; }
+    const d = await api('/api/miniapp/channels?limit=' + MP_CHAN_LIMIT
+                        + '&search=' + encodeURIComponent(MP_CHAN_Q));
+    const chs = listOf(d,'channels');
+    const chTotal = totalOf(d, chs);
+    MP_CHAN_SHOWN = chs.map(c => Number(c.id)).filter(Boolean);
+    const note = document.getElementById('mpChanNote');
+    if (note) {
+      const act = (fn, t) => ` · <span role="button" tabindex="0" style="color:var(--blue);cursor:pointer" onclick="${fn}">${t}</span>`;
+      note.innerHTML = chs.length
+        ? 'Показано ' + num(chs.length) + ' из ' + num(chTotal)
+          + (MP_CHAN_Q ? ' по запросу «' + esc(MP_CHAN_Q) + '»' : '')
+          + act('mpChanPickAll()', 'отметить все') + act('mpChanPickNone()', 'снять')
+        : '';
+    }
+    if (!chs.length) {
+      // Пустой поиск и отсутствие каналов — разные ответы.
+      box.innerHTML = MP_CHAN_Q
+        ? empty('🔍','Ничего не нашлось','По запросу «' + esc(MP_CHAN_Q) + '» каналов нет')
+        : empty('📢','Нет каналов','Создайте канал в «Фабрике каналов» или импортируйте');
+      box.dataset.loaded = '1';
+      return;
+    }
     box.innerHTML = chs.map(function(c){ return '' +
       '<div class="row tap" onclick="toggleMpChannel('+c.id+')">' +
         '<div class="row-ico" id="mpc-'+c.id+'" style="background:rgba(96,165,250,.16)">📢</div>' +
         '<div class="row-body">' +
           '<div class="row-name">'+esc(c.title||c.username||c.id)+'</div>' +
           '<div class="row-val">'+(c.username?'@'+esc(c.username)+' · ':'')+((c.member_count||c.members_count||0).toLocaleString('ru-RU'))+' подп.</div>' +
-        '</div></div>'; }).join('');
+        '</div></div>'; }).join('')
+      + moreBtn(chs.length, chTotal, 'mpChanMore()');
+    // Отметки переживают поиск и догрузку: MP_PICKED хранит id, а не строки.
+    for (const id of MP_CHAN_SHOWN) {
+      if (!MP_PICKED.has(id)) continue;
+      const ico = document.getElementById('mpc-' + id);
+      if (ico) { ico.textContent = '✅'; ico.style.background = 'rgba(52,211,153,.16)'; }
+    }
     box.dataset.loaded = '1';
   } catch(e) {
     box.innerHTML = errHtml(errRu(e, 'Не удалось загрузить каналы'), 'loadMpChannelPicker()');
@@ -36016,12 +36070,106 @@ async function openEcoDetail(ecoId, ecoName) {
       <div id="ecoDrift" style="margin:0 16px">
         <button class="btn btn-s" style="width:100%" onclick="ecoDrift()">🔀 Проверить, что в экосистеме не так</button>
       </div>
+      <div class="sec" style="margin-top:8px">ДНК экосистемы</div>
+      <div style="padding:0 16px;font-size:12px;color:var(--hint);line-height:1.45">
+        Слепок — это настройки удачной экосистемы (тип, регион, описание), снятые
+        один раз и применяемые к остальным. Состав участников слепок не переносит:
+        для копии вместе с составом есть «Клонировать».
+      </div>
+      <div style="display:flex;gap:8px;padding:8px 16px 0">
+        <button class="btn btn-s" style="flex:1;font-size:12px;padding:10px 6px" onclick="ecoDnaCapture()">🧬 Снять слепок</button>
+        <button class="btn btn-s" style="flex:1;font-size:12px;padding:10px 6px" onclick="ecoDnaPick()">🧪 Применить слепок</button>
+      </div>
+      <div id="ecoDnaBox" style="margin:8px 16px 0"></div>
       <div style="display:flex;gap:8px;padding:12px 16px 20px">
         <button class="btn btn-s" style="flex:1;font-size:12px;padding:10px 6px" onclick="openEcoOverlaps(${ecoId})">🔀 Пересечения</button>
+        <button class="btn btn-s" style="flex:1;font-size:12px;padding:10px 6px" onclick="ecoClone()">📑 Клонировать</button>
         <button class="btn btn-s" style="flex:1;font-size:12px;padding:10px 6px" onclick="goTab('accounts')">📱 Все аккаунты</button>
       </div>`;
     txt('ecodetail-body', html);
   } catch(e) { txt('ecodetail-body', errHtml(errRu(e), `openEcoDetail(${ecoId})`)); }
+}
+
+// ДНК экосистемы: снять слепок, применить, клонировать. Все три умения жили
+// ТОЛЬКО в Telegram-боте, хотя движок один (`ecosystem_brain`): в мини-аппе
+// экосистему можно было создать, наполнить и удалить, но не раскатать
+// настройки удачной на остальные — то есть ради чего ДНК и заведена.
+let ECO_DNA_LIMIT = 50;
+async function ecoDnaCapture() {
+  if (!CUR_ECO_ID) return;
+  // askPrompt, а не нативный prompt: внутри Telegram WebView его может не
+  // быть вовсе, и кнопка тогда просто ничего не делает.
+  const name = ((await askPrompt('Как назвать слепок?',
+                                 {placeholder:'По имени его потом и выбирают'})) || '').trim();
+  if (!name) return;
+  try {
+    const d = await api(`/api/miniapp/ecosystem/${Number(CUR_ECO_ID)}/dna/capture`,
+                        {method:'POST', body: JSON.stringify({name, dna_type:'custom'})});
+    toast('🧬 ' + (d && d.message ? d.message : 'Слепок снят'));
+    ecoDnaPick();
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Слепок не снялся')); }
+}
+async function ecoDnaPick() {
+  const box = document.getElementById('ecoDnaBox');
+  if (!box) return;
+  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api('/api/miniapp/ecosystem_dna?limit=' + ECO_DNA_LIMIT);
+    const rows = listOf(d, 'items');
+    const dnaTotal = totalOf(d, rows);
+    if (!rows.length) {
+      box.innerHTML = empty('🧬','Слепков пока нет',
+        'Снимите слепок с экосистемы, которая вас устраивает, — и применяйте его к остальным');
+      return;
+    }
+    box.innerHTML = '<div class="lst">' + rows.map(r => `
+      <div class="row"><div class="row-body">
+        <div class="row-name">${esc(r.name || ('Слепок #' + r.id))}</div>
+        <div class="row-val">${esc(r.type_ru || '')}${r.mine ? '' : ' · общий'} · ${ago(r.created_at)}</div>
+      </div>
+      <div class="row-right" style="display:flex;gap:6px;align-items:center">
+        <button class="btn btn-s" style="padding:5px 10px;font-size:12px" onclick="ecoDnaApply(${Number(r.id)},'${escJs(r.name||'')}')">Применить</button>
+        ${r.mine ? `<button class="btn btn-s" style="padding:5px 10px;font-size:12px;color:var(--red)" onclick="ecoDnaDelete(${Number(r.id)},'${escJs(r.name||'')}')" aria-label="Удалить слепок">✕</button>` : ''}
+      </div></div>`).join('') + '</div>'
+      + moreBtn(rows.length, dnaTotal, 'ecoDnaMore()');
+  } catch(e) {
+    // Пустой блок читался бы как «слепков нет», а их могло быть сколько угодно.
+    box.innerHTML = errHtml(errRu(e, 'Слепки не загрузились'), retryCall('ecoDnaPick'));
+  }
+}
+function ecoDnaMore() { ECO_DNA_LIMIT += 100; ecoDnaPick(); }
+async function ecoDnaApply(dnaId, name) {
+  if (!CUR_ECO_ID) return;
+  if (!(await askConfirm('Применить слепок «' + (name||('#'+dnaId)) + '» к этой экосистеме? Изменятся её настройки: тип, регион, описание. Состав участников не тронется.'))) return;
+  try {
+    const d = await api(`/api/miniapp/ecosystem/${Number(CUR_ECO_ID)}/dna/apply`,
+                        {method:'POST', body: JSON.stringify({dna_id: Number(dnaId)})});
+    // Что именно изменилось, называет сервер и по-русски: экран не должен
+    // печатать имена столбцов.
+    toast('🧪 ' + (d && d.message ? d.message : 'Слепок применён'));
+    openEcoDetail(CUR_ECO_ID, (CUR_ECO && CUR_ECO.name) || '');
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Слепок не применился')); }
+}
+async function ecoDnaDelete(dnaId, name) {
+  if (!(await askConfirm('Удалить слепок «' + (name||('#'+dnaId)) + '»? Экосистемы, к которым он уже применён, не изменятся.'))) return;
+  try {
+    await api('/api/miniapp/ecosystem_dna/' + Number(dnaId), {method:'DELETE'});
+    toast('🗑 Слепок удалён');
+    ecoDnaPick();
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Слепок не удалился')); }
+}
+async function ecoClone() {
+  if (!CUR_ECO_ID) return;
+  const base = (CUR_ECO && CUR_ECO.name) || 'Экосистема';
+  const name = ((await askPrompt('Название копии',
+                                 {value: base + ' — копия'})) || '').trim();
+  if (!name) return;
+  try {
+    const d = await api(`/api/miniapp/ecosystem/${Number(CUR_ECO_ID)}/clone`,
+                        {method:'POST', body: JSON.stringify({name})});
+    toast('📑 ' + (d && d.message ? d.message : 'Копия создана'));
+    if (d && d.eco_id) openEcoDetail(Number(d.eco_id), name);
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Копия не создалась')); }
 }
 
 // Разбор экосистемы на отклонения. Весь ecosystem_brain (здоровье, давление,

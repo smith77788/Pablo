@@ -21,6 +21,7 @@ DELETE /api/miniapp/crm/deal/{deal_id}
 DELETE /api/miniapp/deeplink/{link_id}
 DELETE /api/miniapp/dm_campaign/{campaign_id}
 DELETE /api/miniapp/ecosystem/{eco_id}
+DELETE /api/miniapp/ecosystem_dna/{dna_id}
 DELETE /api/miniapp/editorial/policy
 DELETE /api/miniapp/experiment/{exp_id}
 DELETE /api/miniapp/funnel/step/{step_id}
@@ -213,6 +214,7 @@ GET /api/miniapp/dm_campaigns
 GET /api/miniapp/ecosystem/{eco_id}
 GET /api/miniapp/ecosystem/{eco_id}/drift
 GET /api/miniapp/ecosystem/{eco_id}/overlaps
+GET /api/miniapp/ecosystem_dna
 GET /api/miniapp/ecosystem_recommendations
 GET /api/miniapp/ecosystems
 GET /api/miniapp/editorial/policy
@@ -652,6 +654,7 @@ HEAD /api/miniapp/dm_campaigns
 HEAD /api/miniapp/ecosystem/{eco_id}
 HEAD /api/miniapp/ecosystem/{eco_id}/drift
 HEAD /api/miniapp/ecosystem/{eco_id}/overlaps
+HEAD /api/miniapp/ecosystem_dna
 HEAD /api/miniapp/ecosystem_recommendations
 HEAD /api/miniapp/ecosystems
 HEAD /api/miniapp/editorial/policy
@@ -1118,6 +1121,9 @@ POST /api/miniapp/dm_campaign/{campaign_id}/pause
 POST /api/miniapp/dm_campaigns
 POST /api/miniapp/ecosystem
 POST /api/miniapp/ecosystem/{eco_id}/auto_discover
+POST /api/miniapp/ecosystem/{eco_id}/clone
+POST /api/miniapp/ecosystem/{eco_id}/dna/apply
+POST /api/miniapp/ecosystem/{eco_id}/dna/capture
 POST /api/miniapp/ecosystem/{eco_id}/member/drop
 POST /api/miniapp/editorial/review
 POST /api/miniapp/entity_analysis
