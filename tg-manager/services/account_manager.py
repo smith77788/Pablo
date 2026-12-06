@@ -5203,7 +5203,7 @@ async def _check_all_sessions(pool: "asyncpg.Pool", bot=None) -> None:
         _tq(
             """a.is_active = TRUE AND a.session_str IS NOT NULL
                AND COALESCE(a.in_operation, FALSE) = FALSE""",
-            extra_cols=("a.session_conflict_at, a.foreign_session_hashes, "
+            extra_cols=("a.health_state_revision, a.session_conflict_at, a.foreign_session_hashes, "
                         "a.trusted_session_hashes, a.username, "
                         "(a.twofa_enc IS NOT NULL) AS twofa_saved, a.reserve_auth_hash, "
                         "(a.reserve_session_enc IS NOT NULL) AS has_reserve, "
@@ -5218,6 +5218,7 @@ async def _check_all_sessions(pool: "asyncpg.Pool", bot=None) -> None:
     checked = 0
     failed = 0
     busy = 0
+    unadmitted = 0
     # Автозащита (session_watch.guard): политика владельца читается раз за
     # проход, отчёт уходит одним сообщением на владельца в конце.
     _guard_cfg: dict = {}
@@ -5226,32 +5227,34 @@ async def _check_all_sessions(pool: "asyncpg.Pool", bot=None) -> None:
     for acc in accounts:
         if not acc["session_str"]:
             continue
-        # Атомарный захват у арбитра op_worker ПЕРЕД коннектом: check_account_
-        # status_full открывает ЖИВУЮ сессию. Снимок is_account_in_use оставлял
-        # окно гонки — операция захватывала аккаунт между проверкой и коннектом →
-        # одна сессия с двух IP = AUTH_KEY_DUPLICATED (особенно свежий флот).
-        _opw = None
-        _leased = True
+        _owner = acc["owner_id"]
+        # Read ancillary settings first, so they cannot stall a granted turn
+        # while the account identity or selected route is being replaced.
+        if _owner and _owner not in _guard_cfg:
+            try:
+                from services import account_shield as _shield
+                _guard_cfg[_owner] = await _shield.get_shield_config(pool, _owner)
+            except Exception as exc:
+                log.debug("session_health: shield policy unavailable owner=%s (%s)",
+                          _owner, type(exc).__name__)
+                _guard_cfg[_owner] = None
+        _cfg = _guard_cfg.get(_owner)
+        # Only a confirmed grant against the current owned DB snapshot can
+        # open this client's transport. Never fall back to a process-local claim.
         try:
-            from services import op_worker as _opw_mod
-            _opw = _opw_mod
-            _leased = await _opw.try_claim_account(int(acc["id"]))
-        except Exception:
-            _opw = None
-            _leased = True
+            from services import op_worker as _opw
+            _leased = await _opw.try_claim_session_monitor(
+                pool, _owner, acc["id"], revision=acc["health_state_revision"],
+                proxy_url=acc["proxy_url"], relay_url=acc["cf_relay_url"],
+            )
+        except Exception as exc:
+            log.warning("session_health: admission unconfirmed (%s)", type(exc).__name__)
+            _leased = False
         if not _leased:
+            unadmitted += 1
             continue
         try:
             from services import session_watch as _sw
-            _owner = int(acc["owner_id"]) if acc.get("owner_id") else 0
-            if _owner and _owner not in _guard_cfg:
-                try:
-                    from services import account_shield as _shield
-                    _guard_cfg[_owner] = await _shield.get_shield_config(pool, _owner)
-                except Exception as exc:
-                    log.debug("session_health: политика щита owner=%s: %s", _owner, exc)
-                    _guard_cfg[_owner] = None
-            _cfg = _guard_cfg.get(_owner)
             _guarded: dict = {}
 
             _alarm_found: dict = {}
@@ -5382,8 +5385,8 @@ async def _check_all_sessions(pool: "asyncpg.Pool", bot=None) -> None:
         from services import session_watch as _sw
         for _owner, _rows in _guard_rows.items():
             await _sw.send_guard_report(pool, bot, _owner, _rows)
-    log.info("session_health_monitor: checked=%d failed=%d busy=%d total=%d",
-             checked, failed, busy, len(accounts))
+    log.info("session_health_monitor: checked=%d failed=%d busy=%d total=%d unadmitted=%d",
+             checked, failed, busy, len(accounts), unadmitted)
 
 
 async def get_channel_members_count(

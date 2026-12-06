@@ -102,7 +102,9 @@ def test_connection_failure_cannot_be_reported_as_active(monkeypatch):
 
 class _MonPool:
     def __init__(self, acc_status):
-        self.row = {"id": 7, "session_str": "s" * 40, "acc_status": acc_status,
+        self.row = {"id": 7, "owner_id": 9, "session_str": "s" * 40,
+                    "health_state_revision": 0, "proxy_url": None, "cf_relay_url": None,
+                    "acc_status": acc_status,
                     "session_conflict_at": None, "phone": "+70000000007"}
 
     async def fetch(self, *a, **k):
@@ -119,7 +121,9 @@ def _monitor(monkeypatch, acc_status, result):
     async def _check(*a, **k):
         return dict(result)
 
-    async def _claim(_id):
+    async def _claim(pool, owner_id, account_id, *, revision, proxy_url, relay_url):
+        assert (owner_id, account_id, revision, proxy_url, relay_url) == (9, 7, 0, None, None)
+        assert pool.row["id"] == account_id
         return True
 
     async def _release(_ids):
@@ -130,7 +134,7 @@ def _monitor(monkeypatch, acc_status, result):
         return True
 
     monkeypatch.setattr(account_manager, "check_account_status_full", _check)
-    monkeypatch.setattr(op_worker, "try_claim_account", _claim)
+    monkeypatch.setattr(op_worker, "try_claim_session_monitor", _claim)
     monkeypatch.setattr(op_worker, "release_accounts", _release)
     monkeypatch.setattr(account_status, "set_status", _set)
     _run(account_manager._check_all_sessions(_MonPool(acc_status)))

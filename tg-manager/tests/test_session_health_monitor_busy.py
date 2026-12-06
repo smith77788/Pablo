@@ -23,6 +23,9 @@ async def test_periodic_monitor_preserves_busy_session_evidence(
         "owner_id": 845002,
         "phone": "synthetic-phone",
         "session_str": "synthetic-periodic-monitor-busy",
+        "health_state_revision": 7,
+        "proxy_url": "socks5://proxy.invalid:1080",
+        "cf_relay_url": "https://relay.invalid",
         "acc_status": acc_status,
         "session_conflict_at": object() if known_conflict else None,
     }
@@ -36,7 +39,7 @@ async def test_periodic_monitor_preserves_busy_session_evidence(
     session_notify = AsyncMock()
     no_connector = Mock(side_effect=AssertionError("must not open another connection"))
 
-    monkeypatch.setattr(op_worker, "try_claim_account", claim)
+    monkeypatch.setattr(op_worker, "try_claim_session_monitor", claim)
     monkeypatch.setattr(op_worker, "release_accounts", release)
     monkeypatch.setattr(am, "_make_client", no_connector)
     monkeypatch.setattr(account_shield, "get_shield_config", AsyncMock(return_value=None))
@@ -53,7 +56,10 @@ async def test_periodic_monitor_preserves_busy_session_evidence(
     finally:
         am._release_session(key)
 
-    claim.assert_awaited_once_with(row["id"])
+    claim.assert_awaited_once_with(
+        pool, row["owner_id"], row["id"], revision=row["health_state_revision"],
+        proxy_url=row["proxy_url"], relay_url=row["cf_relay_url"],
+    )
     release.assert_awaited_once_with([row["id"]])
     no_connector.assert_not_called()
     pool.execute.assert_not_awaited()
