@@ -44,6 +44,7 @@ def _lazy_handler(module_path: str, attr: str = "router"):
 
 
 from bot.handlers import start, bots, edit, audience, webhooks, broadcast, bulk
+from bot.handlers import share_cards
 from bot.handlers import commands as cmd_handler
 from bot.handlers import templates as tpl_handler
 from bot.handlers import schedule as sch_handler
@@ -587,6 +588,7 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(competitors_handler.router)
     dp.include_router(sub_handler.router)
     dp.include_router(start.router)
+    dp.include_router(share_cards.router)
     dp.include_router(bots.router)
     dp.include_router(edit.router)
     dp.include_router(audience.router)

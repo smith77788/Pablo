@@ -345,6 +345,15 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
     args = message.text.split(maxsplit=1)
     start_param = args[1].strip() if len(args) > 1 else ""
 
+    # These public share-card links only open a UI; they never initiate payment.
+    if start_param == "share_app":
+        await cmd_app(message)
+        return
+    if start_param == "share_plans":
+        from bot.handlers.subscription import cmd_subscription
+        await cmd_subscription(message, pool)
+        return
+
     # pay_<plan> → redirect to subscription screen
     if start_param.startswith("pay_"):
         from aiogram.utils.keyboard import InlineKeyboardBuilder
