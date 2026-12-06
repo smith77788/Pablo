@@ -356,6 +356,84 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("ecosystem_auto_discover uid=%d eco=%d", uid, eco_id)
             return _err(_INTERNAL_ERROR, 500)
 
+    _MEMBER_TYPE_RU = {"account": "аккаунт", "proxy": "прокси", "channel": "канал",
+                       "group": "группа", "bot": "бот"}
+
+    async def ecosystem_resync(request: web.Request) -> web.Response:
+        """Пересчитать метрики экосистемы и сверить её состав с реальностью.
+
+        Оба умения были написаны и подключены к ОДНОМУ входу — экрану
+        экосистем в боте (`bot/handlers/ecosystems.py`). В мини-аппе карточка
+        экосистемы ПОКАЗЫВАЛА health/pressure/risk из строки `ecosystems`, но
+        пересчитать их было нечем: числа старели ровно до того дня, когда
+        владелец зайдёт в бота, и карточка уверенно показывала здоровье
+        экосистемы, половина аккаунтов которой уже забанена.
+
+        `mode`:
+          * `scores`  — пересчёт и запись health/pressure/risk (ничего не удаляет);
+          * `members` — сверка состава: пропавшие объекты выпадают из
+            экосистемы, проблемные попадают в список `stale` с причиной.
+
+        Сверка состава удаляет только СВЯЗЬ с экосистемой и только у объектов,
+        которых в базе больше нет; сами объекты не трогаются, поэтому отката не
+        требуется — объект возвращается в экосистему добавлением. Тип, выборка
+        которого не удалась, движок пропускает целиком (fail-open): «база
+        молчит» не должно означать «участников больше нет».
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            eco_id = int(request.match_info["eco_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор экосистемы", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        mode = str((body or {}).get("mode") or "scores").strip()
+        if mode not in ("scores", "members"):
+            return _err("Неизвестный режим пересчёта", 400)
+        owns = await _safe_count(pool,
+            "SELECT COUNT(*) FROM ecosystems WHERE id=$1 AND owner_id=$2", eco_id, uid)
+        if not owns:
+            return _err("Экосистема не найдена", 404)
+        from services import ecosystem_brain
+        try:
+            if mode == "scores":
+                res = await ecosystem_brain.sync_ecosystem_scores(pool, eco_id, uid)
+            else:
+                res = await ecosystem_brain.sync_ecosystem_members(pool, eco_id, uid)
+        except Exception:
+            log.exception("ecosystem_resync uid=%d eco=%d mode=%s", uid, eco_id, mode)
+            return _err("Пересчёт не удался — попробуйте позже", 500)
+        if mode == "scores":
+            health = res.get("health")
+            risk = res.get("risk_level") or "—"
+            return _json_resp({
+                "ok": True, "mode": mode, **res,
+                "message": (f"🔄 Метрики пересчитаны: здоровье "
+                            f"{round(float(health or 0) * 100)}%, риск {risk}")})
+        # Подписи типов — по-русски и НА СЕРВЕРЕ: экран печатал бы 'account'
+        # и 'proxy', а это то же, что показать владельцу имя столбца.
+        stale = [
+            {"type": m.get("type") or "",
+             "type_ru": _MEMBER_TYPE_RU.get(m.get("type") or "", m.get("type") or "объект"),
+             "label": str(m.get("label") or "")[:120],
+             "issue": str(m.get("issue") or "")[:160]}
+            for m in (res.get("stale") or [])
+        ]
+        ok_n, removed = int(res.get("ok") or 0), int(res.get("removed") or 0)
+        parts = [f"в строю {ok_n}"]
+        if stale:
+            parts.append(f"с проблемами {len(stale)}")
+        if removed:
+            parts.append(f"выпало {removed}")
+        return _json_resp({
+            "ok": True, "mode": mode, "ok_count": ok_n,
+            "removed": removed, "stale": stale,
+            "message": "🧹 Состав сверён: " + ", ".join(parts)})
+
     async def ecosystem_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -1236,6 +1314,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/ecosystems", ecosystems_list)
     app.router.add_get("/api/miniapp/ecosystem/{eco_id}", ecosystem_detail)
     app.router.add_post("/api/miniapp/ecosystem/{eco_id}/auto_discover", ecosystem_auto_discover)
+    app.router.add_post("/api/miniapp/ecosystem/{eco_id}/resync", ecosystem_resync)
     app.router.add_post("/api/miniapp/ecosystem/{eco_id}/member/drop", ecosystem_member_drop)
     app.router.add_get("/api/miniapp/ecosystem/{eco_id}/drift", ecosystem_drift)
     app.router.add_post("/api/miniapp/ecosystem", ecosystem_create)

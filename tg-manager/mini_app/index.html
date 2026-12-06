@@ -36174,6 +36174,18 @@ async function openEcoDetail(ecoId, ecoName) {
       <div id="ecoDrift" style="margin:0 16px">
         <button class="btn btn-s" style="width:100%" onclick="ecoDrift()">🔀 Проверить, что в экосистеме не так</button>
       </div>
+      <div class="sec" style="margin-top:8px">Пересчёт</div>
+      <div style="padding:0 16px;font-size:12px;color:var(--hint);line-height:1.45">
+        Здоровье, давление и риск выше — это сохранённые числа, а не живой замер.
+        Пересчёт обновляет их по текущему состоянию участников. Сверка состава
+        убирает из экосистемы объекты, которых в базе больше нет, и называет те,
+        с которыми что-то не так.
+      </div>
+      <div style="display:flex;gap:8px;padding:8px 16px 0">
+        <button class="btn btn-s" style="flex:1;font-size:12px;padding:10px 6px" onclick="ecoResync('scores')">🔄 Пересчитать метрики</button>
+        <button class="btn btn-s" style="flex:1;font-size:12px;padding:10px 6px" onclick="ecoResync('members')">🧹 Сверить состав</button>
+      </div>
+      <div id="ecoResyncBox" style="margin:8px 16px 0"></div>
       <div class="sec" style="margin-top:8px">ДНК экосистемы</div>
       <div style="padding:0 16px;font-size:12px;color:var(--hint);line-height:1.45">
         Слепок — это настройки удачной экосистемы (тип, регион, описание), снятые
@@ -36192,6 +36204,39 @@ async function openEcoDetail(ecoId, ecoName) {
       </div>`;
     txt('ecodetail-body', html);
   } catch(e) { txt('ecodetail-body', errHtml(errRu(e), `openEcoDetail(${ecoId})`)); }
+}
+
+// Пересчёт метрик и сверка состава. Оба умения (`sync_ecosystem_scores`,
+// `sync_ecosystem_members`) жили ТОЛЬКО в боте, хотя карточка экосистемы в
+// мини-аппе показывала именно те числа, которые они обновляют: здоровье
+// старело до того дня, когда владелец зайдёт в бота, и карточка уверенно
+// показывала здоровье экосистемы, половина аккаунтов которой уже забанена.
+async function ecoResync(mode) {
+  if (!CUR_ECO_ID) return;
+  if (mode === 'members' && !await askConfirm('Сверить состав экосистемы?\n\nОбъекты, которых в базе больше нет, выпадут из экосистемы. Сами аккаунты, каналы и прокси не удаляются — только их связь с этой экосистемой.')) return;
+  const box = document.getElementById('ecoResyncBox');
+  if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api('/api/miniapp/ecosystem/' + CUR_ECO_ID + '/resync',
+      {method: 'POST', body: JSON.stringify({mode: mode})});
+    // Текст серверный: числа знает только он.
+    toast(d.message || '🔄 Готово');
+    if (box) {
+      const stale = listOf(d, 'stale');
+      box.innerHTML = stale.length
+        ? '<div style="font-size:12px;color:var(--hint);margin-bottom:4px">С этими участниками что-то не так:</div>'
+          + stale.map(m => '<div style="font-size:13px;padding:4px 0;border-bottom:1px solid var(--border)">'
+              + '<b>' + esc(m.type_ru || '') + '</b> ' + esc(m.label || '')
+              + '<div style="font-size:12px;color:var(--red)">' + esc(m.issue || '') + '</div></div>').join('')
+        : '';
+    }
+    // Числа в карточке только что изменились — перечитываем её, иначе экран
+    // показывает старое здоровье рядом с тостом «пересчитано».
+    if (mode === 'scores') await openEcoDetail(CUR_ECO_ID);
+  } catch (e) {
+    if (box) box.innerHTML = '';
+    toast('⚠️ ' + errRu(e, 'Пересчёт не удался'));
+  }
 }
 
 // ДНК экосистемы: снять слепок, применить, клонировать. Все три умения жили
