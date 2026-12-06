@@ -34,13 +34,13 @@ class Meter:
         return await self._call(self.conn.execute, *args, **kwargs)
 
 
-def baseline_fn(worker):
-    path = os.getenv("INFRAGRAM_RECEIPT_BASELINE")
+def baseline_fn(worker, env="INFRAGRAM_RECEIPT_BASELINE", name="_restore_project_create_receipt"):
+    path = os.getenv(env)
     if not path:
         return None
     source = Path(path).read_text()
     node = next(n for n in ast.parse(source).body if isinstance(n, ast.AsyncFunctionDef)
-                and n.name == "_restore_project_create_receipt")
+                and n.name == name)
     module = dict(vars(worker))
     exec(compile(ast.Module(body=[node], type_ignores=[]), path, "exec"), module)
     return module[node.name]
@@ -74,6 +74,9 @@ async def test_confirmed_receipt_retry_owned_persistence(monkeypatch):
     monkeypatch.setattr(account_manager,"_make_client",forbidden)
     old = baseline_fn(w)
     new = w._restore_project_create_receipt
+    current_worker = w._run_op_task
+    previous_worker = baseline_fn(w, "INFRAGRAM_RECEIPT_FINISH_BASELINE", "_run_op_task")
+    current_dispatch = w.handler_for
     async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
         w.init_op_worker_pool(pool)
         aid = await pool.fetchval("""
@@ -91,7 +94,7 @@ async def test_confirmed_receipt_retry_owned_persistence(monkeypatch):
         pending_ids = []
         project_ids = []
 
-        async def fixture(i, already_synced=False):
+        async def fixture(i, already_synced=False, goal=1):
             project = await pool.fetchval("INSERT INTO network_instances(owner_id,name) VALUES($1,'Fixture') RETURNING id", OWNER)
             project_ids.append(project)
             nd = await pool.fetchval("""
@@ -104,8 +107,8 @@ async def test_confirmed_receipt_retry_owned_persistence(monkeypatch):
             # receipt, never create a resource or schedule a second send.
             oid = await pool.fetchval("""
                 INSERT INTO operation_queue(owner_id,op_type,status,params,total_items,done_items)
-                VALUES($1,'deploy_network','pending',$2::jsonb,1,0) RETURNING id
-            """,OWNER,json.dumps(params))
+                VALUES($1,'deploy_network','pending',$2::jsonb,$3,0) RETURNING id
+            """,OWNER,json.dumps(params),goal)
             pending_ids.append(oid)
             await pool.execute("""
                 UPDATE network_nodes SET status='creation_unconfirmed',
@@ -124,8 +127,37 @@ async def test_confirmed_receipt_retry_owned_persistence(monkeypatch):
                 """,OWNER,aid,TARGET+i)
             return oid, project, nd
 
-        async def attempt(handler, i, rtt):
-            oid, _, nd = await fixture(i,already_synced=i%2==1)
+        async def attempt(handler, i, rtt, *, worker=None, journal_rtt=0, goal=1,
+                          plain_reply=False, expected_coverage=0, expected_status="done"):
+            oid, _, nd = await fixture(i,already_synced=i%2==1,goal=goal)
+
+            class JournalMeter:
+                coverage_reads = 0
+
+                def __getattr__(self, name):
+                    return getattr(pool, name)
+
+                async def fetchrow(self, sql, *args, **kwargs):
+                    if "count(DISTINCT target)" in sql and "FROM operation_log" in sql:
+                        self.coverage_reads += 1
+                        if journal_rtt:
+                            await asyncio.sleep(journal_rtt)
+                    return await pool.fetchrow(sql, *args, **kwargs)
+
+            def dispatch(kind):
+                normal = current_dispatch(kind)
+                if not plain_reply or kind != "deploy_network":
+                    return normal
+
+                async def unmarked(*args, **kwargs):
+                    # Same result data is not evidence of this internal branch.
+                    return dict(await normal(*args, **kwargs))
+
+                return unmarked
+
+            monkeypatch.setattr(w,"handler_for",dispatch)
+            monkeypatch.setattr(w,"_run_op_task",worker if worker is not None else current_worker)
+            observed = JournalMeter()
             phase = []
 
             async def measured(conn,*args):
@@ -137,17 +169,22 @@ async def test_confirmed_receipt_retry_owned_persistence(monkeypatch):
 
             monkeypatch.setattr(w,"_restore_project_create_receipt",measured)
             before=time.perf_counter()
-            await w._process_pending(pool,None,slot_cap=1)
+            await w._process_pending(observed,None,slot_cap=1)
             task, = [t for t in w._active_op_tasks if t.get_name()==f"op:{oid}"]
             await asyncio.wait_for(asyncio.shield(task),5)
             wall=(time.perf_counter()-before)*1000
             result=await pool.fetchrow("""
-                SELECT status,done_items,
+                SELECT status,done_items,result,
                   1000*EXTRACT(EPOCH FROM (started_at-created_at))::float AS wait_ms,
                   1000*EXTRACT(EPOCH FROM (finished_at-started_at))::float AS service_ms
                 FROM operation_queue WHERE id=$1
             """,oid)
-            assert (result["status"],result["done_items"])==("done",1),dict(result)
+            assert (result["status"],result["done_items"])==(expected_status,1),dict(result)
+            persisted=json.loads(result["result"])
+            assert persisted["status"] == expected_status
+            assert set(persisted) == {"status", "created", "ok", "failed", "summary",
+                                      "total", "duration_s", "op_type"}
+            assert observed.coverage_reads == expected_coverage
             assert await pool.fetchval("SELECT ref_id FROM network_nodes WHERE id=$1",nd)==TARGET+i
             assert not await pool.fetchval("SELECT count(*) FROM project_create_receipts WHERE node_id=$1",nd)
             expected=("Newer synced title",19) if i%2==1 else ("Confirmed fixture",5)
@@ -158,7 +195,8 @@ async def test_confirmed_receipt_retry_owned_persistence(monkeypatch):
             assert statements==(5 if handler is old else 1)
             assert len(phase)==1
             return {"poll_to_persist":wall,"receipt_phase":elapsed,
-                    "dispatch_wait":result["wait_ms"],"claimed_to_terminal":result["service_ms"]}
+                    "dispatch_wait":result["wait_ms"],"claimed_to_terminal":result["service_ms"],
+                    "queue_to_terminal":result["wait_ms"]+result["service_ms"]}
 
         try:
             if old:
@@ -179,6 +217,20 @@ async def test_confirmed_receipt_retry_owned_persistence(monkeypatch):
             else:
                 await attempt(new,0,0)
                 await attempt(new,1,0)
+            await attempt(new,200,0,goal=2,expected_coverage=1,expected_status="partial")
+            await attempt(new,201,0,plain_reply=True,expected_coverage=1)
+            if previous_worker:
+                for simulated in (0,.02):
+                    pair = {"old":[],"new":[]}
+                    for j in range(12):
+                        order=[("old",previous_worker,1),("new",current_worker,0)]
+                        for idx,(name,version,reads) in enumerate(order if j%2==0 else order[::-1]):
+                            i=300+(100 if simulated else 0)+j*2+idx
+                            saved=await attempt(new,i,0,worker=version,journal_rtt=simulated,
+                                                expected_coverage=reads)
+                            pair[name].append(saved["queue_to_terminal"])
+                    print("RECEIPT_FINAL_BENCH",{"coverage_rtt_ms":simulated*1000,
+                          **{name:summarize(values) for name,values in pair.items()}})
             assert await pool.fetchval("""
                 SELECT title FROM managed_channels WHERE owner_id=$1 AND channel_id=$2
             """,OUTSIDER,TARGET)=="foreign synchronous card"

@@ -579,10 +579,19 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             _le = _journal if (_journal or {}).get("event_id") is not None else None
             if _le:
+                from services.secret_masking import redact_secrets
+
+                message = str(_le["message"] or "")
+                # Mask diagnostics before clipping; clipping first can remove
+                # the delimiter that identifies a credential in the message.
+                preview = (
+                    redact_secrets(message, limit=len(message))[:200] if len(message) <= 8192
+                    else "Диагностика слишком длинная для безопасного предпросмотра."
+                )
                 d["last_event"] = {
                     "target": str(_le["target"] or "")[:64],
                     "status": str(_le["status"] or "").lower(),
-                    "message": str(_le["message"] or "")[:200],
+                    "message": preview,
                     "age_s": int(_le["age_s"] or 0),
                 }
             from services import op_worker as _ow

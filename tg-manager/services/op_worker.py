@@ -7371,6 +7371,9 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                         "того же места."
                     )
 
+            _local_project_receipt = type(result) is _LocallyRestoredProjectResult
+            if _local_project_receipt:
+                result = dict(result)
             project_state = None
             if project_claimed_at is not None:
                 # A late Telegram reply can still prove a resource exists,
@@ -7447,6 +7450,12 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
 
             elapsed = time.monotonic() - _t_start
             duration_seconds = round(elapsed, 1)
+            _restored_locally = (
+                op_type == "deploy_network"
+                and project_claimed_at is not None
+                and project_state == "running"
+                and _local_project_receipt
+            )
             result = _normalize_result(result, op_type, duration_seconds)
             # Явно выбранные аккаунты, которые операция просила, но не получила
             # (заняты, на кулдауне, в карантине). Раньше они выпадали молча, и
@@ -7495,11 +7504,11 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # покрытие выходило на единицу больше реальной работы — живой
             # Postgres показал done_items=21 при цели 20 и 13 при 12. Счётчик
             # прогресса врать не должен ни в одну сторону.
-            # When a defensive account-health check has already met its goal,
-            # coverage cannot change either branch below. Keep the same
-            # recovery reads for incomplete evidence and every other type.
+            # A full queue counter makes the coverage read irrelevant for these
+            # two cases. Incomplete evidence and ordinary project execution
+            # still read the journal; external actions and claim fences are unchanged.
             _skip_coverage = (
-                op_type == "check_accounts_health"
+                (op_type == "check_accounts_health" or _restored_locally)
                 and _progress is not None
                 and _goal == _done_q
                 and _goal > 0
@@ -19819,6 +19828,10 @@ async def _record_network_node(
     return False
 
 
+class _LocallyRestoredProjectResult(dict):
+    """In-process evidence after the receipt transaction, with no payload flag."""
+
+
 class _ProjectAttemptStopped(Exception):
     """This project attempt is no longer entitled to send the next step."""
 
@@ -19905,8 +19918,10 @@ async def _exec_deploy_network(
                 left = sum(not n.get("ref_id") and n["id"] != recovered for n in nodes)
                 left += sum((e.get("edge_type") or "").lower() not in ("ownership","partnership") for e in edges)
                 note = "Созданный ресурс привязан по сохранённому ответу Telegram."
-                return {"status":"partial" if left else "done","created":1,"ok":1,"failed":left,
-                        "summary":note + (f" Осталось шагов: {left}. Откройте новый план." if left else "")}
+                return _LocallyRestoredProjectResult(
+                    status="partial" if left else "done", created=1, ok=1, failed=left,
+                    summary=note + (f" Осталось шагов: {left}. Откройте новый план." if left else ""),
+                )
     # Earlier successful nodes can change the digest before a local-only
     # repair. An old digest is still never used to send further Telegram work.
     if confirmed and params["topology_digest"] != _nb.deployment_topology_digest(d):

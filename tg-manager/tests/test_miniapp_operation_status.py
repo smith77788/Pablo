@@ -218,3 +218,83 @@ def test_operation_status_distinguishes_unavailable_from_not_found(monkeypatch):
             assert status == 200 and body["duration_s"] == 30
 
     asyncio.run(scenario())
+
+
+def test_latest_diagnostic_masks_credentials_before_clipping(monkeypatch):
+    import asyncio
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from services import mini_app_operations
+
+    owner = 42
+    op_id = 101
+    ordinary = "Ожидание закончилось; проверка продолжена."
+    private_value = "synthetic-password-should-not-leave-diagnostic"
+    prefix = "x" * 178
+    diagnostic = prefix + " socks5://fixture:" + private_value + "@example.invalid"
+
+    class FixturePool:
+        message = ordinary
+
+        async def fetchrow(self, sql, *args):
+            if args != (op_id, owner):
+                return None
+            if "FROM operation_queue WHERE id=$1 AND owner_id=$2" in sql:
+                return {
+                    "id": op_id,
+                    "op_type": "fixture",
+                    "status": "failed",
+                    "lifecycle": "failed",
+                    "summary": "Проверка не завершилась",
+                }
+            if "latest.id AS event_id" in sql:
+                return {
+                    "target": "#demo",
+                    "message": self.message,
+                    "status": "error",
+                    "age_s": 4,
+                    "event_id": 12,
+                }
+            return None
+
+        async def fetch(self, *args):
+            return []
+
+    monkeypatch.setattr(mini_app_api, "_get_uid",
+                        lambda request: int(request.headers.get("X-Fixture-UID", 0)))
+    pool = FixturePool()
+
+    async def scenario():
+        app = web.Application()
+        mini_app_operations.setup_routes(app, pool)
+        async with TestClient(TestServer(app)) as client:
+            async def get(uid):
+                return await client.get(f"/api/miniapp/operation/{op_id}",
+                                        headers={"X-Fixture-UID": str(uid)})
+
+            response = await get(owner)
+            assert response.status == 200
+            body = await response.json()
+            expected = {"target": "#demo", "message": ordinary, "status": "error", "age_s": 4}
+            assert body["last_event"] == expected
+
+            pool.message = diagnostic
+            response = await get(owner)
+            assert response.status == 200
+            body = await response.json()
+            expected["message"] = (prefix + " socks5://fixture:***@example.invalid")[:200]
+            assert body["last_event"] == expected
+            assert private_value[:9] not in await response.text()
+            assert pool.message == diagnostic
+            assert (body["status"], body["summary"]) == ("failed", "Проверка не завершилась")
+
+            pool.message = "socks5://fixture:" + private_value * 300 + "@example.invalid"
+            response = await get(owner)
+            assert response.status == 200
+            assert "слишком длинная" in (await response.json())["last_event"]["message"]
+            assert private_value[:9] not in await response.text()
+            assert (await get(owner + 1)).status == 404
+
+    asyncio.run(scenario())
