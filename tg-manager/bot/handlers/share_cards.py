@@ -1,5 +1,8 @@
 """Public, editorial Telegram inline cards. A user chooses whether to send one."""
+import asyncio
 from dataclasses import dataclass
+import logging
+import os
 from html import escape
 
 from aiogram import Bot, Router
@@ -9,9 +12,11 @@ from aiogram.types import (
 )
 
 router = Router(name="public_share_cards")
+log = logging.getLogger(__name__)
 BOT_USERNAME = "MEXAHI3MBOT"
 BOT_URL = f"https://t.me/{BOT_USERNAME}"
 CHANNEL_URL = "https://t.me/Infragram_Info"
+INLINE_PLACEHOLDER = "Выберите карточку или введите: старт, операции, модерация, тарифы"
 
 
 @dataclass(frozen=True)
@@ -35,7 +40,19 @@ CARDS = (
          "Три шага после первого входа",
          "1. Откройте Mini App.\n2. В «Ботах» или «Каналах» выберите один свой ресурс.\n"
          "3. После пробного действия проверьте его статус в «Операциях».",
-         "быстрый старт начать обучение инструкция guide start first операции"),
+         "быстрый старт начать обучение инструкция guide start first"),
+    Card("operations", "🎛 Рабочий центр Infragram",
+         "Где смотреть состояние и приоритеты",
+         "В Рабочем центре собраны приоритеты, рабочие пространства и состояние "
+         "сервиса. Откройте его в своём Mini App, чтобы проверить задачи.",
+         "операции состояние прогресс задачи рабочий центр operations status",
+         "Открыть Рабочий центр", "share_ops"),
+    Card("guard", "🛡 Модерация своего чата",
+         "Настройки защиты и модерации для администраторов",
+         "В Infragram можно настроить правила для своего чата: удаление служебного "
+         "шума, антиспам и команды модерации. Этот пост ничего не применяет к чату.",
+         "модерация модератор антиспам защита чат очистка guard moderation spam",
+         "Открыть модератор", "share_guard"),
     Card("plans", "💳 Тарифы Infragram",
          "Сравните возможности перед выбором",
          "Сначала проверьте свой сценарий в Mini App. Когда понадобятся дополнительные "
@@ -43,6 +60,9 @@ CARDS = (
          "тариф тарифы планы подписка стоимость plans pricing subscription",
          "Сравнить тарифы", "share_plans"),
 )
+
+
+SHARE_START_PARAMS = frozenset(card.start for card in CARDS)
 
 
 def _terms(text: str) -> list[str]:
@@ -76,6 +96,36 @@ def make_result(card: Card) -> InlineQueryResultArticle:
             [InlineKeyboardButton(text="Поделиться карточкой", switch_inline_query="")],
         ]),
     )
+
+
+async def ensure_public_inline(bot: Bot) -> None:
+    """Enable these public results for the primary bot, not mirror identities.
+
+    Only portable inline settings are sent. Existing settings in Telegram are
+    left intact when inline is already enabled; opting out skips reconciliation.
+    Called as a bounded background startup task, never as an HTTP readiness check.
+    """
+    if os.getenv("INFRAGRAM_AUTO_INLINE", "1").lower() in {"0", "false", "off"}:
+        return
+    try:
+        async with asyncio.timeout(12):
+            me = await bot.get_me()
+            if (me.username or "").casefold() != BOT_USERNAME.casefold():
+                return
+            if me.supports_inline_queries:
+                log.info("Infragram inline catalog already enabled")
+                return
+            await bot.set_my_settings(
+                supports_inline_queries=True,
+                inline_query_placeholder=INLINE_PLACEHOLDER,
+                needs_inline_query_location=False,
+            )
+            if not (await bot.get_me()).supports_inline_queries:
+                log.warning("Infragram inline activation not yet reflected by Telegram")
+                return
+            log.info("Infragram inline catalog enabled and verified")
+    except Exception as exc:
+        log.warning("Infragram inline activation deferred: %s", type(exc).__name__)
 
 
 @router.inline_query()

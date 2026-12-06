@@ -1338,6 +1338,7 @@ async def main() -> None:
             _spawn(_web_resilient("payment_webhook", payment_webhook.run, pool, bot))
 
         _spawn(_register_bot_commands(), name="register_bot_commands")
+        _spawn(share_cards.ensure_public_inline(bot), name="infragram_inline_settings")
 
         # Карта транспорта аккаунтов (релей/прокси) — через _web_resilient, то
         # есть ВО ВСЕХ ролях. Под ROLE=web фоновые циклы не запускаются вовсе, а

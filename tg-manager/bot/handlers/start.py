@@ -271,6 +271,14 @@ async def cb_onboarding_change(call: CallbackQuery, pool: asyncpg.Pool) -> None:
 
 @router.message(CommandStart())
 async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
+    from bot.handlers.share_cards import SHARE_START_PARAMS
+
+    args = (message.text or "").split(maxsplit=1)
+    start_param = args[1].strip() if len(args) > 1 else ""
+    # Share cards are public, but opening their workflows is a private bot action.
+    if start_param in SHARE_START_PARAMS and message.chat.type != "private":
+        return
+
     uid = message.from_user.id
     admin = is_platform_admin(uid)
 
@@ -341,10 +349,6 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
     except Exception:
         log_exc_swallow(log, "Не удалось обработать вход пользователя")
 
-    # Handle deep link params from /start
-    args = message.text.split(maxsplit=1)
-    start_param = args[1].strip() if len(args) > 1 else ""
-
     # These public share-card links only open a UI; they never initiate payment.
     if start_param == "share_app":
         await cmd_app(message)
@@ -352,6 +356,18 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
     if start_param == "share_plans":
         from bot.handlers.subscription import cmd_subscription
         await cmd_subscription(message, pool)
+        return
+
+    if start_param == "share_ops":
+        await cmd_app(message, prefer_workcenter=True)
+        return
+    if start_param == "share_guard":
+        from aiogram.utils.keyboard import InlineKeyboardBuilder
+        from bot.callbacks import GuardCb
+        kb = InlineKeyboardBuilder()
+        kb.button(text="🛡 Открыть настройки модерации", callback_data=GuardCb(action="menu"))
+        await message.answer("Выберите свой чат в меню модерации. Эта кнопка ничего не удаляет.",
+                             reply_markup=kb.as_markup())
         return
 
     # pay_<plan> → redirect to subscription screen
@@ -854,7 +870,7 @@ def _app_entry_url(value: str) -> str:
 
 
 @router.message(Command("app"))
-async def cmd_app(message: Message) -> None:
+async def cmd_app(message: Message, prefer_workcenter: bool = False) -> None:
     """Открыть Infragram Mini App."""
     from config import MINI_APP_URL as _MINI_APP_URL
     from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -886,8 +902,11 @@ async def cmd_app(message: Message) -> None:
         return
 
     kb = InlineKeyboardBuilder()
+    if prefer_workcenter:
+        kb.button(text="🎛 Рабочий центр", web_app=WebAppInfo(url=f"{url}#workcenter"))
     kb.button(text="🌐 Открыть приложение", web_app=WebAppInfo(url=url))
-    kb.button(text="🎛 Рабочий центр", web_app=WebAppInfo(url=f"{url}#workcenter"))
+    if not prefer_workcenter:
+        kb.button(text="🎛 Рабочий центр", web_app=WebAppInfo(url=f"{url}#workcenter"))
     kb.adjust(1)
     await message.answer(
         "📱 <b>Infragram Mini App</b>\n\n"
