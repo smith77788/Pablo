@@ -166,8 +166,8 @@ _AUTH_DUP_BACKOFF = (5.0,)
 # независимо от подсистемы и от наличия account_id. Потокобезопасен (threading.Lock),
 # т.к. подключения идут из разных event-loop (бот и aiohttp-веб).
 _session_inuse_lock = threading.Lock()
-# session_key -> (момент захвата, слабая ссылка на держащего клиента | None)
-_session_inuse: dict[str, tuple[float, "weakref.ref | None"]] = {}
+# session_key -> обычный временный захват или точный держатель read-only проверки.
+_session_inuse: dict[str, tuple[float, weakref.ReferenceType | None] | _HealthTransportHold] = {}
 # Если release потерялся (краш таски/утечка) — авто-освобождение, чтобы сессия не
 # залипла навсегда.
 #
@@ -193,6 +193,18 @@ _SESSION_INUSE_BLIND_STALE_S = 3600.0
 # Сколько операция ждёт освобождения сессии другим коннектом, прежде чем сдаться
 # (транзиентный скип, НЕ смерть). Диагностика/валидация ждут 0 — падают сразу.
 _SESSION_ACQUIRE_WAIT_S = 25.0
+# Only exact reads keep a process-local fence through uncertain transport
+# cleanup. This is not a Telegram logout or a cross-replica lease.
+_HEALTH_CLOSE_WAIT_S = 10.0
+_HEALTH_CLOSE_RETRY_BACKOFF_S = 10.0
+
+
+class _HealthTransportHold:
+    def __init__(self) -> None:
+        self.loop = asyncio.get_running_loop()
+        self.client: Any = None
+        self.cleanup: asyncio.Task | None = None
+        self.retry_at = 0.0
 
 
 class SessionBusyError(ConnectionError):
@@ -408,12 +420,14 @@ def _client_is_connected(client) -> bool:
         return True
 
 
-def _try_acquire_session(key: str) -> bool:
+def _try_acquire_session(key: str, health_hold: _HealthTransportHold | None = None) -> bool:
     if not key:
         return True
     now = time.time()
     with _session_inuse_lock:
         held = _session_inuse.get(key)
+        if isinstance(held, _HealthTransportHold):
+            return False
         if held is not None:
             ts, ref = held
             holder = None
@@ -429,7 +443,7 @@ def _try_acquire_session(key: str) -> bool:
                      else _SESSION_INUSE_BLIND_STALE_S)
             if (now - ts) < limit:
                 return False
-        _session_inuse[key] = (now, None)
+        _session_inuse[key] = (now, None) if health_hold is None else health_hold
         return True
 
 
@@ -447,7 +461,7 @@ def _note_session_holder(key: str, client) -> None:
         return  # объект без слабых ссылок — запись остаётся «слепой»
     with _session_inuse_lock:
         held = _session_inuse.get(key)
-        if held is None:
+        if held is None or isinstance(held, _HealthTransportHold):
             return
         _session_inuse[key] = (held[0], ref)
 
@@ -465,7 +479,7 @@ def _release_session(key: str, client=None) -> None:
         return
     with _session_inuse_lock:
         held = _session_inuse.get(key)
-        if held is None:
+        if held is None or isinstance(held, _HealthTransportHold):
             return
         if client is not None:
             ref = held[1]
@@ -478,6 +492,46 @@ def _release_session(key: str, client=None) -> None:
             if owner is not None and owner is not client:
                 return  # записью владеет уже другой коннект
         _session_inuse.pop(key, None)
+
+
+def _release_health_transport(key: str, hold: _HealthTransportHold) -> None:
+    # A legacy release/reaper cannot drop this holder. A stale callback also
+    # cannot touch a successor; release requires the exact same holder.
+    with _session_inuse_lock:
+        if _session_inuse.get(key) is not hold:
+            return
+        _session_inuse.pop(key, None)
+    hold.client = None
+
+
+async def _confirm_health_transport_closed(key: str, hold: _HealthTransportHold) -> None:
+    try:
+        result = hold.client.disconnect()
+        if inspect.isawaitable(result):
+            await result
+        if _client_is_connected(hold.client):
+            hold.retry_at = hold.loop.time() + _HEALTH_CLOSE_RETRY_BACKOFF_S
+            return
+    except asyncio.CancelledError:
+        hold.retry_at = hold.loop.time() + _HEALTH_CLOSE_RETRY_BACKOFF_S
+        raise
+    except Exception as exc:
+        hold.retry_at = hold.loop.time() + _HEALTH_CLOSE_RETRY_BACKOFF_S
+        log.warning("health transport: disconnect unconfirmed (%s)", type(exc).__name__)
+        return
+    _release_health_transport(key, hold)
+
+
+def _retry_health_transport_close(key: str) -> bool:
+    """Retry only our previous teardown, on its original event loop, never connect."""
+    with _session_inuse_lock:
+        hold = _session_inuse.get(key)
+    if not isinstance(hold, _HealthTransportHold) or hold.cleanup is None:
+        return False
+    if (hold.loop is asyncio.get_running_loop() and hold.cleanup.done()
+            and hold.loop.time() >= hold.retry_at and hold.client is not None):
+        hold.cleanup = hold.loop.create_task(_confirm_health_transport_closed(key, hold))
+    return True
 
 
 def _bind_session_release(client, key: str) -> None:
@@ -4819,13 +4873,17 @@ async def check_account_status_full(
             "no_session": True,
         }
     # Мьютекс сессии: если аккаунт СЕЙЧАС занят операцией/прогревом — НЕ открываем
-    # вторую сессию (это и есть AUTH_KEY_DUPLICATED). Занят = заведомо жив, поэтому
-    # честно докладываем 'active' без второго коннекта. budget=0: проверка не ждёт.
+    # второе подключение (риск AUTH_KEY_DUPLICATED). Значение active сохранено
+    # для совместимости, но session_busy означает, что наблюдения НЕ было.
     _skey = _session_key(session_string, _acc)
-    if not _try_acquire_session(_skey):
+    readonly = not check_spambot and not check_sessions and on_alive is None
+    health_hold = _HealthTransportHold() if readonly else None
+    if not _try_acquire_session(_skey, health_hold):
+        cleanup_pending = readonly and _retry_health_transport_close(_skey)
         return {
             "status": "active",
-            "reason": "Аккаунт сейчас занят операцией (сессия жива) — проверка отложена.",
+            "reason": ("Отключение предыдущего клиента не подтверждено — проверка отложена."
+                       if cleanup_pending else "Сессия используется — проверка отложена."),
             "display_name": "",
             "session_busy": True,
             # Проверки не было вовсе — см. should_persist_account_status.
@@ -4835,6 +4893,8 @@ async def check_account_status_full(
     try:
         # Construction can fail before a client exists; still release our reservation.
         client = _make_client(session_string, _acc, _mutex_managed=True)
+        if health_hold is not None:
+            health_hold.client = client
         await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
         # Записываем держателя: по нему мьютекс и понимает, что сессия занята.
         # Без этого запись остаётся «слепой» и на аварии, съевшей release,
@@ -5089,12 +5149,22 @@ async def check_account_status_full(
         # оставалась онлайн с IP проверки, а затем операция коннектила ту же сессию
         # с другого IP → AUTH_KEY_DUPLICATED (безвозвратно). Теперь всегда рвём
         # коннект и освобождаем мьютекс сессии.
-        try:
-            if client is not None and client.is_connected():
-                await safe_disconnect(client)
-        except Exception:
-            log_exc_swallow(log, "check_account_status_full: disconnect")
-        _release_session(_skey, client)
+        if health_hold is not None:
+            if client is None:
+                _release_health_transport(_skey, health_hold)
+            else:
+                # asyncio.wait does not cancel its child on timeout or parent
+                # cancellation; only confirmed teardown can drop the fence.
+                cleanup = asyncio.create_task(_confirm_health_transport_closed(_skey, health_hold))
+                health_hold.cleanup = cleanup
+                await asyncio.wait({cleanup}, timeout=_HEALTH_CLOSE_WAIT_S)
+        else:
+            try:
+                if client is not None and client.is_connected():
+                    await safe_disconnect(client)
+            except Exception:
+                log_exc_swallow(log, "check_account_status_full: disconnect")
+            _release_session(_skey, client)
 
 
 # ── Session Health Monitor (мониторинг сессий) ──────────────────────────────
@@ -5147,6 +5217,7 @@ async def _check_all_sessions(pool: "asyncpg.Pool", bot=None) -> None:
     
     checked = 0
     failed = 0
+    busy = 0
     # Автозащита (session_watch.guard): политика владельца читается раз за
     # проход, отчёт уходит одним сообщением на владельца в конце.
     _guard_cfg: dict = {}
@@ -5202,6 +5273,11 @@ async def _check_all_sessions(pool: "asyncpg.Pool", bot=None) -> None:
                 acc["session_str"], _acc=dict(acc), check_spambot=False,
                 check_sessions=True, on_alive=_on_alive,
             )
+            if result.get("session_busy") is True:
+                # A local reservation is not evidence about Telegram. Leave the
+                # previous verdict and conflict marker intact for a real probe.
+                busy += 1
+                continue
             new_status = result["status"]
             # Чужие сеансы — тем же соединением (services/session_watch).
             _prof = result.get("profile") or {}
@@ -5306,7 +5382,8 @@ async def _check_all_sessions(pool: "asyncpg.Pool", bot=None) -> None:
         from services import session_watch as _sw
         for _owner, _rows in _guard_rows.items():
             await _sw.send_guard_report(pool, bot, _owner, _rows)
-    log.info("session_health_monitor: checked=%d failed=%d total=%d", checked, failed, len(accounts))
+    log.info("session_health_monitor: checked=%d failed=%d busy=%d total=%d",
+             checked, failed, busy, len(accounts))
 
 
 async def get_channel_members_count(
