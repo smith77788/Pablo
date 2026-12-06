@@ -37,8 +37,11 @@ assert.equal(attrs.get('role'), 'button');
 assert.equal(bar.tabIndex, 0);
 assert.match(attrs.get('aria-label'), /Открыть операцию №9.*10 из 20/);
 assert.match(bar.innerHTML, /&lt;заказ>/);
-assert.match(bar.innerHTML, /50%/);
-assert.deepEqual(eta, [[10, 20]]);
+assert.match(bar.innerHTML, /width:50%/);
+assert.doesNotMatch(bar.innerHTML, />50%/);
+assert.match(bar.innerHTML, /Время завершения неизвестно/);
+assert.doesNotMatch(bar.innerHTML, /ещё 2 мин/);
+assert.deepEqual(eta, []);
 const fire = (handler, key, repeat = false) =>
   bar[handler]({ key, repeat, preventDefault() {} });
 fire('onkeydown', 'Enter');
@@ -50,6 +53,7 @@ assert.deepEqual(opened, [9, 9, 9]);
 
 render({ ...op, done: 20 });
 assert.match(bar.innerHTML, /Итог ещё не подтверждён · &lt;заказ>/);
+assert.match(bar.innerHTML, /width:99%/);
 assert.doesNotMatch(bar.innerHTML, /ещё 2 мин/);
 render({ ...op, done: 24 });
 assert.match(bar.innerHTML, /Прогресс уточняется/);
@@ -60,7 +64,7 @@ for (const invalid of [{ done: -1 }, { done: Infinity }, { done: 'ошибка' 
   assert.match(bar.innerHTML, /Прогресс уточняется/);
   assert.doesNotMatch(bar.innerHTML, /NaN|Infinity|undefined|ещё 2 мин/);
 }
-assert.equal(eta.length, 1);
+assert.equal(eta.length, 0);
 context.markOpLiveBarStale();
 assert.match(bar.innerHTML, /Не удалось обновить статус · &lt;заказ>/);
 assert.doesNotMatch(bar.innerHTML, /из 20|100%|ещё 2 мин/);

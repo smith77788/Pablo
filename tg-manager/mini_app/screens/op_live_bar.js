@@ -7,7 +7,7 @@
 // самому.
 //
 // Теперь поверх всех экранов висит узкая плашка: что идёт, сколько сделано и
-// сколько осталось. Нажатие ведёт в саму операцию. Числа приходят из той же
+// доступный статус. Нажатие ведёт в саму операцию. Числа приходят из той же
 // ручки, что значки вкладок (`/api/miniapp/badges`), поэтому второго опроса
 // нет — только чаще, пока работа идёт.
 'use strict';
@@ -57,17 +57,11 @@ function renderOpLiveBar(op, stale = false) {
   // Это счётчик обработки, а не подтверждённый итог. Даже если все цели
   // обработаны, API вернул ещё работающую операцию: не показываем «100%» до
   // завершения. Несогласованные счётчики не заменяем выдуманным прогрессом.
-  const pct = measured ? Math.floor(done * 100 / total) : 0;
-  let eta = '';
-  try {
-    if (measured && !finishing && typeof _opEta === 'function') {
-      eta = _opEta(done, total, op.started_at);
-    }
-  } catch (_) { eta = ''; }
+  const pct = measured ? Math.min(99, Math.floor(done * 100 / total)) : 0;
   const label = op.label || 'Операция';
   const progress = stale ? 'Не удалось обновить статус'
     : measured ? num(done) + ' из ' + num(total) : 'Прогресс уточняется';
-  const status = finishing ? 'Итог ещё не подтверждён' : eta;
+  const status = finishing ? 'Итог ещё не подтверждён' : 'Время завершения неизвестно';
   // На узком экране конец строки скрывается. Важный статус ставим раньше
   // названия, чтобы длинное имя операции не спрятало отсутствие данных.
   const description = stale ? progress + ' · ' + label
@@ -77,7 +71,6 @@ function renderOpLiveBar(op, stale = false) {
   bar.innerHTML =
     '<span class="op-live-ico" aria-hidden="true">⚙️</span>' +
     '<span class="op-live-txt">' + esc(description) + '</span>' +
-    '<span class="op-live-pct" aria-hidden="true">' + (measured && !finishing ? pct + '%' : '…') + '</span>' +
     '<span class="op-live-fill" aria-hidden="true" style="width:' + pct + '%"></span>';
   bar.onclick = () => {
     if (typeof openOpDetail === 'function') openOpDetail(op.id);

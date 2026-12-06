@@ -11264,25 +11264,17 @@ function liveOpRows(items) {
     const total = Number(op.total) || 0;
     // done не может превышать total — та же защита, что в списке операций.
     const done = total > 0 ? Math.min(Number(op.done) || 0, total) : (Number(op.done) || 0);
-    const pct = Math.max(0, Math.min(100, Number(op.pct) || 0));
+    const pct = total > 0 ? Math.max(0, Math.min(99, Number(op.pct) || 0)) : 0;
     document.querySelectorAll('[data-op-cnt="' + id + '"]').forEach(el => {
-      // Разделитель берём из того, что уже написано: в списке это «12/340», в
-      // карточке «12 / 340». Своим форматом здесь мы бы переписали чужой.
-      el.textContent = (el.textContent || '').indexOf(' / ') >= 0
-        ? num(done) + ' / ' + num(total)
-        : num(done) + '/' + num(total);
+      if (total <= 0) { el.textContent = '—'; return; }
+      const spaced = el.hasAttribute('data-op-spaced');
+      el.textContent = num(done) + (spaced ? ' / ' : '/') + num(total);
     });
     document.querySelectorAll('[data-op-pct="' + id + '"]').forEach(el => {
       el.textContent = String(pct);
     });
     document.querySelectorAll('[data-op-bar="' + id + '"]').forEach(el => {
       el.style.width = pct + '%';
-    });
-    // Оценка «сколько ещё» пересчитывается вместе с числами, иначе она
-    // застывала бы на момент открытия экрана.
-    document.querySelectorAll('[data-op-eta="' + id + '"]').forEach(el => {
-      const t = _opEta(done, total, el.getAttribute('data-op-start'));
-      el.textContent = t ? ' · ' + t : '';
     });
   });
 }
@@ -11311,7 +11303,7 @@ function renderOpProgress(items) {
   // приходит в том же событии SSE. Запущенную массовую операцию оставалось
   // только досматривать: экран операций надо было ещё найти.
   el.innerHTML = items.map(op => {
-    const pct = Math.max(0, Math.min(100, Number(op.pct) || 0));
+    const pct = Math.max(0, Math.min(99, Number(op.pct) || 0));
     const total = Number(op.total) || 0;
     // done не может превышать total — та же защита, что в списке операций.
     const done = total > 0 ? Math.min(Number(op.done) || 0, total) : (Number(op.done) || 0);
@@ -11322,11 +11314,11 @@ function renderOpProgress(items) {
     return `<div class="op-progress-item${oid?' tap':''}"${oid?` id="op-prog-${oid}" onclick="openOpDetail(${oid})"`:''}>
       <div class="op-progress-header">
         <span class="op-progress-label">${esc(op.label || opRu(op.op_type))}</span>
-        <span class="op-progress-pct">${pct}%</span>
+        ${total > 0 && done === total ? '<span class="op-progress-pct">Итог не подтверждён</span>' : ''}
         ${stop}
       </div>
       <div class="prog"><div class="prog-fill" style="width:${pct}%"></div></div>
-      <div class="op-progress-bar">${num(done)} из ${num(total)}${oid?' · нажмите, чтобы открыть':''}</div>
+      <div class="op-progress-bar">${total > 0 ? 'По счётчику: ' + num(done) + ' из ' + num(total) : 'Прогресс уточняется'}${oid?' · нажмите, чтобы открыть':''}</div>
     </div>`;
   }).join('');
 }
@@ -17334,7 +17326,7 @@ function renderOps() {
   _renderOpsSelBar();
   {
     txt('opsList', ops.map(o=>{
-      const pct = o.total_items>0?Math.min(100,Math.round((o.done_items||0)/o.total_items*100)):0;
+      const pct = o.total_items>0?Math.min(99,Math.round((o.done_items||0)/o.total_items*100)):0;
       // done не может превышать total — защита от «34/17» у старых операций.
       const dDone = o.total_items>0?Math.min(o.done_items||0,o.total_items):(o.done_items||0);
       const [bc,bl]=_opLifeBadge(o);
@@ -17352,7 +17344,7 @@ function renderOps() {
           <div class="ava ava-orange">⚙️</div>
           <div class="li-body">
             <div class="li-name">${esc(o.label||opRu(o.op_type)||'операция')}</div>
-            <div class="li-sub" style="white-space:normal;overflow-wrap:anywhere"><span data-op-cnt="${o.id}">${num(dDone)+'/'+num(o.total_items||0)}</span>${_opEtaSpan(o)}${waitNote}${elapsed}</div>
+            <div class="li-sub" style="white-space:normal;overflow-wrap:anywhere"><span data-op-cnt="${o.id}">${o.total_items>0?num(dDone)+'/'+num(o.total_items):'—'}</span>${o.lifecycle==='running' && !o.active_wait ? ' · Время завершения неизвестно' : ''}${waitNote}${elapsed}</div>
           </div>
           <div style="display:flex;align-items:center;gap:6px">
             <span class="badge ${bc}">${bl}</span>
@@ -17479,16 +17471,16 @@ function _opNowLine(o) {
 }
 function _opDetLiveHtml(o) {
   const t = o.targets;
-  const total = (t && t.total) || o.total_items || 0;
+  const total = t ? (t.total || 0) : (o.total_items || 0);
   const doneN = t ? ((t.states || []).find(x => x.key === 'done') || {n:0}).n
                   : Math.min(o.done_items || 0, total || (o.done_items || 0));
-  const pct = total > 0 ? Math.min(100, Math.round(doneN / total * 100)) : 0;
+  const pct = total > 0 ? Math.min(99, Math.round(doneN / total * 100)) : 0;
   const now = _opNowLine(o);
   const timing = _opSnapshotTiming(o);
   let h = `<div class="lst" style="margin:12px 16px 0;padding:14px">
     <div style="font-size:12px;color:var(--hint)">${t ? 'Выполнено' : 'Обработано'}</div>
     <div style="font-size:24px;font-weight:700;line-height:1.2">${num(doneN)} <span style="font-size:15px;font-weight:500;color:var(--hint)">из ${num(total)}</span></div>`;
-  if (total > 0) h += `<div class="prog" style="margin:8px 0 2px" aria-hidden="true"><div class="prog-fill" data-op-bar="${o.id}" style="width:${pct}%"></div></div>
+  if (total > 0) h += `<div class="prog" style="margin:8px 0 2px" aria-hidden="true"><div class="prog-fill"${t ? '' : ' data-op-bar="' + o.id + '"'} style="width:${pct}%"></div></div>
     <div class="field-note">${t ? 'По журналу целей' : 'По счётчику очереди'}, не доля исходного плана.</div>`;
   if (now) h += `<div id="opdetNow" style="font-size:13px;margin-top:8px;white-space:pre-line">${esc(now)}</div>`;
   if (timing.cancellation !== null) h += `<div data-op-cancellation class="field-note">Отметка об отмене: ${esc(new Date(timing.cancellation).toLocaleString('ru-RU'))}</div>`;
@@ -17763,7 +17755,7 @@ async function openOpDetail(opId) {
       <div class="lst" style="margin:12px 16px 0">
         <div class="row"><div class="row-body"><div class="row-name">Тип</div><div class="row-val">${esc(o.label || opRu(o.op_type) || '')}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Статус</div><div class="row-val"><span class="badge ${bc}" id="opdetBadge">${bl}</span></div></div></div>
-        <div class="row"><div class="row-body"><div class="row-name">Обработано по счётчику очереди</div><div class="row-val"><span data-op-cnt="${o.id}">${o.total_items>0?num(dDone)+' / '+num(o.total_items):'—'}</span>${_opEtaSpan(o)}</div><div class="field-note">${_opQueueScope(o)}</div></div></div>
+        <div class="row"><div class="row-body"><div class="row-name">Обработано по счётчику очереди</div><div class="row-val"><span data-op-cnt="${o.id}" data-op-spaced>${o.total_items>0?num(dDone)+' / '+num(o.total_items):'—'}</span></div><div class="field-note">${_opQueueScope(o)}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Создано</div><div class="row-val">${o.created_at?new Date(o.created_at).toLocaleString('ru-RU'):''}</div></div></div>
         ${finished !== null?`<div class="row"><div class="row-body"><div class="row-name">Завершено</div><div class="row-val">${new Date(finished).toLocaleString('ru-RU')}</div></div></div>`:''}
         ${(o.summary&&o.summary!==o.error_msg)?`<div class="row"><div class="row-body"><div class="row-name">Итог</div><div class="row-val" style="white-space:pre-line">${opSummaryHtml(o.summary,o.op_type)}</div></div></div>`:''}
@@ -17958,25 +17950,6 @@ function _opDuration(sec) {
   if (h) return h+' ч '+m+' мин';
   if (m) return m+' мин '+s+' с';
   return s+' с';
-}
-// Сколько ещё ждать: по средней скорости с начала прогона. Владелец видел
-// «12/340» и не знал, ждать пять минут или до вечера. Оценка честно
-// грубая («≈», паузы от FloodWait в неё входят) и не показывается, пока
-// данных мало: по первым двум целям за десять секунд она врала бы в разы.
-function _opEta(done, total, startedAt, nowMs) {
-  done = +done || 0; total = +total || 0;
-  const t0 = startedAt ? Date.parse(startedAt) : NaN;
-  if (!(total > done) || done < 3 || !isFinite(t0)) return '';
-  const sec = ((nowMs || Date.now()) - t0) / 1000;
-  if (!(sec >= 30)) return '';
-  const left = (total - done) * sec / done;
-  if (left < 60) return '≈ меньше минуты';
-  return '≈ ещё ' + _opDuration(Math.round(left / 60) * 60).replace(/ 0 (мин|с)$/, '');
-}
-function _opEtaSpan(o) {
-  if (o.status !== 'running') return '';
-  const t = _opEta(o.done_items, o.total_items, o.started_at);
-  return `<span data-op-eta="${o.id}" data-op-start="${esc(o.started_at || '')}">${t ? ' · ' + esc(t) : ''}</span>`;
 }
 
 const OPLOG_PAGE = 200;

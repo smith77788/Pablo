@@ -87,7 +87,7 @@ def test_updater_clamps_the_numbers():
     """Сервер присылал «34 из 17» у старых операций — в списке это уже зажато."""
     body = _body("liveOpRows")
     assert "Math.min(Number(op.done) || 0, total)" in body, "done не зажат по total"
-    assert "Math.max(0, Math.min(100," in body, "процент не зажат в 0..100"
+    assert "Math.max(0, Math.min(99," in body, "полоса не должна показывать завершение активной операции"
 
 
 def test_finished_operation_updates_the_open_screen():

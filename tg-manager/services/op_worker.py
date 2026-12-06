@@ -6993,6 +6993,19 @@ async def _park_failed_dispatch_if_held(pool, op_id, owner_id, claimed_at):
     )
 
 
+def _operation_exception_preview(exc: Exception) -> str:
+    """Mask complete known credential patterns before any diagnostic is clipped."""
+    try:
+        raw = str(exc)
+        # A partial scan can cut off the delimiter needed to recognize a secret.
+        if len(raw) <= 8192:
+            return redact_secrets(raw, limit=len(raw))[:500]
+    except Exception:
+        # Broken stringification or masking must not prevent a terminal write.
+        pass
+    return "Подробности ошибки скрыты"
+
+
 async def _run_op_task_guarded(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
     """Точка входа поллера: реестр активных операций освобождается ВСЕГДА.
 
@@ -7048,7 +7061,8 @@ async def _run_op_task_guarded(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 _pro_ok, _pro_failed = await _journal_counters(pool, op_id)
                 _pro_status = op_status.classify_final(
                     op_status.FAILED, ok=_pro_ok, failed=_pro_failed)
-                _pro_reason = f"Операция не запустилась: {str(e)[:200]}"
+                _pro_preview = _operation_exception_preview(e)
+                _pro_reason = f"Операция не запустилась: {_pro_preview[:200]}"
                 _pro_summary = (
                     f"⚠️ Успело {_pro_ok}, затем операция не смогла запуститься"
                     if _pro_ok else f"❌ {_pro_reason}"
@@ -7084,10 +7098,12 @@ async def _run_op_task_guarded(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                         pool, op_id, row.get("owner_id"), _pro_op_type,
                         _pro_params, _pro_status, _pro_ok, _pro_failed,
                         _pro_summary)
+                    from html import escape as _escape_html
+
                     await _notify_owner_about_op(
                         pool, bot, row.get("owner_id"),
                         f"❌ <b>Операция #{op_id}</b> не запустилась: "
-                        f"{str(e)[:150]}\n\nПопробуйте запустить её снова."
+                        f"{_escape_html(_pro_preview[:150], quote=False)}\n\nПопробуйте запустить её снова."
                         + (f"\n\nУже отработанные цели ({_pro_ok}) повтор "
                            f"пропустит." if _pro_ok else ""),
                         dedup_key=f"prologue-fail:{op_id}", op_id=op_id,
@@ -7848,13 +7864,14 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # ровно последствия, и ни одного полезного.
             if await _failed_after_the_op_was_closed(pool, op_id, op_type, e):
                 return
+            _failure_preview = _operation_exception_preview(e)
             # Фиксируем ошибку в Infrastructure Memory
             try:
                 from services.infra_memory import record_account_op
 
                 for _acc_id in params.get("account_ids") or []:
                     record_account_op(
-                        int(_acc_id), op_type, success=False, error=str(e)[:100]
+                        int(_acc_id), op_type, success=False, error=_failure_preview[:100]
                     )
             except Exception as e2:
                 log_exc_swallow(log, f"infra_memory record_account_op (error) failed for op {op_id}: {e2}")
@@ -7882,8 +7899,8 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                     total_items=(_crash_prog["total_items"] if _crash_prog else None))
                 _crash_result = _normalize_result(
                     {"status": _crash_status, "ok": _crash_ok,
-                     "failed": _crash_failed, "reason": str(e)[:300],
-                     "summary": (f"Операция оборвалась: {str(e)[:120]}"
+                     "failed": _crash_failed, "reason": _failure_preview[:300],
+                     "summary": (f"Операция оборвалась: {_failure_preview[:120]}"
                                  + (f" · успело: {_crash_ok}" if _crash_ok else ""))},
                     op_type, round(time.monotonic() - _t_start, 1))
                 _dispatch_at = row.get("dispatch_claimed_at")
@@ -7899,7 +7916,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                     "UPDATE operation_queue SET status=$3, finished_at=now(), error_msg=$1, "
                     "result=$4::jsonb, acct_wait_since=NULL "
                     f"WHERE id=$2 AND status NOT IN {op_status.sql_terminal_list()}" + _failure_fence,
-                    str(e)[:500],
+                    _failure_preview,
                     op_id,
                     _crash_status,
                     json.dumps(_crash_result, ensure_ascii=False),
@@ -7925,7 +7942,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 # операции. Видно её было только в логе процесса.
                 await _announce_op_outcome(
                     pool, op_id, owner_id, op_type, params, _crash_status,
-                    _crash_ok, _crash_failed, str(e),
+                    _crash_ok, _crash_failed, _failure_preview,
                     duration_s=time.monotonic() - _t_started)
                 # Circuit breaker: record failure
                 await _circuit_breaker_record(owner_id, False)
@@ -7941,7 +7958,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 except Exception as e3:
                     log.warning("pacing_engine record_result (error) failed for op %d: %s", op_id, e3)
                 # Audit trail: write final failure to operation_audit for all related accounts
-                _err_str = str(e)[:400]
+                _err_str = _failure_preview[:400]
                 # Исход в аудите согласован со статусом, как на успешном пути:
                 # операция, взявшая часть целей, не пишется как чистый провал.
                 _crash_outcome = (
@@ -7986,7 +8003,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                     else:
                         retry_info = "\nОшибка не повторяется (фатальная)"
                 await _notify_operation_failed_attempt(
-                    pool, bot, owner_id, op_id, op_type, _crash_status, e, retry_info)
+                    pool, bot, owner_id, op_id, op_type, _crash_status, _failure_preview, retry_info)
 
                 # Расписание переживает и аварийный исход. Сюда попадают только
                 # исчерпавшие повторы (retry уже сказал «нет»), а раньше этот
@@ -7994,7 +8011,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 # упавшая с исключением, обрывала автопостинг молча и навсегда.
                 await _reschedule_recurring(
                     pool, bot, op_id, owner_id, op_type, params,
-                    productive=False, why=str(e)[:200],
+                    productive=False, why=_failure_preview[:200],
                 )
 
         finally:

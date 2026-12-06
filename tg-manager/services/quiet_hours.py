@@ -235,6 +235,44 @@ def build_digest(rows: list, window: str, *, daily: bool = False) -> str:
     return "\n".join(lines)
 
 
+async def _delivery_batch(pool, uid: int, tz: Optional[str]):
+    """Прочитать текущее разрешение вместе с очередью одного владельца.
+
+    Отсутствующие настройки/старые схемы и типы без тумблера по-прежнему
+    разрешены. Содержимое выключенных типов не возвращается из БД; их ID всё
+    равно входят в границу обработанной пачки.
+    """
+    from database.db import NOTIFY_PREFS
+
+    examined = await pool.fetch(
+        """SELECT h.id, h.pref,
+                  CASE WHEN h.pref = ANY($3::text[])
+                        AND to_jsonb(s) -> h.pref = 'false'::jsonb
+                       THEN NULL ELSE h.text END AS text,
+                  h.created_at AT TIME ZONE $2 AS created_at
+             FROM notification_held h
+             LEFT JOIN notification_settings s ON s.user_id = h.user_id
+            WHERE h.user_id = $1 ORDER BY h.id""",
+        uid, str(tz_or_default(tz)), NOTIFY_PREFS)
+    return [r for r in examined if r["text"] is not None], [r["id"] for r in examined]
+
+
+async def _consume_suppressed_batch(pool, uid: int, examined_ids: list[int]) -> None:
+    # Только видимые снимку записи: параллельная транзакция может получить
+    # меньший ID, но закоммитить его позднее.
+    await pool.execute(
+        "DELETE FROM notification_held WHERE user_id=$1 AND id = ANY($2::bigint[])",
+        uid, examined_ids)
+
+
+async def _consume_batch(pool, uid: int, max_id: int) -> None:
+    # Это только копия для доставки, не история в ленте мини-аппа.
+    # Выключенные строки не должны пережить обработанную пачку и всплыть
+    # после включения тумблера или заполнять очередь владельца.
+    await pool.execute(
+        "DELETE FROM notification_held WHERE user_id=$1 AND id <= $2", uid, max_id)
+
+
 async def flush_once(pool, bot, now_utc: Optional[dt.datetime] = None) -> int:
     """Отправить сводки тем, у кого окно тишины закончилось. Возвращает число
     отправленных сводок."""
@@ -255,16 +293,16 @@ async def flush_once(pool, bot, now_utc: Optional[dt.datetime] = None) -> int:
             continue  # сводка за день — в свой час, раз в сутки
         if daily and await _morning_report_carries(pool, uid, now_utc):
             continue  # её принесёт утренний отчёт одним сообщением
-        rows = await pool.fetch(
-            "SELECT id, pref, text, created_at AT TIME ZONE $2 AS created_at "
-            "FROM notification_held WHERE user_id=$1 ORDER BY id",
-            uid, str(tz_or_default(o["tz"])))
-        if not rows:
+        rows, examined_ids = await _delivery_batch(pool, uid, o["tz"])
+        if not examined_ids:
             continue
+        if not rows:
+            await _consume_suppressed_batch(pool, uid, examined_ids)
+            continue  # не отправляли и не отмечаем дневную сводку
         window = window_label(o["quiet_start"] if o["quiet_start"] is not None else 23,
                               o["quiet_end"] if o["quiet_end"] is not None else 8)
         try:
-            await bot.send_message(uid, build_digest(list(rows), window, daily=daily),
+            await bot.send_message(uid, build_digest(rows, window, daily=daily),
                                    parse_mode="HTML")
         except Exception as exc:
             from database.db import _notify_failure_is_permanent
@@ -272,9 +310,7 @@ async def flush_once(pool, bot, now_utc: Optional[dt.datetime] = None) -> int:
                 log.warning("quiet_hours: digest not sent uid=%s: %s", uid, str(exc)[:120])
                 continue  # повторим на следующем обходе
             log.info("quiet_hours: digest dropped uid=%s (permanent): %s", uid, str(exc)[:120])
-        await pool.execute(
-            "DELETE FROM notification_held WHERE user_id=$1 AND id <= $2",
-            uid, max(r["id"] for r in rows))
+        await _consume_batch(pool, uid, examined_ids[-1])
         if daily:
             await pool.execute(
                 "UPDATE notification_settings SET last_digest_at=$2 WHERE user_id=$1",
@@ -308,26 +344,24 @@ async def take_daily_section(pool, uid: int, now_utc: Optional[dt.datetime] = No
         if not digest_due(now_utc, _get(o, "digest_hour", 9),
                           _get(o, "last_digest_at"), _get(o, "tz")):
             return None, None
-        rows = await pool.fetch(
-            "SELECT id, pref, text, created_at AT TIME ZONE $2 AS created_at "
-            "FROM notification_held WHERE user_id=$1 ORDER BY id",
-            uid, str(tz_or_default(_get(o, "tz"))))
+        rows, examined_ids = await _delivery_batch(pool, uid, _get(o, "tz"))
+        if examined_ids and not rows:
+            await _consume_suppressed_batch(pool, uid, examined_ids)
     except Exception:
         log.debug("quiet_hours: блок сводки не прочитан uid=%s", uid, exc_info=True)
         return None, None
     if not rows:
         return None, None
-    body = build_digest(list(rows), "", daily=True).replace(
+    body = build_digest(rows, "", daily=True).replace(
         "🗞 <b>Сводка за день</b>", "🔔 <b>Несрочные уведомления</b>", 1)
-    return body, max(r["id"] for r in rows)
+    return body, examined_ids[-1]
 
 
 async def mark_daily_sent(pool, uid: int, max_id: int,
                           now_utc: Optional[dt.datetime] = None) -> None:
     """Блок сводки ушёл в составе отчёта: очистить очередь и отметить день."""
     now_utc = now_utc or dt.datetime.now(dt.timezone.utc)
-    await pool.execute(
-        "DELETE FROM notification_held WHERE user_id=$1 AND id <= $2", uid, max_id)
+    await _consume_batch(pool, uid, max_id)
     await pool.execute(
         "UPDATE notification_settings SET last_digest_at=$2 WHERE user_id=$1",
         uid, now_utc)

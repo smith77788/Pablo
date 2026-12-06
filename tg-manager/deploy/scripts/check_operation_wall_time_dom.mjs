@@ -100,6 +100,37 @@ for(const width of [320,390]) {
     assert.deepEqual(writes,[]);
   });
 }
+if(!baseline) test('a reopened running operation has no finish forecast, including after live progress',async t=>{
+  const {p,writes,update}=await fixture(t,390);
+  const card=screen(p);
+  assert.match(await card.textContent(),/время завершения не подтверждены/i);
+  assert.doesNotMatch(await card.textContent(),/≈ ещё|меньше минуты/);
+  await update({...base,targets:{total:8,states:[{key:'done',n:2,label:'Выполнены'}]}});
+  const targetBar=card.locator('#opdetLive .prog-fill');
+  assert.equal(await targetBar.evaluate(el=>el.style.width),'25%');
+  await p.evaluate(()=>liveOpRows([{id:987,total:25,done:25,pct:100}]));
+  assert.equal(await targetBar.evaluate(el=>el.style.width),'25%');
+  assert.match(await count(p).textContent(),/25 \/ 25/);
+  await p.evaluate(()=>liveOpRows([{id:987,total:0,done:25,pct:80}]));
+  assert.equal(await count(p).textContent(),'—');
+  await p.evaluate(()=>liveOpRows([{id:987,total:25,done:7,pct:28}]));
+  assert.equal(await count(p).textContent(),'7 / 25');
+  await p.evaluate(()=>{window.fixtureBack(); return openOps();});
+  const row=p.locator('#op-row-987');
+  assert.match(await row.textContent(),/Время завершения неизвестно/);
+  assert.doesNotMatch(await row.textContent(),/≈ ещё|меньше минуты/);
+  await p.evaluate(()=>{
+    const snapshot={id:987,label:'Региональный проект',total:25,done:25,pct:100,started_at:'2026-12-06T09:57:00Z'};
+    renderOpProgress([snapshot]);
+    renderOpLiveBar(snapshot);
+    liveOpRows([snapshot]);
+  });
+  assert.equal(await row.locator('.prog-fill').evaluate(el=>el.style.width),'99%');
+  assert.match(await p.locator('#opLiveBar').getAttribute('aria-label'),/Итог ещё не подтверждён/);
+  assert.match(await p.locator('#opProgress').textContent(),/Итог не подтверждён/);
+  assert.deepEqual(writes,[]);
+});
+
 if(!baseline) test('a terminal interval uses confirmed finish, never the current clock or last-attempt time',async t=>{
   const {p,writes,update}=await fixture(t,390);
   await p.evaluate(()=>{window.fixtureNow=Date.parse('2026-12-07T10:00:00Z');});
