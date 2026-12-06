@@ -2862,6 +2862,14 @@ textarea.ff-control{resize:vertical}
         <div class="mgmt-tile-lbl">Каналы</div>
         <div class="mgmt-tile-val" id="m-ch-cnt"></div>
       </div>
+      <!-- Охрана чатов (screens/chat_guard.js, /api/miniapp/guard/*). Модуль
+           chat_guard был подключён к одной панели в боте: настроить охрану
+           своей группы можно было только из переписки с ботом. -->
+      <div class="mgmt-tile" onclick="openChatGuard()">
+        <div class="mgmt-tile-ico">🛡</div>
+        <div class="mgmt-tile-lbl">Охрана чатов</div>
+        <div class="mgmt-tile-val" id="m-guard-cnt"></div>
+      </div>
       <!-- Виртуальный администратор жил только кнопкой внутри «Каналов»:
            владелец, открывший «Ещё», его не находил. -->
       <div class="mgmt-tile" onclick="openVaAdmin()">
@@ -8796,6 +8804,18 @@ textarea.ff-control{resize:vertical}
      там готовые сети владельца, здесь повторяемые шаблоны и их экземпляры.
      Шаблоны связок и их экземпляры строились на сервере, но посмотреть или
      развернуть их из приложения было нельзя — ни одной кнопки. -->
+<!-- Охрана чатов: screens/chat_guard.js, /api/miniapp/guard/*. -->
+<div class="screen" id="s-chatguard" data-reload="loadChatGuard">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">🛡 Охрана чатов</div>
+    <div class="hdr-meta"><button class="btn btn-s" style="padding:7px 12px;font-size:13px" onclick="loadChatGuard()">Обновить</button></div>
+  </div>
+  <div class="sub-sb">
+    <div id="guardBody"></div>
+  </div>
+</div>
+
 <div class="screen" id="s-netschemes" data-reload="loadNetSchemes">
   <div class="hdr">
     <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
@@ -42824,6 +42844,7 @@ function renderAudSegChart(segments) {
 <script src="screens/host_market.js"></script>
 <script src="screens/mp_market.js"></script>
 <script src="screens/net_schemes.js"></script>
+<script src="screens/chat_guard.js"></script>
 <script src="screens/diagnostics.js"></script>
 <script src="screens/audience_per_bot.js"></script>
 <!-- История позиций слова и ручная запись замера:

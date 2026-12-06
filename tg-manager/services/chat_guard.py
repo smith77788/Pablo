@@ -316,6 +316,32 @@ async def cleanup_warning_snapshot(pool: asyncpg.Pool, chat_id: int) -> list[dic
     return [dict(row) for row in rows]
 
 
+async def list_warnings(pool: asyncpg.Pool, chat_id: int,
+                        limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+    """Все предупреждённые в чате — страницей, самые злостные сверху.
+
+    `cleanup_warning_snapshot` отдаёт шесть строк с двумя и более варнами для
+    своей задачи (доказательство модерации), а полного списка не было ни у
+    кого: снять варн можно было только командой `/unwarn` в ответ на сообщение
+    человека, то есть найдя это сообщение в чате. Кому их вообще выдали,
+    владелец посмотреть не мог.
+    """
+    rows = await pool.fetch(
+        """SELECT user_id, warns, updated_at FROM guard_warnings
+           WHERE chat_id=$1 AND warns > 0
+           ORDER BY warns DESC, updated_at DESC, user_id
+           LIMIT $2 OFFSET $3""",
+        chat_id, max(1, min(int(limit or 50), 500)), max(0, int(offset or 0)))
+    return [dict(r) for r in rows]
+
+
+async def count_warnings(pool: asyncpg.Pool, chat_id: int) -> int:
+    """Сколько человек в чате с непогашенными предупреждениями."""
+    return int(await pool.fetchval(
+        "SELECT COUNT(*) FROM guard_warnings WHERE chat_id=$1 AND warns > 0",
+        chat_id) or 0)
+
+
 async def reset_warnings(pool: asyncpg.Pool, chat_id: int, user_id: int) -> None:
     """Обнулить предупреждения (снятие /unwarn или после наказания)."""
     await pool.execute(
