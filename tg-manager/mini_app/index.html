@@ -13153,7 +13153,13 @@ async function cwAiStatus(){
       // администратор платформы), и отправляет туда, где настройка есть.
       el.innerHTML='⚠️ <span style="color:var(--orange)">ИИ не подключён</span> — '+esc(s.hint||'флот вступит в чат, но писать не будет.');
     }
-  }catch(e){ el.innerHTML=''; }
+  }catch(e){
+    // Пустая строка здесь читалась как «ИИ подключён»: отличить сбой проверки
+    // от подключённых моделей было нечем, а разогрев без ИИ молча не пишет.
+    el.innerHTML = '⚠️ <span style="color:var(--orange)">Не удалось проверить ИИ</span> — '
+      + esc(errRu(e, 'ответ не пришёл'))
+      + ' <button class="btn btn-s" onclick="cwAiStatus()">Повторить</button>';
+  }
 }
 async function cwLoadAccounts(){
   const el=document.getElementById('cwAccs'); if(!el) return;
@@ -23441,7 +23447,11 @@ async function loadVaultAnalytics() {
         ${cell(mr, 'медиана ответа')}
         ${cell(bh, 'час пик')}
       </div>${unRow}${peersRow}`;
-  } catch(_) { el.innerHTML = ''; }
+  } catch (e) {
+    // Пустое место неотличимо от «переписок нет»: сводка пропадала молча.
+    el.innerHTML = errHtml(errRu(e, 'Сводка переписок не загрузилась'),
+                           retryCall('loadVaultAnalytics'));
+  }
 }
 
 // Хранилище включено, но давно ничего не приходит — тихо отвалилось.
@@ -28901,7 +28911,18 @@ function checkInviteRights() {
         el.innerHTML = box('rgba(248,113,113,.10)', 'var(--red)',
           `⚠️ Среди проверенных аккаунтов (${num(_sc)}${_ofAll}) нет админа этого чата. Инвайтеры <b>вступят, но не смогут приглашать</b>. Сделайте один свой аккаунт админом чата с правом «Назначать администраторов» и включите его в операцию.${_pickHint}`);
       }
-    } catch(e) { el.innerHTML=''; }  // не мешаем запуску, если проверка недоступна
+    } catch (e) {
+      // Пустота здесь обходилась дороже всего: владелец читал её как
+      // «права в порядке» и запускал инвайт флотом без админа — аккаунты
+      // вступают, приглашать не могут, а Telegram видит заход толпы.
+      // Запуску не мешаем (проверка не предохранитель), но молчать нельзя.
+      el.innerHTML = '<div style="padding:7px 9px;background:rgba(251,191,36,.10);'
+        + 'border-left:3px solid var(--orange);border-radius:8px;line-height:1.4">'
+        + '⚠️ Права в чате проверить не удалось: ' + esc(errRu(e, 'ответ не пришёл'))
+        + '. Запуск не заблокирован, но админа среди инвайтеров никто не '
+        + 'подтвердил. <button class="btn btn-s" onclick="checkInviteRights()">'
+        + 'Проверить снова</button></div>';
+    }
   }, 400);
 }
 
@@ -35685,7 +35706,11 @@ async function ecoLoadRecs() {
           ${g?`<button class="btn btn-s" style="margin-top:7px;font-size:12px;padding:6px 12px" onclick="${g.fn}">${esc(g.label)}</button>`:''}
         </div>`;
       }).join('') + '</div>';
-  } catch(e) { box.innerHTML = ''; }
+  } catch (e) {
+    // «Делать нечего» и «совет не загрузился» выглядели одинаково.
+    box.innerHTML = '<div class="sec">Что стоит сделать</div>'
+      + errHtml(errRu(e, 'Советы не загрузились'), retryCall('ecoLoadRecs'));
+  }
 }
 async function openEcosystems() {
   push('s-ecosystems');

@@ -37,25 +37,62 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 # `paused_total = len(rows)`, то есть итог, равный длине куска, и пятьдесят
 # приостановок выдавались за все. Приостановка держит ТИП ОПЕРАЦИЙ — невидимая
 # строка означает операцию, которая не поедет, и владелец не узнает почему.
-BASELINE = 66
+# 06.12.2026, вторая правка: 66 -> 58, и ни одного потолка при этом не
+# закрыли — правился ИЗМЕРИТЕЛЬ. Он считал находкой (а) ручку с конвертом
+# страницы, собранным руками (свой COUNT(*) и `has_more` рядом — тот же
+# контракт, что `_page_meta`), и (б) потолок, упомянутый в КОММЕНТАРИИ, то
+# есть разбор уже закрытой находки. Из под шестидесяти имён больше десятой
+# части были здоровы; храповик, который краснеет не по делу, перестают
+# читать — а это ровно тот сторож, который должен ловить новый потолок у
+# того, кто его завёл.
+BASELINE = 58
 
 _LIMIT = re.compile(r"\bLIMIT\s+(\d+)")
 
 
+def _scan(lines: list[str], label: str) -> list[str]:
+    """Один разбор на всех: и по файлам, и по пробникам.
+
+    Два экземпляра этой логики (один для кода, один для пробников) означали бы,
+    что пробник подтверждает не тот детектор, который работает.
+    """
+    out = []
+    for i, line in enumerate(lines):
+        m = _LIMIT.search(line)
+        if not m or int(m.group(1)) < 20:
+            continue
+        # Потолок, упомянутый в КОММЕНТАРИИ, — не потолок. В этом слое
+        # комментарии разбирают прошлые находки дословно («раньше запрос был
+        # жёстко LIMIT 30»), и каждый такой разбор детектор считал новой
+        # находкой: объяснение закрытого бага работало против того, кто его
+        # написал.
+        hash_at = line.find("#")
+        if hash_at != -1 and hash_at < m.start():
+            continue
+        # Окно ±40/25 строк — это тело ручки.
+        window = "\n".join(lines[max(0, i - 40):i + 25])
+        if "_page_meta(" in window:
+            continue
+        # Конверт страницы бывает и собранным руками: отдельный COUNT(*) по
+        # тому же условию и `has_more` рядом — ТОТ ЖЕ контракт, и экран по нему
+        # честен. Пока такие места считались находками, детектор держал под
+        # шестьдесят имён, из которых часть была здорова, — а храповик, который
+        # краснеет не по делу, перестают читать.
+        if "has_more" in window and re.search(r"COUNT\(\*\)|_safe_count\(", window):
+            continue
+        out.append(f"{label}:{i + 1} LIMIT {m.group(1)}")
+    return out
+
+
 def _silent_ceilings() -> list[str]:
-    """Потолок без конверта страницы рядом: окно ±40/25 строк — это тело ручки."""
     out = []
     for path in sorted((ROOT / "services").glob("mini_app*.py")):
-        lines = path.read_text(encoding="utf-8").split("\n")
-        for i, line in enumerate(lines):
-            m = _LIMIT.search(line)
-            if not m or int(m.group(1)) < 20:
-                continue
-            window = "\n".join(lines[max(0, i - 40):i + 25])
-            if "_page_meta(" in window:
-                continue
-            out.append(f"{path.name}:{i + 1} LIMIT {m.group(1)}")
+        out += _scan(path.read_text(encoding="utf-8").split("\n"), path.name)
     return out
+
+
+def _probe(src: str) -> list[str]:
+    return _scan(src.split("\n"), "probe")
 
 
 def test_the_number_of_silent_ceilings_only_goes_down():
@@ -82,8 +119,44 @@ def test_the_measurer_sees_a_known_unhealthy_case():
         '        rows = await pool.fetch("SELECT * FROM t WHERE owner_id=$1 LIMIT 50", uid)',
         '        return _json_resp({"items": rows})',
     ])
-    assert _LIMIT.search(src) and int(_LIMIT.search(src).group(1)) >= 20
-    assert "_page_meta(" not in src, "пробник обязан быть именно больным примером"
+    assert _probe(src), (
+        "детектор не видит заведомо больной пример — чинить надо его, а не "
+        "код. Раньше этот пробник проверял сам себя (регулярка по своему же "
+        "тексту), то есть не проверял детектор вовсе.")
+
+
+def test_the_measurer_does_not_flag_a_hand_built_page():
+    """Конверт страницы, собранный руками, — тот же контракт, не находка."""
+    src = "\n".join([
+        "    async def good_list(request):",
+        '        rows = await _safe_fetch(pool, "SELECT * FROM t LIMIT 500", uid)',
+        '        total = await _safe_count(pool, "SELECT COUNT(*) FROM t", uid)',
+        '        return _json_resp({"items": rows, "total": total,',
+        '                           "page": {"has_more": len(rows) < total}})',
+    ])
+    assert not _probe(src), "честная ручка со своим итогом считается находкой"
+
+
+def test_the_measurer_does_not_flag_a_comment():
+    """Разбор закрытой находки в комментарии — не новая находка."""
+    src = "\n".join([
+        "    async def good_list(request):",
+        "        # Раньше запрос был жёстко LIMIT 30 без offset и без итога.",
+        "        limit = _list_limit(request, 30, 200)",
+    ])
+    assert not _probe(src), "комментарий про прошлый потолок считается потолком"
+
+
+def test_the_measurer_still_sees_a_ceiling_next_to_an_unrelated_count():
+    """И не глохнет: `has_more` рядом сам по себе находку не закрывает."""
+    src = "\n".join([
+        "    async def bad_list(request):",
+        '        rows = await pool.fetch("SELECT * FROM t WHERE owner_id=$1 LIMIT 50", uid)',
+        '        return _json_resp({"items": rows, "page": {"has_more": False}})',
+    ])
+    assert _probe(src), (
+        "детектор перестал видеть молчаливый потолок: одного слова has_more "
+        "без своего COUNT(*) для тишины достаточно быть не должно")
 
 
 def test_the_measurer_does_not_flag_a_paged_route():
@@ -94,4 +167,4 @@ def test_the_measurer_does_not_flag_a_paged_route():
         '        rows = await pool.fetch("SELECT * FROM t LIMIT $2 OFFSET $3", uid, limit, 0)',
         '        return _json_resp({"items": rows, "page": _page_meta(0, limit, len(rows), 7)})',
     ])
-    assert not _LIMIT.search(src), "в здоровой ручке потолок приходит параметром, а не числом"
+    assert not _probe(src), "ручка со страницей считается находкой"

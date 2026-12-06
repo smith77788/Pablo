@@ -530,7 +530,13 @@ function massInviteListPreview() {
         html += `<div style="color:var(--orange,#e6a100);margin-top:2px">⚠️ не распознано строк: ${d.unrecognized_count}${sample?` (${sample}${d.unrecognized_count>5?'…':''})`:''}</div>`;
       }
       el.innerHTML = html;
-    } catch(e) { el.textContent=''; }
+    } catch (e) {
+      // Пустота читалась как «в списке никого»: владелец вставил список и
+      // решил бы, что строки не распознаны, хотя разбор просто не ответил.
+      el.innerHTML = '<span style="color:var(--orange)">⚠️ Список не удалось '
+        + 'разобрать: ' + esc(errRu(e, 'ответ не пришёл'))
+        + '. Операция считает список сама при запуске.</span>';
+    }
   }, 350);
 }
 
@@ -623,10 +629,16 @@ async function loadInviteAudienceSize() {
     el.innerHTML = html + capped;
     loadInvitePreflight(fresh);
     loadInvitePrelaunch();
-  } catch(e) {
-    // Не знаем — молчим. Ноль здесь означал бы «пусто» и оттолкнул бы от запуска
-    // рабочей операции.
-    INV_AUDIENCE = null; el.textContent = '';
+  } catch (e) {
+    // Ноль здесь означал бы «пусто» и оттолкнул бы от запуска рабочей
+    // операции — поэтому числа не придумываем. Но и молчать нельзя: пустое
+    // место читалось как «размер считать не нужно», а владелец заказывает
+    // операцию, не зная, на сколько человек она пойдёт.
+    INV_AUDIENCE = null;
+    el.innerHTML = '<span style="color:var(--hint)">⚠️ Размер аудитории '
+      + 'узнать не удалось: ' + esc(errRu(e, 'ответ не пришёл'))
+      + ' <button class="btn btn-s" onclick="loadInviteAudienceSize()">'
+      + 'Повторить</button></span>';
   }
 }
 
@@ -671,8 +683,17 @@ async function loadInvitePreflight(audience) {
     ).join('');
     el.innerHTML =
       `<div style="line-height:1.5">${parts.join(' · ')}` + (passLine?` · ${passLine}`:'') + `</div>` + warns;
-  } catch(e) {
-    el.innerHTML = '';  // не мешаем запуску, если проверка недоступна
+  } catch (e) {
+    // Запуску не мешаем (проверка не предохранитель), но пустота читалась
+    // как «проверка прошла»: предстартовые предупреждения — единственное
+    // место, где видно нехватку аккаунтов и прав ДО старта.
+    el.innerHTML = '<div style="margin-top:4px;padding:6px 8px;background:'
+      + 'var(--card-2,rgba(255,180,0,.08));border-radius:8px;line-height:1.4">'
+      + '⚠️ Предстартовую проверку выполнить не удалось: '
+      + esc(errRu(e, 'ответ не пришёл')) + '. Запуск не заблокирован. '
+      + '<button class="btn btn-s" onclick="loadInvitePreflight('
+      + (Number(audience) || 0) + ')">Повторить'
+      + '</button></div>';
   }
 }
 
