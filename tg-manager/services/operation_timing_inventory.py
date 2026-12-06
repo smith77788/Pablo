@@ -19,14 +19,19 @@ MS = timedelta(milliseconds=1)
 
 # This is the entire receipt projection. Nothing needs result, params, labels,
 # account/owner/target identifiers, or operation_audit payloads and durations.
-METADATA_COLUMNS = ("op_type", "status", "created_at", "scheduled_for", "started_at", "finished_at")
+METADATA_COLUMNS = (
+    "op_type", "status", "created_at", "scheduled_for", "started_at", "finished_at",
+    "cancel_receipt_confirmed_at",
+)
 
 PHASE_NOTES = {
     "enqueue_to_claim": "Creation to recorded claim; includes scheduling, approvals or retries.",
     "recorded_schedule_to_claim": "Stored scheduled_for to recorded claim, not a complete readiness history.",
     "claim_to_terminal": "Recorded claim to terminal receipt, not active worker or Telegram time.",
-    "enqueue_to_terminal": "Creation to terminal receipt, including any waiting; cancellation closure is not recorded.",
+    "enqueue_to_terminal": "Creation to terminal receipt including waiting; cancellations have separate phases.",
     "enqueue_to_recorded_cancellation": "Creation to recorded cancellation, which might precede the actual stop.",
+    "enqueue_to_cancel_receipt": "Creation to the database timestamp of the written cancellation receipt.",
+    "cancel_marker_to_receipt": "Recorded cancellation to the cancellation receipt write; not Telegram stop time.",
     "active_handler": "Handler-entry and handler-exit timestamps are not in this receipt.",
     "telegram": "Telegram call timing is not in this receipt.",
     "terminal_persistence": "Handler-exit to terminal commit is not independently recorded in this receipt.",
@@ -47,6 +52,7 @@ class ReceiptTiming:
     scheduled_for: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
+    cancel_receipt_confirmed_at: datetime | None = None
 
     @classmethod
     def from_metadata(cls, metadata: Mapping) -> ReceiptTiming:
@@ -160,12 +166,22 @@ def _phases(row: ReceiptTiming, as_of: datetime) -> dict[str, int | str]:
     # Keep the independent enqueue-to-end measurement where it is ordered.
     if isinstance(started, datetime) and isinstance(finish_edge, datetime) and started > finish_edge:
         started = "timestamps_reversed"
+    enqueue_to_cancel_receipt = cancel_marker_to_receipt = "operation_not_cancelled"
     if status == op_status.CANCELLED:
-        # cancel() writes finished_at before the worker's final receipt;
-        # that worker preserves the first timestamp. Neither row proves closure time.
+        # finished_at is the cancellation marker. Don't reuse it as the receipt
+        # timestamp or mix cancellations into the non-cancelled terminal cohort.
         terminal_gap = "cancellation_closure_not_recorded"
         claim_to_terminal = enqueue_to_terminal = terminal_gap
         enqueue_to_cancellation = _duration(created, finish_edge)
+        if isinstance(enqueue_to_cancellation, str):
+            enqueue_to_cancel_receipt = cancel_marker_to_receipt = enqueue_to_cancellation
+        else:
+            receipt = _edge("cancel_receipt", row.cancel_receipt_confirmed_at, as_of)
+            cancel_marker_to_receipt = _duration(finish_edge, receipt)
+            enqueue_to_cancel_receipt = (
+                cancel_marker_to_receipt if isinstance(cancel_marker_to_receipt, str)
+                else _duration(created, receipt)
+            )
     else:
         enqueue_to_terminal = _duration(created, finish_edge)
         claim_to_terminal = _duration(started, finish_edge)
@@ -176,6 +192,8 @@ def _phases(row: ReceiptTiming, as_of: datetime) -> dict[str, int | str]:
         "claim_to_terminal": claim_to_terminal,
         "enqueue_to_terminal": enqueue_to_terminal,
         "enqueue_to_recorded_cancellation": enqueue_to_cancellation,
+        "enqueue_to_cancel_receipt": enqueue_to_cancel_receipt,
+        "cancel_marker_to_receipt": cancel_marker_to_receipt,
         **_DISTINCT_GAPS,
     }
 

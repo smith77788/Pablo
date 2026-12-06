@@ -156,3 +156,27 @@ test('failed or inconsistent payload is not shown as zero; truncation is disclos
   await report(p).getByText(/это не полный отчёт/).waitFor();
   assert.match(await report(p).textContent(),/Без известного типа: 972/);
 });
+
+test('cancelled receipt evidence is separate from the request and not Telegram stop time',async t=>{
+  const {p,set,queries,writes}=await fixture(t,320);
+  await part(p).locator('summary').first().click();
+  set(async u=>({json:{...packet(u),cohorts:rows.map(c=>c.status==='cancelled' ? {
+    ...c,cancel_receipt_elapsed:phase(1,1,45000,45000),
+    cancel_marker_to_receipt:phase(1,1,44800,44800),
+  } : c)}}));
+  await button(p).click();
+  const picker=report(p).getByLabel('Тип · размер · исход');
+  await picker.selectOption({index:3});
+  await report(p).getByText('От очереди до сохранения итога отмены',{exact:true}).waitFor();
+  assert.match(await report(p).textContent(),/Замеров: 1; без замера: 1\. Медиана: 45 с/);
+  assert.match(await report(p).textContent(),/От отметки об отмене до сохранения итога/);
+  assert.match(await report(p).textContent(),/не момент фактической остановки/);
+  assert.equal(queries.length,1);
+  assert.deepEqual(writes,[]);
+  set(async u=>({json:{...packet(u),cohorts:rows.map(c=>c.status==='cancelled' ? {
+    ...c,cancel_receipt_elapsed:phase(1,1,45000,45000),
+    cancel_marker_to_receipt:phase(2,0,44800,44800),
+  } : c)}}));
+  await button(p).click();
+  await status(p).getByText(/Отчёт недоступен/).waitFor();
+});

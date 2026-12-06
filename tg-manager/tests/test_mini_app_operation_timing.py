@@ -183,7 +183,11 @@ def test_http_kpi_separates_success_failure_and_cancelled_by_type_size_status(mo
                 recorded = cancelled["recorded_cancellation_elapsed"]
                 assert recorded["observed"] == 2
                 assert (recorded["p50_ms"], recorded["p95_ms"]) == (31000, 45000)
+                assert cancelled["cancel_receipt_elapsed"]["observed"] == 0
+                assert cancelled["cancel_receipt_elapsed"]["unobserved"] == 2
+                assert cancelled["cancel_marker_to_receipt"]["p50_ms"] is None
                 assert single_done["recorded_cancellation_elapsed"] is None
+                assert single_done["cancel_receipt_elapsed"] is None
                 assert cancelled["successful_elapsed"] is None
                 assert cancelled["claim_to_terminal"]["observed"] == 0
                 scheduled = cohorts["deploy_network", "21_to_100", "done"]
@@ -208,5 +212,70 @@ def test_http_kpi_separates_success_failure_and_cancelled_by_type_size_status(mo
                 assert (await tiny.json())["sample"]["truncated"]
         finally:
             await pool.close()
+
+    asyncio.run(go())
+
+
+@pytest.mark.skipif(not os.getenv("INFRAGRAM_TEST_DSN"), reason="migrated disposable PostgreSQL required")
+def test_signed_route_reads_the_written_cancel_receipt_not_the_request_marker(monkeypatch):
+    from urllib.parse import urlsplit
+
+    from services import op_worker, operation_bus
+
+    dsn = os.environ["INFRAGRAM_TEST_DSN"]
+    assert urlsplit(dsn).hostname in {"127.0.0.1", "::1", "localhost"}
+    monkeypatch.setattr(mini_app_api, "_bot_token", lambda: _TEST_KEY)
+    owner, other, accepted_owner = 912322084, 912322085, 912322086
+    monkeypatch.setattr(op_worker, "_announce_op_outcome", AsyncMock())
+
+    async def go():
+        async with asyncpg.create_pool(dsn, min_size=1, max_size=2) as pool:
+            began = datetime.now(UTC) - timedelta(minutes=5)
+            marker = began + timedelta(seconds=15)
+            oid, waiting, foreign = [
+                await pool.fetchval(
+                    """INSERT INTO operation_queue(owner_id,op_type,status,params,total_items,created_at,finished_at)
+                       VALUES($1,'reclassify_channels','cancelled','{}'::jsonb,5,$2,$3) RETURNING id""",
+                    uid, began, marker,
+                ) for uid in (owner, owner, other)
+            ]
+            queued = await pool.fetchval(
+                """INSERT INTO operation_queue(owner_id,op_type,status,params,total_items,created_at)
+                   VALUES($1,'reclassify_channels','pending','{}'::jsonb,5,$2) RETURNING id""",
+                accepted_owner, began,
+            )
+            try:
+                assert await operation_bus.cancel(pool, queued, accepted_owner)
+                await pool.execute(
+                    """UPDATE operation_queue SET result=
+                         '{"status":"cancelled","ok":1,"failed":0,"total":1,"summary":"fixture-secret"}'::jsonb
+                       WHERE id=ANY($1::int[])""",
+                    [oid, foreign],
+                )
+                async with TestClient(TestServer(app_for(pool))) as client:
+                    r = await client.get(_PATH, params={"days":"1"}, headers=auth(owner))
+                    assert r.status == 200
+                    cohort, = (await r.json())["cohorts"]
+                    assert cohort["count"] == 2
+                    assert cohort["recorded_cancellation_elapsed"]["p50_ms"] == 15_000
+                    assert cohort["terminal_elapsed"]["observed"] == 0
+                    assert cohort["successful_elapsed"] is None
+                    recorded = cohort["cancel_receipt_elapsed"]
+                    lag = cohort["cancel_marker_to_receipt"]
+                    assert recorded["observed"] == lag["observed"] == 1
+                    assert recorded["unobserved"] == lag["unobserved"] == 1
+                    assert lag["p50_ms"] > 0
+                    assert recorded["p50_ms"] == lag["p50_ms"] + 15_000
+                    assert "fixture-secret" not in await r.text()
+                    accepted = await client.get(_PATH, params={"days":"1"}, headers=auth(accepted_owner))
+                    assert accepted.status == 200
+                    single, = (await accepted.json())["cohorts"]
+                    assert single["status"] == "cancelled" and single["count"] == 1
+                    assert single["recorded_cancellation_elapsed"]["observed"] == 1
+                    assert single["cancel_receipt_elapsed"]["observed"] == 1
+                    assert single["cancel_marker_to_receipt"]["observed"] == 1
+            finally:
+                await pool.execute(
+                    "DELETE FROM operation_queue WHERE id=ANY($1::int[])", [oid, waiting, foreign, queued])
 
     asyncio.run(go())

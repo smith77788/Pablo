@@ -17827,6 +17827,36 @@ def _health_check_lanes(accounts: list[dict]) -> "dict[str, collections.deque]":
     return lanes
 
 
+_HEALTH_PROBE_ADMISSION = """
+WITH attempt AS MATERIALIZED (
+    SELECT id, params FROM operation_queue
+     WHERE id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4
+       AND op_type='check_accounts_health' AND status='running'
+       AND NOT COALESCE(pause_requested,false)
+       AND NOT COALESCE(requires_approval,false)
+       AND (scheduled_for IS NULL OR scheduled_for <= statement_timestamp())
+     FOR UPDATE
+), eligible AS MATERIALIZED (
+    SELECT a.id FROM attempt o
+    CROSS JOIN unnest($5::int[], $6::bigint[], $7::bigint[]) AS expected(id, owner_id, revision)
+    JOIN tg_accounts a ON a.id=expected.id
+     WHERE a.owner_id=expected.owner_id AND a.health_state_revision=expected.revision
+       AND a.op_lease_owner=$3 AND a.op_lease_until > clock_timestamp()
+       AND NOT (COALESCE(o.params->'stopped_account_ids','[]'::jsonb) @> jsonb_build_array(a.id::bigint))
+       AND NOT (COALESCE(o.params->'stopped_account_ids','[]'::jsonb) @> jsonb_build_array(a.id::text))
+     ORDER BY a.id
+     FOR SHARE OF a
+), opened AS (
+    UPDATE operation_queue q
+       SET total_items=(SELECT count(*) FROM eligible), done_items=0
+      FROM attempt o WHERE q.id=o.id
+    RETURNING q.id
+)
+SELECT EXISTS(SELECT 1 FROM opened) AS attempt_intact,
+       ARRAY(SELECT id FROM eligible) AS eligible_ids
+"""
+
+
 async def _exec_check_accounts_health(
     pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict, *, claimed_at=None
 ) -> dict:
@@ -17960,24 +17990,35 @@ async def _exec_check_accounts_health(
         return {"status": "requeue",
                 "summary": "⏳ Все аккаунты заняты другими операциями — попробуйте позже"}
 
-    n = len(accounts)
-    # done_items=0 при старте: операция может быть перезапущена (retry_count через
-    # _maybe_requeue или подхват воркером) с тем же op_id — без сброса счётчик
-    # накапливался поверх прошлого прогона (баг «34/17»: done>total).
-    opened = await _safe_execute(
-        pool, "UPDATE operation_queue SET total_items=$1, done_items=0 WHERE id=$2 "
-        "AND owner_id=$3 AND claimed_by=$4 AND started_at=$5 AND status='running'",
-        n, op_id, owner_id, _WORKER_ID, claimed_at)
-    if opened != "UPDATE 1":
+    # Общая дверь распределяет аренду и доли. Прежде чем использовать
+    # снимок сессии, подтверждаем его владельца, ревизию и живую аренду
+    # вместе со сбросом прогресса. Это также проверяет присоединённые доли,
+    # для которых сама дверь не делает запроса аренды. Блокировки живут только
+    # в запросе: проверка не обещает отозвать уже допущенное подключение.
+    try:
+        opened = await pool.fetchrow(
+            _HEALTH_PROBE_ADMISSION, op_id, owner_id, _WORKER_ID, claimed_at,
+            [a["id"] for a in accounts], [a["owner_id"] for a in accounts],
+            [a["health_state_revision"] for a in accounts], timeout=3.0,
+        )
+    except Exception as exc:
+        log.warning("check_accounts_health: cannot confirm probe admission (%s)", type(exc).__name__)
+        return {"status": "partial", "reason": "Не удалось подтвердить условия проверки аккаунтов"}
+    if not opened["attempt_intact"]:
+        await _verdict_store.settle_deferred_intent(pool, op_id, owner_id, _WORKER_ID, claimed_at)
         return {"status": "partial", "reason": "Попытка проверки не подтверждена"}
 
-    status_counts: dict[str, int] = {}
+    admitted = set(opened["eligible_ids"])
+    n_rejected = len(accounts) - len(admitted)
+    accounts = [a for a in accounts if a["id"] in admitted]
+    n = len(accounts)
+    status_counts: dict[str, int] = {"superseded": n_rejected} if n_rejected else {}
     deactivated = 0
     reactivated = 0
     errors = 0
-    # Сколько вердиктов НЕ записано в базу (ошибка связи, нет сессии, сессия без
-    # подтверждения): плитки экрана «Аккаунты» их не увидят — см. итог ниже.
-    unchanged = superseded = save_unavailable = 0
+    # Несостоявшиеся проверки не меняют состояние плиток.
+    unchanged = superseded = n_rejected
+    save_unavailable = 0
     # Разбивка спам-блока на временный/вечный (из spambot-ответа), чтобы
     # результат проверки показывал их раздельно — как отдельные счётчики/папки
     # «Временный/Вечный спамблок» в панели. Общий status остаётся 'spamblock'.

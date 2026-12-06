@@ -51,6 +51,11 @@ function parse(body, {days}) {
       || !phase(c.queue_proxy,c.count-c.queue_proxy_excluded)
       || (c.recorded_cancellation_elapsed != null && (c.status !== 'cancelled'
         || !phase(c.recorded_cancellation_elapsed,c.count)))
+      || ((c.cancel_receipt_elapsed != null || c.cancel_marker_to_receipt != null)
+        && (c.status !== 'cancelled' || !phase(c.cancel_receipt_elapsed,c.count)
+          || !phase(c.cancel_marker_to_receipt,c.count)
+          || c.cancel_receipt_elapsed.observed !== c.cancel_marker_to_receipt.observed
+          || c.cancel_receipt_elapsed.observed > (c.recorded_cancellation_elapsed?.observed || 0)))
       || (!terminal.has(c.status) && c.status !== 'cancelled' && c.terminal_elapsed.observed))
       throw new Error('invalid timing cohort');
     const key=JSON.stringify([c.type,c.size,c.status]);
@@ -117,8 +122,14 @@ export function renderOwnerOperationTiming(host,body,config) {
     if (terminal.has(c.status)) renderPhase(list,c.status === 'done'
       ? 'От очереди до записи статуса «Выполнено»' : 'От очереди до сохранённого исхода (не успех)',c.terminal_elapsed);
     else if (c.status === 'cancelled') {
-      append(selected,'p','Операция отменена. Момент окончательной остановки неизвестен.');
+      append(selected,'p',c.cancel_receipt_elapsed?.observed
+        ? 'Замер показывает запись итога в базе, а не момент фактической остановки.'
+        : 'Операция отменена. Момент окончательной остановки неизвестен.');
       if (c.recorded_cancellation_elapsed) renderPhase(list,'От очереди до отметки об отмене (не до остановки)',c.recorded_cancellation_elapsed);
+      if (c.cancel_receipt_elapsed) {
+        renderPhase(list,'От очереди до сохранения итога отмены',c.cancel_receipt_elapsed);
+        renderPhase(list,'От отметки об отмене до сохранения итога',c.cancel_marker_to_receipt);
+      }
     } else append(selected,'p','Этот статус не является сохранённым итогом.');
     renderPhase(list,'От очереди до зафиксированного старта',c.enqueue_to_claim);
     if (terminal.has(c.status)) renderPhase(list,'От старта до сохранённого исхода',c.claim_to_terminal);
