@@ -271,12 +271,13 @@ async def cb_onboarding_change(call: CallbackQuery, pool: asyncpg.Pool) -> None:
 
 @router.message(CommandStart())
 async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
-    from services.inline_catalog import BY_START, SHARE_START_PARAMS, is_preview_start
+    from services.inline_catalog import BY_START, SHARE_START_PARAMS, is_preview_start, is_workspace_start
 
     args = (message.text or "").split(maxsplit=1)
     start_param = args[1].strip() if len(args) > 1 else ""
     # Share cards are public, but opening their workflows is a private bot action.
-    if (start_param in SHARE_START_PARAMS or is_preview_start(start_param)) and message.chat.type != "private":
+    if (start_param in SHARE_START_PARAMS or is_preview_start(start_param)
+            or is_workspace_start(start_param)) and message.chat.type != "private":
         return
 
     uid = message.from_user.id
@@ -348,6 +349,11 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
                 spawn(_record_reentry_safe(pool, uid, days_absent))
     except Exception:
         log_exc_swallow(log, "Не удалось обработать вход пользователя")
+
+    if is_workspace_start(start_param):
+        from bot.handlers.inline_workspace import open_workspace
+        await open_workspace(message, start_param)
+        return
 
     if is_preview_start(start_param):
         from bot.handlers.share_cards import open_card_preview

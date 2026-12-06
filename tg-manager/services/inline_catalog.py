@@ -262,3 +262,17 @@ class PublishPreviews:
             self._grants.pop(token, None)
             return None
         return BY_CARD_KEY.get(key) if owner_id == user_id else None
+
+
+WORKSPACE_PREFIX = "ws_"
+WORKSPACE_HOME = "infragram_work"
+
+
+def workspace_start(query: str) -> str:
+    """Public inline search opens a personal tool, not the publishing flow."""
+    preview = preview_start(query)
+    return WORKSPACE_HOME if preview == PREVIEW_ROOT else WORKSPACE_PREFIX + preview
+
+
+def is_workspace_start(start: str) -> bool:
+    return start == WORKSPACE_HOME or start.startswith(WORKSPACE_PREFIX)

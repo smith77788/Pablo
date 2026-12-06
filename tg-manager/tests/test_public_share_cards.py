@@ -33,7 +33,7 @@ def test_cards_use_public_links_and_no_callbacks_or_web_app_button():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("username,query,count,start", [
-    (cards.BOT_USERNAME.lower(), "", 0, "share_preview"),
+    (cards.BOT_USERNAME.lower(), "", 0, "infragram_work"),
     (cards.BOT_USERNAME, "id:guard", 0, "pv_guard"),
     (cards.BOT_USERNAME, "publish id:guard", 0, "share_preview"),
     (cards.BOT_USERNAME, "owner-grant", 1, None),
@@ -110,7 +110,7 @@ def test_live_wiring_and_deep_links_match_the_catalog():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("param", sorted(cards.SHARE_START_PARAMS | {"share_preview", "pv_invalid", "pvs_123"}))
+@pytest.mark.parametrize("param", sorted(cards.SHARE_START_PARAMS | {"share_preview", "pv_invalid", "pvs_123", "infragram_work", "ws_pv_guard"}))
 async def test_group_deep_links_stop_before_accessing_private_workflows(param):
     from types import SimpleNamespace
     from bot.handlers.start import cmd_start
@@ -195,9 +195,10 @@ def test_catalog_menu_covers_every_category_and_query():
     text, menu = cards.preview_catalog()
     assert str(len(catalog.CARDS)) in text
     keys = [cards.CardPreviewCb.unpack(btn.callback_data).key
+            if btn.callback_data.startswith("igpv:") else ""
             for row in menu.inline_keyboard for btn in row]
-    assert keys == list(catalog.CATEGORIES)
-    for key in keys:
+    assert keys[:-1] == list(catalog.CATEGORIES) and keys[-1] == ""
+    for key in keys[:-1]:
         matches = catalog.find_cards("#" + key)
         assert matches and {card.category for card in matches} == {key}
 

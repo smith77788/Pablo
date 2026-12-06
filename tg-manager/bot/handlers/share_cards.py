@@ -17,7 +17,7 @@ from aiogram.types import (
 from services.inline_catalog import (
     BY_CARD_KEY, CARDS, CATEGORIES, SHARE_START_PARAMS, Card, PREVIEW_CARD_PREFIX,
     PREVIEW_CATEGORY_PREFIX, PREVIEW_SEARCH_PREFIX, find_cards, preview_page, preview_start,
-    PublishPreviews, search_cards_from_key,
+    PublishPreviews, search_cards_from_key, workspace_start,
 )
 
 router = Router(name="public_share_cards")
@@ -73,7 +73,9 @@ def preview_catalog(key: str = "", page: int = 0) -> tuple[str, InlineKeyboardMa
     if not key:
         groups = [_selector(names[0], "list", k) for k, names in CATEGORIES.items()]
         rows = [groups[i:i+2] for i in range(0, len(groups), 2)]
-        return (f"<b>Каталог Infragram · {len(CARDS)} карточек</b>\n"
+        from bot.handlers.inline_workspace import home_button
+        rows.append([home_button()])
+        return (f"<b>Карточки для публикации · {len(CARDS)}</b>\n"
                 "Выберите раздел, затем карточку. До подтверждения публикации пост не отправляется.",
                 InlineKeyboardMarkup(inline_keyboard=rows))
     entries = matches if searching else tuple(c for c in CARDS if c.category == key)
@@ -190,8 +192,14 @@ async def public_share_cards(query: InlineQuery, bot: Bot) -> None:
             text="Откройте предпросмотр заново", start_parameter=preview_start(""),
         ))
         return
+    explicitly_sharing = query.query.casefold().startswith("id:")
     await query.answer([], cache_time=0, is_personal=True, button=InlineQueryResultsButton(
-        text="Открыть предпросмотр и каталог" if find_cards(query.query) or not query.query.strip()
-        else "Нет совпадений · открыть каталог",
-        start_parameter=preview_start(query.query),
+        text=("Предпросмотр карточки" if explicitly_sharing
+              else ("Открыть рабочий стол" if find_cards(query.query) or not query.query.strip()
+                    else "Нет совпадений · рабочий стол")),
+        start_parameter=preview_start(query.query) if explicitly_sharing else workspace_start(query.query),
     ))
+
+
+from bot.handlers.inline_workspace import router as workspace_router  # noqa: E402
+router.include_router(workspace_router)
