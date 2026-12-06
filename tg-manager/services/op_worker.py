@@ -20329,6 +20329,7 @@ async def _exec_community_add_channel(
     # проглотить: повтор создаст этот топик второй раз (см. _exec_deploy_network,
     # где этот же счёт появился после ровно такого прогона «готово»).
     unmarked = 0
+    failed_names = 0
     for _i, nm in enumerate(names):
         step = _i + 1
         if step in _done_steps:
@@ -20338,6 +20339,17 @@ async def _exec_community_add_channel(
         if await _is_cancelled(pool, op_id):
             break
         res = await nodes_engine.create_community_channel(pool, bot, owner_id, node_id, str(nm))
+        if not res:
+            # Имя, на котором Телеграм отказал, обязано быть названо. Раньше
+            # отказ не оставлял НИ СЛЕДА: сводка печатала «создано каналов 3»
+            # из пяти, и какие два имени перезапускать — владелец не знал.
+            # Строка цель не закрывает: повтор обязан попробовать это имя снова.
+            failed_names += 1
+            await _journal_error(
+                pool, op_id, step, str(nm)[:128],
+                "канал ноды не создан",
+                log_ctx=f"[community_add_channel op={op_id}]",
+                where="community_add_channel_error")
         if res:
             created += 1
             # Через общую дверь журнала, а не своим execute: по ЭТОЙ отметке
@@ -20362,11 +20374,14 @@ async def _exec_community_add_channel(
                     break
             await asyncio.sleep(random.uniform(1.5, 3.5))
     _summary = f"🖥 Ноды: создано каналов {created}"
+    if failed_names:
+        # Честный счётчик: «создано 3» при пяти именах читалось как успех.
+        _summary += f", не создано {failed_names} (имена — в журнале целей)"
     if unmarked:
         _summary += (f". Без отметки {unmarked} — повтор может создать их "
                      f"второй раз; остальные имена запустите заново")
     return {"status": "done" if created else "failed", "created": created,
-            "unmarked": unmarked, "summary": _summary}
+            "fail": failed_names, "unmarked": unmarked, "summary": _summary}
 
 
 async def _node_members_already(pool, node_id: int) -> list[int]:
