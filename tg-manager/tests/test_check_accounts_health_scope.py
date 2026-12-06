@@ -61,7 +61,7 @@ def test_executor_uses_id_only_filter_for_explicit_ids():
     assert pool.fetch_sql is not None
     assert "a.id = ANY($1" in pool.fetch_sql, pool.fetch_sql
     # НЕ должно быть owner_id в фильтре по явному списку (иначе чужие → 0 строк)
-    assert "owner_id" not in pool.fetch_sql, pool.fetch_sql
+    assert "owner_id" not in pool.fetch_sql.split("WHERE", 1)[1], pool.fetch_sql
     assert pool.fetch_args == ([11, 22, 33],), pool.fetch_args
 
 

@@ -7225,6 +7225,11 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # стояла цепочка из ~70 `elif op_type == ...`.
             project_claimed_at = row.get("dispatch_claimed_at") if op_type == "deploy_network" else None
             _handler = handler_for(op_type)
+            # Only the built-in health executor accepts this private claim.
+            # Dynamic registry handlers do not receive extra kwargs.
+            health_claimed_at = (row.get("dispatch_claimed_at")
+                                 if _handler is _exec_check_accounts_health else None)
+            outcome_claimed_at = project_claimed_at or health_claimed_at
             if _handler is None:
                 log.warning(
                     "op_worker: unknown op_type=%r for op_id=%s owner_id=%s — marking failed",
@@ -7244,7 +7249,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 from services import operation_bus as _obus_t
 
                 _timeout_s = _obus_t.timeout_for(op_type, _OP_TIMEOUT_DEFAULT_S)
-                execution = {"claimed_at": project_claimed_at} if project_claimed_at is not None else {}
+                execution = {"claimed_at": outcome_claimed_at} if outcome_claimed_at is not None else {}
                 try:
                     result = await _run_with_stall_guard(
                         pool,
@@ -7342,16 +7347,16 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 result = dict(result)
             project_state = None
             current_attempt = None
-            if project_claimed_at is not None:
-                # A late Telegram reply can still prove a resource exists,
-                # but it cannot finish, retry or announce a successor's job.
+            if outcome_claimed_at is not None:
+                # A late reply cannot finish, retry or announce a successor.
+                # For a project a reply can still prove a resource exists.
                 owned_columns = "status, done_items, total_items" if _local_project_receipt else "status"
                 current_attempt = await _retrying_fetchrow(
                     pool,
                     f"SELECT {owned_columns} FROM operation_queue WHERE id=$1 AND owner_id=$2 "
                     "AND claimed_by=$3 AND started_at=$4 AND status IN ('running','cancelled')",
-                    op_id,owner_id,_WORKER_ID,project_claimed_at,
-                    log_ctx=f"[project_outcome_attempt op={op_id}]",
+                    op_id,owner_id,_WORKER_ID,outcome_claimed_at,
+                    log_ctx=f"[owned_outcome_attempt op={op_id}]",
                 )
                 if not current_attempt:
                     return
@@ -7407,7 +7412,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 await _finish_cancelled_op(
                     pool, op_id, owner_id, op_type, params, result,
                     round(time.monotonic() - _t_start, 1),
-                    **({"project_claimed_at": project_claimed_at} if project_claimed_at is not None else {}))
+                    **({"project_claimed_at": outcome_claimed_at} if outcome_claimed_at is not None else {}))
                 return
 
             # Исполнитель уже вышел сам; ждать текущую task здесь нельзя.
@@ -7572,9 +7577,12 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # «выполнена» — и через сторож зависших та же операция поднималась
             # заново, давая второй отчёт о той же работе.
             project_fence = (" AND owner_id=$6 AND claimed_by=$7 AND started_at=$8 AND status='running'"
-                             if project_claimed_at is not None else "")
-            project_args = ((owner_id, _WORKER_ID, project_claimed_at)
-                            if project_claimed_at is not None else ())
+                             if outcome_claimed_at is not None else "")
+            if health_claimed_at is not None:
+                from services import account_health_verdict as _health_verdict
+                project_fence += _health_verdict.NO_DEFERRED_INTENT
+            project_args = ((owner_id, _WORKER_ID, outcome_claimed_at)
+                            if outcome_claimed_at is not None else ())
             _closed = await _op_closed_by_us(
                 pool, op_id,
                 "UPDATE operation_queue SET status=$3, finished_at=now(), result=$1::jsonb, "
@@ -7607,6 +7615,9 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # работе. Работа не теряется — она в журнале целей, и размер
             # повтора считается по нему.
             if not _closed:
+                if health_claimed_at is not None:
+                    await _health_verdict.settle_deferred_intent(
+                        pool, op_id, owner_id, _WORKER_ID, health_claimed_at)
                 return
             # Графики, память организма и подписанный аудит — одной дверью:
             # см. _announce_op_outcome (блок был скопирован на каждый путь
@@ -17787,7 +17798,7 @@ def _health_check_lanes(accounts: list[dict]) -> "dict[str, collections.deque]":
 
 
 async def _exec_check_accounts_health(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
+    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict, *, claimed_at=None
 ) -> dict:
     """Проверить статус всех (или указанных) аккаунтов через Telethon."""
     from services.account_manager import (
@@ -17795,6 +17806,7 @@ async def _exec_check_accounts_health(
         should_persist_account_status,
     )
     from database import db as _db
+    from services import account_health_verdict as _verdict_store
 
     account_ids = [int(x) for x in (params.get("account_ids") or [])]
     check_spambot = bool(params.get("check_spambot", True))
@@ -17803,7 +17815,7 @@ async def _exec_check_accounts_health(
     # привязанный к аккаунту прокси (иначе подключение с серверного IP искажает
     # результат и может триггерить флаги безопасности Telegram).
     _HC_COLS = """
-        SELECT a.id, a.session_str, a.first_name, a.phone, a.username,
+        SELECT a.id, a.owner_id, a.health_state_revision, a.session_str, a.first_name, a.phone, a.username,
                a.device_model, a.system_version, a.app_version,
                a.lang_code, a.system_lang_code,
                a.proxy_id, p.proxy_url, p.geo_country
@@ -17815,7 +17827,7 @@ async def _exec_check_accounts_health(
     # проверки статуса не критичен, поэтому фолбэк без него лучше, чем ложное
     # «Нет аккаунтов» (было: _safe_fetch глушил UndefinedColumnError → [] → failed).
     _HC_MIN = """
-        SELECT a.id, a.session_str, a.first_name, a.phone, a.username,
+        SELECT a.id, a.owner_id, a.health_state_revision, a.session_str, a.first_name, a.phone, a.username,
                p.proxy_url
         FROM tg_accounts a
         LEFT JOIN user_proxies p ON p.id=a.proxy_id AND p.is_active=TRUE
@@ -17862,7 +17874,6 @@ async def _exec_check_accounts_health(
                 pool, owner_id, "foreign_accounts_refused",
                 target=f"op:{op_id} count:{int(_foreign)}", result="refused",
             )
-    query_errored = False
     try:
         rows = await pool.fetch(_HC_COLS + _where, *_args)
     except Exception as exc:
@@ -17873,13 +17884,15 @@ async def _exec_check_accounts_health(
         try:
             rows = await pool.fetch(_HC_MIN + _where, *_args)
         except Exception as exc2:
-            return {"status": "failed", "reason": f"Ошибка запроса аккаунтов: {str(exc2)[:100]}"}
-        query_errored = True
+            return {"status": "failed", "reason": f"Ошибка запроса аккаунтов: {_operation_exception_preview(exc2)[:100]}"}
     accounts = [dict(r) for r in rows]
     if not accounts:
         # Тут аккаунтов реально нет (запрос отработал) — либо у владельца их нет,
         # либо переданы чужие id. Не путаем с ошибкой запроса (см. выше).
         return {"status": "failed", "reason": "Нет аккаунтов для проверки"}
+
+    if claimed_at is None:
+        return {"status": "failed", "reason": "Не подтверждена попытка проверки аккаунтов"}
 
     # Захват под живые сессии: без него операция подключала бы аккаунты,
     # которые в этот момент ведут другую операцию или прогрев — две сессии
@@ -17894,8 +17907,12 @@ async def _exec_check_accounts_health(
     # done_items=0 при старте: операция может быть перезапущена (retry_count через
     # _maybe_requeue или подхват воркером) с тем же op_id — без сброса счётчик
     # накапливался поверх прошлого прогона (баг «34/17»: done>total).
-    await _safe_execute(
-            pool,"UPDATE operation_queue SET total_items=$1, done_items=0 WHERE id=$2", n, op_id)
+    opened = await _safe_execute(
+        pool, "UPDATE operation_queue SET total_items=$1, done_items=0 WHERE id=$2 "
+        "AND owner_id=$3 AND claimed_by=$4 AND started_at=$5 AND status='running'",
+        n, op_id, owner_id, _WORKER_ID, claimed_at)
+    if opened != "UPDATE 1":
+        return {"status": "partial", "reason": "Попытка проверки не подтверждена"}
 
     status_counts: dict[str, int] = {}
     deactivated = 0
@@ -17903,7 +17920,7 @@ async def _exec_check_accounts_health(
     errors = 0
     # Сколько вердиктов НЕ записано в базу (ошибка связи, нет сессии, сессия без
     # подтверждения): плитки экрана «Аккаунты» их не увидят — см. итог ниже.
-    unchanged = 0
+    unchanged = superseded = save_unavailable = journal_unavailable = 0
     # Разбивка спам-блока на временный/вечный (из spambot-ответа), чтобы
     # результат проверки показывал их раздельно — как отдельные счётчики/папки
     # «Временный/Вечный спамблок» в панели. Общий status остаётся 'spamblock'.
@@ -17926,6 +17943,8 @@ async def _exec_check_accounts_health(
         "deactivated": "❌ аккаунт удалён",
         "deleted": "❌ аккаунт удалён в Telegram",
         "no_session": "⚪ нет сессии",
+        "superseded": "⏸ условия проверки изменились, результат пропущен",
+        "save_unavailable": "⚠️ не удалось подтвердить сохранение",
         "unknown": "❓ ошибка проверки",
     }
     # Статусы, считающиеся «здоровыми» для бейджа лога (ok vs error).
@@ -17940,8 +17959,11 @@ async def _exec_check_accounts_health(
     # одновременных подключений, чем раньше. Параллельно идут только РАЗНЫЕ
     # прокси, по `CHECK_HEALTH_PARALLEL` одновременно (1 — прежний порядок).
     # Отмена читается перед каждым аккаунтом в каждой полосе.
+    attempt_ended = False
+
     async def _check_one(idx: int, acc: dict) -> None:
-        nonlocal errors, deactivated, reactivated, unchanged, spamblock_temp, spamblock_perm
+        nonlocal errors, deactivated, reactivated, unchanged, superseded, save_unavailable
+        nonlocal spamblock_temp, spamblock_perm, attempt_ended, journal_unavailable
         session_str = acc.get("session_str") or ""
         result: dict = {"status": "no_session", "reason": ""}
         try:
@@ -17952,117 +17974,71 @@ async def _exec_check_accounts_health(
             raise
         except Exception as exc:
             log.warning("_exec_check_accounts_health acc=%s: %s", acc.get("id"), exc)
-            result = {"status": "unknown", "reason": f"Ошибка: {str(exc)[:60]}"}
+            result = {"status": "unknown", "reason": f"Ошибка: {_operation_exception_preview(exc)[:60]}"}
             errors += 1
 
         status = result.get("status", "unknown")
         _weak_active = (status == "active"
                         and result.get("restriction_checked") is False)
         _count_key = "alive_unchecked" if _weak_active else status
-        status_counts[_count_key] = status_counts.get(_count_key, 0) + 1
-        if status == "spamblock":
-            if result.get("spamblock_kind") == "temp":
-                spamblock_temp += 1
-            else:
-                spamblock_perm += 1
-
-        # Профильные факты (Premium, аватар) сохраняем, когда проверка их реально
-        # добыла. Отдельно ради них аккаунт не дёргаем: это лишний коннект, то
-        # есть лишний след. Пишем только при наличии `profile` — иначе NULL
-        # означал бы «нет Premium», хотя на деле это «не проверяли», и риск-движок
-        # штрафовал бы аккаунт за пробел в НАШИХ данных.
-        _prof = result.get("profile")
-        if isinstance(_prof, dict):
-            try:
-                await pool.execute(
-                    "UPDATE tg_accounts SET is_premium=$2, has_photo=$3, "
-                    "profile_checked_at=NOW() WHERE id=$1",
-                    acc["id"], bool(_prof.get("is_premium")), bool(_prof.get("has_photo")),
-                )
-            except Exception as e:
-                log.warning("check_accounts_health: profile save acc %s failed: %s",
-                            acc["id"], e)
-
-        if result.get("auth_error"):
-            # Вместе с выключением пишем и сам вердикт. Раньше ставился только
-            # is_active=FALSE, а acc_status оставался прежним: аккаунт выпадал из
-            # «Активных», но не попадал ни в «Мёртвые», ни в «Заблокированы» —
-            # плитки экрана «Аккаунты» переставали сходиться с «Все», а итог
-            # проверки называл одно, список показывал другое.
-            try:
-                await pool.execute(
-                    "UPDATE tg_accounts SET is_active=FALSE, acc_status=$2, "
-                    "status_reason=$3, status_checked_at=now() WHERE id=$1",
-                    acc["id"], status, result.get("reason", ""))
-                deactivated += 1
-            except Exception as e:
-                log.warning("check_accounts_health: deactivate acc %s failed: %s", acc["id"], e)
-        elif _weak_active:
-            # Сессия жива, но ограничения НЕ проверялись. Вернуть в строй можно
-            # только аккаунт, выключенный разовой auth-ошибкой, и только если он
-            # не под спам-блоком/заморозкой: снимать ограничение может лишь
-            # проверка, которая его видит. Статус в базе такой ответ не меняет.
-            try:
-                _res = await pool.execute(
-                    "UPDATE tg_accounts SET acc_status='active', status_reason=NULL, "
-                    "is_active=TRUE WHERE id=$1 AND is_active=FALSE "
-                    "AND COALESCE(acc_status,'active') NOT IN ("
-                    + _acc_status.sql_status_list(
-                        _acc_status.RESTRICTED_STATUSES) + ")",
-                    acc["id"],
-                )
-                if str(_res).endswith(" 1"):
-                    reactivated += 1
-                else:
-                    unchanged += 1
-            except Exception as e:
-                log.warning("check_accounts_health: reactivate acc %s failed: %s", acc["id"], e)
-        elif status == "active":
-            # Подтверждённо рабочий аккаунт (get_me прошёл, ограничений нет):
-            # вернуть в строй, если был ошибочно деактивирован разовой auth-ошибкой
-            # или сменой прокси. Без реактивации деактивированный аккаунт навсегда
-            # оставался "Выкл", даже когда снова рабочий — пользователь видел
-            # меньше аккаунтов, чем реально доступно.
-            try:
-                _res = await pool.execute(
-                    "UPDATE tg_accounts SET acc_status='active', status_reason=NULL, "
-                    "is_active=TRUE WHERE id=$1 AND is_active=FALSE",
-                    acc["id"],
-                )
-                if str(_res).endswith(" 1"):
-                    reactivated += 1
-                else:
-                    await _db.update_acc_status(pool, acc["id"], status, result.get("reason", ""))
-            except Exception as e:
-                log.warning("check_accounts_health: reactivate/update acc %s failed: %s", acc["id"], e)
-        elif should_persist_account_status(
-            status,
-            auth_error=bool(result.get("auth_error", False)),
-            has_session=bool(session_str),
-        ):
-            try:
-                await _db.update_acc_status(pool, acc["id"], status, result.get("reason", ""))
-            except Exception as e:
-                log.warning("check_accounts_health: update_acc_status for acc %s failed: %s", acc["id"], e)
-        else:
+        profile = result.get("profile")
+        mode = (
+            "auth" if result.get("auth_error") else "weak" if _weak_active else
+            "active" if status == "active" else "status" if should_persist_account_status(
+                status, auth_error=bool(result.get("auth_error")), has_session=bool(session_str))
+            else "observe"
+        )
+        stored_reason = result.get("reason", "")
+        reason = stored_reason.strip() if isinstance(stored_reason, str) else ""
+        try:
+            written = await _verdict_store.persist(
+                pool, op_id=op_id, requesting_owner=owner_id, worker=_WORKER_ID,
+                claimed_at=claimed_at, account_id=acc["id"], account_owner=acc["owner_id"],
+                revision=acc["health_state_revision"], mode=mode, status=status, reason=stored_reason,
+                profile=profile if isinstance(profile, dict) else None,
+            )
+        except Exception as exc:
+            log.warning("check_accounts_health: cannot confirm save (%s)", type(exc).__name__)
+            written = _verdict_store.VerdictWrite("unavailable")
+        if written.outcome == "attempt_lost":
+            attempt_ended = True
+            return
+        if written.outcome == "superseded":
+            _count_key, reason = "superseded", ""
+            superseded += 1
             unchanged += 1
+        elif written.outcome == "unavailable":
+            _count_key, reason = "save_unavailable", ""
+            save_unavailable += 1
+        else:
+            reactivated += written.reactivated
+            deactivated += mode == "auth"
+            unchanged += mode == "observe" or (mode == "weak" and not written.reactivated)
+            if status == "spamblock":
+                if result.get("spamblock_kind") == "temp":
+                    spamblock_temp += 1
+                else:
+                    spamblock_perm += 1
 
-        # Per-account запись в лог операции — чтобы секция «📋 Лог» в деталях
-        # (mini-app) показывала вердикт по каждому аккаунту, а не пустоту.
+        status_counts[_count_key] = status_counts.get(_count_key, 0) + 1
         _acc_label = acc.get("first_name") or acc.get("phone") or f"acc#{acc['id']}"
         _verdict = _STATUS_LABELS.get(_count_key, _count_key)
-        _reason = (result.get("reason") or "").strip()
-        _log_msg = f"{_verdict}{(' — ' + _reason) if _reason else ''}"
-        await _journal_write(
-            pool,
-            "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-            "VALUES($1,$2,$3,$4,$5)",
-            op_id, idx + 1, str(_acc_label)[:64],
-            "ok" if status in _HEALTHY else "error", _log_msg[:200],
-        )
-
-        await _safe_execute(
-                pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
+        _log_msg = f"{_verdict}{(' — ' + reason) if reason else ''}"
+        journal_status = ("skipped" if written.outcome == "superseded" else
+                          "error" if written.outcome == "unavailable" else
+                          "ok" if status in _HEALTHY else "error")
+        try:
+            # Don't replay an increment after an ambiguous connection failure.
+            logged = await pool.execute(
+                _verdict_store.RECORD_SQL, op_id, owner_id, _WORKER_ID, claimed_at,
+                idx + 1, str(_acc_label)[:64], journal_status, _log_msg[:200], timeout=3.0,
+            )
+        except Exception as exc:
+            log.warning("check_accounts_health: cannot confirm journal (%s)", type(exc).__name__)
+            journal_unavailable += 1
+        else:
+            if logged == "UPDATE 0":
+                attempt_ended = True
 
 
     lanes = _health_check_lanes(accounts)
@@ -18073,7 +18049,7 @@ async def _exec_check_accounts_health(
 
     async def _lane_worker() -> None:
         nonlocal checked, cancelled
-        while ready and not cancelled:
+        while ready and not cancelled and not attempt_ended:
             lane = ready.popleft()
             queue = lanes[lane]
             idx, acc = queue.popleft()
@@ -18098,6 +18074,11 @@ async def _exec_check_accounts_health(
             "summary": f"Отменено. Проверено: {checked}/{n}",
         }
 
+    if attempt_ended:
+        await _verdict_store.settle_deferred_intent(pool, op_id, owner_id, _WORKER_ID, claimed_at)
+        return {"status": "partial", "checked": checked,
+                "reason": "Попытка проверки перестала быть текущей"}
+
     # Вся раскладка — ОДНОЙ строкой и в порядке важности, а не по алфавиту
     # кодов. Плашка исхода показывает первые строки итога; при раскладке
     # «строка на статус» по алфавиту спам-блок и ошибки проверки уходили за
@@ -18116,12 +18097,14 @@ async def _exec_check_accounts_health(
     # (иначе сбой прокси объявил бы аккаунт мёртвым), поэтому там такой аккаунт
     # остаётся в прежней плитке, обычно в «Активных». Говорим об этом прямо,
     # чтобы 46 здесь и 49 там не читались как ошибка счёта.
-    unchanged_note = (f"\nℹ️ Без подтверждения: {unchanged} — в списке аккаунтов их "
-                      f"статус не менялся" if unchanged else "")
+    unchanged_note = (f"\nℹ️ Без подтверждения: {unchanged} — эта проверка не "
+                      f"изменила их статус" if unchanged else "")
     deact_note = f"\n🔒 Деактивировано: {deactivated}" if deactivated else ""
     react_note = f"\n🔄 Восстановлено: {reactivated}" if reactivated else ""
+    journal_note = (f"\n⚠️ Запись в журнал не подтверждена: {journal_unavailable}"
+                    if journal_unavailable else "")
     summary = (f"🔍 Проверено {n} аккаунтов\n" + " · ".join(parts)
-               + unchanged_note + deact_note + react_note)
+               + unchanged_note + deact_note + react_note + journal_note)
 
     # Persist health snapshots immediately so health_dashboard trends show current data
     # without waiting for the hourly run_health_check_loop cycle.
@@ -18135,8 +18118,11 @@ async def _exec_check_accounts_health(
         log.debug("_exec_check_accounts_health: health snapshot persist failed: %s", _he)
 
     return {
-        "status": "done",
+        "status": "partial" if superseded or save_unavailable or journal_unavailable else "done",
         "checked": n,
+        "superseded": superseded,
+        "save_unavailable": save_unavailable,
+        "journal_unavailable": journal_unavailable,
         "deactivated": deactivated,
         "reactivated": reactivated,
         "status_counts": status_counts,

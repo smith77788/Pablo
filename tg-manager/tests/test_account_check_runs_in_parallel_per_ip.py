@@ -18,9 +18,12 @@ Telegram ограничивает. Здесь стережём:
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 from services import op_worker
+
+CLAIMED_AT = datetime(2026, 12, 6, tzinfo=UTC)
 
 
 class _Pool:
@@ -31,17 +34,22 @@ class _Pool:
     async def fetch(self, q, *a):
         return self._accounts
 
-    async def execute(self, q, *a):
+    async def execute(self, q, *a, **kw):
         if "operation_log" in q:
-            self.journal.append(a)
+            self.journal.append(a[4:])
         return "UPDATE 1"
+
+    async def fetchrow(self, query, *a, **kw):
+        assert "health_state_revision" in query
+        assert kw["timeout"] > 0
+        return {"attempt_intact": True, "account_intact": True, "reactivated": False}
 
     async def fetchval(self, q, *a):
         return 0
 
 
 def _acc(i, proxy):
-    return {"id": i, "session_str": "s", "first_name": f"A{i}", "phone": "+1",
+    return {"id": i, "owner_id": 99, "health_state_revision": 7, "session_str": "s", "first_name": f"A{i}", "phone": "+1",
             "username": "u", "proxy_url": proxy}
 
 
@@ -77,7 +85,7 @@ def _run(accounts, tracker, cancelled=None, env=None):
          patch.object(op_worker, "_is_cancelled", cancelled), \
          patch.dict("os.environ", env or {}):
         res = asyncio.run(op_worker._exec_check_accounts_health(
-            pool, None, 5, 99, {"check_spambot": True}))
+            pool, None, 5, 99, {"check_spambot": True}, claimed_at=CLAIMED_AT))
     return res, pool
 
 
@@ -90,7 +98,7 @@ def test_different_proxies_run_together_same_ip_never_does():
     assert t.max_total > 1, "проверка по-прежнему идёт строго по одному"
     assert all(v == 1 for v in t.max_per_ip.values()), (
         f"на одном IP одновременно шло несколько проверок: {t.max_per_ip}")
-    assert sorted(a[1] for a in pool.journal) == list(range(1, 16)), (
+    assert sorted(a[0] for a in pool.journal) == list(range(1, 16)), (
         "журнал операции потерял запись или номер аккаунта")
 
 
