@@ -18553,7 +18553,7 @@ async def _exec_check_accounts_health(
     # порядок в итоге: от здоровых к проблемным, ошибки проверки в конце.
     _STATUS_LABELS = {
         "active": "✅ активен",
-        # Проверка без @SpamBot (или сессия занята): видно только, что сессия
+        # Проверка без @SpamBot: видно только, что сессия
         # жива. Звать это «активен» нельзя — спам-блок и заморозку так не видно.
         "alive_unchecked": "🟢 сессия жива (ограничения не проверялись)",
         "spamblock": "🚫 спам-блок",
@@ -18564,6 +18564,7 @@ async def _exec_check_accounts_health(
         "deactivated": "❌ аккаунт удалён",
         "deleted": "❌ аккаунт удалён в Telegram",
         "no_session": "⚪ нет сессии",
+        "session_busy": "⏸ сессия используется, проверка не выполнена",
         "superseded": "⏸ условия проверки изменились, результат пропущен",
         "save_unavailable": "⚠️ не удалось подтвердить сохранение",
         "unknown": "❓ ошибка проверки",
@@ -18612,7 +18613,6 @@ async def _exec_check_accounts_health(
             status_counts["superseded"] = status_counts.get("superseded", 0) + 1
             return
 
-        probed += 1
         session_str = acc.get("session_str") or ""
         result: dict = {"status": "no_session", "reason": ""}
         try:
@@ -18626,18 +18626,23 @@ async def _exec_check_accounts_health(
             result = {"status": "unknown", "reason": f"Ошибка: {_operation_exception_preview(exc)[:60]}"}
             errors += 1
 
-        status = result.get("status", "unknown")
+        # The compatibility 'active' status on a mutex refusal is not an
+        # observation. Never let it reactivate an account or report a probe.
+        busy = result.get("session_busy") is True
+        probed += not busy
+        status = "session_busy" if busy else result.get("status", "unknown")
         _weak_active = (status == "active"
                         and result.get("restriction_checked") is False)
         _count_key = "alive_unchecked" if _weak_active else status
-        profile = result.get("profile")
+        profile = None if busy else result.get("profile")
         mode = (
+            "observe" if busy else
             "auth" if result.get("auth_error") else "weak" if _weak_active else
             "active" if status == "active" else "status" if should_persist_account_status(
                 status, auth_error=bool(result.get("auth_error")), has_session=bool(session_str))
             else "observe"
         )
-        stored_reason = result.get("reason", "")
+        stored_reason = "" if busy else result.get("reason", "")
         reason = stored_reason.strip() if isinstance(stored_reason, str) else ""
         _acc_label = acc.get("first_name") or acc.get("phone") or f"acc#{acc['id']}"
         _verdict = _STATUS_LABELS.get(_count_key, _count_key)
@@ -18650,7 +18655,8 @@ async def _exec_check_accounts_health(
                 revision=acc["health_state_revision"], mode=mode, status=status, reason=stored_reason,
                 profile=profile if isinstance(profile, dict) else None,
                 step=idx+1, target=str(_acc_label),
-                journal_status="ok" if status in _HEALTHY else "error", message=_log_msg,
+                journal_status="skipped" if busy else "ok" if status in _HEALTHY else "error",
+                message=_log_msg,
                 expected_proxy=acc.get("proxy_url"), permanent_admin=permanent_admin,
             )
         except Exception as exc:
@@ -18782,7 +18788,7 @@ async def _exec_check_accounts_health(
             summary += "\nℹ️ Обновление истории здоровья не подтверждено."
 
     return {
-        "status": "partial" if superseded or save_unavailable else "done",
+        "status": "partial" if superseded or save_unavailable or status_counts.get("session_busy") else "done",
         "checked": probed,
         "superseded": superseded,
         "save_unavailable": save_unavailable,

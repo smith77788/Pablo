@@ -4831,8 +4831,10 @@ async def check_account_status_full(
             # Проверки не было вовсе — см. should_persist_account_status.
             "restriction_checked": False,
         }
-    client = _make_client(session_string, _acc, _mutex_managed=True)  # мьютекс держим сами (выше)
+    client = None
     try:
+        # Construction can fail before a client exists; still release our reservation.
+        client = _make_client(session_string, _acc, _mutex_managed=True)
         await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
         # Записываем держателя: по нему мьютекс и понимает, что сессия занята.
         # Без этого запись остаётся «слепой» и на аварии, съевшей release,
