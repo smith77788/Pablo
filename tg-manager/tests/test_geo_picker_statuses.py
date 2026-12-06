@@ -153,3 +153,31 @@ assert.equal(GP_GEO_PICKER.loading,false);
 assert.equal(GP_GEO_PICKER.selected.size,0);
 assert.match(el('gpPresetCities').innerHTML,/City 101/);
 })()""")
+
+
+def test_quick_pick_checks_available_count_and_shows_draft_preview():
+    run_picker(r"""(async()=>{
+el('mo-gp-create').geoDraft={source:false};
+el('gpAssetType').value='channel';
+el('gpPerCity').value='4';
+Object.assign(GP_GEO_PICKER,{hasPage:true,filtered:8});
+GP_GEO_PICKER.selected.set('old',{city_id:'old'});
+const input=el('gpGeoTake');
+input.value='1000';
+gpUpdateCityCount();
+assert.equal(String(input.max),'8');
+assert.match(el('gpGeoTakeHint').textContent,/1–8/);
+await gpGeoSelectCount({});
+assert.equal(requests.length,0);
+assert.equal(GP_GEO_PICKER.selected.size,1);
+input.value='';
+gpUpdateCityCount();
+assert.equal(String(input.placeholder),'8');
+assert.match(el('gpGeoTakeHint').textContent,/8 городов.*32 целей/);
+const selection=gpGeoSelectCount({});
+assert.equal(new URLSearchParams(requests[0].url.split('?')[1]).get('take'),'8');
+requests[0].resolve(result(0,8));
+await selection;
+assert.equal(GP_GEO_PICKER.selected.size,8);
+assert.match(el('gpCreateSummary').textContent,/целей: 32/);
+})()""")

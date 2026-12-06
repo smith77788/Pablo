@@ -5,10 +5,10 @@
 который был не в сети или промотал чат, не мог посмотреть, что произошло: ни
 истории, ни счётчика непрочитанного в приложении не было нигде.
 
-ОДНА ДВЕРЬ ЗАПИСИ. Пишет `database/db.py::_feed_record` из `notify_if_enabled`
-— ровно там, где уведомление прошло настройки владельца. Здесь только чтение и
-отметка прочитанного, поэтому лента не может разойтись с тем, что владелец
-получал в бота.
+ЗАПИСЬ. Обычные уведомления пишет `database/db.py::_feed_record` после
+проверки настроек. Входящие CRM обновляют общую строку без отправки из ленты.
+Здесь только чтение и отметка прочитанного. Строка в ленте не подтверждает
+доставку сообщения в Telegram.
 
 ЧТО ОТДАЁМ. Текст уведомления — HTML для Telegram (<b>, <code>, <a href>).
 Экран мини-аппа вставляет его как текст, а не как разметку, поэтому разметку
@@ -71,7 +71,7 @@ _TAG_RE = re.compile(r"<[^>]+>")
 LINK_FNS = frozenset({
     "openOpDetail", "openAccount", "openBot", "openChannel",
     "openContactDetail", "openBroadcastSearch", "openNotificationsFeed",
-    "openAccountSessions", "openVaultConnect", "openVaAdmin",
+    "openAccountSessions", "openVaultConnect", "openVaAdmin", "openInbox",
 })
 
 
@@ -93,8 +93,8 @@ def safe_link(raw) -> dict | None:
     if fn == "openAccountSessions":
         arg = _feed_id(arg)
         return {"fn": fn, "arg": str(arg)} if arg else None
-    if fn in ("openVaultConnect", "openVaAdmin"):
-        exact = "vault_connect" if fn == "openVaultConnect" else "va"
+    if fn in ("openVaultConnect", "openVaAdmin", "openInbox"):
+        exact = {"openVaultConnect": "vault_connect", "openVaAdmin": "va", "openInbox": "inbox"}[fn]
         return {"fn": fn, "arg": exact} if arg == exact else None
     return {"fn": fn, "arg": arg if isinstance(arg, int) else str(arg)[:120]}
 
@@ -230,7 +230,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 # экран обязан показать её как состояние, а не как событие в
                 # прошлом: «2 минуты назад» под живым процентом читается как
                 # «операция встала».
-                "live": bool(r["live_key"]),
+                "live": bool(r["live_key"] and r["live_key"] != "crm_inbound"),
             })
         boundary_cursor = None
         if has_more:

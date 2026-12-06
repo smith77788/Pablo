@@ -3619,8 +3619,8 @@ textarea.ff-control{resize:vertical}
         <div id="gpGeoStatus" role="status" aria-live="polite" style="font-size:12px;color:var(--hint);margin:8px 0"></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
           <button type="button" class="btn-sm" onclick="gpToggleAllCities()">Выбрать / снять страницу</button>
-          <div id="gpGeoRange" hidden><input type="number" class="inp" id="gpGeoTake" min="1" max="20000" value="1000" aria-label="Сколько городов выбрать">
-            <button type="button" class="btn-sm" onclick="gpGeoSelectCount(this)" style="min-height:44px">Заменить выбор по фильтрам</button></div>
+          <div id="gpGeoRange" hidden><input type="number" class="inp" id="gpGeoTake" min="1" max="20000" aria-label="Сколько городов выбрать" aria-describedby="gpGeoTakeHint" oninput="gpGeoQuickPickPreview()">
+            <button type="button" class="btn-sm" onclick="gpGeoSelectCount(this)" style="min-height:44px">Заменить выбор по фильтрам</button><div id="gpGeoTakeHint" style="font-size:12px;color:var(--hint);margin-top:4px"></div></div>
           <button type="button" class="btn-sm" onclick="gpClearCities()">Очистить выбор</button>
         </div>
         <div id="gpPresetCities" style="max-height:min(190px,28vh);overflow:auto;overflow-wrap:anywhere"></div>
@@ -10096,8 +10096,8 @@ textarea.ff-control{resize:vertical}
     <div class="modal-x" onclick="closeModal('mo-wf-step')" role="button" tabindex="0" aria-label="Закрыть">✕</div>
     <div class="modal-title" id="wfStepTitle">➕ Добавить шаг</div>
     <div class="field">
-      <label>Тип шага *</label>
-      <select id="wfStepType" class="sel">
+      <label for="wfStepType">Тип шага *</label>
+      <select id="wfStepType" class="sel" onchange="wfStepTypeChanged(this.value)">
         <option value="message">💬 Сообщение</option>
         <option value="ask">❓ Вопрос (сохранить ответ)</option>
         <option value="delay">⏳ Задержка</option>
@@ -41229,8 +41229,7 @@ function openWfAddStepModal(editIdx) {
   tg.HapticFeedback?.impactOccurred('medium');
 }
 
-document.getElementById('wfStepType')?.addEventListener('change', function() {
-  const v = this.value;
+function wfStepTypeChanged(v) {
   const show = (id, on) => { document.getElementById(id).style.display = on ? 'block' : 'none'; };
   show('wfStepMsgField', ['message', 'ask', 'invoice'].includes(v));
   document.getElementById('wfStepMsgLbl').textContent = v === 'ask' ? 'Вопрос' : (v === 'invoice' ? 'Описание счёта' : 'Текст сообщения');
@@ -41245,7 +41244,7 @@ document.getElementById('wfStepType')?.addEventListener('change', function() {
   show('wfStepSplitField', v === 'split');
   show('wfStepWaitField', v === 'wait');
   show('wfStepAiField', v === 'ai');
-});
+}
 
 // «A 50 -> 3» — ветка A-деления: название, доля, шаг перехода.
 function _wfParseBranches(raw) {

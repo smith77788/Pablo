@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 log = logging.getLogger(__name__)
 
@@ -102,6 +102,13 @@ async def record_incoming_with_alert(pool, owner_id: int, account_id: int, peer:
         inserted = await record_incoming(conn, owner_id, account_id, peer, msg_id, text, msg_date)
         if not inserted:
             return False
+        if msg_date is not None:
+            now = datetime.now(timezone.utc)
+            # Reconnect can deliver historical updates through the live
+            # handler. Keep the inbox record, but don't notify on catch-up.
+            if not (isinstance(msg_date, datetime) and msg_date.utcoffset() is not None
+                    and now - timedelta(minutes=10) <= msg_date <= now + timedelta(minutes=1)):
+                return True
         try:
             async with conn.transaction():
                 await crm_inbound_outbox.enqueue(conn, owner_id=owner_id, account_id=account_id,

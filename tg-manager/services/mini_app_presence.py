@@ -624,12 +624,13 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             rows = await pool.fetch(
                 """
-                WITH visible AS (
+                WITH roots AS NOT MATERIALIZED (
                     SELECT id,asset_type,name_pattern,status,created_at,updated_at,
                            geo_selection->>'rollout_key' AS family
                       FROM global_presence_plans
                      WHERE owner_id=$1 AND COALESCE(geo_selection->>'rollout_wave','1')='1'
-                     ORDER BY created_at DESC,id DESC LIMIT $2 OFFSET $3
+                ), visible AS (
+                    SELECT * FROM roots ORDER BY created_at DESC,id DESC LIMIT $2 OFFSET $3
                 ), members AS (
                     SELECT v.id AS root_id,p.id,p.status,p.updated_at
                       FROM visible v
@@ -647,7 +648,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     SELECT m.root_id,m.id,m.updated_at,COALESCE(r.status,m.status) AS status,
                            r.plan_id IS NOT NULL AS accepted
                       FROM members m LEFT JOIN receipts r ON r.plan_id=m.id::text
-                )
+                ), page AS (
                 SELECT v.id,v.asset_type,v.name_pattern,v.created_at,MAX(p.updated_at) AS updated_at,
                        CASE WHEN v.family IS NULL THEN MAX(CASE WHEN p.status IN ('scheduled','waiting_approval')
                                                                  THEN 'pending' ELSE p.status END)
@@ -667,20 +668,27 @@ def setup_routes(app: web.Application, pool) -> None:
                   JOIN states p ON p.root_id=v.id
                   LEFT JOIN global_presence_targets t ON t.plan_id=p.id
                  GROUP BY v.id,v.asset_type,v.name_pattern,v.created_at,v.family
-                 ORDER BY v.created_at DESC,v.id DESC
+                )
+                SELECT page.*, totals.root_total
+                  FROM (SELECT COUNT(*) AS root_total FROM roots) totals
+                  LEFT JOIN page ON TRUE
+                 ORDER BY page.created_at DESC,page.id DESC
                 """,
                 uid, lim, off, list(_PRESENCE_CREATION_TYPES), sorted(IN_FLIGHT),
             )
-            # Было — голый массив из двадцати планов: экран писал «20 планов»
-            # (длина страницы), остальные не открывались никак, и кнопки
-            # «показать ещё» быть не могло — итога в ответе не было вовсе.
-            total = await _safe_count(
-                pool, "SELECT COUNT(*) FROM global_presence_plans "
-                "WHERE owner_id=$1 AND COALESCE(geo_selection->>'rollout_wave','1')='1'", uid)
+            # One SQL snapshot for the rows and the total. LEFT JOIN retains
+            # the real total for an empty/out-of-range page.
+            total = rows[0]["root_total"]
+            plans = []
+            for row in rows:
+                if row["id"] is not None:
+                    plan = dict(row)
+                    del plan["root_total"]
+                    plans.append(plan)
             return _json_resp({
-                "plans": [dict(r) for r in rows], "total": total,
+                "plans": plans, "total": total,
                 "page": {"limit": lim, "offset": off,
-                         "has_more": off + len(rows) < total},
+                         "has_more": off + len(plans) < total},
             })
         except Exception:
             log.exception("global_presence_plans uid=%d", uid)

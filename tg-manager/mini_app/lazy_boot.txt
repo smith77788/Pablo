@@ -5,7 +5,6 @@
 #bcastMbg
 #chPostMbg
 #cmpMbg
-#mo-wf-step
 #netbcMbg
 #s-masspub
 #tplMbg

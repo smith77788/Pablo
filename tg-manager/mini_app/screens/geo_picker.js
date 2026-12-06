@@ -215,10 +215,32 @@ function gpToggleAllCities() {
   if(capped) toast('Выбрано до лимита ресурсов. Остальные города можно включить в следующий план');
   gpGeoRenderCities();
 }
+function gpGeoQuickPickOptions() {
+  const state=GP_GEO_PICKER;
+  const input=document.getElementById('gpGeoTake');
+  const perCity=Number(document.getElementById('gpPerCity')?.value);
+  const max=state.hasPage && !state.loading && !state.failure && gpGeoCanStage()
+    && Number.isSafeInteger(perCity) && perCity>=1 && perCity<=50
+    ? Math.min(gpGeoLimit(),state.filtered) : 0;
+  const suggested=Math.min(max,1000);
+  const value=input?.validity?.badInput ? NaN : input?.value ? Number(input.value) : suggested;
+  return {input,perCity,max,suggested,value,valid:Number.isSafeInteger(value) && value>=1 && value<=max};
+}
+function gpGeoQuickPickPreview() {
+  const {input,perCity,max,suggested,value,valid}=gpGeoQuickPickOptions();
+  if (input) {
+    input.max=String(Math.max(1,max));
+    input.placeholder=suggested ? String(suggested) : '';
+  }
+  const hint=document.getElementById('gpGeoTakeHint');
+  if (hint) hint.textContent=!max ? 'Быстрый выбор недоступен для текущей страницы.'
+    : valid ? 'Замена черновика: '+value+' городов · '+(value*perCity)+' целей.'
+    : 'Доступный диапазон: 1–'+max+' городов.';
+}
 async function gpGeoSelectCount(button) {
-  const s=GP_GEO_PICKER, seq=s.sequence, revision=++s.selectionRevision, value=Number(document.getElementById('gpGeoTake').value);
-  if(s.loading||s.failure||!s.hasPage||!gpGeoCanStage()||!Number.isInteger(value)||value<1||value>gpGeoLimit())
-    return toast('Укажите число городов в пределах лимита');
+  const s=GP_GEO_PICKER, seq=s.sequence, {value,valid}=gpGeoQuickPickOptions();
+  if(!valid) return toast('Укажите число городов в доступном диапазоне');
+  const revision=++s.selectionRevision;
   button.disabled=true;
   try {
     const q=new URLSearchParams({cities:s.key,...s.filters,take:String(value)});
@@ -248,10 +270,12 @@ function gpGeoRemoveSelectedKey(key) {
 function gpGeoSelectedSearch(value) {
   GP_GEO_PICKER.selectedSearch=value.slice(0,100);
   GP_GEO_PICKER.selectedPage=0;
+  gpGeoQuickPickPreview();
   gpGeoRenderSelected();
 }
 function gpGeoSelectedMove(delta) {
   GP_GEO_PICKER.selectedPage+=delta;
+  gpGeoQuickPickPreview();
   gpGeoRenderSelected();
 }
 function gpGeoRenderSelected() {
@@ -317,6 +341,7 @@ function gpUpdateCityCount() {
       : state.hasPage?`В каталоге: ${state.total}. По фильтрам: ${state.filtered}. ${selectedText}`
       : selectedText;
   }
+  gpGeoQuickPickPreview();
   gpGeoRenderSelected();
 }
 

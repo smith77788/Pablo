@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+import logging
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -23,6 +24,8 @@ MIN_GAP = timedelta(minutes=5)
 RECHECK = timedelta(minutes=10)
 LEASE = timedelta(seconds=30)
 MAX_RETRIES = 2
+FEED_KEY = "crm_inbound"
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -140,6 +143,22 @@ async def enqueue(conn, *, owner_id: int, account_id: int, peer_user_id: int,
                due_at = COALESCE(crm_inbound_alert_outbox.due_at, EXCLUDED.due_at)""",
         owner_id, due, CAP,
     )
+    # One silent Inbox marker per owner. Only genuine ingress can refresh
+    # it; send attempts, retries and receipts don't change read state.
+    # A missing feed during rollout must not take down the existing outbox.
+    try:
+        async with conn.transaction():
+            await conn.execute("""
+                INSERT INTO notification_feed
+                    (owner_id, pref, text, link, live_key, updated_at)
+                VALUES ($1, 'leads', 'Новые входящие в CRM',
+                        '{"fn":"openInbox","arg":"inbox"}'::jsonb, $2, now())
+                ON CONFLICT (owner_id, live_key) WHERE live_key IS NOT NULL
+                DO UPDATE SET text=EXCLUDED.text, link=EXCLUDED.link,
+                    created_at=now(), updated_at=now(), read_at=NULL
+            """, owner_id, FEED_KEY, timeout=0.5)
+    except Exception as exc:
+        log.warning("CRM inbound feed unavailable (%s)", type(exc).__name__)
     return True
 
 
