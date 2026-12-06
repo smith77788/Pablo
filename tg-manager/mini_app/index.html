@@ -5780,6 +5780,7 @@ textarea.ff-control{resize:vertical}
         <label>Текст поста</label>
         <div class="preset-row" id="mpPresetRow"></div>
         <textarea id="mpText" rows="6" maxlength="4096" placeholder="Введите текст публикации… Поддержка спинтакса: {Привет|Здравствуйте}! — каждый канал получит свой вариант (меньше палева)."></textarea>
+        <button type="button" class="btn btn-s" style="min-height:44px;margin-top:6px" onclick="mimvoxFromEditor('mpText')">🎙 Озвучить черновик</button>
         <div class="field-note"><span id="mpLen">0</span>/4096 · 🎲 Спинтакс {A|B} — уникальный текст на канал · готовый пост: @PostBot код · <a href="#" onclick="openTemplates('mpText');return false" style="color:var(--accent);display:inline-flex;align-items:center;min-height:32px;padding:0 4px;margin:0 -4px">📝 Вставить шаблон</a></div>
       </div>
       <div class="field" id="mpPillarWrap" style="margin-bottom:12px;display:none">
@@ -42812,6 +42813,7 @@ function renderAudSegChart(segments) {
 <script src="screens/bot_mesh.js"></script>
 <script src="screens/crm_inbox.js"></script>
 <script src="screens/live_dictation.js"></script>
+<script src="screens/mimvox.js"></script>
 <script src="screens/vault_dialogs.js"></script>
 <script src="screens/resource_feed.js"></script>
 <script src="screens/ton_wallet.js"></script>

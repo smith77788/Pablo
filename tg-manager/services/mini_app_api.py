@@ -50,6 +50,7 @@ from services import mini_app_cloud
 from services import mini_app_media
 from services import mini_app_mp
 from services import mini_app_integrations
+from services import mini_app_mimvox
 from services import mini_app_networks
 from services import mini_app_fleet
 from services import mini_app_rankings
@@ -1194,11 +1195,14 @@ def make_request_timeout_middleware(timeout: float):
             return await handler(request)
         if (request.content_type or "").startswith("multipart/"):
             return await handler(request)
+        # Холодная модель озвучки имеет собственный потолок 180 с. Оставляем
+        # внешний ограничитель, но даём клиенту завершить его обработку ошибки.
+        budget = max(timeout, 185.0) if path == "/api/miniapp/mimvox/speech" and request.method == "POST" else timeout
         try:
-            return await asyncio.wait_for(handler(request), timeout=timeout)
+            return await asyncio.wait_for(handler(request), timeout=budget)
         except asyncio.TimeoutError:
             log.warning("API: %s %s прерван по потолку %.0f с",
-                        request.method, path, timeout)
+                        request.method, path, budget)
             return _err(
                 "Запрос выполнялся слишком долго и был прерван. "
                 "Повторите попытку позже.", 504)
@@ -11357,6 +11361,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_networks.setup_routes(app, pool)
     mini_app_mp.setup_routes(app, pool)
     mini_app_integrations.setup_routes(app, pool)
+    mini_app_mimvox.setup_routes(app, pool)
     mini_app_cf.setup_routes(app, pool)
     mini_app_content.setup_routes(app, pool)
     mini_app_clone_adapt.setup_routes(app, pool)
