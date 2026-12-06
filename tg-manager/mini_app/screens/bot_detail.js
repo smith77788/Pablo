@@ -67,7 +67,6 @@ function buildBotDetail(d) {
   const initials = (b.first_name||bname).replace('@','').slice(0,2).toUpperCase();
   const grad = BOT_GRADS[b.bot_id % BOT_GRADS.length];
   const bid = b.bot_id;
-  const bn = esc(CUR_BOT.name);
   // В обработчики имя идёт JS-экраном: esc() там раскодируется обратно (см. escJs).
   const bnJs = escJs(CUR_BOT.name);
 
@@ -100,7 +99,6 @@ function buildBotDetail(d) {
       {ico:'🛡',lbl:'Защита от накрутки', fn:`openFloodGuard(${bid})`},
     ]},
     { title:'Аналитика', tiles:[
-      {ico:'📊',lbl:'Статистика',     fn:`openBotStats(${bid},'${bnJs}')`},
       {ico:'👥',lbl:'Подписчики',     fn:`openBotSubs(${bid},'${bnJs}')`},
       {ico:'🔥',lbl:'Активность',     fn:`openEngagement(${bid})`},
       {ico:'🔍',lbl:'Позиции',        fn:`openRanking()`},
@@ -109,7 +107,6 @@ function buildBotDetail(d) {
     ]},
     { title:'Инструменты', tiles:[
       {ico:'🌐',lbl:'Глобал. поиск',  fn:`openGlobalSearch()`},
-      {ico:'💬',lbl:'Входящие',       fn:`openRelay(${bid},'${bnJs}')`},
       {ico:'🔗',lbl:'Диплинки',       fn:`openDeeplinks(${bid})`},
       {ico:'⌨️',lbl:'Команды',        requiresActive:true, fn:`openBotCommands(${bid})`},
       {ico:'🔗',lbl:'Вебхук',        requiresActive:true, fn:`openBotWebhook(${bid},'${bnJs}')`},
@@ -144,12 +141,11 @@ function buildBotDetail(d) {
 
   return `
     <div class="bot-phdr">
-      <div class="bot-phdr-ava" style="background:${grad}">${initials}</div>
+      <div class="bot-phdr-ava" style="background:${grad}">${esc(initials)}</div>
       <div class="bot-phdr-body">
         <div class="bot-phdr-name">${esc(bname)}</div>
         ${b.extra_username?`<div class="bot-phdr-sub" title="${b.extra_username_verified?'Проверено: ведёт на этого бота':'Ещё не подтверждено'}">также @${esc(b.extra_username)}${b.extra_username_verified?' ✓':' · не проверен'}</div>`:''}
-        <div class="bot-phdr-sub">${num(d.active_subscribers)} активных · ${num(d.total_subscribers)} всего</div>
-        ${b.username?`<div class="bot-phdr-sub"><span role="button" tabindex="0" style="color:var(--accent);cursor:pointer" onclick="openTgUser('${escJs(b.username)}')">✈️ Открыть в Telegram</span></div>`:''}
+        ${b.username?`<div class="bot-phdr-sub"><button type="button" class="btn btn-s ui-profile-external" onclick="openTgUser('${escJs(b.username)}')">Открыть в Telegram ↗</button></div>`:''}
         ${(bh.state&&bh.state!=='ok')?`<span class="badge b-gy" style="background:var(--bg2);color:${bh.attention?'var(--red,#ef4444)':'var(--orange,#f59e0b)'}">${esc(bh.label)}</span>`
           : (b.is_active?'<span class="badge b-gr">🟢 Активен</span>':'<span class="badge b-gy">Выключен</span>')}
       </div>
@@ -161,24 +157,30 @@ function buildBotDetail(d) {
       <div class="kpi-col"><div class="kpi-val" style="color:var(--orange)">${num(d.active_funnels)}</div><div class="kpi-lbl">Воронок</div></div>
       <div class="kpi-col"><div class="kpi-val" style="color:var(--blue)">${num(d.auto_replies)}</div><div class="kpi-lbl">Авто-отв.</div></div>
     </div>
-    <div style="display:flex;gap:8px;padding:4px 0 4px">
-      <button class="btn btn-s" style="flex:1 1 auto;font-size:13px;padding:10px 6px" onclick="botPowerConfirm(${bid},'${bnJs}',${!!b.is_active})">${b.is_active?'⏸ На паузу':'▶️ Вернуть в работу'}</button>
-      <button class="btn btn-s" ${b.is_active ? '' : 'disabled'} style="flex:1 1 auto;font-size:13px;padding:10px 6px" onclick="openBotProfile(${bid})">⚙️ Профиль</button>
-      <button class="btn btn-s" style="flex:0 0 auto;font-size:13px;padding:10px 10px;color:var(--red)" onclick="botDeleteConfirm(${bid},'${bnJs}')" aria-label="Удалить бота">🗑 Удалить</button>
+    <div class="ui-resource-actions" role="group" aria-label="Основные действия бота">
+      ${b.is_active
+        ? `<button type="button" class="btn btn-p" onclick="openRelay(${bid},'${bnJs}')">💬 Входящие</button>`
+        : `<button type="button" class="btn btn-p" onclick="botPowerConfirm(${bid},'${bnJs}',false)">▶ Вернуть в работу</button>`}
+      <button type="button" class="btn btn-s" onclick="openBotStats(${bid},'${bnJs}')">📊 Статистика</button>
+      <button type="button" class="btn btn-s" onclick="openBotSettings(${Number(bid)})">⚙️ Настройки Telegram</button>
     </div>
-    <button class="btn btn-o" style="width:100%;margin:8px 0" onclick="openBotSettings(${Number(bid)})">⚙️ Настройки Telegram и приглашения</button>
-    ${mgmtSections.map(s=>`
-      <div class="sec">${s.title}</div>
-      <div class="mgmt-grid">
-        ${s.tiles.filter(t=>!t.requiresActive || b.is_active).map(t=>`<div class="mgmt-tile" onclick="${t.fn}">
-          <div class="mgmt-tile-ico">${t.ico}</div>
-          <div class="mgmt-tile-lbl">${t.lbl}</div>
-        </div>`).join('')}
-      </div>`).join('')}
-    <div class="sec" style="margin-top:8px">Последние рассылки</div>
-    ${bcasts}
-    <div class="sec" style="margin-top:8px">Последние подписчики</div>
-    ${subs}
+    ${mgmtSections.map(section => {
+      const tiles = section.tiles.filter(tile => !tile.requiresActive || b.is_active);
+      return UI.resourceFold(section.title, 'Инструментов: ' + tiles.length, `
+        <div class="ui-resource-grid">${tiles.map(tile => `
+          <button type="button" class="btn btn-s" onclick="${tile.fn}">${tile.ico} ${tile.lbl}</button>
+        `).join('')}</div>`);
+    }).join('')}
+    ${UI.resourceFold('Последняя активность', 'Рассылки и подписчики', `
+      <div class="sec">Последние рассылки</div>${bcasts}
+      <div class="sec">Последние подписчики</div>${subs}`)}
+    ${UI.resourceFold('Управление ботом', 'Профиль, пауза и удаление из системы', `
+      <div class="ui-resource-grid">
+        ${!b.is_active?`<button type="button" class="btn btn-s" onclick="openRelay(${bid},'${bnJs}')">💬 История входящих</button>`:''}
+        <button type="button" class="btn btn-s" ${b.is_active?'':'disabled'} onclick="openBotProfile(${bid})">🎨 Профиль</button>
+        ${b.is_active?`<button type="button" class="btn btn-s" onclick="botPowerConfirm(${bid},'${bnJs}',true)">⏸ На паузу</button>`:''}
+        <button type="button" class="btn btn-d" onclick="botDeleteConfirm(${bid},'${bnJs}')" aria-label="Удалить бота">🗑 Удалить из системы</button>
+      </div>`)}
     <div style="height:16px"></div>`;
 }
 

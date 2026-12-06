@@ -244,3 +244,42 @@
 .work-center-space{width:100%;text-align:left;white-space:normal;overflow-wrap:anywhere;margin:4px 0}
 .work-center-panel :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 @media(min-width:900px){.work-center-layout{grid-template-columns:minmax(0,2fr) minmax(220px,1fr)}}
+
+/* Compact resource cards: actions that fit a phone, with secondary groups
+   using the native keyboard/touch behaviour of details and summary. */
+.ui-resource-actions,.ui-resource-grid {
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;
+}
+.ui-resource-actions {margin:10px 16px 12px}
+.ui-resource-actions>.btn,.ui-resource-grid>.btn {
+  min-inline-size:0!important;min-block-size:44px;white-space:normal;
+  overflow-wrap:anywhere;line-height:1.25;padding:8px;
+}
+.ui-resource-actions>.btn-p:first-child:nth-last-child(odd) {grid-column:1 / -1}
+.ui-profile-external {min-height:44px;margin-top:4px}
+.ui-resource-fold {
+  margin:8px 16px;border:1px solid var(--border);border-radius:var(--radius-lg);
+  background:var(--bg2);min-width:0;overflow-wrap:anywhere;
+}
+.ui-resource-fold>summary {
+  box-sizing:border-box;min-height:52px;display:grid;align-content:center;
+  position:relative;gap:3px;padding:8px 40px 8px 12px;cursor:pointer;list-style:none;
+}
+.ui-resource-fold>summary::-webkit-details-marker {display:none}
+.ui-resource-fold>summary::before {content:none;display:none}
+.ui-resource-fold>summary::after {
+  content:'›';position:absolute;right:14px;top:50%;color:var(--hint);
+  line-height:1;font-size:24px;transform:translateY(-50%) rotate(90deg);
+}
+.ui-resource-fold[open]>summary::after {transform:translateY(-50%) rotate(-90deg)}
+.ui-resource-title {color:var(--text);font-size:14px;font-weight:700}
+.ui-resource-hint {color:var(--hint);font-size:12px}
+.ui-resource-body {padding:8px 10px 10px;border-top:1px solid var(--border)}
+.ui-resource-body>.lst,.ui-resource-body>.sec {margin-inline:0}
+.ui-resource-body>.sec {padding-inline:0}
+.ui-resource-fold>summary:focus-visible {outline:2px solid var(--accent);outline-offset:-3px;border-radius:var(--radius-lg)}
+#s-home #homeProjectsFold .qa-grid {padding:8px 0 0}
+#s-home .qa-tile {font:inherit;color:inherit}
+#s-home .qa-tile:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+
+.ui-resource-operation {min-width:44px;min-height:44px}

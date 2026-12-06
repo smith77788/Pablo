@@ -1631,14 +1631,12 @@ textarea.ff-control{resize:vertical}
          пять подсказок, поэтому у владельца с живым флотом она не попадала в
          выдачу НИ РАЗУ. Эта полоса не соревнуется за место: она видна, пока
          хранилище не подключено, и исчезает сама после подключения. -->
-    <div id="vaultPromo" style="display:none"></div>
-    <section id="homeProjects" hidden aria-label="Проекты"></section>
     <div id="summaryWrap"></div>
-    <div id="homeDataStatus" role="status" aria-live="polite" class="home-data-status"></div>
     <div class="work-center-entry">
       <button class="btn btn-p" type="button" onclick="openWorkCenter()">Рабочий центр</button>
       <span>Приоритеты, рабочие пространства и состояние сервиса</span>
     </div>
+    <div id="homeDataStatus" role="status" aria-live="polite" class="home-data-status"></div>
     <!-- Operation Progress -->
     <div id="opProgress" style="display:none;margin:10px 16px;background:var(--bg);border-radius:14px;padding:12px 16px;border:1px solid var(--sep)">
       <div style="font-size:13px;font-weight:600;margin-bottom:8px">⏳ Выполняется</div>
@@ -1653,15 +1651,11 @@ textarea.ff-control{resize:vertical}
     <!-- Плитки — ЧИСТАЯ навигация (без цифр): все счётчики живут один раз в верхней
          ленте KPI. Раньше Боты/Аккаунты/Каналы/Рассылки/Операции дублировали KPI —
          «несколько дашбордов». Теперь один дашборд (KPI) + навигация (плитки). -->
-    <div class="qa-grid">
-      <div class="qa-tile" onclick="goTab('bots')"><div class="qa-tile-ico">🤖</div><div class="qa-tile-lbl">Боты</div></div>
-      <div class="qa-tile" onclick="goTab('accounts')"><div class="qa-tile-ico">📱</div><div class="qa-tile-lbl">Аккаунты</div></div>
-      <div class="qa-tile" onclick="openChannels()"><div class="qa-tile-ico">📡</div><div class="qa-tile-lbl">Каналы</div></div>
-      <div class="qa-tile" onclick="goTab('broadcasts')"><div class="qa-tile-ico">📨</div><div class="qa-tile-lbl">Рассылки</div></div>
-      <div class="qa-tile" onclick="openOps()"><div class="qa-tile-ico">⚙️</div><div class="qa-tile-lbl">Операции</div></div>
-      <div class="qa-tile" onclick="openContacts()"><div class="qa-tile-ico">📇</div><div class="qa-tile-lbl">Контакты</div></div>
-      <div class="qa-tile" onclick="openVault()"><div class="qa-tile-ico">🗄</div><div class="qa-tile-lbl">Хранилище</div></div>
-      <div class="qa-tile" onclick="goTab('more')"><div class="qa-tile-ico">⚡</div><div class="qa-tile-lbl">Ещё</div></div>
+    <div class="qa-grid" aria-label="Основные разделы">
+      <button type="button" class="qa-tile" onclick="goTab('bots')"><span class="qa-tile-ico" aria-hidden="true">🤖</span><span class="qa-tile-lbl">Боты</span></button>
+      <button type="button" class="qa-tile" onclick="goTab('accounts')"><span class="qa-tile-ico" aria-hidden="true">📱</span><span class="qa-tile-lbl">Аккаунты</span></button>
+      <button type="button" class="qa-tile" onclick="openChannels()"><span class="qa-tile-ico" aria-hidden="true">📡</span><span class="qa-tile-lbl">Каналы</span></button>
+      <button type="button" class="qa-tile" onclick="openOps()"><span class="qa-tile-ico" aria-hidden="true">⚙️</span><span class="qa-tile-lbl">Операции</span></button>
     </div>
     <!-- Часто используемые (персонально, по реальным кликам) -->
     <div id="freqWrap" style="display:none">
@@ -1671,17 +1665,59 @@ textarea.ff-control{resize:vertical}
       </div>
       <div class="freq-row" id="freqList"></div>
     </div>
-    <div class="sec-row" style="margin-top:8px">
-      <div class="sec">Ресурсы</div>
-      <span class="sec-btn" onclick="openUnifiedDashboard()">Все показатели →</span>
-    </div>
-    <div class="kpi-scroll" id="kpiScroll">
-      <div class="kpi-chip sk" style="min-width:90px;height:72px"></div>
-      <div class="kpi-chip sk" style="min-width:90px;height:72px"></div>
-      <div class="kpi-chip sk" style="min-width:90px;height:72px"></div>
-      <div class="kpi-chip sk" style="min-width:90px;height:72px"></div>
-      <div class="kpi-chip sk" style="min-width:90px;height:72px"></div>
-    </div>
+    <details class="home-fold" id="homeProjectsFold">
+      <summary><span class="home-fold-title">Проекты и другие разделы</span>
+        <span class="home-fold-hint">Контакты, хранилище, рассылки и инструменты</span></summary>
+      <div class="home-fold-body">
+        <section id="homeProjects" hidden aria-label="Проекты"></section>
+        <div id="vaultPromo" style="display:none"></div>
+        <div class="qa-grid" aria-label="Другие разделы">
+        <button type="button" class="qa-tile" onclick="goTab('broadcasts')"><span class="qa-tile-ico" aria-hidden="true">📨</span><span class="qa-tile-lbl">Рассылки</span></button>
+        <button type="button" class="qa-tile" onclick="openContacts()"><span class="qa-tile-ico" aria-hidden="true">📇</span><span class="qa-tile-lbl">Контакты</span></button>
+        <button type="button" class="qa-tile" onclick="openVault()"><span class="qa-tile-ico" aria-hidden="true">🗄</span><span class="qa-tile-lbl">Хранилище</span></button>
+        <button type="button" class="qa-tile" onclick="goTab('more')"><span class="qa-tile-ico" aria-hidden="true">⚡</span><span class="qa-tile-lbl">Ещё</span></button>
+        </div>
+      </div>
+    </details>
+    <details class="home-fold" id="homeMetricsFold">
+      <summary><span class="home-fold-title">Ресурсы и журнал событий</span>
+        <span class="home-fold-hint">Ресурсы, активность за семь дней и последние события</span></summary>
+      <div class="home-fold-body">
+        <div class="sec-row" style="margin-top:8px">
+          <div class="sec">Ресурсы</div>
+          <span class="sec-btn" onclick="openUnifiedDashboard()">Все показатели →</span>
+        </div>
+        <div class="kpi-scroll" id="kpiScroll">
+          <div class="kpi-chip sk" style="min-width:90px;height:72px"></div>
+          <div class="kpi-chip sk" style="min-width:90px;height:72px"></div>
+          <div class="kpi-chip sk" style="min-width:90px;height:72px"></div>
+          <div class="kpi-chip sk" style="min-width:90px;height:72px"></div>
+          <div class="kpi-chip sk" style="min-width:90px;height:72px"></div>
+        </div>
+        <!-- Activity chart -->
+        <div class="sec-row" style="margin-top:8px">
+          <div class="sec">Активность за 7 дней</div>
+          <span class="sec-btn" onclick="openUnifiedDashboard()">Подробнее →</span>
+        </div>
+        <div class="mini-chart-wrap" id="miniChart">
+          <div class="mini-bars">
+            <div class="mini-bar-col"><div class="sk mini-bar-item" style="height:30px"></div><div class="mini-bar-lbl">Пн</div></div>
+            <div class="mini-bar-col"><div class="sk mini-bar-item" style="height:45px"></div><div class="mini-bar-lbl">Вт</div></div>
+            <div class="mini-bar-col"><div class="sk mini-bar-item" style="height:20px"></div><div class="mini-bar-lbl">Ср</div></div>
+            <div class="mini-bar-col"><div class="sk mini-bar-item" style="height:38px"></div><div class="mini-bar-lbl">Чт</div></div>
+            <div class="mini-bar-col"><div class="sk mini-bar-item" style="height:25px"></div><div class="mini-bar-lbl">Пт</div></div>
+            <div class="mini-bar-col"><div class="sk mini-bar-item" style="height:50px"></div><div class="mini-bar-lbl">Сб</div></div>
+            <div class="mini-bar-col"><div class="sk mini-bar-item" style="height:15px"></div><div class="mini-bar-lbl">Вс</div></div>
+          </div>
+        </div>
+        <!-- Recent activity -->
+        <div class="sec-row" style="margin-top:8px">
+          <div class="sec"><span class="ld" style="margin-right:5px"></span>Последние события</div>
+          <span class="sec-btn" onclick="goTab('more')">Все →</span>
+        </div>
+        <div class="lst" id="actList"><div class="spin-wrap"><div class="spin"></div></div></div>
+      </div>
+    </details>
     <details class="home-fold" id="homeHealthFold">
       <summary>
         <span class="home-fold-title">🫀 Состояние и рекомендации</span>
@@ -1699,29 +1735,6 @@ textarea.ff-control{resize:vertical}
         <button class="btn btn-s" onclick="openHealthHub()">Открыть «Здоровье» и обслуживание</button>
       </div>
     </details>
-    <!-- Activity chart -->
-    <div class="sec-row" style="margin-top:8px">
-      <div class="sec">Активность за 7 дней</div>
-      <span class="sec-btn" onclick="openUnifiedDashboard()">Подробнее →</span>
-    </div>
-    <div class="mini-chart-wrap" id="miniChart">
-      <div class="mini-bars">
-        <div class="mini-bar-col"><div class="sk mini-bar-item" style="height:30px"></div><div class="mini-bar-lbl">Пн</div></div>
-        <div class="mini-bar-col"><div class="sk mini-bar-item" style="height:45px"></div><div class="mini-bar-lbl">Вт</div></div>
-        <div class="mini-bar-col"><div class="sk mini-bar-item" style="height:20px"></div><div class="mini-bar-lbl">Ср</div></div>
-        <div class="mini-bar-col"><div class="sk mini-bar-item" style="height:38px"></div><div class="mini-bar-lbl">Чт</div></div>
-        <div class="mini-bar-col"><div class="sk mini-bar-item" style="height:25px"></div><div class="mini-bar-lbl">Пт</div></div>
-        <div class="mini-bar-col"><div class="sk mini-bar-item" style="height:50px"></div><div class="mini-bar-lbl">Сб</div></div>
-        <div class="mini-bar-col"><div class="sk mini-bar-item" style="height:15px"></div><div class="mini-bar-lbl">Вс</div></div>
-      </div>
-    </div>
-    <!-- Recent activity -->
-    <div class="sec-row" style="margin-top:8px">
-      <div class="sec"><span class="ld" style="margin-right:5px"></span>Последние события</div>
-      <span class="sec-btn" onclick="goTab('more')">Все →</span>
-    </div>
-    <div class="lst" id="actList"><div class="spin-wrap"><div class="spin"></div></div></div>
-
     <details class="home-fold home-create-fold">
       <summary>
         <span class="home-fold-title">＋ Быстро создать или отправить</span>
@@ -15475,8 +15488,7 @@ function buildAccDetail(d) {
           <div style="font-size:12px;color:var(--hint);white-space:normal;margin-top:2px">${esc(r[3])}</div></div>
         ${r[4]?'<div class="row-right"><span class="chev">›</span></div>':''}
       </div>`).join('');
-    return `<div class="sec" style="margin-top:8px">🛡 Безопасность аккаунта</div>
-      <div class="lst">${rowHtml}</div>`;
+    return `<div class="lst">${rowHtml}</div>`;
   })();
 
   const warmupHtml = `
@@ -15502,7 +15514,6 @@ function buildAccDetail(d) {
   // давно сдалась и ждёт решения человека).
   const rh = d.rehab;
   const rehabHtml = rh ? `
-    <div class="sec" style="margin-top:8px">Восстановление</div>
     <div class="lst">
       <div class="row" style="border-left:3px solid ${REHAB_COLOR[rh.phase]||'var(--hint)'}">
         <div class="row-ico" style="background:var(--bg2)">${rh.attention?'🛠':'🩹'}</div>
@@ -15518,8 +15529,8 @@ function buildAccDetail(d) {
     </div>` : '';
 
   function cap(ico, name2, val, cls) {
-    const vc = val===true?'cap-yes':val===false?'cap-no':'cap-prem';
-    const vs = val===true?'✓ Да':val===false?'✗ Нет':String(val);
+    const vc = val===true?'cap-yes':val===false?'cap-no':'cap-warn';
+    const vs = val===true?'✓ Да':val===false?'✗ Нет':'Не проверено';
     return `<div class="cap-item">
       <div class="cap-ico">${ico}</div>
       <div class="cap-body"><div class="cap-name">${name2}</div><div class="cap-val ${cls||vc}">${vs}</div></div>
@@ -15529,12 +15540,12 @@ function buildAccDetail(d) {
   const capsHtml = `
     <div class="sec" style="margin-top:8px">Возможности</div>
     <div class="cap-grid">
-      ${cap('💬','Личные сообщения', caps.can_dm!==false, '')}
-      ${cap('👥','Инвайт в группы', caps.can_invite!==false, '')}
-      ${cap('📡','Создать канал', caps.can_create_channel!==false, '')}
-      ${cap('🤖','Создать бота', caps.can_create_bot!==false, '')}
-      ${cap('🔗','Юзернейм', caps.can_set_username!==false, '')}
-      ${cap('🔒','2FA', caps.has_2fa===true, caps.has_2fa?'cap-yes':'cap-warn')}
+      ${cap('💬','Личные сообщения', caps.can_dm, '')}
+      ${cap('👥','Инвайт в группы', caps.can_invite, '')}
+      ${cap('📡','Создать канал', caps.can_create_channel, '')}
+      ${cap('🤖','Создать бота', caps.can_create_bot, '')}
+      ${cap('🔗','Юзернейм', caps.can_set_username, '')}
+      ${cap('🔒','2FA', caps.has_2fa, caps.has_2fa?'cap-yes':'cap-warn')}
     </div>`;
 
   const limitsHtml = (caps.daily_dm_limit||caps.daily_invite_limit) ? `
@@ -15554,6 +15565,8 @@ function buildAccDetail(d) {
           <div class="li-sub">${progFrac(o)} · ${ago(o.created_at)}</div>
         </div>
         <span class="badge ${bc}">${bl}</span>
+        ${Number.isSafeInteger(Number(o.id)) && Number(o.id) > 0
+          ? `<button type="button" class="btn btn-s ui-resource-operation" onclick="openOpDetail(${Number(o.id)})" aria-label="Открыть операцию">›</button>` : ''}
       </div>`;
     }).join('')}</div>` : '';
 
@@ -15588,7 +15601,7 @@ function buildAccDetail(d) {
 
   return `
     <div class="profile-hdr">
-      <div class="profile-ava ${avatarCls}">${initials}</div>
+      <div class="profile-ava ${avatarCls}">${esc(initials)}</div>
       <div class="profile-name">${esc(name)}</div>
       ${a.username?`<div class="profile-sub" style="cursor:pointer;color:var(--accent)" onclick="openTgUser('${escJs(a.username)}')" role="button" tabindex="0">@${esc(a.username)} ↗</div>`:''}
       <div class="profile-badges">${statusBadge}</div>
@@ -15597,53 +15610,46 @@ function buildAccDetail(d) {
     ${accClearanceHtml(d.clearance)}
     ${transportRow}
 
-    <div style="display:flex;gap:8px;padding:0 0 6px;flex-wrap:wrap">
-      <button class="btn btn-p" onclick="checkAccount(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:13px;padding:10px 6px">🔍 Проверить</button>
-      <button class="btn btn-s" onclick="toggleAccount(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:13px;padding:10px 6px">${a.is_active?'⏸ Выключить':'▶️ Включить'}</button>
-      <button class="btn btn-d" onclick="deleteAccount(${a.id}, this)" style="flex:1 1 auto;min-width:88px;font-size:13px;padding:10px 6px">🗑 Удалить</button>
-      ${a.acc_status==='session_expired'?`<button class="btn btn-g" onclick="reauthAccount(${a.id})" style="flex:1 1 auto;min-width:130px;font-size:13px;padding:10px 6px">🔑 Переавторизация</button>`:''}
+    <div class="ui-resource-actions" role="group" aria-label="Основные действия аккаунта">
+      <button type="button" class="btn btn-p" onclick="checkAccount(${a.id})">🔍 Проверить</button>
+      <button type="button" class="btn ${a.foreign_sessions>0?'btn-o':'btn-s'}" onclick="openAccSessions(${a.id})">🔐 Сеансы${a.foreign_sessions>0?` · чужих: ${Number(a.foreign_sessions)}`:''}</button>
+      ${a.acc_status==='session_expired'?`<button type="button" class="btn btn-s" onclick="reauthAccount(${a.id})">Переавторизация</button>`:''}
     </div>
 
-    ${securityHtml}
-
-    <div class="sec">Ресурсы аккаунта</div>
-    <div style="display:flex;gap:8px;padding:2px 0 4px">
-      <button class="btn btn-s" onclick="openAccountDialogs(${a.id})" style="flex:1 1 auto;font-size:14px;padding:13px 6px">💬 Диалоги</button>
-      <button class="btn btn-s" onclick="openAccountContacts(${a.id})" style="flex:1 1 auto;font-size:14px;padding:13px 6px">📇 Контакты</button>
-    </div>
-    <div style="display:flex;gap:8px;padding:2px 0 4px">
-      <button class="btn btn-s" onclick="openAccountChannels(${a.id})" style="flex:1 1 auto;font-size:14px;padding:13px 6px">📡 Каналы и чаты</button>
-      <button class="btn btn-s" onclick="openAccountBots(${a.id})" style="flex:1 1 auto;font-size:14px;padding:13px 6px">🤖 Боты</button>
-    </div>
-    <div style="display:flex;gap:8px;padding:2px 0 4px">
-      <button class="btn ${a.foreign_sessions>0?'btn-o':'btn-s'}" onclick="openAccSessions(${a.id})" style="flex:1 1 auto;font-size:14px;padding:13px 6px">🔐 Сеансы (устройства)${a.foreign_sessions>0?` · 🚨 чужих: ${Number(a.foreign_sessions)}`:''}</button>
-    </div>
-
-    <button class="btn btn-s" onclick="requestAccountLoginCode(${a.id})" style="width:100%;margin:4px 0">📩 Получить код авторизации</button>
-    <details class="acc-actions" style="margin:6px 0;background:var(--bg2);border-radius:12px">
-      <summary style="cursor:pointer;font-size:14px;font-weight:500;padding:13px 14px;display:flex;align-items:center;gap:8px">
-        <span style="flex:1">⚙️ Действия с аккаунтом</span>
-        <span style="font-size:12px;color:var(--hint);font-weight:400">ещё 13</span>
-        <span class="acc-chev" style="color:var(--hint)">▾</span>
-      </summary>
-      <div style="display:flex;gap:8px;padding:2px 12px 12px;flex-wrap:wrap">
+    ${securityHtml ? UI.resourceFold('Безопасность аккаунта', 'Двухфакторная защита, сеансы и восстановление',
+        securityHtml, Boolean(sec.reset_until || sec.password_changed || sec.foreign_sessions)) : ''}
+    ${rehabHtml ? UI.resourceFold('Восстановление', 'Прогресс и следующий шаг', rehabHtml, Boolean(rh.attention)) : ''}
+    ${UI.resourceFold('Ресурсы аккаунта', 'Диалоги, контакты, каналы и боты', `
+      <div class="ui-resource-grid">
+        <button class="btn btn-s" onclick="openAccountDialogs(${a.id})" style="flex:1 1 auto;font-size:14px;padding:13px 6px">💬 Диалоги</button>
+        <button class="btn btn-s" onclick="openAccountContacts(${a.id})" style="flex:1 1 auto;font-size:14px;padding:13px 6px">📇 Контакты</button>
+        <button class="btn btn-s" onclick="openAccountChannels(${a.id})" style="flex:1 1 auto;font-size:14px;padding:13px 6px">📡 Каналы и чаты</button>
+        <button class="btn btn-s" onclick="openAccountBots(${a.id})" style="flex:1 1 auto;font-size:14px;padding:13px 6px">🤖 Боты</button>
+      </div>`)}
+    ${UI.resourceFold('Настройки аккаунта', 'Профиль, заметка, метки и подключение', `
+      <div class="ui-resource-grid">
         <button class="btn btn-s" onclick="openAccProfile(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:13px;padding:10px 6px">🎨 Профиль</button>
         <button class="btn btn-s" onclick="accAction(${a.id},'scan','Сканировать каналы/группы аккаунта?')" style="flex:1 1 auto;min-width:88px;font-size:13px;padding:10px 6px">🔎 Скан ресурсов</button>
-        <button class="btn btn-s" onclick="accAction(${a.id},'leave_all','Выйти из ВСЕХ чатов этого аккаунта?')" style="flex:1 1 auto;min-width:88px;font-size:13px;padding:10px 6px">🚪 Выйти из всех</button>
         <button class="btn btn-s" onclick="appealSpamblock(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:13px;padding:10px 6px">🛡 Снять спамблок</button>
         <button class="btn btn-s" onclick="accAction(${a.id},'read_all','Пометить все диалоги прочитанными?')" style="flex:1 1 auto;min-width:88px;font-size:13px;padding:10px 6px">📖 Прочитать всё</button>
-        <button class="btn btn-s" onclick="accAction(${a.id},'delete_pm','Удалить ВСЕ личные диалоги этого аккаунта? История ЛС будет очищена.')" style="flex:1 1 auto;min-width:88px;font-size:13px;padding:10px 6px">🗑 Удалить ЛС</button>
         <button class="btn btn-s" onclick="postStory(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:13px;padding:10px 6px">📸 История</button>
         <button class="btn btn-s" onclick="openAccProxy(${a.id}, ${a.proxy_id||'null'})" style="flex:1 1 auto;min-width:88px;font-size:13px;padding:10px 6px">🌐 Прокси</button>
         <button class="btn btn-s" onclick="unbindAccProxy(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:13px;padding:10px 6px">🔌 Снять прокси</button>
         <button class="btn btn-s" onclick="openAccNote(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:13px;padding:10px 6px">📝 Заметка</button>
         <button class="btn btn-s" onclick="openAccMeta(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:13px;padding:10px 6px">🏷 Кластер/метка</button>
+        <button type="button" class="btn btn-s" onclick="toggleAccount(${a.id})">${a.is_active?'⏸ Выключить':'▶ Включить'}</button>
+      </div>`)}
+    ${UI.resourceFold('Особые действия', 'Авторизация, сеанс и очистка', `
+      <div class="ui-resource-grid">
+        <button type="button" class="btn btn-s" onclick="requestAccountLoginCode(${a.id})">📩 Получить код авторизации</button>
+        <button class="btn btn-s" onclick="accAction(${a.id},'leave_all','Выйти из ВСЕХ чатов этого аккаунта?')" style="flex:1 1 auto;min-width:88px;font-size:13px;padding:10px 6px">🚪 Выйти из всех</button>
+        <button class="btn btn-s" onclick="accAction(${a.id},'delete_pm','Удалить ВСЕ личные диалоги этого аккаунта? История ЛС будет очищена.')" style="flex:1 1 auto;min-width:88px;font-size:13px;padding:10px 6px">🗑 Удалить ЛС</button>
         <button class="btn btn-s" onclick="exportAccSession(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:13px;padding:10px 6px">💾 Экспорт сессии</button>
         <button class="btn btn-s" onclick="resetAccCooldown(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:13px;padding:10px 6px">⚡ Сброс кулдауна</button>
-      </div>
-    </details>
+        <button type="button" class="btn btn-d" onclick="deleteAccount(${a.id}, this)">🗑 Удалить аккаунт</button>
+      </div>`)}
 
-    <div class="sec">Профиль</div>
+    ${UI.resourceFold('Данные и возможности', 'Профиль, лимиты и доступность действий', `
     <div class="lst">
       ${a.phone?`<div class="row" data-copy="${esc(a.phone)}" data-copy-what="Телефон скопирован" title="Удерживайте, чтобы скопировать"><div class="row-ico" style="background:var(--bg-green-16)">📞</div><div class="row-body"><div class="row-name">Телефон</div><div class="row-val">${esc(a.phone)}</div></div></div>`:''}
       ${a.tg_user_id?`<div class="row" data-copy="${a.tg_user_id}" data-copy-what="Telegram ID скопирован" title="Удерживайте, чтобы скопировать"><div class="row-ico" style="background:var(--bg-blue-16)">🆔</div><div class="row-body"><div class="row-name">Telegram ID</div><div class="row-val">${a.tg_user_id}</div></div></div>`:''}
@@ -15666,10 +15672,9 @@ function buildAccDetail(d) {
         onclick="checkAccPublicChannelCapacity(${a.id},this)">Проверить доступность</button>
     </div>` : ''}
     ${limitsHtml}
-    ${rehabHtml}
-    ${typeof accPoolRowHtml === 'function' ? accPoolRowHtml(a) : ''}
-    ${warmupHtml}
-    ${recentOpsHtml}
+    ${typeof accPoolRowHtml === 'function' ? accPoolRowHtml(a) : ''}`)}
+    ${UI.resourceFold('Активность аккаунта', 'Последние операции и статус прогрева', `
+      ${warmupHtml}${recentOpsHtml}`)}
     <div style="height:16px"></div>`;
 }
 
@@ -16135,12 +16140,14 @@ function buildChDetail(d) {
           <div class="li-sub">${progFrac(o)} · ${ago(o.created_at)}</div>
         </div>
         <span class="badge ${bc}">${bl}</span>
+        ${Number.isSafeInteger(Number(o.id)) && Number(o.id) > 0
+          ? `<button type="button" class="btn btn-s ui-resource-operation" onclick="openOpDetail(${Number(o.id)})" aria-label="Открыть операцию">›</button>` : ''}
       </div>`;
     }).join('')}</div>` : '';
 
   return `
     <div class="profile-hdr">
-      <div class="profile-ava pava-purple">${initials}</div>
+      <div class="profile-ava pava-purple">${esc(initials)}</div>
       <div class="profile-name">${esc(name)}</div>
       ${c.username?`<div class="profile-sub" style="cursor:pointer;color:var(--accent)" onclick="openTgUser('${escJs(c.username)}')" role="button" tabindex="0">@${esc(c.username)} ↗</div>`:''}
       <div class="profile-badges"><span class="badge b-bl">${type}</span>${c.tg_block?' <span class="badge b-rd">⛔️ Заблокирован Telegram</span>':''}</div>
@@ -16153,28 +16160,36 @@ function buildChDetail(d) {
         : `<button class="btn btn-p" style="margin-top:8px;width:100%" onclick="replaceBlockedChannel('${escJs(String(c.channel_id))}', this)">🔁 Заменить канал</button>`}
     </div>` : ''}
 
-    <div class="actions" style="display:flex;gap:8px;flex-wrap:wrap">
-      ${c.type==='channel' ? '' : `<button class="btn btn-p" onclick="startChatWarmup('${escJs(c.username||'')}', this)" style="flex:1 1 100%" title="Флот вступит в чат и будет вести в нём живой диалог">🔥 Разогрев флотом</button>`}
-      ${c.username?`<button class="btn btn-s" onclick="openTgUser('${escJs(c.username)}')" style="flex:1 1 auto;min-width:88px" title="Открыть канал в Telegram">↗ Открыть в Telegram</button>`:''}
-      <button class="btn btn-p" onclick="openChPostModal(${c.channel_id})" style="flex:1 1 auto;min-width:88px">📝 Опубликовать</button>
-      ${pinChannelId ? `<button class="btn btn-s" onclick="pinLastPost('${escJs(pinChannelId)}')" style="flex:1 1 auto;min-width:88px">📌 Закрепить пост</button>` : ''}
-      <button class="btn btn-s" onclick="openChanEdit(${c.channel_id})" style="flex:1 1 auto;min-width:88px">✏️ Изменить</button>
+    <div class="ui-resource-actions" role="group" aria-label="Основные действия ресурса">
+      ${c.tg_block ? '' : `<button class="btn btn-p" onclick="openChPostModal(${c.channel_id})" style="flex:1 1 auto;min-width:88px">📝 Опубликовать</button>`}
       ${c.role==='member' ? '' : `<button class="btn btn-s" onclick="openChSettings('${escJs(String(c.channel_id))}')" style="flex:1 1 auto;min-width:88px" title="Тип, обсуждение, реакции, автоудаление, заявки, разрешения">⚙️ Настройки</button>`}
-      <button class="btn btn-s" onclick="getChannelInviteLink(${c.channel_id})" style="flex:1 1 auto;min-width:88px">🔗 Ссылка</button>
-      <button class="btn btn-s" onclick="promoteChannel(${c.channel_id})" style="flex:1 1 auto;min-width:88px">👑 Админы</button>
-      <button class="btn btn-s" onclick="openMassInviteForChannel(${c.channel_id})" style="flex:1 1 auto;min-width:88px">👥 Инвайтинг</button>
-      <button class="btn btn-s" onclick="openParserForChannel(${c.channel_id})" style="flex:1 1 auto;min-width:88px">📊 Собрать аудиторию</button>
-      <button class="btn btn-s" onclick="openChAutopost([${c.channel_id}])" style="flex:1 1 auto;min-width:88px">🔁 Автопостинг</button>
-      <button class="btn btn-s" onclick="openChDestructive('clear',[${c.channel_id}])" style="flex:1 1 auto;min-width:88px">🧹 Очистить посты</button>
-      ${c.role==='member'
+      ${c.username?`<button type="button" class="btn btn-s" onclick="openTgUser('${escJs(c.username)}')">Открыть в Telegram ↗</button>`:''}
+    </div>
+    ${UI.resourceFold('Публикации и оформление', 'Закрепление, изменения и автопостинг', `
+      <div class="ui-resource-grid">
+        ${pinChannelId ? `<button class="btn btn-s" onclick="pinLastPost('${escJs(pinChannelId)}')" style="flex:1 1 auto;min-width:88px">📌 Закрепить пост</button>` : ''}
+        <button class="btn btn-s" onclick="openChanEdit(${c.channel_id})" style="flex:1 1 auto;min-width:88px">✏️ Изменить</button>
+        <button class="btn btn-s" onclick="openChAutopost([${c.channel_id}])" style="flex:1 1 auto;min-width:88px">🔁 Автопостинг</button>
+      </div>
+      <div id="chdAutoposts"></div>
+      <div id="chdNames"></div>`)}
+    ${UI.resourceFold('Участники и доступ', 'Ссылки, приглашения и администраторы', `
+      <div class="ui-resource-grid">
+        <button class="btn btn-s" onclick="getChannelInviteLink(${c.channel_id})" style="flex:1 1 auto;min-width:88px">🔗 Ссылка</button>
+        <button class="btn btn-s" onclick="promoteChannel(${c.channel_id})" style="flex:1 1 auto;min-width:88px">👑 Админы</button>
+        <button class="btn btn-s" onclick="openMassInviteForChannel(${c.channel_id})" style="flex:1 1 auto;min-width:88px">👥 Инвайтинг</button>
+        <button class="btn btn-s" onclick="openParserForChannel(${c.channel_id})" style="flex:1 1 auto;min-width:88px">📊 Собрать аудиторию</button>
+        ${c.type==='channel' ? '' : `<button class="btn btn-p" onclick="startChatWarmup('${escJs(c.username||'')}', this)" style="flex:1 1 100%" title="Флот вступит в чат и будет вести в нём живой диалог">🔥 Разогрев флотом</button>`}
+      </div>`)}
+    ${UI.resourceFold('Очистка и удаление', 'Действия с последствиями для ресурса', `
+      <div class="ui-resource-grid">
+        <button class="btn btn-s" onclick="openChDestructive('clear',[${c.channel_id}])" style="flex:1 1 auto;min-width:88px">🧹 Очистить посты</button>
+        ${c.role==='member'
         ? `<button class="btn btn-d" onclick="runChLeave([${c.channel_id}])" style="flex:1 1 auto;min-width:88px">🚪 Покинуть</button>`
         : `<button class="btn btn-d" onclick="openChDestructive('delete',[${c.channel_id}])" style="flex:1 1 auto;min-width:88px">💥 Удалить в Telegram</button>`}
       <button class="btn btn-s" onclick="removeChannel(${c.channel_id}, this)" style="flex:1 1 auto;min-width:88px">🗑 Убрать из системы</button>
-    </div>
-    <div id="chdAutoposts"></div>
-    <div id="chdNames"></div>
-
-    <div class="sec">Информация</div>
+      </div>`)}
+    ${UI.resourceFold('Сведения о ресурсе', 'Участники, идентификатор и аккаунт-владелец', `
     <div class="lst">
       <div class="row"><div class="row-ico" style="background:var(--bg-blue-16)">👥</div>
         <div class="row-body"><div class="row-name">Участников</div><div class="row-val">${num(c.member_count||0)}</div></div>
@@ -16210,7 +16225,8 @@ function buildChDetail(d) {
       </div>
     </div>`:''}
 
-    ${recentOpsHtml}
+    `)}
+    ${recentOpsHtml ? UI.resourceFold('Журнал ресурса', 'Последние операции', recentOpsHtml) : ''}
     <div style="height:16px"></div>`;
 }
 

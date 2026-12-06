@@ -419,7 +419,11 @@ async function exportAccountsJson() {
 }
 
 // ── Account Detail ─────────────────────────────────────
+let _accCardSequence = 0;
 async function openAccount(accId) {
+  const seq = ++_accCardSequence, session = TK;
+  const active = () => seq === _accCardSequence && session === TK &&
+    document.getElementById('s-accdetail')?.classList.contains('show');
   const resourceMenu = prepareResourceCardMenu('acd-resource-menu', 'account', accId);
   const a = CUR_ACCS.find(x=>x.id==accId);
   const name = a?(a.first_name||(a.username?'@'+a.username:a.phone||'Аккаунт #'+accId)):'Аккаунт';
@@ -428,13 +432,14 @@ async function openAccount(accId) {
   push('s-accdetail');
   try {
     const d = await api('/api/miniapp/account/'+accId);
+    if (!active()) return;
     window._accDetail = d.account || {};
     resourceMenu(d.account);
     txt('acd-body', buildAccDetail(d)
         + '<div id="acdBanRisk" style="padding:0 16px 10px"></div>');
-    loadAccBanRisk(accId);
+    loadAccBanRisk(accId, active);
   } catch(e) {
-    txt('acd-body', errHtml(errRu(e), retryCall('openAccount', accId)));
+    if (active()) txt('acd-body', errHtml(errRu(e), retryCall('openAccount', accId)));
   }
 }
 
@@ -442,7 +447,7 @@ async function openAccount(accId) {
 // тревогу в Telegram при «критично», но спросить балл по своей воле было
 // негде: владелец узнавал о риске только из тревоги — поздно и только про
 // критичные.
-async function loadAccBanRisk(accId) {
+async function loadAccBanRisk(accId, isCurrent = () => true) {
   const el = document.getElementById('acdBanRisk');
   if (!el) return;
   el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Считаю риск бана…</div>';
@@ -450,16 +455,18 @@ async function loadAccBanRisk(accId) {
   try {
     d = await api('/api/miniapp/account/' + accId + '/ban_risk');
   } catch (e) {
+    if (!el.isConnected || !isCurrent()) return;
     el.innerHTML = '<div style="font-size:12px;color:var(--hint)">'
       + esc(errRu(e, 'Риск бана не посчитался')) + '</div>';
     return;
   }
-  if (d.failed) {
+  if (!el.isConnected || !isCurrent()) return;
+  if (d.failed || typeof d.risk_score !== 'number' || !Number.isFinite(d.risk_score)) {
     // Ноль баллов читается как «всё спокойно» — а посчитать не вышло.
     el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Риск бана посчитать не вышло — это не «риск низкий».</div>';
     return;
   }
-  const sc = d.risk_score || 0;
+  const sc = d.risk_score;
   const col = sc >= 70 ? 'var(--red)' : sc >= 50 ? 'var(--orange)'
             : sc >= 25 ? 'var(--yellow,#eab308)' : 'var(--green)';
   el.innerHTML = '<div class="card" style="padding:10px 12px">'
