@@ -103,7 +103,7 @@ _GATE_PROOF = {
 }
 
 
-def _str_parts(node: ast.AST) -> list[str]:
+def _str_parts(node: ast.AST, consts: dict[str, str] | None = None) -> list[str]:
     """Постоянные куски строкового выражения, в порядке текста.
 
     Склейка через `+` — ОДИН запрос, а не два. `retry_operation` собирает его
@@ -114,15 +114,17 @@ def _str_parts(node: ast.AST) -> list[str]:
     в храповике безопасности выше обычной: следующий разбор заносит ручку в
     исключения, и дыра появляется там, где её не было.
     """
+    if isinstance(node, ast.Name) and consts and node.id in consts:
+        return [consts[node.id]]
     if isinstance(node, ast.Constant):
         return [node.value] if isinstance(node.value, str) else []
     if isinstance(node, ast.JoinedStr):
         out: list[str] = []
         for v in node.values:
-            out += _str_parts(v)
+            out += _str_parts(v, consts)
         return out
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        return _str_parts(node.left) + _str_parts(node.right)
+        return _str_parts(node.left, consts) + _str_parts(node.right, consts)
     if isinstance(node, ast.FormattedValue):
         return []
     return []
@@ -164,7 +166,7 @@ def _sql_literals(fn: ast.AST, consts: dict[str, str] | None = None) -> list[str
                 continue
             for inner in ast.walk(n):
                 consumed.add(id(inner))
-            joined = " ".join(_str_parts(n))
+            joined = " ".join(_str_parts(n, consts))
             if joined and _SQL_VERB.search(joined):
                 out.append(joined)
     for n in ast.walk(fn):
@@ -581,6 +583,7 @@ def _body_scope_findings(extra: str | None = None) -> tuple[list[str], int]:
     total = 0
     for src in _SOURCES + ((extra,) if extra else ()):
         tree = ast.parse(src)
+        consts = _sql_constants(src)
         for fn in ast.walk(tree):
             if not isinstance(fn, (ast.AsyncFunctionDef, ast.FunctionDef)):
                 continue
@@ -590,7 +593,7 @@ def _body_scope_findings(extra: str | None = None) -> tuple[list[str], int]:
                 continue
             if not _DB_CALL.search(seg):
                 continue
-            sqls = _sql_literals(fn)
+            sqls = _sql_literals(fn, consts)
             if not sqls:
                 continue
             total += 1
@@ -644,3 +647,18 @@ def test_a_key_without_id_in_its_name_is_still_checked():
     assert "steal_by_phone" in bad, (
         "чужой доступ по ключу без «id» в имени не замечен — отбор назван "
         "механизмом, а не свойством")
+
+def test_body_scope_resolves_named_cte_in_a_concatenated_query():
+    code = """
+_BASE = "WITH scoped AS (SELECT id, text FROM items WHERE owner_id=$1) "
+async def read_by_public_key(request):
+    data = await request.json()
+    key = data.get("item_id")
+    row = await pool.fetchrow(_BASE + "SELECT text FROM scoped WHERE id=$2", uid, key)
+    return _json_resp({"text": row["text"]})
+"""
+    bad, total = _body_scope_findings(code)
+    assert total >= 1
+    assert "read_by_public_key" not in bad
+    unscoped, _ = _body_scope_findings(code.replace(" WHERE owner_id=$1", ""))
+    assert "read_by_public_key" in unscoped
