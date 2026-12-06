@@ -37,27 +37,62 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 # `paused_total = len(rows)`, то есть итог, равный длине куска, и пятьдесят
 # приостановок выдавались за все. Приостановка держит ТИП ОПЕРАЦИЙ — невидимая
 # строка означает операцию, которая не поедет, и владелец не узнает почему.
-# 06.12.2026, вторая правка: 66 -> 58, и ни одного потолка при этом не
+# 06.12.2026, вторая правка: 66 -> 55, и ни одного потолка при этом не
 # закрыли — правился ИЗМЕРИТЕЛЬ. Он считал находкой (а) ручку с конвертом
 # страницы, собранным руками (свой COUNT(*) и `has_more` рядом — тот же
 # контракт, что `_page_meta`), и (б) потолок, упомянутый в КОММЕНТАРИИ, то
 # есть разбор уже закрытой находки. Из под шестидесяти имён больше десятой
 # части были здоровы; храповик, который краснеет не по делу, перестают
 # читать — а это ровно тот сторож, который должен ловить новый потолок у
-# того, кто его завёл.
-BASELINE = 58
+# того, кто его завёл. И (в) потолок, упомянутый в ДОКСТРИНГЕ — то есть в
+# разборе находки, которой этот же докстринг и посвящён.
+BASELINE = 55
 
 _LIMIT = re.compile(r"\bLIMIT\s+(\d+)")
 
 
-def _scan(lines: list[str], label: str) -> list[str]:
+def _docstring_lines(src: str) -> set[int]:
+    """Номера строк (с единицы), занятых ДОКСТРИНГАМИ.
+
+    Та же беда, что с комментариями, и она же дороже: докстринги здесь
+    разбирают закрытые находки дословно («Было `LIMIT 50` без слова об
+    остальных»), и детектор считал такой разбор новым потолком — прямо в
+    ручке, которую этим разбором и починили (`growth.experiments_list`).
+    Строки с SQL не затрагиваются: берутся только докстринги, то есть первый
+    оператор модуля, класса или функции.
+    """
+    import ast
+
+    out: set[int] = set()
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return out
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Module, ast.ClassDef,
+                                 ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        body = getattr(node, "body", None) or []
+        if not body:
+            continue
+        first = body[0]
+        if (isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)):
+            out.update(range(first.lineno, (first.end_lineno or first.lineno) + 1))
+    return out
+
+
+def _scan(lines: list[str], label: str, skip: set[int] | None = None) -> list[str]:
     """Один разбор на всех: и по файлам, и по пробникам.
 
     Два экземпляра этой логики (один для кода, один для пробников) означали бы,
     что пробник подтверждает не тот детектор, который работает.
     """
     out = []
+    skip = skip or set()
     for i, line in enumerate(lines):
+        if i + 1 in skip:
+            continue
         m = _LIMIT.search(line)
         if not m or int(m.group(1)) < 20:
             continue
@@ -87,12 +122,13 @@ def _scan(lines: list[str], label: str) -> list[str]:
 def _silent_ceilings() -> list[str]:
     out = []
     for path in sorted((ROOT / "services").glob("mini_app*.py")):
-        out += _scan(path.read_text(encoding="utf-8").split("\n"), path.name)
+        src = path.read_text(encoding="utf-8")
+        out += _scan(src.split("\n"), path.name, _docstring_lines(src))
     return out
 
 
 def _probe(src: str) -> list[str]:
-    return _scan(src.split("\n"), "probe")
+    return _scan(src.split("\n"), "probe", _docstring_lines(src))
 
 
 def test_the_number_of_silent_ceilings_only_goes_down():
@@ -135,6 +171,19 @@ def test_the_measurer_does_not_flag_a_hand_built_page():
         '                           "page": {"has_more": len(rows) < total}})',
     ])
     assert not _probe(src), "честная ручка со своим итогом считается находкой"
+
+
+def test_the_measurer_does_not_flag_a_docstring():
+    """Разбор закрытой находки в докстринге ручки — не находка в ней же."""
+    src = "\n".join([
+        "async def good_list(request):",
+        '    """Эксперименты страницами.',
+        "",
+        "    Было `LIMIT 50` без слова об остальных.",
+        '    """',
+        "    limit = _list_limit(request, 50, 500)",
+    ])
+    assert not _probe(src), "докстринг про прошлый потолок считается потолком"
 
 
 def test_the_measurer_does_not_flag_a_comment():

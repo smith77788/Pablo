@@ -13046,7 +13046,7 @@ function cwPickMode(m){CW_MODE=m;
   const h=document.getElementById('cwModeHint'); if(h) h.textContent=CW_MODE_HINT[m]||'';}
 function cwPickInt(i){CW_INT=i;
   document.querySelectorAll('#cwInt .cw-int').forEach(b=>{const on=b.dataset.i===i;b.style.background=on?'var(--btn-solid)':'rgba(var(--fg-rgb),.06)';b.style.color=on?'var(--btn-text)':'var(--text)';});}
-let CW_ACCS=new Set(), CW_ACC_ALL=[];
+let CW_ACCS=new Set(), CW_ACC_ALL=[], CW_ACC_TOTAL=0;
 function openChatWarmup(){push('s-chatwarmup'); CW_ACCS=new Set(); cwLoadAccounts(); cwLoad(); cwAiStatus();
   // Последний запуск запоминается: режим, интенсивность, темы и доп. настройки.
   const pr = loadFormPrefs('chatwarmup');
@@ -13161,21 +13161,33 @@ async function cwAiStatus(){
       + ' <button class="btn btn-s" onclick="cwAiStatus()">Повторить</button>';
   }
 }
-async function cwLoadAccounts(){
+async function cwLoadAccounts(more){
   const el=document.getElementById('cwAccs'); if(!el) return;
   try{
-    const r=await api('/api/miniapp/chatwarmup/accounts'); CW_ACC_ALL=r.accounts||[];
+    // Страницами: флот больше потолка выбирался вслепую — сто аккаунтов на
+    // экране не существовало, а подпись считала долю свободных от куска.
+    const off = more ? CW_ACC_ALL.length : 0;
+    const r=await api('/api/miniapp/chatwarmup/accounts?limit=200&offset='+off);
+    const page = listOf(r,'accounts');
+    CW_ACC_ALL = more ? CW_ACC_ALL.concat(page) : page;
+    CW_ACC_TOTAL = totalOf(r, CW_ACC_ALL.length);
     if(!CW_ACC_ALL.length){el.innerHTML='<span style="font-size:12px;color:var(--hint)">Нет живых аккаунтов</span>';return;}
     // Занятость видна ДО запуска: флот больше потолка почти всегда частично
     // занят другими делами, и отмечать такие аккаунты вслепую означало сессию,
     // которая молчит. Занятый отмечать можно — он освободится, — но знать об
     // этом владелец должен заранее.
     el.innerHTML=CW_ACC_ALL.map(a=>`<span class="cw-chip" data-id="${a.id}" onclick="cwToggleAcc(${a.id})" title="${a.busy?esc(a.reason):'свободен'}" style="font-size:11px;padding:5px 10px;min-height:32px;display:inline-flex;align-items:center;border-radius:14px;background:rgba(var(--fg-rgb),.06);color:${a.busy?'var(--hint)':'var(--text)'};cursor:pointer;border:1px solid transparent">${a.busy?'⏳ ':''}${esc(a.label)}</span>`).join('');
+    el.innerHTML += moreBtn(CW_ACC_ALL.length, CW_ACC_TOTAL, 'cwLoadAccounts(true)');
     const hint=document.getElementById('cwAccsHint');
+    // «Свободны N из M» теперь считается по тому, что ВИДНО, и отдельно
+    // называется весь флот: доля от куска, выданная за долю от флота,
+    // отвечала на другой вопрос, чем тот, который задаёт человек.
     if(hint) hint.textContent=(r.free!=null&&r.cap)
-      ? `Свободны сейчас: ${r.free} из ${CW_ACC_ALL.length} · в один чат беру не больше ${r.cap}, свободных в первую очередь`
+      ? `Свободны среди показанных: ${r.free} из ${CW_ACC_ALL.length}`
+        + (CW_ACC_TOTAL>CW_ACC_ALL.length?` · всего живых: ${num(CW_ACC_TOTAL)}`:'')
+        + ` · в один чат беру не больше ${r.cap}, свободных в первую очередь`
       : '';
-  }catch(e){el.innerHTML=errHtml(errRu(e),'cwLoadAccounts()');}
+  }catch(e){el.innerHTML=errHtml(errRu(e),retryCall('cwLoadAccounts'));}
 }
 function _cwChipStyle(el,on){el.style.background=on?'var(--accent-soft-2)':'rgba(var(--fg-rgb),.06)';el.style.borderColor=on?'var(--accent)':'transparent';}
 function cwToggleAcc(id){
@@ -13183,6 +13195,7 @@ function cwToggleAcc(id){
   const el=document.querySelector(`#cwAccs .cw-chip[data-id="${id}"]`); if(el)_cwChipStyle(el,CW_ACCS.has(id));
 }
 function cwToggleAllAccs(){
+  // «Все» = все ЗАГРУЖЕННЫЕ: отметить то, чего на экране нет, нельзя.
   const all=CW_ACCS.size<CW_ACC_ALL.length;
   CW_ACCS=new Set(all?CW_ACC_ALL.map(a=>a.id):[]);
   document.querySelectorAll('#cwAccs .cw-chip').forEach(el=>_cwChipStyle(el,all));
@@ -37733,13 +37746,18 @@ async function deleteSelfPromoTemplate(id, _el) {
 // Память ботов о собеседниках: список ботов → люди и факты → карточка
 // человека (правка фактов, заметка владельца, переписка, «забыть»).
 let SEM_BOTS = new Map();
-async function openSemanticMemory() {
-  push('s-semantic');
-  txt('semList', '<div class="spin-wrap"><div class="spin"></div></div>');
+async function openSemanticMemory(more) {
+  if (!more) { push('s-semantic'); txt('semList', '<div class="spin-wrap"><div class="spin"></div></div>'); }
   try {
-    const _r = await api('/api/miniapp/semantic_memory');
-    const rows = Array.isArray(_r) ? _r : [];
+    // Ручка отдавала голый массив с потолком 300: у большого парка ботов
+    // память части ботов на экране не существовала, и сказать об этом было
+    // негде. Теперь конверт с итогом — и догрузка страницами.
+    const off = more ? SEM_BOTS.size : 0;
+    const _r = await api('/api/miniapp/semantic_memory?limit=300&offset=' + off);
+    const page = listOf(_r, 'bots');
+    const rows = more ? [...SEM_BOTS.values(), ...page] : page;
     SEM_BOTS = new Map(rows.map(r => [Number(r.bot_id), r]));
+    const semTotal = totalOf(_r, rows.length);
     if (!rows.length) { txt('semList', empty('🧬','Память пока пуста',
       'Бот запоминает факты о собеседнике по ходу диалогов — как только они пойдут, они появятся здесь',
       {label:'🤖 К ботам', fn:"goTab('bots')"})); return; }
@@ -37755,8 +37773,8 @@ async function openSemanticMemory() {
         </div>
         <div class="row-right chev">›</div>
       </div>`;
-    }).join(''));
-  } catch(e) { txt('semList', errHtml(errRu(e), 'openSemanticMemory()')); }
+    }).join('') + moreBtn(rows.length, semTotal, 'openSemanticMemory(true)'));
+  } catch(e) { txt('semList', errHtml(errRu(e), retryCall('openSemanticMemory'))); }
 }
 function renderSemSettings(botId) {
   const r = SEM_BOTS.get(Number(botId));

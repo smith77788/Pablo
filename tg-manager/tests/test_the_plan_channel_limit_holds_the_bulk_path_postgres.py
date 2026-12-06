@@ -247,7 +247,15 @@ def test_groups_are_not_counted_against_the_channel_limit(pool):
 
 def test_the_dead_single_route_is_gone(pool):
     """Бедный дубль удалён — и не воскрешён вместе с его копией лимита."""
-    src = open(os.path.join(ROOT, "services", "mini_app_api.py"), encoding="utf-8").read()
-    assert 'add_post("/api/miniapp/channel_factory/submit"' not in src, (
+    # Источник — ВЕСЬ слой ручек (api_source), а не файл монолита: ручки
+    # переезжают из mini_app_api.py в соседние services/mini_app_*.py, и
+    # проверка, прибитая к пути монолита, ослепнет на первом же переносе.
+    from tests.miniapp_source import api_routes, api_source
+
+    src = api_source()
+    assert "/api/miniapp/channel_factory/submit" not in api_routes(), (
         "одиночная ручка фабрики вернулась: у неё нет двери, и агент, "
         "подключающий экран, выберет её по имени вместо массового пути")
+    assert "async def channel_factory_submit" not in src, (
+        "обработчик дубля остался без маршрута: мёртвая функция опасна тем, "
+        "что ждёт вызова")

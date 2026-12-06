@@ -28,7 +28,7 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты прогрева на приложении мини-аппа."""
     from services.mini_app_api import (
         _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
-        _obus, _owner_ru, _page_meta, _safe_fetch, _safe_fetchrow,
+        _obus, _owner_ru, _page_meta, _safe_count, _safe_fetch, _safe_fetchrow,
         _warmup_bulk_core, alive_accounts, bad_body_response, log,
     )
     from services import account_status as _acc_status
@@ -836,12 +836,25 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        # Потолок был жёстким (200) и молчал: у владельца с флотом больше
+        # двухсот сто аккаунтов в выборе не существовало вовсе, а подпись под
+        # списком писала «свободны N из 200» — долю от куска, выданную за долю
+        # от флота. Порядок (доверие, затем давность) сохранён, так что первая
+        # страница — те же аккаунты, что и раньше.
+        limit = _list_limit(request, 200, 500)
+        offset = _list_offset(request)
         rows = await _safe_fetch(pool,
             "SELECT id, phone, first_name, username FROM tg_accounts "
             "WHERE owner_id=$1 AND is_active AND session_str IS NOT NULL "
             "AND " + _acc_status.sql_not_dead() + " "
-            "ORDER BY trust_score DESC NULLS LAST, added_at LIMIT 200", uid)
+            "ORDER BY trust_score DESC NULLS LAST, added_at LIMIT $2 OFFSET $3",
+            uid, limit, offset)
         rows = rows or []
+        total = await _safe_count(pool,
+            "SELECT COUNT(*) FROM tg_accounts "
+            "WHERE owner_id=$1 AND is_active AND session_str IS NOT NULL "
+            "AND " + _acc_status.sql_not_dead(), uid)
+        total = max(int(total or 0), offset + len(rows))
         from services import chat_warmup
         avail = await chat_warmup.fleet_availability(
             pool, [int(r["id"]) for r in rows], owner_id=uid)
@@ -859,7 +872,9 @@ def setup_routes(app: web.Application, pool) -> None:
             })
         return _json_resp({"ok": True, "accounts": accs,
                            "free": sum(1 for a in accs if not a["busy"]),
-                           "cap": _CW_FLEET_CAP})
+                           "cap": _CW_FLEET_CAP,
+                           "total": total,
+                           "page": _page_meta(offset, limit, len(accs), total)})
 
     app.router.add_get("/api/miniapp/warmup", warmup_overview)
     app.router.add_post("/api/miniapp/warmup", warmup_create_plan)

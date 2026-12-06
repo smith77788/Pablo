@@ -8341,16 +8341,27 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         try:
             from services import ad_intelligence as _ai
             report = await _ai.get_market_report(pool, uid, niche)
+            # Чипы ниш обрывались на тридцатой МОЛЧА: у владельца с широкой
+            # разведкой ниша просто отсутствовала в фильтре, и отчёта по ней
+            # он получить не мог — при том, что каналы этой ниши в разведке
+            # есть. Потолок остаётся (чипов больше тридцати — это стена), но
+            # теперь он назван, и остальные ниши ищутся вводом.
+            niche_limit = _list_limit(request, 30, 200)
             niches = await pool.fetch(
                 """SELECT n AS niche, COUNT(*) AS channels
                      FROM ad_placements, unnest(niches) AS n
                     WHERE owner_id=$1
                     GROUP BY n
                     ORDER BY COUNT(*) DESC, n
-                    LIMIT 30""", uid)
+                    LIMIT $2""", uid, niche_limit)
             report["niches"] = [
                 {"niche": r["niche"], "channels": int(r["channels"] or 0)}
                 for r in niches]
+            niches_total = await _safe_count(
+                pool,
+                "SELECT COUNT(DISTINCT n) FROM ad_placements, unnest(niches) AS n "
+                "WHERE owner_id=$1", uid)
+            report.update({"niches_total": max(int(niches_total or 0), len(niches))})
             return _json_resp(report)
         except Exception:
             log.exception("ad_intel_market uid=%s", uid)

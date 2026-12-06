@@ -174,10 +174,13 @@ def _mine(data: dict) -> list[dict]:
 
 def test_the_dead_duplicate_is_gone():
     """Копия ручки удалена — не осталась «на будущее»."""
-    src = open(os.path.join(ROOT, "services", "mini_app_api.py"),
-               encoding="utf-8").read()
-    assert "async def team_audit" not in src, "дубль журнала платформы вернулся"
-    assert 'add_get("/api/miniapp/team/audit"' not in src, "маршрут дубля вернулся"
+    # Источник — весь слой ручек, а не файл монолита (ручки переезжают).
+    from tests.miniapp_source import api_routes, api_source
+
+    assert "async def team_audit" not in api_source(), (
+        "дубль журнала платформы вернулся")
+    assert "/api/miniapp/team/audit" not in api_routes(), (
+        "маршрут дубля вернулся")
     door = open(os.path.join(ROOT, "tests", "test_every_route_has_a_door.py"),
                 encoding="utf-8").read()
     assert "/api/miniapp/team/audit" not in door, (
