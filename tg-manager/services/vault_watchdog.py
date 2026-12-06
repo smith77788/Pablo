@@ -24,16 +24,17 @@ log = logging.getLogger(__name__)
 STALE_DAYS = 2                 # сколько дней тишины = «зависло»
 GRACE_DAYS = 2                 # свежему подключению без трафика даём осмотреться
 CHECK_EVERY = 6 * 3600         # период проверки
+_CONNECT_LINK = {"fn": "openVaultConnect", "arg": "vault_connect"}
 
 _TEXT = (
-    "⚠️ <b>Хранилище перестало получать сообщения</b>\n\n"
+    "⚠️ <b>Хранилище давно не получало сообщения</b>\n\n"
     "Уже {days} дн. в ваши личные чаты не приходило ни одного нового сообщения "
-    "через бизнес-бота. Обычно это значит, что подключение тихо отвалилось.\n\n"
+    "через бизнес-бота. Если новых сообщений не было, связь может работать.\n\n"
     "<b>Частые причины:</b>\n"
     "• истёк <b>Telegram Premium</b> (Business работает только с Premium);\n"
     "• бота убрали/переустановили в настройках бизнес-аккаунта;\n"
     "• Telegram сбросил подключение.\n\n"
-    "<b>Как починить:</b> Настройки Telegram → «Telegram для бизнеса» → "
+    "<b>Проверьте подключение:</b> откройте окно ниже. Если нужно, зайдите в настройки Telegram → «Telegram для бизнеса» → "
     "«Чат-боты» → переподключите бота (снимите и снова добавьте), разрешите "
     "доступ к чатам. Уже сохранённый архив на месте."
 )
@@ -52,7 +53,7 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
 async def _check_once(pool: asyncpg.Pool, bot: Bot) -> int:
     """Один проход. Возвращает число отправленных предупреждений (для тестов)."""
     rows = await pool.fetch(
-        """SELECT bc.connection_id, bc.owner_id, bc.user_chat_id, bc.created_at,
+        """SELECT bc.connection_id, bc.owner_id, bc.created_at,
                   bc.stale_notified_at,
                   (SELECT MAX(msg_date) FROM vault_messages vm
                     WHERE vm.owner_id = bc.owner_id) AS last_at
@@ -81,13 +82,18 @@ async def _check_once(pool: asyncpg.Pool, bot: Bot) -> int:
             days = STALE_DAYS
 
         if stale and notified is None:
-            chat_id = r["user_chat_id"] or r["owner_id"]
             try:
                 # Общий слой: тумблер «Советы», уровень «инфо».
                 from database import db as _db
-                if await _db.notify_if_enabled(pool, bot, int(chat_id), "advice",
-                                               _TEXT.format(days=days),
-                                               dedup_key="vault_stale"):
+                from services.vault_nudge import _markup as connect_markup
+
+                # The notification helper uses this ID for owner preferences
+                # and feed ownership as well as the main bot's private DM.
+                if await _db.notify_if_enabled(
+                    pool, bot, int(r["owner_id"]), "advice", _TEXT.format(days=days),
+                    reply_markup=connect_markup(), dedup_key="vault_stale",
+                    link=dict(_CONNECT_LINK),
+                ):
                     sent += 1
             except Exception:
                 log.debug("vault_watchdog: не удалось уведомить owner=%s", r["owner_id"])

@@ -1,8 +1,12 @@
 const NF_DOORS = new Set(['openOpDetail','openAccount','openBot','openChannel',
-  'openContactDetail','openBroadcastSearch','openNotificationsFeed']);
+  'openContactDetail','openBroadcastSearch','openNotificationsFeed','openAccountSessions','openVaultConnect','openVaAdmin']);
 function notificationDoor(link) {
   if (!link || !NF_DOORS.has(link.fn) || typeof window[link.fn] !== 'function'
       || !['string','number'].includes(typeof link.arg)) return null;
+  if (link.fn === 'openAccountSessions' && (typeof link.arg !== 'string' ||
+      !/^[1-9][0-9]{0,18}$/.test(link.arg) || (link.arg.length === 19 && link.arg > '9223372036854775807'))) return null;
+  if (link.fn === 'openVaultConnect' && link.arg !== 'vault_connect') return null;
+  if (link.fn === 'openVaAdmin' && link.arg !== 'va') return null;
   return window[link.fn];
 }
 
@@ -67,7 +71,8 @@ export function renderQueueNotifications({
           <span class="li-name">${it.live || it.unread ? '<span style="color:var(--accent)">● </span>' : ''}${esc(it.title)}</span>
           <span class="li-sub">${it.unread ? 'Новое · ' : ''}${esc(it.kind)} · ${esc(when)}</span>
         </span><span aria-hidden="true">⌄</span>
-      </summary><div class="nf-extra">${esc(it.body || '')}${notificationDoor(it.link) ? '<div><button class="btn btn-s" data-nf-open>Открыть →</button></div>' : ''}</div></details>`;
+      </summary><div class="nf-extra">${esc(it.body || '')}${notificationDoor(it.link) ? '<div><button class="btn btn-s" data-nf-open>'+(
+        {openAccountSessions:'Проверить сеансы',openVaultConnect:'Проверить Хранилище',openVaAdmin:'Открыть администратора',openOpDetail:'Открыть операцию',openBot:'Открыть бота'}[it.link.fn] || 'Открыть')+' →</button></div>' : ''}</div></details>`;
   }).join(''));
   document.querySelectorAll('#nfList details').forEach(el => {
     const id = el.id.slice(3);

@@ -98,8 +98,8 @@ def _patch_notify(monkeypatch):
     async def _ok(pool, owner, key, cooldown):
         return True
 
-    async def _notify(pool, bot, owner, pref, text, reply_markup=None, *, dedup_key=None):
-        sent.append((owner, pref, text, dedup_key))
+    async def _notify(pool, bot, owner, pref, text, reply_markup=None, *, dedup_key=None, link=None):
+        sent.append((owner, pref, text, dedup_key, link, reply_markup))
         return True
 
     async def _forget(*a, **k):
@@ -125,11 +125,16 @@ def test_new_foreign_session_alerts_the_owner_once(monkeypatch):
     assert res == {"foreign": 1, "new": 1, "written": True}
     assert len(sent) == 1 and sent[0][1] == "restriction"
     text = sent[0][2]
-    assert "вошли с другого устройства" in text and "@acc5" in text
-    assert "iPhone 15" in text and "Netherlands" in text
-    assert "Закрыть" not in text or "Очистка и сеансы" in text
+    assert "вошли с другого устройства" in text and "#5" in text
+    for detail in ("@acc5", "iPhone 15", "Netherlands", "203.0.113.5", "Telegram iOS"):
+        assert detail not in text
+    assert "Проверьте список сеансов" in text
+    assert sent[0][0] == 7 and sent[0][4] == {"fn": "openAccountSessions", "arg": 5}
+    prefix, account, suffix = sent[0][3].split(":")
+    assert (prefix, account) == ("foreign_sess", "5") and int(suffix, 16) >= 0
     sql, args = pool.executed[0]
-    assert "foreign_sessions" in sql and args[0] == 1 and args[1] == [11]
+    assert "foreign_sessions" in sql and "WHERE id=$3 AND owner_id=$6" in sql
+    assert args[0] == 1 and args[1] == [11] and args[2] == 5 and args[5] == 7
 
     # Следующий проход с тем же сеансом — тишина.
     acc["foreign_session_hashes"] = [11]
@@ -156,11 +161,40 @@ def test_no_alert_when_the_record_did_not_land(monkeypatch):
     assert res["written"] is False and not sent
 
 
-def test_alert_escapes_telegram_supplied_text():
-    """Устройство и страну пишет тот, кто вошёл, — это ДАННЫЕ, а не разметка."""
-    text = sw.build_alert("x", [{"hash": 1, "device": "<b>evil</b>", "app": "",
-                                 "created": 0}], 1)
-    assert "<b>evil</b>" not in text and "&lt;b&gt;evil" in text
+def test_reowned_account_does_not_emit_an_alert(monkeypatch):
+    sent = _patch_notify(monkeypatch)
+
+    class Reowned(_Pool):
+        async def execute(self, sql, *args):
+            self.executed.append((sql, args))
+            return "UPDATE 0"
+
+    pool = Reowned()
+    result = asyncio.run(sw.record(pool, {"id": 5, "owner_id": 7}, _foreign(11), bot=object()))
+    assert result["written"] is False and not sent
+    assert pool.executed[0][1][-1] == 7
+
+
+def test_private_webapp_uses_exact_account_fragment_or_no_button(monkeypatch):
+    import config
+    import json
+    from database import db
+
+    sent = _patch_notify(monkeypatch)
+    monkeypatch.setattr(config, "MINI_APP_URL", "https://infragram.test/miniapp/")
+    acc = {"id": 37, "owner_id": 8, "username": "private-username", "phone": "+10000000011"}
+    asyncio.run(sw.record(_Pool(), acc, _foreign(11), bot=object()))
+    owner, _, text, _, link, markup = sent[0]
+    assert owner == 8
+    assert "private-username" not in text and "+10000000011" not in text
+    assert json.loads(db._feed_link(link)) == {"fn": "openAccountSessions", "arg": 37}
+    button = markup.inline_keyboard[0][0]
+    assert button.web_app.url == "https://infragram.test/miniapp/#account_sessions:37"
+    assert button.callback_data is None and button.url is None
+
+    monkeypatch.setattr(config, "MINI_APP_URL", "http://infragram.test/miniapp/")
+    asyncio.run(sw.record(_Pool(), acc, _foreign(22), bot=object()))
+    assert sent[1][4] == link and sent[1][5] is None
 
 
 def test_the_six_hour_sweep_collects_foreign_sessions():
@@ -474,7 +508,7 @@ def test_lost_account_alert_names_theft_and_the_saved_password(monkeypatch):
            "twofa_saved": True}
     asyncio.run(sw.notify_lost(_Pool(), acc, "session_expired", bot=object()))
     assert len(sent) == 1
-    owner, pref, text, key = sent[0]
+    owner, pref, text, key = sent[0][:4]
     assert key == "sess_expired:5", "ключ разошёлся с частым монитором — придёт два сообщения"
     assert "угон" in text and "Пароли 2FA" in text and "@acc5" in text
 

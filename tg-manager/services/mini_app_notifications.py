@@ -52,6 +52,16 @@ PREF_ICONS: dict[str, str] = {
     "notify_advice": "💡",
 }
 
+# The delivery layer stores its actual preference keys, while older feed
+# entries and the filter UI still use historical aliases.
+_PREF_GROUP = {
+    "op_complete": "notify_ops", "op_started": "notify_ops",
+    "restriction": "notify_error", "flood_warning": "notify_error",
+    "new_user": "notify_newuser", "position_change": "notify_position",
+    "leads": "notify_leads", "lead_reminder": "notify_leads",
+    "reports": "notify_reports", "advice": "notify_advice",
+}
+
 _TAG_RE = re.compile(r"<[^>]+>")
 
 # Куда уведомлению позволено вести. Белый список, а не «любая функция из базы»:
@@ -61,6 +71,7 @@ _TAG_RE = re.compile(r"<[^>]+>")
 LINK_FNS = frozenset({
     "openOpDetail", "openAccount", "openBot", "openChannel",
     "openContactDetail", "openBroadcastSearch", "openNotificationsFeed",
+    "openAccountSessions", "openVaultConnect", "openVaAdmin",
 })
 
 
@@ -79,6 +90,12 @@ def safe_link(raw) -> dict | None:
     arg = raw.get("arg")
     if isinstance(arg, bool) or not isinstance(arg, (int, str)):
         return None
+    if fn == "openAccountSessions":
+        arg = _feed_id(arg)
+        return {"fn": fn, "arg": str(arg)} if arg else None
+    if fn in ("openVaultConnect", "openVaAdmin"):
+        exact = "vault_connect" if fn == "openVaultConnect" else "va"
+        return {"fn": fn, "arg": exact} if arg == exact else None
     return {"fn": fn, "arg": arg if isinstance(arg, int) else str(arg)[:120]}
 
 
@@ -108,6 +125,31 @@ def _feed_id(value) -> int | None:
         return None
     result = int(value)
     return result if result < 2**63 else None
+
+
+def _stored_link(raw, pref, dedup_key):
+    canonical = safe_link(raw)
+    if canonical is not None or not isinstance(dedup_key, str):
+        return canonical
+    # Known producer formats only. Never extract accounts from display names,
+    # message text, or unsafe numbers. The target endpoint rechecks ownership.
+    if pref == "restriction":
+        match = re.fullmatch(r"foreign_sess:([1-9][0-9]{0,18}):[0-9a-f]{1,8}", dedup_key)
+        if match:
+            return safe_link({"fn": "openAccountSessions", "arg": match.group(1)})
+    if pref in ("op_complete", "op_started"):
+        match = re.fullmatch(r"(?:start|done|fail|recurring-stop):([1-9][0-9]{0,18})", dedup_key)
+        if match and _feed_id(match.group(1)):
+            return {"fn": "openOpDetail", "arg": match.group(1)}
+    if pref == "new_user":
+        match = re.fullmatch(r"start:([1-9][0-9]{0,18}):[1-9][0-9]{0,18}", dedup_key)
+        if match and _feed_id(match.group(1)):
+            return {"fn": "openBot", "arg": match.group(1)}
+    if pref == "reports" and dedup_key == "channel_admin_daily":
+        return {"fn": "openVaAdmin", "arg": "va"}
+    if pref == "advice" and dedup_key == "vault_stale":
+        return {"fn": "openVaultConnect", "arg": "vault_connect"}
+    return None
 
 
 def _feed_boundary(cursor: str) -> tuple[datetime, int] | None:
@@ -140,8 +182,8 @@ def setup_routes(app: web.Application, pool) -> None:
         if unread_only:
             where.append("read_at IS NULL")
         if pref in PREF_LABELS:
-            args.append(pref)
-            where.append(f"pref = ${len(args)}")
+            args.append([pref] + [raw for raw, category in _PREF_GROUP.items() if category == pref])
+            where.append(f"pref = ANY(${len(args)}::text[])")
         cursor = request.query.get("before")
         if cursor is not None:
             boundary = _feed_boundary(cursor)
@@ -154,7 +196,7 @@ def setup_routes(app: web.Application, pool) -> None:
             # +1 строка сверх страницы — честный признак «есть ещё» без второго
             # COUNT по всей ленте.
             rows = await pool.fetch(
-                f"SELECT id, pref, text, created_at, read_at, link, live_key "
+                f"SELECT id, pref, text, created_at, read_at, link, live_key, dedup_key "
                 f"FROM notification_feed "
                 f"WHERE {cond} ORDER BY created_at DESC, id DESC "
                 f"LIMIT ${len(args) + 1} OFFSET ${len(args) + 2}",
@@ -169,19 +211,20 @@ def setup_routes(app: web.Application, pool) -> None:
         items = []
         for r in rows[:limit]:
             head, body = title_and_body(r["text"])
+            kind = _PREF_GROUP.get(r["pref"], r["pref"])
             items.append({
                 "id": int(r["id"]),
                 "id_text": str(r["id"]),
                 "pref": r["pref"] or "",
-                "kind": PREF_LABELS.get(r["pref"] or "", "Событие"),
-                "icon": PREF_ICONS.get(r["pref"] or "", "🔔"),
+                "kind": PREF_LABELS.get(kind, "Событие"),
+                "icon": PREF_ICONS.get(kind, "🔔"),
                 "title": head,
                 "body": body,
                 "created_at": r["created_at"].isoformat() if r["created_at"] else None,
                 "unread": r["read_at"] is None,
                 # Куда ведёт уведомление: «Операция #412 завершена» открывает
                 # саму операцию, а не оставляет владельца искать её руками.
-                "link": safe_link(r["link"]),
+                "link": _stored_link(r["link"], r["pref"], r["dedup_key"]),
                 # Живая строка (schema_v388) — дело, которое идёт ПРЯМО
                 # СЕЙЧАС: прогресс операции. Она обновляется на месте, и
                 # экран обязан показать её как состояние, а не как событие в

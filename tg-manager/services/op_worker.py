@@ -1146,6 +1146,77 @@ _DEFER_NOTIFY_MIN_S = _int_env("OP_DEFER_NOTIFY_MIN_SEC", 30 * 60, 60, 24 * 3600
 _OP_NOTIFY_DEDUP_S = 48 * 3600
 
 
+def _operation_notice_link(op_id):
+    """Existing read-only operation card; keep IDs beyond JS precision exact."""
+    if type(op_id) is not int or not 0 < op_id < 2**63:
+        return None
+    return {"fn": "openOpDetail", "arg": str(op_id) if op_id >= 2**53 else op_id}
+
+
+def _operation_notice_markup(op_id):
+    if _operation_notice_link(op_id) is None:
+        return None
+    try:
+        from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+        from bot.callbacks import BmCb
+
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="📋 Детали операции",
+                                 callback_data=BmCb(action="op_detail", op_id=op_id).pack()),
+        ]])
+    except Exception:
+        # A Telegram keyboard problem must not suppress a saved Mini App link.
+        log.debug("operation notice markup unavailable op=%s", op_id, exc_info=True)
+        return None
+
+
+def _operation_notice_title(op_id, op_type, state, icon):
+    import html
+    from bot.utils.op_names import op_name
+
+    name = " ".join(op_name(op_type, fallback="").split())
+    short_name = (name[:43] + "…") if len(name) > 44 else name
+    type_label = f" · {html.escape(short_name)}" if short_name else ""
+    return f"{icon} <b>Операция #{op_id}</b> {state}{type_label}"
+
+
+async def _notify_operation_accepted(pool, bot, owner_id, op_id, op_type):
+    """Report executor acceptance, not success or a finished action."""
+    prediction = ""
+    try:
+        from services import behavioral_engine as _be
+
+        predicted = await _be.predict_campaign_success(pool, owner_id, op_type)
+        if predicted.get("confidence") in ("medium", "high"):
+            confidence = "средняя" if predicted["confidence"] == "medium" else "высокая"
+            prediction = (f"\nОжидаемый успех: ~{int(predicted.get('success_rate', 0))}% "
+                          f"(по истории, уверенность: {confidence})")
+    except Exception:
+        pass
+    return await db.notify_if_enabled(
+        pool, bot, owner_id, "op_complete",
+        _operation_notice_title(op_id, op_type, "принята исполнителем", "⚙️") + prediction,
+        reply_markup=_operation_notice_markup(op_id),
+        dedup_key=f"start:{op_id}",
+        link=_operation_notice_link(op_id),
+        **({"defer_operation_start": True} if op_type == "global_presence_channel" else {}),
+    )
+
+
+async def _notify_operation_failed_attempt(pool, bot, owner_id, op_id, op_type, final_status, error, retry_info):
+    from bot.utils.owner_error import owner_error
+
+    return await db.notify_if_enabled(
+        pool, bot, owner_id, "op_complete",
+        _operation_notice_title(op_id, op_type, op_status.label(final_status), op_status.icon(final_status))
+        + f"\n<code>{owner_error(error)}</code>{retry_info}"
+          "\n\nОткройте детали, чтобы проверить результат и доступные действия.",
+        reply_markup=_operation_notice_markup(op_id),
+        dedup_key=f"fail:{op_id}",
+        link=_operation_notice_link(op_id),
+    )
+
+
 async def _notify_owner_about_op(
     pool: "asyncpg.Pool", bot, owner_id: int | None, text: str,
     dedup_key: str | None = None, op_id: int | None = None,
@@ -1180,8 +1251,9 @@ async def _notify_owner_about_op(
         # Строка в ленте мини-аппа ведёт в саму операцию: без этого владелец
         # читал «Операция #412» и шёл искать её руками через очередь.
         _delivered = await db.notify_if_enabled(
-            pool, bot, owner_id, "op_complete", text, dedup_key=dedup_key,
-            link=({"fn": "openOpDetail", "arg": int(op_id)} if op_id else None))
+            pool, bot, owner_id, "op_complete", text,
+            reply_markup=_operation_notice_markup(op_id), dedup_key=dedup_key,
+            link=_operation_notice_link(op_id))
     except Exception:
         log_exc_swallow(log, f"op_worker: уведомление владельцу {owner_id} не ушло")
         _delivered = False
@@ -3548,10 +3620,10 @@ async def _progress_monitor(
                         _heartbeat_sent = True
                         await db.notify_if_enabled(
                             pool, bot, owner_id, "op_complete",
-                            f"⏳ <b>Операция #{op_id}</b> — в процессе…\n"
-                            f"<code>{op_type}</code>",
+                            _operation_notice_title(op_id, op_type, "в процессе…", "⏳"),
                             dedup_key=f"progress:{op_id}",
-                            link={"fn": "openOpDetail", "arg": op_id},
+                            link=_operation_notice_link(op_id),
+                            reply_markup=_operation_notice_markup(op_id),
                             live_key=live_key,
                         )
                     continue
@@ -3576,11 +3648,12 @@ async def _progress_monitor(
                     
                     await db.notify_if_enabled(
                         pool, bot, owner_id, "op_complete",
-                        f"⏳ <b>Операция #{op_id}</b> — {pct}%\n"
+                        _operation_notice_title(op_id, op_type, f"— {pct}%", "⏳") + "\n"
                         f"[{bar}] {done}/{total}\n"
-                        f"<code>{op_type}</code> {speed_text} {eta_text}",
+                        f"{speed_text} {eta_text}",
                         dedup_key=f"progress:{op_id}",
-                        link={"fn": "openOpDetail", "arg": op_id},
+                        link=_operation_notice_link(op_id),
+                        reply_markup=_operation_notice_markup(op_id),
                         live_key=live_key,
                     )
                 
@@ -6543,6 +6616,8 @@ async def _notify_recurring_stopped(
             f"Следующий запуск по расписанию не поставлен. "
             f"Запустите операцию заново, когда ограничение снимется.",
             dedup_key=f"recurring-stop:{op_id}",
+            reply_markup=_operation_notice_markup(op_id),
+            link=_operation_notice_link(op_id),
         )
     except Exception:
         log_exc_swallow(log, f"op_worker: уведомление об остановке расписания op#{op_id}")
@@ -7090,42 +7165,11 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
 
     async with _releasing(owner_sem):
         try:
-            # Уведомить пользователя о старте
+            # Уведомить пользователя о приёме операции исполнителем.
             try:
-                from aiogram.utils.keyboard import InlineKeyboardBuilder
-                from bot.callbacks import BmCb
-
-                start_kb = InlineKeyboardBuilder()
-                start_kb.button(
-                    text="📋 Очередь операций", callback_data=BmCb(action="op_reports")
-                )
-                # Pre-flight оценка успеха по истории (Behavioral 6B) — показываем
-                # только при достаточной уверенности, best-effort.
-                _pred_line = ""
-                try:
-                    from services import behavioral_engine as _be
-                    _pred = await _be.predict_campaign_success(pool, owner_id, op_type)
-                    if _pred.get("confidence") in ("medium", "high"):
-                        _pred_line = (
-                            f"\nОжидаемый успех: ~{int(_pred.get('success_rate', 0))}% "
-                            f"(по истории, {_pred.get('confidence')})"
-                        )
-                except Exception:
-                    _pred_line = ""
-                await db.notify_if_enabled(
-                    pool,
-                    bot,
-                    owner_id,
-                    "op_complete",
-                    f"⚙️ <b>Операция #{op_id}</b> принята исполнителем: <code>{op_type}</code>{_pred_line}",
-                    reply_markup=start_kb.as_markup(),
-                    dedup_key=f"start:{op_id}",
-                    **({"defer_operation_start": True} if op_type == "global_presence_channel" else {}),
-                )
+                await _notify_operation_accepted(pool, bot, owner_id, op_id, op_type)
             except Exception:
-                log_exc_swallow(
-                    log, f"Сбой отправки уведомления о запуске операции #{op_id}"
-                )
+                log_exc_swallow(log, f"Сбой отправки уведомления о запуске операции #{op_id}")
 
             # Праймим per-owner политику прокси в кэш account_manager, чтобы
             # массовые исполнители (словари аккаунтов несут owner_id) применяли
@@ -7687,7 +7731,8 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # Telegram messages cap at 4096 chars; truncate to leave room for the header.
             _notify_icon = op_status.icon(_final_status)
             _notify_verb = op_status.label(_final_status)
-            _notify_header = f"{_notify_icon} <b>Операция #{op_id}</b> {_notify_verb} за {duration_seconds}с\n"
+            _notify_header = _operation_notice_title(
+                op_id, op_type, f"{_notify_verb} за {duration_seconds}с", _notify_icon) + "\n"
             _max_summary = 4096 - len(_notify_header) - 50
             _summary_notify = summary[:_max_summary] + ("…" if len(summary) > _max_summary else "")
             await db.notify_if_enabled(
@@ -7698,7 +7743,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 _notify_header + _summary_notify,
                 reply_markup=_report_markup,
                 dedup_key=f"done:{op_id}",
-                link={"fn": "openOpDetail", "arg": op_id},
+                link=_operation_notice_link(op_id),
             )
             # Фиксируем исход в Infrastructure Memory для всех аккаунтов из params
             try:
@@ -7861,14 +7906,6 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                         operation_id=op_id,
                         error_msg=_err_str,
                     )
-                from aiogram.utils.keyboard import InlineKeyboardBuilder
-                from bot.callbacks import BmCb
-
-                kb = InlineKeyboardBuilder()
-                kb.button(
-                    text="📋 Детали операции",
-                    callback_data=BmCb(action="op_detail", op_id=op_id),
-                )
                 retry_row = await _safe_fetchrow(
                     pool,
                     "SELECT retry_count, max_retries FROM operation_queue WHERE id=$1",
@@ -7886,17 +7923,8 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                         retry_info = f"\nПопыток: {rc}/{mr} — лимит исчерпан"
                     else:
                         retry_info = "\nОшибка не повторяется (фатальная)"
-                await db.notify_if_enabled(
-                    pool,
-                    bot,
-                    owner_id,
-                    "op_complete",
-                    f"❌ <b>Операция #{op_id}</b> завершилась с ошибкой:\n"
-                    f"<code>{str(e)[:200]}</code>{retry_info}\n\n"
-                    f"💡 Используйте кнопку «Повторить» или проверьте аккаунты.",
-                    reply_markup=kb.as_markup(),
-                    dedup_key=f"fail:{op_id}",
-                )
+                await _notify_operation_failed_attempt(
+                    pool, bot, owner_id, op_id, op_type, _crash_status, e, retry_info)
 
                 # Расписание переживает и аварийный исход. Сюда попадают только
                 # исчерпавшие повторы (retry уже сказал «нет»), а раньше этот
@@ -11566,7 +11594,7 @@ async def _exec_global_presence_channel(
                         f"🌍 <b>Создание каналов (план #{plan_id}):</b> {created_count + failed_count}/{total}\n"
                         f"✅ Создано: {created_count} | ❌ Ошибок: {failed_count}",
                         dedup_key=f"progress:{op_id}",
-                        link={"fn": "openOpDetail", "arg": op_id},
+                        link=_operation_notice_link(op_id),
                     )
                 except Exception:
                     log_exc_swallow(
@@ -12400,7 +12428,7 @@ async def _exec_global_presence_bot(
                         f"🤖 <b>Создание ботов (план #{plan_id}):</b> {created_count + failed_count}/{total}\n"
                         f"✅ Создано: {created_count} | ❌ Ошибок: {failed_count}",
                         dedup_key=f"progress:{op_id}",
-                        link={"fn": "openOpDetail", "arg": op_id},
+                        link=_operation_notice_link(op_id),
                     )
                 except Exception:
                     log_exc_swallow(
@@ -13290,7 +13318,7 @@ async def _exec_bulk_create_channels(
                         f"📡 <b>Массовое создание каналов #{op_id}:</b> {created_count + failed_count}/{count}\n"
                         f"✅ Создано: {created_count} | ❌ Ошибок: {failed_count}",
                         dedup_key=f"progress:{op_id}",
-                        link={"fn": "openOpDetail", "arg": op_id},
+                        link=_operation_notice_link(op_id),
                     )
                 except Exception:
                     log_exc_swallow(

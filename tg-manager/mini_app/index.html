@@ -10538,40 +10538,29 @@ function hidePairingOverlay(){ const ov=document.getElementById('pairOverlay'); 
     loadRef();
     loadBots();
     loadAdminSection();
-    // Deep-link из нуджа бота: кнопка «Открыть» ведёт в нужный раздел прямо из
-    // уведомления. web_app-кнопка не передаёт start_param → берём и #<kind> из URL.
-    // Разворачиваем тем же runPulseAction, что и карточки Пульса — любой kind
-    // (vault/health/invite/seo/…), не только Хранилище.
-    // Формат «kind» либо «kind:параметр» — последнее нужно, чтобы уведомление
-    // об удалённом сообщении вело сразу в НУЖНЫЙ чат, а не просто в раздел.
-    // web_app-кнопка кладёт наш #kind в тот же location.hash, куда Telegram
-    // ДОПИСЫВАЕТ свои tgWebApp*-параметры (tgWebAppData/Version/Platform/…).
-    // Раньше брали весь hash целиком → _screen получался мусором вида
-    // «operation&tgWebAppData=…», не совпадал ни с одним kind, и «Открыть» вело
-    // просто в приложение, а не в раздел. Берём наш сегмент, отсекая tg-параметры.
+    // Keep the app route separate from Telegram's WebApp parameters.
     let _raw = (tg.initDataUnsafe?.start_param || '').trim();
     if (!_raw) {
       _raw = ((location.hash || '').replace(/^#/, '').split('&')
                 .find(p => p && !p.startsWith('tgWebApp')) || '').trim();
     }
-    // Telegram доклеивает свои tgWebApp*-параметры к нашему сегменту и через «&»,
-    // и через «?» (видели «health?tgWebAppData=…»). Разбиваем по ОБОИМ разделителям
-    // и берём наш токен (не tgWebApp*), иначе kind получается мусором и «Открыть»
-    // ругается «Не знаю раздела «health?tgWebAppData=quer»».
     _raw = (_raw.split(/[?&]/).find(p => p && !p.startsWith('tgWebApp')) || '').trim();
+    // Some Telegram clients strip our hash. This exact CRM link also carries
+    // a query fallback; it never turns the UUID into authorization.
+    if (!_raw || _raw === 'crm_contact' || _raw.startsWith('crm_contact:')) {
+      const crmLinks = new URLSearchParams(location.search).getAll('crm_contact');
+      if (crmLinks.length) {
+        const exact = crmLinks.length === 1 ? 'crm_contact:' + crmLinks[0].toLowerCase() : '';
+        _raw = exact && (!_raw || _raw.toLowerCase() === exact) ? exact : 'crm_contact:';
+      }
+    }
     const _ci = _raw.indexOf(':');
     const _screen = _ci > 0 ? _raw.slice(0, _ci) : _raw;
     const _param = _ci > 0 ? _raw.slice(_ci + 1) : null;
-    // Раньше здесь стоял пустой catch: сломанная ссылка из уведомления роняла
-    // переход молча, и человек оставался на главной, не понимая, почему.
     if (_screen) setTimeout(() => {
       try { runPulseAction({kind: _screen, param: _param}); }
       catch(err) { toast('⚠️ Не удалось открыть раздел из ссылки: ' + errRu(err, 'ошибка')); }
     }, 100);
-    // Хэша нет — часть клиентов Telegram стирает наш #<kind> из web_app-ссылки
-    // нуджа и заменяет его своими tgWebApp-параметрами. Тогда раздел «Открыть»
-    // пропадает, и приложение открывается на главной. Раздел продублирован в
-    // состоянии организма — спросим его (спасательный путь, не основной).
     else setTimeout(recoverNudgeOpen, 100);
   } catch(e) {
     const errorHtml = errHtml(errRu(e), 'location.reload()');
@@ -13401,6 +13390,13 @@ function runPulseAction(a) {
   if (k==='va') return openVaAdmin();
   if (k==='channels') return openChannels();
   if (k==='workcenter') return openWorkCenter();
+  if (k==='crm_contact') {
+    if (typeof prm !== 'string' || prm.length !== 36 || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(prm)) {
+      toast('⚠️ Ссылка на CRM-карточку повреждена');
+      return false;
+    }
+    return openCrmClient(prm.toLowerCase());
+  }
   // Онбординг из бота (/start новичка): к чеклисту и к подключению аккаунта.
   if (k==='onboarding') { goTab('home'); setTimeout(()=>{ const c=document.getElementById('onboardCard'); if (c) c.scrollIntoView({behavior:'smooth', block:'start'}); }, 300); return; }
   if (k==='accounts_add') return openAccImportModal();
@@ -13410,6 +13406,7 @@ function runPulseAction(a) {
   if (k==='instagram') return openInstagram();
   if (k==='deals') return openDeals();
   if (k==='inbox') return openInbox(true);
+  if (k==='account_sessions' && prm) return openAccountSessions(prm);
   // Найденный объект из /find в боте: #obj:<группа>.<id> (screens/find_mine.js).
   if (k==='obj' && prm) return openFoundObject(String(prm));
   // Раздел по задаче из карты services/task_sections.py: кнопки разделов в
@@ -13724,6 +13721,11 @@ document.addEventListener('keydown', function(ev) {
 // ставятся сами, там, где элемент появился. Фон окна (.mbg) кнопкой не
 // становится: он закрывает окно по касанию мимо, а не делает действие.
 function _a11yTapRole(root) {
+  // Decorate present nodes only; deferred nodes are handled on lz:fill.
+  if (window.__lzQuiet) return window.__lzQuiet(() => _a11yTapRolePresent(root));
+  return _a11yTapRolePresent(root);
+}
+function _a11yTapRolePresent(root) {
   if (!root || !root.querySelectorAll) return;
   const list = root.matches && root.matches('[onclick]') ? [root] : [];
   list.push.apply(list, root.querySelectorAll('[onclick]'));
@@ -13750,6 +13752,7 @@ try {
     for (const m of muts) for (const n of m.addedNodes) if (n.nodeType === 1) _a11yTapRole(n);
   }).observe(document.documentElement, {childList: true, subtree: true});
   document.addEventListener('DOMContentLoaded', function(){ _a11yTapRole(document.body); });
+  document.addEventListener('lz:fill', function(e){ _a11yTapRole(e.target); });
 } catch (e) {}
 // Единый делегированный слушатель: ловит клики по плиткам каталога и
 // быстрым действиям, чтобы запоминать реально используемые разделы.

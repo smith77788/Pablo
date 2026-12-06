@@ -270,3 +270,21 @@ def test_older_unread_page_does_not_skip_rows_when_another_device_reads_them(mon
                 print(f"offset missed 6; cursor missed 0 across {len(observed)} older records")
 
     asyncio.run(run())
+
+
+@live
+def test_old_security_alert_reaches_exact_owner_action_and_category():
+    from database import db
+
+    async def body(client, pool):
+        await db._feed_record(pool, OWNER, "restriction", "Устройство", "foreign_sess:9007199254740993:abcd")
+        await db._feed_record(pool, STRANGER, "restriction", "Чужой владелец", "foreign_sess:19:abcd")
+        await db._feed_record(pool, OWNER, "op_complete", "Запуск", "start:412")
+        payload = await (await client.get("/api/miniapp/notifications", params={"pref": "notify_error"})).json()
+        assert [r["title"] for r in payload["items"]] == ["Устройство"]
+        found = payload["items"][0]
+        assert found["kind"] == "Ограничения и защита"
+        assert found["link"] == {"fn": "openAccountSessions", "arg": "9007199254740993"}
+        assert "abcd" not in str(found)
+
+    _run(body)

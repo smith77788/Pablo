@@ -359,6 +359,30 @@ def _td(**kw):
     return timedelta(**kw)
 
 
+_REPORT_LINK = {"fn": "openVaAdmin", "arg": "va"}
+
+
+def _daily_report_markup():
+    """Exact console link; missing Mini App configuration must not lose a report."""
+    try:
+        from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+
+        from bot.handlers.botmother_menu import _valid_mini_app_url
+        from config import MINI_APP_URL
+
+        url = _valid_mini_app_url(MINI_APP_URL.split("#", 1)[0])
+        if url:
+            return InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(
+                    text="🧠 Открыть панель администратора",
+                    web_app=WebAppInfo(url=f"{url}#va"),
+                ),
+            ]])
+    except Exception:
+        log.debug("channel_admin_runner: daily report action unavailable")
+    return None
+
+
 async def _daily_reports(pool, bot) -> int:
     """Раз в сутки — один отчёт владельцу по всем его каналам под администратором."""
     if bot is None:
@@ -393,9 +417,11 @@ async def _daily_reports(pool, bot) -> int:
             # Общий слой: тумблер «Отчёты», уровень «инфо» — в тихие часы или
             # при «только сводкой» отчёт ляжет в сводку, а не разбудит.
             from database import db as _db
-            if not await _db.notify_if_enabled(pool, bot, owner_id, "reports",
-                                               ca.format_daily_report(items),
-                                               dedup_key="channel_admin_daily"):
+            if not await _db.notify_if_enabled(
+                pool, bot, owner_id, "reports", ca.format_daily_report(items),
+                reply_markup=_daily_report_markup(), dedup_key="channel_admin_daily",
+                link=dict(_REPORT_LINK),
+            ):
                 raise RuntimeError("не доставлено")
             sent += 1
             # Метку ставим ТОЛЬКО после успешной отправки — раньше она

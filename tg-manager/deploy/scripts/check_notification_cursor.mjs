@@ -6,7 +6,7 @@ import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {LAUNCH,chromiumOf} from './_chrome.mjs';
 const output=fs.mkdtempSync(path.join(os.tmpdir(),'notification-cursor-'));
-execFileSync('python',['-c','from services.miniapp_lazy import build_dir; import sys; build_dir("mini_app",sys.argv[1])',output]);
+execFileSync(process.env.PYTHON||'python',['-c','from services.miniapp_lazy import build_dir; import sys; build_dir("mini_app",sys.argv[1])',output]);
 const browser=await (await chromiumOf()).launch(LAUNCH);
 const high=9007199254740993n, dated='2026-12-05T06:00:00+00:00';
 const event=(id,title)=>({id:Number(id),id_text:String(id),title,body:'Детали события',created_at:dated,kind:'Операции',icon:'⚙️',unread:true});
@@ -14,7 +14,7 @@ try {
  for(const [width,theme] of [[320,'dark'],[390,'light'],[1280,'dark']]){
   const page=await browser.newPage({viewport:{width,height:850},serviceWorkers:'block'});
   page.setDefaultTimeout(10000);
-  const gets=[],writes=[],errors=[];
+  const gets=[],writes=[],errors=[],accountReads=[];
   let appended=false,read=false;
   page.on('pageerror',e=>{if(!e.message.includes('Service worker is disabled because the context is sandboxed'))errors.push(e.message);});
   await page.route('**/*',async route=>{
@@ -25,7 +25,7 @@ try {
     if(p==='/api/miniapp/notifications'){
       const before=u.searchParams.get('before');
       gets.push([before,u.searchParams.get('offset'),u.searchParams.get('unread')]);
-      let rows=[event(high,'Первое'),event(high-1n,'Второе')];
+      let rows=[{...event(high,'Первое'),link:{fn:'openAccountSessions',arg:String(high)}},event(high-1n,'Второе')];
       if(read)rows[0].unread=false;
       if(before || u.searchParams.has('offset')){
         // Simulate another device reading and a new event arriving while
@@ -41,6 +41,10 @@ try {
       writes.push(req.postDataJSON());
       read=true;
       return route.fulfill({json:{ok:true,unread:3}});
+    }
+    if(p.startsWith('/api/miniapp/account/')&&p.endsWith('/sessions')){
+      accountReads.push([req.method(),p]);
+      return route.fulfill({json:{ok:true,sessions:[],can_close:false}});
     }
     if(p.startsWith('/api/'))return route.fulfill({json:{ok:true}});
     const file=path.resolve(output,p.replace(/^\/miniapp\//,'')||'index.html');
@@ -75,6 +79,11 @@ try {
   await refresh.click();
   await list.getByText('Появилось новое',{exact:false}).waitFor();
   assert.deepEqual(gets[2],[null,null,null]);
+  const row=page.locator('#nf-'+high);
+  if (!await row.evaluate(el=>el.open)) await row.locator('summary').click();
+  await row.getByRole('button',{name:/Проверить сеансы/}).click();
+  await page.locator('#s-accsessions.show').getByText('Чужих сеансов нет',{exact:true}).waitFor();
+  assert.deepEqual(accountReads,[['GET','/api/miniapp/account/'+high+'/sessions']]);
   assert.deepEqual(errors,[]);
   console.log(width,theme,'older page complete, expanded original preserved, exact bigint acknowledged');
   await page.close();

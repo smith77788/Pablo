@@ -622,15 +622,25 @@ async function loadAccBanRisk(accId, isCurrent = () => true) {
 // считает чужим любой сеанс, кроме нашего, — но часто «чужой» это сам владелец
 // с телефона или второго устройства. Здесь можно пометить сеанс своим («это я»)
 // или закрыть конкретный, а не только «все сразу».
+let _accSessionEpoch=0;
+function openAccountSessions(accId) {
+  return openAccSessions(accId);
+}
+
 async function openAccSessions(accId) {
-  ACC_SESS_ID = Number(accId) || 0;
+  if (!['number','string'].includes(typeof accId) || (typeof accId === 'number' && !Number.isSafeInteger(accId))) return;
+  const id=String(accId);
+  if (!/^[1-9][0-9]{0,18}$/.test(id) || (id.length === 19 && id > '9223372036854775807')) return;
+  ACC_SESS_ID = id;
+  const epoch=++_accSessionEpoch, token=TK;
+  const stillCurrent=()=>epoch===_accSessionEpoch && token===TK && STACK.at(-1)==='s-accsessions';
   push('s-accsessions');
   txt('accsess-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/account/'+ACC_SESS_ID+'/sessions');
-    txt('accsess-body', buildAccSessions(d));
+    const d = await api('/api/miniapp/account/'+id+'/sessions');
+    if (stillCurrent()) txt('accsess-body', buildAccSessions(d));
   } catch(e) {
-    txt('accsess-body', errHtml(errRu(e, 'Не удалось получить сеансы'), retryCall('openAccSessions', ACC_SESS_ID)));
+    if (stillCurrent()) txt('accsess-body', errHtml(errRu(e, 'Не удалось получить сеансы'), retryCall('openAccSessions', id)));
   }
 }
 
