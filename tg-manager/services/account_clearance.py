@@ -441,10 +441,10 @@ async def groups_limited_accounts(pool, account_ids, *, strict: bool = False) ->
     return out
 
 
-async def conditions_for_accounts(pool, rows) -> dict[int, list[str]]:
+async def conditions_for_accounts(pool, rows, *, strict: bool = False) -> dict[int, list[str]]:
     """Состояния для строк `tg_accounts` (нужны id, acc_status, is_active,
     cooldown_until; session_str/has_session — по возможности). Два запроса на
-    весь список: карантин и закрытые группы."""
+    весь список: карантин и закрытые группы. strict не скрывает сбой чтения."""
     from datetime import datetime, timezone
 
     rows = list(rows or ())
@@ -458,10 +458,18 @@ async def conditions_for_accounts(pool, rows) -> dict[int, list[str]]:
     try:
         from services import infra_memory as _im
 
-        quar = await _im.quarantined_accounts(pool, ids)
+        if strict:
+            quar = await _im.quarantined_accounts(pool, ids, strict=True)
+        else:
+            quar = await _im.quarantined_accounts(pool, ids)
     except Exception:
+        if strict:
+            raise
         quar = set()
-    glim = await groups_limited_accounts(pool, ids)
+    if strict:
+        glim = await groups_limited_accounts(pool, ids, strict=True)
+    else:
+        glim = await groups_limited_accounts(pool, ids)
     now = datetime.now(timezone.utc)
     out: dict[int, list[str]] = {}
     for r in rows:
@@ -499,30 +507,46 @@ def _plural_acc(n: int) -> str:
     return "аккаунтов"
 
 
-async def explain_unavailable(pool, owner_id: int, op_class: Optional[str],
-                              include_ids=None) -> str:
-    """Почему для операции нет аккаунтов — по-русски, с разбивкой по причинам.
+async def explain_unavailable(pool, owner_id: int, op_class: str | None,
+                              include_ids=None, *,
+                              distinguish_unconfirmed: bool = False) -> str | None:
+    """Сводка подтверждённых ограничений, не решение о допуске к работе.
 
-    Пустая строка — объяснить нечем (аккаунтов нет вовсе или чтение не удалось).
+    При distinguish_unconfirmed=True для владельца None означает, что снимок
+    не удалось подтвердить; пустая строка — нет подтверждённой причины.
+    Без этого режима (и для жалоб) сохраняется прежний строковый контракт.
     """
+    precise = False
     try:
-        if include_ids:
+        owner_id = int(owner_id)
+        precise = distinguish_unconfirmed and owner_id > 0 and op_class != OP_REPORT
+        if include_ids is not None:
+            account_ids = [int(i) for i in include_ids]
+            if not account_ids:
+                return "Для операции не выбраны аккаунты." if precise else ""
             rows = await pool.fetch(
                 "SELECT id, COALESCE(acc_status,'active') AS acc_status, is_active, "
                 "cooldown_until, (session_str IS NOT NULL) AS has_session "
                 "FROM tg_accounts WHERE owner_id=$1 AND id = ANY($2::bigint[])",
-                int(owner_id), [int(i) for i in include_ids])
+                owner_id, account_ids)
         else:
             rows = await pool.fetch(
                 "SELECT id, COALESCE(acc_status,'active') AS acc_status, is_active, "
                 "cooldown_until, (session_str IS NOT NULL) AS has_session "
-                "FROM tg_accounts WHERE owner_id=$1", int(owner_id))
+                "FROM tg_accounts WHERE owner_id=$1", owner_id)
     except Exception:
         log.debug("account_clearance: аккаунты для объяснения не прочитаны", exc_info=True)
-        return ""
+        return None if precise else ""
     if not rows:
         return ""
-    conds = await conditions_for_accounts(pool, rows)
+    if precise:
+        try:
+            conds = await conditions_for_accounts(pool, rows, strict=True)
+        except Exception:
+            log.debug("account_clearance: снимок ограничений не подтверждён", exc_info=True)
+            return None
+    else:
+        conds = await conditions_for_accounts(pool, rows)
     counts: dict[str, int] = {}
     for cs in conds.values():
         ok, why = check(cs, op_class)

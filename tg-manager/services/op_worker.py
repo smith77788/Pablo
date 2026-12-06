@@ -1287,10 +1287,17 @@ async def _notify_owner_about_op(
 
 
 
+_PRIVATE_FACTORY_RUNNING_ADMISSION = (
+    " AND op_type='bulk_create_channels' "
+    "AND params->'_confirmed_private_roster_v1'='true'::jsonb"
+)
+
+
 async def _requeue_op_no_accounts(
     pool: "asyncpg.Pool", op_id: int, defer_s: int = 90,
     bot=None, owner_id: int | None = None, reason: str = "",
     factory_wait: set[int] | None = None, factory_claimed_at=None,
+    factory_unconfirmed: bool = False,
 ) -> None:
     """Флот временно занят другими операциями — вернуть op в очередь с задержкой,
     а не проваливать. Ограничено по времени: если операция ждёт свободные
@@ -1324,21 +1331,55 @@ async def _requeue_op_no_accounts(
     чтобы смотреть на настоящую помеху.
     """
     import datetime as __dt
+    factory_scope = ()
+    if factory_unconfirmed:
+        if not owner_id or factory_claimed_at is None:
+            return
+        factory_scope = (owner_id, _WORKER_ID, factory_claimed_at)
     row = await _safe_fetchrow(
-        pool, "SELECT acct_wait_since FROM operation_queue WHERE id=$1", op_id,
-        log_ctx=f"[requeue_no_acc op={op_id}]")
+        pool, ("SELECT acct_wait_since, pause_requested, requires_approval FROM operation_queue WHERE id=$1"
+               if factory_scope else "SELECT acct_wait_since FROM operation_queue WHERE id=$1") + (
+            " AND owner_id=$2 AND claimed_by=$3 AND started_at=$4 AND status='running'"
+            + _PRIVATE_FACTORY_RUNNING_ADMISSION if factory_scope else ""),
+        op_id, *factory_scope, log_ctx=f"[requeue_no_acc op={op_id}]")
+    if factory_scope and row is None:
+        return  # Can't confirm this attempt is still the one authorized to wait.
     # Колонки может ещё не быть (деплой опередил миграцию) — тогда row=None и
     # операция просто продолжает ждать. Ждать дольше положенного безопаснее, чем
     # провалить работу владельца из-за отставшей миграции.
     waiting_since = row["acct_wait_since"] if row else None
-    if waiting_since is not None:
+    owner_interrupted = bool(factory_scope and row and (row["pause_requested"] or row["requires_approval"]))
+    if waiting_since is not None and not owner_interrupted:
         if waiting_since.tzinfo is None:
             waiting_since = waiting_since.replace(tzinfo=__dt.timezone.utc)
         waited = __dt.datetime.now(__dt.timezone.utc) - waiting_since
         if waited > __dt.timedelta(minutes=_ACCT_WAIT_MAX_MIN):
-            await _finish_fleet_starved_op(
-                pool, op_id, owner_id,
-                waited_min=int(waited.total_seconds() // 60), bot=bot)
+            if factory_scope:
+                # The bounded automatic wait ended without a confirmed fault.
+                # Keep the exact private plan resumable instead of calling it
+                # failed or automatically retrying indefinitely.
+                await _retrying_execute(
+                    pool,
+                    "UPDATE operation_queue SET "
+                    "status=CASE WHEN pause_requested THEN 'paused' "
+                    "WHEN requires_approval THEN 'waiting_approval' ELSE 'paused' END, "
+                    "scheduled_for=CASE WHEN pause_requested OR requires_approval "
+                    "THEN scheduled_for ELSE NULL END, "
+                    "last_error=CASE WHEN pause_requested OR requires_approval "
+                    "THEN last_error ELSE $5 END, "
+                    "acct_wait_since=NULL, claimed_by=NULL, started_at=NULL "
+                    "WHERE id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4 "
+                    "AND status='running'" + _PRIVATE_FACTORY_RUNNING_ADMISSION,
+                    op_id, *factory_scope,
+                    "Проверка аккаунтов не подтвердилась вовремя. Задача на паузе; "
+                    "план и прогресс сохранены.",
+                    log_ctx=f"[private_factory_wait_pause op={op_id}]",
+                    where="private_factory_wait_pause",
+                )
+            else:
+                await _finish_fleet_starved_op(
+                    pool, op_id, owner_id,
+                    waited_min=int(waited.total_seconds() // 60), bot=bot)
             return
     wake = None
     if factory_wait and owner_id and factory_claimed_at is not None:
@@ -1348,20 +1389,35 @@ async def _requeue_op_no_accounts(
             wake = lease_wake(pool)
     # Bind the optional wake to the deadline written by this exact attempt.
     # A later SELECT could acquire the owner's new schedule.
-    owned = (owner_id, _WORKER_ID, factory_claimed_at) if wake else ()
+    owned = (owner_id, _WORKER_ID, factory_claimed_at) if wake else factory_scope
     fence = (" AND owner_id=$4 AND status='running' AND claimed_by=$5 "
-             "AND started_at=$6 RETURNING scheduled_for") if wake else ""
+             "AND started_at=$6") if owned else ""
+    if factory_scope:
+        fence += _PRIVATE_FACTORY_RUNNING_ADMISSION
+    if wake:
+        fence += " RETURNING scheduled_for"
+    # A confirmed private Factory did not execute on unreadable admission.
+    # Preserve its durable prefix and use ordinary cadence, not a hint.
+    if factory_scope:
+        owner_gate = "pause_requested IS TRUE OR requires_approval IS TRUE"
+        state = ("CASE WHEN pause_requested THEN 'paused' "
+                 "WHEN requires_approval THEN 'waiting_approval' ELSE 'pending' END")
+        progress_sql = ""
+        clock = f"CASE WHEN {owner_gate} THEN NULL ELSE COALESCE(acct_wait_since, now()) END"
+        next_run = f"CASE WHEN {owner_gate} THEN scheduled_for ELSE now() + make_interval(secs => $2) END"
+    else:
+        state = "'pending'"
+        progress_sql = "done_items=CASE WHEN op_type='global_presence_channel' THEN done_items ELSE 0 END, "
+        clock = "COALESCE(acct_wait_since, now())"
+        next_run = "now() + make_interval(secs => $2)"
     saved = await _retrying_execute(
         pool,
-        "UPDATE operation_queue SET status='pending', started_at=NULL, "
-        # Geo channel progress is reconciled against its durable target ledger.
-        # Other handlers may replay their own per-attempt counters as before.
-        "done_items=CASE WHEN op_type='global_presence_channel' THEN done_items ELSE 0 END, "
-        # COALESCE: отметку ставит ПЕРВОЕ откладывание и дальше её не сдвигает.
-        "acct_wait_since = COALESCE(acct_wait_since, now()), "
+        (f"UPDATE operation_queue SET status={state}, started_at=NULL, "
+         if factory_scope else "UPDATE operation_queue SET status='pending', started_at=NULL, ")
+        + f"{progress_sql}acct_wait_since = {clock}, "
         # Последняя причина нужна владельцу, если очередь так и не стартует.
         "last_error = COALESCE(NULLIF($3, ''), last_error), "
-        "scheduled_for = now() + make_interval(secs => $2) WHERE id=$1"
+        f"scheduled_for = {next_run} WHERE id=$1"
         f" AND status NOT IN {op_status.sql_terminal_list()}" + fence,
         op_id, float(defer_s), str(reason or "")[:300], *owned,
         returning=bool(wake),
@@ -2039,7 +2095,7 @@ async def _finish_fleet_starved_op(
     # запомнил `_requeue_op_no_accounts`, и утверждаем от себя только то, что
     # знаем точно: сколько ждали и чем кончилось.
     _last = str(info.get("last_error") or "").strip()
-    _held = _last if _last else "флот был занят другими операциями"
+    _held = _last if _last else "причину ожидания не удалось подтвердить"
     reason = f"Не удалось начать работу за {waited_min} мин: {_held}"
     summary = (
         f"⚠️ Успело {ok_n}, остальные цели не дождались своей очереди "
@@ -7586,7 +7642,10 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                         # Слова исполнителя о помехе: по истечении предела их
                         # сообщают владельцу вместо выдуманной причины.
                         reason=str(result.get("reason") or ""),
-                        factory_wait=result.get("factory_wait"), factory_claimed_at=row.get("dispatch_claimed_at"))
+                        factory_wait=result.get("factory_wait"), factory_claimed_at=row.get("dispatch_claimed_at"),
+                        **({"factory_unconfirmed": True}
+                           if op_type == "bulk_create_channels" and result.get("factory_unconfirmed") is True
+                           else {}))
                 return
 
             # Отмена — такой же терминальный статус, как done/partial/failed, и
@@ -12736,6 +12795,34 @@ _BULK_PACING_PRESETS: dict[str, dict] = {
 }
 
 
+async def _owner_factory_selection_notice(pool, owner_id, account_ids) -> tuple[str, bool]:
+    """Explain only observed owner-fleet restrictions, not scheduler guesses."""
+    from services import account_clearance as _clear
+
+    explanation = await _clear.explain_unavailable(
+        pool, owner_id, _clear.OP_CREATE, account_ids, distinguish_unconfirmed=True)
+    if explanation is None:
+        return "Не удалось проверить состояние выбранных аккаунтов.", False
+    if explanation:
+        return explanation, True
+    return "Не удалось подобрать аккаунты для этого запуска. Занятость не подтверждена.", True
+
+
+_FACTORY_UNCONFIRMED_LEASE_WAIT = (
+    "Ожидаем подтверждения доступа к выбранным сессиям. План сохранён."
+)
+
+
+_PRIVATE_FACTORY_ADMISSION_UNCONFIRMED = (
+    "Проверка выбранных аккаунтов временно недоступна. План сохранён."
+)
+
+
+def _private_factory_admission_unconfirmed() -> dict:
+    return {"status": "requeue", "factory_unconfirmed": True,
+            "reason": _PRIVATE_FACTORY_ADMISSION_UNCONFIRMED}
+
+
 async def _exec_bulk_create_channels_multi(
     pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
 ) -> dict:
@@ -12774,8 +12861,14 @@ async def _exec_bulk_create_channels_multi(
 
     preset = _BULK_PACING_PRESETS.get(bulk_pacing, _BULK_PACING_PRESETS["medium"])
 
-    rows = await resource_selector.select_all_active(
-        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0)
+    try:
+        rows = await resource_selector.select_all_active(
+            pool, owner_id, include_ids=account_ids, min_trust_score=0.0)
+    except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
+        if not confirmed_roster:
+            raise
+        log.warning("Private Factory admission unconfirmed (%s)", type(exc).__name__)
+        return _private_factory_admission_unconfirmed()
     active_accounts = [dict(r) for r in rows]
     stopped: set[int] = set()
     if confirmed_roster:
@@ -12788,18 +12881,27 @@ async def _exec_bulk_create_channels_multi(
         if missing:
             # One owner-scoped read on the exceptional path only. Do not widen
             # the eligible roster. A known cooldown determines when to recheck.
-            cooldown = await pool.fetchrow(
-                """SELECT count(*) AS n,
-                          ceil(extract(epoch FROM (max(cooldown_until) - now())))::bigint AS seconds
-                     FROM tg_accounts
-                    WHERE owner_id=$1 AND id=ANY($2::bigint[])
-                      AND is_active IS TRUE AND session_str IS NOT NULL AND cooldown_until>now()""",
-                owner_id, sorted(missing),
-            )
+            try:
+                cooldown = await pool.fetchrow(
+                    """SELECT count(*) AS n,
+                              ceil(extract(epoch FROM (max(cooldown_until) - now())))::bigint AS seconds
+                         FROM tg_accounts
+                        WHERE owner_id=$1 AND id=ANY($2::bigint[])
+                          AND is_active IS TRUE AND session_str IS NOT NULL AND cooldown_until>now()""",
+                    owner_id, sorted(missing),
+                )
+            except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
+                log.warning("Private Factory cooldown check unconfirmed (%s)", type(exc).__name__)
+                return _private_factory_admission_unconfirmed()
+            if cooldown is None:
+                return _private_factory_admission_unconfirmed()
             if cooldown["n"] == len(missing) and cooldown["seconds"]:
                 return {"status": "requeue", "defer_s": cooldown["seconds"],
                         "defer_cause": "factory_account_cooldown",
                         "reason": "У выбранных аккаунтов действует пауза. Цели сохранены."}
+            selection_note, observed = await _owner_factory_selection_notice(pool, owner_id, sorted(missing))
+            if not observed:
+                return _private_factory_admission_unconfirmed()
             total = len(account_ids) * channel_count
             done = sum(1 for step in await completed_steps(pool, op_id) if 1 <= step <= total)
             await _safe_execute(
@@ -12808,12 +12910,14 @@ async def _exec_bulk_create_channels_multi(
             return {
                 "status": "partial" if done else "failed", "ok": done, "created": done,
                 "failed": total - done,
-                "summary": (f"Создано: {done} из {total}. Часть выбранных аккаунтов "
-                            "недоступна для создания. Другие аккаунты не подставлены."),
+                "summary": (f"Создано: {done} из {total}. Другие аккаунты не подставлены.\n"
+                            + selection_note),
             }
         active_accounts = [eligible[aid] for aid in required]
     if not active_accounts:
-        return {"status": "failed", "reason": "Нет активных аккаунтов"}
+        selection_note, _observed = await _owner_factory_selection_notice(
+            pool, owner_id, [] if confirmed_roster else account_ids)
+        return {"status": "failed", "reason": selection_note}
     if (strict_usernames is not None or ordered_names is not None) and len(active_accounts) != len(account_ids):
         return {"status": "failed", "summary": "Набор аккаунтов изменился. Постройте новый точный план."}
 
@@ -12829,12 +12933,11 @@ async def _exec_bulk_create_channels_multi(
         return {"status": "requeue", "reason": QUEUE_WAIT_REASON,
                 "factory_wait": set(account_ids) - stopped - set(claimed_ids)}
     if not claimed_ids:
-        return {"status": "requeue",
-                "reason": "Все аккаунты заняты другой операцией — попробуйте позже"}
+        return {"status": "requeue", "reason": _FACTORY_UNCONFIRMED_LEASE_WAIT}
     _busy = len(active_accounts) - len(claimed_ids)
     if (strict_usernames is not None or ordered_names is not None) and _busy:
         await release_accounts(claimed_ids)
-        return {"status": "requeue", "summary": "Аккаунт занят; точный план не меняется"}
+        return {"status": "requeue", "reason": _FACTORY_UNCONFIRMED_LEASE_WAIT}
     claimed_set = set(claimed_ids)
     active_accounts = [a for a in active_accounts if int(a["id"]) in claimed_set]
     retired = set(stopped)
@@ -12843,8 +12946,28 @@ async def _exec_bulk_create_channels_multi(
     # Итоги считаем ПОСЛЕ захвата — иначе прогресс-бар обещал бы работу на
     # аккаунтах, которые нам не достались.
     total_ops = (len(account_ids) if confirmed_roster else len(active_accounts)) * channel_count
-    await _safe_execute(
-            pool,"UPDATE operation_queue SET total_items=$1 WHERE id=$2", total_ops, op_id)
+    if confirmed_roster:
+        await _safe_execute(
+            pool, "UPDATE operation_queue SET total_items=$1, "
+            "done_items=LEAST(COALESCE(done_items,0),$1) "
+            "WHERE id=$2 AND owner_id=$3 AND status='running'" + _PRIVATE_FACTORY_RUNNING_ADMISSION,
+            total_ops, op_id, owner_id)
+    else:
+        await _safe_execute(
+            pool, "UPDATE operation_queue SET total_items=$1 WHERE id=$2", total_ops, op_id)
+
+    async def note_slot_processed(slot: int) -> None:
+        if confirmed_roster:
+            # A slot can be visited again after resume, including a journaled
+            # success. Project its ordinal instead of adding it a second time.
+            await pool.execute(
+                "UPDATE operation_queue SET "
+                "done_items=LEAST($1,GREATEST(COALESCE(done_items,0),$2)) "
+                "WHERE id=$3 AND owner_id=$4 AND status='running'" + _PRIVATE_FACTORY_RUNNING_ADMISSION,
+                total_ops, slot, op_id, owner_id)
+        else:
+            await pool.execute(
+                "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
 
     created_count = 0
     # Созданные каналы без записанной отметки: повтор создаст их второй
@@ -12923,9 +13046,12 @@ async def _exec_bulk_create_channels_multi(
             if (task_i + 1) in _done_steps:
                 created_count += 1
                 global_idx += 1
-                await _safe_execute(
+                if confirmed_roster:
+                    await note_slot_processed(task_i + 1)
+                else:
+                    await _safe_execute(
                         pool,
-                    "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
+                        "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
                 continue
 
             if not active_accounts:
@@ -12964,8 +13090,7 @@ async def _exec_bulk_create_channels_multi(
                 )
                 failed_count += 1
                 global_idx += 1
-                await pool.execute(
-                    "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
+                await note_slot_processed(task_i + 1)
                 continue
 
             await session_simulator.typing_delay(title)
@@ -13196,9 +13321,7 @@ async def _exec_bulk_create_channels_multi(
                 )
                 failed_count += 1
 
-            await pool.execute(
-                "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id
-            )
+            await note_slot_processed(task_i + 1)
             global_idx += 1
 
             if task_i < total_ops - 1:
@@ -13298,13 +13421,14 @@ async def _exec_bulk_create_channels(
         acc = await resource_selector.select_account(pool, owner_id, "create_channel")
 
     if not acc:
-        return {"status": "failed", "reason": "Нет активных аккаунтов"}
+        selection_note, _observed = await _owner_factory_selection_notice(
+            pool, owner_id, [acc_id] if acc_id else None)
+        return {"status": "failed", "reason": selection_note}
 
     # Отказной захват: создание каналов идёт живой сессией аккаунта. Без захвата
     # он мог параллельно вести другую операцию → две сессии на одном auth-key.
     if not await try_claim_account(int(acc["id"])):
-        return {"status": "requeue",
-                "reason": "Аккаунт занят другой операцией — попробуйте позже"}
+        return {"status": "requeue", "reason": _FACTORY_UNCONFIRMED_LEASE_WAIT}
     _claimed_acc = int(acc["id"])
 
     try:
