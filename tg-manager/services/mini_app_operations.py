@@ -512,10 +512,25 @@ def setup_routes(app: web.Application, pool) -> None:
             "   ) target_status GROUP BY st"
             "  ) states"
             " ) breakdown"
+            # Keep a small PK window for the common live case. A hit
+            # is already the latest for its operation; on a miss, fence
+            # the existing op_id index scan instead of walking the global
+            # PK through unrelated rows until one happens to match.
+            " LEFT JOIN LATERAL ("
+            "  SELECT COALESCE(("
+            "   SELECT MAX(recent.id) FROM ("
+            "    SELECT id, op_id FROM operation_log ORDER BY id DESC LIMIT 64"
+            "   ) recent WHERE recent.op_id=q.id"
+            "  ), ("
+            "   SELECT MAX(own_log.id) FROM ("
+            "    SELECT ol.id FROM operation_log ol WHERE ol.op_id=q.id OFFSET 0"
+            "   ) own_log"
+            "  )) AS latest_id"
+            " ) latest_key ON true"
             " LEFT JOIN LATERAL ("
             "  SELECT ol.id, ol.target, ol.status, ol.message,"
             "   EXTRACT(EPOCH FROM (now() - ol.created_at))::int AS age_s"
-            "  FROM operation_log ol WHERE ol.op_id=q.id ORDER BY ol.id DESC LIMIT 1"
+            "  FROM operation_log ol WHERE ol.id=latest_key.latest_id AND ol.op_id=q.id LIMIT 1"
             " ) latest ON true"
             " WHERE q.id=$1 AND q.owner_id=$2", op_id, uid)
         try:

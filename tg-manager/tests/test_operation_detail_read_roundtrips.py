@@ -102,6 +102,19 @@ async def test_real_read_model_and_latency(monkeypatch):
                 VALUES($1,$3,11),($2,$3,22)
             """, own, foreign, op_id)
 
+            # Force the oldest-card path: the entire recent journal
+            # window belongs to a different owner, whose text is never read
+            # into the owner's response.
+            foreign_op = await pool.fetchval("""
+                INSERT INTO operation_queue(owner_id,op_type,status)
+                VALUES($1,'mass_publish','running') RETURNING id
+            """, FOREIGN)
+            ops.append(foreign_op)
+            await pool.execute("""
+                INSERT INTO operation_log(op_id,step_num,target,status,message)
+                SELECT $1,i,'foreign','info','foreign private journal' FROM generate_series(1,128) s(i)
+            """, foreign_op)
+
             async def measure(module, expected_calls):
                 measured = MeasuredPool(pool, .035)
                 async with TestClient(TestServer(_app(module, measured))) as client:
@@ -143,6 +156,19 @@ async def test_real_read_model_and_latency(monkeypatch):
                 assert (candidate, candidate_empty) == (old, old_empty)
                 print(f"owner GET warmed, 35ms artificial RTT: baseline=7/{baseline_p50*1000:.1f}ms "
                       f"candidate=6/{candidate_p50*1000:.1f}ms")
+            # Re-poll immediately after this operation enters the last
+            # global window; the recent fast path must see new INFO too.
+            await pool.execute("""
+                INSERT INTO operation_log(op_id,step_num,target,status,message)
+                VALUES($1,129,'meta','info','fresh own journal')
+            """, op_id)
+            async with TestClient(TestServer(_app(mini_app_operations, MeasuredPool(pool, 0)))) as client:
+                async with client.get(f"/api/miniapp/operation/{op_id}", headers=auth) as resp:
+                    assert resp.status == 200
+                    fresh = await resp.json()
+            assert fresh["last_event"]["message"] == "fresh own journal"
+            assert fresh["targets"] == candidate["targets"]
+            assert "foreign private journal" not in repr(fresh)
         finally:
             await pool.execute("DELETE FROM account_flood_log WHERE operation_id=ANY($1::bigint[])", ops)
             await pool.execute("DELETE FROM operation_queue WHERE id=ANY($1::int[])", ops)
