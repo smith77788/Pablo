@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 _BOT_TOKEN_RE = re.compile(r"\b\d{6,12}:[A-Za-z0-9_-]{20,}\b")
 _LONG_SECRET_RE = re.compile(r"\b[A-Za-z0-9_-]{48,}\b")
 
-# FSM states where message content must NOT be logged (phone/session/code/password input)
+# FSM states where message content must NOT be logged (secrets and report evidence)
 _SENSITIVE_STATE_KEYWORDS = (
     "phone",
     "code",
@@ -42,6 +42,8 @@ _SENSITIVE_STATE_KEYWORDS = (
     "hash",
     "api_id",
     "api_hash",
+    "reportdraftfsm:",
+    "abusefsm:",
 )
 
 
@@ -83,14 +85,14 @@ def _cb_action(data: str | None) -> str:
 def _msg_action(message: Message, fsm_state: str | None) -> tuple[str, str | None]:
     """Returns (action, detail) for a message event."""
     text = message.text or ""
+    if fsm_state and _is_sensitive_state(fsm_state):
+        return "fsm:" + fsm_state.rsplit(":", 1)[-1], None
     if text.startswith("/"):
         cmd = text.split()[0][:40]
         return cmd, None
     if fsm_state:
         # In FSM — log the state name, not the content (unless non-sensitive)
         state_short = fsm_state.split(":")[-1] if ":" in fsm_state else fsm_state
-        if _is_sensitive_state(fsm_state):
-            return f"fsm:{state_short}", None
         detail = _safe_preview(text, 80)
         return f"fsm:{state_short}", detail
     # Plain message outside FSM
@@ -124,6 +126,7 @@ class UserActivityLogMiddleware(BaseMiddleware):
             except Exception:
                 log.debug("user_activity: failed to read FSM state", exc_info=True)
 
+        sensitive = _is_sensitive_state(fsm_state_name)
         if isinstance(event, CallbackQuery):
             extra.update(
                 {
@@ -138,7 +141,7 @@ class UserActivityLogMiddleware(BaseMiddleware):
                     "event_kind": "message",
                     "message_id": event.message_id,
                     "content_type": str(event.content_type),
-                    "text_preview": _safe_preview(event.text or event.caption),
+                    "text_preview": None if sensitive else _safe_preview(event.text or event.caption),
                 }
             )
         else:
@@ -157,21 +160,22 @@ class UserActivityLogMiddleware(BaseMiddleware):
             handled_err = get_handled_error()
             if handled_err:
                 status = "warning"
-                error_msg = handled_err
+                error_msg = "redacted sensitive input" if sensitive else handled_err
             log.info("user_event handled", extra={**extra, "duration_ms": duration_ms})
         except Exception as exc:
             duration_ms = int((time.monotonic() - started) * 1000)
             exc_lower = str(exc).lower()
             if any(p in exc_lower for p in _NONCRITICAL_TG_PATTERNS):
                 status = "warning"
-                error_msg = str(exc)[:200]
-                log.debug("user_event noncritical tg: %s", exc)
+                error_msg = type(exc).__name__ if sensitive else str(exc)[:200]
+                log.debug("user_event noncritical tg: %s", error_msg)
             else:
                 status = "error"
-                error_msg = str(exc)[:200]
-                log.exception(
-                    "user_event failed", extra={**extra, "duration_ms": duration_ms}
-                )
+                error_msg = type(exc).__name__ if sensitive else str(exc)[:200]
+                if sensitive:
+                    log.error("user_event failed: %s", error_msg, extra={**extra, "duration_ms": duration_ms})
+                else:
+                    log.exception("user_event failed", extra={**extra, "duration_ms": duration_ms})
             raise
         finally:
             # Write to activity_log (fire-and-forget via queue)

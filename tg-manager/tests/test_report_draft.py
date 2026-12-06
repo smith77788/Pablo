@@ -116,3 +116,32 @@ async def test_private_draft_end_to_end_without_sending():
         assert session.events[-1] is output
         await category(current, "scam")
         assert isinstance(session.events[-1], AnswerCallbackQuery) and session.events[-1].show_alert
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state_name, payload", [
+    ("ReportDraftFSM:post", "https://t.me/sample/42"),
+    ("ReportDraftFSM:context", "confidential facts about the reported publication"),
+    ("AbuseFSM:evidence", "/sensitive_link"),
+    ("AbuseFSM:context", "confidential explanation"),
+    ("AuthFSM:password", "sample password"),
+])
+async def test_sensitive_input_never_enters_activity_previews(state_name, payload, caplog, monkeypatch):
+    import logging
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    from aiogram.types import Message
+    from bot.middlewares import user_activity
+    from services import activity_logger
+
+    event = Message.model_validate({"message_id": 4, "date": 1, "text": payload,
+                                    "chat": {"id": 42, "type": "private"},
+                                    "from": {"id": 42, "is_bot": False, "first_name": "Owner"}})
+    persist = Mock()
+    monkeypatch.setattr(activity_logger, "log_event", persist)
+    caplog.set_level(logging.INFO, logger=user_activity.__name__)
+    state = SimpleNamespace(get_state=AsyncMock(return_value=state_name))
+    target = AsyncMock(return_value="ok")
+    assert await user_activity.UserActivityLogMiddleware()(target, event, {"state": state}) == "ok"
+    assert all(record.text_preview is None for record in caplog.records)
+    assert persist.call_args.args[2:4] == ("fsm:" + state_name.split(":")[-1], None)
