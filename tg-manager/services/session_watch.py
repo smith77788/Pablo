@@ -498,27 +498,58 @@ def build_lost_alert(label: str, status: str, foreign: int, twofa_saved: bool) -
     return "\n".join(lines)
 
 
-async def notify_lost(pool, acc: dict, status: str, bot=None) -> None:
-    """Сообщить владельцу, что аккаунт выпал (fail-soft, раз в сутки на аккаунт)."""
-    if bot is None or not acc.get("owner_id"):
+# Both checks bind the notice to the verdict and to the authorization
+# that actually failed, including when the owner did not change.
+_CURRENT_LOST = """
+    FROM tg_accounts a
+    WHERE a.id=$1 AND a.owner_id=$2 AND a.health_state_revision=$3
+      AND a.acc_status=$4 AND a.is_active IS TRUE
+"""
+_RESERVE_LOST_NOTICE = """
+    INSERT INTO notification_dedup(user_id, dedup_key, last_sent)
+    SELECT a.owner_id, $5, clock_timestamp()
+""" + _CURRENT_LOST + """
+    ON CONFLICT (user_id, dedup_key) DO UPDATE SET last_sent=EXCLUDED.last_sent
+    WHERE notification_dedup.last_sent < EXCLUDED.last_sent - interval '1 day'
+    RETURNING last_sent
+"""
+_IS_LOST_CURRENT = "SELECT EXISTS (SELECT 1 " + _CURRENT_LOST + ")"
+
+
+async def notify_lost(pool, acc: dict, status: str, bot=None, *, confirmed_revision: int) -> None:
+    """Сообщить владельцу о подтверждённой потере аккаунта, раз в сутки."""
+    if (bot is None or not acc.get("owner_id")
+            or type(confirmed_revision) is not int or not 0 <= confirmed_revision < 2**63):
         return
     try:
         from database import db
-        owner = int(acc["owner_id"])
-        key = f"sess_expired:{int(acc['id'])}"
-        if not await db.notify_dedup_ok(pool, owner, key, 86400):
+        account_id, owner = int(acc["id"]), int(acc["owner_id"])
+        key = f"sess_expired:{account_id}"
+        scope = (account_id, owner, confirmed_revision, status)
+        stamp = await pool.fetchval(_RESERVE_LOST_NOTICE, *scope, key, timeout=0.5)
+        if stamp is None:
             return
         label = (f"@{acc['username']}" if acc.get("username")
-                 else (acc.get("first_name") or acc.get("phone") or f"#{acc['id']}"))
+                 else (acc.get("first_name") or acc.get("phone") or f"#{account_id}"))
         foreign = len(acc.get("foreign_session_hashes") or [])
-        delivered = await db.notify_if_enabled(
-            pool, bot, owner, "restriction",
-            build_lost_alert(str(label), status, foreign, bool(acc.get("twofa_saved"))),
-            dedup_key=key)
-        if delivered is False:
-            await db.notify_dedup_forget(pool, owner, key)
+        message = build_lost_alert(str(label), status, foreign, bool(acc.get("twofa_saved")))
+        try:
+            current = await pool.fetchval(_IS_LOST_CURRENT, *scope, timeout=0.5)
+        except Exception:
+            current = False
+        if current is True:
+            delivered = await db.notify_if_enabled(
+                pool, bot, owner, "restriction", message, dedup_key=key)
+            if delivered is not False:
+                return
+        # A newer claim would have a different timestamp. Don't remove it
+        # when this delivery was not admitted or was explicitly declined.
+        await pool.execute(
+            "DELETE FROM notification_dedup WHERE user_id=$1 AND dedup_key=$2 AND last_sent=$3",
+            owner, key, stamp, timeout=0.5,
+        )
     except Exception as exc:
-        log.warning("session_watch.notify_lost acc=%s: %s", acc.get("id"), exc)
+        log.warning("session_watch.notify_lost acc=%s: %s", acc.get("id"), type(exc).__name__)
 
 
 # ── Запасной ключ: поднять аккаунт, чей основной сеанс умер ──────────────────

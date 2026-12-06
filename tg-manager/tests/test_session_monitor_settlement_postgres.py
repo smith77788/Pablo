@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from datetime import timedelta
 from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 
@@ -289,5 +290,107 @@ async def test_periodic_alarm_uses_the_exact_confirmed_observation(monkeypatch, 
             worker.init_op_worker_pool(previous_pool)
             await pool.execute("DELETE FROM notification_dedup WHERE user_id=$1 AND dedup_key=$2", owner, key)
             await pool.execute("DELETE FROM account_security_events WHERE account_id=$1", aid)
+            await pool.execute("DELETE FROM account_status_events WHERE acc_id=$1", aid)
+            await pool.execute("DELETE FROM tg_accounts WHERE id=$1", aid)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", [
+    "current", "reauthed", "recovered", "inactive", "new_owner",
+    "reauthed_at_reservation", "newer_reservation", "provider_declined",
+])
+async def test_periodic_lost_notice_requires_current_failed_authorization(monkeypatch, case):
+    dsn = os.getenv("INFRAGRAM_TEST_DSN")
+    if not dsn:
+        pytest.skip("disposable PostgreSQL required")
+    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+
+    from database import db
+    from services import account_manager as am
+    from services import account_shield, session_monitor_verdict as verdict, session_watch
+    from services import op_worker as worker
+
+    owner = 9718495
+    sent = AsyncMock(return_value=case != "provider_declined")
+    monkeypatch.setattr(db, "notify_if_enabled", sent)
+    monkeypatch.setattr(account_shield, "get_shield_config", AsyncMock(return_value=None))
+
+    async def simulated_probe(session, **_kwargs):
+        assert session == "synthetic-lost-notice"
+        return {"status": "session_expired", "reason": "synthetic unavailable authorization"}
+
+    def no_real_client(*_args, **_kwargs):
+        pytest.fail("must not construct a Telegram client")
+
+    monkeypatch.setattr(am, "check_account_status_full", simulated_probe)
+    monkeypatch.setattr(am, "_make_client", no_real_client)
+
+    async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
+        aid = await pool.fetchval(
+            """INSERT INTO tg_accounts(owner_id,phone,session_str,is_active,acc_status)
+               VALUES($1,'fixture-lost-notice','synthetic-lost-notice',TRUE,'active') RETURNING id""",
+            owner,
+        )
+        original_settle = verdict.settle
+        mutations = {
+            "reauthed": "session_str='synthetic-replacement'",
+            "recovered": "acc_status='active', status_checked_at=clock_timestamp()",
+            "inactive": "is_active=FALSE",
+            "new_owner": "owner_id=owner_id+1",
+        }
+
+        async def settle_and_change(*args, **kwargs):
+            settled = await original_settle(*args, **kwargs)
+            assert settled is not None and settled.status == "session_expired"
+            if case in mutations:
+                await pool.execute("UPDATE tg_accounts SET " + mutations[case] + " WHERE id=$1", aid)
+            return settled
+
+        monkeypatch.setattr(verdict, "settle", settle_and_change)
+        previous_pool = worker._db_pool
+        worker.init_op_worker_pool(pool)
+        key = f"sess_expired:{aid}"
+        successors = []
+        fetchval = asyncpg.Pool.fetchval
+
+        async def reserve_then_replace(db_pool, query, *args, **kwargs):
+            stamp = await fetchval(db_pool, query, *args, **kwargs)
+            if db_pool is pool and query == session_watch._RESERVE_LOST_NOTICE:
+                assert stamp is not None
+                await pool.execute(
+                    "UPDATE tg_accounts SET session_str='synthetic-replacement' WHERE id=$1", aid,
+                )
+                if case == "newer_reservation":
+                    successor = stamp + timedelta(seconds=1)
+                    await pool.execute(
+                        "UPDATE notification_dedup SET last_sent=$3 WHERE user_id=$1 AND dedup_key=$2",
+                        owner, key, successor,
+                    )
+                    successors.append(successor)
+            return stamp
+
+        if case in {"reauthed_at_reservation", "newer_reservation"}:
+            monkeypatch.setattr(asyncpg.Pool, "fetchval", reserve_then_replace)
+        try:
+            await am._check_all_sessions(pool, bot=object())
+            reserved = await pool.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM notification_dedup WHERE user_id=$1 AND dedup_key=$2)",
+                owner, key,
+            )
+            if case in {"current", "provider_declined"}:
+                sent.assert_awaited_once()
+                assert sent.await_args.args[2:4] == (owner, "restriction")
+                assert reserved is (case == "current")
+            else:
+                sent.assert_not_awaited()
+                assert reserved is (case == "newer_reservation")
+                if reserved:
+                    assert await pool.fetchval(
+                        "SELECT last_sent FROM notification_dedup WHERE user_id=$1 AND dedup_key=$2",
+                        owner, key,
+                    ) == successors[0]
+        finally:
+            worker.init_op_worker_pool(previous_pool)
+            await pool.execute("DELETE FROM notification_dedup WHERE user_id=$1 AND dedup_key=$2", owner, key)
             await pool.execute("DELETE FROM account_status_events WHERE acc_id=$1", aid)
             await pool.execute("DELETE FROM tg_accounts WHERE id=$1", aid)

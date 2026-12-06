@@ -5326,10 +5326,12 @@ async def _check_all_sessions(pool: "asyncpg.Pool", bot=None) -> None:
                 # тот же, что у монитора: одно сообщение, а не два.
                 # С запасным ключом сессия поднимется сама (session_watch.
                 # run_reserve_keeper) — «аккаунт выпал» тогда было бы ложной тревогой.
-                if (new_status in ("session_expired", "banned", "deactivated")
+                if (settled.confirmed_revision is not None
+                        and new_status in ("session_expired", "banned", "deactivated")
                         and not (new_status == "session_expired" and acc.get("has_reserve"))):
                     from services import session_watch as _sw
-                    await _sw.notify_lost(pool, dict(acc), new_status, bot=bot)
+                    await _sw.notify_lost(pool, dict(acc), new_status, bot=bot,
+                                          confirmed_revision=settled.confirmed_revision)
             checked += 1
         except Exception as e:
             failed += 1
