@@ -758,6 +758,9 @@ _MAX_SHARED_OPS = _int_env("OP_ACCOUNT_MAX_SHARED_OPS", 3, 1, 16)
 # задачами (asyncio копирует контекст).
 _current_op: "contextvars.ContextVar[int | None]" = contextvars.ContextVar(
     "op_worker_current_op", default=None)
+# Exact database attempt supplied by the dispatcher, inherited by child tasks.
+_current_dispatch_attempt: "contextvars.ContextVar[tuple | None]" = contextvars.ContextVar(
+    "op_worker_dispatch_attempt", default=None)
 
 
 def shared_ops_mode(owner_id: "int | None" = None) -> bool:
@@ -782,6 +785,7 @@ class _DailyProvisionalLease:
 _daily_provisional_leases: dict[int, _DailyProvisionalLease] = {}
 _MAX_DAILY_PROVISIONALS = 128
 _MAX_EXCLUSIVE_PROVISIONALS = 2048
+_PROVISIONAL_CAPACITY_POLL_S = 0.2
 _daily_lease_snapshot_gate = asyncio.Lock()
 _daily_releases_in_flight: dict[int, int] = {}
 _daily_uncertain_releases: set[int] = set()
@@ -957,7 +961,7 @@ def init_op_worker_pool(pool: "asyncpg.Pool") -> None:
     _ocb.set_pool(pool)
 
 
-async def _db_claim(acc_ids: list[int]) -> list[int]:
+async def _db_claim(acc_ids: list[int], *, confirmation_pool=None) -> list[int]:
     """Атомарно взять аренду на аккаунты. Возвращает РЕАЛЬНО захваченные id.
 
     Единственный межпроцессный арбитр. Один UPDATE ... RETURNING: Postgres
@@ -969,14 +973,18 @@ async def _db_claim(acc_ids: list[int]) -> list[int]:
 
     FAIL-CLOSED: сбой БД → пустой список. Взять сессию без арбитража опаснее,
     чем не взять: цена ошибки — мёртвый auth-key, а не задержка операции.
+    Путь с confirmation_pool сохраняет исход «неизвестно» при потере
+    ответа БД: обработчик подтверждения сверит аренду, а не примет сбой
+    за отказ. Используется тот же пул, на котором создана отметка.
     """
     if not acc_ids:
         return []
-    if not _db_pool:
+    pool = confirmation_pool if confirmation_pool is not None else _db_pool
+    if pool is None:
         # Нет пула (тесты, одиночный процесс без БД) — решает локальный фильтр.
         return list(acc_ids)
     try:
-        rows = await _db_pool.fetch(
+        rows = await pool.fetch(
             """UPDATE tg_accounts
                   SET in_operation   = TRUE,
                       op_lease_owner = $2,
@@ -997,6 +1005,8 @@ async def _db_claim(acc_ids: list[int]) -> list[int]:
         )
         return [int(r["id"]) for r in rows]
     except Exception as e:
+        if confirmation_pool is not None:
+            raise
         log.error(
             "op_worker: захват аренды не удался (%s) — НИЧЕГО не захватываем "
             "(fail-closed: сессия без арбитража рискует auth-key)", e,
@@ -2640,31 +2650,97 @@ async def accounts_busy_now(acc_ids: list[int]) -> set[int]:
         return {int(a) for a in acc_ids if int(a) in _accounts_in_use}
 
 
-async def _claim_exclusive_with_provisional(pool, ids: list[int]) -> list[int]:
+async def _confirm_waited_account_lease(pool, op_id, ids):
+    """A batch leaving capacity wait cannot acquire after durable cancellation."""
+    async with pool.acquire() as conn, conn.transaction():
+        # The owner cancel path locks the same operation row. No leases are
+        # acquired if it cancelled first; no Telegram work runs in this txn.
+        attempt = _current_dispatch_attempt.get()
+        if attempt is not None and attempt[0] == op_id:
+            runnable = await conn.fetchval(
+                "SELECT id FROM operation_queue WHERE id=$1 AND status='running' "
+                "AND owner_id=$2 AND claimed_by=$3 AND started_at=$4 FOR SHARE",
+                *attempt,
+            )
+        else:
+            runnable = await conn.fetchval(
+                "SELECT id FROM operation_queue WHERE id=$1 AND status='running' FOR SHARE",
+                op_id,
+            )
+        if runnable is None:
+            return None
+        return await _db_claim(ids, confirmation_pool=conn)
+
+
+async def _claim_with_provisional(
+    pool, ids: list[int], *, op_id: int | None = None, cap: int | None = None,
+    shared: bool = False,
+) -> list[int]:
     """Confirm the existing DB reservation before a local marker can be renewed.
 
     An abandoned reservation is never opened or renewed. If its transaction
     might have committed, the existing reaper waits for a DB observation and
     never shortens, forcibly releases, or transfers a current reservation.
     """
-    # Do not translate a slow maintenance query into "all accounts busy".
-    # Before the provisional marker is installed, cancellation simply stops
-    # this wait; no local or database reservation belongs to this attempt.
-    async with _daily_lease_snapshot_gate:
-        async with _accounts_lock:
-            if pool is not _db_pool or _shutting_down:
-                return []
-            local = [a for a in dict.fromkeys(ids)
-                     if a not in _accounts_in_use and a not in _daily_releases_in_flight]
-            if not local or len(_daily_provisional_leases) + len(local) > _MAX_EXCLUSIVE_PROVISIONALS:
-                return []
-            ticket = _DailyProvisionalLease(
-                asyncio.create_task(_db_claim(local)), exclusive_pool=pool,
-            )
-            _accounts_in_use.update(local)
-            _daily_provisional_leases.update(dict.fromkeys(local, ticket))
+    ids = list(dict.fromkeys(ids))
+
+    def confirmed_locked(granted, joinable):
+        # Joins must still be eligible after waiting for database admission.
+        joined = {a for a in joinable if _shareable_locked(a, op_id)}
+        confirmed = granted | joined
+        if op_id is not None and confirmed:
+            _operation_account_locks.setdefault(op_id, set()).update(confirmed)
+        if shared:
+            for aid in granted:
+                _op_shares[aid] = 1
+            for aid in joined:
+                _op_shares[aid] += 1
+        if joined:
+            _reliability_metric("infragram_op_shared_account_joins_total", len(joined))
+        return [a for a in ids if a in confirmed]
+
+    # Maintenance and capacity are not evidence of an occupied account.
+    # Nothing belongs to this attempt while it waits, so cancellation is safe.
+    waited = False
+    while True:
+        async with _daily_lease_snapshot_gate:
+            async with _accounts_lock:
+                if pool is not _db_pool or _shutting_down:
+                    return []
+                local = [a for a in ids
+                         if a not in _accounts_in_use and a not in _daily_releases_in_flight]
+                if cap is not None:
+                    local = local[:max(0, cap)]
+                joinable = [a for a in ids if shared and _shareable_locked(a, op_id)]
+                if not local and not (waited and joinable):
+                    return confirmed_locked(set(), joinable)
+                pending = len(_daily_provisional_leases)
+                # An existing operation keeps its full requested batch. A
+                # batch bigger than the local budget runs alone in this
+                # admission phase; it does not change execution concurrency.
+                budget = _MAX_EXCLUSIVE_PROVISIONALS
+                if op_id is not None:
+                    budget = max(budget, len(local))
+                if pending + len(local) <= budget:
+                    request = (
+                        _confirm_waited_account_lease(pool, op_id, local) if waited
+                        else _db_claim(local, confirmation_pool=pool)
+                    )
+                    ticket = _DailyProvisionalLease(
+                        asyncio.create_task(request), exclusive_pool=pool,
+                    )
+                    _accounts_in_use.update(local)
+                    _daily_provisional_leases.update(dict.fromkeys(local, ticket))
+                    break
+                if op_id is None:
+                    return []
+        # Do not hold either lock while a different claim settles or the
+        # existing reaper checks an abandoned claim.
+        waited = True
+        await asyncio.sleep(_PROVISIONAL_CAPACITY_POLL_S)
     try:
-        granted = set(await asyncio.shield(ticket.task))
+        outcome = await asyncio.shield(ticket.task)
+        granted = set(outcome or ())
         async with _accounts_lock:
             if ticket.abandoned or pool is not _db_pool or _shutting_down:
                 ticket.abandoned = True
@@ -2676,7 +2752,9 @@ async def _claim_exclusive_with_provisional(pool, ids: list[int]) -> list[int]:
                 _daily_provisional_leases.pop(aid)
                 if aid not in granted:
                     _accounts_in_use.discard(aid)
-            return [aid for aid in local if aid in granted]
+            if outcome is None:
+                return []
+            return confirmed_locked(granted.intersection(local), joinable)
     except asyncio.CancelledError:
         ticket.abandoned = True
         raise
@@ -2715,7 +2793,7 @@ async def try_claim_accounts(acc_ids: list[int]) -> list[int]:
     if shared_ops_mode() and op_id is not None:
         return await _claim_shared(op_id, ids)
     if _db_pool is not None:
-        return await _claim_exclusive_with_provisional(_db_pool, ids)
+        return await _claim_with_provisional(_db_pool, ids)
     # Lightweight deployments/tests without a lease pool keep their old path.
     async with _accounts_lock:
         local = [a for a in ids if a not in _accounts_in_use]
@@ -2793,6 +2871,8 @@ async def _claim_shared(op_id: int, ids: list[int]) -> list[int]:
     продлевается heartbeat'ом. Аккаунт фонового цикла и свой же аккаунт
     повторно не берутся — ровно как без флага.
     """
+    if _db_pool is not None:
+        return await _claim_with_provisional(_db_pool, ids, op_id=op_id, shared=True)
     fresh: list[int] = []
     joined: list[int] = []
     async with _accounts_lock:
@@ -2929,6 +3009,11 @@ async def _claim_available_accounts(
     async def _claim_pass(rows: list, cap: int | None) -> list:
         """Один проход исключающего захвата: свободные аккаунты (не больше limit)
         локально + аренда в БД. Возвращает реально выданные строки."""
+        if _db_pool is not None:
+            got = set(await _claim_with_provisional(
+                _db_pool, [int(a["id"]) for a in rows], op_id=op_id, cap=cap,
+            ))
+            return [a for a in rows if int(a["id"]) in got]
         async with _accounts_lock:
             free = [a for a in rows if int(a["id"]) not in _accounts_in_use]
             if cap is not None:
@@ -7486,6 +7571,11 @@ async def _run_op_task_guarded(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
     терминальный статус с причиной.
     """
     op_id = int(row["id"])
+    claimed_at = row.get("dispatch_claimed_at")
+    owner_id = row.get("owner_id")
+    attempt = ((op_id, owner_id, _WORKER_ID, claimed_at)
+               if owner_id is not None and claimed_at is not None else None)
+    dispatch_token = _current_dispatch_attempt.set(attempt)
     try:
         await _run_op_task(pool, bot, row)
     except asyncio.CancelledError:
@@ -7569,6 +7659,7 @@ async def _run_op_task_guarded(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
         except Exception:
             log_exc_swallow(log, f"op_worker: разбор сбоя пролога op={op_id}")
     finally:
+        _current_dispatch_attempt.reset(dispatch_token)
         async with _active_lock:
             _active_op_ids.discard(op_id)
 

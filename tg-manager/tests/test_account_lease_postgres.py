@@ -271,6 +271,11 @@ def test_db_failure_fails_closed(stand):
     a._db_pool = _Broken()
     try:
         assert _run(a.try_claim_accounts([1, 2])) == [], "при сбое БД захват должен быть пустым"
-        assert a._accounts_in_use == set(), "локальный арбитр обязан откатиться"
+        assert set(a._daily_provisional_leases) == {1, 2}
+        assert all(ticket.abandoned for ticket in a._daily_provisional_leases.values())
+        assert not (a._accounts_in_use - a._daily_provisional_leases.keys())
     finally:
+        for aid in (1, 2):
+            a._daily_provisional_leases.pop(aid, None)
+            a._accounts_in_use.discard(aid)
         a._db_pool = saved
