@@ -2633,7 +2633,114 @@ async def accounts_busy_now(acc_ids: list[int]) -> set[int]:
         return {int(a) for a in acc_ids if int(a) in _accounts_in_use}
 
 
+# ── Спрос операций на аккаунты, которые держит фоновый цикл ─────────────────
+#
+# Жалоба владельца (06.12.2026, операция #987 «Global Presence — каналы»):
+# «операции падают с „Все аккаунты заняты другой операцией“, хотя флот свободен
+# и лишь на постоянном пассивном прогреве». Так и было: прогрев берёт аккаунт
+# через тот же арбитр, что и операции, и держит его ВЕСЬ дневной прогон —
+# десятки действий с паузами 30–90 с, а иногда и 5–30 минут сна, во время
+# которого сессия ничего не делает. Исполнители с отказным захватом
+# (`try_claim_accounts`: Global Presence и ещё полтора десятка) не ждали ни
+# секунды: прогрев держит — значит «все заняты», возврат в очередь, и через
+# 20 минут таких кругов операция падала. Прогрев при этом операции не уступал
+# никогда: его проверка «уступить рабочей задаче» знала только две операции.
+#
+# Теперь операция, которой отказали, ОСТАВЛЯЕТ СПРОС на эти аккаунты, а
+# фоновый прогрев спрашивает его перед захватом и в каждой паузе между
+# действиями и уступает сессию. Сама операция, не получив ничего, ждёт
+# (до _BG_HOLD_WAIT_S), пока фоновые держатели этого процесса отпустят.
+# Спрос живёт недолго и обновляется на каждой попытке операции, поэтому
+# брошенная операция прогрев не блокирует.
+_OP_DEMAND_TTL_S = 180.0
+_op_account_demand: dict[int, float] = {}
+
+
+def _note_op_demand(acc_ids) -> None:
+    """Запомнить, что операции нужны эти аккаунты (TTL _OP_DEMAND_TTL_S)."""
+    until = time.monotonic() + _OP_DEMAND_TTL_S
+    for aid in acc_ids:
+        _op_account_demand[int(aid)] = until
+
+
+def _drop_op_demand(acc_ids) -> None:
+    for aid in acc_ids:
+        _op_account_demand.pop(int(aid), None)
+
+
+def account_wanted_by_operation(acc_id: int) -> bool:
+    """Ждёт ли этот аккаунт операция — фоновому циклу пора уступить сессию.
+
+    Синхронно и без БД: зовётся из пауз прогрева раз в несколько секунд.
+    """
+    try:
+        aid = int(acc_id)
+    except (TypeError, ValueError):
+        return False
+    until = _op_account_demand.get(aid)
+    if until is None:
+        return False
+    if until < time.monotonic():
+        _op_account_demand.pop(aid, None)
+        return False
+    return True
+
+
 async def try_claim_accounts(acc_ids: list[int]) -> list[int]:
+    """Захват под живые сессии; операция, не получившая НИЧЕГО, ждёт фон.
+
+    Вне операции (прогрев, призрак, монитор) — ровно `_try_claim_accounts_now`.
+    В операции отказанные аккаунты становятся спросом (см. выше), и если не
+    выдано ни одного, а кого-то держит фоновый цикл этого процесса, — ждём до
+    _BG_HOLD_WAIT_S, пока он уступит. Частичный захват возвращается сразу, как
+    и раньше: исполнители умеют работать с тем, что дали.
+    """
+    ids = [int(a) for a in acc_ids]
+    granted = await _try_claim_accounts_now(ids)
+    if _current_op.get() is None:
+        return granted
+    _drop_op_demand(granted)
+    missing = [a for a in ids if a not in set(granted)]
+    if not missing:
+        return granted
+    _note_op_demand(missing)
+    if granted:
+        return granted
+    return await claim_background_held(missing)
+
+
+async def claim_background_held(acc_ids: list[int], wait_s: float | None = None) -> list[int]:
+    """Дождаться и захватить аккаунты, которые держат ФОНОВЫЕ циклы процесса.
+
+    Только для операции (спрос пишется на её имя). Ждём, пока среди
+    `acc_ids` есть удерживаемые фоном и не вышел срок; аккаунты, которые
+    держит другая операция или реплика, не ждём — их удержание длинное.
+    Возвращает захваченные за время ожидания.
+    """
+    pending = [int(a) for a in acc_ids]
+    got: list[int] = []
+    if not pending or _current_op.get() is None:
+        return got
+    deadline = time.monotonic() + (_BG_HOLD_WAIT_S if wait_s is None else float(wait_s))
+    while pending:
+        async with _accounts_lock:
+            waiting = [a for a in pending if _held_by_background_locked(a)]
+        if not waiting or time.monotonic() >= deadline:
+            break
+        _note_op_demand(waiting)
+        await asyncio.sleep(_BG_HOLD_POLL_S)
+        more = await _try_claim_accounts_now(waiting)
+        if more:
+            _drop_op_demand(more)
+            got.extend(more)
+            pending = [a for a in pending if a not in set(more)]
+    if got:
+        log.info("op=%s: дождался %d аккаунтов, которые уступил фоновый прогрев",
+                 _current_op.get(), len(got))
+    return got
+
+
+async def _try_claim_accounts_now(acc_ids: list[int]) -> list[int]:
     """Атомарно захватить СВОБОДНЫЕ аккаунты из списка под живые сессии.
 
     Возвращает подмножество реально захваченных id (те, что были свободны).
@@ -2793,7 +2900,9 @@ async def _claim_shared(op_id: int, ids: list[int]) -> list[int]:
 
 # Сколько ждать аккаунты, которые держат фоновые циклы этого процесса.
 _BG_HOLD_WAIT_S = float(_int_env("OP_BG_HOLD_WAIT_SEC", 45, 0, 600))
-_BG_HOLD_POLL_S = 2.0
+# Опрос в памяти процесса (без БД, пока аккаунт держит фон): прогрев уступает
+# за доли секунды, и операция должна забрать аккаунт так же быстро.
+_BG_HOLD_POLL_S = 0.25
 # Сколько секунд после старта операция без аккаунтов считается претендентом на
 # долю флота. Дольше — значит, аккаунты ей не нужны (или она их уже получила
 # другим путём), и резать ради неё флот соседу бессмысленно.
@@ -2936,9 +3045,13 @@ async def _claim_available_accounts(
                        and _held_by_background_locked(int(a["id"]))]
         if not waiting or time.monotonic() >= deadline:
             break
+        # Спрос: без него прогрев держал бы сессию весь свой дневной прогон,
+        # и 45 секунд ожидания здесь почти никогда не хватало.
+        _note_op_demand(int(a["id"]) for a in waiting)
         await asyncio.sleep(_BG_HOLD_POLL_S)
         more = await _pass(waiting, None if limit is None else limit - len(got_ids))
         got_ids.update(int(a["id"]) for a in more)
+        _drop_op_demand(int(a["id"]) for a in more)
     if len(got_ids) > len(claimed):
         log.info("op=%d: добрал %d аккаунтов, освобождённых фоновыми циклами",
                  op_id, len(got_ids) - len(claimed))
@@ -11516,8 +11629,23 @@ async def _exec_global_presence_channel(
     if not claimed_ids:
         return {"status": "requeue",
                 "reason": "Все аккаунты заняты другой операцией — попробуйте позже"}
-    _busy = len(accounts_rows) - len(claimed_ids)
+    # Цель привязана к СВОЕМУ аккаунту: не взятый сейчас аккаунт означал
+    # провал всех его целей («Аккаунт недоступен») навсегда, хотя его лишь на
+    # минуту держал фоновый прогрев. Дожидаемся, пока прогрев уступит.
+    _wanted_bg = [int(a["id"]) for a in accounts_rows if int(a["id"]) not in set(claimed_ids)]
+    if _wanted_bg:
+        claimed_ids = list(claimed_ids) + await claim_background_held(_wanted_bg)
+    # Аккаунты, которые так и остались заняты (другая операция), — не повод
+    # проваливать их цели: они остаются в ожидании до следующего прогона.
+    _busy_ids = {int(a["id"]) for a in accounts_rows} - set(claimed_ids)
+    _busy = len(_busy_ids)
+    _deferred_busy = 0
     accounts_rows = [a for a in accounts_rows if int(a["id"]) in set(claimed_ids)]
+    # Ожидание флота кончилось: операция стартовала. Без сброса отметки
+    # отложенные цели (см. ниже) вернулись бы в очередь со старым началом
+    # ожидания и провалились бы «не дождались флота» посреди работы.
+    await _safe_execute(
+        pool, "UPDATE operation_queue SET acct_wait_since=NULL WHERE id=$1", op_id)
 
     try:
         acc_by_id = {a["id"]: dict(a) for a in accounts_rows}
@@ -11545,6 +11673,12 @@ async def _exec_global_presence_channel(
 
             acc_id = target["selected_account_id"]
             acc = acc_by_id.get(acc_id)
+
+            if not acc and acc_id is not None and int(acc_id) in _busy_ids:
+                # Аккаунт жив, но занят другой операцией: цель остаётся
+                # 'pending' и уйдёт в работу на следующем прогоне.
+                _deferred_busy += 1
+                continue
 
             if not acc:
                 await _safe_execute(
@@ -12182,6 +12316,14 @@ async def _exec_global_presence_channel(
                 # Only between finished targets: the next loop iteration checks
                 # cancellation before claiming a target or sending a request.
                 await cancellable_pause(pool, op_id, seconds, pause_kind)
+
+        if _deferred_busy:
+            # План не закрываем: цели занятых аккаунтов ждут в 'pending', а
+            # операция возвращается в очередь и доделает их своим аккаунтом.
+            return {"status": "requeue", "ok": created_count, "created": created_count,
+                    "failed": failed_count,
+                    "reason": (f"Целей ждут свой аккаунт: {_deferred_busy} — он занят "
+                               "другой операцией, продолжим автоматически")}
 
         total_created = historical_done + created_count
         total_failed = historical_failed + failed_count - unresolved
