@@ -17223,6 +17223,7 @@ async def _exec_bulk_chan_exec(
                 continue
 
             _ok_before = len(ok_list)
+            _err_before = len(err_list)
             chan_title = _html.escape(redact_secrets(str(row["title"] or ch_id)))
             # access_hash/username нужны, чтобы свежий клиент нашёл канал по id
             # (иначе смена названия/описания давала 0 — get_entity(id) падал).
@@ -17378,6 +17379,28 @@ async def _exec_bulk_chan_exec(
             if len(ok_list) > _ok_before:
                 if await _journal_done(pool, op_id, idx + 1, str(ch_id)):
                     already.add(str(ch_id))
+            elif len(err_list) > _err_before:
+                # УПАВШАЯ цель тоже идёт в журнал. До этого в журнал попадали
+                # только успехи и предстартовые отказы, а настоящий отказ
+                # Telegram жил ОДНОЙ строкой в сводке, да ещё и обрезанной
+                # сороковой. Последствия: в карточке операции срез целей не
+                # знал состояния «ошибка» (значит у массовой правки каналов
+                # его не бывало вовсе), срез очереди «с упавшими целями» такие
+                # операции не находил, и выгрузка по целям про них молчала.
+                # Строка — не основание идемпотентности (ею остаются только
+                # успехи), поэтому `_journal_write`, а не `_journal_done`, и с
+                # тем же замком от повторной вставки, что у отказов выше.
+                await _journal_write(
+                    pool,
+                    """INSERT INTO operation_log(op_id, step_num, target, status, message)
+                       SELECT $1::int,$2::int,$3::text,'error',$4::text WHERE NOT EXISTS (
+                           SELECT 1 FROM operation_log
+                            WHERE op_id=$1 AND step_num=$2 AND target=$3
+                              AND status='error' AND message=$4)""",
+                    op_id, idx + 1, str(ch_id),
+                    str(err_list[-1]).lstrip("❌ ").strip()[:500],
+                    log_ctx=f"[bulk_chan_exec op={op_id}]", where="bulk_chan_exec_error",
+                )
             await _safe_execute(
                     pool,
                 "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id
