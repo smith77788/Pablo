@@ -33,12 +33,19 @@ import pathlib
 
 import pytest
 
+import sys  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from miniapp_source import api_function  # noqa: E402
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
 live = pytest.mark.skipif(not DSN, reason="нужен живой Postgres: INFRAGRAM_TEST_DSN")
 
-API = (ROOT / "services" / "mini_app_api.py").read_text(encoding="utf-8")
+# Монолит читаем через помощника слоя, а не по пути: храповик
+# tests/test_tests_do_not_pin_the_monolith.py запрещает прибивать путь.
+SAVE = api_function("user_settings_save")
 HTML = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
 
 
@@ -54,12 +61,10 @@ def test_the_pref_is_known_to_the_code():
 
 
 def test_the_flood_toggle_is_not_a_copy_of_restrictions():
-    i = API.index("notif_ops→op_complete")
     # Комментарии выбрасываем: в них ЦИТИРУЕТСЯ прежняя сломанная форма, и
     # измеритель, который их читает, краснеет на объяснении вместо кода.
     body = "\n".join(
-        ln for ln in API[i:i + 4000].splitlines()
-        if not ln.lstrip().startswith("#"))
+        ln for ln in SAVE.splitlines() if not ln.lstrip().startswith("#"))
     assert "flood_warning=$3" not in body, (
         "флуд снова пишется значением «ограничений»: отдельно его не "
         "выключить, а сохранение затирает выставленное из бота")
@@ -70,8 +75,7 @@ def test_the_flood_toggle_is_not_a_copy_of_restrictions():
 
 
 def test_the_deploy_toggle_is_only_written_when_sent():
-    i = API.index("SET leads=$2")
-    body = API[i:i + 700]
+    body = SAVE
     assert "deploy=CASE WHEN" in body, "деплой не сохраняется"
     assert "ELSE notification_settings.deploy END" in body, (
         "старый клиент сбросит деплой в дефолт при каждом сохранении")

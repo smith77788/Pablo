@@ -99,12 +99,17 @@ function _plModalEnsure() {
   m = document.createElement('div');
   m.className = 'mbg';
   m.id = 'plMbg';
-  m.innerHTML = '<div class="mo"><div class="mo-hdr"><div class="mo-title" id="plMoTitle">Скопировать пресет</div>'
-    + '<span class="mo-x" onclick="closePresetClone()" role="button" tabindex="0">✕</span></div>'
-    + '<div class="mo-bd"><div id="plFields"></div>'
+  m.setAttribute('onclick', "if(event.target===this)closePresetClone()");
+  // Классы — домовые: .mbg > .modal > .modal-x + .modal-title. Своих «mo-*»
+  // в таблицах стилей нет вовсе, поэтому крестик был нулевой высоты, а
+  // окно — без фона и без скругления.
+  m.innerHTML = '<div class="modal">'
+    + '<div class="modal-x" onclick="closePresetClone()" role="button" tabindex="0" aria-label="Закрыть">✕</div>'
+    + '<div class="modal-title" id="plMoTitle">Скопировать пресет</div>'
+    + '<div id="plFields"></div>'
     + '<div class="field-err" id="plErr"></div>'
-    + '<button class="btn btn-p" style="width:100%" onclick="submitPresetClone()">📋 Скопировать</button>'
-    + '</div></div>';
+    + '<button class="btn btn-p" data-main style="width:100%;margin-top:8px" onclick="submitPresetClone()">📋 Скопировать</button>'
+    + '</div>';
   document.body.appendChild(m);
   return m;
 }

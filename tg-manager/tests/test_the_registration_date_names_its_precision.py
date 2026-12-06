@@ -34,6 +34,8 @@
 """
 from __future__ import annotations
 
+import ast
+
 import os
 import pathlib
 
@@ -102,11 +104,22 @@ def test_a_lower_bound_is_not_shown_as_a_date():
         "нижняя граница показана как точная дата — это ложь о дате")
 
 
+def _lower_bound_decl() -> str:
+    """Текст САМОГО объявления `_REG_LOWER_BOUND`, по границам узла ast."""
+    src = api_source()
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "_REG_LOWER_BOUND"
+                for t in node.targets):
+            return ast.get_source_segment(src, node) or ""
+    raise AssertionError("_REG_LOWER_BOUND не объявлен — набор границ потерян")
+
+
 def test_the_lower_bound_set_matches_the_engine():
     """Методы, которые дают только границу, перечислены в движке словами."""
-    src = api_source()
-    i = src.index("_REG_LOWER_BOUND")
-    decl = src[i:i + 200]
+    # Окно фиксированной длины рядом с отрицательной проверкой выключается
+    # молча, стоит объявлению сдвинуться: границы берём у самого узла.
+    decl = _lower_bound_decl()
     assert "oldest_photo" in decl, (
         "самая старая аватарка — это НИЖНЯЯ граница, а не дата регистрации")
     assert "after_verified" in decl, (
