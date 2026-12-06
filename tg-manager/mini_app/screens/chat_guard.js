@@ -44,6 +44,12 @@ const GRD_LABELS = {
   flood_action: 'Флудеру',
   stopwords_action: 'При стоп-слове',
 };
+// Ключи настроек по НОМЕРУ: в атрибут-обработчик уходит индекс, а не строка.
+// JSON.stringify в onclick рвёт разметку на первом же апострофе в данных, и
+// это стережёт `test_ui_no_json_in_onclick`.
+const GRD_KEYS = Object.keys(GRD_LABELS);
+function guardKey(i) { return GRD_KEYS[Number(i)] || ''; }
+
 const GRD_ACTION_RU = {mute: 'мьют', ban: 'бан', kick: 'кик', warn: 'предупреждение',
                       delete: 'удалить сообщение'};
 const GRD_CHOICES = {
@@ -115,7 +121,7 @@ function _guardList() {
     if (st.antiflood) on.push('антифлуд');
     if ((st.stopwords || []).length) on.push('стоп-слов ' + num((st.stopwords || []).length));
     if (st.night_mode) on.push('ночной режим');
-    return '<div class="row" onclick="guardOpen(' + JSON.stringify(String(c.chat_id)) + ')" style="cursor:pointer">'
+    return '<div class="row" onclick="guardOpen(' + Number(c.chat_id) + ')" style="cursor:pointer">'
       + '<div class="row-ico" style="background:var(--bg-blue-16)">🛡</div>'
       + '<div class="row-body"><div class="row-name">' + esc(c.title || ('Чат ' + c.chat_id)) + '</div>'
       + '<div class="row-val">' + (c.is_active ? (on.length ? esc(on.join(' · ')) : 'охрана без включённых правил') : '⚠️ бот больше не администратор') + '</div>'
@@ -128,13 +134,13 @@ function _guardNum(key, val) {
   return '<div style="display:flex;align-items:center;gap:8px;padding:5px 0">'
     + '<div style="flex:1 1 auto;font-size:13px">' + esc(GRD_LABELS[key] || key) + '</div>'
     + '<input type="number" id="guard-' + key + '" value="' + esc(String(val == null ? '' : val))
-    + '" onchange="guardSetNum(' + JSON.stringify(key) + ')" '
+    + '" onchange="guardSetNum(' + GRD_KEYS.indexOf(key) + ')" '
     + 'style="width:84px;background:var(--bg3);border:1px solid var(--border-input);border-radius:8px;padding:6px 8px;font-size:13px;color:var(--text);outline:none">'
     + '</div>';
 }
 
 function _guardBool(key, val) {
-  return '<div onclick="guardToggle(' + JSON.stringify(key) + ')" style="display:flex;align-items:center;gap:8px;padding:7px 0;cursor:pointer">'
+  return '<div onclick="guardToggle(' + GRD_KEYS.indexOf(key) + ')" style="display:flex;align-items:center;gap:8px;padding:7px 0;cursor:pointer">'
     + '<div style="width:22px;text-align:center">' + (val ? '✅' : '⬜️') + '</div>'
     + '<div style="flex:1 1 auto;font-size:13px">' + esc(GRD_LABELS[key] || key) + '</div></div>';
 }
@@ -142,7 +148,7 @@ function _guardBool(key, val) {
 function _guardChoice(key, val) {
   const opts = (GRD_CHOICES[key] || []).map(v =>
     '<button class="btn ' + (String(val) === v ? 'btn-p' : 'btn-s') + '" style="flex:1 1 auto;font-size:12px;padding:7px 4px" '
-    + 'onclick="guardSetChoice(' + JSON.stringify(key) + ',' + JSON.stringify(v) + ')">' + esc(GRD_ACTION_RU[v] || v) + '</button>').join('');
+    + 'onclick="guardSetChoice(' + GRD_KEYS.indexOf(key) + ',' + (GRD_CHOICES[key] || []).indexOf(v) + ')">' + esc(GRD_ACTION_RU[v] || v) + '</button>').join('');
   return '<div style="padding:5px 0"><div style="font-size:13px;margin-bottom:4px">' + esc(GRD_LABELS[key] || key) + '</div>'
     + '<div style="display:flex;gap:6px">' + opts + '</div></div>';
 }
@@ -201,10 +207,18 @@ async function _guardSave(key, value) {
   } catch (e) { toast('⚠️ ' + errRu(e, 'Настройка не сохранена')); }
 }
 
-async function guardToggle(key) { await _guardSave(key); }
-async function guardSetChoice(key, value) { await _guardSave(key, value); }
-async function guardSetNum(key) {
-  const el = document.getElementById('guard-' + key);
+async function guardToggle(i) {
+  const key = guardKey(i);
+  if (key) await _guardSave(key);
+}
+async function guardSetChoice(i, j) {
+  const key = guardKey(i);
+  const value = (GRD_CHOICES[key] || [])[Number(j)];
+  if (key && value) await _guardSave(key, value);
+}
+async function guardSetNum(i) {
+  const key = guardKey(i);
+  const el = key && document.getElementById('guard-' + key);
   if (!el) return;
   await _guardSave(key, Number(el.value));
 }

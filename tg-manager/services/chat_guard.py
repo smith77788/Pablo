@@ -329,7 +329,7 @@ async def list_warnings(pool: asyncpg.Pool, chat_id: int,
     rows = await pool.fetch(
         """SELECT user_id, warns, updated_at FROM guard_warnings
            WHERE chat_id=$1 AND warns > 0
-           ORDER BY warns DESC, updated_at DESC, user_id
+           ORDER BY warns DESC, updated_at DESC, chat_id, user_id
            LIMIT $2 OFFSET $3""",
         chat_id, max(1, min(int(limit or 50), 500)), max(0, int(offset or 0)))
     return [dict(r) for r in rows]

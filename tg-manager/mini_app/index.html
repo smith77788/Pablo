@@ -20006,7 +20006,9 @@ async function loadMpChannelPicker(force) {
     MP_CHAN_SHOWN = chs.map(c => Number(c.id)).filter(Boolean);
     const note = document.getElementById('mpChanNote');
     if (note) {
-      const act = (fn, t) => ` · <span role="button" tabindex="0" style="color:var(--blue);cursor:pointer" onclick="${fn}">${t}</span>`;
+      // min-height — не косметика: по ссылке в одну строку текста пальцем не
+      // попасть, и это стережёт test_miniapp_glyph_tap_targets.
+      const act = (fn, t) => ` · <span role="button" tabindex="0" style="display:inline-block;min-height:30px;line-height:30px;color:var(--blue);cursor:pointer" onclick="${fn}">${t}</span>`;
       note.innerHTML = chs.length
         ? 'Показано ' + num(chs.length) + ' из ' + num(chTotal)
           + (MP_CHAN_Q ? ' по запросу «' + esc(MP_CHAN_Q) + '»' : '')
