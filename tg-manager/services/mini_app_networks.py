@@ -89,11 +89,40 @@ def setup_routes(app: web.Application, pool) -> None:
         limit = _list_limit(request, 30, 300)
         offset = _list_offset(request)
         try:
+            if request.query.get("geo_choices") == "1":
+                query = (request.query.get("q") or "").strip()
+                if len(query) > 100 or "\0" in query:
+                    return _err("Введите не более 100 символов", 400)
+                # Only fields needed to choose a destination. Membership is
+                # neither grouped nor read; the normal overview is unchanged.
+                # PostgreSQL in C locale only folds ASCII. Preserve RU/UA
+                # matching on such installations without requiring ICU.
+                upper = "АБВГҐДЕЁЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯЎ"
+                rows = await pool.fetch(
+                    """
+                    SELECT id::text AS id_text, name, region
+                    FROM ecosystems
+                    CROSS JOIN LATERAL (
+                        SELECT lower(translate(name,$5,$6)) AS folded_name,
+                               lower(translate(COALESCE(region,''),$5,$6)) AS folded_region
+                    ) AS choice
+                    WHERE owner_id=$1 AND status='active'
+                      AND ($2='' OR strpos(folded_name,$2)>0
+                           OR strpos(folded_region,$2)>0 OR id::text=$2)
+                    ORDER BY (id::text=$2) DESC, (folded_name=$2) DESC NULLS LAST,
+                             updated_at DESC NULLS LAST, id DESC
+                    LIMIT $3 OFFSET $4
+                    """,
+                    uid, query.lower(), limit+1, offset, upper, upper.lower(),
+                )
+                page = _page_meta(offset, limit, min(len(rows), limit))
+                page["has_more"] = len(rows) > limit
+                return _json_resp({"ecosystems": [dict(r) for r in rows[:limit]], "page": page})
             total = await _safe_count(
                 pool, "SELECT COUNT(*) FROM ecosystems WHERE owner_id=$1", uid)
             rows = await pool.fetch(
                 """
-                SELECT e.id, e.name, e.ecosystem_type, e.status, e.health_score,
+                SELECT e.id, e.id::text AS id_text, e.name, e.ecosystem_type, e.status, e.health_score,
                        e.risk_level, e.region, e.created_at, e.updated_at,
                        COUNT(em.id) AS member_count
                 FROM ecosystems e
@@ -381,19 +410,31 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             eco_id = int(request.match_info["eco_id"])
+            if not 0 < eco_id < 2**63:
+                raise ValueError
         except (KeyError, ValueError):
             return _err("Неверный идентификатор экосистемы", 400)
+        from services.geo_destination import GeoDestinationBusy, unlink_deleted_geo_destination
+
         try:
-            await pool.execute(
-                "DELETE FROM ecosystems WHERE id=$1 AND owner_id=$2", eco_id, uid
-            )
-            # Экосистема связывает ботов и даёт доступ к ним её участникам:
-            # её удаление — изменение прав, а не правка настройки.
+            # Removing the ecosystem also removes its live links/membership.
+            # Only an actual owner-scoped deletion gets a success audit entry.
             from database.db import record_manual_action
 
-            await record_manual_action(
-                pool, uid, "ecosystem_delete", target=str(eco_id))
+            async with pool.acquire() as conn:
+                async with conn.transaction():
+                    deleted = await conn.fetchval(
+                        "DELETE FROM ecosystems WHERE id=$1 AND owner_id=$2 RETURNING id",
+                        eco_id, uid,
+                    )
+                    if deleted is None:
+                        return _err("Экосистема не найдена", 404)
+                    await unlink_deleted_geo_destination(conn, uid, eco_id)
+                    await record_manual_action(
+                        conn, uid, "ecosystem_delete", target=str(eco_id), require_audit=True)
             return _json_resp({"ok": True})
+        except GeoDestinationBusy as exc:
+            return _err(str(exc), 409)
         except Exception:
             log.exception("ecosystem_delete uid=%d eco=%d", uid, eco_id)
             return _err(_INTERNAL_ERROR, 500)
@@ -479,12 +520,13 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         try:
-            rows = await _safe_fetch(pool,
+            # A database error must not be presented as an empty project catalog.
+            rows = await pool.fetch(
                 """SELECT ni.id, ni.name, COALESCE(ni.status,'active') AS status,
                      COALESCE(ni.description,'') AS description,
                      (SELECT COUNT(*) FROM network_nodes n WHERE n.instance_id=ni.id) AS node_count,
                      (SELECT COUNT(*) FROM network_edges e WHERE e.instance_id=ni.id) AS edge_count
-                   FROM network_instances ni WHERE ni.owner_id=$1 ORDER BY ni.created_at DESC""",
+                   FROM network_instances ni WHERE ni.owner_id=$1 ORDER BY ni.created_at DESC, ni.id DESC""",
                 uid)
             return _json_resp({"networks": [dict(r) for r in (rows or [])],
                                "resource_menu": True})
@@ -501,88 +543,154 @@ def setup_routes(app: web.Application, pool) -> None:
             body = await request.json()
         except Exception:
             return _err("Не удалось разобрать запрос", 400)
+        if not isinstance(body, dict):
+            return _err("Не удалось разобрать запрос", 400)
         name = validate_string(body.get("name"), max_len=100)
         if not name:
             return _err("Укажите название сети", 400)
         from services import network_builder as _nb
-        # Шаблон и описание экран присылал с самого начала, а обработчик читал
-        # только название: человек выбирал «🎯 Хаб-спицы», получал пустую сеть и
-        # подпись «✅ Сеть по шаблону создана». Неизвестный шаблон — отказ, а не
-        # тихо пустая сеть.
         template = (validate_string(body.get("template"), max_len=40,
                                     required=False) or "").strip().lower()
-        if template and not _nb.topology_template(template):
+        topology = _nb.topology_template(template)
+        if template and topology is None:
             return _err("Неизвестный шаблон сети", 400)
         description = validate_string(body.get("description"), max_len=1000,
                                       required=False) or ""
+        insert = ("INSERT INTO network_instances(owner_id, name, status, description) "
+                  "VALUES($1,$2,'active',$3) RETURNING id")
         try:
-            nid = await pool.fetchval(
-                "INSERT INTO network_instances(owner_id, name, status, description) "
-                "VALUES($1,$2,'active',$3) RETURNING id", uid, name, description)
-        except Exception:
-            log.exception("network_create uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
-        out = {"ok": True, "id": nid, "nodes": 0, "edges": 0}
-        if template:
-            res = await _nb.apply_template(pool, nid, template)
-            if not res.get("ok"):
-                # Сеть уже создана: сообщаем ровно то, что получилось, а не
-                # «готово» и не «ошибка» — иначе человек не знает, что у него есть.
-                log.warning("network_create template=%s uid=%s: %s",
-                            template, uid, res.get("error"))
-                out["template_error"] = res.get("error") or "Шаблон не применён"
+            if topology is None:
+                nid = await pool.fetchval(insert, uid, name, description)
+                data = {"nodes": 0, "edges": 0}
             else:
-                out.update(template=template, template_label=res.get("label"),
-                           nodes=res.get("nodes", 0), edges=res.get("edges", 0))
-        return _json_resp(out)
+                async with pool.acquire() as conn:
+                    async with conn.transaction():
+                        nid = await conn.fetchval(insert, uid, name, description)
+                        data = await _nb.apply_template(conn, nid, topology)
+        except Exception:
+            log.exception("network_create uid=%s template=%s", uid, template)
+            return _err("Не удалось создать сеть. Повторите позже.", 500)
+        return _json_resp({"ok": True, "id": nid, **data})
 
     async def network_detail_plural(request: web.Request) -> web.Response:
         """Детали сети: узлы/рёбра в форме, которую рисует граф (from_id/to_id/labels)."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
-        try:
-            nid = int(request.match_info["net_id"])
-        except (KeyError, ValueError):
+        nid = validate_integer(request.match_info.get("net_id"), min_val=1, max_val=2**31-1)
+        if nid is None:
             return _err("Неверный идентификатор", 400)
-        from services import network_builder as _nb
-        d = await _nb.get_instance_detail(pool, uid, nid)
-        if not d:
+        from services import network_builder as nb
+
+        try:
+            data = await nb.project_detail(pool, uid, nid)
+        except Exception:
+            log.exception("network_detail uid=%s id=%s", uid, nid)
+            return _err("Не удалось загрузить сеть. Повторите позже.", 503)
+        if data is None:
             return _err("Сеть не найдена", 404)
-        label_by_id = {n["id"]: (n.get("label") or n.get("node_type") or "#") for n in d["nodes"]}
-        nodes = [{"id": n["id"], "type": n.get("node_type"),
-                  "label": n.get("label") or "", "object_id": n.get("ref_id"),
-                  "object_id_text": str(n["ref_id"]) if n.get("ref_id") is not None else None}
-                 for n in d["nodes"]]
-        pilot = _nb.project_pilot_enabled(uid)
-        for kind in _nb.PROJECT_RESOURCES:
-            matching = [n for n in nodes if ("group" if n["type"] == "chat" else n["type"]) == kind
-                        and n["object_id"] is not None]
-            ids = sorted({n["object_id"] for n in matching})
-            if not ids:
-                continue
-            rows = await _nb.project_catalog(pool, uid, kind, ids=ids, limit=len(ids))
-            available = {row["id"] for row in rows}
-            for node in matching:
-                node["resource_available"] = node["object_id_text"] in available
-        edges = [{"id": e["id"], "from_id": e.get("source_node_id"),
-                  "to_id": e.get("target_node_id"), "type": e.get("edge_type"),
-                  "from_label": label_by_id.get(e.get("source_node_id"), "#"),
-                  "to_label": label_by_id.get(e.get("target_node_id"), "#")}
-                 for e in d["edges"]]
-        inst = d["instance"]
-        return _json_resp({"id": nid, "name": inst.get("name"),
-                           "status": inst.get("status"),
-                           "description": inst.get("description") or "",
-                           "project_pilot": pilot,
-                           "nodes": nodes, "edges": edges,
-                           "topology_history": await _nb.project_topology_history(pool, uid, nid)})
+        response = _json_resp({**data, "project_pilot": nb.project_pilot_enabled(uid)})
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    async def network_reconcile_candidates(request: web.Request) -> web.Response:
+        from services import network_builder as nb
+
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        project = validate_integer(request.match_info["net_id"], min_val=1)
+        node = validate_integer(request.query.get("node_id"), min_val=1)
+        if not project or not node:
+            return _err("Укажите узел схемы", 400)
+        search = str(request.query.get("q") or "").strip()[:100]
+        result = await nb.network_creation_candidates(pool, uid, project, node, search)
+        if result is None:
+            return _err("Узел не ожидает сверки", 404)
+        response = _json_resp(result)
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    async def network_reconcile_creation(request: web.Request) -> web.Response:
+        from services import network_builder as nb
+
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except (ValueError, web.HTTPBadRequest):
+            body = None
+        if not isinstance(body, dict):
+            return _err("Укажите узел схемы и ID ресурса", 400)
+        project = validate_integer(request.match_info["net_id"], min_val=1)
+        node = validate_integer(body.get("node_id"), min_val=1)
+        resource = validate_integer(str(body.get("resource_id")), min_val=1, max_val=2**63-1)
+        if not project or not node or not resource:
+            return _err("Укажите узел схемы и точный ID ресурса", 400)
+        try:
+            result = await nb.reconcile_network_creation(pool, uid, project, node, resource)
+        except (asyncpg.LockNotAvailableError, asyncpg.DeadlockDetectedError):
+            return _err("Схема сейчас изменяется. Повторите позже.", 409)
+        return _json_resp(result) if result["ok"] else _err(result["error"], result["status"])
 
     async def network_deploy_plan(request: web.Request) -> web.Response:
         return await _network_deployment(request, preview=True)
 
     async def network_deploy(request: web.Request) -> web.Response:
         return await _network_deployment(request, preview=False)
+
+    async def network_deploy_receipt(request: web.Request) -> web.Response:
+        """Recover the exact accepted operation, without the ability to launch."""
+        from services import channel_change_approval as approval, network_builder as nb, op_status
+
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        if not nb.project_pilot_enabled(uid):
+            return _err("Доступ к пилоту отозван", 403)
+        nid = validate_integer(request.match_info["net_id"], min_val=1)
+        try:
+            body = await request.json()
+        except (ValueError, web.HTTPBadRequest):
+            return _err("Неверные параметры проверки запуска", 400)
+        if nid is None or not isinstance(body, dict):
+            return _err("Неверные параметры проверки запуска", 400)
+        account_id = None
+        if set(body) == {"digest"}:
+            # Same owner's read-only receipt after Mini App is reopened. The
+            # client never stores the signed approval that can submit a job.
+            digest = body["digest"]
+            if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                return _err("Неверный номер квитанции", 400)
+        else:
+            account_id = validate_integer(str(body.get("account_id")), min_val=1)
+            token = body.get("approval")
+            if account_id is None or not isinstance(token, str) or not token or len(token) > 1024:
+                return _err("Нужно подтверждение запуска", 400)
+            try:
+                # Topology may have changed because the operation already ran.
+                digest = approval.verify_deployment(token, uid, {"instance_id": nid, "account_id": account_id})
+            except approval.ApprovalError as exc:
+                return _err(str(exc), 409)
+        try:
+            receipt = await pool.fetchrow(
+                """SELECT q.id, q.status
+                   FROM network_instances n JOIN operation_queue q ON q.owner_id=n.owner_id
+                   WHERE n.id=$2 AND n.owner_id=$1 AND q.op_type='deploy_network'
+                     AND q.created_at >= now() - interval '1 hour'
+                     AND q.params->>'instance_id'=$3 AND ($4::text IS NULL OR q.params->>'account_id'=$4)
+                     AND q.params->>'approval_digest'=$5
+                   ORDER BY q.created_at DESC LIMIT 1""",
+                uid, nid, str(nid), str(account_id) if account_id is not None else None, digest,
+            )
+        except Exception:
+            log.exception("network_deploy_receipt uid=%s project=%s", uid, nid)
+            return _err(_INTERNAL_ERROR, 500)
+        if not receipt:
+            # The original POST could still be running. A miss is not rejection.
+            return _err("Пока не удалось подтвердить запуск", 404)
+        return _json_resp({"operation_id": str(receipt["id"]), "in_flight": receipt["status"] in op_status.IN_FLIGHT})
 
     async def _network_deployment(request: web.Request, *, preview: bool) -> web.Response:
         from services import channel_change_approval as approval, network_builder as nb, operation_bus
@@ -597,11 +705,14 @@ def setup_routes(app: web.Application, pool) -> None:
         if not detail:
             return _err("Сеть не найдена", 404)
         nodes = [{"id": n["id"], "type": n["node_type"], "label": n["label"],
-                  "object_id": n["ref_id"]} for n in detail["nodes"]]
+                  "object_id": n["ref_id"], "status": n.get("status")} for n in detail["nodes"]]
         edges = [{"from_id": e["source_node_id"], "to_id": e["target_node_id"],
                   "type": e["edge_type"]} for e in detail["edges"]]
         plan = nb.plan_deployment(nodes, edges)
         pilot = nb.project_pilot_enabled(uid)
+        not_ready = "Сетка не готова: откройте предпросмотр и проверьте отмеченные узлы и связи"
+        if not preview and not pilot and not plan["ready"]:
+            return _err(not_ready, 400)
         params = {"instance_id": nid}
         if pilot:
             if preview:
@@ -638,6 +749,19 @@ def setup_routes(app: web.Application, pool) -> None:
                 params["approval_digest"] = approval.verify_deployment(token, uid, params)
             except approval.ApprovalError as exc:
                 return _err(str(exc), 409)
+            if not plan["ready"]:
+                # Потерянный HTTP-ответ о постановке не меняет уже принятую
+                # операцию. Повтор подтверждения может только найти её, не
+                # запускать заново и не обходить блокировку сверки.
+                prior = await pool.fetchval(
+                    """SELECT id FROM operation_queue WHERE owner_id=$1
+                          AND op_type='deploy_network' AND params->>'instance_id'=$2
+                          AND params->>'approval_digest'=$3 ORDER BY id DESC LIMIT 1""",
+                    uid, str(nid), params["approval_digest"],
+                )
+                if prior:
+                    return _json_resp({"ok": True, "op_id": prior, "operation_id": str(prior), "replay": True})
+                return _err(not_ready, 400)
         elif preview:
             return _json_resp(plan)
         elif request.can_read_body:
@@ -648,14 +772,12 @@ def setup_routes(app: web.Application, pool) -> None:
                 body = None
             if isinstance(body, dict) and ("approval" in body or "account_id" in body):
                 return _err("Доступ к пилоту отозван", 403)
-        if not plan["ready"]:
-            return _err("Проверьте узлы и связи проекта перед развёртыванием", 400)
         try:
             op_id = await operation_bus.submit(
                 pool, uid, "deploy_network", params,
                 total_items=len(plan["steps"]),
                 label=f"Развернуть связку #{nid}: +{plan['create']} объектов")
-            return _json_resp({"ok": True, "op_id": op_id,
+            return _json_resp({"ok": True, "op_id": op_id, "operation_id": str(op_id),
                                "create": plan["create"], "wire": plan["wire"]})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
@@ -726,12 +848,19 @@ def setup_routes(app: web.Application, pool) -> None:
         search = (request.query.get("q") or "").strip()
         if nid is None or kind not in nb.PROJECT_RESOURCES or len(search) > 100:
             return _err("Неверные параметры каталога", 400)
-        if not await pool.fetchval(
-            "SELECT 1 FROM network_instances WHERE id=$1 AND owner_id=$2", nid, uid,
-        ):
+        offset = _list_offset(request)
+        limit = _list_limit(request, 30, 50)
+        unlinked = request.query.get("unlinked") == "1"
+        try:
+            result = await nb.project_catalog(pool, uid, nid, kind, search, offset, limit, unlinked)
+        except Exception:
+            log.exception("network_catalog owner=%s project=%s", uid, nid)
+            return _err("Каталог временно недоступен", 503)
+        if result is None:
             return _err("Сеть не найдена", 404)
-        rows = await nb.project_catalog(pool, uid, kind, search=search)
-        return _json_resp({"items": [dict(row) for row in rows[:30]], "has_more": len(rows) > 30})
+        items, total = result
+        page = _page_meta(offset, limit, len(items), total)
+        return _json_resp({"items": items, "has_more": page["has_more"], "page": page})
 
     async def network_add_node(request: web.Request) -> web.Response:
         from services import network_builder as nb
@@ -845,8 +974,12 @@ def setup_routes(app: web.Application, pool) -> None:
     async def network_template_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
+        # Опечатка в адресе — 400, а не «поломка сервера» под общим except.
         try:
             template_id = int(request.match_info['template_id'])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор шаблона", 400)
+        try:
             from services.network_builder import delete_template
             result = await delete_template(pool, uid, template_id)
             return _json_resp(result)
@@ -889,6 +1022,9 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid: return _err("Unauthorized", 401)
         try:
             instance_id = int(request.match_info['instance_id'])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор проекта", 400)
+        try:
             from services.network_builder import get_instance_detail
             detail = await get_instance_detail(pool, uid, instance_id)
             if not detail:
@@ -927,6 +1063,9 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/networks/{net_id}/catalog", network_catalog)
     app.router.add_get("/api/miniapp/networks/{net_id}/deploy_plan", network_deploy_plan)
     app.router.add_post("/api/miniapp/networks/{net_id}/deploy", network_deploy)
+    app.router.add_post("/api/miniapp/networks/{net_id}/deploy_receipt", network_deploy_receipt)
+    app.router.add_get("/api/miniapp/networks/{net_id}/reconcile_creation", network_reconcile_candidates)
+    app.router.add_post("/api/miniapp/networks/{net_id}/reconcile_creation", network_reconcile_creation)
     app.router.add_get("/api/miniapp/crosspost/links", crosspost_links_list)
     app.router.add_post("/api/miniapp/crosspost/run", crosspost_run)
     app.router.add_post("/api/miniapp/networks/{net_id}/nodes", network_add_node)

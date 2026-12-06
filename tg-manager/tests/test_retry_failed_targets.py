@@ -36,8 +36,11 @@ class _FakePool:
         self.op_row = op_row
         self.submitted = []
 
+    async def fetchval(self, query, *args):
+        return 0 if "journal_pruned" in query else None
+
     async def fetch(self, query, *args):
-        return self.rows
+        return self.rows if "operation_log" in query else []
 
     async def fetchrow(self, query, *args):
         return self.op_row

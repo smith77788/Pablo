@@ -1,0 +1,94 @@
+const NF_DOORS = new Set(['openOpDetail','openAccount','openBot','openChannel',
+  'openContactDetail','openBroadcastSearch','openNotificationsFeed','openAccountSessions','openVaultConnect','openVaAdmin','openInbox']);
+function notificationDoor(link) {
+  if (!link || !NF_DOORS.has(link.fn) || typeof window[link.fn] !== 'function'
+      || !['string','number'].includes(typeof link.arg)) return null;
+  if (link.fn === 'openAccountSessions' && (typeof link.arg !== 'string' ||
+      !/^[1-9][0-9]{0,18}$/.test(link.arg) || (link.arg.length === 19 && link.arg > '9223372036854775807'))) return null;
+  if (link.fn === 'openVaultConnect' && link.arg !== 'vault_connect') return null;
+  if (link.fn === 'openVaAdmin' && link.arg !== 'va') return null;
+  if (link.fn === 'openInbox') return link.arg === 'inbox' ? () => window.openInbox(false) : null;
+  return window[link.fn];
+}
+
+function compactQueueStyles() {
+  if (document.getElementById('compactQueueStyles')) return;
+  const link = document.createElement('link');
+  Object.assign(link, {id:'compactQueueStyles', rel:'stylesheet', href:'/miniapp/compact_queue_views.css'});
+  document.head.append(link);
+}
+
+export function renderQueueCounters({all, done, running, pending, paused, failed, total}, txt, num) {
+  compactQueueStyles();
+    const fmt = new Intl.NumberFormat('ru', {notation:'compact', maximumFractionDigits:0});
+    const stat = ([label, value, color]) => `<div title="${label}: ${num(value)}" aria-label="${label}: ${num(value)}">
+      <b style="color:${color}">${value >= 1000 ? fmt.format(value) : num(value)}</b><small>${label}</small></div>`;
+    txt('opsKpi', [[total?'Всего':'Показано',all,'inherit'],['Готово',done,'var(--green)'],
+      ['В работе',running,'var(--blue)'],['В очереди',pending,'inherit'],
+      ...(paused ? [['Пауза',paused,'var(--orange)']] : []),['Ошибки',failed,'var(--red)']].map(stat).join(''));
+}
+
+export function renderQueueNotifications({
+  unread, kinds, pref, unreadOnly, rows, hasMore, expanded, txt, esc, empty, num, ago, dayLabel, read, setKind, toggleUnread, resetFilters, reload, loadMore,
+}) {
+  compactQueueStyles();
+  const focus = document.activeElement?.id;
+  txt('nfChips', `<select class="inp" id="nfCategory" aria-label="Категория уведомлений">
+    <option value="">Все категории</option>${kinds.map(k =>
+      `<option value="${esc(k.key)}"${pref===k.key?' selected':''}>${esc(k.label)}</option>`).join('')}</select>
+    <button class="btn btn-s" id="nfUnread" aria-label="Только непрочитанные" aria-pressed="${unreadOnly}">Новые${unread ? ' · '+num(unread) : ''}</button><button class="btn btn-s" id="nfRefresh" aria-label="Обновить уведомления">↻</button>`);
+  document.getElementById('nfRefresh')?.addEventListener('click', reload);
+  document.getElementById('nfCategory')?.addEventListener('change', e => setKind(e.currentTarget.value));
+  document.getElementById('nfUnread')?.addEventListener('click', toggleUnread);
+  const act = document.getElementById('nfReadAll');
+  if (act) act.style.display = unread ? '' : 'none';
+
+  if (!rows.length) {
+    // Пустое состояние отвечает на вопрос «почему пусто», а не советует
+    // наугад: отбор и «только непрочитанные» — самые частые причины.
+    txt('nfList', (pref || unreadOnly)
+      ? empty('🔍', 'Ничего не найдено',
+              unreadOnly ? 'Непрочитанных уведомлений нет' : 'В этом типе событий пока пусто') +
+        '<button class="btn btn-s" id="nfReset">Сбросить отбор</button>'
+      : empty('🔔', 'Уведомлений пока нет',
+              'Здесь появятся события Infragram'));
+    document.getElementById('nfReset')?.addEventListener('click', resetFilters);
+    txt('nfMore', '');
+    if (focus?.startsWith('nf')) document.getElementById(focus)?.focus({preventScroll:true});
+    return;
+  }
+  // Лента — это история, а историю читают по дням: без разделителей тридцать
+  // строк «2 часа назад / вчера / 12 ноября» сливаются в одну стену.
+  let dayBefore = '';
+  txt('nfList', rows.map(it => {
+    const id = it.id, day = dayLabel(it.created_at);
+    if (!/^[1-9][0-9]{0,18}$/.test(id)) return '';
+    const when = it.live ? 'идёт сейчас' : (it.created_at ? ago(it.created_at) : '');
+    const sep = !it.live && day && day !== dayBefore ? `<div class="nav-cat">${esc(day)}</div>` : '';
+    if (!it.live && day) dayBefore = day;
+    return sep + `<details id="nf-${id}"${expanded.has('nf-'+id)?' open':''}>
+      <summary id="nf-summary-${id}"><span aria-hidden="true">${esc(it.icon)}</span>
+        <span class="li-body">
+          <span class="li-name">${it.live || it.unread ? '<span style="color:var(--accent)">● </span>' : ''}${esc(it.title)}</span>
+          <span class="li-sub">${it.unread ? 'Новое · ' : ''}${esc(it.kind)} · ${esc(when)}</span>
+        </span><span aria-hidden="true">⌄</span>
+      </summary><div class="nf-extra">${esc(it.body || '')}${notificationDoor(it.link) ? '<div><button class="btn btn-s" data-nf-open>'+(
+        {openInbox:'Открыть входящие',openAccountSessions:'Проверить сеансы',openVaultConnect:'Проверить Хранилище',openVaAdmin:'Открыть администратора',openOpDetail:'Открыть операцию',openBot:'Открыть бота'}[it.link.fn] || 'Открыть')+' →</button></div>' : ''}</div></details>`;
+  }).join(''));
+  document.querySelectorAll('#nfList details').forEach(el => {
+    const id = el.id.slice(3);
+    el.querySelector('summary').addEventListener('click', () => {
+      if (!el.open) read(id);
+    });
+    el.querySelector('[data-nf-open]')?.addEventListener('click', () => {
+      const link = rows.find(x => x.id === id)?.link;
+      const door = notificationDoor(link);
+      if (door) { read(id); door(link.arg); }
+    });
+  });
+  txt('nfMore', hasMore
+    ? `<button class="btn btn-s" id="nfMoreButton" style="width:100%">Загрузить ещё</button>`
+    : '');
+  document.getElementById('nfMoreButton')?.addEventListener('click', loadMore);
+  if (focus?.startsWith('nf')) document.getElementById(focus)?.focus({preventScroll:true});
+}

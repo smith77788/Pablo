@@ -69,9 +69,10 @@ def test_factory_is_one_module():
         assert '<div class="hdr-title">🏭 Фабрика</div>' in head, sid
         assert f'data-module="factory" data-tab="{key}"' in head, sid
     cf = _fn_body("_cfTab")
-    assert "STACK[STACK.length - 1] !== 's-chanfactory'" in cf and "openChannelFactory(asGroup)" in cf
-    assert "_markModTab('factory'" in _fn_body("openChannelFactory"), (
-        "старый вход «создать группы» откроет экран с подсвеченной вкладкой «Каналы»")
+    assert "STACK.at(-1)!==root.id" in cf and "openChannelFactory(group)" in cf
+    assert "switchChannelDraft(root,!!group" in cf and "_markModTab('factory'" in cf
+    assert "_cfTab(asGroup" in _fn_body("openChannelFactory"), (
+        "любая точка входа должна восстановить нужный черновик и активную вкладку")
 
 
 def _assert_module(mod: str, title: str, tile: str, tabs: dict[str, tuple[str, str]],

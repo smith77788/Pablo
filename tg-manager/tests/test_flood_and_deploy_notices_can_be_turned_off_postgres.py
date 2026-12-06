@@ -50,7 +50,7 @@ HTML = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
 
 
 def test_the_migration_exists():
-    assert (ROOT / "schema_v395_notification_deploy_toggle.sql").exists(), (
+    assert (ROOT / "schema_v421_notification_deploy_toggle.sql").exists(), (
         "колонки deploy нет — тип уведомления без хранения значит «включено "
         "всегда»")
 
@@ -107,7 +107,7 @@ def test_postgres_stores_both_preferences_separately():
                 "WHERE table_name='notification_settings'")}
             assert "deploy" in cols, (
                 "колонки deploy нет в базе: примените "
-                "schema_v395_notification_deploy_toggle.sql")
+                "schema_v421_notification_deploy_toggle.sql")
             await conn.execute(
                 "INSERT INTO notification_settings(user_id, restriction, "
                 " flood_warning, deploy) VALUES($1, TRUE, FALSE, FALSE) "

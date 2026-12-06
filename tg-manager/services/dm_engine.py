@@ -549,15 +549,26 @@ async def dm_caps_for(pool, owner_id: int, account_ids, explicit) -> dict[int, i
     """Суточный лимит ЛС по каждому аккаунту.
 
     Явный лимит владельца — общий для всех (зажат DM_DAILY_CAP_MAX): владелец
-    решил сам. Без него — адаптивный по аккаунту (adaptive_dm_cap). Сбой
-    чтения истории или свойств — дефолт, а не рост: адаптивность не имеет
-    права сделать лимит опаснее.
+    решил сам. Без него — общий потолок флота из настроек защиты (если задан),
+    иначе адаптивный по аккаунту (adaptive_dm_cap). Сбой чтения истории или
+    свойств — дефолт, а не рост: адаптивность не имеет права сделать лимит
+    опаснее.
     """
     ids = [int(a) for a in (account_ids or [])]
     try:
         n = int(explicit or 0)
     except (TypeError, ValueError):
         n = 0
+    # Операция своего лимита не задала — берём общий потолок флота из настроек
+    # защиты от банов (schema_v398). Это ЗАЩИТА: «не больше N писем с аккаунта
+    # в день, что бы ни запускали». 0 — потолка нет, остаётся адаптивный.
+    if n <= 0:
+        try:
+            from services import fleet_governor
+            n = int(await fleet_governor.owner_daily_dm_cap(pool, owner_id) or 0)
+        except Exception:
+            log.debug("dm_caps_for: общий потолок флота не прочитался owner=%s", owner_id)
+            n = 0
     if n > 0:
         cap = min(n, DM_DAILY_CAP_MAX)
         return {i: cap for i in ids}
@@ -1580,6 +1591,55 @@ async def run_campaign(
             acc_cycle = _kept
     except Exception:
         log_exc_swallow(log, "dm_engine: quarantine filter failed")
+    # Радар жалоб (schema_v399): отводим аккаунты с высокой долей блоков за
+    # сутки ДО бана. Карантин — по факту ограничения, радар — по следу жалоб.
+    try:
+        from services import complaint_radar, fleet_governor as _fg
+        if await _fg.radar_enabled(pool, owner_id) and acc_cycle:
+            _rest = await complaint_radar.accounts_to_rest(
+                pool, owner_id, [_a["id"] for _a in acc_cycle])
+            if _rest:
+                _kept2 = [_a for _a in acc_cycle if int(_a["id"]) not in _rest]
+                if _kept2 and len(_kept2) != len(acc_cycle):
+                    log.info("dm_engine campaign=%s: радар жалоб отвёл %d аккаунтов",
+                             campaign_id, len(acc_cycle) - len(_kept2))
+                    acc_cycle = _kept2
+                elif not _kept2:
+                    log.warning("dm_engine campaign=%s: радар жалоб отвёл весь флот",
+                                campaign_id)
+    except Exception:
+        log_exc_swallow(log, "dm_engine: complaint radar filter failed")
+    # Тёплые пути (schema_v400): первый контакт — с аккаунта, у которого есть
+    # общий чат с целями (он собрал их парсером, значит co-member). Ставим его
+    # первым в ротацию, чтобы ценные первые цели получили контакт от «своего».
+    try:
+        from services import warm_paths, fleet_governor as _fg
+        if await _fg.warm_paths_enabled(pool, owner_id) and len(acc_cycle) > 1:
+            _warm = await warm_paths.warm_accounts(
+                pool, owner_id, [_a["id"] for _a in acc_cycle],
+                campaign.get("target_type"), campaign.get("target_id"))
+            if _warm:
+                acc_cycle = warm_paths.order_warm_first(acc_cycle, _warm)
+                log.info("dm_engine campaign=%s: тёплые пути — %d аккаунтов с общим "
+                         "чатом в начало ротации", campaign_id, len(_warm))
+    except Exception:
+        log_exc_swallow(log, "dm_engine: warm paths ordering failed")
+    # Поведенческая маскировка (schema_v401): аккаунт, у которого за неделю
+    # только рассылка и ноль органики, — чистый спам-профиль. Двигаем его в
+    # конец ротации, чтобы рассылка шла прежде всего с прикрытых, а засвеченные
+    # успевали набрать прогрев. Хвост, а не отвод: совсем лишать работы нельзя.
+    try:
+        from services import behavioral_camouflage as _bc, fleet_governor as _fg2
+        if await _fg2.camouflage_enabled(pool, owner_id) and len(acc_cycle) > 1:
+            _exp = await _bc.exposed_accounts(
+                pool, owner_id, [_a["id"] for _a in acc_cycle])
+            # Не двигаем в конец ВЕСЬ флот: если засвечены все, двигать некого.
+            if _exp and len(_exp) < len(acc_cycle):
+                acc_cycle = _bc.order_covered_first(acc_cycle, _exp)
+                log.info("dm_engine campaign=%s: маскировка — %d засвеченных "
+                         "аккаунтов в конец ротации", campaign_id, len(_exp))
+    except Exception:
+        log_exc_swallow(log, "dm_engine: behavioral camouflage ordering failed")
     acc_idx = 0
     sent = 0
     failed = 0

@@ -82,7 +82,7 @@ def test_сбой_модели_переходит_на_следующую_и_с�
 def test_claude_первым_для_клиента_и_отказ_модели_уходит_в_запас(monkeypatch):
     monkeypatch.setattr(ai_claude, "enabled", lambda: True)
 
-    async def _refuse(system, history, max_tokens=400):
+    async def _refuse(system, history, max_tokens=400, **kw):
         raise RuntimeError("модель отказалась отвечать")
     monkeypatch.setattr(ai_claude, "chat", _refuse)
     monkeypatch.setattr(ai_providers, "configured_providers",

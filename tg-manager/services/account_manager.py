@@ -273,25 +273,32 @@ def _wrap_client_flood_floor(client, account_id):
 
     async def _call(sender, request, *a, **k):
         names = _request_names(request)
-        _refused = _gate.refusal(aid, request)
-        if _refused is not None:
-            log.info("acc=%s: %s не отправлен — аккаунт под ограничением (%s)",
-                     aid, ",".join(names)[:80], _refused.status)
-            raise _refused
-        left = max((_fe.floor_remaining(aid, n) for n in names), default=0.0)
-        if left > _fe.FLOOR_WAIT_INLINE_S:
-            from telethon.errors import FloodWaitError
-            _fe.note_floor_refused()
-            log.info("acc=%s: %s не отправлен — Telegram просил подождать ещё %.0f с",
-                     aid, ",".join(names)[:80], left)
-            secs = int(left) + 1
-            try:
-                err = FloodWaitError(request=request, capture=secs)
-            except TypeError:  # другая сигнатура — пауза всё равно та же
-                err = FloodWaitError(f"A wait of {secs} seconds is required")
-            err.seconds = secs
-            raise err
-        if left > 0:
+        # Suspension can invalidate both decisions: another call may extend
+        # the Telegram floor or the monitor may mark the account restricted.
+        # Recheck before sending, without increasing the inline wait budget.
+        inline_budget = _fe.FLOOR_WAIT_INLINE_S
+        while True:
+            _refused = _gate.refusal(aid, request)
+            if _refused is not None:
+                log.info("acc=%s: %s не отправлен — аккаунт под ограничением (%s)",
+                         aid, ",".join(names)[:80], _refused.status)
+                raise _refused
+            left = max((_fe.floor_remaining(aid, n) for n in names), default=0.0)
+            if left > inline_budget:
+                from telethon.errors import FloodWaitError
+                _fe.note_floor_refused()
+                log.info("acc=%s: %s не отправлен — Telegram просил подождать ещё %.0f с",
+                         aid, ",".join(names)[:80], left)
+                secs = int(left) + 1
+                try:
+                    err = FloodWaitError(request=request, capture=secs)
+                except TypeError:  # другая сигнатура — пауза всё равно та же
+                    err = FloodWaitError(f"A wait of {secs} seconds is required")
+                err.seconds = secs
+                raise err
+            if left <= 0:
+                break
+            inline_budget -= left
             await asyncio.sleep(left)
         try:
             _res = await _orig_call(sender, request, *a, **k)
@@ -3284,19 +3291,11 @@ async def get_dialogs(
     client = _make_client(session_string, _acc)
     try:
         await _connect_and_track(client, _acc, "dialogs")
-        from telethon.errors import ChannelPrivateError, ChatAdminRequiredError
+        from services.dialog_walk import DialogWalk
         dialogs = []
-        _iter = client.iter_dialogs(limit=limit, offset_id=offset)
-        while True:
-            try:
-                dialog = await _iter.__anext__()
-            except StopAsyncIteration:
-                break
-            except (ChannelPrivateError, ChatAdminRequiredError):
-                continue
-            except Exception as e:
-                log.debug("get_dialogs: iter_dialogs skip: %s", e)
-                continue
+        _walk = DialogWalk(client, where="get_dialogs",
+                           limit=limit, offset_id=offset)
+        async for dialog in _walk:
             try:
                 entity = dialog.entity
             except Exception as e:
@@ -3329,6 +3328,10 @@ async def get_dialogs(
                         "is_admin": _is_creator or _admin_rights is not None,
                     }
                 )
+        # Обход упал, не отдав ни одного диалога: это «не знаем», а не
+        # «каналов нет» — исходная ошибка уходит в разбор ниже (мёртвая
+        # сессия / сеть / тайм-аут).
+        _walk.raise_if_nothing()
         return dialogs
     except asyncio.TimeoutError:
         _record_proxy_fail(_acc, "dialogs")
@@ -3571,22 +3574,13 @@ async def scan_owned_assets(session_string: str, _acc: dict | None = None) -> di
             from telethon.errors import ChannelPrivateError, ChatAdminRequiredError
 
             _ch, _gr = [], []
-            _seen = 0
-            # Use manual __anext__ so ChannelPrivateError from the iterator
-            # itself (thrown mid-batch) skips that dialog instead of killing
-            # the entire scan and discarding already-collected results.
-            _iter = client.iter_dialogs(limit=_OWNED_SCAN_DIALOG_LIMIT)
-            while True:
-                try:
-                    dialog = await _iter.__anext__()
-                    _seen += 1
-                except StopAsyncIteration:
-                    break
-                except (ChannelPrivateError, ChatAdminRequiredError):
-                    continue
-                except Exception as e:
-                    log.debug("scan_owned_assets: iter_dialogs skip: %s", e)
-                    continue
+            # Сбой загрузки пачки обход прекращает (повтор того же запроса
+            # крутился бесконечно — см. services/dialog_walk.py); уже
+            # собранное сохраняется, а список помечается неполным.
+            from services.dialog_walk import DialogWalk
+            _walk = DialogWalk(client, where="scan_owned_assets",
+                               limit=_OWNED_SCAN_DIALOG_LIMIT)
+            async for dialog in _walk:
                 try:
                     entity = dialog.entity
                 except (ChannelPrivateError, ChatAdminRequiredError):
@@ -3617,11 +3611,15 @@ async def scan_owned_assets(session_string: str, _acc: dict | None = None) -> di
                         _ch.append(item)
                     else:
                         _gr.append(item)
-            return _ch, _gr, _seen
+            _walk.raise_if_nothing()
+            return _ch, _gr, _walk.seen, _walk.aborted
 
-        channels, groups, seen = await asyncio.wait_for(_collect(), timeout=_OP_TIMEOUT)
+        channels, groups, seen, aborted = await asyncio.wait_for(
+            _collect(), timeout=_OP_TIMEOUT)
+        # Оборванный обход — неполный список: по нему нельзя решать, что
+        # канала у аккаунта больше нет.
         return {"channels": channels, "groups": groups, "error": None,
-                "truncated": scan_was_truncated(seen)}
+                "truncated": aborted or scan_was_truncated(seen)}
     except Exception as e:
         err_str = str(e)
         err_low = err_str.lower()
@@ -4233,22 +4231,13 @@ async def get_account_dialogs_stats(
     client = _make_client(session_string, _acc)
     try:
         await _connect_and_track(client, _acc, "dialogs_stats")
-        from telethon.errors import ChannelPrivateError, ChatAdminRequiredError
         total = 0
         channels = 0
         groups = 0
         personal = 0
-        _iter = client.iter_dialogs()
-        while True:
-            try:
-                dialog = await _iter.__anext__()
-            except StopAsyncIteration:
-                break
-            except (ChannelPrivateError, ChatAdminRequiredError):
-                continue
-            except Exception as e:
-                log.debug("get_account_dialogs_stats: iter_dialogs skip: %s", e)
-                continue
+        from services.dialog_walk import DialogWalk
+        _walk = DialogWalk(client, where="get_account_dialogs_stats")
+        async for dialog in _walk:
             try:
                 entity = dialog.entity
             except Exception as e:
@@ -4264,6 +4253,7 @@ async def get_account_dialogs_stats(
                 groups += 1
             elif isinstance(entity, User):
                 personal += 1
+        _walk.raise_if_nothing()
         return {
             "total": total,
             "channels": channels,
@@ -4989,15 +4979,13 @@ async def check_account_status_full(
                         "profile": profile,
                     }
         except asyncio.TimeoutError:
-            log_exc_swallow(
-                log,
-                "Таймаут при проверке статуса через @SpamBot — считаем аккаунт активным",
-            )
+            log_exc_swallow(log, "Таймаут при проверке ограничений через @SpamBot")
         except Exception:
-            log_exc_swallow(log, "Сбой в check_account_status_full")
+            log_exc_swallow(log, "Сбой проверки ограничений через @SpamBot")
         return {
-            "status": "active",
-            "reason": "Аккаунт активен",
+            "status": "unknown",
+            "restriction_checked": False,
+            "reason": "Сессия отвечает, но ограничения Telegram не удалось проверить.",
             "display_name": display_name,
             "profile": profile,
         }
@@ -5089,8 +5077,9 @@ async def check_account_status_full(
             }
         log.exception("check_account_status_full error: %s", e)
         return {
-            "status": "active",
-            "reason": f"Нет данных: {err[:120]}",
+            "status": "unknown",
+            "restriction_checked": False,
+            "reason": "Связь с Telegram не подтверждена, состояние ограничений неизвестно.",
             "display_name": "",
         }
     finally:
@@ -5343,6 +5332,18 @@ async def get_channel_members_count(
             await safe_disconnect(client)
         except Exception:
             log_exc_swallow(log, "Сбой в get_channel_members_count")
+
+
+def _restriction_reasons(chat) -> list[dict]:
+    """restriction_reason сущности Telethon → [{platform, reason, text}]."""
+    out: list[dict] = []
+    for r in list(getattr(chat, "restriction_reason", None) or []):
+        out.append({
+            "platform": str(getattr(r, "platform", "") or ""),
+            "reason": str(getattr(r, "reason", "") or ""),
+            "text": str(getattr(r, "text", "") or ""),
+        })
+    return out
 
 
 def _chat_from_full(full, channel_id: int | str):
@@ -5686,8 +5687,17 @@ async def get_channels_full_info(
     *,
     errors: dict | None = None,
     known_hashes: dict | None = None,
+    restrictions: dict | None = None,
 ) -> dict[int, dict]:
     """Карточки НЕСКОЛЬКИХ каналов за одно подключение: {id: {...}}.
+
+    В карточке есть `restricted` и `restriction_reasons` — флаг блокировки
+    Telegram и её причины ([{platform, reason, text}]). Заблокированный за
+    нарушение правил канал на GetFullChannel ОТВЕЧАЕТ, только с этим флагом;
+    без него сверка считала такой канал живым (см. services/tg_block.py).
+    `restrictions` (если передан) заполняется {id: {restricted, restriction_reasons}}
+    по сущностям из обхода диалогов — это признак и для каналов, на которых
+    сам GetFullChannel упал.
 
     `errors` (если передан) заполняется {id: имя класса ошибки Telegram} по
     каналам, которые прочитать не удалось, — по нему проверка живости отличает
@@ -5730,16 +5740,11 @@ async def get_channels_full_info(
         # Один обход диалогов → access_hash для этой сессии по каждому каналу.
         hashes: dict[int, int] = {}
         try:
-            _iter = client.iter_dialogs(limit=1000)
-            while True:
-                try:
-                    dlg = await _iter.__anext__()
-                except StopAsyncIteration:
-                    break
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    continue
+            # Потолок на каждый шаг и конец обхода на любом сбое пачки —
+            # в services/dialog_walk.py (так залипал drift_detector).
+            from services.dialog_walk import DialogWalk
+            async for dlg in DialogWalk(client, where="get_channels_full_info",
+                                        step_timeout=_OP_TIMEOUT, limit=1000):
                 try:
                     ent = dlg.entity
                     eid = _normalize_channel_id(getattr(ent, "id", 0) or 0)
@@ -5748,6 +5753,11 @@ async def get_channels_full_info(
                     continue
                 if eid and ah:
                     hashes[eid] = ah
+                if restrictions is not None and eid and getattr(ent, "restricted", False):
+                    restrictions[eid] = {
+                        "restricted": True,
+                        "restriction_reasons": _restriction_reasons(ent),
+                    }
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -5784,6 +5794,8 @@ async def get_channels_full_info(
                     "title": getattr(chat, "title", "") or "",
                     "username": getattr(chat, "username", "") or "",
                     "about": getattr(full.full_chat, "about", "") or "",
+                    "restricted": bool(getattr(chat, "restricted", False)),
+                    "restriction_reasons": _restriction_reasons(chat),
                 }
             except asyncio.CancelledError:
                 raise
@@ -6080,15 +6092,15 @@ async def create_channel(
         if isinstance(e, FloodWaitError):
             return {
                 "error": f"FloodWait {e.seconds}с — Telegram ограничил создание",
-                "flood_wait": e.seconds,
+                "flood_wait": e.seconds, "creation_refused": True,
             }
         if isinstance(e, PeerFloodError):
             return {
                 "error": f"PeerFlood: аккаунт ограничен — {e}",
-                "peer_flood": True,
+                "peer_flood": True, "creation_refused": True,
             }
         if isinstance(e, (UserDeactivatedBanError, UserDeactivatedError)):
-            return {"error": f"Аккаунт заблокирован Telegram: {e}", "banned": True}
+            return {"error": f"Аккаунт заблокирован Telegram: {e}", "banned": True, "creation_refused": True}
         err_str = str(e).lower()
         if "user_deactivated" in err_str or "auth_key" in err_str or "session_revoked" in err_str:
             return {"error": str(e)[:200], "banned": True}
@@ -6685,18 +6697,8 @@ async def _resolve_channel_peer(client, channel_ref: int | str, access_hash: int
             log.debug("_resolve_channel_peer: get_entity(%r) failed: %s", _ref, e)
     # Последнее средство — обход диалогов: даёт настоящий access_hash канала для
     # этой сессии, когда getChannels не сработал.
-    from telethon.errors import ChannelPrivateError, ChatAdminRequiredError
-    _iter = client.iter_dialogs(limit=500)
-    while True:
-        try:
-            dlg = await _iter.__anext__()
-        except StopAsyncIteration:
-            break
-        except (ChannelPrivateError, ChatAdminRequiredError):
-            continue
-        except Exception as e2:
-            log.debug("_resolve_channel_peer: iter skip: %s", e2)
-            continue
+    from services.dialog_walk import DialogWalk
+    async for dlg in DialogWalk(client, where="_resolve_channel_peer", limit=500):
         try:
             eid = getattr(dlg.entity, "id", None)
         except Exception as e3:
@@ -7614,7 +7616,9 @@ async def get_dialog_contacts(
         await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
         out: list[dict] = []
         seen: set[int] = set()
-        async for dialog in client.iter_dialogs(limit=limit):
+        from services.dialog_walk import DialogWalk
+        _walk = DialogWalk(client, where="get_dialog_contacts", limit=limit)
+        async for dialog in _walk:
             try:
                 if not getattr(dialog, "is_user", False):
                     continue
@@ -7649,6 +7653,9 @@ async def get_dialog_contacts(
                 "registered_estimate": estimate_registration_date(user.id),
                 "source": "dialog",
             })
+        # Сбой = исключение (см. докстринг): неполный обход не выдаём за весь.
+        if _walk.error is not None:
+            raise _walk.error
         return out
     except asyncio.TimeoutError:
         log.warning("get_dialog_contacts timeout (connect)")
@@ -8347,18 +8354,9 @@ async def post_to_channel(
 
             if peer is None:
                 # Strategy 4: full dialog scan (last resort, slow)
-                from telethon.errors import ChannelPrivateError, ChatAdminRequiredError
-                _iter = client.iter_dialogs(limit=500)
-                while True:
-                    try:
-                        _d = await _iter.__anext__()
-                    except StopAsyncIteration:
-                        break
-                    except (ChannelPrivateError, ChatAdminRequiredError):
-                        continue
-                    except Exception as e:
-                        log.debug("post_to_channel: iter skip: %s", e)
-                        continue
+                from services.dialog_walk import DialogWalk
+                async for _d in DialogWalk(client, where="post_to_channel",
+                                           limit=500):
                     try:
                         eid = getattr(_d.entity, "id", None)
                     except Exception as e:
@@ -10613,6 +10611,7 @@ async def create_bot_via_botfather(
     bot_display_name: str,
     bot_username: str,
     _acc: dict | None = None,
+    *, username_alternatives: list[str] | None = None,
 ) -> dict:
     """Create a new Telegram bot via @BotFather automated dialog.
 
@@ -10707,8 +10706,9 @@ async def create_bot_via_botfather(
                 "error": f"Username @{uname} слишком короткий или длинный (5-32 символа)"
             }
 
+        send_step = _bf_send if username_alternatives is not None else _bf_send_with_retry
         # Step 1: /newbot — may land in an incomplete previous flow
-        resp = await _bf_send_with_retry("/newbot")
+        resp = await send_step("/newbot")
         resp_low = resp.lower()
 
         wait = _parse_flood_wait(resp)
@@ -10723,7 +10723,7 @@ async def create_bot_via_botfather(
             k in resp_low for k in _BF_STEP_NAME
         ):
             await _bf_cancel()
-            resp = await _bf_send_with_retry("/newbot")
+            resp = await send_step("/newbot")
             resp_low = resp.lower()
             wait = _parse_flood_wait(resp)
             if wait is not None:
@@ -10747,7 +10747,7 @@ async def create_bot_via_botfather(
             return {"error": f"Неожиданный ответ BotFather на /newbot: {resp[:200]}"}
 
         # Step 2: send display name
-        resp = await _bf_send_with_retry(bot_display_name)
+        resp = await send_step(bot_display_name)
         resp_low = resp.lower()
         if not resp or not any(k in resp_low for k in _BF_STEP_USERNAME):
             wait = _parse_flood_wait(resp)
@@ -10759,6 +10759,28 @@ async def create_bot_via_botfather(
                 }
             await _bf_cancel()
             return {"error": f"Неожиданный ответ после имени бота: {resp[:200]}"}
+
+        if username_alternatives is not None:
+            from services.geo_username_fallback import MAX_ALTERNATIVES, is_occupied
+            from services.username_engine import is_valid_username
+
+            alternatives = list(dict.fromkeys(
+                name for name in username_alternatives[:MAX_ALTERNATIVES] if isinstance(name, str)
+                and name != uname and name.endswith("bot")
+                and is_valid_username(name)
+            ))
+            for attempt_uname in [uname, *alternatives]:
+                resp = await _bf_send(attempt_uname)
+                wait = _parse_flood_wait(resp)
+                if wait is not None:
+                    return {"error": f"BotFather просит подождать: {wait}с", "flood_wait": wait}
+                match = re.search(r"\b(\d{8,12}:[A-Za-z0-9_-]{35,})\b", resp)
+                if match:
+                    return {"token": match.group(1), "username": attempt_uname, "display_name": bot_display_name}
+                if not is_occupied(resp):
+                    return {"error": "BotFather не подтвердил создание; запасной @ не отправлен"}
+            await _bf_cancel()
+            return {"error": "Все запланированные @ заняты; бот не создан"}
 
         # Step 3: send username — retry with variants if taken
         from services.username_engine import generate_username_variants, unique_bot_username

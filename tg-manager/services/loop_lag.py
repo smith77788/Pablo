@@ -25,13 +25,22 @@
   печатаются — только имена файлов, функций и строки кода, секретов там нет.
   Одно замирание — один снимок; снимков не больше одного в `dump_every` с.
 
-Сторож ничего не чинит и ничего не прерывает: он наблюдатель. Сбой внутри
-него не должен трогать продукт — всё обёрнуто, метрики не бросают.
+Сторож ничего не чинит, кроме одного случая: цикл стоит дольше
+`INFRAGRAM_LOOP_FREEZE_EXIT_S` (по умолчанию 300 с). Это уже не «тормозит», а
+«процесс мёртв, но жив для платформы»: Railway проверяет здоровье только при
+выкатке, поэтому навсегда вставший цикл (так вешал процесс вечный обход
+диалогов, см. services/dialog_walk.py) держал бот, мини-апп и операции
+мёртвыми до ручного рестарта. Тогда сторож снимает стек в лог и завершает
+процесс кодом 70; политика перезапуска (`restartPolicyType: ALWAYS`) поднимает
+его заново, операции подбирает штатная докатка после рестарта, аренда
+аккаунтов истекает сама. `0` выключает. Сбой внутри сторожа не должен трогать
+продукт — всё обёрнуто, метрики не бросают.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import sys
 import threading
 import time
@@ -100,12 +109,35 @@ def format_stack(thread_id: int | None, limit: int = 25) -> str:
     return "".join(traceback.format_stack(frame, limit=limit))
 
 
+# Сколько цикл может стоять, прежде чем процесс считается мёртвым (см.
+# докстринг модуля). Законные синхронные куски — секунды; пять минут без
+# единого витка цикла не бывают ничем, кроме зависания.
+FREEZE_EXIT_CODE = 70
+
+
+def freeze_exit_after() -> float:
+    try:
+        return max(0.0, float(os.getenv("INFRAGRAM_LOOP_FREEZE_EXIT_S", "300")))
+    except (TypeError, ValueError):
+        return 300.0
+
+
+def _hard_exit(code: int) -> None:  # pragma: no cover — завершает процесс
+    try:
+        logging.shutdown()
+    finally:
+        os._exit(code)
+
+
 class _Watchdog(threading.Thread):
-    def __init__(self, stall_after: float, dump_every: float, poll: float):
+    def __init__(self, stall_after: float, dump_every: float, poll: float,
+                 exit_after: float | None = None, exit_fn=None):
         super().__init__(name="loop-lag-watchdog", daemon=True)
         self.stall_after = stall_after
         self.dump_every = dump_every
         self.poll = poll
+        self.exit_after = freeze_exit_after() if exit_after is None else exit_after
+        self._exit_fn = exit_fn or _hard_exit
         self.stop_event = threading.Event()
         self._reported_beat = 0.0
         self._last_dump = 0.0
@@ -116,11 +148,20 @@ class _Watchdog(threading.Thread):
         with _lock:
             last = _state["last_beat"]
             tid = _state["loop_thread_id"]
+            running = _state["running"]
         if not last:
             return None
         stalled = now - last
         if stalled < self.stall_after:
             return None
+        if running and self.exit_after and stalled >= self.exit_after:
+            stack = format_stack(tid)
+            log.critical(
+                "Цикл событий стоит %.0f с (порог %.0f с) — процесс мёртв для "
+                "владельца. Завершаю процесс, платформа поднимет его заново. "
+                "Цикл держит:\n%s", stalled, self.exit_after, stack)
+            self._exit_fn(FREEZE_EXIT_CODE)
+            return stack
         # Одно замирание — один снимок (пульс за это время не обновился).
         if last == self._reported_beat or now - self._last_dump < self.dump_every:
             return None

@@ -199,7 +199,11 @@ const d=JSON.parse(process.argv[4]);
 const prev=JSON.parse(JSON.stringify(d)); prev.fleet.online=33; prev.fleet.restricted=1;
 const html=_flRender(d, prev);
 const first=_flRender(d, null);
-process.stdout.write(JSON.stringify({html, first, items:_UD_ITEMS.length}));
+const items=_UD_ITEMS.length;
+const noFleet=_flRender({fleet:null, pulse:null}, null);
+const noPulse=_flRender({fleet:{total:3,online:3},pulse:null}, null);
+const restricted=_flRender({fleet:{total:3,online:2,restricted:1},pulse:{score:95,quarantine:0}}, null);
+process.stdout.write(JSON.stringify({html, first, noFleet, noPulse, restricted, items}));
 '''
 
 
@@ -242,6 +246,11 @@ def test_screen_renders_live_numbers_and_links():
     # Карточки внимания исполняются через _udAct и знают свою карточку.
     assert "_udAct(0)" in html and r["items"] == 1
     assert "Все 5" in html
+    assert "Состояние аккаунтов сейчас недоступно" in r["noFleet"]
+    assert "Аккаунтов пока нет" not in r["noFleet"]
+    assert "Оценка пульса недоступна" in r["noPulse"] and "Нет данных" in r["noPulse"]
+    assert "Часть флота недоступна" in r["restricted"]
+    assert "можно запускать работу" not in r["restricted"]
     # На экране нет английских статусов.
     for word in ("running", "pending", "partial"):
         assert f">{word}<" not in html

@@ -98,8 +98,8 @@ def _patch_notify(monkeypatch):
     async def _ok(pool, owner, key, cooldown):
         return True
 
-    async def _notify(pool, bot, owner, pref, text, reply_markup=None, *, dedup_key=None):
-        sent.append((owner, pref, text, dedup_key))
+    async def _notify(pool, bot, owner, pref, text, reply_markup=None, *, dedup_key=None, link=None):
+        sent.append((owner, pref, text, dedup_key, link, reply_markup))
         return True
 
     async def _forget(*a, **k):
@@ -125,11 +125,16 @@ def test_new_foreign_session_alerts_the_owner_once(monkeypatch):
     assert res == {"foreign": 1, "new": 1, "written": True}
     assert len(sent) == 1 and sent[0][1] == "restriction"
     text = sent[0][2]
-    assert "вошли с другого устройства" in text and "@acc5" in text
-    assert "iPhone 15" in text and "Netherlands" in text
-    assert "Закрыть" not in text or "Очистка и сеансы" in text
+    assert "вошли с другого устройства" in text and "#5" in text
+    for detail in ("@acc5", "iPhone 15", "Netherlands", "203.0.113.5", "Telegram iOS"):
+        assert detail not in text
+    assert "Проверьте список сеансов" in text
+    assert sent[0][0] == 7 and sent[0][4] == {"fn": "openAccountSessions", "arg": 5}
+    prefix, account, suffix = sent[0][3].split(":")
+    assert (prefix, account) == ("foreign_sess", "5") and int(suffix, 16) >= 0
     sql, args = pool.executed[0]
-    assert "foreign_sessions" in sql and args[0] == 1 and args[1] == [11]
+    assert "foreign_sessions" in sql and "WHERE id=$3 AND owner_id=$6" in sql
+    assert args[0] == 1 and args[1] == [11] and args[2] == 5 and args[5] == 7
 
     # Следующий проход с тем же сеансом — тишина.
     acc["foreign_session_hashes"] = [11]
@@ -156,11 +161,40 @@ def test_no_alert_when_the_record_did_not_land(monkeypatch):
     assert res["written"] is False and not sent
 
 
-def test_alert_escapes_telegram_supplied_text():
-    """Устройство и страну пишет тот, кто вошёл, — это ДАННЫЕ, а не разметка."""
-    text = sw.build_alert("x", [{"hash": 1, "device": "<b>evil</b>", "app": "",
-                                 "created": 0}], 1)
-    assert "<b>evil</b>" not in text and "&lt;b&gt;evil" in text
+def test_reowned_account_does_not_emit_an_alert(monkeypatch):
+    sent = _patch_notify(monkeypatch)
+
+    class Reowned(_Pool):
+        async def execute(self, sql, *args):
+            self.executed.append((sql, args))
+            return "UPDATE 0"
+
+    pool = Reowned()
+    result = asyncio.run(sw.record(pool, {"id": 5, "owner_id": 7}, _foreign(11), bot=object()))
+    assert result["written"] is False and not sent
+    assert pool.executed[0][1][-1] == 7
+
+
+def test_private_webapp_uses_exact_account_fragment_or_no_button(monkeypatch):
+    import config
+    import json
+    from database import db
+
+    sent = _patch_notify(monkeypatch)
+    monkeypatch.setattr(config, "MINI_APP_URL", "https://infragram.test/miniapp/")
+    acc = {"id": 37, "owner_id": 8, "username": "private-username", "phone": "+10000000011"}
+    asyncio.run(sw.record(_Pool(), acc, _foreign(11), bot=object()))
+    owner, _, text, _, link, markup = sent[0]
+    assert owner == 8
+    assert "private-username" not in text and "+10000000011" not in text
+    assert json.loads(db._feed_link(link)) == {"fn": "openAccountSessions", "arg": 37}
+    button = markup.inline_keyboard[0][0]
+    assert button.web_app.url == "https://infragram.test/miniapp/#account_sessions:37"
+    assert button.callback_data is None and button.url is None
+
+    monkeypatch.setattr(config, "MINI_APP_URL", "http://infragram.test/miniapp/")
+    asyncio.run(sw.record(_Pool(), acc, _foreign(22), bot=object()))
+    assert sent[1][4] == link and sent[1][5] is None
 
 
 def test_the_six_hour_sweep_collects_foreign_sessions():
@@ -234,6 +268,47 @@ def test_spambot_check_marks_its_own_column(monkeypatch):
     monkeypatch.setattr(op_worker, "release_accounts", _release)
     asyncio.run(ah._spambot_check_one(_P(), {"id": 1, "session_str": "s"}, _check))
     assert any("last_spambot_check_at=now()" in c for c in calls), calls
+
+
+@pytest.mark.parametrize("claim_raises", [False, True])
+def test_spambot_does_not_open_session_without_lease(monkeypatch, claim_raises):
+    from unittest.mock import AsyncMock
+    from services import op_worker
+
+    claim = AsyncMock(side_effect=RuntimeError("lease service unavailable")) if claim_raises else AsyncMock(return_value=False)
+    check, release, execute = AsyncMock(), AsyncMock(), AsyncMock()
+    monkeypatch.setattr(op_worker, "try_claim_account", claim)
+    monkeypatch.setattr(op_worker, "release_accounts", release)
+    pool = type("Pool", (), {})()
+    pool.execute = execute
+
+    asyncio.run(ah._spambot_check_one(pool, {"id": 1, "session_str": "s"}, check))
+
+    claim.assert_awaited_once_with(1)
+    check.assert_not_awaited()
+    release.assert_not_awaited()
+    execute.assert_not_awaited()
+
+
+@pytest.mark.parametrize("result", [{}, {"status": "unknown"}, {"status": "active", "restriction_checked": False}])
+def test_unverified_spambot_result_is_deferred_with_previous_status_intact(monkeypatch, result):
+    from unittest.mock import AsyncMock
+    from services import op_worker
+
+    claim, release = AsyncMock(return_value=True), AsyncMock()
+    execute = AsyncMock()
+    monkeypatch.setattr(op_worker, "try_claim_account", claim)
+    monkeypatch.setattr(op_worker, "release_accounts", release)
+    pool = type("Pool", (), {})()
+    pool.execute = execute
+
+    asyncio.run(ah._spambot_check_one(pool, {"id": 1, "session_str": "s"}, AsyncMock(return_value=result)))
+
+    execute.assert_awaited_once()
+    query = execute.await_args.args[0]
+    assert "last_spambot_check_at = now() - make_interval" in query
+    assert "acc_status" not in query and "last_real_check_at" not in query
+    release.assert_awaited_once_with([1])
 
 
 def test_failed_spambot_check_does_not_hog_the_queue(monkeypatch):
@@ -353,6 +428,30 @@ def test_live_spambot_cycle_picks_due_accounts_and_marks_them(pool, monkeypatch)
     assert {r["id"] for r in marks if r["m"]} == mine
 
 
+def test_live_spambot_unavailable_preserves_confirmed_restriction(pool, monkeypatch):
+    from unittest.mock import AsyncMock
+    from services import op_worker
+
+    acc_id = _acc(pool)
+    before = _run(pool.fetchval(
+        "UPDATE tg_accounts SET acc_status='spamblock', last_real_check_at=now()-interval '2 days' "
+        "WHERE id=$1 RETURNING last_real_check_at", acc_id))
+    monkeypatch.setattr(op_worker, "try_claim_account", AsyncMock(return_value=True))
+    monkeypatch.setattr(op_worker, "release_accounts", AsyncMock())
+    _run(ah._spambot_check_one(
+        pool, {"id": acc_id, "session_str": "test-only"},
+        AsyncMock(return_value={"status": "unknown", "restriction_checked": False}),
+    ))
+
+    row = _run(pool.fetchrow(
+        "SELECT acc_status, last_real_check_at, "
+        "last_spambot_check_at BETWEEN now()-interval '20 hours' AND now()-interval '16 hours' AS deferred "
+        "FROM tg_accounts WHERE id=$1", acc_id))
+    assert row["acc_status"] == "spamblock"
+    assert row["last_real_check_at"] == before
+    assert row["deferred"] is True
+
+
 def test_live_session_watch_round_trip(pool):
     acc_id = _acc(pool)
     _run(sw.record(pool, {"id": acc_id, "owner_id": OWNER}, _foreign(11, 2**62)))
@@ -409,7 +508,7 @@ def test_lost_account_alert_names_theft_and_the_saved_password(monkeypatch):
            "twofa_saved": True}
     asyncio.run(sw.notify_lost(_Pool(), acc, "session_expired", bot=object()))
     assert len(sent) == 1
-    owner, pref, text, key = sent[0]
+    owner, pref, text, key = sent[0][:4]
     assert key == "sess_expired:5", "ключ разошёлся с частым монитором — придёт два сообщения"
     assert "угон" in text and "Пароли 2FA" in text and "@acc5" in text
 

@@ -6,11 +6,12 @@ import subprocess
 from pathlib import Path
 
 HTML = (Path(__file__).resolve().parents[1] / "mini_app/index.html").read_text(encoding="utf-8")
+VAULT_JS = (Path(__file__).resolve().parents[1] / "mini_app/screens/vault_dialogs.js").read_text(encoding="utf-8")
 INBOX = (Path(__file__).resolve().parents[1] / "mini_app/screens/crm_inbox.js").read_text(encoding="utf-8")
 
 
 def _fn(name):
-    m = re.search(r"\n(?:async )?function " + name + r"\([\s\S]*?\n}\n", HTML)
+    m = re.search(r"\n(?:async )?function " + name + r"\([\s\S]*?\n}\n", HTML + "\n" + VAULT_JS)
     assert m, name
     return m.group(0)
 

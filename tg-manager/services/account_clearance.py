@@ -411,8 +411,8 @@ async def record_groups_limited(pool, owner_id: int, account_id: int,
         return False
 
 
-async def groups_limited_accounts(pool, account_ids) -> set[int]:
-    """Кому из списка закрыты публичные группы (свежий признак). Fail-open."""
+async def groups_limited_accounts(pool, account_ids, *, strict: bool = False) -> set[int]:
+    """Свежие ограничения групп. При допуске к отправке используйте strict=True."""
     try:
         ids = sorted({int(a) for a in account_ids if a})
     except (TypeError, ValueError):
@@ -428,6 +428,8 @@ async def groups_limited_accounts(pool, account_ids) -> set[int]:
             "AND (a.risk_cleared_at IS NULL OR re.created_at > a.risk_cleared_at)",
             ids, GROUPS_LIMITED_EVENT, int(GROUPS_LIMITED_DAYS))
     except Exception:
+        if strict:
+            raise
         log.debug("account_clearance: признак закрытых групп не прочитан", exc_info=True)
         return set()
     out: set[int] = set()

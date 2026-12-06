@@ -63,11 +63,190 @@ async function reauthAccount(id) {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
-// Кэшируем только НЕОТФИЛЬТРОВАННУЮ первую страницу: показать из кэша срез
-// («спамблок», поиск по номеру) значило бы показать не то, что выбрано сейчас.
+// Bind every reply (including pagination) to the exact filter, sort and
+// session that produced it. A late reply may never replace another slice.
+let _accListState = null;
+
 function _accUnfiltered() {
   return !ACC_SEARCH && (!ACC_FILTER || ACC_FILTER === 'all') && !ACC_STAGE_FILTER
     && !ACC_POOL_FILTER && !ACC_GEO_FILTER && !ACC_TAG_FILTER;
+}
+
+function _accListCurrent(state) {
+  return state && _accListState === state && state.session === TK && state.query === _accQuery(0);
+}
+
+function _accListSelectionReset() {
+  ACC_SEL.clear();
+  ACC_SEL_ALL_FILTERED = false;
+  if (ACC_SEL_MODE) updateAccSelBar();
+}
+
+function _accListStatus(message, retry = null) {
+  const list = document.getElementById('accList');
+  if (!list) return;
+  let note = document.getElementById('accListStatus');
+  if (!message) { note?.remove(); return; }
+  if (!note) {
+    note = document.createElement('div');
+    note.id = 'accListStatus';
+    note.className = 'hint';
+    note.setAttribute('role','status');
+    note.style.cssText = 'padding:8px 16px;overflow-wrap:anywhere';
+    list.before(note);
+  }
+  note.textContent = message;
+  if (retry) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-s';
+    button.style.cssText = 'margin-top:7px;min-height:44px';
+    button.textContent = 'Повторить обновление';
+    button.onclick = retry;
+    note.append(document.createElement('br'),button);
+  }
+}
+
+function _accListPager(state, error = '') {
+  const box = document.getElementById('accLoadMore');
+  if (!box) return;
+  box.replaceChildren();
+  if (!state.ready || !ACC_HAS_MORE) return;
+  if (ACC_LOADING || error) {
+    const note = document.createElement('p');
+    note.className = 'hint';
+    note.setAttribute('role','status');
+    note.textContent = ACC_LOADING ? 'Загружаем следующую страницу…' : error;
+    box.append(note);
+  }
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn btn-s';
+  button.style.cssText = 'width:100%;min-height:44px;white-space:normal';
+  button.disabled = ACC_LOADING;
+  const count = ACC_FILTERED_TOTAL == null ? String(CUR_ACCS.length) : CUR_ACCS.length + ' из ' + ACC_FILTERED_TOTAL;
+  button.textContent = error ? 'Повторить загрузку страницы' : 'Загрузить ещё · показано ' + count;
+  button.onclick = () => loadMoreAccounts();
+  box.append(button);
+}
+
+function _accListUnique(rows, known = []) {
+  const seen = new Set(known.map(account=>String(account.id)));
+  return rows.filter(account=>{
+    const id = account?.id == null ? '' : String(account.id);
+    if (!/^\d+$/.test(id) || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
+function _accListMetadata(page) {
+  ACC_HAS_MORE = page?.has_more === true;
+  ACC_FILTERED_TOTAL = Number.isSafeInteger(page?.filtered_total) && page.filtered_total >= 0
+    ? page.filtered_total : null;
+}
+
+function _accListCacheKey() {
+  // No shared cache on browser sign-in where the Telegram owner is unknown.
+  const owner = String(tg?.initDataUnsafe?.user?.id || '');
+  return /^\d+$/.test(owner) ? 'infragram_cache_accounts:' + owner : null;
+}
+
+async function _accLoadFirst() {
+  const last = _accListState;
+  const query = _accQuery(0), session = TK;
+  const same = last?.session === session && last.query === query;
+  const keep = same && last.ready;
+  const state = {query,session,ready:keep,pending:true,firstFailed:false};
+  _accListState = state;
+  ACC_LOADING = false;
+  _accListSelectionReset();
+  if (!keep) {
+    CUR_ACCS = [];
+    ACC_OFFSET = 0;
+    _accListMetadata(null);
+  }
+  const input = document.getElementById('accSearch');
+  if (input && !input.dataset.accSliceGuard) {
+    input.dataset.accSliceGuard = '1';
+    input.addEventListener('input',()=>{
+      // onAccSearch changes the query before its debounce runs. Retire the
+      // old pager and selection in that interval as well.
+      if (!_accListCurrent(_accListState)) {
+        _accListState = null;
+        CUR_ACCS = [];
+        ACC_OFFSET = 0;
+        ACC_LOADING = false;
+        _accListMetadata(null);
+        _accListSelectionReset();
+        document.getElementById('accList')?.replaceChildren();
+        document.getElementById('accLoadMore')?.replaceChildren();
+        if (typeof uxStale === 'function') uxStale('accList',false);
+        _accListStatus('Готовим новый срез…');
+      }
+    });
+  }
+  const cacheKey = _accUnfiltered() ? _accListCacheKey() : null;
+  if (!keep) {
+    const cached = cacheKey ? getCached(cacheKey) : null;
+    if (cached?.query === query && cached.accounts?.length) {
+      CUR_ACCS = _accListUnique(cached.accounts);
+      state.ready = CUR_ACCS.length > 0;
+      updateAccKpi(CUR_ACCS,cached.stats);
+      renderAccounts(CUR_ACCS);
+      if (typeof uxStale === 'function') uxStale('accList', true);
+    } else {
+      _accToolsShown(true);
+      const list = document.getElementById('accList');
+      if (list) list.replaceChildren();
+    }
+  } else {
+    renderAccounts(CUR_ACCS);
+  }
+  document.getElementById('accLoadMore')?.replaceChildren();
+  _accListStatus(state.ready ? 'Обновляем список. Пока показаны предыдущие данные.' : 'Загружаем выбранный список…');
+  try {
+    const ad = await api(query);
+    if (!_accListCurrent(state)) return;
+    if (!Array.isArray(ad?.accounts) || (!ad.accounts.length && ad.page?.has_more === true)) {
+      throw new Error('Получена неполная страница');
+    }
+    catalogResourceMenus.account = ad.resource_menu === true;
+    CUR_ACCS = _accListUnique(ad.accounts);
+    ACC_OFFSET = ad.accounts.length;
+    _accListMetadata(ad.page);
+    state.ready = true;
+    const count = ad.stats?.total ?? (_accUnfiltered() ? ACC_FILTERED_TOTAL : null);
+    if (count != null) {
+      const label = count + ' ' + plural(count,'аккаунт','аккаунта','аккаунтов');
+      const el = document.getElementById('acc-cnt');
+      if (el) el.textContent = label;
+      txt('m-acc-cnt',label);
+    }
+    updateAccKpi(CUR_ACCS,ad.stats);
+    // Empty aggregation must not silently clear the currently applied stage.
+    if (!ACC_STAGE_FILTER || Object.values(ad.stats?.by_stage || {}).some(Boolean)) renderStageChips(ad.stats?.by_stage);
+    renderAccounts(CUR_ACCS);
+    _accListStatus('');
+    _accListPager(state);
+    if (cacheKey) setCache(cacheKey,{query,accounts:CUR_ACCS.slice(0,60),stats:ad.stats});
+  } catch(e) {
+    if (!_accListCurrent(state)) return;
+    state.firstFailed = true;
+    const reason = errRu(e,'Не удалось загрузить список');
+    _accListStatus(state.ready
+      ? 'Не удалось обновить список. Показаны предыдущие данные: ' + reason
+      : 'Список недоступен: ' + reason, reloadAccounts);
+    // Only rows from the exact same filter remain. Do not extend an
+    // unverified snapshot or turn it into an all-filtered operation.
+    _accListMetadata(null);
+  } finally {
+    if (_accListCurrent(state)) {
+      if (typeof uxStale === 'function') uxStale('accList',false);
+      state.pending = false;
+      if (ACC_SEL_MODE) updateAccSelBar();
+    }
+  }
 }
 
 // Вход владельца в Infragram относится ко всему приложению, не к строке флота.
@@ -99,47 +278,8 @@ async function loadAccounts() {
   loadAccOwnerSessions();
   fleetToolsInit('accounts');
   loadAccTags();
-  loadFleetPulse();
-  // Экран открывается последними данными, а не спиннером: ответ по сотне
-  // аккаунтов со статистикой идёт секунды, и всё это время список был пуст.
-  // Кэш называет себя полоской «показаны последние данные» (ux_kit.uxStale).
-  if (_accUnfiltered() && !CUR_ACCS.length) {
-    const c = getCached('infragram_cache_accounts');
-    if (c && (c.accounts || []).length) {
-      CUR_ACCS = c.accounts;
-      ACC_OFFSET = CUR_ACCS.length;
-      updateAccKpi(CUR_ACCS, c.stats);
-      renderAccounts(CUR_ACCS);
-      if (typeof uxStale === 'function') uxStale('accList', true);
-    }
-  }
-  // Accounts and channels load independently — one failure doesn't break the other
-  api(_accQuery(0)).then(ad => {
-    catalogResourceMenus.account = ad.resource_menu === true;
-    CUR_ACCS = ad.accounts||[];
-    ACC_HAS_MORE = !!(ad.page && ad.page.has_more);
-    if (ad.page && ad.page.filtered_total!=null) ACC_FILTERED_TOTAL = ad.page.filtered_total;
-    ACC_OFFSET = CUR_ACCS.length;
-    // Истинное число из серверной агрегации (страница ограничена LIMIT)
-    const cnt = (ad.stats && ad.stats.total!=null) ? ad.stats.total : CUR_ACCS.length;
-    document.getElementById('acc-cnt').textContent = cnt ? cnt+' '+plural(cnt, 'аккаунт', 'аккаунта', 'аккаунтов') : '';
-    txt('m-acc-cnt', cnt+' '+plural(cnt, 'аккаунт', 'аккаунта', 'аккаунтов'));
-    updateAccKpi(CUR_ACCS, ad.stats);
-    renderStageChips(ad.stats && ad.stats.by_stage);
-    renderAccounts(CUR_ACCS);
-    renderLoadMore(ad.page);
-    if (typeof uxStale === 'function') uxStale('accList', false);
-    if (_accUnfiltered()) {
-      setCache('infragram_cache_accounts',
-               {accounts: CUR_ACCS.slice(0, 60), stats: ad.stats});
-    }
-  }).catch(e => {
-    if (typeof uxStale === 'function') uxStale('accList', false);
-    // Кэш уже на экране — затирать его ошибкой нельзя: показанные строки
-    // честнее пустоты, а про обрыв скажет полоска «нет сети».
-    if (CUR_ACCS.length) { toast('⚠️ ' + errRu(e, 'Не удалось обновить список')); return; }
-    document.getElementById('accList').innerHTML=errHtml(errRu(e),'loadAccounts()');
-  });
+  fsLoadCareful();
+  const list = _accLoadFirst();
   loadAccSurvival();
   // Превью на вкладке аккаунтов показывает ТРИ канала. Раньше оно тянуло срез в
   // 500 строк и затирало им CUR_CHANNELS — тот самый список, который экран
@@ -161,58 +301,49 @@ async function loadAccounts() {
   }).catch(() => {
     txt('chPreview', '');
   });
+  await list;
 }
 
-// Перезагрузить срез с сервера (offset=0). Серверная фильтрация — срез считается
-// по ВСЕЙ таблице, не по загруженным 100.
+// Перезагрузить срез с сервера (offset=0), не смешивая старый фильтр с новым.
 async function reloadAccounts() {
   loadAccOwnerSessions();
-  try {
-    const ad = await api(_accQuery(0));
-    catalogResourceMenus.account = ad.resource_menu === true;
-    CUR_ACCS = ad.accounts||[];
-    ACC_HAS_MORE = !!(ad.page && ad.page.has_more);
-    if (ad.page && ad.page.filtered_total!=null) ACC_FILTERED_TOTAL = ad.page.filtered_total;
-    ACC_OFFSET = CUR_ACCS.length;
-    updateAccKpi(CUR_ACCS, ad.stats);
-    renderStageChips(ad.stats && ad.stats.by_stage);
-    renderAccounts(CUR_ACCS);
-    renderLoadMore(ad.page);
-    if (ACC_SEL_MODE) updateAccSelBar();
-  } catch(e) {
-    document.getElementById('accList').innerHTML=errHtml(errRu(e),'reloadAccounts()');
-  }
+  await _accLoadFirst();
 }
 
 async function loadMoreAccounts() {
-  if (ACC_LOADING || !ACC_HAS_MORE) return;
+  const state = _accListState;
+  if (!_accListCurrent(state) || !state.ready || state.pending || state.firstFailed || ACC_LOADING || !ACC_HAS_MORE) return;
+  const offset = ACC_OFFSET, request = _accQuery(offset);
   ACC_LOADING = true;
-  const box=document.getElementById('accLoadMore');
-  if(box) box.innerHTML='<div class="spin-wrap" style="padding:8px"><div class="spin"></div></div>';
+  _accListPager(state);
+  let error = '';
   try {
-    const ad = await api(_accQuery(ACC_OFFSET));
-    const more = ad.accounts||[];
+    const ad = await api(request);
+    if (!_accListCurrent(state) || offset !== ACC_OFFSET) return;
+    if (!Array.isArray(ad?.accounts) || (!ad.accounts.length && ad.page?.has_more === true)) {
+      throw new Error('Получена неполная страница');
+    }
+    const more = _accListUnique(ad.accounts,CUR_ACCS);
     const hadRows = CUR_ACCS.length > 0;
     CUR_ACCS = CUR_ACCS.concat(more);
-    ACC_HAS_MORE = !!(ad.page && ad.page.has_more);
-    if (ad.page && ad.page.filtered_total!=null) ACC_FILTERED_TOTAL = ad.page.filtered_total;
-    ACC_OFFSET += more.length;
-    // Новая страница дописывается в конец, а не перерисовывает весь список:
-    // стоимость подгрузки — 100 строк, а не все загруженные.
+    _accListMetadata(ad.page);
+    // Офсет относится к сырым строкам сервера, не к числу после дедупликации.
+    ACC_OFFSET += ad.accounts.length;
     const listEl = document.getElementById('accList');
     if (hadRows && more.length && listEl && !fleetIsWide() && listEl.querySelector('.acc-row')) {
       listEl.insertAdjacentHTML('beforeend', more.map(accRowHtml).join(''));
-    } else {
+    } else if (!hadRows || more.length) {
       renderAccounts(CUR_ACCS);
     }
-    renderLoadMore(ad.page);
-  } catch(e){
-    toast('⚠️ '+errRu(e,'Ошибка'));
-    // Не оставляем застрявшую крутилку — возвращаем кнопку для повтора (сценарий
-    // «загрузить ещё» доходит до результата: успех или явная возможность повторить).
-    if(box) box.innerHTML='<button class="btn btn-s" onclick="loadMoreAccounts()" style="width:100%;font-size:13px;padding:10px">↺ Повторить загрузку</button>';
+  } catch(e) {
+    if (_accListCurrent(state)) error = errRu(e,'Не удалось загрузить следующую страницу');
+  } finally {
+    if (_accListCurrent(state)) {
+      ACC_LOADING = false;
+      _accListPager(state,error);
+      if (ACC_SEL_MODE) updateAccSelBar();
+    }
   }
-  finally { ACC_LOADING=false; }
 }
 
 function _accToolsShown(on) {
@@ -241,6 +372,13 @@ function accVerdictLabel(v) {
     label += (v.ready_in_sec >= 86400 ? ' до ' + t.toLocaleDateString('ru-RU',{day:'numeric',month:'short'}) + ' ' : ' до ') + hm;
   }
   return label;
+}
+
+// У готового аккаунта тоже может быть оговорка (например, запрет инвайта).
+// Обычное «готов к действиям» уже выражено значком — второй раз не печатаем.
+function accVerdictReason(verdict) {
+  return verdict && verdict.reason && (verdict.level !== 'ok' || verdict.reason !== 'готов к действиям')
+    ? verdict.reason : '';
 }
 
 function accStatusOf(a) {
@@ -296,7 +434,7 @@ function accRowHtml(a) {
     const {status, cls, ava_cls} = accStatusOf(a);
     // С серверной меткой причина одна — её и печатаем; старые заметки ниже
     // остаются только запасным путём без метки.
-    const verdictNote = (a.verdict && a.verdict.level !== 'ok' && a.verdict.reason)
+    const verdictNote = accVerdictReason(a.verdict)
       ? `<div class="acc-phone" style="color:var(--${a.verdict.level==='pause'?'orange':(a.verdict.level==='off'?'hint':'red')})">${esc(a.verdict.reason)}</div>`
       : '';
     const proxyNote = a.verdict ? '' : (a.has_proxy && a.proxy_alive === false)
@@ -344,6 +482,7 @@ function accRowHtml(a) {
 }
 
 function accSelAll() {
+  if (!_accListCurrent(_accListState) || _accListState.pending || _accListState.firstFailed) return;
   ACC_SEL_ALL_FILTERED = false;
   _accFiltered().forEach(a=>ACC_SEL.add(a.id));
   renderAccounts(_accFiltered());
@@ -359,6 +498,10 @@ function accSelClear() {
 
 // Выбрать ВЕСЬ срез под фильтром (серверно, снимает 100-лимит выделения)
 function accSelWholeFilter() {
+  if (!_accListCurrent(_accListState) || _accListState.pending || _accListState.firstFailed || !(ACC_FILTERED_TOTAL > 0)) {
+    toast('Сначала загрузите текущий список, чтобы выбрать весь срез');
+    return;
+  }
   ACC_SEL_ALL_FILTERED = !ACC_SEL_ALL_FILTERED;
   updateAccSelBar();
 }
@@ -412,7 +555,11 @@ async function exportAccountsJson() {
 }
 
 // ── Account Detail ─────────────────────────────────────
+let _accCardSequence = 0;
 async function openAccount(accId) {
+  const seq = ++_accCardSequence, session = TK;
+  const active = () => seq === _accCardSequence && session === TK &&
+    document.getElementById('s-accdetail')?.classList.contains('show');
   const resourceMenu = prepareResourceCardMenu('acd-resource-menu', 'account', accId);
   const a = CUR_ACCS.find(x=>x.id==accId);
   const name = a?(a.first_name||(a.username?'@'+a.username:a.phone||'Аккаунт #'+accId)):'Аккаунт';
@@ -421,13 +568,14 @@ async function openAccount(accId) {
   push('s-accdetail');
   try {
     const d = await api('/api/miniapp/account/'+accId);
+    if (!active()) return;
     window._accDetail = d.account || {};
     resourceMenu(d.account);
     txt('acd-body', buildAccDetail(d)
         + '<div id="acdBanRisk" style="padding:0 16px 10px"></div>');
-    loadAccBanRisk(accId);
+    loadAccBanRisk(accId, active);
   } catch(e) {
-    txt('acd-body', errHtml(errRu(e), retryCall('openAccount', accId)));
+    if (active()) txt('acd-body', errHtml(errRu(e), retryCall('openAccount', accId)));
   }
 }
 
@@ -435,7 +583,7 @@ async function openAccount(accId) {
 // тревогу в Telegram при «критично», но спросить балл по своей воле было
 // негде: владелец узнавал о риске только из тревоги — поздно и только про
 // критичные.
-async function loadAccBanRisk(accId) {
+async function loadAccBanRisk(accId, isCurrent = () => true) {
   const el = document.getElementById('acdBanRisk');
   if (!el) return;
   el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Считаю риск бана…</div>';
@@ -443,16 +591,18 @@ async function loadAccBanRisk(accId) {
   try {
     d = await api('/api/miniapp/account/' + accId + '/ban_risk');
   } catch (e) {
+    if (!el.isConnected || !isCurrent()) return;
     el.innerHTML = '<div style="font-size:12px;color:var(--hint)">'
       + esc(errRu(e, 'Риск бана не посчитался')) + '</div>';
     return;
   }
-  if (d.failed) {
+  if (!el.isConnected || !isCurrent()) return;
+  if (d.failed || typeof d.risk_score !== 'number' || !Number.isFinite(d.risk_score)) {
     // Ноль баллов читается как «всё спокойно» — а посчитать не вышло.
     el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Риск бана посчитать не вышло — это не «риск низкий».</div>';
     return;
   }
-  const sc = d.risk_score || 0;
+  const sc = d.risk_score;
   const col = sc >= 70 ? 'var(--red)' : sc >= 50 ? 'var(--orange)'
             : sc >= 25 ? 'var(--yellow,#eab308)' : 'var(--green)';
   el.innerHTML = '<div class="card" style="padding:10px 12px">'
@@ -472,15 +622,25 @@ async function loadAccBanRisk(accId) {
 // считает чужим любой сеанс, кроме нашего, — но часто «чужой» это сам владелец
 // с телефона или второго устройства. Здесь можно пометить сеанс своим («это я»)
 // или закрыть конкретный, а не только «все сразу».
+let _accSessionEpoch=0;
+function openAccountSessions(accId) {
+  return openAccSessions(accId);
+}
+
 async function openAccSessions(accId) {
-  ACC_SESS_ID = Number(accId) || 0;
+  if (!['number','string'].includes(typeof accId) || (typeof accId === 'number' && !Number.isSafeInteger(accId))) return;
+  const id=String(accId);
+  if (!/^[1-9][0-9]{0,18}$/.test(id) || (id.length === 19 && id > '9223372036854775807')) return;
+  ACC_SESS_ID = id;
+  const epoch=++_accSessionEpoch, token=TK;
+  const stillCurrent=()=>epoch===_accSessionEpoch && token===TK && STACK.at(-1)==='s-accsessions';
   push('s-accsessions');
   txt('accsess-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/account/'+ACC_SESS_ID+'/sessions');
-    txt('accsess-body', buildAccSessions(d));
+    const d = await api('/api/miniapp/account/'+id+'/sessions');
+    if (stillCurrent()) txt('accsess-body', buildAccSessions(d));
   } catch(e) {
-    txt('accsess-body', errHtml(errRu(e, 'Не удалось получить сеансы'), retryCall('openAccSessions', ACC_SESS_ID)));
+    if (stillCurrent()) txt('accsess-body', errHtml(errRu(e, 'Не удалось получить сеансы'), retryCall('openAccSessions', id)));
   }
 }
 
@@ -734,94 +894,169 @@ function renderAccSurvival(d) {
   return lines.join('');
 }
 
-// ── Пульс парка ───────────────────────────────────────────────────────────
-// Отвечает на вопрос «из 52 аккаунтов работают 20, а почему непонятно».
-// Причины берём у сервера (fleet_pulse.account_states): он судит по тем же
-// полям, что дверь выбора аккаунтов, поэтому экран не скажет «готов» про
-// того, кого инвайт и рассылка не возьмут.
-let FP_ROWS = [], FP_TOTAL = 0, FP_SUM = null, FP_LIMITED = 0;
-
-// Каркас раздела строится из JS, а не лежит в разметке: страница целиком
-// грузится при ПЕРВОМ открытии мини-аппа (сторож
-// tests/test_miniapp_lazy.test_first_open_budget), и замер показал, что эти
-// три узла стоят 91 байт gzip в первых килобайтах. Раздел нужен только тем,
-// кто открыл «Аккаунты».
-function _fpEnsure() {
-  let box = document.getElementById('fpList');
-  if (box) return box;
-  const after = document.getElementById('accSurvival');
-  if (!after || !after.parentNode) return null;
-  const wrap = document.createElement('div');
-  wrap.innerHTML = '<div class="sec-row" style="margin:10px 0 8px">'
-    + '<div class="sec" style="margin:0">💓 Пульс парка</div>'
-    + '<span class="sec-btn" onclick="loadFleetPulse()">Обновить</span></div>'
-    + '<div id="fpStats"></div>'
-    + '<div id="fpList" class="sb-pass"><div class="muted" style="font-size:13px">'
-    + 'Считаем, кого возьмут операции…</div></div>';
-  while (wrap.firstChild) after.parentNode.insertBefore(wrap.firstChild, after.nextSibling);
-  return document.getElementById('fpList');
+// Настройка темпа остаётся в инструментах единственного списка аккаунтов.
+// Состояния и причины приходят в accounts.verdict из того же пульса на сервере.
+function _accSafetyEnsure() {
+  const existing = document.getElementById('fsCareful');
+  if (existing) return existing;
+  const search = document.getElementById('accSearch');
+  if (!search || !search.parentNode) return null;
+  const label = document.createElement('label');
+  label.className = 'chk-row';
+  label.style.cssText = 'display:flex;align-items:flex-start;gap:10px;margin:0 0 8px;font-size:13px;cursor:pointer';
+  label.innerHTML = '<input type="checkbox" id="fsCareful" onchange="fsSetCareful(this)" style="margin-top:2px">'
+    + '<span><b>🛡 Бережный режим флота</b><br><span style="color:var(--hint)">'
+    + 'Паузы между действиями всех операций длиннее. Операции идут медленнее, '
+    + 'аккаунты реже ловят ограничения. Автоматика при высоком риске тормозит сильнее и так.</span></span>';
+  search.parentNode.insertBefore(label, search);
+  // Панель защиты (этап 5): сила пауз и общий суточный лимит ЛС на аккаунт.
+  // Показывается, когда бережный режим включён.
+  const panel = document.createElement('div');
+  panel.id = 'fsPanel';
+  panel.style.cssText = 'display:none;margin:0 0 8px;padding:0 0 0 30px';
+  panel.innerHTML = '<div style="font-size:12px;color:var(--hint);margin-bottom:4px">Сила пауз</div>'
+    + '<div class="lf-chips" id="fsStrength" role="group" aria-label="Сила бережного режима" style="margin-bottom:10px"></div>'
+    + '<div style="font-size:12px;color:var(--hint);margin-bottom:4px">Суточный лимит ЛС на аккаунт</div>'
+    + '<div style="display:flex;gap:8px;align-items:center">'
+    + '<input type="number" id="fsDmCap" class="inp" min="0" max="50" inputmode="numeric" '
+    + 'placeholder="0 — без потолка" aria-label="Суточный лимит ЛС на аккаунт" '
+    + 'style="flex:1;margin:0" onchange="fsSaveSafety()">'
+    + '<span style="font-size:12px;color:var(--hint)">писем/сутки</span></div>'
+    + '<div style="font-size:12px;color:var(--hint);margin-top:4px">'
+    + 'Потолок для всех операций: аккаунт, отправивший столько писем, до завтра '
+    + 'выбывает из рассылок. 0 — без потолка, лимит считается сам по возрасту и истории.</div>';
+  label.parentNode.insertBefore(panel, label.nextSibling);
+  // Радар жалоб — отдельная защита, не зависит от бережного режима и включён
+  // по умолчанию. Опережает бан: гасит аккаунт по доле блоков за сутки.
+  const radar = document.createElement('label');
+  radar.className = 'chk-row';
+  radar.style.cssText = 'display:flex;align-items:flex-start;gap:10px;margin:0 0 8px;font-size:13px;cursor:pointer';
+  radar.innerHTML = '<input type="checkbox" id="fsRadar" onchange="fsSetRadar(this)" style="margin-top:2px">'
+    + '<span><b>📡 Радар жалоб</b><br><span style="color:var(--hint)">'
+    + 'Считает долю блокировок на каждом аккаунте за сутки и отводит «горящий» '
+    + 'до бана, не дожидаясь реакции Telegram. Бьёт по настоящей причине банов — '
+    + 'жалобам получателей, а не по скорости.</span></span>';
+  panel.parentNode.insertBefore(radar, panel.nextSibling);
+  // Тёплые пути — отдельная защита, включена по умолчанию. Первый контакт
+  // отдаём аккаунту, у которого есть общий чат с целью.
+  const warm = document.createElement('label');
+  warm.className = 'chk-row';
+  warm.style.cssText = 'display:flex;align-items:flex-start;gap:10px;margin:0 0 8px;font-size:13px;cursor:pointer';
+  warm.innerHTML = '<input type="checkbox" id="fsWarm" onchange="fsSetWarm(this)" style="margin-top:2px">'
+    + '<span><b>🤝 Тёплые пути</b><br><span style="color:var(--hint)">'
+    + 'Первое сообщение цели шлёт аккаунт, у которого есть с ней общий чат '
+    + '(он собрал её парсером). Холодное ЛС от незнакомца банится и собирает '
+    + 'жалобы в разы чаще, чем сообщение от «своего».</span></span>';
+  radar.parentNode.insertBefore(warm, radar.nextSibling);
+  // Поведенческая маскировка — отдельная защита, включена по умолчанию.
+  const camo = document.createElement('label');
+  camo.className = 'chk-row';
+  camo.style.cssText = 'display:flex;align-items:flex-start;gap:10px;margin:0 0 8px;font-size:13px;cursor:pointer';
+  camo.innerHTML = '<input type="checkbox" id="fsCamo" onchange="fsSetCamo(this)" style="margin-top:2px">'
+    + '<span><b>🎭 Поведенческая маскировка</b><br><span style="color:var(--hint)">'
+    + 'Аккаунт, который только рассылает и ничего больше, Telegram вычисляет как '
+    + 'спам-бот. Такие «засвеченные» аккаунты уходят в конец очереди — рассылка '
+    + 'идёт прежде всего с тех, у кого есть прогрев, а засвеченные успевают '
+    + 'набрать органику.</span></span>';
+  warm.parentNode.insertBefore(camo, warm.nextSibling);
+  return document.getElementById('fsCareful');
 }
 
-async function loadFleetPulse(more) {
-  const box = _fpEnsure();
-  if (!box) return;
-  if (!more) { FP_ROWS = []; FP_TOTAL = 0; FP_SUM = null; FP_LIMITED = 0; }
+// Бережный режим — настройка владельца поверх автоматики губернатора темпа.
+// Сила пауз и общий потолок ЛС — тоже его защита от банов (schema_v398).
+let FS_STRENGTH = 'normal';
+const FS_STRENGTHS = [['soft', 'Мягкий', '×1,3'], ['normal', 'Обычный', '×1,6'], ['strong', 'Сильный', '×2,0']];
+function _fsRenderPanel() {
+  const panel = document.getElementById('fsPanel');
+  const cb = document.getElementById('fsCareful');
+  if (!panel || !cb) return;
+  panel.style.display = cb.checked ? '' : 'none';
+  const box = document.getElementById('fsStrength');
+  if (box) box.innerHTML = FS_STRENGTHS.map(([k, l, m]) =>
+    `<span class="lf-chip${FS_STRENGTH === k ? ' on' : ''}" role="button" tabindex="0" aria-pressed="${FS_STRENGTH === k}" onclick="fsSetStrength('${k}')">${l} <span style="opacity:.7">${m}</span></span>`).join('');
+}
+function _fsApply(d) {
+  const cb = document.getElementById('fsCareful');
+  if (cb) cb.checked = !!(d && d.careful);
+  FS_STRENGTH = (d && d.careful_strength) || 'normal';
+  const cap = document.getElementById('fsDmCap');
+  if (cap && document.activeElement !== cap) cap.value = (d && d.daily_dm_cap) ? String(d.daily_dm_cap) : '';
+  const rd = document.getElementById('fsRadar');
+  // Радар включён по умолчанию: ответ без поля radar трактуем как «включён».
+  if (rd) rd.checked = !d || d.radar !== false;
+  const wm = document.getElementById('fsWarm');
+  if (wm) wm.checked = !d || d.warm_paths !== false;
+  const cm = document.getElementById('fsCamo');
+  if (cm) cm.checked = !d || d.camouflage !== false;
+  _fsRenderPanel();
+}
+async function fsLoadCareful() {
+  const cb = _accSafetyEnsure();
+  if (!cb) return;
+  try { _fsApply(await api('/api/miniapp/fleet/safety')); }
+  catch (e) { /* настройка не мешает работе экрана */ }
+}
+// Любое сохранение шлёт всё состояние панели: careful обязателен на сервере,
+// strength и cap — поверх него.
+async function fsSaveSafety(extra) {
+  const cb = document.getElementById('fsCareful');
+  if (!cb) return;
+  const capEl = document.getElementById('fsDmCap');
+  let cap = capEl ? parseInt(capEl.value, 10) : 0;
+  if (!isFinite(cap) || cap < 0) cap = 0;
+  if (cap > 50) { cap = 50; if (capEl) capEl.value = '50'; }
+  const rd = document.getElementById('fsRadar');
+  const wm = document.getElementById('fsWarm');
+  const cm = document.getElementById('fsCamo');
+  const body = Object.assign({careful: !!cb.checked, careful_strength: FS_STRENGTH,
+    daily_dm_cap: cap, radar: rd ? !!rd.checked : true,
+    warm_paths: wm ? !!wm.checked : true,
+    camouflage: cm ? !!cm.checked : true}, extra || {});
   try {
-    const d = await api('/api/miniapp/fleet/pulse?limit=50&offset=' + FP_ROWS.length);
-    FP_ROWS = FP_ROWS.concat(listOf(d, 'items'));
-    FP_TOTAL = totalOf(d, FP_ROWS);
-    FP_SUM = d.summary || null;
-    FP_LIMITED = d.limited || 0;
-    _fpRender();
+    _fsApply(await api('/api/miniapp/fleet/safety', {method: 'POST', body: JSON.stringify(body)}));
+    return true;
   } catch (e) {
-    if (!more) box.innerHTML = errHtml(e, 'loadFleetPulse()');
+    toast('⚠️ ' + errRu(e, 'Не удалось сохранить настройку'));
+    fsLoadCareful();
+    return false;
   }
 }
-
-function _fpColor(st) {
-  if (st === 'ready') return 'var(--green)';
-  if (st === 'dead' || st === 'blocked') return 'var(--red)';
-  return 'var(--orange)';
+async function fsSetCareful(cb) {
+  const want = !!cb.checked;
+  cb.disabled = true;
+  _fsRenderPanel();
+  const ok = await fsSaveSafety({careful: want});
+  if (ok) toast(cb.checked ? '🛡 Бережный режим включён: паузы длиннее для всех операций'
+                           : 'Бережный режим выключен: обычный темп');
+  cb.disabled = false;
 }
-
-function _fpRender() {
-  const s = FP_SUM || {};
-  push('fpStats', UI.stats([
-    {ico: '✅', label: 'Возьмут операции', value: num(s.ready || 0),
-     sub: FP_LIMITED ? FP_LIMITED + ' из них не возьмёт инвайт' : null},
-    {ico: '⏳', label: 'На паузе', value: num((s.cooling || 0) + (s.quarantine || 0)),
-     sub: 'вернутся сами'},
-    {ico: '🔧', label: 'Нужна починка', value: num(s.blocked || 0),
-     sub: 'сессия или прокси'},
-    {ico: '⛔️', label: 'Выбыли', value: num(s.dead || 0)},
-  ]));
-  if (!FP_ROWS.length) {
-    push('fpList', empty('💓', 'Аккаунтов нет',
-                         'Добавьте аккаунт — и здесь будет видно, кого возьмут операции.'));
-    return;
-  }
-  const rows = FP_ROWS.map(a => {
-    const col = _fpColor(a.state);
-    const when = a.ready_in ? ' · через ' + esc(a.ready_in) : '';
-    // Остаток дневного бюджета действий: пульс говорил «лимит исчерпан», но
-    // не говорил, сколько осталось у остальных — и человек не мог понять,
-    // хватит ли флота на задуманную операцию, пока она не остановится на
-    // середине. null — лимит выключен либо остаток не посчитался вовсе, и
-    // тогда молчим: ноль здесь значил бы «больше ничего нельзя». А честный
-    // ноль показываем оранжевым — это то же решение, что примет исполнитель.
-    const left = (a.budget_left == null) ? '' :
-      '<div style="font-size:12px;color:' + (a.budget_left ? 'var(--hint)' : 'var(--orange)')
-      + ';margin-top:3px">Сегодня ещё ' + num(a.budget_left)
-      + (a.budget_limit ? ' из ' + num(a.budget_limit) : '') + ' '
-      + plural(a.budget_left, 'действие', 'действия', 'действий') + '</div>';
-    return '<div class="card" style="padding:10px 12px;margin:0 0 6px">'
-      + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">'
-      + '<div style="font-weight:600">' + esc(a.name || ('Аккаунт ' + a.id)) + '</div>'
-      + '<div style="font-size:12px;color:' + col + '">' + esc(a.state_label || '') + '</div></div>'
-      + '<div style="font-size:12px;color:var(--hint);margin-top:3px">' + esc(a.reason || '') + when + '</div>'
-      + left
-      + (a.hint ? '<div style="font-size:12px;color:var(--orange);margin-top:3px">⚠️ ' + esc(a.hint) + '</div>' : '')
-      + '</div>';
-  }).join('');
-  push('fpList', rows + moreBtn(FP_ROWS.length, FP_TOTAL, 'loadFleetPulse(true)'));
+async function fsSetStrength(k) {
+  FS_STRENGTH = k;
+  _fsRenderPanel();
+  const ok = await fsSaveSafety();
+  if (ok) { const m = (FS_STRENGTHS.find(s => s[0] === k) || [])[2] || ''; toast('🛡 Сила пауз: ' + m); }
+}
+async function fsSetRadar(cb) {
+  const want = !!cb.checked;
+  cb.disabled = true;
+  const ok = await fsSaveSafety({radar: want});
+  if (ok) toast(want ? '📡 Радар жалоб включён: аккаунты гасятся до бана'
+                     : 'Радар жалоб выключен');
+  cb.disabled = false;
+}
+async function fsSetWarm(cb) {
+  const want = !!cb.checked;
+  cb.disabled = true;
+  const ok = await fsSaveSafety({warm_paths: want});
+  if (ok) toast(want ? '🤝 Тёплые пути включены: первый контакт от «своего»'
+                     : 'Тёплые пути выключены');
+  cb.disabled = false;
+}
+async function fsSetCamo(cb) {
+  const want = !!cb.checked;
+  cb.disabled = true;
+  const ok = await fsSaveSafety({camouflage: want});
+  if (ok) toast(want ? '🎭 Маскировка включена: засвеченные аккаунты — в конец'
+                     : 'Маскировка выключена');
+  cb.disabled = false;
 }

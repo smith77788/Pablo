@@ -50,20 +50,22 @@ function _dkStyles() {
     '.dk-colhdr{padding:10px 12px 8px;border-bottom:1px solid var(--sep)}' +
     '.dk-colname{font-size:13px;font-weight:700;display:flex;align-items:center;gap:6px}' +
     '.dk-cnt{font-size:11px;font-weight:600;color:var(--hint);background:var(--bg-input);border-radius:10px;padding:1px 7px}' +
-    '.dk-add{margin-left:auto;width:36px;height:36px;border-radius:50%;background:var(--bg-input);color:var(--accent);' +
+    '.dk-add{margin-left:auto;width:44px;height:44px;border-radius:50%;background:var(--bg-input);color:var(--accent);' +
       'display:inline-flex;align-items:center;justify-content:center;font-size:15px;line-height:1;cursor:pointer;flex:0 0 auto}' +
-    '.dk-add:active{opacity:.7}' +
     '.dk-sum{font-size:11px;color:var(--hint);margin-top:3px;min-height:14px}' +
     '.dk-cards{padding:8px;display:flex;flex-direction:column;gap:8px}' +
     '.dk-card{background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:9px 10px;cursor:pointer;position:relative}' +
-    '.dk-card:active{opacity:.75}' +
+    '.dk-open{position:absolute;inset:0;width:100%;border-radius:inherit;background:none}' +
+    '.dk-open:focus-visible,.dk-next:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}' +
+    '#dkCardTitle{overflow-wrap:anywhere}.dk-price{display:grid;gap:8px;margin:0 0 12px;border:0;padding:0;min-width:0}' +
+    '.dk-price>div{display:flex;gap:8px}.dk-price input{min-width:0;flex:1}.dk-price select{width:auto}.dk-price .btn,.dk-stagebtn{min-height:44px}' +
     '.dk-card.busy{opacity:.5;pointer-events:none}' +
-    '.dk-name{font-size:14px;font-weight:600;padding-right:34px;overflow-wrap:anywhere}' +
+    '.dk-name{font-size:14px;font-weight:600;padding-right:46px;overflow-wrap:anywhere}' +
     '.dk-sub{font-size:12px;color:var(--hint);margin-top:2px;overflow-wrap:anywhere}' +
     '.dk-val{font-size:13px;font-weight:600;margin-top:4px}' +
     '.dk-rem{font-size:11px;margin-top:4px;color:var(--hint)}' +
     '.dk-rem.due{color:var(--red);font-weight:600}' +
-    '.dk-next{position:absolute;top:5px;right:5px;width:32px;height:32px;border-radius:50%;border:1px solid var(--border);' +
+    '.dk-next{position:absolute;top:5px;right:5px;width:44px;height:44px;border-radius:50%;border:1px solid var(--border);' +
       'background:var(--bg2);color:var(--accent);display:flex;align-items:center;justify-content:center;font-size:14px;cursor:pointer}' +
     '.dk-empty{font-size:12px;color:var(--hint);text-align:center;padding:14px 6px}' +
     '.dk-stagebtn{display:block;width:100%;margin:0 0 8px;text-align:left}';
@@ -109,8 +111,8 @@ function _dkScreen() {
   mo.id = 'mo-dk-card';
   mo.setAttribute('onclick', "if(event.target===this)closeModal('mo-dk-card')");
   mo.innerHTML =
-    '<div class="modal">' +
-      '<div class="modal-x" onclick="closeModal(\'mo-dk-card\')" role="button" tabindex="0" aria-label="Закрыть">✕</div>' +
+    '<div class="modal" role="dialog" aria-labelledby="dkCardTitle">' +
+      '<button class="modal-x" onclick="closeModal(\'mo-dk-card\')" aria-label="Закрыть">✕</button>' +
       '<div class="modal-title" id="dkCardTitle">Сделка</div>' +
       '<div id="dkCardBody"></div>' +
     '</div>';
@@ -138,15 +140,21 @@ async function loadDealsBoard() {
 
 // Деньги колонки. Валюты не складываются: «итого» из рублей с долларами было бы
 // красивым и неверным. Одна валюта — сумма, несколько — каждая отдельно.
-function _dkMoney(byCur) {
+function _dkAmount(v) { return Number(v).toLocaleString('ru-RU', {maximumFractionDigits: 2}); }
+
+function _dkMoney(byCur, plain) {
   const parts = Object.entries(byCur || {}).filter(function (p) { return Number(p[1]) > 0; });
-  return parts.map(function (p) { return num(Math.round(Number(p[1]))) + ' ' + esc(p[0]); }).join(' · ');
+  return parts.map(function (p) { return _dkAmount(p[1]) + ' ' + (plain ? p[0] : esc(p[0])); }).join(' · ');
+}
+
+function _dkControls(name, open, nxt, move) {
+  return '<button class="dk-open" aria-label="Открыть: ' + esc(name) + '" onclick="' + open + '"></button>' +
+    (nxt ? '<button class="dk-next" aria-label="На стадию ' + esc(_dkLabel(nxt)) + '" onclick="' + move + '">→</button>' : '');
 }
 
 function _dkCard(c) {
   if (!DK_UUID.test(c.contact_id)) return '';
   const nxt = DK_NEXT[c.stage];
-  const lbl = nxt ? _dkLabel(nxt) : '';
   const sub = [c.company, c.username ? '@' + c.username : ''].filter(Boolean).map(esc).join(' · ');
   let rem = '';
   if (c.next_reminder_at) {
@@ -157,13 +165,11 @@ function _dkCard(c) {
     rem = '<div class="dk-rem">💬 ' + esc(c.last_message_preview) + '</div>';
   }
   const when = c.last_interaction_at || c.updated_at;
-  return '<div class="dk-card' + (_DK_BUSY[c.contact_id] ? ' busy' : '') + '" id="dk-' + c.contact_id + '" ' +
-      'role="button" tabindex="0" onclick="dkOpenCard(\'' + c.contact_id + '\')">' +
-    (nxt ? '<div class="dk-next" style="min-height:32px" role="button" tabindex="0" aria-label="На стадию ' + esc(lbl) + '" ' +
-      'title="→ ' + esc(lbl) + '" onclick="event.stopPropagation();dkMove(\'' + c.contact_id + '\',\'' + nxt + '\')">→</div>' : '') +
+  return '<div class="dk-card' + (_DK_BUSY[c.contact_id] ? ' busy' : '') + '" id="dk-' + c.contact_id + '">' +
+    _dkControls(c.name, "dkOpenCard('" + c.contact_id + "')", nxt, "dkMove('" + c.contact_id + "','" + nxt + "')") +
     '<div class="dk-name">' + esc(c.name) + '</div>' +
     (sub ? '<div class="dk-sub">' + sub + '</div>' : '') +
-    (c.deal_value ? '<div class="dk-val">' + num(Math.round(c.deal_value)) + ' ' + esc(c.currency) + '</div>' : '') +
+    '<div class="dk-val"' + (c.deal_value ? '>' + _dkAmount(c.deal_value) + ' ' + esc(c.currency) : ' hidden>') + '</div>' +
     rem +
     (when ? '<div class="dk-rem">' + esc(ago(when)) + '</div>' : '') +
   '</div>';
@@ -175,14 +181,11 @@ function _dkDealCard(d) {
   const id = parseInt(d.deal_id, 10);
   if (!(id > 0)) return '';
   const nxt = DK_NEXT[d.stage];
-  const lbl = nxt ? _dkLabel(nxt) : '';
-  return '<div class="dk-card' + (_DK_BUSY['d' + id] ? ' busy' : '') + '" id="dkd-' + id + '" ' +
-      'role="button" tabindex="0" onclick="dkOpenDeal(' + id + ')">' +
-    (nxt ? '<div class="dk-next" style="min-height:32px" role="button" tabindex="0" aria-label="На стадию ' + esc(lbl) + '" ' +
-      'title="→ ' + esc(lbl) + '" onclick="event.stopPropagation();dkMoveDeal(' + id + ',\'' + nxt + '\')">→</div>' : '') +
+  return '<div class="dk-card' + (_DK_BUSY['d' + id] ? ' busy' : '') + '" id="dkd-' + id + '">' +
+    _dkControls(d.title, 'dkOpenDeal(' + id + ')', nxt, "dkMoveDeal(" + id + ",'" + nxt + "')") +
     '<div class="dk-name">💼 ' + esc(d.title) + '</div>' +
     (d.contact ? '<div class="dk-sub">' + esc(d.contact) + '</div>' : '') +
-    (d.value ? '<div class="dk-val">' + num(Math.round(d.value)) + ' ' + esc(d.currency) + '</div>' : '') +
+    (d.value ? '<div class="dk-val">' + _dkAmount(d.value) + ' ' + esc(d.currency) + '</div>' : '') +
     (d.updated_at ? '<div class="dk-rem">' + esc(ago(d.updated_at)) + '</div>' : '') +
   '</div>';
 }
@@ -260,8 +263,8 @@ function _dkRender() {
     return '<div class="dk-col" data-stage="' + esc(col.stage) + '">' +
       '<div class="dk-colhdr" style="background:' + (DK_TONE[col.stage] || 'transparent') + ';border-radius:var(--radius-lg) var(--radius-lg) 0 0">' +
         '<div class="dk-colname">' + esc(col.label) + ' <span class="dk-cnt">' + num(total) + '</span>' +
-          '<span class="dk-add icon-tap" role="button" tabindex="0" aria-label="Добавить сделку в «' + esc(col.label) + '»" ' +
-            'title="Добавить сюда" onclick="dkAddToStage(\'' + esc(col.stage) + '\')">＋</span></div>' +
+          '<button class="dk-add icon-tap" aria-label="Добавить сделку в «' + esc(col.label) + '»" ' +
+            'onclick="dkAddToStage(\'' + esc(col.stage) + '\')">＋</button></div>' +
         '<div class="dk-sum">' + _dkMoney(col.by_currency) + '</div>' +
       '</div>' +
       '<div class="dk-cards">' +
@@ -289,10 +292,7 @@ function _dkRender() {
 function dkReportText() {
   if (!_DK) return '';
   const cols = _DK.columns || [];
-  const money = function (byCur) {
-    const parts = Object.entries(byCur || {}).filter(function (p) { return Number(p[1]) > 0; });
-    return parts.map(function (p) { return num(Math.round(Number(p[1]))) + ' ' + p[0]; }).join(' · ');
-  };
+  const money = byCur => _dkMoney(byCur, true);
   const lines = ['Воронка сделок:'];
   const openCur = {};
   cols.forEach(function (col) {
@@ -476,39 +476,40 @@ function _dkFind(cid) {
   return null;
 }
 
+function _dkStages(stage, move) {
+  return (_DK.columns || []).map(function (col) {
+    const cur = col.stage === stage;
+    return '<button class="btn ' + (cur ? 'btn-p' : 'btn-s') + ' dk-stagebtn"' + (cur ? ' disabled' : '') +
+      ' onclick="closeModal(\'mo-dk-card\');' + move + '\'' + esc(col.stage) + '\')">' +
+      (cur ? '✓ ' : '→ ') + esc(col.label) + '</button>';
+  }).join('');
+}
+
 function dkOpenCard(cid) {
-  if (!DK_UUID.test(cid)) return;
+  if (!DK_UUID.test(cid) || _DK_BUSY[cid]) return;
   const f = _dkFind(cid);
   if (!f) return;
   const c = f.card;
   document.getElementById('dkCardTitle').textContent = c.name;
-  const stages = (_DK.columns || []).map(function (col) {
-    const cur = col.stage === c.stage;
-    return '<button class="btn ' + (cur ? 'btn-p' : 'btn-s') + ' dk-stagebtn"' + (cur ? ' disabled' : '') +
-      ' onclick="closeModal(\'mo-dk-card\');dkMove(\'' + cid + '\',\'' + esc(col.stage) + '\')">' +
-      (cur ? '✓ ' : '→ ') + esc(col.label) + '</button>';
-  }).join('');
+  const stages = _dkStages(c.stage, "dkMove('" + cid + "',");
   // Сумму сделки раньше можно было задать только внутри карточки контакта
   // (CRM → «Сумма сделки»). На доску, где владелец и работает со сделками
   // каждый день, она не редактировалась — только показывалась. Правим прямо
   // здесь: тот же эндпойнт и тот же список валют, что в карточке контакта
   // (crmCurrencyOptions объявлен в index.html).
-  const curOpts = typeof crmCurrencyOptions === 'function'
-    ? crmCurrencyOptions(c.currency)
-    : '<option selected>' + esc(c.currency || 'RUB') + '</option>';
-  const inpCss = 'padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px';
   document.getElementById('dkCardBody').innerHTML =
     '<button class="btn btn-p" style="width:100%;margin-bottom:12px" ' +
       'onclick="closeModal(\'mo-dk-card\');openContactDetail(\'' + cid + '\')">👤 Открыть карточку клиента</button>' +
-    '<div style="font-size:12px;font-weight:600;color:var(--hint);margin:0 0 6px">Сумма сделки</div>' +
-    '<div style="display:flex;gap:6px;margin-bottom:12px">' +
-      '<input id="dk-card-value" type="number" min="0" value="' + (Number(c.deal_value) || 0) + '" style="flex:1;min-width:0;' + inpCss + '">' +
-      '<select id="dk-card-cur" style="flex:0 0 auto;' + inpCss + '">' + curOpts + '</select>' +
-      '<button class="btn btn-p" id="dk-card-valbtn" style="flex:0 0 auto" aria-label="Сохранить сумму" onclick="dkSaveCardValue(\'' + cid + '\')">💾</button>' +
-    '</div>' +
+    '<form onsubmit="event.preventDefault();dkSaveCardValue(\'' + cid + '\')"><fieldset class="dk-price">' +
+      '<label for="dk-card-value">Сумма сделки</label><div>' +
+      '<input id="dk-card-value" class="inp" type="number" inputmode="decimal" step="0.01" min="0" required value="' + (Number(c.deal_value) || 0).toFixed(2) + '">' +
+      '<select id="dk-card-cur" class="inp" aria-label="Валюта">' + crmCurrencyOptions(c.currency) + '</select></div>' +
+      '<button class="btn btn-s">Сохранить сумму</button></fieldset></form>' +
+    '<div class="field-note" role="status" id="dkPriceStatus"></div>' +
     '<div style="font-size:12px;font-weight:600;color:var(--hint);margin:0 0 6px">Перевести на стадию</div>' +
     stages;
-  document.getElementById('mo-dk-card').classList.add('show');
+  showModal('mo-dk-card');
+  document.querySelector('#mo-dk-card .modal-x').focus();
 }
 
 // Сохранение суммы и валюты прямо с доски. Обновляем по месту: суммы колонки
@@ -516,33 +517,41 @@ function dkOpenCard(cid) {
 // валюте вычитаем, новую в новой — прибавляем, иначе шапка колонки соврёт до
 // перезагрузки. Эндпойнт тот же, что у карточки контакта.
 async function dkSaveCardValue(cid) {
-  if (!DK_UUID.test(cid)) return;
-  const f = _dkFind(cid);
-  if (!f) return;
-  const card = f.card, col = f.col;
+  if (!DK_UUID.test(cid) || _DK_BUSY[cid]) return;
   const vEl = document.getElementById('dk-card-value');
-  if (!vEl) return;
-  const v = parseFloat(vEl.value);
-  const deal_value = isFinite(v) && v >= 0 ? v : 0;
-  const cEl = document.getElementById('dk-card-cur');
-  const currency = cEl && cEl.value ? cEl.value : (card.currency || 'RUB');
-  const btn = document.getElementById('dk-card-valbtn');
-  if (btn) { btn.disabled = true; btn.textContent = '…'; }
+  if (!vEl?.reportValidity()) return;
+  const deal_value = vEl.valueAsNumber;
+  const currency = document.getElementById('dk-card-cur').value;
+  const panel = vEl.closest('fieldset'), status = document.getElementById('dkPriceStatus');
+  const modal = document.getElementById('mo-dk-card');
+  const current = () => vEl.isConnected && modal.classList.contains('show');
+  _DK_BUSY[cid] = panel.disabled = true;
+  status.textContent = 'Сохраняем…';
   try {
-    await api('/api/miniapp/uch/contacts/' + cid + '/crm', {method: 'POST', body: JSON.stringify({deal_value: deal_value, currency: currency})});
-    const oldAmt = Number(card.deal_value) || 0, oldCur = card.currency;
-    col.by_currency = col.by_currency || {};
-    if (oldAmt) col.by_currency[oldCur] = Math.max(0, (col.by_currency[oldCur] || 0) - oldAmt);
-    if (deal_value) col.by_currency[currency] = (col.by_currency[currency] || 0) + deal_value;
-    card.deal_value = deal_value;
-    card.currency = currency;
-    try { tg.HapticFeedback?.notificationOccurred('success'); } catch (_) {}
-    toast('💰 Сумма сохранена');
-    closeModal('mo-dk-card');
-    _dkRender();
+    await api('/api/miniapp/uch/contacts/' + cid + '/crm', {method: 'POST', body: JSON.stringify({deal_value, currency})});
+    const f = _dkFind(cid);
+    if (f) {
+      const {card, col} = f, oldAmt = Number(card.deal_value) || 0, oldCur = card.currency;
+      col.by_currency = col.by_currency || {};
+      if (oldAmt) col.by_currency[oldCur] = Math.max(0, (col.by_currency[oldCur] || 0) - oldAmt);
+      if (deal_value) col.by_currency[currency] = (col.by_currency[currency] || 0) + deal_value;
+      card.deal_value = deal_value;
+      card.currency = currency;
+      const el = document.getElementById('dk-' + cid), value = el?.querySelector('.dk-val');
+      if (value) {
+        value.hidden = !deal_value;
+        value.textContent = _dkAmount(deal_value) + ' ' + currency;
+        el.closest('.dk-col').querySelector('.dk-sum').innerHTML = _dkMoney(col.by_currency);
+      }
+      el?.classList.remove('busy');
+    }
+    if (current()) status.textContent = 'Сумма сохранена';
   } catch (e) {
-    toast('⚠️ ' + errRu(e, 'Не сохранилось'));
-    if (btn) { btn.disabled = false; btn.textContent = '💾'; }
+    if (current()) status.textContent = errRu(e, 'Сумма не сохранилась');
+  } finally {
+    delete _DK_BUSY[cid];
+    panel.disabled = false;
+    if (current() && document.activeElement === document.body) panel.querySelector('button').focus();
   }
 }
 
@@ -605,22 +614,18 @@ function dkOpenDeal(id) {
   document.getElementById('dkCardTitle').textContent = '💼 ' + d.title;
   const facts = [
     d.contact ? '👤 ' + esc(d.contact) : '',
-    d.value ? '💰 ' + num(Math.round(d.value)) + ' ' + esc(d.currency) : '',
+    d.value ? '💰 ' + _dkAmount(d.value) + ' ' + esc(d.currency) : '',
     d.notes ? '📝 ' + esc(d.notes) : '',
   ].filter(Boolean).map(function (x) { return '<div style="font-size:13px;margin:0 0 4px">' + x + '</div>'; }).join('');
-  const stages = (_DK.columns || []).map(function (col) {
-    const cur = col.stage === d.stage;
-    return '<button class="btn ' + (cur ? 'btn-p' : 'btn-s') + ' dk-stagebtn"' + (cur ? ' disabled' : '') +
-      ' onclick="closeModal(\'mo-dk-card\');dkMoveDeal(' + id + ',\'' + esc(col.stage) + '\')">' +
-      (cur ? '✓ ' : '→ ') + esc(col.label) + '</button>';
-  }).join('');
+  const stages = _dkStages(d.stage, 'dkMoveDeal(' + id + ',');
   document.getElementById('dkCardBody').innerHTML =
     (facts ? '<div style="margin:0 0 12px">' + facts + '</div>' : '') +
     '<div style="font-size:12px;font-weight:600;color:var(--hint);margin:0 0 6px">Перевести на стадию</div>' +
     stages +
     '<button class="btn btn-s" style="width:100%;margin-top:6px" onclick="dkEditDeal(' + id + ')">✏️ Изменить</button>' +
     '<button class="btn btn-d" style="width:100%;margin-top:6px" onclick="dkDeleteDeal(' + id + ', this)">🗑 Удалить сделку</button>';
-  document.getElementById('mo-dk-card').classList.add('show');
+  showModal('mo-dk-card');
+  document.querySelector('#mo-dk-card .modal-x').focus();
 }
 
 // «+» в шапке колонки: новая сделка сразу в стадии этой колонки, а не в
@@ -702,10 +707,6 @@ async function dkDeleteDeal(id, el) {
 // же файле, а не в своём: весь мини-апп стоит у потолка размера
 // (tests/test_miniapp_minify.py), и общий словарь gzip экономит ~0,7 КБ.
 
-function _ciM(o) {
-  return Object.entries(o || {}).filter(function (p) { return p[1] > 0; })
-    .map(function (p) { return num(Math.round(p[1])) + ' ' + esc(p[0]); }).join(' · ');
-}
 
 // Изменение к прошлому периоду; pp — в процентных пунктах.
 function _ciD(v, pp) {
@@ -753,14 +754,14 @@ async function dkInsights(days) {
   if (a.losses.length) {
     h += _ciSec('💔 Где теряем сделки', a.losses.map(function (r) {
       return _ciRow(esc(r.label) + ' · ' + _dkPct(r.share), num(r.count) + ' сделок' +
-        (_ciM(r.value_by_currency) ? ' · упущено ' + _ciM(r.value_by_currency) : ''));
+        (_dkMoney(r.value_by_currency) ? ' · упущено ' + _dkMoney(r.value_by_currency) : ''));
     }).join(''), a.worst_loss_label ? 'Чаще всего теряем на стадии «' + esc(a.worst_loss_label) + '».' : '');
   }
   if (a.sources.length) {
     h += _ciSec('📡 Какие аккаунты приносят сделки', a.sources.map(function (s) {
       return _ciRow(esc(s.label), 'Сделок ' + num(s.leads) + ' · выиграно ' + num(s.won) +
         (s.win_rate != null ? ' · ' + _dkPct(s.win_rate) : '') + (s.open ? ' · в работе ' + num(s.open) : '') +
-        (_ciM(s.won_by_currency) ? ' · ' + _ciM(s.won_by_currency) : ''));
+        (_dkMoney(s.won_by_currency) ? ' · ' + _dkMoney(s.won_by_currency) : ''));
     }).join(''), 'По аккаунту, нашедшему клиента первым.');
   }
   if (a.neglected.length) {

@@ -69,6 +69,15 @@ _KNOWN_DOORLESS = frozenset({
     "/api/miniapp/cloud/set-paid",
     # Журнал действий команды — у владельца платформы, не у владельца кабинета.
     "/api/miniapp/team/audit",
+    # Отдельный список пульса удалён по запросу владельца: состояние и причина
+    # уже приходят в accounts.verdict и показаны в единственном списке.
+    # API оставлен для совместимости с ранее загруженной мини-апп; возвращать
+    # вторую кнопку/второй список ради него не нужно.
+    "/api/miniapp/fleet/pulse",
+    # Снять отдельные аккаунты с идущей операции (operation_bus.stop_accounts,
+    # 01.12.2026). Кнопку ставит экран одной операции (вкладка «Исполнители»),
+    # который собирается отдельным кругом поверх op_status.lifecycle_state;
+    # ручка приехала раньше экрана, чтобы он звал готовую дверь.
 })
 
 # Хвост пути, который фронт собирает из переменной: дверь есть, литерала с
@@ -85,10 +94,9 @@ _ASSEMBLED_TAILS = frozenset({
 
 
 def _front_source() -> str:
-    return "\n".join(
-        [(ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")]
-        + [p.read_text(encoding="utf-8")
-           for p in sorted((ROOT / "mini_app" / "screens").glob("*.js"))])
+    app = ROOT / "mini_app"
+    scripts = sorted([*app.glob("*.js"), *(app / "screens").glob("*.js")])
+    return "\n".join(p.read_text(encoding="utf-8") for p in [app / "index.html", *scripts])
 
 
 def _miniapp_paths() -> list[str]:

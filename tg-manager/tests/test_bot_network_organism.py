@@ -38,6 +38,36 @@ def test_all_active_or_no_bots_no_suggestion():
                    for s in build_suggestions(_snap(bots={"total": 0, "active": 0, "inactive": 0})))
 
 
+def test_revoked_token_bot_names_the_reason():
+    """С разбивкой: отозванный токен → свой сигнал про токен, а не общий."""
+    sugs = build_suggestions(_snap(bots={
+        "total": 14, "active": 13, "inactive": 1,
+        "broken_token": 1, "broken_webhook": 0, "paused": 0}))
+    b = next((s for s in sugs if s["id"] == "bots_token_revoked"), None)
+    assert b is not None and b["action"]["kind"] == "bots"
+    assert "токен" in b["title"].lower()
+    # Причина названа — общий «неактивны» по тому же боту не дублируется.
+    assert not any(s["id"] == "bots_inactive" for s in sugs)
+
+
+def test_stuck_webhook_bot_names_the_reason():
+    sugs = build_suggestions(_snap(bots={
+        "total": 10, "active": 10, "inactive": 0,
+        "broken_token": 0, "broken_webhook": 2, "paused": 0}))
+    b = next((s for s in sugs if s["id"] == "bots_webhook_stuck"), None)
+    assert b is not None and b["action"]["kind"] == "bots"
+    assert "вебхук" in b["title"].lower()
+
+
+def test_owner_paused_bot_is_not_a_token_warning():
+    """Намеренно выключенный бот — не поломка: ни одного сигнала о сети."""
+    sugs = build_suggestions(_snap(bots={
+        "total": 6, "active": 5, "inactive": 1,
+        "broken_token": 0, "broken_webhook": 0, "paused": 1}))
+    assert not any(s["id"] in ("bots_inactive", "bots_token_revoked",
+                               "bots_webhook_stuck") for s in sugs)
+
+
 def test_world_snapshot_has_bots_block():
     src = open(os.path.join(ROOT, "services", "organism", "world.py"), encoding="utf-8").read()
     assert "async def _bots" in src

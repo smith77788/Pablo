@@ -212,6 +212,122 @@ def deployment_topology_digest(detail: dict) -> str:
     return hashlib.sha256(json.dumps([nodes, edges], ensure_ascii=False).encode()).hexdigest()
 
 
+# Записать неопределённость ДО запроса, который Telegram не умеет повторять
+# идемпотентно. Отметка принадлежит узлу, а не отдельному номеру операции.
+_CREATION_INTENT = "creation_unconfirmed"
+_CREATION_TYPE = {"channel": "channel", "group": "group", "chat": "group"}
+
+
+async def reserve_network_creation(pool, owner: int, project: int, node: int,
+                                   operation: int, account: int) -> bool:
+    return bool(await pool.fetchval(
+        """UPDATE network_nodes n SET status='creation_unconfirmed',
+                config=COALESCE(n.config,'{}'::jsonb) ||
+                       jsonb_build_object('creation_operation',$4::bigint,
+                                          'creation_account',$5::bigint)
+             FROM network_instances p
+            WHERE p.id=$2 AND p.owner_id=$1 AND n.instance_id=p.id AND n.id=$3
+              AND n.ref_id IS NULL AND n.status IS DISTINCT FROM 'creation_unconfirmed'
+              AND n.node_type IN ('channel','group','chat')
+            RETURNING n.id""", owner, project, node, operation, account))
+
+
+async def clear_refused_network_creation(pool, owner: int, project: int,
+                                         node: int, operation: int) -> None:
+    """Только явный отказ Telegram, никогда не потерянный ответ или таймаут."""
+    await pool.execute(
+        """UPDATE network_nodes n SET status='pending',
+                  config=n.config - 'creation_operation' - 'creation_account'
+             FROM network_instances p
+            WHERE p.id=$2 AND p.owner_id=$1 AND n.instance_id=p.id AND n.id=$3
+              AND n.ref_id IS NULL AND n.status='creation_unconfirmed'
+              AND n.config->>'creation_operation'=$4""", owner, project, node, str(operation))
+
+
+_CREATION_CATALOG_RULE = """m.is_creator IS TRUE AND m.tg_blocked_at IS NULL
+    AND m.tg_replaced_by IS NULL AND (CASE WHEN $4='channel' THEN m.type='channel'
+      ELSE m.type IN ('group','supergroup','megagroup','chat','gigagroup') END)"""
+
+
+async def network_creation_candidates(pool, owner: int, project: int, node: int, search: str) -> dict | None:
+    target = await pool.fetchrow(
+        """SELECT n.node_type,n.config->>'creation_account' AS account
+             FROM network_nodes n JOIN network_instances p ON p.id=n.instance_id
+            WHERE p.owner_id=$1 AND p.id=$2 AND n.id=$3
+              AND n.ref_id IS NULL AND n.status='creation_unconfirmed'""",
+        owner, project, node,
+    )
+    if not target or not target["account"] or target["node_type"] not in _CREATION_TYPE:
+        return None
+    rows = await pool.fetch(
+        f"""SELECT m.channel_id::text AS id,m.title,m.username
+              FROM managed_channels m
+             WHERE m.owner_id=$1 AND m.acc_id::text=$3 AND {_CREATION_CATALOG_RULE}
+               AND NOT EXISTS (SELECT 1 FROM network_nodes n WHERE n.instance_id=$2 AND n.ref_id=m.channel_id)
+               AND ($5='' OR strpos(lower(m.title),lower($5))>0
+                    OR strpos(lower(COALESCE(m.username,'')),lower($5))>0 OR m.channel_id::text=$5)
+             ORDER BY m.added_at DESC NULLS LAST,m.channel_id DESC LIMIT 31""",
+        owner, project, target["account"], _CREATION_TYPE[target["node_type"]], search,
+    )
+    return {"items": [dict(row) for row in rows[:30]], "more": len(rows) > 30}
+
+
+async def reconcile_network_creation(pool, owner: int, project: int,
+                                     node_id: int, resource: int) -> dict:
+    """Подтверждение владельцем конкретного ресурса со сверенным создателем."""
+    from services import op_status
+
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute("SET LOCAL lock_timeout = '3s'")
+        await conn.execute("LOCK TABLE operation_queue IN SHARE ROW EXCLUSIVE MODE")
+        if not await conn.fetchval(
+            "SELECT id FROM network_instances WHERE id=$1 AND owner_id=$2 FOR UPDATE",
+            project, owner,
+        ):
+            return {"ok": False, "status": 404, "error": "Сеть не найдена"}
+        node = await conn.fetchrow(
+            """SELECT node_type,ref_id,status,
+                      config->>'creation_account' AS account
+                 FROM network_nodes WHERE id=$1 AND instance_id=$2 FOR UPDATE""",
+            node_id, project,
+        )
+        if not node:
+            return {"ok": False, "status": 404, "error": "Узел не найден"}
+        if node["ref_id"] == resource:
+            return {"ok": True, "resource_id": str(resource)}
+        if node["status"] != _CREATION_INTENT or node["ref_id"]:
+            return {"ok": False, "status": 409, "error": "Узел не ожидает сверки"}
+        if await conn.fetchval(
+            """SELECT 1 FROM operation_queue WHERE owner_id=$1 AND op_type='deploy_network'
+                 AND params->>'instance_id'=$2 AND status=ANY($3::text[])""",
+            owner, str(project), sorted(op_status.IN_FLIGHT),
+        ):
+            return {"ok": False, "status": 409, "error": "Сначала завершите развёртывание проекта"}
+        account = node["account"]
+        kind = _CREATION_TYPE.get(node["node_type"])
+        if not account or not kind or not await conn.fetchval(
+            f"""SELECT m.channel_id FROM managed_channels m
+                WHERE m.owner_id=$1 AND m.channel_id=$2 AND m.acc_id::text=$3
+                  AND {_CREATION_CATALOG_RULE}
+                FOR SHARE""", owner, resource, account, kind,
+        ):
+            return {"ok": False, "status": 404,
+                    "error": "Каталог не подтверждает, что этот ресурс создан исполнителем. Сверьте свои ресурсы в Telegram."}
+        if await conn.fetchval(
+            "SELECT 1 FROM network_nodes WHERE instance_id=$1 AND ref_id=$2 AND id<>$3 LIMIT 1",
+            project, resource, node_id,
+        ):
+            return {"ok": False, "status": 409, "error": "Ресурс уже привязан к другому узлу этой схемы"}
+        await conn.execute(
+            """UPDATE network_nodes SET ref_id=$1,status='created',
+                      config=config - 'creation_operation' - 'creation_account'
+               WHERE id=$2 AND instance_id=$3""", resource, node_id, project,
+        )
+        await _record_topology_change(conn, owner, project, "project_node_reconcile",
+                                      f"node:{node_id} {node['node_type']}:{resource}")
+    return {"ok": True, "resource_id": str(resource)}
+
+
 async def deployment_account(pool, owner_id: int, account_id: int):
     return await pool.fetchrow(
         """SELECT id, COALESCE(NULLIF(first_name,''), NULLIF(username,''), id::text) AS label
@@ -289,11 +405,7 @@ async def project_overview(pool, owner_id: int, *, limit: int):
     from services import op_status
 
     # Имена таблиц и условия доступны только из реестра каталога.
-    available = " ".join(
-        f"WHEN '{kind}' THEN EXISTS (SELECT 1 FROM {table} r "
-        f"WHERE r.{owner}=$1 AND r.{key}=n.ref_id AND ({eligible}))"
-        for kind, (table, key, owner, _, eligible) in PROJECT_RESOURCES.items()
-    )
+    available = _resource_checks()
     rows = await pool.fetch(
         f"""WITH projects AS (
               SELECT id, name, created_at FROM network_instances WHERE owner_id=$1
@@ -333,39 +445,135 @@ async def project_overview(pool, owner_id: int, *, limit: int):
     return [dict(row) for row in rows]
 
 
-async def project_catalog(pool, owner_id: int, kind: str, *, search="", ids=None, limit=31):
+async def project_catalog(pool, owner_id, project_id, kind, search, offset, limit, unlinked):
     table, key, owner, title, eligible = PROJECT_RESOURCES[kind]
-    return await pool.fetch(
-        f"""SELECT {key}::text AS id, COALESCE(NULLIF({title},''), NULLIF(username,''), {key}::text) AS label,
-                   COALESCE(username,'') AS username
-              FROM {table}
-             WHERE {owner}=$1 AND ({eligible})
-               AND ($2::bigint[] IS NULL OR {key}=ANY($2::bigint[]))
-               AND ($3='' OR strpos(lower(COALESCE({title},'')), lower($3))>0
-                    OR strpos(lower(COALESCE(username,'')), lower(ltrim($3,'@')))>0
-                    OR strpos({key}::text, $3)>0)
-             ORDER BY {key} LIMIT $4""",
-        owner_id, ids, search, limit,
+    rows = await pool.fetch(
+        f"""WITH project AS MATERIALIZED (
+              SELECT id FROM network_instances WHERE id=$2 AND owner_id=$1
+            ), linked AS (
+              SELECT DISTINCT n.ref_id FROM project p JOIN network_nodes n ON n.instance_id=p.id
+              WHERE n.ref_id IS NOT NULL AND (n.node_type=$3 OR ($3='group' AND n.node_type='chat'))
+            ), matching AS MATERIALIZED (
+              SELECT r.{key} AS id,
+                     COALESCE(NULLIF(r.{title},''), NULLIF(r.username,''), r.{key}::text) AS label,
+                     COALESCE(r.username,'') AS username
+              FROM {table} r CROSS JOIN project p
+              WHERE r.{owner}=$1 AND ({eligible})
+                AND (NOT $7 OR NOT EXISTS (SELECT 1 FROM linked WHERE ref_id=r.{key}))
+                AND ($4='' OR strpos(lower(COALESCE(r.{title},'')),lower($4))>0
+                     OR (ltrim($4,'@')<>'' AND strpos(lower(COALESCE(r.username,'')),lower(ltrim($4,'@')))>0)
+                     OR strpos(r.{key}::text,$4)>0)
+            ), page AS (
+              SELECT * FROM matching ORDER BY id LIMIT $5 OFFSET $6
+            )
+            SELECT t.total,p.id::text AS id,p.label,p.username FROM project
+            CROSS JOIN (SELECT count(*) AS total FROM matching) t LEFT JOIN page p ON true
+            ORDER BY p.id""",
+        owner_id, project_id, kind, search, limit, offset, unlinked,
+    )
+    if not rows:
+        return None
+    items = [{k: row[k] for k in ("id", "label", "username")} for row in rows if row["id"] is not None]
+    return items, int(rows[0]["total"])
+
+
+def _resource_checks() -> str:
+    # Table names and predicates are all trusted constants, not request fields.
+    return " ".join(
+        f"WHEN '{kind}' THEN EXISTS (SELECT 1 FROM {table} r "
+        f"WHERE r.{owner}=$1 AND r.{key}=n.ref_id AND ({eligible}))"
+        for kind, (table, key, owner, _, eligible) in PROJECT_RESOURCES.items()
     )
 
 
-async def project_topology_history(pool, owner_id: int, project_id: int) -> list[dict]:
+async def project_detail(pool, owner_id: int, project_id: int) -> dict | None:
+    """One owner-scoped snapshot for the project card, including its evidence."""
+    from services import op_status
     from services.infra_hub import ACTION_RU
 
     rows = await pool.fetch(
-        """SELECT action, target, operation_id, occurred_at FROM operation_audit
-            WHERE owner_id=$1 AND result='success' AND (
-                action IN ('project_node_add','project_node_detach','project_edge_add','project_edge_remove')
-                    AND target LIKE $2
-                OR action='restriction_cleanup_detach' AND target LIKE $3
+        f"""WITH project AS MATERIALIZED (
+              SELECT id,name,status,COALESCE(description,'') AS description
+              FROM network_instances WHERE owner_id=$1 AND id=$2
+            ), nodes AS MATERIALIZED (
+              SELECT n.id,n.node_type,n.label,n.ref_id,n.created_at,
+                     CASE WHEN n.ref_id IS NOT NULL THEN
+                       CASE (CASE WHEN n.node_type='chat' THEN 'group' ELSE n.node_type END)
+                         {_resource_checks()} END
+                     END AS available
+              FROM project p JOIN network_nodes n ON n.instance_id=p.id
+            ), edges AS (
+              SELECT e.id,e.source_node_id,e.target_node_id,e.edge_type,
+                     COALESCE(NULLIF(src.label,''),src.node_type,'#') AS from_label,
+                     COALESCE(NULLIF(dst.label,''),dst.node_type,'#') AS to_label,
+                     src.id IS NOT NULL AND dst.id IS NOT NULL AS valid
+              FROM project p JOIN network_edges e ON e.instance_id=p.id
+              LEFT JOIN nodes src ON src.id=e.source_node_id
+              LEFT JOIN nodes dst ON dst.id=e.target_node_id
+            ), history AS (
+              SELECT a.id,a.action,a.target,a.operation_id,a.occurred_at
+              FROM project p JOIN operation_audit a ON a.owner_id=$1
+              WHERE a.result='success' AND (
+                  a.action IN ('project_node_add','project_node_detach','project_node_reconcile','project_edge_add','project_edge_remove')
+                      AND a.target LIKE $3
+                  OR a.action='restriction_cleanup_detach' AND a.target LIKE $4
+              )
+              ORDER BY a.occurred_at DESC NULLS LAST,a.id DESC LIMIT 30
+            ), active_launch AS (
+              SELECT oq.id, oq.status
+              FROM project p JOIN operation_queue oq ON oq.owner_id=$1
+                   AND oq.op_type='deploy_network' AND oq.params->>'instance_id'=p.id::text
+              WHERE oq.status=ANY($5::text[])
+              ORDER BY oq.id DESC LIMIT 1
+            ), detail AS (
+              SELECT 0 AS section,id::bigint,status AS kind,name AS label,
+                     NULL::bigint AS ref_a,NULL::bigint AS ref_b,NULL::boolean AS flag,
+                     NULL::timestamptz AS happened_at,description AS detail_a,NULL::text AS detail_b
+              FROM project
+              UNION ALL
+              SELECT 1,id,node_type,label,ref_id,NULL,available,created_at,NULL,NULL FROM nodes
+              UNION ALL
+              SELECT 2,id,edge_type,NULL,source_node_id,target_node_id,valid,NULL,from_label,to_label FROM edges
+              UNION ALL
+              SELECT 3,id,action,target,operation_id,NULL,NULL,occurred_at,NULL,NULL FROM history
+              UNION ALL
+              SELECT 4,id,status,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM active_launch
             )
-            ORDER BY occurred_at DESC NULLS LAST, id DESC LIMIT 30""",
-        owner_id, f"project:{project_id} %", f"% project:{project_id}",
+            SELECT * FROM detail ORDER BY section,
+                CASE WHEN section=1 THEN happened_at END ASC NULLS LAST,
+                CASE WHEN section=3 THEN happened_at END DESC NULLS LAST,
+                CASE WHEN section=3 THEN -id ELSE id END""",
+        owner_id, project_id, f"project:{project_id} %", f"% project:{project_id}", sorted(op_status.IN_FLIGHT),
     )
-    return [{"label": ACTION_RU[row["action"]], "target": row["target"],
-             "operation_id": str(row["operation_id"]) if row["operation_id"] is not None else None,
-             "occurred_at": row["occurred_at"].isoformat() if row["occurred_at"] else None}
-            for row in rows]
+    if not rows:
+        return None
+    # The typed row stream avoids serializing the graph to JSON in SQL only
+    # to parse and serialize it again in the HTTP process.
+    project = rows[0]
+    out = {"id": project["id"], "name": project["label"], "status": project["kind"],
+           "description": project["detail_a"], "nodes": [], "edges": [],
+           "unresolved_edges": 0, "topology_history": []}
+    for row in rows[1:]:
+        section, rid, kind, label, a, b, flag, when, da, db = row
+        if section == 1:
+            node = {"id": rid, "type": kind, "label": label or "",
+                    "object_id": a, "object_id_text": str(a) if a is not None else None}
+            if flag is not None:
+                node["resource_available"] = flag
+            out["nodes"].append(node)
+        elif section == 2:
+            if flag:
+                out["edges"].append({"id": rid, "type": kind, "from_id": a, "to_id": b,
+                                     "from_label": da, "to_label": db})
+            else:
+                out["unresolved_edges"] += 1
+        elif section == 4:
+            out["active_launch"] = {"id": str(rid), "status": kind}
+        else:
+            out["topology_history"].append({"label": ACTION_RU[kind], "target": label,
+                                            "operation_id": str(a) if a is not None else None,
+                                            "occurred_at": when.isoformat() if when else None})
+    return out
 
 
 async def _record_topology_change(conn, owner_id, project_id, action, target):
@@ -448,10 +656,12 @@ async def detach_node(pool, owner_id: int, node_id: int) -> dict:
         ):
             return {"ok": False, "status": 404, "error": "Сеть не найдена"}
         node = await conn.fetchrow(
-            "SELECT node_type, ref_id FROM network_nodes WHERE id=$1 AND instance_id=$2 FOR UPDATE", node_id, project_id,
+            "SELECT node_type, ref_id, status FROM network_nodes WHERE id=$1 AND instance_id=$2 FOR UPDATE", node_id, project_id,
         )
         if node is None:
             return {"ok": False, "status": 404, "error": "Узел не найден"}
+        if node["status"] == _CREATION_INTENT and node["ref_id"] is None:
+            return {"ok": False, "status": 409, "error": "Сначала сверьте результат создания этого ресурса"}
         if await conn.fetchval(
             """SELECT 1 FROM operation_queue WHERE owner_id=$1 AND status='running'
                AND (op_type IN ('mass_publish','quick_post','bulk_post_chans') AND params->>'project_id'=$2
@@ -630,29 +840,34 @@ def topology_template(name: str) -> dict | None:
     }
 
 
-async def apply_template(pool: asyncpg.Pool, instance_id: int, name: str) -> dict:
-    """Создать узлы и рёбра шаблона в уже существующей сети.
-
-    Рёбра ставятся ПОСЛЕ узлов и по их настоящим id: ребро на несозданный узел
-    сделало бы связку «не готовой к развёртыванию» (`plan_deployment.ready`), и
-    человек получил бы сеть, которую нельзя развернуть.
-    """
-    tpl = topology_template(name)
-    if not tpl:
-        return {"ok": False, "error": "Неизвестный шаблон"}
-    ids: list[int] = []
-    for node in tpl["nodes"]:
-        res = await add_node(pool, instance_id, node["type"], node["label"])
-        if not res.get("ok"):
-            return {"ok": False, "error": "Не удалось создать узлы шаблона",
-                    "nodes": len(ids), "edges": 0}
-        ids.append(res["id"])
-    edges = 0
-    for i, j, etype in tpl["edges"]:
-        res = await add_edge(pool, instance_id, ids[i], ids[j], etype)
-        if res.get("ok"):
-            edges += 1
-    return {"ok": True, "label": tpl["label"], "nodes": len(ids), "edges": edges}
+async def apply_template(conn: asyncpg.Connection, instance_id: int, template: dict) -> dict:
+    """Insert one reviewed topology inside the caller's create transaction."""
+    labels = [node["label"] for node in template["nodes"]]
+    nodes = await conn.fetch(
+        """INSERT INTO network_nodes (instance_id, node_type, label)
+           SELECT $1, node.kind, node.label FROM unnest($2::text[], $3::text[]) AS node(kind, label)
+           RETURNING id, label""",
+        instance_id, [node["type"] for node in template["nodes"]], labels,
+    )
+    by_label = {row["label"]: row["id"] for row in nodes}
+    if len(by_label) != len(labels) or set(by_label) != set(labels):
+        raise RuntimeError("Incomplete network template nodes")
+    ids = [by_label[label] for label in labels]
+    edges = template["edges"]
+    written = await conn.fetchval(
+        """WITH inserted AS (
+               INSERT INTO network_edges (instance_id, source_node_id, target_node_id, edge_type)
+               SELECT $1, edge.src, edge.dst, edge.kind
+               FROM unnest($2::int[], $3::int[], $4::text[]) AS edge(src, dst, kind)
+               RETURNING id
+           ) SELECT count(*) FROM inserted""",
+        instance_id, [ids[i] for i, _, _ in edges], [ids[j] for _, j, _ in edges],
+        [kind for _, _, kind in edges],
+    )
+    if written != len(edges):
+        raise RuntimeError("Incomplete network template edges")
+    return {"template": template["key"], "template_label": template["label"],
+            "nodes": len(nodes), "edges": written}
 
 
 _NODE_FACTORY = {
@@ -673,43 +888,71 @@ _EDGE_ACTION = {
 
 
 def plan_deployment(nodes: list[dict], edges: list[dict]) -> dict:
-    """Из топологии связки — упорядоченный план развёртывания (чистая функция).
-
-    nodes: [{id, type, label, object_id}] — object_id задан → объект уже
-    существует (создавать не нужно). edges: [{from_id, to_id, type, from_label,
-    to_label}]. Сначала шаги создания недостающих узлов (через фабрики), затем
-    шаги связывания. Возвращает {steps[], create, wire, factories{}, ready}.
-    """
-    by_id = {n.get("id"): n for n in (nodes or [])}
+    """Separate worker-supported steps, local-only links and launch blockers."""
+    by_id = {n["id"]: n for n in nodes}
     steps: list[dict] = []
+    blockers: list[dict] = []
     factories: dict[str, int] = {}
-    create = 0
-    for n in nodes or []:
+    blocked_ids = set()
+    ntypes = {n["id"]: (n.get("type") or "").lower() for n in nodes}
+    for n in nodes:
         if n.get("object_id"):
-            continue  # уже существует
-        meta = _NODE_FACTORY.get((n.get("type") or "").lower())
+            continue
+        node_id, kind = n["id"], ntypes[n["id"]]
+        meta = _NODE_FACTORY.get(kind)
         label = n.get("label") or (meta["label"] if meta else "узел")
-        if meta:
-            factories[meta["factory"]] = factories.get(meta["factory"], 0) + 1
-        steps.append({"kind": "create", "node_id": n.get("id"),
-                      "factory": meta["factory"] if meta else None,
-                      "text": f"Создать {label}" + (f" (фабрика: {meta['label']})" if meta else "")})
-        create += 1
-    wire = 0
-    for e in edges or []:
-        src = by_id.get(e.get("from_id"), {})
-        dst = by_id.get(e.get("to_id"), {})
-        src_l = e.get("from_label") or src.get("label") or "#"
-        dst_l = e.get("to_label") or dst.get("label") or "#"
-        tmpl = _EDGE_ACTION.get((e.get("type") or "").lower(), "Связать {src} ↔ {dst}")
-        steps.append({"kind": "wire", "edge_type": e.get("type"),
-                      "text": tmpl.format(src=src_l, dst=dst_l)})
-        wire += 1
-    # Готовность: есть ли что разворачивать и все ли рёбра ссылаются на реальные узлы.
-    dangling = any(e.get("from_id") not in by_id or e.get("to_id") not in by_id
-                   for e in (edges or []))
-    return {"steps": steps, "create": create, "wire": wire,
-            "factories": factories, "ready": bool(steps) and not dangling}
+        if n.get("status") == _CREATION_INTENT:
+            blocked_ids.add(node_id)
+            blockers.append({"code": _CREATION_INTENT, "node_id": node_id,
+                             "text": f"{label}: Telegram мог создать ресурс. Сверьте его, прежде чем продолжить."})
+            continue
+        if kind == "bot":
+            text = f"{label}: привяжите существующего бота. Развёртывание сетки само ботов не создаёт."
+        elif not meta:
+            text = f"{label}: для этого типа нет шага создания. Привяжите свой ресурс."
+        else:
+            factory = meta["factory"]
+            factories[factory] = factories.get(factory, 0) + 1
+            steps.append({"kind": "create", "node_id": node_id, "factory": factory,
+                          "text": f"Создать {label} (фабрика: {meta['label']})"})
+            continue
+        blocked_ids.add(node_id)
+        blockers.append({"code": "missing_bot_binding" if kind == "bot" else "unsupported_node",
+                         "node_id": node_id, "text": text})
+    create = len(steps)
+    local_links = 0
+    channels = {"channel", "group", "chat"}
+    discussions = channels - {"channel"}
+    for e in edges:
+        source, target = e.get("from_id"), e.get("to_id")
+        action = (e.get("type") or "").lower()
+        src = e.get("from_label") or by_id.get(source, {}).get("label") or "#"
+        dst = e.get("to_label") or by_id.get(target, {}).get("label") or "#"
+        st, dt = ntypes.get(source), ntypes.get(target)
+        issue = None
+        if st is None or dt is None or source == target:
+            issue = "Проверьте конечные узлы связи"
+        elif action in ("ownership", "partnership"):
+            local_links += 1
+            continue
+        elif source in blocked_ids or target in blocked_ids:
+            issue = "Сначала привяжите недостающие ресурсы"
+        elif action == "admin" and not (st in ("bot", "account") and dt in channels):
+            issue = "Для связи администратора нужны бот или аккаунт и канал или чат"
+        elif action in ("attach", "link") and not (
+            (st == "channel" and dt in discussions) or (dt == "channel" and st in discussions)
+        ):
+            issue = "Обсуждение связывает канал и группу"
+        elif action == "crosspost" and not (st in channels and dt in channels):
+            issue = "Кросспостинг требует каналы или чаты"
+        elif action not in _EDGE_ACTION:
+            issue = "У связи нет поддерживаемого действия"
+        if issue:
+            blockers.append({"code": "blocked_edge", "text": f"{src} → {dst}: {issue}."})
+            continue
+        steps.append({"kind": "wire", "edge_type": action, "text": _EDGE_ACTION[action].format(src=src, dst=dst)})
+    return {"steps": steps, "create": create, "wire": len(steps)-create, "factories": factories,
+            "blockers": blockers, "local_links": local_links, "ready": bool(steps) and not blockers}
 
 
 async def get_graph_data(pool: asyncpg.Pool, owner_id: int) -> dict:

@@ -148,4 +148,8 @@ def make_run_handler(pool, get_uid, *, search=None, timeout=RUN_TIMEOUT,
 
 def setup_routes(app: web.Application, pool) -> None:
     from services.mini_app_api import _get_uid
-    app.router.add_post("/api/miniapp/uch/ai/run", make_run_handler(pool, _get_uid))
+    # Именем, а не вызовом в аргументе: сторож осиротевших ручек
+    # (tests/test_uch_bulk_routes_registered.py) сверяет имена хендлеров с
+    # регистрациями и фабрику в аргументе не видит.
+    run_contacts = make_run_handler(pool, _get_uid)
+    app.router.add_post("/api/miniapp/uch/ai/run", run_contacts)

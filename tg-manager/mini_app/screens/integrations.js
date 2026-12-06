@@ -59,14 +59,14 @@ function _igRender(d) {
     '<div>Подключите свою почту для одиночных обращений с доказательствами.</div>' +
     '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="openMailboxes()">📧 Подключить и управлять почтой</button>');
   // ── API ──
+  h += '<div class="sec">ИИ-агенты</div>' + _igBox(
+    '<div>Подключите совместимый ИИ-клиент через MCP с ключом только для чтения.</div>' +
+    '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="openAgentBridge()">Настроить подключение ИИ-агента</button>');
   const keys = (d.keys || []).filter(k => k.is_active);
   h += '<div class="sec">🔑 Публичный API</div>';
   h += _igBox(
     '<div><b>Адрес API:</b> <code style="word-break:break-all">' + esc(d.api_base || '') + '</code></div>' +
-    _igHint('Ключ передаётся заголовком <code>X-Api-Key</code>. Владелец берётся из ключа — ' +
-      'передавать owner_id не нужно. Доступно: <code>GET /me</code>, <code>/accounts</code>, ' +
-      '<code>/operations</code>, <code>/operations/{id}</code>, <code>/get_messages</code>, ' +
-      '<code>POST /send_message</code>, <code>/click_button</code>.') +
+    _igHint('Используйте <code>X-Api-Key</code>. Методы и примеры есть в документации.') +
     '<div style="margin-top:8px">Активных ключей: <b>' + keys.length + '</b> из ' + (d.max_keys || 5) + '</div>' +
     '<div style="display:flex;gap:8px;margin-top:8px">' +
       '<button class="btn btn-p" style="flex:1" onclick="igCreateKey(false)">+ Ключ</button>' +
@@ -263,23 +263,27 @@ async function igSaveWebhook() {
   }
 }
 
-async function openWebhook(id) {
+async function openWebhook(id, focusFilter) {
+  if (_igWhId !== id) _igRenderWebhook.failedOnly = false;
   _igWhId = id;
+  const seq = openWebhook.seq = (openWebhook.seq || 0) + 1;
   _igScreen('s-ig-wh', '📡 Получатель', 'openWebhook(_igWhId)');
   push('s-ig-wh');
   const body = document.getElementById('s-ig-wh-body');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/webhooks/' + id + '/deliveries');
-    body.innerHTML = _igRenderWebhook(d.endpoint, d.deliveries || [], d.total || 0);
+    const d = await api('/api/miniapp/webhooks/' + id + '/deliveries' + (_igRenderWebhook.failedOnly ? '?failed=1' : ''));
+    if (seq !== openWebhook.seq) return;
+    body.innerHTML = _igRenderWebhook(d.endpoint, d.deliveries || [], d.total || 0, d.failed || 0);
+    if (focusFilter && body.closest('.show')) body.querySelector('[aria-pressed]').focus();
   } catch (e) {
-    body.innerHTML = errHtml(errRu(e), 'openWebhook(' + id + ')');
+    if (seq === openWebhook.seq) body.innerHTML = errHtml(errRu(e), 'openWebhook(' + id + ')');
   }
 }
 
 const _IG_STATUS = { delivered: '✅ доставлено', pending: '⏳ в очереди', failed: '❌ не доставлено', skipped: '⏭ пропущено' };
 
-function _igRenderWebhook(ep, items, total) {
+function _igRenderWebhook(ep, items, total, failedTotal) {
   let h = '';
   const where = ep.kind === 'sheets'
     ? '📊 Лист «' + esc(ep.sheet_name) + '»'
@@ -297,20 +301,18 @@ function _igRenderWebhook(ep, items, total) {
   h += '<div class="sec">События</div>' + _igHint('Ничего не отмечено — придут все события.') +
     '<div style="margin-top:6px">' + _igEventChecks(ep.events) + '</div>' +
     '<button class="btn btn-s" style="width:100%;margin:6px 0 10px" onclick="igSaveEvents(' + ep.id + ')">Сохранить события</button>';
-  h += '<div class="sec">Последние доставки' + (total > items.length ? ' (' + items.length + ' из ' + total + ')' : '') + '</div>';
+  const only = !!_igRenderWebhook.failedOnly;
+  const count = only ? failedTotal : total;
+  h += '<div class="sec">Журнал доставок · ' + items.length + ' из ' + count + '</div>' +
+    '<button class="btn btn-s" aria-pressed="' + only + '" onclick="igToggleFailedOnly()">Только сбои (' + failedTotal + ')</button>';
   if (!items.length) {
-    h += empty('📭', 'Доставок пока не было', 'Как только случится событие, оно появится здесь');
+    h += empty('📭', only ? 'Сбоев нет' : 'Доставок пока не было', '');
   }
   _igRenderWebhook.items = items;
-  const failed = igFailedDeliveries(items);
-  if (failed.length) {
-    h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:0 0 8px">' +
-      '<span class="chip' + (_igRenderWebhook.failedOnly ? ' on' : '') + '" role="button" tabindex="0" onclick="igToggleFailedOnly()">❌ Только неудачные (' + failed.length + ')</span>' +
-      '<button class="btn btn-s" style="padding:5px 10px;min-width:0;font-size:12px" onclick="igRedeliverFailed()">🔁 Повторить все неудачные</button>' +
-    '</div>';
+  if (igFailedDeliveries(items).length) {
+    h += '<button class="btn btn-s" onclick="igRedeliverFailed()">Повторить сбои из списка</button>';
   }
-  const shown = _igRenderWebhook.failedOnly && failed.length ? failed : items;
-  h += shown.map(it =>
+  h += items.map(it =>
     '<div class="row"><div class="row-body">' +
       '<div class="row-name">' + esc(it.summary || it.event_label) + '</div>' +
       '<div class="row-val" style="color:var(--hint)">' + (_IG_STATUS[it.status] || esc(it.status)) +
@@ -401,13 +403,13 @@ function igFailedDeliveries(items) {
 
 function igToggleFailedOnly() {
   _igRenderWebhook.failedOnly = !_igRenderWebhook.failedOnly;
-  if (_igWhId) openWebhook(_igWhId);
+  if (_igWhId) openWebhook(_igWhId, true);
 }
 
 async function igRedeliverFailed() {
   const ids = igFailedDeliveries(_igRenderWebhook.items).map(it => Number(it.id)).filter(n => n > 0);
   if (!ids.length) return;
-  if (!await askConfirm('Повторить ' + ids.length + ' ' + plural(ids.length, 'неудачную доставку', 'неудачные доставки', 'неудачных доставок') + '? Получатель получит эти события ещё раз.')) return;
+  if (!await askConfirm('Повторить ' + ids.length + ' ' + plural(ids.length, 'неудачную доставку', 'неудачные доставки', 'неудачных доставок') + '? Получатель может получить события повторно.')) return;
   let ok = 0, bad = 0;
   for (const id of ids) {
     try {

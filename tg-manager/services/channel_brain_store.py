@@ -115,7 +115,7 @@ def _row_to_brain(row) -> ChannelBrain:
     )
 
 
-async def get_profile(pool, owner_id: int, channel_key: str) -> Optional[ChannelBrain]:
+async def get_profile(pool, owner_id: int, channel_key: str, *, strict: bool = False) -> Optional[ChannelBrain]:
     """Политика канала или None. Fail-soft: сбой БД → None (не роняем вызывающего).
 
     Разбор строки — тоже внутри try: руками поправленный JSONB с мусором
@@ -130,6 +130,8 @@ async def get_profile(pool, owner_id: int, channel_key: str) -> Optional[Channel
         )
         return _row_to_brain(row) if row else None
     except Exception:
+        if strict:
+            raise
         log.warning("channel_brain_store.get_profile failed owner=%s ch=%s",
                     owner_id, channel_key, exc_info=True)
         return None

@@ -63,29 +63,28 @@ async function _flTick() {
 // Первая загрузка — со скелетом; фоновая — на месте, без мигания экрана.
 async function _flLoad(silent) {
   const body = document.getElementById('udBody');
-  if (!body) return;
+  if (!body || _udTabCur !== 'live') return;
+  const current = _udRequest();
+  clearTimeout(_flSchedule.timer);
   if (!silent) body.innerHTML = UI.skeleton(6);
   try {
     const d = await api('/api/miniapp/dashboard/live');
-    if (!_flVisible() && silent) return;
-    const html = _flRender(d, _flPrev);
-    if (typeof _udTabCur !== 'undefined' && _udTabCur !== 'live') return;
-    body.innerHTML = html;
+    if (!current()) return;
+    body.innerHTML = _flRender(d, _flPrev);
     _flPrev = d;
     _flAt = Date.now();
     _flStale = false;
   } catch (e) {
-    if (!silent) {
-      body.innerHTML = UI.empty('⚠️ ' + errRu(e, 'Не удалось загрузить состояние флота')) +
-        '<div class="fl-center">' + UI.button('↺ Повторить', '_flLoad') + '</div>';
-      return;
-    }
-    // Сбой фонового обновления не затирает экран: остаются прежние цифры,
-    // а строка состояния честно говорит, что они не свежие.
-    _flStale = true;
+    if (!current()) return;
+    if (!body.querySelector('#flClock') || [401,403,404].includes(e?.status)) {
+      _flPrev = null;
+      body.innerHTML = errHtml(errRu(e), '_udReload()');
+    } else _flStale = true;
   } finally {
-    _flTickClock();
-    _flSchedule();
+    if (current()) {
+      _flTickClock();
+      _flSchedule();
+    }
   }
 }
 
@@ -174,16 +173,19 @@ function _flTile(ico, label, val, prev, worseUp, tone, fn, ...args) {
   const oc = fn ? ' onclick="' + UI.call(fn, ...args) + '" role="button" tabindex="0"' : '';
   return '<div class="fl-tile ' + (tone || '') + '"' + oc + '>' +
     '<div class="fl-tile-lbl">' + UI.esc(ico) + ' ' + UI.esc(label) + '</div>' +
-    '<div class="fl-tile-val">' + _flVal(val, prev, worseUp) + '</div></div>';
+    '<div class="fl-tile-val">' + (val == null ? 'Нет данных' : _flVal(val, prev, worseUp)) + '</div></div>';
 }
 
-function _flVerdict(score, f, crit) {
-  if (!f || !f.total) return 'Аккаунтов пока нет — добавьте первый, и здесь появится живая картина флота.';
+function _flVerdict(score, f, crit, quarantine) {
+  if (!f) return 'Состояние аккаунтов сейчас недоступно. Это не означает, что флот пуст или ограничений нет.';
+  if (!f.total) return 'Аккаунтов пока нет — добавьте первый, и здесь появится живая картина флота.';
   if (crit > 0) return 'За сутки ограничения получили аккаунтов: ' + crit + '. Посмотрите ленту ниже.';
-  if (score === null || score === undefined) return 'Пульс ещё считается.';
-  if (score >= 70) return 'Флот в форме: можно запускать работу.';
+  if (f.restricted > 0 || f.cooldown > 0 || quarantine > 0)
+    return 'Часть флота недоступна: проверьте спамблок, кулдаун и карантин перед запуском.';
+  if (score === null || score === undefined) return 'Оценка пульса недоступна. Состояние ограничений не подтверждено.';
+  if (score >= 70) return 'Хорошая оценка здоровья. Допуск к конкретной операции проверяется отдельно.';
   if (score >= 40) return 'Есть риски: часть аккаунтов лучше поберечь.';
-  return 'Флоту плохо: разберите карантин и ограничения прежде чем запускать новое.';
+  return 'Низкая оценка здоровья: разберите карантин и ограничения прежде чем запускать новое.';
 }
 
 function _flTitle(o) {
@@ -215,7 +217,7 @@ function _flRender(d, prev) {
   const live = '<div class="fl-live">' +
     '<span id="flDot" class="fl-dot"></span>' +
     '<span id="flClock" class="fl-clock">обновлено только что</span>' +
-    '<label class="fl-auto"><input type="checkbox"' + (_flAutoOn() ? ' checked' : '') +
+    '<label class="fl-auto chk-row"><input type="checkbox"' + (_flAutoOn() ? ' checked' : '') +
     ' onchange="flSetAuto(this.checked)"> авто</label>' +
     '<span class="ui-link" role="button" tabindex="0" onclick="_flLoad()">⟳</span></div>';
 
@@ -225,7 +227,7 @@ function _flRender(d, prev) {
     '<div class="fl-hero-ring" onclick="' + UI.call('openHealth') + '" role="button" tabindex="0">' + _flRing(score) + '</div>' +
     '<div class="fl-hero-body">' +
       '<div class="fl-hero-title">Здоровье флота</div>' +
-      '<div class="fl-hero-sub">' + UI.esc(_flVerdict(score, f, d.critical_24h || 0)) + '</div>' +
+      '<div class="fl-hero-sub">' + UI.esc(_flVerdict(score, f, d.critical_24h || 0, pu.quarantine)) + '</div>' +
       (f ? '<div class="fl-hero-meta">В строю ' + _flVal(f.online, pf.online, false) +
         ' из ' + _flN(total) + (d.critical_24h ? ' · <span class="fl-bad">🚨 ' + _flN(d.critical_24h) + ' за сутки</span>' : '') +
         '</div>' : '') +
@@ -237,7 +239,7 @@ function _flRender(d, prev) {
     _flTile('🟢', 'В строю', f.online, pf.online, false, 'is-good', 'healthGoAccounts', 'active') +
     _flTile('🔥', 'Прогрев', f.warming, pf.warming, null, 'is-info', 'openWarmup') +
     _flTile('⏳', 'Кулдаун', f.cooldown, pf.cooldown, true, 'is-warn', 'healthGoAccounts', 'cooldown') +
-    _flTile('🛡', 'Карантин', pu.quarantine || 0, ppu.quarantine, true, 'is-warn', 'openHealth') +
+    _flTile('🛡', 'Карантин', pu.quarantine, ppu.quarantine, true, 'is-warn', 'openHealth') +
     _flTile('🚫', 'Спамблок', f.restricted, pf.restricted, true, 'is-restr', 'healthGoAccounts', 'spamblock') +
     _flTile('⛔', 'Бан и сессии', (f.lost || 0) + (f.session || 0),
             (pf.lost === undefined ? undefined : (pf.lost || 0) + (pf.session || 0)), true, 'is-bad',

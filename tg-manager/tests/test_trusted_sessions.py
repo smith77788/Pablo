@@ -55,7 +55,7 @@ def test_trusted_session_is_not_counted_or_alerted(monkeypatch):
     async def _ok(pool, owner, key, cooldown):
         return True
 
-    async def _notify(pool, bot, owner, pref, text, reply_markup=None, *, dedup_key=None):
+    async def _notify(pool, bot, owner, pref, text, reply_markup=None, *, dedup_key=None, link=None):
         sent.append(text)
         return True
 
@@ -80,7 +80,7 @@ def test_untrusted_session_still_counts(monkeypatch):
     async def _ok(pool, owner, key, cooldown):
         return True
 
-    async def _notify(pool, bot, owner, pref, text, reply_markup=None, *, dedup_key=None):
+    async def _notify(pool, bot, owner, pref, text, reply_markup=None, *, dedup_key=None, link=None):
         sent.append(text)
         return True
 

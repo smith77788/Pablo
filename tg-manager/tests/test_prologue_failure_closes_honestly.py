@@ -16,6 +16,7 @@ UPDATE: `status='failed'`, `error_msg` — и всё. Ни `result`, ни гра
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -109,6 +110,7 @@ def harness(monkeypatch):
 
 def _fail_in_prologue(pool):
     row = {"id": 31, "owner_id": 555, "op_type": "mass_invite",
+           "dispatch_claimed_at": datetime(2026, 12, 6, tzinfo=timezone.utc),
            "params": json.dumps({"account_ids": [1]})}
 
     async def _go():

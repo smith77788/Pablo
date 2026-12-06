@@ -304,12 +304,18 @@ def test_the_resume_toast_mentions_the_running_ones():
 def test_detail_pause_button_does_not_cancel():
     """Кнопка «Приостановить» обязана звать pauseOp, а не cancelOp."""
     html = _index_html()
-    m = re.search(r"if \(o\.status==='pending'\) \{(.*?)\n    \} else if \(o\.status==='running'\)",
+    # Блок управления живёт в _opDetControlsHtml и решает по жизненному
+    # циклу (op_status.lifecycle_state): ожидающая операция — ветка 'waiting'.
+    m = re.search(r"if \(lc === 'waiting'\) \{(.*?)\n  \} else if \(lc === 'running'\)",
                   html, re.S)
     assert m, "блок управления операцией на экране деталей не найден"
     block = m.group(1)
-    assert "pauseOp(" in block, "«Приостановить» должна звать pauseOp"
-    assert "cancelOp(${o.id},true)" in block, "отмена обязана спрашивать подтверждение"
+    assert "opDetAct('pause'" in block, "«Приостановить» должна звать паузу"
+    assert "opDetAct('cancel'" in block, "отмена — отдельная кнопка"
+    act = html[html.index("async function opDetAct("):]
+    act = act[:act.index("\n}\n")]
+    assert "pauseOp(id)" in act and "cancelOp(id, true)" in act, (
+        "пауза обязана звать pauseOp, а отмена — спрашивать подтверждение")
     assert "⏸ Приостановить" in block and "✕ Отменить" in block, (
         "пауза и отмена должны быть разными кнопками с разными подписями")
 

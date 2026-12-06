@@ -16,10 +16,13 @@ CRM, дубликаты, смарт-теги, массовые действия 
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 import json as _json
 import re
 import time
+from uuid import UUID
 
+import asyncpg
 from aiohttp import web
 
 # id контакта — UUID. Проверяем форму ДО запроса: asyncpg биндит uuid без
@@ -35,12 +38,13 @@ _OVERDUE_CAP = 200
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты хранилища контактов на приложении мини-аппа."""
     from services.contacts_hub import segments as _segments
+    from services.contacts_hub.bulk_ops_engine import BulkContactReceiptMissing, BulkContactRequestConflict
     # На уровне setup_routes, а не внутри обработчика: `except BadDate` в
     # обработчике вычисляется и тогда, когда до ленивого импорта дело не
     # дошло, и неразрешённое имя превратило бы любую раннюю ошибку в NameError.
     from services.contacts_hub.repository import BadDate
     from services.mini_app_api import (
-        _BAD_BODY, _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _safe_count,
+        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _safe_count,
         _safe_fetch, _safe_fetchrow, _safe_fetchval, alive_accounts, log,
         read_upload, read_upload_text, UploadTooLarge,
         bad_body_response,
@@ -165,7 +169,13 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid: return _err("Unauthorized", 401)
         try:
             contact_id = request.match_info['contact_id']
-            from services.contacts_hub.repository import get_contact
+            from services.contacts_hub.repository import get_contact, get_crm_contact_card
+            if request.query.get("view") == "crm-card":
+                # Формат уже проверен общим _uuid_guard до входа в ручку.
+                card = await get_crm_contact_card(pool, _uuid.UUID(contact_id), uid)
+                if not card:
+                    return _err("Не найдено", 404)
+                return _json_resp({"contact": card})
             result = await get_contact(pool, contact_id, uid)
             if not result: return _err("Не найдено", 404)
             # Авто-обогащение (чистое, на чтение): активность + предполагаемый язык.
@@ -1024,8 +1034,22 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             contact_id = request.match_info['contact_id']
             data = await request.json()
+            if not isinstance(data, dict):
+                return _err("Неверное тело запроса", 400)
+            guarded = "expected_updated_at" in data
+            raw_version = data.pop("expected_updated_at", None)
+            expected = None
+            if raw_version is not None:
+                try:
+                    if not isinstance(raw_version, str) or len(raw_version) > 64:
+                        raise ValueError
+                    expected = datetime.fromisoformat(raw_version)
+                    if expected.tzinfo is None:
+                        raise ValueError
+                except ValueError:
+                    return _err("Некорректная версия карточки", 400)
             from services.contacts_hub.repository import (
-                get_contact, update_contact, log_contact_history)
+                get_contact, update_contact, update_contact_if_current, log_contact_history)
             from services.contacts_hub.versioning_engine import (
                 changed_against, create_version, snapshot_of, summary_of)
             # Снимок ДО правки. Экран «Версии» обещает «версии создаются при
@@ -1033,9 +1057,21 @@ def setup_routes(app: web.Application, pool) -> None:
             # отсюда, ни откуда-либо ещё в продукте, так что список версий был
             # пуст всегда, а откату было некуда откатываться.
             before = await get_contact(pool, contact_id, uid)
-            success = await update_contact(pool, contact_id, uid, data)
-            if not success: return _err("Не найдено", 404)
-            await log_contact_history(pool, contact_id, uid, 'edit', source='user')
+            if not before:
+                return _err("Не найдено", 404)
+            updated_at = None
+            if guarded:
+                updated_at = await update_contact_if_current(pool, contact_id, uid, data, expected)
+                if updated_at is None:
+                    return _err("Клиента уже изменили. Откройте актуальную карточку перед сохранением.", 409)
+            elif not await update_contact(pool, contact_id, uid, data):
+                return _err("Не найдено", 404)
+            try:
+                await log_contact_history(pool, contact_id, uid, 'edit', source='user')
+            except Exception as exc:
+                if not guarded:
+                    raise
+                log.warning("uch_contact_update: история недоступна: %s", type(exc).__name__)
             if before and before.get('contact'):
                 snapshot = snapshot_of(before['contact'])
                 # Только то, что правка реально меняет: экран отправляет
@@ -1054,7 +1090,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     # из-за непишущейся версии значит показать владельцу ошибку
                     # там, где всё получилось.
                     log.exception("uch_contact_update: версия не создана")
-            return _json_resp({'ok': True})
+            return _json_resp({'ok': True, 'updated_at': updated_at.isoformat()} if guarded else {'ok': True})
         except BadDate as bad:
             # Непонятная дата — это ошибка ввода, а не сбой сервера: 500 с
             # «внутренней ошибкой» заставлял владельца жать «Сохранить» снова.
@@ -1519,11 +1555,13 @@ def setup_routes(app: web.Application, pool) -> None:
             vnum = int(request.match_info['version_num'])
         except (KeyError, ValueError):
             return _err("Неверный номер версии", 400)
+        from services.contacts_hub.versioning_engine import RollbackPreviewChanged, rollback_to_version
         try:
-            from services.contacts_hub.versioning_engine import rollback_to_version
-            ok = await rollback_to_version(pool, cid, uid, vnum)
+            ok = await rollback_to_version(pool, cid, uid, vnum, expected_revision=request.headers.get("If-Match"))
             if not ok: return _err("Версия не найдена", 404)
             return _json_resp({'ok': True})
+        except RollbackPreviewChanged:
+            return _err("Карточку уже изменили. Нажмите «Откат» заново, чтобы проверить новые изменения.", 412)
         except Exception:
             log.exception("uch_rollback")
             return _err(_INTERNAL_ERROR, 500)
@@ -1974,14 +2012,71 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("uch_bulk_untag")
             return _err(_INTERNAL_ERROR, 500)
 
+    _bulk_db_unavailable_errors = (
+        ConnectionError, TimeoutError, asyncpg.PostgresConnectionError,
+        asyncpg.CannotConnectNowError, asyncpg.AdminShutdownError, asyncpg.CrashShutdownError,
+    )
+
+    def bulk_contact_unavailable() -> web.Response:
+        response = _err("База временно недоступна. После восстановления проверьте результат операции.", 503)
+        response.headers.update({"Cache-Control": "no-store", "Retry-After": "2"})
+        return response
+
+    def _bulk_field_body(data, field, default, validate):
+        if not isinstance(data, dict):
+            return None, None, None, None, "Ожидается список выбранных контактов"
+        ids = data.get("contact_ids", [])
+        if not isinstance(ids, list) or len(ids) > 10_000:
+            return None, None, None, None, "За один раз можно изменить не более 10 000 контактов"
+        if any(not isinstance(cid, str) or not _UUID_RE.fullmatch(cid) for cid in ids):
+            return None, None, None, None, "В списке есть неверный идентификатор контакта"
+        value = data.get(field, default)
+        if not validate(value):
+            return None, None, None, None, "Указано недопустимое значение"
+        raw_id = data.get("request_id")
+        if raw_id is not None and (not isinstance(raw_id, str) or not _UUID_RE.fullmatch(raw_id)):
+            return None, None, None, None, "Неверный ключ массовой операции"
+        receipt_only = data.get("receipt_only", False)
+        if type(receipt_only) is not bool or (receipt_only and not raw_id):
+            return None, None, None, None, "Укажите ключ для проверки прошлого результата"
+        return [cid.lower() for cid in ids], value, UUID(raw_id) if raw_id else None, receipt_only, None
+
+    async def uch_bulk_results(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services.contacts_hub.bulk_ops_engine import latest_bulk_contact_results
+
+        try:
+            results = await latest_bulk_contact_results(pool, uid)
+        except _bulk_db_unavailable_errors:
+            return bulk_contact_unavailable()
+        except Exception:
+            log.exception("uch_bulk_results")
+            return _err(_INTERNAL_ERROR, 500)
+        response = _json_resp({"results": results})
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     async def uch_bulk_favorite(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
         try:
             data = await request.json()
             from services.contacts_hub.bulk_ops_engine import bulk_set_favorite
-            result = await bulk_set_favorite(pool, uid, data.get('contact_ids', []), data.get('is_favorite', True))
+            contact_ids, value, request_id, receipt_only, problem = _bulk_field_body(data, "is_favorite", True,
+                                                            lambda v: type(v) is bool)
+            if problem:
+                return _err(problem, 400)
+            result = await bulk_set_favorite(pool, uid, contact_ids, value, request_id=request_id,
+                                             receipt_only=receipt_only)
             return _json_resp(result)
+        except BulkContactReceiptMissing:
+            return _err("Подтверждённого результата пока нет. Список не изменён этим запросом.", 404)
+        except BulkContactRequestConflict:
+            return _err("Ключ уже принадлежит другой массовой операции", 409)
+        except _bulk_db_unavailable_errors:
+            return bulk_contact_unavailable()
         except Exception as exc:
             _bad = bad_body_response(request, exc)
             if _bad is not None:
@@ -2148,11 +2243,20 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid: return _err("Unauthorized", 401)
         try:
             data = await request.json()
-            contact_ids = data.get('contact_ids', [])
-            level = data.get('level', 0)
             from services.contacts_hub.bulk_ops_engine import bulk_set_importance
-            result = await bulk_set_importance(pool, uid, contact_ids, level)
+            contact_ids, value, request_id, receipt_only, problem = _bulk_field_body(data, "level", 0,
+                                                            lambda v: type(v) is int and 0 <= v <= 2)
+            if problem:
+                return _err(problem, 400)
+            result = await bulk_set_importance(pool, uid, contact_ids, value, request_id=request_id,
+                                             receipt_only=receipt_only)
             return _json_resp(result)
+        except BulkContactReceiptMissing:
+            return _err("Подтверждённого результата пока нет. Список не изменён этим запросом.", 404)
+        except BulkContactRequestConflict:
+            return _err("Ключ уже принадлежит другой массовой операции", 409)
+        except _bulk_db_unavailable_errors:
+            return bulk_contact_unavailable()
         except Exception as exc:
             _bad = bad_body_response(request, exc)
             if _bad is not None:
@@ -2165,11 +2269,20 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid: return _err("Unauthorized", 401)
         try:
             data = await request.json()
-            contact_ids = data.get('contact_ids', [])
-            rating = data.get('rating', 0)
             from services.contacts_hub.bulk_ops_engine import bulk_set_rating
-            result = await bulk_set_rating(pool, uid, contact_ids, rating)
+            contact_ids, value, request_id, receipt_only, problem = _bulk_field_body(data, "rating", 0,
+                                                            lambda v: type(v) in (int, float) and 0 <= v <= 5)
+            if problem:
+                return _err(problem, 400)
+            result = await bulk_set_rating(pool, uid, contact_ids, value, request_id=request_id,
+                                             receipt_only=receipt_only)
             return _json_resp(result)
+        except BulkContactReceiptMissing:
+            return _err("Подтверждённого результата пока нет. Список не изменён этим запросом.", 404)
+        except BulkContactRequestConflict:
+            return _err("Ключ уже принадлежит другой массовой операции", 409)
+        except _bulk_db_unavailable_errors:
+            return bulk_contact_unavailable()
         except Exception as exc:
             _bad = bad_body_response(request, exc)
             if _bad is not None:
@@ -2197,7 +2310,7 @@ def setup_routes(app: web.Application, pool) -> None:
         вижу».
         """
         raw = (request.query.get('ids') or '').strip()
-        if raw:
+        if 'ids' in request.query:
             ids = [x for x in (s.strip() for s in raw.split(',')) if x]
             if len(ids) > _EXPORT_SLICE_CAP:
                 return None, f"За раз выгружается не больше {_EXPORT_SLICE_CAP} контактов"
@@ -2247,7 +2360,8 @@ def setup_routes(app: web.Application, pool) -> None:
             data = await fn(pool, uid, ids)
             return web.Response(
                 body=data, content_type=content_type,
-                headers={'Content-Disposition': f'attachment; filename="{filename}"'})
+                headers={'Content-Disposition': f'attachment; filename="{filename}"',
+                         'Cache-Control': 'private, no-store'})
         except Exception:
             log.exception("uch_export fmt=%s", fmt)
             return _err(_INTERNAL_ERROR, 500)
@@ -2459,6 +2573,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_put("/api/miniapp/uch/smart-tags/rules/{rule_id}/toggle", uch_smart_tag_rule_toggle)
     app.router.add_post("/api/miniapp/uch/bulk/tag", uch_bulk_tag)
     app.router.add_post("/api/miniapp/uch/bulk/untag", uch_bulk_untag)
+    app.router.add_get("/api/miniapp/uch/bulk/results", uch_bulk_results)
     app.router.add_post("/api/miniapp/uch/bulk/favorite", uch_bulk_favorite)
     app.router.add_post("/api/miniapp/uch/bulk/delete", uch_bulk_delete)
     app.router.add_post("/api/miniapp/uch/bulk/exclude", uch_bulk_exclude)

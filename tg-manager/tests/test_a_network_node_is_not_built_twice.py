@@ -118,6 +118,8 @@ class _Pool:
         return None
 
     async def fetchval(self, sql, *args):
+        if "UPDATE network_nodes n SET status='creation_unconfirmed'" in sql:
+            return args[2]
         return None
 
 
@@ -235,3 +237,31 @@ def test_the_counter_is_in_the_protective_set():
     assert name in op_worker._PROTECTIVE_FAILURE_COUNTERS, (
         f"{name} не в наборе защитных отказов")
     assert name in metrics._HELP, f"{name} без описания в services/metrics.py"
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_local_edge_does_not_count_as_remote_work_and_cancel_is_not_done(stand, monkeypatch, cancel):
+    from services import network_builder, op_worker
+
+    async def detail(*_):
+        return {"nodes": [dict(_NODES[0]),
+                          {"id":2,"node_type":"group","label":"Группа","ref_id":20}],
+                "edges":[{"id":1,"source_node_id":1,"target_node_id":2,"edge_type":"ownership"}]}
+
+    done = []
+    async def progress(_pool, _op, n):
+        done.append(n)
+
+    calls = 0
+    async def cancelled(*_):
+        nonlocal calls
+        calls += 1
+        return cancel and calls >= 3
+
+    monkeypatch.setattr(network_builder, "get_instance_detail", detail)
+    monkeypatch.setattr(op_worker, "_mark_progress", progress)
+    monkeypatch.setattr(op_worker, "_is_cancelled", cancelled)
+    result = _deploy(_Pool())
+    assert done[-1] == 1           # only one Telegram create; local graph relationship not applied
+    assert result["created"] == 1 and result["wired"] == 0
+    assert result["status"] == ("cancelled" if cancel else "done")

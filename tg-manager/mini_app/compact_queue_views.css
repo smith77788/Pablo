@@ -1,0 +1,29 @@
+#opsKpi{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);text-align:center;margin:4px 12px 8px;padding:6px 0;background:var(--bg2);border-radius:10px}
+#opsKpi b,#opsKpi small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#opsKpi b{font-size:15px;font-variant-numeric:tabular-nums}
+#opsKpi small{font-size:10px;color:var(--hint)}
+#nfChips{display:flex;gap:6px;margin:0 16px 8px}
+#nfChips select{flex:1;min-width:0;padding:0 8px}
+#nfChips>*{min-height:44px}
+#nfRefresh{min-width:44px}
+#nfList details{border-bottom:1px solid var(--sep)}
+#nfList summary{display:flex;align-items:center;gap:8px;list-style:none;padding:6px 10px;min-height:44px;cursor:pointer}
+#nfList summary::-webkit-details-marker{display:none}
+#nfList summary::before{content:none}
+#nfList summary .li-name{font-size:13px}
+#nfList details[open] .li-name{display:block}
+#nfList .nf-extra{padding:0 10px 8px 32px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
+#nfList{margin:0 16px}
+#nfMore{margin:10px 16px}
+#nfChips,#nfList,#nfMore{width:min(calc(100% - 32px),780px);margin-inline:auto}
+#nfUnread[aria-pressed="true"]{color:var(--accent);border-color:var(--accent)}
+#nfList details[open] summary>span:last-child{transform:rotate(180deg)}
+#nfList summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+#s-ops .ops-header{display:flex;align-items:center;gap:6px}
+#s-ops .ops-filters{display:flex;gap:8px;margin:8px 0;flex-wrap:wrap}
+#opsType,#opsDays{min-width:0;flex:1 1 105px}
+#s-ops .ops-actions{display:flex;gap:6px;margin:6px 0}
+#s-ops .ops-actions button{flex:1 1 auto}
+#s-ops .ops-retry{padding:0 0 6px}
+#s-ops .ops-retry button{width:100%}
+#s-ops :is(.ops-actions,.ops-retry) button{font-size:12px;padding:8px 4px}

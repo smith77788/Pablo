@@ -1,3 +1,5 @@
+// Имя аккаунта с собачкой; пустое имя не печатается как «@undefined».
+function igAt(u){return u?'@'+u:'Аккаунт без имени';}
 // Instagram: Direct и CRM. Числовые id здесь — записи Infragram, не Telegram.
 'use strict';
 
@@ -35,6 +37,8 @@ function igEnsureStyles() {
 .ig-message small{display:block;margin-top:var(--ui-s2);font-size:var(--ui-fs-xs);color:var(--ui-muted)}
 #s-instagram .ui-block:last-child,#s-instagram-thread .ui-block:last-child{padding-bottom:var(--ui-s5)}
 #s-instagram .ui-alert-body .ui-btn{white-space:normal}
+#s-instagram .ui-btn,#s-instagram-sync .ui-btn{min-height:44px;white-space:normal}
+#s-instagram-sync .back{min-width:44px;min-height:44px}
 #igCampaignText{box-sizing:border-box;width:100%;max-width:100%;min-width:0}
 `;
   document.head.appendChild(style);
@@ -158,10 +162,10 @@ async function openInstagram() {
     igGetState().selected.clear();
     igGetState().preview=null;
     const accountOptions={'':'Все аккаунты'};
-    igGetState().accounts.forEach(a=>{accountOptions[a.id]='@'+a.username+(a.kind==='personal'?' · вручную':'');});
-    const cards=igGetState().accounts.map(a=>UI.alert({title:'@'+a.username,
-      detail:a.kind==='personal'?'Личный · CRM и общение вручную в Instagram':(a.status==='active'?'Профессиональный · Direct через Meta':'Профессиональный · требуется переподключение'),
-      buttonHtml:igProfileLink(a.username)+(a.kind==='professional'&&a.status==='active'&&a.token_expires_at?'<p class="ig-muted">Доступ до '+UI.esc(igWhen(a.token_expires_at))+'</p><button class="ui-btn" onclick="igRefreshAccess('+Number(a.id)+')">Обновить доступ</button>':'')+' <button class="ui-btn" onclick="igDisconnect('+Number(a.id)+')">Отключить</button>'})).join('');
+    igGetState().accounts.forEach(a=>{accountOptions[a.id]=igAt(a.username)+(a.kind==='personal'?' · вручную':'');});
+    const cards=igGetState().accounts.map(a=>UI.alert({title:igAt(a.username),
+      detail:a.kind==='personal'?'Личный · CRM и общение вручную в Instagram. Импорт истории через Meta недоступен':(a.status==='active'?'Профессиональный · Direct через Meta':'Профессиональный · требуется переподключение'),
+      buttonHtml:igProfileLink(a.username)+(a.kind==='professional'&&a.status==='active'?' <button class="ui-btn" onclick="openInstagramSync('+Number(a.id)+')">История переписки</button>':'')+(a.kind==='professional'&&a.status==='active'&&a.token_expires_at?'<p class="ig-muted">Доступ до '+UI.esc(igWhen(a.token_expires_at))+'</p><button class="ui-btn" onclick="igRefreshAccess('+Number(a.id)+')">Обновить доступ</button>':'')+' <button class="ui-btn" onclick="igDisconnect('+Number(a.id)+')">Отключить</button>'})).join('');
     igEl('igBody').innerHTML=UI.block('Инструменты',UI.button('Помощник по контенту и ответам','openInstagramTools')+' '+UI.button('CRM и последующие контакты','openInstagramCrm')+' '+UI.button('Шаблоны сообщений','openInstagramTemplates')+' '+UI.button('История рассылок','openInstagramCampaigns'))+UI.block('Мои аккаунты',cards||UI.empty('Подключите аккаунт, чтобы начать работу с аудиторией.'))+
       (data.capabilities && !data.capabilities.webhook_configured ? UI.block('Входящие сообщения',UI.alert({severity:'medium',title:'Приём сообщений ещё не настроен',detail:'Администратору нужно настроить вебхук Meta. До этого новые сообщения из Instagram здесь не появятся.'})) : '')+
       UI.block('Подключить аккаунт',(igGetState().oauth?'<button class="ui-btn" onclick="igStartOAuth()">Подключить профессиональный аккаунт через Instagram</button><p class="ig-muted">Вход откроется в этой вкладке на сайте Instagram. После подключения вернитесь в Infragram и обновите список.</p>':'<p class="ig-muted">Вход через Instagram ещё не настроен. Профессиональный аккаунт можно подключить токеном Meta ниже; личный — для ручной работы с CRM.</p>')+'<div id="igOAuthStatus" role="status"></div><form id="igConnectForm" onsubmit="igConnect(event)" autocomplete="off" class="ig-form">'+
@@ -173,8 +177,8 @@ async function openInstagram() {
       UI.block('Контакты и переписка','<div class="ig-form"><label for="igAccountFilter">Аккаунт</label><select id="igAccountFilter" class="inp" onchange="igFiltersChanged()">'+igOptions(accountOptions,igGetState().account)+'</select>'+
         '<label for="igStageFilter">Этап CRM</label><select id="igStageFilter" class="inp" onchange="igFiltersChanged()">'+igOptions({'':'Все этапы',...igLabels('stages')},igGetState().stage)+'</select>'+
         '<label for="igSearch">Поиск контакта</label><input id="igSearch" class="inp" value="'+UI.esc(igGetState().search)+'" placeholder="Имя или ник"><button class="ui-btn" onclick="igFiltersChanged()">Найти</button>'+
-        '<label class="ig-check"><input type="checkbox" id="igWaiting" onchange="igFiltersChanged()"'+(igGetState().waiting?' checked':'')+'> Только непрочитанные</label></div><div id="igThreads"></div>')+
-      UI.block('Новый контакт','<form class="ig-form" onsubmit="igAddContact(event)"><label for="igContactAccount">Ваш аккаунт</label><select class="inp" id="igContactAccount" required>'+igOptions(Object.fromEntries(igGetState().accounts.map(a=>[a.id,'@'+a.username])),igGetState().account)+'</select>'+
+        '<label class="ig-check chk-row"><input type="checkbox" id="igWaiting" onchange="igFiltersChanged()"'+(igGetState().waiting?' checked':'')+'> Только непрочитанные</label></div><div id="igThreads"></div>')+
+      UI.block('Новый контакт','<form class="ig-form" onsubmit="igAddContact(event)"><label for="igContactAccount">Ваш аккаунт</label><select class="inp" id="igContactAccount" required>'+igOptions(Object.fromEntries(igGetState().accounts.map(a=>[a.id,igAt(a.username)])),igGetState().account)+'</select>'+
         '<label for="igContactUsername">Ник контакта</label><input class="inp" id="igContactUsername" maxlength="31" required placeholder="@username" autocapitalize="none">'+
         '<label for="igContactName">Имя</label><input class="inp" id="igContactName" maxlength="200"><button class="ui-btn" type="submit"'+(!igGetState().accounts.length?' disabled':'')+'>Добавить в CRM</button><div id="igContactStatus" role="status"></div></form>')+
       UI.block('Сообщение выбранным контактам','<p class="ig-muted">Выберите контакты в списке. Сервер проверит возможность отправки каждому: личный аккаунт, отказ от сообщений и закрытое окно ответа будут пропущены. Текст должен соответствовать цели текущего диалога.</p>'+
@@ -240,9 +244,9 @@ async function igLoadThreads() {
     const visibleIds=new Set(visible.map(t=>Number(t.id)));
     igGetState().selected.forEach(id=>{if (!visibleIds.has(id)) igGetState().selected.delete(id);});
     igEl('igThreads').innerHTML=visible.length?'<p class="ig-muted">Показано '+visible.length+' из '+Number(data.total??visible.length)+' контактов.</p>'+(Number(data.total)>visible.length?UI.button('Полный список и страницы в CRM','openInstagramCrm'):'')+visible.map(t=>'<div class="ig-thread-row">'+
-      '<label class="ig-select"><input type="checkbox" aria-label="Выбрать контакт '+UI.esc(t.peer_name||t.peer_username||'Контакт Instagram #'+(t.peer_id||t.id))+'" onchange="igSelectThread('+Number(t.id)+',this.checked)"'+(igGetState().selected.has(Number(t.id))?' checked':'')+'></label>'+
+      '<label class="ig-select chk-row"><input type="checkbox" aria-label="Выбрать контакт '+UI.esc(t.peer_name||t.peer_username||'Контакт Instagram #'+(t.peer_id||t.id))+'" onchange="igSelectThread('+Number(t.id)+',this.checked)"'+(igGetState().selected.has(Number(t.id))?' checked':'')+'></label>'+
       '<button class="ig-thread-open" onclick="igOpenThread('+Number(t.id)+')"><strong>'+UI.esc(t.peer_name||t.peer_username||'Контакт Instagram #'+(t.peer_id||t.id))+(t.unread?' · '+Number(t.unread)+' новых':'')+'</strong>'+
-      '<span>'+UI.esc('@'+(t.account_username||'')+' · '+(igLabels('stages')[t.stage]||'Новый'))+'</span><span>'+UI.esc(t.can_reply?'Можно ответить':t.reply_reason||'Общение вручную')+'</span></button></div>').join(''):
+      '<span>'+UI.esc(igAt(t.account_username)+' · '+(igLabels('stages')[t.stage]||'Новый'))+'</span><span>'+UI.esc(t.can_reply?'Можно ответить':t.reply_reason||'Общение вручную')+'</span></button></div>').join(''):
       UI.empty(igGetState().waiting?'Непрочитанных сообщений нет.':'Контактов пока нет. Добавьте контакт вручную или дождитесь входящего сообщения на подключённый профессиональный аккаунт.');
     igUpdateSelection();
   } catch(error) { if (version===igGetState().list && load===igGetState().load) igError('igThreads',error); }
@@ -294,7 +298,7 @@ async function igOpenThread(id, beforeId=0) {
       UI.block('CRM','<form class="ig-form" onsubmit="igSaveContact(event)">'+(typeof igCrmContactFields==='function'?igCrmContactFields(t):'')+'<label for="igContactStage">Этап</label><select id="igContactStage" class="inp">'+igOptions(igLabels('stages'),t.stage)+'</select>'+
         '<label for="igContactTags">Теги через запятую</label><input id="igContactTags" class="inp" value="'+UI.esc((t.tags||[]).join(', '))+'" maxlength="1000">'+
         '<label for="igContactNote">Заметка</label><textarea class="inp" id="igContactNote" rows="4" maxlength="5000">'+UI.esc(t.note||'')+'</textarea>'+
-        '<label class="ig-check"><input type="checkbox" id="igOptedOut"'+(t.opted_out?' checked':'')+'> Не отправлять сообщения этому контакту</label><button class="ui-btn" type="submit">Сохранить CRM</button><div id="igCrmStatus" role="status"></div></form>')+(typeof igCrmLoadActivity==='function'?UI.block('История карточки','<div id="igCrmActivity"></div>'):'');
+        '<label class="ig-check chk-row"><input type="checkbox" id="igOptedOut"'+(t.opted_out?' checked':'')+'> Не отправлять сообщения этому контакту</label><button class="ui-btn" type="submit">Сохранить CRM</button><div id="igCrmStatus" role="status"></div></form>')+(typeof igCrmLoadActivity==='function'?UI.block('История карточки','<div id="igCrmActivity"></div>'):'');
     if (typeof igCrmLoadActivity==='function') igCrmLoadActivity(id);
     if(t.can_reply&&typeof igLoadQuickReplies==='function')igLoadQuickReplies(id,version);
     const mediaPending=igPending('media',id);

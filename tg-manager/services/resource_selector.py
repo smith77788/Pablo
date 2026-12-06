@@ -284,6 +284,11 @@ async def select_all_active(
         *params,
     )
 
+    # Локальная пауза Telegram уже может действовать, пока запись в БД ещё
+    # идёт или не удалась. Действия должны уважать обе копии паузы.
+    if respect_cooldown:
+        rows = [r for r in rows if not flood_engine.is_account_cooling(int(r["id"]))]
+
     # Аккаунты на заведомо мёртвом прокси убираем: сеть до Telegram у них нет,
     # каждая попытка — гарантированная ошибка. Но если так выглядит ВЕСЬ флот,
     # операцию не рушим (иначе это читается как «аккаунтов нет», что неверно и
@@ -316,45 +321,46 @@ async def select_all_active(
     # через эту же дверь. Защита, которую нужно не забыть позвать, — это не
     # защита, а соглашение.
     #
-    # Правило «если в карантине ВСЕ — работаем всеми» скопировано у
-    # _filter_quarantined_accounts дословно и намеренно: иначе у двадцати восьми
-    # уже закрытых исполнителей поведение изменилось бы (дверь отдала бы пусто
-    # там, где их собственный фильтр пропускал флот целиком).
-    #
-    # Fail-open, как и сам пульс: ошибка проверки никого не держит.
-    # Тихие операции (просмотр, реакция, вступление, выход) карантин не
-    # держит: они и есть то «отлёживание», которое аккаунту нужно.
+    # Для допуска к действию не возвращаем карантинные аккаунты даже если
+    # здоровых не осталось. Сбой повторного чтения тоже не даёт разрешения.
+    # Явно разрешённые политикой тихие операции сохраняют свой допуск.
     if respect_quarantine and rows and not _clear.quarantine_allows(_cls):
         try:
             from services import infra_memory as _infra_mem
 
             _quar = await _infra_mem.quarantined_accounts(
-                pool, [int(r["id"]) for r in rows])
-            if _quar:
-                _kept = [r for r in rows if int(r["id"]) not in _quar]
-                if _kept:
-                    log.info(
-                        "select_all_active: пропущено %d аккаунтов в карантине "
-                        "риск-пульса (owner=%d)", len(rows) - len(_kept), owner_id,
-                    )
-                    rows = _kept
-                else:
-                    log.warning(
-                        "select_all_active: в карантине ВЕСЬ флот (%d аккаунтов, "
-                        "owner=%d) — операция пойдёт на них, иначе она просто "
-                        "не состоится", len(rows), owner_id,
-                    )
+                pool, [int(r["id"]) for r in rows], strict=True)
         except Exception:
-            log.debug("select_all_active: quarantine filter failed", exc_info=True)
+            log.warning("select_all_active: карантин не проверен (owner=%d); выбор остановлен",
+                        owner_id, exc_info=True)
+            return []
+        if _quar:
+            _kept = [r for r in rows if int(r["id"]) not in _quar]
+            if _kept:
+                log.info("select_all_active: пропущено %d аккаунтов в карантине (owner=%d)",
+                         len(rows) - len(_kept), owner_id)
+            else:
+                log.warning("select_all_active: все %d аккаунтов в карантине (owner=%d); "
+                            "выбор остановлен", len(rows), owner_id)
+            rows = _kept
 
     # Сообщения в группах: аккаунт со спам-блоком годится, пока Telegram не
     # закрыл ему ещё и публичные группы — такой признак держит допуск.
     if _cls == _clear.OP_GROUP_MESSAGE and rows:
         _sb = [int(r["id"]) for r in rows if str(r["acc_status"] or "") == "spamblock"]
         if _sb:
-            _glim = await _clear.groups_limited_accounts(pool, _sb)
-            if _glim:
-                rows = [r for r in rows if int(r["id"]) not in _glim]
+            try:
+                _glim = await _clear.groups_limited_accounts(pool, _sb, strict=True)
+            except Exception:
+                # Не подтверждён допуск именно уже ограниченных аккаунтов.
+                # Не назначаем их: сбой проверки не снимает ограничение Telegram.
+                log.warning(
+                    "select_all_active: не удалось проверить допуск к групповым сообщениям "
+                    "(owner=%d); пропущено аккаунтов с ограничением: %d", owner_id, len(_sb),
+                    exc_info=True,
+                )
+                _glim = set(_sb)
+            rows = [r for r in rows if int(r["id"]) not in _glim]
 
     if respect_daily_budget and rows:
         try:

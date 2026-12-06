@@ -116,9 +116,11 @@ def test_one_field_list_for_the_whole_card():
     """Правка, снимок версии и откат обязаны знать один и тот же набор полей."""
     assert ve.RESTORABLE_FIELDS is repo.EDITABLE_FIELDS, (
         "список полей снова размножился: добавленное поле потеряется в откате")
-    assert "EDITABLE_FIELDS" in py_function(
-        "services/contacts_hub/repository.py", "update_contact"), (
-        "правка карточки перебирает свой собственный список полей")
+    source = "services/contacts_hub/repository.py"
+    assert "EDITABLE_FIELDS" in py_function(source, "_contact_update_query")
+    for fn in ("update_contact", "update_contact_if_current"):
+        assert "_contact_update_query(" in py_function(source, fn), (
+            "правка карточки перебирает свой собственный список полей")
     assert len(repo.EDITABLE_FIELDS) >= 19, (
         f"полей стало {len(repo.EDITABLE_FIELDS)} — список усох")
 
@@ -145,8 +147,9 @@ def test_rollback_keeps_what_it_overwrote():
     # версия: проверка на «в вызове где-то упомянуто before» зеленела бы и от
     # соседнего `changed_fields=sorted(before)`.
     import re
-    j = body.index("create_version(")
+    j = body.index("_insert_version(")
     seg = body[j:j + 300]
-    assert re.search(r"create_version\(\s*pool,\s*contact_id,\s*owner_id,\s*before\b", seg), (
-        "версия после отката снова несёт дубль выбранной, а не то, что затёрли")
+    assert re.search(r"_insert_version\(\s*conn,\s*contact_id,\s*owner_id,\s*before\b", seg), (
+        "версия должна сохранять состояние до отката на том же соединении")
+    assert "conn.transaction()" in body and "await conn.execute(" in body
     assert "Откат к v" in seg, "подпись версии не по-русски — её читает владелец"

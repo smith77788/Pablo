@@ -101,4 +101,13 @@ def test_the_registry_has_a_place_on_the_invite_screen():
     for el in ('id="invOptoutList"', 'id="invOptoutInput"', 'id="invOptoutCnt"'):
         assert el in inv, f"нет {el} — реестру негде показаться"
     assert "не приглашать" in inv
-    assert "loadInviteOptout" in inv, "список не грузится при раскрытии блока"
+    # Раскрывашка зовёт именованную открывашку (invOptoutOpen — этого требует
+    # tests/test_no_dead_onclick_handlers), а та уже грузит список.
+    import os as _os
+    _js = open(_os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))),
+                             "mini_app", "screens", "invite.js"), encoding="utf-8").read()
+    _opener = _js[_js.index("function invOptoutOpen("):]
+    _opener = _opener[:_opener.index("\n}\n")]
+    assert "loadInviteOptout" in inv or (
+        "invOptoutOpen()" in inv and "loadInviteOptout" in _opener), (
+        "список не грузится при раскрытии блока")

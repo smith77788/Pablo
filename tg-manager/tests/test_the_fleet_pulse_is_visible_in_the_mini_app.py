@@ -12,9 +12,9 @@ docstring прямо называет вопрос владельца, ради 
 рассылка его не возьмут. Экран писал «активен», владелец запускал операцию и
 получал «обработано 0».
 
-ЧТО СТАЛО. `GET /api/miniapp/fleet/pulse` + раздел «💓 Пульс парка» на экране
-«Аккаунты»: состояние, причина человеку, когда вернётся — и отдельной строкой
-подсказка про доверие («готов, но инвайт не возьмёт»).
+ЧТО СТАЛО. Метка accounts.verdict переносит состояние и причину в основной
+список аккаунтов. Отдельный дублирующий список пульса удалён по запросу
+владельца; API пульса остаётся для существующих потребителей.
 
 ПОЧЕМУ СВОД СЧИТАЕТ СЕРВЕР. Список листается страницами, а свод обязан
 говорить про весь парк: посчитай «готовых» по показанной странице — и главная
@@ -79,41 +79,22 @@ def test_the_summary_counts_the_whole_fleet_not_the_shown_page():
     )
 
 
-def test_the_screen_shows_the_reason_and_not_only_the_state():
-    assert "loadFleetPulse" in SCREEN, "экран «Аккаунты» не грузит пульс парка"
-    assert "loadFleetPulse();" in SCREEN[SCREEN.index("async function loadAccounts("):][:1200], (
-        "пульс не грузится при открытии экрана «Аккаунты»"
-    )
-    render = SCREEN[SCREEN.index("function _fpRender("):]
-    for field in ("state_label", "reason", "hint"):
-        assert f"a.{field}" in render, (
-            f"экран не показывает «{field}» — без причины пульс снова говорит "
-            "«активен» и ничего не объясняет"
-        )
-    assert "moreBtn(" in render, "список пульса без «Показать ещё»"
+def test_the_main_list_keeps_the_engine_reason_without_a_second_list():
+    assert "a.verdict.reason" in SCREEN
+    assert "accVerdictReason(a.verdict)" in SCREEN
+    assert "a.health_reason" in SCREEN
+    assert "loadFleetPulse" not in SCREEN
+    assert "fpList" not in SCREEN and "fpStats" not in SCREEN
+    accounts_api = (ROOT / "services" / "mini_app_accounts.py").read_text(encoding="utf-8")
+    assert "await _verdict.annotate(pool, uid, rows)" in accounts_api
 
 
-def test_the_pulse_has_a_place_on_the_accounts_screen():
-    """Каркас раздела строится из JS, а не лежит в разметке: замер показал,
-    что три узла стоят 91 байт gzip в первых килобайтах страницы, а раздел
-    нужен только тем, кто открыл «Аккаунты». Поэтому место ищем в коде
-    экрана и проверяем, что оно привязано к существующему якорю разметки."""
-    build = SCREEN[SCREEN.index("function _fpEnsure("):]
-    build = build[:build.index("\nasync function loadFleetPulse(")]
-    assert 'id="fpList"' in build and 'id="fpStats"' in build, (
-        "разделу пульса негде показаться на экране «Аккаунты»"
-    )
-    assert "Пульс парка" in build, "у раздела нет русского заголовка"
-    assert "getElementById('accSurvival')" in build, (
-        "каркас вставляется неизвестно куда — нужен живой якорь разметки"
-    )
-    assert 'id="accSurvival"' in HTML, (
-        "якорь, к которому крепится раздел, исчез из разметки — раздел "
-        "перестанет появляться молча"
-    )
-    assert "_fpEnsure()" in SCREEN[SCREEN.index("async function loadFleetPulse("):][:300], (
-        "загрузка не строит каркас — раздела не будет"
-    )
+def test_careful_mode_stays_in_the_existing_accounts_tools():
+    assert 'id="accTools"' in HTML and 'id="accSearch"' in HTML
+    assert "fsLoadCareful();" in SCREEN[SCREEN.index("async function loadAccounts("):][:1200]
+    build = SCREEN[SCREEN.index("function _accSafetyEnsure("):]
+    assert "insertBefore(label, search)" in build
+    assert 'id="fsCareful"' in build
 
 
 def test_the_engine_still_explains_every_state_in_russian():

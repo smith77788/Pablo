@@ -185,3 +185,106 @@ def test_plain_text_keeps_the_owner_text():
     assert plain_text('<a href="https://t.me/x">канал</a>') == "канал"
     assert title_and_body("Заголовок\nтело\nещё") == ("Заголовок", "тело\nещё")
     assert title_and_body("") == ("Уведомление", "")
+
+
+@live
+def test_older_unread_page_does_not_skip_rows_when_another_device_reads_them(monkeypatch):
+    import asyncpg
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from services import mini_app_api
+    from services.mini_app_auth import make_token
+
+    owner, other = OWNER + 70, STRANGER + 70
+    secret = "1:synthetic-notification-cursor"
+    monkeypatch.setenv("BOT_TOKEN", secret)
+    large_id = 9007199254740992
+    total = 1200
+    baseline = os.getenv("NOTIFICATION_PAGE_BASELINE") == "1"
+
+    async def run():
+        async with asyncpg.create_pool(DSN,min_size=2,max_size=7) as pool:
+            # Equal timestamps force the exact bigint tie-breaker. The two
+            # highest adjacent IDs cannot be represented distinctly as JS numbers.
+            await pool.execute("""
+                INSERT INTO notification_feed(id,owner_id,pref,text,created_at)
+                SELECT $1::bigint+i,$2,'notify_ops',i::text,now()-interval '1 day'
+                FROM generate_series(1,$3::int) i
+                """,large_id,owner,total)
+            await pool.execute("""
+                INSERT INTO notification_feed(id,owner_id,pref,text,created_at)
+                VALUES($1,$2,'notify_ops','Чужое',now()-interval '2 days')""",large_id,other)
+            app = web.Application()
+            mini_app_api.setup_routes(app,pool)
+            endpoint="/api/miniapp/notifications"
+            async with TestClient(TestServer(app)) as client:
+                async def req(method,path="",*,uid=owner,**kwargs):
+                    auth={"Authorization":"Bearer "+make_token(uid,secret)} if uid else {}
+                    async with client.request(method,endpoint+path,headers=auth,**kwargs) as r:
+                        return r.status,await r.json()
+
+                params={"limit":"30","unread":"1","pref":"notify_ops"}
+                code,first=await req("GET",params=params)
+                assert code==200
+                assert [int(r["title"]) for r in first["items"]]==list(range(total,total-30,-1))
+                ids=[str(large_id+i) for i in range(total,total-8,-1)]
+                code,read=await req("POST","/read",json={"ids":ids})
+                assert code==200 and read["unread"]==total-8
+                await pool.execute("""
+                    INSERT INTO notification_feed(owner_id,pref,text)
+                    VALUES($1,'notify_ops','Новое 1'),($1,'notify_ops','Новое 2')""",owner)
+                code,old=await req("GET",params={**params,"offset":"30"})
+                assert code==200
+                expected=list(range(total-30,total-60,-1))
+                old_titles=[int(row["title"]) for row in old["items"]]
+                assert len(set(expected)-set(old_titles))==6
+                if baseline:
+                    print("baseline: offset skipped 6 requested older notifications after reads and arrivals")
+                    return
+
+                cursor=first["page"]["next_cursor"]
+                assert cursor.endswith(","+str(large_id+total-29))
+                code,second=await req("GET",params={**params,"before":cursor})
+                assert code==200
+                assert [int(row["title"]) for row in second["items"]]==expected
+                assert len({row["id_text"] for row in first["items"]+second["items"]})==60
+                assert (await req("GET",params={**params,"before":cursor},uid=None))[0]==401
+                assert (await req("GET",params={**params,"before":cursor},uid=other))[1]["items"][0]["title"]=="Чужое"
+                for bad in ("", "ABC", "2026-12-01T00:00:00+00:00,9223372036854775808"):
+                    assert (await req("GET",params={**params,"before":bad}))[0]==400
+                assert (await req("GET",params={**params,"before":cursor,"offset":"7"}))[0]==400
+                assert (await req("POST","/read",json={"ids":[True,2**63,1.5]}))[0]==400
+                assert (await req("POST","/read",json={"ids":[str(large_id)],"all":False}))[1]["unread"]==total-6
+                assert await pool.fetchval("SELECT read_at IS NULL FROM notification_feed WHERE id=$1",large_id)
+
+                current=second
+                observed=expected.copy()
+                while current["page"]["has_more"]:
+                    code,current=await req("GET",params={**params,"before":current["page"]["next_cursor"]})
+                    assert code==200
+                    observed.extend(int(row["title"]) for row in current["items"])
+                assert observed==list(range(total-30,0,-1))
+                assert current["page"]["next_cursor"] is None
+                assert [row["title"] for row in (await req("GET",params=params))[1]["items"][:2]]==["Новое 2","Новое 1"]
+
+                print(f"offset missed 6; cursor missed 0 across {len(observed)} older records")
+
+    asyncio.run(run())
+
+
+@live
+def test_old_security_alert_reaches_exact_owner_action_and_category():
+    from database import db
+
+    async def body(client, pool):
+        await db._feed_record(pool, OWNER, "restriction", "Устройство", "foreign_sess:9007199254740993:abcd")
+        await db._feed_record(pool, STRANGER, "restriction", "Чужой владелец", "foreign_sess:19:abcd")
+        await db._feed_record(pool, OWNER, "op_complete", "Запуск", "start:412")
+        payload = await (await client.get("/api/miniapp/notifications", params={"pref": "notify_error"})).json()
+        assert [r["title"] for r in payload["items"]] == ["Устройство"]
+        found = payload["items"][0]
+        assert found["kind"] == "Ограничения и защита"
+        assert found["link"] == {"fn": "openAccountSessions", "arg": "9007199254740993"}
+        assert "abcd" not in str(found)
+
+    _run(body)

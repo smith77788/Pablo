@@ -27,15 +27,18 @@ ADMIN_IDS). Расшифровать вручную:
 from __future__ import annotations
 
 import asyncio
+import csv
 import gzip
 import io
 import json
 import logging
 import os
+import re
 import tarfile
 import time
 from datetime import datetime, timezone
 from typing import Awaitable, Callable, Optional
+from uuid import uuid4
 
 log = logging.getLogger(__name__)
 
@@ -165,6 +168,10 @@ def decrypt_archive(blob: bytes) -> bytes:
 
 
 # ── Снятие дампа ───────────────────────────────────────────────────────────────
+def _public_ident(name: str) -> str:
+    return 'public."' + name.replace('"', '""') + '"'
+
+
 async def _list_tables(conn, exclude: set[str]) -> list[str]:
     rows = await conn.fetch(
         "SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename")
@@ -178,7 +185,7 @@ async def _dump_sequences(conn) -> dict[str, int]:
     for r in rows:
         name = r["sequence_name"]
         try:
-            val = await conn.fetchval(f'SELECT last_value FROM "{name}"')
+            val = await conn.fetchval(f"SELECT last_value FROM {_public_ident(name)}")
             if val is not None:
                 out[name] = int(val)
         except Exception:
@@ -216,12 +223,12 @@ async def create_archive(pool, *, exclude: Optional[set[str]] = None) -> bytes:
                 for tbl in tables:
                     data = io.BytesIO()
                     # COPY на стороне сервера — версионно-независимо и потоково.
-                    await conn.copy_from_query(
-                        f'SELECT * FROM "{tbl}"', output=data, format="csv", header=True)
+                    status = await conn.copy_from_query(
+                        f"SELECT * FROM {_public_ident(tbl)}", output=data, format="csv", header=True)
                     raw = data.getvalue()
                     manifest["tables"].append(tbl)
-                    # Число строк = строки CSV минус заголовок (грубо, для отчёта).
-                    manifest["row_counts"][tbl] = max(0, raw.count(b"\n") - 1)
+                    # PostgreSQL already counts records, including multiline CSV fields.
+                    manifest["row_counts"][tbl] = int(status.removeprefix("COPY "))
                     info = tarfile.TarInfo(name=f"data/{tbl}.csv")
                     info.size = len(raw)
                     info.mtime = int(time.time())
@@ -242,17 +249,24 @@ def split_parts(data: bytes, part_size: int = _PART_LIMIT) -> list[bytes]:
 
 
 # ── Отправка в Telegram ────────────────────────────────────────────────────────
-async def send_backup(bot, chat_id: int, archive: bytes, *, caption_note: str = "") -> int:
+def _backup_document(payload: bytes) -> tuple[str, str]:
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    ext = "tar.gz.enc" if is_encrypted_archive(payload) else "tar.gz"
+    # Manual and scheduled backups may share a clock second; a unique name
+    # keeps S3 PUTs and Telegram multipart filenames from colliding.
+    return ts, f"infragram_backup_{ts}_{uuid4().hex}.{ext}"
+
+
+async def send_backup(bot, chat_id: int, archive: bytes, *, caption_note: str = "",
+                      backup_document: tuple[str, str] | None = None) -> int:
     """Отправить архив (с нарезкой на части) документами в чат. Возвращает число частей."""
     from aiogram.types import BufferedInputFile
 
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    ts, filename = backup_document or _backup_document(archive)
     parts = split_parts(archive, _PART_LIMIT)
     total = len(parts)
     for idx, part in enumerate(parts, 1):
-        ext = "tar.gz.enc" if is_encrypted_archive(archive) else "tar.gz"
-        name = f"infragram_backup_{ts}.{ext}" if total == 1 \
-            else f"infragram_backup_{ts}.{ext}.part{idx:03d}of{total:03d}"
+        name = filename if total == 1 else f"{filename}.part{idx:03d}of{total:03d}"
         cap = None
         if idx == 1:
             size_mb = len(archive) / (1024 * 1024)
@@ -291,7 +305,7 @@ def parse_archive(archive: bytes) -> tuple[dict, dict[str, bytes]]:
     """Разобрать tar.gz (зашифрованный или открытый) → (manifest, {table: csv_bytes})."""
     archive = decrypt_archive(archive)
     tables: dict[str, bytes] = {}
-    manifest: dict = {}
+    manifest = None
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
         for member in tar.getmembers():
             f = tar.extractfile(member)
@@ -299,11 +313,61 @@ def parse_archive(archive: bytes) -> tuple[dict, dict[str, bytes]]:
                 continue
             content = f.read()
             if member.name == "manifest.json":
+                if manifest is not None:
+                    raise ValueError("дубликат манифеста в архиве")
                 manifest = json.loads(content.decode("utf-8"))
+                if not isinstance(manifest, dict):
+                    raise ValueError("неверный формат манифеста")
             elif member.name.startswith("data/") and member.name.endswith(".csv"):
                 tbl = member.name[len("data/"):-len(".csv")]
+                if not tbl or "\x00" in tbl or tbl in tables:
+                    raise ValueError("неверное имя или дубликат таблицы в архиве")
                 tables[tbl] = content
+    listed = manifest.get("tables") if manifest is not None else None
+    # Some older v1 archives list their tables through row_counts only.
+    # Use the keys, not old counts, which overcounted multiline CSV records.
+    if manifest and manifest.get("version") == 1 and "tables" not in manifest:
+        counts = manifest.get("row_counts")
+        listed = list(counts) if isinstance(counts, dict) else None
+    if (not isinstance(listed, list) or not listed
+            or any(not isinstance(name, str) for name in listed)
+            or len(listed) != len(set(listed)) or set(listed) != set(tables)):
+        raise ValueError("таблицы в архиве не совпадают с непустым списком манифеста")
     return manifest, tables
+
+
+def _csv_columns(raw: bytes) -> list[str]:
+    """Read the first CSV record only, including quoted column names."""
+    try:
+        with io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8", newline="") as text:
+            names = next(csv.reader(text, strict=True), [])
+    except (csv.Error, UnicodeError) as exc:
+        raise ValueError("неверный заголовок CSV") from exc
+    if not names or any(not n or "\0" in n for n in names) or len(set(names)) != len(names):
+        raise ValueError("пустой или неоднозначный заголовок CSV")
+    return names
+
+
+def _archive_columns(tables: dict[str, bytes]) -> dict[str, list[str]]:
+    return {name: _csv_columns(raw) for name, raw in tables.items()}
+
+
+async def _restore_shape(conn, columns: dict[str, list[str]]) -> tuple[list[str], list[str]]:
+    rows = await conn.fetch("""
+        SELECT c.relname::text AS name,
+               array_agg(a.attname::text) FILTER (WHERE a.attnum IS NOT NULL) AS columns
+          FROM pg_catalog.pg_class c
+          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+          LEFT JOIN pg_catalog.pg_attribute a
+            ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+         WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+           AND c.relname::text = ANY($1::text[])
+         GROUP BY c.relname
+    """, list(columns))
+    actual = {r["name"]: set(r["columns"] or ()) for r in rows}
+    missing = [t for t in columns if t not in actual]
+    different = [t for t, header in columns.items() if t in actual and set(header) != actual[t]]
+    return missing, different
 
 
 async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dict:
@@ -312,30 +376,31 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
     Схема должна уже существовать (её накатывают миграции при старте). Данные
     заливаются при выключенных FK-триггерах (session_replication_role=replica),
     затем поправляются секвенции. Возвращает отчёт {restored, skipped, rows}.
+    При truncate=True каскад очищает и зависимые таблицы, в том числе
+    исключённые из дампа журналы. Использовать только для подготовленной базы.
     """
     manifest, tables = parse_archive(archive)
+    columns = _archive_columns(tables)
     report = {"restored": [], "skipped": [], "rows": 0}
     async with pool.acquire() as conn:
         async with conn.transaction():
+            missing, different = await _restore_shape(conn, columns)
+            if different:
+                raise ValueError("состав столбцов отличается: " + ", ".join(different))
+            report["skipped"] = missing
+            present = [t for t in tables if t not in missing]
             await conn.execute("SET session_replication_role = replica")
-            # Какие таблицы из дампа реально есть в схеме.
-            present: list[str] = []
-            for tbl in tables:
-                if await conn.fetchval("SELECT to_regclass($1)", f'public."{tbl}"') is None:
-                    report["skipped"].append(tbl)
-                else:
-                    present.append(tbl)
-            # Чистим ВСЕ целевые таблицы ОДНИМ TRUNCATE до заливки — иначе
-            # TRUNCATE ... CASCADE одной таблицы затрёт уже восстановленные соседние
-            # (parent затирает child по внешнему ключу).
+            # Один TRUNCATE сохраняет согласованность целевого набора.
+            # CASCADE нужен для исключённых из штатных архивов журналов с FK.
             if truncate and present:
-                cols = ", ".join(f'"{t}"' for t in present)
-                await conn.execute(f"TRUNCATE TABLE {cols} CASCADE")
+                targets = ", ".join(_public_ident(t) for t in present)
+                await conn.execute(f"TRUNCATE TABLE {targets} CASCADE")
             for tbl in present:
-                await conn.copy_to_table(
-                    tbl, source=io.BytesIO(tables[tbl]), format="csv", header=True)
+                status = await conn.copy_to_table(
+                    tbl, schema_name="public", source=io.BytesIO(tables[tbl]),
+                    columns=columns[tbl], format="csv", header=True)
                 report["restored"].append(tbl)
-                report["rows"] += int(manifest.get("row_counts", {}).get(tbl, 0))
+                report["rows"] += int(status.removeprefix("COPY "))
             # Секвенции — после заливки данных.
             for name, val in (manifest.get("sequences") or {}).items():
                 # Точка сохранения: восстановление идёт одной транзакцией, и
@@ -344,7 +409,7 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
                 try:
                     async with conn.transaction():
                         await conn.execute(
-                            'SELECT setval($1, $2, true)', name, int(val))
+                            'SELECT setval($1, $2, true)', _public_ident(name), int(val))
                 except Exception:
                     log.debug("restore: секвенция %s не выставлена", name)
             await conn.execute("SET session_replication_role = default")
@@ -364,7 +429,7 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
 #     обратно и разбирается. Дешево, ловит порчу архива и ключа.
 #   * restore_drill — раз в DB_RESTORE_DRILL_EVERY бэкапов (по умолчанию 28,
 #     около недели при шаге 6 ч) архив по-настоящему заливается COPY во
-#     временную схему той же базы, и число строк сверяется с CSV. Всё внутри
+#     временные таблицы текущего сеанса, и число строк сверяется с CSV. Всё внутри
 #     транзакции, которая откатывается: следов в базе не остаётся, отдельная
 #     база и права CREATE DATABASE не нужны.
 
@@ -374,19 +439,34 @@ def verify_payload(payload: bytes, archive: bytes) -> dict:
     plain = decrypt_archive(payload)
     if plain != archive:
         raise ValueError("архив после расшифровки не совпадает с исходным")
-    manifest, tables = parse_archive(plain)
-    missing = [t for t in manifest.get("tables", []) if t not in tables]
-    if missing:
-        raise ValueError(f"в архиве нет таблиц из манифеста: {missing[:5]}")
+    _, tables = parse_archive(plain)
+    _archive_columns(tables)
     return {"tables": len(tables)}
 
 
-def _csv_rows(raw: bytes) -> int:
-    """Число строк данных в CSV (с учётом переводов строк внутри кавычек)."""
-    import csv
+_COPY_CSV_MARKERS = re.compile(br'["]|\r\n|[\r\n]')
 
-    reader = csv.reader(io.StringIO(raw.decode("utf-8")))
-    return max(0, sum(1 for _ in reader) - 1)
+
+def _csv_rows(raw: bytes) -> int:
+    """Count COPY CSV records after PostgreSQL has already validated the data.
+
+    A quote pair cancels out (including doubled literal quotes). Skip record
+    separators inside a quoted field and count CRLF as one delimiter. Counting
+    markers, rather than materializing fields, has no Python CSV cell-size
+    ceiling and avoids a second decoded copy of a potentially large table.
+    """
+    quoted = False
+    records = 0
+    boundary = 0
+    for marker in _COPY_CSV_MARKERS.finditer(raw):
+        if raw[marker.start()] == 34:  # CSV double quote
+            quoted = not quoted
+        elif not quoted:
+            records += 1
+            boundary = marker.end()
+    if quoted:
+        raise ValueError("незакрытая кавычка в CSV")
+    return max(0, records + (boundary < len(raw)) - 1)
 
 
 async def restore_drill(pool, archive: bytes) -> dict:
@@ -395,28 +475,32 @@ async def restore_drill(pool, archive: bytes) -> dict:
     Возвращает {ok, tables, rows, mismatched: [...], skipped: [...]}.
     """
     _manifest, tables = parse_archive(archive)
+    columns = _archive_columns(tables)
     report = {"ok": False, "tables": 0, "rows": 0, "mismatched": [], "skipped": []}
-    schema = "restore_drill_tmp"
+    schema = "pg_temp"
     async with pool.acquire() as conn:
         tr = conn.transaction()
         await tr.start()
         try:
-            await conn.execute(f'CREATE SCHEMA "{schema}"')
+            missing, different = await _restore_shape(conn, columns)
+            report["skipped"] = missing
+            report["mismatched"] = [f"{t}: состав столбцов отличается" for t in different]
+            rejected = set(missing) | set(different)
             for tbl, raw in tables.items():
-                if await conn.fetchval("SELECT to_regclass($1)", f'public."{tbl}"') is None:
-                    report["skipped"].append(tbl)
+                if tbl in rejected:
                     continue
+                quoted = '"' + tbl.replace('"', '""') + '"'
                 await conn.execute(
-                    f'CREATE TABLE "{schema}"."{tbl}" (LIKE public."{tbl}" INCLUDING DEFAULTS)')
+                    f'CREATE TEMP TABLE {quoted} (LIKE {_public_ident(tbl)}) ON COMMIT DROP')
                 await conn.copy_to_table(tbl, schema_name=schema, source=io.BytesIO(raw),
-                                         format="csv", header=True)
-                got = await conn.fetchval(f'SELECT count(*) FROM "{schema}"."{tbl}"')
+                                         columns=columns[tbl], format="csv", header=True)
+                got = await conn.fetchval(f'SELECT count(*) FROM "{schema}".{quoted}')
                 want = _csv_rows(raw)
                 report["tables"] += 1
                 report["rows"] += int(got)
                 if int(got) != want:
                     report["mismatched"].append(f"{tbl}: {got} из {want}")
-            report["ok"] = not report["mismatched"]
+            report["ok"] = bool(report["tables"]) and not (report["mismatched"] or report["skipped"])
         finally:
             await tr.rollback()
     return report
@@ -561,19 +645,27 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
                         f"🧪 Учение восстановления: {rep['tables']} таблиц, "
                         f"{rep['rows']} строк — ок")
                 else:
-                    log.error("db_backup: учение восстановления НЕ сошлось: %s",
-                              rep["mismatched"][:10])
+                    mismatched = len(rep["mismatched"])
+                    skipped = len(rep["skipped"])
+                    log.error("db_backup: учение восстановления не пройдено: расхождения=%d, "
+                              "отсутствуют в целевой схеме=%d", mismatched, skipped)
                     note = (note + "\n" if note else "") + (
-                        "⚠️ Учение восстановления: расхождения в "
-                        f"{len(rep['mismatched'])} таблицах")
+                        f"⚠️ Учение восстановления не пройдено: расхождения: {mismatched}, "
+                        f"нет в целевой схеме: {skipped}")
             except Exception as e:
-                log.error("db_backup: учение восстановления упало: %s", e, exc_info=True)
-                result["drill"] = {"ok": False, "error": str(e)}
+                # PostgreSQL COPY errors can include a literal field value or a
+                # complete source row. Keep the SQLSTATE, not the raw exception.
+                state = getattr(e, "sqlstate", None)
+                state = state if isinstance(state, str) and re.fullmatch(r"[0-9A-Z]{5}", state) else None
+                log.error("db_backup: учение восстановления упало (тип=%s, SQLSTATE=%s)",
+                          type(e).__name__, state or "нет")
+                result["drill"] = {"ok": False, "error": "учение восстановления упало"}
+                if state:
+                    result["drill"]["sqlstate"] = state
                 note = (note + "\n" if note else "") + "⚠️ Учение восстановления упало"
+    backup_document = _backup_document(payload)
     try:
-        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        ext = "tar.gz.enc" if is_encrypted_archive(payload) else "tar.gz"
-        key = await upload_to_s3(payload, f"infragram_backup_{ts}.{ext}")
+        key = await upload_to_s3(payload, backup_document[1])
         if key:
             result["s3"] = key
             note = (note + "\n" if note else "") + "☁️ Копия в S3"
@@ -582,7 +674,8 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
         log.error("db_backup: загрузка в S3 упала: %s", e, exc_info=True)
         result["s3_error"] = str(e)
     try:
-        parts = await send_backup(bot, chat_id, payload, caption_note=note)
+        parts = await send_backup(bot, chat_id, payload, caption_note=note,
+                                  backup_document=backup_document)
     except Exception as e:
         log.warning("db_backup: отправка упала: %s", e, exc_info=True)
         return {**result, "ok": bool(result.get("s3")), "error": f"отправка: {e}"}

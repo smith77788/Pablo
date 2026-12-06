@@ -37,7 +37,10 @@ def test_health_thresholds():
 def test_chat_guard_emits_left_event():
     src = open(os.path.join(ROOT, "bot", "handlers", "chat_guard.py"), encoding="utf-8").read()
     i = src.index("async def on_chat_member")
-    window = src[i:i + 1200]
+    # Окно — тело обработчика целиком, а не 1200 символов: обработчик рос
+    # (разбор служебных строк выше), и фиксированное окно теряло сам сигнал.
+    end = src.find("\nasync def ", i + 1)
+    window = src[i:end if end > 0 else len(src)]
     assert 'spine.emit' in window and '"left"' in window
     assert 'new in {"left", "kicked"}' in window
 

@@ -142,7 +142,7 @@ def pool():
     _run(p.close())
 
 
-async def _call(pool, limit, offset):
+async def _call(pool, limit, offset, days=None):
     from aiohttp.test_utils import TestClient, TestServer
 
     from services import mini_app_auth, payment_webhook
@@ -152,8 +152,10 @@ async def _call(pool, limit, offset):
     await client.start_server()
     try:
         tok = mini_app_auth.make_token(OWNER, TOKEN)
-        r = await client.get(f"/api/miniapp/new_users?limit={limit}&offset={offset}",
-                             headers={"Authorization": "Bearer " + tok})
+        url = f"/api/miniapp/new_users?limit={limit}&offset={offset}"
+        if days is not None:
+            url += f"&days={days}"
+        r = await client.get(url, headers={"Authorization": "Bearer " + tok})
         assert r.status == 200, await r.text()
         return await r.json()
     finally:
@@ -174,6 +176,28 @@ def test_feed_matches_the_previous_query_row_for_row(pool, monkeypatch, limit, o
     want_total = _run(pool.fetchval(_OLD_TOTAL, OWNER))
     assert _norm(got["users"]) == _norm(want)
     assert got["total"] == want_total
+
+
+def test_list_total_matches_the_leads_tile(pool, monkeypatch):
+    """Число на плитке «Лиды» за период = total ленты за тот же период.
+
+    Жалоба: плитка «12 за 30 дней», а список при нажатии — 30 (вся история).
+    Теперь лента принимает окно days, и оба источника дают одно число по
+    одному определению лида (уникальные люди, без аккаунтов флота владельца).
+    Все 300 подписчиков стенда свежее суток, 3 из них — флот владельца → 297.
+    """
+    monkeypatch.setenv("BOT_TOKEN", TOKEN)
+    monkeypatch.setenv("MANAGER_BOT_TOKEN", TOKEN)
+    from services import results_summary as rs
+
+    for win in (7, 30):
+        got = _run(_call(pool, 2000, 0, days=win))
+        tile = _run(rs.compute(pool, OWNER, win, with_attention=False))
+        assert got["total"] == tile["leads"]["value"] == 297, (win, got["total"], tile["leads"])
+        # В окне нет лишнего: уникальные люди и без флота владельца.
+        ids = {int(r["user_id"]) for r in got["users"]}
+        assert len(ids) == got["total"]
+        assert {880000003, 880000010, 880000011}.isdisjoint(ids)
 
 
 def test_the_traps_are_actually_in_the_data(pool, monkeypatch):

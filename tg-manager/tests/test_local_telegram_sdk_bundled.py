@@ -35,6 +35,14 @@ def test_local_sdk_file_present_and_real():
     assert "eventHandlers" in body or "postEvent" in body or "initParams" in body
 
 
+def test_local_sdk_exposes_the_documented_serverless_contract():
+    with open(SDK, encoding="utf-8") as source:
+        body = source.read()
+    assert "Object.defineProperty(WebApp, 'Serverless'" in body
+    assert "serverless.call = function" in body
+    assert "WebAppServerlessInitDataUnavailable" in body
+
+
 def test_index_loads_local_sdk_first():
     html = _index()
     # Первым грузится ЛОКАЛЬНАЯ копия (относительный путь, тот же origin).

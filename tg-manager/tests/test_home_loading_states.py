@@ -9,12 +9,12 @@ from tests.miniapp_source import js_function, miniapp_html
 def test_refresh_failure_keeps_last_successful_data():
     node = shutil.which('node')
     assert node, 'Для проверки поведения нужен Node.js'
-    source = js_function('loadHome')
+    source = js_function('loadHomeMetrics')
     probe = r'''
 const rendered = [], states = [];
 let fail = false;
-const document = {getElementById: () => ({innerHTML:''})};
-const modernizeIcons = () => {}, getCached = () => null, setCache = () => {};
+let TK = 'owner-session';
+const document = {getElementById: () => ({open:true, contains:() => false, replaceChildren(){}})};
 const renderCards = d => rendered.push(d), renderAct = () => {};
 const homeLoadState = (...a) => states.push(a);
 const loadOnboarding = () => {}, loadOrganismPulse = () => {};
@@ -25,8 +25,8 @@ const errRu = () => 'Нет связи', errHtml = () => 'error';
     probe += source
     probe += r'''
 (async () => {
-  await loadHome(); fail = true; await loadHome();
-  console.log(JSON.stringify({rendered,states,pending:loadHome.pending}));
+  await loadHomeMetrics(); fail = true; await loadHomeMetrics();
+  console.log(JSON.stringify({rendered,states,pending:loadHomeMetrics.pending}));
 })().catch(e => {console.error(e);process.exit(1);});
 '''
     result = subprocess.run(
@@ -35,8 +35,8 @@ const errRu = () => 'Нет связи', errHtml = () => 'error';
     )
     assert result.returncode == 0, result.stderr
     data = json.loads(result.stdout)
-    assert data['rendered'] == [{'bots': 0}]
-    assert data['pending'] is False
+    assert data['rendered'] == [{'bots': 0, 'recent_activity': []}]
+    assert data['pending'] is None
     assert data['states'][-1][2] is True
     assert 'устаревшими' in data['states'][-1][1]
 

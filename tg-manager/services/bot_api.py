@@ -851,13 +851,29 @@ async def batch_check_alive(
 # ── Commands ──────────────────────────────────────────────────────────────
 
 
+class BotCommandsUnavailable(RuntimeError):
+    """Telegram did not return an authoritative command list."""
+
+
 async def get_my_commands(
-    session: aiohttp.ClientSession, token: str, language_code: str = ""
+    session: aiohttp.ClientSession, token: str, language_code: str = "",
+    *, strict: bool = False,
 ) -> list[dict]:
     data = await _call(
         session, token, "getMyCommands", language_code=language_code or None
     )
-    return data.get("result", []) if data.get("ok") else []
+    if not strict:
+        return data.get("result", []) if data.get("ok") else []
+    result = data.get("result")
+    if data.get("ok") is not True or not isinstance(result, list) or any(
+        not isinstance(command, dict)
+        or not isinstance(command.get("command"), str) or not command["command"]
+        or not isinstance(command.get("description"), str) or not command["description"]
+        for command in result
+    ):
+        # Do not propagate arbitrary upstream descriptions into logs or client errors.
+        raise BotCommandsUnavailable()
+    return result
 
 
 async def set_my_commands(

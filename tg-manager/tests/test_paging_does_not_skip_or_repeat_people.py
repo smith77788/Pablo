@@ -264,6 +264,12 @@ _JUSTIFIED = (
     ("FROM contact_opt_out\n           WHERE owner_id=$1",
      "реестр одного владельца: PRIMARY KEY(owner_id, target), owner_id "
      "закреплён условием — значит target в выдаче уникален"),
+    ("ORDER BY score DESC, published_at DESC, key DESC LIMIT $6 OFFSET $7",
+     "лента: key — n+PK inbox либо r+PK образца+ordinality; префиксы раздельны, "
+     "DISTINCT ON выбирает одну строку из повторных ссылок на источник"),
+    ("FROM totals LEFT JOIN chosen ON TRUE ORDER BY chosen.next_reminder_at, chosen.contact_id",
+     "рабочий центр: totals — одна строка агрегата, chosen закреплён owner_id=$1; "
+     "PRIMARY KEY(owner_id,contact_id) даёт одну строку на контакт, пустой chosen — одну NULL-строку"),
 )
 
 
@@ -775,7 +781,7 @@ def test_every_justification_still_matches_a_real_query():
         "довод больше не относится ни к одному запросу со сдвигом — запрос "
         "переписали, и довод надо перечитать, а не оставлять:\n  "
         + "\n  ".join(stale))
-    assert len(_JUSTIFIED) <= 4, (
+    assert len(_JUSTIFIED) <= 5, (
         f"доводов стало {len(_JUSTIFIED)}: столько прочитанного глазами уже "
         "не читают, и список превращается в список исключений")
 

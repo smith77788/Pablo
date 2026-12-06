@@ -15,9 +15,11 @@ import asyncpg
 import glob
 import json
 import logging
+import math
 import os
 import re
 import time
+import uuid
 from contextlib import nullcontext
 from config import DATABASE_URL, PLAN_PRICES_USD, PERIOD_DISCOUNTS
 
@@ -667,13 +669,15 @@ async def verify_vault_key(conn, *, strict: bool = False) -> str:
 
 
 async def run_queries_on_one_connection(
-    pool: asyncpg.Pool, queries: list[tuple[str, tuple]]
+    pool: asyncpg.Pool, queries: list[tuple[str, tuple]], *, strict: bool = False
 ) -> list:
     """Выполнить несколько независимых запросов, взяв из пула ОДНО соединение.
 
     Каждый запрос — пара (sql, params). Возвращает список результатов в том же
     порядке; упавший запрос отдаёт пустой список на своём месте, чтобы одна
-    отсутствующая таблица не обнуляла весь набор.
+    отсутствующая таблица не обнуляла весь набор. strict=True нужен точным
+    отчётам: прервать пакет и вернуть исходную ошибку, не притворяться,
+    что не прочитанная секция пуста.
 
     **Почему не asyncio.gather.** Раньше здесь был gather по одному соединению —
     «параллельно и дёшево». Соединение asyncpg так не умеет: пока идёт один
@@ -697,6 +701,8 @@ async def run_queries_on_one_connection(
             try:
                 results.append(await conn.fetch(sql, *params))
             except Exception:
+                if strict:
+                    raise
                 log.debug("run_queries_on_one_connection: запрос не удался: %.100s",
                           sql, exc_info=True)
                 results.append([])
@@ -1283,15 +1289,24 @@ async def delete_bots(
     return removed
 
 
-async def save_bot_note(
-    pool: asyncpg.Pool, bot_id: int, added_by: int, note: str
-) -> None:
-    await pool.execute(
-        "UPDATE managed_bots SET note=$3 WHERE bot_id=$1 AND added_by=$2",
-        bot_id,
-        added_by,
-        note,
+async def get_owned_bot_note(pool: asyncpg.Pool, bot_id: int, owner_id: int):
+    """Read the owner's private note without loading the bot token."""
+    return await pool.fetchrow(
+        "SELECT note FROM managed_bots WHERE bot_id=$1 AND added_by=$2 AND deleted_at IS NULL",
+        bot_id, owner_id,
     )
+
+
+async def save_bot_note(
+    pool: asyncpg.Pool, bot_id: int, added_by: int, note: str | None,
+) -> bool:
+    """Return whether a note was written to a non-archived, owner-scoped row."""
+    result = await pool.execute(
+        """UPDATE managed_bots SET note=$3
+            WHERE bot_id=$1 AND added_by=$2 AND deleted_at IS NULL""",
+        bot_id, added_by, note or None,
+    )
+    return result == "UPDATE 1"
 
 
 # ── Audience ───────────────────────────────────────────────────────────────
@@ -1530,6 +1545,27 @@ async def get_interrupted_broadcasts(pool: asyncpg.Pool) -> list[dict]:
     рассылку, пропуская уже доставленных через delivery log.
     """
     import json as _json
+    # ОТМЕНЁННОЕ НЕ ВОСКРЕШАЕМ. Рассылку везёт операция (`broadcast_id` у
+    # одиночной, `launched_bc_ids` у сетевой), и отмена операции раньше не
+    # трогала строку `broadcasts`: отменённая до запуска операция исполнителя
+    # не видела никогда, а запущенная не всегда доживала до своей проверки
+    # отмены (SIGTERM на деплое). Строка оставалась в 'pending'/'running', и
+    # каждый следующий старт процесса рассылал отменённое живым людям. Теперь
+    # такие строки закрываются здесь же — до выборки, одним запросом, — а
+    # отмена через шину гасит их сразу (operation_bus.stop_linked_broadcasts).
+    # Сбой этой записи выборку не отменяет: условие ниже повторяет его.
+    _cancelled_owner = (
+        "EXISTS (SELECT 1 FROM operation_queue oq "
+        " WHERE oq.status = 'cancelled' "
+        "   AND (oq.params->>'broadcast_id' = b.id::text "
+        "        OR COALESCE(oq.params->'launched_bc_ids', '[]'::jsonb) "
+        "           @> to_jsonb(b.id)))")
+    try:
+        await pool.execute(
+            "UPDATE broadcasts b SET status='cancelled', finished_at=NOW() "
+            "WHERE b.status IN ('running', 'pending') AND " + _cancelled_owner)
+    except Exception:
+        pass
     try:
         rows = await pool.fetch(
             """SELECT b.id, b.bot_id, b.message_text, b.photo_file_id, b.target_user_ids,
@@ -1538,6 +1574,7 @@ async def get_interrupted_broadcasts(pool: asyncpg.Pool) -> list[dict]:
                JOIN managed_bots m ON m.bot_id = b.bot_id
                WHERE b.status IN ('running', 'pending') AND m.is_active = TRUE
                  AND m.token IS NOT NULL
+                 AND NOT """ + _cancelled_owner + """
                ORDER BY b.id"""
         )
     except asyncpg.UndefinedColumnError:
@@ -5553,6 +5590,15 @@ _NOTIFY_PERMANENT_MARKS = (
 )
 
 
+def _notify_retry_after(exc: Exception) -> float:
+    """Validate a Telegram retry interval before passing it to sleep or SQL."""
+    try:
+        delay = float(getattr(exc, "retry_after", 0) or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return delay if math.isfinite(delay) and delay > 0 else 0.0
+
+
 def _notify_failure_is_permanent(exc: Exception) -> bool:
     """Повторять такую доставку бессмысленно — причина не во временном сбое."""
     text = str(exc).lower()
@@ -5775,6 +5821,7 @@ async def notify_if_enabled(
     dedup_key: str | None = None,
     link: dict | None = None,
     live_key: str | None = None,
+    defer_operation_start: bool = False,
 ) -> bool:
     """Send a notification to user only if the given preference flag is True.
 
@@ -5807,12 +5854,12 @@ async def notify_if_enabled(
     """
     key = (user_id, pref, dedup_key)
     _outbox_delay = 0.0
+    now = time.monotonic()
     try:
         # Rate-limit check (in-memory, process-scoped)
         _cleanup_notify_cooldown()
-        now = time.monotonic()
-        last_sent = _notify_cooldown.get(key, 0.0)
-        if not live_key and now - last_sent < _NOTIFY_COOLDOWN_SECONDS:
+        last_sent = _notify_cooldown.get(key)
+        if not live_key and last_sent is not None and now - last_sent < _NOTIFY_COOLDOWN_SECONDS:
             return True
         # Слот занимаем ДО отправки — иначе два события одного типа, пришедшие
         # одновременно, оба прошли бы проверку. Но при неудаче слот возвращаем
@@ -5849,6 +5896,18 @@ async def notify_if_enabled(
                 return True
             if await _qh.hold(pool, user_id, pref, text):
                 return True
+        if defer_operation_start:
+            # Recording the notice should not wait on Telegram before an
+            # owned channel creation starts. Quiet hours and preferences
+            # above still apply, and the outbox is durable across restarts.
+            from services import notify_outbox
+
+            if bot is None:
+                return True  # The Mini App feed already has the notification.
+            queued = await notify_outbox.enqueue(pool, user_id, "op_started", text, reply_markup)
+            if not queued:
+                _notify_cooldown.pop(key, None)
+            return queued
         _last_exc: "Exception | None" = None
         if bot is None:
             # Отправлять нечем — и повтор этого не изменит. Раньше `None.
@@ -5889,7 +5948,7 @@ async def notify_if_enabled(
                         if len(_plain) > _TG_MESSAGE_LIMIT:
                             _plain = _plain[:_TG_MESSAGE_LIMIT - 1].rstrip() + "…"
                         await bot.send_message(
-                            user_id, _plain, reply_markup=reply_markup)
+                            user_id, _plain, parse_mode=None, reply_markup=reply_markup)
                         return True
                     except Exception as exc2:
                         # Простой текст тоже не ушёл — дальше по общей логике.
@@ -5897,20 +5956,13 @@ async def notify_if_enabled(
                 _last_exc = exc
                 if _notify_failure_is_permanent(exc) or _notify_failure_is_content_error(exc):
                     break
-                if _attempt >= len(_NOTIFY_RETRY_DELAYS):
+                # Даже последняя попытка может вернуть срок Telegram.
+                # Передаём его в outbox до проверки бюджета попыток.
+                _outbox_delay = _notify_retry_after(exc)
+                if (_outbox_delay > _NOTIFY_INLINE_WAIT_MAX_S
+                        or _attempt >= len(_NOTIFY_RETRY_DELAYS)):
                     break
-                # Telegram сам говорит, сколько ждать — уважаем его цифру.
-                _wait = getattr(exc, "retry_after", None)
-                try:
-                    _wait = float(_wait) if _wait else _NOTIFY_RETRY_DELAYS[_attempt]
-                except (TypeError, ValueError):
-                    _wait = _NOTIFY_RETRY_DELAYS[_attempt]
-                if _wait > _NOTIFY_INLINE_WAIT_MAX_S:
-                    # Ждать здесь дольше нельзя (вызывающий — исполнитель
-                    # операции), а повтор раньше срока Telegram отобьёт снова.
-                    # Отдаём очереди с ЕГО сроком (ниже, в except).
-                    _outbox_delay = _wait
-                    break
+                _wait = _outbox_delay or _NOTIFY_RETRY_DELAYS[_attempt]
                 log.warning(
                     "notify_if_enabled: попытка %d не удалась user=%s pref=%s "
                     "(%s), повтор через %.0fс",
@@ -5918,10 +5970,8 @@ async def notify_if_enabled(
                 await asyncio.sleep(min(_wait, 30.0))
         raise _last_exc if _last_exc else RuntimeError("доставка не удалась")
     except Exception as exc:
-        # Слот освобождаем: причина сбоя могла быть временной, и следующий
-        # обоснованный повод сообщить владельцу не должен молча пропасть из-за
-        # нашей же защиты от спама.
-        _notify_cooldown.pop(key, None)
+        # Пока outbox подтверждает приём, слот остаётся занятым: параллельная
+        # копия того же события не должна отправляться или вставляться снова.
         # Доставка уведомлений — критичный путь. Уведомление об итоге операции
         # вообще единственный отчёт о работе, сделанной аккаунтами владельца,
         # поэтому недоставку видно не только в логе, но и в метриках.
@@ -5958,6 +6008,10 @@ async def notify_if_enabled(
                     return True
             except Exception:
                 log_exc_swallow(log, "notify_if_enabled: очередь доставки")
+        if _worth_retrying and _notify_cooldown.get(key) == now:
+            # Запись outbox не состоялась. Не держим блок на повторе и не
+            # снимаем слот, который могла занять более свежая попытка.
+            _notify_cooldown.pop(key, None)
         try:
             from services import metrics as _m
 
@@ -5999,6 +6053,7 @@ async def create_global_presence_plan(
     avatar_style: str | None = None,
     plan_seed: int | None = None,
     status: str = "queued",
+    ecosystem_id: int | None = None,
 ) -> int:
     """Create a plan and return its id.
 
@@ -6014,10 +6069,10 @@ async def create_global_presence_plan(
                (owner_id, asset_type, name_pattern, username_pattern,
                 geo_selection, account_selection, template_id, status,
                 project_name, roles, levels, name_pool, username_pool,
-                about_pool, avatar_style, plan_seed)
+                about_pool, avatar_style, plan_seed, ecosystem_id)
            VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$16,
                    $8,$9::jsonb,$10::jsonb,$11::jsonb,$12::jsonb,
-                   $13::jsonb,$14,$15)
+                   $13::jsonb,$14,$15,$17)
            RETURNING id""",
         owner_id,
         asset_type,
@@ -6038,6 +6093,7 @@ async def create_global_presence_plan(
         # запуска принимает pending/failed), бот — сразу в 'queued'. Раньше
         # мини-апп из-за этого вставлял план своим SQL в обход общей функции.
         str(status or "queued"),
+        ecosystem_id,
     )
 
 
@@ -6118,6 +6174,10 @@ def gp_plan_fingerprint(targets: list[dict]) -> list[str]:
     )
 
 
+class GlobalPresenceEcosystemUnavailable(LookupError):
+    """The confirmed destination is not available to the owner."""
+
+
 async def find_or_create_global_presence_plan(
     pool: asyncpg.Pool,
     owner_id: int,
@@ -6130,6 +6190,8 @@ async def find_or_create_global_presence_plan(
     *,
     targets: list[dict],
     window_sec: int = GP_PLAN_MERGE_WINDOW_SEC,
+    ecosystem_id: int | None = None,
+    scope_ecosystem: bool = False,
     **plan_kw,
 ) -> tuple[int, bool]:
     """Создать план присутствия с целями — или вернуть свой же, только что
@@ -6165,6 +6227,9 @@ async def find_or_create_global_presence_plan(
     аллокатор username, экосистема), и владелец видит ответ позже. Намеренный
     второй план с тем же содержимым позже окна по-прежнему создаётся.
     """
+    # An explicit Mini App destination is part of the saved plan, not a
+    # best-effort action after committing it. Other callers keep their own flow.
+    scope_ecosystem = scope_ecosystem or ecosystem_id is not None
     fp = gp_plan_fingerprint(targets)
     acct_json = json.dumps(account_selection or {}, ensure_ascii=False)
     geo_json = json.dumps(geo_selection or {}, ensure_ascii=False)
@@ -6174,11 +6239,17 @@ async def find_or_create_global_presence_plan(
         json.dumps(account_selection or {}, ensure_ascii=False, sort_keys=True),
         json.dumps(geo_selection or {}, ensure_ascii=False, sort_keys=True),
         *fp,
+        *(["ecosystem", str(ecosystem_id)] if ecosystem_id is not None else []),
     ))
     async with pool.acquire() as conn:
         async with conn.transaction():
             await conn.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", identity)
+            if ecosystem_id is not None and not await conn.fetchval(
+                "SELECT id FROM ecosystems WHERE id=$1 AND owner_id=$2 AND status='active' FOR SHARE",
+                ecosystem_id, owner_id,
+            ):
+                raise GlobalPresenceEcosystemUnavailable("Экосистема не найдена")
             twin = await conn.fetchval(
                 """SELECT p.id FROM global_presence_plans p
                     WHERE p.owner_id = $1 AND p.asset_type = $2
@@ -6191,6 +6262,15 @@ async def find_or_create_global_presence_plan(
                       -- него два плана, различающиеся ОДНИМ описанием, слились
                       -- бы, и второе описание пропало бы молча.
                       AND p.geo_selection = $9::jsonb
+                      AND (NOT $10::boolean OR (
+                          (p.ecosystem_id IS NULL OR p.ecosystem_id=$11) AND NOT EXISTS (
+                              SELECT 1 FROM ecosystem_global_presence e
+                               WHERE e.plan_id=p.id AND e.ecosystem_id IS DISTINCT FROM $11::bigint
+                          ) AND ($11::bigint IS NULL OR EXISTS (
+                              SELECT 1 FROM ecosystem_global_presence e
+                               WHERE e.ecosystem_id=$11 AND e.plan_id=p.id
+                          ))
+                      ))
                       AND p.status IN ('draft', 'pending', 'queued', 'running')
                       AND p.created_at > now() - make_interval(secs => $7)
                       -- ORDER BY повторяет само выражение: ordinal (`ORDER
@@ -6211,7 +6291,7 @@ async def find_or_create_global_presence_plan(
                     ORDER BY p.id DESC LIMIT 1""",
                 int(owner_id), str(asset_type), str(name_pattern),
                 username_pattern, template_id, acct_json,
-                float(window_sec), fp, geo_json,
+                float(window_sec), fp, geo_json, scope_ecosystem, ecosystem_id,
             )
             if twin is not None:
                 log.warning(
@@ -6229,9 +6309,14 @@ async def find_or_create_global_presence_plan(
                 return int(twin), True
             plan_id = await create_global_presence_plan(
                 conn, owner_id, asset_type, name_pattern, username_pattern,
-                geo_selection, account_selection, template_id, **plan_kw,
+                geo_selection, account_selection, template_id, ecosystem_id=ecosystem_id, **plan_kw,
             )
             await create_global_presence_targets(conn, plan_id, targets)
+            if ecosystem_id is not None:
+                await conn.execute(
+                    "INSERT INTO ecosystem_global_presence (ecosystem_id, plan_id) VALUES ($1,$2)",
+                    ecosystem_id, plan_id,
+                )
     return int(plan_id), False
 
 
@@ -6765,33 +6850,37 @@ async def count_operation_errors(pool: asyncpg.Pool, op_id: int) -> int:
 
 async def register_or_update_user(
     pool: asyncpg.Pool, user_id: int, username: str = None, first_name: str = None
-) -> None:
-    """Регистрировать нового или обновить существующего пользователя."""
+) -> bool:
+    """Return True only for the caller that actually creates the platform user.
+
+    The unique constraint elects the winner across concurrent /start handlers;
+    a separate profile read is not evidence of a new registration.
+    """
+    args = (user_id, username, first_name)
     try:
-        await pool.execute(
+        inserted = await pool.fetchval(
             """INSERT INTO platform_users (user_id, username, first_name, last_seen, trial_started_at)
                VALUES ($1, $2, $3, now(), now())
-               ON CONFLICT (user_id) DO UPDATE
-               SET username = COALESCE($2, platform_users.username),
-                   first_name = COALESCE($3, platform_users.first_name),
-                   last_seen = now()""",
-            user_id,
-            username,
-            first_name,
-        )
-    except asyncpg.UndefinedColumnError:
-        # Совместимость: старая схема v14 использует last_active
+               ON CONFLICT (user_id) DO NOTHING RETURNING TRUE""", *args)
+        if inserted:
+            return True
         await pool.execute(
+            """UPDATE platform_users
+                  SET username=COALESCE($2, username), first_name=COALESCE($3, first_name), last_seen=now()
+                WHERE user_id=$1""", *args)
+    except asyncpg.UndefinedColumnError:
+        # The pre-v39 schema used last_active instead.
+        inserted = await pool.fetchval(
             """INSERT INTO platform_users (user_id, username, first_name, last_active)
                VALUES ($1, $2, $3, now())
-               ON CONFLICT (user_id) DO UPDATE
-               SET username = COALESCE($2, platform_users.username),
-                   first_name = COALESCE($3, platform_users.first_name),
-                   last_active = now()""",
-            user_id,
-            username,
-            first_name,
-        )
+               ON CONFLICT (user_id) DO NOTHING RETURNING TRUE""", *args)
+        if inserted:
+            return True
+        await pool.execute(
+            """UPDATE platform_users
+                  SET username=COALESCE($2, username), first_name=COALESCE($3, first_name), last_active=now()
+                WHERE user_id=$1""", *args)
+    return False
 
 
 async def get_all_platform_users(
@@ -7516,27 +7605,52 @@ async def get_pending_approvals(pool: asyncpg.Pool, owner_id: int) -> list:
 # ── Workspaces ────────────────────────────────────────────────────────────────
 
 
+class WorkspaceCreateConflict(ValueError):
+    """Запрос с таким ключом уже завершился с другими данными или был удалён."""
+
+
 async def create_workspace(
-    pool: asyncpg.Pool, owner_id: int, name: str, description: str = ""
+    pool: asyncpg.Pool, owner_id: int, name: str, description: str | None = "",
+    *, request_id: "uuid.UUID | None" = None,
 ) -> int:
-    # Одна транзакция: workspace без строки владельца в workspace_members —
-    # это workspace, в который никто не может войти, в том числе его создатель,
-    # потому что доступ считается по членству. Обрыв между двумя вставками
-    # (передеплой, разрыв соединения) оставлял ровно такой объект.
+    """Создать пространство и владельца с опциональным ключом повтора."""
     async with pool.acquire() as conn:
         async with conn.transaction():
+            if request_id is not None:
+                import hashlib
+                fingerprint = hashlib.sha256(
+                    json.dumps([name, description], ensure_ascii=False).encode("utf-8")
+                ).hexdigest()
+                claimed = await conn.fetchval(
+                    "INSERT INTO workspace_create_receipts(owner_id, request_id, payload_sha256) "
+                    "VALUES($1,$2,$3) ON CONFLICT(owner_id, request_id) DO NOTHING "
+                    "RETURNING request_id",
+                    owner_id, request_id, fingerprint,
+                )
+                if claimed is None:
+                    receipt = await conn.fetchrow(
+                        "SELECT payload_sha256, workspace_id FROM workspace_create_receipts "
+                        "WHERE owner_id=$1 AND request_id=$2 FOR UPDATE",
+                        owner_id, request_id,
+                    )
+                    if (not receipt or receipt["payload_sha256"] != fingerprint
+                            or receipt["workspace_id"] is None):
+                        raise WorkspaceCreateConflict
+                    return receipt["workspace_id"]
             row = await conn.fetchrow(
                 "INSERT INTO workspaces (owner_id, name, description) VALUES ($1,$2,$3) RETURNING id",
-                owner_id,
-                name[:64],
-                description[:256],
+                owner_id, name, description,
             )
             ws_id = row["id"]
             await conn.execute(
                 "INSERT INTO workspace_members (workspace_id, user_id, role, invited_by) VALUES ($1,$2,'owner',$2)",
-                ws_id,
-                owner_id,
+                ws_id, owner_id,
             )
+            if request_id is not None:
+                await conn.execute(
+                    "UPDATE workspace_create_receipts SET workspace_id=$3 WHERE owner_id=$1 AND request_id=$2",
+                    owner_id, request_id, ws_id,
+                )
     return ws_id
 
 
@@ -7661,52 +7775,51 @@ async def create_workspace_invite(
 async def use_workspace_invite(
     pool: asyncpg.Pool, code: str, user_id: int
 ) -> int | None:
-    """Use invite code. Returns workspace_id on success, None if invalid/expired."""
-    joined = False
+    """Join an active workspace; an existing member's valid retry is read-only."""
     async with pool.acquire() as conn:
-        async with conn.transaction():
-            invite = await conn.fetchrow(
-                # Срок жизни обязателен. Колонка expires_at была, но её никто не
-                # заполнял и никто не проверял: код на пять входов работал
-                # вечно. А вход в workspace — это доступ к ботам владельца
-                # (get_bot отдаёт их с РАСШИФРОВАННЫМ токеном) и к его каналам,
-                # так что утёкший полгода назад код оставался рабочим ключом.
-                # У старых строк expires_at пуст — считаем их живущими те же
-                # дни от создания, а не вечно.
-                "SELECT * FROM workspace_invites "
-                " WHERE invite_code=$1 AND uses_left>0 "
-                f"   AND now() < COALESCE(expires_at, created_at + INTERVAL '{WORKSPACE_INVITE_TTL_DAYS} days') "
-                " FOR UPDATE",
+        async with conn.transaction(isolation="read_committed"):
+            # Same lock order as owner delete and member remove: workspace
+            # first, then the invite/membership. Different valid codes for
+            # the same workspace must not create two join decisions.
+            workspace = await conn.fetchrow(
+                "SELECT w.id, w.owner_id FROM workspaces w "
+                "JOIN workspace_invites wi ON wi.workspace_id=w.id "
+                "WHERE wi.invite_code=$1 AND w.is_active=TRUE FOR UPDATE OF w",
                 code,
+            )
+            if not workspace:
+                return None
+            ws_id = workspace["id"]
+            invite = await conn.fetchrow(
+                "SELECT wi.id, wi.created_by, wi.uses_left, EXISTS ("
+                " SELECT 1 FROM workspace_members WHERE workspace_id=$2 AND user_id=$3"
+                ") AS already_member FROM workspace_invites wi "
+                "WHERE wi.invite_code=$1 AND wi.workspace_id=$2 AND wi.uses_left>=0 "
+                "  AND statement_timestamp() < COALESCE(wi.expires_at, "
+                "      wi.created_at + make_interval(days => $4::int)) FOR UPDATE OF wi",
+                code, ws_id, user_id, WORKSPACE_INVITE_TTL_DAYS,
             )
             if not invite:
                 return None
-            ws_id = invite["workspace_id"]
-            existing = await conn.fetchval(
-                "SELECT 1 FROM workspace_members WHERE workspace_id=$1 AND user_id=$2",
-                ws_id,
-                user_id,
+            if invite["already_member"]:
+                return ws_id
+            if invite["uses_left"] == 0:
+                return None
+            member_id = await conn.fetchval(
+                "INSERT INTO workspace_members (workspace_id, user_id, role, invited_by) "
+                "VALUES ($1,$2,'member',$3) ON CONFLICT (workspace_id,user_id) DO NOTHING RETURNING id",
+                ws_id, user_id, invite["created_by"],
             )
-            if not existing:
+            if member_id is not None:
                 await conn.execute(
-                    "INSERT INTO workspace_members (workspace_id, user_id, role, invited_by) VALUES ($1,$2,'member',$3)",
-                    ws_id,
-                    user_id,
-                    invite["created_by"],
+                    "UPDATE workspace_invites SET uses_left=uses_left-1 WHERE id=$1",
+                    invite["id"],
                 )
-                await conn.execute(
-                    "UPDATE workspace_invites SET uses_left=uses_left-1 WHERE invite_code=$1",
-                    code,
+                await record_manual_action(
+                    conn, int(workspace["owner_id"]), "workspace_member_join",
+                    target=f"ws:{ws_id} user:{user_id}", require_audit=True,
                 )
-                joined = True
-    if joined:
-        # Кто и когда вошёл в чужой workspace — это раздача доступа к ботам и
-        # каналам его владельца, самое важное событие для разбора «откуда он
-        # тут взялся». Пишем владельцу workspace, а не вошедшему.
-        await record_manual_action(
-            pool, int(invite["created_by"]), "workspace_member_join",
-            target=f"ws:{ws_id} user:{user_id}")
-    return ws_id
+            return ws_id
 
 
 async def delete_workspace_member(pool: asyncpg.Pool, ws_id: int, user_id: int) -> None:
@@ -7760,28 +7873,49 @@ async def remove_workspace_member(
     а строка владельца в workspace_members — то, по чему он сам видит своё
     пространство в списке. Уйти владелец может только удалив пространство.
     """
-    role = await get_workspace_role(pool, ws_id, actor_id)
-    if role not in WORKSPACE_INVITE_ROLES:
-        log.warning(
-            "workspace remove отклонён: actor=%s ws=%s роль=%s",
-            actor_id, ws_id, role or "не участник",
-        )
-        return "forbidden"
-    target_role = await pool.fetchval(
-        "SELECT role FROM workspace_members WHERE workspace_id=$1 AND user_id=$2",
-        ws_id, target_id,
-    )
-    if not target_role:
-        return "not_found"
-    if target_role == "owner":
-        return "owner"
-    if target_id == actor_id:
-        return "self"
-    await delete_workspace_member(pool, ws_id, target_id)
-    await record_manual_action(
-        pool, actor_id, "workspace_member_remove",
-        target=f"ws:{ws_id} user:{target_id}")
-    return "ok"
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            # Match leave_workspace's lock order: workspace, then memberships.
+            # The existence check only scopes the lock; recheck each role after it.
+            owner_id = await conn.fetchval(
+                "SELECT owner_id FROM workspaces WHERE id=$1 AND is_active=TRUE "
+                "AND EXISTS (SELECT 1 FROM workspace_members "
+                "WHERE workspace_id=$1 AND user_id=$2) FOR UPDATE",
+                ws_id, actor_id,
+            )
+            if owner_id is None:
+                return "forbidden"
+            roles = {
+                row["user_id"]: row["role"]
+                for row in await conn.fetch(
+                    "SELECT user_id, role FROM workspace_members "
+                    "WHERE workspace_id=$1 AND user_id IN ($2, $3) "
+                    "ORDER BY user_id FOR UPDATE",
+                    ws_id, actor_id, target_id,
+                )
+            }
+            role = roles.get(actor_id)
+            if role not in WORKSPACE_INVITE_ROLES:
+                return "forbidden"
+            target_role = roles.get(target_id)
+            if not target_role:
+                return "not_found"
+            if target_id == owner_id or target_role == "owner":
+                return "owner"
+            if target_id == actor_id:
+                return "self"
+            deleted = await conn.fetchval(
+                "DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 RETURNING id",
+                ws_id, target_id,
+            )
+            if deleted is None:
+                return "not_found"
+            target = f"ws:{ws_id} user:{target_id}"
+            await record_manual_action(
+                conn, target_id, "workspace_member_leave", target=target, require_audit=True)
+            await record_manual_action(
+                conn, actor_id, "workspace_member_remove", target=target, require_audit=True)
+            return "ok"
 
 
 async def get_platform_setting(pool: asyncpg.Pool, key: str, default: str = "") -> str:

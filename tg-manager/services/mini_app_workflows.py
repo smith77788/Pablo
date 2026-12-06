@@ -73,6 +73,9 @@ def setup_routes(app: web.Application, pool) -> None:
         except (KeyError, ValueError, TypeError):
             return None
 
+    def _stale_edit() -> web.Response:
+        return _err("Сценарий уже изменился. Откройте свежую версию.", 412)
+
     async def _legacy_block(wid: int, uid: int):
         """Сценарий-зеркало воронки: шаги, включение и удаление — в разделе
         воронок (иначе следующий круг моста молча вернул бы правку назад).
@@ -335,6 +338,7 @@ def setup_routes(app: web.Application, pool) -> None:
                            "draft": row.get("draft_steps") is not None,
                            "published_steps": _steps_of(row),
                            "steps_version": row.get("steps_version") or 1,
+                           "edit_revision": _wf.edit_revision(row),
                            "published_at": (row["published_at"].isoformat()
                                             if row.get("published_at") else None),
                            "runs": runs,
@@ -363,7 +367,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный запрос", 400)
         from services import workflow_engine as _wf
         try:
-            added = await _wf.append_step(pool, uid, wid, body)
+            added = await _wf.append_step(pool, uid, wid, body, expected_revision=request.headers.get("If-Match"))
+        except _wf.WorkflowRevisionConflict:
+            return _stale_edit()
         except ValueError as e:
             return _err(str(e), 400)
         if added is None:
@@ -382,13 +388,17 @@ def setup_routes(app: web.Application, pool) -> None:
         if blocked is not None:
             return blocked
         from services import workflow_engine as _wf
-        if publish:
-            version = await _wf.publish_draft(pool, uid, wid)
-            if version is None:
-                return _err("Черновика нет: публиковать нечего", 404)
-            return _json_resp({"ok": True, "steps_version": version})
-        if not await _wf.discard_draft(pool, uid, wid):
-            return _err("Черновика нет", 404)
+        expected = request.headers.get("If-Match")
+        try:
+            if publish:
+                version = await _wf.publish_draft(pool, uid, wid, expected_revision=expected)
+                if version is None:
+                    return _err("Черновика нет: публиковать нечего", 404)
+                return _json_resp({"ok": True, "steps_version": version})
+            if not await _wf.discard_draft(pool, uid, wid, expected_revision=expected):
+                return _err("Черновика нет", 404)
+        except _wf.WorkflowRevisionConflict:
+            return _stale_edit()
         return _json_resp({"ok": True})
 
     async def workflow_publish(request: web.Request) -> web.Response:
@@ -520,7 +530,10 @@ def setup_routes(app: web.Application, pool) -> None:
         if blocked is not None:
             return blocked
         from services import workflow_engine as _wf
-        left = await _wf.delete_step(pool, uid, wid, idx)
+        try:
+            left = await _wf.delete_step(pool, uid, wid, idx, expected_revision=request.headers.get("If-Match"))
+        except _wf.WorkflowRevisionConflict:
+            return _stale_edit()
         if left is None:
             return _err("Шаг не найден", 404)
         return _json_resp({"ok": True, "steps": left})
@@ -550,7 +563,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный запрос", 400)
         from services import workflow_engine as _wf
         try:
-            res = await _wf.update_step(pool, uid, wid, idx, body)
+            res = await _wf.update_step(pool, uid, wid, idx, body, expected_revision=request.headers.get("If-Match"))
+        except _wf.WorkflowRevisionConflict:
+            return _stale_edit()
         except ValueError as e:
             return _err(str(e), 400)
         if res is None:
@@ -576,7 +591,10 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             return _err("Укажите, куда переставить шаг", 400)
         from services import workflow_engine as _wf
-        res = await _wf.move_step(pool, uid, wid, idx, to)
+        try:
+            res = await _wf.move_step(pool, uid, wid, idx, to, expected_revision=request.headers.get("If-Match"))
+        except _wf.WorkflowRevisionConflict:
+            return _stale_edit()
         if res is None:
             return _err("Шаг не найден", 404)
         pos, in_draft = res

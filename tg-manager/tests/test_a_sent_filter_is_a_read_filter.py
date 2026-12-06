@@ -39,12 +39,48 @@ _QUERY_BOUND = re.compile(r"""(\w+)\s*=\s*request\.(?:rel_url\.)?query\s*$""", r
 _OPAQUE = ("dict(request.query", "dict(request.rel_url.query")
 
 
+# Запрос, положенный в переменную по условию: `data = await _body(request)
+# if request.method == 'POST' else request.query` — GET и POST одной ручкой.
+_QUERY_BOUND_ELSE = re.compile(
+    r"""(\w+)\s*=\s*[^\n]*\belse\s+request\.(?:rel_url\.)?query\s*$""", re.M)
+# Имя параметра пришло в читающую функцию аргументом: `query.get(key)`,
+# `query.get(name)`. Тогда прочитанные имена — строковые литералы на вызовах
+# этой функции (`_query_int(request, "offset", 0)`, `number("limit", 100, 100)`)
+# и литералы кортежа, по которому идёт цикл (`for field in ("stage", "search")`).
+_QUERY_BY_NAME = re.compile(r"""query\.get\(\s*([A-Za-z_]\w*)\s*[,)]""")
+_STR = re.compile(r"""['"](\w+)['"]""")
+
+
+def _read_by_name(src: str) -> set[str]:
+    """Имена, которые читаются через переменную, а не литералом."""
+    out: set[str] = set()
+    variables = set(_QUERY_BY_NAME.findall(src))
+    if not variables:
+        return out
+    for var in variables:
+        # цикл по литералам: for field in ("a", "b"): ... query.get(field)
+        for m in re.finditer(
+                r"for\s+\(?\s*" + re.escape(var) + r"\b[^\n]*?\bin\s*[\(\[](.*?)[\)\]]\s*:",
+                src, re.S):
+            out |= {lit for lit in _STR.findall(m.group(1))}
+    # функции, читающие запрос по имени-параметру, и литералы на их вызовах
+    for m in re.finditer(r"def\s+(\w+)\s*\(([^)]*)\)", src):
+        fname, params = m.group(1), m.group(2)
+        names = {p.split("=")[0].split(":")[0].strip() for p in params.split(",")}
+        if not names & variables:
+            continue
+        for call in re.finditer(r"\b" + re.escape(fname) + r"\(((?:[^()]|\([^()]*\))*)\)", src):
+            out |= set(_STR.findall(call.group(1)))
+    return out
+
+
 def _read_names(src: str) -> set[str]:
     """Имена параметров, которые текст читает из запроса."""
     read = {a or b for a, b in _QUERY_READ.findall(src)}
-    for var in set(_QUERY_BOUND.findall(src)):
+    for var in set(_QUERY_BOUND.findall(src)) | set(_QUERY_BOUND_ELSE.findall(src)):
         read |= set(re.findall(
             re.escape(var) + r"""(?:\.get\(|\[)\s*['"](\w+)['"]""", src))
+    read |= _read_by_name(src)
     return read
 
 
@@ -70,6 +106,35 @@ def _api_helpers() -> dict[str, str]:
     return out
 
 
+@functools.lru_cache(maxsize=1)
+def _service_functions() -> dict[str, str]:
+    """{имя: исходник} верхнего уровня по всем services/*.py."""
+    import ast
+    import pathlib
+
+    root = pathlib.Path(__file__).resolve().parents[1] / "services"
+    out: dict[str, str] = {}
+    for path in sorted(root.glob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            continue
+        lines = text.splitlines(keepends=True)
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                out.setdefault(node.name, "".join(
+                    lines[node.lineno - 1:node.end_lineno]))
+    return out
+
+
+# Запрос целиком отдан функции сервиса: `catalogue_page(want, request.rel_url.query)`.
+# Читает его она, значит и судить надо по ней.
+# То же через поток: `asyncio.to_thread(catalogue_page, want, request.rel_url.query)`.
+_QUERY_HANDED = re.compile(
+    r"""(?:\bto_thread\(\s*(\w+)\s*,|\b(\w+)\()[^()\n]*\brequest\.(?:rel_url\.)?query\s*[,)]""")
+
+
 def _expand(src: str, depth: int = 2) -> str:
     """Исходник обработчика вместе с помощниками слоя, которые он зовёт.
 
@@ -87,6 +152,11 @@ def _expand(src: str, depth: int = 2) -> str:
                 continue
             seen.add(name)
             out.append(helpers[name])
+    services = _service_functions()
+    for name in {a or b for a, b in _QUERY_HANDED.findall("".join(out))}:
+        if name not in seen and name in services:
+            seen.add(name)
+            out.append(services[name])
     return "".join(out)
 
 
@@ -255,6 +325,15 @@ def _findings() -> list[str]:
     # помощник слоя читает запрос за обработчика: правило идёт в него
     ("async def h(r):\n    lim, off = _list_limit(r, 50, 200)\n"
      "    acc = r.query.get('account_id')\n", set()),
+    # GET и POST одной ручкой: запрос положен в переменную по условию
+    ("async def h(r):\n    data = await _body(r) if r.method == 'POST' else request.query\n"
+     "    acc = data.get('account_id')\n", {"limit"}),
+    # имя приходит в читающую функцию аргументом
+    ("def _qi(request, key, default):\n    raw = request.query.get(key)\n"
+     "async def h(r):\n    lim = _qi(r, 'limit', 100)\n", {"account_id"}),
+    # цикл по литералам имён
+    ("async def h(r):\n    for field in ('account_id', 'stage'):\n"
+     "        v = request.query.get(field)\n", {"limit"}),
 ])
 def test_the_rule_is_red_only_on_a_parameter_nobody_reads(src, expected):
     assert _unread({"account_id", "limit"}, src) == expected

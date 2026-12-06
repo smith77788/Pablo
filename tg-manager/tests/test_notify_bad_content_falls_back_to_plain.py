@@ -31,15 +31,18 @@ def _no_db(monkeypatch):
     db._notify_cooldown.clear()
 
 
+_DEFAULT_HTML = object()
+
+
 class _Bot:
     """Шлёт: с parse_mode='HTML' кидает ошибку разметки, без него — успех."""
     def __init__(self, fail_plain=False):
         self.calls = []
         self.fail_plain = fail_plain
 
-    async def send_message(self, uid, text, parse_mode=None, reply_markup=None):
+    async def send_message(self, uid, text, parse_mode=_DEFAULT_HTML, reply_markup=None):
         self.calls.append({"text": text, "parse_mode": parse_mode})
-        if parse_mode == "HTML":
+        if parse_mode is _DEFAULT_HTML or parse_mode == "HTML":
             raise RuntimeError("Bad Request: can't parse entities: unexpected end tag")
         if self.fail_plain:
             raise RuntimeError("Bad Request: can't parse entities")
@@ -52,7 +55,7 @@ def test_malformed_html_report_is_delivered_as_plain_text():
                                           "Итог <b>операции</b: 5 &amp; 3"))
     assert ok is True, "доставка должна считаться успешной"
     # Был аварийный повтор БЕЗ parse_mode, и он доставлен.
-    plain = [c for c in bot.calls if c["parse_mode"] != "HTML"]
+    plain = [c for c in bot.calls if c["parse_mode"] is None]
     assert plain, "не было отправки простым текстом — владелец отчёт не получил"
     # В простом тексте нет тегов и сущности развёрнуты.
     assert "<b>" not in plain[0]["text"] and "&amp;" not in plain[0]["text"]
@@ -63,7 +66,7 @@ def test_too_long_report_is_truncated_and_sent():
     long_text = "А" * 9000
     ok = asyncio.run(db.notify_if_enabled(None, bot, 102, "reports", long_text))
     assert ok is True
-    plain = [c for c in bot.calls if c["parse_mode"] != "HTML"]
+    plain = [c for c in bot.calls if c["parse_mode"] is None]
     assert plain and len(plain[0]["text"]) <= db._TG_MESSAGE_LIMIT
 
 

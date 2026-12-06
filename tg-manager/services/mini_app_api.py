@@ -114,7 +114,10 @@ ACCOUNT_STAGES = {"new", "warming", "ready", "in_work", "resting", "frozen", "re
 # флоту вместо тех пяти. Список сверяется с ветками билдера тестом
 # tests/test_account_filter_is_not_silently_widened.py.
 ACCOUNT_FILTERS = ("all", "active", "cooldown", "banned", "spamblock",
-                   "proxy_down", "dead", "low_trust", "flooded", "foreign", "no2fa")
+                   "proxy_down", "dead", "low_trust", "flooded", "foreign", "no2fa",
+                   # «Требуют внимания» — срез значка вкладки, его ставит
+                   # healthGoAccounts; без него срез молча становился «все».
+                   "attention")
 
 # Статусы operation_queue, которые вправе прийти фильтром с фронта. Колонка —
 # обычный TEXT без CHECK, поэтому список живёт здесь и его сторожит тест
@@ -1737,7 +1740,8 @@ _CHANNELS_ONE_ROW_SQL = f"""
     SELECT DISTINCT ON (channel_id)
            channel_id, username, title,
            COALESCE(members_count, 0) AS member_count,
-           type, added_at, is_admin, is_creator, owner_id
+           type, added_at, is_admin, is_creator, owner_id,
+           tg_blocked_at, tg_block_reason, tg_replaced_by
       FROM managed_channels
      WHERE ({_CHANNELS_VISIBLE_SQL})
      ORDER BY channel_id, (owner_id = $1) DESC, id
@@ -3288,10 +3292,41 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         title = validate_string(data.get("title"), max_len=128) or ""
         uname_tpl = validate_string(data.get("username_template"), max_len=64) or ""
         for_bot = bool(data.get("for_bot"))
+        if for_bot:
+            uname_tpl = validate_string(data.get("username_template"), max_len=32) or ""
+        username_exact = data.get("username_exact") is True
+        if username_exact:
+            uname_tpl = data.get("username_template")
         n = min(max(int(validate_integer(data.get("count", 6), min_val=1, max_val=12) or 6), 1), 12)
+        if data.get("username_ordered") is True and not username_exact:
+            from services.factory_ordered_plan import MAX_FACTORY_ORDERED_COUNT, build_factory_name_plan
+
+            total = validate_integer(data.get("ordered_count"), min_val=1, max_val=MAX_FACTORY_ORDERED_COUNT)
+            if total is None:
+                return _err("Выберите аккаунты и число ресурсов для предпросмотра", 400)
+            try:
+                rows = build_factory_name_plan(title, uname_tpl, total,
+                    bot_suffix=(data.get("bot_username_suffix") or "bot") if for_bot else None)
+            except ValueError as exc:
+                return _err(str(exc), 400)
+            return _json_resp({"items": [
+                {"title": row["title"], "username": "@" + row["username"] if row["username"] else ""}
+                for row in rows[:n]
+            ]})
         titles = name_variator.generate_titles(title, n) if title else []
         usernames = []
-        if uname_tpl:
+        if username_exact:
+            from services.strict_username_format import UsernameFormatError, exact_username_plan
+
+            total = validate_integer(data.get("exact_count"), min_val=1, max_val=500)
+            if total is None:
+                return _err("Выберите число ресурсов для точного предпросмотра", 400)
+            try:
+                usernames = exact_username_plan(uname_tpl, ({"INDEX": i} for i in range(1, total + 1)),
+                                                for_bot=for_bot)[:n]
+            except UsernameFormatError as exc:
+                return _err(str(exc), 400)
+        elif uname_tpl:
             usernames = name_variator.generate_usernames(
                 uname_tpl, n, require_suffix=("bot" if for_bot else None))
         items = []
@@ -3792,6 +3827,18 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         lim = _list_limit(request, 100, 2000)
+        # Окно по периоду (days): лента открывается с плитки «Итоги» и обязана
+        # показывать ТЕХ ЖЕ людей, что посчитала плитка за 7/30 дней. Без
+        # параметра — вся история (как при входе из меню/аудитории). days —
+        # проверенное целое, поэтому его безопасно подставить в текст (потолок —
+        # год). Счётчик плитки — results_summary._LEADS_SQL с тем же определением.
+        try:
+            days = int(request.query.get("days") or 0)
+        except (TypeError, ValueError):
+            days = 0
+        days = max(0, min(days, 366))
+        _win = (f" AND bu.first_seen >= now() - make_interval(days => {days})"
+                if days > 0 else "")
         # Один человек — одна строка, даже если он подписан на несколько ботов
         # владельца (раньше строка была на КАЖДЫЙ бот — тот же человек десять
         # раз). И без СВОИХ аккаунтов флота: они подписаны на боты доставки, но
@@ -3810,7 +3857,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             WHERE bu.bot_id = ANY(ARRAY(SELECT bot_id FROM managed_bots WHERE added_by = $1))
               AND bu.user_id > 0
               AND NOT EXISTS (SELECT 1 FROM tg_accounts ta
-                              WHERE ta.owner_id = $1 AND ta.tg_user_id = bu.user_id)"""
+                              WHERE ta.owner_id = $1 AND ta.tg_user_id = bu.user_id)""" + _win
         rows, total = await asyncio.gather(
             _safe_fetch(pool,
                 """WITH latest AS (
@@ -3834,12 +3881,21 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        # Тот же период, что у ленты (days), чтобы выгрузка не расходилась с
+        # экраном. Без параметра — вся история.
+        try:
+            days = int(request.query.get("days") or 0)
+        except (TypeError, ValueError):
+            days = 0
+        days = max(0, min(days, 366))
+        _win = (f" AND bu.first_seen >= now() - make_interval(days => {days})"
+                if days > 0 else "")
         rows = await _safe_fetch(pool,
             """SELECT bu.user_id, bu.username, bu.first_name, bu.first_seen,
                       mb.username AS bot_username
                FROM bot_users bu
                JOIN managed_bots mb ON mb.bot_id = bu.bot_id
-               WHERE mb.added_by = $1 AND bu.user_id > 0
+               WHERE mb.added_by = $1 AND bu.user_id > 0""" + _win + """
                ORDER BY bu.first_seen DESC NULLS LAST
                LIMIT 10000""", uid)
         data = [[r.get("user_id"), r.get("username"), r.get("first_name"),
@@ -4461,7 +4517,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
 
     async def bot_factory_create(request: web.Request) -> web.Response:
-        """Создание ботов со всеми настройками из Mini App."""
+        """Register one existing bot, then report optional settings separately."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
@@ -4469,37 +4525,48 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             data = await request.json()
         except Exception:
             return _err("Не удалось разобрать запрос", 400)
+        if not isinstance(data, dict):
+            return _err("Не удалось разобрать запрос", 400)
         token = validate_string(data.get("token"), max_len=200)
         name_template = validate_string(data.get("name"), max_len=128)
-        uname_template = validate_string(data.get("username"), max_len=32)
         description = validate_string(data.get("description"), max_len=512)
         short_desc = validate_string(data.get("short_description"), max_len=120)
-        # ВАЖНО: этот путь регистрирует ОДИН уже существующий токен и применяет
-        # оформление через Bot API — BotFather здесь не участвует. Поэтому
-        # account_id («аккаунт для BotFather») и count принимать нельзя: раньше
-        # они читались и молча игнорировались, а count ещё и возвращался в ответе,
-        # создавая иллюзию, что количество учтено. Массовое создание НОВЫХ ботов
-        # через BotFather — отдельная операция op_type="bot_factory" (в боте).
+        # Existing-bot registration accepts no factory count and never creates
+        # new Telegram bots. Ecosystem ownership is a prerequisite, not a
+        # validation error to return after the registry has already changed.
         ecosystem_id = data.get("ecosystem_id")
         if not token:
             return _err("Укажите токен бота", 400)
         if not name_template:
-            return _err("имя бота обязательно", 400)
+            return _err("Имя бота обязательно", 400)
         if not validate_bot_token(token):
             return _err("Неверный формат токена", 400)
         try:
+            if ecosystem_id is not None:
+                if isinstance(ecosystem_id, str) and re.fullmatch(r"[1-9][0-9]{0,18}", ecosystem_id):
+                    ecosystem_id = int(ecosystem_id)
+                if type(ecosystem_id) is not int or not 0 < ecosystem_id < 2**63:
+                    return _err("Неверный номер экосистемы", 400)
+                if not await _ecosystem_is_mine(pool, ecosystem_id, uid):
+                    return _err("Экосистема не найдена", 404)
+
             import aiohttp as _aio
+
             async with _aio.ClientSession() as _http:
                 async with _http.get(
                     f"https://api.telegram.org/bot{token}/getMe",
                     timeout=_aio.ClientTimeout(total=10),
                 ) as _resp:
                     me = await _resp.json()
-            if not me.get("ok"):
-                return _err(f"Telegram отказал: {me.get('description', 'неверный токен')}", 400)
-            bot_info = me["result"]
-            bot_id = bot_info["id"]
+            if not isinstance(me, dict) or me.get("ok") is not True:
+                return _err("Telegram не подтвердил токен бота", 400)
+            bot_info = me.get("result")
+            bot_id = bot_info.get("id") if isinstance(bot_info, dict) else None
+            if type(bot_id) is not int or not 0 < bot_id < 2**63:
+                return _err("Telegram не подтвердил номер бота", 502)
+
             from database import db as _db
+
             already_owned = await _safe_count(pool,
                 "SELECT COUNT(*) FROM managed_bots WHERE bot_id=$1 AND added_by=$2", bot_id, uid)
             if not already_owned:
@@ -4507,67 +4574,111 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 _lim = await get_bot_limit(pool, uid)
                 if await get_effective_bot_count(pool, uid) >= _lim:
                     return _err(f"Достигнут лимит ботов ({_lim})", 403)
-            result = await _db.add_bot(pool, token, bot_id, bot_info.get("username", ""), bot_info.get("first_name", ""), uid)
-            if result == "taken":
-                return _err("Этот бот уже добавлен другим пользователем", 409)
-            if result is False:
-                return _json_resp({"ok": True, "already_exists": True, "bot_id": bot_id})
-            # Применяем настройки к боту через Telegram API
-            applied = []
-            if name_template:
-                try:
-                    async with _aio.ClientSession() as _http:
-                        await _http.get(f"https://api.telegram.org/bot{token}/setMyName?name={_aio.helpers.quote(name_template)}", timeout=_aio.ClientTimeout(total=10))
-                    applied.append("name")
-                except Exception as e:
-                    log.warning("bot_factory_create setMyName: %s", e)
-            if description:
-                try:
-                    async with _aio.ClientSession() as _http:
-                        await _http.get(f"https://api.telegram.org/bot{token}/setMyDescription?description={_aio.helpers.quote(description)}", timeout=_aio.ClientTimeout(total=10))
-                    applied.append("description")
-                except Exception as e:
-                    log.warning("bot_factory_create setMyDescription: %s", e)
-            if short_desc:
-                try:
-                    async with _aio.ClientSession() as _http:
-                        await _http.get(f"https://api.telegram.org/bot{token}/setMyShortDescription?short_description={_aio.helpers.quote(short_desc)}", timeout=_aio.ClientTimeout(total=10))
-                    applied.append("short_description")
-                except Exception as e:
-                    log.warning("bot_factory_create setMyShortDescription: %s", e)
-            # Привязка к экосистеме. Номер приходит из тела запроса, то есть
-            # целиком со стороны клиента, а экосистема — структура доступа:
-            # всё, что в ней лежит, видно её владельцу (_BOTS_VISIBLE_SQL).
-            # Без проверки владения посторонний дописывал бота в ЧУЖУЮ
-            # экосистему, и тот появлялся в списке ботов её владельца. Это тот
-            # же гейт, что в ecosystem_brain.add_member, только для другой
-            # таблицы — там он есть, здесь его не было.
-            if ecosystem_id:
-                try:
-                    if not await _ecosystem_is_mine(pool, ecosystem_id, uid):
-                        from database.db import record_manual_action
+        except Exception as exc:
+            log.warning("bot_factory_create validation uid=%d error=%s", uid, type(exc).__name__)
+            return _err(_INTERNAL_ERROR, 500)
 
-                        await record_manual_action(
-                            pool, uid, "ecosystem_foreign_link_refused",
-                            target=f"eco:{ecosystem_id} bot:{bot_id}",
-                            result="refused")
-                        return _err("Экосистема не найдена", 404)
-                    await pool.execute(
-                        "INSERT INTO ecosystem_bots (ecosystem_id, bot_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-                        int(ecosystem_id), bot_id,
-                    )
-                    applied.append("ecosystem")
-                except Exception as e:
-                    log.warning("bot_factory_create ecosystem link: %s", e)
+        async def own_active_binding() -> bool:
+            return bool(await pool.fetchval(
+                """SELECT EXISTS (
+                       SELECT 1 FROM managed_bots WHERE bot_id=$1 AND added_by=$2 AND is_active=TRUE
+                   )""",
+                bot_id, uid,
+            ))
+
+        applied, warnings = [], []
+
+        def confirmed():
             return _json_resp({
                 "ok": True, "bot_id": bot_id,
                 "username": bot_info.get("username", ""),
                 "first_name": bot_info.get("first_name", ""),
-                "applied_settings": applied,
+                "applied_settings": applied, "settings_warnings": warnings,
             })
-        except Exception:
-            log.exception("bot_factory_create uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+
+        try:
+            result = await _db.add_bot(pool, token, bot_id, bot_info.get("username", ""), bot_info.get("first_name", ""), uid)
+            if result == "taken":
+                return _err("Этот бот уже добавлен другим пользователем", 409)
+            if result is False:
+                if not await own_active_binding():
+                    return _err("Подключение не подтверждено. Проверьте состояние бота в списке.", 409)
+                return _json_resp({"ok": True, "already_exists": True, "bot_id": bot_id})
+        except Exception as exc:
+            # add_bot can commit the row and then fail in referral bookkeeping.
+            # Trust a fresh owner-scoped read, not this exception alone.
+            log.warning("bot_factory_create registry uid=%d error=%s", uid, type(exc).__name__)
+            try:
+                if await own_active_binding():
+                    warnings.append("Бот есть в вашем списке. Оформление и привязка не проверялись.")
+                    return confirmed()
+            except Exception as check_exc:
+                log.warning("bot_factory_create registry check uid=%d error=%s", uid, type(check_exc).__name__)
+            return _err("Не удалось подтвердить подключение бота. Проверьте список перед повтором.", 500)
+
+        # Keep optional work outside the registry step: the user already owns
+        # the registered bot even if a later settings call fails.
+        try:
+            from services import bot_api
+
+            fields = (
+                ("name", "setMyName", name_template, "Имя"),
+                ("description", "setMyDescription", description, "Описание"),
+                ("short_description", "setMyShortDescription", short_desc, "Краткое описание"),
+            )
+            async with _aio.ClientSession() as _http:
+                limited = False
+                for key, method, value, label in fields:
+                    if not value:
+                        continue
+                    if limited:
+                        warnings.append("Остальные настройки отложены из-за ограничения Telegram")
+                        break
+                    try:
+                        response = await bot_api._call(_http, token, method, **{key: value})
+                    except (_aio.ClientError, OSError, TimeoutError, ValueError):
+                        response = {}
+                    if not isinstance(response, dict):
+                        response = {}
+                    if response.get("ok") is True:
+                        applied.append(key)
+                    else:
+                        limited = str(response.get("error_code")) == "429"
+                        warnings.append(f"{label} не подтверждено Telegram")
+        except Exception as exc:
+            warnings.append("Не удалось подтвердить оформление бота в Telegram.")
+            log.warning("bot_factory_create profile uid=%d error=%s", uid, type(exc).__name__)
+
+        if ecosystem_id is not None:
+            try:
+                # The link table has no foreign keys: lock both identities
+                # while establishing the binding, and recheck both owners in
+                # the very statement that inserts it. No blocking remote I/O
+                # is performed while those locks are held.
+                linked = await pool.fetchval(
+                    """WITH owned AS MATERIALIZED (
+                           SELECT e.id AS ecosystem_id, b.bot_id
+                             FROM ecosystems e CROSS JOIN managed_bots b
+                            WHERE e.id=$1 AND b.bot_id=$2
+                              AND e.owner_id=$3 AND b.added_by=$3 AND b.is_active=TRUE
+                            FOR SHARE OF e, b
+                       ), inserted AS (
+                           INSERT INTO ecosystem_bots (ecosystem_id, bot_id)
+                           SELECT ecosystem_id, bot_id FROM owned
+                           ON CONFLICT (ecosystem_id, bot_id) DO NOTHING
+                           RETURNING ecosystem_id
+                       )
+                       SELECT EXISTS (SELECT 1 FROM owned)""",
+                    ecosystem_id, bot_id, uid,
+                )
+                if linked:
+                    applied.append("ecosystem")
+                else:
+                    warnings.append("Бот не привязан: экосистема или доступ к боту изменились.")
+            except Exception as exc:
+                warnings.append("Не удалось подтвердить привязку бота к экосистеме.")
+                log.warning("bot_factory_create ecosystem uid=%d error=%s", uid, type(exc).__name__)
+        return confirmed()
 
     async def bot_factory_create_new(request: web.Request) -> web.Response:
         """Реальное создание НОВЫХ ботов через @BotFather (паритет с ботом).
@@ -4586,18 +4697,49 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         except Exception:
             return _err("Не удалось разобрать запрос", 400)
 
+        if not isinstance(data, dict):
+            return _err("Не удалось разобрать запрос", 400)
+
+        from services.factory_launch_receipts import (
+            FactoryReceiptConflict, factory_receipt_response, find_factory_receipt, inspect_factory_launch,
+        )
+
+        try:
+            launch, receipt, read_only = await inspect_factory_launch(pool, uid, "bot_factory", data)
+        except FactoryReceiptConflict as exc:
+            return _err(str(exc), 409)
+        except ValueError as exc:
+            return _err(str(exc), 400)
+        if receipt is not None:
+            return _json_resp(factory_receipt_response(receipt))
+        if read_only:
+            return _err("Подтверждение пока не найдено", 404)
+        suffix = data.get("bot_username_suffix") or "bot"
+        if suffix not in ("bot", "_bot"):
+            return _err("Выберите окончание bot или _bot", 400)
+        ecosystem_id = data.get("ecosystem_id")
+        if ecosystem_id is not None:
+            ecosystem_id = validate_integer(ecosystem_id, min_val=1)
+            if ecosystem_id is None or not await _ecosystem_is_mine(pool, ecosystem_id, uid):
+                return _err("Экосистема не найдена", 404)
+        profile = {
+            "description": validate_string(data.get("description"), max_len=4096) or "",
+            "short_description": validate_string(data.get("short_description"), max_len=2048) or "",
+            "ecosystem_id": ecosystem_id,
+        }
+        profile = profile if any(profile.values()) else {}
+
         # ── Мульти-аккаунт: создаём ботов через @BotFather у КАЖДОГО выбранного
         # аккаунта. Тот же op bot_factory — при наличии account_ids исполнитель
         # уходит в multi-путь (_exec_bot_factory_multi). ──
-        raw_ids = data.get("account_ids")
-        if raw_ids:
+        if "account_ids" in data:
+            from services.factory_roster import parse_factory_roster, selected_factory_roster
+            from services.account_status import sql_dead_list
+
             try:
-                acc_ids = [int(x) for x in raw_ids][:200]
-            except (TypeError, ValueError):
-                return _err("Список аккаунтов должен быть списком чисел", 400)
-            acc_ids = [a for a in acc_ids if a > 0]
-            if not acc_ids:
-                return _err("Выберите хотя бы один аккаунт", 400)
+                acc_ids = parse_factory_roster(data["account_ids"])
+            except ValueError as exc:
+                return _err(str(exc), 400)
             bot_name = validate_string(data.get("name_template") or data.get("bot_name"), max_len=128)
             if not bot_name:
                 return _err("Укажите шаблон имени бота", 400)
@@ -4609,12 +4751,22 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             rows = await _safe_fetch(
                 pool,
                 "SELECT id FROM tg_accounts WHERE owner_id=$1 AND id = ANY($2::bigint[]) "
-                "AND is_active=TRUE AND session_str IS NOT NULL",
+                "AND is_active=TRUE AND session_str IS NOT NULL "
+                "AND COALESCE(acc_status,'active') NOT IN (" + sql_dead_list() + ")",
                 uid, acc_ids)
-            owned = [int(r["id"]) for r in (rows or [])]
-            if not owned:
-                return _err("Нет доступных активных аккаунтов из выбранных", 400)
+            try:
+                owned = selected_factory_roster(acc_ids, rows)
+            except ValueError as exc:
+                return _err(str(exc), 409)
             total = len(owned) * bot_count
+            ordered_names = None
+            if bf_name_mode == "keywords" and base_username:
+                from services.factory_ordered_plan import build_factory_name_plan
+
+                try:
+                    ordered_names = build_factory_name_plan(bot_name, base_username, total, bot_suffix=suffix)
+                except ValueError as exc:
+                    return _err(str(exc), 400)
             try:
                 from services import operation_bus
                 op_id = await operation_bus.submit(
@@ -4625,11 +4777,20 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                         "bot_name": bot_name,
                         "base_username": base_username,
                         "name_mode": bf_name_mode,
+                        **({"ordered_name_plan": ordered_names, "bot_username_suffix": suffix}
+                           if ordered_names is not None else {}),
+                        **({"profile": profile} if profile else {}),
                     },
                     total_items=total,
+                    factory_launch=launch,
                     label=f"Фабрика ботов: {total} шт. на {len(owned)} акк.",
                 )
-                return _json_resp({"ok": True, "op_id": op_id, "count": total})
+                if not op_id and launch:
+                    row = await find_factory_receipt(pool, uid, "bot_factory", launch.key)
+                    return _json_resp(factory_receipt_response(row))
+                return _json_resp({"ok": True, "op_id": op_id, "operation_id": str(op_id), "count": total})
+            except FactoryReceiptConflict as exc:
+                return _err(str(exc), 409)
             except PermissionError as exc:
                 return _err(str(exc) or "Требуется подписка", 403)
             except Exception:
@@ -4657,6 +4818,14 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if not acc["is_active"] or not acc["session_str"]:
             return _err("Аккаунт неактивен или без сессии — выберите другой", 400)
 
+        single_names = None
+        if data.get("name_mode") == "keywords" and uname_tpl:
+            from services.factory_ordered_plan import build_factory_name_plan
+
+            try:
+                single_names = build_factory_name_plan(name_tpl, uname_tpl, count, bot_suffix=suffix)
+            except ValueError as exc:
+                return _err(str(exc), 400)
         try:
             from services import operation_bus
             op_id = await operation_bus.submit(
@@ -4666,11 +4835,20 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     "count": count,
                     "name_template": name_tpl,
                     "uname_template": uname_tpl,
+                    **({"ordered_name_plan": single_names, "bot_username_suffix": suffix}
+                       if single_names is not None else {}),
+                    **({"profile": profile} if profile else {}),
                 },
                 total_items=count,
+                factory_launch=launch,
                 label=f"Фабрика ботов: {count} шт. через аккаунт #{acc_id}",
             )
-            return _json_resp({"ok": True, "op_id": op_id, "count": count})
+            if not op_id and launch:
+                row = await find_factory_receipt(pool, uid, "bot_factory", launch.key)
+                return _json_resp(factory_receipt_response(row))
+            return _json_resp({"ok": True, "op_id": op_id, "operation_id": str(op_id), "count": count})
+        except FactoryReceiptConflict as exc:
+            return _err(str(exc), 409)
         except PermissionError as exc:
             # operation_bus.PlanRequiredError наследует PermissionError:
             # отказ по тарифу отдаём честным 403, а не сырым 500.
@@ -9450,6 +9628,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             cid = int(raw)
         except ValueError:
             return None
+        if not -(2**63) <= cid < 2**63:
+            return None
         from services import channel_admin as _ca
         return str(cid) if await _ca.channel_row(pool, uid, cid) else None
 
@@ -9461,8 +9641,18 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         key = await _editorial_key(request, uid)
         if key is None:
             return _err("Канал не найден среди ваших каналов", 404)
-        brain = await _cbs.get_profile(pool, uid, key)
-        return _json_resp({"ok": True, "policy": _cbs.to_public(brain),
+        try:
+            brain = await _cbs.get_profile(pool, uid, key, strict=True)
+            inherited = brain is None and key != _cbs.OWNER_DEFAULT_KEY
+            if inherited:
+                brain = await _cbs.get_profile(pool, uid, _cbs.OWNER_DEFAULT_KEY, strict=True)
+        except Exception:
+            log.exception("editorial_policy_get uid=%s", uid)
+            return _err("Правила пока недоступны", 503)
+        policy = _cbs.to_public(brain)
+        if inherited:
+            policy["configured"] = False
+        return _json_resp({"ok": True, "policy": policy,
                            "next_pillar": await _editorial_next_pillar(uid, brain)})
 
     async def _editorial_next_pillar(uid: int, brain) -> str | None:
@@ -9549,11 +9739,30 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             body = await request.json()
         except Exception:
             return _err("Не удалось разобрать запрос")
+        if not isinstance(body, dict):
+            return _err("Ожидался объект с текстом")
         text = validate_string(body.get("text"), max_len=4096)
         if not text:
             return _err("Нужен текст")
         from services import editorial_review as _er
-        verdict = await _er.review_draft(pool, uid, text)
+        if "policy" not in body:
+            verdict = await _er.review_draft(pool, uid, text)
+            return _json_resp({"ok": True, **_er.verdict_to_public(verdict)})
+        from services import channel_brain_store as _cbs
+        policy, errors = _cbs.validate_policy(body["policy"])
+        if errors:
+            return _err("; ".join(errors[:5]), 400)
+        try:
+            key = await _editorial_key(request, uid)
+            if key is None:
+                return _err("Канал не найден среди ваших каналов", 404)
+            verdict = await _er.review_draft(
+                pool, uid, text, preview_policy=policy,
+                channel_key=None if key == _cbs.OWNER_DEFAULT_KEY else key,
+            )
+        except Exception:
+            log.exception("editorial_preview uid=%s", uid)
+            return _err("Проверка временно недоступна", 503)
         return _json_resp({"ok": True, **_er.verdict_to_public(verdict)})
 
     # ── Виртуальный администратор канала (свой на каждый канал) ─────────────
@@ -10174,16 +10383,20 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
         try:
             plan = await pool.fetchrow(
-                "SELECT id FROM global_presence_plans WHERE id=$1 AND owner_id=$2",
+                "SELECT id,geo_selection->>'channel_source' AS channel_source "
+                "FROM global_presence_plans WHERE id=$1 AND owner_id=$2",
                 plan_id,
                 uid,
             )
             if not plan:
                 return _err("План не найден", 404)
 
+            if plan.get("channel_source") == "existing":
+                return _err("Добавленные каналы сохраняются без изменений", 400)
             n_targets = await pool.fetchval(
                 "SELECT COUNT(*) FROM global_presence_targets "
-                " WHERE plan_id=$1 AND status='done' AND asset_type<>'bot'",
+                " WHERE plan_id=$1 AND status='done' AND asset_type<>'bot' "
+                " AND role IS DISTINCT FROM '__existing_channel'",
                 plan_id,
             )
             if not n_targets:
@@ -11042,12 +11255,20 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     from services import mini_app_contact_agent
     mini_app_contact_agent.setup_routes(app, pool)
     from services import mini_app_instagram, mini_app_instagram_campaigns, mini_app_instagram_crm, mini_app_instagram_oauth
+    from services import mini_app_instagram_sync
+    mini_app_instagram_sync.setup_routes(app, pool)
     mini_app_instagram.setup_routes(app, pool)
     mini_app_instagram_oauth.setup_routes(app, pool)
     mini_app_instagram_crm.setup_routes(app, pool)
     mini_app_instagram_campaigns.setup_routes(app, pool)
     from services import mini_app_instagram_tools
     mini_app_instagram_tools.setup_routes(app, pool)
+    # Дополнительные интеграции используют текущего владельца и существующие ключи.
+    from services import mini_app_serverless, mini_app_resource_feed, mini_app_ton_wallet, mini_app_agent_bridge
+    mini_app_serverless.setup_routes(app, pool)
+    mini_app_resource_feed.setup_routes(app, pool)
+    mini_app_ton_wallet.setup_routes(app, pool)
+    mini_app_agent_bridge.setup_routes(app, pool)
     mini_app_bots.setup_routes(app, pool)
     from services import mini_app_bot_settings
     mini_app_bot_settings.setup_routes(app, pool)
@@ -11056,6 +11277,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_invite.setup_routes(app, pool)
     mini_app_channels.setup_routes(app, pool)
     mini_app_notify_routes.setup_routes(app, pool)
+    from services import mini_app_crm_inbound
+    crm_alert_get, crm_alert_post = mini_app_crm_inbound.make_handlers(pool)
+    app.router.add_get(mini_app_crm_inbound.PATH, crm_alert_get, allow_head=False)
+    app.router.add_post(mini_app_crm_inbound.PATH, crm_alert_post)
     # Лента уведомлений владельца (services/mini_app_notifications.py).
     from services import mini_app_notifications
     mini_app_notifications.setup_routes(app, pool)
@@ -11933,38 +12158,17 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        from services.operation_evidence import VERDICTS, audit_page
+
+        q = (request.query.get("q") or "").strip()[:120]
+        verdict = request.query.get("verdict", "")
+        if verdict and verdict not in VERDICTS:
+            return _err("Неизвестный исход шага", 400)
+        limit = _list_limit(request, 200, 1000)
+        offset = _list_offset(request)
         try:
-            # Только операции самого пользователя (oq.owner_id = uid).
-            # Без этого фильтра юзер видел бы аудит ВСЕХ владельцев — утечка.
-            limit = _list_limit(request, 200, 1000)
-            offset = _list_offset(request)
-            # Двести строк за неделю набирает одна массовая операция, а
-            # владелец приходит сюда разбираться именно после большой: журнал
-            # обрывался на самом интересном и молчал об этом.
-            total = await _safe_count(
-                pool,
-                "SELECT COUNT(*) FROM operation_log ol "
-                "JOIN operation_queue oq ON oq.id = ol.op_id "
-                "WHERE oq.owner_id = $1 "
-                "AND ol.created_at > NOW() - INTERVAL '7 days'",
-                uid)
-            rows = await pool.fetch(
-                "SELECT ol.op_id, ol.step_num, ol.target, ol.status, ol.message, ol.created_at, "
-                "oq.owner_id, oq.op_type, oq.label "
-                "FROM operation_log ol JOIN operation_queue oq ON oq.id = ol.op_id "
-                "WHERE oq.owner_id = $1 AND ol.created_at > NOW() - INTERVAL '7 days' "
-                # Добивка — первичный ключ строки журнала: порядок внутри равного
-                # времени Postgres не обещает, а пара (op_id, step_num)
-                # уникальной не объявлена, так что страницы могли
-                # повторить одну запись и потерять другую.
-                "ORDER BY ol.created_at DESC, ol.id DESC "
-                "LIMIT $2 OFFSET $3",
-                uid, limit, offset,
-            )
-            return _json_resp({
-                "entries": [dict(r) for r in rows],
-                "page": _page_meta(offset, limit, len(rows), total),
-            })
+            entries, total = await audit_page(pool, uid, limit, offset, q, verdict)
+            return _json_resp({"entries": entries, "page": _page_meta(offset, limit, len(entries), total)})
         except Exception:
             log.exception("audit_trail")
             return _err(_INTERNAL_ERROR, 500)

@@ -12,8 +12,8 @@ account.getAuthorizations задолго до того, как наша сесс
 
 * счётчик и отпечатки чужих сеансов ложатся в аккаунт (v340) — их видят
   карточка и дашборд;
-* о НОВОМ сеансе владелец узнаёт сразу, с устройством, приложением, страной и
-  датой входа, и с тем, что делать. Уже показанные сеансы тревогу не
+* о НОВОМ сеансе владелец узнаёт сразу; подробности открываются в защищённой
+  карточке сеансов нужного аккаунта. Уже показанные сеансы тревогу не
   повторяют — иначе владелец через сутки перестанет её читать.
 
 Закрыть чужие сеансы — существующая операция оформления «Закрыть чужие
@@ -82,27 +82,38 @@ def describe_session(s: dict) -> str:
     return f"{out}, вход {_when(int(s.get('created') or 0))}"
 
 
-def build_alert(label: str, new: list[dict], total: int) -> str:
-    lines = [
+def build_alert(account_id: int, new_count: int, total: int) -> str:
+    """Alert preview contains no device details, location or account profile."""
+    return "\n".join([
         "🚨 <b>В аккаунт вошли с другого устройства</b>",
         "",
-        f"Аккаунт: <b>{html.escape(label)}</b>",
-        f"Новых чужих сеансов: <b>{len(new)}</b> (всего чужих: {total})",
+        f"Аккаунт: <b>#{account_id}</b>",
+        f"Новых чужих сеансов: <b>{new_count}</b> (всего чужих: {total})",
         "",
-    ]
-    for s in new[:_MAX_LISTED]:
-        lines.append("• " + html.escape(describe_session(s)))
-    if len(new) > _MAX_LISTED:
-        lines.append(f"• …и ещё {len(new) - _MAX_LISTED}")
-    lines += [
-        "",
-        "Если это не вы — закройте чужие сеансы: <b>Аккаунты → Профили → "
-        "«Очистка и сеансы»</b>, и поставьте пароль 2FA. Иначе тот, кто "
-        "вошёл, может выкинуть сеанс Infragram и забрать аккаунт.",
-        "<i>Telegram разрешает закрывать чужие сеансы только из сеанса старше "
-        "суток.</i>",
-    ]
-    return "\n".join(lines)
+        "Проверьте список сеансов аккаунта в Infragram. "
+        "Если кнопка недоступна, найдите аккаунт по его номеру в разделе «Аккаунты».",
+    ])
+
+
+def _account_sessions_button(account_id: int):
+    """Private bot Web App navigation only; never an action on a session."""
+    from urllib.parse import urlsplit, urlunsplit
+
+    try:
+        from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+        from bot.handlers.botmother_menu import _valid_mini_app_url
+        from config import MINI_APP_URL
+
+        url = urlsplit(_valid_mini_app_url(MINI_APP_URL))
+        if (url.scheme != "https" or not url.hostname or url.username is not None
+                or url.password is not None or url.query):
+            return None
+        target = urlunsplit(url._replace(fragment=f"account_sessions:{account_id}"))
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Проверить сеансы", web_app=WebAppInfo(url=target)),
+        ]])
+    except Exception:
+        return None
 
 
 async def record(pool, acc: dict, foreign: list[dict] | None, bot=None, *,
@@ -124,9 +135,9 @@ async def record(pool, acc: dict, foreign: list[dict] | None, bot=None, *,
     """
     if foreign is None:
         return {"skipped": True}
-    try:
-        acc_id = int(acc["id"])
-    except (KeyError, TypeError, ValueError):
+    acc_id, owner = acc.get("id"), acc.get("owner_id")
+    if (type(acc_id) is not int or not 0 < acc_id < 2**53
+            or type(owner) is not int or not 0 < owner < 2**52):
         return {"skipped": True}
     # Доверенные («это я») — не чужие: ни в счётчик, ни в тревогу, ни в
     # автозащиту. Снимаем их до всего остального.
@@ -142,31 +153,33 @@ async def record(pool, acc: dict, foreign: list[dict] | None, bot=None, *,
         except (TypeError, ValueError, OverflowError, OSError):
             own_at = None
     try:
-        await pool.execute(
+        updated = await pool.execute(
             "UPDATE tg_accounts SET foreign_sessions=$1, foreign_session_hashes=$2, "
             "sessions_checked_at=now(), twofa_on=COALESCE($4, twofa_on), "
-            "own_session_at=COALESCE($5, own_session_at) WHERE id=$3",
-            len(foreign), hashes, acc_id, twofa_on, own_at)
+            "own_session_at=COALESCE($5, own_session_at) WHERE id=$3 AND owner_id=$6",
+            len(foreign), hashes, acc_id, twofa_on, own_at, owner)
     except Exception as exc:
         # Без записи отпечатков тревога повторилась бы на каждом проходе —
         # не шлём её, пока запись не пройдёт.
         log.warning("session_watch: запись acc=%d не прошла: %s", acc_id, exc)
         return {"foreign": len(foreign), "new": len(new), "written": False}
-    if new and bot is not None and acc.get("owner_id"):
-        label = (f"@{acc['username']}" if acc.get("username")
-                 else (acc.get("first_name") or acc.get("phone") or f"#{acc_id}"))
+    if updated != "UPDATE 1":
+        return {"foreign": len(foreign), "new": len(new), "written": False}
+    if new and bot is not None:
         try:
             from database import db
             sig = hash(tuple(sorted(int(s["hash"]) for s in new))) & 0xFFFFFFFF
             key = f"foreign_sess:{acc_id}:{sig:x}"
-            if await db.notify_dedup_ok(pool, int(acc["owner_id"]), key, 7 * 86400):
+            if await db.notify_dedup_ok(pool, owner, key, 7 * 86400):
                 delivered = await db.notify_if_enabled(
-                    pool, bot, int(acc["owner_id"]), "restriction",
-                    build_alert(str(label), new, len(foreign)), dedup_key=key)
+                    pool, bot, owner, "restriction",
+                    build_alert(acc_id, len(new), len(foreign)),
+                    reply_markup=_account_sessions_button(acc_id), dedup_key=key,
+                    link={"fn": "openAccountSessions", "arg": acc_id})
                 if delivered is False:
-                    await db.notify_dedup_forget(pool, int(acc["owner_id"]), key)
+                    await db.notify_dedup_forget(pool, owner, key)
         except Exception as exc:
-            log.warning("session_watch: тревога acc=%d не ушла: %s", acc_id, exc)
+            log.warning("session_watch: не удалось отправить тревогу (%s)", type(exc).__name__)
     return {"foreign": len(foreign), "new": len(new), "written": True}
 
 

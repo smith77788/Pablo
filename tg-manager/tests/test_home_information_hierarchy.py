@@ -30,8 +30,8 @@ def test_summary_is_one_coherent_block():
 
 def test_primary_navigation_precedes_service_controls():
     home = _home()
-    assert home.index('id="summaryWrap"') < home.index('class="qa-grid"')
-    assert home.index('class="qa-grid"') < home.index('id="kpiScroll"')
+    assert home.index('aria-label="Основные разделы"') < home.index('id="summaryWrap"')
+    assert home.index('id="summaryWrap"') < home.index('id="kpiScroll"')
     assert home.index('id="kpiScroll"') < home.index('id="homeHealthFold"')
 
 
@@ -51,10 +51,6 @@ def test_secondary_panels_are_collapsed_into_two_disclosures():
         assert f'id="{element_id}"' in create
 
 
-def test_quick_actions_fit_in_two_rows_on_normal_phones():
-    assert "#s-home .qa-grid{grid-template-columns:repeat(4" in HTML
-    mobile_rule = (
-        "@media(max-width:340px){#s-home .qa-grid{"
-        "grid-template-columns:repeat(3"
-    )
-    assert mobile_rule in HTML
+def test_quick_actions_keep_four_columns_even_at_small_phone_widths():
+    assert '#s-home .qa-grid.home-primary{grid-template-columns:repeat(4' in HTML
+    assert _home().count('aria-label="Основные разделы"') == 1

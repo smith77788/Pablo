@@ -53,7 +53,7 @@ def test_a_success_row_is_written_with_its_message():
     assert asyncio.run(op_worker._journal_done(pool, 7, 3, "ch#5", "опубликовано")) is True
     query, args = pool.calls[0]
     assert "INSERT INTO operation_log" in query and "'ok'" in query
-    assert args == (7, 3, "ch#5", "опубликовано")
+    assert args == (7, 3, "ch#5", "опубликовано", None)
 
 
 def test_a_transient_failure_is_retried_on_the_spot():

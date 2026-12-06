@@ -292,9 +292,88 @@ def test_screen_is_reachable_and_wired_to_the_routes():
     js = (ROOT / "mini_app" / "screens" / "planner.js").read_text(encoding="utf-8")
     assert '<script src="screens/planner.js"></script>' in html
     assert 'onclick="openPlanner()"' in html and ">Запланировано<" in html
-    for url in ("/api/miniapp/planner'", "/api/miniapp/planner/broadcast/",
+    for url in ("/api/miniapp/planner?limit=", "/api/miniapp/planner/broadcast/",
                 "/api/miniapp/planner/operation/", "/stop_repeat", "/schedule'",
                 "/api/miniapp/planner/candidates"):
         assert url in js, f"экран не зовёт {url}"
     from services.task_sections import section_of_tile
     assert section_of_tile("Запланировано").key == "messages"
+
+
+def test_calendar_labels_a_truncated_upcoming_list():
+    import subprocess
+
+    script = """
+const fs=require('node:fs'), assert=require('node:assert/strict');
+(async()=>{
+  const url='data:text/javascript;base64,'+fs.readFileSync(process.argv[1]).toString('base64');
+  const {plannerAgendaHTML}=await import(url);
+  const ctx={num:String,esc:String,stb:()=>['b-gy','—'],plRepeatLabel:()=>'',title:()=>'Пункт'};
+  const output=plannerAgendaHTML({upcoming:[{status:'pending'}],counts:{upcoming:2}},{},ctx);
+  assert.match(output,/Ближайшие: 1 из 2/);
+  const full=plannerAgendaHTML({upcoming:[{status:'pending'}],counts:{upcoming:1}},{},ctx);
+  assert.doesNotMatch(full,/Ближайшие:/);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+    result = subprocess.run(["node", "-e", script, str(ROOT / "mini_app/planner_agenda.js")],
+                            capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(not DSN, reason="requires disposable PostgreSQL")
+def test_a_stale_calendar_form_cannot_reenable_a_stopped_repeat():
+    async def body(client, pool, ids):
+        identifier = ids["op_wait"]
+        path = f"/api/miniapp/planner/operation/{identifier}"
+        await pool.execute(
+            "UPDATE operation_queue SET params=jsonb_set(params,'{repeat_interval_min}','360') "
+            "WHERE id=$1", identifier)
+        data = await (await client.get("/api/miniapp/planner")).json()
+        item = next(i for i in data["upcoming"]
+                    if i["kind"] == "operation" and i["id"] == identifier)
+        # A synthetic placeholder lets this test prove the old route ignored
+        # the precondition before it started emitting revisions.
+        original = item.get("edit_revision", '"' + "1"*64 + '"')
+        assert (await client.post(path + "/stop_repeat")).status == 200
+        payload = {"run_at": _future(27), "repeat_min": 360}
+        stale = await client.post(path, json=payload, headers={"If-Match": original})
+        assert stale.status == 412, await stale.text()
+        row = await pool.fetchrow("SELECT scheduled_for,params FROM operation_queue WHERE id=$1", identifier)
+        assert row["scheduled_for"] == dt.datetime.fromisoformat(item["when"])
+        assert json.loads(row["params"])["repeat_interval_min"] == 0
+        assert (await client.post(path, json=payload, headers={"If-Match": "*"})).status == 400
+        assert (await client.post(path, json=payload, headers={
+            "If-Match": original, "X-Uid": str(STRANGER)})).status == 404
+        reread = await (await client.get("/api/miniapp/planner")).json()
+        current = next(i for i in reread["upcoming"]
+                       if i["kind"] == "operation" and i["id"] == identifier)
+        assert current["edit_revision"] != original and current["repeat_min"] == 0
+        latest = await client.post(path, json={**payload, "repeat_min": 0},
+                                   headers={"If-Match": current["edit_revision"]})
+        assert latest.status == 200, await latest.text()
+    _run(body)
+
+
+@pytest.mark.skipif(not DSN, reason="requires disposable PostgreSQL")
+def test_calendar_broadcast_edits_are_compare_and_set_under_concurrency():
+    async def body(client, pool, ids):
+        identifier = ids["mine"]
+        path = f"/api/miniapp/planner/broadcast/{identifier}"
+        data = await (await client.get("/api/miniapp/planner")).json()
+        item = next(i for i in data["upcoming"]
+                    if i["kind"] == "broadcast" and i["id"] == identifier)
+        original = item.get("edit_revision", '"' + "2"*64 + '"')
+        when = _future(29)
+        async def edit(i):
+            res = await client.post(path, json={"run_at": when, "repeat_min": 0, "text": f"Правка {i}"},
+                                    headers={"If-Match": original})
+            return res.status, i
+        results = await asyncio.gather(*(edit(i) for i in range(12)))
+        assert [s for s, _ in sorted(results)] == [200] + [412]*11, results
+        winner = next(i for status, i in results if status == 200)
+        assert await pool.fetchval("SELECT message_text FROM scheduled_broadcasts WHERE id=$1", identifier) == f"Правка {winner}"
+        await pool.execute("UPDATE managed_bots SET deleted_at=now() WHERE bot_id=$1", BOT)
+        hidden = await client.post(path, json={"run_at": when, "text": "Недоступен"},
+                                   headers={"If-Match": original})
+        assert hidden.status == 404
+    _run(body)

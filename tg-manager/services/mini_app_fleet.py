@@ -29,6 +29,36 @@ def setup_routes(app: web.Application, pool) -> None:
     )
     from services.security import validate_string
 
+    async def fleet_registry(request: web.Request) -> web.Response:
+        """Реестр прямых подключений. Статусы отражают только записи Infragram."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import fleet_registry as registry
+
+        kind = request.query.get("kind", "all")
+        attention = request.query.get("attention", "0")
+        role = request.query.get("role", "all")
+        try:
+            offset = int(request.query.get("offset", "0"))
+        except ValueError:
+            return _err("Неверный номер страницы", 400)
+        if not 0 <= offset <= 1_000_000:
+            return _err("Неверный номер страницы", 400)
+        if kind not in registry.KINDS or role not in registry.ROLES or attention not in ("0", "1"):
+            return _err("Неизвестный фильтр реестра", 400)
+        query = (request.query.get("q") or "").strip()[:120].removeprefix("@")
+        try:
+            data = await registry.read_registry(pool, uid, query, kind, attention == "1", offset, role)
+        except Exception:
+            log.exception("fleet_registry uid=%s", uid)
+            response = _err("Реестр временно недоступен. Повторите запрос.", 503)
+            response.headers["Cache-Control"] = "no-store"
+            return response
+        response = _json_resp(data)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     async def fleet_diagnose(request: web.Request) -> web.Response:
         """Диагностика «почему флот не исполняет»: воронка отбора аккаунтов +
         конфиг + залипшие операции + последние реальные ошибки."""
@@ -164,11 +194,20 @@ def setup_routes(app: web.Application, pool) -> None:
             summary = _fp.summarize(states)
             limit = _list_limit(request, 50, 300)
             offset = _list_offset(request)
-            total = len(states)
-            page = states[offset:offset + limit]
             # Сколько аккаунтов рабочие, но часть операций их не возьмёт:
             # «готов» с подсказкой — это не то же, что «готов».
             limited = sum(1 for a in states if a.get("hint"))
+            # problems=1 — только те, кому есть что объяснить: не готовые и
+            # готовые с оговоркой. Экран «Аккаунты» показывал пульсом ВСЕ
+            # аккаунты карточками, а ниже — тот же парк своим списком: владелец
+            # видел каждый аккаунт дважды подряд (жалоба 01.12.2026). Сводка
+            # при этом считается по всему парку.
+            listed = states
+            if (request.query.get("problems") or "") in ("1", "true"):
+                listed = [a for a in states
+                          if a.get("state") != "ready" or a.get("hint")]
+            total = len(listed)
+            page = listed[offset:offset + limit]
             # Остаток дневного бюджета действий. Пульс говорил «дневной лимит
             # исчерпан», но не говорил, СКОЛЬКО осталось у остальных: человек
             # не мог понять, хватит ли флота на задуманную операцию, пока она
@@ -208,7 +247,62 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("fleet_pulse uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
 
+    async def fleet_safety(request: web.Request) -> web.Response:
+        """Настройки защиты от банов: прочитать (GET) или сохранить (POST).
+
+        POST принимает {careful: bool, careful_strength?: soft|normal|strong,
+        daily_dm_cap?: int}. strength и cap необязательны — прежний вызов с
+        одним флагом careful работает как раньше.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import fleet_governor
+        if request.method == "POST":
+            try:
+                body = await request.json()
+            except Exception:
+                return _err("Неверное тело запроса", 400)
+            if not isinstance(body, dict) or not isinstance(body.get("careful"), bool):
+                return _err("Укажите, включить ли бережный режим", 400)
+            strength = body.get("careful_strength")
+            if strength is not None and strength not in fleet_governor.CAREFUL_STRENGTH:
+                return _err("Сила бережного режима — мягкая, обычная или сильная", 400)
+            cap = body.get("daily_dm_cap")
+            if cap is not None:
+                try:
+                    cap = int(cap)
+                except (TypeError, ValueError):
+                    return _err("Суточный лимит ЛС — целое число", 400)
+                if cap < 0 or cap > fleet_governor.DAILY_DM_CAP_MAX:
+                    return _err(
+                        f"Суточный лимит ЛС — от 0 до {fleet_governor.DAILY_DM_CAP_MAX} "
+                        "(0 — без потолка)", 400)
+            radar = body.get("radar")
+            if radar is not None and not isinstance(radar, bool):
+                return _err("Радар жалоб — включён или выключен", 400)
+            warm = body.get("warm_paths")
+            if warm is not None and not isinstance(warm, bool):
+                return _err("Тёплые пути — включены или выключены", 400)
+            camo = body.get("camouflage")
+            if camo is not None and not isinstance(camo, bool):
+                return _err("Маскировка — включена или выключена", 400)
+            try:
+                await fleet_governor.set_careful_mode(
+                    pool, uid, body["careful"], strength=strength, daily_dm_cap=cap,
+                    radar=radar, warm_paths=warm, camouflage=camo)
+            except Exception:
+                log.exception("fleet_safety set uid=%s", uid)
+                return _err(_INTERNAL_ERROR, 500)
+        out = await fleet_governor.safety_settings(pool, uid)
+        out["multiplier"] = out.get("careful_mult", fleet_governor.CAREFUL_MULT)
+        out["daily_dm_cap_max"] = fleet_governor.DAILY_DM_CAP_MAX
+        return _json_resp(out)
+
+    app.router.add_get("/api/miniapp/fleet/registry", fleet_registry)
     app.router.add_get("/api/miniapp/fleet/governor", fleet_governor_status)
+    app.router.add_get("/api/miniapp/fleet/safety", fleet_safety)
+    app.router.add_post("/api/miniapp/fleet/safety", fleet_safety)
     app.router.add_get("/api/miniapp/fleet/diagnose", fleet_diagnose)
     app.router.add_get("/api/miniapp/fleet/diagnose/blocked", fleet_diagnose_blocked)
     app.router.add_post("/api/miniapp/fleet/sweep", fleet_sweep)

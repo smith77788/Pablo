@@ -407,9 +407,31 @@ async def notify_broken_bots(pool: asyncpg.Pool, bot) -> int:
         log.debug("auto_responder: выборка сломанных ботов не удалась: %s", e)
         return 0
 
+    # Волна: если у владельца разом умерло несколько ботов, это не поломка
+    # одного токена, а блокировка пачкой (или сбой Telegram). Тогда вместо
+    # десятка одиночных уведомлений — одно сводное (tg_block_watch.check_wave),
+    # а одиночные помечаются отправленными, чтобы не догнать его следом.
+    from services import tg_block, tg_block_watch
+    _dead_by_owner: dict[int, int] = {}
+    for r in rows:
+        if ((r["last_error"] or "") == "unauthorized"
+                and decide_alert(r["last_error"] or "", r["fail_streak"], False)):
+            _dead_by_owner[r["added_by"]] = _dead_by_owner.get(r["added_by"], 0) + 1
+    _wave_owners = {o for o, n in _dead_by_owner.items()
+                    if n >= tg_block.WAVE_MIN_RESOURCES}
+
     sent = 0
     for r in rows:
         if not decide_alert(r["last_error"] or "", r["fail_streak"], False):
+            continue
+        if r["added_by"] in _wave_owners and (r["last_error"] or "") == "unauthorized":
+            try:
+                await pool.execute(
+                    "UPDATE managed_bots SET dead_notified_at=now() WHERE bot_id=$1",
+                    r["bot_id"])
+            except Exception:
+                log.debug("auto_responder: метка уведомления бота %s не записана",
+                          r["bot_id"])
             continue
         name = (f"@{r['username']}" if r["username"]
                 else (r["first_name"] or f"бот #{r['bot_id']}"))
@@ -443,6 +465,12 @@ async def notify_broken_bots(pool: asyncpg.Pool, bot) -> int:
                 r["bot_id"])
         except Exception:
             log.debug("auto_responder: метка уведомления бота %s не записана", r["bot_id"])
+    for owner_id in _dead_by_owner:
+        try:
+            if await tg_block_watch.check_wave(pool, bot, owner_id):
+                sent += 1
+        except Exception:
+            log.debug("auto_responder: проверка волны владельца %s упала", owner_id)
     return sent
 
 
@@ -1139,6 +1167,12 @@ async def _process_bot(
             # тип не запрашивался и не разбирался: владелец не узнавал о заявке.
             cjr = upd.get("chat_join_request")
             if cjr:
+                # Заявка по ссылке кампании «приглашение по согласию» от
+                # человека из базы согласий одобряется сразу — владельцу о ней
+                # не пишем. Остальные заявки — владельцу на решение, как было.
+                from services import consent_campaign as _ccamp
+                if await _ccamp.try_auto_approve(pool, http, token, cjr):
+                    continue
                 if main_bot and bot_row and bot_row.get("added_by"):
                     try:
                         await _ben.notify_join_request(
@@ -1195,10 +1229,25 @@ async def _process_bot(
                     recipient, access_source = invited
                     await db.upsert_users(pool, bot_id, [recipient])
                     await _vl_signal(recipient["user_id"], "opened", 0.5,
-                                     msg.get("from") or {})
+                                     recipient)
                     await automation_events.emit(
                         pool, _vl_owner, "contact.write_access_allowed", access_source,
                         bot_id=bot_id, chat_id=recipient["user_id"])
+                    # Владелец пригласил человека в бота (t.me/botinvite/…):
+                    # такое же событие «новый пользователь», что и /start, —
+                    # с карточкой и меню действий; бот теперь может писать.
+                    if main_bot and bot_row and bot_row.get("added_by"):
+                        try:
+                            _iu = {"id": recipient["user_id"],
+                                   **{k: v for k, v in recipient.items() if k != "user_id"}}
+                            await _ben.notify_start(
+                                pool, main_bot, int(bot_row["added_by"]), bot_id=bot_id,
+                                bot_name=(bot_row.get("username") or bot_row.get("first_name")
+                                          or f"id{bot_id}"),
+                                event=_ben.start_event(_iu, recipient["user_id"],
+                                                       new=True, invited=True))
+                        except Exception:
+                            log_exc_swallow(log, f"auto_responder: уведомление о приглашении bot={bot_id}")
                 # Приглашение — не /start, не текст и не согласие на воронку.
                 continue
             # Оплата через Telegram Payments — сильнейший сигнал: человек КУПИЛ.
@@ -1209,7 +1258,8 @@ async def _process_bot(
                 await _vl_signal(_pf.get("id"), "paid", 0.98, _pf)
                 await _handle_successful_payment(pool, http, token, bot_id,
                                                  chat_id, msg["successful_payment"])
-            text = msg.get("text", "")
+            from services.bot_rich_messages import incoming_message_text
+            text = incoming_message_text(msg) or ""
             if not chat_id or not text:
                 continue
 
@@ -1240,6 +1290,17 @@ async def _process_bot(
                 log.info("auto_responder: bot=%s user=%s отписан от %d воронок",
                          bot_id, chat_id, _dropped)
                 await _vl_signal(chat_id, "unsubscribed", 0.9)
+                # «Стоп» — это и отказ от приглашений: человек попадает в
+                # реестр «не приглашать» и выпадает из будущих кампаний по
+                # базе согласий и из инвайтов флота.
+                if bot_row and bot_row.get("added_by"):
+                    try:
+                        from services import contact_opt_out as _optout
+                        await _optout.add(pool, int(bot_row["added_by"]), str(int(chat_id)),
+                                          reason="написал боту «стоп»", source="unsubscribe")
+                    except Exception:
+                        log.exception("auto_responder: «стоп» не записан в реестр отказов "
+                                      "bot=%s user=%s", bot_id, chat_id)
                 # «Стоп» останавливает и сценарии, а не только воронки.
                 try:
                     await _wf_rt.cancel_for_contact(pool, bot_id, chat_id)

@@ -84,22 +84,22 @@ SELECT id, COALESCE(NULLIF(label,''), op_type) AS label, op_type,
 """
 
 
-async def running_op(pool, uid: int) -> dict | None:
-    """Что идёт прямо сейчас — для плашки над таббаром. Сбой = пусто."""
+async def running_op(pool, uid: int) -> tuple[dict | None, bool]:
+    """Текущая операция и флаг недоступности; пустая очередь не равна сбою."""
     try:
         r = await pool.fetchrow(_RUNNING_OP_SQL, uid)
     except Exception as exc:
         log.debug("badges: текущая операция uid=%s: %s", uid, str(exc)[:120])
-        return None
+        return None, True
     if not r:
-        return None
+        return None, False
     return {
         "id": int(r["id"]),
         "label": (r["label"] or "Операция")[:60],
         "done": int(r["done_items"] or 0),
         "total": int(r["total_items"] or 0),
         "started_at": r["started_at"].isoformat() if r["started_at"] else None,
-    }
+    }, False
 
 
 async def collect(pool, uid: int) -> dict:
@@ -111,9 +111,14 @@ async def collect(pool, uid: int) -> dict:
         except Exception as exc:
             log.debug("badges: счётчик %s не прочитан uid=%s: %s", key, uid, str(exc)[:120])
             out[key] = 0
+            if key == "operations":
+                # Поля счётчиков сохраняют форму для старых клиентов.
+                out["operations_unavailable"] = True
     # Плашка «идёт операция» берёт своё из того же ответа: отдельный опрос
     # означал бы второй круг по сети каждые двадцать секунд.
-    out["op"] = await running_op(pool, uid)
+    out["op"], op_unavailable = await running_op(pool, uid)
+    if op_unavailable:
+        out["op_unavailable"] = True
     return out
 
 

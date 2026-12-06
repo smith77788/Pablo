@@ -47,6 +47,14 @@ def catalogue_page(key: str, query) -> dict:
     sort = query.get("sort", "population")
     if sort not in ("population", "name"):
         raise ValueError("Неверная сортировка")
+    from services.geo_channel_rollout import MAX_ROLLOUT_TARGETS
+
+    take = number("take", 0, MAX_ROLLOUT_TARGETS)
+    if take:
+        return query_preset_cities(
+            key, **filters, min_population=minimum, max_population=maximum, sort=sort,
+            limit=take, selection_ids=True,
+        )
     limit = number("limit", 100, 100)
     if not limit:
         raise ValueError("Размер страницы должен быть положительным")
@@ -73,7 +81,7 @@ def catalogue_page(key: str, query) -> dict:
     }
 
 
-def resolve_selection(key: str, selected=None, *, explicit=False) -> list[dict]:
+def resolve_selection(key: str, selected=None, *, explicit=False, maximum=None) -> list[dict]:
     """Resolve trusted source records, rejecting implicit mass/ambiguous selection."""
     if not isinstance(explicit, bool):
         raise ValueError("Неверный признак явного выбора городов")  # noqa: TRY004 — HTTP validation contract
@@ -88,8 +96,9 @@ def resolve_selection(key: str, selected=None, *, explicit=False) -> list[dict]:
         if explicit or len(cities) > MAX_SELECTION:
             raise ValueError("Выберите города: пустой выбор не запускает весь каталог")
         return list(cities)
-    if len(selected) > MAX_SELECTION:
-        raise ValueError(f"Выберите не более {MAX_SELECTION} городов")
+    cap = MAX_SELECTION if maximum is None else maximum
+    if len(selected) > cap:
+        raise ValueError(f"Выберите не более {cap} городов")
     wanted = {s.strip().casefold() for s in selected}
     if len(wanted) != len(selected):
         raise ValueError("В списке есть повторяющиеся города")

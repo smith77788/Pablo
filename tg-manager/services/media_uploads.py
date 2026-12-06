@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import secrets
 
 MAX_BYTES = 20 * 1024 * 1024          # одна загрузка
@@ -17,6 +18,7 @@ OWNER_QUOTA_BYTES = 300 * 1024 * 1024  # всё живое у владельца
 OWNER_MAX_FILES = 200
 TTL_DAYS = 7
 TOKEN_LEN = 32
+_CLEANUP_BATCH = 16
 
 
 class UploadRejected(ValueError):
@@ -64,37 +66,70 @@ async def store(pool, owner_id: int, blob: bytes) -> dict:
     if not mime:
         raise UploadRejected("Подойдёт только картинка (JPG, PNG, WebP, GIF) "
                              "или видео (MP4, MOV, WebM)")
+    fingerprint = hashlib.sha256(blob).digest()
     async with pool.acquire() as conn, conn.transaction():
-        # Просроченное убираем здесь же: отдельной уборки не нужно, а
-        # квота считается только по живому.
-        await conn.execute(
-            "DELETE FROM media_uploads WHERE created_at < now() - make_interval(days => $1)",
-            TTL_DAYS)
         # Блокировка по владельцу: две параллельные загрузки не проскочат
         # квоту обе.
         await conn.execute("SELECT pg_advisory_xact_lock(hashtext('media_uploads'), $1::int)",
                            owner_id % 2_000_000_000)
         used = await conn.fetchrow(
-            "SELECT count(*) AS n, COALESCE(sum(size_bytes), 0) AS bytes "
-            "FROM media_uploads WHERE owner_id=$1", owner_id)
+            """SELECT count(*) AS n, COALESCE(sum(size_bytes), 0) AS bytes,
+                      (array_agg(token ORDER BY created_at DESC, token DESC) FILTER (
+                          WHERE content_sha256=$3 AND created_at >= now() - interval '10 minutes'
+                      ))[1] AS recent_token
+               FROM media_uploads WHERE owner_id=$1
+                 AND created_at >= now() - make_interval(hours => $2 * 24)""",
+            owner_id, TTL_DAYS, fingerprint,
+        )
+        # The caller may retry after the commit but before receiving its URL.
+        # Reuse only recent uploads by this owner, without extending expiration.
+        if used["recent_token"]:
+            return {"token": used["recent_token"], "mime": mime, "size": len(blob)}
         if used["n"] >= OWNER_MAX_FILES or used["bytes"] + len(blob) > OWNER_QUOTA_BYTES:
             raise UploadRejected("Слишком много загруженных файлов за неделю — "
                                  "старые освободят место через несколько дней")
         token = secrets.token_urlsafe(24)[:TOKEN_LEN]
         await conn.execute(
-            "INSERT INTO media_uploads (token, owner_id, mime, size_bytes, data) "
-            "VALUES ($1, $2, $3, $4, $5)", token, owner_id, mime, len(blob), blob)
+            "INSERT INTO media_uploads (token, owner_id, mime, size_bytes, data, content_sha256) "
+            "VALUES ($1, $2, $3, $4, $5, $6)", token, owner_id, mime, len(blob), blob, fingerprint)
+        # Quota and visibility depend on expiry, not on physical deletion.
+        # A different owner holding an expired row must not stall this upload.
+        await conn.execute(
+            """DELETE FROM media_uploads AS stored
+               USING (
+                   SELECT token FROM media_uploads
+                   WHERE created_at < now() - make_interval(hours => $1 * 24)
+                   ORDER BY created_at
+                   LIMIT $2 FOR UPDATE SKIP LOCKED
+               ) AS expired
+               WHERE stored.token = expired.token""",
+            TTL_DAYS, _CLEANUP_BATCH,
+        )
     return {"token": token, "mime": mime, "size": len(blob)}
 
 
-async def load_public(pool, token: str) -> tuple[str, bytes] | None:
-    """(mime, данные) живого файла или None.
+async def find_recent(pool, owner_id: int, fingerprint: bytes) -> dict | None:
+    """Read a committed link without transferring the media, changing quota or TTL."""
+    row = await pool.fetchrow(
+        """SELECT token, mime, size_bytes FROM media_uploads
+           WHERE owner_id=$1 AND content_sha256=$2
+             AND created_at >= now() - interval '10 minutes'
+           ORDER BY created_at DESC, token DESC
+           LIMIT 1""", owner_id, fingerprint)
+    return {"token": row["token"], "mime": row["mime"], "size": row["size_bytes"]} if row else None
+
+
+async def load_public(pool, token: str) -> tuple[str, bytes, int] | None:
+    """MIME, bytes, and remaining cache lifetime, or None.
 
     Доступ — по самому токену (ссылка-ключ, как адрес входящего вебхука):
     владельца тут нет и быть не должно, Telegram качает файл без входа."""
     if not valid_token(token):
         return None
     row = await pool.fetchrow(
-        "SELECT mime, data FROM media_uploads WHERE token=$1 "
-        "AND created_at >= now() - make_interval(days => $2)", token, TTL_DAYS)
-    return (row["mime"], bytes(row["data"])) if row else None
+        """SELECT mime, data,
+                  FLOOR(EXTRACT(EPOCH FROM created_at
+                        + make_interval(hours => $2 * 24) - now()))::int AS ttl_seconds
+           FROM media_uploads WHERE token=$1
+             AND created_at >= now() - make_interval(hours => $2 * 24)""", token, TTL_DAYS)
+    return (row["mime"], bytes(row["data"]), row["ttl_seconds"]) if row else None

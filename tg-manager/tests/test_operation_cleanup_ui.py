@@ -164,6 +164,8 @@ const hideOpDone = () => {};
 const clearTimeout = () => {};
 const setTimeout = () => {};
 let OPLOG_ID, OPLOG_FILTER, OPLOG_Q, OPLOG_ROWS, _opDoneTimer;
+const OP_LIFE_BADGE = {}, OPDET_NO_ACCOUNTS = [], STACK = [], _opLogNum = String;
+let OPDET_T = null, OPDET_OK_AT = 0;
 let openedProject;
 const openNetworkBuilder = id => { openedProject = id; };
 let result = {id: 13, op_type: 'mass_publish', status: 'failed', project_review_required: true,
@@ -200,7 +202,9 @@ const api = async path => path === '/log' ? {logs: []} : result;
     # означала бы, что стенд перестаёт видеть, что карточка их зовёт.
     source = "\n".join(js_function(name) for name in (
         "opCanRetry", "_opDuration", "_opEta", "_opEtaSpan", "openOpDetail",
-        "showOpComplete"))
+        "showOpComplete", "_opLifeBadge", "_opIsLive", "_opClock", "_opNowLine",
+        "_opDetLiveHtml", "_opDetControlsHtml", "_opDetExecutorsHtml",
+        "_opDetWatch", "_opLastEventHtml"))
     subprocess.run([node, "-"], input=source + "\n" + script, text=True, check=True)
 
 

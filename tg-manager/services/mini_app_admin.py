@@ -237,7 +237,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("Пользователь не найден", 404)
             bots = await pool.fetch(
                 "SELECT bot_id, username, first_name, is_active, added_at "
-                "FROM managed_bots WHERE added_by=$1 "
+                # Удалённый бот не входит ни в список, ни в итог: иначе список
+                # показывает больше ботов, чем число над ним.
+                "FROM managed_bots WHERE added_by=$1 AND deleted_at IS NULL "
                 "ORDER BY is_active DESC, added_at DESC LIMIT $2", target_id, limit)
             channels = await pool.fetch(
                 "SELECT id, channel_id, title, username, type, members_count, added_at "

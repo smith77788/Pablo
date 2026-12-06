@@ -113,3 +113,22 @@ def test_warnings_flow(pool):
     _run(cg.add_warning(pool, CHAT, 777))
     assert _run(cg.get_warnings(pool, CHAT, 777)) == 1
     assert _run(cg.get_warnings(pool, CHAT, 555)) == 0
+
+
+def test_cleanup_snapshot_is_chat_scoped_and_ignores_stale_warnings(pool):
+    from services import chat_guard as cg
+
+    async def check():
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                exact, other = -1006543212450, -1006543212451
+                await conn.execute(
+                    """INSERT INTO guard_warnings(chat_id, user_id, warns, updated_at)
+                       VALUES ($1, 10, 1, now()), ($1, 11, 3, now()),
+                              ($1, 12, 9, now() - interval '31 days'), ($2, 13, 8, now())""",
+                    exact, other,
+                )
+                assert await cg.cleanup_warning_snapshot(conn, exact) == [
+                    {"user_id": 11, "warns": 3},
+                ]
+    _run(check())

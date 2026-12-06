@@ -32,6 +32,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from services import bot_health
 from tests.miniapp_source import miniapp_source
@@ -111,8 +112,11 @@ def test_delete_is_a_separate_confirmed_action():
 
 def test_off_badge_names_the_state_instead_of_shrugging():
     body = _fn(miniapp_source(), "renderBots")
-    assert "'⏸ Убран из работы'" in body, "бейдж выключенного бота ничего не объясняет"
-    assert "'Выкл'" not in body, "бейдж бота — обрубок «Выкл», а не состояние"
+    assert "renderCompactBotCards" in body
+    renderer = Path(__file__).resolve().parents[1] / "mini_app" / "bot_cards.js"
+    source = renderer.read_text(encoding="utf-8")
+    assert "'На паузе'" in source and "'Токен отозван'" in source
+    assert "'Выкл'" not in source
 
 
 def test_health_does_not_blame_the_owner_for_a_dead_token():

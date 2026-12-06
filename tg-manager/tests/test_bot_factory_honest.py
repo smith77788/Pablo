@@ -85,11 +85,15 @@ def test_plan_refusal_is_403_not_500():
 
 def test_frontend_new_mode_sends_real_params():
     src = _code_only(_fn("submitBotFactory"))
-    assert "bot_factory/create_new" in src, "режим «создать новых» должен звать реальный эндпойнт"
+    opening = _code_only(_fn("openBotFactory"))
+    assert "bot_factory/create_new" in opening and "initFactoryReceipt" in opening
+    assert "receipt.submit(payload)" in src, "реальная отправка идёт через квитанцию"
     assert "account_ids" in src and "name_template" in src, (
         "мультивыбор аккаунтов и шаблон имени обязаны уходить в реальную операцию")
     assert ".ca-acc-cb" in src, "аккаунты берутся из чекбоксов мультипикера"
-    assert "askConfirm" in src, "создание ботов необратимо — нужно подтверждение"
+    assert "guardFactoryWrite" in src and "askConfirm" in _fn("guardFactoryWrite"), (
+        "создание ботов необратимо — нужно подтверждение"
+    )
     assert "pollOpResult" in src, "фоновая операция должна показывать пользователю итог"
 
 

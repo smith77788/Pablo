@@ -122,6 +122,55 @@ def test_counts_only_own_and_current_period(pool):
     assert m["deals_won"] == 1 and m["deals_value"] == 300.0
 
 
+def test_leads_count_matches_the_new_users_feed(pool):
+    """Плитка «Лиды» = лента «Новые пользователи»: человек, а не строка на
+    каждый бот, и без собственного флота владельца.
+
+    Раньше плитка считала СТРОКИ bot_users и включала аккаунты флота,
+    подписанные на боты доставки, — отсюда 250 против 20-30 в списке.
+    """
+    from services import results_summary as rs
+
+    LOWN = 990773
+    B1, B2 = 7700990781, 7700990782
+
+    async def go():
+        p = pool
+        await p.execute("DELETE FROM bot_users WHERE bot_id = ANY($1::bigint[])", [B1, B2])
+        await p.execute("DELETE FROM managed_bots WHERE bot_id = ANY($1::bigint[])", [B1, B2])
+        await p.execute("DELETE FROM tg_accounts WHERE owner_id=$1", LOWN)
+        for b in (B1, B2):
+            await p.execute(
+                "INSERT INTO managed_bots (token, bot_id, username, added_by) "
+                "VALUES ($1,$2,$3,$4)", f"tok-{b}", b, f"b{b}", LOWN)
+        # Один внешний человек подписан на ОБА бота — это один лид, не два.
+        for b in (B1, B2):
+            await p.execute(
+                "INSERT INTO bot_users (bot_id, user_id, first_seen) "
+                "VALUES ($1, 5001, now() - make_interval(days => 2))", b)
+        # Второй внешний — на одном боте.
+        await p.execute(
+            "INSERT INTO bot_users (bot_id, user_id, first_seen) "
+            "VALUES ($1, 5002, now() - make_interval(days => 3))", B2)
+        # Аккаунт флота владельца, подписанный на бот доставки, — НЕ лид.
+        await p.execute(
+            "INSERT INTO tg_accounts (owner_id, phone, session_str, tg_user_id) "
+            "VALUES ($1,$2,$3,$4)", LOWN, "+79000990773", "sess", 9001)
+        await p.execute(
+            "INSERT INTO bot_users (bot_id, user_id, first_seen) "
+            "VALUES ($1, 9001, now() - make_interval(days => 1))", B1)
+        try:
+            return await rs.compute(p, LOWN, 7, with_attention=False)
+        finally:
+            await p.execute("DELETE FROM bot_users WHERE bot_id = ANY($1::bigint[])", [B1, B2])
+            await p.execute("DELETE FROM managed_bots WHERE bot_id = ANY($1::bigint[])", [B1, B2])
+            await p.execute("DELETE FROM tg_accounts WHERE owner_id=$1", LOWN)
+
+    s = _run(go())
+    # Старый счёт по строкам дал бы 4 (5001×2 бота + 5002 + флот 9001).
+    assert s["leads"]["value"] == 2, s["leads"]
+
+
 def test_other_owner_sees_only_theirs(pool):
     from services import results_summary as rs
 

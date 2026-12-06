@@ -68,9 +68,10 @@ def test_routes_exist():
 def test_detail_is_scoped_to_members():
     """Состав — чужие имена и user_id: по одному номеру пространства не отдаём."""
     h = _handler("workspace_detail")
-    assert "get_workspace_role(pool, ws_id, uid)" in h, (
-        "роль смотрящего не проверяется — состав чужого пространства наружу")
-    assert "viewer_id=uid" in h, "состав берётся без скоупа по смотрящему"
+    assert "viewer.workspace_id=w.id AND viewer.user_id=$2" in h
+    assert "w.id=$1 AND w.is_active=TRUE" in h
+    assert "FROM visible_workspace w" in h and "WHERE m.workspace_id=w.id" in h
+    assert "ws_id, uid, WORKSPACE_INVITE_TTL_DAYS" in h
 
 
 def test_remove_checks_rights_in_db_not_in_the_screen():

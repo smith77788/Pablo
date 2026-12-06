@@ -181,10 +181,19 @@ async def _resolve_group_entity(client: Any, group_ref: str, acc_id=None) -> Any
             # без @username, — «система не видит ни одного аккаунта». Список
             # диалогов наполняет кэш, после чего канал находится по id.
             ent = None
-            async for d in client.iter_dialogs(limit=None):
+            # Обход с потолком на шаг: голый iter_dialogs без него держал
+            # инвайт-операцию на зависшем ответе сервера без конца.
+            from services.dialog_walk import DialogWalk
+            _walk = DialogWalk(client, where="inviter_resolve_channel",
+                               step_timeout=_ACTION_TIMEOUT, limit=None)
+            async for d in _walk:
                 if int(getattr(d.entity, "id", 0) or 0) == int(_chan_id):
                     ent = d.entity
                     break
+            if ent is None and _walk.error is not None:
+                # Не «аккаунт не состоит в канале», а сбой обхода — пусть
+                # разбирается как сбой (тайм-аут/сеть/мёртвая сессия).
+                raise _walk.error
             if ent is None:
                 raise ValueError("Канал не найден среди чатов аккаунта — "
                                  "аккаунт в нём не состоит")
@@ -375,6 +384,19 @@ def classify_invite_error(exc: BaseException) -> str:
     if "bot" in text and ("can't" in text or "cannot" in text or "blocked" in text):
         return FAIL_IS_BOT
     return FAIL_OTHER
+
+
+def is_link_failure(exc: BaseException) -> bool:
+    """Сбой СВЯЗИ аккаунта с Telegram, а не отказ по цели.
+
+    Тайм-аут ответа, обрыв соединения, отключённая сессия (`ConnectionError`
+    Telethon), мёртвый прокси — всё это `OSError` (тайм-аут в 3.11+ тоже).
+    Telegram цель не рассматривал, а следующая цель на том же соединении
+    упадёт так же: раньше такой сбой считался отказом ЦЕЛИ («прочее»), цикл шёл
+    дальше и за секунды списывал в ошибки весь остаток пачки, не возвращая его
+    в очередь прогона.
+    """
+    return isinstance(exc, OSError)
 
 
 # Порог: сколько РАЗНЫХ аккаунтов должны не суметь добавить никого в текущий
@@ -800,6 +822,13 @@ async def invite_batch(
                 untried_from = _cur
                 errors.append(f"group error: нет доступа к чату ({type(e).__name__})")
                 break  # нет прав/группа закрыта
+            except OSError as e:
+                # Связь, а не цель (см. is_link_failure): текущая и хвост — в
+                # очередь прогона, аккаунт попробует снова со свежим подключением.
+                untried_from = _cur
+                errors.append(f"account error: связь с Telegram оборвалась "
+                              f"({type(e).__name__})")
+                break
             except Exception as e:
                 # Сюда попадает большинство реальных отказов: мёртвый username,
                 # удалённый аккаунт, «слишком много чатов», бан в чате. Раньше
@@ -1141,6 +1170,12 @@ async def add_via_promote(session_string: str, _acc: dict | None, group_ref: str
                     untried_from = _cur
                     errors.append("group error: в чате достигнут лимит участников Telegram")
                     break
+                if is_link_failure(e):
+                    # Связь, а не цель: текущая и хвост — в очередь прогона.
+                    untried_from = _cur
+                    errors.append(f"account error: связь с Telegram оборвалась "
+                                  f"({type(e).__name__})")
+                    break
                 log.warning("add_via_promote failed: %s", e)
                 failed += 1
                 errors.append(f"{ref}: {str(e)[:80]}")
@@ -1466,6 +1501,9 @@ async def invite_by_phones(
     _uid_to_phone: dict = {}          # user_id → исходный номер (по client_id)
     _resolved_phones: set = set()     # номера, которые Telegram сопоставил юзеру
     untried_phones: list[str] = []    # не дошли из-за флуда/прав — вернуть в очередь
+    account_dead = False              # забанен/отозван сам инвайтер
+    account_dead_reason = ""
+    link_lost = False                 # оборвалась связь с Telegram
     short_floods: list[int] = []      # короткие паузы, пережитые на месте
     _connected_ok = False             # дошли ли до приглашения вообще
     invited_aliases: list[str] = []   # @username и id приглашённых по номеру
@@ -1572,11 +1610,35 @@ async def invite_by_phones(
                             continue
                         failed += 1
                 except Exception as e:
-                    log.warning('invite failed: %s', e)
-                    failed += 1
-                    errors.append(str(e)[:80])
+                    _kind = classify_invite_error(e)
+                    if is_link_failure(e) or _kind == FAIL_SELF_BAN:
+                        # Не отказ по номеру: оборвалась связь или забанен/отозван
+                        # САМ инвайтер. Раньше номер шёл в отказы, а цикл шёл
+                        # дальше по тому же мёртвому соединению/аккаунту и
+                        # списывал весь остаток пачки. Текущий и хвост — в
+                        # очередь прогона другому аккаунту.
+                        untried_phones.extend(
+                            _p for _p in (_uid_to_phone.get(getattr(_u, "id", None))
+                                          for _u in imported_users[_ui:]) if _p)
+                        _en = type(e).__name__
+                        if _kind == FAIL_SELF_BAN:
+                            account_dead = True
+                            account_dead_reason = (
+                                "session" if _en.startswith("AuthKey") or "Session" in _en
+                                else "channel_ban" if _en == "UserBannedInChannelError"
+                                else "banned")
+                            errors.append(
+                                f"account error: инвайтер заблокирован/отозван ({_en})")
+                        else:
+                            link_lost = True
+                            errors.append(
+                                f"account error: связь с Telegram оборвалась ({_en})")
+                    else:
+                        log.warning('invite failed: %s', e)
+                        failed += 1
+                        errors.append(str(e)[:80])
                 break
-            if peer_flood or flood_wait or no_rights:
+            if peer_flood or flood_wait or no_rights or account_dead or link_lost:
                 break
 
         # Удаляем импортированные контакты
@@ -1623,6 +1685,7 @@ async def invite_by_phones(
 
     return {"ok": ok, "failed": failed, "peer_flood": peer_flood,
             "flood_wait": flood_wait, "errors": errors, "no_rights": no_rights,
+            "account_dead": account_dead, "account_dead_reason": account_dead_reason,
             # Для дедупа впредь и честного пер-номер отчёта:
             "invited_phones": list(dict.fromkeys(invited_phones)),
             "not_found_phones": not_found_phones,

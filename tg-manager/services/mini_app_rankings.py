@@ -23,7 +23,8 @@ from aiohttp import web
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты замера позиций на приложении мини-аппа."""
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _safe_fetchval, log,
+        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
+        _page_meta, _safe_fetchval, log,
     )
     from services.security import validate_string
 
@@ -32,15 +33,23 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         from services import channel_ranking
-        rows = await channel_ranking.list_positions(pool, uid)
-        out = [{
-            "id": r["id"], "channel_id": str(r["channel_id"]),
-            "keyword": r["keyword"], "title": r.get("title") or "",
-            "username": r.get("username") or "",
-            "position": r.get("pos"), "prev_position": r.get("prev_pos"),
-            "checked_at": str(r["checked_at"]) if r.get("checked_at") else None,
-        } for r in rows]
-        return _json_resp({"keywords": out})
+
+        limit = _list_limit(request, 500, 500)
+        offset = _list_offset(request)
+        query = (request.query.get("q") or "").strip()[:120]
+        try:
+            rows, total = await channel_ranking.list_positions(pool, uid, limit, offset, query)
+            for row in rows:
+                row["channel_id"] = str(row["channel_id"])
+                for key in ("checked_at", "previous_checked_at"):
+                    if row[key] is not None:
+                        row[key] = row[key].isoformat()
+            response = _json_resp({"keywords": rows, "page": _page_meta(offset, limit, len(rows), total)})
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
+        except Exception:
+            log.exception("channel_rankings_list owner=%s", uid)
+            return _err("Данные о позициях временно недоступны", 503)
 
     async def channel_rankings_add(request: web.Request) -> web.Response:
         uid = _get_uid(request)

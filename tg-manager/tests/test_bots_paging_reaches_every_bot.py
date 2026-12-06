@@ -255,8 +255,8 @@ def test_screen_does_not_advise_the_impossible():
         "экран снова советует сузить поиск вместо того, чтобы отдать страницу")
 
 
-def test_shared_cache_keeps_its_counters():
-    """BOTS — общий кэш: наполнив его мимо счётчиков, следующая страница
-    пришла бы с нулевого смещения и повторила первую."""
+def test_exact_navigation_does_not_rewrite_shared_cache():
+    """Отдельный поиск не должен переподменять страницу и счётчик общего списка."""
     body = _fn("openBotByUsername")
-    assert "BOT_OFFSET" in body and "BOT_TOTAL" in body
+    assert "scope:'own_bots'" in body and "exact:'1'" in body
+    assert not re.search(r"\b(?:BOTS|BOT_TOTAL|BOT_OFFSET)\s*=", body)

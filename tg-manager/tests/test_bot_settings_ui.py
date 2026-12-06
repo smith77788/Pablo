@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_settings_ui_preserves_unknown_and_unchanged_values():
     script = r'''
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
-const elements=new Map();const element=id=>{if(!elements.has(id))elements.set(id,{textContent:'',innerHTML:'',disabled:false,style:{}});return elements.get(id)};
+const elements=new Map();const element=id=>{if(!elements.has(id))elements.set(id,{textContent:'',innerHTML:'',disabled:false,style:{},focus(){},classList:{contains(){return true}}});return elements.get(id)};
 let pending=[],posts=[],confirmations=[],toasts=[];
 const ctx={document:{getElementById:element},showModal:()=>{},toast:x=>toasts.push(x),copyText:()=>{},errRu:(e,f)=>e.message||f,esc:x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),askConfirm:async text=>{confirmations.push(text);return true},api:(url,opts)=>{if(opts){posts.push({url,body:JSON.parse(opts.body)});return Promise.resolve({ok:true})}return new Promise((resolve,reject)=>pending.push({resolve,reject,url}))}};
 vm.createContext(ctx);vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),ctx);
@@ -17,6 +17,7 @@ const data={bot:{first_name:'<bad>',active_usernames:['mybot','aliasbot']},invit
 (async()=>{
 let p=run('openBotSettings(7)');pending.shift().resolve(data);await p;
 assert.equal(run('Object.keys(BOT_SETTINGS.changed).length'),0);
+assert.equal(element('botSettingsSave').disabled,true);
 assert(element('botSettingsFields').innerHTML.includes('неизвестно'));
 assert(element('botSettingsFields').innerHTML.includes('value="false"'));
 assert.equal(element('botSettingsIdentity').textContent,'<bad> · @mybot · @aliasbot');

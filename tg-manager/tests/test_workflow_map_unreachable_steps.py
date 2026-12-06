@@ -43,5 +43,5 @@ def test_linear_and_empty():
 def test_runs_start_at_first_step_and_map_warns():
     assert "VALUES ($1, $2, 'running', $3::jsonb, 0," in RT
     body = _fn("openWorkflowMap")
-    assert "wfUnreachable(steps)" in body and "недостижим" in body
+    assert "wfUnreachable(steps)" in body and "недостижим" in body.lower()
     assert "lost.has(i)" in _fn("_wfmSvg")

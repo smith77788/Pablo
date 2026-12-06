@@ -69,19 +69,23 @@ def enabled() -> bool:
     return bool(kind) or _ambient_allowed()
 
 
-def _make_client(timeout: float):
+def _make_client(timeout: float, max_retries: int | None = None):
     """Собрать AsyncAnthropic: явный ключ/токен, иначе — keyless (SDK резолвит
-    креды окружения: OAuth-профиль, WIF, ANTHROPIC_BASE_URL)."""
+    креды окружения: OAuth-профиль, WIF, ANTHROPIC_BASE_URL).
+
+    `max_retries` — повторы SDK (по умолчанию у SDK их два, и каждый ждёт
+    полный `timeout`); None — оставить как у SDK."""
     from anthropic import AsyncAnthropic  # ленивый импорт
 
+    extra = {} if max_retries is None else {"max_retries": int(max_retries)}
     kind, val = _explicit_credential()
     if kind == "api_key":
-        return AsyncAnthropic(api_key=val, timeout=timeout)
+        return AsyncAnthropic(api_key=val, timeout=timeout, **extra)
     if kind == "auth_token":
-        return AsyncAnthropic(auth_token=val, timeout=timeout)
+        return AsyncAnthropic(auth_token=val, timeout=timeout, **extra)
     # keyless: без явного креда — SDK резолвит окружение сам (auth_token из env,
     # OAuth-профиль на диске, Workload Identity Federation).
-    return AsyncAnthropic(timeout=timeout)
+    return AsyncAnthropic(timeout=timeout, **extra)
 
 
 def _extract_text(message) -> str:
@@ -105,7 +109,7 @@ _CHAT_MIN_TOKENS = 2000
 
 
 async def chat(system: str, messages: list[dict], *, max_tokens: int = 400,
-               timeout: float = 30.0) -> tuple[str, dict]:
+               timeout: float = 30.0, max_retries: int | None = None) -> tuple[str, dict]:
     """Многоходовый диалог (system + история user/assistant) — для разговоров с
     клиентом. Возвращает (текст, usage), где usage = {input_tokens,
     output_tokens, model}. Отказ модели (stop_reason=refusal) и пустой ответ —
@@ -113,7 +117,7 @@ async def chat(system: str, messages: list[dict], *, max_tokens: int = 400,
     остаётся."""
     if not enabled():
         raise RuntimeError("Anthropic не настроен")
-    client = _make_client(timeout)
+    client = _make_client(timeout, max_retries)
     # Claude принимает только user/assistant в messages; первая реплика — user.
     clean = [{"role": m["role"], "content": str(m.get("content") or "")}
              for m in messages if m.get("role") in ("user", "assistant")

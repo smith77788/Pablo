@@ -29,6 +29,8 @@ from __future__ import annotations
 import io
 import json
 import logging
+import math
+from contextlib import ExitStack
 import zipfile
 from datetime import date, datetime
 from decimal import Decimal
@@ -44,6 +46,7 @@ _RETAINED = frozenset({
 })
 
 _MAX_DELETE_PASSES = 6
+_EXPORT_BATCH_ROWS = 128
 
 # Таблицы, где владелец записан НЕ в owner_id. Колонка проверена по смыслу
 # каждой таблицы: это id владельца, а не человека из аудитории. В bot_users,
@@ -123,6 +126,8 @@ def _jsonable(v):
         return v.isoformat()
     if isinstance(v, Decimal):
         return str(v)
+    if isinstance(v, float) and not math.isfinite(v):
+        return str(v)
     if isinstance(v, (bytes, bytearray, memoryview)):
         return f"<{len(bytes(v))} байт>"
     if isinstance(v, (list, tuple)):
@@ -137,36 +142,48 @@ def _jsonable(v):
     return str(v)
 
 
-async def export_owner_data(pool, owner_id: int) -> tuple[bytes, dict[str, int]]:
-    """ZIP с JSON по каждой таблице, где есть строки владельца.
+async def _write_export_table(conn, zf, table: str, query: str, arg) -> int:
+    """Write a JSON array in batches without loading a whole table at once."""
+    count = 0
+    batch: list[bytes] = []
+    with ExitStack() as stack:
+        async for row in conn.cursor(query, arg, prefetch=_EXPORT_BATCH_ROWS):
+            if not count:
+                # The length is unknown until the entry has been written.
+                entry = stack.enter_context(zf.open(f"{table}.json", "w", force_zip64=True))
+                entry.write(b"[\n")
+            line = json.dumps(_jsonable(dict(row)), ensure_ascii=False, allow_nan=False)
+            batch.append(((",\n" if count else "") + line).encode("utf-8"))
+            count += 1
+            if len(batch) == _EXPORT_BATCH_ROWS:
+                entry.write(b"".join(batch))
+                batch.clear()
+        if count:
+            if batch:
+                entry.write(b"".join(batch))
+            entry.write(b"\n]\n")
+    return count
 
-    Возвращает (байты архива, {таблица: число строк}).
-    """
+
+async def export_owner_data(pool, owner_id: int) -> tuple[bytes, dict[str, int]]:
+    """ZIP with one JSON array per populated table, from a single snapshot."""
     counts: dict[str, int] = {}
     buf = io.BytesIO()
-    async with pool.acquire() as conn:
-        async with conn.transaction(isolation="repeatable_read", readonly=True):
-            tables, _bots = await scoped_tables(conn, owner_id)
-            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-                prof = await conn.fetch(
-                    "SELECT * FROM platform_users WHERE user_id=$1", int(owner_id))
-                if prof:
-                    zf.writestr("platform_users.json", json.dumps(
-                        [_jsonable(dict(r)) for r in prof], ensure_ascii=False, indent=1))
-                    counts["platform_users"] = len(prof)
-                for t, cond, arg in tables:
-                    rows = await conn.fetch(
-                        f"SELECT * FROM {_qi(t)} WHERE {cond}", arg)
-                    if not rows:
-                        continue
-                    counts[t] = len(rows)
-                    zf.writestr(f"{t}.json", json.dumps(
-                        [_jsonable(dict(r)) for r in rows], ensure_ascii=False, indent=1))
-                zf.writestr("README.txt", (
-                    "Выгрузка ваших данных Infragram.\n"
-                    "Один файл JSON на таблицу. Строки сессий, токены и прокси "
-                    "заменены на <зашифровано>: файл не должен становиться ключом "
-                    "от ваших аккаунтов.\n"))
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        async with pool.acquire() as conn:
+            async with conn.transaction(isolation="repeatable_read", readonly=True):
+                tables, _bots = await scoped_tables(conn, owner_id)
+                queries = [("platform_users", "user_id = $1", int(owner_id)), *tables]
+                for t, cond, arg in queries:
+                    n = await _write_export_table(
+                        conn, zf, t, f"SELECT * FROM {_qi(t)} WHERE {cond}", arg)
+                    if n:
+                        counts[t] = n
+        zf.writestr("README.txt", (
+            "Выгрузка ваших данных Infragram.\n"
+            "Один файл JSON на таблицу. Строки сессий, токены и прокси "
+            "заменены на <зашифровано>: файл не должен становиться ключом "
+            "от ваших аккаунтов.\n"))
     return buf.getvalue(), counts
 
 

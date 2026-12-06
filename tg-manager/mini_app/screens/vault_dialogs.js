@@ -132,13 +132,31 @@ async function vaultChatAction(cid, change) {
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не получилось')); }
 }
 
+let _vaultDialogRequest = null;
+function vaultDialogQuery() {
+  return (document.getElementById('vaultSearch')?.value || '').trim();
+}
+
 async function reloadVaultDialogs() {
-  const q = (document.getElementById('vaultSearch') || {}).value || '';
-  const d = await api(vaultPath('/api/miniapp/vault/dialogs?folder=' + encodeURIComponent(VAULT_FOLDER)
-                                + (q.trim().length >= 2 ? '&q=' + encodeURIComponent(q.trim()) : '')));
-  _VAULT_COUNTS = d.counts || {};
-  renderVaultChats(d.chats || []);
-  return d;
+  const list = document.getElementById('vaultList');
+  if (!list) return;
+  const request = _vaultDialogRequest = {};
+  const owner = VAULT_OWNER_ID, token = vaultSession(), folder = VAULT_FOLDER, q = vaultDialogQuery();
+  const current = () => request === _vaultDialogRequest && owner === VAULT_OWNER_ID &&
+    token === vaultSession() && folder === VAULT_FOLDER && q === vaultDialogQuery() &&
+    list === document.getElementById('vaultList');
+  try {
+    const d = await api(vaultPath('/api/miniapp/vault/dialogs?folder=' + encodeURIComponent(folder)
+                                  + (q.length >= 2 ? '&q=' + encodeURIComponent(q) : '')));
+    if (!current()) return;
+    _VAULT_COUNTS = d.counts || {};
+    renderVaultChats(d.chats || []);
+    return d;
+  } catch (e) {
+    // Existing callers show a retry option for a failed current view.
+    // An older request must not replace that view with its own failure.
+    if (current()) throw e;
+  }
 }
 
 // Подзаголовок шапки переписки: как «был(а) недавно» в Telegram, только про дело.
@@ -163,15 +181,26 @@ function _vaultDur(mins) {
   return (mins / 1440).toFixed(1).replace('.', ',') + ' дн';
 }
 
+let _vaultInfoRequest = null;
+function vaultInfoCurrent(request, cid) {
+  return !!request && request === _vaultInfoRequest && request.cid === String(cid) &&
+    request.owner === VAULT_OWNER_ID && request.token === vaultSession() &&
+    request.box === document.getElementById('vaultInfoBody') &&
+    !!document.getElementById('mo-vault-info')?.classList.contains('show');
+}
 async function openVaultDialogInfo(cid) {
   cid = cid || VAULT_CHAT;
   const box = document.getElementById('vaultInfoBody');
   if (!box) return;
   box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   showModal('mo-vault-info');
+  const request = _vaultInfoRequest = {owner:VAULT_OWNER_ID, token:vaultSession(),
+                                       cid:String(cid), box, ready:false};
+  const current = () => vaultInfoCurrent(request, cid);
   try {
     const i = await api(vaultPath('/api/miniapp/vault/chat/' + cid + '/info'));
-    VAULT_INFO = i;
+    if (!current()) return;
+    if (String(VAULT_CHAT) === String(cid)) VAULT_INFO = i;
     const dt = s => s ? new Date(s).toLocaleString('ru-RU') : '—';
     const cell = (v, l) => `<div class="vinfo-c"><div class="vinfo-v">${v}</div><div class="vinfo-l">${l}</div></div>`;
     const media = (i.media_by_type || []).map(m => `${esc(m.label)} ${m.count}`).join(' · ');
@@ -216,21 +245,31 @@ async function openVaultDialogInfo(cid) {
       <button class="btn btn-s" style="width:100%;margin-top:6px;font-size:12px" onclick="saveVaultNote(${cid})">Сохранить заметку</button>`}
       ${i.peer_username ? `<a class="btn btn-s" style="display:block;width:100%;margin-top:10px;font-size:12px;text-align:center;text-decoration:none" href="https://t.me/${esc(i.peer_username)}" target="_blank">✈️ Открыть в Telegram</a>` : ''}
       <div style="font-size:11px;color:var(--hint);margin-top:10px">${i.awaiting_reply ? '⏳ Ждёт вашего ответа с ' + dt(i.waiting_since) : 'Ответа не ждёт'}</div>`;
-  } catch (e) { box.innerHTML = errHtml(errRu(e), 'openVaultDialogInfo(' + cid + ')'); }
+    request.ready = true;
+  } catch (e) { if (current()) box.innerHTML = errHtml(errRu(e), 'openVaultDialogInfo(' + cid + ')'); }
 }
 
 async function vaultInfoAction(cid, change) {
+  const request = _vaultInfoRequest;
+  if (!request?.ready || VAULT_READ_ONLY || !vaultInfoCurrent(request, cid)) return;
   await vaultChatAction(cid, change);
-  openVaultDialogInfo(cid);
+  if (vaultInfoCurrent(request, cid)) openVaultDialogInfo(cid);
 }
 
 async function saveVaultNote(cid) {
-  const v = (document.getElementById('vaultNote') || {}).value || '';
+  const request = _vaultInfoRequest;
+  const field = document.getElementById('vaultNote');
+  if (!field || !request?.ready || VAULT_READ_ONLY || !vaultInfoCurrent(request, cid)) return;
+  const value = field.value;
+  const current = () => vaultInfoCurrent(request, cid) && !VAULT_READ_ONLY &&
+    document.getElementById('vaultNote') === field && field.value === value;
   try {
     await api(vaultPath('/api/miniapp/vault/chat/' + cid + '/state'),
-              {method: 'POST', body: JSON.stringify({note: v})});
-    toast('📝 Заметка сохранена');
-  } catch (e) { toast('⚠️ ' + errRu(e, 'Не сохранено')); }
+              {method: 'POST', body: JSON.stringify({note: value})});
+    if (current()) toast('📝 Заметка сохранена');
+  } catch (e) {
+    if (current()) toast('⚠️ ' + errRu(e, 'Не сохранено'));
+  }
 }
 
 // Разделитель дат между сообщениями — «9 ноября», как в Telegram.
@@ -299,4 +338,309 @@ async function vaultHandleAll() {
   }
   toast(bad ? `✅ Отмечено: ${ok}, не получилось: ${bad}` : `✅ Отмечено отвеченными: ${ok}`);
   try { await reloadVaultDialogs(); } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось обновить список')); }
+}
+
+// Telegram ИИ работает только по явному нажатию, результат остаётся предпросмотром.
+let _telegramAiBusy = false;
+let _telegramAiPreview = null;
+function telegramAiControls(context) {
+  return `<div id="${context}TgAi"><button class="btn btn-s" onclick="telegramAiOpen('${context}')">✨ Telegram ИИ</button></div>`;
+}
+function telegramAiOpen(context) {
+  if (context === 'vault' && VAULT_READ_ONLY) { toast('Чужое хранилище доступно только для просмотра'); return; }
+  const host = context === 'vault' ? document.getElementById('vaultTgAi') : _ibEl('inboxTgAi');
+  if (!host) return;
+  const editor = context === 'vault' ? document.getElementById('vchatInput') : _ibEl('ibReplyText');
+  host.innerHTML = `<div style="font-size:11px;color:var(--hint);padding:6px">Текст отправляется в Telegram ИИ через ваш личный аккаунт из раздела «Аккаунты». Результат не отправляется собеседнику.</div>
+    ${editor && editor.offsetParent !== null ? '' : `<textarea id="${context}TgAiDraft" class="inp" rows="3" maxlength="4096" placeholder="Введите черновик для Telegram ИИ"></textarea>`}
+    <div style="display:flex;gap:4px;flex-wrap:wrap">
+    <button class="btn btn-s" onclick="telegramAiRun('${context}','proofread')">Исправить</button>
+    <button class="btn btn-s" onclick="telegramAiRun('${context}','emojify')">Эмодзи</button>
+    <input id="${context}TgAiLang" class="inp" value="en" aria-label="Код языка перевода" style="width:60px;margin:0" maxlength="8">
+    <button class="btn btn-s" onclick="telegramAiRun('${context}','translate')">Перевести</button>
+    <button class="btn btn-s" onclick="telegramAiRun('${context}','tones')">Тоны Telegram</button>
+    <select id="${context}TgAiTone" class="inp" aria-label="Тон Telegram" style="max-width:100%;margin:0"><option value="">Сначала загрузите тоны</option></select>
+    <button class="btn btn-s" onclick="telegramAiRun('${context}','tone')">Применить тон</button></div>
+    <div id="${context}TgAiStatus" style="font-size:12px;padding:6px" role="status"></div>
+    <textarea id="${context}TgAiResult" class="inp" rows="3" readonly aria-label="Предпросмотр Telegram ИИ" style="display:none"></textarea>
+    <button id="${context}TgAiApply" class="btn btn-s" style="display:none" onclick="telegramAiApply('${context}')">Вставить в черновик</button>`;
+}
+function telegramAiContext(context) {
+  const el = id => context === 'vault' ? document.getElementById(id) : _ibEl(id);
+  const draft = el(context + 'TgAiDraft') || el(context === 'vault' ? 'vchatInput' : 'ibReplyText');
+  return {el, draft, peer: context === 'vault' ? VAULT_CHAT : (_ibPeer || {}).peer_user_id};
+}
+async function telegramAiRun(context, action) {
+  if (_telegramAiBusy) return;
+  const state = telegramAiContext(context), {el, draft, peer} = state;
+  const status = el(context + 'TgAiStatus'), result = el(context + 'TgAiResult'), apply = el(context + 'TgAiApply');
+  if (!status || !draft || !peer) return;
+  const text = draft.value;
+  if (action !== 'tones' && (!text.trim() || text.length > 4096)) { status.textContent = 'Введите от 1 до 4096 символов черновика'; return; }
+  _telegramAiBusy = true;
+  _telegramAiPreview = null;
+  result.style.display = apply.style.display = 'none';
+  status.textContent = '⏳ Запрос к Telegram ИИ…';
+  const path = context === 'vault' ? vaultPath('/api/miniapp/vault/chat/' + peer + '/telegram-compose') : '/api/miniapp/inbox/' + peer + '/telegram-compose';
+  try {
+    const d = await api(path, {method:'POST', body: JSON.stringify({action, text,
+      language: el(context + 'TgAiLang').value.trim(), tone: el(context + 'TgAiTone').value})});
+    const now = telegramAiContext(context);
+    if (now.peer !== peer || now.draft !== draft || el(context + 'TgAiStatus') !== status) return;
+    if (draft.value !== text) { status.textContent = 'Черновик изменился. Повторите запрос для нового текста.'; return; }
+    if (action === 'tones') {
+      el(context + 'TgAiTone').innerHTML = (d.tones || []).map(t => `<option value="${esc(t.key)}">${esc(t.title)}</option>`).join('');
+      status.textContent = d.tones && d.tones.length ? 'Выберите тон и нажмите «Применить тон».' : 'Telegram не вернул доступных тонов.';
+      return;
+    }
+    result.value = d.text;
+    result.style.display = apply.style.display = '';
+    _telegramAiPreview = {context, peer, draft, text, result: d.text, status};
+    status.textContent = 'Предпросмотр готов. Проверьте текст перед вставкой.';
+  } catch (e) {
+    const now = telegramAiContext(context);
+    if (now.peer === peer && el(context + 'TgAiStatus') === status) status.textContent = errRu(e, 'Telegram ИИ недоступен');
+  } finally { _telegramAiBusy = false; }
+}
+function telegramAiApply(context) {
+  const p = _telegramAiPreview, s = telegramAiContext(context);
+  if (!p || p.context !== context || p.peer !== s.peer || p.draft !== s.draft || p.text !== s.draft.value || s.el(context + 'TgAiStatus') !== p.status) {
+    toast('Черновик или диалог изменился. Повторите запрос.'); return;
+  }
+  s.draft.value = p.result;
+  s.draft.dispatchEvent(new Event('input', {bubbles:true}));
+  p.status.textContent = 'Вставлено в черновик. Отправьте сообщение самостоятельно.';
+  _telegramAiPreview = null;
+  s.el(context + 'TgAiApply').style.display = 'none';
+}
+
+// Вызывается после показа существующего редактора ответа в Хранилище.
+function liveDictationMountVault() {
+  const editor = document.getElementById('vchatInput');
+  const old = document.getElementById('vaultDictation');
+  if (old) old.remove();
+  if (!editor || VAULT_READ_ONLY || !VAULT_CAN_REPLY || typeof liveDictationControls !== 'function') return;
+  const composer = document.getElementById('vchatComposer');
+  if (composer) composer.insertAdjacentHTML('beforebegin', liveDictationControls('vault'));
+}
+
+// Drafts live in this Mini App tab only. Never put private text in localStorage.
+let _vaultChatView = null, _vaultDraftToken = null;
+const _vaultDrafts = new Map(), _vaultSending = new Set();
+function vaultSession() { return tg.initData || TK; }
+function vaultViewCurrent(view) {
+  return !!view && view === _vaultChatView && view.owner === VAULT_OWNER_ID &&
+    view.token === vaultSession() && view.chat === String(VAULT_CHAT) &&
+    !!document.getElementById('s-vaultchat')?.classList.contains('show');
+}
+function vaultDraftKey(view) {
+  if (_vaultDraftToken !== vaultSession()) {
+    _vaultDraftToken = vaultSession();
+    _vaultDrafts.clear();
+    _vaultSending.clear();
+  }
+  return vaultViewCurrent(view) && VAULT_CAN_REPLY && !VAULT_READ_ONLY
+    ? JSON.stringify([view.owner, view.chat]) : null;
+}
+function vaultRememberDraft(key, value) {
+  if (!value) { _vaultDrafts.delete(key); return; }
+  let draft = _vaultDrafts.get(key);
+  if (draft?.value !== value) {
+    draft = {value};
+    _vaultDrafts.set(key, draft);
+  }
+  return draft;
+}
+
+async function openVaultChat(chatId) {
+  if (typeof liveDictationCancel === 'function') liveDictationCancel();
+  closeVaultMedia();
+  VAULT_CHAT = chatId;
+  const view = _vaultChatView = {owner:VAULT_OWNER_ID, token:vaultSession(), chat:String(chatId)};
+  VAULT_FILTER = 'all';
+  document.querySelectorAll('#s-vaultchat .vfilter').forEach(e => e.classList.toggle('on', e.dataset.f === 'all'));
+  txt('vchat-title', esc(VAULT_NAMES[chatId] || 'Диалог'));
+  { const av = document.getElementById('vchat-ava'); if (av) av.innerHTML = vaultAvatar(VAULT_NAMES[chatId] || '?', chatId, 34); }
+  VAULT_INFO = null;
+  vaultChatSubtitle();
+  push('s-vaultchat');
+  const key = vaultDraftKey(view);
+  const input = document.getElementById('vchatInput');
+  input.value = key ? _vaultDrafts.get(key)?.value || '' : '';
+  input.disabled = !!key && _vaultSending.has(key);
+  input.oninput = () => { if (key && vaultViewCurrent(view)) vaultRememberDraft(key, input.value); autoGrowInput(input); };
+  autoGrowInput(input);
+  // Открыли — значит прочитали: счётчик непрочитанных гаснет, как в Telegram.
+  // Чужое хранилище администратор смотрит без отметок.
+  if (!VAULT_READ_ONLY) {
+    api(vaultPath('/api/miniapp/vault/chat/'+chatId+'/state'), {method:'POST', body: JSON.stringify({read:true})})
+      .then(() => { if (!vaultViewCurrent(view)) return; const c = _vaultChatById(chatId); if (c) { c.unread = 0; renderVaultChats(_VAULT_CHATS); } })
+      .catch(() => {});
+  }
+  const aiPanel = document.getElementById('vaultTgAi');
+  if (aiPanel) { aiPanel.innerHTML = VAULT_READ_ONLY ? '' : '<button class="btn btn-s" onclick="telegramAiOpen(\'vault\')">✨ Telegram ИИ</button>'; }
+  const comp = document.getElementById('vchatComposer');
+  comp.style.display = key ? 'flex' : 'none';
+  if (typeof liveDictationMountVault === 'function') liveDictationMountVault();
+  if (typeof vaultQuickReplies === 'function') vaultQuickReplies();
+  await reloadVaultChat();
+}
+
+function setVaultFilter(f) {
+  VAULT_FILTER = f;
+  document.querySelectorAll('#s-vaultchat .vfilter').forEach(e => e.classList.toggle('on', e.dataset.f === f));
+  reloadVaultChat();
+}
+
+// Сколько последних сообщений уже показано: offset = шаг назад по истории.
+// Раньше грузились ПЕРВЫЕ 200 с начала архива и прокручивались в конец — в
+// длинном чате это выглядело как весь чат, а свежие сообщения были недоступны.
+let VAULT_CHAT_OFFSET = 0, _vaultHistory = null, _vaultOlder = null;
+
+async function reloadVaultChat() {
+  const view = _vaultChatView;
+  if (!vaultViewCurrent(view)) return;
+  const request = _vaultHistory = {};
+  _vaultOlder = null;
+  VAULT_CHAT_OFFSET = 0;
+  const body = document.getElementById('vchatBody');
+  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const qs = VAULT_FILTER !== 'all' ? ('?'+VAULT_FILTER+'=1') : '';
+    const d = await api(vaultPath('/api/miniapp/vault/chat/'+VAULT_CHAT+'/messages'+qs));
+    if (request !== _vaultHistory || !vaultViewCurrent(view)) return;
+    const msgs = d.messages || [];
+    if (!msgs.length) {
+      // Под срезом «пусто» и «в чате ничего нет» — разные вещи: человек включил
+      // «только избранное», увидел «нет сохранённых сообщений» и решил, что
+      // архив пуст, хотя в нём тысяча сообщений без звёздочки.
+      body.innerHTML = VAULT_FILTER !== 'all'
+        ? empty('🔍','По этому срезу пусто','Сообщения в чате есть — снимите срез, чтобы их увидеть',
+                {label:'Показать все', fn:"setVaultFilter('all')"})
+        : empty('💾','Нет сохранённых сообщений','Сообщения появятся здесь, когда бот их сохранит');
+      return;
+    }
+    VAULT_CHAT_OFFSET = msgs.length;
+    const older = d.has_more
+      ? `<div id="vchatMore" style="text-align:center;padding:8px"><button class="btn btn-s" style="font-size:12px" onclick="loadOlderVaultMessages()">↑ Показать более ранние</button></div>`
+      : '';
+    body.innerHTML = older + vaultBubblesHtml(msgs);
+    body.scrollTop = body.scrollHeight;
+  } catch(e) { if (request === _vaultHistory && vaultViewCurrent(view)) body.innerHTML = errHtml(errRu(e),'reloadVaultChat()'); }
+}
+
+async function loadOlderVaultMessages() {
+  const view = _vaultChatView, history = _vaultHistory;
+  if (_vaultOlder || !vaultViewCurrent(view)) return;
+  const body = document.getElementById('vchatBody');
+  const more = document.getElementById('vchatMore');
+  if (!more) return;
+  const request = _vaultOlder = {};
+  more.innerHTML = 'Загружаю…';
+  try {
+    const base = VAULT_FILTER !== 'all' ? ('?'+VAULT_FILTER+'=1&') : '?';
+    const d = await api(vaultPath('/api/miniapp/vault/chat/'+VAULT_CHAT+'/messages'+base+'offset='+VAULT_CHAT_OFFSET));
+    if (history !== _vaultHistory || !vaultViewCurrent(view)) return;
+    const msgs = d.messages || [];
+    VAULT_CHAT_OFFSET += msgs.length;
+    // Сохраняем позицию прокрутки: иначе дозагрузка «прыгает» под пальцем.
+    const before = body.scrollHeight;
+    const olderBtn = d.has_more
+      ? `<div id="vchatMore" style="text-align:center;padding:8px"><button class="btn btn-s" style="font-size:12px" onclick="loadOlderVaultMessages()">↑ Показать более ранние</button></div>`
+      : '<div style="text-align:center;padding:8px;font-size:12px;color:var(--hint)">Начало переписки</div>';
+    if (more) more.outerHTML = olderBtn + vaultBubblesHtml(msgs);
+    body.scrollTop += body.scrollHeight - before;
+  } catch(e) {
+    if (history === _vaultHistory && vaultViewCurrent(view)) more.innerHTML = errHtml(errRu(e), 'loadOlderVaultMessages()');
+  } finally { if (_vaultOlder === request) _vaultOlder = null; }
+}
+
+async function openVaultMedia(msgId) {
+  const ov = document.getElementById('vmediaOverlay');
+  const view = _vaultChatView;
+  if (!ov || !vaultViewCurrent(view)) return;
+  closeVaultMedia();
+  const id = ++_vaultMediaRequest;
+  const current = () => id === _vaultMediaRequest && vaultViewCurrent(view);
+  ov.style.display = 'flex';
+  ov.onclick = e => { if (e.target === ov) closeVaultMedia(); };
+  ov.innerHTML = '<div style="color:#fff;font-size:14px">⏳ Загружаю вложение…</div>';
+  try {
+    const r = await fetchT(vaultPath('/api/miniapp/vault/media/' + VAULT_CHAT + '/' + msgId),
+                           { headers: { 'Authorization': 'Bearer ' + TK } });
+    if (!current()) return;
+    if (!r.ok) {
+      let msg = 'Не удалось получить файл';
+      try { const j = await r.json(); msg = j.message || j.error || msg; } catch(_) {}
+      if (!current()) return;
+      ov.innerHTML = `<div style="color:#fff;font-size:14px;text-align:center;max-width:80%">
+          ${esc(msg)}<div style="margin-top:14px"><button class="btn btn-s" onclick="closeVaultMedia()">Закрыть</button></div></div>`;
+      return;
+    }
+    const type = (r.headers.get('Content-Type') || '').split(';')[0];
+    const blob = await r.blob();
+    if (!current()) return;
+    const url = URL.createObjectURL(blob);
+    VAULT_MEDIA_URL = url;
+    let view;
+    if (type.startsWith('image/')) {
+      view = `<img src="${url}" alt="Вложение из переписки" style="max-width:100%;max-height:78vh;border-radius:10px">`;
+    } else if (type.startsWith('video/')) {
+      view = `<video src="${url}" controls autoplay style="max-width:100%;max-height:78vh;border-radius:10px"></video>`;
+    } else if (type.startsWith('audio/')) {
+      view = `<audio src="${url}" controls autoplay style="width:100%"></audio>`;
+    } else {
+      view = `<div style="color:#fff;font-size:14px;text-align:center">Файл готов к сохранению</div>`;
+    }
+    ov.innerHTML = `<div style="max-width:100%;text-align:center">
+        ${view}
+        <div style="margin-top:12px;display:flex;gap:8px;justify-content:center">
+          <a class="btn btn-p" style="padding:8px 16px;font-size:13px;text-decoration:none" href="${url}" download>⬇️ Сохранить</a>
+          <button class="btn btn-s" style="padding:8px 16px;font-size:13px" onclick="closeVaultMedia()">Закрыть</button>
+        </div></div>`;
+  } catch(e) {
+    if (!current()) return;
+    ov.innerHTML = `<div style="color:#fff;font-size:14px;text-align:center">${esc(errRu(e,'Ошибка загрузки'))}
+        <div style="margin-top:14px"><button class="btn btn-s" onclick="closeVaultMedia()">Закрыть</button></div></div>`;
+  }
+}
+let VAULT_MEDIA_URL = null, _vaultMediaRequest = 0;
+function closeVaultMedia() {
+  _vaultMediaRequest++;
+  const ov = document.getElementById('vmediaOverlay');
+  if (ov) { ov.style.display = 'none'; ov.innerHTML = ''; }
+  // Освобождаем blob: иначе каждый просмотр держит файл в памяти вкладки.
+  if (VAULT_MEDIA_URL) { try { URL.revokeObjectURL(VAULT_MEDIA_URL); } catch(_) {} VAULT_MEDIA_URL = null; }
+}
+
+async function sendVaultReply() {
+  const view = _vaultChatView, key = vaultDraftKey(view);
+  const inp = document.getElementById('vchatInput');
+  const text = inp.value.trim();
+  if (!key || !text || _vaultSending.has(key)) return;
+  const draft = vaultRememberDraft(key, inp.value);
+  _vaultSending.add(key);
+  inp.disabled = true;
+  try {
+    await api(vaultPath('/api/miniapp/vault/chat/'+view.chat+'/reply'), {method:'POST', body:JSON.stringify({text})});
+    if (view.token !== vaultSession()) return;
+    if (_vaultDrafts.get(key) === draft) {
+      _vaultDrafts.delete(key);
+      if (vaultDraftKey(_vaultChatView) === key && inp.value === draft.value) {
+        inp.value = '';
+        autoGrowInput(inp);
+      }
+    }
+    if (vaultDraftKey(_vaultChatView) === key) {
+      reloadVaultChat();
+      reloadVaultDialogs().then(() => { if (vaultViewCurrent(view)) vaultChatSubtitle(); }).catch(() => {});
+    }
+  } catch(e) {
+    if (view.token === vaultSession()) toast('⚠️ '+errRu(e,'Не отправлено'));
+  } finally {
+    if (view.token === vaultSession()) {
+      _vaultSending.delete(key);
+      if (vaultDraftKey(_vaultChatView) === key) inp.disabled = false;
+    }
+  }
 }

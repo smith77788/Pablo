@@ -32,6 +32,75 @@ from services import flood_guard as _fg
 from services import operation_bus as _obus
 
 
+def _i(v) -> int:
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def strike_metrics(r: dict) -> dict:
+    """Метрики одной записи strike_history для экрана.
+
+    `spambot_escalation` — ТЕКСТ ('sent' | 'skipped' | 'error'), а не флаг:
+    bool('skipped') — правда, и экран писал «SpamBot-эскалация» у каждой
+    записи, где её не было.
+    """
+    reports = (_i(r.get("peer_reported")) + _i(r.get("msgs_reported"))
+               + _i(r.get("pinned_reported")) + _i(r.get("admins_reported"))
+               + _i(r.get("network_reports")))
+    vd = r.get("verified_down")
+    return {
+        "accounts_used": _i(r.get("accounts_used")),
+        "reports_total": reports,
+        "peer_reported": _i(r.get("peer_reported")),
+        "msgs_reported": _i(r.get("msgs_reported")),
+        "msgs_fetched": _i(r.get("msgs_fetched")),
+        "pinned_reported": _i(r.get("pinned_reported")),
+        "admins_reported": _i(r.get("admins_reported")),
+        "network_reports": _i(r.get("network_reports")),
+        "blocked": bool(_i(r.get("blocked"))),
+        # Трёхзначный статус цели: снята / активна / не проверено.
+        "verified_down": vd is True,
+        "verified_status": "down" if vd is True else "up" if vd is False else "unknown",
+        "spambot_escalation": str(r.get("spambot_escalation") or "") == "sent",
+        "spambot_state": str(r.get("spambot_escalation") or "skipped"),
+        "abuse_form_ok": bool(r.get("abuse_form_ok")),
+        "accounts_ok": _i(r.get("accounts_ok")),
+        "accounts_flood": _i(r.get("accounts_flood")),
+        "accounts_banned": _i(r.get("accounts_banned")),
+        "accounts_failed": _i(r.get("accounts_failed")),
+        "duration_s": _i(r.get("duration_s")),
+    }
+
+
+def strike_why(m: dict) -> str:
+    """Почему жалобы не дали результата — словами, по фактам записи.
+
+    Пустая строка, если цель снята: объяснять нечего.
+    """
+    if m.get("verified_status") == "down":
+        return ""
+    bad = []
+    if m.get("accounts_banned"):
+        bad.append(f"в бане {m['accounts_banned']}")
+    if m.get("accounts_flood"):
+        bad.append(f"во флуд-паузе {m['accounts_flood']}")
+    if m.get("accounts_failed"):
+        bad.append(f"с ошибкой {m['accounts_failed']}")
+    acc = (" Из аккаунтов: " + ", ".join(bad) + ".") if bad else ""
+    if not m.get("reports_total"):
+        return ("Ни одна жалоба не ушла." + acc
+                + " Проверьте аккаунты флота и повторите.").strip()
+    if m.get("verified_status") == "up":
+        return (f"Операция завершена, жалобы доставлены ({m['reports_total']}), "
+                "но цель пока не заблокирована: решение принимает Telegram, "
+                "обычно не сразу. "
+                "Повторите позже другими аккаунтами или с почтовым вектором."
+                + acc)
+    return ("Жалобы доставлены, но снята ли цель — не проверялось." + acc)
+
+
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты жалоб, фиксации нарушений и флуд-меток."""
     from services.mini_app_api import (
@@ -332,32 +401,82 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True})
 
     async def strike_history(request: web.Request) -> web.Response:
+        """История жалоб: поиск, срезы, группировка по цели, разбор каждой.
+
+        Ответы владельца в опросе 01.12.2026 («История жалоб»): детальный
+        просмотр по каждой жалобе, фильтры и поиск, статус по аккаунтам,
+        причина, почему жалоба не прошла, повтор по той же цели и группировка
+        по цели. Раньше ручка отдавала последние 30 записей без поиска и без
+        разбивки по аккаунтам, хотя таблица её хранит (accounts_ok/flood/
+        banned/failed), а «SpamBot-эскалация» стояла у КАЖДОЙ записи:
+        колонка — текст ('sent'/'skipped'/'error'), и bool('skipped') — правда.
+
+        Параметры: q — часть цели; state — active | down | up | unknown;
+        group=1 — свод по целям; limit/offset — страница завершённых.
+        """
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        q = (request.query.get("q") or "").strip()[:100]
+        state = (request.query.get("state") or "").strip().lower()
+        if state not in ("active", "down", "up", "unknown"):
+            state = ""
+        group = (request.query.get("group") or "") in ("1", "true")
+        lim = _list_limit(request, 30, 200)
+        off = _list_offset(request)
+        like = f"%{q.replace('%', '').replace('_', '')}%" if q else None
         try:
-            # В работе: strike-операции из очереди (pending/running) — есть прогресс,
-            # но ещё нет итоговых метрик.
-            active = await _safe_fetch(pool,
-                """SELECT id, COALESCE(label, op_type) AS label, status,
-                          total_items, done_items, created_at, scheduled_for, params
-                   FROM operation_queue
-                   WHERE owner_id=$1 AND op_type LIKE 'strike%'
-                     AND status IN ('pending','running')
-                   ORDER BY created_at DESC LIMIT 15""",
-                uid)
-            # Завершённые: из таблицы strike_history — с РЕАЛЬНЫМИ метриками
-            # эффективности (жалобы, забанен ли таргет). Раньше endpoint их не читал,
-            # поэтому UI показывал только «N/N» и Strike казался «неэффективным».
-            done = await _safe_fetch(pool,
-                """SELECT id, target, reason, accounts_used, peer_reported,
-                          msgs_reported, pinned_reported, admins_reported,
-                          network_reports, blocked, verified_down, spambot_escalation,
-                          duration_s, created_at
-                   FROM strike_history
-                   WHERE owner_id=$1
-                   ORDER BY created_at DESC LIMIT 30""",
-                uid)
+            active = []
+            if state in ("", "active"):
+                # В работе: strike-операции из очереди (pending/running) — есть
+                # прогресс, но ещё нет итоговых метрик.
+                active = await _safe_fetch(pool,
+                    """SELECT id, COALESCE(label, op_type) AS label, status,
+                              total_items, done_items, created_at, scheduled_for, params
+                       FROM operation_queue
+                       WHERE owner_id=$1 AND op_type LIKE 'strike%'
+                         AND status IN ('pending','running','paused')
+                         AND ($2::text IS NULL OR params->>'target' ILIKE $2)
+                       ORDER BY created_at DESC LIMIT 15""",
+                    uid, like)
+            done = []
+            total_done = 0
+            if state != "active":
+                # Завершённые: из таблицы strike_history — с РЕАЛЬНЫМИ метриками
+                # эффективности (жалобы, снята ли цель, исход по аккаунтам).
+                _where = ("WHERE owner_id=$1 AND ($2::text IS NULL OR target ILIKE $2) "
+                          "AND ($3::text = '' "
+                          " OR ($3 = 'down' AND verified_down IS TRUE)"
+                          " OR ($3 = 'up' AND verified_down IS FALSE)"
+                          " OR ($3 = 'unknown' AND verified_down IS NULL))")
+                done = await _safe_fetch(pool,
+                    f"""SELECT id, target, reason, accounts_used, peer_reported,
+                              msgs_reported, msgs_fetched, pinned_reported, admins_reported,
+                              network_reports, blocked, verified_down, abuse_form_ok,
+                              spambot_escalation, accounts_ok, accounts_flood,
+                              accounts_banned, accounts_failed, duration_s, created_at
+                       FROM strike_history {_where}
+                       ORDER BY created_at DESC, id DESC LIMIT $4 OFFSET $5""",
+                    uid, like, state, lim, off)
+                total_done = await _safe_count(pool,
+                    f"SELECT COUNT(*) FROM strike_history {_where}",
+                    uid, like, state) or 0
+            targets = []
+            if group:
+                # Свод по цели: сколько раз били, сколько жалоб ушло, что с
+                # целью по последней проверке.
+                targets = await _safe_fetch(pool,
+                    """SELECT target, COUNT(*) AS runs,
+                              SUM(COALESCE(peer_reported,0) + COALESCE(msgs_reported,0)
+                                  + COALESCE(pinned_reported,0) + COALESCE(admins_reported,0)
+                                  + COALESCE(network_reports,0)) AS reports,
+                              MAX(created_at) AS last_at,
+                              (ARRAY_AGG(verified_down ORDER BY created_at DESC))[1] AS last_down,
+                              (ARRAY_AGG(reason ORDER BY created_at DESC))[1] AS last_reason
+                       FROM strike_history
+                       WHERE owner_id=$1 AND ($2::text IS NULL OR target ILIKE $2)
+                       GROUP BY target ORDER BY MAX(created_at) DESC LIMIT 100""",
+                    uid, like)
         except Exception:
             log.exception("strike_history uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -381,6 +500,7 @@ def setup_routes(app: web.Application, pool) -> None:
             )
             operations.append({
                 "id": r["id"],
+                "op_id": r["id"],
                 "label": r["label"] or "Strike",
                 "status": r["status"] or "pending",
                 "total": r["total_items"] or 0,
@@ -391,42 +511,39 @@ def setup_routes(app: web.Application, pool) -> None:
                 "escalation_round": int(_params.get("strike_chain") or 0) if _is_escalation else 0,
                 "scheduled_for": _sched.isoformat() if _sched else None,
                 "target": _params.get("target"),
+                "reason": _params.get("category") or _params.get("reason"),
             })
         for r in (done or []):
-            # Суммарное число доставленных жалоб по всем векторам.
-            reports = (int(r["peer_reported"] or 0) + int(r["msgs_reported"] or 0)
-                       + int(r["pinned_reported"] or 0) + int(r["admins_reported"] or 0)
-                       + int(r["network_reports"] or 0))
+            m = strike_metrics(dict(r))
             operations.append({
                 "id": f"h{r['id']}",
                 "label": f"Strike: {r['target']}" + (f" [{r['reason']}]" if r["reason"] else ""),
                 "status": "done",
                 "target": r["target"],
+                "reason": r["reason"],
                 "created_at": r["created_at"].isoformat() if r["created_at"] else None,
                 "in_progress": False,
-                "metrics": {
-                    "accounts_used": int(r["accounts_used"] or 0),
-                    "reports_total": reports,
-                    "peer_reported": int(r["peer_reported"] or 0),
-                    "msgs_reported": int(r["msgs_reported"] or 0),
-                    "admins_reported": int(r["admins_reported"] or 0),
-                    "network_reports": int(r["network_reports"] or 0),
-                    "blocked": bool(r["blocked"]),
-                    # Трёхзначный статус цели: снята / активна / не проверено —
-                    # bool() терял разницу между «подтверждённо жива» и «не проверяли».
-                    "verified_down": bool(r["verified_down"]),
-                    "verified_status": (
-                        "down" if r["verified_down"] is True
-                        else "up" if r["verified_down"] is False
-                        else "unknown"
-                    ),
-                    "spambot_escalation": bool(r["spambot_escalation"]),
-                    "duration_s": int(r["duration_s"] or 0),
-                },
+                "metrics": m,
+                "why": strike_why(m),
             })
         # Сортируем объединённый список по времени (свежие сверху).
         operations.sort(key=lambda o: o["created_at"] or "", reverse=True)
-        return _json_resp({"operations": operations[:40]})
+        return _json_resp({
+            "operations": operations,
+            "total_done": int(total_done),
+            "page": {"offset": off, "limit": lim,
+                     "has_more": off + len(done or []) < int(total_done)},
+            "targets": [{
+                "target": t["target"],
+                "runs": int(t["runs"] or 0),
+                "reports": int(t["reports"] or 0),
+                "last_at": t["last_at"].isoformat() if t["last_at"] else None,
+                "verified_status": ("down" if t["last_down"] is True
+                                    else "up" if t["last_down"] is False
+                                    else "unknown"),
+                "last_reason": t["last_reason"],
+            } for t in (targets or [])],
+        })
 
     async def strike_status(request: web.Request) -> web.Response:
         """Проверяет доступ к Strike и возвращает список категорий."""

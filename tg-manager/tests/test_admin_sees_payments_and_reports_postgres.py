@@ -234,7 +234,8 @@ def test_a_users_assets_are_listed_without_secrets():
         await pool.execute(
             """CREATE TABLE managed_bots(bot_id bigint PRIMARY KEY, token text NOT NULL,
                    username text, first_name text, added_by bigint,
-                   is_active boolean DEFAULT true, added_at timestamptz DEFAULT now())""")
+                   is_active boolean DEFAULT true, added_at timestamptz DEFAULT now(),
+                   deleted_at timestamptz)""")
         await pool.execute(
             """CREATE TABLE managed_channels(id serial PRIMARY KEY, owner_id bigint NOT NULL,
                    acc_id int NOT NULL DEFAULT 0, channel_id bigint NOT NULL,
@@ -249,6 +250,10 @@ def test_a_users_assets_are_listed_without_secrets():
         await pool.execute(
             "INSERT INTO managed_bots(bot_id, token, username, added_by, is_active)"
             " VALUES(5001,'5001:СЕКРЕТНЫЙ_ТОКЕН','shopbot',$1,true)", U1)
+        # Удалённый бот (deleted_at) не попадает ни в список, ни в итог.
+        await pool.execute(
+            "INSERT INTO managed_bots(bot_id, token, username, added_by, is_active, deleted_at)"
+            " VALUES(5002,'5002:x','gonebot',$1,false,now())", U1)
         await pool.execute(
             "INSERT INTO managed_channels(owner_id, channel_id, title, username, type,"
             " members_count) VALUES($1,-100123,'Канал про скидки','sale','channel',4200)", U1)
@@ -268,6 +273,7 @@ def test_a_users_assets_are_listed_without_secrets():
     assert "79161234567" not in raw, "полный телефон отдан целиком"
 
     assert [b["username"] for b in got["bots"]] == ["shopbot"], got["bots"]
+    assert got["bots_total"] == 1, "итог и список ботов разошлись"
     assert got["channels"][0]["title"] == "Канал про скидки"
     assert got["channels"][0]["members_count"] == 4200
     acc = got["accounts"][0]

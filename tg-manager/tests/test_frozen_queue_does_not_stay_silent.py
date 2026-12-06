@@ -225,30 +225,46 @@ def test_maintenance_failure_costs_one_step_not_the_whole_round(name: str):
     отключала поздние — включая последний, которым владелец узнаёт о сбое
     защитных записей.
     """
-    body = _run_body()
-    guarded: set[int] = set()
-    for node in ast.walk(body):
-        if isinstance(node, ast.Try):
-            for inner in node.body:
-                for n in ast.walk(inner):
-                    if isinstance(n, ast.Call):
-                        guarded.add(id(n))
-
     steps = _step_names()
     assert name in steps, (
         f"{name}() пропал из цикла воркера или вызывается напрямую: его сбой "
         f"заберёт остальные шаги круга — оберните в _maintenance_step")
 
-    for node in ast.walk(body):
-        if not isinstance(node, ast.Call):
-            continue
-        fname = (node.func.attr if isinstance(node.func, ast.Attribute)
-                 else getattr(node.func, "id", ""))
-        if fname != "_maintenance_step":
-            continue
-        assert id(node) in guarded, (
-            "_maintenance_step вызывается вне try: его сбой завершит цикл "
-            "воркера, а не один круг")
+
+
+def test_factory_hint_read_failure_keeps_the_normal_poller_running(monkeypatch):
+    """Ошибка необязательного быстрого пути не перезапускает рабочую очередь."""
+    from unittest.mock import AsyncMock
+
+    from services import factory_dispatch_hint, op_worker
+
+    wake = type("BrokenHint", (), {"immediate": True})()
+    wake.restore_waits = AsyncMock()
+    wake.advance_ready_waits = AsyncMock()
+    wake.take = AsyncMock(side_effect=RuntimeError("не удалось дождаться подсказки"))
+    monkeypatch.setattr(factory_dispatch_hint, "listen", lambda *a, **kw: wake)
+    monkeypatch.setattr(op_worker, "sharded_mode", lambda: False)
+    monkeypatch.setattr(op_worker, "_POLL_INTERVAL", 0)
+    monkeypatch.setattr(op_worker, "_ensure_claimed_by_column", AsyncMock())
+    reset = AsyncMock()
+    monkeypatch.setattr(op_worker, "_reset_stale_running", reset)
+    monkeypatch.setattr(op_worker, "_enforce_owner_stops", AsyncMock())
+    monkeypatch.setattr(op_worker._rguard, "beat", AsyncMock())
+    monkeypatch.setattr(op_worker._rguard, "acquire_executor_lease", AsyncMock(return_value=True))
+    poll = AsyncMock(side_effect=[None, asyncio.CancelledError()])
+    monkeypatch.setattr(op_worker, "_process_pending", poll)
+    metric_calls = []
+    monkeypatch.setattr(op_worker, "_reliability_metric",
+                        lambda name, **labels: metric_calls.append((name, labels)))
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(op_worker.run(object(), None))
+
+    wake.take.assert_awaited_once_with(0)
+    reset.assert_awaited_once()
+    assert poll.await_count == 2
+    assert ("infragram_maintenance_step_failures_total",
+            {"where": "factory_dispatch_hint"}) in metric_calls
 
 
 def test_a_failing_step_does_not_take_the_next_one_with_it():

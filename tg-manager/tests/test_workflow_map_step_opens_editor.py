@@ -45,7 +45,7 @@ console.log(JSON.stringify({{
 def test_map_of_the_open_workflow_is_editable_but_legacy_is_not():
     src = _prelude() + r"""
 let calls = [], body = '';
-const el = {classList: {add() {}}, setAttribute() {}};
+const el = {classList: {add() {}, contains() {return true;}}, setAttribute() {}, querySelector(){return {focus(){}};}};
 const document = {getElementById: () => el, createElement: () => el, body: {appendChild() {}}};
 function txt(id, h) { if (id === 'wfMapBody') body = h; }
 function empty() { return ''; } function errHtml() { return ''; } function errRu() { return ''; }
@@ -53,17 +53,20 @@ let _currentWfId = 7;
 function openWfAddStepModal(i) { calls.push(['edit', i]); }
 function closeModal(id) { calls.push(['close', id]); }
 let reply = {name: 'Тест', steps: """ + json.dumps(STEPS) + r"""};
+let _wfSteps = reply.steps;
 async function api() { return reply; }
 (async () => {
   await openWorkflowMap(7);
   const own = body.includes('wfMapEditStep(');
+  wfMapEditStep(1);
   reply = Object.assign({}, reply, {legacy_kind: 'funnel'});
   await openWorkflowMap(7);
   const legacy = body.includes('wfMapEditStep(');
+  wfMapEditStep(0);
   delete reply.legacy_kind;
   await openWorkflowMap(8);
   const other = body.includes('wfMapEditStep(');
-  wfMapEditStep(1);
+  wfMapEditStep(0);
   console.log(JSON.stringify({own, legacy, other, calls}));
 })();
 """

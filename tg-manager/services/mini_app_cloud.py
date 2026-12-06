@@ -19,6 +19,8 @@
 """
 from __future__ import annotations
 
+import asyncio
+
 from aiohttp import web
 
 
@@ -66,19 +68,36 @@ def setup_routes(app: web.Application, pool) -> None:
         """Список файлов владельца (манифест + здоровье избыточности, без содержимого)."""
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
+        term = ""
+        if request.method == "POST":
+            # Фрагмент имени — в теле, не в URL и обычных access-логах.
+            try:
+                payload = await request.json()
+            except (ValueError, web.HTTPBadRequest):
+                return _err("Неверные параметры поиска", 400)
+            if not isinstance(payload, dict):
+                return _err("Неверные параметры поиска", 400)
+            term = payload.get("name", "")
+            if not isinstance(term, str) or len(term) > 200 or "\x00" in term:
+                return _err("Неверное имя для поиска", 400)
+            term = term.strip()
         try:
             from services import tg_cloud
             lim = _list_limit(request, 200, 500)
             off = _list_offset(request)
-            files = await tg_cloud.list_files(pool, uid, limit=lim, offset=off)
-            total = await tg_cloud.count_files(pool, uid)
+            files, total = await tg_cloud.manifest_page(pool, uid, limit=lim, offset=off, name_query=term)
+            try:
+                # Диагностика копий не задерживает и не прячет список файлов.
+                async with asyncio.timeout(1.5):
+                    durability = await tg_cloud.manifest_durability(
+                        pool, uid, [int(f['id']) for f in files])
+            except Exception as exc:
+                log.warning("cloud_list: здоровье копий неизвестно (%s)", type(exc).__name__)
+                durability = {}
             for f in files:
-                try:
-                    dur = await tg_cloud.file_durability(pool, int(f['id']))
-                    f['min_replicas'] = dur['min_live']   # 0 = есть недоступный кусок
-                    f['target_replicas'] = dur['target']
-                except Exception:
-                    f['min_replicas'] = None
+                f['min_replicas'] = durability.get(int(f['id']))
+                if f['min_replicas'] is not None:
+                    f['target_replicas'] = tg_cloud.REPLICAS
             return _json_resp({'files': files, 'total': total,
                                'target_replicas': tg_cloud.REPLICAS,
                                'page': {'limit': lim, 'offset': off,
@@ -247,6 +266,7 @@ def setup_routes(app: web.Application, pool) -> None:
 
     app.router.add_get("/api/miniapp/cloud/status", cloud_status)
     app.router.add_get("/api/miniapp/cloud/files", cloud_list)
+    app.router.add_post("/api/miniapp/cloud/files", cloud_list)
     app.router.add_post("/api/miniapp/cloud/upload", cloud_upload)
     app.router.add_get("/api/miniapp/cloud/file/{file_id}/download", cloud_download)
     app.router.add_post("/api/miniapp/cloud/file/{file_id}/delete", cloud_delete)

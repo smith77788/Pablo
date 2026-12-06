@@ -2,18 +2,23 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import UTC, datetime, timedelta
 
 from services import channel_admin as ca
 from services import account_status as _acc_status
 from services import (
     content_memory,
+    flood_engine,
     infra_memory,
     op_status,
     va_learning,
     va_references,
     va_strategy,
 )
+
+
+log = logging.getLogger(__name__)
 
 
 def _date(value):
@@ -27,22 +32,28 @@ def _date(value):
 
 
 async def eligible_accounts(pool, owner_id: int, channel_id: int) -> list[int]:
-    rows = await pool.fetch(
-        "SELECT DISTINCT a.id FROM managed_channels mc JOIN tg_accounts a "
-        "ON a.id=mc.acc_id AND a.owner_id=mc.owner_id "
-        "WHERE mc.owner_id=$1 AND mc.channel_id=$2 AND a.is_active=TRUE "
-        "AND " + _acc_status.sql_not_dead(
-            "a.acc_status", extra=("restricted", "flood", "warming")) + " "
-        "AND (a.cooldown_until IS NULL OR a.cooldown_until <= now())", int(owner_id), int(channel_id),
-    )
-    account_ids = [int(row["id"]) for row in rows]
-    # Карантин — ОДНИМ запросом на весь список. Раньше здесь был
-    # asyncio.gather по запросу на аккаунт: на большом канале это десятки
-    # одновременных запросов в пул из 20 соединений, а гейт карантина живёт
-    # под fail-open — свои же запросы, упёршиеся в таймаут, читались как
-    # «аккаунт чист», то есть предохранитель отключал себя под нагрузкой.
-    quarantined = await infra_memory.quarantined_accounts(pool, account_ids)
-    return [account_id for account_id in account_ids if account_id not in quarantined]
+    """Не допускать к публикации, если состояние аккаунта не подтверждено."""
+    try:
+        rows = await pool.fetch(
+            "SELECT DISTINCT a.id FROM managed_channels mc JOIN tg_accounts a "
+            "ON a.id=mc.acc_id AND a.owner_id=mc.owner_id "
+            "WHERE mc.owner_id=$1 AND mc.channel_id=$2 AND a.is_active=TRUE AND a.session_str IS NOT NULL "
+            "AND " + _acc_status.sql_not_dead(
+                "a.acc_status", extra=("restricted", "flood", "warming")) + " "
+            "AND (a.cooldown_until IS NULL OR a.cooldown_until <= now())", int(owner_id), int(channel_id),
+        )
+        account_ids = [int(row["id"]) for row in rows]
+        if not account_ids:
+            return []
+        # Запрос на весь список. Недоступная проверка не означает, что
+        # аккаунты свободны от ограничений.
+        quarantined = await infra_memory.quarantined_accounts(pool, account_ids, strict=True)
+        return [account_id for account_id in account_ids
+                if account_id not in quarantined and not flood_engine.is_account_cooling(account_id)]
+    except Exception:
+        log.warning("va_control: допуск к публикации не проверен (owner=%s, channel=%s)",
+                    owner_id, channel_id, exc_info=True)
+        return []
 
 
 def knowledge(profile: dict, strategy: dict) -> list[dict]:

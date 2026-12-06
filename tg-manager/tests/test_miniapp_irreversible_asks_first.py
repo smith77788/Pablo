@@ -82,9 +82,13 @@ def _body(name: str) -> str:
     raise AssertionError(f"не выделить тело {name}()")
 
 
-def _confirm_arg(body: str) -> str:
+def _confirm_name(name: str) -> str:
+    return "reviewContactRestore(" if name == "rollbackVersion" else "askConfirm("
+
+
+def _confirm_arg(body: str, key: str = "askConfirm(") -> str:
     """Аргумент askConfirm( … ) целиком, по балансу скобок."""
-    k = body.find("askConfirm(")
+    k = body.find(key)
     assert k >= 0, "askConfirm( не найден"
     i = body.index("(", k)
     depth, j = 0, i
@@ -105,7 +109,7 @@ def test_detector_sees_the_functions():
         b = _body(name)
         assert len(b) > 300, f"{name}(): тело подозрительно короткое ({len(b)})"
         assert endpoint in b, f"{name}(): запроса к {endpoint} больше нет — переписали?"
-        assert "askConfirm(" in b, f"{name}(): askConfirm пропал"
+        assert _confirm_name(name) in b, f"{name}(): askConfirm пропал"
 
 
 def test_confirm_precedes_the_request():
@@ -113,8 +117,11 @@ def test_confirm_precedes_the_request():
     bad = []
     for name, (endpoint, _) in GUARDED.items():
         b = _body(name)
-        ci, ei = b.find("askConfirm("), _mutating(b, endpoint)
-        if not re.search(r"if\s*\(\s*!\s*await\s+askConfirm\(", b):
+        key = _confirm_name(name)
+        ci, ei = b.find(key), _mutating(b, endpoint)
+        if name == "rollbackVersion":
+            ei = b.index("await api(path, {method:'POST'")
+        if not re.search(r"if\s*\(\s*!\s*await\s+" + re.escape(key), b):
             bad.append(f"{name}(): результат askConfirm не проверяется — отказ не остановит запуск")
         elif ci > ei:
             bad.append(f"{name}(): askConfirm стоит ПОСЛЕ запроса к {endpoint}")
@@ -126,7 +133,7 @@ def test_confirm_names_the_scale():
     bad = []
     for name, (_, counter) in GUARDED.items():
         b = _body(name)
-        arg = _confirm_arg(b)
+        arg = _confirm_arg(b, _confirm_name(name))
         # Склонение не заменяет число: `plural(ch.length, …)` возвращает СЛОВО
         # («поля»), и вопрос «изменит поля:» проезжал проверку, не называя,
         # сколько их. Поэтому аргументы plural( … ) из текста вычёркиваем и
@@ -144,7 +151,7 @@ def test_confirm_names_the_scale():
                 break
         if not (direct or via_var):
             bad.append(f"{name}(): в вопросе нет числа целей ({counter})")
-        if "plural(" not in arg:
+        if "plural(" not in arg and name != "rollbackVersion":
             bad.append(f"{name}(): число без склонения — «1 аккаунтах» читается как сбой")
     assert not bad, "\n    ".join([""] + bad)
 

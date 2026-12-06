@@ -1,8 +1,8 @@
-"""«Итоги» — первый блок главного экрана и одна сводка на бот и мини-апп.
+"""«Итоги» — видимый блок главного экрана и одна сводка на бот и мини-апп.
 
 Главный экран отвечал на вопрос «как устроен флот», а не «что мне это
 принесло». Здесь закреплено, что:
-  * блок «Итоги» стоит на главном экране первым и грузится вместе с ним;
+  * блок «Итоги» остаётся на главном экране рядом с быстрой навигацией;
   * данные идут из зарегистрированного маршрута, который считает тот же
     `services/results_summary.py`, что и кнопка «📊 Итоги» в боте;
   * экран собран на компонентах дизайн-системы: стили подключены, компоненты
@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import pathlib
-import re
 
 from tests.miniapp_source import api_routes, miniapp_html
 
@@ -25,15 +24,11 @@ def test_route_registered():
     assert "/api/miniapp/summary" in api_routes()
 
 
-def test_summary_is_first_on_home():
-    """Итоги — первое, что видит работающий владелец. Выше них стоит только
-    карточка онбординга новичка: она скрыта (display:none) и показывается до
-    активации, чтобы новичок начинал с выбора цели, а не со стены нулей."""
-    home = HTML[HTML.index('<div class="screen show" id="s-home"'):]
-    sb = home[home.index('<div class="sb">'):]
-    ids = re.findall(r'<div([^>]*)id="([^"]+)"', sb[len('<div class="sb">'):])[:2]
-    assert ids[0][1] == "onboardCard" and "display:none" in sb[:sb.index("summaryWrap")]
-    assert ids[1][1] == "summaryWrap"
+def test_summary_stays_visible_before_optional_panels_on_home():
+    home = HTML[HTML.index('<div class="screen show" id="s-home"'):HTML.index('BOTS LIST')]
+    assert home.index('id="onboardCard"') < home.index('aria-label="Основные разделы"')
+    assert home.index('aria-label="Основные разделы"') < home.index('id="summaryWrap"')
+    assert home.index('id="summaryWrap"') < home.index('<details class="home-fold"')
 
 
 def test_home_load_also_loads_summary():

@@ -61,10 +61,15 @@ def strip_js(src: str) -> str:
             i += 1; continue
         at_line_start = False
         if c == "\n":
-            # Пустые строки схлопываем: перевод строки один (он нужен для ASI).
-            if not out or out[-1].endswith("\n"):
-                pass
-            else:
+            # An explicit semicolon already separates statements. Preserve
+            # line breaks at ASI boundaries and before HTML-style comments.
+            following = i + 1
+            while following < n and src[following] in " \t":
+                following += 1
+            keep_break = src.startswith(("}", "-->", "<!--"), following)
+            if out and not out[-1].endswith("\n") and (
+                keep_break or not out[-1].endswith(";")
+            ):
                 emit("\n")
             i += 1; at_line_start = True; continue
         if c in " \t":
@@ -75,8 +80,13 @@ def strip_js(src: str) -> str:
                 j += 1
             previous = out[-1][-1:] if out else ""
             following = src[j:j + 1]
-            if not (previous and previous in "([{,;=:") and not (
-                following and following in ")]},;=:"
+            # Tighten operators only next to a word/number. Preserve punctuation
+            # pairs (a + ++b, ! --b, < ! --) and any line terminator.
+            ops = "!?+*%<>|&-"
+            adjacent = (previous and previous in ops and (following.isalnum() or following in ("_", "$"))
+                        or following and following in ops and (previous.isalnum() or previous in ("_", "$")))
+            if not adjacent and not (previous and previous in "()[]{},;=:") and not (
+                following and following in "()[]{},;=:"
             ):
                 emit(" ")
             i = j; continue

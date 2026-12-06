@@ -27,6 +27,7 @@ def test_project_history_isolated_and_consistent_with_export(monkeypatch):
                         id int PRIMARY KEY, owner_id bigint, op_type text, status text,
                         params jsonb, result jsonb, label text, total_items int, done_items int,
                         retry_count int, error_msg text, last_error text,
+                        pause_requested boolean NOT NULL DEFAULT FALSE,
                         created_at timestamptz DEFAULT now(), started_at timestamptz,
                         finished_at timestamptz, scheduled_for timestamptz
                     );

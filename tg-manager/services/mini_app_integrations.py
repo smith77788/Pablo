@@ -255,20 +255,22 @@ def setup_routes(app: web.Application, pool) -> None:
         wh_id = _int_id(request, "wh_id")
         if not wh_id:
             return _err("Неверный идентификатор получателя", 400)
+        failed_only = request.query.get("failed") == "1"
         try:
-            ep = await _wh.get_endpoint(pool, uid, wh_id)
-            if not ep:
-                return _err("Получатель не найден", 404)
-            # Журнал — последние доставки, а не вся история (её чистит
-            # prune через 14 дней): экран показывает, сколько всего, чтобы
-            # обрезка не выглядела полной лентой.
-            items = await _wh.list_deliveries(pool, uid, wh_id, limit=_DELIVERY_PAGE)
-            total = await _wh.count_deliveries(pool, uid, wh_id)
+            async with pool.acquire() as conn:
+                async with conn.transaction(isolation="repeatable_read", readonly=True):
+                    ep = await _wh.get_endpoint(conn, uid, wh_id)
+                    if not ep:
+                        return _err("Получатель не найден", 404)
+                    total, failed = await _wh.delivery_counts(conn, uid, wh_id)
+                    items = await _wh.list_deliveries(
+                        conn, uid, wh_id, limit=_DELIVERY_PAGE, failed_only=failed_only
+                    )
         except Exception:
             log.exception("webhook_deliveries uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
         return _json_resp({"endpoint": ep, "deliveries": items, "total": total,
-                           "limit": _DELIVERY_PAGE})
+                           "failed": failed, "limit": _DELIVERY_PAGE})
 
     async def webhook_redeliver(request):
         uid = _get_uid(request)

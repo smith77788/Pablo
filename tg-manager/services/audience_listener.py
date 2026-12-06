@@ -86,7 +86,7 @@ async def _on_incoming_message(pool, bot, owner_id: int, event,
             try:
                 from services import unified_inbox
 
-                await unified_inbox.record_incoming(
+                await unified_inbox.record_incoming_with_alert(
                     pool, owner_id, acc_id, peer,
                     getattr(event.message, "id", None), text,
                     getattr(event.message, "date", None))

@@ -277,7 +277,7 @@ def bots_list(bots: list, page: int = 0) -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 
-def bot_menu(bot_id: int, username: str | None = None) -> InlineKeyboardMarkup:
+def bot_menu(bot_id: int, username: str | None = None, *, show_note: bool = True) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="✏️ Профиль", callback_data=EditCb(action="menu", bot_id=bot_id))
     kb.button(text="👥 Аудитория", callback_data=AudCb(action="menu", bot_id=bot_id))
@@ -298,7 +298,8 @@ def bot_menu(bot_id: int, username: str | None = None) -> InlineKeyboardMarkup:
     kb.button(text="⚖️ Сравнить", callback_data=AudCb(action="compare", bot_id=bot_id))
     kb.button(text="📊 Статистика", callback_data=StatsCb(action="menu", bot_id=bot_id))
     kb.button(text="🏷 CRM", callback_data=CrmCb(action="menu", bot_id=bot_id))
-    kb.button(text="📝 Заметка", callback_data=NoteCb(action="edit", bot_id=bot_id))
+    if show_note:
+        kb.button(text="📝 Заметка", callback_data=NoteCb(action="edit", bot_id=bot_id))
     kb.button(text="🧬 Рой", callback_data=SwarmCb(action="menu", bot_id=bot_id))
     kb.button(
         text="🧪 A/B Тесты", callback_data=ExperimentCb(action="list", bot_id=bot_id)

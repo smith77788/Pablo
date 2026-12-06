@@ -4,7 +4,7 @@
 * вырезаются комментарии JS (// и /* */), CSS и HTML и отступы, а «//» в
   строках, URL, шаблонных строках с ${...} и регэкспах остаётся;
 * на настоящем index.html и всех screens/*.js синтаксическое дерево до и
-  после совпадает один в один (печать дерева TypeScript без комментариев);
+  после совпадает один в один, включая точный текст токенов;
 * отдача сервером идёт через минификатор, сбой минификатора — исходник;
 * сжатый размер первого открытия стал меньше.
 """
@@ -37,7 +37,7 @@ def test_strips_comments_but_keeps_look_alikes():
     assert "хвост" not in out and "блок" not in out and "// c" not in out
     assert "'https://x.org//a'" in out
     assert "/\\/\\/[a/]+/g" in out and "4 / 2 / 1" in out
-    assert "`a // не комментарий ${{k:'//'}.k + `в${1}`} /* и это */`" in out
+    assert "`a // не комментарий ${{k:'//'}.k+ `в${1}`} /* и это */`" in out
     assert "return /re/.test(y)" in out
     assert "\n\n" not in out and not out.startswith(" ")
 
@@ -71,13 +71,24 @@ _CHECK = r"""
 const ts = require(process.argv[1]);
 const fs = require('fs');
 const pairs = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const pr = ts.createPrinter({ removeComments: true });
 const bad = [];
+const diagnostic = d => [d.code, ts.flattenDiagnosticMessageText(d.messageText, '\\n')];
+// The printer changes layout according to source positions. Compare the
+// parsed nodes and actual tokens instead, keeping literals and ASI structure.
+function same(a, b, pa, pb) {
+  if (a.kind !== b.kind || a.flags !== b.flags) return false;
+  const left = a.getChildren(pa).filter(n => !ts.isJSDoc(n));
+  const right = b.getChildren(pb).filter(n => !ts.isJSDoc(n));
+  if (left.length !== right.length) return false;
+  if (!left.length) return a.getText(pa) === b.getText(pb);
+  return left.every((n, i) => same(n, right[i], pa, pb));
+}
 pairs.forEach(([name, a, b]) => {
   const pa = ts.createSourceFile('a.js', a, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   const pb = ts.createSourceFile('b.js', b, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-  if (pa.parseDiagnostics.length !== pb.parseDiagnostics.length) bad.push(name + ': ошибки разбора');
-  else if (pr.printFile(pa) !== pr.printFile(pb)) bad.push(name + ': дерево изменилось');
+  if (JSON.stringify(pa.parseDiagnostics.map(diagnostic)) !== JSON.stringify(pb.parseDiagnostics.map(diagnostic))) {
+    bad.push(name + ': ошибки разбора');
+  } else if (!same(pa, pb, pa, pb)) bad.push(name + ': дерево изменилось');
 });
 console.log(JSON.stringify({ checked: pairs.length, bad }));
 """
@@ -105,15 +116,28 @@ def test_syntax_tree_is_unchanged(tmp_path):
     for f in sorted(glob.glob(os.path.join(ROOT, "mini_app", "screens", "*.js"))):
         s = open(f, encoding="utf-8").read()
         pairs.append((os.path.basename(f), s, mm.strip_js(s)))
+    for leaf in ("channel_factory_draft.js", "factory_name_preview.js",
+                 "factory_studio.js", "telegram-web-app.js"):
+        asset = os.path.join(ROOT, "mini_app", leaf)
+        source = open(asset, encoding="utf-8").read()
+        pairs.append((leaf, source, mm.strip_js(source)))
     edge = "let a = 1, b = 2; a < ! --b; a + ++b; const f = (x) => ({x: x ? .3 : .4}); a = /a/.test('a');"
     pairs.append(("operator-boundaries", edge, mm.strip_js(edge)))
+    # Prove the oracle rejects changed ASI, literal bytes and identifier tokens.
+    pairs += [
+        ("changed-asi", "function f(){return\nx;}", "function f(){return x;}"),
+        ("changed-literal", "const a = `a\nb`;", "const a = `a b`;"),
+        ("changed-token", "const o={a: 2};", "const o={b: 2};"),
+    ]
     data = tmp_path / "pairs.json"
     data.write_text(json.dumps(pairs), encoding="utf-8")
     proc = subprocess.run(["node", "-e", _CHECK, ts, str(data)],
                           capture_output=True, text=True, timeout=600)
     assert proc.stdout.strip(), proc.stderr[-800:]
     r = json.loads(proc.stdout.strip().splitlines()[-1])
-    assert r["checked"] >= 30 and r["bad"] == [], r["bad"]
+    assert r["checked"] >= 30 and r["bad"] == [
+        f"changed-{kind}: дерево изменилось" for kind in ("asi", "literal", "token")
+    ], r["bad"]
 
 
 def test_first_open_budget():
@@ -322,21 +346,79 @@ def test_first_open_budget():
     # Стили и подписи грузятся при открытии Instagram; первые 175 КБ
     # по-прежнему проверяет test_miniapp_lazy.test_first_open_budget.
     #
-    # 30.11.2026, круг 14: 849 -> 855 КБ. Замер этим же кодом, обе величины:
-    # база круга (библиотека пресетов, остаток дневного бюджета в пульсе и
-    # названная точность даты регистрации уже в ней) — 848,88 КБ, то есть
-    # запаса под прежним потолком оставалось 0,12 КБ, а не «несколько
-    # килобайт»; экран оживления своих каналов добавил 3,16 КБ, итог
-    # 852,04 КБ, запас 2,96 КБ.
-    # Что в этих 3,16 КБ: экран «Оживление» (services/activity_engine —
-    # активность аккаунтов владельца в ЕГО каналах), окно запуска сессии с
-    # выбором профиля, плана, аккаунтов и ресурсов, журнал действий со
-    # страницами и пауза/возврат/отмена.
+    # 01.12.2026: 849 -> 853 КБ. База 848,78 КБ (запас был 0,22 КБ), правка
+    # добавила 2,88 КБ, итог 851,67 КБ, запас 1,3 КБ. Добавилось: экран
+    # операции стал управлять идущей работой — пауза на ходу, снятие
+    # аккаунтов галочками (ручка stop_accounts была без двери), честный
+    # статус «Остановка запрошена», счётчики по целям и живое обновление
+    # с «данные не обновляются с …». Замер живой, без округления вперёд.
+    #
+    # 01.12.2026, тот же круг, второй подъём: 853 -> 857 КБ. От 851,67 КБ
+    # правка добавила 2,42 КБ, итог 854,09 КБ, запас 2,9 КБ. Добавилось:
+    # история жалоб с поиском, срезами, сводом по целям, разбором записи и
+    # повтором по той же цели; «где встала операция» на её экране.
+    #
+    # 02.12.2026, тред «Отполировать интерфейс»: визуальный слой на весь
+    # продукт (НЕ новые экраны) поверх 857. Рантайм-модернизация обвязки
+    # (эмодзи в заголовках/секциях/пустых состояниях → чистый текст и линейный
+    # SVG, две иконки Lucide warn/inbox + наблюдатель за динамикой), спокойный
+    # блок полировки облика (плоские кнопки, карточки без двойной отделки,
+    # секции обычным регистром). Живой замер стопки — 875 793 байт (855,3 КБ): укладывается в уже
+    # поднятый потолок 857 КБ, отдельного подъёма не требует.
+    #
+    # 02.12.2026, тот же тред, уточнение: 857 -> 859 КБ. Прежний замер слоя
+    # (855,3 КБ) делался от более ранней базы; с тех пор канон вырос на
+    # классификацию ошибок (_httpRu по коду ответа) и съел запас. Живой замер
+    # после слияния: канон один — 876 153 байта (855,62 КБ), визуальный слой
+    # поверх него +2 121 байт gzip, итог 878 274 байта (857,69 КБ). Байты
+    # искал: слой — рантайм-обвязка (наблюдатель, карты эмодзи→иконка, функции
+    # подмены), комментарии minify не срезает, но они по-русски и жмутся; резать
+    # рабочий код ради сотен байт дороже, чем честный подъём. Запас после — 1,3 КБ.
+    #
+    # 02.12.2026, слияние канона в тред полировки: 859 -> 861 КБ. Пришли пять
+    # новых коммитов канона (классификация ошибок _httpRu по экранам +
+    # обновлённый контракт SDK), и они одни перекрывают потолок: index gzip
+    # ≈525 КБ, экраны ≈355 КБ, итог 880 400 байт (859,77 КБ). Контактный батч
+    # этого треда (gem/seg-opt/kpi-lbl) добавил 85 байт к index — остальное
+    # канон. Потолок 861 КБ = 881 664, запас 1 264 байта.
+    #
+    # 02.12.2026, слияние антибан-коммитов канона в тред полировки: 861 -> 863 КБ.
+    # Канон добавил на экран «Аккаунты» радар жалоб (📡), тёплые пути (🤝),
+    # поведенческую маскировку (🎭), силу бережного режима и суточный лимит ЛС —
+    # это код index/screens, он входит в полный бюджет (ленивый бюджет первого
+    # открытия стережёт test_miniapp_lazy отдельно, он после слияния 182,25 КБ).
+    # Живой замер после слияния: 882 357 байт (861,68 КБ). Потолок 863 КБ =
+    # 883 712, запас 1 355 байт.
+    #
+    # 03.12.2026, «База согласий» на экране инвайта: 863 -> 864 КБ. База ветки
+    # пришла уже на 883 479 байт (запас 233 байта). Блок загрузки базы согласий
+    # и сводки «ботом / флотом / отказались» с прогнозом дней флота — +547 байт
+    # (замер 884 026). Сжат заранее: без выбора «канал/группа» и без списка
+    # строк, первая версия была +1 028. Потолок 864 КБ = 884 736, запас 710 байт.
+    #
+    # 30.11.2026, круг 14 (влит 06.12.2026): экран «Оживление» своих
+    # каналов, библиотека пресетов, остаток дневного бюджета, названная
+    # точность даты регистрации, отчёт по рынку рекламы, квота ИИ,
+    # подтверждённые изменения позиций и история поставщика. Канон за эти
+    # дни поднял потолок до 898 КБ сам, так что круг укладывается в него
+    # без подъёма; живой замер после слияния — ниже в этом же круге.
     raw = open(INDEX, encoding="utf-8").read()
     total = len(gzip.compress(mm.minify_html(raw).encode(), 6))
     for f in glob.glob(os.path.join(ROOT, "mini_app", "screens", "*.js")):
         total += len(gzip.compress(mm.strip_js(open(f, encoding="utf-8").read()).encode(), 6))
-    assert total < 855 * 1024, f"весь код мини-аппа {total // 1024} КБ — больше потолка 855 КБ"
+    # Интеграции: на 21273c5c весь код занимал 882583 байта. Пять модулей
+    # (Serverless 2340, MCP 2054, TON 3738, лента 2780, диктовка 3217 gzip)
+    # плюс 454 байта входов/обёрток дали 897166. Большие TON/voice ядра
+    # ленивые: первое открытие 187096 < прежних 183 КБ; его потолок не поднят.
+    # TON Connect vendor загружается отдельно только при подключении кошелька.
+    # 04.12.2026: свежий канон c994952f сам занимает 902049 байт: появились
+    # рабочий центр, карточки CRM, реестр флота и новые пакетные сценарии.
+    # Интеграции поверх него добавляют 14648 байт, итог 916697. Потолок
+    # 896 КБ оставляет 807 байт; старт отдельно измерен: 187023 < 183 КБ.
+    # После включения 8fc04965 канон: 903775, интеграции: +14753,
+    # итог 918528 байт; потолок 898 КБ оставляет 1024 байта. Старый
+    # бюджет первого открытия сохранён: 187023 < 183 КБ.
+    assert total < 898 * 1024, f"весь код мини-аппа {total // 1024} КБ — больше потолка 898 КБ"
 
 
 def test_service_worker_waits_for_the_first_minutes():
@@ -348,7 +430,16 @@ def test_service_worker_waits_for_the_first_minutes():
 def test_delimiter_spacing_preserves_literals_operators_and_line_breaks():
     source = "const f = ( x ) => { return [ x , 2 ]; }; a + ++b; a < ! --b; return\r value; const s = ' a , b ';"
     result = mm.strip_js(source)
-    assert "(x)=> {return [x,2];};" in result
-    assert "a + ++b" in result and "return\r value" in result
-    assert "a < ! --b" in result
+    assert "(x)=>{return[x,2];};" in result
+    assert "a+ ++b" in result and "return\r value" in result
+    assert "a< ! --b" in result
     assert "' a , b '" in result
+
+
+def test_explicit_semicolon_can_share_line_but_asi_and_html_comment_cannot():
+    source = "let a = 1;\nlet b = 2;\nfunction f(){\nreturn\n{x,y};\n}\na();\n  --> comment\nb();"
+    compact = mm.strip_js(source)
+    assert "a=1;let b=2;function" in compact
+    assert "return\n{x,y};\n}" in compact
+    assert "a();\n-->" in compact and "\nb();" in compact
+    assert ";\n}" in compact

@@ -105,7 +105,8 @@ def test_the_screen_sends_the_style_and_shows_the_preview():
         "выбору стиля негде показаться"
     )
     # Payload'ов на экране много: нужен ИМЕННО тот, что уходит в присутствие.
-    payload = HTML[HTML.index("    name_pattern: namePattern,"):]
+    guard = (ROOT / "mini_app" / "factory_confirm.js").read_text(encoding="utf-8")
+    payload = guard[guard.index("    name_pattern: namePattern,"):]
     payload = payload[:payload.index("\n  };")]
     assert "avatar_style:" in payload, (
         "стиль не уходит в payload — провод снова не доходит до двери"

@@ -119,8 +119,9 @@ console.log(JSON.stringify({on, text, off: kids.length}));
 
 
 def test_lists_warm_up_from_the_cache_and_say_so():
-    assert "getCached('infragram_cache_accounts')" in ACC
-    assert "setCache('infragram_cache_accounts'" in ACC
+    assert "getCached(cacheKey)" in ACC
+    assert "setCache(cacheKey" in ACC
+    assert "'infragram_cache_accounts:' + owner" in ACC
     assert "getCached('infragram_cache_bots')" in BOTS
     assert "setCache('infragram_cache_bots'" in BOTS
     assert "uxStale('accList', true)" in ACC and "uxStale('botList', true)" in BOTS

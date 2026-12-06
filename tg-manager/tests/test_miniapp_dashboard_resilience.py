@@ -28,6 +28,7 @@ def test_home_uses_global_timeout_and_replaces_both_initial_skeletons():
     assert "const FETCH_TIMEOUT_MS" in html
     assert "new AbortController()" in html
     assert "await fetchT(path" in html
-    load_home = js_function("loadHome")
-    assert "errHtml(errRu(e), 'loadHome()')" in load_home
-    assert "document.getElementById('actList').innerHTML = errorHtml" in load_home
+    load_home = js_function("loadHomeMetrics")
+    assert "Показатели недоступны. Это не нулевые значения." in load_home
+    assert "'kpiScroll','miniChart','actList'" in load_home
+    assert "replaceChildren()" in load_home

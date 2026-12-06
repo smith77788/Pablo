@@ -22,7 +22,7 @@ def setup_routes(app: web.Application, pool) -> None:
     # переедут в общий модуль и этот импорт уйдёт.
     from services.mini_app_api import (
         _err, _get_uid, _is_admin, _json_resp, _list_limit, _list_offset,
-        _page_meta, int_field, log, deny_admin,
+        _page_meta, int_field, log, deny_admin, bad_body_response,
     )
 
     async def host_server_status(request: web.Request) -> web.Response:
@@ -68,7 +68,14 @@ def setup_routes(app: web.Application, pool) -> None:
         if not _is_admin(uid):
             return await deny_admin(pool, request, uid, "host_server")
         try:
-            body = await request.json()
+            # Битое тело — ошибка запроса (400), а не пятисотка с трассировкой.
+            try:
+                body = await request.json()
+            except Exception as _exc:
+                _bad = bad_body_response(request, _exc)
+                if _bad is not None:
+                    return _bad
+                raise
             from services import host_server as hs
             applied = await hs.set_price(pool, body.get("price_usd"))
             return _json_resp({"ok": True, "price_usd": applied})
@@ -103,7 +110,14 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         try:
-            body = await request.json()
+            # Битое тело — ошибка запроса (400), а не пятисотка с трассировкой.
+            try:
+                body = await request.json()
+            except Exception as _exc:
+                _bad = bad_body_response(request, _exc)
+                if _bad is not None:
+                    return _bad
+                raise
             from services import host_server as hs
             res = await hs.create_offering(
                 pool, uid,
@@ -131,7 +145,14 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             offering_id = int(request.match_info["offering_id"])
-            body = await request.json()
+            # Битое тело — ошибка запроса (400), а не пятисотка с трассировкой.
+            try:
+                body = await request.json()
+            except Exception as _exc:
+                _bad = bad_body_response(request, _exc)
+                if _bad is not None:
+                    return _bad
+                raise
             from services import host_server as hs
             ok = await hs.set_offering_active(pool, uid, offering_id, bool(body.get("active", True)))
             if not ok:
@@ -163,7 +184,14 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         try:
-            body = await request.json()
+            # Битое тело — ошибка запроса (400), а не пятисотка с трассировкой.
+            try:
+                body = await request.json()
+            except Exception as _exc:
+                _bad = bad_body_response(request, _exc)
+                if _bad is not None:
+                    return _bad
+                raise
             offering_id = int(body.get("offering_id"))
             units = int(body.get("units") or 1)
             from services import host_server as hs
@@ -182,7 +210,14 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             rental_id = int_field(request.match_info.get("rental_id"),
                                   "Идентификатор аренды")
-            body = await request.json()
+            # Битое тело — ошибка запроса (400), а не пятисотка с трассировкой.
+            try:
+                body = await request.json()
+            except Exception as _exc:
+                _bad = bad_body_response(request, _exc)
+                if _bad is not None:
+                    return _bad
+                raise
             new_status = body.get("status", "")
             as_provider = bool(body.get("as_provider", True))
             from services import host_server as hs

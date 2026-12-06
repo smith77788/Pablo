@@ -218,6 +218,28 @@ async def test_closed_groups_keep_spamblock_out_of_group_messages():
     assert _ids(rows) == [1, 2]
 
 
+class _GroupAdmissionUnavailable(_Pool):
+    async def fetch(self, q, *a):
+        if "restriction_events" in q and clr.GROUPS_LIMITED_EVENT in a:
+            raise RuntimeError("Проверка ограничений недоступна")
+        return await super().fetch(q, *a)
+
+
+async def test_closed_groups_check_failure_never_admits_restricted_candidates(caplog):
+    pool = _GroupAdmissionUnavailable({1: "active", 2: "spamblock"})
+    rows = await rsel.select_all_active(pool, 1, min_trust_score=0.0,
+                                        op_class="group_message")
+    assert _ids(rows) == [1]
+    assert "не удалось проверить допуск к групповым сообщениям" in caplog.text
+
+
+async def test_closed_groups_check_failure_leaves_no_executor_for_a_restricted_fleet():
+    pool = _GroupAdmissionUnavailable({2: "spamblock", 3: "spamblock"})
+    rows = await rsel.select_all_active(pool, 1, min_trust_score=0.0,
+                                        op_class="group_message")
+    assert rows == []
+
+
 # ── Объяснение отказа ───────────────────────────────────────────────────────
 
 class _ExplainPool:

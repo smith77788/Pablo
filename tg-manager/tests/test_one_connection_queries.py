@@ -114,6 +114,16 @@ def test_one_broken_query_does_not_empty_the_rest():
     assert all(res[i] for i in (0, 1, 2, 4, 5)), "соседи пострадали от одного сбоя"
 
 
+def test_strict_report_stops_and_preserves_original_failure():
+    from database.db import run_queries_on_one_connection
+
+    pool = _Pool(broken_sql="SELECT 3")
+    with pytest.raises(RuntimeError, match="does not exist"):
+        asyncio.run(run_queries_on_one_connection(pool, QUERIES, strict=True))
+    assert pool.conn.seen == ["SELECT 0", "SELECT 1", "SELECT 2"]
+    assert pool.acquires == 1
+
+
 def test_empty_list_of_queries_is_fine():
     assert _run(_Pool(), []) == []
 

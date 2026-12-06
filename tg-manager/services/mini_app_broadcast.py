@@ -27,6 +27,7 @@
 from __future__ import annotations
 
 import json as _json
+import re
 
 from aiohttp import web
 
@@ -79,7 +80,7 @@ def _preset_preview(asset_type: str, tpl: dict) -> dict:
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты рассылок, CRM и кампаний."""
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _safe_count,
+        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset, _safe_count,
         _safe_fetch, _safe_fetchrow, _text, log,
     )
     from services.security import (
@@ -592,12 +593,15 @@ def setup_routes(app: web.Application, pool) -> None:
                            and (cf.get("legacy_crm_id") or cf.get("crm_client")) else None),
                 "created_at": c.get("discovered_at") or c.get("created_at"),
             })
-        tags_row = await _safe_fetch(pool,
-            "SELECT DISTINCT unnest(tags) AS tag FROM unified_contacts "
-            "WHERE owner_id=$1 ORDER BY tag", uid)
-        all_tags = [r["tag"] for r in tags_row]
-        return _json_resp({"contacts": rows, "total": page["total"], "offset": offset,
-                           "all_tags": all_tags})
+        result = {"contacts": rows, "total": page["total"], "offset": offset}
+        # The tag catalogue is owner-wide, not a facet of the result page.
+        # New clients can reuse it; legacy requests still get all_tags.
+        if request.query.get("facets") != "0":
+            tags_row = await _safe_fetch(pool,
+                "SELECT DISTINCT unnest(tags) AS tag FROM unified_contacts "
+                "WHERE owner_id=$1 ORDER BY tag", uid)
+            result["all_tags"] = [r["tag"] for r in tags_row]
+        return _json_resp(result)
 
     async def crm_contact_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -897,70 +901,92 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Не удалось создать отложенную рассылку", 500)
 
     async def templates(request: web.Request) -> web.Response:
-        """Шаблоны постов: страницами и с поиском по названию и тексту.
-        Раньше отдавались последние 30 без смещения — плитка писала «45
-        шаблонов», а 31-й не открывался ничем."""
+        """A consistent owner-scoped page with a version for optimistic editing."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
         q = (request.query.get("q") or "").strip()[:100]
         try:
-            offset = max(0, int(request.query.get("offset") or 0))
-        except (TypeError, ValueError):
-            offset = 0
-        where = "owner_id=$1 AND asset_type='post'"
-        args: list = [uid]
-        if q:
-            args.append("%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
-            where += " AND (name ILIKE $2 OR template->>'text' ILIKE $2)"
-        n = len(args)
-        rows = await _safe_fetch(pool,
-            f"""SELECT id, name, asset_type, template, created_at
-               FROM asset_templates WHERE {where}
-               ORDER BY created_at DESC, id DESC LIMIT ${n + 1} OFFSET ${n + 2}""",
-            *args, _list_limit(request, 30, 200), offset)
-        for r in rows:
-            if isinstance(r.get("template"), str):
-                try:
-                    r["template"] = _json.loads(r["template"])
-                except Exception:
-                    r["template"] = {}
-        total = await _safe_count(pool,
-            f"SELECT COUNT(*) FROM asset_templates WHERE {where}", *args)
-        return _json_resp({"templates": rows, "total": int(total or 0)})
+            rows = await pool.fetch(
+                """WITH matching AS MATERIALIZED (
+                       SELECT id, created_at FROM asset_templates
+                       WHERE owner_id=$1 AND asset_type='post'
+                         AND ($2='' OR strpos(lower(name),lower($2))>0
+                              OR strpos(lower(template->>'text'),lower($2))>0)
+                   ), page AS (
+                       SELECT t.id,t.name,t.asset_type,t.template,t.created_at,
+                              md5(jsonb_build_array(t.name,t.template)::text) AS revision
+                       FROM (
+                           SELECT id,created_at FROM matching
+                           ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4
+                       ) p JOIN asset_templates t ON t.id=p.id
+                   )
+                   SELECT c.total,page.* FROM (SELECT count(*) AS total FROM matching) c
+                   LEFT JOIN page ON true ORDER BY page.created_at DESC,page.id DESC""",
+                uid, q, _list_limit(request, 30, 200), _list_offset(request),
+            )
+            out = []
+            for row in rows:
+                if row["id"] is None:
+                    continue
+                entry = dict(row)
+                del entry["total"]
+                if isinstance(entry["template"], str):
+                    entry["template"] = _json.loads(entry["template"])
+                out.append(entry)
+            return _json_resp({"templates": out, "total": rows[0]["total"]})
+        except Exception:
+            log.exception("post_templates_list uid=%s", uid)
+            return _err("Не удалось загрузить шаблоны", 503)
 
     async def update_template(request: web.Request) -> web.Response:
-        """Правка шаблона: название и текст. Раньше только удалить и создать
-        заново."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        tpl_id = validate_integer(request.match_info.get("tpl_id"), min_val=1, max_val=2**63-1)
         try:
-            tpl_id = int(request.match_info["tpl_id"])
             body = await request.json()
         except Exception:
             return _err("Не удалось разобрать запрос", 400)
+        if not tpl_id or not isinstance(body, dict):
+            return _err("Неверный запрос", 400)
+        revision = body.get("expected_revision")
+        if revision is not None and (not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{32}", revision)):
+            return _err("Неверная версия шаблона", 400)
         name = _text(body.get("name"))
         text = _text(body.get("text"))
-        if not name:
-            return _err("Нужно название")
-        if not text:
-            return _err("Нужен текст")
+        if not name or not text:
+            return _err("Укажите название и текст")
         if len(text) > 4096:
             return _err("Текст длиннее 4096 символов")
         try:
             row = await pool.fetchrow(
-                """UPDATE asset_templates
-                      SET name=$3, template = COALESCE(template, '{}'::jsonb) || $4::jsonb
-                    WHERE id=$1 AND owner_id=$2 AND asset_type='post'
-                RETURNING id""",
-                tpl_id, uid, name, _json.dumps({"text": text}))
+                """WITH current AS MATERIALIZED (
+                       SELECT id,name,template,md5(jsonb_build_array(name,template)::text) AS revision
+                       FROM asset_templates
+                       WHERE id=$1 AND owner_id=$2 AND asset_type='post' FOR NO KEY UPDATE
+                   ), written AS (
+                       UPDATE asset_templates t
+                       SET name=$3, template=c.template || jsonb_build_object('text',$4::text)
+                       FROM current c WHERE t.id=c.id AND t.owner_id=$2
+                         AND ($5::text IS NULL OR c.revision=$5)
+                         AND (c.name,c.template->>'text') IS DISTINCT FROM ($3::text,$4::text)
+                       RETURNING md5(jsonb_build_array(t.name,t.template)::text) AS revision
+                   )
+                   SELECT c.id,COALESCE(w.revision,c.revision) AS revision,
+                          w.revision IS NULL AND (c.name,c.template->>'text')
+                            IS DISTINCT FROM ($3::text,$4::text) AS conflict
+                   FROM current c LEFT JOIN written w ON true""",
+                tpl_id, uid, name, text, revision,
+            )
         except Exception:
-            log.exception("update_template uid=%d tpl=%d", uid, tpl_id)
+            log.exception("update_template uid=%s tpl=%s", uid, tpl_id)
             return _err(_INTERNAL_ERROR, 500)
         if not row:
             return _err("Шаблон не найден", 404)
-        return _json_resp({"ok": True, "id": row["id"]})
+        if row["conflict"]:
+            return _err("Шаблон изменился. Ваш текст не сохранён поверх новой версии.", 409)
+        return _json_resp({"ok": True, "id": row["id"], "revision": row["revision"]})
 
     async def create_template(request: web.Request) -> web.Response:
         uid = _get_uid(request)

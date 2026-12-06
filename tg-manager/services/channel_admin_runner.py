@@ -34,9 +34,22 @@ _NEWS_SCAN_CONCURRENCY = 4
 _PREWRITE_CHANNELS = 8
 
 
+# Канал, заблокированный Telegram (managed_channels.tg_blocked_at, ставит
+# сверка drift_detector), из автопостинга выпадает: посты в него не увидит
+# никто. Настройки ведения не трогаем — когда Telegram снимет блокировку,
+# сверка уберёт отметку, и канал вернётся в работу сам.
+_NOT_TG_BLOCKED = (
+    "NOT EXISTS (SELECT 1 FROM managed_channels mcb "
+    "WHERE mcb.owner_id=va_channel_admin.owner_id "
+    "AND mcb.channel_id=va_channel_admin.channel_id "
+    "AND mcb.tg_blocked_at IS NOT NULL)"
+)
+
+
 async def _rows(pool, where: str, *args) -> list[dict]:
     rows = await pool.fetch(
-        f"SELECT {ca._ADMIN_COLS} FROM va_channel_admin WHERE enabled AND {where} "
+        f"SELECT {ca._ADMIN_COLS} FROM va_channel_admin WHERE enabled "
+        f"AND {_NOT_TG_BLOCKED} AND {where} "
         f"LIMIT {_BATCH}", *args)
     return [dict(r) for r in rows or []]
 
@@ -346,6 +359,30 @@ def _td(**kw):
     return timedelta(**kw)
 
 
+_REPORT_LINK = {"fn": "openVaAdmin", "arg": "va"}
+
+
+def _daily_report_markup():
+    """Exact console link; missing Mini App configuration must not lose a report."""
+    try:
+        from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+
+        from bot.handlers.botmother_menu import _valid_mini_app_url
+        from config import MINI_APP_URL
+
+        url = _valid_mini_app_url(MINI_APP_URL.split("#", 1)[0])
+        if url:
+            return InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(
+                    text="🧠 Открыть панель администратора",
+                    web_app=WebAppInfo(url=f"{url}#va"),
+                ),
+            ]])
+    except Exception:
+        log.debug("channel_admin_runner: daily report action unavailable")
+    return None
+
+
 async def _daily_reports(pool, bot) -> int:
     """Раз в сутки — один отчёт владельцу по всем его каналам под администратором."""
     if bot is None:
@@ -380,9 +417,11 @@ async def _daily_reports(pool, bot) -> int:
             # Общий слой: тумблер «Отчёты», уровень «инфо» — в тихие часы или
             # при «только сводкой» отчёт ляжет в сводку, а не разбудит.
             from database import db as _db
-            if not await _db.notify_if_enabled(pool, bot, owner_id, "reports",
-                                               ca.format_daily_report(items),
-                                               dedup_key="channel_admin_daily"):
+            if not await _db.notify_if_enabled(
+                pool, bot, owner_id, "reports", ca.format_daily_report(items),
+                reply_markup=_daily_report_markup(), dedup_key="channel_admin_daily",
+                link=dict(_REPORT_LINK),
+            ):
                 raise RuntimeError("не доставлено")
             sent += 1
             # Метку ставим ТОЛЬКО после успешной отправки — раньше она

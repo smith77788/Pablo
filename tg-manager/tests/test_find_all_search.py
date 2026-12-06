@@ -59,7 +59,7 @@ def test_a_broken_group_does_not_break_the_search_and_says_so():
             return dict.get(self, k)
 
     class _Pool:
-        async def fetch(self, sql, uid, pattern, limit):
+        async def fetch(self, sql, uid, pattern, limit, *args):
             if "unified_contacts" in sql:
                 raise RuntimeError('column "display_name" does not exist')
             if "tg_accounts" in sql:

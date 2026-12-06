@@ -97,7 +97,7 @@ async def cmd_dbdiag(message: Message, pool: asyncpg.Pool) -> None:
     except Exception as e:
         await message.answer(f"❌ Не удалось опросить БД: {owner_error(e)}", reply_markup=terminal_kb())
         return
-    lines = [f"🗄 <b>Диагностика БД</b>", f"подключены к: <code>{dbname}</code>",
+    lines = ["🗄 <b>Диагностика БД</b>", f"подключены к: <code>{dbname}</code>",
              f"host: <code>{host}</code>", ""]
     for t in ("tg_accounts", "user_proxies", "operation_queue",
               "managed_channels", "managed_bots", "users", "unified_contacts"):
@@ -271,6 +271,15 @@ async def cb_onboarding_change(call: CallbackQuery, pool: asyncpg.Pool) -> None:
 
 @router.message(CommandStart())
 async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
+    from services.inline_catalog import BY_START, SHARE_START_PARAMS, is_preview_start, is_workspace_start
+
+    args = (message.text or "").split(maxsplit=1)
+    start_param = args[1].strip() if len(args) > 1 else ""
+    # Share cards are public, but opening their workflows is a private bot action.
+    if (start_param in SHARE_START_PARAMS or is_preview_start(start_param)
+            or is_workspace_start(start_param)) and message.chat.type != "private":
+        return
+
     uid = message.from_user.id
     admin = is_platform_admin(uid)
 
@@ -301,14 +310,19 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
 
     async def _register() -> None:
         try:
-            await db.register_or_update_user(
-                pool,
-                uid,
-                message.from_user.username,
-                message.from_user.first_name or "",
+            created = await db.register_or_update_user(
+                pool, uid, message.from_user.username, message.from_user.first_name or "",
             )
         except Exception:
             log_exc_swallow(log, "Не удалось зарегистрировать или обновить пользователя")
+            return
+        if created is True:
+            try:
+                await notify_new_platform_user(
+                    message.bot, pool, uid, message.from_user.username, message.from_user.first_name or "",
+                )
+            except Exception:
+                log_exc_swallow(log, "Не удалось оповестить о новой регистрации")
 
     # Новичку регистрация нужна ДО всего остального (реферал, онбординг).
     # Вернувшемуся владельцу она — просто отметка last_seen: идёт одной пачкой
@@ -321,15 +335,7 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
         register_task = _spawn_bg(_register(), name="start_register")
 
     try:
-        if is_new:
-            await notify_new_platform_user(
-                message.bot,
-                pool,
-                uid,
-                message.from_user.username,
-                message.from_user.first_name or "",
-            )
-        elif existing and (existing.get("last_seen") or existing.get("last_active")):
+        if existing and (existing.get("last_seen") or existing.get("last_active")):
             # Record reentry if user was absent 7+ days
             last = existing.get("last_seen") or existing.get("last_active")
             if last.tzinfo is None:
@@ -341,9 +347,41 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
     except Exception:
         log_exc_swallow(log, "Не удалось обработать вход пользователя")
 
-    # Handle deep link params from /start
-    args = message.text.split(maxsplit=1)
-    start_param = args[1].strip() if len(args) > 1 else ""
+    if is_workspace_start(start_param):
+        from bot.handlers.inline_workspace import open_workspace
+        await open_workspace(message, start_param)
+        return
+
+    if is_preview_start(start_param):
+        from bot.handlers.share_cards import open_card_preview
+        await open_card_preview(message, start_param)
+        return
+
+    # These public share-card links only open a UI; they never initiate payment.
+    if start_param == "share_app":
+        await cmd_app(message)
+        return
+    if start_param == "share_plans":
+        from bot.handlers.subscription import cmd_subscription
+        await cmd_subscription(message, pool)
+        return
+
+    if start_param == "share_ops":
+        await cmd_app(message, prefer_workcenter=True)
+        return
+    if start_param == "share_guard":
+        from aiogram.utils.keyboard import InlineKeyboardBuilder
+        from bot.callbacks import GuardCb
+        kb = InlineKeyboardBuilder()
+        kb.button(text="🛡 Открыть настройки модерации", callback_data=GuardCb(action="menu"))
+        await message.answer("Выберите свой чат в меню модерации. Эта кнопка ничего не удаляет.",
+                             reply_markup=kb.as_markup())
+        return
+
+    card = BY_START.get(start_param)
+    if card and card.route:
+        await _open_shared_app_section(message, card)
+        return
 
     # pay_<plan> → redirect to subscription screen
     if start_param.startswith("pay_"):
@@ -767,7 +805,6 @@ async def cmd_find(message: Message, pool: asyncpg.Pool | None = None) -> None:
     найдено», хотя Иван был в контактах и в сделках. Теперь сначала свои
     объекты — как строка поиска в amoCRM, — потом разделы."""
     from aiogram.utils.keyboard import InlineKeyboardBuilder
-    from aiogram.types import InlineKeyboardButton
 
     raw = (message.text or "").strip()
     query = raw.removeprefix("/find").strip().lower()
@@ -825,15 +862,53 @@ async def cmd_find(message: Message, pool: asyncpg.Pool | None = None) -> None:
 
 
 
+def _app_entry_url(value: str) -> str:
+    """Use the configured HTTPS app path, never its query or fragment."""
+    from urllib.parse import urlsplit, urlunsplit
+    from bot.handlers.botmother_menu import _valid_mini_app_url
+
+    raw = value.strip()
+    if any(c.isspace() or c == "\\" for c in raw):
+        return ""
+    try:
+        parts = urlsplit(raw)
+        if parts.scheme != "https" or not parts.hostname or parts.username is not None:
+            return ""
+        parts.port  # validates malformed netloc ports
+        if parts.hostname.lower().rstrip(".") in {"railway.app", "www.railway.app"}:
+            return ""
+        return _valid_mini_app_url(urlunsplit(parts._replace(query="", fragment="")))
+    except ValueError:
+        return ""
+
+
+async def _open_shared_app_section(message: Message, card) -> None:
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+    from config import MINI_APP_URL
+
+    url = _app_entry_url(MINI_APP_URL)
+    if not url:
+        await cmd_app(message)
+        return
+    from services.channel_editorial import POSTS
+
+    editorial = POSTS.get(card.key)
+    button = InlineKeyboardButton(text=editorial.cta if editorial else card.main_label,
+                                  web_app=WebAppInfo(url=f"{url}#{card.route}"),
+                                  style="primary" if editorial else None)
+    await message.answer(f"<b>{html.escape(card.title)}</b>\n\n{html.escape(card.summary)}",
+                         parse_mode="HTML",
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]))
+
+
 @router.message(Command("app"))
-async def cmd_app(message: Message) -> None:
+async def cmd_app(message: Message, prefer_workcenter: bool = False) -> None:
     """Открыть Infragram Mini App."""
     from config import MINI_APP_URL as _MINI_APP_URL
     from aiogram.utils.keyboard import InlineKeyboardBuilder
     from aiogram.types import WebAppInfo
-    from bot.handlers.botmother_menu import _valid_mini_app_url
 
-    url = _valid_mini_app_url(_MINI_APP_URL)
+    url = _app_entry_url(_MINI_APP_URL)
 
     if not url:
         # Инструкция по Railway — только администратору: клиенту она ничего не
@@ -859,7 +934,11 @@ async def cmd_app(message: Message) -> None:
         return
 
     kb = InlineKeyboardBuilder()
+    if prefer_workcenter:
+        kb.button(text="🎛 Рабочий центр", web_app=WebAppInfo(url=f"{url}#workcenter"))
     kb.button(text="🌐 Открыть приложение", web_app=WebAppInfo(url=url))
+    if not prefer_workcenter:
+        kb.button(text="🎛 Рабочий центр", web_app=WebAppInfo(url=f"{url}#workcenter"))
     kb.adjust(1)
     await message.answer(
         "📱 <b>Infragram Mini App</b>\n\n"

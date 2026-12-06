@@ -18,8 +18,14 @@
 """
 from __future__ import annotations
 
+import asyncio
+import base64
 import json as _json
+import re
+import time
+from collections import OrderedDict
 
+import aiohttp
 import asyncpg
 from aiohttp import web
 
@@ -45,6 +51,44 @@ def auto_reply_hours(body: dict) -> tuple[int | None, int | None]:
         return None, None
     return f, t
 
+
+
+_AVATAR_LIMIT = 64 * 1024
+
+
+async def _telegram_bot_thumbnail(token: str, bot_id: int) -> bytes | None:
+    """Fetch a thumbnail from Telegram, without returning a bot file URL."""
+    from services import bot_api
+
+    async with asyncio.timeout(6), aiohttp.ClientSession() as session:
+        photos = await bot_api._call(session, token, "getUserProfilePhotos", user_id=bot_id, limit=1)
+        info = photos.get("result") if photos.get("ok") is True else None
+        groups = info.get("photos") if isinstance(info, dict) else None
+        if not (isinstance(groups, list) and groups and isinstance(groups[0], list)):
+            return None
+        sizes = [size for size in groups[0] if isinstance(size, dict)
+                 and type(size.get("width")) is int and type(size.get("height")) is int]
+        small = min(sizes, key=lambda size: size["width"] * size["height"], default={})
+        file_id = small.get("file_id")
+        if not isinstance(file_id, str) or not file_id:
+            return None
+        file = await bot_api._call(session, token, "getFile", file_id=file_id)
+        info = file.get("result") if file.get("ok") is True else None
+        if not isinstance(info, dict):
+            return None
+        path = info.get("file_path")
+        if not isinstance(path, str) or not re.fullmatch(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:jpg|jpeg)", path, re.I):
+            return None
+        async with session.get("https://api.telegram.org/file/bot" + token + "/" + path,
+                               allow_redirects=False) as resp:
+            if resp.status != 200 or (resp.content_length or 0) > _AVATAR_LIMIT:
+                return None
+            data = bytearray()
+            async for chunk in resp.content.iter_chunked(8192):
+                data.extend(chunk)
+                if len(data) > _AVATAR_LIMIT:
+                    return None
+            return bytes(data) if data[:3] == b"\xff\xd8\xff" else None
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты ботов на приложении мини-аппа."""
@@ -669,11 +713,12 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(_INTERNAL_ERROR, 500)
         if not row:
             return _err("Не найдено", 404)
+        from services import bot_api
         try:
-            from services import bot_api
-            import aiohttp as _ahttp
-            async with _ahttp.ClientSession() as sess:
-                cmds = await bot_api.get_my_commands(sess, row["token"])
+            async with aiohttp.ClientSession() as sess:
+                cmds = await bot_api.get_my_commands(sess, row["token"], strict=True)
+        except bot_api.BotCommandsUnavailable:
+            return _err("Не удалось получить команды из Telegram. Повторите попытку.", 502)
         except Exception:
             log.exception("bot_commands get_my_commands uid=%d bot=%d", uid, bot_id)
             return _err(_INTERNAL_ERROR, 500)
@@ -778,6 +823,53 @@ def setup_routes(app: web.Application, pool) -> None:
         ok_any = any(v is True for k, v in results.items() if not k.endswith("_error"))
         return _json_resp({"ok": ok_any, "results": results})
 
+    avatar_cache: OrderedDict[tuple[int, int], tuple[float, str | None]] = OrderedDict()
+    avatar_slots = asyncio.Semaphore(4)
+
+    def thumbnail_response(value: str | None) -> web.Response:
+        response = _json_resp({"avatar": value})
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    async def bot_avatar_read(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Нужна авторизация", 401)
+        raw_id = request.match_info.get("bot_id", "")
+        if not re.fullmatch(r"[1-9][0-9]{0,18}", raw_id) or int(raw_id) > 2**63 - 1:
+            return _err("Неверный идентификатор бота", 400)
+        bot_id = int(raw_id)
+        row = await _safe_fetchrow(
+            pool, "SELECT token FROM managed_bots WHERE bot_id=$1 AND added_by=$2 AND deleted_at IS NULL",
+            bot_id, uid)
+        if not row:
+            return _err("Бот не найден", 404)
+        key = uid, bot_id
+        cached = avatar_cache.get(key)
+        if cached and cached[0] > time.monotonic():
+            avatar_cache.move_to_end(key)
+            return thumbnail_response(cached[1])
+        if avatar_slots.locked():
+            return thumbnail_response(None)
+        value = None
+        async with avatar_slots:
+            try:
+                from services.token_vault import decrypt_token
+
+                token = decrypt_token(row["token"])
+                if re.fullmatch(fr"{bot_id}:[A-Za-z0-9_-]+", token or ""):
+                    data = await _telegram_bot_thumbnail(token, bot_id)
+                    if data:
+                        value = base64.b64encode(data).decode("ascii")
+            except Exception:
+                # URL and exception details may contain the credential.
+                log.debug("bot thumbnail unavailable")
+        avatar_cache[key] = (time.monotonic() + (300 if value else 30), value)
+        avatar_cache.move_to_end(key)
+        if len(avatar_cache) > 128:
+            avatar_cache.popitem(last=False)
+        return thumbnail_response(value)
+
     async def bot_avatar(request: web.Request) -> web.Response:
         """Сменить/удалить аватар бота (bot_api.set_photo/delete_my_photo — были мертвы).
         POST {photo_url}: скачать по URL (SSRF-гард) и загрузить. DELETE: удалить фото."""
@@ -804,6 +896,8 @@ def setup_routes(app: web.Application, pool) -> None:
             try:
                 async with _aio.ClientSession() as sess:
                     ok = await bot_api.delete_my_photo(sess, token)
+                if ok:
+                    avatar_cache.pop((uid, bot_id), None)
                 return _json_resp({"ok": bool(ok)})
             except Exception:
                 log.exception("bot_avatar delete uid=%d bot=%d", uid, bot_id)
@@ -839,6 +933,7 @@ def setup_routes(app: web.Application, pool) -> None:
                         return _err("Картинка слишком большая (макс. 5 МБ)", 400)
                 ok = await bot_api.set_photo(sess, token, data)
             if ok:
+                avatar_cache.pop((uid, bot_id), None)
                 return _json_resp({"ok": True})
             return _err("Telegram отклонил картинку (формат/размер)", 400)
         except Exception:
@@ -980,9 +1075,15 @@ def setup_routes(app: web.Application, pool) -> None:
             async with _ahttp.ClientSession() as sess:
                 from services import bot_api as _bapi
                 info = await _bapi.get_webhook_info(sess, row["token"])
+            if not isinstance(info, dict) or not isinstance(info.get("url"), str):
+                return _err("Telegram не подтвердил статус вебхука", 502)
+            pending = info.get("pending_update_count")
+            if type(pending) is not int or pending < 0:
+                return _err("Telegram не подтвердил очередь обновлений", 502)
             return _json_resp({
-                "url": info.get("url", "") or "",
-                "pending_update_count": info.get("pending_update_count", 0),
+                "url": info["url"],
+                "pending_update_count": pending,
+                "last_error_date": info.get("last_error_date"),
                 "last_error_message": info.get("last_error_message", ""),
                 "max_connections": info.get("max_connections", 0),
                 "allowed_updates": info.get("allowed_updates", []),
@@ -1014,7 +1115,9 @@ def setup_routes(app: web.Application, pool) -> None:
             async with _ahttp.ClientSession() as sess:
                 from services import bot_api as _bapi
                 result = await _bapi.delete_webhook(sess, row["token"])
-            return _json_resp({"ok": result.get("ok", False)})
+            if not isinstance(result, dict) or result.get("ok") is not True or result.get("result") is not True:
+                return _err("Telegram не подтвердил отключение вебхука", 502)
+            return _json_resp({"ok": True})
         except Exception:
             log.exception("bot_webhook_delete uid=%d bot=%d", uid, bot_id)
             return _err(_INTERNAL_ERROR, 500)
@@ -1984,7 +2087,6 @@ def setup_routes(app: web.Application, pool) -> None:
                 "WHERE added_by=$1 AND is_active ORDER BY bot_id LIMIT 8", uid)
         if not total:
             return _err("Нет подходящих ботов", 400)
-        import asyncio
         from services.token_vault import decrypt_token
         from services import bot_api
         import aiohttp as _aio
@@ -2087,6 +2189,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/bot/{bot_id}/commands", bot_commands)
     app.router.add_put("/api/miniapp/bot/{bot_id}/commands", set_bot_commands)
     app.router.add_post("/api/miniapp/bot/{bot_id}/profile", bot_profile)
+    app.router.add_get("/api/miniapp/bot/{bot_id}/avatar", bot_avatar_read, allow_head=False)
     app.router.add_post("/api/miniapp/bot/{bot_id}/avatar", bot_avatar)
     app.router.add_delete("/api/miniapp/bot/{bot_id}/avatar", bot_avatar)
     app.router.add_put("/api/miniapp/bot/{bot_id}/role", set_bot_role_api)

@@ -28,7 +28,9 @@
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
 import json
+import re
 from typing import Any
 
 from aiohttp import web
@@ -43,9 +45,6 @@ MAX_TEXT = 4096
 # Сколько завершённых запусков показывать в «Последних запусках».
 HISTORY_DAYS = 14
 HISTORY_LIMIT = 30
-
-_ACTIVE_OP = ("pending", "scheduled", "paused", "running")
-
 
 class PlanError(ValueError):
     """Ввод не принят. Текст — по-русски, его видит владелец."""
@@ -108,6 +107,31 @@ def _iso(v: Any) -> str | None:
     return v.isoformat() if isinstance(v, (_dt.datetime, _dt.date)) else None
 
 
+_STALE_EDIT = "Расписание изменилось в другом окне. Скопируйте свои правки и откройте пункт заново."
+
+
+def _edit_revision(kind: str, row) -> str:
+    if kind == "broadcast":
+        fields = [row["bot_id"], _iso(row["execute_at"]), row.get("repeat_interval_min"),
+                  row.get("message_text")]
+    else:
+        fields = [_iso(row.get("scheduled_for")), _params(row.get("params")).get("repeat_interval_min"),
+                  row["op_type"]]
+    snapshot = json.dumps([kind, row["id"], row["status"], fields], sort_keys=True,
+                          separators=(",", ":")).encode()
+    return '"' + hashlib.sha256(snapshot).hexdigest() + '"'
+
+
+def _edit_match(request) -> str | None:
+    matches = request.headers.getall("If-Match", [])
+    if not matches:
+        # Published clients that predate edit revisions remain compatible.
+        return None
+    if len(matches) != 1 or not re.fullmatch(r'"[0-9a-f]{64}"', matches[0]):
+        raise PlanError("Не удалось подтвердить версию. Откройте пункт заново.")
+    return matches[0]
+
+
 def _bot_name(row) -> str:
     u = (row.get("username") or "").strip()
     if u:
@@ -136,6 +160,7 @@ def broadcast_item(row) -> dict:
         "repeat_min": int(row.get("repeat_interval_min") or 0),
         "status": status,
         "editable": status == "pending",
+        "edit_revision": _edit_revision("broadcast", row) if status == "pending" else None,
         "cancellable": status == "pending",
         "result": res,
     }
@@ -145,7 +170,7 @@ def operation_item(row, *, now: _dt.datetime | None = None) -> dict:
     """Строка `operation_queue` → пункт экрана."""
     prm = _params(row.get("params"))
     try:
-        rmin = int(prm.get("repeat_interval_min") or 0)
+        rmin = int(row.get("repeat_min", prm.get("repeat_interval_min")) or 0)
     except (TypeError, ValueError):
         rmin = 0
     status = str(row["status"])
@@ -165,6 +190,7 @@ def operation_item(row, *, now: _dt.datetime | None = None) -> dict:
         "status": status,
         # Править можно только то, что ещё не взято в работу и ждёт своего времени.
         "editable": waiting,
+        "edit_revision": _edit_revision("operation", row) if waiting else None,
         "cancellable": status in ("pending", "scheduled", "paused"),
         "result": {
             "done": int(row.get("done_items") or 0),
@@ -179,7 +205,7 @@ def _first_when(item: dict) -> str:
 
 
 def setup_routes(app: web.Application, pool) -> None:
-    from services.mini_app_api import (_err, _get_uid, _json_resp, _list_limit,
+    from services.mini_app_api import (_err, _get_uid, _json_resp, _list_limit, _list_offset,
                                        _page_meta, log)
     from services import op_status as _ops
     from services import operation_bus as _obus
@@ -203,95 +229,161 @@ def setup_routes(app: web.Application, pool) -> None:
         except (KeyError, ValueError):
             raise PlanError("Неверный идентификатор") from None
 
-    # ── Сводка ───────────────────────────────────────────────────────────────
+    # ── Сводка: отдельные бюджеты для ожидающих и для истории ───────────────
+
+    async def _publication_search(request, uid):
+        query = (request.query.get("content_q") or "").strip()
+        scope = request.query.get("scope", "upcoming")
+        offset = _list_offset(request)
+        if not 2 <= len(query) <= 120 or scope not in ("upcoming", "history") or offset > 100_000:
+            return _err("Укажите от 2 до 120 символов и допустимый период", 400)
+        is_history = scope == "history"
+        limit = 30
+        now = _dt.datetime.now(_dt.timezone.utc)
+        statuses = (["done", "failed", "cancelled", "partial"] if is_history else
+                    ["pending", "scheduled", "paused", "running"])
+        # Select current owner's publication IDs first. Return only display fields,
+        # not the rest of the operation params, and keep the count in the same snapshot.
+        sort = "DESC" if is_history else "ASC"
+        try:
+            rows = await pool.fetch(
+                f"""WITH eligible AS MATERIALIZED (
+                       SELECT id, CASE WHEN $4::bool
+                           THEN COALESCE(finished_at,started_at,scheduled_for,created_at)
+                           ELSE scheduled_for END AS slot
+                         FROM operation_queue
+                        WHERE owner_id=$1 AND op_type IN ('mass_publish','quick_post','bulk_post_chans')
+                          AND status=ANY($2::text[])
+                          AND (scheduled_for IS NOT NULL OR
+                               CASE WHEN params->>'repeat_interval_min' ~ '^[0-9]{{1,5}}$'
+                                THEN (params->>'repeat_interval_min')::int > 0 ELSE false END)
+                          AND (NOT $4 OR COALESCE(finished_at,started_at,scheduled_for,created_at)>=$3)
+                          AND (strpos(lower(COALESCE(label,'')),lower($5))>0
+                               OR strpos(lower(COALESCE(NULLIF(params->>'text',''),NULLIF(params->>'message_text',''),
+                                                        params->>'message','')),lower($5))>0
+                               OR id::text=ltrim($5,'#'))
+                   ), page AS (
+                       SELECT id,slot FROM eligible ORDER BY slot {sort} NULLS LAST,id DESC LIMIT $6 OFFSET $7
+                   ), tally AS (SELECT count(*) AS total FROM eligible)
+                   SELECT tally.total, page.id::text AS id, page.slot, q.label,q.status,
+                          LEFT(COALESCE(NULLIF(q.params->>'text',''),NULLIF(q.params->>'message_text',''),q.params->>'message',''),190) AS text
+                   FROM tally LEFT JOIN page ON true
+                   LEFT JOIN operation_queue q ON q.id=page.id AND q.owner_id=$1
+                   ORDER BY page.slot {sort} NULLS LAST,page.id DESC""",
+                uid, statuses, now - _dt.timedelta(days=HISTORY_DAYS), is_history, query, limit, offset,
+            )
+        except Exception:
+            log.exception("planner_publication_search owner=%s", uid)
+            return _err("Поиск публикаций временно недоступен", 503)
+        items = [{"id": r["id"], "when": _iso(r["slot"]), "title": r["label"] or "Публикация",
+                  "status": r["status"], "text": r["text"]} for r in rows if r["id"] is not None]
+        response = _json_resp({"items": items, "scope": scope,
+                               "page": _page_meta(offset,limit,len(items),rows[0]["total"] if rows else 0)})
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
 
     async def planner_list(request: web.Request) -> web.Response:
-        """GET /api/miniapp/planner — что запланировано и чем кончились запуски."""
+        """GET /api/miniapp/planner — ближайшие записи и недавние результаты."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        if "content_q" in request.query:
+            return await _publication_search(request, uid)
         now = _dt.datetime.now(_dt.timezone.utc)
-        # Потолок «Последних запусков» просит экран, а не запрос: раньше здесь
-        # стояло ровно тридцать строк молча — владелец с сотней прошедших
-        # запусков видел тридцать и читал их как «всё, что было».
         limit = _list_limit(request, HISTORY_LIMIT, 300)
-        # Сколько строк тянем из каждого источника. Выборка смешанная (впереди
-        # и прошедшее в одном запросе), поэтому берём с запасом и ниже честно
-        # сознаёмся, если запас кончился: тогда итог не называем.
-        row_cap = max(200, limit * 4)
-        upcoming: list[dict] = []
-        history: list[dict] = []
+        cap = max(200, limit * 4)
+        args = (uid, now, now - _dt.timedelta(days=HISTORY_DAYS), cap, limit)
+        # Rank only IDs and metadata. Fetch large texts/results after cutting
+        # the page, so an extensive retained history costs no payload.
+        rank = """
+            , ranked AS (
+                SELECT *, ROW_NUMBER() OVER (
+                    PARTITION BY upcoming ORDER BY
+                    CASE WHEN upcoming THEN slot END ASC NULLS LAST,
+                    CASE WHEN NOT upcoming THEN slot END DESC NULLS LAST,
+                    id DESC
+                ) AS rn,
+                COUNT(*) OVER scope AS total,
+                COUNT(*) FILTER (WHERE repeat_min > 0) OVER scope AS recurring,
+                COUNT(*) FILTER (WHERE status IN ('pending','scheduled')
+                      AND slot BETWEEN $2 AND $2 + interval '24 hours') OVER scope AS next_24h,
+                COUNT(*) FILTER (WHERE status IN ('failed','missed')) OVER scope AS failed
+                FROM calendar WINDOW scope AS (PARTITION BY upcoming)
+            ), page AS (
+                SELECT * FROM ranked WHERE rn <= CASE WHEN upcoming THEN $4::int ELSE $5::int END
+            )
+        """
         try:
             b_rows = await pool.fetch(
-                """SELECT sb.id, sb.bot_id, sb.message_text, sb.execute_at, sb.status,
-                          COALESCE(sb.repeat_interval_min, 0) AS repeat_interval_min,
-                          mb.username, mb.first_name,
-                          b.status AS bc_status, b.sent_count AS bc_sent,
-                          b.failed_count AS bc_failed, b.total_users AS bc_total
-                     FROM scheduled_broadcasts sb
-                     JOIN managed_bots mb ON mb.bot_id = sb.bot_id
-                          AND mb.added_by = $1 AND mb.deleted_at IS NULL
-                     LEFT JOIN broadcasts b ON b.id = sb.broadcast_id
-                    WHERE sb.created_by = $1
-                      AND (sb.status IN ('pending', 'processing')
-                           OR sb.execute_at >= now() - make_interval(days => $2))
-                    ORDER BY sb.execute_at DESC
-                    LIMIT $3""", uid, HISTORY_DAYS, row_cap)
-        except Exception:
-            log.exception("planner_list: рассылки uid=%s", uid)
-            return _err("Не удалось загрузить запланированное", 500)
-        for r in b_rows:
-            it = broadcast_item(r)
-            (upcoming if it["status"] in ("pending", "processing") else history).append(it)
-
-        try:
+                """WITH calendar AS (
+                    SELECT sb.id, sb.status, sb.execute_at AS slot,
+                           sb.repeat_interval_min AS repeat_min,
+                           sb.status IN ('pending','processing') AS upcoming
+                      FROM scheduled_broadcasts sb
+                      JOIN managed_bots mb ON mb.bot_id=sb.bot_id
+                           AND mb.added_by=$1 AND mb.deleted_at IS NULL
+                     WHERE sb.created_by=$1 AND (sb.status IN ('pending','processing')
+                           OR sb.execute_at >= $3)
+                )""" + rank + """
+                SELECT p.*, sb.bot_id, sb.message_text, p.slot AS execute_at,
+                       p.repeat_min AS repeat_interval_min, mb.username, mb.first_name,
+                       b.status AS bc_status, b.sent_count AS bc_sent,
+                       b.failed_count AS bc_failed, b.total_users AS bc_total
+                FROM page p JOIN scheduled_broadcasts sb ON sb.id=p.id
+                     JOIN managed_bots mb ON mb.bot_id=sb.bot_id
+                     LEFT JOIN broadcasts b ON b.id=sb.broadcast_id
+                          AND b.bot_id=sb.bot_id AND b.created_by=$1
+                """, *args)
             o_rows = await pool.fetch(
-                f"""SELECT id, op_type, status, label, params, total_items, done_items,
-                          scheduled_for, started_at, finished_at,
-                          LEFT({_ops.sql_error_reason()}, 200) AS error_msg
-                     FROM operation_queue
-                    WHERE owner_id = $1
-                      AND (
-                        (status IN ('pending', 'scheduled', 'paused', 'running')
-                         AND (scheduled_for > now()
-                              OR COALESCE((params->>'repeat_interval_min')::int, 0) > 0))
-                        OR
-                        (status IN ('done', 'failed', 'cancelled', 'partial')
-                         AND COALESCE((params->>'repeat_interval_min')::int, 0) > 0
-                         AND COALESCE(finished_at, created_at)
-                             >= now() - make_interval(days => $2))
-                      )
-                    ORDER BY id DESC
-                    LIMIT $3""", uid, HISTORY_DAYS, row_cap)
+                """WITH eligible AS (
+                    SELECT id, status, scheduled_for,
+                           COALESCE(finished_at,started_at,scheduled_for,created_at) AS finished,
+                           CASE WHEN params->>'repeat_interval_min' ~ '^[0-9]{1,5}$'
+                                THEN (params->>'repeat_interval_min')::int ELSE 0 END AS repeat_min,
+                           status IN ('pending','scheduled','paused','running') AS upcoming
+                      FROM operation_queue
+                     WHERE owner_id=$1 AND (status IN ('pending','scheduled','paused','running')
+                           OR (status IN ('done','failed','cancelled','partial')
+                               AND COALESCE(finished_at,started_at,scheduled_for,created_at) >= $3))
+                ), calendar AS (
+                    SELECT id, status, repeat_min, upcoming,
+                           CASE WHEN upcoming THEN scheduled_for ELSE finished END AS slot
+                      FROM eligible WHERE scheduled_for IS NOT NULL OR repeat_min>0
+                )""" + rank + f"""
+                SELECT p.*, oq.op_type, oq.label, oq.params, oq.total_items, oq.done_items,
+                       oq.scheduled_for, oq.started_at, oq.finished_at,
+                       LEFT({_ops.sql_error_reason("oq.")},200) AS error_msg
+                  FROM page p JOIN operation_queue oq ON oq.id=p.id
+                """, *args)
         except Exception:
-            log.exception("planner_list: операции uid=%s", uid)
+            log.exception("planner_list uid=%s", uid)
             return _err("Не удалось загрузить запланированное", 500)
-        for r in o_rows:
-            it = operation_item(r, now=now)
-            (upcoming if it["status"] in _ACTIVE_OP else history).append(it)
 
-        upcoming.sort(key=_first_when)
-        history.sort(key=lambda i: i.get("when") or "", reverse=True)
-        # Если хоть один источник упёрся в запас — итог неизвестен, и `None`
-        # честнее выдуманного числа: UI.more тогда пишет только показанное.
-        truncated = len(b_rows) >= row_cap or len(o_rows) >= row_cap
-        hist_total = None if truncated else len(history)
+        upcoming, history = [], []
+        counts = {"upcoming": 0, "recurring": 0, "next_24h": 0, "failed": 0}
+        hist_total = 0
+        for rows, convert in ((b_rows, broadcast_item),
+                              (o_rows, lambda row: operation_item(row, now=now))):
+            for r in rows:
+                item = convert(r)
+                if r["upcoming"]:
+                    upcoming.append(item)
+                    if r["rn"] == 1:
+                        counts["upcoming"] += r["total"]
+                        counts["recurring"] += r["recurring"]
+                        counts["next_24h"] += r["next_24h"]
+                else:
+                    item["when"] = _iso(r["slot"])
+                    history.append(item)
+                    if r["rn"] == 1:
+                        hist_total += r["total"]
+                        counts["failed"] += r["failed"]
+
+        upcoming.sort(key=lambda i: (_first_when(i), i["kind"], -i["id"]))
+        history.sort(key=lambda i: (i["when"] or "", i["kind"], i["id"]), reverse=True)
         history = history[:limit]
-        day_end = now + _dt.timedelta(hours=24)
-        next_24h = sum(1 for i in upcoming
-                       if i.get("when") and i["status"] in ("pending", "scheduled")
-                       and i["when"] <= day_end.isoformat())
-        return _json_resp({
-            "upcoming": upcoming,
-            "history": history,
-            "page": _page_meta(0, limit, len(history), hist_total),
-            "counts": {
-                "upcoming": len(upcoming),
-                "recurring": sum(1 for i in upcoming if i["repeat_min"] > 0),
-                "next_24h": next_24h,
-                "failed": sum(1 for i in history if i["status"] in ("failed", "missed")),
-            },
-        })
+        return _json_resp({"upcoming": upcoming, "history": history,
+                           "page": _page_meta(0, limit, len(history), hist_total), "counts": counts})
 
     # ── Рассылка бота: правка и отмена ───────────────────────────────────────
 
@@ -302,6 +394,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             sid = _id(request, "sch_id")
+            expected = _edit_match(request)
             data = await _plan_body(request)
             when = parse_when(data.get("run_at"))
             repeat = parse_repeat(data.get("repeat_min"))
@@ -315,21 +408,25 @@ def setup_routes(app: web.Application, pool) -> None:
         except PlanError as e:
             return _err(str(e), 400)
         try:
-            # Условие status='pending' — та же граница, по которой планировщик
-            # занимает строку (pending → processing): занятую правка не тронет.
-            row = await pool.fetchrow(
-                """UPDATE scheduled_broadcasts
-                      SET execute_at = $3, repeat_interval_min = $4,
-                          message_text = COALESCE($5, message_text)
-                    WHERE id = $1 AND created_by = $2 AND status = 'pending'
-                RETURNING id""", sid, uid, when, repeat, text)
-            if not row:
-                cur = await pool.fetchval(
-                    "SELECT status FROM scheduled_broadcasts WHERE id=$1 AND created_by=$2",
+            async with pool.acquire() as conn, conn.transaction():
+                # Use the same current bot ownership as the calendar. Lock
+                # both rows so a removal or scheduler claim cannot interleave.
+                current = await conn.fetchrow(
+                    """SELECT sb.id,sb.bot_id,sb.execute_at,sb.status,sb.repeat_interval_min,sb.message_text
+                         FROM scheduled_broadcasts sb JOIN managed_bots mb
+                           ON mb.bot_id=sb.bot_id AND mb.added_by=$2 AND mb.deleted_at IS NULL
+                        WHERE sb.id=$1 AND sb.created_by=$2 FOR UPDATE OF sb FOR SHARE OF mb""",
                     sid, uid)
-                if cur is None:
+                if current is None:
                     return _err("Рассылка не найдена", 404)
-                return _err("Рассылка уже отправляется или завершена — менять поздно", 409)
+                if current["status"] != "pending":
+                    return _err("Рассылка уже отправляется или завершена — менять поздно", 409)
+                if expected is not None and expected != _edit_revision("broadcast", current):
+                    return _err(_STALE_EDIT, 412)
+                await conn.execute(
+                    """UPDATE scheduled_broadcasts
+                          SET execute_at=$3,repeat_interval_min=$4,message_text=COALESCE($5,message_text)
+                        WHERE id=$1 AND created_by=$2 AND status='pending'""", sid, uid, when, repeat, text)
             return _json_resp({"ok": True, "id": sid, "run_at": when.isoformat(),
                                "repeat_min": repeat})
         except Exception:
@@ -345,32 +442,32 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             op_id = _id(request, "op_id")
+            expected = _edit_match(request)
             data = await _plan_body(request)
             when = parse_when(data.get("run_at"))
             repeat = parse_repeat(data.get("repeat_min"))
         except PlanError as e:
             return _err(str(e), 400)
         try:
-            op_type = await pool.fetchval(
-                "SELECT op_type FROM operation_queue WHERE id=$1 AND owner_id=$2", op_id, uid)
-            if op_type is None:
-                return _err("Операция не найдена", 404)
-            if repeat and op_type not in _recurring_ok():
-                return _err("Эту операцию нельзя повторять по расписанию", 400)
-            # Только ждущая своего времени: занятую исполнителем (running) или
-            # уже подошедшую (scheduled_for в прошлом — поллер вот-вот возьмёт)
-            # не трогаем, чтобы не сдвинуть работу из-под исполнителя.
-            row = await pool.fetchrow(
-                """UPDATE operation_queue
-                      SET scheduled_for = $3,
-                          params = jsonb_set(COALESCE(params, '{}'::jsonb),
-                                             '{repeat_interval_min}', to_jsonb($4::int))
-                    WHERE id = $1 AND owner_id = $2
-                      AND status IN ('pending', 'scheduled')
-                      AND scheduled_for > now()
-                RETURNING id""", op_id, uid, when, repeat)
-            if not row:
-                return _err("Операция уже выполняется или завершена — переносить поздно", 409)
+            async with pool.acquire() as conn, conn.transaction():
+                current = await conn.fetchrow(
+                    """SELECT id,op_type,status,scheduled_for,params FROM operation_queue
+                        WHERE id=$1 AND owner_id=$2 FOR UPDATE""", op_id, uid)
+                if current is None:
+                    return _err("Операция не найдена", 404)
+                if repeat and current["op_type"] not in _recurring_ok():
+                    return _err("Эту операцию нельзя повторять по расписанию", 400)
+                if expected is not None and expected != _edit_revision("operation", current):
+                    return _err(_STALE_EDIT, 412)
+                row = await conn.fetchrow(
+                    """UPDATE operation_queue
+                          SET scheduled_for=$3, params=jsonb_set(COALESCE(params,'{}'::jsonb),
+                                                    '{repeat_interval_min}', to_jsonb($4::int))
+                        WHERE id=$1 AND owner_id=$2 AND status IN ('pending','scheduled')
+                          AND scheduled_for>clock_timestamp()
+                    RETURNING id""", op_id, uid, when, repeat)
+                if not row:
+                    return _err("Операция уже выполняется или завершена — переносить поздно", 409)
             return _json_resp({"ok": True, "id": op_id, "run_at": when.isoformat(),
                                "repeat_min": repeat})
         except Exception:

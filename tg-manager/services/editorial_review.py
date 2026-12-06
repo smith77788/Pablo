@@ -38,6 +38,7 @@ async def review_draft(
     *,
     channel_key: str | None = None,
     recent_limit: int = 20,
+    preview_policy: dict | None = None,
 ) -> cb.EditorialVerdict:
     """Прогнать черновик через редакционный гейт на реальной истории и политике.
 
@@ -51,21 +52,24 @@ async def review_draft(
         # Политика канала, а если её нет — общая политика владельца «для всех
         # каналов» (её задают в Mini App). Раньше массовая публикация шла без
         # channel_key и правила владельца не применялись к ней вообще.
-        brain = None
-        if channel_key:
-            brain = await store.get_profile(pool, owner_id, channel_key)
-        if brain is None:
-            brain = await store.get_profile(pool, owner_id, store.OWNER_DEFAULT_KEY)
-        if brain is not None:
-            rules = brain.brand_rules
-            dup_threshold = brain.dup_threshold
+        if preview_policy is not None:
+            rules = store.brand_rules_from_dict(preview_policy["brand_rules"])
+            dup_threshold = preview_policy["dup_threshold"]
+        else:
+            brain = await store.get_profile(pool, owner_id, channel_key) if channel_key else None
+            if brain is None:
+                brain = await store.get_profile(pool, owner_id, store.OWNER_DEFAULT_KEY)
+            if brain is not None:
+                rules = brain.brand_rules
+                dup_threshold = brain.dup_threshold
+        opts = {"strict": True} if preview_policy is not None else {}
         if channel_key:
             recent = await content_memory.recent_texts(
-                pool, owner_id, channel_key, limit=recent_limit,
+                pool, owner_id, channel_key, limit=recent_limit, **opts,
             )
         else:
             recent = await content_memory.recent_texts_for_owner(
-                pool, owner_id, limit=recent_limit,
+                pool, owner_id, limit=recent_limit, **opts,
             )
         # Spintax {А|Б}: в канал уходит ОДИН вариант, с ним и сравниваем историю —
         # сырой шаблон со всеми ветками на опубликованный пост не похож никогда,
@@ -88,6 +92,8 @@ async def review_draft(
                 verdict.ok, verdict.needs_review = False, True
         return verdict
     except Exception:
+        if preview_policy is not None:
+            raise
         log.debug("editorial_review.review_draft failed owner=%s", owner_id, exc_info=True)
         return cb.EditorialVerdict(ok=True, needs_review=False)
 

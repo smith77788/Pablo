@@ -246,6 +246,11 @@ EVENT_EXAMPLES: dict[str, dict] = {
                           "chat_id": 555000111, "automation_event_id": 90216},
     "contact.opted_out": {"bot_id": 7012345678, "chat_id": 555000111,
                           "automation_event_id": 90217},
+    # Владелец пригласил человека написать боту (write_access_allowed с inviter):
+    # данные — ровно то, что пишет auto_responder через invited_recipient.
+    "contact.write_access_allowed": {"source": "owner_invite", "inviter_id": 123456789,
+                                     "bot_id": 7012345678, "chat_id": 555000111,
+                                     "automation_event_id": 90230},
     "order.created": {"order_id": 4410, "summary": "Пицца Маргарита × 2", "bot_id": 7012345678,
                       "chat_id": 555000111, "automation_event_id": 90218},
     "payment.received": {"source": "order", "order_id": 4410, "amount": 129000,

@@ -135,18 +135,20 @@ def test_a_broken_gate_does_not_silence_the_news(wires):
 
 # ── Вехи прогресса — один раз на операцию ────────────────────────────────────
 
-def test_milestones_are_once_per_operation_not_once_per_run():
+def test_progress_is_one_live_message_per_operation_not_milestones():
+    """Вех 25/50/75% больше нет (d283de2): прогресс — ОДНО живое сообщение.
+
+    Раньше вехи объявлялись по ключу op-milestone, и возобновлённый прогон не
+    повторял их благодаря анти-повтору. Теперь прогресс — состояние, а не
+    событие: строка ленты и сообщение в личке правятся на месте по ключу
+    операции, поэтому возобновлённый прогон правит ту же строку, а не шлёт
+    новую.
+    """
     body = _read("services/op_worker.py")
-    start = body.index("if milestone is not None:")
-    seg = body[start:start + 1200]
-    assert "notify_dedup_ok(" in seg, (
-        "веха прогресса объявляется из памяти процесса: возобновлённый прогон "
-        "заново пройдёт 25/50/75% по уже взятым целям, и владелец получит их "
-        "второй раз"
-    )
-    assert re.search(r'f"op-milestone:\{op_id\}:\{milestone\}"', seg), (
-        "ключ вехи не различает операцию и саму веху"
-    )
+    assert "if milestone is not None:" not in body, "вехи вернулись отдельными сообщениями"
+    assert re.search(r'live_key = f"op-progress:\{op_id\}"', body), (
+        "ключ живого прогресса не привязан к операции: возобновлённый прогон "
+        "заведёт второе сообщение")
 
 
 def test_every_outcome_path_passes_a_dedup_key():

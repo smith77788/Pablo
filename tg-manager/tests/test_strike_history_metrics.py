@@ -35,7 +35,12 @@ def test_strike_history_reads_metrics_table():
 def test_strike_history_returns_metrics_object():
     body = _handler_src()
     assert '"metrics"' in body, "завершённые страйки должны нести объект metrics"
-    assert "reports_total" in body, "должна считаться суммарная эффективность (жалобы)"
+    # Сборка метрик вынесена в strike_metrics (её же проверяют напрямую в
+    # tests/test_report_history_can_be_searched_and_explained.py).
+    assert "strike_metrics(" in body, "метрики собираются мимо общей сборки"
+    from services.mini_app_protection import strike_metrics
+    assert "reports_total" in strike_metrics({}), (
+        "должна считаться суммарная эффективность (жалобы)")
 
 
 def test_strike_history_scoped_by_owner():

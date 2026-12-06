@@ -68,7 +68,10 @@ def test_topology_channels_query_valid_on_real_schema():
             await pool.execute(
                 "INSERT INTO managed_channels(owner_id, acc_id, channel_id, title, username) "
                 "VALUES (777042, 1, 6001, 'T', 'tchan')")
-            rows = await pool.fetch(sql, 777042)
+            # Второй параметр — потолок списка ($2): запрос его держит, с тех
+            # пор как карта перестала молча обрезаться на пятидесяти.
+            args = (777042, 300) if "$2" in sql else (777042,)
+            rows = await pool.fetch(sql, *args)
             assert any(r["id"] == 6001 for r in rows), "канал не вернулся из managed_channels"
             await pool.execute("DELETE FROM managed_channels WHERE owner_id=777042")
         finally:

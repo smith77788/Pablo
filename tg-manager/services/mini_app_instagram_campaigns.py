@@ -142,12 +142,18 @@ def setup_routes(app: web.Application, pool):
 
     @authenticated
     async def instagram_campaigns_list(request, owner_id):
-        limit = _positive_id(request.query.get("limit", "20"), "Размер страницы")
+        # Потолок — общей дверью _list_limit: её видит храповик честности
+        # списков (tests/test_a_capped_list_says_it_is_capped.py).
+        from services.mini_app_api import _list_limit, _page_meta
+        limit = _list_limit(request, 20, 100)
         raw_offset = request.query.get("offset", "0")
         offset = 0 if raw_offset == "0" else _positive_id(raw_offset, "Страница")
-        if limit > 100 or offset > 10000:
-            raise ValueError("Слишком большой размер или номер страницы")
-        return await list_campaigns(pool, owner_id, limit=limit, offset=offset)
+        if offset > 10000:
+            raise ValueError("Слишком большой номер страницы")
+        res = await list_campaigns(pool, owner_id, limit=limit, offset=offset)
+        # Конверт страницы: экран видит, что кампаний больше, чем показано.
+        res["page"] = _page_meta(offset, limit, len(res["campaigns"]), res["total"])
+        return res
 
     @authenticated
     async def instagram_campaigns_control(request, owner_id):

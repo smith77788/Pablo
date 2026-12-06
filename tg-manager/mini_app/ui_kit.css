@@ -30,7 +30,7 @@
 }
 
 /* Блок: заголовок + содержимое, отступ от краёв экрана как у .sec */
-.ui-block{margin:var(--ui-s3) var(--ui-s4) 0}
+.ui-block{margin:var(--ui-s2) var(--ui-s4) 0}
 .ui-block-hdr{display:flex;align-items:baseline;justify-content:space-between;gap:var(--ui-s2);margin:0 0 var(--ui-s2)}
 .ui-block-title{font-size:var(--ui-fs);font-weight:var(--ui-fw-b);color:var(--ui-text)}
 /* Переключатель вариантов (UI.segmented) */
@@ -45,7 +45,7 @@
 
 /* Показатель: подпись, крупное число, изменение к прошлому периоду */
 .ui-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--ui-s2)}
-.ui-stat{background:var(--ui-surface);border:1px solid var(--ui-line);border-radius:var(--ui-r);padding:var(--ui-s3);min-width:0;cursor:pointer}
+.ui-stat{background:var(--ui-surface);border:1px solid var(--ui-line);border-radius:var(--ui-r);padding:var(--ui-s2) var(--ui-s3);min-width:0;cursor:pointer}
 .ui-stat-lbl{font-size:var(--ui-fs-sm);color:var(--ui-muted);display:flex;gap:6px;align-items:center}
 .ui-stat-val{font-size:var(--ui-fs-xl);font-weight:var(--ui-fw-b);color:var(--ui-text);margin-top:var(--ui-s1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ui-stat-val.is-empty{font-size:var(--ui-fs);font-weight:var(--ui-fw);color:var(--ui-muted)}
@@ -53,7 +53,7 @@
 .ui-up{color:var(--ui-good)} .ui-down{color:var(--ui-bad)}
 
 /* Карточка «требует внимания» */
-.ui-alert{display:flex;gap:var(--ui-s3);align-items:flex-start;background:var(--ui-surface);border:1px solid var(--ui-line);border-left:3px solid var(--ui-info);border-radius:var(--ui-r);padding:var(--ui-s3);margin-bottom:var(--ui-s2)}
+.ui-alert{display:flex;gap:var(--ui-s3);align-items:flex-start;background:var(--ui-surface);border:1px solid var(--ui-line);border-left:3px solid var(--ui-info);border-radius:var(--ui-r);padding:10px var(--ui-s3);margin-bottom:var(--ui-s2)}
 .ui-alert.is-high{border-left-color:var(--ui-bad)}
 .ui-alert.is-medium{border-left-color:var(--ui-warn)}
 .ui-alert-body{flex:1;min-width:0}
@@ -74,8 +74,7 @@
 .ui-ok{display:flex;gap:var(--ui-s2);align-items:center;font-size:var(--ui-fs-sm);color:var(--ui-muted);padding:var(--ui-s3);background:var(--ui-surface);border:1px solid var(--ui-line);border-radius:var(--ui-r)}
 
 /* Скелет загрузки */
-.ui-skel{background:var(--ui-surface);border-radius:var(--ui-r);min-height:76px;animation:uiPulse 1.2s ease-in-out infinite}
-@keyframes uiPulse{0%,100%{opacity:.55}50%{opacity:1}}
+.ui-skel{min-height:76px;border-radius:var(--ui-r);background:linear-gradient(90deg,rgba(var(--fg-rgb),.04) 25%,rgba(var(--fg-rgb),.01) 50%,rgba(var(--fg-rgb),.04) 75%);background-size:200% 100%;animation:sk 1.6s ease-in-out infinite}
 @media (prefers-reduced-motion:reduce){.ui-skel{animation:none}}
 
 /* ── «Флот сейчас» (screens/fleet_live.js) ───────────────────────────────────
@@ -113,7 +112,7 @@
 .fl-mix-is-restr{fill:var(--ui-info)} .fl-mix-is-bad{fill:var(--ui-bad)}
 
 .fl-tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--ui-s2);margin-top:var(--ui-s3)}
-.fl-tile{background:var(--ui-surface);border:1px solid var(--ui-line);border-top:3px solid var(--ui-line);border-radius:var(--ui-r);padding:var(--ui-s2) var(--ui-s3);min-height:64px;box-sizing:border-box;cursor:pointer;min-width:0}
+.fl-tile{background:var(--ui-surface);border:1px solid var(--ui-line);border-top:3px solid var(--ui-line);border-radius:var(--ui-r);padding:var(--ui-s2) var(--ui-s3);min-height:56px;box-sizing:border-box;cursor:pointer;min-width:0}
 .fl-tile.is-good{border-top-color:var(--ui-good)} .fl-tile.is-warn{border-top-color:var(--ui-warn)}
 .fl-tile.is-bad{border-top-color:var(--ui-bad)} .fl-tile.is-info{border-top-color:var(--ui-accent)}
 .fl-tile.is-restr{border-top-color:var(--ui-info)}
@@ -149,9 +148,9 @@
 .fl-ev-at{flex:0 0 auto;color:var(--ui-muted);font-size:var(--ui-fs-xs)}
 
 .fl-quick{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--ui-s2)}
-.fl-q{background:var(--ui-surface);border:1px solid var(--ui-line);border-radius:var(--ui-r);padding:var(--ui-s3) var(--ui-s1);text-align:center;cursor:pointer;min-width:0}
+.fl-q{background:var(--ui-surface);border:1px solid var(--ui-line);border-radius:var(--ui-r);padding:var(--ui-s2) var(--ui-s1);text-align:center;cursor:pointer;min-width:0}
 .fl-q-ico{font-size:20px;line-height:1}
-.fl-q-lbl{font-size:var(--ui-fs-xs);color:var(--ui-text);margin-top:6px}
+.fl-q-lbl{font-size:var(--ui-fs-xs);color:var(--ui-text);margin-top:4px}
 @media (prefers-reduced-motion:reduce){.fl-dot.is-live,.fl-bump,.fl-bar-run{animation:none}.fl-ring-fg{transition:none}}
 /* Догрузка списка: честная подпись «показано N из M» и одна кнопка */
 .ui-more{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-s2);margin-top:var(--ui-s2);padding:var(--ui-s2) var(--ui-s3);background:var(--ui-surface);border:1px solid var(--ui-line);border-radius:var(--ui-r)}
@@ -160,14 +159,14 @@
 .ui-more-btn[disabled]{opacity:.5;pointer-events:none}
 
 /* Полоса-предложение на главном экране (vault_promo.js). */
-.ui-promo { display:flex; gap:12px; align-items:flex-start; margin:12px 16px;
-            padding:12px 14px; background:var(--bg2); border-radius:var(--radius);
+.ui-promo { display:flex; gap:12px; align-items:flex-start; margin:10px 16px;
+            padding:10px 14px; background:var(--bg2); border-radius:var(--radius);
             border-left:3px solid var(--accent); }
 .ui-promo-ico { font-size:22px; line-height:1.2; }
 .ui-promo-body { min-width:0; flex:1; }
 .ui-promo-title { font-weight:600; font-size:14px; margin-bottom:4px; }
 .ui-promo-sub { font-size:13px; color:var(--hint); line-height:1.45; }
-.ui-promo-act { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
+.ui-promo-act { display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; }
 .ui-promo-act .btn { flex:1 1 auto; min-height:36px; font-size:13px; }
 /* Форма подключения почты: подписи и поля в .field (кант 16px, мелкая серая
    подпись, оформленные поля), между полями — воздух перед подписью. */
@@ -223,3 +222,64 @@
 @media(max-width:360px){.it-grid{grid-template-columns:minmax(0,1fr)}}
 
 #s-uchai button:focus-visible,#s-uchai input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}#s-uchai button:disabled{opacity:.55;cursor:not-allowed}#s-uchai [hidden]{display:none!important}
+
+/* Work Center: one column in a narrow WebView, side context when it fits. */
+.work-center-entry{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 16px;color:var(--hint);font-size:13px}
+.work-center-entry .btn,.work-center-panel .btn{min-height:44px}
+.work-center-layout{display:grid;gap:12px;padding:12px 14px 24px;align-items:start}
+.work-center-sidebar{display:grid;gap:12px;min-width:0}
+.work-center-panel{min-width:0;padding:14px;border:1px solid var(--sep);border-radius:16px;background:var(--bg2)}
+.work-center-panel h2{font-size:17px;margin:0;line-height:1.3;overflow-wrap:anywhere}
+.work-center-panel p{font-size:13px;color:var(--hint);margin:4px 0 0;overflow-wrap:anywhere}
+.work-center-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.work-center-buckets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:0 0 12px}
+.work-center-buckets .btn{white-space:normal;padding:5px 3px;line-height:1.25;font-size:12px;min-width:0}
+.work-center-buckets .btn[aria-pressed=true]{background:var(--accent-soft);border-color:var(--accent);color:var(--text)}
+.work-center-buckets strong{display:block;font-size:16px}
+.work-center-task{padding:11px 0;border-top:1px solid var(--sep);overflow-wrap:anywhere}
+.work-center-task h3{margin:0;font-size:15px}
+.work-center-task-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.work-center-task-actions .btn{padding:6px 9px;white-space:normal}
+.work-center-notice{font-size:13px;overflow-wrap:anywhere}.work-center-notice:not(:empty){margin-top:10px}
+.work-center-space{width:100%;text-align:left;white-space:normal;overflow-wrap:anywhere;margin:4px 0}
+.work-center-panel :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media(min-width:900px){.work-center-layout{grid-template-columns:minmax(0,2fr) minmax(220px,1fr)}}
+
+/* Compact resource cards: actions that fit a phone, with secondary groups
+   using the native keyboard/touch behaviour of details and summary. */
+.ui-resource-actions,.ui-resource-grid {
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;
+}
+.ui-resource-actions {margin:10px 16px 12px}
+.ui-resource-actions>.btn,.ui-resource-grid>.btn {
+  min-inline-size:0!important;min-block-size:44px;white-space:normal;
+  overflow-wrap:anywhere;line-height:1.25;padding:8px;
+}
+.ui-resource-actions>.btn-p:first-child:nth-last-child(odd) {grid-column:1 / -1}
+.ui-profile-external {min-height:44px;margin-top:4px}
+.ui-resource-fold {
+  margin:8px 16px;border:1px solid var(--border);border-radius:var(--radius-lg);
+  background:var(--bg2);min-width:0;overflow-wrap:anywhere;
+}
+.ui-resource-fold>summary {
+  box-sizing:border-box;min-height:52px;display:grid;align-content:center;
+  position:relative;gap:3px;padding:8px 40px 8px 12px;cursor:pointer;list-style:none;
+}
+.ui-resource-fold>summary::-webkit-details-marker {display:none}
+.ui-resource-fold>summary::before {content:none;display:none}
+.ui-resource-fold>summary::after {
+  content:'›';position:absolute;right:14px;top:50%;color:var(--hint);
+  line-height:1;font-size:24px;transform:translateY(-50%) rotate(90deg);
+}
+.ui-resource-fold[open]>summary::after {transform:translateY(-50%) rotate(-90deg)}
+.ui-resource-title {color:var(--text);font-size:14px;font-weight:700}
+.ui-resource-hint {color:var(--hint);font-size:12px}
+.ui-resource-body {padding:8px 10px 10px;border-top:1px solid var(--border)}
+.ui-resource-body>.lst,.ui-resource-body>.sec {margin-inline:0}
+.ui-resource-body>.sec {padding-inline:0}
+.ui-resource-fold>summary:focus-visible {outline:2px solid var(--accent);outline-offset:-3px;border-radius:var(--radius-lg)}
+#s-home #homeProjectsFold .qa-grid {padding:8px 0 0}
+#s-home .qa-tile {font:inherit;color:inherit}
+#s-home .qa-tile:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+
+.ui-resource-operation {min-width:44px;min-height:44px}

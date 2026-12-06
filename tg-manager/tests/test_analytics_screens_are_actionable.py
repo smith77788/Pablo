@@ -58,7 +58,10 @@ def test_graph_numbers_are_explained_and_lead_somewhere():
 
 
 def test_graph_overlap_pairs_can_be_opened():
-    body = _no_comments(_fn("openGraph"))
+    # Строки пар рисует _graphOverlapsRender: после постраничной догрузки
+    # openGraph только грузит, и первая страница, и следующие идут через неё.
+    body = _no_comments(_fn("openGraph")) + _no_comments(_fn("_graphOverlapsRender"))
+    assert "_graphOverlapsRender()" in _no_comments(_fn("openGraph"))
     assert body.count("openTgUser(") == 2, "обе стороны пары должны открываться"
     assert "r.username_a" in body and "r.username_b" in body
     # Процент остаётся долей → процентами: единица измерения не поехала.

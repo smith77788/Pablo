@@ -9,9 +9,8 @@
 Через `get_best_account` аккаунт берёт `resource_selector.select_accounts`, то
 есть и волны strike, и «оживление» сообществ.
 
-Правило «в карантине ВСЕ — работаем всеми» обязано совпадать во всех трёх
-местах (`op_worker._filter_quarantined_accounts`, `select_all_active`, здесь):
-разъехавшись, они дали бы разное поведение на одном и том же флоте.
+Пустой допуск после фильтрации или сбоя чтения означает отсутствие пригодных
+аккаунтов: ни ранжирование, ни балансировка не могут вернуть их обратно.
 """
 from __future__ import annotations
 
@@ -76,18 +75,25 @@ async def test_best_account_asks_the_pulse():
     assert pool.quar_calls == 1, "дверь вообще не спрашивает риск-пульс"
 
 
-async def test_best_account_works_when_the_whole_fleet_is_quarantined():
-    """То же правило, что у двух других дверей: обнулить операцию хуже."""
+async def test_best_account_blocks_a_wholly_quarantined_fleet():
     acc = await fe.get_best_account(_Pool([1, 2], quarantined=[1, 2]), 1)
-    assert acc is not None, (
-        "на полностью карантинном флоте дверь вернула пусто — это расходится "
-        "с op_worker._filter_quarantined_accounts и select_all_active"
-    )
+    assert acc is None
 
 
-async def test_best_account_fails_open():
-    acc = await fe.get_best_account(_Pool([1], quarantined=[1], boom=True), 1)
-    assert acc is not None, "сбой пульса не должен останавливать ядро"
+async def test_best_account_blocks_when_pulse_is_unavailable():
+    pool = _Pool([1], quarantined=[1], boom=True)
+    assert await fe.get_best_account(pool, 1) is None
+    assert pool.quar_calls == 2
+
+
+async def test_best_account_blocks_when_every_candidate_is_cooling(monkeypatch):
+    monkeypatch.setattr(fe, "is_account_cooling", lambda _account_id: True)
+    assert await fe.get_best_account(_Pool([1, 2]), 1) is None
+
+
+async def test_best_account_does_not_revive_excluded_candidates(monkeypatch):
+    monkeypatch.setattr(fe, "is_account_cooling", lambda account_id: account_id == 2)
+    assert await fe.get_best_account(_Pool([1, 2], quarantined=[1]), 1) is None
 
 
 async def test_active_accounts_skip_the_quarantined_one():
@@ -95,14 +101,14 @@ async def test_active_accounts_skip_the_quarantined_one():
     assert sorted(int(r["id"]) for r in rows) == [1, 3]
 
 
-async def test_active_accounts_survive_a_wholly_quarantined_fleet():
+async def test_active_accounts_block_a_wholly_quarantined_fleet():
     rows = await fe.get_active_accounts(_Pool([1, 2], quarantined=[1, 2]), 1)
-    assert sorted(int(r["id"]) for r in rows) == [1, 2]
+    assert rows == []
 
 
-async def test_active_accounts_fail_open():
+async def test_active_accounts_block_when_pulse_is_unavailable():
     rows = await fe.get_active_accounts(_Pool([1, 2], quarantined=[1], boom=True), 1)
-    assert sorted(int(r["id"]) for r in rows) == [1, 2]
+    assert rows == []
 
 
 def _calls(fn):

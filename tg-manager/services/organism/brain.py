@@ -243,12 +243,41 @@ def build_suggestions(snap: dict, dismissed=(), snoozed=None, now: float | None 
             "отложить, флот прогреть.", {"kind": "governor"})
 
     bots = snap.get("bots") or {}
-    if bots.get("inactive", 0) > 0 and bots.get("total", 0) > 0:
-        add("bots_inactive", "warn",
-            f"{bots['inactive']} из {bots['total']} ботов сети неактивны",
-            "Неактивные боты не принимают вебхуки и не участвуют в сетевой "
-            "рассылке. Проверьте токены/вебхуки в разделе сети.",
-            {"kind": "bots"})
+    total = bots.get("total", 0)
+    if total > 0:
+        token_dead = bots.get("broken_token", 0)
+        webhook_stuck = bots.get("broken_webhook", 0)
+        paused = bots.get("paused", 0)
+        inactive = bots.get("inactive", 0)
+        # Есть ли разбивка по причине (новый снимок с колонками здоровья).
+        reasoned = any(k in bots for k in
+                       ("broken_token", "broken_webhook", "paused"))
+        if token_dead > 0:
+            add("bots_token_revoked", "warn",
+                f"{token_dead} из {total} ботов сети молчат — отозван токен",
+                "Telegram больше не принимает токен этих ботов: подписчикам они "
+                "не отвечают и в сетевую рассылку не идут. Замените токен в "
+                "разделе сети — подписчики, воронки и правила сохранятся.",
+                {"kind": "bots"})
+        if webhook_stuck > 0:
+            add("bots_webhook_stuck", "warn",
+                f"{webhook_stuck} {plural(webhook_stuck, 'бот', 'бота', 'ботов')} "
+                "сети: обновления перехватывает вебхук",
+                "Пока вебхук стоит, часть сообщений идёт мимо бота. Продукт "
+                "снимает такой вебхук сам; если бот не ожил — проверьте его в "
+                "разделе сети.",
+                {"kind": "bots"})
+        # Общий сигнал — когда разбивки нет (старый снимок) или остались
+        # неактивные, не объяснённые ни отозванным токеном, ни намеренной
+        # паузой. Паузу владельца поломкой не считаем и «проверьте токен» по
+        # ней не навязываем.
+        unexplained = inactive if not reasoned else (inactive - token_dead - paused)
+        if unexplained > 0:
+            add("bots_inactive", "warn",
+                f"{unexplained} из {total} ботов сети неактивны",
+                "Неактивные боты не принимают вебхуки и не участвуют в сетевой "
+                "рассылке. Проверьте токены/вебхуки в разделе сети.",
+                {"kind": "bots"})
     if bots.get("community_empty", 0) > 0:
         add("community_empty", "opportunity",
             f"{bots['community_empty']} сообществ без каналов",

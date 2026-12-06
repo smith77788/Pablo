@@ -34,6 +34,14 @@ def test_split_parts_small_and_large():
     assert b"".join(parts) == b"abcdefg"
 
 
+@pytest.mark.parametrize(("ending", "trailing"), [(b"\n", True), (b"\r\n", False)])
+def test_count_restore_csv_records_with_large_multiline_cell(ending, trailing):
+    field = b'"' + (b'x' * 192_000) + b' ""quoted""\r\ntext"'
+    raw = ending.join([b'id,note', b'1,' + field, b'2,done'])
+    assert bk._csv_rows(raw + (ending if trailing else b"")) == 2
+    assert bk._csv_rows(b"id,note" + ending) == 0
+
+
 def test_backup_chat_id_from_env(monkeypatch):
     monkeypatch.setenv("DB_BACKUP_CHAT_ID", "12345")
     assert bk.backup_chat_id() == 12345
@@ -74,19 +82,41 @@ class _FakeBot:
         self.docs.append((chat_id, getattr(document, "filename", "?"), caption))
 
 
-def _tiny_archive() -> bytes:
+def _tiny_archive(entries=None) -> bytes:
     """Настоящий tar.gz из одной таблицы: перед отправкой архив проверяется
     на восстановимость, и байты-заглушка эту проверку честно не проходят."""
     import io as _io
     import tarfile as _tar
     buf = _io.BytesIO()
     with _tar.open(fileobj=buf, mode="w:gz") as tar:
-        for name, raw in (("data/t.csv", b"id\n1\n"),
-                          ("manifest.json", b'{"version": 1, "tables": ["t"]}')):
+        if entries is None:
+            entries = (("data/t.csv", b"id\n1\n"),
+                       ("manifest.json", b'{"version": 1, "tables": ["t"]}'))
+        for name, raw in entries:
             info = _tar.TarInfo(name)
             info.size = len(raw)
             tar.addfile(info, _io.BytesIO(raw))
     return buf.getvalue()
+
+
+@pytest.mark.parametrize("files", [
+    (),
+    (("manifest.json", b'{"tables": []}'),),
+    (("data/t.csv", b"id\n1\n"),),
+    (("manifest.json", b'{"tables": ["t"]}'),),
+    (("manifest.json", b'{"tables": ["other"]}'), ("data/t.csv", b"id\n1\n")),
+    (("manifest.json", b'{"tables": ["t", "t"]}'), ("data/t.csv", b"id\n1\n")),
+    (("manifest.json", b'{"tables": ["t"]}'), ("data/t.csv", b"id\n1\n"), ("data/t.csv", b"id\n2\n")),
+    (("manifest.json", b'{"tables": ["t"]}'), ("manifest.json", b'{"tables": ["t"]}'), ("data/t.csv", b"id\n1\n")),
+])
+def test_incomplete_or_ambiguous_archive_fails_before_db(files):
+    archive = _tiny_archive(files)
+    with pytest.raises(ValueError):
+        bk.verify_payload(archive, archive)
+    with pytest.raises(ValueError):
+        _run(bk.restore_drill(object(), archive))
+    with pytest.raises(ValueError):
+        _run(bk.restore_archive(object(), archive))
 
 
 def _acoro(v):
@@ -215,6 +245,9 @@ def test_backup_restore_roundtrip_isolated():
                 await c.execute("INSERT INTO parent(name) VALUES('Алиса'),('Боб'),('Ева')")
                 await c.execute(
                     "INSERT INTO child(parent_id, note) VALUES(1,'a'),(1,'b'),(3,'c')")
+                large_note = 'й' * 160_000 + '\r\n"строка"'
+                await c.execute("UPDATE child SET note=$1 WHERE id=2", large_note)
+
 
             # снять дамп (ничего не исключаем)
             archive = await bk.create_archive(pool, exclude=set())
@@ -225,6 +258,12 @@ def test_backup_restore_roundtrip_isolated():
             assert manifest["row_counts"]["parent"] == 3
             assert "parent_id_seq" in manifest.get("sequences", {}) or \
                    "parent_id_seq" in " ".join(manifest.get("sequences", {}).keys())
+
+            drill = await bk.restore_drill(pool, archive)
+            assert drill == dict(ok=True, tables=2, rows=6, mismatched=[], skipped=[])
+            async with pool.acquire() as c:
+                assert await c.fetchval("SELECT to_regnamespace('restore_drill_tmp')") is None
+                assert await c.fetchval("SELECT note FROM child WHERE id=2") == large_note
 
             # испортить данные
             async with pool.acquire() as c:
@@ -310,3 +349,19 @@ def test_broken_archive_is_not_sent(monkeypatch):
     res = _run(bk.run_backup_once(object(), bot))
     assert res["ok"] is False and "проверка архива" in res["error"]
     assert bot.docs == []
+
+
+@pytest.mark.parametrize("header", [b"", b"id,id\n", b',id\n', b'"unfinished\n'])
+def test_bad_column_header_rejected_before_restore_or_upload(header):
+    archive = _tiny_archive((("manifest.json", b'{"version":1,"tables":["t"]}'),
+                             ("data/t.csv", header)))
+    with pytest.raises(ValueError, match="заголовок CSV"):
+        bk.verify_payload(archive, archive)
+    with pytest.raises(ValueError, match="заголовок CSV"):
+        _run(bk.restore_archive(object(), archive))
+    with pytest.raises(ValueError, match="заголовок CSV"):
+        _run(bk.restore_drill(object(), archive))
+
+
+def test_csv_column_names_can_be_quoted_and_span_lines():
+    assert bk._csv_columns(b'"a,b","c""d","e\nf"\r\n1,2,3\r\n') == ["a,b", 'c"d', "e\nf"]

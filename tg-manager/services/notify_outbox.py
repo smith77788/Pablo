@@ -44,19 +44,28 @@ _PER_USER_CAP = 200
 # Сколько держим взятую строку, пока идёт отправка. Упавший процесс отдаёт её
 # соседу через этот срок.
 _CLAIM_S = 300
+# После подтверждённой доставки повторяем только запись в БД, не отправку.
+_ACK_RETRY_S = 0.075
+# Один зависший HTTP-ответ не держит весь проход. Лимит включает запасной
+# запрос с простым текстом. Даже 20 таймаутов укладываются в срок захвата.
+_SEND_TIMEOUT_S = 10.0
 # Разнос отправок ОДНОМУ получателю внутри прохода. Telegram держит ~1 сообщение
 # в секунду на чат; слать весь батч подряд одному владельцу — снова упереться в
 # лимит (429 → перенос → затяжка). Разные получатели паузой не разделяются.
 _PER_USER_SEND_GAP_S = 1.1
 
 _DELAYED_NOTE = "⏳ <i>Отчёт задержался: Telegram не принял его вовремя.</i>\n\n"
+# Запланированные напоминания (lead_desk.schedule_reminder) ложатся в ту же
+# очередь со сроком в будущем: доставка в срок — их смысл, а не задержка,
+# поэтому подписи «Отчёт задержался» у них нет.
+SCHEDULED_PREFS = frozenset({"lead_reminder", "op_started"})
 
 
-def _metric(name: str, **labels) -> None:
+def _metric(name: str, *, count: int = 1, **labels) -> None:
     try:
         from services import metrics as _m
 
-        _m.inc(name, labels or None)
+        _m.inc(name, labels or None, count)
     except Exception:
         pass
 
@@ -98,16 +107,25 @@ async def enqueue(pool, user_id: int, pref: str, text: str, reply_markup=None,
     if pool is None or not text:
         return False
     try:
-        row_id = await pool.fetchval(
-            """INSERT INTO notification_outbox
-                   (user_id, pref, text, reply_markup, last_error, next_attempt_at)
-               SELECT $1, $2, $3, $4, $5, now() + make_interval(secs => $6)
-                WHERE (SELECT COUNT(*) FROM notification_outbox
-                        WHERE user_id = $1) < $7
-               RETURNING id""",
-            int(user_id), str(pref or "")[:40], str(text),
-            _markup_to_text(reply_markup), str(error or "")[:300],
-            float(max(delay_s, backoff_for(1))), _PER_USER_CAP)
+        uid = int(user_id)
+        async with pool.acquire() as conn, conn.transaction(isolation="read_committed"):
+            # Сериализуем только постановки одному получателю. Второй запрос
+            # видит свежий снимок после получения блокировки; блокировка
+            # внутри самого INSERT не устранила бы гонку снимков.
+            await conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                f"notification-outbox:{uid}",
+            )
+            row_id = await conn.fetchval(
+                """INSERT INTO notification_outbox
+                       (user_id, pref, text, reply_markup, last_error, next_attempt_at)
+                   SELECT $1, $2, $3, $4, $5, now() + make_interval(secs => $6)
+                    WHERE (SELECT COUNT(*) FROM notification_outbox
+                            WHERE user_id = $1) < $7
+                   RETURNING id""",
+                uid, str(pref or "")[:40], str(text),
+                _markup_to_text(reply_markup), str(error or "")[:300],
+                float(max(delay_s, backoff_for(1))), _PER_USER_CAP)
     except Exception:
         log_exc_swallow(log, f"notify_outbox.enqueue user={user_id}")
         return False
@@ -135,11 +153,11 @@ async def _claim(pool) -> list:
         _BATCH, float(_CLAIM_S))
 
 
-async def _send(bot, user_id: int, text: str, markup) -> None:
+async def _send(bot, user_id: int, text: str, markup, *, late: bool = True) -> None:
     """Отправить; ошибка разметки/длины — простым текстом, как notify_if_enabled."""
     from database import db
 
-    body = _DELAYED_NOTE + text
+    body = (_DELAYED_NOTE + text) if late else text
     try:
         await bot.send_message(user_id, body, parse_mode="HTML",
                                reply_markup=markup)
@@ -150,7 +168,7 @@ async def _send(bot, user_id: int, text: str, markup) -> None:
     plain = db._html_to_plain(body)
     if len(plain) > db._TG_MESSAGE_LIMIT:
         plain = plain[:db._TG_MESSAGE_LIMIT - 1].rstrip() + "…"
-    await bot.send_message(user_id, plain, reply_markup=markup)
+    await bot.send_message(user_id, plain, parse_mode=None, reply_markup=markup)
 
 
 async def deliver_once(pool, bot) -> int:
@@ -166,8 +184,27 @@ async def deliver_once(pool, bot) -> int:
         return 0
     delivered = 0
     _last_to_user: dict[int, float] = {}  # когда в этом проходе слали этому uid
+    retry_user_at: dict[int, float] = {}
+    loop = asyncio.get_running_loop()
+    claimed_ids = [int(row["id"]) for row in rows]
     for r in rows:
         rid, uid, pref = int(r["id"]), int(r["user_id"]), r["pref"] or ""
+        attempt = int(r["attempts"])
+        remaining = retry_user_at.get(uid, 0.0) - loop.time()
+        if remaining > 0:
+            # Telegram уже сообщил срок для этого получателя. Не расходуем на
+            # соседнюю строку запрос; остальные чаты продолжаем. Не меняем
+            # номер захвата: его монотонность защищает от запоздалых воркеров.
+            try:
+                await pool.execute(
+                    "UPDATE notification_outbox "
+                    "SET next_attempt_at = now() + make_interval(secs => $3) "
+                    "WHERE id = $1 AND attempts = $2",
+                    rid, attempt, remaining,
+                )
+            except Exception:
+                log_exc_swallow(log, f"notify_outbox: срок ограничения для {rid} не записан")
+            continue
         # Под лимит Telegram на чат: если этому владельцу только что слали в этом
         # же проходе, выдержим паузу — иначе весь его батч словит 429 и уедет в
         # перенос. На первого для uid паузы нет, разных uid не тормозим.
@@ -178,13 +215,35 @@ async def deliver_once(pool, bot) -> int:
                 await asyncio.sleep(_gap)
         _last_to_user[uid] = asyncio.get_running_loop().time()
         try:
-            await _send(bot, uid, r["text"], _markup_from_text(r["reply_markup"]))
+            async with asyncio.timeout(_SEND_TIMEOUT_S):
+                await _send(bot, uid, r["text"], _markup_from_text(r["reply_markup"]),
+                            late=pref not in SCHEDULED_PREFS)
         except Exception as exc:
             permanent = (db._notify_failure_is_permanent(exc)
                          or db._notify_failure_is_content_error(exc))
             expired = float(r["age_s"] or 0) >= _MAX_AGE_S
+            reason = str(exc) or type(exc).__name__
+            retry_after = db._notify_retry_after(exc)
+            if retry_after:
+                wait_for_user = retry_after + 1
+                retry_user_at[uid] = loop.time() + wait_for_user
+                # Срок действует и на строки, не попавшие в этот пакет.
+                # Чужие чаты не ждут, более поздние сроки не сдвигаются.
+                # Для текущего пакета действует локальное отложение ниже
+                # или проверка retry_user_at перед отправкой.
+                try:
+                    await pool.execute(
+                        "UPDATE notification_outbox "
+                        "SET next_attempt_at = now() + make_interval(secs => $3) "
+                        "WHERE user_id = $1 AND id <> ALL($2::bigint[]) "
+                        "AND next_attempt_at < now() + make_interval(secs => $3)",
+                        uid, claimed_ids, wait_for_user,
+                    )
+                except Exception:
+                    log_exc_swallow(log, f"notify_outbox: срок ограничения чата user={uid} не записан")
             if permanent or expired:
-                await _drop(pool, rid)
+                if not await _drop(pool, rid, attempt):
+                    continue
                 if db._notify_failure_is_permanent(exc):
                     _metric("infragram_notifications_recipient_gone_total",
                             pref=pref[:40])
@@ -194,39 +253,42 @@ async def deliver_once(pool, bot) -> int:
                             pref=pref[:40])
                     log.error(
                         "notify_outbox: НЕ ДОСТАВЛЕНО user=%s pref=%s после %s "
-                        "попыток: %s", uid, pref, r["attempts"], str(exc)[:200])
+                        "попыток: %s", uid, pref, attempt, reason[:200])
                 continue
-            wait = backoff_for(int(r["attempts"]) + 1)
-            retry_after = getattr(exc, "retry_after", None)
-            try:
-                if retry_after:
-                    wait = max(wait, int(float(retry_after)) + 1)
-            except (TypeError, ValueError):
-                pass
+            wait = max(backoff_for(attempt + 1), retry_after + 1 if retry_after else 0)
             try:
                 await pool.execute(
                     "UPDATE notification_outbox "
-                    "SET next_attempt_at = now() + make_interval(secs => $2), "
-                    "    last_error = $3 WHERE id = $1",
-                    rid, float(wait), str(exc)[:300])
+                    "SET next_attempt_at = now() + make_interval(secs => $3), "
+                    "    last_error = $4 WHERE id = $1 AND attempts = $2",
+                    rid, attempt, float(wait), reason[:300])
             except Exception:
                 # Срок захвата (_CLAIM_S) уже стоит — строка вернётся сама.
                 log_exc_swallow(log, f"notify_outbox: срок повтора {rid} не записан")
             continue
         delivered += 1
-        await _drop(pool, rid)
+        await _drop(pool, rid, attempt)
     if delivered:
-        _metric("infragram_notifications_redelivered_total")
+        _metric("infragram_notifications_redelivered_total", count=delivered)
     return delivered
 
 
-async def _drop(pool, rid: int) -> None:
-    try:
-        await pool.execute("DELETE FROM notification_outbox WHERE id = $1", rid)
-    except Exception:
-        # Не удалилась — через _CLAIM_S уйдёт повтором: лишний отчёт дешевле
-        # потерянного.
-        log_exc_swallow(log, f"notify_outbox: строка {rid} не удалена")
+async def _drop(pool, rid: int, attempt: int) -> bool:
+    """Завершить только свой захват: другой процесс мог уже повторить попытку."""
+    for retry in (False, True):
+        try:
+            return await pool.execute(
+                "DELETE FROM notification_outbox WHERE id = $1 AND attempts = $2",
+                rid, attempt,
+            ) == "DELETE 1"
+        except Exception:
+            if retry:
+                # При устойчивом отказе строка вернётся после истечения
+                # захвата. Посланное не считаем потерянным.
+                log_exc_swallow(log, f"notify_outbox: строка {rid} не удалена")
+                return False
+            await asyncio.sleep(_ACK_RETRY_S)
+    return False
 
 
 async def run(pool, bot) -> None:

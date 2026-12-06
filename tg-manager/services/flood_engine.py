@@ -1368,43 +1368,27 @@ async def record_peer_flood(
 
 
 async def _drop_quarantined(pool, rows: list) -> list:
-    """Убрать из выборки аккаунты под карантином риск-пульса.
-
-    ЗАЧЕМ ЗДЕСЬ. get_best_account и get_active_accounts — это ещё две двери
-    выбора аккаунта для действия, рядом с resource_selector.select_all_active.
-    Мёртвые статусы и кулдаун в их условиях уже есть, а подтверждённое свежее
-    ограничение (restriction_events) они не спрашивали вовсе: аккаунт, который
-    риск-пульс только что убрал из работы, спокойно выигрывал ранжирование и
-    шёл в следующую операцию. Защита, стоящая в одной двери из трёх, — это
-    дыра, а не защита.
-
-    Правило «в карантине ВСЕ — работаем всеми» то же, что в
-    op_worker._filter_quarantined_accounts и в select_all_active: обнулить
-    операцию хуже, чем рискнуть, и три места обязаны вести себя одинаково.
-
-    Fail-open, как и сам пульс: ошибка проверки никого не держит.
-    """
+    """Не допускать к действию аккаунты с карантином или неизвестным допуском."""
     if not rows:
         return rows
     try:
         from services import infra_memory as _infra_mem
 
         quar = await _infra_mem.quarantined_accounts(
-            pool, [int(r["id"]) for r in rows])
+            pool, [int(r["id"]) for r in rows], strict=True)
         if not quar:
             return rows
         kept = [r for r in rows if int(r["id"]) not in quar]
         if not kept:
-            log.warning(
-                "flood_engine: в карантине ВЕСЬ флот (%d аккаунтов) — выбор "
-                "пойдёт по ним, иначе операция просто не состоится", len(rows))
-            return rows
-        log.info("flood_engine: пропущено %d аккаунтов в карантине риск-пульса",
-                 len(rows) - len(kept))
+            log.warning("flood_engine: все %d аккаунтов в карантине; выбор остановлен",
+                        len(rows))
+        else:
+            log.info("flood_engine: пропущено %d аккаунтов в карантине",
+                     len(rows) - len(kept))
         return kept
     except Exception:
-        log.debug("flood_engine: проверка карантина не удалась", exc_info=True)
-        return rows
+        log.warning("flood_engine: карантин не проверен; выбор остановлен", exc_info=True)
+        return []
 
 
 async def get_best_account(
@@ -1491,7 +1475,9 @@ async def get_best_account(
     # Previously only the in-memory signal was consulted here, so Physics
     # Engine's risk scoring never actually influenced which account got
     # picked for an operation — it was purely a dashboard number.
-    candidates = [r for r in rows if not is_account_cooling(r["id"])] or list(rows)
+    candidates = [r for r in rows if not is_account_cooling(r["id"])]
+    if not candidates:
+        return None
     safe = [r for r in candidates if (r["physics_ban_probability"] or 0.0) < 0.85]
     pool_rows = safe or candidates  # if everything is high-risk, still return the least-bad one
 
@@ -1519,7 +1505,7 @@ async def get_best_account(
             best_score = combined
             best = dict(row)
 
-    best = best or dict(rows[0])
+    best = best or dict(candidates[0])
 
     # Замкнуть петлю ротации: пометить выбранный аккаунт использованным, чтобы
     # last_used ASC в следующем выборе реально сдвигался. Best-effort — сбой

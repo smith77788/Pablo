@@ -17,8 +17,26 @@ let _ibHost = null;
 // Поиск по списку: по имени, нику и последнему сообщению. Длинный список
 // разговоров иначе листался глазами.
 let _ibQuery = '';
+let _ibListEpoch = 0;
+let _ibThreadEpoch = 0;
+let _ibAiEpoch = 0;
+const _ibSending = new Set();
+function _ibListIsCurrent(epoch) {
+  return epoch === _ibListEpoch && document.getElementById('s-inbox')?.classList.contains('show');
+}
+function _ibThreadIsCurrent(epoch) {
+  return epoch === _ibThreadEpoch && !!_ibHost?.closest('.screen.show')
+    && _ibHost.getClientRects().length > 0;
+}
+function _ibShowPaused(body, refreshFn) {
+  // Do not paint private messages or mark them read off-screen. If the
+  // operator returns via Back, offer retry instead of a permanent spinner.
+  if (body.isConnected) body.innerHTML = '<div style="padding:16px" role="status">' +
+    'Загрузка приостановлена после выхода с экрана. ' +
+    '<button class="btn btn-s" type="button" onclick="' + refreshFn + '">Обновить</button></div>';
+}
 function _ibEl(id) {
-  return (_ibHost && _ibHost.querySelector('#' + id)) || document.getElementById(id);
+  return _ibThreadIsCurrent(_ibThreadEpoch) ? _ibHost.querySelector('#' + id) : null;
 }
 // Широкий экран: список слева, переписка справа, как в почте и в amoCRM.
 // Решение принимается в момент клика: окно могли сузить между открытиями.
@@ -63,8 +81,10 @@ let _ibBadgeAt = 0;
 async function loadInboxBadge() {
   if (Date.now() - _ibBadgeAt < 60e3) return;   // не чаще раза в минуту
   _ibBadgeAt = Date.now();
+  const epoch = _ibListEpoch;
   try {
     const d = await api('/api/miniapp/inbox?waiting=1&limit=1');
+    if (epoch !== _ibListEpoch) { _ibBadgeAt = 0; return; }
     _ibWaitingCount = Number(d.waiting || 0);
     txt('m-inbox-cnt', _ibWaitingCount ? '⏳ ' + num(_ibWaitingCount) + ' ждут' : (d.total ? 'все отвечены' : ''));
   } catch (_) { _ibBadgeAt = 0; }
@@ -75,13 +95,23 @@ function openInboxWaiting() { return openInbox(true); }
 
 async function openInbox(waiting) {
   _ibTpl = null;   // шаблоны могли поменять на своём экране
+  const epoch = ++_ibListEpoch;
+  const previousPeer = _ibPeer?.peer_user_id;
+  ++_ibThreadEpoch;
+  _ibPeer = _ibHost = null;
+  _ibRows = [];
   if (waiting !== undefined) _ibWaiting = !!waiting;
+  const waitingOnly = _ibWaiting;
   _ibScreen('s-inbox', '📥 Входящие', 'openInbox()');
   push('s-inbox');
   const body = document.getElementById('s-inbox-body');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api(_ibWaiting ? '/api/miniapp/inbox?waiting=1' : '/api/miniapp/inbox');
+    const d = await api(waitingOnly ? '/api/miniapp/inbox?waiting=1' : '/api/miniapp/inbox');
+    if (!_ibListIsCurrent(epoch)) {
+      if (epoch === _ibListEpoch) _ibShowPaused(body, 'openInbox()');
+      return;
+    }
     _ibRows = d.threads || [];
     _ibWaitingCount = Number(d.waiting || 0);
     txt('m-inbox-cnt', _ibWaitingCount ? '⏳ ' + num(_ibWaitingCount) + ' ждут' : (d.total ? 'все отвечены' : ''));
@@ -97,7 +127,7 @@ async function openInbox(waiting) {
       out += '<div style="margin:0 16px 8px"><button class="btn btn-s" style="width:100%" onclick="inboxReadAll()">' +
         '👁 Прочитать все · ' + num(_ibUnread.length) + '</button></div>';
     }
-    if (_ibRows.length > 5) {
+    if (_ibRows.length > 5 || _ibQuery) {
       out += '<div style="margin:0 16px 8px"><input id="ibSearch" class="inp" type="search" ' +
         'placeholder="🔍 Имя, ник или текст" value="' + esc(_ibQuery) + '" oninput="inboxFilter(this.value)" style="width:100%"></div>';
     }
@@ -134,9 +164,15 @@ async function openInbox(waiting) {
     if (_ibQuery) inboxFilter(_ibQuery);
     // На широком экране сразу открыт первый разговор: пустая правая половина
     // ничего не сообщает, а первый в списке — тот, кто ждёт дольше всех.
-    if (_ibSplit()) openInboxThread(0);
+    if (_ibSplit()) {
+      const visible = [...body.querySelectorAll('.ib-row')].filter(row => row.style.display !== 'none');
+      const target = visible.find(row => _ibRows[Number(row.dataset.i)]?.peer_user_id === previousPeer)
+        || visible[0];
+      if (target) openInboxThread(Number(target.dataset.i));
+    }
   } catch (e) {
-    body.innerHTML = errHtml(errRu(e), 'openInbox()');
+    if (_ibListIsCurrent(epoch)) body.innerHTML = errHtml(errRu(e), 'openInbox()');
+    else if (epoch === _ibListEpoch) _ibShowPaused(body, 'openInbox()');
   }
 }
 
@@ -144,6 +180,7 @@ async function openInbox(waiting) {
 // как vaultReadAll в Хранилище. Ручка та же, что при открытии разговора
 // (POST …/read), поэтому обратимо на стороне Telegram как обычное чтение.
 async function inboxReadAll() {
+  const epoch = _ibListEpoch;
   const ids = (_ibRows || []).filter(function (t) { return Number(t.unread) > 0; })
     .map(function (t) { return t.peer_user_id; });
   if (!ids.length) return;
@@ -153,12 +190,14 @@ async function inboxReadAll() {
     catch (e) { bad++; }
   }
   toast(bad ? '👁 Прочитано: ' + ok + ', не получилось: ' + bad : '👁 Прочитано: ' + ok);
-  try { await openInbox(_ibWaiting); } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось обновить список')); }
+  try { if (_ibListIsCurrent(epoch)) await openInbox(_ibWaiting); } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось обновить список')); }
 }
 
 async function openInboxThread(i) {
+  if (typeof liveDictationCancel === 'function') liveDictationCancel();
   const t = _ibRows[i];
   if (!t) return;
+  const epoch = ++_ibThreadEpoch;
   _ibPeer = t;
   const nm = t.name || (t.username ? '@' + t.username : 'ID ' + t.peer_user_id);
   const pane = document.getElementById('s-inbox-pane');
@@ -172,7 +211,7 @@ async function openInboxThread(i) {
     pane.innerHTML = '<div class="ib-pane-hdr">💬 ' + esc(nm) + '</div><div id="s-inbox-pane-body"></div>';
     body = document.getElementById('s-inbox-pane-body');
   } else {
-    _ibScreen('s-inboxthread', '💬 Переписка', 'openInboxThread(' + i + ')');
+    _ibScreen('s-inboxthread', '💬 Переписка', 'refreshInboxThread()');
     push('s-inboxthread');
     const ttl = document.getElementById('s-inboxthread-title');
     if (ttl) ttl.textContent = '💬 ' + nm;
@@ -182,6 +221,10 @@ async function openInboxThread(i) {
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     const d = await api('/api/miniapp/inbox/' + t.peer_user_id);
+    if (!_ibThreadIsCurrent(epoch)) {
+      if (epoch === _ibThreadEpoch) _ibShowPaused(body, 'refreshInboxThread()');
+      return;
+    }
     // Открыли — значит прочитали; ошибка отметки не мешает чтению.
     api('/api/miniapp/inbox/' + t.peer_user_id + '/read', {method: 'POST'}).catch(function () {});
     const msgs = d.messages || [];
@@ -213,9 +256,11 @@ async function openInboxThread(i) {
         '<div class="preset-row" id="ibQuick"></div>' +
         '<textarea id="ibReplyText" class="input-bc" rows="3" maxlength="4000" placeholder="Ответ через бота… (Ctrl+Enter — отправить)" style="width:100%" ' +
           'onkeydown="sendOnCtrlEnter(event, sendInboxReply)" oninput="_ibKeepDraft()">' + esc(loadDraft(_ibDraftKey(t))) + '</textarea>' +
+        (typeof liveDictationControls === 'function' ? liveDictationControls('inbox') : '') +
         '<button class="btn" style="margin-top:6px;width:100%" onclick="sendInboxReply()">Отправить через бота</button>' +
         '</div>';
     }
+    out += '<div style="padding:0 16px 8px">' + telegramAiControls('inbox') + '</div>';
     out += '<div style="display:flex;gap:8px;padding:4px 16px 20px">';
     const link = t.username ? 'https://t.me/' + encodeURIComponent(t.username) : 'tg://user?id=' + t.peer_user_id;
     out += '<a class="btn btn-s" style="flex:1;text-align:center;text-decoration:none;font-size:12px;padding:10px 6px" href="' + esc(link) + '" target="_blank">✈️ Открыть в Telegram</a>';
@@ -239,8 +284,14 @@ async function openInboxThread(i) {
     body.innerHTML = out;
     if (canRelay) _ibQuickReplies();
   } catch (e) {
-    body.innerHTML = errHtml(errRu(e), 'openInboxThread(' + i + ')');
+    if (_ibThreadIsCurrent(epoch)) body.innerHTML = errHtml(errRu(e), 'refreshInboxThread()');
+    else if (epoch === _ibThreadEpoch) _ibShowPaused(body, 'refreshInboxThread()');
   }
+}
+
+function refreshInboxThread() {
+  const index = _ibRows.indexOf(_ibPeer);
+  if (_ibThreadIsCurrent(_ibThreadEpoch) && index >= 0) return openInboxThread(index);
 }
 
 function _ibAiIntent(x) {
@@ -262,24 +313,30 @@ async function inboxAiDraft() {
   const t = _ibPeer;
   const box = _ibEl('ibAiOut');
   if (!t || !box) return;
+  const epoch = _ibThreadEpoch, aiEpoch = ++_ibAiEpoch;
+  const current = () => _ibThreadIsCurrent(epoch) && aiEpoch === _ibAiEpoch
+    && box === _ibEl('ibAiOut');
+  const initialReply = _ibEl('ibReplyText')?.value;
   box.innerHTML = '<div style="font-size:12px;color:var(--hint);padding:6px 0">⏳ ИИ пишет черновик…</div>';
   try {
     const d = await api('/api/miniapp/inbox/' + t.peer_user_id + '/ai-draft', {method: 'POST'});
+    if (!current()) return;
     if (!d.draft) {
       box.innerHTML = _ibAiIntent(d.intent) + '<div style="font-size:12px;color:var(--hint);padding:6px 0">' + esc(d.reason || 'Черновика нет') + '</div>';
       return;
     }
     const ta = _ibEl('ibReplyText');
-    if (ta) {
+    if (ta && ta.value === initialReply && !initialReply.trim()) {
       ta.value = d.draft;
       _ibKeepDraft();
       box.innerHTML = _ibAiIntent(d.intent) + _ibAiBasis(d) + '<div style="font-size:12px;color:var(--hint);padding:6px 0">Черновик в поле ответа — проверьте и отправьте сами.</div>';
     } else {
       box.innerHTML = _ibAiIntent(d.intent) + _ibAiBasis(d) +
         '<div style="font-size:13px;white-space:pre-wrap;background:var(--bg2);border-radius:10px;padding:8px 10px">' + esc(d.draft) + '</div>' +
-        '<div style="font-size:11px;color:var(--hint);padding:6px 0">Скопируйте и отправьте из Telegram.</div>';
+        '<div style="font-size:11px;color:var(--hint);padding:6px 0">' + (ta ? 'Ваш текст не изменён. Предложение можно скопировать.' : 'Скопируйте и отправьте из Telegram.') + '</div>';
     }
   } catch (e) {
+    if (!current()) return;
     box.innerHTML = '<div style="font-size:12px;color:var(--hint);padding:6px 0">⚠️ ' + esc(errRu(e, 'Черновик не получился')) + '</div>';
   }
 }
@@ -288,13 +345,18 @@ async function inboxAiSummary() {
   const t = _ibPeer;
   const box = _ibEl('ibAiOut');
   if (!t || !box) return;
+  const epoch = _ibThreadEpoch, aiEpoch = ++_ibAiEpoch;
+  const current = () => _ibThreadIsCurrent(epoch) && aiEpoch === _ibAiEpoch
+    && box === _ibEl('ibAiOut');
   box.innerHTML = '<div style="font-size:12px;color:var(--hint);padding:6px 0">⏳ ИИ сводит разговор…</div>';
   try {
     const d = await api('/api/miniapp/inbox/' + t.peer_user_id + '/ai-summary', {method: 'POST'});
+    if (!current()) return;
     box.innerHTML = _ibAiIntent(d.intent) + (d.summary
       ? '<div style="font-size:13px;white-space:pre-wrap;background:var(--bg2);border-radius:10px;padding:8px 10px">' + esc(d.summary) + '</div>'
       : '<div style="font-size:12px;color:var(--hint);padding:6px 0">' + esc(d.reason || 'Сводки нет') + '</div>');
   } catch (e) {
+    if (!current()) return;
     box.innerHTML = '<div style="font-size:12px;color:var(--hint);padding:6px 0">⚠️ ' + esc(errRu(e, 'Сводка не получилась')) + '</div>';
   }
 }
@@ -306,9 +368,13 @@ let _ibTpl = null;
 async function _ibQuickReplies() {
   const box = _ibEl('ibQuick');
   if (!box) return;
+  const epoch = _ibThreadEpoch;
   if (!_ibTpl) {
-    try { _ibTpl = (await api('/api/miniapp/templates?limit=100')).templates || []; }
-    catch (e) { _ibTpl = []; }
+    let templates = [];
+    try { templates = (await api('/api/miniapp/templates?limit=100')).templates || []; }
+    catch (e) {}
+    if (!_ibThreadIsCurrent(epoch) || box !== _ibEl('ibQuick')) return;
+    _ibTpl = templates;
   }
   // Частые первыми: порядок — по вставкам на этом устройстве (quick_replies.js).
   _ibTpl = tplByUse(_ibTpl);
@@ -366,11 +432,15 @@ function inboxFilter(q) {
   return shown;
 }
 async function inboxPickTpl() {
-  const k = await tplPickFrom(_ibTpl);
-  if (k >= 0) inboxUseTpl(k);
+  const epoch = _ibThreadEpoch, templates = _ibTpl;
+  const k = await tplPickFrom(templates);
+  if (k >= 0 && _ibThreadIsCurrent(epoch) && _ibTpl === templates) inboxUseTpl(k);
 }
 async function inboxSaveTpl() {
-  if (await tplSaveFrom(_ibEl('ibReplyText'))) { _ibTpl = null; _ibQuickReplies(); }
+  const epoch = _ibThreadEpoch, el = _ibEl('ibReplyText');
+  if (el && await tplSaveFrom(el) && _ibThreadIsCurrent(epoch)) {
+    _ibTpl = null; _ibQuickReplies();
+  }
 }
 
 // Индекс следующего ждущего ответа разговора после from (по кругу), -1 — нет.
@@ -386,20 +456,26 @@ function inboxNextWaiting(rows, from) {
 async function sendInboxReply() {
   const t = _ibPeer;
   const el = _ibEl('ibReplyText');
-  const text = (el && el.value || '').trim();
-  if (!t || !text) { toast('Напишите ответ'); return; }
+  const original = el?.value || '';
+  const text = original.trim();
+  if (!t || !el || !text) { toast('Напишите ответ'); return; }
+  if (_ibSending.has(t.peer_user_id)) return;
+  const epoch = _ibThreadEpoch;
+  _ibSending.add(t.peer_user_id);
   const relay = (t.channels || []).find(function (c) { return c.source === 'relay'; }) || {};
   try {
     await api('/api/miniapp/inbox/' + t.peer_user_id + '/reply', {
       method: 'POST', body: JSON.stringify({text: text, bot_id: relay.bot_id || 0})});
     toast('✅ Отправлено');
-    clearDraft(_ibDraftKey(t));
+    if (loadDraft(_ibDraftKey(t)) === original) clearDraft(_ibDraftKey(t));
     // Ответили — разговор больше не ждёт; без этого «Следующий ждущий»
     // из соседнего разговора вёл бы обратно сюда.
     t.waiting = false;
     const i = _ibRows.indexOf(t);
-    if (i >= 0) openInboxThread(i);
+    if (i >= 0 && _ibThreadIsCurrent(epoch) && el.value === original) openInboxThread(i);
   } catch (e) {
     toast('⚠️ ' + errRu(e, 'Не удалось отправить'));
+  } finally {
+    _ibSending.delete(t.peer_user_id);
   }
 }

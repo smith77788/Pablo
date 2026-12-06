@@ -312,8 +312,18 @@ async def msg_ws_invite_code(
             reply_markup=kb.as_markup(),
         )
         return
+    try:
+        ws_id = await db.use_workspace_invite(pool, code, message.from_user.id)
+    except Exception:
+        log.exception("workspace join failed uid=%s", message.from_user.id)
+        cancel = InlineKeyboardBuilder()
+        cancel.button(text="❌ Отмена", callback_data=WorkspaceCb(action="menu"))
+        await message.answer(
+            "⚠️ Не удалось подтвердить вход. Попробуйте отправить код ещё раз.",
+            reply_markup=cancel.as_markup(),
+        )
+        return
     await state.clear()
-    ws_id = await db.use_workspace_invite(pool, code, message.from_user.id)
     if not ws_id:
         kb = InlineKeyboardBuilder()
         kb.button(text="🔄 Попробовать снова", callback_data=WorkspaceCb(action="join"))

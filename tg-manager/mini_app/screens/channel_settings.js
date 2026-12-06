@@ -1,15 +1,7 @@
-// Настройки канала и группы — то, что в Telegram лежит в «Изменить»:
-// тип (публичный/частный), обсуждение, подпись авторов, запрет копирования,
-// реакции, автоудаление, заявки на вступление; у групп — разрешения
-// участников, медленный режим, темы, история для новичков.
-//
-// Сервер: GET/POST /api/miniapp/channel/{id}/settings (services/channel_settings.py).
-// Каждая правка применяется сразу через аккаунт-владельца канала, и экран
-// перерисовывается по ответу — то есть показывает, что РЕАЛЬНО стоит в Telegram.
-
-let _csId = null;
-let _csData = null;
-
+// Управление настройками канала/группы. Один живой снимок на открытие
+// диалога и не больше одной записи за раз; Telegram определяет итог.
+let _csActive = null;
+const _csWrites = new Map();
 const CS_TTL = [[0, 'Выкл.'], [86400, '1 день'], [604800, '1 неделя'], [2592000, '1 месяц']];
 const CS_SLOW = [[0, 'Выкл.'], [10, '10 сек'], [30, '30 сек'], [60, '1 мин'], [300, '5 мин'], [900, '15 мин'], [3600, '1 час']];
 
@@ -22,138 +14,246 @@ function _csModal(inner) {
     el.addEventListener('click', ev => { if (ev.target === el) closeModal('csMbg'); });
     document.body.appendChild(el);
   }
-  el.innerHTML = '<div class="modal">' +
-    `<div class="modal-x" onclick="closeModal('csMbg')" role="button" tabindex="0" aria-label="Закрыть">✕</div>` +
+  el.innerHTML = '<div class="modal cs-sheet" role="dialog" aria-modal="true" aria-labelledby="csTitle">' +
+    '<button type="button" class="modal-x" onclick="closeModal(\x27csMbg\x27)" aria-label="Закрыть">✕</button>' +
     inner + '</div>';
   return el;
 }
 
+function _csCurrent(state) {
+  return _csActive === state && state.session === TK &&
+    document.getElementById('csMbg')?.classList.contains('show');
+}
+
 async function openChSettings(chId) {
-  _csId = chId;
-  _csData = null;
-  _csModal('<div class="modal-title">⚙️ Настройки</div><div class="spin-wrap"><div class="spin"></div></div>');
+  const id = String(chId);
+  const state = {id, session:TK, pane:'main', data:null, draft:null, saving:false, confirming:false};
+  _csActive = state;
+  _csModal('<div id="csTitle" class="modal-title">Настройки</div><p role="status">Загружаем настройки…</p>');
   showModal('csMbg');
   try {
-    _csData = await api('/api/miniapp/channel/' + encodeURIComponent(chId) + '/settings');
-    _csRender();
+    // Если диалог этого же ресурса открыли, пока старый POST ещё в полёте,
+    // читаем Telegram после записи, а не показываем снимок до записи.
+    const oldWrite = _csWrites.get(id);
+    if (oldWrite?.session === state.session) await oldWrite.done;
+    if (!_csCurrent(state)) return;
+    const d = await api('/api/miniapp/channel/' + encodeURIComponent(id) + '/settings');
+    if (!_csCurrent(state)) return;
+    if (!d?.settings || typeof d.settings.is_group !== 'boolean') throw new Error('Нет снимка настроек');
+    state.data = d;
+    _csRender(state);
   } catch (e) {
-    _csModal('<div class="modal-title">⚙️ Настройки</div>' +
-      `<div style="color:var(--red);font-size:14px;padding:8px 0">${esc(errRu(e, 'Не удалось прочитать настройки'))}</div>` +
-      `<button class="btn btn-s" style="width:100%" onclick="openChSettings('${escJs(String(chId))}')">Повторить</button>`);
+    if (!_csCurrent(state)) return;
+    const modal = _csModal('<div id="csTitle" class="modal-title">Настройки</div>' +
+      `<p role="alert" class="field-note">${esc(errRu(e, 'Не удалось прочитать настройки'))}</p>` +
+      '<button type="button" class="btn btn-s" data-cs-retry>Повторить</button>');
+    modal.querySelector('[data-cs-retry]').onclick = () => openChSettings(id);
   }
 }
 
-function _csToggle(key, label, on, hint) {
-  return `<label class="chk-row" style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;padding:9px 0;border-bottom:1px solid var(--sep)">
-    <span style="font-size:14px">${label}${hint ? `<div style="font-size:12px;color:var(--hint);line-height:1.35">${hint}</div>` : ''}</span>
-    <input type="checkbox" ${on ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--accent);flex:none"
-      onchange="csSet('${key}', this.checked, this)">
+function _csToggle(key, label, on, hint, perm = '') {
+  return `<label class="chk-row cs-row">
+    <span><span class="cs-label">${esc(label)}</span>${hint ? `<span class="cs-hint">${esc(hint)}</span>` : ''}</span>
+    <input type="checkbox" aria-label="${esc(label)}" ${on ? 'checked' : ''}
+      data-cs-setting="${esc(key)}" data-cs-control="${esc(perm || key)}"${perm ? ` data-cs-perm="${esc(perm)}"` : ''}>
   </label>`;
 }
 
 function _csSelect(key, label, value, opts, hint) {
-  const o = opts.map(([v, t]) => `<option value="${esc(String(v))}" ${String(v) === String(value) ? 'selected' : ''}>${esc(t)}</option>`).join('');
-  return `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--sep)">
-    <span style="font-size:14px">${label}${hint ? `<div style="font-size:12px;color:var(--hint);line-height:1.35">${hint}</div>` : ''}</span>
-    <select style="min-height:34px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:var(--radius);padding:4px 8px;font-size:13px;max-width:55%"
-      onchange="csSet('${key}', this.value, this)">${o}</select>
-  </div>`;
+  const known = opts.some(([v]) => String(v) === String(value));
+  const unit = key === 'ttl' || key === 'slowmode' ? ' сек.' : '';
+  const current = known ? '' : `<option disabled selected>Текущее: ${esc(String(value))}${unit}</option>`;
+  const options = opts.map(([v,t]) => `<option value="${esc(String(v))}"${String(v) === String(value) ? ' selected' : ''}>${esc(t)}</option>`).join('');
+  return `<label class="cs-row">
+    <span><span class="cs-label">${esc(label)}</span>${hint ? `<span class="cs-hint">${esc(hint)}</span>` : ''}</span>
+    <select aria-label="${esc(label)}" data-cs-setting="${esc(key)}" data-cs-control="${esc(key)}">${current}${options}</select>
+  </label>`;
 }
 
-function _csRender() {
-  const d = _csData || {};
-  const s = d.settings || {};
-  const g = !!s.is_group;
+function _csSetPane(state, modal, pane) {
+  if (!_csCurrent(state) || !modal.querySelector(`[data-cs-pane="${pane}"]`)) return;
+  state.pane = pane;
+  for (const section of modal.querySelectorAll('[data-cs-pane]')) section.hidden = section.dataset.csPane !== pane;
+  for (const button of modal.querySelectorAll('[data-cs-tab]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.csTab === pane));
+  }
+}
+
+function _csRender(state, message = '', failed = false, focusKey = '') {
+  if (!_csCurrent(state)) return;
+  const d = state.data, s = d.settings, g = s.is_group;
   const what = g ? 'группы' : 'канала';
-  const stat = (ico, name, val) => `<div style="flex:1 1 30%;background:var(--bg3);border-radius:var(--radius);padding:8px;text-align:center">
-    <div style="font-size:16px">${ico} ${num(val || 0)}</div><div style="font-size:11px;color:var(--hint)">${name}</div></div>`;
-
-  let html = `<div class="modal-title">⚙️ Настройки ${what}</div>
-    <div style="font-size:13px;color:var(--hint);margin:-4px 0 10px">${esc(s.title || '')}</div>
-    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
-      ${stat('👥', g ? 'участников' : 'подписчиков', s.members)}
-      ${stat('🛡', 'админов', s.admins)}
-      ${stat('🚫', 'в чёрном списке', s.banned)}
-      ${s.requests_pending ? stat('📨', 'заявок ждут', s.requests_pending) : ''}
-    </div>`;
-
-  // Тип: публичный с адресом или частный.
-  html += `<div class="sec" style="margin:4px 0">Тип ${what}</div>
-    <div style="display:flex;gap:8px;align-items:center;padding:4px 0 8px">
-      <input id="csUsername" value="${esc(s.username || '')}" placeholder="адрес (пусто — частный)"
-        style="flex:1;min-height:36px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:var(--radius);padding:6px 8px;font-size:13px">
-      <button class="btn btn-s" onclick="csSaveUsername(this)">Сохранить</button>
-    </div>
-    <div style="font-size:12px;color:var(--hint);margin-bottom:8px">${s.username ? '🌐 Публичный: <span role="button" tabindex="0" style="color:var(--accent);cursor:pointer" onclick="openTgUser(\'' + escJs(s.username) + '\')">t.me/' + esc(s.username) + ' ✈️</span>' : '🔒 Частный: вход только по ссылке-приглашению'}</div>`;
-
-  html += `<div class="sec" style="margin:8px 0 0">Основное</div>`;
-  if (!g) {
-    const groups = d.groups || [];
-    const opts = [[0, s.linked_chat_id ? 'Отвязать' : 'Нет']].concat(groups.map(x => [x.channel_id, x.title]));
-    if (s.linked_chat_id && !groups.some(x => Number(x.channel_id) === Number(s.linked_chat_id))) {
-      opts.unshift([s.linked_chat_id, 'Привязанная группа #' + s.linked_chat_id]);
-    }
-    html += _csSelect('discussion', '💬 Обсуждение', s.linked_chat_id || 0, opts,
-      groups.length ? 'Группа для комментариев' : 'Нет ваших групп под тем же аккаунтом');
-    html += _csToggle('signatures', '✍️ Подписывать сообщения', s.signatures);
+  const stats = [['Участники',s.members],['Администраторы',s.admins],['В чёрном списке',s.banned],
+    ...(s.requests_pending ? [['Заявки',s.requests_pending]] : [])];
+  const tabs = g ? [['main','Основное'],['group','Группа'],['permissions','Разрешения']]
+    : [['main','Основное'],['discussion','Обсуждение']];
+  const scope = d.groups || [];
+  const discussion = [[0, s.linked_chat_id ? 'Отвязать' : 'Нет'],
+    ...scope.map(x => [x.channel_id, x.title])];
+  if (s.linked_chat_id && !scope.some(x => String(x.channel_id) === String(s.linked_chat_id))) {
+    discussion.unshift([s.linked_chat_id, 'Привязанная группа #' + s.linked_chat_id]);
   }
-  html += _csToggle('noforwards', '🔒 Запретить копирование', s.noforwards,
-    'Нельзя пересылать, копировать и сохранять материалы');
-  html += _csSelect('reactions', '❤️ Реакции', s.reactions === 'none' ? 'none' : 'all',
-    [['all', 'Все'], ['none', 'Выключены']].concat(s.reactions === 'some' ? [['some', 'Выборочно (в Telegram)']] : []));
-  html += _csSelect('ttl', '⏳ Автоудаление сообщений', s.ttl || 0, CS_TTL);
-  html += _csToggle('join_request', '📨 Вступление по заявке', s.join_request,
-    'Новых участников одобряет админ; о заявках придёт уведомление');
-
-  if (g) {
-    html += `<div class="sec" style="margin:8px 0 0">Группа</div>`;
-    html += _csSelect('slowmode', '🐢 Медленный режим', s.slowmode || 0, CS_SLOW);
-    html += _csToggle('forum', '🗂 Темы', s.forum, 'Чат делится на темы');
-    html += _csToggle('hidden_prehistory', '🙈 Скрыть историю от новичков', s.hidden_prehistory);
-    html += _csToggle('join_to_send', '✋ Писать — только вступившим', s.join_to_send);
-    const perms = s.permissions || {};
-    const labels = d.perm_labels || {};
-    const allowed = Object.keys(labels).filter(k => perms[k] !== false).length;
-    html += `<div class="sec" style="margin:8px 0 0">🔑 Разрешения участников · ${allowed}/${Object.keys(labels).length}</div>`;
-    for (const k of Object.keys(labels)) {
-      html += `<label class="chk-row" style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;padding:8px 0;border-bottom:1px solid var(--sep)">
-        <span style="font-size:14px">${esc(labels[k])}</span>
-        <input type="checkbox" ${perms[k] !== false ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--accent)"
-          onchange="csSet('permissions', {'${escJs(k)}': this.checked}, this)">
-      </label>`;
-    }
+  const labels = d.perm_labels || {}, perms = s.permissions || {};
+  const entries = Object.entries(labels);
+  const allowed = entries.filter(([key]) => perms[key] !== false).length;
+  const modal = _csModal(`
+    <style>
+      #csMbg .cs-sheet {box-sizing:border-box;overflow-wrap:anywhere}
+      #csMbg .modal-x {border:0;min-width:44px;min-height:44px}
+      #csMbg .cs-resource-title {color:var(--hint);margin:0 0 8px}
+      #csMbg .cs-tabs {display:grid;grid-auto-columns:minmax(0,1fr);grid-auto-flow:column;gap:4px;margin:8px 0}
+      #csMbg .cs-tabs button {min-height:44px;padding:5px;white-space:normal}
+      #csMbg .cs-tabs button[aria-pressed="true"] {border-color:var(--accent);color:var(--accent)}
+      #csMbg .cs-fields {padding:0;margin:0;border:0;min-width:0}
+      #csMbg .cs-stats {display:flex;flex-wrap:wrap;gap:4px 10px;color:var(--hint);font-size:11px}
+      #csMbg .cs-row {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,42%);align-items:center;
+        gap:8px;min-height:48px;padding:6px 0;border-bottom:1px solid var(--sep)}
+      #csMbg .cs-row input {justify-self:end;width:18px;height:18px;accent-color:var(--accent)}
+      #csMbg .cs-row select,#csMbg .cs-address input {min-width:0;width:100%;box-sizing:border-box;min-height:44px;
+        border:1px solid var(--border);border-radius:var(--radius);padding:6px 8px;background:var(--bg);color:var(--text)}
+      #csMbg .cs-label {display:block;font-size:14px;font-weight:600}
+      #csMbg .cs-hint {display:block;font-size:12px;color:var(--hint);line-height:1.35}
+      #csMbg .cs-address {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:end}
+      #csMbg .cs-address .btn {min-height:44px;padding-inline:10px}
+      #csMbg .cs-open-public {min-height:44px;padding:0 4px;border:0;color:var(--accent);background:none}
+      #csMbg .cs-status {position:sticky;bottom:0;background:var(--bg);z-index:1;margin:4px 0 0;font-size:13px}
+      #csMbg .cs-status:not(:empty) {padding:8px 0}
+      #csMbg .cs-status[data-failed] {color:var(--red)}
+      #csMbg [hidden] {display:none!important}
+    </style>
+    <div id="csTitle" class="modal-title">Настройки ${what}</div>
+    <div class="cs-resource-title">${esc(s.title || 'Ресурс #' + state.id)}</div>
+    <div class="cs-stats">${stats.map(([label,value])=>`<span>${label}: ${num(value)}</span>`).join('')}</div>
+    <nav class="cs-tabs" aria-label="Разделы настроек">${tabs.map(([key,label])=>`
+      <button type="button" class="btn btn-s" data-cs-tab="${key}" aria-pressed="false">${label}</button>`).join('')}</nav>
+    <fieldset class="cs-fields" aria-label="Настройки ${what}" ${state.saving ? 'disabled' : ''}>
+      <section data-cs-pane="main" hidden>
+        <div class="cs-address">
+          <label><span class="cs-label">Публичный адрес</span>
+            <input id="csUsername" data-cs-control="address" value="${esc(state.draft ?? s.username ?? '')}"
+              placeholder="имя или t.me/имя" autocapitalize="none" spellcheck="false">
+          </label>
+          <button type="button" class="btn btn-s" data-cs-control="save-address" aria-label="Сохранить адрес">Сохранить</button>
+        </div>
+        <div class="cs-hint">${s.username ? `Публичный: <button type="button" class="cs-open-public" data-cs-public>t.me/${esc(s.username)} ↗</button>`
+          : 'Частный: доступ по приглашению'}</div>
+        ${_csToggle('noforwards','Запретить копирование',s.noforwards)}
+        ${_csSelect('reactions','Реакции',s.reactions || 'all',
+          [['all','Все'],['none','Выключены'],...(s.reactions === 'some' ? [['some','Выборочно (в Telegram)']] : [])])}
+        ${_csSelect('ttl','Автоудаление сообщений',s.ttl || 0,CS_TTL)}
+        ${_csToggle('join_request','Вступление по заявке',s.join_request,'Новых участников одобряет администратор')}
+      </section>
+      ${g ? `<section data-cs-pane="group" hidden>
+        ${_csSelect('slowmode','Медленный режим',s.slowmode || 0,CS_SLOW)}
+        ${_csToggle('forum','Темы',s.forum,'Чат делится на темы')}
+        ${_csToggle('hidden_prehistory','Скрыть историю от новичков',s.hidden_prehistory)}
+        ${_csToggle('join_to_send','Писать только вступившим',s.join_to_send)}
+      </section>
+      <section data-cs-pane="permissions" hidden>
+        <p class="cs-hint">Разрешено: ${allowed} из ${entries.length}</p>
+        ${entries.length ? entries.map(([key,label]) => _csToggle('permissions',label,perms[key] !== false,'',key)).join('') : '<p>Нет данных о разрешениях.</p>'}
+      </section>` : `<section data-cs-pane="discussion" hidden>
+        ${_csSelect('discussion','Группа для комментариев',s.linked_chat_id||0,discussion,
+          scope.length ? '' : 'Нет групп под тем же аккаунтом')}
+        ${_csToggle('signatures','Подписывать сообщения',s.signatures)}
+      </section>`}
+    </fieldset>
+    <p id="csErr" class="cs-status" role="status" tabindex="-1"${failed ? ' data-failed' : ''}>${esc(message)}</p>
+    <p class="cs-hint">Изменения применяются сразу через аккаунт-владельца ${what}.</p>
+  `);
+  _csSetPane(state, modal, state.pane);
+  for (const button of modal.querySelectorAll('[data-cs-tab]')) {
+    button.onclick = () => _csSetPane(state, modal, button.dataset.csTab);
   }
-  html += `<div id="csErr" style="color:var(--red);font-size:13px;min-height:16px;padding-top:8px"></div>
-    <div style="font-size:12px;color:var(--hint);line-height:1.4">Изменения применяются сразу через аккаунт-владельца ${what}. Приветствие и чистка системных сообщений — в «Модераторе чатов».</div>`;
-  _csModal(html);
+  for (const field of modal.querySelectorAll('[data-cs-setting]')) {
+    field.onchange = () => {
+      const key = field.dataset.csSetting;
+      const value = key === 'permissions' ? {[field.dataset.csPerm]:field.checked}
+        : field.type === 'checkbox' ? field.checked : field.value;
+      csSet(key, value, field, state);
+    };
+  }
+  const publicLink = modal.querySelector('[data-cs-public]');
+  if (publicLink) publicLink.onclick = () => { if (_csCurrent(state)) openTgUser(s.username); };
+  modal.querySelector('#csUsername').oninput = event => { state.draft = event.target.value; };
+  modal.querySelector('[data-cs-control="save-address"]').onclick = event => csSaveUsername(event.currentTarget, state);
+  if (focusKey) {
+    const field = [...modal.querySelectorAll('[data-cs-control]')].find(el =>
+      el.dataset.csControl === focusKey && !el.closest('[hidden]'));
+    (field || modal.querySelector('#csErr'))?.focus({preventScroll:true});
+  }
 }
 
-async function csSet(key, value, el) {
-  const err = document.getElementById('csErr');
-  if (err) err.textContent = '';
-  if (el) el.disabled = true;
-  if (key === 'discussion' || key === 'ttl' || key === 'slowmode') value = Number(value);
-  if (key === 'reactions' && value === 'some') { if (el) el.disabled = false; return; }
+function _csStatus(message, failed = false) {
+  const el = document.getElementById('csErr');
+  if (!el) return;
+  el.textContent = message;
+  el.toggleAttribute('data-failed', failed);
+}
+
+async function csSet(key, value, el, state = _csActive) {
+  if (!state?.data || !_csCurrent(state) || state.saving || state.confirming ||
+      (el && !el.isConnected)) return;
+  if (['discussion','ttl','slowmode'].includes(key)) {
+    const n = Number(value);
+    const options = key === 'ttl' ? CS_TTL : CS_SLOW;
+    if (!Number.isSafeInteger(n) || (key !== 'discussion' && !options.some(([v])=>v === n))) {
+      _csRender(state, 'Недопустимое значение', true, el?.dataset.csControl);
+      return;
+    }
+    value = n;
+  }
+  if (key === 'reactions' && value === 'some') return;
+  const focusKey = el?.dataset.csControl;
+  state.saving = true;
+  document.querySelector('#csMbg .cs-fields').disabled = true;
+  _csStatus('Сохраняем…');
+  const request = api('/api/miniapp/channel/' + encodeURIComponent(state.id) + '/settings', {
+    method:'POST', body:JSON.stringify({key,value,is_group:state.data.settings.is_group})});
+  const write = {session:state.session, done:request.then(()=>{},()=>{})};
+  _csWrites.set(state.id, write);
+  let message, failed = false;
   try {
-    const r = await api('/api/miniapp/channel/' + encodeURIComponent(_csId) + '/settings', {
-      method: 'POST', body: JSON.stringify({key, value, is_group: !!(_csData?.settings?.is_group)})});
-    _csData.settings = r.settings;
-    _csRender();
-    toast('✅ Сохранено');
+    const r = await request;
+    if (!_csCurrent(state)) return;
+    if (!r?.settings || typeof r.settings.is_group !== 'boolean') throw new Error('Нет нового снимка настроек');
+    state.data = {...state.data,settings:r.settings};
+    if (key === 'username') state.draft = null;
+    message = 'Изменение применено';
   } catch (e) {
-    // Возвращаем экран к тому, что реально стоит, и говорим почему не вышло.
-    _csRender();
-    const er = document.getElementById('csErr');
-    if (er) er.textContent = '⚠️ ' + errRu(e, 'Не удалось применить');
+    if (!_csCurrent(state)) return;
+    failed = true;
+    message = errRu(e, 'Не удалось подтвердить изменение. Закройте и откройте настройки для сверки.');
+  } finally {
+    if (_csWrites.get(state.id) === write) _csWrites.delete(state.id);
+    state.saving = false;
+    if (message && _csCurrent(state)) _csRender(state,message,failed,focusKey);
   }
 }
 
-async function csSaveUsername(btn) {
-  const v = (document.getElementById('csUsername')?.value || '').trim().replace(/^@/, '');
-  const was = _csData?.settings?.username || '';
-  if (v === was) { toast('Адрес не изменился'); return; }
-  if (!v && was && !await askConfirm(`Сделать частным? Адрес @${was} освободится, и его может занять кто угодно.`)) return;
-  if (btn) { btn.disabled = true; btn.textContent = '…'; }
-  await csSet('username', v, null);
-  if (btn) { btn.disabled = false; btn.textContent = 'Сохранить'; }
+async function csSaveUsername(btn, state = _csActive) {
+  if (!state?.data || !_csCurrent(state) || state.saving || state.confirming || !btn?.isConnected) return;
+  const raw = (state.draft ?? state.data.settings.username ?? '').trim();
+  const link = raw.match(/^(?:https?:\/\/)?t\.me\/([A-Za-z][A-Za-z0-9_]{3,31})\/?$/i);
+  const v = link ? link[1] : raw.replace(/^@/,'');
+  if (raw && !/^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(v)) {
+    _csStatus('Адрес начинается с латинской буквы, 4–32 символа: буквы, цифры и «_».',true);
+    document.getElementById('csUsername')?.focus();
+    return;
+  }
+  const was = state.data.settings.username || '';
+  if (v === was) { _csStatus('Адрес не изменился'); return; }
+  if (!v && was) {
+    state.confirming = true;
+    const fields = document.querySelector('#csMbg .cs-fields');
+    fields.disabled = true;
+    try {
+      if (!await askConfirm(`Сделать частным «${state.data.settings.title || state.id}»? Адрес @${was} освободится, и его может занять кто угодно.`)) return;
+    } finally {
+      state.confirming = false;
+      if (_csCurrent(state)) fields.disabled = false;
+    }
+    if (!_csCurrent(state) || !btn.isConnected) return;
+  }
+  await csSet('username',v,btn,state);
 }

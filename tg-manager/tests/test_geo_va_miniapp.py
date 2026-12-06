@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -18,17 +19,30 @@ class _Pool:
         self.calls = []
         self.plan = None
 
+    @asynccontextmanager
+    async def acquire(self):
+        yield self
+
+    @asynccontextmanager
+    async def transaction(self, **options):
+        yield
+
     async def fetch(self, query, *args):
         self.calls.append((query, args))
         return [{"id": 7}]
 
     async def fetchrow(self, query, *args):
         self.calls.append((query, args))
+        if "AS active_id" in query:
+            assert args == (OWNER, 93)
+            return {"active_id": 204, "required": True, "active_name": "Отдел"}
         if "global_presence_plans" in query:
             return self.plan
+        if "FROM operation_queue" in query:
+            return None
         if "AS eligible" in query:
             return {"eligible": 2, "installed": 1, "enabled": 1}
-        return {"done": 2, "with_avatar": 0, "with_username": 1, "applicable": 2}
+        return {"total": 2, "done": 2, "with_avatar": 0, "with_username": 1, "applicable": 2}
 
     async def fetchval(self, query, *args):
         self.calls.append((query, args))
@@ -140,3 +154,134 @@ def test_detail_reports_actual_va_coverage():
     assert response.status == 200
     assert _data(response)["virtual_admin_coverage"] == {
         "eligible": 2, "installed": 1, "enabled": 1}
+    assert _data(response)["ecosystem_destination"] == "204"
+    assert _data(response)["ecosystem_unavailable"] is False
+
+
+def test_keyword_order_preview_is_the_same_plan_the_worker_reads():
+    handler = _route(_Pool(), "POST", "/api/miniapp/global_presence")
+    payload = {**_payload(1), "name_pattern": "News {{CITY_NAME}}",
+               "username_pattern": "news{{CITY_SLUG}}", "per_city": 2, "seo_permute": True}
+    door = AsyncMock(return_value=(93, False))
+    with patch("database.db.find_or_create_global_presence_plan", new=door):
+        response = asyncio.run(handler(_Request(payload)))
+    assert response.status == 200
+    assert _data(response)["preview"] == [
+        {"name": "News Town0", "username": "newstown0"},
+        {"name": "Town0 News", "username": "town0news"},
+    ]
+    kw = door.await_args.kwargs
+    assert kw["owner_id"] == OWNER
+    assert kw["geo_selection"]["username_ordered"] is True
+    assert [t["planned_username"] for t in kw["targets"]] == ["newstown0", "town0news"]
+
+
+@pytest.mark.parametrize(("suffix", "primary", "choices"), [
+    ("bot", "help_town0bot", ["town0_helpbot", "help_town01bot"]),
+    ("_bot", "help_town0_bot", ["town0_help_bot", "help_town01_bot"]),
+])
+def test_geo_bot_shortlist_keeps_selected_suffix(suffix, primary, choices):
+    handler = _route(_Pool(), "POST", "/api/miniapp/global_presence")
+    payload = {**_payload(1), "asset_type": "bot", "virtual_admin": None,
+               "name_pattern": "Help {{CITY_NAME}}", "bot_username_suffix": suffix,
+               "username_pattern": "help_{{CITY_SLUG}}_bot", "seo_permute": True}
+    door = AsyncMock(return_value=(93, False))
+    with patch("database.db.find_or_create_global_presence_plan", new=door):
+        response = asyncio.run(handler(_Request(payload)))
+    assert response.status == 200
+    assert _data(response)["preview"][0]["username"] == primary
+    config = door.await_args.kwargs["geo_selection"]
+    assert config["bot_username_suffix"] == suffix
+    assert config["username_alternatives"][primary][:2] == choices
+
+
+def _removing_one(address):
+    return {address[:i] + address[i + 1:] for i, c in enumerate(address) if c.isalnum()}
+
+
+@pytest.mark.parametrize(("asset_type", "suffix"), [
+    ("channel", ""), ("group", ""), ("bot", "bot"), ("bot", "_bot"), ("full_package", ""),
+])
+def test_plan_for_many_cities_keeps_clean_orders_before_single_character(asset_type, suffix):
+    # Production symptom: the same literal three keys for many cities. A
+    # Telegram call is unnecessary to reproduce the collision in the preview.
+    from itertools import permutations
+
+    handler = _route(_Pool(), "POST", "/api/miniapp/global_presence")
+    keys = ("news", "harbor", "weather")
+    clean = {"_".join(parts) for parts in permutations(keys)}
+    payload = {**_payload(240), "asset_type": asset_type, "virtual_admin": None,
+               "name_pattern": "News {{CITY_NAME}}", "username_pattern": "_".join(keys),
+               "seo_permute": True}
+    if suffix:
+        payload["bot_username_suffix"] = suffix
+    door = AsyncMock(return_value=(93, False))
+    with patch("database.db.find_or_create_global_presence_plan", new=door):
+        response = asyncio.run(handler(_Request(payload)))
+    assert response.status == 200
+    kw = door.await_args.kwargs
+    primaries = [t["planned_username"] for t in kw["targets"]]
+    assert len(primaries) == len(set(primaries)) == 240
+    assert _data(response)["preview"] == [
+        {"name": t["planned_name"], "username": t["planned_username"]} for t in kw["targets"][:5]
+    ]
+    assert set(primaries[:6]) == {base + suffix for base in clean}
+    alternatives = [u for items in kw["geo_selection"]["username_alternatives"].values() for u in items]
+    assert len(set(primaries + alternatives)) == len(primaries + alternatives)
+    for username in primaries[6:] + alternatives:
+        assert username.endswith(suffix)
+        base = username.removesuffix(suffix) if suffix else username
+        assert _removing_one(base) & clean, username
+
+
+def test_ordered_plan_exhaustion_rejects_before_writing_any_draft():
+    handler = _route(_Pool(), "POST", "/api/miniapp/global_presence")
+    payload = {**_payload(240), "username_pattern": "harbor", "seo_permute": True}
+    door = AsyncMock(return_value=(93, False))
+    with patch("database.db.find_or_create_global_presence_plan", new=door):
+        response = asyncio.run(handler(_Request(payload)))
+    assert response.status == 400
+    assert "{{CITY_SLUG}}" in _data(response)["error"]
+    door.assert_not_awaited()
+
+
+def test_preferred_geography_in_a_later_row_is_not_used_by_a_duplicate():
+    from services.presence_planner import build_targets
+
+    rows = build_targets([{"city_slug": "harbor"}, {"city_slug": "harbor"}, {"city_slug": "town"}],
+                         "channel", "News", "news_{{CITY_SLUG}}", [7], seo_permute=True)
+    assert [row["planned_username"] for row in rows] == ["news_harbor", "harbor_news", "news_town"]
+
+
+@pytest.mark.parametrize("account_ids", [[7, 8], [8], [True], ["9" * 60], []])
+def test_geo_creation_does_not_save_a_reduced_or_invalid_roster(account_ids):
+    handler = _route(_Pool(), "POST", "/api/miniapp/global_presence")
+    draft = AsyncMock(return_value=(93, False))
+    with patch("database.db.find_or_create_global_presence_plan", new=draft):
+        response = asyncio.run(handler(_Request({**_payload(1), "account_ids": account_ids})))
+    assert response.status == (409 if account_ids in ([7, 8], [8]) else 400)
+    draft.assert_not_awaited()
+
+
+def test_geo_creation_deduplicates_account_ids_and_uses_available_session_and_status():
+    pool = _Pool()
+    handler = _route(pool, "POST", "/api/miniapp/global_presence")
+    draft = AsyncMock(return_value=(93, False))
+    with patch("database.db.find_or_create_global_presence_plan", new=draft):
+        response = asyncio.run(handler(_Request({**_payload(1), "account_ids": [7, "7"]})))
+    assert response.status == 200
+    assert draft.await_args.kwargs["account_selection"] == {"account_ids": [7]}
+    sql, args = pool.calls[0]
+    assert all(condition in sql for condition in ("a.owner_id=$1", "a.is_active=TRUE", "a.session_str IS NOT NULL"))
+    assert args[:2] == (OWNER, [7]) and {"spamblock", "banned", "frozen"}.issubset(args[2])
+
+
+def test_roster_lookup_failure_is_not_a_plan_without_accounts():
+    pool = _Pool()
+    pool.fetch = AsyncMock(side_effect=RuntimeError("no database"))
+    handler = _route(pool, "POST", "/api/miniapp/global_presence")
+    draft = AsyncMock(return_value=(93, False))
+    with patch("database.db.find_or_create_global_presence_plan", new=draft):
+        response = asyncio.run(handler(_Request(_payload(1))))
+    assert response.status == 503
+    draft.assert_not_awaited()

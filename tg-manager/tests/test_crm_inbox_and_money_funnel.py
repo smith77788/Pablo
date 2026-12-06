@@ -100,7 +100,7 @@ class _Pool:
 
 
 def test_record_incoming_is_idempotent(monkeypatch):
-    monkeypatch.setattr("services.token_vault.encrypt_token", lambda t: "ENC:" + t)
+    monkeypatch.setattr("services.token_vault.encrypt_plaintext_token", lambda t: "ENC:" + t)
     p = _Pool()
     peer = {"peer_user_id": 9, "peer_name": "Боб", "peer_username": "bob"}
     run = asyncio.new_event_loop().run_until_complete
@@ -121,7 +121,7 @@ def test_listener_writes_private_messages_to_inbox(monkeypatch):
     async def _scan(*a, **k):
         seen["scanned"] = True
 
-    monkeypatch.setattr(ui, "record_incoming", _rec)
+    monkeypatch.setattr(ui, "record_incoming_with_alert", _rec)
     monkeypatch.setattr("services.intent_sensor.scan_incoming", _scan)
 
     class _Msg:

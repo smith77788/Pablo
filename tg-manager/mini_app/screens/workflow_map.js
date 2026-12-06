@@ -12,8 +12,8 @@
 // номера шагов с единицы, переход за конец — завершение, у «условия» без
 // «иначе» ветка «нет» заканчивает сценарий, у ожиданий без timeout_goto
 // «нет ответа» — тоже.
-const _WFM_ICON = { message: '💬', delay: '⏳', condition: '🔀', action: '⚡', webhook: '🌐', ask: '❓', invoice: '💳', split: '🎲', wait: '⏸', ai: '🤖' };
-const _WFM_NAME = { message: 'Сообщение', delay: 'Пауза', condition: 'Условие', action: 'Действие', webhook: 'Вебхук', ask: 'Вопрос', invoice: 'Счёт', split: 'A/B-деление', wait: 'Ждать события', ai: 'Ответ ИИ' };
+const _WFM_NAME = {message:'💬 Сообщение',delay:'⏳ Пауза',condition:'🔀 Условие',action:'⚡ Действие',webhook:'🌐 Вебхук',ask:'❓ Вопрос',invoice:'💳 Счёт',split:'🎲 A/B-деление',wait:'⏸ Ждать события',ai:'🤖 Ответ ИИ'};
+let _wfmRequest = 0, _wfmEdit;
 
 // Переходы шага i (с нуля) в виде {from, to, label}; to — индекс шага или
 // 'end'. Чистая функция: её проверяет тест в Node.
@@ -67,14 +67,10 @@ function wfEdges(steps) {
 function wfUnreachable(steps) {
   const n = steps.length;
   if (!n) return [];
-  const seen = new Set([0]);
-  const queue = [0];
-  const edges = wfEdges(steps);
-  while (queue.length) {
-    const i = queue.shift();
-    for (const e of edges) {
-      if (e.from === i && e.to !== 'end' && !seen.has(e.to)) { seen.add(e.to); queue.push(e.to); }
-    }
+  const seen = new Set([0]), queue = [0], outgoing = steps.map(() => []);
+  for (const {from,to} of wfEdges(steps)) if (to !== 'end') outgoing[from].push(to);
+  for (let j = 0; j < queue.length; j++) {
+    for (const i of outgoing[queue[j]]) if (!seen.has(i)) { seen.add(i); queue.push(i); }
   }
   const out = [];
   for (let i = 0; i < n; i++) if (!seen.has(i)) out.push(i);
@@ -82,60 +78,42 @@ function wfUnreachable(steps) {
 }
 
 function _wfmSvg(steps, stats, editable) {
-  const n = steps.length;
-  const W = 230, BX = 4, BH = 50, GAP = 28, LANE = 14;
-  const edges = wfEdges(steps);
-  const endIdx = n;                      // узел «конец» — после последнего шага
-  const yOf = i => 8 + i * (BH + GAP);
-  const jumps = edges.filter(e => !(e.to === e.from + 1 || (e.to === 'end' && e.from === n - 1 && !e.label)));
-  const lanes = Math.max(1, jumps.length);
-  const width = BX + W + 18 + lanes * LANE + 8;
-  const height = yOf(endIdx) + 36;
-  const reached = i => (((stats || {}).steps || {})[String(i)] || {}).reached;
-  const dropped = i => (((stats || {}).steps || {})[String(i)] || {}).dropped;
+  const n = steps.length, W = 230, H = 50;
+  const edges = wfEdges(steps), y = i => 8 + i * 78;
+  const straight = e => e.to === e.from + 1 || (e.to === 'end' && e.from === n - 1 && !e.label);
+  const lanes = edges.filter(e => !straight(e)).length;
+  const width = lanes ? Math.max(350, 260 + 14 * lanes) : 232;
   const lost = new Set(wfUnreachable(steps));
-  let svg = `<svg viewBox="0 0 ${width} ${height}" width="100%" style="max-width:${width}px;display:block" role="img" aria-label="Схема сценария">
-    <defs><marker id="wfmArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--hint)"/></marker></defs>`;
-  // Последовательные стрелки (без подписи) — короткие вертикальные.
+  const marker = 'marker-end="url(#wfmArr)"';
+  let svg = `<svg width="${width}" height="${y(n)+36}" style="display:block;max-width:none" role="${editable ? 'group' : 'img'}" aria-label="Схема сценария">
+   <defs><marker id="wfmArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--hint)"/></marker></defs>`;
+  const slots = {};
+  let lane = 0, labels = '';
   edges.forEach(e => {
-    const to = e.to === 'end' ? endIdx : e.to;
-    if (to === e.from + 1 && !jumps.includes(e)) {
-      const x = BX + W / 2, y1 = yOf(e.from) + BH, y2 = yOf(to);
-      svg += `<line x1="${x}" y1="${y1}" x2="${x}" y2="${y2 - 2}" stroke="var(--hint)" stroke-width="1.5" marker-end="url(#wfmArr)"/>`;
-      if (e.label) svg += `<text x="${x + 6}" y="${(y1 + y2) / 2 + 4}" font-size="10" fill="var(--hint)">${esc(e.label)}</text>`;
+    const to = e.to === 'end' ? n : e.to;
+    if (straight(e)) {
+      svg += `<line x1="115" x2="115" y1="${y(e.from)+H}" y2="${y(to)-2}" stroke="var(--hint)" ${marker}/>`;
+      if (e.label) svg += `<text x="121" y="${y(to)-8}" font-size="11" fill="var(--hint)">${esc(e.label)}</text>`;
+    } else {
+      const slot = slots[e.from] = (slots[e.from] || 0) + 1;
+      const from = y(e.from) + 8 + (slot - 1) * 13, end = y(to) + (to === n ? 12 : H/2);
+      svg += `<path d="M${W},${from} H${244+14*lane++} V${end} H${to===n ? 166 : W}" fill="none" stroke="var(--accent)" ${marker}/>`;
+      if (e.label) labels += `<text x="234" y="${from-2}" font-size="11" fill="var(--accent)" stroke="var(--bg)" stroke-width="3" paint-order="stroke">${esc(e.label)}</text>`;
     }
   });
-  // Прыжки и ветки — дуги справа, каждой своя полоса.
-  // Подписи дуг — поверх, с подложкой цвета фона, чтобы чужие дуги их не
-  // перечёркивали; несколько выходов одного шага разнесены по высоте.
-  const perNode = {};
-  let labels = '';
-  jumps.forEach((e, k) => {
-    const to = e.to === 'end' ? endIdx : e.to;
-    const slot = perNode[e.from] = (perNode[e.from] || 0) + 1;
-    const x0 = BX + W, xl = x0 + 14 + k * LANE;
-    const y1 = yOf(e.from) + 8 + (slot - 1) * 13, y2 = yOf(to) + (to === endIdx ? 12 : BH / 2);
-    svg += `<path d="M${x0},${y1} H${xl} V${y2} H${x0 + 2}" fill="none" stroke="var(--accent)" stroke-opacity=".7" stroke-width="1.4" marker-end="url(#wfmArr)"/>`;
-    if (e.label) labels += `<text x="${x0 + 4}" y="${y1 - 2}" font-size="9.5" fill="var(--accent)" stroke="var(--bg)" stroke-width="3" paint-order="stroke">${esc(e.label)}</text>`;
-  });
   steps.forEach((s, i) => {
-    const t = (s && typeof s.type === 'string') ? s.type : '';
-    const y = yOf(i), r = reached(i), dr = dropped(i);
-    const body = String(s.text || s.condition || s.action || s.url || (t === 'delay' ? (s.delay_minutes ? s.delay_minutes + ' мин' : (s.until_time ? 'до ' + s.until_time : '')) : '') || '').replace(/\s+/g, ' ').slice(0, dr ? 20 : 32);   // справа от текста — «↘ N ушли»
-    // Шаг на схеме — дверь в его правку: увидев на схеме ошибку в ветке,
-    // владелец закрывал схему и искал тот же шаг в столбце по номеру.
-    const open = editable ? `<g style="cursor:pointer" role="button" tabindex="0" aria-label="Изменить шаг ${i + 1}" onclick="wfMapEditStep(${i})">` : '<g>';
-    svg += `${open}<rect x="${BX}" y="${y}" width="${W}" height="${BH}" rx="10" fill="var(--bg2)" stroke="${lost.has(i) ? 'var(--red)' : 'var(--border-strong)'}"${lost.has(i) ? ' stroke-dasharray="5 3" stroke-width="1.5"' : ''}/>
-      <text x="${BX + 10}" y="${y + 19}" font-size="12" font-weight="700" fill="var(--text)">${i + 1}. ${_WFM_ICON[t] || '•'} ${esc(_WFM_NAME[t] || t || 'Шаг')}</text>
-      <text x="${BX + 10}" y="${y + 37}" font-size="11" fill="var(--hint)">${esc(body)}</text>
-      ${r != null ? `<text x="${BX + W - 10}" y="${y + 19}" font-size="11" text-anchor="end" fill="var(--hint)">👥 ${num(r)}</text>` : ''}
-      ${dr ? `<text x="${BX + W - 10}" y="${y + 37}" font-size="11" text-anchor="end" fill="var(--red)">↘ ${num(dr)} ушли</text>` : ''}</g>`;
+    const {reached:r, dropped:dr} = stats?.steps?.[i] || {};
+    const summary = s.text || s.condition || s.action || s.url || (s.delay_minutes ? s.delay_minutes+' мин' : s.until_time);
+    const body = String(summary || '').replace(/\s+/g, ' ').slice(0, dr ? 20 : 32);
+    svg += `<g transform="translate(0 ${y(i)})"><rect width="${W}" height="${H}" rx="10" fill="var(--bg2)" stroke="${lost.has(i) ? 'var(--red)' : 'var(--border-strong)'}"${lost.has(i) ? ' stroke-dasharray="4 3"' : ''}/>
+      <text x="10" y="19" font-size="12" font-weight="700" fill="var(--text)">${i+1}. ${esc(_WFM_NAME[s.type] || s.type || 'Шаг')}</text>
+      <text x="10" y="37" font-size="11" fill="var(--hint)">${esc(body)}</text>
+      ${r != null ? `<text x="220" y="19" text-anchor="end" fill="var(--hint)" font-size="11">👥 ${num(r)}</text>` : ''}
+      ${dr ? `<text x="220" y="37" text-anchor="end" fill="var(--red)" font-size="11">↘ ${num(dr)} ушли</text>` : ''}
+      ${editable ? `<foreignObject width="${W}" height="${H}"><button class="wfm-edit" aria-label="Изменить шаг ${i+1}" onclick="wfMapEditStep(${i})"></button></foreignObject>` : ''}</g>`;
   });
-  svg += labels;
-  const ye = yOf(endIdx);
-  svg += `<rect x="${BX + W / 2 - 50}" y="${ye}" width="100" height="24" rx="12" fill="var(--bg3)" stroke="var(--border)"/>
-    <text x="${BX + W / 2}" y="${ye + 16}" font-size="11" text-anchor="middle" fill="var(--hint)">🏁 Конец</text></svg>`;
-  return svg;
+  return svg + labels + `<rect x="65" y="${y(n)}" width="100" height="24" rx="12" fill="var(--bg3)"/>
+    <text x="115" y="${y(n)+16}" font-size="11" text-anchor="middle" fill="var(--hint)">🏁 Конец</text></svg>`;
 }
 
 function _wfmModal() {
@@ -146,8 +124,9 @@ function _wfmModal() {
   mo.id = 'mo-wf-map';
   mo.setAttribute('onclick', "if(event.target===this)closeModal('mo-wf-map')");
   mo.innerHTML =
-    '<div class="modal">' +
-      '<div class="modal-x" onclick="closeModal(\'mo-wf-map\')" role="button" tabindex="0" aria-label="Закрыть">✕</div>' +
+    '<div class="modal" role="dialog" aria-labelledby="wfMapTitle">' +
+      '<style>#wfMapTitle{overflow-wrap:anywhere}.wfm-edit{width:100%;height:100%;background:none;border:0;border-radius:10px}.wfm-edit:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}</style>' +
+      '<button class="modal-x" onclick="closeModal(\'mo-wf-map\')" aria-label="Закрыть">✕</button>' +
       '<div class="modal-title" id="wfMapTitle">🗺 Схема сценария</div>' +
       '<div id="wfMapBody"></div>' +
     '</div>';
@@ -158,34 +137,38 @@ function _wfmModal() {
 // Название берётся из ответа API, а не из onclick: строка в атрибуте-обработчике
 // рвёт разметку на апострофе.
 async function openWorkflowMap(wfId) {
-  const mo = _wfmModal();
+  const mo = _wfmModal(), id = Number(wfId), request = ++_wfmRequest;
+  const current = () => request === _wfmRequest && mo.classList.contains('show');
+  _wfmEdit = null;
   txt('wfMapTitle', '🗺 Схема сценария');
-  txt('wfMapBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('wfMapBody', '<div class="spin-wrap" role="status" aria-label="Загрузка схемы"><div class="spin"></div></div>');
   mo.classList.add('show');
+  mo.querySelector('.modal-x').focus();
   let d;
-  try { d = await api('/api/miniapp/workflows/' + Number(wfId)); }
-  catch (e) { txt('wfMapBody', errHtml(errRu(e), 'openWorkflowMap(' + Number(wfId) + ')')); return; }
+  try {
+    d = await api('/api/miniapp/workflows/' + id);
+    if (!Array.isArray(d?.steps)) throw new Error('Ответ не содержит схему');
+  }
+  catch (e) { if (current()) txt('wfMapBody', errHtml(errRu(e), 'openWorkflowMap(' + id + ')')); return; }
+  if (!current()) return;
   if (d.name) txt('wfMapTitle', '🗺 ' + esc(d.name));
-  const steps = d.steps || [];
-  if (!steps.length) { txt('wfMapBody', empty('🗺', 'Шагов пока нет', 'Добавьте шаги — схема появится здесь.')); return; }
-  // Править можно только свой сценарий из его же экрана: у воронок старого
-  // типа (legacy) шаги не редактируются, а форма шага привязана к открытому
-  // сценарию.
-  const editable = !d.legacy_kind && typeof _currentWfId !== 'undefined' && Number(_currentWfId) === Number(wfId)
-    && typeof openWfAddStepModal === 'function';
+  const steps = d.steps;
+  if (!steps.length) { txt('wfMapBody', empty('🗺', 'Шагов пока нет', 'Добавьте шаги, чтобы увидеть переходы.')); return; }
+  const version = JSON.stringify(steps);
+  const same = () => Number(_currentWfId) === id && JSON.stringify(_wfSteps) === version;
+  const editable = !d.legacy_kind && same();
+  if (editable) _wfmEdit = i => {
+    if (!current()) return;
+    if (!same() || !_wfSteps[i]) { toast('Сценарий изменился. Откройте схему заново.'); return; }
+    closeModal('mo-wf-map');
+    openWfAddStepModal(i);
+  };
   const lost = wfUnreachable(steps);
-  const warn = lost.length
-    ? '<div style="margin-bottom:8px;background:var(--bg2);border-left:3px solid var(--red);border-radius:8px;padding:8px 10px;font-size:12px;line-height:1.4">⚠️ ' +
-      (lost.length === 1 ? 'Шаг ' : 'Шаги ') + lost.map(i => i + 1).join(', ') +
-      (lost.length === 1 ? ' недостижим' : ' недостижимы') +
-      ': к ' + (lost.length === 1 ? 'нему' : 'ним') + ' не ведёт ни один переход, и до ' + (lost.length === 1 ? 'него' : 'них') +
-      ' никто не дойдёт. Сошлитесь на ' + (lost.length === 1 ? 'него' : 'них') + ' из ветки или кнопки — или удалите.</div>'
-    : '';
-  txt('wfMapBody', warn + '<div style="overflow-x:auto;-webkit-overflow-scrolling:touch">' + _wfmSvg(steps, d.stats, editable) + '</div>' +
-    '<div class="hint" style="margin-top:8px">' + (editable ? 'Нажмите на шаг, чтобы изменить его. ' : '') + 'Короткая стрелка — следующий шаг. Дуга справа — переход или ветка, подпись — условие перехода. 👥 — сколько людей дошли до шага, ↘ — сколько ушли после него, не дойдя до конца (ошибка, истёк срок, остановлен).</div>');
+  txt('wfMapBody', (d.draft ? '<p class="hint">Черновик. Статистика относится к опубликованной версии.</p>' : '') + (lost.length ? '<p class="hint">⚠ Недостижимые шаги: ' + lost.map(i => i+1).join(', ') + '</p>' : '') +
+    '<p class="hint">' + (editable ? 'Нажмите шаг, чтобы изменить. ' : 'Только просмотр. ') +
+    'Прокрутка вправо показывает ветки. Счётчики: дошли до шага / ушли после него.</p>' +
+    '<div style="overflow-x:auto;overscroll-behavior-x:contain" tabindex="0" role="region" aria-label="Переходы между шагами">' +
+    _wfmSvg(steps,d.draft ? null : d.stats,editable) + '</div>');
 }
 
-function wfMapEditStep(i) {
-  closeModal('mo-wf-map');
-  openWfAddStepModal(Number(i));
-}
+function wfMapEditStep(i) { _wfmEdit?.(i); }

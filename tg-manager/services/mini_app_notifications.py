@@ -5,10 +5,10 @@
 который был не в сети или промотал чат, не мог посмотреть, что произошло: ни
 истории, ни счётчика непрочитанного в приложении не было нигде.
 
-ОДНА ДВЕРЬ ЗАПИСИ. Пишет `database/db.py::_feed_record` из `notify_if_enabled`
-— ровно там, где уведомление прошло настройки владельца. Здесь только чтение и
-отметка прочитанного, поэтому лента не может разойтись с тем, что владелец
-получал в бота.
+ЗАПИСЬ. Обычные уведомления пишет `database/db.py::_feed_record` после
+проверки настроек. Входящие CRM обновляют общую строку без отправки из ленты.
+Здесь только чтение и отметка прочитанного. Строка в ленте не подтверждает
+доставку сообщения в Telegram.
 
 ЧТО ОТДАЁМ. Текст уведомления — HTML для Telegram (<b>, <code>, <a href>).
 Экран мини-аппа вставляет его как текст, а не как разметку, поэтому разметку
@@ -21,6 +21,7 @@ import html as _html
 import json as _json
 import logging
 import re
+from datetime import datetime, timezone
 
 from aiohttp import web
 
@@ -51,6 +52,16 @@ PREF_ICONS: dict[str, str] = {
     "notify_advice": "💡",
 }
 
+# The delivery layer stores its actual preference keys, while older feed
+# entries and the filter UI still use historical aliases.
+_PREF_GROUP = {
+    "op_complete": "notify_ops", "op_started": "notify_ops",
+    "restriction": "notify_error", "flood_warning": "notify_error",
+    "new_user": "notify_newuser", "position_change": "notify_position",
+    "leads": "notify_leads", "lead_reminder": "notify_leads",
+    "reports": "notify_reports", "advice": "notify_advice",
+}
+
 _TAG_RE = re.compile(r"<[^>]+>")
 
 # Куда уведомлению позволено вести. Белый список, а не «любая функция из базы»:
@@ -60,6 +71,7 @@ _TAG_RE = re.compile(r"<[^>]+>")
 LINK_FNS = frozenset({
     "openOpDetail", "openAccount", "openBot", "openChannel",
     "openContactDetail", "openBroadcastSearch", "openNotificationsFeed",
+    "openAccountSessions", "openVaultConnect", "openVaAdmin", "openInbox",
 })
 
 
@@ -78,6 +90,12 @@ def safe_link(raw) -> dict | None:
     arg = raw.get("arg")
     if isinstance(arg, bool) or not isinstance(arg, (int, str)):
         return None
+    if fn == "openAccountSessions":
+        arg = _feed_id(arg)
+        return {"fn": fn, "arg": str(arg)} if arg else None
+    if fn in ("openVaultConnect", "openVaAdmin", "openInbox"):
+        exact = {"openVaultConnect": "vault_connect", "openVaAdmin": "va", "openInbox": "inbox"}[fn]
+        return {"fn": fn, "arg": exact} if arg == exact else None
     return {"fn": fn, "arg": arg if isinstance(arg, int) else str(arg)[:120]}
 
 
@@ -102,6 +120,50 @@ def title_and_body(raw: str) -> tuple[str, str]:
     return head.strip()[:120], rest.strip()
 
 
+def _feed_id(value) -> int | None:
+    if type(value) not in (int, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", str(value)):
+        return None
+    result = int(value)
+    return result if result < 2**63 else None
+
+
+def _stored_link(raw, pref, dedup_key):
+    canonical = safe_link(raw)
+    if canonical is not None or not isinstance(dedup_key, str):
+        return canonical
+    # Known producer formats only. Never extract accounts from display names,
+    # message text, or unsafe numbers. The target endpoint rechecks ownership.
+    if pref == "restriction":
+        match = re.fullmatch(r"foreign_sess:([1-9][0-9]{0,18}):[0-9a-f]{1,8}", dedup_key)
+        if match:
+            return safe_link({"fn": "openAccountSessions", "arg": match.group(1)})
+    if pref in ("op_complete", "op_started"):
+        match = re.fullmatch(r"(?:start|done|fail|recurring-stop):([1-9][0-9]{0,18})", dedup_key)
+        if match and _feed_id(match.group(1)):
+            return {"fn": "openOpDetail", "arg": match.group(1)}
+    if pref == "new_user":
+        match = re.fullmatch(r"start:([1-9][0-9]{0,18}):[1-9][0-9]{0,18}", dedup_key)
+        if match and _feed_id(match.group(1)):
+            return {"fn": "openBot", "arg": match.group(1)}
+    if pref == "reports" and dedup_key == "channel_admin_daily":
+        return {"fn": "openVaAdmin", "arg": "va"}
+    if pref == "advice" and dedup_key == "vault_stale":
+        return {"fn": "openVaultConnect", "arg": "vault_connect"}
+    return None
+
+
+def _feed_boundary(cursor: str) -> tuple[datetime, int] | None:
+    timestamp, sep, ident = cursor.partition(",") if len(cursor) <= 64 else ("", "", "")
+    row_id = _feed_id(ident)
+    if not sep or row_id is None or not timestamp.endswith("+00:00"):
+        return None
+    try:
+        when = datetime.fromisoformat(timestamp)
+    except ValueError:
+        return None
+    return (when, row_id) if when.tzinfo == timezone.utc else None
+
+
 def setup_routes(app: web.Application, pool) -> None:
     from services.mini_app_api import (
         _err, _get_uid, _json_resp, _list_limit, _list_offset,
@@ -120,14 +182,21 @@ def setup_routes(app: web.Application, pool) -> None:
         if unread_only:
             where.append("read_at IS NULL")
         if pref in PREF_LABELS:
-            args.append(pref)
-            where.append(f"pref = ${len(args)}")
+            args.append([pref] + [raw for raw, category in _PREF_GROUP.items() if category == pref])
+            where.append(f"pref = ANY(${len(args)}::text[])")
+        cursor = request.query.get("before")
+        if cursor is not None:
+            boundary = _feed_boundary(cursor)
+            if boundary is None or offset:
+                return _err("Некорректная страница уведомлений", 400)
+            args.extend(boundary)
+            where.append(f"(created_at, id) < (${len(args) - 1}::timestamptz, ${len(args)}::bigint)")
         cond = " AND ".join(where)
         try:
             # +1 строка сверх страницы — честный признак «есть ещё» без второго
             # COUNT по всей ленте.
             rows = await pool.fetch(
-                f"SELECT id, pref, text, created_at, read_at, link, live_key "
+                f"SELECT id, pref, text, created_at, read_at, link, live_key, dedup_key "
                 f"FROM notification_feed "
                 f"WHERE {cond} ORDER BY created_at DESC, id DESC "
                 f"LIMIT ${len(args) + 1} OFFSET ${len(args) + 2}",
@@ -142,29 +211,36 @@ def setup_routes(app: web.Application, pool) -> None:
         items = []
         for r in rows[:limit]:
             head, body = title_and_body(r["text"])
+            kind = _PREF_GROUP.get(r["pref"], r["pref"])
             items.append({
                 "id": int(r["id"]),
+                "id_text": str(r["id"]),
                 "pref": r["pref"] or "",
-                "kind": PREF_LABELS.get(r["pref"] or "", "Событие"),
-                "icon": PREF_ICONS.get(r["pref"] or "", "🔔"),
+                "kind": PREF_LABELS.get(kind, "Событие"),
+                "icon": PREF_ICONS.get(kind, "🔔"),
                 "title": head,
                 "body": body,
                 "created_at": r["created_at"].isoformat() if r["created_at"] else None,
                 "unread": r["read_at"] is None,
                 # Куда ведёт уведомление: «Операция #412 завершена» открывает
                 # саму операцию, а не оставляет владельца искать её руками.
-                "link": safe_link(r["link"]),
+                "link": _stored_link(r["link"], r["pref"], r["dedup_key"]),
                 # Живая строка (schema_v388) — дело, которое идёт ПРЯМО
                 # СЕЙЧАС: прогресс операции. Она обновляется на месте, и
                 # экран обязан показать её как состояние, а не как событие в
                 # прошлом: «2 минуты назад» под живым процентом читается как
                 # «операция встала».
-                "live": bool(r["live_key"]),
+                "live": bool(r["live_key"] and r["live_key"] != "crm_inbound"),
             })
+        boundary_cursor = None
+        if has_more:
+            last = rows[limit - 1]
+            boundary_cursor = f"{last['created_at'].isoformat()},{last['id']}"
         return _json_resp({
             "items": items,
             "unread": int(unread or 0),
-            "page": {"has_more": has_more, "offset": offset, "limit": limit},
+            "page": {"has_more": has_more, "offset": offset, "limit": limit,
+                     "next_cursor": boundary_cursor},
             "kinds": [{"key": k, "label": v, "icon": PREF_ICONS.get(k, "🔔")}
                       for k, v in PREF_LABELS.items()],
         })
@@ -182,6 +258,8 @@ def setup_routes(app: web.Application, pool) -> None:
             data = await request.json()
         except Exception:
             data = {}
+        if not isinstance(data, dict):
+            return _err("Некорректный запрос", 400)
         ids = data.get("ids")
         try:
             if data.get("all"):
@@ -189,12 +267,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     "UPDATE notification_feed SET read_at = now() "
                     "WHERE owner_id=$1 AND read_at IS NULL", uid)
             elif isinstance(ids, list) and ids:
-                clean = []
-                for v in ids[:_MAX_PAGE]:
-                    try:
-                        clean.append(int(v))
-                    except (TypeError, ValueError):
-                        continue
+                clean = [parsed for raw in ids[:_MAX_PAGE] if (parsed := _feed_id(raw)) is not None]
                 if not clean:
                     return _err("Нечего отмечать: список id пуст")
                 await pool.execute(

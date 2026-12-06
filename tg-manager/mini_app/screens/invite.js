@@ -977,7 +977,7 @@ async function loadInviteOptout(more) {
     + (r.reason ? '<div class="row-val">' + esc(r.reason) + '</div>' : '')
     + '<div class="row-val" style="color:var(--hint)">добавлено ' + ago(r.created_at) + '</div>'
     + '</div><button class="btn btn-s" style="flex:0 0 auto;font-size:12px;padding:6px 10px" '
-    + 'onclick="removeInviteOptout(\'' + escJs(r.target) + '\')">✖️ Убрать</button></div>').join('')
+    + 'onclick="removeInviteOptout(\'' + escJs(r.target) + '\', this)">✖️ Убрать</button></div>').join('')
     + '</div>' + moreBtn(INV_OPTOUT.length, INV_OPTOUT_TOTAL, 'loadInviteOptout(true)');
 }
 
@@ -1003,12 +1003,96 @@ async function addInviteOptout() {
   loadInviteOptout();
 }
 
-async function removeInviteOptout(target) {
-  if (!(await askConfirm('Убрать «' + target + '» из реестра «не приглашать»?\nПосле этого цель снова попадёт в будущие кампании.'))) return;
+async function removeInviteOptout(target, el) {
+  // Подтверждение называет объект через общую дверь confirmDelete (строка
+  // реестра — её row-name); без кнопки — по самой цели.
+  const ok = el
+    ? await confirmDelete('Убрать из реестра «не приглашать»', el, 'После этого цель снова попадёт в будущие кампании.')
+    : await askConfirm('Убрать «' + target + '» из реестра «не приглашать»?\nПосле этого цель снова попадёт в будущие кампании.');
+  if (!ok) return;
   try {
     await api('/api/miniapp/invite/optout/remove', {method: 'POST',
       body: JSON.stringify({target})});
   } catch (e) { toast(errRu(e, 'Не удалось убрать')); return; }
   toast('✅ Убрано из реестра');
   loadInviteOptout();
+}
+
+// ── База согласий ───────────────────────────────────────────────────────────
+// Кто дал согласие (источник, дата) и как база делится: запускавшим бота —
+// ботом, остальных добавляет флот в суточных лимитах. Срок считает сервер.
+// Одна функция с номером действия, а не шесть: каждое имя ленивой функции
+// стоит байтов в карте первого открытия, а её бюджет общий на всё приложение.
+// Разметка строится при первом открытии по той же причине.
+// 0 — открыть, 1 — сводка и отчёт, 2 — загрузить базу, 3 — разослать ботом,
+// 4 — остаток в инвайт флотом.
+async function invConsent(act) {
+  const $ = id => document.getElementById(id);
+  if (act === 0) {
+    const body = $('invConsentBody');
+    if (body && !body.innerHTML) body.innerHTML = '<div style=\"padding:0 14px 14px\"><div style=\"font-size:12px;color:var(--hint)\">Колонки: ник/ID/телефон, согласие (да/нет/дата), источник. Без колонки согласия укажите источник для всего файла. Чат для приглашения — из поля «Группа / канал» выше.</div> <input id=\"invConsentSource\" class=\"inp\" placeholder=\"Источник согласия\"> <input id=\"invConsentFile\" type=\"file\" class=\"inp\"> <button class=\"btn btn-s\" style=\"width:100%\" onclick=\"invConsent(2)\">📥 Загрузить базу</button> <div id=\"invConsentSummary\"></div> <select id=\"invConsentBot\" class=\"sel\"></select> <textarea id=\"invConsentText\" class=\"inp\" rows=\"3\" placeholder=\"Текст приглашения\"></textarea> <button class=\"btn btn-p\" style=\"width:100%\" onclick=\"invConsent(3)\">📨 Разослать ботом</button> <button class=\"btn btn-s\" style=\"width:100%\" onclick=\"invConsent(4)\">👥 Остаток — в инвайт флотом</button> <div id=\"invConsentCamps\"></div></div>';
+    setTimeout(() => invConsent(1), 0);
+    return;
+  }
+  let d;
+  if (act === 1) {
+    const box = $('invConsentSummary');
+    if (!box) return;
+    try {
+      d = await api('/api/miniapp/invite/consent/summary');
+    } catch (e) {
+      box.innerHTML = errHtml(errRu(e, 'Сводка не посчиталась'), 'invConsent(1)');
+      return;
+    }
+    const f = d.fleet || {};
+    box.innerHTML = '<div style="font-size:12px;line-height:1.6">' + esc(
+      'В базе ' + num(d.total) + ': ботом ' + num(d.via_bot) + ', флотом ' + num(d.via_fleet)
+      + ', отказались ' + num(d.opted_out) + '. '
+      + (f.days == null ? 'Нет живых аккаунтов.' : 'Флот: ' + num(f.daily_capacity) + ' в сутки, около ' + num(f.days) + ' дн.')
+      + (d.via_fleet > d.channel_cap ? ' В канал напрямую можно добавить только первых ' + d.channel_cap + '.' : '')) + '</div>';
+    const sel = $('invConsentBot');
+    if (sel && !sel.options.length) {
+      try {
+        const b = await api('/api/miniapp/bots');
+        sel.innerHTML = listOf(b, 'bots').map(x => '<option value="' + x.bot_id + '">@' + esc(x.username || x.bot_id) + '</option>').join('');
+      } catch (e) { /* без списка ботов сводка всё равно полезна */ }
+    }
+    try {
+      const c = await api('/api/miniapp/invite/consent/campaigns');
+      $('invConsentCamps').innerHTML = listOf(c, 'items').map(x => '<div style="font-size:12px;margin-top:6px">' + esc(
+        (x.chat_title || 'Чат') + ': назначено ' + num(x.recipients) + ', доставлено ' + num(x.delivered)
+        + ', вступило ' + num(x.joined) + ', отписалось ' + num(x.opted_out)) + '</div>').join('');
+    } catch (e) { $('invConsentCamps').innerHTML = errHtml(errRu(e, 'Отчёт не прочитался'), 'invConsent(1)'); }
+    return;
+  }
+  if (act === 2) {
+    const file = $('invConsentFile').files[0];
+    if (!file) { toast('❗ Выберите файл'); return; }
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('source', $('invConsentSource').value.trim());
+    try {
+      d = await api('/api/miniapp/invite/consent/import', {method: 'POST', body: fd});
+    } catch (e) { toast(errRu(e, 'База не загрузилась')); return; }
+    toast('✅ В базе: ' + num(d.saved) + ', пропущено: ' + num(d.no_consent + d.unclear + d.no_source + d.bad_target));
+  } else if (act === 3) {
+    const chat = ($('massInviteGroup').value || '').trim();
+    if (!chat) { toast('❗ Укажите группу или канал в поле выше'); return; }
+    if (!await askConfirm('Разослать приглашение всем подписчикам ботов из базы согласий?')) return;
+    try {
+      d = await api('/api/miniapp/invite/consent/campaign', {method: 'POST', body: JSON.stringify({
+        chat, bot_id: $('invConsentBot').value, text: $('invConsentText').value})});
+    } catch (e) { toast(errRu(e, 'Рассылка не запущена')); return; }
+    toast('📨 Поставлено: ' + num(d.recipients) + ' приглашений');
+  } else if (act === 4) {
+    try { d = await api('/api/miniapp/invite/consent/fleet'); } catch (e) { toast(errRu(e, 'Список не получен')); return; }
+    if (!d.total) { toast('Флоту добавлять некого'); return; }
+    $('massInviteSrc').value = 'import_list';
+    massInviteSrcToggle();
+    $('massInviteImport').value = d.targets.join('\n');
+    massInviteListPreview();
+    toast('👥 В список инвайта: ' + num(d.total));
+    return;
+  }
+  invConsent(1);
 }
