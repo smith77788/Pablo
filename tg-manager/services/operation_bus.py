@@ -1175,18 +1175,15 @@ async def check_catalog_publish_derivation(
     return cutoff
 
 
-def _ordinary_owner_health_hint_params(params: dict[str, Any], total_items: int) -> bool:
-    # Match the direct owner entry points, not implicit defaults, chains, or
-    # future/custom parameter shapes. This is a hint, not an authorization check.
+def is_ordinary_quick_owner_health(params: dict[str, Any]) -> bool:
+    """Recognize the exact quick own-health shape, not an authorization verdict."""
     ids = params.get("account_ids")
     return (
         params.keys() <= {"account_ids", "check_spambot", "cross_owner"}
         and params.get("cross_owner", False) is False
         and params.get("check_spambot") is False
         and type(ids) is list
-        and type(total_items) is int
-        and len(ids) == total_items
-        and 1 <= total_items <= 32
+        and 1 <= len(ids) <= 32
         and all(type(acc_id) is int and 0 < acc_id < 2**63 for acc_id in ids)
     )
 
@@ -1346,7 +1343,9 @@ async def submit(
         and factory_launch is None
         and geo_series_step is None
         and not replay_presence_creation
-        and _ordinary_owner_health_hint_params(stored_params, total_items)
+        and is_ordinary_quick_owner_health(stored_params)
+        and type(total_items) is int
+        and total_items == len(stored_params["account_ids"])
     )
     owner_health_committed = False
 

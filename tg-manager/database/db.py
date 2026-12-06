@@ -5822,6 +5822,7 @@ async def notify_if_enabled(
     link: dict | None = None,
     live_key: str | None = None,
     defer_operation_start: bool = False,
+    miniapp_feed_only: bool = False,
 ) -> bool:
     """Send a notification to user only if the given preference flag is True.
 
@@ -5851,6 +5852,10 @@ async def notify_if_enabled(
     «70%», «75%» шестью сообщениями и шестью строками ленты на одну
     операцию. Кулдаун к живым обновлениям не применяется: правка сообщения
     не может засыпать чат — частоту задаёт сам монитор.
+
+    `miniapp_feed_only` сохраняет событие только в ленте по тем же настройкам
+    и правилам анти-повтора. Оно не попадает ни в Telegram, ни в сводку
+    тихих часов или очередь доставки; запись в ленту остаётся best effort.
     """
     key = (user_id, pref, dedup_key)
     _outbox_delay = 0.0
@@ -5885,6 +5890,8 @@ async def notify_if_enabled(
         # дубли. Запись fail-soft: лента не может стоить уведомления.
         _live_row = await _feed_record(pool, user_id, pref, text, dedup_key, link,
                                        live_key=live_key)
+        if miniapp_feed_only:
+            return True
         # Тихие часы (services/quiet_hours.py): несрочное ночью — в сводку,
         # она придёт одним сообщением, когда окно закончится. Сбой очереди —
         # отправка как обычно: потерять отчёт хуже, чем разбудить.
@@ -5970,6 +5977,14 @@ async def notify_if_enabled(
                 await asyncio.sleep(min(_wait, 30.0))
         raise _last_exc if _last_exc else RuntimeError("доставка не удалась")
     except Exception as exc:
+        if miniapp_feed_only:
+            # Даже непредвиденный сбой ленты не превращает событие в личное
+            # сообщение через аварийную очередь доставки.
+            if _notify_cooldown.get(key) == now:
+                _notify_cooldown.pop(key, None)
+            log.debug("notify_if_enabled: feed-only path failed user=%s pref=%s",
+                      user_id, pref, exc_info=True)
+            return False
         # Пока outbox подтверждает приём, слот остаётся занятым: параллельная
         # копия того же события не должна отправляться или вставляться снова.
         # Доставка уведомлений — критичный путь. Уведомление об итоге операции

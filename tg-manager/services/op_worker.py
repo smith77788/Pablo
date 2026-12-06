@@ -1181,26 +1181,34 @@ def _operation_notice_title(op_id, op_type, state, icon):
     return f"{icon} <b>Операция #{op_id}</b> {state}{type_label}"
 
 
-async def _notify_operation_accepted(pool, bot, owner_id, op_id, op_type):
+async def _notify_operation_accepted(pool, bot, owner_id, op_id, op_type, *, miniapp_feed_only=False):
     """Report executor acceptance, not success or a finished action."""
     prediction = ""
-    try:
-        from services import behavioral_engine as _be
+    delivery = {}
+    if miniapp_feed_only:
+        # The quick-check screen already confirms queueing. Keep the linked
+        # acceptance in its history; Telegram is for the actual outcome.
+        delivery["miniapp_feed_only"] = True
+    else:
+        if op_type == "global_presence_channel":
+            delivery["defer_operation_start"] = True
+        try:
+            from services import behavioral_engine as _be
 
-        predicted = await _be.predict_campaign_success(pool, owner_id, op_type)
-        if predicted.get("confidence") in ("medium", "high"):
-            confidence = "средняя" if predicted["confidence"] == "medium" else "высокая"
-            prediction = (f"\nОжидаемый успех: ~{int(predicted.get('success_rate', 0))}% "
-                          f"(по истории, уверенность: {confidence})")
-    except Exception:
-        pass
+            predicted = await _be.predict_campaign_success(pool, owner_id, op_type)
+            if predicted.get("confidence") in ("medium", "high"):
+                confidence = "средняя" if predicted["confidence"] == "medium" else "высокая"
+                prediction = (f"\nОжидаемый успех: ~{int(predicted.get('success_rate', 0))}% "
+                              f"(по истории, уверенность: {confidence})")
+        except Exception:
+            pass
     return await db.notify_if_enabled(
         pool, bot, owner_id, "op_complete",
         _operation_notice_title(op_id, op_type, "принята исполнителем", "⚙️") + prediction,
-        reply_markup=_operation_notice_markup(op_id),
+        reply_markup=None if miniapp_feed_only else _operation_notice_markup(op_id),
         dedup_key=f"start:{op_id}",
         link=_operation_notice_link(op_id),
-        **({"defer_operation_start": True} if op_type == "global_presence_channel" else {}),
+        **delivery,
     )
 
 
@@ -7319,7 +7327,12 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
         try:
             # Уведомить пользователя о приёме операции исполнителем.
             try:
-                await _notify_operation_accepted(pool, bot, owner_id, op_id, op_type)
+                if (op_type == "check_accounts_health"
+                        and _obus_reg.is_ordinary_quick_owner_health(params)):
+                    await _notify_operation_accepted(
+                        pool, bot, owner_id, op_id, op_type, miniapp_feed_only=True)
+                else:
+                    await _notify_operation_accepted(pool, bot, owner_id, op_id, op_type)
             except Exception:
                 log_exc_swallow(log, f"Сбой отправки уведомления о запуске операции #{op_id}")
 
