@@ -104,6 +104,7 @@ GET /api/miniapp/admin/users
 GET /api/miniapp/agent-bridge/config
 GET /api/miniapp/ai/forecast
 GET /api/miniapp/ai/status
+GET /api/miniapp/ai_comments/footprint
 GET /api/miniapp/ai_memory
 GET /api/miniapp/analytics
 GET /api/miniapp/analytics/dashboard
@@ -421,7 +422,6 @@ GET /api/miniapp/subscription
 GET /api/miniapp/summary
 GET /api/miniapp/swarm
 GET /api/miniapp/sys_health
-GET /api/miniapp/team/audit
 GET /api/miniapp/team/members
 GET /api/miniapp/templates
 GET /api/miniapp/ton-wallet/portfolio
@@ -545,6 +545,7 @@ HEAD /api/miniapp/admin/users
 HEAD /api/miniapp/agent-bridge/config
 HEAD /api/miniapp/ai/forecast
 HEAD /api/miniapp/ai/status
+HEAD /api/miniapp/ai_comments/footprint
 HEAD /api/miniapp/ai_memory
 HEAD /api/miniapp/analytics
 HEAD /api/miniapp/analytics/dashboard
@@ -858,7 +859,6 @@ HEAD /api/miniapp/subscription
 HEAD /api/miniapp/summary
 HEAD /api/miniapp/swarm
 HEAD /api/miniapp/sys_health
-HEAD /api/miniapp/team/audit
 HEAD /api/miniapp/team/members
 HEAD /api/miniapp/templates
 HEAD /api/miniapp/ton-wallet/portfolio
@@ -1061,7 +1061,6 @@ POST /api/miniapp/channel/{ch_id}/promote_one
 POST /api/miniapp/channel/{ch_id}/replace
 POST /api/miniapp/channel/{ch_id}/restore
 POST /api/miniapp/channel/{ch_id}/settings
-POST /api/miniapp/channel_factory/submit
 POST /api/miniapp/channel_rankings/add
 POST /api/miniapp/channel_rankings/check
 POST /api/miniapp/channel_rankings/remove

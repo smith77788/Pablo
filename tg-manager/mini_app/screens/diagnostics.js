@@ -55,12 +55,13 @@ async function _dgLoad(retry) {
   const subset = retry === true && prev?.session === TK && prev.failed.length > 0;
   const checks = subset ? prev.failed : dgChecks;
   if (!subset) DG_HEALTH = DG_CIRCUIT = DG_LIVE = DG_SYS = null;
-  const run = dgRun = {session: TK, failed: [], pending: checks.length, subset};
+  const run = dgRun = {session: TK, failed: [], reasons: [], pending: checks.length, subset};
   DG_LOADING = true;
   _dgRender(run);
   await Promise.all(checks.map(async check => {
     let data;
-    try { data = await api(check[0]); } catch (_) { data = null; }
+    try { data = await api(check[0]); }
+    catch (e) { data = null; run.reasons.push(errRu(e, 'ответ не пришёл')); }
     if (run !== dgRun) return;
     if (TK !== run.session) {
       dgRun = null;
@@ -76,13 +77,13 @@ async function _dgLoad(retry) {
   }));
 }
 
-function _dgRender({failed, pending, subset}) {
+function _dgRender({failed, pending, subset, reasons}) {
   const active = document.activeElement, body = document.getElementById('dgBody');
   const retainFocus = body.contains(active);
   try {
-    txt('dgBody', _dgVerdict(failed, pending, subset) + _dgCircuit() + _dgFleet() + _dgLive());
+    txt('dgBody', _dgVerdict(failed, pending, subset, reasons) + _dgCircuit() + _dgFleet() + _dgLive());
   } catch (e) {
-    txt('dgBody', errHtml('Не удалось показать сводку', retryCall('loadDiagnostics')));
+    txt('dgBody', errHtml(errRu(e, 'Не удалось показать сводку'), retryCall('loadDiagnostics')));
   }
   if (retainFocus) {
     const old = active.getAttribute('onclick');
@@ -93,7 +94,15 @@ function _dgRender({failed, pending, subset}) {
 
 // Вердикт — первое, что читает владелец: «всё в порядке» или конкретная
 // причина. Порядок причин — по тому, насколько они останавливают работу.
-function _dgVerdict(failed, pending, subset) {
+function _dgWhy(reasons) {
+  // Причин может быть несколько и они обычно одинаковые — показываем
+  // различные, не больше двух: третья строка в одну строку не влезает, а
+  // «Причина: ...» без текста хуже отсутствия строки.
+  const uniq = [...new Set((reasons || []).filter(Boolean))];
+  return uniq.slice(0, 2).join('; ');
+}
+
+function _dgVerdict(failed, pending, subset, reasons) {
   const c = DG_CIRCUIT || {}, h = (DG_HEALTH || {}), sys = DG_SYS || {};
   let ico = '✅', head = 'Проверки пройдены', why = 'База и очередь отвечают.';
   if (sys.status && sys.status !== 'ok') {
@@ -120,7 +129,7 @@ function _dgVerdict(failed, pending, subset) {
     <div style="display:flex;gap:10px;align-items:flex-start">
       <div style="font-size:28px;line-height:1">${ico}</div>
       <div><div style="font-weight:600">${esc(head)}</div>
-      <div style="font-size:13px;color:var(--hint);line-height:1.5;margin-top:3px">${esc(why)}${pending ? ' · Ждём: ' + pending : ''}${failed.length ? ' · Не ответили: ' + failed.length + ' (' + failed.map(c => c[1]).join(', ') + ')' : ''}</div></div>
+      <div style="font-size:13px;color:var(--hint);line-height:1.5;margin-top:3px">${esc(why)}${pending ? ' · Ждём: ' + pending : ''}${failed.length ? ' · Не ответили: ' + failed.length + ' (' + failed.map(c => c[1]).join(', ') + ')' : ''}${failed.length && _dgWhy(reasons) ? ' · Причина: ' + esc(_dgWhy(reasons)) : ''}</div></div>
     </div>
     ${subset ? '<p style="font-size:13px;color:var(--hint)">Повторены только недоступные проверки. Остальные данные из предыдущей проверки.</p>' : ''}
     ${!pending && failed.length ? '<button class="btn btn-s" style="margin-top:8px" onclick="_dgLoad(true)">Повторить недоступные</button>' : ''}

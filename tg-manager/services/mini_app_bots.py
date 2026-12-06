@@ -724,7 +724,7 @@ def setup_routes(app: web.Application, pool) -> None:
             # повезло), ни тот, кто смотрит логи. warning, не exception:
             # исключение здесь ожидаемое, стек ничего не добавит.
             log.warning("bot_commands telegram unavailable uid=%d bot=%d", uid, bot_id)
-            return _err("Не удалось получить команды из Telegram. Повторите попытку.", 502)
+            return _err("Не удалось получить команды из Telegram. Повторите попытку.", 503)
         except Exception:
             log.exception("bot_commands get_my_commands uid=%d bot=%d", uid, bot_id)
             return _err(_INTERNAL_ERROR, 500)
@@ -1082,10 +1082,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 from services import bot_api as _bapi
                 info = await _bapi.get_webhook_info(sess, row["token"])
             if not isinstance(info, dict) or not isinstance(info.get("url"), str):
-                return _err("Telegram не подтвердил статус вебхука", 502)
+                return _err("Telegram не подтвердил статус вебхука", 503)
             pending = info.get("pending_update_count")
             if type(pending) is not int or pending < 0:
-                return _err("Telegram не подтвердил очередь обновлений", 502)
+                return _err("Telegram не подтвердил очередь обновлений", 503)
             return _json_resp({
                 "url": info["url"],
                 "pending_update_count": pending,
@@ -1122,7 +1122,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 from services import bot_api as _bapi
                 result = await _bapi.delete_webhook(sess, row["token"])
             if not isinstance(result, dict) or result.get("ok") is not True or result.get("result") is not True:
-                return _err("Telegram не подтвердил отключение вебхука", 502)
+                return _err("Telegram не подтвердил отключение вебхука", 503)
             return _json_resp({"ok": True})
         except Exception:
             log.exception("bot_webhook_delete uid=%d bot=%d", uid, bot_id)

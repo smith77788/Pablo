@@ -184,7 +184,11 @@ async def cb_notify_setup(callback: CallbackQuery, pool, state: FSMContext):
             await cb_crm_dashboard(callback, pool)
         except Exception:
             log.exception("notify_channel_setup: CRM dashboard unavailable owner=%s", uid)
-            await callback.message.answer("Не удалось открыть CRM. Откройте /notifychannel и повторите.")
+            # Тупик: экран без кнопок означает, что человек помнит только
+            # /menu. Отказ должен возвращать туда, откуда пришёл.
+            await callback.message.answer(
+                "Не удалось открыть CRM. Откройте /notifychannel и повторите.",
+                reply_markup=terminal_kb(back=BmCb(action="notifications")))
         return
     await safe_answer(callback)
     if action == "cancel":

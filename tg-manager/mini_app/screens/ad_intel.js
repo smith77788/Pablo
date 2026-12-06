@@ -437,6 +437,13 @@ function adIntelMarketNiche(n) {
   adIntelMarketLoad();
 }
 
+function adIntelMarketAllNiches() {
+  // Просим все ниши разом: их число — десятки, а не тысячи, и второй экран
+  // под список чипов был бы дороже самого списка.
+  _adi.marketNicheLimit = 200;
+  adIntelMarketLoad();
+}
+
 async function adIntelMarketLoad() {
   const el = document.getElementById('adIntelMarket');
   if (!el) return;
@@ -445,8 +452,9 @@ async function adIntelMarketLoad() {
   txt('adIntelMore', '');
   let d;
   try {
-    d = await api('/api/miniapp/ad_intel/market'
-      + (_adi.marketNiche ? '?niche=' + encodeURIComponent(_adi.marketNiche) : ''));
+    d = await api('/api/miniapp/ad_intel/market?limit='
+      + (_adi.marketNicheLimit || 30)
+      + (_adi.marketNiche ? '&niche=' + encodeURIComponent(_adi.marketNiche) : ''));
   } catch (e) {
     el.innerHTML = errHtml(errRu(e, 'Отчёт по рынку не загрузился'), 'adIntelMarketLoad()');
     return;
@@ -456,12 +464,23 @@ async function adIntelMarketLoad() {
   const advs = listOf(d, 'active_advertisers');
   // Ниши — из своих же строк: предложить нишу, которой нет ни в одном
   // канале, значит обещать пустой отчёт.
+  // Чипы ниш обрывались на тридцатой МОЛЧА: ниши за потолком на экране не
+  // существовало, и отчёт по ней был недостижим — при том, что каналы этой
+  // ниши в разведке есть. Потолок остаётся (больше тридцати чипов — стена),
+  // но он назван, и остальные ниши догружаются.
+  const nichesTotal = Number(d.niches_total != null ? d.niches_total : niches.length);
+  const nichesCut = nichesTotal > niches.length
+    ? '<div style="font-size:11px;color:var(--hint);padding:0 0 6px">Показано '
+      + num(niches.length) + ' ' + plural(niches.length, 'ниша', 'ниши', 'нишей')
+      + ' из ' + num(nichesTotal)
+      + ' · <span onclick="adIntelMarketAllNiches()" style="color:var(--accent);cursor:pointer">показать все</span></div>'
+    : '';
   const chips = '<div class="filter-chips" style="padding:0 0 8px">'
     + adiChip('Все ниши', !_adi.marketNiche, "adIntelMarketNiche('')")
     + niches.map(n => adiChip(n.niche + ' · ' + num(n.channels),
         _adi.marketNiche === n.niche,
         'adIntelMarketNiche(' + JSON.stringify(n.niche) + ')')).join('')
-    + '</div>';
+    + '</div>' + nichesCut;
   if (!Number(d.total_channels || 0)) {
     el.innerHTML = chips + empty('📈', 'По этой нише данных нет',
       _adi.marketNiche

@@ -74,7 +74,7 @@
     // Локальная копия SDK не открылась (обычно старый деплой без файла). Сразу
     // объясняем пользователю — экран не должен быть пустым.
     show('Не загрузился Telegram SDK',
-         'Откройте приложение заново или переключитесь между Wi-Fi и мобильным интернетом.');
+         'Откройте приложение заново. Если не помогает — сеть блокирует telegram.org: переключитесь между Wi-Fi и мобильным интернетом.');
     // Параллельно ОДИН раз пробуем официальный CDN telegram.org; если открылся —
     // перезагружаемся (блокирующий тег в <head> подхватит SDK и приложение
     // поднимется). Счётчик в sessionStorage не даёт зациклиться, если оба
@@ -5089,6 +5089,7 @@ textarea.ff-control{resize:vertical}
         <option value="">Всё время</option><option value="1">Сутки</option><option value="7">7 дней</option>
         <option value="30">30 дней</option><option value="90">90 дней</option>
       </select>
+      <button class="btn btn-s" id="opsErrBtn" onclick="toggleOpsErrorsOnly()" aria-pressed="false" title="Только операции, где упали цели — в том числе законченные">⚠️ С упавшими целями</button>
       <button class="btn btn-s" id="opsSelBtn" onclick="toggleOpsSelect()">☑️ Выбрать</button>
     </div>
     <div id="opsSelBar"></div>
@@ -6772,6 +6773,10 @@ textarea.ff-control{resize:vertical}
     <div id="growthPaneHistory" style="display:none">
       <div class="sec">Запуски</div>
       <div class="lst" id="growthHistory"></div>
+      <div class="sec" style="margin-top:8px">Где комментинг уже отметился</div>
+      <div id="aicFootprintNote" class="hint" style="padding:0 16px"></div>
+      <div class="lst" id="aicFootprint"></div>
+      <div id="aicFootprintMore"></div>
     </div>
   </div>
 </div>
@@ -8294,6 +8299,7 @@ textarea.ff-control{resize:vertical}
     <div class="lst" id="shieldConfig"></div>
     <div id="shieldHeldWrap" style="display:none">
       <div class="sec" style="margin-top:8px">Сейчас щит держит</div>
+      <div id="shieldHeldNote" style="font-size:11px;color:var(--hint);padding:0 16px 4px"></div>
       <div class="lst" id="shieldHeld"></div>
     </div>
     <div class="sec" style="margin-top:8px">История действий</div>
@@ -13070,7 +13076,7 @@ function cwPickMode(m){CW_MODE=m;
   const h=document.getElementById('cwModeHint'); if(h) h.textContent=CW_MODE_HINT[m]||'';}
 function cwPickInt(i){CW_INT=i;
   document.querySelectorAll('#cwInt .cw-int').forEach(b=>{const on=b.dataset.i===i;b.style.background=on?'var(--btn-solid)':'rgba(var(--fg-rgb),.06)';b.style.color=on?'var(--btn-text)':'var(--text)';});}
-let CW_ACCS=new Set(), CW_ACC_ALL=[];
+let CW_ACCS=new Set(), CW_ACC_ALL=[], CW_ACC_TOTAL=0;
 function openChatWarmup(){push('s-chatwarmup'); CW_ACCS=new Set(); cwLoadAccounts(); cwLoad(); cwAiStatus();
   // Последний запуск запоминается: режим, интенсивность, темы и доп. настройки.
   const pr = loadFormPrefs('chatwarmup');
@@ -13177,23 +13183,41 @@ async function cwAiStatus(){
       // администратор платформы), и отправляет туда, где настройка есть.
       el.innerHTML='⚠️ <span style="color:var(--orange)">ИИ не подключён</span> — '+esc(s.hint||'флот вступит в чат, но писать не будет.');
     }
-  }catch(e){ el.innerHTML=''; }
+  }catch(e){
+    // Пустая строка здесь читалась как «ИИ подключён»: отличить сбой проверки
+    // от подключённых моделей было нечем, а разогрев без ИИ молча не пишет.
+    el.innerHTML = '⚠️ <span style="color:var(--orange)">Не удалось проверить ИИ</span> — '
+      + esc(errRu(e, 'ответ не пришёл'))
+      + ' <button class="btn btn-s" onclick="cwAiStatus()">Повторить</button>';
+  }
 }
-async function cwLoadAccounts(){
+async function cwLoadAccounts(more){
   const el=document.getElementById('cwAccs'); if(!el) return;
   try{
-    const r=await api('/api/miniapp/chatwarmup/accounts'); CW_ACC_ALL=r.accounts||[];
+    // Страницами: флот больше потолка выбирался вслепую — сто аккаунтов на
+    // экране не существовало, а подпись считала долю свободных от куска.
+    const off = more ? CW_ACC_ALL.length : 0;
+    const r=await api('/api/miniapp/chatwarmup/accounts?limit=200&offset='+off);
+    const page = listOf(r,'accounts');
+    CW_ACC_ALL = more ? CW_ACC_ALL.concat(page) : page;
+    CW_ACC_TOTAL = totalOf(r, CW_ACC_ALL.length);
     if(!CW_ACC_ALL.length){el.innerHTML='<span style="font-size:12px;color:var(--hint)">Нет живых аккаунтов</span>';return;}
     // Занятость видна ДО запуска: флот больше потолка почти всегда частично
     // занят другими делами, и отмечать такие аккаунты вслепую означало сессию,
     // которая молчит. Занятый отмечать можно — он освободится, — но знать об
     // этом владелец должен заранее.
     el.innerHTML=CW_ACC_ALL.map(a=>`<span class="cw-chip" data-id="${a.id}" onclick="cwToggleAcc(${a.id})" title="${a.busy?esc(a.reason):'свободен'}" style="font-size:11px;padding:5px 10px;min-height:32px;display:inline-flex;align-items:center;border-radius:14px;background:rgba(var(--fg-rgb),.06);color:${a.busy?'var(--hint)':'var(--text)'};cursor:pointer;border:1px solid transparent">${a.busy?'⏳ ':''}${esc(a.label)}</span>`).join('');
+    el.innerHTML += moreBtn(CW_ACC_ALL.length, CW_ACC_TOTAL, 'cwLoadAccounts(true)');
     const hint=document.getElementById('cwAccsHint');
+    // «Свободны N из M» теперь считается по тому, что ВИДНО, и отдельно
+    // называется весь флот: доля от куска, выданная за долю от флота,
+    // отвечала на другой вопрос, чем тот, который задаёт человек.
     if(hint) hint.textContent=(r.free!=null&&r.cap)
-      ? `Свободны сейчас: ${r.free} из ${CW_ACC_ALL.length} · в один чат беру не больше ${r.cap}, свободных в первую очередь`
+      ? `Свободны среди показанных: ${r.free} из ${CW_ACC_ALL.length}`
+        + (CW_ACC_TOTAL>CW_ACC_ALL.length?` · всего живых: ${num(CW_ACC_TOTAL)}`:'')
+        + ` · в один чат беру не больше ${r.cap}, свободных в первую очередь`
       : '';
-  }catch(e){el.innerHTML=errHtml(errRu(e),'cwLoadAccounts()');}
+  }catch(e){el.innerHTML=errHtml(errRu(e),retryCall('cwLoadAccounts'));}
 }
 function _cwChipStyle(el,on){el.style.background=on?'var(--accent-soft-2)':'rgba(var(--fg-rgb),.06)';el.style.borderColor=on?'var(--accent)':'transparent';}
 function cwToggleAcc(id){
@@ -13201,6 +13225,7 @@ function cwToggleAcc(id){
   const el=document.querySelector(`#cwAccs .cw-chip[data-id="${id}"]`); if(el)_cwChipStyle(el,CW_ACCS.has(id));
 }
 function cwToggleAllAccs(){
+  // «Все» = все ЗАГРУЖЕННЫЕ: отметить то, чего на экране нет, нельзя.
   const all=CW_ACCS.size<CW_ACC_ALL.length;
   CW_ACCS=new Set(all?CW_ACC_ALL.map(a=>a.id):[]);
   document.querySelectorAll('#cwAccs .cw-chip').forEach(el=>_cwChipStyle(el,all));
@@ -16322,7 +16347,8 @@ function buildChDetail(d) {
     <div class="profile-hdr">
       <div class="profile-ava pava-purple">${esc(initials)}</div>
       <div class="profile-name">${esc(name)}</div>
-      ${c.username?`<div class="profile-sub" style="cursor:pointer;color:var(--accent)" onclick="openTgUser('${escJs(c.username)}')" role="button" tabindex="0">@${esc(c.username)} ↗</div>`:''}
+      ${c.username?`<div class="profile-sub" style="cursor:pointer;color:var(--accent)" onclick="openTgUser('${escJs(c.username)}')" role="button" tabindex="0">@${esc(c.username)} ↗</div>
+      <div class="profile-sub"><button type="button" class="btn btn-s ui-profile-external" onclick="openTgUser('${escJs(c.username)}')">↗ Открыть в Telegram</button></div>`:''}
       <div class="profile-badges"><span class="badge b-bl">${type}</span>${c.tg_block?' <span class="badge b-rd">⛔️ Заблокирован Telegram</span>':''}</div>
     </div>
     ${c.tg_block ? `<div class="card" style="border-left:3px solid var(--red,#e5484d);margin:8px 0;padding:10px 12px">
@@ -17153,6 +17179,7 @@ function _opsQuery(offset, limit) {
   if (OPS_SEARCH) p.set('q', OPS_SEARCH);
   if (OPS_TYPE) p.set('op_type', OPS_TYPE);
   if (OPS_DAYS) p.set('days', OPS_DAYS);
+  if (OPS_ERRORS_ONLY) p.set('has_errors', '1');
   p.set('limit', Math.min(limit || OPS_PAGE, OPS_MAX)); p.set('offset', offset);
   return '/api/miniapp/operations?' + p.toString();
 }
@@ -17162,6 +17189,11 @@ let OPS_SEARCH = '';
 // или открыт журнал проекта): ими «Очистить завершённые» называет число.
 let OPS_LAST_COUNTS = null;
 let OPS_TYPE = '', OPS_DAYS = '';
+// Срез «с упавшими целями». Статуса для него нет и быть не может: операция
+// со статусом «готово» могла не добрать половину целей, и такие — самые
+// дорогие, потому что выглядят законченными. Точечный повтор по упавшим
+// целям у них есть, а найти их в очереди было нечем.
+let OPS_ERRORS_ONLY = false;
 let OPS_SEL_MODE = false;
 const OPS_SEL = new Set();
 function _opsReload() {
@@ -17261,8 +17293,23 @@ function opsGo(status) {
   txt('opsList', '<div class="spin-wrap"><div class="spin"></div></div>');
   loadOps();
 }
+function toggleOpsErrorsOnly() {
+  OPS_ERRORS_ONLY = !OPS_ERRORS_ONLY;
+  _opsErrBtnState();
+  OPS_ROWS = []; OPS_OFFSET = 0; OPS_TOTAL = 0;
+  const box = document.getElementById('opsLoadMore'); if (box) box.innerHTML = '';
+  txt('opsList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  loadOps();
+}
+function _opsErrBtnState() {
+  const b = document.getElementById('opsErrBtn');
+  if (!b) return;
+  b.classList.toggle('btn-p', OPS_ERRORS_ONLY);
+  b.setAttribute('aria-pressed', OPS_ERRORS_ONLY ? 'true' : 'false');
+}
 function resetOpsFilters() {
   OPS_SEARCH = ''; OPS_FILTER = null; OPS_TYPE = ''; OPS_DAYS = '';
+  OPS_ERRORS_ONLY = false; _opsErrBtnState();
   const i = document.getElementById('opsSearch'); if (i) i.value = '';
   const ts = document.getElementById('opsType'); if (ts) ts.value = '';
   const ds = document.getElementById('opsDays'); if (ds) ds.value = '';
@@ -17351,8 +17398,9 @@ function renderOps() {
     if (OPS_FILTER) _why.push('по фильтру «' + OPS_STATUS_RU(OPS_FILTER) + '»');
     if (OPS_TYPE) _why.push('по типу «' + opRu(OPS_TYPE) + '»');
     if (OPS_DAYS) _why.push('за ' + (OPS_DAYS==='1' ? 'сутки' : OPS_DAYS + ' дней'));
+    if (OPS_ERRORS_ONLY) _why.push('среди тех, где упали цели');
     _renderOpsSelBar();
-    txt('opsList', (OPS_SEARCH || OPS_FILTER || OPS_TYPE || OPS_DAYS)
+    txt('opsList', (OPS_SEARCH || OPS_FILTER || OPS_TYPE || OPS_DAYS || OPS_ERRORS_ONLY)
       ? empty('🔍','Ничего не найдено', _why.join(' и '),
               {label:'✖️ Сбросить поиск и фильтр', fn:'resetOpsFilters()'})
       : empty('⚙️','Нет операций',OPS_PROJECT_ID ? 'Здесь появятся операции этого проекта' : 'Запущенные задачи появятся здесь'));
@@ -22872,7 +22920,7 @@ function growthTab(t) {
   document.querySelectorAll('#growthTabs .seg-opt').forEach(x=>x.classList.toggle('on', x.dataset.v===t));
   const show = {promo:'growthPanePromo', comment:'growthPaneComment', history:'growthPaneHistory'};
   Object.entries(show).forEach(([k,id])=>{ const e=document.getElementById(id); if(e) e.style.display = k===t ? '' : 'none'; });
-  if (t==='history') loadGrowthHistory();
+  if (t==='history') { loadGrowthHistory(); loadAicFootprint(); }
 }
 function _growthSave() {
   try {
@@ -22965,6 +23013,56 @@ async function loadGrowthHistory() {
     txt('growthHistory', errHtml(errRu(e), 'loadGrowthHistory()'));
   }
 }
+// След ИИ-комментинга. Таблица `ai_comment_posts` заполнялась с первого дня
+// и не читалась ни одним запросом: отметка нужна движку, чтобы не писать
+// второй комментарий под тот же пост. Владелец этот след не видел нигде —
+// а это самый баноопасный след продукта, и решать, идти ли в канал снова,
+// можно только зная, что там уже было.
+let AIC_FP = [], AIC_FP_TOTAL = null;
+async function loadAicFootprint(more) {
+  const box = document.getElementById('aicFootprint');
+  if (!box) return;
+  if (!more) txt('aicFootprint','<div class="spin-wrap"><div class="spin"></div></div>');
+  try {
+    const off = more ? AIC_FP.length : 0;
+    const d = await api('/api/miniapp/ai_comments/footprint?limit=20&offset=' + off);
+    const page = listOf(d,'channels');
+    AIC_FP = off ? AIC_FP.concat(page) : page;
+    AIC_FP_TOTAL = totalOf(d, AIC_FP);
+    if (!AIC_FP.length) {
+      txt('aicFootprintNote','');
+      txt('aicFootprint', empty('💬','Следов ещё нет','Запустите комментинг — здесь появятся каналы, где он отметился'));
+      txt('aicFootprintMore','');
+      return;
+    }
+    txt('aicFootprintNote', 'Всего комментариев: ' + num(d.posts_total || 0)
+      + ' в ' + num(AIC_FP_TOTAL) + ' ' + plural(AIC_FP_TOTAL,'канале','каналах','каналах') + '.');
+    txt('aicFootprint', AIC_FP.map(c => {
+      const name = c.username ? '@' + c.username : (c.title || 'Канал ' + c.channel_id);
+      const open = c.username
+        ? `<button type="button" class="btn btn-s" onclick="openTgUser('${escJs(c.username)}')" aria-label="Открыть ${esc(name)} в Telegram">↗</button>`
+        : '';
+      const op = c.last_op_id
+        ? `<button type="button" class="btn btn-s" onclick="openOpDetail(${Number(c.last_op_id)})" aria-label="Открыть последнюю операцию">›</button>`
+        : '';
+      return `<div class="row">
+        <div class="row-ico" style="background:var(--bg-green-16)">💬</div>
+        <div class="row-body">
+          <div class="row-name">${esc(name)}</div>
+          <div class="row-val">${num(c.comments)} ${plural(c.comments,'комментарий','комментария','комментариев')} · последний ${ago(c.last_at)}</div>
+        </div>
+        <div class="row-right">${open}${op}</div>
+      </div>`;
+    }).join(''));
+    txt('aicFootprintMore', moreBtn(AIC_FP.length, AIC_FP_TOTAL, 'loadAicFootprint(true)'));
+  } catch (e) {
+    txt('aicFootprintNote','');
+    txt('aicFootprint', errHtml(errRu(e, 'Не удалось показать след комментинга'),
+                                retryCall('loadAicFootprint')));
+    txt('aicFootprintMore','');
+  }
+}
+
 async function submitGrowth(dryRun) {
   const errEl=document.getElementById('growthErr'); errEl.textContent='';
   const niche=_gv('growthNiche').trim();
@@ -23395,7 +23493,11 @@ async function loadVaultAnalytics() {
         ${cell(mr, 'медиана ответа')}
         ${cell(bh, 'час пик')}
       </div>${unRow}${peersRow}`;
-  } catch(_) { el.innerHTML = ''; }
+  } catch (e) {
+    // Пустое место неотличимо от «переписок нет»: сводка пропадала молча.
+    el.innerHTML = errHtml(errRu(e, 'Сводка переписок не загрузилась'),
+                           retryCall('loadVaultAnalytics'));
+  }
 }
 
 // Хранилище включено, но давно ничего не приходит — тихо отвалилось.
@@ -28855,7 +28957,18 @@ function checkInviteRights() {
         el.innerHTML = box('rgba(248,113,113,.10)', 'var(--red)',
           `⚠️ Среди проверенных аккаунтов (${num(_sc)}${_ofAll}) нет админа этого чата. Инвайтеры <b>вступят, но не смогут приглашать</b>. Сделайте один свой аккаунт админом чата с правом «Назначать администраторов» и включите его в операцию.${_pickHint}`);
       }
-    } catch(e) { el.innerHTML=''; }  // не мешаем запуску, если проверка недоступна
+    } catch (e) {
+      // Пустота здесь обходилась дороже всего: владелец читал её как
+      // «права в порядке» и запускал инвайт флотом без админа — аккаунты
+      // вступают, приглашать не могут, а Telegram видит заход толпы.
+      // Запуску не мешаем (проверка не предохранитель), но молчать нельзя.
+      el.innerHTML = '<div style="padding:7px 9px;background:rgba(251,191,36,.10);'
+        + 'border-left:3px solid var(--orange);border-radius:8px;line-height:1.4">'
+        + '⚠️ Права в чате проверить не удалось: ' + esc(errRu(e, 'ответ не пришёл'))
+        + '. Запуск не заблокирован, но админа среди инвайтеров никто не '
+        + 'подтвердил. <button class="btn btn-s" onclick="checkInviteRights()">'
+        + 'Проверить снова</button></div>';
+    }
   }, 400);
 }
 
@@ -31983,13 +32096,19 @@ async function shieldPickExempt() {
 
 function shieldHistFilter(f) { SHIELD_HIST_FILTER = f; openShield(); }
 
+let SHIELD_HELD_LIMIT = 50;
+function shieldShowAllHeld() {
+  SHIELD_HELD_LIMIT = 500;
+  openShield();
+}
 async function openShield() {
   push('s-shield');
   txt('shieldStats','<div class="spin-wrap"><div class="spin"></div></div>');
   txt('shieldConfig','');
   txt('shieldHistory','');
   try {
-    const d = await api(`/api/miniapp/shield?action=${encodeURIComponent(SHIELD_HIST_FILTER || '')}`);
+    const d = await api(`/api/miniapp/shield?action=${encodeURIComponent(SHIELD_HIST_FILTER || '')}`
+      + `&limit=${SHIELD_HELD_LIMIT}`);
     const st = d.stats||{};
     const threatened = st.threatened||0;
     const total = st.total_active||0;
@@ -32119,6 +32238,14 @@ async function openShield() {
 
     const heldRows = d.held||[];
     document.getElementById('shieldHeldWrap').style.display = heldRows.length ? '' : 'none';
+    // У каждой строки своя кнопка «Вернуть», поэтому аккаунт за потолком не
+    // просто не виден — его нельзя вернуть в работу, а выглядит это как «щит
+    // больше никого не держит». Потолок назван и снимается на месте.
+    const heldTotal = Number(d.held_total != null ? d.held_total : heldRows.length);
+    txt('shieldHeldNote', heldTotal > heldRows.length
+      ? `Показано ${num(heldRows.length)} из ${num(heldTotal)} · `
+        + `<span onclick="shieldShowAllHeld()" style="color:var(--accent);cursor:pointer">показать всех</span>`
+      : '');
     txt('shieldHeld', heldRows.map(h => `
       <div class="row">
         <div class="row-ico" style="background:var(--bg-blue-16)">${h.state==='pause'?'⏸':'❄️'}</div>
@@ -34093,10 +34220,15 @@ async function openInfraHealth(keep) {
 // на срок, и узнать об этом владелец мог ЕДИНСТВЕННЫМ способом: запустить
 // операцию и получить отказ. Теперь приостановки, их причины и срок видны
 // заранее, вместе с роллапом «что именно убивает аккаунты».
-async function loadImmunity() {
+let IMM_PAUSED = [], IMM_PAUSED_TOTAL = null;
+async function loadImmunity(more) {
   try {
-    const d = await api('/api/miniapp/immunity');
-    const paused = (d && d.paused) || [], sigs = (d && d.signatures) || [];
+    const off = more ? IMM_PAUSED.length : 0;
+    const d = await api('/api/miniapp/immunity?limit=50&offset=' + off);
+    const page = (d && d.paused) || [], sigs = (d && d.signatures) || [];
+    IMM_PAUSED = more ? IMM_PAUSED.concat(page) : page;
+    IMM_PAUSED_TOTAL = (d && d.paused_total != null) ? d.paused_total : IMM_PAUSED.length;
+    const paused = IMM_PAUSED;
     let out = '';
     if (d && d.enabled === false) {
       out += `<div class="lst"><div class="row"><div class="row-body">
@@ -34118,7 +34250,8 @@ async function loadImmunity() {
             <div class="row-val" style="white-space:normal;color:var(--hint)">${esc(r.reason||'')}</div>
             <div class="row-val">снимется ${ago(r.until)}${r.auto===false?' · поставлено вручную':''}</div>
           </div>
-        </div>`).join('') + '</div>';
+        </div>`).join('') + '</div>'
+        + moreBtn(paused.length, IMM_PAUSED_TOTAL, 'loadImmunity(true)');
     }
     if (sigs.length) {
       const hot = sigs.filter(x => (x.threat_level||'calm') !== 'calm');
@@ -34129,11 +34262,17 @@ async function loadImmunity() {
           <div class="row-name">${esc(x.threat_label||'')} ${esc(String(x.signature||'').substring(0,48))}</div>
           <div class="row-val">за сутки потеряно ${num(x.deaths_24h||0)} из ${num(x.exposures_24h||0)} · за час ${num(x.deaths_1h||0)}</div>
           <div class="row-val" style="color:var(--hint)">обновлено ${ago(x.updated_at)}</div>
-        </div></div>`).join('') + '</div>';
+        </div></div>`).join('') + '</div>'
+        + (Number(d && d.signatures_total) > show.length
+            ? `<p class="hint">Показаны ${num(show.length)} из ${num(d.signatures_total)} связок — остальные спокойны.</p>`
+            : '');
     }
     txt('ihImmunity', out);
   } catch (e) {
-    txt('ihImmunity', '');
+    // Пустой блок читается как «ничего не приостановлено» — а приостановка
+    // держит ТИП ОПЕРАЦИЙ, то есть ровно обратное тому, что человек увидит.
+    txt('ihImmunity', errHtml(errRu(e, 'Не удалось узнать, что приостановлено'),
+                              retryCall('loadImmunity')));
   }
 }
 
@@ -35627,7 +35766,11 @@ async function ecoLoadRecs() {
           ${g?`<button class="btn btn-s" style="margin-top:7px;font-size:12px;padding:6px 12px" onclick="${g.fn}">${esc(g.label)}</button>`:''}
         </div>`;
       }).join('') + '</div>';
-  } catch(e) { box.innerHTML = ''; }
+  } catch (e) {
+    // «Делать нечего» и «совет не загрузился» выглядели одинаково.
+    box.innerHTML = '<div class="sec">Что стоит сделать</div>'
+      + errHtml(errRu(e, 'Советы не загрузились'), retryCall('ecoLoadRecs'));
+  }
 }
 async function openEcosystems() {
   push('s-ecosystems');
@@ -37650,13 +37793,18 @@ async function deleteSelfPromoTemplate(id, _el) {
 // Память ботов о собеседниках: список ботов → люди и факты → карточка
 // человека (правка фактов, заметка владельца, переписка, «забыть»).
 let SEM_BOTS = new Map();
-async function openSemanticMemory() {
-  push('s-semantic');
-  txt('semList', '<div class="spin-wrap"><div class="spin"></div></div>');
+async function openSemanticMemory(more) {
+  if (!more) { push('s-semantic'); txt('semList', '<div class="spin-wrap"><div class="spin"></div></div>'); }
   try {
-    const _r = await api('/api/miniapp/semantic_memory');
-    const rows = Array.isArray(_r) ? _r : [];
+    // Ручка отдавала голый массив с потолком 300: у большого парка ботов
+    // память части ботов на экране не существовала, и сказать об этом было
+    // негде. Теперь конверт с итогом — и догрузка страницами.
+    const off = more ? SEM_BOTS.size : 0;
+    const _r = await api('/api/miniapp/semantic_memory?limit=300&offset=' + off);
+    const page = listOf(_r, 'bots');
+    const rows = more ? [...SEM_BOTS.values(), ...page] : page;
     SEM_BOTS = new Map(rows.map(r => [Number(r.bot_id), r]));
+    const semTotal = totalOf(_r, rows.length);
     if (!rows.length) { txt('semList', empty('🧬','Память пока пуста',
       'Бот запоминает факты о собеседнике по ходу диалогов — как только они пойдут, они появятся здесь',
       {label:'🤖 К ботам', fn:"goTab('bots')"})); return; }
@@ -37672,8 +37820,8 @@ async function openSemanticMemory() {
         </div>
         <div class="row-right chev">›</div>
       </div>`;
-    }).join(''));
-  } catch(e) { txt('semList', errHtml(errRu(e), 'openSemanticMemory()')); }
+    }).join('') + moreBtn(rows.length, semTotal, 'openSemanticMemory(true)'));
+  } catch(e) { txt('semList', errHtml(errRu(e), retryCall('openSemanticMemory'))); }
 }
 function renderSemSettings(botId) {
   const r = SEM_BOTS.get(Number(botId));
@@ -39620,6 +39768,11 @@ async function loadAdminLlmQuota() {
 // кликабельно». Теперь окно выбирается (1/7/30 — список проверяет сервер),
 // строка типа фильтрует журнал целей, и есть обновление.
 let ADM_OPS_DAYS = 7, ADM_OPS_TYPE = '', ADM_OPS_FEED = [], ADM_OPS_TYPES = [];
+// Итог ленты журнала — С СЕРВЕРА. Раньше лента всегда брала сутки, фильтр по
+// типу отбирал среди загруженных ста строк («3 из 100» — срез среза), а
+// переключатель окна менял только сводку выше: на экране жили две разные
+// правды. Теперь окно, фильтр и страницы считает сервер.
+let ADM_OPS_FEED_TOTAL = null;
 const ADM_OPS_WIN = [[1, 'Сутки'], [7, '7 дней'], [30, '30 дней']];
 
 async function admOpsWindow(d) { ADM_OPS_DAYS = d; ADM_OPS_TYPE = ''; await openAdminOps(true); }
@@ -39630,31 +39783,68 @@ async function admOpsWindow(d) { ADM_OPS_DAYS = d; ADM_OPS_TYPE = ''; await open
 // Строка зовёт себя НОМЕРОМ, а не значением: сырой `op_type` в разметку не
 // попадает вовсе (его английский вид владельцу не показывают — это держит
 // tests/test_miniapp_speaks_russian.py), а тип берётся из своего списка.
-function admOpsType(i) {
+async function admOpsType(i) {
   const t = (typeof i === 'number') ? (ADM_OPS_TYPES[i] || '') : String(i || '');
   ADM_OPS_TYPE = (ADM_OPS_TYPE === t) ? '' : t;
-  admOpsFeed();
   for (const el of document.querySelectorAll('#adm-ops-body .row.tap[data-opi]')) {
     el.classList.toggle('on', !!ADM_OPS_TYPE
       && ADM_OPS_TYPES[+el.getAttribute('data-opi')] === ADM_OPS_TYPE);
   }
+  // Фильтр по типу теперь серверный: перезапрашиваем ленту, а не режем
+  // загруженную страницу. Пока ответ не пришёл, показываем, что идёт работа,
+  // — иначе непонятно, фильтр пустой или просто не нажалось.
+  ADM_OPS_FEED = []; ADM_OPS_FEED_TOTAL = null;
+  txt('adm-ops-feed', '<div class="spin-wrap" role="status"><div class="spin"></div></div>');
+  try {
+    const d = await api(_admOpsFeedQuery(0));
+    ADM_OPS_FEED = d.audit || [];
+    ADM_OPS_FEED_TOTAL = d.total != null ? d.total : ADM_OPS_FEED.length;
+    admOpsFeed();
+  } catch (e) {
+    txt('adm-ops-feed', errHtml(errRu(e, 'Не удалось загрузить журнал'),
+                                retryCall('admOpsType', ADM_OPS_TYPE)));
+  }
 }
 
+function _admOpsWinRu() {
+  return ADM_OPS_DAYS === 1 ? 'за сутки' : 'за ' + ADM_OPS_DAYS + ' дней';
+}
 function admOpsFeed() {
-  const all = ADM_OPS_FEED;
-  const rows = ADM_OPS_TYPE ? all.filter(f => f.op_type === ADM_OPS_TYPE) : all;
+  const rows = ADM_OPS_FEED;
+  const total = ADM_OPS_FEED_TOTAL == null ? rows.length : ADM_OPS_FEED_TOTAL;
+  const shown = rows.length === total ? num(total) : num(rows.length) + ' из ' + num(total);
   const head = ADM_OPS_TYPE
-    ? `<div class="sec" style="margin-top:12px">Цели за сутки · только ${esc(opRu(ADM_OPS_TYPE))} (${rows.length} из ${all.length})
+    ? `<div class="sec" style="margin-top:12px">Цели ${esc(_admOpsWinRu())} · только ${esc(opRu(ADM_OPS_TYPE))} (${shown})
          <span class="chip" onclick="admOpsType(-1)" role="button" tabindex="0" style="margin-left:8px">× Сбросить</span></div>`
-    : `<div class="sec" style="margin-top:12px">Цели за сутки (последние ${all.length})</div>`;
+    : `<div class="sec" style="margin-top:12px">Цели ${esc(_admOpsWinRu())} (${shown})</div>`;
   const body = rows.length ? '<div class="lst">' + rows.map(f => `<div class="row"><div class="row-body">
         <div class="row-name">${esc(f.label || opRu(f.op_type))} · #${f.op_id} · владелец ${esc(String(f.owner_id))}</div>
         <div class="row-val" style="white-space:normal">${esc(f.target||'')} ${f.message?'— '+esc(String(f.message).slice(0,140)):''}
           <span class="badge ${String(f.status).toLowerCase()==='ok'?'b-gr':'b-rd'}">${esc(_opLogStRu(f.status))}</span></div>
       </div></div>`).join('') + '</div>'
-    : empty('📋', ADM_OPS_TYPE ? 'За сутки целей этого типа не было' : 'За сутки целей не было',
-            ADM_OPS_TYPE ? 'Снимите фильтр, чтобы увидеть остальные' : '');
-  txt('adm-ops-feed', head + body);
+    : empty('📋', ADM_OPS_TYPE ? 'Целей этого типа ' + _admOpsWinRu() + ' не было'
+                                : 'Целей ' + _admOpsWinRu() + ' не было',
+            ADM_OPS_TYPE ? 'Снимите фильтр, чтобы увидеть остальные'
+                         : 'Переключите окно — за больший срок может быть видно');
+  txt('adm-ops-feed', head + body
+    + moreBtn(rows.length, total, 'admOpsFeedMore()'));
+}
+
+async function admOpsFeedMore() {
+  try {
+    const d = await api(_admOpsFeedQuery(ADM_OPS_FEED.length));
+    ADM_OPS_FEED = ADM_OPS_FEED.concat(d.audit || []);
+    ADM_OPS_FEED_TOTAL = d.total != null ? d.total : ADM_OPS_FEED.length;
+    admOpsFeed();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось догрузить журнал')); }
+}
+
+function _admOpsFeedQuery(offset) {
+  const p = new URLSearchParams();
+  p.set('days', ADM_OPS_DAYS);
+  if (ADM_OPS_TYPE) p.set('op_type', ADM_OPS_TYPE);
+  p.set('limit', 100); p.set('offset', offset || 0);
+  return '/api/miniapp/admin/audit?' + p.toString();
 }
 
 async function openAdminOps(keep) {
@@ -39663,7 +39853,7 @@ async function openAdminOps(keep) {
   try {
     const [st, au] = await Promise.all([
       api('/api/miniapp/admin/ops/stats?days=' + ADM_OPS_DAYS),
-      api('/api/miniapp/admin/audit').catch(() => ({audit: []})),
+      api(_admOpsFeedQuery(0)).catch(() => ({audit: [], total: null})),
     ]);
     const rows = st.stats || [];
     const win = ADM_OPS_WIN.map(([d, lbl]) => `<div class="seg-opt${d === ADM_OPS_DAYS ? ' on' : ''}"`
@@ -39685,6 +39875,7 @@ async function openAdminOps(keep) {
     html += '<div id="adm-ops-feed"></div>';
     txt('adm-ops-body', html);
     ADM_OPS_FEED = au.audit || [];
+    ADM_OPS_FEED_TOTAL = au.total != null ? au.total : ADM_OPS_FEED.length;
     admOpsFeed();
   } catch(e) { txt('adm-ops-body', errHtml(errRu(e), 'openAdminOps()')); }
 }
@@ -40580,6 +40771,7 @@ function setNetActiveLaunch(ref) {
   const deploy = document.querySelector('#netDeployPlan [data-net-act="deploy"]');
   if (deploy) deploy.style.display = link.hidden ? '' : 'none';
 }
+let NET_RECEIPT_WARNED = false;
 async function offerNetLaunchReceipt(view) {
   if (!view.data?.project_pilot) return;
   try {
@@ -40613,7 +40805,17 @@ async function offerNetLaunchReceipt(view) {
         if (current()) button.disabled = false;
       }
     };
-  } catch (_) {}
+  } catch (e) {
+    // Молчание здесь стоило владельцу двери: у него В ХРАНИЛИЩЕ УСТРОЙСТВА
+    // лежит неподтверждённый запуск, а кнопка «подтвердить» просто не
+    // появляется — экран выглядит так, будто подтверждать нечего. Говорим
+    // один раз за открытие экрана: эта функция зовётся на каждый рендер
+    // описи, и тост на каждый был бы шумом, который учат не читать.
+    if (!NET_RECEIPT_WARNED) {
+      NET_RECEIPT_WARNED = true;
+      toast('⚠️ Не удалось проверить неподтверждённые запуски: ' + errRu(e, 'ответ не пришёл'));
+    }
+  }
 }
 
 async function deployNet() {

@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 from aiohttp import web
+from multidict import CIMultiDict, MultiDict
 
 from services import mini_app_api as M
 
@@ -59,9 +60,14 @@ class _AnonRequest:
             for part in path.split("/")
             if part.startswith("{") and part.endswith("}")
         }
-        self.query: dict[str, str] = {}
+        # MultiDict, а не dict: у настоящих `request.query`/`request.headers`
+        # есть `getall`, и ручки им пользуются (повторный `project_id`,
+        # список `receipt`, разбор `Authorization`). Заглушка-dict роняла
+        # такие ручки на AttributeError ДО проверки токена, и сторож объявлял
+        # дырой свою же неполную модель запроса.
+        self.query: MultiDict[str] = MultiDict()
         self.query_string = ""
-        self.headers: dict[str, str] = {}
+        self.headers: CIMultiDict[str] = CIMultiDict()
 
     async def json(self): return {}
     async def post(self): return {}

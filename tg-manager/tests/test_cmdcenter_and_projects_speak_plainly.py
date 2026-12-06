@@ -55,9 +55,20 @@ def test_mesh_unknown_status_is_not_a_raw_code():
 def test_bot_commands_and_subscribers_are_spelled_out():
     assert "' подп.'" not in BD
     assert "plural(BS_TOTAL,'подписчик','подписчика','подписчиков')" in BD
-    clear = BD[BD.index("async function clearBotCommands"):BD.index("async function openBotStats")]
-    assert "if (!n) { toast('ℹ️ У бота нет команд'); return; }" in clear
-    assert "Меню команд у бота в Telegram опустеет." in clear
+    # Очистку собрали заново: пустой список теперь не доводит до тоста —
+    # кнопка «очистить» просто ОТКЛЮЧЕНА (`!CMD_LIST.length`), а
+    # подтверждение и удаление одной команды, и удаление всех делает одна
+    # функция. Отключённая кнопка строго лучше тоста «нет команд»: человек
+    # не тратит тап. Поэтому держим умение, а не бывшую строку.
+    controls = BD[BD.index("function _botCommandControls"):]
+    controls = controls[:controls.index("\n}") + 2]
+    assert "!CMD_LIST.length" in controls, (
+        "кнопка очистки доступна при пустом списке — тап в никуда")
+    confirm = BD[BD.index("async function confirmBotCommandRemoval"):]
+    assert "Меню команд у бота в Telegram опустеет." in confirm, (
+        "подтверждение не говорит, что меню бота опустеет")
+    assert "if (!n || (!clear && !cmd)) return;" in confirm, (
+        "очистка пустого списка не отбивается")
 
 
 def test_currency_list_names_every_main_currency():

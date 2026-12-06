@@ -105,17 +105,23 @@ class _Req:
 
     def __init__(self, path: str, match: dict, body: dict):
         from aiohttp import web
-        from multidict import MultiDict
+        from multidict import CIMultiDict, MultiDict
         from yarl import URL
 
         self._body = body
         self.method = "POST"
         self.path = path
         self.match_info = match
-        self.headers = {"Authorization": "Bearer t",
-                        "Content-Type": "application/json"}
+        # CIMultiDict, а не dict: у настоящих `request.headers` есть
+        # `getall`, и разбор `Authorization` им пользуется. Заглушка-dict
+        # роняла три ручки на AttributeError ДО проверки токена, и сторож
+        # объявлял поломкой свою же неполную модель запроса.
+        self.headers = CIMultiDict({"Authorization": "Bearer t",
+                                    "Content-Type": "application/json"})
         self.cookies = {}
         self.query = MultiDict()
+        self.query_string = ""
+        self.can_read_body = True
         self.rel_url = URL(path)
         self.url = URL("https://test.local" + path)
         self.scheme = "https"

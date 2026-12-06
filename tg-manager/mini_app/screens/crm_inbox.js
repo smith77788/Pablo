@@ -372,7 +372,17 @@ async function _ibQuickReplies() {
   if (!_ibTpl) {
     let templates = [];
     try { templates = (await api('/api/miniapp/templates?limit=100')).templates || []; }
-    catch (e) {}
+    catch (e) {
+      // Пустой catch означал, что при сбое строка быстрых ответов просто
+      // пустела: владелец читает это как «шаблонов нет» и заводит их заново.
+      // Набор НЕ кэшируем (_ibTpl остаётся null), чтобы следующее открытие
+      // ветки попробовало снова.
+      if (!_ibThreadIsCurrent(epoch) || box !== _ibEl('ibQuick')) return;
+      box.innerHTML = '<p class="hint" role="status">⚠️ Быстрые ответы не загрузились: '
+        + esc(errRu(e, 'ответ не пришёл'))
+        + ' <button class="btn btn-s" onclick="_ibQuickReplies()">Повторить</button></p>';
+      return;
+    }
     if (!_ibThreadIsCurrent(epoch) || box !== _ibEl('ibQuick')) return;
     _ibTpl = templates;
   }

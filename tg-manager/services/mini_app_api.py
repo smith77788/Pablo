@@ -4563,7 +4563,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             bot_info = me.get("result")
             bot_id = bot_info.get("id") if isinstance(bot_info, dict) else None
             if type(bot_id) is not int or not 0 < bot_id < 2**63:
-                return _err("Telegram не подтвердил номер бота", 502)
+                # 502 фронт затирает общим «Сервис временно недоступен», то
+                # есть владелец не видит, что ответил именно Telegram. 503 со
+                # своей русской причиной мини-апп печатает как есть.
+                return _err("Telegram не подтвердил номер бота", 503)
 
             from database import db as _db
 
@@ -8201,18 +8204,29 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                    FROM tg_accounts WHERE owner_id=$1""",
                 uid)
             # Кого щит держит прямо сейчас — с кнопкой «Вернуть».
+            # Потолок был жёстким (50) и молчал, а это список, в котором у
+            # КАЖДОЙ строки своя кнопка «Вернуть»: аккаунт за потолком не
+            # просто не виден — его нельзя вернуть в работу, и выглядит это
+            # как «щит никого больше не держит». Щит останавливает аккаунты
+            # пачками, так что пятьдесят — обычное дело, а не предел.
+            _held_where = (
+                "a.owner_id=$1 "
+                "AND ((a.is_active = FALSE AND a.shield_paused_until > NOW()) "
+                "  OR (a.is_active = TRUE AND a.cooldown_until > NOW() "
+                "      AND a.status_reason LIKE 'Охлаждение на %'))")
+            held_limit = _list_limit(request, 50, 500)
             held = await pool.fetch(
                 """SELECT a.id, a.first_name, a.username, a.phone, a.is_active,
                           a.shield_paused_until, a.cooldown_until, a.status_reason
                    FROM tg_accounts a
-                   WHERE a.owner_id=$1
-                     AND ((a.is_active = FALSE AND a.shield_paused_until > NOW())
-                       OR (a.is_active = TRUE AND a.cooldown_until > NOW()
-                           AND a.status_reason LIKE 'Охлаждение на %'))
+                   WHERE """ + _held_where + """
                    ORDER BY COALESCE(a.shield_paused_until, a.cooldown_until) DESC
-                   LIMIT 50""",
-                uid,
+                   LIMIT $2""",
+                uid, held_limit,
             )
+            held_total = await _safe_count(
+                pool, "SELECT COUNT(*) FROM tg_accounts a WHERE " + _held_where, uid)
+            held_total = max(int(held_total or 0), len(held))
             # account_id — чтобы строка истории открывала карточку аккаунта.
             history = await pool.fetch(
                 """SELECT a.id AS account_id, sa.action, sa.risk_score,
@@ -8284,6 +8298,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 }
                 for r in held
             ],
+            "held_total": held_total,
             "exempt": [{"account_id": r["id"], "name": _nm(r)} for r in exempt],
             "security_events": sec_events,
             "attention": [
@@ -8338,16 +8353,27 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         try:
             from services import ad_intelligence as _ai
             report = await _ai.get_market_report(pool, uid, niche)
+            # Чипы ниш обрывались на тридцатой МОЛЧА: у владельца с широкой
+            # разведкой ниша просто отсутствовала в фильтре, и отчёта по ней
+            # он получить не мог — при том, что каналы этой ниши в разведке
+            # есть. Потолок остаётся (чипов больше тридцати — это стена), но
+            # теперь он назван, и остальные ниши ищутся вводом.
+            niche_limit = _list_limit(request, 30, 200)
             niches = await pool.fetch(
                 """SELECT n AS niche, COUNT(*) AS channels
                      FROM ad_placements, unnest(niches) AS n
                     WHERE owner_id=$1
                     GROUP BY n
                     ORDER BY COUNT(*) DESC, n
-                    LIMIT 30""", uid)
+                    LIMIT $2""", uid, niche_limit)
             report["niches"] = [
                 {"niche": r["niche"], "channels": int(r["channels"] or 0)}
                 for r in niches]
+            niches_total = await _safe_count(
+                pool,
+                "SELECT COUNT(DISTINCT n) FROM ad_placements, unnest(niches) AS n "
+                "WHERE owner_id=$1", uid)
+            report.update({"niches_total": max(int(niches_total or 0), len(niches))})
             return _json_resp(report)
         except Exception:
             log.exception("ad_intel_market uid=%s", uid)
@@ -10461,45 +10487,20 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
     # ── Channel Factory ───────────────────────────────────────────────────────
 
-    async def channel_factory_submit(request: web.Request) -> web.Response:
-        uid = _get_uid(request)
-        if not uid:
-            return _err("Unauthorized", 401)
-        try:
-            body = await request.json()
-        except Exception:
-            return _err("Неверное тело запроса", 400)
-        title = (body.get("title") or "").strip()
-        about = (body.get("about") or "").strip()
-        account_id = body.get("account_id")
-        if not title:
-            return _err("Нужен заголовок")
-        if not account_id:
-            return _err("Нужен идентификатор аккаунта")
-        try:
-            acc = await pool.fetchrow(
-                "SELECT id FROM tg_accounts WHERE id=$1 AND owner_id=$2 AND is_active=TRUE",
-                int(account_id), uid,
-            )
-            if not acc:
-                return _err("Аккаунт не найден или неактивен", 404)
-            from bot.utils.subscription import get_channel_limit, get_effective_channel_count
-            _lim = await get_channel_limit(pool, uid)
-            if await get_effective_channel_count(pool, uid) >= _lim:
-                return _err(f"Достигнут лимит каналов ({_lim}) для вашего тарифа. Оформите подписку для снятия ограничений.", 403)
-            op_id = await _obus.submit(
-                pool, uid, "create_channel",
-                {"title": title, "about": about, "account_id": account_id},
-                total_items=1, label=f"Создать канал: {title}")
-            return _json_resp({"ok": True, "op_id": op_id})
-        except PermissionError as exc:
-            # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
-            # честный 403 с причиной вместо сырого 500 с внутренним текстом.
-            return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
-            log.exception("channel_factory_submit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
-
+    # `/api/miniapp/channel_factory/submit` удалён 06.12.2026. Он ставил
+    # операцию `create_channel` на ОДИН канал и к нему не вело ни одной
+    # двери: экран «Фабрика каналов» заводит каналы пачкой через
+    # `/api/miniapp/channels/bulk_create` (`bulk_create_channels`), то есть
+    # эта ручка была беднее живого пути рядом и ждала, пока её выберут
+    # вместо него.
+    #
+    # Но одно умение у неё было, и только у неё: ПРОВЕРКА ЛИМИТА КАНАЛОВ
+    # ТАРИФА (`get_channel_limit` + `get_effective_channel_count`). На живом
+    # пути гейта не было ни в ручке, ни в исполнителе — платный лимит нельзя
+    # было превысить одним каналом и можно было превысить сразу сотней.
+    # Умение перенесено в `services/mini_app_channels._channel_slots_left` и
+    # стоит в ОБЕИХ ветках массового создания, считая всю пачку. Порядок тот
+    # же, что у «Быстрого поста»: сначала перенести умение, потом удалять.
     async def channel_factory_recent(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -11601,7 +11602,6 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.router.add_get("/api/miniapp/mass_ops", mass_ops_overview)
     # Ecosystems
     # Channel Factory
-    app.router.add_post("/api/miniapp/channel_factory/submit", channel_factory_submit)
     app.router.add_get("/api/miniapp/channel_factory/recent", channel_factory_recent)
     # Physics Hub
     app.router.add_get("/api/miniapp/physics", physics_overview)
@@ -12249,24 +12249,16 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
 
 
-    async def team_audit(request: web.Request) -> web.Response:
-        uid = _get_uid(request)
-        if not uid or not _is_admin(uid): return _err("Раздел только для владельца платформы", 403)
-        try:
-            rows = await pool.fetch(
-                """SELECT ol.op_id, ol.target, ol.status, ol.message, ol.created_at,
-                          oq.owner_id, oq.op_type, oq.label
-                   FROM operation_log ol
-                   JOIN operation_queue oq ON oq.id = ol.op_id
-                   WHERE ol.created_at > NOW() - INTERVAL '7 days'
-                   ORDER BY ol.created_at DESC LIMIT 200"""
-            )
-            return _json_resp({"entries": [dict(r) for r in rows]})
-        except Exception:
-            log.exception("team_audit")
-            return _err(_INTERNAL_ERROR, 500)
-
-    app.router.add_get("/api/miniapp/team/audit", team_audit)
+    # `/api/miniapp/team/audit` удалён 06.12.2026. Он был СЛОВО В СЛОВО
+    # дубль `/api/miniapp/admin/audit` (тот же join operation_log с
+    # operation_queue, та же проверка `_is_admin`, та же выдача) и отличался
+    # ровно двумя вещами: окном в 7 дней вместо суток и потолком 200 вместо
+    # 100. К нему не вело НИ ОДНОЙ двери — он полтора года ждал, пока его
+    # выберут вместо живого, а выбирают такие по имени и подписи, не по тому,
+    # кого уже зовут. Единственное его умение — окно шире суток — перенесено
+    # в живую ручку параметром `days` (1/7/30), вместе со страницами, честным
+    # итогом и серверным фильтром по типу. Тот же порядок, что у «Быстрого
+    # поста»: сначала перенести умение, потом удалять.
     # `/api/miniapp/my_activity` удалён 29.11.2026. Он отдавал последние
     # 50 строк журнала операций без смещения и без итога, то есть выдавал
     # страницу за весь журнал, и к нему не вело ни одной двери: экран

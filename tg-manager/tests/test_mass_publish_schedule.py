@@ -17,7 +17,7 @@ import inspect
 import re
 
 from services import mini_app_api
-from tests.miniapp_source import api_source
+from tests.miniapp_source import api_source, js_function, miniapp_html, miniapp_source
 
 SRC = api_source()
 
@@ -63,15 +63,23 @@ def test_operation_status_returns_scheduled_for():
 
 
 def test_ui_schedule_wired_with_utc_and_visibility():
-    from pathlib import Path
-    html = (mini_app_api and Path(__file__).resolve().parent.parent / "mini_app" / "index.html").read_text(encoding="utf-8")
+    # Разметка — только в index.html, тело функции — по балансу скобок:
+    # окно `(.*?)\n\}` обрывалось на первой же вложенной функции, а подпись
+    # времени давно печатает `ago(...)` вместо фразы «запланировано на».
+    # Проверяем УМЕНИЕ (видно время и можно отменить), а не слова.
+    html = miniapp_html()
     assert 'id="mpSchedule"' in html, "нет поля расписания"
-    m = re.search(r"async function sendMassPublish\(\)\s*\{(.*?)\n\}", html, re.DOTALL)
-    body = m.group(1)
+    body = js_function("sendMassPublish")
     # локальное → UTC ISO; валидация «в будущем»; отправка
     assert "toISOString()" in body
     assert "в будущем" in body
     assert "payload.scheduled_for = scheduled_for" in body
-    # видимость: очередь показывает запланированное и даёт отмену
-    assert "запланировано на" in html
-    assert "scheduled_for&&new Date(o.scheduled_for)>new Date()" in html
+    # Видимость: строка очереди читает scheduled_for, показывает время и даёт
+    # отмену — запланированное, которое не видно и не отменяемо, равно
+    # потерянному.
+    src = miniapp_source()
+    assert "o.scheduled_for&&new Date(o.scheduled_for)>new Date()" in src, (
+        "очередь не отличает запланированное от идущего — отмену предложить "
+        "негде")
+    row = src[src.index("o.scheduled_for&&new Date(o.scheduled_for)>new Date()"):][:400]
+    assert "cancelOp(" in row, "у запланированной строки нет отмены"

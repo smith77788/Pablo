@@ -63,8 +63,8 @@ async function loadActionLog(more=false) {
     _alRender();
   } catch(e) {
     if(current()) txt('alMore',errHtml(
-      more ? 'Не удалось загрузить следующую страницу. Уже загруженные строки сохранены.' :
-        'Не удалось подтвердить данные журнала. Повторите загрузку.',
+      errRu(e, more ? 'Не удалось загрузить следующую страницу. Уже загруженные строки сохранены.' :
+        'Не удалось подтвердить данные журнала. Повторите загрузку.'),
       retryCall('loadActionLog',more)));
   } finally {
     if(seq===alSeq) AL_LOADING=false;
@@ -105,7 +105,7 @@ async function loadActionLogTeam() {
     _alRenderTeam();
   } catch(e) {
     if(seq===alTeamSeq && session===TK && alShown())
-      txt('alTeam',errHtml('Не удалось загрузить команду','loadActionLogTeam()'));
+      txt('alTeam',errHtml(errRu(e,'Не удалось загрузить команду'),'loadActionLogTeam()'));
   }
 }
 function alMore() { loadActionLog(true); }

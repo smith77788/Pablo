@@ -704,6 +704,8 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        limit = _list_limit(request, 300, 500)
+        offset = _list_offset(request)
         try:
             # Счётчики — подзапросами, а не двумя LEFT JOIN подряд: соединение
             # переписки и фактов давало произведение строк, и «Фактов» на
@@ -725,16 +727,27 @@ def setup_routes(app: web.Application, pool) -> None:
                 LEFT JOIN memory_settings ms ON ms.bot_id = mb.bot_id
                 WHERE mb.added_by = $1 AND mb.deleted_at IS NULL
                 ORDER BY fact_count DESC, conv_users DESC, mb.bot_id
-                LIMIT 300
+                LIMIT $2 OFFSET $3
                 """,
-                uid,
+                uid, limit, offset,
             )
             out = []
             for r in rows:
                 d = dict(r)
                 d["last_at"] = d["last_at"].isoformat() if d.get("last_at") else None
                 out.append(d)
-            return _json_resp(out)
+            total = await _safe_count(
+                pool,
+                "SELECT COUNT(*) FROM managed_bots "
+                "WHERE added_by=$1 AND deleted_at IS NULL", uid)
+            total = max(int(total or 0), offset + len(out))
+            # Раньше ручка отдавала голый МАССИВ и обрезала его на 300 без
+            # слова об остальных: у владельца с большим парком ботов память
+            # части ботов на экране не существовала, а узнать об этом было
+            # нечем — у массива нет места для итога. Конверт добавлен вместе с
+            # экраном (общий контракт меняется в одном коммите с потребителем).
+            return _json_resp({"bots": out, "total": total,
+                               "page": _page_meta(offset, limit, len(out), total)})
         except Exception:
             log.exception("semantic_memory_overview uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)

@@ -175,3 +175,35 @@ def test_build_autopsy_survives_empty_features():
     a = build_autopsy({"acc_id": 1, "new_status": "banned", "is_death": True}, {}, {})
     assert isinstance(a, dict) and a.get("summary")
     json.dumps(a, ensure_ascii=False)  # должен быть сериализуем для jsonb
+
+
+def test_the_pause_list_does_not_pass_a_slice_off_as_the_whole():
+    """`paused_total = len(rows)` — итог, равный длине куска.
+
+    Экран приостановок предохранителя брал пятьдесят строк и объявлял
+    итогом их число: пятьдесят первая приостановка не существовала для
+    владельца. Приостановка держит ТИП ОПЕРАЦИЙ — невидимая строка значит
+    операцию, которая не поедет, и причину владелец не узнает нигде.
+
+    Стоит рядом с храповиком `test_a_new_list_route_cannot_truncate_in_
+    silence`: тот считает молчаливые потолки, этот держит конкретный.
+    """
+    from tests.miniapp_source import js_function, py_function
+
+    handler = py_function("services/mini_app_protection.py", "immunity_state")
+    assert "_list_limit(request" in handler and "_list_offset(request" in handler, (
+        "список приостановок снова с жёстким потолком в тексте запроса")
+    assert "LIMIT $2 OFFSET $3" in handler, "страница не параметризована"
+    assert 'FROM immunity_policy\n                WHERE owner_id=$1 AND until > now()' in handler or (
+        "COUNT(*) FROM immunity_policy " in handler), "итог считается не по той же выборке"
+    assert '"paused_total": len(rows)' not in handler, (
+        "итог снова равен длине куска")
+    assert '"paused_page": _page_meta(' in handler, "нет конверта страницы"
+
+    front = js_function("loadImmunity")
+    assert "moreBtn(paused.length, IMM_PAUSED_TOTAL" in front, (
+        "экран не предлагает догрузить остальные приостановки")
+    assert "txt('ihImmunity', '')" not in front, (
+        "на сбое блок снова обнуляется — пустой блок читается как «ничего не "
+        "приостановлено», то есть ровно обратное правде")
+    assert "errHtml(errRu(" in front, "сбой не называется по-русски"
