@@ -31,7 +31,9 @@ def test_card_renders_security_signals():
     html = _src("mini_app/index.html")
     card = html[html.index("function buildAccDetail("):]
     card = card[:card.index("\nfunction ", 1)]
-    assert "securityHtml" in card and "${securityHtml}" in card, "блок безопасности не вставлен в карточку"
+    assert "UI.resourceFold('Безопасность аккаунта'" in card and "securityHtml, Boolean(" in card, (
+        "карточка не передаёт безопасность в раскрывающийся блок"
+    )
     assert "Запасной ключ" in card, "нет сигнала о запасном ключе"
     assert "2FA" in card
     # Чужие сеансы в блоке безопасности ведут в экран сеансов.

@@ -388,7 +388,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 "SELECT id, phone, first_name, username FROM tg_accounts WHERE id=$1 AND owner_id=$2",
                 ch["acc_id"], uid)
         recent_ops = await _safe_fetch(pool,
-            """SELECT op_type, label, status, done_items, total_items, created_at
+            """SELECT id, op_type, label, status, done_items, total_items, created_at
                FROM operation_queue WHERE owner_id=$1
                ORDER BY created_at DESC, id DESC LIMIT 8""", uid)
         # ── Статистика роста участников (снимок за день + дельты) ─────────────
