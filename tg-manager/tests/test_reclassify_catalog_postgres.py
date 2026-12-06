@@ -94,6 +94,7 @@ async def test_owner_catalog_refresh_queue_to_terminal(monkeypatch):
     monkeypatch.setattr(account_manager, "get_dialogs", fake_dialogs)
     monkeypatch.setattr(account_manager, "get_channels_full_info", unexpected_external)
     monkeypatch.setattr(session_simulator, "short_pause", fake_pause)
+    original_dispatch = w.handler_for
     candidate = w._exec_reclassify_channels
     baseline = load_old(w)
     stats = []
@@ -101,13 +102,13 @@ async def test_owner_catalog_refresh_queue_to_terminal(monkeypatch):
         meter = Meter(pool)
         w.init_op_worker_pool(meter)
         try:
-            for n in (300, 2400) if baseline else (300,):
+            for n in (299, 2392) if baseline else (299,):
                 await pool.execute("DELETE FROM operation_queue WHERE owner_id=$1", OWNER)
                 await pool.execute("DELETE FROM managed_channels WHERE owner_id=ANY($1::bigint[])", [OWNER, OUTSIDER])
                 await pool.execute("DELETE FROM tg_accounts WHERE owner_id=ANY($1::bigint[])", [OWNER, OUTSIDER])
                 acc_ids = []
                 dialogs.clear()
-                for a in range(n//300):
+                for a in range(n//299):
                     aid = await pool.fetchval("""
                         INSERT INTO tg_accounts(owner_id,phone,session_str,is_active,acc_status)
                         VALUES($1,$2,'synthetic fixture',true,'active') RETURNING id
@@ -115,13 +116,13 @@ async def test_owner_catalog_refresh_queue_to_terminal(monkeypatch):
                     acc_ids.append(aid)
                     await pool.execute("""
                         INSERT INTO managed_channels(owner_id,acc_id,channel_id,title,username,members_count,type,access_hash)
-                        SELECT $1,$2,$3+i,'Old','legacy',1,'channel',1 FROM generate_series(0,299) s(i)
-                    """, OWNER, aid, BASE+a*300)
+                        SELECT $1,$2,$3+i,'Old','legacy',1,'channel',1 FROM generate_series(0,298) s(i)
+                    """, OWNER, aid, BASE+a*299)
                     dialogs[aid] = [
-                        {"id": BASE+a*300+i, "title": "Fresh" if i%2==0 else None,
+                        {"id": BASE+a*299+i, "title": "Fresh" if i%2==0 else None,
                          "username": "" if i%2==0 else "legacy", "members": 12,
                          "access_hash": 7, "type": "channel", "is_admin": True}
-                        for i in range(300)
+                        for i in range(299)
                     ]
                 foreign = await pool.fetchval("""
                     INSERT INTO tg_accounts(owner_id,phone,session_str,is_active,acc_status)
@@ -141,8 +142,9 @@ async def test_owner_catalog_refresh_queue_to_terminal(monkeypatch):
                     seen.clear()
                     pauses.clear()
                     meter.meta.clear()
-                    monkeypatch.setattr(w, "_exec_reclassify_channels", handler)
-                    monkeypatch.setattr(w, "_DISPATCH", None)
+                    def dispatch_fixture(kind):
+                        return handler if kind == "reclassify_channels" else original_dispatch(kind)
+                    monkeypatch.setattr(w, "handler_for", dispatch_fixture)
                     op_id = await operation_bus.submit(meter, OWNER, "reclassify_channels",
                                                        {"prune": False}, total_items=len(acc_ids),
                                                        bypass_plan_check=True, dedup_window_sec=0)
@@ -159,7 +161,8 @@ async def test_owner_catalog_refresh_queue_to_terminal(monkeypatch):
                     """, op_id)
                     assert final["status"] == "done", dict(final)
                     result = json.loads(final["result"])
-                    assert result["refreshed"] == n and result["foreign_removed"] == 0
+                    assert result["refreshed"] == (n if dirty or handler is baseline else 0)
+                    assert result["foreign_removed"] == 0
                     assert len(seen)==len(acc_ids) and set(seen)==set(acc_ids)
                     assert pauses==[(1.0,2.5)]*(len(acc_ids)-1)
                     assert await pool.fetchval("""

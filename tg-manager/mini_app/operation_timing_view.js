@@ -4,7 +4,7 @@ const sizes = new Map(Object.entries({
   '101_plus':'101+ целей', unknown:'Число целей неизвестно',
 }));
 const statuses = new Map(Object.entries({
-  done:'Успешно по журналу', partial:'Частичный результат', failed:'Ошибка', cancelled:'Отменено',
+  done:'Статус «Выполнено»', partial:'Частичный результат', failed:'Ошибка', cancelled:'Отменено',
   pending:'Ожидают', running:'В работе', paused:'Пауза', scheduled:'Отложены',
   waiting_approval:'Ждут подтверждения', unrecognized:'Неизвестный статус',
 }));
@@ -113,8 +113,9 @@ export function renderOwnerOperationTiming(host,body,config) {
     selected.replaceChildren();
     append(selected,'p',`Операций в группе: ${c.count}.`);
     const list = append(selected,'dl');
+    if (c.status === 'done') append(selected,'p','Статус «Выполнено» сам по себе не подтверждает, что обработаны все цели.');
     if (terminal.has(c.status)) renderPhase(list,c.status === 'done'
-      ? 'От очереди до сохранённого успешного результата' : 'От очереди до сохранённого исхода (не успех)',c.terminal_elapsed);
+      ? 'От очереди до записи статуса «Выполнено»' : 'От очереди до сохранённого исхода (не успех)',c.terminal_elapsed);
     else if (c.status === 'cancelled') {
       append(selected,'p','Операция отменена. Момент окончательной остановки неизвестен.');
       if (c.recorded_cancellation_elapsed) renderPhase(list,'От очереди до отметки об отмене (не до остановки)',c.recorded_cancellation_elapsed);
@@ -124,7 +125,7 @@ export function renderOwnerOperationTiming(host,body,config) {
     const details = append(selected,'details');
     append(details,'summary','Что входит в расчёт');
     append(details,'p','Старт — последнее записанное взятие в работу, не обязательно первая попытка. До старта могут входить отложенный запуск, ожидание подтверждения, паузы и повторы. После старта могут быть ожидания. Время Telegram отдельно неизвестно; отчёт не измеряет чистое время воркера и не прогнозирует срок.');
-    append(details,'p','p95 — порог, в который уложились не менее 95% замеров этой группы. Сравнивайте одинаковые тип, диапазон целей и исход; внутри диапазона размеры могут отличаться.');
+    append(details,'p','p95 — порог, в который уложились не менее 95% замеров этой группы. Сравнивайте одинаковые тип, диапазон целей и исход; внутри диапазона размеры могут отличаться. Размер берётся из сохранённого счётчика очереди, а не из исходного плана.');
     renderPhase(append(details,'dl'),'От записанного времени отложенного запуска до старта',c.recorded_schedule_to_claim);
     append(details,'p',`Не включено в оценку обычного ожидания: ${c.queue_proxy_excluded} (известная пауза, расписание, подтверждение, повтор или неясные данные).`);
     renderPhase(append(details,'dl'),'Оценка ожидания без известных исключений (не точное время готовности)',c.queue_proxy);

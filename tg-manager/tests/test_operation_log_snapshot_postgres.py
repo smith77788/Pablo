@@ -23,6 +23,7 @@ class Boundary:
         self.pool = pool
         self.op = None
         self.queries = 0
+        self.fail_optional_labels = False
 
     def __getattr__(self, key):
         return getattr(self.pool, key)
@@ -35,6 +36,8 @@ class Boundary:
 
     async def _read(self, read, sql, args):
         self.queries += 1
+        if self.fail_optional_labels and sql.startswith("SELECT id, first_name, username, phone"):
+            raise asyncpg.PostgresConnectionError("synthetic optional label error")
         rows = await read(sql, *args)
         if self.op and "GROUP BY " in sql and "operation_log" in sql:
             op, self.op = self.op, None
@@ -50,7 +53,15 @@ async def _scenario(monkeypatch):
     async with asyncpg.create_pool(DSN, min_size=1, max_size=8) as pool:
         wrapped = Boundary(pool)
         app = web.Application()
-        setup_routes(app, wrapped)
+        prior = os.getenv("INFRAGRAM_LOG_LABELS_BASELINE")
+        if prior:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("_fixture_operation_log_base", prior)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            module.setup_routes(app, wrapped)
+        else:
+            setup_routes(app, wrapped)
         app.on_startup.clear()
 
         async def new_op(owner):
@@ -93,7 +104,7 @@ async def _scenario(monkeypatch):
                 db_reads = wrapped.queries - before
                 assert status == 200 and first["total"] == 11
                 assert first["logs"][0]["target"] == "first", first
-                assert db_reads <= 2, db_reads
+                assert db_reads == 1, db_reads
                 assert wrapped.op is None
                 assert (await get(limit="1"))[1]["logs"][0]["target"] == "late-entry"
 
@@ -133,6 +144,26 @@ async def _scenario(monkeypatch):
                 finally:
                     await pool.execute("ALTER TABLE fixture_oplog_offline RENAME TO operation_log")
                 assert (await get())[1]["total"] == 12
+
+                legacy = "".join(chr(ord("٠") + int(digit)) for digit in str(ours))
+                await pool.executemany(INSERT, [
+                    (op, 6, str(ours), "ok", "numeric label", None),
+                    (op, 7, legacy, "ok", "legacy label", None),
+                    (op, 8, str(theirs), "ok", "foreign numeric label", None),
+                ])
+                old_reads = wrapped.queries
+                n = await get(q="numeric label")
+                assert wrapped.queries - old_reads == 1
+                assert [r["target"] for r in n[1]["logs"]] == ["Своя запись",str(theirs)]
+                assert n[1]["logs"][0]["acc_name"] is None
+                assert all("target_key" not in r for r in n[1]["logs"])
+                old_reads = wrapped.queries
+                legacy_name = await get(q="legacy label")
+                assert wrapped.queries - old_reads == 2
+                assert legacy_name[1]["logs"][0]["target"] == "Своя запись"
+                wrapped.fail_optional_labels = True
+                status, unresolved = await get(q="legacy label")
+                assert status == 200 and unresolved["logs"][0]["target"] == legacy
         finally:
             await pool.execute("DELETE FROM operation_queue WHERE owner_id=ANY($1::bigint[])", [OWNER, OTHER])
             await pool.execute("DELETE FROM tg_accounts WHERE owner_id=ANY($1::bigint[])", [OWNER, OTHER])

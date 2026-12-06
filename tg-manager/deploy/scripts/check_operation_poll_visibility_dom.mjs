@@ -18,26 +18,41 @@ before(async()=>{
   browser=await (await chromiumOf()).launch(LAUNCH);
 });
 after(async()=>{await browser?.close();if(temp) fs.rmSync(temp,{recursive:true,force:true});});
-async function fixture(t,width) {
+async function fixture(t,width,open=true,targets=false) {
   const p=await browser.newPage({viewport:{width,height:810},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
-  const reads=[],writes=[];
-  let blocked;
+  const reads=[],views=[],writes=[],journals=[];
+  let blocked, blockedJournal, state='running', journalStatus=200, authCalls=0;
   await p.route('**/*',async r=>{
     const req=r.request(),u=new URL(req.url());
     if (u.pathname.endsWith('/telegram-web-app.js')) return r.fulfill({contentType:'application/javascript',body:''});
     if (u.hostname!=='fixture.invalid') return r.abort();
-    if(u.pathname==='/api/miniapp/auth') return r.fulfill({json:{token:'synthetic-owner'}});
+    if(u.pathname==='/api/miniapp/auth') return r.fulfill({json:{token:'synthetic-owner-'+(++authCalls)}});
     const m=u.pathname.match(/^\/api\/miniapp\/operation\/(\d+)(\/log)?$/);
     if(m) {
       if(req.method()!=='GET') writes.push([u.pathname,req.method()]);
-      if(m[2]) return r.fulfill({json:{logs:[],total:0}});
+      if(m[2]) {
+        const request={offset:Number(u.searchParams.get('offset')),filter:u.searchParams.get('status')};
+        journals.push(request);
+        const hold=blockedJournal;
+        if(hold) {blockedJournal=null;hold.arrive();await hold.wait;}
+        if(journalStatus!==200) {
+          const status=journalStatus;
+          if(status===401) journalStatus=200;
+          return r.fulfill({status,json:{error:'Журнал недоступен'}});
+        }
+        const title=request.offset?'Вторая запись':request.filter?'Только ошибка':'Первая запись';
+        return r.fulfill({json:{logs:[{target:title,status:request.filter?'error':'ok'}],
+          total:request.filter?1:2,counts:{ok:1,error:1}}});
+      }
       const op=m[1], serial=reads.push(op);
+      views.push(u.searchParams.get('view'));
       const hold=blocked;
       if(hold) {blocked=null;hold.arrive();await hold.wait;}
       return r.fulfill({json:{operation_id:op,id:Number(op),label:'Проверка '+op,op_type:'test',
-        status:'running',lifecycle:'running',total_items:100,done_items:serial}});
+        status:state,lifecycle:state,total_items:100,done_items:serial,
+        ...(targets?{targets:{total:2,states:[{key:'failed',label:'Ошибки целей',n:1,filter:'error'}]}}:{})}});
     }
     if(u.pathname.startsWith('/api/')) return r.fulfill({json:{ok:true,rows:[],items:[],stats:{}}});
     const f=path.resolve(temp,u.pathname.replace(/^\/miniapp\//,'')||'index.html');
@@ -77,13 +92,16 @@ async function fixture(t,width) {
   });
   await p.goto('https://fixture.invalid/miniapp/');
   await p.waitForFunction(()=>window.loadSummary?.request > 0 && !window.loadSummary.pending);
-  await p.evaluate(()=>openOpDetail('987'));
-  return {p,reads,writes,hold:()=>{
+  if(open) await p.evaluate(()=>openOpDetail('987'));
+  return {p,reads,views,writes,journals,setJournalStatus:value=>{journalStatus=value;},
+    open:()=>p.evaluate(()=>openOpDetail('987')),
+    setStatus:value=>{state=value;},hold:()=>gate(h=>{blocked=h;}),holdJournal:()=>gate(h=>{blockedJournal=h;})};
+  function gate(set) {
     let arrive,release;
     const arrived=new Promise(r=>{arrive=r;}),wait=new Promise(r=>{release=r;});
-    blocked={arrive,wait};
+    set({arrive,wait});
     return {arrived,release};
-  }};
+  }
 }
 const hidden=(p,value)=>p.evaluate(v=>window.setDocumentHidden(v),value);
 const expire=p=>p.evaluate(()=>window.onePoll());
@@ -92,7 +110,7 @@ const detail=p=>p.locator('#s-opdetail.show');
 
 for(const width of [320,390]) {
   test(width+'px: no status GET while browser tab hidden; one catch-up on return',async t=>{
-    const {p,reads,writes}=await fixture(t,width);
+    const {p,reads,views,writes}=await fixture(t,width);
     assert.deepEqual(reads,['987']);
     assert.equal(await timerCount(p),1);
     await hidden(p,true);
@@ -108,6 +126,7 @@ for(const width of [320,390]) {
     await hidden(p,false);
     await p.waitForFunction(()=>window.pendingPolls()===1);
     assert.deepEqual(reads,['987','987']);
+    assert.deepEqual(views,[null,'live']);
     await p.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
     await p.evaluate(()=>new Promise(r=>requestAnimationFrame(r)));
     assert.equal(reads.length,2);
@@ -116,6 +135,18 @@ for(const width of [320,390]) {
   });
 }
 if(!baseline) {
+  test('unchanged live refresh stays narrow; a status change loads full detail once',async t=>{
+    const {p,views,writes,setStatus}=await fixture(t,390);
+    await expire(p);
+    assert.deepEqual(views,[null,'live']);
+    assert.match(await detail(p).locator('#opdetLive').textContent(),/2\s*из 100/);
+    setStatus('done');
+    await expire(p);
+    await detail(p).locator('#opdetBadge').getByText(/Завершена/).waitFor();
+    assert.deepEqual(views,[null,'live','live',null]);
+    assert.equal(await timerCount(p),0);
+    assert.deepEqual(writes,[]);
+  });
   test('an in-flight status poll is not duplicated by hiding and showing the same operation',async t=>{
     const {p,reads,writes,hold}=await fixture(t,320);
     const pending=hold();
@@ -171,3 +202,78 @@ if(!baseline) {
     assert.deepEqual(writes,[]);
   });
 }
+
+async function cover(p) {
+  await p.evaluate(()=>openWorkspaces());
+  await p.locator('#s-workspaces.show').waitFor();
+}
+async function uncover(p) {
+  await p.evaluate(()=>window.fixtureBack());
+  await detail(p).waitFor();
+}
+for (const status of [200,401,503]) {
+  test('covered operation retains the initial journal result ('+status+') on Back',async t=>{
+    const {p,journals,writes,setJournalStatus,holdJournal}=await fixture(t,320,false);
+    setJournalStatus(status);
+    const hold=holdJournal();
+    await p.evaluate(()=>{window.pendingJournal=openOpDetail('987');});
+    await hold.arrived;
+    try { await cover(p); } finally { hold.release(); }
+    await p.evaluate(()=>window.pendingJournal);
+    const settledReads=journals.length;
+    await uncover(p);
+    const journal=detail(p).locator('#opdetJournal');
+    assert.doesNotMatch(await journal.textContent(),/Загружаем журнал/);
+    if(status!==503) {
+      assert.match(await journal.textContent(),/Первая запись/);
+    } else {
+      const retry=journal.getByRole('button',{name:'Повторить загрузку журнала'});
+      assert.equal(await retry.count(),1);
+      setJournalStatus(200);
+      await retry.click();
+      await journal.getByText('Первая запись',{exact:true}).waitFor();
+    }
+    assert.equal(journals.length,settledReads+Number(status===503),'Back does not restart the journal; manual retry reads once');
+    assert.ok(journals.every(x=>x.offset===0&&x.filter===null));
+    assert.deepEqual(writes,[]);
+  });
+}
+test('covered operation retains the requested filter and page without stuck loading',async t=>{
+  const {p,journals,writes,holdJournal}=await fixture(t,390);
+  const journal=detail(p).locator('#opdetJournal');
+  async function completeCovered(trigger) {
+    const hold=holdJournal();
+    await p.evaluate(trigger);
+    await hold.arrived;
+    try { await cover(p); } finally { hold.release(); }
+    await p.evaluate(()=>window.pendingJournal);
+    await uncover(p);
+  }
+  await completeCovered(()=>{window.pendingJournal=loadMoreOpLog();});
+  assert.match(await journal.textContent(),/Вторая запись/);
+  await completeCovered(()=>{window.pendingJournal=filterOpLog('error');});
+  assert.match(await journal.textContent(),/Только ошибка/);
+  assert.doesNotMatch(await journal.textContent(),/Первая запись|Вторая запись/);
+  assert.deepEqual(journals,[{offset:0,filter:null},{offset:1,filter:null},{offset:0,filter:'error'}]);
+  assert.deepEqual(writes,[]);
+});
+
+test('a target filter chosen before journal mount wins over the delayed unfiltered page',async t=>{
+  const {p,journals,writes,holdJournal}=await fixture(t,390,false,true);
+  const hold=holdJournal();
+  await p.evaluate(()=>{window.pendingJournal=openOpDetail('987');});
+  await hold.arrived;
+  try {
+    const filtered=p.waitForResponse(r=>r.url().includes('/log?')&&new URL(r.url()).searchParams.get('status')==='error');
+    await detail(p).getByRole('button',{name:/Ошибки целей/}).click();
+    await filtered;
+    const journal=detail(p).locator('#opdetJournal');
+    await journal.getByText('Только ошибка',{exact:true}).waitFor({timeout:3000});
+  } finally {hold.release();}
+  await p.evaluate(()=>window.pendingJournal);
+  const result=await detail(p).locator('#opdetJournal').textContent();
+  assert.match(result,/Только ошибка/);
+  assert.doesNotMatch(result,/Первая запись/);
+  assert.deepEqual(journals,[{offset:0,filter:null},{offset:0,filter:'error'}]);
+  assert.deepEqual(writes,[]);
+});

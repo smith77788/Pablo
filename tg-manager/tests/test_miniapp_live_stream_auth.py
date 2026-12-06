@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import asyncio
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -135,7 +137,7 @@ def test_client_schedules_one_reconnect_at_a_time():
     assert "_sseTimer" in body, (
         "каждый onerror ставил новый таймер: пока сервер лежит, они копятся, "
         "а на восстановлении рвут уже поднятое соединение")
-    assert "if (_sseTimer) return;" in body, "таймер ставится без проверки"
+    assert "_sseTimer !== null" in body, "таймер ставится без проверки"
     assert "clearTimeout(_sseTimer)" in body, (
         "openSSE обязан гасить запланированное переподключение — иначе оно "
         "оборвёт то соединение, которое только что открыли")
@@ -144,8 +146,8 @@ def test_client_schedules_one_reconnect_at_a_time():
 def test_client_closes_the_dead_stream_before_reconnecting():
     """Иначе браузер переподключается параллельно с нашим таймером."""
     body = _open_sse_js()
-    onerror = body[body.index("SSE.onerror"):]
-    assert "SSE.close()" in onerror
+    onerror = body[body.index("stream.onerror"):]
+    assert "disconnect()" in onerror and "stream.close()" in body
 
 
 def test_client_reauths_instead_of_looping_on_an_expired_token():
@@ -153,6 +155,12 @@ def test_client_reauths_instead_of_looping_on_an_expired_token():
     assert "auth_expired" in body, "нет обработчика события об истёкшем токене"
     assert "_reAuth()" in body, "токен не обновляется — экран замрёт на старых цифрах"
     # Неудачное обновление токена не должно оставлять поток мёртвым.
-    onerror = body[body.index("SSE.onerror"):]
+    onerror = body[body.index("stream.onerror"):]
     assert re.search(r"if \(_sseRetry === 2\) _reAuth\(\);", onerror), (
         "после _reAuth обязан оставаться запасной таймер переподключения")
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="нужен Node.js")
+def test_obsolete_stream_cannot_disrupt_current_stream():
+    script = Path(__file__).parent / "js" / "op_stream_generation_test.cjs"
+    subprocess.run(["node", str(script)], check=True, timeout=10)

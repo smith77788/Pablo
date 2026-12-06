@@ -98,6 +98,10 @@ for (const width of [320,390]) {
     assert.deepEqual([...queries[0].u.searchParams],[['days','7'],['limit','1000']]);
     assert.match(await report(p).locator('dd').first().textContent(),/Замеров: 20; без замера: 1.*p95: 11,32 с/);
     const select=report(p).getByLabel('Тип · размер · исход');
+    assert.match(await select.locator('option:checked').textContent(),/Статус «Выполнено»/);
+    assert.match(await report(p).textContent(),/до записи статуса «Выполнено»/);
+    assert.match(await report(p).textContent(),/не подтверждает, что обработаны все цели/);
+    assert.doesNotMatch(await report(p).textContent(),/сохранённого успешного результата/);
     await select.selectOption({index:1});
     assert.match(await report(p).locator('dd').first().textContent(),/Медиана: 9 с.*p95 требует/);
     await select.selectOption({index:2});

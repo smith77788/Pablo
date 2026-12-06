@@ -1714,7 +1714,9 @@ async def _single_account_parked(
     return None
 
 
-async def _journal_counters(pool: "asyncpg.Pool", op_id: int) -> "tuple[int, int]":
+async def _journal_counters(
+    pool: "asyncpg.Pool", op_id: int, *, recovery_owner_id: int | None = None,
+) -> "tuple[int, int]":
     """Сколько ЦЕЛЕЙ закрыто успехом и сколько ошибкой — по журналу операции.
 
     Единственный источник правды об объёме сделанного, когда исполнитель
@@ -1731,9 +1733,15 @@ async def _journal_counters(pool: "asyncpg.Pool", op_id: int) -> "tuple[int, int
     (`journal_op_ids` строгий). Отчёт дублей не делает: не прочитали цепочку —
     посчитаем по журналу этой операции, что честнее отказа от цифр вообще.
 
-    (0, 0) — журнала нет (этот исполнитель его не пишет) или чтение не
-    удалось; вызывающий тогда остаётся при прежнем поведении.
+    Для уже отменённой строки запасной итог не нужен: можно дождаться
+    читаемого журнала и не сохранять ложный ноль навсегда. На этом пути
+    проверяем принадлежность строк журнала владельцу.
     """
+    strict = recovery_owner_id is not None
+    owner_scope = (
+        " AND op_id IN (SELECT id FROM operation_queue WHERE owner_id=$2 "
+        "AND id = ANY($1::bigint[])) " if strict else ""
+    )
     try:
         row = await _retrying_fetchrow(
             pool,
@@ -1742,18 +1750,23 @@ async def _journal_counters(pool: "asyncpg.Pool", op_id: int) -> "tuple[int, int
             "  FROM (SELECT target, bool_or(status='ok') AS ok "
             "          FROM operation_log "
             "         WHERE op_id = ANY($1::bigint[]) AND target IS NOT NULL "
-            + _obus_reg.REAL_TARGET_SQL +
+            + _obus_reg.REAL_TARGET_SQL + owner_scope +
             "           AND status IN ('ok', 'error') "
             "         GROUP BY target) t",
-            await _obus_reg.retry_family_ids(pool, op_id),
+            await _obus_reg.retry_family_ids(pool, op_id, strict=strict),
+            *((recovery_owner_id,) if strict else ()),
             log_ctx=f"[journal_counters op={op_id}]")
     except Exception:
+        if strict:
+            raise
         log_exc_swallow(log, f"op_worker: журнал целей op={op_id} не прочитан")
         return 0, 0
     if not row:
+        if strict:
+            raise RuntimeError("итоги журнала отменённой операции не прочитаны")
         return 0, 0
-    # Разбор итогов тоже под защитой, а не только сам запрос. Докстринг обещает
-    # (0, 0) на любой неудаче чтения, и обещание должно держаться буквально:
+    # Разбор итогов тоже под защитой: обычный отчёт сохраняет запасной
+    # ответ (0, 0), а восстановление ждёт следующее чтение.
     # оба вызова этого помощника стоят на путях закрытия операции, причём на
     # пути падения — ВНУТРИ обработки чужого исключения. Вторичная ошибка там
     # не диагностика, а потеря отчёта: операция осталась бы в 'running' до
@@ -1761,6 +1774,8 @@ async def _journal_counters(pool: "asyncpg.Pool", op_id: int) -> "tuple[int, int
     try:
         return int(row["ok_n"] or 0), int(row["failed_n"] or 0)
     except (KeyError, TypeError, ValueError, IndexError):
+        if strict:
+            raise
         log_exc_swallow(log, f"op_worker: итоги журнала op={op_id} не разобраны")
         return 0, 0
 
@@ -1888,7 +1903,8 @@ async def _announce_op_outcome(
 async def _finish_cancelled_op(
     pool: "asyncpg.Pool", op_id: int, owner_id: int, op_type: str,
     params: dict, result: dict, duration_s: float, *, project_claimed_at=None,
-) -> None:
+    orphan_snapshot: tuple | None = None,
+) -> bool:
     """Закрыть отменённую операцию так же полно, как завершённую.
 
     Отмена — терминальный статус наравне с done/partial/failed, но закрывалась
@@ -1917,27 +1933,38 @@ async def _finish_cancelled_op(
     result["status"] = op_status.CANCELLED
     # Результат записи раньше не смотрели вовсе: и «строку закрыл кто-то
     # другой», и «запись не прошла» уходили владельцу как состоявшаяся отмена.
-    project_fence = (" AND owner_id=$3 AND claimed_by=$4 AND started_at=$5 AND status='cancelled'"
+    finish_fence = (" AND owner_id=$3 AND claimed_by=$4 AND started_at=$5 AND status='cancelled'"
                      if project_claimed_at is not None else "")
-    project_args = ((owner_id, _WORKER_ID, project_claimed_at)
+    finish_args = ((owner_id, _WORKER_ID, project_claimed_at)
                     if project_claimed_at is not None else ())
+    if orphan_snapshot is not None:
+        finish_fence = (
+            " AND owner_id=$3 AND finished_at=$4"
+            " AND started_at IS NOT DISTINCT FROM $5 AND claimed_by IS NOT DISTINCT FROM $6"
+            " AND status='cancelled' AND result IS NULL"
+        )
+        finish_args = (owner_id, *orphan_snapshot)
+        if sharded_mode():
+            finish_fence += " AND " + _repair_scope_sql("leader", "$7", "$8")
+            finish_args += (_WORKER_ID, float(_EXECUTOR_DEAD_S))
     if not await _op_closed_by_us(
         pool, op_id,
         "UPDATE operation_queue SET status='cancelled', "
         "finished_at=COALESCE(finished_at, now()), result=$1::jsonb, "
         "acct_wait_since=NULL WHERE id=$2 AND (status='cancelled' OR status NOT IN "
-        f"{op_status.sql_terminal_list()})" + project_fence,
-        json.dumps(result, ensure_ascii=False), op_id, *project_args,
+        f"{op_status.sql_terminal_list()})" + finish_fence,
+        json.dumps(result, ensure_ascii=False), op_id, *finish_args,
         log_ctx=f"[run_op_cancelled op={op_id}]",
         final_status=op_status.CANCELLED,
     ):
-        return
+        return False
     log.info("op_worker: op_id=%d op_type=%s → cancelled in %.1fs (ok=%s failed=%s)",
              op_id, op_type, duration_s, result.get("ok"), result.get("failed"))
     await _announce_op_outcome(
         pool, op_id, owner_id, op_type, params, op_status.CANCELLED,
         result.get("ok"), result.get("failed"), result.get("summary") or "",
         duration_s=duration_s)
+    return True
 
 
 async def _finish_fleet_starved_op(
@@ -3578,10 +3605,6 @@ def clear_op_pause(op_id) -> None:
     except (TypeError, ValueError):
         pass
 
-# ETA tracking: op_id -> {start_time, start_done, last_done, last_time}
-_eta_data: dict[int, dict] = {}
-
-
 async def _progress_monitor(
     pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, op_type: str
 ) -> None:
@@ -3603,9 +3626,8 @@ async def _progress_monitor(
     _heartbeat_sent = False
     _ticks_without_total = 0
     _last_update_sent = 0.0
-    _last_sent_pct = -1  # чтобы не слать одинаковый прогресс повторно (застрявшая op)
-    _eta_data[op_id] = {"start": time.time(), "last_done": 0, "last_time": time.time()}
-    
+    _last_sent_pct = None  # только ограничитель обновлений, не оценка готовности
+
     try:
         while True:
             await asyncio.sleep(15)
@@ -3636,29 +3658,26 @@ async def _progress_monitor(
                         )
                     continue
                 _ticks_without_total = 0
-                pct = int(done * 100 / total)
-                
-                # Calculate ETA
-                eta = _calculate_eta(op_id, done, total)
-                eta_text = f"⏰ ETA: {eta}" if eta else ""
-                
-                # Не чаще раза в 30 с и только если процент реально сдвинулся:
-                # застрявшая на 0% операция иначе правила бы сообщение
-                # вхолостую каждые полминуты.
+                # Цифры очереди могут включать предыдущую попытку, поэтому
+                # скорость от старта этой попытки и ETA не вычисляются.
+                measured = 0 <= done <= total
+                pct = int(done * 100 / total) if measured else "inconsistent"
+
+                # Период и ключ обновления сохраняем; pct используется только
+                # для отсечения повторных правок сообщения, не в тексте.
                 now = time.time()
                 if now - _last_update_sent >= 30 and pct != _last_sent_pct:
                     _last_update_sent = now
                     _last_sent_pct = pct
-                    bar_filled = pct // 10
-                    bar = "█" * bar_filled + "░" * (10 - bar_filled)
-                    speed = _calculate_speed(op_id, done)
-                    speed_text = f"⚡ {speed}/мин" if speed else ""
-                    
+                    if not measured:
+                        detail = "Счётчики расходятся. Текущий прогресс не подтверждён."
+                    else:
+                        state = ("Итог ещё не подтверждён" if done == total
+                                 else "Время завершения неизвестно")
+                        detail = f"По счётчику: {done} из {total}\n{state}"
                     await db.notify_if_enabled(
                         pool, bot, owner_id, "op_complete",
-                        _operation_notice_title(op_id, op_type, f"— {pct}%", "⏳") + "\n"
-                        f"[{bar}] {done}/{total}\n"
-                        f"{speed_text} {eta_text}",
+                        _operation_notice_title(op_id, op_type, "в процессе…", "⏳") + "\n" + detail,
                         dedup_key=f"progress:{op_id}",
                         link=_operation_notice_link(op_id),
                         reply_markup=_operation_notice_markup(op_id),
@@ -3673,7 +3692,6 @@ async def _progress_monitor(
         pass
     finally:
         _cancel_cache.pop(op_id, None)
-        _eta_data.pop(op_id, None)
         # Дело кончилось — живой строки в ленте больше нет: иначе рядом с
         # «Операция #929 завершена» остался бы висеть её же «75%» и врал бы,
         # что что-то идёт прямо сейчас.
@@ -3681,47 +3699,6 @@ async def _progress_monitor(
             await db.notify_live_done(pool, owner_id, live_key)
         except Exception:
             log.debug("progress_monitor: живая строка не убрана op=%s", op_id)
-
-
-def _calculate_eta(op_id: int, done: int, total: int) -> str | None:
-    """Calculate ETA based on processing speed."""
-    data = _eta_data.get(op_id)
-    if not data or done <= 0:
-        return None
-    
-    elapsed = time.time() - data["start"]
-    if elapsed < 30:  # Need at least 30s of data
-        return None
-    
-    speed = done / elapsed  # items per second
-    remaining = total - done
-    if speed <= 0:
-        return None
-    
-    eta_seconds = remaining / speed
-    if eta_seconds < 60:
-        return f"~{int(eta_seconds)}с"
-    elif eta_seconds < 3600:
-        return f"~{int(eta_seconds / 60)}мин"
-    else:
-        return f"~{int(eta_seconds / 3600)}ч {int((eta_seconds % 3600) / 60)}мин"
-
-
-def _calculate_speed(op_id: int, done: int) -> str | None:
-    """Calculate current processing speed."""
-    data = _eta_data.get(op_id)
-    if not data or done <= 0:
-        return None
-    
-    elapsed = time.time() - data["start"]
-    if elapsed < 10:
-        return None
-    
-    speed = done / elapsed * 60  # items per minute
-    if speed < 1:
-        return f"{speed:.1f}"
-    else:
-        return f"{int(speed)}"
 
 
 async def _finish_poisoned_op(pool: "asyncpg.Pool", row, *, source: str,
@@ -4431,7 +4408,7 @@ async def _watchdog_cancelled_orphans(pool: asyncpg.Pool, bot=None) -> int:
             active_now: frozenset[int] = frozenset(_active_op_ids)
         rows = await _safe_fetch(
             pool,
-            """SELECT id, owner_id, op_type, params, started_at, finished_at
+            """SELECT id, owner_id, op_type, params, started_at, finished_at, claimed_by
                  FROM operation_queue
                 WHERE status = 'cancelled'
                   AND result IS NULL
@@ -4459,7 +4436,8 @@ async def _watchdog_cancelled_orphans(pool: asyncpg.Pool, bot=None) -> int:
                         params = None
                 if not isinstance(params, dict):
                     params = {}
-                ok_n, failed_n = await _journal_counters(pool, op_id)
+                owner_id = int(row["owner_id"])
+                ok_n, failed_n = await _journal_counters(pool, op_id, recovery_owner_id=owner_id)
                 # Длительность по отметкам очереди: своих счётчиков у брошенной
                 # операции нет вовсе — её исполнителя уже нет в живых.
                 started, finished = row["started_at"], row["finished_at"]
@@ -4472,16 +4450,16 @@ async def _watchdog_cancelled_orphans(pool: asyncpg.Pool, bot=None) -> int:
                         duration_s = 0.0
                 summary = (
                     f"🚫 Отменена на ходу, успело {ok_n}" if ok_n
-                    else "🚫 Отменена на ходу, сделать ничего не успела")
-                await _finish_cancelled_op(
-                    pool, op_id, int(row["owner_id"] or 0),
+                    else "🚫 Отменена на ходу. В журнале нет подтверждённых успехов")
+                if await _finish_cancelled_op(
+                    pool, op_id, owner_id,
                     str(row["op_type"] or "unknown"), params,
                     {"status": op_status.CANCELLED, "ok": ok_n,
                      "failed": failed_n, "total": ok_n + failed_n,
                      "summary": summary},
-                    duration_s,
-                )
-                closed += 1
+                    duration_s, orphan_snapshot=(finished, started, row["claimed_by"]),
+                ):
+                    closed += 1
             except Exception:
                 log_exc_swallow(
                     log, f"op_worker: итог брошенной отмены op={op_id}")
@@ -6993,6 +6971,19 @@ async def _park_failed_dispatch_if_held(pool, op_id, owner_id, claimed_at):
     )
 
 
+def _operation_exception_preview(exc: Exception) -> str:
+    """Mask complete known credential patterns before any diagnostic is clipped."""
+    try:
+        raw = str(exc)
+        # A partial scan can cut off the delimiter needed to recognize a secret.
+        if len(raw) <= 8192:
+            return redact_secrets(raw, limit=len(raw))[:500]
+    except Exception:
+        # Broken stringification or masking must not prevent a terminal write.
+        pass
+    return "Подробности ошибки скрыты"
+
+
 async def _run_op_task_guarded(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
     """Точка входа поллера: реестр активных операций освобождается ВСЕГДА.
 
@@ -7048,7 +7039,8 @@ async def _run_op_task_guarded(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 _pro_ok, _pro_failed = await _journal_counters(pool, op_id)
                 _pro_status = op_status.classify_final(
                     op_status.FAILED, ok=_pro_ok, failed=_pro_failed)
-                _pro_reason = f"Операция не запустилась: {str(e)[:200]}"
+                _pro_preview = _operation_exception_preview(e)
+                _pro_reason = f"Операция не запустилась: {_pro_preview[:200]}"
                 _pro_summary = (
                     f"⚠️ Успело {_pro_ok}, затем операция не смогла запуститься"
                     if _pro_ok else f"❌ {_pro_reason}"
@@ -7084,10 +7076,12 @@ async def _run_op_task_guarded(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                         pool, op_id, row.get("owner_id"), _pro_op_type,
                         _pro_params, _pro_status, _pro_ok, _pro_failed,
                         _pro_summary)
+                    from html import escape as _escape_html
+
                     await _notify_owner_about_op(
                         pool, bot, row.get("owner_id"),
                         f"❌ <b>Операция #{op_id}</b> не запустилась: "
-                        f"{str(e)[:150]}\n\nПопробуйте запустить её снова."
+                        f"{_escape_html(_pro_preview[:150], quote=False)}\n\nПопробуйте запустить её снова."
                         + (f"\n\nУже отработанные цели ({_pro_ok}) повтор "
                            f"пропустит." if _pro_ok else ""),
                         dedup_key=f"prologue-fail:{op_id}", op_id=op_id,
@@ -7259,6 +7253,13 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # стояла цепочка из ~70 `elif op_type == ...`.
             project_claimed_at = row.get("dispatch_claimed_at") if op_type == "deploy_network" else None
             _handler = handler_for(op_type)
+            # Only the built-in health executor accepts this private claim.
+            # Dynamic registry handlers do not receive extra kwargs.
+            health_claimed_at = (row.get("dispatch_claimed_at")
+                                 if _handler is _exec_check_accounts_health else None)
+            catalogue_claimed_at = (row.get("dispatch_claimed_at")
+                                    if _handler is _exec_reclassify_channels else None)
+            outcome_claimed_at = project_claimed_at or health_claimed_at or catalogue_claimed_at
             if _handler is None:
                 log.warning(
                     "op_worker: unknown op_type=%r for op_id=%s owner_id=%s — marking failed",
@@ -7278,7 +7279,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 from services import operation_bus as _obus_t
 
                 _timeout_s = _obus_t.timeout_for(op_type, _OP_TIMEOUT_DEFAULT_S)
-                execution = {"claimed_at": project_claimed_at} if project_claimed_at is not None else {}
+                execution = {"claimed_at": outcome_claimed_at} if outcome_claimed_at is not None else {}
                 try:
                     result = await _run_with_stall_guard(
                         pool,
@@ -7375,15 +7376,17 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             if _local_project_receipt:
                 result = dict(result)
             project_state = None
-            if project_claimed_at is not None:
-                # A late Telegram reply can still prove a resource exists,
-                # but it cannot finish, retry or announce a successor's job.
+            current_attempt = None
+            if outcome_claimed_at is not None:
+                # A late reply cannot finish, retry or announce a successor.
+                # For a project a reply can still prove a resource exists.
+                owned_columns = "status, done_items, total_items" if _local_project_receipt else "status"
                 current_attempt = await _retrying_fetchrow(
                     pool,
-                    "SELECT status FROM operation_queue WHERE id=$1 AND owner_id=$2 "
+                    f"SELECT {owned_columns} FROM operation_queue WHERE id=$1 AND owner_id=$2 "
                     "AND claimed_by=$3 AND started_at=$4 AND status IN ('running','cancelled')",
-                    op_id,owner_id,_WORKER_ID,project_claimed_at,
-                    log_ctx=f"[project_outcome_attempt op={op_id}]",
+                    op_id,owner_id,_WORKER_ID,outcome_claimed_at,
+                    log_ctx=f"[owned_outcome_attempt op={op_id}]",
                 )
                 if not current_attempt:
                     return
@@ -7439,7 +7442,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 await _finish_cancelled_op(
                     pool, op_id, owner_id, op_type, params, result,
                     round(time.monotonic() - _t_start, 1),
-                    **({"project_claimed_at": project_claimed_at} if project_claimed_at is not None else {}))
+                    **({"project_claimed_at": outcome_claimed_at} if outcome_claimed_at is not None else {}))
                 return
 
             # Исполнитель уже вышел сам; ждать текущую task здесь нельзя.
@@ -7479,12 +7482,21 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # работа теперь имеет собственный терминальный статус 'partial'.
             _ok = int(result.get("ok", 0) or 0)
             _failed = int(result.get("failed", 0) or 0)
-            _progress = await _safe_fetchrow(
-                pool,
-                "SELECT done_items, total_items FROM operation_queue WHERE id=$1",
-                op_id,
-                log_ctx=f"[run_op_progress op={op_id}]",
-            )
+            # Local receipt restoration has finished all writes and has no
+            # in-flight Telegram task. Reuse the already-fenced complete
+            # snapshot; all other paths take the original fresh progress read.
+            # The terminal write below still checks the claim and cancellation.
+            _snapshot_total = current_attempt["total_items"] if _restored_locally else None
+            if (_restored_locally and not _short and _snapshot_total is not None
+                    and _snapshot_total > 0 and _snapshot_total == current_attempt["done_items"]):
+                _progress = current_attempt
+            else:
+                _progress = await _safe_fetchrow(
+                    pool,
+                    "SELECT done_items, total_items FROM operation_queue WHERE id=$1",
+                    op_id,
+                    log_ctx=f"[run_op_progress op={op_id}]",
+                )
             # Прогресс берём не только из очереди: `done_items` обнуляется на
             # каждой новой попытке, а `total_items` остаётся от первого замаха,
             # поэтому доведённая со второй попытки операция выглядела
@@ -7595,9 +7607,12 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # «выполнена» — и через сторож зависших та же операция поднималась
             # заново, давая второй отчёт о той же работе.
             project_fence = (" AND owner_id=$6 AND claimed_by=$7 AND started_at=$8 AND status='running'"
-                             if project_claimed_at is not None else "")
-            project_args = ((owner_id, _WORKER_ID, project_claimed_at)
-                            if project_claimed_at is not None else ())
+                             if outcome_claimed_at is not None else "")
+            if health_claimed_at is not None:
+                from services import account_health_verdict as _health_verdict
+                project_fence += _health_verdict.NO_DEFERRED_INTENT
+            project_args = ((owner_id, _WORKER_ID, outcome_claimed_at)
+                            if outcome_claimed_at is not None else ())
             _closed = await _op_closed_by_us(
                 pool, op_id,
                 "UPDATE operation_queue SET status=$3, finished_at=now(), result=$1::jsonb, "
@@ -7630,6 +7645,9 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # работе. Работа не теряется — она в журнале целей, и размер
             # повтора считается по нему.
             if not _closed:
+                if health_claimed_at is not None:
+                    await _health_verdict.settle_deferred_intent(
+                        pool, op_id, owner_id, _WORKER_ID, health_claimed_at)
                 return
             # Графики, память организма и подписанный аудит — одной дверью:
             # см. _announce_op_outcome (блок был скопирован на каждый путь
@@ -7848,13 +7866,14 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # ровно последствия, и ни одного полезного.
             if await _failed_after_the_op_was_closed(pool, op_id, op_type, e):
                 return
+            _failure_preview = _operation_exception_preview(e)
             # Фиксируем ошибку в Infrastructure Memory
             try:
                 from services.infra_memory import record_account_op
 
                 for _acc_id in params.get("account_ids") or []:
                     record_account_op(
-                        int(_acc_id), op_type, success=False, error=str(e)[:100]
+                        int(_acc_id), op_type, success=False, error=_failure_preview[:100]
                     )
             except Exception as e2:
                 log_exc_swallow(log, f"infra_memory record_account_op (error) failed for op {op_id}: {e2}")
@@ -7882,8 +7901,8 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                     total_items=(_crash_prog["total_items"] if _crash_prog else None))
                 _crash_result = _normalize_result(
                     {"status": _crash_status, "ok": _crash_ok,
-                     "failed": _crash_failed, "reason": str(e)[:300],
-                     "summary": (f"Операция оборвалась: {str(e)[:120]}"
+                     "failed": _crash_failed, "reason": _failure_preview[:300],
+                     "summary": (f"Операция оборвалась: {_failure_preview[:120]}"
                                  + (f" · успело: {_crash_ok}" if _crash_ok else ""))},
                     op_type, round(time.monotonic() - _t_start, 1))
                 _dispatch_at = row.get("dispatch_claimed_at")
@@ -7899,7 +7918,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                     "UPDATE operation_queue SET status=$3, finished_at=now(), error_msg=$1, "
                     "result=$4::jsonb, acct_wait_since=NULL "
                     f"WHERE id=$2 AND status NOT IN {op_status.sql_terminal_list()}" + _failure_fence,
-                    str(e)[:500],
+                    _failure_preview,
                     op_id,
                     _crash_status,
                     json.dumps(_crash_result, ensure_ascii=False),
@@ -7925,7 +7944,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 # операции. Видно её было только в логе процесса.
                 await _announce_op_outcome(
                     pool, op_id, owner_id, op_type, params, _crash_status,
-                    _crash_ok, _crash_failed, str(e),
+                    _crash_ok, _crash_failed, _failure_preview,
                     duration_s=time.monotonic() - _t_started)
                 # Circuit breaker: record failure
                 await _circuit_breaker_record(owner_id, False)
@@ -7941,7 +7960,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 except Exception as e3:
                     log.warning("pacing_engine record_result (error) failed for op %d: %s", op_id, e3)
                 # Audit trail: write final failure to operation_audit for all related accounts
-                _err_str = str(e)[:400]
+                _err_str = _failure_preview[:400]
                 # Исход в аудите согласован со статусом, как на успешном пути:
                 # операция, взявшая часть целей, не пишется как чистый провал.
                 _crash_outcome = (
@@ -7986,7 +8005,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                     else:
                         retry_info = "\nОшибка не повторяется (фатальная)"
                 await _notify_operation_failed_attempt(
-                    pool, bot, owner_id, op_id, op_type, _crash_status, e, retry_info)
+                    pool, bot, owner_id, op_id, op_type, _crash_status, _failure_preview, retry_info)
 
                 # Расписание переживает и аварийный исход. Сюда попадают только
                 # исчерпавшие повторы (retry уже сказал «нет»), а раньше этот
@@ -7994,7 +8013,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 # упавшая с исключением, обрывала автопостинг молча и навсегда.
                 await _reschedule_recurring(
                     pool, bot, op_id, owner_id, op_type, params,
-                    productive=False, why=str(e)[:200],
+                    productive=False, why=_failure_preview[:200],
                 )
 
         finally:
@@ -17809,7 +17828,7 @@ def _health_check_lanes(accounts: list[dict]) -> "dict[str, collections.deque]":
 
 
 async def _exec_check_accounts_health(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
+    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict, *, claimed_at=None
 ) -> dict:
     """Проверить статус всех (или указанных) аккаунтов через Telethon."""
     from services.account_manager import (
@@ -17817,6 +17836,7 @@ async def _exec_check_accounts_health(
         should_persist_account_status,
     )
     from database import db as _db
+    from services import account_health_verdict as _verdict_store
 
     account_ids = [int(x) for x in (params.get("account_ids") or [])]
     check_spambot = bool(params.get("check_spambot", True))
@@ -17825,7 +17845,7 @@ async def _exec_check_accounts_health(
     # привязанный к аккаунту прокси (иначе подключение с серверного IP искажает
     # результат и может триггерить флаги безопасности Telegram).
     _HC_COLS = """
-        SELECT a.id, a.session_str, a.first_name, a.phone, a.username,
+        SELECT a.id, a.owner_id, a.health_state_revision, a.session_str, a.first_name, a.phone, a.username,
                a.device_model, a.system_version, a.app_version,
                a.lang_code, a.system_lang_code,
                a.proxy_id, p.proxy_url, p.geo_country
@@ -17837,7 +17857,7 @@ async def _exec_check_accounts_health(
     # проверки статуса не критичен, поэтому фолбэк без него лучше, чем ложное
     # «Нет аккаунтов» (было: _safe_fetch глушил UndefinedColumnError → [] → failed).
     _HC_MIN = """
-        SELECT a.id, a.session_str, a.first_name, a.phone, a.username,
+        SELECT a.id, a.owner_id, a.health_state_revision, a.session_str, a.first_name, a.phone, a.username,
                p.proxy_url
         FROM tg_accounts a
         LEFT JOIN user_proxies p ON p.id=a.proxy_id AND p.is_active=TRUE
@@ -17884,7 +17904,6 @@ async def _exec_check_accounts_health(
                 pool, owner_id, "foreign_accounts_refused",
                 target=f"op:{op_id} count:{int(_foreign)}", result="refused",
             )
-    query_errored = False
     try:
         rows = await pool.fetch(_HC_COLS + _where, *_args)
     except Exception as exc:
@@ -17895,13 +17914,15 @@ async def _exec_check_accounts_health(
         try:
             rows = await pool.fetch(_HC_MIN + _where, *_args)
         except Exception as exc2:
-            return {"status": "failed", "reason": f"Ошибка запроса аккаунтов: {str(exc2)[:100]}"}
-        query_errored = True
+            return {"status": "failed", "reason": f"Ошибка запроса аккаунтов: {_operation_exception_preview(exc2)[:100]}"}
     accounts = [dict(r) for r in rows]
     if not accounts:
         # Тут аккаунтов реально нет (запрос отработал) — либо у владельца их нет,
         # либо переданы чужие id. Не путаем с ошибкой запроса (см. выше).
         return {"status": "failed", "reason": "Нет аккаунтов для проверки"}
+
+    if claimed_at is None:
+        return {"status": "failed", "reason": "Не подтверждена попытка проверки аккаунтов"}
 
     # Захват под живые сессии: без него операция подключала бы аккаунты,
     # которые в этот момент ведут другую операцию или прогрев — две сессии
@@ -17916,8 +17937,12 @@ async def _exec_check_accounts_health(
     # done_items=0 при старте: операция может быть перезапущена (retry_count через
     # _maybe_requeue или подхват воркером) с тем же op_id — без сброса счётчик
     # накапливался поверх прошлого прогона (баг «34/17»: done>total).
-    await _safe_execute(
-            pool,"UPDATE operation_queue SET total_items=$1, done_items=0 WHERE id=$2", n, op_id)
+    opened = await _safe_execute(
+        pool, "UPDATE operation_queue SET total_items=$1, done_items=0 WHERE id=$2 "
+        "AND owner_id=$3 AND claimed_by=$4 AND started_at=$5 AND status='running'",
+        n, op_id, owner_id, _WORKER_ID, claimed_at)
+    if opened != "UPDATE 1":
+        return {"status": "partial", "reason": "Попытка проверки не подтверждена"}
 
     status_counts: dict[str, int] = {}
     deactivated = 0
@@ -17925,7 +17950,7 @@ async def _exec_check_accounts_health(
     errors = 0
     # Сколько вердиктов НЕ записано в базу (ошибка связи, нет сессии, сессия без
     # подтверждения): плитки экрана «Аккаунты» их не увидят — см. итог ниже.
-    unchanged = 0
+    unchanged = superseded = save_unavailable = 0
     # Разбивка спам-блока на временный/вечный (из spambot-ответа), чтобы
     # результат проверки показывал их раздельно — как отдельные счётчики/папки
     # «Временный/Вечный спамблок» в панели. Общий status остаётся 'spamblock'.
@@ -17948,6 +17973,8 @@ async def _exec_check_accounts_health(
         "deactivated": "❌ аккаунт удалён",
         "deleted": "❌ аккаунт удалён в Telegram",
         "no_session": "⚪ нет сессии",
+        "superseded": "⏸ условия проверки изменились, результат пропущен",
+        "save_unavailable": "⚠️ не удалось подтвердить сохранение",
         "unknown": "❓ ошибка проверки",
     }
     # Статусы, считающиеся «здоровыми» для бейджа лога (ok vs error).
@@ -17962,8 +17989,11 @@ async def _exec_check_accounts_health(
     # одновременных подключений, чем раньше. Параллельно идут только РАЗНЫЕ
     # прокси, по `CHECK_HEALTH_PARALLEL` одновременно (1 — прежний порядок).
     # Отмена читается перед каждым аккаунтом в каждой полосе.
+    attempt_ended = False
+
     async def _check_one(idx: int, acc: dict) -> None:
-        nonlocal errors, deactivated, reactivated, unchanged, spamblock_temp, spamblock_perm
+        nonlocal errors, deactivated, reactivated, unchanged, superseded, save_unavailable
+        nonlocal spamblock_temp, spamblock_perm, attempt_ended
         session_str = acc.get("session_str") or ""
         result: dict = {"status": "no_session", "reason": ""}
         try:
@@ -17974,117 +18004,59 @@ async def _exec_check_accounts_health(
             raise
         except Exception as exc:
             log.warning("_exec_check_accounts_health acc=%s: %s", acc.get("id"), exc)
-            result = {"status": "unknown", "reason": f"Ошибка: {str(exc)[:60]}"}
+            result = {"status": "unknown", "reason": f"Ошибка: {_operation_exception_preview(exc)[:60]}"}
             errors += 1
 
         status = result.get("status", "unknown")
         _weak_active = (status == "active"
                         and result.get("restriction_checked") is False)
         _count_key = "alive_unchecked" if _weak_active else status
-        status_counts[_count_key] = status_counts.get(_count_key, 0) + 1
-        if status == "spamblock":
-            if result.get("spamblock_kind") == "temp":
-                spamblock_temp += 1
-            else:
-                spamblock_perm += 1
-
-        # Профильные факты (Premium, аватар) сохраняем, когда проверка их реально
-        # добыла. Отдельно ради них аккаунт не дёргаем: это лишний коннект, то
-        # есть лишний след. Пишем только при наличии `profile` — иначе NULL
-        # означал бы «нет Premium», хотя на деле это «не проверяли», и риск-движок
-        # штрафовал бы аккаунт за пробел в НАШИХ данных.
-        _prof = result.get("profile")
-        if isinstance(_prof, dict):
-            try:
-                await pool.execute(
-                    "UPDATE tg_accounts SET is_premium=$2, has_photo=$3, "
-                    "profile_checked_at=NOW() WHERE id=$1",
-                    acc["id"], bool(_prof.get("is_premium")), bool(_prof.get("has_photo")),
-                )
-            except Exception as e:
-                log.warning("check_accounts_health: profile save acc %s failed: %s",
-                            acc["id"], e)
-
-        if result.get("auth_error"):
-            # Вместе с выключением пишем и сам вердикт. Раньше ставился только
-            # is_active=FALSE, а acc_status оставался прежним: аккаунт выпадал из
-            # «Активных», но не попадал ни в «Мёртвые», ни в «Заблокированы» —
-            # плитки экрана «Аккаунты» переставали сходиться с «Все», а итог
-            # проверки называл одно, список показывал другое.
-            try:
-                await pool.execute(
-                    "UPDATE tg_accounts SET is_active=FALSE, acc_status=$2, "
-                    "status_reason=$3, status_checked_at=now() WHERE id=$1",
-                    acc["id"], status, result.get("reason", ""))
-                deactivated += 1
-            except Exception as e:
-                log.warning("check_accounts_health: deactivate acc %s failed: %s", acc["id"], e)
-        elif _weak_active:
-            # Сессия жива, но ограничения НЕ проверялись. Вернуть в строй можно
-            # только аккаунт, выключенный разовой auth-ошибкой, и только если он
-            # не под спам-блоком/заморозкой: снимать ограничение может лишь
-            # проверка, которая его видит. Статус в базе такой ответ не меняет.
-            try:
-                _res = await pool.execute(
-                    "UPDATE tg_accounts SET acc_status='active', status_reason=NULL, "
-                    "is_active=TRUE WHERE id=$1 AND is_active=FALSE "
-                    "AND COALESCE(acc_status,'active') NOT IN ("
-                    + _acc_status.sql_status_list(
-                        _acc_status.RESTRICTED_STATUSES) + ")",
-                    acc["id"],
-                )
-                if str(_res).endswith(" 1"):
-                    reactivated += 1
-                else:
-                    unchanged += 1
-            except Exception as e:
-                log.warning("check_accounts_health: reactivate acc %s failed: %s", acc["id"], e)
-        elif status == "active":
-            # Подтверждённо рабочий аккаунт (get_me прошёл, ограничений нет):
-            # вернуть в строй, если был ошибочно деактивирован разовой auth-ошибкой
-            # или сменой прокси. Без реактивации деактивированный аккаунт навсегда
-            # оставался "Выкл", даже когда снова рабочий — пользователь видел
-            # меньше аккаунтов, чем реально доступно.
-            try:
-                _res = await pool.execute(
-                    "UPDATE tg_accounts SET acc_status='active', status_reason=NULL, "
-                    "is_active=TRUE WHERE id=$1 AND is_active=FALSE",
-                    acc["id"],
-                )
-                if str(_res).endswith(" 1"):
-                    reactivated += 1
-                else:
-                    await _db.update_acc_status(pool, acc["id"], status, result.get("reason", ""))
-            except Exception as e:
-                log.warning("check_accounts_health: reactivate/update acc %s failed: %s", acc["id"], e)
-        elif should_persist_account_status(
-            status,
-            auth_error=bool(result.get("auth_error", False)),
-            has_session=bool(session_str),
-        ):
-            try:
-                await _db.update_acc_status(pool, acc["id"], status, result.get("reason", ""))
-            except Exception as e:
-                log.warning("check_accounts_health: update_acc_status for acc %s failed: %s", acc["id"], e)
-        else:
-            unchanged += 1
-
-        # Per-account запись в лог операции — чтобы секция «📋 Лог» в деталях
-        # (mini-app) показывала вердикт по каждому аккаунту, а не пустоту.
+        profile = result.get("profile")
+        mode = (
+            "auth" if result.get("auth_error") else "weak" if _weak_active else
+            "active" if status == "active" else "status" if should_persist_account_status(
+                status, auth_error=bool(result.get("auth_error")), has_session=bool(session_str))
+            else "observe"
+        )
+        stored_reason = result.get("reason", "")
+        reason = stored_reason.strip() if isinstance(stored_reason, str) else ""
         _acc_label = acc.get("first_name") or acc.get("phone") or f"acc#{acc['id']}"
         _verdict = _STATUS_LABELS.get(_count_key, _count_key)
-        _reason = (result.get("reason") or "").strip()
-        _log_msg = f"{_verdict}{(' — ' + _reason) if _reason else ''}"
-        await _journal_write(
-            pool,
-            "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-            "VALUES($1,$2,$3,$4,$5)",
-            op_id, idx + 1, str(_acc_label)[:64],
-            "ok" if status in _HEALTHY else "error", _log_msg[:200],
-        )
+        _log_msg = f"{_verdict}{(' — ' + reason) if reason else ''}"
+        try:
+            # Never replay: a disconnect may occur after all three writes commit.
+            written = await _verdict_store.persist(
+                pool, op_id=op_id, requesting_owner=owner_id, worker=_WORKER_ID,
+                claimed_at=claimed_at, account_id=acc["id"], account_owner=acc["owner_id"],
+                revision=acc["health_state_revision"], mode=mode, status=status, reason=stored_reason,
+                profile=profile if isinstance(profile, dict) else None,
+                step=idx+1, target=str(_acc_label),
+                journal_status="ok" if status in _HEALTHY else "error", message=_log_msg,
+            )
+        except Exception as exc:
+            log.warning("check_accounts_health: cannot confirm save (%s)", type(exc).__name__)
+            written = _verdict_store.VerdictWrite("unavailable")
+        if written.outcome == "attempt_lost":
+            attempt_ended = True
+            return
+        if written.outcome == "superseded":
+            _count_key = "superseded"
+            superseded += 1
+            unchanged += 1
+        elif written.outcome == "unavailable":
+            _count_key = "save_unavailable"
+            save_unavailable += 1
+        else:
+            reactivated += written.reactivated
+            deactivated += mode == "auth"
+            unchanged += mode == "observe" or (mode == "weak" and not written.reactivated)
+            if status == "spamblock":
+                if result.get("spamblock_kind") == "temp":
+                    spamblock_temp += 1
+                else:
+                    spamblock_perm += 1
 
-        await _safe_execute(
-                pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
+        status_counts[_count_key] = status_counts.get(_count_key, 0) + 1
 
 
     lanes = _health_check_lanes(accounts)
@@ -18095,7 +18067,7 @@ async def _exec_check_accounts_health(
 
     async def _lane_worker() -> None:
         nonlocal checked, cancelled
-        while ready and not cancelled:
+        while ready and not cancelled and not attempt_ended:
             lane = ready.popleft()
             queue = lanes[lane]
             idx, acc = queue.popleft()
@@ -18120,6 +18092,11 @@ async def _exec_check_accounts_health(
             "summary": f"Отменено. Проверено: {checked}/{n}",
         }
 
+    if attempt_ended:
+        await _verdict_store.settle_deferred_intent(pool, op_id, owner_id, _WORKER_ID, claimed_at)
+        return {"status": "partial", "checked": checked,
+                "reason": "Попытка проверки перестала быть текущей"}
+
     # Вся раскладка — ОДНОЙ строкой и в порядке важности, а не по алфавиту
     # кодов. Плашка исхода показывает первые строки итога; при раскладке
     # «строка на статус» по алфавиту спам-блок и ошибки проверки уходили за
@@ -18138,27 +18115,33 @@ async def _exec_check_accounts_health(
     # (иначе сбой прокси объявил бы аккаунт мёртвым), поэтому там такой аккаунт
     # остаётся в прежней плитке, обычно в «Активных». Говорим об этом прямо,
     # чтобы 46 здесь и 49 там не читались как ошибка счёта.
-    unchanged_note = (f"\nℹ️ Без подтверждения: {unchanged} — в списке аккаунтов их "
-                      f"статус не менялся" if unchanged else "")
+    unchanged_note = (f"\nℹ️ Без подтверждения: {unchanged} — эта проверка не "
+                      f"изменила их статус" if unchanged else "")
     deact_note = f"\n🔒 Деактивировано: {deactivated}" if deactivated else ""
     react_note = f"\n🔄 Восстановлено: {reactivated}" if reactivated else ""
     summary = (f"🔍 Проверено {n} аккаунтов\n" + " · ".join(parts)
                + unchanged_note + deact_note + react_note)
 
-    # Persist health snapshots immediately so health_dashboard trends show current data
-    # without waiting for the hourly run_health_check_loop cycle.
-    try:
-        from services import account_health as _ah
-        await _ah.load_from_db(pool, owner_id)
-        # Только этого владельца: кеш общий на процесс, и без фильтра
-        # проверка одного клиента переписывала историю всего флота.
-        await _ah._persist_health_snapshots(pool, owner_id)
-    except Exception as _he:
-        log.debug("_exec_check_accounts_health: health snapshot persist failed: %s", _he)
+    # Refresh only this owner's current active cohort. The process-wide
+    # cache can still contain accounts disabled or moved since a prior load.
+    # A platform check with explicit IDs is not a snapshot of the admin's
+    # own fleet, and doesn't broaden history writes to other owners.
+    if not (_cross_owner and account_ids):
+        try:
+            from services import account_health as _ah
+
+            snapshot_cohort = {}
+            await _ah.load_from_db(pool, owner_id, snapshot_cohort=snapshot_cohort)
+            if snapshot_cohort:
+                await _ah._persist_health_snapshots(pool, owner_id, snapshot_cohort=snapshot_cohort)
+        except Exception as _he:
+            log.debug("_exec_check_accounts_health: health snapshot persist failed: %s", _he)
 
     return {
-        "status": "done",
+        "status": "partial" if superseded or save_unavailable else "done",
         "checked": n,
+        "superseded": superseded,
+        "save_unavailable": save_unavailable,
         "deactivated": deactivated,
         "reactivated": reactivated,
         "status_counts": status_counts,
@@ -18255,7 +18238,7 @@ async def _exec_check_owned_restrictions(
     if only_channels or exact:
         _ch_where += " AND channel_id = ANY($2::bigint[])"
         _ch_args.append(only_channels)
-    ch_rows = await _safe_fetch(
+    ch_rows = [] if exact and not only_channels else await _safe_fetch(
         pool,
         f"SELECT DISTINCT ON (channel_id) channel_id, username, title, type, acc_id, "
         f"access_hash FROM managed_channels {_ch_where} ORDER BY channel_id",
@@ -18267,7 +18250,7 @@ async def _exec_check_owned_restrictions(
     if only_bots or exact:
         _bot_where += " AND bot_id = ANY($2::bigint[])"
         _bot_args.append(only_bots)
-    bot_rows = await _safe_fetch(
+    bot_rows = [] if exact and not only_bots else await _safe_fetch(
         pool,
         f"SELECT bot_id, username, first_name, token FROM managed_bots {_bot_where}",
         *_bot_args,
@@ -19440,15 +19423,15 @@ _MEMBERS_REFRESH_CAP = max(1, int(os.getenv("CHANNELS_MEMBERS_REFRESH_CAP", "200
 
 
 async def _exec_reclassify_channels(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
+    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict, *, claimed_at=None
 ) -> dict:
     """Переопределить «мою инфраструктуру»: пройтись живыми сессиями по диалогам,
     проставить каждой строке managed_channels роль (is_admin/is_creator) и убрать
     чужие каналы/группы, где ни один аккаунт не является создателем/админом.
 
-    Безопасность: удаляем ТОЛЬКО строки, которые сессия положительно
-    подтвердила как «только участник». Каналы недоступных (мёртвых) сессий и
-    любые, что не встретились в диалогах, остаются нетронутыми (роль NULL)."""
+    Отрицательный вывод требует явной роли участника от каждого выбранного
+    аккаунта: отсутствие канала в ограниченной выборке не считается доказательством.
+    Карточки с ранее подтверждёнными правами не удаляем этим обходом."""
     from services import account_manager
 
     prune = bool(params.get("prune", True))
@@ -19462,7 +19445,9 @@ async def _exec_reclassify_channels(
     if not claimed_ids:
         return {"status": "requeue",
                 "summary": "⏳ Все аккаунты заняты другой операцией — попробуйте позже"}
-    accounts = [a for a in accounts if int(a["id"]) in set(claimed_ids)]
+    eligible_count = len(accounts)
+    claimed_set = set(claimed_ids)
+    accounts = [a for a in accounts if int(a["id"]) in claimed_set]
 
     try:
         n = len(accounts)
@@ -19477,13 +19462,18 @@ async def _exec_reclassify_channels(
         # об этом не узнавал, — а «участников» стояло 0 у всех, потому что колонку
         # managed_channels.members_count не заполнял никто.
         meta_map: dict[int, dict] = {}
-        errors = 0
+        errors, checked = 0, 0
+        incomplete = n != eligible_count
+        local_failures = False
+        seen_as_members: dict[int, set[int]] = {}
 
         for idx, acc in enumerate(accounts):
             if await _is_cancelled(pool, op_id):
-                break
+                return {"status": "cancelled", "checked": checked, "summary": "Обновление каталога отменено"}
             try:
                 dialogs = await account_manager.get_dialogs(acc["session_str"], limit=300, _acc=acc) or []
+                if not dialogs or len(dialogs) >= 300:
+                    incomplete = True
                 for d in dialogs:
                     cid = d.get("id")
                     if cid is None:
@@ -19491,6 +19481,8 @@ async def _exec_reclassify_channels(
                     cid = int(cid)
                     rank = 2 if d.get("is_creator") else (1 if d.get("is_admin") else 0)
                     rank_map[cid] = max(rank_map.get(cid, 0), rank)
+                    if rank == 0 and d.get("is_admin") is False and d.get("is_creator") is False:
+                        seen_as_members.setdefault(cid, set()).add(int(acc["id"]))
                     _m = meta_map.setdefault(cid, {})
                     # Пустое значение НЕ затирает уже известное: один аккаунт может
                     # видеть карточку беднее другого. Отдельный случай — username:
@@ -19515,18 +19507,69 @@ async def _exec_reclassify_channels(
                 raise
             except Exception as exc:
                 errors += 1
+                incomplete = True
                 log.warning("_exec_reclassify_channels acc=%s: %s", acc.get("id"), exc)
+            checked += 1
             await _safe_execute(pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
             if idx < n - 1:
                 await session_simulator.short_pause(1.0, 2.5)
 
+        if await _is_cancelled(pool, op_id):
+            return {"status": "cancelled", "checked": checked, "summary": "Обновление каталога отменено"}
         if not rank_map:
             return {"status": "failed",
                     "summary": "⚠️ Не удалось прочитать диалоги ни одной сессией — роли не изменены"}
 
         owned_ids = [c for c, r in rank_map.items() if r >= 1]
         creator_ids = [c for c, r in rank_map.items() if r >= 2]
-        foreign_ids = [c for c, r in rank_map.items() if r == 0]
+        member_candidates = [c for c, r in rank_map.items() if r == 0]
+        foreign_ids = [] if incomplete else [
+            c for c in member_candidates if len(seen_as_members.get(c, ())) == eligible_count
+        ]
+
+        # Число участников обходом диалогов НЕ берётся: participants_count там —
+        # необязательное поле, и Telegram присылает его редко. Именно поэтому
+        # кнопка «🔄 Обновить данные» подтягивала имя и ссылку, а число
+        # участников молча оставляла прежним — сколько её ни жми.
+        #
+        # Досчитываем его прямым GetFullChannel по тем каналам, о которых обход
+        # промолчал: одно подключение на аккаунт, с паузами и потолком.
+        counted = 0
+        _crows = []
+        _need_count = [cid for cid, m in meta_map.items() if not m.get("members")]
+        if _need_count and accounts:
+            _acc0 = accounts[0]
+            try:
+                _full = await account_manager.get_channels_full_info(
+                    _acc0["session_str"], _need_count, _acc=_acc0,
+                    limit=_MEMBERS_REFRESH_CAP,
+                )
+            except Exception as _fexc:
+                log.warning("_exec_reclassify_channels: счётчики не собраны: %s", _fexc)
+                _full = {}
+            _crows = [(int(cid), int(info.get("members_count") or 0))
+                      for cid, info in (_full or {}).items()
+                      if cid in meta_map and int(info.get("members_count") or 0) > 0]
+
+        if claimed_at is not None:
+            try:
+                current = await pool.fetchrow(
+                    """SELECT status, pause_requested, requires_approval, scheduled_for>now() AS deferred
+                       FROM operation_queue WHERE id=$1 AND owner_id=$2 AND op_type='reclassify_channels'
+                         AND claimed_by=$3 AND started_at=$4""",
+                    op_id, owner_id, _WORKER_ID, claimed_at)
+            except Exception:
+                current = None
+            if current and current["status"] == "cancelled":
+                return {"status": "cancelled", "checked": checked,
+                        "summary": "Обновление каталога отменено"}
+            if (not current or current["status"] != "running" or current["pause_requested"]
+                    or current["requires_approval"] or current["deferred"]):
+                if current and current["status"] == "running":
+                    await _recover_claimed_dispatch(
+                        pool, op_id, owner_id, claimed_at, where="catalogue_owner_intent")
+                return {"status": "partial", "checked": checked,
+                        "summary": "Допуск к записи каталога не подтверждён. Данные не изменены."}
 
         # Карточка канала приводится к тому, что сейчас в Telegram: имя, ссылка,
         # число участников, тип, access_hash. Данные уже добыты обходом выше —
@@ -19547,7 +19590,7 @@ async def _exec_reclassify_channels(
             try:
                 # One owner-scoped update for the fetched cards, without
                 # rewriting unchanged tuples or issuing one UPDATE per card.
-                await pool.execute(
+                changes = await pool.execute(
                     """UPDATE managed_channels AS c SET
                          title         = COALESCE(i.title, c.title),
                          username      = COALESCE(i.username, c.username),
@@ -19565,79 +19608,93 @@ async def _exec_reclassify_channels(
                                  COALESCE(i.type,c.type), COALESCE(i.access_hash,c.access_hash))""",
                     owner_id, *zip(*_rows),
                 )
-                refreshed = len(_rows)
+                refreshed = int(changes.split()[-1])
             except Exception as _mexc:
                 # Обновление карточек — не причина заваливать переопределение ролей.
-                log.warning("_exec_reclassify_channels: карточки не обновлены: %s", _mexc)
+                local_failures = True
+                log.warning("_exec_reclassify_channels: карточки не обновлены: %s", type(_mexc).__name__)
 
-        # Число участников обходом диалогов НЕ берётся: participants_count там —
-        # необязательное поле, и Telegram присылает его редко. Именно поэтому
-        # кнопка «🔄 Обновить данные» подтягивала имя и ссылку, а число
-        # участников молча оставляла прежним — сколько её ни жми.
-        #
-        # Досчитываем его прямым GetFullChannel по тем каналам, о которых обход
-        # промолчал: одно подключение на аккаунт, с паузами и потолком.
-        counted = 0
-        _need_count = [cid for cid, m in meta_map.items() if not m.get("members")]
-        if _need_count and accounts:
-            _acc0 = accounts[0]
+        if _crows:
             try:
-                _full = await account_manager.get_channels_full_info(
-                    _acc0["session_str"], _need_count, _acc=_acc0,
-                    limit=_MEMBERS_REFRESH_CAP,
+                changes = await pool.execute(
+                    """UPDATE managed_channels AS c SET members_count=i.members_count
+                       FROM unnest($2::bigint[], $3::int[]) AS i(channel_id, members_count)
+                       WHERE c.owner_id=$1 AND c.channel_id=i.channel_id
+                         AND c.members_count IS DISTINCT FROM i.members_count""",
+                    owner_id, *zip(*_crows),
                 )
-            except Exception as _fexc:
-                log.warning("_exec_reclassify_channels: счётчики не собраны: %s", _fexc)
-                _full = {}
-            _crows = [
-                (owner_id, cid, int(info.get("members_count") or 0))
-                for cid, info in (_full or {}).items()
-                if int(info.get("members_count") or 0) > 0
-            ]
-            if _crows:
-                try:
-                    await pool.executemany(
-                        "UPDATE managed_channels SET members_count=$3 "
-                        "WHERE owner_id=$1 AND channel_id=$2",
-                        _crows,
-                    )
-                    counted = len(_crows)
-                except Exception as _cexc:
-                    log.warning(
-                        "_exec_reclassify_channels: счётчики не записаны: %s", _cexc)
+                counted = int(changes.split()[-1])
+            except Exception as _cexc:
+                local_failures = True
+                log.warning("_exec_reclassify_channels: счётчики не записаны: %s", type(_cexc).__name__)
 
         # Проставляем роль по подтверждённым каналам.
         if owned_ids:
-            await _safe_execute(
+            changed = await _safe_execute(
                 pool,
                 "UPDATE managed_channels SET is_admin=TRUE "
-                "WHERE owner_id=$1 AND channel_id = ANY($2::bigint[])",
+                "WHERE owner_id=$1 AND channel_id = ANY($2::bigint[]) AND is_admin IS NOT TRUE",
                 owner_id, owned_ids,
             )
+            local_failures |= not isinstance(changed, str) or not changed.startswith("UPDATE ")
         if creator_ids:
-            await _safe_execute(
+            changed = await _safe_execute(
                 pool,
                 "UPDATE managed_channels SET is_creator=TRUE "
-                "WHERE owner_id=$1 AND channel_id = ANY($2::bigint[])",
+                "WHERE owner_id=$1 AND channel_id = ANY($2::bigint[]) AND is_creator IS NOT TRUE",
                 owner_id, creator_ids,
             )
-        removed = 0
+            local_failures |= not isinstance(changed, str) or not changed.startswith("UPDATE ")
+        removed = marked = preserved = 0
+        if foreign_ids and prune and claimed_at is None:
+            # Direct/internal callers without a dispatcher claim cannot prune.
+            local_failures = True
+            foreign_ids = []
         if foreign_ids:
-            await _safe_execute(
-                pool,
-                "UPDATE managed_channels SET is_admin=FALSE "
-                "WHERE owner_id=$1 AND channel_id = ANY($2::bigint[])",
-                owner_id, foreign_ids,
-            )
+            # Never downgrade a previously confirmed owner/administrator from
+            # an older or limited membership observation. Serialize removal with
+            # cancellation; this is only the local catalogue, not Telegram.
             if prune:
-                res = await _safe_fetchval(
+                res = await _safe_fetchrow(
                     pool,
-                    "WITH d AS (DELETE FROM managed_channels "
-                    "WHERE owner_id=$1 AND channel_id = ANY($2::bigint[]) RETURNING 1) "
-                    "SELECT COUNT(*) FROM d",
+                    """WITH current_op AS MATERIALIZED (
+                         SELECT id FROM operation_queue
+                         WHERE id=$3 AND owner_id=$1 AND status='running'
+                           AND op_type='reclassify_channels' AND claimed_by=$4 AND started_at=$5
+                           AND NOT COALESCE(pause_requested,FALSE)
+                           AND NOT COALESCE(requires_approval,FALSE)
+                           AND (scheduled_for IS NULL OR scheduled_for<=now())
+                         FOR UPDATE
+                       ), candidates AS MATERIALIZED (
+                         SELECT id, is_admin, is_creator FROM managed_channels
+                          WHERE owner_id=$1 AND channel_id=ANY($2::bigint[])
+                       ), gone AS (
+                         DELETE FROM managed_channels c USING current_op, candidates a
+                          WHERE c.id=a.id AND c.owner_id=$1
+                            AND c.is_admin IS NOT TRUE AND c.is_creator IS NOT TRUE
+                         RETURNING c.id
+                       )
+                       SELECT (SELECT COUNT(*) FROM gone) AS removed,
+                              (SELECT COUNT(*) FROM candidates WHERE is_admin IS TRUE OR is_creator IS TRUE) AS preserved
+                         FROM current_op""",
+                    owner_id, foreign_ids, op_id, _WORKER_ID, claimed_at,
+                )
+                if res is None:
+                    local_failures = True
+                else:
+                    removed, preserved = int(res["removed"]), int(res["preserved"])
+            else:
+                changes = await _safe_execute(
+                    pool,
+                    "UPDATE managed_channels SET is_admin=FALSE "
+                    "WHERE owner_id=$1 AND channel_id = ANY($2::bigint[]) "
+                    "AND is_admin IS NULL AND is_creator IS NOT TRUE",
                     owner_id, foreign_ids,
                 )
-                removed = int(res or 0)
+                if not isinstance(changes, str) or not changes.startswith("UPDATE "):
+                    local_failures = True
+                else:
+                    marked = int(changes.split()[-1])
 
         kept = len(owned_ids)
         err_note = f"\n⚠️ Сессий с ошибкой: {errors}" if errors else ""
@@ -19646,21 +19703,27 @@ async def _exec_reclassify_channels(
         # каналы, у которых число участников осталось старым, — отчёт обещал
         # больше, чем было сделано.
         cnt_note = f"\n👥 Пересчитано участников: {counted}" if counted else ""
-        if _need_count and not counted:
-            cnt_note = ("\n👥 Число участников не обновилось: Telegram не отдал "
-                        "его ни по одному каналу (проверьте живую сессию и прокси)")
-        if prune:
-            summary = (f"✅ Инфраструктура переопределена\n"
-                       f"👑 Моих каналов/групп: {kept}\n"
-                       f"🚫 Убрано чужих (только участник): {removed}"
-                       f"{upd_note}{cnt_note}{err_note}")
-        else:
-            summary = (f"✅ Список обновлён\n"
-                       f"👑 Моих: {kept} · 🚫 Чужих помечено: {len(foreign_ids)}"
-                       f"{upd_note}{cnt_note}{err_note}")
+        if _need_count and not _crows:
+            cnt_note = "\n👥 Не получено подтверждённых чисел участников для каталога"
+        skipped_roles = len(member_candidates) - len(foreign_ids)
+        guard_note = (f"\n🛡 Недостаточно данных о ролях: {skipped_roles}; карточки сохранены"
+                      if skipped_roles else "")
+        if incomplete and not skipped_roles:
+            guard_note += "\n🛡 Полный обход не подтверждён"
+        if preserved:
+            guard_note += f"\n🛡 Ранее подтверждённые права сохранены: {preserved}"
+        if local_failures:
+            guard_note += "\n⚠️ Часть изменений каталога не подтверждена"
+        primary = (f"🚫 Убрано карточек: {removed}" if prune
+                   else f"🚫 Помечено карточек: {marked}")
+        partial = incomplete or bool(skipped_roles) or local_failures
+        summary = (("⚠️ Каталог обновлён частично" if partial else "✅ Каталог проверен")
+                   + f"\n👑 Подтверждены права: {kept}\n{primary}"
+                   + upd_note + cnt_note + guard_note + err_note)
         return {
-            "status": "done",
+            "status": "partial" if partial else "done",
             "owned": kept,
+            "roles_unconfirmed": skipped_roles,
             "foreign_removed": removed,
             "refreshed": refreshed,
             "members_refreshed": counted,

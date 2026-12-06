@@ -151,19 +151,24 @@ def _phases(row: ReceiptTiming, as_of: datetime) -> dict[str, int | str]:
             started = "timestamps_reversed"
         if isinstance(scheduled, datetime) and scheduled < created:
             scheduled = "schedule_precedes_enqueue"
+    finish_edge = (
+        _edge("cancellation" if status == op_status.CANCELLED else "terminal",
+              row.finished_at, as_of)
+        if status in op_status.TERMINAL else "operation_not_terminal"
+    )
+    # A recorded end marker cannot corroborate a claim that comes after it.
+    # Keep the independent enqueue-to-end measurement where it is ordered.
+    if isinstance(started, datetime) and isinstance(finish_edge, datetime) and started > finish_edge:
+        started = "timestamps_reversed"
     if status == op_status.CANCELLED:
         # cancel() writes finished_at before the worker's final receipt;
         # that worker preserves the first timestamp. Neither row proves closure time.
         terminal_gap = "cancellation_closure_not_recorded"
         claim_to_terminal = enqueue_to_terminal = terminal_gap
-        enqueue_to_cancellation = _duration(created, _edge("cancellation", row.finished_at, as_of))
+        enqueue_to_cancellation = _duration(created, finish_edge)
     else:
-        finished = (
-            _edge("terminal", row.finished_at, as_of) if status in op_status.TERMINAL
-            else "operation_not_terminal"
-        )
-        enqueue_to_terminal = _duration(created, finished)
-        claim_to_terminal = _duration(started, finished)
+        enqueue_to_terminal = _duration(created, finish_edge)
+        claim_to_terminal = _duration(started, finish_edge)
         enqueue_to_cancellation = "operation_not_cancelled"
     return {
         "enqueue_to_claim": _duration(created, started),

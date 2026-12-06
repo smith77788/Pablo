@@ -2291,7 +2291,8 @@ async def submit_retry_failed(
     «повтор не поддержан для этого типа» — разные ответы для пользователя.
     """
     row = await pool.fetchrow(
-        "SELECT owner_id, op_type, params, "
+        "SELECT owner_id, op_type, params, status, "
+        "       (result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
         "       (result->>'project_publish_scope_refused' IS NOT NULL "
         "        OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required "
         "FROM operation_queue WHERE id=$1", src_op_id
@@ -2471,6 +2472,14 @@ async def resubmit_unfinished(
             "recurrence_dropped": dropped, "plan_blocked": plan_blocked}
 
 
+def retry_stop_blocker(operation) -> str | None:
+    """A cancel request is not proof that the previous attempt stopped."""
+    evidence = dict(operation)
+    if evidence.get("status") == "cancelled" and evidence.get("stop_confirmed") is not True:
+        return "Остановка ещё не подтверждена. Дождитесь результата перед повтором."
+    return None
+
+
 async def retry_blocker(pool: asyncpg.Pool, op_id: int, operation) -> dict | None:
     """Почему эту операцию сейчас НЕЛЬЗЯ повторять, или None.
 
@@ -2479,7 +2488,11 @@ async def retry_blocker(pool: asyncpg.Pool, op_id: int, operation) -> dict | Non
     жила только в `resubmit_one`, мини-апп повторял операцию с убранным
     журналом целиком заново. Возвращает {"reason": str, ...}.
     """
-    if dict(operation).get("review_required"):
+    evidence = dict(operation)
+    stop = retry_stop_blocker(evidence)
+    if stop:
+        return {"reason": stop}
+    if evidence.get("review_required"):
         return {"reason": PROJECT_PUBLISH_REVIEW_MESSAGE}
     if operation["op_type"] == "deploy_network":
         params = operation["params"]
@@ -2585,6 +2598,7 @@ async def resubmit_one(pool: asyncpg.Pool, owner_id: int, op_id: int) -> dict:
 
     row = await pool.fetchrow(
         "SELECT owner_id, op_type, params, label, status, total_items, done_items, "
+        "       (result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
         "       (result->>'project_publish_scope_refused' IS NOT NULL "
         "        OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required, "
         "       (SELECT COUNT(*) FROM operation_log ol "

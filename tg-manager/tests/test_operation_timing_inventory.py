@@ -123,6 +123,28 @@ class TimingInventoryTests(unittest.TestCase):
             "terminal_after_cutoff": 1, "enqueue_invalid": 1, "status_unrecognized": 1,
         })
 
+    def test_claim_after_finish_or_cancel_marker_is_not_counted(self):
+        before = T0 + timedelta(seconds=1)
+        end = T0 + timedelta(seconds=2)
+        after = T0 + timedelta(seconds=3)
+        for status in ("done", "partial", "failed", "cancelled"):
+            with self.subTest(status=status):
+                row = ReceiptTiming("deploy_network", status, T0, before, after, end)
+                phase = report(inventory(row), "deploy_network").phases
+                for key in ("enqueue_to_claim", "recorded_schedule_to_claim"):
+                    self.assertIsNone(phase[key].p50_ms)
+                    self.assertEqual(phase[key].reasons, {"timestamps_reversed": 1})
+                if status == "cancelled":
+                    self.assertEqual(phase["enqueue_to_recorded_cancellation"].p50_ms, 2_000)
+                    self.assertEqual(phase["claim_to_terminal"].reasons,
+                                     {"cancellation_closure_not_recorded": 1})
+                else:
+                    self.assertEqual(phase["enqueue_to_terminal"].p50_ms, 2_000)
+                    self.assertEqual(phase["claim_to_terminal"].reasons, {"timestamps_reversed": 1})
+                # PostgreSQL can legitimately give adjacent edges equal timestamps.
+                equal = report(inventory(replace(row, started_at=end)), "deploy_network").phases
+                self.assertEqual(equal["enqueue_to_claim"].p50_ms, 2_000)
+
     def test_read_projection_excludes_payload_owner_and_unknown_type(self):
         raw = dict(op_type="mass_publish", status="done", created_at=T0,
                    started_at=T0, finished_at=T0, owner_id=555, id=432, params="untrusted",

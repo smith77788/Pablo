@@ -1650,6 +1650,7 @@ textarea.ff-control{resize:vertical}
       </button>
     </div>
     <!-- Operation Progress -->
+    <div id="opProgressNotice" role="status" hidden style="margin:10px 16px;color:var(--hint);font-size:13px"></div>
     <div id="opProgress" style="display:none;margin:10px 16px;background:var(--bg);border-radius:14px;padding:12px 16px;border:1px solid var(--sep)">
       <div style="font-size:13px;font-weight:600;margin-bottom:8px">⏳ Выполняется</div>
     </div>
@@ -11011,24 +11012,63 @@ let _sseTimer = null;
 let _sseGen = 0;
 async function openSSE() {
   clearTimeout(_sseTimer); _sseTimer = null;
-  if (SSE) { try{SSE.close()}catch(_){} SSE = null; }
   const gen = ++_sseGen;
+  const previous = SSE;
+  SSE = null;
+  if (previous) { try { previous.close(); } catch (_) {} }
+  const paintConnection = (connected, text) => {
+    const hLive = document.getElementById('hLive');
+    const sseVal = document.getElementById('sseVal');
+    if (hLive) hLive.style.display = connected ? 'flex' : 'none';
+    if (sseVal) sseVal.textContent = text;
+  };
+  paintConnection(false, '🟡 Подключение…');
+  const reconnect = delay => {
+    if (gen !== _sseGen || _sseTimer !== null) return;
+    const timer = setTimeout(() => {
+      if (gen === _sseGen && _sseTimer === timer) openSSE();
+    }, delay);
+    _sseTimer = timer;
+  };
   // Токен сессии в адрес не кладём (оседает в логах) — только пропуск на этот
   // путь (см. urlTicket). Не дали пропуск — пробуем позже, как при обрыве.
   let ticket;
   try { ticket = await urlTicket('/api/miniapp/events'); }
-  catch(_) { if (!_sseTimer) _sseTimer = setTimeout(openSSE, 15000); return; }
+  catch(_) { reconnect(15000); return; }
   if (gen !== _sseGen) return;
-  SSE = new EventSource('/api/miniapp/events?ticket='+encodeURIComponent(ticket));
-  SSE.addEventListener('stats', e => {
+  const stream = new EventSource('/api/miniapp/events?ticket='+encodeURIComponent(ticket));
+  SSE = stream;
+  const isCurrent = () => gen === _sseGen && SSE === stream;
+  const disconnect = () => {
+    SSE = null;
+    try { stream.close(); } catch (_) {}
+    paintConnection(false, '🟡 Переподключение…');
+  };
+  stream.addEventListener('stats', e => {
+    if (!isCurrent()) return;
     try { renderCards(JSON.parse(e.data)); } catch(_) {}
   });
-  SSE.addEventListener('activity', e => {
+  stream.addEventListener('activity', e => {
+    if (!isCurrent()) return;
     try { renderAct((JSON.parse(e.data).items)||[]); } catch(_) {}
   });
-  SSE.addEventListener('op_progress', e => {
+  stream.addEventListener('op_progress_unavailable', () => {
+    if (!isCurrent()) return;
+    const notice = document.getElementById('opProgressNotice');
+    if (notice) {
+      notice.textContent = _hadOpProgress
+        ? 'Прогресс не обновляется. Показаны последние известные данные.'
+        : 'Прогресс операций пока недоступен. Проверим снова автоматически.';
+      notice.hidden = false;
+    }
+  });
+  stream.addEventListener('op_progress', e => {
+    if (!isCurrent()) return;
     try {
-      const items = (JSON.parse(e.data).items)||[];
+      const items = JSON.parse(e.data)?.items;
+      if (!Array.isArray(items)) return;
+      const notice = document.getElementById('opProgressNotice');
+      if (notice) notice.hidden = true;
       renderOpProgress(items);
       // Панель живого прогресса живёт только на Главной. Списки операций и
       // карточка операции показывали те же числа, но замирали на момент
@@ -11044,34 +11084,27 @@ async function openSSE() {
   // пользователя это значило, что операция, запущенная из мини-аппа, просто
   // исчезала из прогресса; итог приходил только в чат бота. Теперь итог виден
   // там же, где операция запускалась, и ведёт в детали одним тапом.
-  SSE.addEventListener('op_complete', e => {
+  stream.addEventListener('op_complete', e => {
+    if (!isCurrent()) return;
     try { queueOpComplete(JSON.parse(e.data)); } catch(_) {}
   });
   // Токен живёт два часа, приложение — дольше. Сервер закрывает поток, когда
   // токен истёк; без этого обработчика EventSource бесконечно ломился бы с тем
   // же протухшим токеном и получал 401, а экран тихо замирал на старых цифрах.
-  SSE.addEventListener('auth_expired', () => {
-    try{SSE.close()}catch(_){}
-    SSE = null;
+  stream.addEventListener('auth_expired', () => {
+    if (!isCurrent()) return;
+    disconnect();
     _reAuth();          // получит новый токен и сам переоткроет поток
-    // Запасной ход на случай, если и обновление токена не прошло (нет связи).
-    if (!_sseTimer) _sseTimer = setTimeout(openSSE, 15000);
+    reconnect(15000);
   });
-  SSE.onopen = () => {
+  stream.onopen = () => {
+    if (!isCurrent()) return;
     _sseRetry = 0;
-    const hLive = document.getElementById('hLive');
-    const sseVal = document.getElementById('sseVal');
-    if (hLive) hLive.style.display='flex';
-    if (sseVal) sseVal.textContent='🟢 Подключено';
+    paintConnection(true, '🟢 Подключено');
   };
-  SSE.onerror = () => {
-    const hLive = document.getElementById('hLive');
-    const sseVal = document.getElementById('sseVal');
-    if (hLive) hLive.style.display='none';
-    if (sseVal) sseVal.textContent='🟡 Переподключение…';
-    // Закрываем сами: иначе браузер переподключается параллельно с нашим
-    // таймером, и на один поток приходится два соединения.
-    try{SSE.close()}catch(_){}
+  stream.onerror = () => {
+    if (!isCurrent()) return;
+    disconnect();      // браузер больше не переподключается сам
     _sseRetry = Math.min(_sseRetry + 1, 5);
     // Две неудачи подряд — скорее всего протух токен (сервер отвечает 401, и
     // это для EventSource неотличимо от обрыва связи). Обновляем его, а он сам
@@ -11079,8 +11112,7 @@ async function openSSE() {
     // openSSE() гасит таймер первым делом, поэтому удачный _reAuth отменит
     // запасное переподключение сам, а неудачный — не оставит поток мёртвым.
     if (_sseRetry === 2) _reAuth();
-    if (_sseTimer) return;
-    _sseTimer = setTimeout(openSSE, Math.min(6000 * Math.pow(2, _sseRetry - 1), 60000));
+    reconnect(Math.min(6000 * Math.pow(2, _sseRetry - 1), 60000));
   };
 }
 
@@ -11134,7 +11166,7 @@ function _opNextBtn(op) {
 let _opDoneBatch = [];
 let _opDoneBatchT = null;
 function queueOpComplete(op) {
-  if (!op || !op.id) return;
+  if (!op || !op.id || (op.status === 'cancelled' && op.lifecycle !== 'stopped')) return;
   // Один и тот же итог мог прийти дважды (переподключение во время пачки).
   if (_opDoneBatch.some(x => x.id === op.id)) return;
   _opDoneBatch.push(op);
@@ -11174,7 +11206,7 @@ function liveOpFinished(list) {
   (list || []).forEach(o => {
     const id = Number(o.id) || 0;
     if (!id) return;
-    const st = stb(o.status);
+    const st = o.lifecycle === 'stopped' ? _opLifeBadge(o) : stb(o.status);
     document.querySelectorAll('[data-op-badge="' + id + '"]').forEach(el => {
       el.className = 'badge ' + st[0];
       el.textContent = st[1];
@@ -11195,11 +11227,13 @@ function showOpCompleteBatch(list) {
   const el = document.getElementById('opDone');
   if (!el) return;
   const ok = list.filter(o => o.status === 'done').length;
-  const bad = list.length - ok;
-  const head = `${bad ? '⚠️' : '✅'} Завершились операции: ${list.length}`;
+  const stopped = list.filter(o => o.status === 'cancelled').length;
+  const bad = list.length - ok - stopped;
+  const head = `${bad ? '⚠️' : ok ? '✅' : '⏹'} Завершились операции: ${list.length}`;
   const parts = [];
   if (ok) parts.push(`${ok} успешно`);
   if (bad) parts.push(`${bad} с ошибкой`);
+  if (stopped) parts.push(`${stopped} остановлено`);
   // Показываем, ЧТО именно завершилось: сводка без имён не даёт узнать свою
   // операцию среди чужих.
   const names = list.slice(0, 3)
@@ -11218,21 +11252,24 @@ function showOpCompleteBatch(list) {
   _opDoneTimer = setTimeout(hideOpDone, 20000);
   try {
     const h = tg && tg.HapticFeedback;
-    if (h) h.notificationOccurred(bad ? 'error' : 'success');   // одна, а не по штуке на операцию
+    if (h && (bad || ok)) h.notificationOccurred(bad ? 'error' : 'success');   // одна, а не по штуке на операцию
   } catch(_) {}
 }
 function showOpComplete(op) {
   const el = document.getElementById('opDone');
   if (!el || !op || !op.id) return;
+  const stopped = op.status === 'cancelled' && op.lifecycle === 'stopped';
+  if (op.status === 'cancelled' && !stopped) return;
   const ok = op.status === 'done';
-  const head = `${ok ? '✅' : '⚠️'} ${esc(op.label || opRu(op.op_type) || 'Операция')}`;
+  const icon = stopped ? '⏹' : (ok ? '✅' : '⚠️');
+  const head = `${icon} ${esc(op.label || opRu(op.op_type) || 'Операция')}${stopped ? ': остановлена' : ''}`;
   // Честный итог: сначала summary операции, иначе причина ошибки, иначе счётчик.
   // Пустой плашки быть не должно — «завершилась» без результата это тот же
   // тихий успех, только в новом месте.
   // Плашка короткая — показываем первые строки, но обрез НЕ молчаливый: без
   // пометки владелец принимал видимую часть итога за весь итог («из 52
   // проверенных активны 46 и одна сессия — а остальные где?»).
-  const _lines = (op.summary || op.error_msg || `${op.done || 0}/${op.total || 0}`)
+  const _lines = (op.summary || (!stopped && op.error_msg) || `${op.done || 0}/${op.total || 0}`)
     .toString().trim().split('\n');
   const body = _lines.slice(0, 3).join('\n')
     + (_lines.length > 3 ? `\n… ещё ${_lines.length - 3} — в деталях` : '');
@@ -11243,7 +11280,7 @@ function showOpComplete(op) {
     <div class="od-title">${head}</div>
     <div class="od-sum">${esc(body)}</div>
     <div class="od-actions" style="display:flex;gap:8px;align-items:center;margin-top:8px">
-      ${_qaButtons(op) || (ok ? _opNextBtn(op) : op.project_review_required ? '' : `<button class="btn btn-p" style="flex:0 0 auto;padding:7px 14px;font-size:13px" onclick="event.stopPropagation();hideOpDone();retryOp(${op.id})">↺ Повторить</button>`)}
+      ${stopped ? '' : _qaButtons(op) || (ok ? _opNextBtn(op) : op.project_review_required ? '' : `<button class="btn btn-p" style="flex:0 0 auto;padding:7px 14px;font-size:13px" onclick="event.stopPropagation();hideOpDone();retryOp(${op.id})">↺ Повторить</button>`)}
       <span style="font-size:12px;color:var(--accent)">Открыть детали →</span>
     </div>`;
   el.onclick = () => { hideOpDone(); openOpDetail(op.id); };
@@ -11253,7 +11290,7 @@ function showOpComplete(op) {
   _opDoneTimer = setTimeout(hideOpDone, ok ? 12000 : 20000);
   try {
     const h = tg && tg.HapticFeedback;
-    if (h) h.notificationOccurred(ok ? 'success' : 'error');
+    if (h && !stopped) h.notificationOccurred(ok ? 'success' : 'error');
   } catch(_) {}
 }
 
@@ -11270,25 +11307,17 @@ function liveOpRows(items) {
     const total = Number(op.total) || 0;
     // done не может превышать total — та же защита, что в списке операций.
     const done = total > 0 ? Math.min(Number(op.done) || 0, total) : (Number(op.done) || 0);
-    const pct = Math.max(0, Math.min(100, Number(op.pct) || 0));
+    const pct = total > 0 ? Math.max(0, Math.min(99, Number(op.pct) || 0)) : 0;
     document.querySelectorAll('[data-op-cnt="' + id + '"]').forEach(el => {
-      // Разделитель берём из того, что уже написано: в списке это «12/340», в
-      // карточке «12 / 340». Своим форматом здесь мы бы переписали чужой.
-      el.textContent = (el.textContent || '').indexOf(' / ') >= 0
-        ? num(done) + ' / ' + num(total)
-        : num(done) + '/' + num(total);
+      if (total <= 0) { el.textContent = '—'; return; }
+      const spaced = el.hasAttribute('data-op-spaced');
+      el.textContent = num(done) + (spaced ? ' / ' : '/') + num(total);
     });
     document.querySelectorAll('[data-op-pct="' + id + '"]').forEach(el => {
       el.textContent = String(pct);
     });
     document.querySelectorAll('[data-op-bar="' + id + '"]').forEach(el => {
       el.style.width = pct + '%';
-    });
-    // Оценка «сколько ещё» пересчитывается вместе с числами, иначе она
-    // застывала бы на момент открытия экрана.
-    document.querySelectorAll('[data-op-eta="' + id + '"]').forEach(el => {
-      const t = _opEta(done, total, el.getAttribute('data-op-start'));
-      el.textContent = t ? ' · ' + t : '';
     });
   });
 }
@@ -11298,9 +11327,9 @@ function renderOpProgress(items) {
   if (!el) return;
   if (!items.length) {
     el.style.display = 'none';
-    // Переход «были активные операции → стало пусто» = операция завершилась.
-    // Обновляем контекст сразу (копайлот + частые), не дожидаясь перезагрузки —
-    // «после каждого действия система понимает контекст».
+    // Подтверждённый пустой снимок значит, что операций в статусе running
+    // больше нет. Итог не выводим из этого перехода: его сообщает op_complete.
+    // Контекст (копайлот, частые действия, онбординг) обновляем без перезагрузки.
     if (_hadOpProgress) {
       _hadOpProgress = false;
       try { loadNextActions(true); } catch(_) {}
@@ -11317,7 +11346,7 @@ function renderOpProgress(items) {
   // приходит в том же событии SSE. Запущенную массовую операцию оставалось
   // только досматривать: экран операций надо было ещё найти.
   el.innerHTML = items.map(op => {
-    const pct = Math.max(0, Math.min(100, Number(op.pct) || 0));
+    const pct = Math.max(0, Math.min(99, Number(op.pct) || 0));
     const total = Number(op.total) || 0;
     // done не может превышать total — та же защита, что в списке операций.
     const done = total > 0 ? Math.min(Number(op.done) || 0, total) : (Number(op.done) || 0);
@@ -11328,11 +11357,11 @@ function renderOpProgress(items) {
     return `<div class="op-progress-item${oid?' tap':''}"${oid?` id="op-prog-${oid}" onclick="openOpDetail(${oid})"`:''}>
       <div class="op-progress-header">
         <span class="op-progress-label">${esc(op.label || opRu(op.op_type))}</span>
-        <span class="op-progress-pct">${pct}%</span>
+        ${total > 0 && done === total ? '<span class="op-progress-pct">Итог не подтверждён</span>' : ''}
         ${stop}
       </div>
       <div class="prog"><div class="prog-fill" style="width:${pct}%"></div></div>
-      <div class="op-progress-bar">${num(done)} из ${num(total)}${oid?' · нажмите, чтобы открыть':''}</div>
+      <div class="op-progress-bar">${total > 0 ? 'По счётчику: ' + num(done) + ' из ' + num(total) : 'Прогресс уточняется'}${oid?' · нажмите, чтобы открыть':''}</div>
     </div>`;
   }).join('');
 }
@@ -17382,7 +17411,7 @@ function renderOps() {
   _renderOpsSelBar();
   {
     txt('opsList', ops.map(o=>{
-      const pct = o.total_items>0?Math.min(100,Math.round((o.done_items||0)/o.total_items*100)):0;
+      const pct = o.total_items>0?Math.min(99,Math.round((o.done_items||0)/o.total_items*100)):0;
       // done не может превышать total — защита от «34/17» у старых операций.
       const dDone = o.total_items>0?Math.min(o.done_items||0,o.total_items):(o.done_items||0);
       const [bc,bl]=_opLifeBadge(o);
@@ -17400,7 +17429,7 @@ function renderOps() {
           <div class="ava ava-orange">⚙️</div>
           <div class="li-body">
             <div class="li-name">${esc(o.label||opRu(o.op_type)||'операция')}</div>
-            <div class="li-sub" style="white-space:normal;overflow-wrap:anywhere"><span data-op-cnt="${o.id}">${num(dDone)+'/'+num(o.total_items||0)}</span>${_opEtaSpan(o)}${waitNote}${elapsed}</div>
+            <div class="li-sub" style="white-space:normal;overflow-wrap:anywhere"><span data-op-cnt="${o.id}">${o.total_items>0?num(dDone)+'/'+num(o.total_items):'—'}</span>${o.lifecycle==='running' && !o.active_wait ? ' · Время завершения неизвестно' : ''}${waitNote}${elapsed}</div>
           </div>
           <div style="display:flex;align-items:center;gap:6px">
             <span class="badge ${bc}">${bl}</span>
@@ -17527,16 +17556,16 @@ function _opNowLine(o) {
 }
 function _opDetLiveHtml(o) {
   const t = o.targets;
-  const total = (t && t.total) || o.total_items || 0;
+  const total = t ? (t.total || 0) : (o.total_items || 0);
   const doneN = t ? ((t.states || []).find(x => x.key === 'done') || {n:0}).n
                   : Math.min(o.done_items || 0, total || (o.done_items || 0));
-  const pct = total > 0 ? Math.min(100, Math.round(doneN / total * 100)) : 0;
+  const pct = total > 0 ? Math.min(99, Math.round(doneN / total * 100)) : 0;
   const now = _opNowLine(o);
   const timing = _opSnapshotTiming(o);
   let h = `<div class="lst" style="margin:12px 16px 0;padding:14px">
     <div style="font-size:12px;color:var(--hint)">${t ? 'Выполнено' : 'Обработано'}</div>
     <div style="font-size:24px;font-weight:700;line-height:1.2">${num(doneN)} <span style="font-size:15px;font-weight:500;color:var(--hint)">из ${num(total)}</span></div>`;
-  if (total > 0) h += `<div class="prog" style="margin:8px 0 2px" aria-hidden="true"><div class="prog-fill" data-op-bar="${o.id}" style="width:${pct}%"></div></div>
+  if (total > 0) h += `<div class="prog" style="margin:8px 0 2px" aria-hidden="true"><div class="prog-fill"${t ? '' : ' data-op-bar="' + o.id + '"'} style="width:${pct}%"></div></div>
     <div class="field-note">${t ? 'По журналу целей' : 'По счётчику очереди'}, не доля исходного плана.</div>`;
   if (now) h += `<div id="opdetNow" style="font-size:13px;margin-top:8px;white-space:pre-line">${esc(now)}</div>`;
   if (timing.cancellation !== null) h += `<div data-op-cancellation class="field-note">Отметка об отмене: ${esc(new Date(timing.cancellation).toLocaleString('ru-RU'))}</div>`;
@@ -17546,6 +17575,7 @@ function _opDetLiveHtml(o) {
   h += `<div data-op-wall class="field-note">${esc(wallText)}</div>`;
   if (timing.attempt) h += `<div data-op-attempt class="field-note">Текущая попытка: ${esc(_opDuration(timing.attempt.elapsed))}
     · с ${esc(_opClock(timing.attempt.started))}</div>`;
+  if (o.journal_unavailable === true) h += '<div class="field-note">Журнал временно недоступен. Показан счётчик очереди, без данных журнала.</div>';
   h += _opLastEventHtml(o);
   h += `<div id="opdetFresh" style="font-size:11px;color:var(--hint);margin-top:6px">Обновлено в ${esc(_opClock(new Date().toISOString()))}</div></div>`;
   // Честные счётчики по целям: каждая цель ровно в одном состоянии.
@@ -17672,6 +17702,11 @@ async function opDetStopAccounts(opId) {
 // экран перерисовывается целиком, потому что меняются и кнопки.
 let OPDET_STOP = null, OPDET_OK_AT = 0, OPDET_RUN = 0;
 function _opDetailCurrent(run) { return run === OPDET_RUN && STACK.at(-1) === 's-opdetail'; }
+function _opJournalRetained(run, panel) {
+  // Requests started from this journal may finish under a child screen.
+  // Keep their result for Back, but never write into a replaced/closed card.
+  return run === OPDET_RUN && panel?.isConnected && STACK.includes('s-opdetail');
+}
 function _opDetWatch(o) {
   OPDET_STOP?.();
   OPDET_OK_AT = Date.now();
@@ -17702,7 +17737,7 @@ function _opDetWatch(o) {
     if (!current() || document.hidden || pending) return;
     pending = true;
     try {
-      const n = await api('/api/miniapp/operation/' + id);
+      const n = await api('/api/miniapp/operation/' + id + '?view=live');
       if (!current() || document.hidden) return;
       if (!n || String(n.operation_id ?? n.id) !== id) throw new Error('Operation mismatch');
       if (String(n.lifecycle || '') !== lc0 || String(n.status || '') !== st0) { openOpDetail(id); return; }
@@ -17811,7 +17846,7 @@ async function openOpDetail(opId) {
       <div class="lst" style="margin:12px 16px 0">
         <div class="row"><div class="row-body"><div class="row-name">Тип</div><div class="row-val">${esc(o.label || opRu(o.op_type) || '')}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Статус</div><div class="row-val"><span class="badge ${bc}" id="opdetBadge">${bl}</span></div></div></div>
-        <div class="row"><div class="row-body"><div class="row-name">Обработано по счётчику очереди</div><div class="row-val"><span data-op-cnt="${o.id}">${o.total_items>0?num(dDone)+' / '+num(o.total_items):'—'}</span>${_opEtaSpan(o)}</div><div class="field-note">${_opQueueScope(o)}</div></div></div>
+        <div class="row"><div class="row-body"><div class="row-name">Обработано по счётчику очереди</div><div class="row-val"><span data-op-cnt="${o.id}" data-op-spaced>${o.total_items>0?num(dDone)+' / '+num(o.total_items):'—'}</span></div><div class="field-note">${_opQueueScope(o)}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Создано</div><div class="row-val">${o.created_at?new Date(o.created_at).toLocaleString('ru-RU'):''}</div></div></div>
         ${finished !== null?`<div class="row"><div class="row-body"><div class="row-name">Завершено</div><div class="row-val">${new Date(finished).toLocaleString('ru-RU')}</div></div></div>`:''}
         ${(o.summary&&o.summary!==o.error_msg)?`<div class="row"><div class="row-body"><div class="row-name">Итог</div><div class="row-val" style="white-space:pre-line">${opSummaryHtml(o.summary,o.op_type)}</div></div></div>`:''}
@@ -17871,7 +17906,7 @@ async function openOpDetail(opId) {
           ? `<button type="button" class="btn btn-p" onclick="openNetworkBuilder(${project})" style="width:100%">Открыть проект</button>`
           : ''}
         </div>`;
-    } else if (['done','partial','failed','cancelled'].includes(o.status)) {
+    } else if (['done','partial','failed'].includes(o.status) || (o.status === 'cancelled' && o.lifecycle === 'stopped')) {
       html += `<div style="padding:8px 16px 0"><button class="btn btn-s" onclick="openOpClone(${Number(o.id)})" style="width:100%">✏️ Повторить с правками</button></div>`;
     }
     if (o.cleanup_available) {
@@ -17920,17 +17955,21 @@ async function openOpDetail(opId) {
     txt('opdetBody', html + '<section id="opdetJournal" aria-label="Журнал операции"></section>');
     if (geoCounters) _opGeoCountersMount(o.id,run);
     _opDetWatch(o);
+    OPLOG_READ_INITIAL.set(document.getElementById('opdetJournal'), readJournal);
     await readJournal();
 
     async function readJournal() {
+      const panel = document.getElementById('opdetJournal');
+      if (!_opJournalRetained(run, panel)) return;
+      const rev = ++OPLOG_REV;
+      const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
       txt('opdetJournal', '<div class="field-note" role="status">Загружаем журнал…</div>');
       let logs;
       try {
         logs = await api(_opLogQuery(0));
         if (!Array.isArray(logs?.logs)) throw new Error();
       } catch (err) {
-        if (!_opDetailCurrent(run)) return;
-        const panel = document.getElementById('opdetJournal');
+        if (!retained()) return;
         panel.innerHTML = errHtml(errRu(err, 'Не удалось загрузить журнал операции'), '');
         const again = document.createElement('button');
         again.className = 'btn btn-s';
@@ -17940,7 +17979,7 @@ async function openOpDetail(opId) {
         drawReview(null, true);
         return;
       }
-      if (!_opDetailCurrent(run)) return;
+      if (!retained()) return;
       if (logs.logs.length || !logs.journal_pruned && (OPLOG_Q || OPLOG_FILTER || OPLOG_ACC)) {
         OPLOG_ROWS = logs.logs.slice();
         OPLOG_TOTAL = (logs.total != null) ? logs.total : OPLOG_ROWS.length;
@@ -17964,10 +18003,10 @@ async function openOpDetail(opId) {
     async function drawReview(packet, error) {
       if (_opIsLive(o)) return;
       const scoped = Boolean(OPLOG_Q || OPLOG_ACC);
-      const reviewRev = OPLOG_REV, token = TK;
+      const reviewRev = OPLOG_REV, token = TK, panel = document.getElementById('opdetJournal');
       try {
         const {renderOperationReview} = await import('/miniapp/operation_review.js');
-        if (!_opDetailCurrent(run) || token !== TK || reviewRev !== OPLOG_REV) return;
+        if (!_opJournalRetained(run, panel) || token !== TK || reviewRev !== OPLOG_REV) return;
         renderOperationReview(document.getElementById('opdetReview'), {
           packet, error, scoped, terminalIssue: ['failed','partial'].includes(o.status),
         }, async key => {
@@ -18007,27 +18046,9 @@ function _opDuration(sec) {
   if (m) return m+' мин '+s+' с';
   return s+' с';
 }
-// Сколько ещё ждать: по средней скорости с начала прогона. Владелец видел
-// «12/340» и не знал, ждать пять минут или до вечера. Оценка честно
-// грубая («≈», паузы от FloodWait в неё входят) и не показывается, пока
-// данных мало: по первым двум целям за десять секунд она врала бы в разы.
-function _opEta(done, total, startedAt, nowMs) {
-  done = +done || 0; total = +total || 0;
-  const t0 = startedAt ? Date.parse(startedAt) : NaN;
-  if (!(total > done) || done < 3 || !isFinite(t0)) return '';
-  const sec = ((nowMs || Date.now()) - t0) / 1000;
-  if (!(sec >= 30)) return '';
-  const left = (total - done) * sec / done;
-  if (left < 60) return '≈ меньше минуты';
-  return '≈ ещё ' + _opDuration(Math.round(left / 60) * 60).replace(/ 0 (мин|с)$/, '');
-}
-function _opEtaSpan(o) {
-  if (o.status !== 'running') return '';
-  const t = _opEta(o.done_items, o.total_items, o.started_at);
-  return `<span data-op-eta="${o.id}" data-op-start="${esc(o.started_at || '')}">${t ? ' · ' + esc(t) : ''}</span>`;
-}
 
 const OPLOG_PAGE = 200;
+const OPLOG_READ_INITIAL = new WeakMap();
 let OPLOG_ID = null, OPLOG_ROWS = [], OPLOG_TOTAL = 0, OPLOG_COUNTS = {},
     OPLOG_FILTER = '', OPLOG_LOADING = false, OPLOG_Q = '', OPLOG_T = null,
     OPLOG_ACC = 0, OPLOG_ACC_NAME = '', OPLOG_REV = 0;
@@ -18150,44 +18171,53 @@ function filterOpLogAcc(id, name) {
   return filterOpLog(OPLOG_FILTER);
 }
 async function filterOpLog(status) {
-  const run = OPDET_RUN, rev = ++OPLOG_REV;
-  OPLOG_LOADING = true;
+  const run = OPDET_RUN, panel = document.getElementById('opdetJournal');
+  if (!_opJournalRetained(run, panel)) return;
   OPLOG_FILTER = status || '';
-  OPLOG_ROWS = [];
   const el = document.getElementById('oplogList');
-  if (el) el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  // Target/executor shortcuts exist before the journal's first page.
+  // Let the selected query mount the panel; the older page cannot own it.
+  if (!el) return OPLOG_READ_INITIAL.get(panel)?.();
+  const rev = ++OPLOG_REV;
+  const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
+  OPLOG_LOADING = true;
+  OPLOG_ROWS = [];
+  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     const d = await api(_opLogQuery(0));
-    if (!_opDetailCurrent(run) || rev !== OPLOG_REV) return;
+    if (!retained()) return;
     OPLOG_ROWS = d.logs || [];
     if (d.total != null) OPLOG_TOTAL = d.total;
     if (d.counts) OPLOG_COUNTS = d.counts;
   } catch(e) {
-    if (_opDetailCurrent(run) && rev === OPLOG_REV && el) el.innerHTML = errHtml(errRu(e), `filterOpLog('${OPLOG_FILTER}')`);
+    if (retained() && el) el.innerHTML = errHtml(errRu(e), `filterOpLog('${OPLOG_FILTER}')`);
     return;
   } finally {
-    if (_opDetailCurrent(run) && rev === OPLOG_REV) OPLOG_LOADING = false;
+    if (retained()) OPLOG_LOADING = false;
   }
   renderOpLog();
 }
 async function loadMoreOpLog() {
   if (OPLOG_LOADING) return;
   const run = OPDET_RUN, rev = OPLOG_REV;
+  const panel = document.getElementById('opdetJournal');
+  const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
+  if (!retained()) return;
   OPLOG_LOADING = true;
   const box = document.getElementById('oplogMore');
   if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     const d = await api(_opLogQuery(OPLOG_ROWS.length));
-    if (!_opDetailCurrent(run) || rev !== OPLOG_REV) return;
+    if (!retained()) return;
     (d.logs||[]).forEach(r => OPLOG_ROWS.push(r));
     if (d.total != null) OPLOG_TOTAL = d.total;
     if (d.counts) OPLOG_COUNTS = d.counts;
   } catch(e) {
-    if (!_opDetailCurrent(run) || rev !== OPLOG_REV) return;
+    if (!retained()) return;
     txt('oplogMore','');
-    toast('⚠️ '+errRu(e,'Не удалось догрузить лог'));
+    if (_opDetailCurrent(run)) toast('⚠️ '+errRu(e,'Не удалось догрузить лог'));
   } finally {
-    if (_opDetailCurrent(run) && rev === OPLOG_REV) {
+    if (retained()) {
       OPLOG_LOADING = false; renderOpLog();
     }
   }
@@ -18207,7 +18237,7 @@ function _opProgressMarkCancelled(id) {
   if (!row) return;
   row.style.opacity = '.55';
   const stop = row.querySelector('.op-progress-stop');
-  if (stop) { stop.removeAttribute('onclick'); stop.style.color = 'var(--hint)'; stop.textContent = 'Отменена'; }
+  if (stop) { stop.removeAttribute('onclick'); stop.style.color = 'var(--hint)'; stop.textContent = 'Остановка запрошена'; }
 }
 async function cancelOp(id, confirm = true) {
   // Отмена необратима, поэтому спрашиваем ВСЕГДА, если вызывающий не сказал
@@ -18296,7 +18326,9 @@ function opCanRetry(o) {
   if (o.project_review_required) return false;
   const st = String(o.status||'').toLowerCase();
   if (['pending','running','paused','scheduled'].includes(st)) return false;
-  if (st === 'failed' || st === 'cancelled') return true;
+  if (o.lifecycle === 'stopping') return false;
+  if (st === 'cancelled') return o.lifecycle === 'stopped';
+  if (st === 'failed') return true;
   if (st === 'done') {
     const done = +(o.done_items||0), total = +(o.total_items||0);
     if (total > 0 && done < total) return true;      // цель не добрана
@@ -35559,7 +35591,7 @@ async function chMoreActions() {
     {value: 'imp_ch', label: '📥 Импорт каналов с аккаунтов', sub: 'Найти каналы, где ваш аккаунт создатель или админ, и завести их сюда'},
     {value: 'imp_gr', label: '📥 Импорт групп', sub: 'Найти группы, где состоят ваши аккаунты, и завести их сюда'},
     {value: 'refresh', label: '🔄 Обновить данные из Telegram', sub: 'Имя, ссылка и число участников. Ничего не удаляет'},
-    {value: 'mine', label: '🧹 Только мои (убрать чужие)', sub: 'Проверить роль аккаунта в каждом канале и убрать те, где он только подписчик'},
+    {value: 'mine', label: '🧹 Только мои (убрать чужие)', sub: 'Убрать карточки только при подтверждённой роли участника у всех проверенных аккаунтов'},
     {value: 'problems', label: '🛡 Убрать проблемные', sub: 'По итогу проверки: заблокированные, в теневом бане и недоступные — убрать из списка'},
     {value: 'removed', label: '🗑 Удалённые и недоступные', sub: 'Что вы удалили и что пропало в Telegram'},
   ]);
@@ -35571,7 +35603,7 @@ async function chMoreActions() {
   if (v === 'removed') return openRemovedChannels();
 }
 async function reclassifyChannels() {
-  if (!await askConfirm('Проверить роль во всех каналах/группах и убрать чужие (где аккаунт только подписчик)?\n\nУдаляются лишь каналы, которые сессия подтвердила как чужие. Ваши (владелец/админ) останутся.')) return;
+  if (!await askConfirm('Проверить роль во всех каналах/группах и убрать чужие (где аккаунт только подписчик)?\n\nУбираются только карточки без подтверждённых прав, когда все аккаунты подтвердили роль участника. При неполной проверке карточки сохраняются. В Telegram ничего не удаляется.')) return;
   try {
     const r = await api('/api/miniapp/channels/reclassify', {method:'POST', body:JSON.stringify({prune:true})});
     toast(`🔄 Проверка инфраструктуры запущена · ${r.accounts} акк. · операция #${r.op_id}`);

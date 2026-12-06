@@ -11000,13 +11000,12 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             except Exception:
                 return []
 
-        async def fetch_op_progress() -> list:
-            """Fetch running operations with progress for real-time updates."""
+        async def fetch_op_progress() -> list[dict[str, Any]] | None:
+            """Distinguish a verified empty queue from an unavailable snapshot."""
             try:
                 rows = await pool.fetch(
-                    f"""SELECT id, op_type, COALESCE(label, op_type) AS label,
-                              total_items, done_items, status,
-                              {op_status.sql_error_reason()} AS error_msg
+                    """SELECT id, op_type, COALESCE(label, op_type) AS label,
+                              total_items, done_items, status
                        FROM operation_queue WHERE owner_id=$1 AND status='running'
                        ORDER BY created_at DESC""",
                     uid)
@@ -11026,7 +11025,20 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     })
                 return result
             except Exception:
-                return []
+                log.debug("miniapp/events operation progress read failed", exc_info=True)
+                return None
+
+        async def push_op_progress(progress: list[dict[str, Any]] | None) -> None:
+            # Older tabs still understand every op_progress as a full snapshot.
+            # A separate event lets them keep the last data instead of clearing it.
+            # Invalidate the other event's cache on transition so the first
+            # successful refresh is delivered even when the counts did not move.
+            if progress is None:
+                _last_sent.pop("op_progress", None)
+                await push("op_progress_unavailable", {}, only_if_changed=True)
+            else:
+                _last_sent.pop("op_progress_unavailable", None)
+                await push("op_progress", {"items": progress}, only_if_changed=True)
 
         # Завершённые операции, о которых уже сказали. Раньше набор ЦЕЛИКОМ
         # очищался на 500 записях — а запрос ниже возвращает всё, что
@@ -11035,6 +11047,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         # Теперь вытесняем по одной, самые давние.
         _seen_completed: set[int] = set()
         _seen_order: deque[int] = deque()
+
+        from services.mini_app_sse_completion import BATCH_LIMIT, actions_for, load_batch
 
         async def fetch_completed_ops() -> list:
             # `partial` — терминальный исход недоведённой работы (op_status.py), и
@@ -11045,34 +11059,20 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # исходе уже верна: `ok = status === 'done'`, то есть ⚠️ и «Повторить».
             try:
                 rows = await pool.fetch(
-                    """SELECT id, op_type, COALESCE(label, op_type) AS label,
-                              total_items, done_items, status, error_msg,
+                    f"""SELECT id, op_type, COALESCE(label, op_type) AS label,
+                              total_items, done_items, status, error_msg, finished_at,
                               COALESCE(result->>'summary', result->>'reason') AS summary,
                               (result->>'project_publish_scope_refused' IS NOT NULL
                                OR result->>'recurring_stop_reason' IS NOT NULL) AS project_review_required
                        FROM operation_queue WHERE owner_id=$1
-                         AND status IN ('done','partial','failed')
+                         AND (status IN ('done','partial','failed')
+                              OR (status = 'cancelled' AND result IS NOT NULL
+                                  AND result <> 'null'::jsonb))
                          AND finished_at > now() - make_interval(mins => 30)
-                       ORDER BY finished_at DESC LIMIT 20""",
+                       ORDER BY finished_at DESC LIMIT {BATCH_LIMIT}""",
                     uid)
                 return [dict(r) for r in rows]
             except Exception:
-                return []
-
-        async def completed_quick_actions(op: dict) -> list:
-            """Быстрые действия по итогу — только для НОВОГО итога, не каждый такт."""
-            try:
-                from services import op_chain as _oc, op_quick_actions as _qa
-
-                row = await pool.fetchrow(
-                    "SELECT params, result FROM operation_queue WHERE id=$1 AND owner_id=$2",
-                    op["id"], uid)
-                if not row:
-                    return []
-                return _qa.suggest(op["op_type"], op["status"], _oc.as_dict(row["result"]),
-                                   op_id=op["id"], params=_oc.as_dict(row["params"]))
-            except Exception:
-                log.debug("miniapp/events: быстрые действия op=%s недоступны", op.get("id"))
                 return []
 
         # Живой поток статистики совпадает по скоупу с дашбордом/экраном
@@ -11082,7 +11082,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             data = await _stats(pool, uid, _adm)
             await push("stats", data)
             await push("activity", {"items": await fetch_activity()})
-            await push("op_progress", {"items": await fetch_op_progress()})
+            await push_op_progress(await fetch_op_progress())
             while True:
                 await asyncio.sleep(SSE_TICK_SECONDS)
                 # Токен сверяется НЕ только на входе. Поток живёт столько, сколько
@@ -11114,29 +11114,33 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 completed = await fetch_completed_ops()
                 await push("stats", data, only_if_changed=True)
                 await push("activity", {"items": activity}, only_if_changed=True)
-                await push("op_progress", {"items": progress}, only_if_changed=True)
-                for op in completed:
+                await push_op_progress(progress)
+                unseen = [op for op in completed if op["id"] not in _seen_completed]
+                action_context = await load_batch(pool, uid, [op for op in unseen if op["status"] != "cancelled"])
+                for op in unseen:
                     op_id = op["id"]
-                    if op_id not in _seen_completed:
-                        _seen_completed.add(op_id)
-                        _seen_order.append(op_id)
-                        await push("op_complete", {
-                            "id": op_id,
-                            "op_type": op["op_type"],
-                            "label": op["label"],
-                            "status": op["status"],
-                            "total": op["total_items"],
-                            "done": op["done_items"],
-                            "error_msg": op.get("error_msg"),
-                            # Итог операции — тот же текст, что уходит в бот.
-                            # Без него мини-апп мог сказать только «завершилась»,
-                            # но не «что получилось».
-                            "summary": op.get("summary"),
-                            # Следующий шаг прямо на плашке итога — в т.ч.
-                            # связка с другим модулем (services/op_chain).
-                            "project_review_required": bool(op.get("project_review_required")),
-                            "quick_actions": await completed_quick_actions(op),
-                        })
+                    _seen_completed.add(op_id)
+                    _seen_order.append(op_id)
+                    await push("op_complete", {
+                        "id": op_id,
+                        "op_type": op["op_type"],
+                        "label": op["label"],
+                        "status": op["status"],
+                        "total": op["total_items"],
+                        "done": op["done_items"],
+                        "error_msg": op.get("error_msg"),
+                        # Итог операции — тот же текст, что уходит в бот.
+                        # Без него мини-апп мог сказать только «завершилась»,
+                        # но не «что получилось».
+                        "summary": op.get("summary"),
+                        # Следующий шаг прямо на плашке итога — в т.ч.
+                        # связка с другим модулем (services/op_chain).
+                        "project_review_required": bool(op.get("project_review_required")),
+                        # Cancellation's finished_at is the request time, not the stop.
+                        **({"lifecycle": "stopped"} if op["status"] == "cancelled" else {}),
+                        "quick_actions": ([] if op["status"] == "cancelled"
+                                          else await actions_for(pool, uid, op, action_context)),
+                    })
                 while len(_seen_order) > 500:
                     _seen_completed.discard(_seen_order.popleft())
                 await response.write(b": keepalive\n\n")

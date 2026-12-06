@@ -145,8 +145,8 @@ console.log(JSON.stringify({shown, afterTap, left: body.length}));
 """
     out = json.loads(subprocess.check_output(["node", "-e", src], text=True))
     assert "Инвайт в чат" in out["shown"] and "43" in out["shown"]
-    assert "43%" in out["shown"], "процент обязан быть виден без счёта в уме"
-    assert "≈ ещё 7 мин" in out["shown"], "остаток времени считает тот же код, что и экран"
+    assert "43 из 100" in out["shown"] and ">43%" not in out["shown"]
+    assert "Время завершения неизвестно" in out["shown"] and "≈ ещё 7 мин" not in out["shown"]
     assert out["afterTap"] == 77, "нажатие обязано вести в саму операцию"
     assert out["left"] == 0, "операция кончилась — плашка обязана уйти"
 

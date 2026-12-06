@@ -308,7 +308,7 @@ def test_cancelled_operation_can_be_restarted(monkeypatch, submitted):
     """
     monkeypatch.setattr(operation_bus, "retry_targets_meta", lambda op_type: None)
     res = asyncio.run(operation_bus.resubmit_one(
-        _Pool([_row(20, op_status.CANCELLED)]), 555, 20))
+        _Pool([dict(_row(20, op_status.CANCELLED), stop_confirmed=True)]), 555, 20))
     assert res["ok"], f"отменённую операцию не дали запустить заново: {res}"
 
 

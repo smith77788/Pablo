@@ -13,30 +13,38 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from services import op_worker
 
+CLAIMED_AT = datetime(2026, 12, 6, tzinfo=UTC)
+
 
 class _FakePool:
     def __init__(self, accounts):
         self._accounts = accounts
-        self.executed: list[tuple[str, tuple]] = []
+        self.verdicts: list[tuple[str, tuple]] = []
 
     async def fetch(self, query, *a):
         return self._accounts
 
-    async def execute(self, query, *a):
-        self.executed.append((query, a))
-        return "UPDATE 0"
+    async def execute(self, query, *a, **kw):
+        return "UPDATE 1"
+
+    async def fetchrow(self, query, *a, **kw):
+        assert "health_state_revision" in query
+        assert kw["timeout"] > 0
+        self.verdicts.append((query, a))
+        return {"attempt_intact": True, "account_intact": True, "reactivated": False}
 
     async def fetchval(self, query, *a):
         return 0
 
 
 def _acc(i):
-    return {"id": i, "session_str": "s" * 20, "first_name": f"A{i}",
+    return {"id": i, "owner_id": 99, "health_state_revision": 7, "session_str": "s" * 20, "first_name": f"A{i}",
             "phone": "+1", "username": "u", "proxy_url": None}
 
 
@@ -47,7 +55,7 @@ def _check(results):
          patch.object(op_worker, "_is_cancelled", AsyncMock(return_value=False)), \
          patch("asyncio.sleep", new=AsyncMock()):
         res = asyncio.run(op_worker._exec_check_accounts_health(
-            pool, None, 5, 99, {"check_spambot": True}))
+            pool, None, 5, 99, {"check_spambot": True}, claimed_at=CLAIMED_AT))
     return res, pool
 
 
@@ -81,18 +89,19 @@ def test_unconfirmed_verdicts_are_named_in_summary():
     ])
     assert res["unchanged"] == 2
     assert "Без подтверждения: 2" in res["summary"]
-    assert "статус не менялся" in res["summary"]
+    assert "эта проверка не изменила их статус" in res["summary"]
 
 
 def test_auth_error_writes_verdict_not_only_is_active():
     _, pool = _check([
         {"status": "session_expired", "reason": "отозван", "auth_error": True},
     ])
-    deact = [(q, a) for q, a in pool.executed if "is_active=FALSE" in q]
-    assert deact, pool.executed
-    q, args = deact[0]
-    assert "acc_status=$2" in q
-    assert args[0] == 1 and args[1] == "session_expired"
+    assert len(pool.verdicts) == 1
+    query, args = pool.verdicts[0]
+    assert "WHEN $8='auth' THEN FALSE" in query
+    assert "THEN $9 ELSE a.acc_status" in query
+    assert args[:2] == (5, 99)
+    assert args[3:10] == (CLAIMED_AT, 1, 99, 7, "auth", "session_expired", "отозван")
 
 
 def test_popup_marks_truncated_summary():
