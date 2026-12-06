@@ -35,7 +35,9 @@ def test_cards_use_public_links_and_no_callbacks_or_web_app_button():
 @pytest.mark.parametrize("username,query,count,start", [
     (cards.BOT_USERNAME.lower(), "", 0, "share_preview"),
     (cards.BOT_USERNAME, "id:guard", 0, "pv_guard"),
-    (cards.BOT_USERNAME, "publish id:guard", 1, None),
+    (cards.BOT_USERNAME, "publish id:guard", 0, "share_preview"),
+    (cards.BOT_USERNAME, "owner-grant", 1, None),
+    (cards.BOT_USERNAME, "other-grant", 0, "share_preview"),
     (cards.BOT_USERNAME, "publish id:unknown", 0, "share_preview"),
     ("mirrorbot", "", 0, None),
 ])
@@ -54,6 +56,11 @@ async def test_inline_dispatcher_previews_by_default_and_requires_publish(userna
                 return User(id=123, is_bot=True, first_name="Fixture", username=username)
             assert isinstance(method, AnswerInlineQuery), type(method)
             return True
+
+    if query in ("owner-grant", "other-grant"):
+        query = cards._publish_previews.issue(
+            42 if query == "owner-grant" else 99, catalog.BY_CARD_KEY["guard"],
+        )
 
     # Mount the real handler on a new dispatcher per test.
     dp = Dispatcher()
@@ -227,7 +234,7 @@ def test_search_deep_link_carries_results_not_the_raw_query():
 
 def test_preview_is_exact_and_has_a_distinct_publish_step():
     for card in catalog.CARDS:
-        preview, kb = cards.preview_card(card)
+        preview, kb = cards.preview_card(card, user_id=100)
         article = cards.make_result(card)
         assert article.input_message_content.message_text in preview
         sent_rows = article.reply_markup.inline_keyboard
@@ -238,9 +245,29 @@ def test_preview_is_exact_and_has_a_distinct_publish_step():
                    for row in preview_rows for b in row)
         btn = kb.inline_keyboard[len(sent_rows)][0]
         assert btn.text == "Выбрать чат для публикации"
-        assert catalog.publish_selection(btn.switch_inline_query) is card
+        assert cards._publish_previews.select(100, btn.switch_inline_query) is card
+        assert cards._publish_previews.select(101, btn.switch_inline_query) is None
+        personal = kb.inline_keyboard[len(sent_rows) + 1][0]
+        assert personal.text == "Открыть для себя"
+        assert personal.url == sent_rows[0][0].url
         assert not btn.url
-    assert catalog.publish_selection("id:guard") is None
+    assert cards._publish_previews.select(100, "publish id:guard") is None
+
+
+def test_publish_grants_expire_are_bounded_and_allow_telegram_retries():
+    now = [0.0]
+    cache = catalog.PublishPreviews(ttl=5, maximum=2, clock=lambda: now[0])
+    card = catalog.BY_CARD_KEY["guard"]
+    old = cache.issue(42, card)
+    second = cache.issue(42, card)
+    assert cache.select(42, second) is card
+    assert cache.select(42, second) is card
+    newest = cache.issue(99, card)
+    assert cache.select(42, old) is None
+    assert cache.select(42, newest) is None
+    assert cache.select(99, newest) is card
+    now[0] = 5.0
+    assert cache.select(99, newest) is None
 
 
 @pytest.mark.asyncio
@@ -257,3 +284,22 @@ async def test_private_catalog_card_builds_a_fixed_webapp_url(monkeypatch):
     await _open_shared_app_section(msg, card)
     markup = msg.answer.await_args.kwargs["reply_markup"]
     assert markup.inline_keyboard[0][0].web_app.url == "https://infragram.up.railway.app/miniapp/#deals"
+
+
+@pytest.mark.asyncio
+async def test_private_preview_issues_grant_for_message_sender_only():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    msg = SimpleNamespace(chat=SimpleNamespace(type="private"), from_user=SimpleNamespace(id=314),
+                          answer=AsyncMock())
+    await cards.open_card_preview(msg, "pv_jobs")
+    kb = msg.answer.await_args.kwargs["reply_markup"]
+    query, = (b.switch_inline_query for row in kb.inline_keyboard for b in row
+              if b.switch_inline_query)
+    assert cards._publish_previews.select(314, query) is catalog.BY_CARD_KEY["jobs"]
+    assert cards._publish_previews.select(315, query) is None
+
+    group = SimpleNamespace(chat=SimpleNamespace(type="group"), answer=AsyncMock())
+    await cards.open_card_preview(group, "pv_jobs")
+    group.answer.assert_not_awaited()

@@ -1,9 +1,12 @@
 """Public navigation metadata; never carries owner data or write actions."""
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from binascii import Error as Base64Error
+from collections import OrderedDict
 from dataclasses import dataclass
 from hashlib import blake2s
 import re
+from secrets import token_urlsafe
+from time import monotonic
 from unicodedata import normalize
 
 from services.task_sections import BY_KEY
@@ -218,8 +221,44 @@ def preview_start(query: str) -> str:
     return PREVIEW_ROOT
 
 
-def publish_selection(query: str) -> Card | None:
-    prefix = "publish id:"
-    if not query.startswith(prefix):
-        return None
-    return BY_CARD_KEY.get(query[len(prefix):])
+class PublishPreviews:
+    """Bound short-lived inline publish results to a user's private preview.
+
+    Deliberately process-local: after restart, reopening the preview is safe.
+    Inline clients may request the same result several times when switching
+    chats, so opening the result list does not consume the grant.
+    """
+
+    prefix = "publish "
+
+    def __init__(self, ttl=900, maximum=8192, clock=monotonic):
+        self._ttl = ttl
+        self._maximum = maximum
+        self._clock = clock
+        self._grants: OrderedDict[str, tuple[int, str, float]] = OrderedDict()
+
+    def issue(self, user_id: int, card: Card) -> str:
+        now = self._clock()
+        while self._grants:
+            oldest = next(iter(self._grants.values()))
+            if oldest[2] > now and len(self._grants) < self._maximum:
+                break
+            self._grants.popitem(last=False)
+        token = token_urlsafe(18)
+        self._grants[token] = (user_id, card.key, now + self._ttl)
+        return self.prefix + token
+
+    def select(self, user_id: int, query: str) -> Card | None:
+        if not query.startswith(self.prefix):
+            return None
+        token = query[len(self.prefix):]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{24}", token):
+            return None
+        grant = self._grants.get(token)
+        if not grant:
+            return None
+        owner_id, key, expires = grant
+        if expires <= self._clock():
+            self._grants.pop(token, None)
+            return None
+        return BY_CARD_KEY.get(key) if owner_id == user_id else None

@@ -17,7 +17,7 @@ from aiogram.types import (
 from services.inline_catalog import (
     BY_CARD_KEY, CARDS, CATEGORIES, SHARE_START_PARAMS, Card, PREVIEW_CARD_PREFIX,
     PREVIEW_CATEGORY_PREFIX, PREVIEW_SEARCH_PREFIX, find_cards, preview_page, preview_start,
-    publish_selection, search_cards_from_key,
+    PublishPreviews, search_cards_from_key,
 )
 
 router = Router(name="public_share_cards")
@@ -26,6 +26,7 @@ BOT_USERNAME = "MEXAHI3MBOT"
 BOT_URL = f"https://t.me/{BOT_USERNAME}"
 CHANNEL_URL = "https://t.me/Infragram_Info"
 INLINE_PLACEHOLDER = "Карточки Infragram"
+_publish_previews = PublishPreviews()
 
 
 def card_text(card: Card) -> str:
@@ -91,7 +92,7 @@ def preview_catalog(key: str = "", page: int = 0) -> tuple[str, InlineKeyboardMa
         inline_keyboard=rows)
 
 
-def preview_card(card: Card, page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
+def preview_card(card: Card, user_id: int, page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
     # Exact post text and button labels, not a stub or a second copy of the content.
     sent = make_result(card)
     body = f"<b>Предпросмотр · в чат ещё ничего не отправлено</b>\n\n{card_text(card)}"
@@ -100,7 +101,8 @@ def preview_card(card: Card, page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
             for row in sent.reply_markup.inline_keyboard]
     return body, InlineKeyboardMarkup(inline_keyboard=rows + [
         [InlineKeyboardButton(text="Выбрать чат для публикации",
-                              switch_inline_query=f"publish id:{card.key}")],
+                              switch_inline_query=_publish_previews.issue(user_id, card))],
+        [InlineKeyboardButton(text="Открыть для себя", url=f"{BOT_URL}?start={card.start}")],
         [_selector("← К разделу", "list", card.category, page),
          _selector("Все категории", "list")],
     ])
@@ -113,7 +115,7 @@ async def open_card_preview(message: Message, start: str) -> None:
     key = start.removeprefix(PREVIEW_CATEGORY_PREFIX) if start.startswith(PREVIEW_CATEGORY_PREFIX) else ""
     if start.startswith(PREVIEW_SEARCH_PREFIX):
         key = start
-    text, markup = preview_card(card) if card else preview_catalog(key)
+    text, markup = preview_card(card, message.from_user.id) if card else preview_catalog(key)
     await message.answer(text, parse_mode="HTML", reply_markup=markup)
 
 
@@ -125,7 +127,7 @@ async def browse_card_preview(callback: CallbackQuery, callback_data: CardPrevie
     await callback.answer()
     card = BY_CARD_KEY.get(callback_data.key) if callback_data.action == "card" else None
     key = callback_data.key if callback_data.action == "list" else ""
-    text, markup = (preview_card(card, callback_data.page) if card
+    text, markup = (preview_card(card, callback.from_user.id, callback_data.page) if card
                     else preview_catalog(key, callback_data.page))
     try:
         await callback.message.edit_text(text, parse_mode="HTML", reply_markup=markup)
@@ -177,11 +179,16 @@ async def public_share_cards(query: InlineQuery, bot: Bot) -> None:
     if not primary or query.offset:
         await query.answer([], cache_time=15, is_personal=True)
         return
-    card = publish_selection(query.query)
+    card = _publish_previews.select(query.from_user.id, query.query)
     if card:
         # This query is generated only by the distinct Publish button. Native
         # Telegram still requires a separate selection in the chosen chat.
         await query.answer([make_result(card)], cache_time=0, is_personal=True)
+        return
+    if query.query.startswith(PublishPreviews.prefix):
+        await query.answer([], cache_time=0, is_personal=True, button=InlineQueryResultsButton(
+            text="Откройте предпросмотр заново", start_parameter=preview_start(""),
+        ))
         return
     await query.answer([], cache_time=0, is_personal=True, button=InlineQueryResultsButton(
         text="Открыть предпросмотр и каталог" if find_cards(query.query) or not query.query.strip()
