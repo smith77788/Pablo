@@ -104,6 +104,7 @@ GET /api/miniapp/admin/users
 GET /api/miniapp/agent-bridge/config
 GET /api/miniapp/ai/forecast
 GET /api/miniapp/ai/status
+GET /api/miniapp/ai_comments/footprint
 GET /api/miniapp/ai_memory
 GET /api/miniapp/analytics
 GET /api/miniapp/analytics/dashboard
@@ -545,6 +546,7 @@ HEAD /api/miniapp/admin/users
 HEAD /api/miniapp/agent-bridge/config
 HEAD /api/miniapp/ai/forecast
 HEAD /api/miniapp/ai/status
+HEAD /api/miniapp/ai_comments/footprint
 HEAD /api/miniapp/ai_memory
 HEAD /api/miniapp/analytics
 HEAD /api/miniapp/analytics/dashboard

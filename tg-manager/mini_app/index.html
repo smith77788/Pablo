@@ -6771,6 +6771,10 @@ textarea.ff-control{resize:vertical}
     <div id="growthPaneHistory" style="display:none">
       <div class="sec">Запуски</div>
       <div class="lst" id="growthHistory"></div>
+      <div class="sec" style="margin-top:8px">Где комментинг уже отметился</div>
+      <div id="aicFootprintNote" class="hint" style="padding:0 16px"></div>
+      <div class="lst" id="aicFootprint"></div>
+      <div id="aicFootprintMore"></div>
     </div>
   </div>
 </div>
@@ -22841,7 +22845,7 @@ function growthTab(t) {
   document.querySelectorAll('#growthTabs .seg-opt').forEach(x=>x.classList.toggle('on', x.dataset.v===t));
   const show = {promo:'growthPanePromo', comment:'growthPaneComment', history:'growthPaneHistory'};
   Object.entries(show).forEach(([k,id])=>{ const e=document.getElementById(id); if(e) e.style.display = k===t ? '' : 'none'; });
-  if (t==='history') loadGrowthHistory();
+  if (t==='history') { loadGrowthHistory(); loadAicFootprint(); }
 }
 function _growthSave() {
   try {
@@ -22934,6 +22938,56 @@ async function loadGrowthHistory() {
     txt('growthHistory', errHtml(errRu(e), 'loadGrowthHistory()'));
   }
 }
+// След ИИ-комментинга. Таблица `ai_comment_posts` заполнялась с первого дня
+// и не читалась ни одним запросом: отметка нужна движку, чтобы не писать
+// второй комментарий под тот же пост. Владелец этот след не видел нигде —
+// а это самый баноопасный след продукта, и решать, идти ли в канал снова,
+// можно только зная, что там уже было.
+let AIC_FP = [], AIC_FP_TOTAL = null;
+async function loadAicFootprint(more) {
+  const box = document.getElementById('aicFootprint');
+  if (!box) return;
+  if (!more) txt('aicFootprint','<div class="spin-wrap"><div class="spin"></div></div>');
+  try {
+    const off = more ? AIC_FP.length : 0;
+    const d = await api('/api/miniapp/ai_comments/footprint?limit=20&offset=' + off);
+    const page = listOf(d,'channels');
+    AIC_FP = off ? AIC_FP.concat(page) : page;
+    AIC_FP_TOTAL = totalOf(d, AIC_FP);
+    if (!AIC_FP.length) {
+      txt('aicFootprintNote','');
+      txt('aicFootprint', empty('💬','Следов ещё нет','Запустите комментинг — здесь появятся каналы, где он отметился'));
+      txt('aicFootprintMore','');
+      return;
+    }
+    txt('aicFootprintNote', 'Всего комментариев: ' + num(d.posts_total || 0)
+      + ' в ' + num(AIC_FP_TOTAL) + ' ' + plural(AIC_FP_TOTAL,'канале','каналах','каналах') + '.');
+    txt('aicFootprint', AIC_FP.map(c => {
+      const name = c.username ? '@' + c.username : (c.title || 'Канал ' + c.channel_id);
+      const open = c.username
+        ? `<button type="button" class="btn btn-s" onclick="openTgUser('${escJs(c.username)}')" aria-label="Открыть ${esc(name)} в Telegram">↗</button>`
+        : '';
+      const op = c.last_op_id
+        ? `<button type="button" class="btn btn-s" onclick="openOpDetail(${Number(c.last_op_id)})" aria-label="Открыть последнюю операцию">›</button>`
+        : '';
+      return `<div class="row">
+        <div class="row-ico" style="background:var(--bg-green-16)">💬</div>
+        <div class="row-body">
+          <div class="row-name">${esc(name)}</div>
+          <div class="row-val">${num(c.comments)} ${plural(c.comments,'комментарий','комментария','комментариев')} · последний ${ago(c.last_at)}</div>
+        </div>
+        <div class="row-right">${open}${op}</div>
+      </div>`;
+    }).join(''));
+    txt('aicFootprintMore', moreBtn(AIC_FP.length, AIC_FP_TOTAL, 'loadAicFootprint(true)'));
+  } catch (e) {
+    txt('aicFootprintNote','');
+    txt('aicFootprint', errHtml(errRu(e, 'Не удалось показать след комментинга'),
+                                retryCall('loadAicFootprint')));
+    txt('aicFootprintMore','');
+  }
+}
+
 async function submitGrowth(dryRun) {
   const errEl=document.getElementById('growthErr'); errEl.textContent='';
   const niche=_gv('growthNiche').trim();

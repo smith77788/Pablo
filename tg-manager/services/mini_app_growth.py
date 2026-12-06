@@ -603,7 +603,65 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("analytics_historical uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
 
+    async def ai_comment_footprint(request: web.Request) -> web.Response:
+        """Где ИИ-комментинг владельца уже оставил след.
+
+        РАЗРЫВ. `ai_comment_posts` заполнялась с первого дня и не читалась
+        НИ ОДНИМ запросом: отметка ставится до отправки и нужна движку, чтобы
+        второй запуск не писал второй комментарий под тот же пост. Но сам
+        владелец этот след не видел нигде — ни где его аккаунты отметились,
+        ни сколько раз, ни когда. А это самый баноопасный след продукта:
+        пара похожих реплик от аккаунтов одного владельца под одним постом и
+        есть подпись накрутки, и решать, идти ли в канал снова, можно только
+        зная, что там уже было.
+
+        Свод по КАНАЛУ, а не по посту: владельцу важно «в этом канале мы уже
+        были трижды», а не перечень id постов. Название подставляем из своих
+        каналов, если канал свой; у чужого названия в базе нет, и выдумывать
+        его нельзя — показываем id как есть.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Не удалось подтвердить владельца", 401)
+        limit = _list_limit(request, 20, 100)
+        offset = _list_offset(request)
+        rows = await _safe_fetch(pool,
+            """SELECT p.channel_id,
+                      COUNT(*) AS comments,
+                      MAX(p.created_at) AS last_at,
+                      MAX(p.op_id) AS last_op_id,
+                      MAX(m.title) AS title,
+                      MAX(m.username) AS username
+                 FROM ai_comment_posts p
+                 LEFT JOIN managed_channels m
+                        ON m.owner_id = p.owner_id AND m.channel_id = p.channel_id
+                WHERE p.owner_id = $1
+                GROUP BY p.channel_id
+                ORDER BY MAX(p.created_at) DESC
+                LIMIT $2 OFFSET $3""", uid, limit, offset)
+        total = await _safe_count(pool,
+            "SELECT COUNT(DISTINCT channel_id) FROM ai_comment_posts WHERE owner_id=$1",
+            uid)
+        channels = [{
+            "channel_id": int(r["channel_id"]),
+            "title": r["title"] or None,
+            "username": r["username"] or None,
+            "comments": int(r["comments"] or 0),
+            "last_at": r["last_at"],
+            "last_op_id": int(r["last_op_id"]) if r["last_op_id"] is not None else None,
+        } for r in (rows or [])]
+        posts_total = await _safe_count(pool,
+            "SELECT COUNT(*) FROM ai_comment_posts WHERE owner_id=$1", uid)
+        return _json_resp({
+            "channels": channels,
+            "total": max(int(total or 0), offset + len(channels)),
+            "posts_total": int(posts_total or 0),
+            "page": _page_meta(offset, limit, len(channels),
+                               max(int(total or 0), offset + len(channels))),
+        })
+
     app.router.add_post("/api/miniapp/seo/analyze", seo_analyze)
+    app.router.add_get("/api/miniapp/ai_comments/footprint", ai_comment_footprint)
     app.router.add_get("/api/miniapp/analytics", analytics)
     app.router.add_get("/api/miniapp/experiments", experiments_list)
     app.router.add_post("/api/miniapp/experiment", experiment_create)
