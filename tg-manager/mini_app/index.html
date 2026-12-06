@@ -11852,7 +11852,9 @@ function goTab(tab) {
   const ti = document.getElementById('t-'+tab);
   if (ti) ti.classList.add('on');
   CUR = tab;
-  if (tab === 'more') { buildMoreCategories(); try { loadInboxBadge(); } catch(_) {} }
+  if (tab === 'more') { buildMoreCategories(); try { loadInboxBadge(); } catch(_) {}
+    // Числа плиток: см. screens/catalog_counters.js.
+    if (typeof loadCatalogCounters === 'function') loadCatalogCounters(); }
   try { refreshTabBadges(); } catch(_) {}
   tg.HapticFeedback?.impactOccurred('light');
   if (!LOADED[tab]) { LOADED[tab]=true; loadTab(tab); }
@@ -12594,8 +12596,7 @@ async function loadHome() {
   loadOnboarding();
   if (typeof loadSummary === 'function') loadSummary();
   renderFrequent();
-  // Хранилище: место, файл и функция были, а звал её никто — см. сторож
-  // tests/test_vault_is_offered_where_it_is_seen.py. Полоса сама решает.
+  // Хранилище: функция была, звал её никто. Полоса сама решает, показываться.
   if (typeof vaultPromoHome === 'function') vaultPromoHome();
   if (typeof refreshOpenHomePanels === 'function') refreshOpenHomePanels();
 }
@@ -42079,5 +42080,6 @@ function renderAudSegChart(segments) {
 <script src="screens/find_all.js"></script>
 <script src="screens/op_live_bar.js"></script>
 <script src="screens/planner.js"></script>
+<script src="screens/catalog_counters.js"></script>
 </body>
 </html>

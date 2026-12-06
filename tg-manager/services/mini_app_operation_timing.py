@@ -184,4 +184,9 @@ def setup_routes(app: web.Application, pool) -> None:
             log.warning("operation timing unavailable (%s)", type(exc).__name__)
             return reply({"ok": False, "error": "timing_unavailable"}, 503)
 
-    app.router.add_get(PATH, get, allow_head=False)
+    # Путь — ЛИТЕРАЛОМ в одной строке, и это не вкусовщина: сторожа слоя
+    # (слепок маршрутов, «у ручки нет двери», «ручку никто не зовёт»)
+    # читают исходник регуляркой `add_get("…"`. С константой `PATH`
+    # ручка была невидима всем трём сразу: она не попала даже в слепок
+    # маршрутов, то есть её появление прошло вообще без сторожа.
+    app.router.add_get("/api/miniapp/operation_timing", get, allow_head=False)

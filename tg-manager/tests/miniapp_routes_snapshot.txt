@@ -152,6 +152,7 @@ GET /api/miniapp/budget_radar
 GET /api/miniapp/campaign/chats
 GET /api/miniapp/campaign/{campaign_id}
 GET /api/miniapp/campaigns
+GET /api/miniapp/catalog_counters
 GET /api/miniapp/cf/pool/status
 GET /api/miniapp/channel/{ch_id}
 GET /api/miniapp/channel/{ch_id}/identity_history
@@ -334,8 +335,10 @@ GET /api/miniapp/notify_routes
 GET /api/miniapp/onboarding
 GET /api/miniapp/operation/{op_id}
 GET /api/miniapp/operation/{op_id}/editable
+GET /api/miniapp/operation/{op_id}/geo_counters
 GET /api/miniapp/operation/{op_id}/log
 GET /api/miniapp/operation/{op_id}/log.csv
+GET /api/miniapp/operation_timing
 GET /api/miniapp/operations
 GET /api/miniapp/operations/export
 GET /api/miniapp/operations/{op_id}/cleanup
@@ -589,6 +592,7 @@ HEAD /api/miniapp/budget_radar
 HEAD /api/miniapp/campaign/chats
 HEAD /api/miniapp/campaign/{campaign_id}
 HEAD /api/miniapp/campaigns
+HEAD /api/miniapp/catalog_counters
 HEAD /api/miniapp/cf/pool/status
 HEAD /api/miniapp/channel/{ch_id}
 HEAD /api/miniapp/channel/{ch_id}/identity_history
