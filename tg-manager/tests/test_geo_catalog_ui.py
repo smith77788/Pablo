@@ -80,3 +80,67 @@ def test_creation_always_sends_explicit_catalog_selection():
     assert 'const staged = count > 500;' in guard
     assert '(staged?{staged_channels:true}:{})' in guard
     assert '<script src="screens/geo_picker.js"></script>' in html
+
+
+def test_wizard_hides_unrelated_steps_preserves_inputs_and_respects_source():
+    script = r'''
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const elements=new Map();
+let active,opens=0;
+const modal={scrollTop:200};
+const elm=id=>{
+  if(!elements.has(id)) elements.set(id,{value:'',hidden:false,textContent:'',
+    focus(){active=id;},querySelector(){return modal;}});
+  return elements.get(id);
+};
+const context=vm.createContext({
+  document:{getElementById:elm}, openGpExistingChannels:()=>{opens++;},
+});
+vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),context);
+const run=program=>vm.runInContext(program,context);
+const draft={step:'geo',source:false};
+elm('mo-gp-create').geoDraft=draft;
+elm('gpPerCity').value='20';
+run('gpRenderStep()');
+assert.equal(run('gpGeoLimit()'),25,'hidden settings must not expand catalogue limits');
+assert.equal(elm('gpGeoFlow').hidden,false);
+assert.equal(elm('gpNewFlow').hidden,true);
+assert.equal(elm('gpStepConfirm').hidden,true);
+run('gpNextStep()');
+assert.equal(draft.step,'geo');
+assert.match(elm('gpCreateErr').textContent,/Выберите каталог/);
+assert.equal(active,'gpGeoPreset');
+elm('gpGeoPreset').value='__custom';
+run('gpNextStep()');
+assert.match(elm('gpCreateErr').textContent,/Введите хотя бы один город/);
+elm('gpCustomCities').value='Львів';
+run('gpNextStep()');
+assert.equal(draft.step,'settings');
+assert.match(elm('gpStepTitle').textContent,/2 из 2/);
+assert.equal(active,'gpStepTitle');
+assert.equal(modal.scrollTop,0);
+assert.equal(elm('gpGeoFlow').hidden,true);
+assert.equal(elm('gpStepConfirm').hidden,false);
+elm('gpNamePattern').value='Новости';
+run('gpPreviousStep();gpNextStep()');
+assert.equal(elm('gpNamePattern').value,'Новости');
+assert.equal(elm('gpCustomCities').value,'Львів');
+run('gpPreviousStep()');
+draft.source=true;
+run('gpNextStep()');
+assert.equal(draft.step,'assign');
+assert.equal(elm('gpExistingFlow').hidden,false);
+assert.equal(elm('gpStepConfirm').hidden,true);
+assert.equal(opens,1);
+run('gpPreviousStep()');
+draft.source=2;
+run('gpNextStep()');
+assert.match(elm('gpStepTitle').textContent,/2 из 3/);
+run("gpGoStep('settings')");
+assert.match(elm('gpStepTitle').textContent,/3 из 3/);
+run('gpPreviousStep()');
+assert.equal(draft.step,'assign');
+assert.equal(opens,2);
+'''
+    result = subprocess.run(["node", "-e", script, str(ROOT / "mini_app/screens/geo_picker.js")], check=False, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr

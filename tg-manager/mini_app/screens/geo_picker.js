@@ -8,7 +8,7 @@ function gpGeoCanStage() {
 }
 function gpGeoLimit() {
   return Math.max(1, Math.floor((gpGeoCanStage() ? 20000 : Math.min(500,GP_GEO_PICKER.max)) /
-    (document.getElementById('gpNewFlow')?.hidden ? 1 : Math.max(1,Number(document.getElementById('gpPerCity')?.value)||1))));
+    (document.getElementById('mo-gp-create')?.geoDraft?.source ? 1 : Math.max(1,Number(document.getElementById('gpPerCity')?.value)||1))));
 }
 function gpGeoToggle() {
   const key = document.getElementById('gpGeoPreset').value;
@@ -143,4 +143,60 @@ function gpUpdateCityCount() {
   const count=document.getElementById('gpCitiesCount'); if(count) count.textContent=state.selected.size;
   const status=document.getElementById('gpGeoStatus'); if(status) status.textContent=`В каталоге: ${state.total}. По фильтрам: ${esc(state.filtered)}. Выбрано: ${state.selected.size} / ${gpGeoLimit()}. Выбор сохраняется между страницами.`;
   const selected=document.getElementById('gpGeoSelected'); if(selected) selected.innerHTML=[...state.selected.values()].slice(0,100).map((city,index)=>`<button type="button" class="btn-sm" style="max-width:100%;white-space:normal;margin:3px" onclick="gpGeoRemoveSelected(${esc(index)})" aria-label="Убрать ${esc(city.city_native||city.city)}">${esc(city.city_native||city.city)} ×</button>`).join('') || '<div style="padding:8px;color:var(--hint)">Пока ничего не выбрано</div>';
+}
+
+// Draft step is UI state only; save remains owned by the original confirmation guard.
+function gpRenderStep() {
+  const el=id=>document.getElementById(id);
+  const draft=el('mo-gp-create')?.geoDraft;
+  if (!draft) return;
+  const step=draft.step || 'geo';
+  const assign=step==='assign';
+  const settings=step==='settings';
+  const total=draft.source===2 ? 3 : 2;
+  const index=settings && total===3 ? 3 : (assign || settings ? 2 : 1);
+  const title=assign ? 'Подбор каналов' : settings ? 'Настройки ресурсов' : 'География';
+  el('gpStepTitle').textContent=index+' из '+total+' · '+title;
+  el('gpGeoFlow').hidden=step!=='geo';
+  el('gpExistingFlow').hidden=!assign;
+  el('gpNewFlow').hidden=!settings;
+  el('gpStepBack').hidden=step==='geo';
+  el('gpStepNext').hidden=step!=='geo';
+  el('gpStepNext').textContent=draft.source ? 'К подбору каналов' : 'К настройкам';
+  el('gpStepConfirm').hidden=!settings;
+  el('gpStepConfirm').textContent=draft.source===2 ? 'Проверить смешанный план' : 'Проверить план';
+}
+function gpGoStep(step) {
+  const root=document.getElementById('mo-gp-create'), draft=root.geoDraft;
+  if (!draft || draft.step===step) return;
+  draft.step=step;
+  document.getElementById('gpCreateErr').textContent='';
+  gpRenderStep();
+  document.getElementById('gpStepTitle').focus({preventScroll:true});
+  root.querySelector('.modal').scrollTop=0;
+}
+function gpPreviousStep() {
+  const draft=document.getElementById('mo-gp-create').geoDraft;
+  if (draft) gpGoStep(draft.step==='settings' && draft.source===2 ? 'assign' : 'geo');
+}
+function gpNextStep() {
+  const draft=document.getElementById('mo-gp-create').geoDraft;
+  if (!draft || draft.step!=='geo') return;
+  const preset=document.getElementById('gpGeoPreset');
+  const custom=document.getElementById('gpCustomCities');
+  const n=preset.value==='__custom' ? custom.value.split(/\r?\n/).filter(line=>line.trim()).length : gpSelectedCitySlugs().length;
+  const error=document.getElementById('gpCreateErr');
+  if (!preset.value || !n) {
+    error.textContent=GP_GEO_PICKER.loading ? 'Дождитесь загрузки и выберите города.'
+      : !preset.value ? 'Выберите каталог или свой список городов.'
+      : preset.value==='__custom' ? 'Введите хотя бы один город.' : 'Выберите хотя бы один город из каталога.';
+    (preset.value==='__custom' ? custom : preset).focus();
+    return;
+  }
+  if (draft.source) {
+    gpGoStep('assign');
+    void openGpExistingChannels();
+  } else {
+    gpGoStep('settings');
+  }
 }

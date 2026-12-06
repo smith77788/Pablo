@@ -164,3 +164,30 @@ def test_approval_and_schedule_use_only_actual_state():
     row["approved_at"] = scheduled
     assert "06.12 12:30 UTC" in ui._status_hint(row)
     assert "не применён" in ui._status_hint({"status": "running", "pause_requested": True})
+
+
+@pytest.mark.asyncio
+async def test_search_card_round_trip_keeps_query_results_and_page(monkeypatch):
+    monkeypatch.setattr(ui, "app_button", lambda *args: None)
+    key = catalog.search_key(catalog.CARDS)
+    shown, page, _ = catalog.preview_page(catalog.CARDS, 1)
+    message = SimpleNamespace(chat=SimpleNamespace(id=115, type="private"), edit_text=AsyncMock())
+    callback = SimpleNamespace(message=message, from_user=SimpleNamespace(id=115), answer=AsyncMock())
+
+    async def click(button):
+        await ui.workspace_callback(callback, ui.WorkspaceCb.unpack(button.callback_data), None)
+        return message.edit_text.await_args.kwargs["reply_markup"]
+
+    _, buttons = ui.tools(key, page)
+    for row in buttons.inline_keyboard:
+        assert all(len(b.callback_data.encode()) <= 64 for b in row)
+    details = await click(buttons.inline_keyboard[0][0])
+    assert shown[0].title in message.edit_text.await_args.args[0]
+    back = details.inline_keyboard[-1][0]
+    assert back.text == "← К результатам"
+    assert (await click(back)).inline_keyboard == buttons.inline_keyboard
+    details = await click(buttons.inline_keyboard[0][0])
+    share = await click(details.inline_keyboard[-2][0])
+    from bot.handlers import share_cards
+    share_back = share_cards.CardPreviewCb.unpack(share.inline_keyboard[-1][0].callback_data)
+    assert (share_back.action, share_back.key, share_back.page) == ("list", key, page)

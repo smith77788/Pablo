@@ -2021,12 +2021,10 @@ async def retry_family_ids(
 
     Что делать, если и повтор не прошёл, зависит от читателя:
 
-      • `strict=False` (по умолчанию) — работаем по тому, что успели собрать,
-        то есть как раньше. Так читают отказ в повторе по убранному журналу и
-        список целей для точечного повтора: неполная семья там означает
-        «лишний раз разрешили» или «короче список», но не дубль действия;
-      • `strict=True` — `RetryChainUnreadable`. Так читают КЛЮЧИ
-        ИДЕМПОТЕНТНОСТИ (`op_worker.journal_op_ids`): сами двери давно
+      • `strict=False` (по умолчанию) — возвращаем часть, которую прочитали.
+      • `strict=True` — `RetryChainUnreadable`. Так читают предварительный
+        запрет повтора и КЛЮЧИ ИДЕМПОТЕНТНОСТИ (`op_worker.journal_op_ids`):
+        сами двери давно
         fail-closed (`_journal_fetch` бросает, не прочитав журнал), но список
         id, по которому они читают, собирался здесь fail-open — и неполная
         семья давала дверям ПУСТОЙ журнал без всякой ошибки. Для повтора
@@ -2293,7 +2291,10 @@ async def submit_retry_failed(
     «повтор не поддержан для этого типа» — разные ответы для пользователя.
     """
     row = await pool.fetchrow(
-        "SELECT owner_id, op_type, params FROM operation_queue WHERE id=$1", src_op_id
+        "SELECT owner_id, op_type, params, "
+        "       (result->>'project_publish_scope_refused' IS NOT NULL "
+        "        OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required "
+        "FROM operation_queue WHERE id=$1", src_op_id
     )
     if not row or row["owner_id"] != owner_id:
         return {"ok": False, "op_id": None, "count": 0, "reason": "Операция не найдена"}
@@ -2305,6 +2306,10 @@ async def submit_retry_failed(
             "ok": False, "op_id": None, "count": 0,
             "reason": "Для этого типа операции точечный повтор не поддержан",
         }
+
+    blocked = await retry_blocker(pool, src_op_id, row)
+    if blocked:
+        return {"ok": False, "op_id": None, "count": 0, "code": 409, **blocked}
 
     try:
         params = row["params"] if isinstance(row["params"], dict) else json.loads(row["params"] or "{}")
@@ -2493,17 +2498,24 @@ async def retry_blocker(pool: asyncpg.Pool, op_id: int, operation) -> dict | Non
     # ПРЕДКА — если убран он, молчаливый дубль даёт ровно тот же результат.
     # То же решение, что у рассылок: `broadcasts.delivery_log_pruned` плюс
     # отказ в «отправить недоставленным».
-    family = await retry_family_ids(pool, op_id)
+    try:
+        family = await retry_family_ids(pool, op_id, strict=True)
+    except RetryChainUnreadable:
+        return {"reason": (
+            "Не удалось проверить историю повторов. Новая операция не создана; "
+            "попробуйте позже.")}
     try:
         _pruned = await pool.fetchval(
             "SELECT COUNT(*) FROM operation_queue "
             " WHERE id = ANY($1::bigint[]) AND journal_pruned",
             family)
     except Exception:
-        # Fail-open, как и остальные чтения тут: не прочитали отметку — ведём
-        # себя как раньше. Иначе сбой БД запрещал бы повтор всему продукту.
+        # Непрочитанный журнал не равен доступному: повтор вслепую может
+        # заново выполнить уже сделанную работу.
         log.warning("resubmit_one: не прочитана отметка journal_pruned op=%s", op_id)
-        _pruned = 0
+        return {"reason": (
+            "Не удалось проверить сохранность журнала операции. "
+            "Новая операция не создана; попробуйте позже.")}
     if int(_pruned or 0):
         return {
             "reason": (
@@ -2530,7 +2542,9 @@ async def retry_blocker(pool: asyncpg.Pool, op_id: int, operation) -> dict | Non
             family, op_id, sorted(_ost_live.IN_FLIGHT))
     except Exception:
         log.warning("resubmit_one: не прочитаны живые повторы op=%s", op_id)
-        _live = None
+        return {"reason": (
+            "Не удалось проверить, запущен ли уже повтор. "
+            "Новая операция не создана; попробуйте позже.")}
     if _live:
         return {"live_op_id": int(_live),
                 "reason": (f"Повтор этой операции уже идёт (операция #{int(_live)}). "

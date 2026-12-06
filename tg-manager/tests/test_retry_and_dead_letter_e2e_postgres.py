@@ -220,3 +220,27 @@ def test_escalation_sees_unfinished_operations(pool):
     actions = _run(recovery_engine._operation_recovery(pool, None, OWNER))
     assert [a.target_id for a in actions] == [op_id], (
         "недоведённая операция, исчерпавшая повторы, не эскалирована")
+
+
+@pytest.mark.parametrize("pruned", [False, True])
+def test_targeted_retry_does_not_queue_work_when_family_is_blocked(pool, pruned):
+    from services import operation_bus
+
+    original = _run(_op(pool, status="partial", op_type="bulk_seo_apply"))
+    _run(_journal(pool, original, 1, status="error"))
+    if pruned:
+        _run(pool.execute(
+            "UPDATE operation_queue SET journal_pruned=TRUE WHERE id=$1", original))
+        reason = "уже убран"
+        expected_children = 0
+    else:
+        _run(_op(pool, status="pending", op_type="bulk_seo_apply",
+                 params={"retry_of_op": original}))
+        reason = "уже идёт"
+        expected_children = 1
+    response = _run(operation_bus.submit_retry_failed(pool, OWNER, original))
+    assert response["ok"] is False and response["code"] == 409
+    assert reason in response["reason"]
+    assert _run(pool.fetchval(
+        "SELECT count(*) FROM operation_queue WHERE owner_id=$1 "
+        "AND params->>'retry_of_op'=$2", OWNER, str(original))) == expected_children

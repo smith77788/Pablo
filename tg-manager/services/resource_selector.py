@@ -349,9 +349,18 @@ async def select_all_active(
     if _cls == _clear.OP_GROUP_MESSAGE and rows:
         _sb = [int(r["id"]) for r in rows if str(r["acc_status"] or "") == "spamblock"]
         if _sb:
-            _glim = await _clear.groups_limited_accounts(pool, _sb)
-            if _glim:
-                rows = [r for r in rows if int(r["id"]) not in _glim]
+            try:
+                _glim = await _clear.groups_limited_accounts(pool, _sb, strict=True)
+            except Exception:
+                # Не подтверждён допуск именно уже ограниченных аккаунтов.
+                # Не назначаем их: сбой проверки не снимает ограничение Telegram.
+                log.warning(
+                    "select_all_active: не удалось проверить допуск к групповым сообщениям "
+                    "(owner=%d); пропущено аккаунтов с ограничением: %d", owner_id, len(_sb),
+                    exc_info=True,
+                )
+                _glim = set(_sb)
+            rows = [r for r in rows if int(r["id"]) not in _glim]
 
     if respect_daily_budget and rows:
         try:

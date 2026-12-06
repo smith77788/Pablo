@@ -17,7 +17,7 @@ from aiogram.types import (
 from services.inline_catalog import (
     BY_CARD_KEY, CARDS, CATEGORIES, SHARE_START_PARAMS, Card, PREVIEW_CARD_PREFIX,
     PREVIEW_CATEGORY_PREFIX, PREVIEW_SEARCH_PREFIX, find_cards, preview_page, preview_start,
-    PublishPreviews, search_cards_from_key, workspace_start,
+    PublishPreviews, search_cards_from_key, search_selection, workspace_start,
 )
 
 router = Router(name="public_share_cards")
@@ -80,7 +80,8 @@ def preview_catalog(key: str = "", page: int = 0) -> tuple[str, InlineKeyboardMa
                 InlineKeyboardMarkup(inline_keyboard=rows))
     entries = matches if searching else tuple(c for c in CARDS if c.category == key)
     selection, page, more = preview_page(entries, page)
-    rows = [[_selector(c.title, "card", c.key, 0 if searching else page)] for c in selection]
+    rows = [[_selector(c.title, "card_s" if searching else "card", f"{key}.{i}" if searching else c.key,
+                       page)] for i, c in enumerate(selection)]
     arrows = []
     if page:
         arrows.append(_selector("← Назад", "list", key, page - 1))
@@ -94,7 +95,8 @@ def preview_catalog(key: str = "", page: int = 0) -> tuple[str, InlineKeyboardMa
         inline_keyboard=rows)
 
 
-def preview_card(card: Card, user_id: int, page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
+def preview_card(card: Card, user_id: int, page: int = 0, *,
+                 search_key: str = "") -> tuple[str, InlineKeyboardMarkup]:
     # Exact post text and button labels, not a stub or a second copy of the content.
     sent = make_result(card)
     body = f"<b>Предпросмотр · в чат ещё ничего не отправлено</b>\n\n{card_text(card)}"
@@ -105,7 +107,8 @@ def preview_card(card: Card, user_id: int, page: int = 0) -> tuple[str, InlineKe
         [InlineKeyboardButton(text="Выбрать чат для публикации",
                               switch_inline_query=_publish_previews.issue(user_id, card))],
         [InlineKeyboardButton(text="Открыть для себя", url=f"{BOT_URL}?start={card.start}")],
-        [_selector("← К разделу", "list", card.category, page),
+        [_selector("← К результатам" if search_key else "← К разделу", "list",
+                   search_key or card.category, page),
          _selector("Все категории", "list")],
     ])
 
@@ -129,8 +132,11 @@ async def browse_card_preview(callback: CallbackQuery, callback_data: CardPrevie
     await callback.answer()
     card = BY_CARD_KEY.get(callback_data.key) if callback_data.action == "card" else None
     key = callback_data.key if callback_data.action == "list" else ""
-    text, markup = (preview_card(card, callback.from_user.id, callback_data.page) if card
-                    else preview_catalog(key, callback_data.page))
+    search_key = ""
+    if callback_data.action == "card_s":
+        card, search_key = search_selection(callback_data.key, callback_data.page)
+    text, markup = (preview_card(card, callback.from_user.id, callback_data.page, search_key=search_key)
+                    if card else preview_catalog(key, callback_data.page))
     try:
         await callback.message.edit_text(text, parse_mode="HTML", reply_markup=markup)
     except TelegramBadRequest as exc:

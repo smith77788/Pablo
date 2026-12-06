@@ -20,6 +20,16 @@ try {
     let releaseOld, oldStarted;
     const oldGate = new Promise(resolve => { releaseOld = resolve; });
     const oldRequested = new Promise(resolve => { oldStarted = resolve; });
+    const historyRequests = [];
+    const revertRequests = [];
+    let firstFailures = 0, pageFailures = 0, releaseStaleHistory, staleHistoryStarted;
+    const staleHistoryGate = new Promise(resolve => { releaseStaleHistory = resolve; });
+    const staleHistoryRequested = new Promise(resolve => { staleHistoryStarted = resolve; });
+    let releaseHidden, hiddenStarted;
+    const hiddenGate = new Promise(resolve => { releaseHidden = resolve; });
+    const hiddenRequested = new Promise(resolve => { hiddenStarted = resolve; });
+    const row = (id, old_title, new_title) => ({id, old_title, new_title,
+      source:'manual', created_at:'2026-11-29T10:00:00Z'});
     const bot = { bot_id: 21, username: 'demo_fixture', first_name: 'Демо', is_active: true };
     const op = { id: 54, label: 'Проверка', status: 'done', total_items: 1, done_items: 1 };
     const account = { id: 32, first_name: 'Новый профиль', is_active: true, acc_status: 'active', trust_score: 71 };
@@ -36,6 +46,38 @@ try {
         channel: { channel_id: -10042, title: 'Редакционный чат', username: 'fixture_chat', type: 'supergroup', role: 'member' },
         recent_ops: [op],
       } });
+      if (p === '/api/miniapp/channel/-10044') return route.fulfill({ json: {
+        channel: { channel_id: -10044, title: 'Временный чат', type: 'supergroup', role: 'member' },
+      } });
+      if (p === '/api/miniapp/channel/-10043') return route.fulfill({ json: {
+        channel: { channel_id: -10043, title: 'Другой чат', type: 'supergroup', role: 'member' },
+      } });
+      if (p.endsWith('/identity_revert')) {
+        revertRequests.push([p, route.request().postDataJSON()]);
+        return route.fulfill({json:{ok:true}});
+      }
+      if (p.endsWith('/identity_history')) {
+        const offset = Number(url.searchParams.get('offset'));
+        historyRequests.push([p, offset]);
+        if (p.includes('-10044')) {
+          hiddenStarted();
+          await hiddenGate;
+          return route.fulfill({json:{items:[row(16,'Временно скрытое имя','Временный чат')],total:1}});
+        }
+        if (p.includes('-10043')) return route.fulfill({ json: {items:[], total:0} });
+        if (offset === 0) {
+          if (firstFailures++ === 0) return route.fulfill({status:500, json:{detail:'Недоступно'}});
+          if (firstFailures > 2) {
+            staleHistoryStarted();
+            await staleHistoryGate;
+            return route.fulfill({json:{items:[row(15,'Запоздалое название','Игнорировать')],total:1}});
+          }
+          return route.fulfill({json:{items:[row(11,'Старое имя','Редакционный чат')],total:3}});
+        }
+        if (pageFailures++ === 0) return route.fulfill({status:500, json:{detail:'Недоступно'}});
+        return route.fulfill({json:{items:[row(11,'Старое имя','Редакционный чат'),
+          {...row(12,'Первое имя','Старое имя'), reverted_at:'2026-11-30T10:00:00Z'}],total:3}});
+      }
       if (p === '/api/miniapp/account/31') {
         oldStarted();
         await oldGate;
@@ -59,6 +101,7 @@ try {
         colorScheme, themeParams: {}, platform: 'android', version: '8.0', ready: noop, expand: noop,
         onEvent: noop, offEvent: noop, setHeaderColor: noop, setBackgroundColor: noop, setBottomBarColor: noop,
         HapticFeedback: { impactOccurred: noop, notificationOccurred: noop },
+        showConfirm: (_, done) => { window.historyConfirm = done; },
         BackButton: { show: noop, hide: noop, onClick: noop } };
       Object.defineProperty(window, 'Telegram', { get: () => ({ WebApp: wa }), set: noop });
       localStorage.setItem('infragram_session_token', 'stub');
@@ -93,6 +136,62 @@ try {
     await channel.getByText('Журнал ресурса', { exact: true }).click();
     await channel.getByRole('button', { name: 'Открыть операцию' }).waitFor();
     assert.equal(await channel.getByRole('button', { name: 'Открыть операцию' }).getAttribute('onclick'), 'openOpDetail(54)');
+
+    assert.equal(historyRequests.length, 0);
+    await channel.getByText('История названий', { exact: true }).click();
+    const history = channel.locator('#chdNames');
+    await history.getByRole('button', {name:'Повторить'}).click();
+    await history.getByText('Старое имя → Редакционный чат', {exact:true}).waitFor();
+    await history.getByRole('button', {name:'Показать ещё'}).click();
+    await history.getByRole('button', {name:'Повторить'}).waitFor();
+    assert.equal(await history.getByText('Старое имя → Редакционный чат', {exact:true}).count(), 1);
+    await history.getByRole('button', {name:'Повторить'}).click();
+    await history.getByText('Первое имя → Старое имя', {exact:true}).waitFor();
+    assert.equal(await history.getByText('Старое имя → Редакционный чат', {exact:true}).count(), 1);
+    assert.equal(await history.getByRole('button', {name:'Показать ещё'}).count(), 0);
+    assert.equal(await history.getByRole('button', {name:'Вернуть'}).count(), 1);
+    assert.deepEqual(historyRequests.map(x => x[1]), [0,0,1,1]);
+
+    await history.getByRole('button', {name:'Вернуть'}).click();
+    await page.waitForFunction(() => !!window.historyConfirm);
+    const posted = page.waitForResponse(response => response.url().endsWith('/identity_revert'));
+    await page.evaluate(() => { window.historyConfirm(true); window.historyConfirm = null; });
+    await posted;
+    assert.deepEqual(revertRequests, [['/api/miniapp/channel/-10042/identity_revert',{history_id:11}]]);
+
+    // Смена ресурса, пока диалог подтверждения ждёт ответа, не меняет цель.
+    await history.getByRole('button', {name:'Вернуть'}).click();
+    await page.waitForFunction(() => !!window.historyConfirm);
+    await page.evaluate(() => openChannel(-10043));
+    await page.evaluate(() => { window.historyConfirm(true); window.historyConfirm = null; });
+    await channel.getByText('История названий', { exact: true }).click();
+    await channel.getByText('Переименований пока нет.', {exact:true}).waitFor();
+    assert.equal(revertRequests.length, 1);
+
+    // Старый HTTP-ответ не должен перерисовать новый ресурс.
+    await page.evaluate(() => openChannel(-10042));
+    await channel.getByText('История названий', { exact: true }).click();
+    await staleHistoryRequested;
+    await page.evaluate(() => openChannel(-10043));
+    await channel.getByText('История названий', { exact: true }).click();
+    await channel.getByText('Переименований пока нет.', {exact:true}).waitFor();
+    const staleHistoryFinished = page.waitForResponse(response =>
+      response.url().includes('/channel/-10042/identity_history'), {timeout:3000});
+    releaseStaleHistory();
+    await staleHistoryFinished;
+    assert.equal(await channel.getByText('Запоздалое название → Игнорировать', {exact:true}).count(), 0);
+
+    // Уход в соседний экран не теряет результат для прежней карточки.
+    await page.evaluate(() => openChannel(-10044));
+    await channel.getByText('История названий', {exact:true}).click();
+    await hiddenRequested;
+    await page.evaluate(() => openBot(21));
+    const hiddenFinished = page.waitForResponse(response =>
+      response.url().includes('/channel/-10044/identity_history'), {timeout:3000});
+    releaseHidden();
+    await hiddenFinished;
+    await page.evaluate(() => back());
+    await channel.getByText('Временно скрытое имя → Временный чат', {exact:true}).waitFor();
 
     await page.evaluate(() => { window.oldFixtureRequest = openAccount(31); });
     await oldRequested;

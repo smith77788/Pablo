@@ -834,6 +834,8 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 .fx-dim{color:var(--hint);font-size:12px}
 .fx-bad{color:var(--red)}
 @keyframes mbin{from{opacity:0}to{opacity:1}}
+#mo-gp-create [hidden]{display:none!important}
+#gpStepActions{position:sticky;bottom:0;z-index:2;padding:6px 0 2px;background:var(--bg2);border-top:1px solid var(--sep)}
 .modal{background:var(--bg2);border-radius:var(--radius-xl) var(--radius-xl) 0 0;padding:20px 16px calc(var(--safe-b) + 20px);width:100%;max-height:85vh;overflow-y:auto;animation:min .3s var(--spring);position:relative;box-shadow:0 -8px 40px rgba(0,0,0,.4)}
 @keyframes min{from{transform:translateY(100%)}to{transform:none}}
 /* Поля по 36px с обеих сторон — место под крестик .modal-x (30px + 14px от
@@ -3595,7 +3597,8 @@ textarea.ff-control{resize:vertical}
     <p id="gpResumed" role="status" hidden>Продолжаете черновик этой сессии.</p>
     <button type="button" class="btn-sm" onclick="gpResetDraft()">Начать заново</button>
     <div>
-      <div class="field-note" style="margin:10px 0">1. Выберите источник и города. 2. Настройте ресурсы. 3. Проверьте план.</div>
+      <h3 id="gpStepTitle" tabindex="-1" style="margin:12px 0 8px;font-size:15px">1 из 2 · География</h3>
+      <div id="gpGeoFlow">
       
       <div role="group" aria-label="Источник каналов" style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
         <button id="gpSourceNew" type="button" class="btn btn-p" aria-pressed="true" onclick="gpSetSource(false)">Новые ресурсы</button>
@@ -3624,11 +3627,13 @@ textarea.ff-control{resize:vertical}
         <details style="margin-top:8px"><summary>Выбранные города: <span id="gpCitiesCount">0</span></summary><div id="gpGeoSelected" style="max-height:180px;overflow:auto;overflow-wrap:anywhere"></div></details>
       </div>
 
+      </div>
+
       <div id="gpExistingFlow" hidden>
         <button type="button" class="btn btn-p" onclick="openGpExistingChannels()">Подобрать каналы</button>
         <div id="gpExistingPicker"></div>
       </div>
-      <div id="gpNewFlow">
+      <div id="gpNewFlow" hidden>
       <p id="gpCreateSummary" role="status" aria-live="polite" class="field-note"></p>
       <label style="font-size:13px;color:var(--hint);display:block;margin-bottom:4px">Тип актива *</label>
       <select id="gpAssetType" class="inp" onchange="document.getElementById('gpBotSuffixChoice').hidden=this.value!=='bot';gpUpdateCityCount()">
@@ -3730,11 +3735,13 @@ textarea.ff-control{resize:vertical}
         <div class="hint" style="margin-top:6px">По умолчанию публикации требуют проверки. Для новостей нужны проверенные источники: модуль не должен выдумывать события.</div>
       </details>
       
-      <div id="gpCreateErr" role="alert" style="color:var(--red);font-size:12px;margin-top:8px"></div>
-      
-      <div style="display:flex;gap:8px;margin-top:16px">
-        <button class="btn btn-s" onclick="closeModal('mo-gp-create')" style="flex:1 1 auto">Отмена</button>
-        <button class="btn btn-p" onclick="submitGpCreate()" style="flex:1 1 auto">Проверить план</button>
+      </div>
+      <div id="gpStepActions">
+      <p id="gpCreateErr" role="alert" style="color:var(--red);font-size:12px;margin:0"></p>
+      <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">
+        <button id="gpStepBack" type="button" class="btn btn-s" onclick="gpPreviousStep()" style="flex:1;min-height:44px" hidden>Назад</button>
+        <button id="gpStepNext" type="button" class="btn btn-p" onclick="gpNextStep()" style="flex:1;min-height:44px">Далее</button>
+        <button id="gpStepConfirm" type="button" class="btn btn-p" onclick="submitGpCreate()" style="flex:1;min-height:44px" hidden>Проверить план</button>
       </div>
       </div>
     </div>
@@ -16033,7 +16040,8 @@ async function runChMass(op) {
 let _chCardSeq = 0;
 async function openChannel(chId) {
   const seq = ++_chCardSeq, session = TK;
-  const active = () => seq === _chCardSeq && session === TK && document.getElementById('s-chdetail')?.classList.contains('show');
+  const matches = () => seq === _chCardSeq && session === TK;
+  const active = () => matches() && document.getElementById('s-chdetail')?.classList.contains('show');
   const resourceMenu = prepareResourceCardMenu('chd-resource-menu', 'channel', chId);
   const c = CUR_CHANNELS.find(x => catalogResourceId(x, 'channel') === String(chId));
   const name = c?(c.title||(c.username?'@'+c.username:'Канал #'+chId)):'Канал';
@@ -16047,7 +16055,7 @@ async function openChannel(chId) {
     if (d.channel?.title) txt('chd-name', esc(d.channel.title));
     txt('chd-body', buildChDetail(d));
     loadChAutoposts(chId, 'chdAutoposts');  // screens/channel_manage.js
-    loadChNames(chId);
+    bindChNames(chId, matches, active);
   } catch(e) {
     if (active()) txt('chd-body', errHtml(errRu(e), retryCall('openChannel', chId)));
   }
@@ -16058,58 +16066,118 @@ async function openChannel(chId) {
 // не хранилось больше НИГДЕ (`managed_channels.title` переписывает тот же
 // исполнитель), поэтому после массового переименования сети владелец не мог
 // узнать, как каналы назывались до него.
-let CHN_ID = null, CHN_ROWS = [], CHN_TOTAL = null;
-async function loadChNames(chId, more) {
+// Состояние живёт у конкретного DOM-элемента: ни переход на другой ресурс,
+// ни поздний ответ, ни открытое окно подтверждения не меняют цель запроса.
+function bindChNames(chId, matches, isVisible) {
   const box = document.getElementById('chdNames');
   if (!box) return;
-  CHN_ID = chId;
-  if (!more) { CHN_ROWS = []; CHN_TOTAL = null; }
+  const fold = box.closest('details');
+  if (!fold) return;
+  const state = {chId, box, isCurrent: () => box.isConnected && matches(), isVisible,
+    rows: [], offset: 0, total: null, pending: false, attempted: false, error: ''};
+  const loadWhenOpen = () => {
+    if (fold.open && !state.attempted) loadChNames(state);
+  };
+  fold.addEventListener('toggle', loadWhenOpen);
+  loadWhenOpen();
+}
+
+async function loadChNames(state) {
+  if (state.pending || !state.isCurrent() || !state.isVisible()) return;
+  state.pending = true;
+  state.attempted = true;
+  state.error = '';
+  _chNamesRender(state);
   try {
-    const d = await api(`/api/miniapp/channel/${chId}/identity_history?offset=`
-                        + CHN_ROWS.length);
-    if (!box.isConnected) return;
-    CHN_ROWS = CHN_ROWS.concat(listOf(d, 'items'));
-    CHN_TOTAL = totalOf(d, CHN_ROWS);
+    const d = await api(`/api/miniapp/channel/${encodeURIComponent(state.chId)}/identity_history?offset=${state.offset}`);
+    if (!state.isCurrent()) return;
+    if (!Array.isArray(d) && !Array.isArray(d?.items)) {
+      throw new Error('Некорректный ответ сервера');
+    }
+    const page = listOf(d, 'items');
+    const seen = new Set(state.rows.map(r => String(r.id)));
+    for (const row of page) {
+      if (row?.id == null || seen.has(String(row.id))) continue;
+      state.rows.push(row);
+      seen.add(String(row.id));
+    }
+    // Смещение относится к выдаче сервера, а не к числу строк после дедупа.
+    state.offset += page.length;
+    state.total = page.length ? totalOf(d, state.rows) : state.offset;
   } catch (e) {
-    box.innerHTML = '';
-    return;
+    if (state.isCurrent()) state.error = errRu(e, 'Не удалось загрузить историю');
+  } finally {
+    state.pending = false;
+    if (state.isCurrent()) _chNamesRender(state);
   }
-  _chNamesRender();
 }
-function _chNamesRender() {
-  if (!CHN_ROWS.length) { txt('chdNames', ''); return; }
-  txt('chdNames', `
-    <div class="sec" style="margin-top:8px">Как менялось название</div>
-    <div class="lst">` + CHN_ROWS.map(r => {
-      const src = r.source === 'revert' ? '↩ возврат'
-                : r.source === 'manual' ? 'вручную' : esc(String(r.source||''));
-      const done = r.reverted_at
-        ? `<div class="li-sub" style="color:var(--hint)">отменено ${ago(r.reverted_at)}</div>` : '';
-      const can = !r.reverted_at && r.old_title;
-      return `<div class="li" style="cursor:default">
-        <div class="ava ava-blue">✏️</div>
-        <div class="li-body">
-          <div class="li-name">${esc(r.old_title||'—')} → ${esc(r.new_title||'—')}</div>
-          <div class="li-sub">${src} · ${ago(r.created_at)}</div>
-          ${done}
-        </div>
-        ${can ? `<button class="btn btn-s" style="padding:5px 9px;font-size:12px"
-          onclick="revertChName(${Number(r.id)}, '${escJs(String(r.old_title||''))}')"
-          >↩ Вернуть</button>` : ''}
-      </div>`;
-    }).join('') + `</div>`
-    + moreBtn(CHN_ROWS.length, CHN_TOTAL, `loadChNames(${Number(CHN_ID)}, 1)`));
+
+function _chNamesRender(state) {
+  const {box, rows, pending, error} = state;
+  const oldFocused = box.contains(document.activeElement) ? document.activeElement.dataset.historyAction : '';
+  box.innerHTML = rows.length ? '<div class="lst">' + rows.map((r, i) => {
+    const src = r.source === 'revert' ? '↩ возврат'
+              : r.source === 'manual' ? 'вручную' : esc(String(r.source||''));
+    const reverted = r.reverted_at ? `<div class="li-sub">Отменено ${ago(r.reverted_at)}</div>` : '';
+    return `<div class="li">
+      <div class="li-body">
+        <div class="li-name">${esc(r.old_title||'—')} → ${esc(r.new_title||'—')}</div>
+        <div class="li-sub">${src} · ${ago(r.created_at)}</div>
+        ${reverted}
+      </div>
+      ${!r.reverted_at && r.old_title
+        ? `<button type="button" class="btn btn-s ui-resource-operation" data-history-action="revert-${i}">Вернуть</button>`
+        : ''}
+    </div>`;
+  }).join('') + '</div>' : '';
+  const status = document.createElement('p');
+  status.className = 'hint';
+  status.setAttribute('role', 'status');
+  status.tabIndex = -1;
+  status.textContent = pending ? 'Загружается история названий…' : error
+    ? 'Не удалось обновить историю. ' + error
+    : rows.length ? '' : 'Переименований пока нет.';
+  box.append(status);
+  const more = state.total != null && state.offset < state.total;
+  if (more || error) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-s ui-resource-operation';
+    button.dataset.historyAction = 'page';
+    button.disabled = pending;
+    button.textContent = error ? 'Повторить' : 'Показать ещё';
+    button.onclick = () => loadChNames(state);
+    box.append(button);
+  }
+  rows.forEach((row, i) => {
+    const btn = box.querySelector(`[data-history-action="revert-${i}"]`);
+    if (btn) btn.onclick = () => revertChName(state, row, btn);
+  });
+  if (oldFocused && state.isVisible()) {
+    const nextFocus = [...box.querySelectorAll('[data-history-action]')].find(
+      btn => btn.dataset.historyAction === oldFocused && !btn.disabled);
+    (nextFocus || status).focus({preventScroll:true});
+  }
 }
-async function revertChName(histId, oldTitle) {
-  if (!await askConfirm(`Вернуть каналу название «${oldTitle}»?`,
-      'Переименование пойдёт операцией: ей нужен свободный аккаунт с правами на канал.')) return;
+
+async function revertChName(state, row, button) {
+  if (state.reverting || !state.isCurrent() || !state.isVisible() || !button.isConnected) return;
+  state.reverting = true;
+  button.disabled = true;
+  const chId = state.chId;
   try {
-    const r = await api(`/api/miniapp/channel/${CHN_ID}/identity_revert`,
-      {method:'POST', body:JSON.stringify({history_id: histId})});
+    if (!await askConfirm(`Вернуть каналу название «${row.old_title}»? Переименование пойдёт операцией.`)) return;
+    // Если за время подтверждения открыли другой канал, не посылаем POST.
+    if (!state.isCurrent() || !state.isVisible() || !button.isConnected) return;
+    const r = await api(`/api/miniapp/channel/${encodeURIComponent(chId)}/identity_revert`,
+      {method:'POST', body:JSON.stringify({history_id:row.id})});
     toast('Возврат названия поставлен в очередь');
-    if (r && r.op_id) openOpDetail(r.op_id);
+    if (state.isCurrent() && state.isVisible() && r?.op_id) openOpDetail(r.op_id);
   } catch (e) {
     toast(errRu(e, 'Не удалось поставить возврат названия'));
+  } finally {
+    state.reverting = false;
+    button.disabled = false;
   }
 }
 
@@ -16171,8 +16239,8 @@ function buildChDetail(d) {
         <button class="btn btn-s" onclick="openChanEdit(${c.channel_id})" style="flex:1 1 auto;min-width:88px">✏️ Изменить</button>
         <button class="btn btn-s" onclick="openChAutopost([${c.channel_id}])" style="flex:1 1 auto;min-width:88px">🔁 Автопостинг</button>
       </div>
-      <div id="chdAutoposts"></div>
-      <div id="chdNames"></div>`)}
+      <div id="chdAutoposts"></div>`)}
+    ${UI.resourceFold('История названий', 'Прежние названия и возврат через журнал операций', '<div id="chdNames"></div>')}
     ${UI.resourceFold('Участники и доступ', 'Ссылки, приглашения и администраторы', `
       <div class="ui-resource-grid">
         <button class="btn btn-s" onclick="getChannelInviteLink(${c.channel_id})" style="flex:1 1 auto;min-width:88px">🔗 Ссылка</button>
@@ -34244,6 +34312,7 @@ async function openGpCreateModal(presetAssetType) {
   if (!guard) { toast('Не удалось открыть Гео-сеть. Повторите.'); return; }
   const draft=await guard.prepareGeoDraft(root,presetAssetType,(title,options)=>askChoice(title,options));
   if (!draft) return;
+  draft.step='geo';
   document.getElementById('gpAssetType').value=draft.entryType;
   gpSetSource(false);
   gpAvatarStylesLoad();
@@ -34311,9 +34380,7 @@ function gpSetSource(source) {
   } else if (!mix && wasMixed) [type.value,count.value]=draft.standard;
   if (mix) count.value=String(draft.review?.()?.perCity || 1);
   type.dispatchEvent(new Event('change'));
-  el('gpNewFlow').hidden=source===true || (mix && !draft.review?.());
-  el('gpNewFlow').querySelector('[onclick="submitGpCreate()"]').textContent=mix?'Проверить смешанный план':'Проверить план';
-  el('gpExistingFlow').hidden=!source;
+  gpRenderStep();
   el('gpExistingPicker').hidden=mix;
   el('gpMixedPicker').hidden=!mix;
   for (const [id,active] of [['gpSourceNew',!source],['gpSourceExisting',source===true],['gpSourceMixed',mix]]) {
@@ -34333,22 +34400,32 @@ function gpSetSource(source) {
 async function openGpExistingChannels() {
   const root=document.getElementById('mo-gp-create');
   const draft=root.geoDraft;
+  if (!draft?.source || draft.step!=='assign') return;
   const mixed = draft.source===2;
   const host = document.getElementById(mixed?'gpMixedPicker':'gpExistingPicker');
   try {
     const {geoExistingScope, mountGeoExistingPicker} = await import('/miniapp/geo_existing_picker.js');
-    if (root.geoDraft!==draft || !root.classList.contains('show')) return;
+    if (root.geoDraft!==draft || draft.step!=='assign' || draft.source!==(mixed?2:true) || !root.classList.contains('show')) return;
     const readScope = () => root.geoDraft!==draft || draft.source!==(mixed?2:true) ? null : geoExistingScope(document.getElementById('gpGeoPreset').value,
       document.getElementById('gpCustomCities').value, GP_GEO_PICKER.selected);
     const scope = readScope();
     if (!scope?.cities.length) {
-      host.textContent = 'Выберите города, затем подберите каналы.';
+      gpGoStep('geo');
+      document.getElementById('gpCreateErr').textContent='Проверьте названия городов, затем подберите каналы.';
       document.getElementById('gpGeoPreset').focus();
       return;
     }
     mountGeoExistingPicker(host, {scope, readScope, api, confirm: askConfirm, showError: errRu,
-      onMixedReview: mixed ? get=>{draft.review=get; gpSetSource(2); document.getElementById('gpNewFlow').scrollIntoView();} : null,
-      onReviewChanged: mixed ? ()=>{draft.review=null;if(draft.source===2)document.getElementById('gpNewFlow').hidden=true;} : null,
+      onMixedReview: mixed ? get=>{
+        if (root.geoDraft!==draft || draft.source!==2 || draft.step!=='assign') return;
+        draft.review=get;
+        gpSetSource(2);
+        gpGoStep('settings');
+      } : null,
+      onReviewChanged: mixed ? ()=>{
+        draft.review=null;
+        if (root.geoDraft===draft && draft.source===2 && draft.step==='settings') gpGoStep('assign');
+      } : null,
       onSaved: (id, name) => { gpClearLocalDraft(); closeModal('mo-gp-create'); return openGpDetail(id,name); }});
   } catch (e) { host.textContent = errRu(e,'Не удалось открыть подбор каналов'); }
 }
@@ -34357,7 +34434,7 @@ async function submitGpCreate(){
   let guard;
   try { guard=window._factoryGuard || await loadFactoryLaunchGuard(); }
   catch(e) { return toast(errRu(e,'Проверка недоступна.')); }
-  if (!draft || draft!==root.geoDraft || !root.classList.contains('show')) return;
+  if (!draft || draft.step!=='settings' || draft!==root.geoDraft || !root.classList.contains('show')) return;
   return guard.submitGeoFactory(root,{accounts:()=>_gpAccounts?.ids(),cities:()=>gpSelectedCitySlugs(),labels:GP_TYPES,
     save:(form,spec)=>guardFactoryWrite(form,spec),errRu:(e,f)=>errRu(e,f),
     request:payload=>api('/api/miniapp/global_presence',{method:'POST',body:JSON.stringify(payload)}),

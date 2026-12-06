@@ -304,3 +304,27 @@ async def test_private_preview_issues_grant_for_message_sender_only():
     group = SimpleNamespace(chat=SimpleNamespace(type="group"), answer=AsyncMock())
     await cards.open_card_preview(group, "pv_jobs")
     group.answer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_share_preview_keeps_search_page_and_rejects_forged_position():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    key = catalog.search_key(catalog.CARDS)
+    expected, page, _ = catalog.preview_page(catalog.CARDS, 1)
+    _, listing = cards.preview_catalog(key, page)
+    msg = SimpleNamespace(edit_text=AsyncMock())
+    cb = SimpleNamespace(from_user=SimpleNamespace(id=426), message=msg, answer=AsyncMock())
+    original = listing.inline_keyboard[0][0]
+    selected = cards.CardPreviewCb.unpack(original.callback_data)
+    await cards.browse_card_preview(cb, selected)
+    text, = msg.edit_text.await_args.args
+    kb = msg.edit_text.await_args.kwargs["reply_markup"]
+    assert expected[0].title in text
+    assert [b.text for b in kb.inline_keyboard[-1]][0] == "← К результатам"
+    await cards.browse_card_preview(cb, cards.CardPreviewCb.unpack(kb.inline_keyboard[-1][0].callback_data))
+    assert msg.edit_text.await_args.kwargs["reply_markup"] == listing
+    for k, p in [(f"{key}.9", page), (selected.key, 999), ("pvs_stale.0", page)]:
+        await cards.browse_card_preview(cb, cards.CardPreviewCb(action="card_s", key=k, page=p))
+        assert not any(b.switch_inline_query for row in msg.edit_text.await_args.kwargs["reply_markup"].inline_keyboard for b in row)

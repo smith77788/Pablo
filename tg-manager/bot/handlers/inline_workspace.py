@@ -15,7 +15,7 @@ from bot.callbacks import AccCb, ChanCb, GuardCb, SubCb
 from services import op_status
 from services.inline_catalog import (
     BY_CARD_KEY, CARDS, CATEGORIES, PREVIEW_CARD_PREFIX, PREVIEW_CATEGORY_PREFIX,
-    PREVIEW_SEARCH_PREFIX, WORKSPACE_PREFIX, preview_page, search_cards_from_key,
+    PREVIEW_SEARCH_PREFIX, WORKSPACE_PREFIX, preview_page, search_cards_from_key, search_selection,
 )
 
 router = Router(name="private_inline_workspace")
@@ -86,7 +86,8 @@ def tools(key: str = "", page: int = 0):
     selection, page, more = preview_page(
         found if search else tuple(c for c in CARDS if c.category == key), page)
     title = "Результаты поиска" if search else CATEGORIES[key][0]
-    rows = [[btn(c.title, "tool", c.key, 0 if search else page)] for c in selection]
+    rows = [[btn(c.title, "tool_s" if search else "tool", f"{key}.{i}" if search else c.key, page)]
+            for i, c in enumerate(selection)]
     arrows = []
     if page:
         arrows.append(btn("← Назад", "catalog", key, page - 1))
@@ -98,7 +99,7 @@ def tools(key: str = "", page: int = 0):
     return f"<b>Инструменты › {escape(title)}</b>", markup(rows)
 
 
-def tool(key: str, page: int):
+def tool(key: str, page: int, *, search_key: str = "", choice: str = ""):
     card = BY_CARD_KEY.get(key)
     if not card:
         return tools()
@@ -118,8 +119,10 @@ def tool(key: str, page: int):
     else:
         primary = app_button(card.main_label, card.route or "")
     rows = ([[primary]] if primary else [])
-    rows += [[btn("↗ Предпросмотр для публикации", "card_share", card.key, page)],
-             [btn("← " + CATEGORIES[card.category][0], "catalog", card.category, page), home_button()]]
+    rows += [[btn("↗ Предпросмотр для публикации", "share_s" if search_key else "card_share",
+                  choice if search_key else card.key, page)],
+             [btn("← К результатам" if search_key else "← " + CATEGORIES[card.category][0],
+                  "catalog", search_key or card.category, page), home_button()]]
     return (f"<b>{escape(card.title)}</b>\n\n{escape(card.summary)}"
             + ("\n\nMini App сейчас недоступен." if primary is None else ""), markup(rows))
 
@@ -316,6 +319,15 @@ async def workspace_callback(callback: CallbackQuery, callback_data: WorkspaceCb
             text, buttons = tools(k, p)
         elif v == "tool":
             text, buttons = tool(k, p)
+        elif v in {"tool_s", "share_s"}:
+            card, search_key = search_selection(k, p)
+            if not card:
+                text, buttons = tools()
+            elif v == "tool_s":
+                text, buttons = tool(card.key, p, search_key=search_key, choice=k)
+            else:
+                from bot.handlers.share_cards import preview_card
+                text, buttons = preview_card(card, uid, p, search_key=search_key)
         elif v == "stats":
             text, buttons = stats_panel(await asyncio.wait_for(read_stats(pool, uid), 4))
         elif v == "ops":

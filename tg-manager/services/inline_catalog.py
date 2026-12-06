@@ -209,6 +209,22 @@ def search_cards_from_key(key: str) -> tuple[Card, ...]:
     return tuple(card for i, card in enumerate(CARDS) if mask & (1 << i))
 
 
+def search_selection(choice: str, page: int) -> tuple[Card | None, str]:
+    # Carry an index on the current result page, not the query or a duplicate
+    # card key. The versioned result set makes stale buttons fail closed.
+    key, sep, slot = choice.rpartition(".")
+    if not sep or len(slot) != 1 or slot not in "0123456789":
+        return None, ""
+    matches = search_cards_from_key(key)
+    if not matches:
+        return None, ""
+    cards, current, _ = preview_page(matches, page)
+    index = int(slot)
+    if page != current or index >= len(cards):
+        return None, ""
+    return cards[index], key
+
+
 def preview_start(query: str) -> str:
     """Send only validated catalog keys to private chat, never raw query text."""
     if not query.strip():
