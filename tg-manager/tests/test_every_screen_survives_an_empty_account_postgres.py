@@ -80,7 +80,7 @@ class _Req:
     """Минимальный aiohttp-подобный запрос: ручкам нужен только разбор."""
 
     def __init__(self, path: str, match: dict, query: dict | None = None):
-        from multidict import MultiDict
+        from multidict import CIMultiDict, MultiDict
         from yarl import URL
         from aiohttp import web
 
@@ -88,9 +88,17 @@ class _Req:
         self.method = "GET"
         self.path = path
         self.match_info = match
-        self.headers = {"Authorization": "Bearer t"}
+        # CIMultiDict, а не dict: у настоящих `request.headers` есть
+        # `getall`, и разбор `Authorization` им пользуется. Заглушка-dict
+        # роняла три ручки на AttributeError ДО проверки токена, и сторож
+        # объявлял поломкой свою же неполную модель запроса.
+        self.headers = CIMultiDict({"Authorization": "Bearer t"})
         self.cookies = {}
         self.query = MultiDict(query)
+        # `query_string` и `can_read_body` — тоже часть настоящего запроса:
+        # ручки читают их, чтобы отбить повторный параметр и тело у GET.
+        self.query_string = URL(path).with_query(query).query_string
+        self.can_read_body = False
         self.rel_url = URL(path).with_query(query)
         self.url = URL("https://test.local" + path).with_query(query)
         self.scheme = "https"
