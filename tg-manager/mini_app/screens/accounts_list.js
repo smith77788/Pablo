@@ -454,6 +454,14 @@ function accRowHtml(a) {
     const theftNote = (a.foreign_sessions > 0)
       ? `<div class="acc-phone" style="color:var(--red);cursor:pointer" onclick="event.stopPropagation();openAccSessions(${a.id})" role="button" tabindex="0">🚨 Чужих сеансов: ${Number(a.foreign_sessions)} — разобрать ›</div>`
       : '';
+    // Остаток дневного бюджета действий. Список говорил «лимит исчерпан», но
+    // не говорил, сколько осталось у остальных — и человек не мог понять,
+    // хватит ли флота на задуманную операцию, пока она не остановится на
+    // середине. null — лимит выключен либо остаток не посчитался вовсе, и
+    // тогда молчим: ноль здесь значил бы «больше ничего нельзя». А честный
+    // ноль показываем оранжевым: это то же решение, что примет исполнитель.
+    const budgetNote = (a.budget_left == null) ? '' :
+      `<div class="acc-phone" style="color:var(--${a.budget_left ? 'hint' : 'orange'})">Сегодня ещё ${num(a.budget_left)}${a.budget_limit ? ' из ' + num(a.budget_limit) : ''} ${plural(a.budget_left, 'действие', 'действия', 'действий')}</div>`;
     const sel = ACC_SEL.has(a.id);
     const onclick = ACC_SEL_MODE ? `toggleAccSel(${a.id},event)` : `openAccount(${a.id})`;
     const checkbox = ACC_SEL_MODE ? `<div class="acc-check ${sel?'on':''}">${sel?'✓':''}</div>` : '';
@@ -473,6 +481,7 @@ function accRowHtml(a) {
         ${theftNote}
         ${proxyNote}
         ${pulseNote}
+        ${budgetNote}
         <div class="acc-trust"><div class="acc-trust-fill" style="width:${trust}%;background:${trustColor}"></div></div>
         ${ACC_SEL_MODE ? '' : _fixBtn(a.fix)}
       </div>
