@@ -22,8 +22,8 @@ async function fixture(t,width) {
   const p=await browser.newPage({viewport:{width,height:810},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
-  const reads=[],writes=[];
-  let blocked;
+  const reads=[],views=[],writes=[];
+  let blocked, state='running';
   await p.route('**/*',async r=>{
     const req=r.request(),u=new URL(req.url());
     if (u.pathname.endsWith('/telegram-web-app.js')) return r.fulfill({contentType:'application/javascript',body:''});
@@ -34,10 +34,11 @@ async function fixture(t,width) {
       if(req.method()!=='GET') writes.push([u.pathname,req.method()]);
       if(m[2]) return r.fulfill({json:{logs:[],total:0}});
       const op=m[1], serial=reads.push(op);
+      views.push(u.searchParams.get('view'));
       const hold=blocked;
       if(hold) {blocked=null;hold.arrive();await hold.wait;}
       return r.fulfill({json:{operation_id:op,id:Number(op),label:'Проверка '+op,op_type:'test',
-        status:'running',lifecycle:'running',total_items:100,done_items:serial}});
+        status:state,lifecycle:state,total_items:100,done_items:serial}});
     }
     if(u.pathname.startsWith('/api/')) return r.fulfill({json:{ok:true,rows:[],items:[],stats:{}}});
     const f=path.resolve(temp,u.pathname.replace(/^\/miniapp\//,'')||'index.html');
@@ -78,7 +79,7 @@ async function fixture(t,width) {
   await p.goto('https://fixture.invalid/miniapp/');
   await p.waitForFunction(()=>window.loadSummary?.request > 0 && !window.loadSummary.pending);
   await p.evaluate(()=>openOpDetail('987'));
-  return {p,reads,writes,hold:()=>{
+  return {p,reads,views,writes,setStatus:value=>{state=value;},hold:()=>{
     let arrive,release;
     const arrived=new Promise(r=>{arrive=r;}),wait=new Promise(r=>{release=r;});
     blocked={arrive,wait};
@@ -92,7 +93,7 @@ const detail=p=>p.locator('#s-opdetail.show');
 
 for(const width of [320,390]) {
   test(width+'px: no status GET while browser tab hidden; one catch-up on return',async t=>{
-    const {p,reads,writes}=await fixture(t,width);
+    const {p,reads,views,writes}=await fixture(t,width);
     assert.deepEqual(reads,['987']);
     assert.equal(await timerCount(p),1);
     await hidden(p,true);
@@ -108,6 +109,7 @@ for(const width of [320,390]) {
     await hidden(p,false);
     await p.waitForFunction(()=>window.pendingPolls()===1);
     assert.deepEqual(reads,['987','987']);
+    assert.deepEqual(views,[null,'live']);
     await p.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
     await p.evaluate(()=>new Promise(r=>requestAnimationFrame(r)));
     assert.equal(reads.length,2);
@@ -116,6 +118,18 @@ for(const width of [320,390]) {
   });
 }
 if(!baseline) {
+  test('unchanged live refresh stays narrow; a status change loads full detail once',async t=>{
+    const {p,views,writes,setStatus}=await fixture(t,390);
+    await expire(p);
+    assert.deepEqual(views,[null,'live']);
+    assert.match(await detail(p).locator('#opdetLive').textContent(),/2\s*из 100/);
+    setStatus('done');
+    await expire(p);
+    await detail(p).locator('#opdetBadge').getByText(/Завершена/).waitFor();
+    assert.deepEqual(views,[null,'live','live',null]);
+    assert.equal(await timerCount(p),0);
+    assert.deepEqual(writes,[]);
+  });
   test('an in-flight status poll is not duplicated by hiding and showing the same operation',async t=>{
     const {p,reads,writes,hold}=await fixture(t,320);
     const pending=hold();

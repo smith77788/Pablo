@@ -17664,7 +17664,7 @@ function _opDetWatch(o) {
     if (!current() || document.hidden || pending) return;
     pending = true;
     try {
-      const n = await api('/api/miniapp/operation/' + id);
+      const n = await api('/api/miniapp/operation/' + id + '?view=live');
       if (!current() || document.hidden) return;
       if (!n || String(n.operation_id ?? n.id) !== id) throw new Error('Operation mismatch');
       if (String(n.lifecycle || '') !== lc0 || String(n.status || '') !== st0) { openOpDetail(id); return; }

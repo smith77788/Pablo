@@ -75,7 +75,7 @@ def test_operation_status_returns_timestamps():
         "operation_status должен возвращать created_at/finished_at для деталей операции"
     )
     # ISO-конвертация для фронта (new Date(...) не парсит datetime без isoformat)
-    assert "isoformat" in body, "timestamps должны конвертироваться в ISO"
+    assert "_operation_iso(d)" in body and "stamp.isoformat()" in src, "timestamps должны конвертироваться в ISO"
 
 
 def test_open_op_detail_fetches_by_id():

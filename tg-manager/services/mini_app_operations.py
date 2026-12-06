@@ -348,6 +348,112 @@ def setup_routes(app: web.Application, pool) -> None:
                      "has_more": (offset + len(rows or [])) < int(total or 0)},
         })
 
+    _JOURNAL_COLS = (
+        "breakdown.counts, latest.target AS event_target, latest.status AS event_status,"
+        " latest.message, latest.age_s, latest.id AS event_id"
+    )
+    _JOURNAL_JOINS = (
+        " CROSS JOIN LATERAL ("
+        "  SELECT jsonb_object_agg(st, n) AS counts FROM ("
+        "   SELECT st, COUNT(*) AS n FROM ("
+        "    SELECT DISTINCT ON (ol.target) COALESCE(lower(ol.status), '') AS st"
+        "    FROM operation_log ol WHERE ol.op_id=q.id"
+        "    AND ol.target IS NOT NULL"
+        "    AND lower(COALESCE(ol.status, '')) <> 'info'"
+        + _obus.REAL_TARGET_SQL.replace("target", "ol.target") +
+        "    ORDER BY ol.target, ol.created_at DESC, ol.id DESC"
+        "   ) target_status GROUP BY st"
+        "  ) states"
+        " ) breakdown"
+        # Keep a small PK window for the common live case. A hit
+        # is already the latest for its operation; on a miss, fence
+        # the existing op_id index scan instead of walking the global
+        # PK through unrelated rows until one happens to match.
+        " LEFT JOIN LATERAL ("
+        "  SELECT COALESCE(("
+        "   SELECT MAX(recent.id) FROM ("
+        "    SELECT id, op_id FROM operation_log ORDER BY id DESC LIMIT 64"
+        "   ) recent WHERE recent.op_id=q.id"
+        "  ), ("
+        "   SELECT MAX(own_log.id) FROM ("
+        "    SELECT ol.id FROM operation_log ol WHERE ol.op_id=q.id OFFSET 0"
+        "   ) own_log"
+        "  )) AS latest_id"
+        " ) latest_key ON true"
+        " LEFT JOIN LATERAL ("
+        "  SELECT ol.id, ol.target, ol.status, ol.message,"
+        "   EXTRACT(EPOCH FROM (now() - ol.created_at))::int AS age_s"
+        "  FROM operation_log ol WHERE ol.id=latest_key.latest_id AND ol.op_id=q.id LIMIT 1"
+        " ) latest ON true"
+    )
+
+    def _apply_operation_journal(d, _journal, op_id):
+        try:
+            _counts = (_journal or {}).get("counts")
+            if isinstance(_counts, str):
+                _counts = _json.loads(_counts)
+            d["targets"] = op_status.target_breakdown(
+                _counts or {}, d.get("total_items"), d.get("status"), d.get("done_items"))
+        except Exception as _e:
+            log.debug("operation_status targets op=%s: %s", op_id, _e)
+            d["targets"] = None
+        # Latest event still includes info: it may explain why work waits.
+        try:
+            _le = _journal if (_journal or {}).get("event_id") is not None else None
+            if _le:
+                from services.secret_masking import redact_secrets
+
+                message = str(_le["message"] or "")
+                # Mask diagnostics before clipping; clipping first can remove
+                # the delimiter that identifies a credential in the message.
+                preview = (
+                    redact_secrets(message, limit=len(message))[:200] if len(message) <= 8192
+                    else "Диагностика слишком длинная для безопасного предпросмотра."
+                )
+                d["last_event"] = {
+                    "target": str(_le.get("event_target", _le.get("target")) or "")[:64],
+                    "status": str(_le.get("event_status", _le.get("status")) or "").lower(),
+                    "message": preview,
+                    "age_s": int(_le["age_s"] or 0),
+                }
+            from services import op_worker as _ow
+            d["stall_min"] = int(_ow._OP_STALL_MIN)
+        except Exception as _e:
+            log.debug("operation_status last_event op=%s: %s", op_id, _e)
+
+    def _operation_iso(d):
+        for key in ("created_at", "started_at", "finished_at", "scheduled_for"):
+            stamp = d.get(key)
+            if stamp is not None and hasattr(stamp, "isoformat"):
+                d[key] = stamp.isoformat()
+
+    _OP_LIVE_FIELDS = ("id", "status", "lifecycle", "total_items", "done_items",
+                       "created_at", "started_at", "finished_at", "scheduled_for")
+
+    async def _operation_live_snapshot(op_id, uid):
+        # No parameter/summary payload or independent account reads at every tick.
+        # Queue state and its journal evidence are observed in one owner-scoped
+        # PostgreSQL statement, even when the operation is being completed.
+        try:
+            row = await pool.fetchrow(
+                "SELECT q.id, q.status, q.total_items, q.done_items, q.created_at,"
+                " q.started_at, q.finished_at, q.scheduled_for,"
+                f" {op_status.sql_lifecycle('q.')} AS lifecycle, " + _JOURNAL_COLS
+                + " FROM operation_queue q" + _JOURNAL_JOINS
+                + " WHERE q.id=$1 AND q.owner_id=$2", op_id, uid)
+        except Exception as exc:
+            log.warning("operation_live_snapshot unavailable (%s)", type(exc).__name__)
+            return _err("Статус операции временно недоступен. Попробуйте ещё раз.", 503)
+        if row is None:
+            return _err("Операция не найдена", 404)
+        d = {key: row[key] for key in _OP_LIVE_FIELDS}
+        d["operation_id"] = str(op_id)
+        _operation_iso(d)
+        _apply_operation_journal(d, row, op_id)
+        resp = _json_resp(d)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
     async def operation_status(request: web.Request) -> web.Response:
         """Статус одной операции (для инлайн-опроса результата после enqueue)."""
         uid = _get_uid(request)
@@ -357,6 +463,8 @@ def setup_routes(app: web.Application, pool) -> None:
             op_id = int(request.match_info["op_id"])
         except (KeyError, ValueError):
             return _err("Неверный идентификатор операции", 400)
+        if request.query.get("view") == "live":
+            return await _operation_live_snapshot(op_id, uid)
         # err_cnt — тот же счётчик упавших целей, что у списка: по нему экран
         # решает, предлагать ли «↺ Повторить» (opCanRetry). Без него карточка
         # операции, завершённой с ошибками, кнопки не показывала, а строка
@@ -503,10 +611,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 d["duration_s"] = max(0, int((_end - _st).total_seconds()))
         except Exception:
             pass
-        # ISO для фронта (детали операции: Создано/Начато/Завершено/Запланировано)
-        for _k in ("created_at", "started_at", "finished_at", "scheduled_for"):
-            if d.get(_k) is not None and hasattr(d[_k], "isoformat"):
-                d[_k] = d[_k].isoformat()
+        _operation_iso(d)
         # Влияние операции на аккаунты: какие аккаунты словили FloodWait за эту
         # операцию (account_flood_log.operation_id). Замыкает петлю «операция → её
         # след на аккаунтах». Owner-scoped через join. Fail-soft.
@@ -526,78 +631,11 @@ def setup_routes(app: web.Application, pool) -> None:
         # Тот же флаг, что в списке: поддержан ли точечный повтор по упавшим
         # целям. Реестр типов — в движке, экран его не угадывает.
         d["retry_targets_ok"] = _obus.supports_retry_failed(str(d.get("op_type") or ""))
-        # Both journal projections use the same authorized operation and
-        # snapshot. Keep their independent SQL orderings and index access:
-        # latest meaningful event per target vs latest event overall.
+        # Both journal projections use the same authorized operation.
         _journal = await _safe_fetchrow(pool,
-            "SELECT breakdown.counts, latest.target, latest.status, latest.message,"
-            " latest.age_s, latest.id AS event_id"
-            " FROM operation_queue q"
-            " CROSS JOIN LATERAL ("
-            "  SELECT jsonb_object_agg(st, n) AS counts FROM ("
-            "   SELECT st, COUNT(*) AS n FROM ("
-            "    SELECT DISTINCT ON (ol.target) COALESCE(lower(ol.status), '') AS st"
-            "    FROM operation_log ol WHERE ol.op_id=q.id"
-            "    AND ol.target IS NOT NULL"
-            "    AND lower(COALESCE(ol.status, '')) <> 'info'"
-            + _obus.REAL_TARGET_SQL.replace("target", "ol.target") +
-            "    ORDER BY ol.target, ol.created_at DESC, ol.id DESC"
-            "   ) target_status GROUP BY st"
-            "  ) states"
-            " ) breakdown"
-            # Keep a small PK window for the common live case. A hit
-            # is already the latest for its operation; on a miss, fence
-            # the existing op_id index scan instead of walking the global
-            # PK through unrelated rows until one happens to match.
-            " LEFT JOIN LATERAL ("
-            "  SELECT COALESCE(("
-            "   SELECT MAX(recent.id) FROM ("
-            "    SELECT id, op_id FROM operation_log ORDER BY id DESC LIMIT 64"
-            "   ) recent WHERE recent.op_id=q.id"
-            "  ), ("
-            "   SELECT MAX(own_log.id) FROM ("
-            "    SELECT ol.id FROM operation_log ol WHERE ol.op_id=q.id OFFSET 0"
-            "   ) own_log"
-            "  )) AS latest_id"
-            " ) latest_key ON true"
-            " LEFT JOIN LATERAL ("
-            "  SELECT ol.id, ol.target, ol.status, ol.message,"
-            "   EXTRACT(EPOCH FROM (now() - ol.created_at))::int AS age_s"
-            "  FROM operation_log ol WHERE ol.id=latest_key.latest_id AND ol.op_id=q.id LIMIT 1"
-            " ) latest ON true"
-            " WHERE q.id=$1 AND q.owner_id=$2", op_id, uid)
-        try:
-            _counts = (_journal or {}).get("counts")
-            if isinstance(_counts, str):
-                _counts = _json.loads(_counts)
-            d["targets"] = op_status.target_breakdown(
-                _counts or {}, d.get("total_items"), d.get("status"), d.get("done_items"))
-        except Exception as _e:
-            log.debug("operation_status targets op=%s: %s", op_id, _e)
-            d["targets"] = None
-        # Latest event still includes info: it may explain why work waits.
-        try:
-            _le = _journal if (_journal or {}).get("event_id") is not None else None
-            if _le:
-                from services.secret_masking import redact_secrets
-
-                message = str(_le["message"] or "")
-                # Mask diagnostics before clipping; clipping first can remove
-                # the delimiter that identifies a credential in the message.
-                preview = (
-                    redact_secrets(message, limit=len(message))[:200] if len(message) <= 8192
-                    else "Диагностика слишком длинная для безопасного предпросмотра."
-                )
-                d["last_event"] = {
-                    "target": str(_le["target"] or "")[:64],
-                    "status": str(_le["status"] or "").lower(),
-                    "message": preview,
-                    "age_s": int(_le["age_s"] or 0),
-                }
-            from services import op_worker as _ow
-            d["stall_min"] = int(_ow._OP_STALL_MIN)
-        except Exception as _e:
-            log.debug("operation_status last_event op=%s: %s", op_id, _e)
+            "SELECT " + _JOURNAL_COLS + " FROM operation_queue q" + _JOURNAL_JOINS
+            + " WHERE q.id=$1 AND q.owner_id=$2", op_id, uid)
+        _apply_operation_journal(d, _journal, op_id)
         # Исполнители: явно выбранные аккаунты операции плюс те, кого она
         # задела флуд-паузой. Экран снимает их с операции поштучно
         # (stop_operation_accounts) — до этого ручка была, а двери к ней не

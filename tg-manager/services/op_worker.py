@@ -18106,16 +18106,20 @@ async def _exec_check_accounts_health(
     summary = (f"🔍 Проверено {n} аккаунтов\n" + " · ".join(parts)
                + unchanged_note + deact_note + react_note + journal_note)
 
-    # Persist health snapshots immediately so health_dashboard trends show current data
-    # without waiting for the hourly run_health_check_loop cycle.
-    try:
-        from services import account_health as _ah
-        await _ah.load_from_db(pool, owner_id)
-        # Только этого владельца: кеш общий на процесс, и без фильтра
-        # проверка одного клиента переписывала историю всего флота.
-        await _ah._persist_health_snapshots(pool, owner_id)
-    except Exception as _he:
-        log.debug("_exec_check_accounts_health: health snapshot persist failed: %s", _he)
+    # Refresh only this owner's current active cohort. The process-wide
+    # cache can still contain accounts disabled or moved since a prior load.
+    # A platform check with explicit IDs is not a snapshot of the admin's
+    # own fleet, and doesn't broaden history writes to other owners.
+    if not (_cross_owner and account_ids):
+        try:
+            from services import account_health as _ah
+
+            snapshot_cohort: dict[int, int] = {}
+            await _ah.load_from_db(pool, owner_id, snapshot_cohort=snapshot_cohort)
+            if snapshot_cohort:
+                await _ah._persist_health_snapshots(pool, owner_id, snapshot_cohort=snapshot_cohort)
+        except Exception as _he:
+            log.debug("_exec_check_accounts_health: health snapshot persist failed: %s", _he)
 
     return {
         "status": "partial" if superseded or save_unavailable or journal_unavailable else "done",
