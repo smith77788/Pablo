@@ -102,10 +102,10 @@ def _run_reclassify(dialogs_by_acc, prune=False):
 
 
 def _meta_rows(pool):
-    """Строки обновления карточек (единственный executemany с 7 полями)."""
-    for sql, rows in pool.executemany_calls:
-        if "members_count" in sql and "UPDATE managed_channels" in sql:
-            return {r[1]: r for r in rows}
+    """Параметры одного пакетного обновления карточек."""
+    for sql, args in pool.execute_calls:
+        if "UPDATE managed_channels" in sql and "FROM unnest" in sql:
+            return {r[0]: (args[0], *r) for r in zip(*args[1:])}
     return {}
 
 
@@ -154,7 +154,8 @@ def test_metadata_update_never_wipes_with_null():
     """SQL обязан быть через COALESCE: отсутствующее поле сохраняет прежнее
     значение, а не превращает карточку в пустую."""
     _, pool = _run_reclassify({10: [_dialog(100, "К", "u", 5, creator=True)]})
-    sql = next(s for s, _ in pool.executemany_calls if "members_count" in s)
+    sql = next(s for s, _ in pool.execute_calls if "FROM unnest" in s)
+    assert "c.owner_id=$1" in sql and "IS DISTINCT FROM" in sql
     for col in ("title", "members_count", "type", "access_hash"):
         assert f"{col}         = COALESCE(" in sql or f"{col} = COALESCE(" in sql \
             or f"{col}  = COALESCE(" in sql or "COALESCE" in sql

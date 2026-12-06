@@ -22,6 +22,29 @@ import re
 from aiohttp import web
 
 
+async def _duplicate_title_launch_review(conn, owner_id: int, plan_id: int) -> dict | None:
+    """Fingerprint exact duplicate titles of new objects, not the current page."""
+    groups = await conn.fetch(
+        """SELECT t.planned_name COLLATE "C" AS title, count(*) AS copies
+             FROM global_presence_targets t
+             JOIN global_presence_plans p ON p.id=t.plan_id
+            WHERE p.owner_id=$1 AND p.id=$2 AND NULLIF(t.planned_name,'') IS NOT NULL
+              AND t.role IS DISTINCT FROM '__existing_channel'
+            GROUP BY t.planned_name COLLATE "C"
+           HAVING count(*) > 1
+            ORDER BY title""",
+        owner_id, plan_id,
+    )
+    if not groups:
+        return None
+    entries = [(row["title"], row["copies"]) for row in groups]
+    identity = json.dumps([owner_id, plan_id, entries], separators=(",", ":"), ensure_ascii=False)
+    return {
+        "duplicate_title_extras": sum(copies - 1 for _, copies in entries),
+        "revision": hashlib.sha256(identity.encode()).hexdigest(),
+    }
+
+
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты экранов присутствия на приложении мини-аппа."""
     from services.mini_app_api import (
@@ -724,10 +747,14 @@ def setup_routes(app: web.Application, pool) -> None:
                     "       COUNT(*) FILTER (WHERE status='pending') AS pending, "
                     "       COUNT(*) FILTER (WHERE status='done' AND avatar_applied) AS with_avatar, "
                     "       COUNT(*) FILTER (WHERE status='done' AND final_username IS NOT NULL) AS with_username, "
-                    "       COUNT(*) FILTER (WHERE status='done' AND asset_type<>'bot') AS applicable "
+                    "       COUNT(*) FILTER (WHERE status='done' AND asset_type<>'bot') AS applicable, "
+                    "       COUNT(NULLIF(planned_name,'')) - "
+                    "         COUNT(DISTINCT NULLIF(planned_name,'')) AS duplicate_title_extras "
                     "  FROM global_presence_targets WHERE plan_id=$1",
                     plan_id,
                 )
+                title_review = (await _duplicate_title_launch_review(conn, uid, plan_id)
+                                if dressing and dressing.get("duplicate_title_extras") else None)
                 from services.geo_va_link import config_from_plan
                 admin_coverage = None
                 if config_from_plan(plan["geo_selection"]):
@@ -835,6 +862,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     "targets_page": {"limit": t_lim, "offset": t_off, "revision": revision,
                                      "has_more": t_off + len(targets) < targets_total},
                     "dressing": dict(dressing) if dressing else {},
+                    "title_review": title_review,
                     "virtual_admin_coverage": dict(admin_coverage) if admin_coverage else None,
                     "ecosystem_membership": membership, "rollout": rollout,
                 }
@@ -1147,6 +1175,11 @@ def setup_routes(app: web.Application, pool) -> None:
             plan_id = int(request.match_info["plan_id"])
             body = await request.json() if getattr(request, "can_read_body", False) else {}
             confirmed = body.get("confirmed_destination")
+            confirmed_titles = body.get("confirmed_title_review")
+            if confirmed_titles is not None and (
+                not isinstance(confirmed_titles, str) or not re.fullmatch(r"[0-9a-f]{64}", confirmed_titles)
+            ):
+                return _err("Откройте план и проверьте названия ещё раз")
             if confirmed is not None and (not isinstance(confirmed, str) or len(confirmed) > 19
                                           or confirmed and not (confirmed.isascii() and confirmed.isdigit())):
                 return _err("Проверьте выбранную экосистему")
@@ -1178,6 +1211,12 @@ def setup_routes(app: web.Application, pool) -> None:
                     "SELECT COUNT(*) FROM global_presence_targets WHERE plan_id=$1 AND status='pending'", plan_id,
                 )
                 if remaining:
+                    review = await _duplicate_title_launch_review(pool, uid, plan_id)
+                    if confirmed_titles != (review["revision"] if review else None):
+                        return _json_resp({
+                            "error": "Проверьте одинаковые названия в плане и подтвердите запуск.",
+                            "code": "title_review_required", "title_review": review,
+                        }, 409)
                     params = {"plan_id": plan_id, "asset_type": plan["asset_type"]}
                     if confirmed is not None:
                         params["confirmed_destination"] = confirmed

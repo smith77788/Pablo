@@ -11265,6 +11265,10 @@ async def _exec_global_presence_channel(
                 )
                 continue
 
+            confirmed_title = result.get("title")
+            has_confirmed_title = isinstance(confirmed_title, str) and bool(confirmed_title.strip())
+            catalog_title = confirmed_title if has_confirmed_title else title
+            title_source = "название из ответа Telegram" if has_confirmed_title else "название из запроса"
             channel_id = result.get("channel_id")
             channel_access_hash = result.get("access_hash", 0)
             # Отмечаем созданный ресурс СРАЗУ. Дальше идёт пауза 90-180с перед
@@ -11484,7 +11488,7 @@ async def _exec_global_presence_channel(
                         owner_id,
                         acc["id"],
                         channel_id,
-                        title,
+                        catalog_title,
                         applied_username,
                         int(channel_access_hash or 0),
                         "group" if is_group else "channel",
@@ -11632,8 +11636,8 @@ async def _exec_global_presence_channel(
                 pool,
                 op_id,
                 created_count + failed_count,
-                f"{target.get('city', '?')} → {title}",
-                f"channel_id={channel_id}"
+                f"{target.get('city', '?')} → {catalog_title}",
+                f"channel_id={channel_id} | {title_source}"
                 + (f" | username_err={username_error}" if username_error else "")
                 + (" | va_install_failed" if va_installed is False else ""))
             await _safe_execute(
@@ -19513,7 +19517,7 @@ async def _exec_reclassify_channels(
         if meta_map:
             _rows = [
                 (
-                    owner_id, cid,
+                    cid,
                     m.get("title") or None,
                     m.get("username"),                       # '' = ссылку сняли
                     int(m["members"]) if m.get("members") else None,
@@ -19523,15 +19527,25 @@ async def _exec_reclassify_channels(
                 for cid, m in meta_map.items()
             ]
             try:
-                await pool.executemany(
-                    "UPDATE managed_channels SET "
-                    "  title         = COALESCE($3, title), "
-                    "  username      = COALESCE($4, username), "
-                    "  members_count = COALESCE($5, members_count), "
-                    "  type          = COALESCE($6, type), "
-                    "  access_hash   = COALESCE($7, access_hash) "
-                    "WHERE owner_id=$1 AND channel_id=$2",
-                    _rows,
+                # One owner-scoped update for the fetched cards, without
+                # rewriting unchanged tuples or issuing one UPDATE per card.
+                await pool.execute(
+                    """UPDATE managed_channels AS c SET
+                         title         = COALESCE(i.title, c.title),
+                         username      = COALESCE(i.username, c.username),
+                         members_count = COALESCE(i.members_count, c.members_count),
+                         type          = COALESCE(i.type, c.type),
+                         access_hash   = COALESCE(i.access_hash, c.access_hash)
+                       FROM unnest($2::bigint[], $3::text[], $4::text[],
+                                   $5::int[], $6::text[], $7::bigint[])
+                         AS i(channel_id, title, username, members_count, type, access_hash)
+                       WHERE c.owner_id=$1 AND c.channel_id=i.channel_id
+                         AND ROW(c.title, c.username, c.members_count, c.type, c.access_hash)
+                             IS DISTINCT FROM
+                             ROW(COALESCE(i.title,c.title), COALESCE(i.username,c.username),
+                                 COALESCE(i.members_count,c.members_count),
+                                 COALESCE(i.type,c.type), COALESCE(i.access_hash,c.access_hash))""",
+                    owner_id, *zip(*_rows),
                 )
                 refreshed = len(_rows)
             except Exception as _mexc:

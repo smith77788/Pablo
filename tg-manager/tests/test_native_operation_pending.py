@@ -33,6 +33,13 @@ async def test_native_operation_card_keeps_wait_distinct_from_failure(monkeypatc
     assert pool.fetch.await_args.args[1:] == (987, 42)
     assert "1/25" in text and "✅ #1 owned fixture" in text
     assert "ETA:" not in text
+    assert "С постановки (с ожиданием): <b>12 мин" in text
+    assert "Учтено целей: 1/25. Счётчик может включать прошлые попытки." in text
+    assert "(4%)" not in text
+    if status == "running":
+        assert "Текущая попытка: 8 мин" in text
+    else:
+        assert "Текущая попытка:" not in text
     actions = {BmCb.unpack(b.callback_data).action for row in keyboard.inline_keyboard for b in row}
     assert {"op_detail", "op_cancel"} <= actions
     assert "op_retry" not in actions
@@ -42,3 +49,28 @@ async def test_native_operation_card_keeps_wait_distinct_from_failure(monkeypatc
         assert "Причина: Не удалось определить" not in text
     else:
         assert "выполняется" in text and "Следующая проверка" not in text
+
+
+async def test_native_journal_does_not_hide_name_suffix_in_silent_city_prefix(monkeypatch):
+    now = datetime.now(timezone.utc)
+    op = dict(id=987, op_type="global_presence_channel", status="running",
+              result=None, retry_count=0, max_retries=3, created_at=now,
+              started_at=now, finished_at=None, scheduled_for=None, total_items=3,
+              done_items=3, error_msg=None)
+    show = AsyncMock()
+    monkeypatch.setattr(bm, "_edit", show)
+    monkeypatch.setattr(bm, "safe_answer", AsyncMock())
+    prefix = "Regional office → Emergency information "
+    rows = [
+        dict(step_num=3, target="Other office → " + "a" * 140, status="ok", message="saved"),
+        dict(step_num=2, target=prefix + "West <desk>", status="ok", message="saved"),
+        dict(step_num=1, target=prefix + "East & contacts", status="ok", message="saved"),
+    ]
+    assert (rows[1]["target"])[:30] == (rows[2]["target"])[:30]
+    cb = SimpleNamespace(from_user=SimpleNamespace(id=42))
+    pool = SimpleNamespace(fetchrow=AsyncMock(return_value=op), fetch=AsyncMock(return_value=rows))
+    await bm.cb_op_detail(cb, BmCb(action="op_detail", op_id=987), pool)
+    body = show.await_args.args[1]
+    assert "West &lt;desk&gt;" in body and "East &amp; contacts" in body
+    assert rows[0]["target"][:96] + "…" in body
+    assert rows[0]["target"] not in body

@@ -2790,20 +2790,21 @@ async def cb_op_detail(
         op["finished_at"].strftime("%d.%m.%Y %H:%M") if op["finished_at"] else "—"
     )
 
-    # Elapsed time
+    # The first launch and the current claim are different clocks: requeues
+    # replace started_at, but never reset created_at.
     import datetime as _dt_top
 
-    elapsed_str = ""
-    if op["started_at"]:
-        end = op["finished_at"] or _dt_top.datetime.now(_dt_top.timezone.utc)
-        elapsed_s = int((end - op["started_at"]).total_seconds())
-        if elapsed_s < 60:
-            elapsed_str = f"{elapsed_s}с"
-        elif elapsed_s < 3600:
-            elapsed_str = f"{elapsed_s // 60}м {elapsed_s % 60}с"
-        else:
-            elapsed_str = f"{elapsed_s // 3600}ч {(elapsed_s % 3600) // 60}м"
+    now = _dt_top.datetime.now(_dt_top.timezone.utc)
 
+    def elapsed_since(start, end):
+        secs = max(0, int((end - start).total_seconds()))
+        hours, rem = divmod(secs, 3600)
+        mins, secs = divmod(rem, 60)
+        return f"{hours} ч {mins} мин" if hours else f"{mins} мин {secs} с" if mins else f"{secs} с"
+
+    total_elapsed = elapsed_since(op["created_at"], op["finished_at"] or now)
+    attempt_elapsed = (elapsed_since(op["started_at"], now)
+                       if op["status"] == _ost.RUNNING and op["started_at"] else "")
     _status_label = _ost.label(op["status"])
     if _is_dead_letter:
         _status_label = f"завершилась с ошибкой (все {_retry_count}/{_max_retries} попыток исчерпаны)"
@@ -2813,18 +2814,22 @@ async def cb_op_detail(
     lines = [
         f"<b>📋 Операция #{op_id}</b>\n",
         f"Тип: <code>{html.escape(op['op_type'])}</code>",
-        f"Статус: {emoji} {_status_label}"
-        + (f" · ⏱ {elapsed_str}" if elapsed_str else ""),
-        f"Создана: <code>{dt_created}</code>",
-        f"Завершена: <code>{dt_finished}</code>",
+        f"Статус: {emoji} {_status_label}",
+        f"Создана: <code>{dt_created} UTC</code>",
+        f"Завершена: <code>{dt_finished + ' UTC' if op['finished_at'] else dt_finished}</code>",
+        f"С постановки (с ожиданием): <b>{total_elapsed}</b>",
     ]
+    if attempt_elapsed:
+        lines.append(f"Текущая попытка: {attempt_elapsed}")
     if op["total_items"]:
         total = op["total_items"]
         done = op["done_items"] or 0
-        pct = round(100 * done / total) if total else 0
-        bar = _format_progress_bar(done, total)
-        progress_line = f"Прогресс: [{bar}] {done}/{total} ({pct}%)"
-        lines.append(progress_line)
+        if op["op_type"] == "global_presence_channel":
+            lines.append(f"Учтено целей: {done}/{total}. Счётчик может включать прошлые попытки.")
+        else:
+            pct = round(100 * done / total) if total else 0
+            bar = _format_progress_bar(done, total)
+            lines.append(f"Обработано целей: [{bar}] {done}/{total} ({pct}%)")
 
     queued = op["status"] in {_ost.PENDING, _ost.SCHEDULED}
     scheduled = op["scheduled_for"]
@@ -2920,7 +2925,11 @@ async def cb_op_detail(
         lines.append("\n<b>Последние шаги:</b>")
         for s in reversed(steps):
             st_emoji = "✅" if s["status"] == "ok" else "❌"
-            tgt = html.escape((s["target"] or "")[:30])
+            raw_target = s["target"] or ""
+            # Geo stores "city → title"; a 30-character silent prefix can
+            # collapse distinct titles into the same visible label.
+            target_limit = 96
+            tgt = html.escape(raw_target[:target_limit] + ("…" if len(raw_target) > target_limit else ""))
             msg = html.escape((s["message"] or "")[:50])
             lines.append(
                 f"  {st_emoji} #{s['step_num']} {tgt}" + (f" — {msg}" if msg else "")

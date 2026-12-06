@@ -231,6 +231,8 @@ async def load_from_db(pool: asyncpg.Pool, owner_id: int) -> int:
     Аккаунты с активным планом разогрева отображаются как 'warming',
     а не 'raw'/'ready' (что было неверно без проверки warmup_plans).
     """
+    # Independent aggregates avoid multiplying each account's audit rows by
+    # its flood history merely to de-duplicate both primary keys afterward.
     rows = await pool.fetch(
         """SELECT
                a.id,
@@ -238,19 +240,27 @@ async def load_from_db(pool: asyncpg.Pool, owner_id: int) -> int:
                COALESCE(a.flood_count_7d, 0) AS flood_count_7d,
                COALESCE(a.acc_status, 'active') AS acc_status,
                EXTRACT(DAY FROM NOW() - a.added_at)::int AS days_active,
-               COUNT(DISTINCT fl.id) FILTER (WHERE fl.created_at > NOW() - INTERVAL '7d') AS floods_7d,
-               COUNT(DISTINCT oa.id) FILTER (WHERE oa.result='success') AS ops_ok,
-               COUNT(DISTINCT oa.id) FILTER (WHERE oa.result!='success' AND oa.result IS NOT NULL) AS ops_fail,
+               floods.floods_7d,
+               ops.ops_ok,
+               ops.ops_fail,
                EXISTS(
                    SELECT 1 FROM account_warmup_plans wp
                    WHERE wp.account_id = a.id AND wp.status = 'active'
                ) AS has_active_warmup
            FROM tg_accounts a
-           LEFT JOIN account_flood_log fl ON fl.account_id = a.id
-           LEFT JOIN operation_audit oa ON oa.account_id = a.id
+           CROSS JOIN LATERAL (
+               SELECT COUNT(*) AS floods_7d
+               FROM account_flood_log fl
+               WHERE fl.account_id = a.id AND fl.created_at > NOW() - INTERVAL '7d'
+           ) floods
+           CROSS JOIN LATERAL (
+               SELECT COUNT(*) FILTER (WHERE oa.result='success') AS ops_ok,
+                      COUNT(*) FILTER (WHERE oa.result!='success' AND oa.result IS NOT NULL) AS ops_fail
+               FROM operation_audit oa
+               WHERE oa.account_id = a.id
+           ) ops
            WHERE a.owner_id = $1
-             AND a.is_active = TRUE
-           GROUP BY a.id, a.trust_score, a.flood_count_7d, a.acc_status, a.added_at""",
+             AND a.is_active = TRUE""",
         owner_id,
     )
 

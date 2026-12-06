@@ -1,0 +1,124 @@
+// Actual Mini App build; operation timestamps/counts are synthetic snapshots.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {test,before,after} from 'node:test';
+import {LAUNCH,chromiumOf} from './_chrome.mjs';
+const root=fileURLToPath(new URL('../../',import.meta.url));
+const baseline=process.argv.includes('--baseline');
+const stamp=time=>'2026-12-06T'+time+'+00:00';
+const base={id:987,operation_id:'987',label:'Региональный проект',op_type:'global_presence_channel',
+  status:'running',lifecycle:'running',created_at:stamp('09:00:00'),started_at:stamp('09:57:00'),
+  total_items:25,done_items:7,duration_s:180};
+let temp,browser;
+before(async()=>{
+  temp=fs.mkdtempSync(path.join(os.tmpdir(),'operation-wall-time-'));
+  execFileSync(process.env.PYTHON||'python3',['-c',
+    'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[1],sys.argv[2])',
+    path.join(root,'mini_app'),temp],{cwd:root});
+  browser=await (await chromiumOf()).launch(LAUNCH);
+});
+after(async()=>{await browser?.close();if(temp) fs.rmSync(temp,{recursive:true,force:true});});
+async function fixture(t,width) {
+  const p=await browser.newPage({viewport:{width,height:820},isMobile:true,hasTouch:true,timezoneId:'UTC',serviceWorkers:'block'});
+  t.after(()=>p.close());
+  p.setDefaultTimeout(7000);
+  const writes=[];
+  let response=base;
+  await p.route('**/*',async r=>{
+    const req=r.request(),u=new URL(req.url()),route=u.pathname;
+    if(route.endsWith('/telegram-web-app.js')) return r.fulfill({contentType:'application/javascript',body:''});
+    if(u.hostname!=='fixture.invalid') return r.abort();
+    if(route==='/api/miniapp/auth') return r.fulfill({json:{token:'synthetic-owner'}});
+    if(route.startsWith('/api/miniapp/operation')&&req.method()!=='GET') writes.push(req.method());
+    if(route==='/api/miniapp/operations') return r.fulfill({json:{operations:[response],total:1}});
+    if(route==='/api/miniapp/operation/987') return r.fulfill({json:response});
+    if(route==='/api/miniapp/operation/987/log') return r.fulfill({json:{logs:[],total:0}});
+    if(route.startsWith('/api/')) return r.fulfill({json:{ok:true,items:[],rows:[],stats:{}}});
+    const f=path.resolve(temp,route.replace(/^\/miniapp\//,'')||'index.html');
+    if(!f.startsWith(temp+path.sep)||!fs.existsSync(f)||!fs.statSync(f).isFile()) return r.fulfill({status:404});
+    return r.fulfill({path:f});
+  });
+  await p.addInitScript(width=>{
+    if(window.top!==window.self) return;
+    window.__lzNoIdle=true;
+    window.fixtureNow=Date.parse('2026-12-06T10:00:00Z');
+    Date.now=()=>window.fixtureNow;
+    const noop=()=>{};
+    const wa={initData:'fixture',initDataUnsafe:{user:{id:1}},colorScheme:width===320?'dark':'light',themeParams:{},
+      platform:'android',version:'8.0',ready:noop,expand:noop,onEvent:noop,offEvent:noop,
+      setHeaderColor:noop,setBackgroundColor:noop,HapticFeedback:{impactOccurred:noop},
+      BackButton:{show:noop,hide:noop,onClick:fn=>{window.fixtureBack=fn;}}};
+    Object.defineProperty(window,'Telegram',{get:()=>({WebApp:wa}),set:noop});
+  },width);
+  await p.goto('https://fixture.invalid/miniapp/');
+  await p.waitForFunction(()=>window.loadSummary?.request>0&&!window.loadSummary.pending);
+  await p.evaluate(()=>openOps());
+  await p.locator('#op-row-987').waitFor();
+  await p.locator('#op-row-987 .li-name').tap();
+  await p.locator('#opdetBadge').waitFor();
+  return {p,writes,update:async row=>{
+    response=row;
+    await p.evaluate(()=>openOpDetail('987'));
+  }};
+}
+const screen=p=>p.locator('#s-opdetail.show');
+const wall=p=>screen(p).locator('[data-op-wall]');
+const attempt=p=>screen(p).locator('[data-op-attempt]');
+const count=p=>screen(p).locator('[data-op-cnt="987"]');
+
+for(const width of [320,390]) {
+  test(width+'px: hours since creation are separate from the latest attempt, not a plan percentage',async t=>{
+    const {p,writes,update}=await fixture(t,width);
+    if(baseline) {
+      const text=await screen(p).textContent();
+      assert.match(text,/С последнего запуска\s*3 мин/);
+      assert.match(text,/28%/);
+      assert.doesNotMatch(text,/Всего с создания/);
+      return;
+    }
+    assert.match(await wall(p).textContent(),/Всего с создания: 1 ч 0 мин.*включая ожидание/);
+    assert.match(await attempt(p).textContent(),/Текущая попытка: 3 мин/);
+    assert.match(await count(p).textContent(),/7\s*\/\s*25/);
+    assert.match(await screen(p).textContent(),/может включать предыдущие попытки.*исходный объём не подтверждён/i);
+    assert.doesNotMatch(await screen(p).textContent(),/28%|≈ ещё|в час|в мин/);
+    await p.evaluate(()=>{window.fixtureNow=Date.parse('2026-12-06T10:07:00Z');});
+    await update({...base,status:'pending',lifecycle:'waiting',scheduled_for:stamp('10:10:00'),duration_s:0});
+    assert.match(await wall(p).textContent(),/1 ч 7 мин/);
+    assert.equal(await attempt(p).count(),0);
+    assert.match(await count(p).textContent(),/7\s*\/\s*25/);
+    assert.match(await screen(p).locator('#opdetNow').textContent(),/Не раньше.*10:10/i);
+    await p.evaluate(()=>window.fixtureBack());
+    await p.evaluate(()=>openOps());
+    const row=p.locator('#op-row-987');
+    await row.getByText(/Всего с создания: 1 ч 7 мин/).waitFor();
+    assert.match(await row.textContent(),/7\/25.*не раньше/i);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    assert.deepEqual(writes,[]);
+  });
+}
+if(!baseline) test('a terminal interval uses confirmed finish, never the current clock or last-attempt time',async t=>{
+  const {p,writes,update}=await fixture(t,390);
+  await p.evaluate(()=>{window.fixtureNow=Date.parse('2026-12-07T10:00:00Z');});
+  await update({...base,status:'partial',lifecycle:'partial',finished_at:stamp('10:11:00'),duration_s:840,
+    targets:{total:25,states:[{key:'done',n:5,label:'Выполнены'}]}});
+  assert.match(await wall(p).textContent(),/1 ч 11 мин/);
+  assert.doesNotMatch(await wall(p).textContent(),/1 д/);
+  assert.equal(await attempt(p).count(),0);
+  assert.match(await screen(p).locator('#opdetLive').textContent(),/5\s*из 25/);
+  assert.match(await count(p).textContent(),/7\s*\/\s*25/);
+  await update({...base,status:'failed',lifecycle:'failed',finished_at:null});
+  assert.match(await wall(p).textContent(),/не подтверждено/i);
+  await update({...base,active_wait:{kind:'local_wait',until:'2026-12-07T10:11:00+00:00'}});
+  assert.equal(await attempt(p).count(),0);
+  await update({...base,started_at:base.created_at});
+  assert.equal(await attempt(p).count(),0);
+  await update({...base,done_items:39});
+  assert.match(await count(p).textContent(),/25\s*\/\s*25/);
+  await update({...base,total_items:0});
+  assert.equal(await count(p).textContent(),'—');
+  assert.deepEqual(writes,[]);
+});

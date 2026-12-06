@@ -1,0 +1,167 @@
+"""Signed synthetic HTTP + PostgreSQL fixtures for the owner lifecycle KPI."""
+import asyncio
+import os
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
+
+import asyncpg
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from services import mini_app_api, mini_app_operation_timing, owner_sessions
+from services.mini_app_auth import make_token, make_url_ticket
+
+_PATH = mini_app_operation_timing.PATH
+_TEST_KEY = "100001:synthetic-signature-key-for-kpi-fixture"
+_START = datetime(2026, 1, 1, tzinfo=UTC)
+_END = _START + timedelta(days=1)
+_WINDOW = {"start": "2026-01-01T00:00:00Z", "end": "2026-01-02T00:00:00Z"}
+
+
+def auth(uid=71, sid="time-session"):
+    return {"Authorization": "Bearer " + make_token(uid, _TEST_KEY, sid=sid)}
+
+
+def app_for(pool):
+    app = web.Application()
+    mini_app_operation_timing.setup_routes(app, pool)
+    return app
+
+
+def test_signed_scope_strict_query_and_invalid_or_revoked_auth(monkeypatch):
+    monkeypatch.setattr(mini_app_api, "_bot_token", lambda: _TEST_KEY)
+    monkeypatch.setattr(owner_sessions, "_REVOKED", {"ended"})
+    pool = AsyncMock()
+    ticket = make_url_ticket(71, _TEST_KEY, _PATH, sid="time-session")
+
+    async def go():
+        async with TestClient(TestServer(app_for(pool))) as client:
+            for headers, query, expected in [
+                ({}, _WINDOW, 401),
+                ({}, _WINDOW | {"ticket": ticket}, 401),
+                ({"Authorization": "Bearer broken"}, _WINDOW | {"ticket": ticket}, 401),
+                (auth(sid="ended"), _WINDOW, 401),
+                (auth(), _WINDOW | {"owner_id": "72"}, 400),
+                (auth(), _WINDOW | {"ticket": ticket}, 400),
+                (auth(), _WINDOW | {"limit": "1001"}, 400),
+                (auth(), _WINDOW | {"limit": "+2"}, 400),
+                (auth(), _WINDOW | {"end": "2026-03-01T00:00:00Z"}, 400),
+                (auth(), _WINDOW | {"end": "2026-01-01T00:00:00Z"}, 400),
+                (auth(), _WINDOW | {"start": "2026-01-01"}, 400),
+                (auth(), _WINDOW | {"start": "2026-01-01T00:00:00+00:00"}, 400),
+            ]:
+                response = await client.get(_PATH, headers=headers, params=query)
+                assert response.status == expected, (query, str(response.url), await response.text())
+            # Literal query preserves duplicates; TestClient params may collapse them.
+            repeated = _PATH + "?start=2026-01-01T00:00:00Z&end=2026-01-02T00:00:00Z&limit=5&limit=10"
+            assert (await client.get(repeated, headers=auth())).status == 400
+            assert (await client.head(_PATH, headers=auth(), params=_WINDOW)).status == 405
+        pool.fetch.assert_not_awaited()
+
+    asyncio.run(go())
+
+
+def test_storage_failure_returns_503_without_raw_failure_or_fake_empty(monkeypatch):
+    monkeypatch.setattr(mini_app_api, "_bot_token", lambda: _TEST_KEY)
+    pool = AsyncMock()
+    pool.fetch.side_effect = OSError("fixture-sensitive-database-message")
+
+    async def go():
+        async with TestClient(TestServer(app_for(pool))) as client:
+            r = await client.get(_PATH, headers=auth(), params=_WINDOW | {"limit": "30"})
+            assert r.status == 503
+            assert r.headers["Cache-Control"] == "no-store"
+            assert await r.json() == {"ok": False, "error": "timing_unavailable"}
+        assert pool.fetch.await_args.args[1:] == (71, _START, _END, 31)
+        pool.execute.assert_not_awaited()
+
+    asyncio.run(go())
+
+
+@pytest.mark.skipif(not os.getenv("OP_OWNER_TIMING_TEST_DSN"), reason="disposable PostgreSQL required")
+def test_http_kpi_separates_success_failure_and_cancelled_by_type_size_status(monkeypatch):
+    monkeypatch.setattr(mini_app_api, "_bot_token", lambda: _TEST_KEY)
+
+    async def go():
+        pool = await asyncpg.create_pool(
+            os.environ["OP_OWNER_TIMING_TEST_DSN"], min_size=1, max_size=1,
+        )
+        try:
+            # The entire private miniature schema stays in a dedicated disposable cluster.
+            await pool.execute("""
+                CREATE TABLE operation_queue (
+                    id bigint PRIMARY KEY, owner_id bigint NOT NULL, op_type text NOT NULL,
+                    status text NOT NULL, created_at timestamptz NOT NULL, scheduled_for timestamptz,
+                    started_at timestamptz, finished_at timestamptz,
+                    total_items integer, retry_count integer DEFAULT 0, revive_count integer DEFAULT 0,
+                    revive_total integer DEFAULT 0, revive_mark integer DEFAULT 0,
+                    requires_approval boolean DEFAULT false, approved_at timestamptz,
+                    pause_requested boolean DEFAULT false,
+                    params text DEFAULT 'fixture-payload-must-not-leak'
+                );
+                CREATE INDEX ON operation_queue(owner_id, created_at DESC);
+            """)
+            inserts = [
+                (100001, 71, "deploy_network", "done", 1, 2, 11, 0, None),
+                (100002, 71, "deploy_network", "failed", 1, 2, 201, 1, None),
+                (100003, 71, "deploy_network", "cancelled", 1, None, 31, 0, None),
+                (100004, 71, "deploy_network", "done", 24, 12, 32, 0, 8),
+                (100005, 71, "deploy_network", "partial", 24, 5, 51, 0, None),
+                (100006, 71, "deploy_network", "running", 24, 2, None, 0, None),
+                (100007, 72, "contacts_sync", "done", 1000, 1, 2000, 0, None),
+                (100008, 71, "raw-unknown-type", "hidden-raw-status", 2, 1, 2000, 0, None),
+            ]
+            def ts(val):
+                return None if val is None else _START + timedelta(seconds=val)
+            await pool.executemany("""
+                INSERT INTO operation_queue (id,owner_id,op_type,status,total_items,
+                   created_at,started_at,finished_at,retry_count,scheduled_for)
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+            """, [(*row[:5], _START, ts(row[5]), ts(row[6]), row[7], ts(row[8]))
+                  for row in inserts])
+            async with TestClient(TestServer(app_for(pool))) as client:
+                r = await client.get(_PATH, headers=auth(), params=_WINDOW)
+                assert r.status == 200
+                body = await r.json()
+                cohorts = {(o["type"], o["size"], o["status"]): o for o in body["cohorts"]}
+                assert set(cohorts) == {
+                    ("deploy_network", "single_or_empty", status)
+                    for status in ("done", "failed", "cancelled")
+                } | {("deploy_network", "21_to_100", status) for status in ("done", "partial", "running")}
+                single_done = cohorts["deploy_network", "single_or_empty", "done"]
+                assert single_done["successful_elapsed"]["p95_ms"] == 11000
+                assert single_done["enqueue_to_claim"]["p95_ms"] == 2000
+                assert single_done["claim_to_terminal"]["p95_ms"] == 9000
+                failed = cohorts["deploy_network", "single_or_empty", "failed"]
+                assert failed["terminal_elapsed"]["p95_ms"] == 201000
+                assert failed["successful_elapsed"] is None and failed["queue_proxy_excluded"] == 1
+                assert failed["queue_exclusions"] == {"retry_or_revive": 1}
+                cancelled = cohorts["deploy_network", "single_or_empty", "cancelled"]
+                assert cancelled["terminal_elapsed"]["p95_ms"] == 31000
+                assert cancelled["successful_elapsed"] is None
+                assert cancelled["claim_to_terminal"]["observed"] == 0
+                scheduled = cohorts["deploy_network", "21_to_100", "done"]
+                assert scheduled["successful_elapsed"]["p95_ms"] == 32000
+                assert scheduled["recorded_schedule_to_claim"]["p95_ms"] == 4000
+                assert scheduled["queue_proxy_excluded"] == 1
+                assert scheduled["queue_exclusions"] == {"scheduled": 1}
+                assert cohorts["deploy_network", "21_to_100", "partial"]["successful_elapsed"] is None
+                assert cohorts["deploy_network", "21_to_100", "running"]["terminal_elapsed"]["observed"] == 0
+                assert body["sampled_registered_type_count"] == 1
+                assert body["sample"]["unknown_type_count"] == 1
+                assert body["sample"]["preceding_window_end"] == _WINDOW["start"]
+                assert body["status_counts"]["unrecognized"] == 1
+                assert not body["sample"]["truncated"]
+                assert "Telegram-specific timing is not recorded" in body["definitions"]["telegram"]
+                text = await r.text()
+                for value in ("raw-unknown-type", "hidden-raw-status", "fixture-payload", '"id"', '"owner_id"'):
+                    assert value not in text
+                other = await client.get(_PATH, headers=auth(72), params=_WINDOW)
+                assert [o["type"] for o in (await other.json())["cohorts"]] == ["contacts_sync"]
+                tiny = await client.get(_PATH, headers=auth(), params=_WINDOW | {"limit": "3"})
+                assert (await tiny.json())["sample"]["truncated"]
+        finally:
+            await pool.close()
+
+    asyncio.run(go())

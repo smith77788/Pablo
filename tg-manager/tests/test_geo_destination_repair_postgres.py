@@ -76,11 +76,13 @@ def test_repair_preserves_targets_and_is_serialized_with_first_launch(monkeypatc
                 repeats = await asyncio.gather(*(req("PUT", fix, json={"ecosystem_id": winner}) for _ in range(6)))
                 assert [r[0] for r in repeats] == [200]*6
                 assert await pool.fetch("SELECT * FROM global_presence_targets WHERE plan_id=$1 ORDER BY id", pid) == before
-                assert (await req("GET", plan))[1]["ecosystem_destination"] == str(winner)
+                reviewed = (await req("GET", plan))[1]
+                assert reviewed["ecosystem_destination"] == str(winner)
+                confirmation = {"confirmed_title_review": reviewed["title_review"]["revision"]}
                 assert await pool.fetchval("SELECT count(*) FROM operation_queue WHERE owner_id=$1", OWNER) == 0
-                assert (await req("POST", launch, json={"confirmed_destination": str(old)}))[0] == 409
+                assert (await req("POST", launch, json={**confirmation, "confirmed_destination": str(old)}))[0] == 409
                 assert await pool.fetchval("SELECT count(*) FROM operation_queue WHERE owner_id=$1", OWNER) == 0
-                code, accepted = await req("POST", launch, json={"confirmed_destination": str(winner)})
+                code, accepted = await req("POST", launch, json={**confirmation, "confirmed_destination": str(winner)})
                 assert code == 200
                 assert (await req("PUT", fix, json={"ecosystem_id": winner}))[0] == 409
                 assert (await req("POST", launch, json={"confirmed_destination": str(old)}))[1]["operation_id"] == accepted["operation_id"]

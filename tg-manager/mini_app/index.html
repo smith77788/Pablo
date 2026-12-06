@@ -17182,6 +17182,8 @@ function renderOps() {
       const [bc,bl]=_opLifeBadge(o);
       const schedule = o.lifecycle==='waiting' ? _opDetTime(o.scheduled_for) : '';
       const waitNote = schedule ? ' · не раньше ' + esc(schedule) : '';
+      const wall = _opSnapshotTiming(o).wall;
+      const elapsed = wall === null ? '' : ' · Всего с создания: ' + esc(_opDuration(wall));
       // Приостановленную тоже можно отменить — иначе она висит в очереди, пока
       // пользователь не возобновит ВСЮ очередь целиком.
       const canCancel = o.status==='pending'||o.status==='running'||o.status==='paused';
@@ -17192,7 +17194,7 @@ function renderOps() {
           <div class="ava ava-orange">⚙️</div>
           <div class="li-body">
             <div class="li-name">${esc(o.label||opRu(o.op_type)||'операция')}</div>
-            <div class="li-sub" style="white-space:normal;overflow-wrap:anywhere"><span data-op-cnt="${o.id}">${num(dDone)+'/'+num(o.total_items||0)}</span>${waitNote || ' · '+esc(ago(o.created_at))}</div>
+            <div class="li-sub" style="white-space:normal;overflow-wrap:anywhere"><span data-op-cnt="${o.id}">${num(dDone)+'/'+num(o.total_items||0)}</span>${waitNote}${elapsed}</div>
           </div>
           <div style="display:flex;align-items:center;gap:6px">
             <span class="badge ${bc}">${bl}</span>
@@ -17241,6 +17243,31 @@ function _opDetTime(value) {
   const ms = Date.parse(value);
   if (!(ms > Date.now())) return '';
   return new Date(ms).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'});
+}
+function _opSnapshotStamp(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return null;
+  const stamp = Date.parse(value);
+  return Number.isFinite(stamp) ? stamp : null;
+}
+function _opSnapshotTiming(o) {
+  const state = o.lifecycle || o.status;
+  const terminal = ['done','partial','failed','stopped'].includes(state);
+  const live = ['waiting','pending','scheduled','waiting_approval','running','pausing','paused','stopping','needs_review'].includes(state);
+  const created = _opSnapshotStamp(o.created_at);
+  const finished = terminal ? _opSnapshotStamp(o.finished_at) : null;
+  const end = terminal ? finished : live ? Date.now() : null;
+  if (created === null || end === null || end < created) return {wall:null,attempt:null,finished};
+  const wall = Math.floor((end-created)/1000);
+  const started = _opSnapshotStamp(o.started_at);
+  const elapsed = started !== null && started > created && started <= end ? Math.floor((end-started)/1000) : null;
+  const attempt = state==='running' && o.status==='running' && !o.active_wait && !_opDetTime(o.scheduled_for)
+    && elapsed !== null && elapsed < wall ? {elapsed,started} : null;
+  return {wall,attempt,finished};
+}
+function _opQueueScope(o) {
+  return String(o.op_type||'').startsWith('global_presence_')
+    ? 'Счётчик очереди может включать предыдущие попытки. Исходный объём не подтверждён.'
+    : 'Обработано по данным очереди. Исходный объём не подтверждён.';
 }
 function _opDetActiveWait(o) {
   if (!['running','waiting'].includes(o?.lifecycle)) return null;
@@ -17292,11 +17319,17 @@ function _opDetLiveHtml(o) {
                   : Math.min(o.done_items || 0, total || (o.done_items || 0));
   const pct = total > 0 ? Math.min(100, Math.round(doneN / total * 100)) : 0;
   const now = _opNowLine(o);
+  const timing = _opSnapshotTiming(o);
   let h = `<div class="lst" style="margin:12px 16px 0;padding:14px">
     <div style="font-size:12px;color:var(--hint)">${t ? 'Выполнено' : 'Обработано'}</div>
     <div style="font-size:24px;font-weight:700;line-height:1.2">${num(doneN)} <span style="font-size:15px;font-weight:500;color:var(--hint)">из ${num(total)}</span></div>`;
-  if (total > 0) h += `<div class="prog" style="margin:8px 0 2px"><div class="prog-fill" data-op-bar="${o.id}" style="width:${pct}%"></div></div>`;
+  if (total > 0) h += `<div class="prog" style="margin:8px 0 2px" aria-hidden="true"><div class="prog-fill" data-op-bar="${o.id}" style="width:${pct}%"></div></div>
+    <div class="field-note">${t ? 'По журналу целей' : 'По счётчику очереди'}, не доля исходного плана.</div>`;
   if (now) h += `<div id="opdetNow" style="font-size:13px;margin-top:8px;white-space:pre-line">${esc(now)}</div>`;
+  h += `<div data-op-wall class="field-note">Всего с создания: ${timing.wall === null
+    ? 'не подтверждено' : esc(_opDuration(timing.wall)) + ' · включая ожидание'}</div>`;
+  if (timing.attempt) h += `<div data-op-attempt class="field-note">Текущая попытка: ${esc(_opDuration(timing.attempt.elapsed))}
+    · с ${esc(_opClock(timing.attempt.started))}</div>`;
   h += _opLastEventHtml(o);
   h += `<div id="opdetFresh" style="font-size:11px;color:var(--hint);margin-top:6px">Обновлено в ${esc(_opClock(new Date().toISOString()))}</div></div>`;
   // Честные счётчики по целям: каждая цель ровно в одном состоянии.
@@ -17513,7 +17546,7 @@ async function openOpDetail(opId) {
     o.id = String(o.operation_id ?? o.id);
     // Заголовок — что это за операция, а не только её номер.
     txt('opdetTitle', (o.label || opRu(o.op_type) || 'Операция') + ' · #' + o.id);
-    const pct = o.total_items>0?Math.min(100,Math.round((o.done_items||0)/o.total_items*100)):0;
+    const finished = _opSnapshotTiming(o).finished;
     const dDone = o.total_items>0?Math.min(o.done_items||0,o.total_items):(o.done_items||0);
     const [bc,bl]=_opLifeBadge(o);
     // Экран перерисовывается сам, когда операция завершается. Сбрасывать срез
@@ -17528,11 +17561,9 @@ async function openOpDetail(opId) {
       <div class="lst" style="margin:12px 16px 0">
         <div class="row"><div class="row-body"><div class="row-name">Тип</div><div class="row-val">${esc(o.label || opRu(o.op_type) || '')}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Статус</div><div class="row-val"><span class="badge ${bc}" id="opdetBadge">${bl}</span></div></div></div>
-        <div class="row"><div class="row-body"><div class="row-name">Прогресс</div><div class="row-val"><span data-op-cnt="${o.id}">${num(dDone)} / ${num(o.total_items||0)}</span> (<span data-op-pct="${o.id}">${pct}</span>%)</div></div></div>
+        <div class="row"><div class="row-body"><div class="row-name">Обработано по счётчику очереди</div><div class="row-val"><span data-op-cnt="${o.id}">${o.total_items>0?num(dDone)+' / '+num(o.total_items):'—'}</span></div><div class="field-note">${_opQueueScope(o)}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Создано</div><div class="row-val">${o.created_at?new Date(o.created_at).toLocaleString('ru-RU'):''}</div></div></div>
-        ${o.started_at?`<div class="row"><div class="row-body"><div class="row-name">Начато</div><div class="row-val">${new Date(o.started_at).toLocaleString('ru-RU')}</div></div></div>`:''}
-        ${o.finished_at?`<div class="row"><div class="row-body"><div class="row-name">Завершено</div><div class="row-val">${new Date(o.finished_at).toLocaleString('ru-RU')}</div></div></div>`:''}
-        ${(o.duration_s!=null)?`<div class="row"><div class="row-body"><div class="row-name">${o.finished_at?'Длительность':'С последнего запуска'}</div><div class="row-val">${esc(_opDuration(o.duration_s))}${(o.duration_s>0&&dDone>0)?' · '+esc(_opSpeed(dDone,o.duration_s)):''}</div></div></div>`:''}
+        ${finished !== null?`<div class="row"><div class="row-body"><div class="row-name">Завершено</div><div class="row-val">${new Date(finished).toLocaleString('ru-RU')}</div></div></div>`:''}
         ${(o.summary&&o.summary!==o.error_msg)?`<div class="row"><div class="row-body"><div class="row-name">Итог</div><div class="row-val" style="white-space:pre-line">${opSummaryHtml(o.summary,o.op_type)}</div></div></div>`:''}
         ${o.error_msg?`<div class="row"><div class="row-body"><div class="row-name">${o.status==='failed'?'Причина ошибки':o.status==='partial'?'Итог':(o.status==='pending'||o.status==='running')?'Последнее событие':'Ошибка'}</div><div class="row-val" style="color:${o.status==='partial'?'var(--orange,#e0a040)':(o.status==='pending'||o.status==='running')?'var(--hint)':'var(--red)'};white-space:pre-line">${o.error_msg===o.summary?opSummaryHtml(o.error_msg,o.op_type):esc(o.error_msg)}</div></div></div>`:''}
       </div>
@@ -34688,6 +34719,7 @@ async function openGpDetail(planId, planName, more = false) {
       ` : ''}
       ${va?.enabled && vaCoverage.eligible > vaCoverage.installed ? `<div style="padding:8px 16px"><button class="btn" onclick="gpRetryVa(${p.id})">Повторить подключение администратора</button></div>` : ''}
       <div class="sec" style="margin-top:8px">Цели (показаны ${num(targets.length)} из ${num(targetsTotal)})</div>
+      ${dr.duplicate_title_extras>0?'<p class="hint" role="status" style="margin:0 16px 8px">В этом плане есть одинаковые названия. Дополнительных целей с такими названиями: '+num(dr.duplicate_title_extras)+'.</p>':''}
       <div class="lst" style="margin:0 16px">
     `;
     if (!targets.length) {
@@ -34703,7 +34735,7 @@ async function openGpDetail(planId, planName, more = false) {
           <div class="row">
             <div class="row-body">
               <div class="row-name">${t.country?esc(t.country):'—'} ${t.city?'· '+esc(t.city):''}</div>
-              <div class="row-val">${esc(t.planned_name||'—')} · <span class="badge ${stCls[t.status]||'b-gy'}">${stb(t.status)[1]}</span>${sourceLabel}</div>
+              <div class="row-val">${retained?'Название в плане: ':'Запланированное название: '}${esc(t.planned_name||'—')} · <span class="badge ${stCls[t.status]||'b-gy'}">${stb(t.status)[1]}</span>${sourceLabel}</div>
               ${t.final_username?`<div class="row-val"><a href="https://t.me/${esc(t.final_username)}" target="_blank">@${esc(t.final_username)}</a>${retained||t.avatar_applied?'':' · <span style="color:var(--or)">без аватара</span>'}</div>`:(t.status==='done'?`<div class="row-val" style="opacity:.7">без @адреса</div>`:(t.username?`<div class="row-val">План: @${esc(t.username)}</div>`:''))}
               ${t.error_message?`<div class="row-val" style="color:var(--red)">${esc(t.error_message)}</div>`:''}
               ${links[t.ecosystem_link]?`<div class="row-val">${esc(links[t.ecosystem_link])}</div>`:''}
@@ -34716,7 +34748,9 @@ async function openGpDetail(planId, planName, more = false) {
     html += moreBtn(targets.length, targetsTotal, 'openGpDetailMore()');
     const pending = (mixed && p.status==='pending' && Number(selection.new_count)>0) || (dr.pending ?? targets.some(t=>t.status==='pending'));
     if (!operationId && !d.ecosystem_unavailable && pending && ['pending','failed'].includes(p.status)) {
-      html += `<div style="padding:12px 16px"><button class="btn btn-p" onclick="launchGpPlan(${p.id},'${_gpOperationId(d.ecosystem_destination)}')" style="width:100%">🚀 ${mixed?'Запустить только новые':'Запустить план'}</button></div>`;
+      const review = /^[0-9a-f]{64}$/.test(d.title_review?.revision||'') ? d.title_review : null;
+      const duplicateCount = Number(review?.duplicate_title_extras)||0;
+      html += `<div style="padding:12px 16px"><button class="btn btn-p" onclick="launchGpPlan(${p.id},'${_gpOperationId(d.ecosystem_destination)}','${review?.revision||''}',${duplicateCount})" style="width:100%">🚀 ${mixed?'Запустить только новые':'Запустить план'}</button></div>`;
     }
     txt('gpdetail-body', html);
     const series = document.querySelector('#gpdetail-body [data-series]');
@@ -34785,17 +34819,24 @@ async function gpBulkApply(planId, action) {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
-async function launchGpPlan(planId, confirmed_destination) {
+async function launchGpPlan(planId, confirmed_destination, titleRevision="", duplicates=0) {
   const key = String(planId);
   if (_GP_LAUNCHING.has(key)) return;
   _GP_LAUNCHING.add(key);
-  const stillHere = () => STACK[STACK.length - 1] === 's-gpdetail' && String(_GPD_ARGS?.[0]) === key;
+  const reviewedScreen = _GPD_ARGS;
+  const stillHere = () => STACK[STACK.length - 1] === 's-gpdetail' &&
+    String(_GPD_ARGS?.[0]) === key && _GPD_ARGS === reviewedScreen;
   try {
-    if (!await askConfirm('Запустить создание объектов? Процесс может занять время.')) return;
+    const confirmation = titleRevision && duplicates>0
+      ? 'В плане есть одинаковые названия. Дополнительных объектов с такими названиями: '+num(duplicates)+'. Запустить с одинаковыми названиями?'
+      : 'Запустить создание объектов? Процесс может занять время.';
+    if (!await askConfirm(confirmation)) return;
     if (!stillHere()) return;
     const route = `/api/miniapp/global_presence/${key}`;
     try {
-      const result = await api(route+'/launch', {method:'POST',body:JSON.stringify({confirmed_destination})});
+      const result = await api(route+'/launch', {method:'POST',body:JSON.stringify({
+        confirmed_destination, confirmed_title_review:titleRevision||undefined,
+      })});
       const operationId = _gpOperationId(result.operation_id);
       if (stillHere() && operationId) openOpDetail(operationId);
     } catch(e) {
@@ -34809,8 +34850,12 @@ async function launchGpPlan(planId, confirmed_destination) {
           if (stillHere()) openOpDetail(operationId);
           return;
         }
+        if (stillHere() && (state.title_review?.revision||'')!==titleRevision) {
+          toast('Названия в плане изменились. Проверьте их и подтвердите запуск снова.');
+          return openGpDetail(...reviewedScreen);
+        }
         if (stillHere() && (state.ecosystem_unavailable || confirmed_destination!==undefined
-            && (state.ecosystem_destination||'')!==confirmed_destination)) return openGpDetail(..._GPD_ARGS);
+            && (state.ecosystem_destination||'')!==confirmed_destination)) return openGpDetail(...reviewedScreen);
       } catch(_) {
         if (stillHere()) toast('⚠️ Не удалось проверить запуск. Обновите карточку плана.');
         return;

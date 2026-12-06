@@ -11167,6 +11167,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     from services import mini_app_global_search
     mini_app_global_search.setup_routes(app, pool)
     mini_app_operations.setup_routes(app, pool)
+    from services import mini_app_operation_timing
+    mini_app_operation_timing.setup_routes(app, pool)
     mini_app_dashboard.setup_routes(app, pool)
     mini_app_dm.setup_routes(app, pool)
     mini_app_warmup.setup_routes(app, pool)
