@@ -12138,8 +12138,8 @@ function back() {
   const pel = document.getElementById(prev);
   if (pel) pel.classList.add('show');
   if (prev === 's-work-center' && typeof loadWorkCenter === 'function') loadWorkCenter();
-  if (gpRefresh && prev === 's-globalpresence') openGlobalPresence(false,true);
-  if (gpRefresh && prev === 's-gpdetail' && _GPD_ARGS) openGpDetail(..._GPD_ARGS);
+  if (prev === 's-globalpresence' && gpRefresh) openGlobalPresence(false,true);
+  if (prev === 's-gpdetail' && gpRefresh && _GPD_ARGS) openGpDetail(..._GPD_ARGS);
   // …и ровно туда, где человек его оставил (screens/ux_kit.js).
   if (typeof uxRestoreScroll === 'function') uxRestoreScroll(prev);
   if (typeof uxSyncTopButton === 'function') uxSyncTopButton(pel);
