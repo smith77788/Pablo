@@ -11052,7 +11052,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                               (result->>'project_publish_scope_refused' IS NOT NULL
                                OR result->>'recurring_stop_reason' IS NOT NULL) AS project_review_required
                        FROM operation_queue WHERE owner_id=$1
-                         AND status IN ('done','partial','failed')
+                         AND (status IN ('done','partial','failed')
+                              OR (status = 'cancelled' AND result IS NOT NULL
+                                  AND result <> 'null'::jsonb))
                          AND finished_at > now() - make_interval(mins => 30)
                        ORDER BY finished_at DESC LIMIT {BATCH_LIMIT}""",
                     uid)
@@ -11101,7 +11103,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 await push("activity", {"items": activity}, only_if_changed=True)
                 await push("op_progress", {"items": progress}, only_if_changed=True)
                 unseen = [op for op in completed if op["id"] not in _seen_completed]
-                action_context = await load_batch(pool, uid, unseen)
+                action_context = await load_batch(pool, uid, [op for op in unseen if op["status"] != "cancelled"])
                 for op in unseen:
                     op_id = op["id"]
                     _seen_completed.add(op_id)
@@ -11121,7 +11123,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                         # Следующий шаг прямо на плашке итога — в т.ч.
                         # связка с другим модулем (services/op_chain).
                         "project_review_required": bool(op.get("project_review_required")),
-                        "quick_actions": await actions_for(pool, uid, op, action_context),
+                        # Cancellation's finished_at is the request time, not the stop.
+                        **({"lifecycle": "stopped"} if op["status"] == "cancelled" else {}),
+                        "quick_actions": ([] if op["status"] == "cancelled"
+                                          else await actions_for(pool, uid, op, action_context)),
                     })
                 while len(_seen_order) > 500:
                     _seen_completed.discard(_seen_order.popleft())

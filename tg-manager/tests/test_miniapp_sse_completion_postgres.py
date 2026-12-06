@@ -175,3 +175,71 @@ async def test_quick_actions_batch_evidence_and_actual_stream(monkeypatch):
             print("SSE_OPTIONAL_ACTION_READ_ALL_20_MS", all_samples)
     finally:
         await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_signed_stream_emits_only_saved_recent_owned_stop_once(monkeypatch):
+    from services.mini_app_auth import make_token
+
+    dsn = os.getenv("INFRAGRAM_TEST_DSN")
+    if not dsn:
+        pytest.skip("disposable loopback PostgreSQL required")
+    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+    conn = await asyncpg.connect(dsn)
+    try:
+        await conn.execute("""
+            CREATE TEMP TABLE operation_queue (
+                id bigint PRIMARY KEY, owner_id bigint, op_type text, status text,
+                label text, finished_at timestamptz, created_at timestamptz,
+                total_items int, done_items int, error_msg text, params jsonb, result jsonb
+            );
+            INSERT INTO operation_queue VALUES
+                (1,71,'fixture','cancelled','confirmed',now(),now(),3,2,NULL,'{}','{"summary":"saved"}'),
+                (2,71,'fixture','cancelled','requested',now(),now(),3,1,NULL,'{}',NULL),
+                (3,71,'fixture','cancelled','json-null',now(),now(),3,0,NULL,'{}','null'),
+                (4,72,'fixture','cancelled','foreign',now(),now(),3,0,NULL,'{}','{}'),
+                (5,71,'fixture','cancelled','old',now()-interval '31 minutes',now(),3,0,NULL,'{}','{}');
+        """)
+
+        async def stats(*args):
+            return {}
+
+        async def no_actions(*args):
+            if len(args) >= 3 and args[2]:
+                pytest.fail("cancelled notices must never fetch suggested actions")
+            return {}
+
+        monkeypatch.setattr(mini_app_api, "_bot_token", lambda: "fixture-signing-secret-for-sse")
+        monkeypatch.setattr(mini_app_api, "_stats", stats)
+        monkeypatch.setattr(mini_app_api, "SSE_TICK_SECONDS", 0.1)
+        monkeypatch.setattr(batch, "load_batch", no_actions)
+        app = web.Application()
+        mini_app_api.setup_routes(app, conn)
+        async with TestClient(TestServer(app)) as client:
+            no_auth = await client.get("/api/miniapp/events")
+            assert no_auth.status == 401
+            headers = {"Authorization": "Bearer " + make_token(71, "fixture-signing-secret-for-sse")}
+            async with client.get("/api/miniapp/events", headers=headers) as resp:
+                assert resp.status == 200
+                per_tick, current = [], []
+                async with asyncio.timeout(4):
+                    async for raw in resp.content:
+                        if raw == b"event: op_complete\n":
+                            current.append(json.loads((await resp.content.readline())[6:]))
+                        elif raw.startswith(b": keepalive"):
+                            per_tick.append(current)
+                            current = []
+                            if len(per_tick) == 1:
+                                await conn.execute(
+                                    "UPDATE operation_queue SET result='{\"summary\":\"now saved\"}' WHERE id=2",
+                                )
+                            if len(per_tick) == 3:
+                                break
+        assert [[p["id"] for p in tick] for tick in per_tick] == [[1], [2], []]
+        for packet in per_tick[0] + per_tick[1]:
+            assert packet["status"] == "cancelled" and packet["lifecycle"] == "stopped"
+            assert packet["quick_actions"] == []
+            assert "finished_at" not in packet and "result" not in packet
+        assert per_tick[1][0]["summary"] == "now saved"
+    finally:
+        await conn.close()

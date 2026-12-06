@@ -47,8 +47,20 @@ WITH attempt AS MATERIALIZED (
       FROM account p
      WHERE a.id=p.id AND (p.reactivate OR $8 IN ('auth','active','status') OR $11::bool)
      RETURNING p.reactivate AS reactivated
+), logged AS (
+    INSERT INTO operation_log(op_id, step_num, target, status, message)
+    SELECT id, $15, $16,
+           CASE WHEN EXISTS(SELECT 1 FROM account) THEN $17 ELSE 'skipped' END,
+           CASE WHEN EXISTS(SELECT 1 FROM account) THEN $18
+                ELSE '⏸ условия проверки изменились, результат пропущен' END
+      FROM attempt
+    RETURNING op_id
+), progressed AS (
+    UPDATE operation_queue q SET done_items=COALESCE(q.done_items,0)+1
+      FROM logged WHERE q.id=logged.op_id
+    RETURNING q.id
 )
-SELECT EXISTS(SELECT 1 FROM attempt) AS attempt_intact,
+SELECT EXISTS(SELECT 1 FROM progressed) AS attempt_intact,
        EXISTS(SELECT 1 FROM account) AS account_intact,
        COALESCE((SELECT reactivated FROM saved),FALSE) AS reactivated
 """
@@ -58,8 +70,9 @@ async def persist(
     pool, *, op_id: int, requesting_owner: int, worker: str, claimed_at: datetime,
     account_id: int, account_owner: int, revision: int, mode: str, status: str,
     reason: str | None, profile: dict | None,
+    step: int, target: str, journal_status: str, message: str,
 ) -> VerdictWrite:
-    """Single local round trip. Lock operation first, never across the remote probe."""
+    """Atomically save verdict/profile, step event and count; never lock across the probe."""
     if mode not in {"auth", "active", "weak", "status", "observe"}:
         raise ValueError("invalid health observation mode")
     row = await pool.fetchrow(
@@ -67,34 +80,13 @@ async def persist(
         account_id, account_owner, revision, mode, status, reason,
         profile is not None, bool(profile and profile.get("is_premium")),
         bool(profile and profile.get("has_photo")), sorted(_status.RESTRICTED_STATUSES),
-        timeout=3.0,
+        step, target[:64], journal_status, message[:200], timeout=3.0,
     )
     if not row["attempt_intact"]:
         return VerdictWrite("attempt_lost")
     if not row["account_intact"]:
         return VerdictWrite("superseded")
     return VerdictWrite("current", reactivated=row["reactivated"])
-
-
-# Use the same row lock for the journal and counter, so a successor cannot
-# receive the record for this attempt. The account write was already ordered
-# before any intervening cancellation; its database state is not rolled back.
-RECORD_SQL = """
-WITH attempt AS MATERIALIZED (
-    SELECT id FROM operation_queue
-     WHERE id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4
-       AND op_type='check_accounts_health' AND status='running'
-       AND NOT COALESCE(pause_requested,false)
-       AND NOT COALESCE(requires_approval,false)
-       AND (scheduled_for IS NULL OR scheduled_for <= statement_timestamp())
-     FOR UPDATE
-), logged AS (
-    INSERT INTO operation_log(op_id, step_num, target, status, message)
-    SELECT id, $5, $6, $7, $8 FROM attempt RETURNING op_id
-)
-UPDATE operation_queue q SET done_items=COALESCE(q.done_items,0)+1
- FROM logged WHERE q.id=logged.op_id
-"""
 
 
 NO_DEFERRED_INTENT = (

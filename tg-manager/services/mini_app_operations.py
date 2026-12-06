@@ -1237,6 +1237,7 @@ def setup_routes(app: web.Application, pool) -> None:
                         + _obus.REAL_TARGET_SQL + ") AS err_cnt")
             row = await pool.fetchrow(
                 f"SELECT op_type, params, label, status, total_items, done_items, "
+                f"(result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
                 f"(result->>'project_publish_scope_refused' IS NOT NULL "
                 f" OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required, "
                 f"{_err_cnt} "
@@ -1704,11 +1705,15 @@ def setup_routes(app: web.Application, pool) -> None:
             return None, _err("Неверный идентификатор операции", 400)
         row = await pool.fetchrow(
             "SELECT op_type, params, label, status, total_items, "
+            "(result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
             "(result->>'project_publish_scope_refused' IS NOT NULL "
             " OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required "
             "FROM operation_queue WHERE id=$1 AND owner_id=$2", op_id, uid)
         if not row:
             return None, _err("Не найдено", 404)
+        stop = _obus.retry_stop_blocker(row)
+        if stop:
+            return None, _err(stop, 409)
         if row["op_type"] == "deploy_network" and "topology_digest" in _row_params(row):
             return None, _err("Сверьте результат и заново откройте план развёртывания проекта", 409)
         if dict(row).get("review_required"):

@@ -14,7 +14,7 @@ import pytest
 @pytest.mark.parametrize("case", ["healthy", "reactivate", "weak_restricted", "auth", "weak",
                                  "toggle", "toggle_back", "replace_session", "newer_verdict",
                                  "stop_account", "lost_lease", "owner_move", "cancel", "pause", "defer",
-                                 "approval", "successor", "admin", "db_save_down", "db_log_down"])
+                                 "approval", "successor", "admin", "db_save_down", "db_log_down", "db_lost_ack"])
 async def test_actual_health_worker_persists_only_current_verdict(monkeypatch, case):
     dsn = os.getenv("INFRAGRAM_TEST_DSN")
     if not dsn:
@@ -93,7 +93,7 @@ async def test_actual_health_worker_persists_only_current_verdict(monkeypatch, c
 
         monkeypatch.setattr(am, "check_account_status_full", probe)
 
-        baseline = os.getenv("INFRAGRAM_HEALTH_VERDICT_BASELINE")
+        baseline = os.getenv("INFRAGRAM_HEALTH_VERDICT_ROLLBACK_REPRO")
         if baseline and case == "toggle":
             raw = Path(baseline).read_text()
             old = next(n for n in ast.parse(raw).body
@@ -103,26 +103,39 @@ async def test_actual_health_worker_persists_only_current_verdict(monkeypatch, c
             monkeypatch.setattr(worker, "handler_for", lambda kind: namespace["_exec_check_accounts_health"])
 
         class Witness:
-            account_writes = journal_writes = 0
+            writes = 0
 
             def __getattr__(self, key):
                 return getattr(pool, key)
 
             async def fetchrow(self, sql, *args, **kw):
                 if sql == account_health_verdict._SAVE:
-                    self.account_writes += 1
+                    self.writes += 1
                     if case == "db_save_down":
                         raise OSError("synthetic unavailable account write")
-                return await pool.fetchrow(sql, *args, **kw)
-
-            async def execute(self, sql, *args, **kw):
-                if sql == account_health_verdict.RECORD_SQL:
-                    self.journal_writes += 1
-                    if case == "db_log_down":
-                        raise OSError("synthetic unavailable local journal")
-                return await pool.execute(sql, *args, **kw)
+                row = await pool.fetchrow(sql, *args, **kw)
+                if sql == account_health_verdict._SAVE and case == "db_lost_ack":
+                    raise OSError("synthetic disconnect after committed response")
+                return row
 
         try:
+            if case == "db_log_down":
+                # Real database statement failure at the journal, not a mock
+                # before the account update. The account and counter must roll back.
+                await pool.execute("""
+                    CREATE FUNCTION fixture_reject_health_verdict_journal()
+                    RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN
+                        IF NEW.op_id = TG_ARGV[0]::bigint THEN
+                            RAISE EXCEPTION 'synthetic journal write rejection';
+                        END IF;
+                        RETURN NEW;
+                    END $$;
+                """)
+                await pool.execute(
+                    "CREATE TRIGGER fixture_health_reject_log BEFORE INSERT ON operation_log "
+                    "FOR EACH ROW EXECUTE FUNCTION fixture_reject_health_verdict_journal('%d')" % oid
+                )
             observed = Witness()
             await worker._process_pending(observed, None, slot_cap=1)
             task, = [t for t in worker._active_op_tasks if t.get_name()==f"op:{oid}"]
@@ -144,7 +157,7 @@ async def test_actual_health_worker_persists_only_current_verdict(monkeypatch, c
             if baseline and case == "toggle":
                 assert local["is_active"] is False and result["status"]=="partial", (
                     "previous worker overwrote the owner's disable and reported completion")
-            assert (observed.account_writes, observed.journal_writes) == (1, 1)
+            assert observed.writes == 1
             if case in {"toggle", "toggle_back", "replace_session", "newer_verdict", "stop_account", "lost_lease", "owner_move"}:
                 assert tuple(receipt)[:2] == ("partial",1), result
                 assert result["superseded"]==result["unchanged"]==1 and result["status_counts"]=={"superseded":1}
@@ -152,17 +165,17 @@ async def test_actual_health_worker_persists_only_current_verdict(monkeypatch, c
                 assert local["acc_status"]==("frozen" if case=="newer_verdict" else initial_status)
                 assert local["is_active"] == (case!="toggle")
                 assert local["is_premium"] is not True
-            elif case == "db_save_down":
-                assert tuple(receipt)[:2] == ("partial",1), result
-                assert result["save_unavailable"]==1 and result["status_counts"]=={"save_unavailable":1}
-                assert journal[0]["status"]=="error" and not local["is_premium"]
-            elif case == "db_log_down":
+            elif case in {"db_save_down", "db_log_down"}:
                 assert tuple(receipt)[:2] == ("partial",0), result
-                assert result["journal_unavailable"]==1 and not journal
-                assert local["is_premium"] is True
+                assert result["save_unavailable"]==1 and result["status_counts"]=={"save_unavailable":1}
+                assert not journal and not local["is_premium"] and local["acc_status"]==initial_status
+            elif case == "db_lost_ack":
+                assert tuple(receipt)[:2] == ("partial",1), result
+                assert result["save_unavailable"] == 1
+                assert len(journal)==1 and journal[0]["status"]=="ok" and local["is_premium"] is True
             else:
                 assert tuple(receipt)[:2] == ("done",1), result
-                assert result["superseded"]==result["save_unavailable"]==result["journal_unavailable"]==0
+                assert result["superseded"]==result["save_unavailable"]==0
                 assert local["acc_status"] == (
                     "session_expired" if case=="auth" else initial_status if case in {"weak", "weak_restricted"} else "active")
                 assert local["is_active"] is (case not in {"auth","weak_restricted"})
@@ -171,6 +184,9 @@ async def test_actual_health_worker_persists_only_current_verdict(monkeypatch, c
                     assert local["is_premium"] is True and local["has_photo"] is True
                 assert result["reactivated"] == (1 if case=="reactivate" else 0)
         finally:
+            if case == "db_log_down":
+                await pool.execute("DROP TRIGGER IF EXISTS fixture_health_reject_log ON operation_log; "
+                                   "DROP FUNCTION IF EXISTS fixture_reject_health_verdict_journal()")
             await pool.execute("DELETE FROM operation_queue WHERE id=$1",oid)
             await pool.execute("DELETE FROM tg_accounts WHERE id=$1",aid)
             worker.init_op_worker_pool(None)

@@ -11146,7 +11146,7 @@ function _opNextBtn(op) {
 let _opDoneBatch = [];
 let _opDoneBatchT = null;
 function queueOpComplete(op) {
-  if (!op || !op.id) return;
+  if (!op || !op.id || (op.status === 'cancelled' && op.lifecycle !== 'stopped')) return;
   // Один и тот же итог мог прийти дважды (переподключение во время пачки).
   if (_opDoneBatch.some(x => x.id === op.id)) return;
   _opDoneBatch.push(op);
@@ -11186,7 +11186,7 @@ function liveOpFinished(list) {
   (list || []).forEach(o => {
     const id = Number(o.id) || 0;
     if (!id) return;
-    const st = stb(o.status);
+    const st = o.lifecycle === 'stopped' ? _opLifeBadge(o) : stb(o.status);
     document.querySelectorAll('[data-op-badge="' + id + '"]').forEach(el => {
       el.className = 'badge ' + st[0];
       el.textContent = st[1];
@@ -11207,11 +11207,13 @@ function showOpCompleteBatch(list) {
   const el = document.getElementById('opDone');
   if (!el) return;
   const ok = list.filter(o => o.status === 'done').length;
-  const bad = list.length - ok;
-  const head = `${bad ? '⚠️' : '✅'} Завершились операции: ${list.length}`;
+  const stopped = list.filter(o => o.status === 'cancelled').length;
+  const bad = list.length - ok - stopped;
+  const head = `${bad ? '⚠️' : ok ? '✅' : '⏹'} Завершились операции: ${list.length}`;
   const parts = [];
   if (ok) parts.push(`${ok} успешно`);
   if (bad) parts.push(`${bad} с ошибкой`);
+  if (stopped) parts.push(`${stopped} остановлено`);
   // Показываем, ЧТО именно завершилось: сводка без имён не даёт узнать свою
   // операцию среди чужих.
   const names = list.slice(0, 3)
@@ -11230,21 +11232,24 @@ function showOpCompleteBatch(list) {
   _opDoneTimer = setTimeout(hideOpDone, 20000);
   try {
     const h = tg && tg.HapticFeedback;
-    if (h) h.notificationOccurred(bad ? 'error' : 'success');   // одна, а не по штуке на операцию
+    if (h && (bad || ok)) h.notificationOccurred(bad ? 'error' : 'success');   // одна, а не по штуке на операцию
   } catch(_) {}
 }
 function showOpComplete(op) {
   const el = document.getElementById('opDone');
   if (!el || !op || !op.id) return;
+  const stopped = op.status === 'cancelled' && op.lifecycle === 'stopped';
+  if (op.status === 'cancelled' && !stopped) return;
   const ok = op.status === 'done';
-  const head = `${ok ? '✅' : '⚠️'} ${esc(op.label || opRu(op.op_type) || 'Операция')}`;
+  const icon = stopped ? '⏹' : (ok ? '✅' : '⚠️');
+  const head = `${icon} ${esc(op.label || opRu(op.op_type) || 'Операция')}${stopped ? ': остановлена' : ''}`;
   // Честный итог: сначала summary операции, иначе причина ошибки, иначе счётчик.
   // Пустой плашки быть не должно — «завершилась» без результата это тот же
   // тихий успех, только в новом месте.
   // Плашка короткая — показываем первые строки, но обрез НЕ молчаливый: без
   // пометки владелец принимал видимую часть итога за весь итог («из 52
   // проверенных активны 46 и одна сессия — а остальные где?»).
-  const _lines = (op.summary || op.error_msg || `${op.done || 0}/${op.total || 0}`)
+  const _lines = (op.summary || (!stopped && op.error_msg) || `${op.done || 0}/${op.total || 0}`)
     .toString().trim().split('\n');
   const body = _lines.slice(0, 3).join('\n')
     + (_lines.length > 3 ? `\n… ещё ${_lines.length - 3} — в деталях` : '');
@@ -11255,7 +11260,7 @@ function showOpComplete(op) {
     <div class="od-title">${head}</div>
     <div class="od-sum">${esc(body)}</div>
     <div class="od-actions" style="display:flex;gap:8px;align-items:center;margin-top:8px">
-      ${_qaButtons(op) || (ok ? _opNextBtn(op) : op.project_review_required ? '' : `<button class="btn btn-p" style="flex:0 0 auto;padding:7px 14px;font-size:13px" onclick="event.stopPropagation();hideOpDone();retryOp(${op.id})">↺ Повторить</button>`)}
+      ${stopped ? '' : _qaButtons(op) || (ok ? _opNextBtn(op) : op.project_review_required ? '' : `<button class="btn btn-p" style="flex:0 0 auto;padding:7px 14px;font-size:13px" onclick="event.stopPropagation();hideOpDone();retryOp(${op.id})">↺ Повторить</button>`)}
       <span style="font-size:12px;color:var(--accent)">Открыть детали →</span>
     </div>`;
   el.onclick = () => { hideOpDone(); openOpDetail(op.id); };
@@ -11265,7 +11270,7 @@ function showOpComplete(op) {
   _opDoneTimer = setTimeout(hideOpDone, ok ? 12000 : 20000);
   try {
     const h = tg && tg.HapticFeedback;
-    if (h) h.notificationOccurred(ok ? 'success' : 'error');
+    if (h && !stopped) h.notificationOccurred(ok ? 'success' : 'error');
   } catch(_) {}
 }
 
@@ -17833,7 +17838,7 @@ async function openOpDetail(opId) {
           ? `<button type="button" class="btn btn-p" onclick="openNetworkBuilder(${project})" style="width:100%">Открыть проект</button>`
           : ''}
         </div>`;
-    } else if (['done','partial','failed','cancelled'].includes(o.status)) {
+    } else if (['done','partial','failed'].includes(o.status) || (o.status === 'cancelled' && o.lifecycle === 'stopped')) {
       html += `<div style="padding:8px 16px 0"><button class="btn btn-s" onclick="openOpClone(${Number(o.id)})" style="width:100%">✏️ Повторить с правками</button></div>`;
     }
     if (o.cleanup_available) {
@@ -18150,7 +18155,7 @@ function _opProgressMarkCancelled(id) {
   if (!row) return;
   row.style.opacity = '.55';
   const stop = row.querySelector('.op-progress-stop');
-  if (stop) { stop.removeAttribute('onclick'); stop.style.color = 'var(--hint)'; stop.textContent = 'Отменена'; }
+  if (stop) { stop.removeAttribute('onclick'); stop.style.color = 'var(--hint)'; stop.textContent = 'Остановка запрошена'; }
 }
 async function cancelOp(id, confirm = true) {
   // Отмена необратима, поэтому спрашиваем ВСЕГДА, если вызывающий не сказал
@@ -18239,7 +18244,9 @@ function opCanRetry(o) {
   if (o.project_review_required) return false;
   const st = String(o.status||'').toLowerCase();
   if (['pending','running','paused','scheduled'].includes(st)) return false;
-  if (st === 'failed' || st === 'cancelled') return true;
+  if (o.lifecycle === 'stopping') return false;
+  if (st === 'cancelled') return o.lifecycle === 'stopped';
+  if (st === 'failed') return true;
   if (st === 'done') {
     const done = +(o.done_items||0), total = +(o.total_items||0);
     if (total > 0 && done < total) return true;      // цель не добрана

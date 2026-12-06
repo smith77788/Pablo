@@ -91,10 +91,12 @@ _needs_db = pytest.mark.skipif(not _DSN, reason="нужна живая база:
 
 
 def _completed_ops_sql() -> str:
+    from services.mini_app_sse_completion import BATCH_LIMIT
+
     src = api_function("fetch_completed_ops")
     m = re.search(r'"""(\s*SELECT.*?)"""', src, re.DOTALL)
     assert m, "запрос итогов не найден в исходнике потока"
-    return m.group(1)
+    return m.group(1).replace("{BATCH_LIMIT}", str(BATCH_LIMIT))
 
 
 @pytest.fixture

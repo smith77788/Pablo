@@ -19,8 +19,20 @@ async def test_paired_health_verdict_latency(monkeypatch):
         pytest.skip("disposable PostgreSQL and exact previous source required")
     assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
 
+    import importlib.util
+    import sys
+    import services
     from database import db
     from services import account_health_verdict, account_manager, op_worker
+
+    prior_store = None
+    prior_store_path = os.getenv("INFRAGRAM_HEALTH_VERDICT_BASELINE_STORE")
+    if prior_store_path:
+        name = "_fixture_previous_health_store"
+        spec = importlib.util.spec_from_file_location(name, prior_store_path)
+        prior_store = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, name, prior_store)
+        spec.loader.exec_module(prior_store)
 
     source = ast.parse(Path(prior_path).read_text())
     previous = [node for node in source.body if isinstance(node, ast.AsyncFunctionDef)
@@ -68,11 +80,11 @@ async def test_paired_health_verdict_latency(monkeypatch):
 
             async def _run(self, method, sql, args, kwargs):
                 text = " ".join(sql.split())
-                if (sql == account_health_verdict._SAVE
+                if (sql == account_health_verdict._SAVE or (prior_store and sql == prior_store._SAVE)
                     or text.startswith(("UPDATE tg_accounts SET is_premium=",
                                         "UPDATE tg_accounts SET acc_status="))):
                     category = "account"
-                elif (sql == account_health_verdict.RECORD_SQL
+                elif ((prior_store and sql == prior_store.RECORD_SQL)
                       or text.startswith(("INSERT INTO operation_log(op_id, step_num, target, status, message)",
                                           "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1"))):
                     category = "journal"
@@ -106,9 +118,12 @@ async def test_paired_health_verdict_latency(monkeypatch):
             namespace["handler_for"] = dispatch
             monkeypatch.setattr(op_worker, "_run_op_task", old_run if handler is old else new_run)
             meter = Meter(latency)
-            await op_worker._process_pending(meter, None, slot_cap=1)
-            task, = [task for task in op_worker._active_op_tasks if task.get_name() == f"op:{oid}"]
-            await asyncio.wait_for(asyncio.shield(task), 15)
+            with monkeypatch.context() as fixture:
+                if handler is old and prior_store is not None:
+                    fixture.setattr(services, "account_health_verdict", prior_store)
+                await op_worker._process_pending(meter, None, slot_cap=1)
+                task, = [task for task in op_worker._active_op_tasks if task.get_name() == f"op:{oid}"]
+                await asyncio.wait_for(asyncio.shield(task), 15)
             row = await pool.fetchrow("""SELECT status,done_items,result,
                 1000*extract(epoch FROM (finished_at-created_at))::float AS ms
                 FROM operation_queue WHERE id=$1""", oid)
@@ -125,8 +140,8 @@ async def test_paired_health_verdict_latency(monkeypatch):
                 "SELECT id,is_active,acc_status,status_reason,is_premium,has_photo FROM tg_accounts "
                 "WHERE id=ANY($1::int[]) ORDER BY id", ids)]
             assert all(r[1:] == (True, "active", "fixture healthy", True, True) for r in states)
-            assert meter.counts == {"account": size * (3 if handler is old else 1),
-                                    "journal": size * (2 if handler is old else 1)}
+            expected = ((1,1) if prior_store is not None else (3,2)) if handler is old else (1,0)
+            assert meter.counts == {"account":size*expected[0],"journal":size*expected[1]}
             comparable = {k: v for k,v in result.items() if k not in
                           {"summary", "duration_s", "save_unavailable", "superseded", "journal_unavailable"}}
             return row["ms"], (comparable, records, states), meter.counts

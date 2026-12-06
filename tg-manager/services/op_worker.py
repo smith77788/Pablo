@@ -17922,7 +17922,7 @@ async def _exec_check_accounts_health(
     errors = 0
     # Сколько вердиктов НЕ записано в базу (ошибка связи, нет сессии, сессия без
     # подтверждения): плитки экрана «Аккаунты» их не увидят — см. итог ниже.
-    unchanged = superseded = save_unavailable = journal_unavailable = 0
+    unchanged = superseded = save_unavailable = 0
     # Разбивка спам-блока на временный/вечный (из spambot-ответа), чтобы
     # результат проверки показывал их раздельно — как отдельные счётчики/папки
     # «Временный/Вечный спамблок» в панели. Общий status остаётся 'spamblock'.
@@ -17965,7 +17965,7 @@ async def _exec_check_accounts_health(
 
     async def _check_one(idx: int, acc: dict) -> None:
         nonlocal errors, deactivated, reactivated, unchanged, superseded, save_unavailable
-        nonlocal spamblock_temp, spamblock_perm, attempt_ended, journal_unavailable
+        nonlocal spamblock_temp, spamblock_perm, attempt_ended
         session_str = acc.get("session_str") or ""
         result: dict = {"status": "no_session", "reason": ""}
         try:
@@ -17992,12 +17992,18 @@ async def _exec_check_accounts_health(
         )
         stored_reason = result.get("reason", "")
         reason = stored_reason.strip() if isinstance(stored_reason, str) else ""
+        _acc_label = acc.get("first_name") or acc.get("phone") or f"acc#{acc['id']}"
+        _verdict = _STATUS_LABELS.get(_count_key, _count_key)
+        _log_msg = f"{_verdict}{(' — ' + reason) if reason else ''}"
         try:
+            # Never replay: a disconnect may occur after all three writes commit.
             written = await _verdict_store.persist(
                 pool, op_id=op_id, requesting_owner=owner_id, worker=_WORKER_ID,
                 claimed_at=claimed_at, account_id=acc["id"], account_owner=acc["owner_id"],
                 revision=acc["health_state_revision"], mode=mode, status=status, reason=stored_reason,
                 profile=profile if isinstance(profile, dict) else None,
+                step=idx+1, target=str(_acc_label),
+                journal_status="ok" if status in _HEALTHY else "error", message=_log_msg,
             )
         except Exception as exc:
             log.warning("check_accounts_health: cannot confirm save (%s)", type(exc).__name__)
@@ -18006,11 +18012,11 @@ async def _exec_check_accounts_health(
             attempt_ended = True
             return
         if written.outcome == "superseded":
-            _count_key, reason = "superseded", ""
+            _count_key = "superseded"
             superseded += 1
             unchanged += 1
         elif written.outcome == "unavailable":
-            _count_key, reason = "save_unavailable", ""
+            _count_key = "save_unavailable"
             save_unavailable += 1
         else:
             reactivated += written.reactivated
@@ -18023,24 +18029,6 @@ async def _exec_check_accounts_health(
                     spamblock_perm += 1
 
         status_counts[_count_key] = status_counts.get(_count_key, 0) + 1
-        _acc_label = acc.get("first_name") or acc.get("phone") or f"acc#{acc['id']}"
-        _verdict = _STATUS_LABELS.get(_count_key, _count_key)
-        _log_msg = f"{_verdict}{(' — ' + reason) if reason else ''}"
-        journal_status = ("skipped" if written.outcome == "superseded" else
-                          "error" if written.outcome == "unavailable" else
-                          "ok" if status in _HEALTHY else "error")
-        try:
-            # Don't replay an increment after an ambiguous connection failure.
-            logged = await pool.execute(
-                _verdict_store.RECORD_SQL, op_id, owner_id, _WORKER_ID, claimed_at,
-                idx + 1, str(_acc_label)[:64], journal_status, _log_msg[:200], timeout=3.0,
-            )
-        except Exception as exc:
-            log.warning("check_accounts_health: cannot confirm journal (%s)", type(exc).__name__)
-            journal_unavailable += 1
-        else:
-            if logged == "UPDATE 0":
-                attempt_ended = True
 
 
     lanes = _health_check_lanes(accounts)
@@ -18103,10 +18091,8 @@ async def _exec_check_accounts_health(
                       f"изменила их статус" if unchanged else "")
     deact_note = f"\n🔒 Деактивировано: {deactivated}" if deactivated else ""
     react_note = f"\n🔄 Восстановлено: {reactivated}" if reactivated else ""
-    journal_note = (f"\n⚠️ Запись в журнал не подтверждена: {journal_unavailable}"
-                    if journal_unavailable else "")
     summary = (f"🔍 Проверено {n} аккаунтов\n" + " · ".join(parts)
-               + unchanged_note + deact_note + react_note + journal_note)
+               + unchanged_note + deact_note + react_note)
 
     # Refresh only this owner's current active cohort. The process-wide
     # cache can still contain accounts disabled or moved since a prior load.
@@ -18124,11 +18110,10 @@ async def _exec_check_accounts_health(
             log.debug("_exec_check_accounts_health: health snapshot persist failed: %s", _he)
 
     return {
-        "status": "partial" if superseded or save_unavailable or journal_unavailable else "done",
+        "status": "partial" if superseded or save_unavailable else "done",
         "checked": n,
         "superseded": superseded,
         "save_unavailable": save_unavailable,
-        "journal_unavailable": journal_unavailable,
         "deactivated": deactivated,
         "reactivated": reactivated,
         "status_counts": status_counts,

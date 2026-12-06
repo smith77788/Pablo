@@ -35,13 +35,13 @@ class _Pool:
         return self._accounts
 
     async def execute(self, q, *a, **kw):
-        if "operation_log" in q:
-            self.journal.append(a[4:])
         return "UPDATE 1"
 
     async def fetchrow(self, query, *a, **kw):
         assert "health_state_revision" in query
         assert kw["timeout"] > 0
+        assert "INSERT INTO operation_log" in query
+        self.journal.append(a[14:])
         return {"attempt_intact": True, "account_intact": True, "reactivated": False}
 
     async def fetchval(self, q, *a):
