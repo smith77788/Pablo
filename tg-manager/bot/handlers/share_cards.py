@@ -1,16 +1,23 @@
 """Public, editorial Telegram inline cards. A user chooses whether to send one."""
 import asyncio
-from dataclasses import dataclass
 import logging
 import os
 import re
 from html import escape
 
-from aiogram import Bot, Router
+from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
+from aiogram.filters.callback_data import CallbackData
 from aiogram.types import (
-    InlineKeyboardButton, InlineKeyboardMarkup, InlineQuery,
-    InlineQueryResultArticle, InputTextMessageContent, LinkPreviewOptions,
+    CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, InlineQuery,
+    InlineQueryResultArticle, InlineQueryResultsButton, InputTextMessageContent, LinkPreviewOptions,
+    Message,
+)
+
+from services.inline_catalog import (
+    BY_CARD_KEY, CARDS, CATEGORIES, SHARE_START_PARAMS, Card, PREVIEW_CARD_PREFIX,
+    PREVIEW_CATEGORY_PREFIX, PREVIEW_SEARCH_PREFIX, find_cards, preview_page, preview_start,
+    publish_selection, search_cards_from_key,
 )
 
 router = Router(name="public_share_cards")
@@ -21,65 +28,8 @@ CHANNEL_URL = "https://t.me/Infragram_Info"
 INLINE_PLACEHOLDER = "Карточки Infragram"
 
 
-@dataclass(frozen=True)
-class Card:
-    key: str
-    title: str
-    summary: str
-    body: str
-    search: str
-    main_label: str = "Открыть Mini App"
-    start: str = "share_app"
-
-
-CARDS = (
-    Card("app", "⚡ Infragram: рабочее место в Telegram",
-         "Один вход в ботов, каналы и операции",
-         "Ведёте Telegram-канал или работаете с ботами? Откройте Mini App, выберите "
-         "один свой ресурс и посмотрите, какие инструменты доступны вам.",
-         "главная обзор приложение app overview bots каналы infragram"),
-    Card("first", "🧭 Быстрый старт: один ресурс",
-         "Три шага после первого входа",
-         "1. Откройте Mini App.\n2. В «Ботах» или «Каналах» выберите один свой ресурс.\n"
-         "3. После пробного действия проверьте его статус в «Операциях».",
-         "быстрый старт начать обучение инструкция guide start first"),
-    Card("operations", "🎛 Рабочий центр Infragram",
-         "Где смотреть состояние и приоритеты",
-         "В Рабочем центре собраны приоритеты, рабочие пространства и состояние "
-         "сервиса. Откройте его в своём Mini App, чтобы проверить задачи.",
-         "операции состояние прогресс задачи рабочий центр operations status",
-         "Открыть Рабочий центр", "share_ops"),
-    Card("guard", "🛡 Модерация своего чата",
-         "Настройки защиты и модерации для администраторов",
-         "В Infragram можно настроить правила для своего чата: удаление служебного "
-         "шума, антиспам и команды модерации. Этот пост ничего не применяет к чату.",
-         "модерация модератор антиспам защита чат очистка guard moderation spam",
-         "Открыть модератор", "share_guard"),
-    Card("plans", "💳 Тарифы Infragram",
-         "Сравните возможности перед выбором",
-         "Сначала проверьте свой сценарий в Mini App. Когда понадобятся дополнительные "
-         "возможности, откройте меню тарифов и сравните доступные условия.",
-         "тариф тарифы планы подписка стоимость plans pricing subscription",
-         "Сравнить тарифы", "share_plans"),
-)
-
-
-SHARE_START_PARAMS = frozenset(card.start for card in CARDS)
-
-
-def _terms(text: str) -> list[str]:
-    return "".join(ch if ch.isalnum() else " " for ch in text[:256].casefold()).split()
-
-
-def find_cards(query: str) -> tuple[Card, ...]:
-    terms = _terms(query)
-    if not terms:
-        return CARDS if not query.strip() else ()
-    return tuple(
-        card for card in CARDS
-        if all(any(word.startswith(term) for word in _terms(card.search))
-               for term in terms)
-    )
+def card_text(card: Card) -> str:
+    return f"<b>{escape(card.title)}</b>\n\n{escape(card.body)}"
 
 
 def make_result(card: Card) -> InlineQueryResultArticle:
@@ -88,16 +38,100 @@ def make_result(card: Card) -> InlineQueryResultArticle:
         title=card.title,
         description=card.summary,
         input_message_content=InputTextMessageContent(
-            message_text=f"<b>{escape(card.title)}</b>\n\n{escape(card.body)}",
+            message_text=card_text(card),
             parse_mode="HTML",
             link_preview_options=LinkPreviewOptions(is_disabled=True),
         ),
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text=card.main_label, url=f"{BOT_URL}?start={card.start}")],
             [InlineKeyboardButton(text="Канал и инструкции", url=CHANNEL_URL)],
-            [InlineKeyboardButton(text="Поделиться карточкой", switch_inline_query="")],
+            [InlineKeyboardButton(text="Ещё из раздела «" + CATEGORIES[card.category][0] + "»",
+                                  switch_inline_query_current_chat="#" + card.category)],
+            [InlineKeyboardButton(text="Поделиться карточкой", switch_inline_query="id:" + card.key)],
         ]),
     )
+
+
+class CardPreviewCb(CallbackData, prefix="igpv"):
+    action: str
+    key: str = ""
+    page: int = 0
+
+
+def _selector(label: str, action: str, key: str = "", page: int = 0):
+    return InlineKeyboardButton(text=label, callback_data=CardPreviewCb(
+        action=action, key=key, page=page,
+    ).pack())
+
+
+def preview_catalog(key: str = "", page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
+    searching = key.startswith(PREVIEW_SEARCH_PREFIX)
+    matches = search_cards_from_key(key) if searching else ()
+    if (searching and not matches) or (key and not searching and key not in CATEGORIES):
+        key, page = "", 0
+    if not key:
+        groups = [_selector(names[0], "list", k) for k, names in CATEGORIES.items()]
+        rows = [groups[i:i+2] for i in range(0, len(groups), 2)]
+        return (f"<b>Каталог Infragram · {len(CARDS)} карточек</b>\n"
+                "Выберите раздел, затем карточку. До подтверждения публикации пост не отправляется.",
+                InlineKeyboardMarkup(inline_keyboard=rows))
+    entries = matches if searching else tuple(c for c in CARDS if c.category == key)
+    selection, page, more = preview_page(entries, page)
+    rows = [[_selector(c.title, "card", c.key, 0 if searching else page)] for c in selection]
+    arrows = []
+    if page:
+        arrows.append(_selector("← Назад", "list", key, page - 1))
+    if more:
+        arrows.append(_selector("Далее →", "list", key, page + 1))
+    if arrows:
+        rows.append(arrows)
+    rows.append([_selector("Все категории", "list")])
+    title = "Результаты поиска" if searching else CATEGORIES[key][0]
+    return f"<b>{escape(title)}</b> · {len(entries)} карточек", InlineKeyboardMarkup(
+        inline_keyboard=rows)
+
+
+def preview_card(card: Card, page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
+    # Exact post text and button labels, not a stub or a second copy of the content.
+    sent = make_result(card)
+    body = f"<b>Предпросмотр · в чат ещё ничего не отправлено</b>\n\n{card_text(card)}"
+    # Render the same keyboard layout, but keep its original actions inert here.
+    rows = [[_selector(button.text, "inspect") for button in row]
+            for row in sent.reply_markup.inline_keyboard]
+    return body, InlineKeyboardMarkup(inline_keyboard=rows + [
+        [InlineKeyboardButton(text="Выбрать чат для публикации",
+                              switch_inline_query=f"publish id:{card.key}")],
+        [_selector("← К разделу", "list", card.category, page),
+         _selector("Все категории", "list")],
+    ])
+
+
+async def open_card_preview(message: Message, start: str) -> None:
+    if message.chat.type != "private":
+        return
+    card = BY_CARD_KEY.get(start.removeprefix(PREVIEW_CARD_PREFIX)) if start.startswith(PREVIEW_CARD_PREFIX) else None
+    key = start.removeprefix(PREVIEW_CATEGORY_PREFIX) if start.startswith(PREVIEW_CATEGORY_PREFIX) else ""
+    if start.startswith(PREVIEW_SEARCH_PREFIX):
+        key = start
+    text, markup = preview_card(card) if card else preview_catalog(key)
+    await message.answer(text, parse_mode="HTML", reply_markup=markup)
+
+
+@router.callback_query(CardPreviewCb.filter(), F.message.chat.type == "private")
+async def browse_card_preview(callback: CallbackQuery, callback_data: CardPreviewCb) -> None:
+    if callback_data.action == "inspect":
+        await callback.answer("Это предпросмотр. Кнопка заработает в опубликованном посте.")
+        return
+    await callback.answer()
+    card = BY_CARD_KEY.get(callback_data.key) if callback_data.action == "card" else None
+    key = callback_data.key if callback_data.action == "list" else ""
+    text, markup = (preview_card(card, callback_data.page) if card
+                    else preview_catalog(key, callback_data.page))
+    try:
+        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=markup)
+    except TelegramBadRequest as exc:
+        if "message is not modified" not in exc.message.lower():
+            raise
 
 
 async def ensure_public_inline(bot: Bot) -> None:
@@ -139,7 +173,18 @@ async def ensure_public_inline(bot: Bot) -> None:
 async def public_share_cards(query: InlineQuery, bot: Bot) -> None:
     # The dispatcher is shared by mirrors. Brand cards belong to the main bot only.
     me = await bot.me()
-    results = ([make_result(card) for card in find_cards(query.query)]
-               if (me.username or "").casefold() == BOT_USERNAME.casefold() else [])
-    # Even a cached default catalog must not bypass the dispatcher's account checks.
-    await query.answer(results, cache_time=45, is_personal=True)
+    primary = (me.username or "").casefold() == BOT_USERNAME.casefold()
+    if not primary or query.offset:
+        await query.answer([], cache_time=15, is_personal=True)
+        return
+    card = publish_selection(query.query)
+    if card:
+        # This query is generated only by the distinct Publish button. Native
+        # Telegram still requires a separate selection in the chosen chat.
+        await query.answer([make_result(card)], cache_time=0, is_personal=True)
+        return
+    await query.answer([], cache_time=0, is_personal=True, button=InlineQueryResultsButton(
+        text="Открыть предпросмотр и каталог" if find_cards(query.query) or not query.query.strip()
+        else "Нет совпадений · открыть каталог",
+        start_parameter=preview_start(query.query),
+    ))

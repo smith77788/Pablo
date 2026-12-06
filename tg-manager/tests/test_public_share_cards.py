@@ -4,11 +4,13 @@ from pathlib import Path
 import pytest
 
 from bot.handlers import share_cards as cards
+from services import inline_catalog as catalog
 
 
 @pytest.mark.parametrize(("query", "keys"), [
-    ("", ("app", "first", "operations", "guard", "plans")), ("ТАРИФ", ("plans",)),
-    ("быстрый старт", ("first",)), ("app", ("app",)),
+    ("id:plans", ("plans",)), ("id:not_found", ()),
+    ("быстрый старт", ("first",)), ("id:app", ("app",)),
+    ("#клиенты канбан", ("deals",)), ("#старт подключение", ("checklist",)),
     ("<script>alert(1)</script>", ()), ("/", ()), ("z" * 500, ()),
 ])
 def test_search_offers_only_public_editorial_cards(query, keys):
@@ -24,13 +26,20 @@ def test_cards_use_public_links_and_no_callbacks_or_web_app_button():
         rows = r.reply_markup.inline_keyboard
         assert rows[0][0].url == cards.BOT_URL + "?start=" + c.start
         assert rows[1][0].url == cards.CHANNEL_URL
-        assert rows[2][0].switch_inline_query == ""
+        assert rows[2][0].switch_inline_query_current_chat == "#" + c.category
+        assert rows[3][0].switch_inline_query == "id:" + c.key
         assert all(b.web_app is None and b.callback_data is None for row in rows for b in row)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("username,expected", [(cards.BOT_USERNAME.lower(), 5), ("mirrorbot", 0)])
-async def test_inline_dispatcher_sends_only_a_private_cache_answer(username, expected):
+@pytest.mark.parametrize("username,query,count,start", [
+    (cards.BOT_USERNAME.lower(), "", 0, "share_preview"),
+    (cards.BOT_USERNAME, "id:guard", 0, "pv_guard"),
+    (cards.BOT_USERNAME, "publish id:guard", 1, None),
+    (cards.BOT_USERNAME, "publish id:unknown", 0, "share_preview"),
+    ("mirrorbot", "", 0, None),
+])
+async def test_inline_dispatcher_previews_by_default_and_requires_publish(username, query, count, start):
     from aiogram import Bot, Dispatcher
     from aiogram.client.session.aiohttp import AiohttpSession
     from aiogram.methods import AnswerInlineQuery, GetMe
@@ -53,14 +62,18 @@ async def test_inline_dispatcher_sends_only_a_private_cache_answer(username, exp
     async with Bot("123:test", session=session) as bot:
         update = Update.model_validate({
             "update_id": 734,
-            "inline_query": {"id": "fixture", "query": "", "offset": "",
+            "inline_query": {"id": "fixture", "query": query, "offset": "",
                              "from": {"id": 42, "is_bot": False, "first_name": "Tester"}},
         }, context={"bot": bot})
         await dp.feed_update(bot, update)
     assert [type(m) for m in session.sent] == [GetMe, AnswerInlineQuery]
     answer = session.sent[-1]
     assert answer.inline_query_id == "fixture"
-    assert answer.is_personal and len(answer.results) == expected
+    assert answer.is_personal and len(answer.results) == count
+    assert not answer.next_offset
+    assert (answer.button.start_parameter if answer.button else None) == start
+    if count:
+        assert answer.results[0].id.endswith("-guard")
 
 
 def test_live_wiring_and_deep_links_match_the_catalog():
@@ -84,13 +97,13 @@ def test_live_wiring_and_deep_links_match_the_catalog():
             continue
         links[value.value] = {n.func.id for n in ast.walk(node)
                               if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
-    assert set(links) == {c.start for c in cards.CARDS}
+    assert set(links) == {c.start for c in cards.CARDS if c.route is None}
     assert links["share_app"] == {"cmd_app"}
     assert links["share_plans"] == {"cmd_subscription"}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("param", sorted(cards.SHARE_START_PARAMS))
+@pytest.mark.parametrize("param", sorted(cards.SHARE_START_PARAMS | {"share_preview", "pv_invalid", "pvs_123"}))
 async def test_group_deep_links_stop_before_accessing_private_workflows(param):
     from types import SimpleNamespace
     from bot.handlers.start import cmd_start
@@ -151,3 +164,96 @@ async def test_activation_is_scoped_minimal_and_idempotent(monkeypatch, username
             "inline_query_placeholder": cards.INLINE_PLACEHOLDER,
             "needs_inline_query_location": False,
         }
+
+
+def test_new_cards_have_distinct_private_routes_supported_by_real_mini_app():
+    import re
+    root = Path(__file__).resolve().parents[1]
+    js = (root / "mini_app/index.html").read_text()
+    action = js.split("function runPulseAction(a)", 1)[1].split("async function recoverNudgeOpen", 1)[0]
+    new_cards = [c for c in catalog.CARDS if c.route]
+    assert len(new_cards) >= 20
+    assert len({c.route for c in new_cards}) == len(new_cards)
+    assert len({c.start for c in new_cards}) == len(new_cards)
+    for card in new_cards:
+        assert re.fullmatch(r"[a-z0-9_:-]+", card.route)
+        kind, _, key = card.route.partition(":")
+        assert f"k==='{kind}'" in action
+        if kind == "section":
+            assert f'data-section="{key}"' in js
+        assert catalog.BY_START[card.start] is card
+
+
+def test_catalog_menu_covers_every_category_and_query():
+    text, menu = cards.preview_catalog()
+    assert str(len(catalog.CARDS)) in text
+    keys = [cards.CardPreviewCb.unpack(btn.callback_data).key
+            for row in menu.inline_keyboard for btn in row]
+    assert keys == list(catalog.CATEGORIES)
+    for key in keys:
+        matches = catalog.find_cards("#" + key)
+        assert matches and {card.category for card in matches} == {key}
+
+
+def test_catalog_paginates_hundreds_without_duplicates():
+    from dataclasses import replace
+
+    source = tuple(replace(catalog.CARDS[0], key=f"fixture_{i}") for i in range(325))
+    seen = []
+    i = 0
+    while True:
+        page, index, more = catalog.preview_page(source, i)
+        assert index == i and 0 < len(page) <= catalog.PAGE_SIZE
+        seen.extend(page)
+        if not more:
+            break
+        i += 1
+    assert seen == list(source)
+
+
+def test_search_deep_link_carries_results_not_the_raw_query():
+    raw_query = "каналы"
+    matches = catalog.find_cards(raw_query)
+    key = catalog.preview_start(raw_query)
+    assert len(matches) > 1
+    assert key.startswith(catalog.PREVIEW_SEARCH_PREFIX)
+    assert raw_query not in key and len(key) <= 50
+    recovered = catalog.search_cards_from_key(key)
+    assert {c.key for c in recovered} == {c.key for c in matches}
+    text, menu = cards.preview_catalog(key)
+    assert "Результаты поиска" in text
+    assert all(len(b.callback_data.encode()) <= 64 for row in menu.inline_keyboard for b in row)
+
+
+def test_preview_is_exact_and_has_a_distinct_publish_step():
+    for card in catalog.CARDS:
+        preview, kb = cards.preview_card(card)
+        article = cards.make_result(card)
+        assert article.input_message_content.message_text in preview
+        sent_rows = article.reply_markup.inline_keyboard
+        preview_rows = kb.inline_keyboard[:len(sent_rows)]
+        assert [[b.text for b in row] for row in preview_rows] == [
+            [b.text for b in row] for row in sent_rows]
+        assert all(b.callback_data == "igpv:inspect::0" and not b.url
+                   for row in preview_rows for b in row)
+        btn = kb.inline_keyboard[len(sent_rows)][0]
+        assert btn.text == "Выбрать чат для публикации"
+        assert catalog.publish_selection(btn.switch_inline_query) is card
+        assert not btn.url
+    assert catalog.publish_selection("id:guard") is None
+
+
+@pytest.mark.asyncio
+async def test_private_catalog_card_builds_a_fixed_webapp_url(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import config
+    from bot.handlers.start import _open_shared_app_section
+
+    monkeypatch.setattr(config, "MINI_APP_URL", "https://infragram.up.railway.app/miniapp/?discard=1#old")
+    msg = SimpleNamespace(answer=AsyncMock())
+    card = catalog.BY_START["share_deals"]
+    await _open_shared_app_section(msg, card)
+    markup = msg.answer.await_args.kwargs["reply_markup"]
+    assert markup.inline_keyboard[0][0].web_app.url == "https://infragram.up.railway.app/miniapp/#deals"

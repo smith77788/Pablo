@@ -271,12 +271,12 @@ async def cb_onboarding_change(call: CallbackQuery, pool: asyncpg.Pool) -> None:
 
 @router.message(CommandStart())
 async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
-    from bot.handlers.share_cards import SHARE_START_PARAMS
+    from services.inline_catalog import BY_START, SHARE_START_PARAMS, is_preview_start
 
     args = (message.text or "").split(maxsplit=1)
     start_param = args[1].strip() if len(args) > 1 else ""
     # Share cards are public, but opening their workflows is a private bot action.
-    if start_param in SHARE_START_PARAMS and message.chat.type != "private":
+    if (start_param in SHARE_START_PARAMS or is_preview_start(start_param)) and message.chat.type != "private":
         return
 
     uid = message.from_user.id
@@ -349,6 +349,11 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
     except Exception:
         log_exc_swallow(log, "Не удалось обработать вход пользователя")
 
+    if is_preview_start(start_param):
+        from bot.handlers.share_cards import open_card_preview
+        await open_card_preview(message, start_param)
+        return
+
     # These public share-card links only open a UI; they never initiate payment.
     if start_param == "share_app":
         await cmd_app(message)
@@ -368,6 +373,11 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
         kb.button(text="🛡 Открыть настройки модерации", callback_data=GuardCb(action="menu"))
         await message.answer("Выберите свой чат в меню модерации. Эта кнопка ничего не удаляет.",
                              reply_markup=kb.as_markup())
+        return
+
+    card = BY_START.get(start_param)
+    if card and card.route:
+        await _open_shared_app_section(message, card)
         return
 
     # pay_<plan> → redirect to subscription screen
@@ -867,6 +877,21 @@ def _app_entry_url(value: str) -> str:
         return _valid_mini_app_url(urlunsplit(parts._replace(query="", fragment="")))
     except ValueError:
         return ""
+
+
+async def _open_shared_app_section(message: Message, card) -> None:
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+    from config import MINI_APP_URL
+
+    url = _app_entry_url(MINI_APP_URL)
+    if not url:
+        await cmd_app(message)
+        return
+    button = InlineKeyboardButton(text=card.main_label,
+                                  web_app=WebAppInfo(url=f"{url}#{card.route}"))
+    await message.answer(f"<b>{html.escape(card.title)}</b>\n\n{html.escape(card.summary)}",
+                         parse_mode="HTML",
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]))
 
 
 @router.message(Command("app"))
