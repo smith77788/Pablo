@@ -34,9 +34,12 @@ _SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "tests"}
 _REF = re.compile(
     r"\b(?:FROM|JOIN|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(?:ONLY\s+)?"
     r"([a-z_][a-z0-9_]{3,})\b", re.I)
-# Имена CTE (`WITH x AS (`, `, y AS (`) — это не таблицы.
+# Имена CTE (`WITH x AS (`, `, y AS (`) — это не таблицы. Список колонок после
+# имени (`WITH x(col) AS (`) — законная форма Postgres, и без неё измеритель
+# объявлял CTE «таблицей, которой не создаёт ни одна миграция»: проверено
+# 06.12.2026 на health_owner_scope в предстартовой проверке здоровья.
 _CTE = re.compile(
-    r"(?:\bWITH\b(?:\s+RECURSIVE)?|,)\s*([a-z_][a-z0-9_]*)\s+AS\s*"
+    r"(?:\bWITH\b(?:\s+RECURSIVE)?|,)\s*([a-z_][a-z0-9_]*)\s*(?:\([^()]*\)\s*)?AS\s*"
     r"(?:(?:NOT\s+)?MATERIALIZED\s*|\{\w+\}\s*)?\(", re.I)
 # `EXTRACT(EPOCH FROM col)` — FROM здесь не про таблицу.
 _EXTRACT = re.compile(r"\bEXTRACT\s*\([^)]*\)", re.I)
@@ -257,6 +260,20 @@ def test_detector_catches_a_typo():
     sql = "UPDATE operations SET status = 'pending' WHERE id = $1"
     hits = [m.group(1).lower() for m in _REF.finditer(sql)]
     assert hits == ["operations"]
+
+
+def test_a_cte_with_a_column_list_is_not_a_table():
+    """`WITH x(col) AS (...)` — то же CTE, только с объявленной колонкой."""
+    sql = ("WITH health_owner_scope(foreign_account_count) AS ("
+           " SELECT COUNT(*) FROM tg_accounts) "
+           "SELECT * FROM health_owner_scope scope")
+    ctes = {m.group(1).lower() for m in _CTE.finditer(sql)}
+    assert "health_owner_scope" in ctes, (
+        "CTE со списком колонок не распознан — измеритель объявит его "
+        "несуществующей таблицей")
+    refs = {m.group(1).lower() for m in _REF.finditer(sql)}
+    assert refs - ctes == {"tg_accounts"}, (
+        f"лишние или потерянные ссылки на таблицы: {sorted(refs - ctes)}")
 
 
 def test_detector_ignores_a_cte_defined_in_another_fstring_piece():

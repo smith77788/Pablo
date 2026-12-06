@@ -1916,14 +1916,20 @@ def _page_meta(offset: int, limit: int, shown: int, total=None) -> dict:
     return out
 
 
-def _list_limit(request: web.Request, default: int, maximum: int) -> int:
+def _list_limit(request: web.Request, default: int, maximum: int,
+                key: str = "limit") -> int:
     """Потолок списка: по умолчанию короткий, по просьбе экрана — больший.
 
     Экран сначала берёт первую страницу, а когда владелец нажимает «Показать
     ещё», просит тот же список с большим потолком. Без этого списки молча
     обрывались: тридцать из восьмидесяти выглядели как «всё, что есть».
+
+    `key` — имя параметра в адресе. Он нужен там, где ОДНА ручка отдаёт два
+    независимых списка (карточка кампании ЛС: разбивка по аккаунтам и лента
+    получателей): с общим `limit` нажатие «показать ещё» у одного списка
+    раздувало бы и второй, а страницы разъезжались бы.
     """
-    raw = request.rel_url.query.get("limit")
+    raw = request.rel_url.query.get(key)
     if raw is None:
         return default
     return min(validate_integer(raw, min_val=1, max_val=maximum) or default, maximum)
@@ -2052,13 +2058,17 @@ def _self_hosts(request: web.Request) -> set[str]:
     return hosts
 
 
-def _list_offset(request: web.Request, maximum: int = 10_000_000) -> int:
+def _list_offset(request: web.Request, maximum: int = 10_000_000,
+                 key: str = "offset") -> int:
     """Сдвиг страницы. Мусор и отрицательное — ноль, а не ошибка запроса.
 
     `OFFSET -5` Postgres не принимает, и запрос падает пятисоткой: экран
     показывает «внутренняя ошибка сервера» там, где достаточно начать с начала.
+
+    `key` — имя параметра в адресе, для ручки с двумя независимыми списками
+    (см. `_list_limit`).
     """
-    raw = request.rel_url.query.get("offset")
+    raw = request.rel_url.query.get(key)
     if raw is None:
         return 0
     return validate_integer(raw, min_val=0, max_val=maximum) or 0

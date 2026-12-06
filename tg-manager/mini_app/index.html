@@ -3297,7 +3297,12 @@ textarea.ff-control{resize:vertical}
     <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
     <div class="hdr-title">👥 Пользователи</div>
   </div>
-  <div class="sb" id="adm-users-body"></div>
+  <div class="sb">
+    <input id="admUsersQ" type="search" placeholder="Поиск: имя, @ник или id"
+           oninput="admUsersSearch()" aria-label="Поиск по пользователям"
+           style="width:100%;margin:0 0 8px;padding:8px 10px;font-size:13px">
+    <div id="adm-users-body"></div>
+  </div>
 </div>
 
 <!-- ══════════════════════ ADMIN USER DETAIL ══════════════════════ -->
@@ -4914,7 +4919,7 @@ textarea.ff-control{resize:vertical}
       Откройте бота, чтобы посмотреть, что он помнит, поправить факты или выключить память.
     </div>
     <div class="sec">Память по ботам</div>
-    <input id="semQ" type="search" placeholder="Поиск по имени или @нику бота" oninput="semSearch()"
+    <input id="semBotQ" type="search" placeholder="Поиск по имени или @нику бота" oninput="semSearch()"
            style="width:calc(100% - 32px);margin:0 16px 6px;padding:8px 10px;font-size:13px">
     <div class="lst" id="semList"><div class="spin-wrap"><div class="spin"></div></div></div>
   </div>
@@ -28267,6 +28272,9 @@ async function giftsLoadMore() {
 }
 let GIFT_PAY = 'auto';
 let GIFT_RECIPS = [];
+// Потолки страниц: первая страница короткая, «показать всё» просит больше.
+let GIFT_RECIPS_LIMIT = 100;
+let CROSSPOST_LIMIT = 100;
 
 async function openGifts() {
   push('s-gifts');
@@ -28363,10 +28371,15 @@ function giftsTransferStart() {
 
 async function gtLoadSaved() {
   try {
-    const d = await api('/api/miniapp/gifts/recipients');
+    const d = await api('/api/miniapp/gifts/recipients?limit=' + GIFT_RECIPS_LIMIT);
     GIFT_RECIPS = listOf(d,'recipients');
+    const gtTotal = totalOf(d, GIFT_RECIPS);
     if (!GIFT_RECIPS.length) { txt('gtSaved',''); return; }
-    txt('gtSaved', '<div class="sec">Сохранённые получатели</div>' + GIFT_RECIPS.map((r,n)=>`
+    // `moreBtn` сам печатает «показать ещё · N из M» — число владелец видит,
+    // а не догадывается, что список кончился.
+    txt('gtSaved', '<div class="sec">Сохранённые получатели</div>'
+      + moreBtn(GIFT_RECIPS.length, gtTotal, 'gtShowAllSaved()')
+      + GIFT_RECIPS.map((r,n)=>`
       <div class="row tap" onclick="gtPickSaved(${n})" role="button" tabindex="0">
         <div class="row-ico" style="background:var(--bg-blue-16)">${r.is_main_admin?'👑':'👤'}</div>
         <div class="row-body"><div class="row-name">${esc(r.name||('@'+(r.username||'')))}</div>
@@ -28381,6 +28394,13 @@ async function gtLoadSaved() {
                          + 'вводите ник вручную внимательно'),
                 retryCall('gtLoadSaved')));
   }
+}
+
+function gtShowAllSaved() {
+  // Передача подарка необратима: выбрать не того получателя из-за того, что
+  // нужный не влез в страницу, дороже лишнего запроса.
+  GIFT_RECIPS_LIMIT = 500;
+  gtLoadSaved();
 }
 
 function gtPickSaved(n) {
@@ -29959,8 +29979,13 @@ async function openDmReport(id) {
       if (_DMR_RECENT.length) {
         h += `<div class="sec">Последние отправки</div><div class="lst">`
            + _DMR_RECENT.slice(0,20).map((r,i)=>dmrRow('rep',i)).join('') + `</div>`;
-        if (_DMR_RECENT.length > 20) {
-          h += `<button class="btn btn-s" style="width:100%;margin:8px 0" onclick="openDmLog({status:'',reason:'',title:'Все получатели'})">Показать всех получателей</button>`;
+        // Сколько получателей всего: лента обрезана и сервером, и этим
+        // срезом, и раньше число знал только сервер — кнопка обещала «всех»,
+        // не говоря, сколько их.
+        const recTot = Number(d.recent_total || _DMR_RECENT.length);
+        if (recTot > 20) {
+          h += moreBtn(Math.min(_DMR_RECENT.length, 20), recTot,
+                       `openDmLog({status:'',reason:'',title:'Все получатели'})`);
         }
       }
     }
@@ -37828,7 +37853,9 @@ let SEM_Q = '', _semQT = null;
 function semSearch() {
   clearTimeout(_semQT);
   _semQT = setTimeout(() => {
-    const el = document.getElementById('semQ');
+    // id поля — semBotQ, а не semQ: semQ занят поиском ФАКТОВ на соседнем
+    // экране, и getElementById отдаёт первый в документе.
+    const el = document.getElementById('semBotQ');
     SEM_Q = el ? el.value.trim() : '';
     openSemanticMemory();
   }, 300);
@@ -37874,7 +37901,7 @@ async function openSemanticMemory(more) {
   } catch(e) { txt('semList', errHtml(errRu(e), retryCall('openSemanticMemory'))); }
 }
 function semClearQ() {
-  const el = document.getElementById('semQ'); if (el) el.value = '';
+  const el = document.getElementById('semBotQ'); if (el) el.value = '';
   SEM_Q = ''; openSemanticMemory();
 }
 function renderSemSettings(botId) {
@@ -40073,18 +40100,45 @@ async function submitOpClone(opId) {
   }
 }
 
-async function openAdminUsers() {
-  push('s-admin-users');
+let ADM_USERS_Q = '', ADM_USERS_LIMIT = 100, _admUsersT = null;
+// Поиск по пользователям платформы — НА СЕРВЕРЕ: страница сотней последних, и
+// отбор по ней не нашёл бы никого, кто в неё не попал.
+function admUsersSearch() {
+  clearTimeout(_admUsersT);
+  _admUsersT = setTimeout(() => {
+    const el = document.getElementById('admUsersQ');
+    ADM_USERS_Q = el ? el.value.trim() : '';
+    ADM_USERS_LIMIT = 100;
+    openAdminUsers(true);
+  }, 350);
+}
+function admUsersMore() { ADM_USERS_LIMIT += 200; openAdminUsers(true); }
+function admUsersClearQ() {
+  const el = document.getElementById('admUsersQ'); if (el) el.value = '';
+  ADM_USERS_Q = ''; openAdminUsers(true);
+}
+
+async function openAdminUsers(keep) {
+  if (!keep) { ADM_USERS_Q = ''; ADM_USERS_LIMIT = 100; }
+  if (!keep) push('s-admin-users');
   txt('adm-users-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/admin/users');
-    const users = d.users || [];
+    const d = await api('/api/miniapp/admin/users?limit=' + ADM_USERS_LIMIT
+                        + '&q=' + encodeURIComponent(ADM_USERS_Q));
+    const users = listOf(d,'users');
+    const usersTotal = totalOf(d, users);
     // Пустой список рисовал пустой div: экран оставался заголовком над
     // чернотой — ни слова о том, что это, пусто или сломалось. Замерено
     // обходом на пустых ответах: ни одного знака на всём экране.
     if (!users.length) {
-      txt('adm-users-body', empty('👥','Пользователей нет',
-        'Здесь появятся все, кто открыл мини-апп хотя бы раз'));
+      // Пустой поиск и пустая платформа — разные ответы: совет к ним разный.
+      txt('adm-users-body', ADM_USERS_Q
+        ? empty('🔍','Никого не нашлось',
+                'По запросу «' + esc(ADM_USERS_Q) + '» совпадений нет')
+          + '<button class="btn btn-s" style="width:100%;margin-top:8px" '
+          + 'onclick="admUsersClearQ()">Сбросить поиск</button>'
+        : empty('👥','Пользователей нет',
+                'Здесь появятся все, кто открыл мини-апп хотя бы раз'));
       return;
     }
     let html = '<div style="display:flex;flex-direction:column;gap:8px">';
@@ -40098,6 +40152,9 @@ async function openAdminUsers() {
       </div>`;
     }
     html += '</div>';
+    html = `<div class="field-note">Показано ${num(users.length)} из ${num(usersTotal)}${
+      ADM_USERS_Q ? ' по запросу «' + esc(ADM_USERS_Q) + '»' : ''}</div>` + html
+      + moreBtn(users.length, usersTotal, 'admUsersMore()');
     txt('adm-users-body', html);
   } catch(e) { txt('adm-users-body', errHtml(errRu(e), retryCall('openAdminUsers'))); }
 }
@@ -40674,10 +40731,12 @@ async function loadCrosspost() {
   const el = document.getElementById('crosspostList');
   if (!el) return;
   try {
-    const d = await api('/api/miniapp/crosspost/links');
-    const links = d.links||[];
+    const d = await api('/api/miniapp/crosspost/links?limit=' + CROSSPOST_LIMIT);
+    const links = listOf(d,'links');
+    const cpTotal = totalOf(d, links);
     if (!links.length) { el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Правил нет. Добавьте ребро «кросспостинг» в связку и разверните её.</div>'; return; }
-    el.innerHTML = links.map(l=>`<div class="row">
+    el.innerHTML = moreBtn(links.length, cpTotal, 'crosspostShowAll()')
+      + links.map(l=>`<div class="row">
       <div class="row-ico" style="background:${l.enabled?'var(--bg-green-16)':'rgba(113,113,122,.16)'}">🔁</div>
       <div class="row-body"><div class="row-name" style="font-size:13px">${esc(l.source_title)} → ${esc(l.target_title)}</div>
       <div class="row-val">переслано ${num(l.forwarded_total||0)}${l.last_run_at?' · '+ago(l.last_run_at):' · ещё не запускалось'}</div></div>
@@ -40688,6 +40747,11 @@ async function loadCrosspost() {
     el.innerHTML = errHtml(errRu(e), 'loadCrosspost()');
   }
 }
+function crosspostShowAll() {
+  CROSSPOST_LIMIT = 500;
+  loadCrosspost();
+}
+
 async function runCrosspost() {
   try {
     const r = await api('/api/miniapp/crosspost/run', {method:'POST', body:'{}'});
