@@ -94,8 +94,19 @@ def test_project_repairs_a_confirmed_receipt_without_repeating_transport(monkeyp
                 await asyncio.sleep(max(float(delay),0)+.05)
                 await pool.execute("DELETE FROM executor_lease")
                 assert await op_worker._rguard.acquire_executor_lease(pool,op_worker._WORKER_ID)
+                # Postgres CI shards share their fixture database across test files.
+                # Dispatch only this operation, not stale jobs from another fixture
+                # that use the same patched transport and inflate its call count.
+                # Exercise the real queue claim and preserve the no-repeat assertion.
+                await pool.execute(
+                    """UPDATE operation_queue
+                       SET created_at=LEAST(now(), (SELECT MIN(created_at) FROM operation_queue))
+                                      -interval '1 second'
+                       WHERE id=$1 AND owner_id=$2""",
+                    op, owner,
+                )
                 start=perf_counter()
-                await op_worker._process_pending(pool,None)
+                await op_worker._process_pending(pool,None,slot_cap=1)
                 for _ in range(60):
                     if await pool.fetchval("SELECT status FROM operation_queue WHERE id=$1",op)=="done":
                         break

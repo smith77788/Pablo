@@ -5352,10 +5352,12 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
                     "watchdog_cancelled_orphans",
                     lambda: _watchdog_cancelled_orphans(pool, bot))
             if _watchdog_tick % 3 == 0:
-                from services.geo_channel_series import advance_due
+                async def advance_geo_series():
+                    from services.geo_channel_series import advance_due
 
-                await _maintenance_step("geo_channel_series",
-                                        lambda: asyncio.wait_for(advance_due(pool), timeout=3))
+                    await asyncio.wait_for(advance_due(pool), timeout=3)
+
+                await _maintenance_step("geo_channel_series", advance_geo_series)
             # Alert admins about stuck operations every ~5 minutes (30 cycles)
             if _watchdog_tick % 30 == 0:
                 await _maintenance_step(
@@ -5390,13 +5392,14 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
         # One extra, scoped claim at most per normal round; watcher cadence
         # and split/sharded deployments keep their normal fallback.
         deadline = time.monotonic() + _POLL_INTERVAL
-        hints = await factory_wake.take(_POLL_INTERVAL)
-        if hints:
-            async def dispatch_factory_hint():
-                if await _rguard.acquire_executor_lease(pool, _WORKER_ID, _role):
-                    await _process_pending(pool, bot, factory_hint_ids=hints)
+        async def dispatch_factory_hint():
+            hints = await factory_wake.take(_POLL_INTERVAL)
+            if hints and await _rguard.acquire_executor_lease(pool, _WORKER_ID, _role):
+                await _process_pending(pool, bot, factory_hint_ids=hints)
 
-            await _maintenance_step("factory_dispatch_hint", dispatch_factory_hint)
+        # Ускорение одного заказа не должно перезапускать исполнителя и
+        # прерывать нормальный разбор всей очереди, если ожидание подсказки упало.
+        await _maintenance_step("factory_dispatch_hint", dispatch_factory_hint)
         await asyncio.sleep(max(0, deadline - time.monotonic()))
 
 
@@ -6094,7 +6097,7 @@ async def _admit_claimed_dispatch(pool, row: dict) -> bool:
             else:
                 return True
             await conn.execute(
-                "UPDATE operation_queue SET status=$5,started_at=NULL,claimed_by=NULL "
+                "UPDATE operation_queue SET status=$5,started_at=NULL,claimed_by=NULL,acct_wait_since=NULL "
                 f"WHERE {scope} AND status='running'", *args, next_status,
             )
             return False
@@ -6105,7 +6108,7 @@ async def _admit_claimed_dispatch(pool, row: dict) -> bool:
         await _retrying_execute(
             pool,
             "UPDATE operation_queue SET status='pending',started_at=NULL,claimed_by=NULL,"
-            "scheduled_for=GREATEST(scheduled_for,now()+interval '10 seconds') "
+            "acct_wait_since=NULL,scheduled_for=GREATEST(scheduled_for,now()+interval '10 seconds') "
             f"WHERE {scope} AND status='running'", *args,
             log_ctx=f"[dispatch_admit_retry op={op_id}]",
             where="dispatch_admit_retry",
@@ -7296,7 +7299,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 await _retrying_execute(
                     pool,
                     "UPDATE operation_queue SET status='pending',started_at=NULL,claimed_by=NULL,"
-                    "scheduled_for=now()+interval '10 seconds', "
+                    "acct_wait_since=NULL,scheduled_for=now()+interval '10 seconds', "
                     "last_error='Ответ Telegram сохранён; повторится только запись в каталог' "
                     "WHERE id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4 AND status='running' "
                     "AND pause_requested IS NOT TRUE AND requires_approval IS NOT TRUE "
