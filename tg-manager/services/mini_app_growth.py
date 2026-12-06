@@ -637,7 +637,10 @@ def setup_routes(app: web.Application, pool) -> None:
                         ON m.owner_id = p.owner_id AND m.channel_id = p.channel_id
                 WHERE p.owner_id = $1
                 GROUP BY p.channel_id
-                ORDER BY MAX(p.created_at) DESC
+                -- Добивка по channel_id: порядок внутри равного времени
+                -- Postgres не обещает, и страницы повторяли бы и теряли
+                -- каналы (сторож — test_paging_does_not_skip_or_repeat_people).
+                ORDER BY MAX(p.created_at) DESC, p.channel_id
                 LIMIT $2 OFFSET $3""", uid, limit, offset)
         total = await _safe_count(pool,
             "SELECT COUNT(DISTINCT channel_id) FROM ai_comment_posts WHERE owner_id=$1",

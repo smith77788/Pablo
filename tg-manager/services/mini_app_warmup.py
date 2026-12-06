@@ -843,12 +843,19 @@ def setup_routes(app: web.Application, pool) -> None:
         # страница — те же аккаунты, что и раньше.
         limit = _list_limit(request, 200, 500)
         offset = _list_offset(request)
-        rows = await _safe_fetch(pool,
-            "SELECT id, phone, first_name, username FROM tg_accounts "
-            "WHERE owner_id=$1 AND is_active AND session_str IS NOT NULL "
-            "AND " + _acc_status.sql_not_dead() + " "
-            "ORDER BY trust_score DESC NULLS LAST, added_at LIMIT $2 OFFSET $3",
-            uid, limit, offset)
+        # Запрос — ОДНИМ литералом (условие живости подставляется f-строкой из
+        # services.account_status, пользовательского в нём нет): сторож
+        # листания выводит форму запроса из текста, а собранную плюсами строку
+        # он не читает — и молча не проверяет её вовсе.
+        # Добивка по id обязательна: порядок внутри равного доверия и равной
+        # даты Postgres не обещает, то есть страницы повторяли бы и теряли
+        # аккаунты.
+        rows = await _safe_fetch(pool, f"""
+            SELECT id, phone, first_name, username FROM tg_accounts
+             WHERE owner_id=$1 AND is_active AND session_str IS NOT NULL
+               AND {_acc_status.sql_not_dead()}
+             ORDER BY trust_score DESC NULLS LAST, added_at, id
+             LIMIT $2 OFFSET $3""", uid, limit, offset)
         rows = rows or []
         total = await _safe_count(pool,
             "SELECT COUNT(*) FROM tg_accounts "

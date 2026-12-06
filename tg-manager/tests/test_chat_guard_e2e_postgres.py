@@ -122,6 +122,14 @@ def test_cleanup_snapshot_is_chat_scoped_and_ignores_stale_warnings(pool):
         async with pool.acquire() as conn:
             async with conn.transaction():
                 exact, other = -1006543212450, -1006543212451
+                # Тест САМ СЕБЯ травил: транзакция при успехе коммитится, то
+                # есть строки оставались в базе, и ВТОРОЙ прогон на той же
+                # базе падал на `guard_warnings_pkey`. Проходил он ровно один
+                # раз — на свежей базе, — а дальше выглядел как поломка кода.
+                await conn.execute(
+                    "DELETE FROM guard_warnings WHERE chat_id = ANY($1::bigint[])",
+                    [exact, other],
+                )
                 await conn.execute(
                     """INSERT INTO guard_warnings(chat_id, user_id, warns, updated_at)
                        VALUES ($1, 10, 1, now()), ($1, 11, 3, now()),
