@@ -1,6 +1,7 @@
 """Synthetic read-only Geo plan counter proofs (SQL and signed aiohttp)."""
 import asyncio
 from dataclasses import asdict
+from datetime import UTC, datetime
 import os
 from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
@@ -116,7 +117,11 @@ def test_readonly_pg_exact_owner_whole_plan_and_ambiguous_evidence(monkeypatch):
                         conn, owner_id=owner, authenticated_actor_id=owner, plan_id=plan,
                     )
 
+                before = datetime.now(UTC)
                 value = await read(_PLAN)
+                assert value.observed_at.endswith("Z")
+                first_observed = datetime.fromisoformat(value.observed_at)
+                assert before <= first_observed <= datetime.now(UTC)
                 assert value.total == 88 and value.ledger_done_or_failed == 66
                 assert value.partitions["created_confirmed"] == 63
                 assert value.partitions["failed"] == 3
@@ -146,7 +151,13 @@ def test_readonly_pg_exact_owner_whole_plan_and_ambiguous_evidence(monkeypatch):
                     def header(owner):
                         return {"Authorization": "Bearer " + make_token(owner, _SECRET, sid="fixture")}
                     r = await client.get(_PATH, headers=header(_OWNER))
-                    assert r.status == 200 and (await r.json())["counters"] == asdict(value)
+                    assert r.status == 200
+                    payload = (await r.json())["counters"]
+                    new_observed = datetime.fromisoformat(payload.pop("observed_at"))
+                    assert first_observed < new_observed <= datetime.now(UTC)
+                    expected = asdict(value)
+                    expected.pop("observed_at")
+                    assert payload == expected
                     r = await client.get(_PATH.replace("40", str(edge)), headers=header(_OWNER))
                     assert r.status == 200
                     raw = await r.text()

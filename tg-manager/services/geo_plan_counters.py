@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import asdict, dataclass, field
+from datetime import UTC
 from typing import Literal
 
 from aiohttp import web
@@ -21,7 +22,7 @@ _READ_TIMEOUT = 3
 log = logging.getLogger(__name__)
 
 _SELECT = """
-SELECT snapshot.*
+SELECT snapshot.*, statement_timestamp() AS observed_at
 FROM global_presence_plans p
 CROSS JOIN LATERAL (
     SELECT count(*) AS total,
@@ -96,6 +97,7 @@ class GeoPlanCounters:
     failed_with_asset: int
     failed_retry_blocked: int
     in_progress_with_asset: int
+    observed_at: str
     scope: Literal["whole_plan"] = "whole_plan"
     attempt: AttemptScope = field(default_factory=AttemptScope)
     remote_verified: bool = False
@@ -153,6 +155,7 @@ async def _read_counters(pool, sql, *args) -> GeoPlanCounters | None:
         {reason: row[reason] for reason in ("done_no_asset", "pending_with_asset", "unrecognized")},
         row["ledger_done_or_failed"], row["failed_with_asset"],
         row["failed_retry_blocked"], row["in_progress_with_asset"],
+        row["observed_at"].astimezone(UTC).isoformat().replace("+00:00", "Z"),
     )
 
 

@@ -23,7 +23,15 @@ function parse(payload) {
     remaining -= count;
   }
   if (remaining || !valid(c.failed_with_asset) || c.failed_with_asset > c.partitions.failed) return null;
-  return {counts,total:c.total,failedWithAsset:c.failed_with_asset};
+  let observedAt = null;
+  if (c.observed_at !== undefined) {
+    if (typeof c.observed_at !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/.test(c.observed_at)) return null;
+    const stamp = new Date(c.observed_at);
+    if (!Number.isFinite(stamp.valueOf()) || stamp.toISOString().slice(0,19) !== c.observed_at.slice(0,19)) return null;
+    observedAt = stamp.toLocaleString('ru-RU');
+  }
+  return {counts,total:c.total,failedWithAsset:c.failed_with_asset,observedAt};
 }
 
 export function mountGeoPlanCounters(details, host, {current,read}) {
@@ -36,29 +44,34 @@ export function mountGeoPlanCounters(details, host, {current,read}) {
   const status = node('p');
   status.setAttribute('role','status');
   const body = node('div');
-  const retry = node('button','Повторить чтение');
-  retry.type = 'button';
-  retry.className = 'btn btn-s';
-  retry.style.minHeight = '44px';
-  const showRetry = shown => {
-    retry.hidden = !shown;
-    retry.style.display = shown ? '' : 'none';
+  const refresh = node('button','Повторить чтение');
+  refresh.type = 'button';
+  refresh.className = 'btn btn-s';
+  refresh.style.minHeight = '44px';
+  const showRefresh = shown => {
+    refresh.hidden = !shown;
+    refresh.style.display = shown ? '' : 'none';
   };
-  showRetry(false);
-  host.replaceChildren(status,body,retry);
-  let pending = false, finished = false;
+  showRefresh(false);
+  host.replaceChildren(status,body,refresh);
+  let pending = false, requested = false, hasSnapshot = false;
   async function open() {
-    if (!details.open || !current() || pending || finished) return;
-    pending = true;
-    showRetry(false);
-    status.textContent = 'Загружаем журнал всего плана…';
+    if (!details.open || !current() || pending) return;
+    requested = pending = true;
+    refresh.disabled = true;
+    status.textContent = hasSnapshot
+      ? 'Обновляем журнал… Ниже предыдущий снимок.' : 'Загружаем журнал всего плана…';
     try {
       const raw = await read();
       if (!current()) return;
       const snapshot = parse(raw);
       if (!snapshot) throw new Error('Invalid counters');
-      finished = true;
+      hasSnapshot = true;
+      refresh.textContent = 'Обновить сводку';
       status.textContent = snapshot.total === 0 ? 'В плане пока нет целей.' : 'Целей во всём плане: ' + snapshot.total;
+      body.replaceChildren(node('p',snapshot.observedAt
+        ? 'Снимок журнала: ' + snapshot.observedAt + '. Не обновляется автоматически.'
+        : 'Время снимка неизвестно. Не обновляется автоматически.'));
       if (snapshot.total) {
         const list = node('dl');
         list.style.cssText = 'display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px';
@@ -75,15 +88,27 @@ export function mountGeoPlanCounters(details, host, {current,read}) {
         node('p','Сколько целей было в этой попытке, неизвестно.'));
     } catch (error) {
       if (!current()) return;
-      status.textContent = error?.status === 404 ? 'Журнал плана недоступен для этой операции.'
-        : 'Не удалось прочитать сводку. Число целей неизвестно.';
-      showRetry(true);
-    } finally { pending = false; }
+      refresh.textContent = 'Повторить чтение';
+      if ([401,403,404].includes(error?.status)) {
+        body.replaceChildren();
+        hasSnapshot = false;
+        status.textContent = 'Журнал плана недоступен для этой операции.';
+      } else {
+        status.textContent = hasSnapshot
+          ? 'Не удалось обновить сводку. Показан предыдущий снимок.'
+          : 'Не удалось прочитать сводку. Число целей неизвестно.';
+      }
+    } finally {
+      pending = false;
+      if (current()) {
+        refresh.disabled = false;
+        showRefresh(true);
+      }
+    }
   }
-  retry.onclick = open;
+  refresh.onclick = open;
   details.addEventListener('toggle',()=>{
-    if (details.open && !retry.hidden) return; // Retry explicitly, not by reopening a failed disclosure.
-    if (details.open) open();
+    if (!requested && details.open) open();
   });
   open();
 }

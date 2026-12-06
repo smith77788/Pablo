@@ -30,7 +30,7 @@ async function fixture(t,width,live=false) {
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
   const queries=[],asset=[],writes=[];
-  let behavior=async()=>({json:packet()});
+  let behavior=async()=>({json:packet()}), opStatus=live?'running':'partial';
   await p.route('**/*',async r=>{
     const req=r.request(),u=new URL(req.url()),route=u.pathname;
     if(route.endsWith('/telegram-web-app.js')) return r.fulfill({contentType:'application/javascript',body:''});
@@ -46,7 +46,7 @@ async function fixture(t,width,live=false) {
         return r.fulfill(await behavior(id));
       }
       return r.fulfill({json:{id:Number(id),operation_id:id,label:'Операция '+id,op_type:id===other?'test':'global_presence_channel',
-        status:live?'running':'partial',lifecycle:live?'running':'partial',total_items:25,done_items:11}});
+        status:opStatus,lifecycle:opStatus==='cancelled'?'stopped':opStatus,total_items:25,done_items:11}});
     }
     if(route.startsWith('/api/')) return r.fulfill({json:{ok:true,rows:[],items:[],stats:{}}});
     if(route.endsWith('/geo_plan_counters_view.js')) asset.push(route);
@@ -72,7 +72,7 @@ async function fixture(t,width,live=false) {
   await p.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
   await p.waitForFunction(()=>window.loadSummary?.request>0&&!window.loadSummary.pending);
   await p.evaluate(id=>openOpDetail(id),exact);
-  return {p,queries,asset,writes,set:f=>{behavior=f;}};
+  return {p,queries,asset,writes,set:f=>{behavior=f;},setStatus:s=>{opStatus=s;}};
 }
 const part=p=>p.locator('#opdetGeoCounters');
 const summary=p=>part(p).locator('summary');
@@ -93,7 +93,8 @@ for (const width of [320,390]) {
     assert.match(await part(p).textContent(),/У целей с ошибкой тоже есть запись о ресурсе: 2/);
     assert.match(await part(p).textContent(),/Доступность ресурсов в Telegram не проверялась.*Сколько целей было в этой попытке, неизвестно/);
     assert.doesNotMatch(await part(p).textContent(),/11|%/);
-    assert.equal(await part(p).getByRole('button').count(),0);
+    assert.match(await part(p).textContent(),/Время снимка неизвестно/);
+    assert.equal(await part(p).getByRole('button',{name:'Обновить сводку'}).count(),1);
     await summary(p).press('Space');
     await summary(p).press('Enter');
     assert.deepEqual(queries,[[exact,'','GET','Bearer offline-owner']]);
@@ -151,4 +152,56 @@ test('ordinary live status polls neither fetch the plan nor reload an opened sna
   await p.evaluate(()=>window.geoCounterPoll());
   assert.equal(queries.length,1);
   assert.equal(asset.length,1);
+});
+
+test('a labelled prior snapshot survives a blip; only explicit reads update it',async t=>{
+  const {p,queries,set,setStatus,writes}=await fixture(t,320,true);
+  set(async()=>({json:packet({...counts,observed_at:'2026-12-06T05:00:01.123456Z'})}));
+  await summary(p).tap();
+  await part(p).getByText(await p.evaluate(()=> 'Снимок журнала: '+new Date('2026-12-06T05:00:01.123456Z').toLocaleString('ru-RU')+'. Не обновляется автоматически.'), {exact:true}).waitFor();
+  await p.evaluate(()=>window.geoCounterPoll());
+  assert.equal(queries.length,1);
+  set(async()=>({status:503,json:{ok:false}}));
+  await part(p).getByRole('button',{name:'Обновить сводку'}).tap();
+  await status(p).getByText(/Показан предыдущий снимок/).waitFor();
+  await part(p).getByText(await p.evaluate(()=> 'Снимок журнала: '+new Date('2026-12-06T05:00:01.123456Z').toLocaleString('ru-RU')+'. Не обновляется автоматически.'), {exact:true}).waitFor();
+  set(async()=>({json:packet({...counts,observed_at:'2026-12-06T05:02:03Z',
+    partitions:{...counts.partitions,in_progress:0,cancelled:2}})}));
+  await part(p).getByRole('button',{name:'Повторить чтение'}).tap();
+  await part(p).getByText(await p.evaluate(()=> 'Снимок журнала: '+new Date('2026-12-06T05:02:03Z').toLocaleString('ru-RU')+'. Не обновляется автоматически.'), {exact:true}).waitFor();
+  assert.equal(await part(p).locator('dl dd').nth(4).textContent(),'0');
+  assert.equal(await part(p).locator('dl dd').nth(5).textContent(),'2');
+  assert.equal(queries.length,3);
+  setStatus('cancelled');
+  await p.evaluate(()=>window.geoCounterPoll());
+  await p.locator('#opdetBadge').getByText(/Остановлена/).waitFor();
+  assert.equal(await part(p).getAttribute('open'),null);
+  assert.equal(queries.length,3);
+  await summary(p).tap();
+  await part(p).getByText('Целей во всём плане: 25',{exact:true}).waitFor();
+  assert.equal(queries.length,4);
+  assert.deepEqual(writes,[]);
+});
+
+test('in-flight refresh is single-flight and cannot repaint another operation',async t=>{
+  const {p,queries,writes,set}=await fixture(t,390);
+  await summary(p).tap();
+  await part(p).getByText('Целей во всём плане: 25',{exact:true}).waitFor();
+  const arrived=defer(),release=defer();
+  set(async()=>{arrived.resolve();await release.promise;return {json:packet()};});
+  const refresh=part(p).getByRole('button',{name:'Обновить сводку'});
+  await refresh.tap();
+  await arrived.promise;
+  try {
+    assert.equal(await refresh.isDisabled(),true);
+    await summary(p).tap();
+    await summary(p).tap();
+    assert.equal(queries.length,2);
+    await p.evaluate(id=>openOpDetail(id),other);
+    assert.equal(await part(p).count(),0);
+  } finally { release.resolve(); }
+  await p.waitForLoadState('networkidle');
+  assert.equal(await part(p).count(),0);
+  assert.equal(queries.length,2);
+  assert.deepEqual(writes,[]);
 });

@@ -7495,7 +7495,16 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # покрытие выходило на единицу больше реальной работы — живой
             # Postgres показал done_items=21 при цели 20 и 13 при 12. Счётчик
             # прогресса врать не должен ни в одну сторону.
-            _covered = await _own_journal_coverage(pool, op_id)
+            # When a defensive account-health check has already met its goal,
+            # coverage cannot change either branch below. Keep the same
+            # recovery reads for incomplete evidence and every other type.
+            _skip_coverage = (
+                op_type == "check_accounts_health"
+                and _progress is not None
+                and _goal == _done_q
+                and _goal > 0
+            )
+            _covered = 0 if _skip_coverage else await _own_journal_coverage(pool, op_id)
             _done_n = _goal if (_goal > 0 and _covered >= _goal) else _done_q
             _final_status = op_status.classify_final(
                 result.get("status"),
