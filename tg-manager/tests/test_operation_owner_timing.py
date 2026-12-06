@@ -131,6 +131,25 @@ def test_real_owner_scope_queue_exclusions_bounded_windows_and_no_ids_returned()
                 assert not any(key in payload for key in (
                     '"owner_id"', '"id"', "fixture-content", "raw-type-never-returned",
                 ))
+
+            await conn.execute("""
+                INSERT INTO operation_queue(id,owner_id,op_type,status,created_at,
+                    started_at,finished_at,total_items)
+                VALUES(10015,71,'deploy_network','done',$1,
+                       $1::timestamptz + interval '8 minutes',
+                       $1::timestamptz + interval '7 minutes',17)
+            """, START)
+            async with conn.transaction(readonly=True):
+                result = await _read(conn)
+                deploy = next(item for item in result.queue_by_type if item.op_type == "deploy_network")
+                assert deploy.sample_count == 13
+                assert deploy.unscheduled_claim_proxy.observed == 5
+                assert deploy.unscheduled_claim_proxy.reasons == {"timestamps_reversed": 1}
+                assert deploy.unscheduled_claim_proxy.p95_ms == 50_000
+                family = next(item for item in result.inventory.operation_types
+                              if item.op_type == "deploy_network")
+                assert family.phases["enqueue_to_terminal"].observed == 12
+                assert family.phases["claim_to_terminal"].reasons["timestamps_reversed"] == 1
         finally:
             await conn.close()
 

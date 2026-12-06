@@ -184,7 +184,7 @@ def test_the_feed_marks_a_live_row_as_happening_now():
 def test_the_monitor_sends_state_not_a_stream_of_events():
     """Исходники: монитор шлёт прогресс только живым ключом и без вех."""
     worker = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
-    m = re.search(r"async def _progress_monitor\(.*?\ndef _calculate_eta", worker, re.S)
+    m = re.search(r"async def _progress_monitor\(.*?\nasync def _finish_poisoned_op", worker, re.S)
     assert m, "монитор прогресса не найден"
     body = m.group(0)
     sends = body.count("db.notify_if_enabled(")

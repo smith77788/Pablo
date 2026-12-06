@@ -3578,10 +3578,6 @@ def clear_op_pause(op_id) -> None:
     except (TypeError, ValueError):
         pass
 
-# ETA tracking: op_id -> {start_time, start_done, last_done, last_time}
-_eta_data: dict[int, dict] = {}
-
-
 async def _progress_monitor(
     pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, op_type: str
 ) -> None:
@@ -3603,9 +3599,8 @@ async def _progress_monitor(
     _heartbeat_sent = False
     _ticks_without_total = 0
     _last_update_sent = 0.0
-    _last_sent_pct = -1  # чтобы не слать одинаковый прогресс повторно (застрявшая op)
-    _eta_data[op_id] = {"start": time.time(), "last_done": 0, "last_time": time.time()}
-    
+    _last_sent_pct = None  # только ограничитель обновлений, не оценка готовности
+
     try:
         while True:
             await asyncio.sleep(15)
@@ -3636,29 +3631,26 @@ async def _progress_monitor(
                         )
                     continue
                 _ticks_without_total = 0
-                pct = int(done * 100 / total)
-                
-                # Calculate ETA
-                eta = _calculate_eta(op_id, done, total)
-                eta_text = f"⏰ ETA: {eta}" if eta else ""
-                
-                # Не чаще раза в 30 с и только если процент реально сдвинулся:
-                # застрявшая на 0% операция иначе правила бы сообщение
-                # вхолостую каждые полминуты.
+                # Цифры очереди могут включать предыдущую попытку, поэтому
+                # скорость от старта этой попытки и ETA не вычисляются.
+                measured = 0 <= done <= total
+                pct = int(done * 100 / total) if measured else "inconsistent"
+
+                # Период и ключ обновления сохраняем; pct используется только
+                # для отсечения повторных правок сообщения, не в тексте.
                 now = time.time()
                 if now - _last_update_sent >= 30 and pct != _last_sent_pct:
                     _last_update_sent = now
                     _last_sent_pct = pct
-                    bar_filled = pct // 10
-                    bar = "█" * bar_filled + "░" * (10 - bar_filled)
-                    speed = _calculate_speed(op_id, done)
-                    speed_text = f"⚡ {speed}/мин" if speed else ""
-                    
+                    if not measured:
+                        detail = "Счётчики расходятся. Текущий прогресс не подтверждён."
+                    else:
+                        state = ("Итог ещё не подтверждён" if done == total
+                                 else "Время завершения неизвестно")
+                        detail = f"По счётчику: {done} из {total}\n{state}"
                     await db.notify_if_enabled(
                         pool, bot, owner_id, "op_complete",
-                        _operation_notice_title(op_id, op_type, f"— {pct}%", "⏳") + "\n"
-                        f"[{bar}] {done}/{total}\n"
-                        f"{speed_text} {eta_text}",
+                        _operation_notice_title(op_id, op_type, "в процессе…", "⏳") + "\n" + detail,
                         dedup_key=f"progress:{op_id}",
                         link=_operation_notice_link(op_id),
                         reply_markup=_operation_notice_markup(op_id),
@@ -3673,7 +3665,6 @@ async def _progress_monitor(
         pass
     finally:
         _cancel_cache.pop(op_id, None)
-        _eta_data.pop(op_id, None)
         # Дело кончилось — живой строки в ленте больше нет: иначе рядом с
         # «Операция #929 завершена» остался бы висеть её же «75%» и врал бы,
         # что что-то идёт прямо сейчас.
@@ -3681,47 +3672,6 @@ async def _progress_monitor(
             await db.notify_live_done(pool, owner_id, live_key)
         except Exception:
             log.debug("progress_monitor: живая строка не убрана op=%s", op_id)
-
-
-def _calculate_eta(op_id: int, done: int, total: int) -> str | None:
-    """Calculate ETA based on processing speed."""
-    data = _eta_data.get(op_id)
-    if not data or done <= 0:
-        return None
-    
-    elapsed = time.time() - data["start"]
-    if elapsed < 30:  # Need at least 30s of data
-        return None
-    
-    speed = done / elapsed  # items per second
-    remaining = total - done
-    if speed <= 0:
-        return None
-    
-    eta_seconds = remaining / speed
-    if eta_seconds < 60:
-        return f"~{int(eta_seconds)}с"
-    elif eta_seconds < 3600:
-        return f"~{int(eta_seconds / 60)}мин"
-    else:
-        return f"~{int(eta_seconds / 3600)}ч {int((eta_seconds % 3600) / 60)}мин"
-
-
-def _calculate_speed(op_id: int, done: int) -> str | None:
-    """Calculate current processing speed."""
-    data = _eta_data.get(op_id)
-    if not data or done <= 0:
-        return None
-    
-    elapsed = time.time() - data["start"]
-    if elapsed < 10:
-        return None
-    
-    speed = done / elapsed * 60  # items per minute
-    if speed < 1:
-        return f"{speed:.1f}"
-    else:
-        return f"{int(speed)}"
 
 
 async def _finish_poisoned_op(pool: "asyncpg.Pool", row, *, source: str,
@@ -7391,12 +7341,14 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             if _local_project_receipt:
                 result = dict(result)
             project_state = None
+            current_attempt = None
             if project_claimed_at is not None:
                 # A late Telegram reply can still prove a resource exists,
                 # but it cannot finish, retry or announce a successor's job.
+                owned_columns = "status, done_items, total_items" if _local_project_receipt else "status"
                 current_attempt = await _retrying_fetchrow(
                     pool,
-                    "SELECT status FROM operation_queue WHERE id=$1 AND owner_id=$2 "
+                    f"SELECT {owned_columns} FROM operation_queue WHERE id=$1 AND owner_id=$2 "
                     "AND claimed_by=$3 AND started_at=$4 AND status IN ('running','cancelled')",
                     op_id,owner_id,_WORKER_ID,project_claimed_at,
                     log_ctx=f"[project_outcome_attempt op={op_id}]",
@@ -7495,12 +7447,21 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # работа теперь имеет собственный терминальный статус 'partial'.
             _ok = int(result.get("ok", 0) or 0)
             _failed = int(result.get("failed", 0) or 0)
-            _progress = await _safe_fetchrow(
-                pool,
-                "SELECT done_items, total_items FROM operation_queue WHERE id=$1",
-                op_id,
-                log_ctx=f"[run_op_progress op={op_id}]",
-            )
+            # Local receipt restoration has finished all writes and has no
+            # in-flight Telegram task. Reuse the already-fenced complete
+            # snapshot; all other paths take the original fresh progress read.
+            # The terminal write below still checks the claim and cancellation.
+            _snapshot_total = current_attempt["total_items"] if _restored_locally else None
+            if (_restored_locally and not _short and _snapshot_total is not None
+                    and _snapshot_total > 0 and _snapshot_total == current_attempt["done_items"]):
+                _progress = current_attempt
+            else:
+                _progress = await _safe_fetchrow(
+                    pool,
+                    "SELECT done_items, total_items FROM operation_queue WHERE id=$1",
+                    op_id,
+                    log_ctx=f"[run_op_progress op={op_id}]",
+                )
             # Прогресс берём не только из очереди: `done_items` обнуляется на
             # каждой новой попытке, а `total_items` остаётся от первого замаха,
             # поэтому доведённая со второй попытки операция выглядела

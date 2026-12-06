@@ -429,7 +429,6 @@ CACHE: dict[str, str] = {
     "services/mini_app_api.py:_bot_username_cache": "имя бота, неизменно",
     "services/mini_app_api.py:_cache": "ответы API с TTL",
     "services/op_worker.py:_cancel_cache": "флаг отмены с коротким TTL; истина в БД",
-    "services/op_worker.py:_eta_data": "оценка времени, отображение",
     "services/op_worker.py:_cb_explained_until": (
         "троттлинг объяснения про открытый предохранитель по владельцу; сама "
         "цепь общая и живёт в БД (op_circuit_breaker), здесь лишь «этому "
