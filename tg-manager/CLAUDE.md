@@ -129,7 +129,11 @@
   создавать.
 - **Рантайм:** прод — Python 3.12; держать код 3.12-совместимым (`except
   (TypeError, ValueError):`, не `except TypeError, ValueError:`). **aiogram
-  запинен на `3.30.0`** (последний стабильный 3.x на 2026-07-25; `requirements.txt`) —
+  запинен на `3.34.0`** (стабильный 3.x, Bot API 10.5; точное значение —
+  ВСЕГДА из `requirements.txt`, а не из этой строки: 06.12.2026 здесь ещё
+  стояло `3.30.0`, в контейнере был установлен именно он, и четыре теста
+  публичных карточек падали на `ImportError: SetMySettings` — поломкой
+  окружения, которую легко принять за поломку кода) —
   ветку не менять и вниз не откатывать без причины; используется API после 3.7
   (`Bot(default=DefaultBotProperties(parse_mode=…))`, НЕ `parse_mode=` kwarg),
   `aiogram.enums.ParseMode`, `aiogram.webhook.aiohttp_server`. main.py трогает
@@ -565,7 +569,7 @@
 
   ```bash
   python3.12 -m pip install --break-system-packages \
-      "aiogram==3.30.0" "asyncpg==0.29.0" aiohttp openai anthropic python-dotenv \
+      "aiogram==3.34.0" "asyncpg==0.29.0" aiohttp openai anthropic python-dotenv \
       openpyxl pypdf python-docx pycryptodome PySocks aiohttp-socks "qrcode[pil]" \
       pytest pytest-asyncio ruff
   ```

@@ -12594,6 +12594,9 @@ async function loadHome() {
   loadOnboarding();
   if (typeof loadSummary === 'function') loadSummary();
   renderFrequent();
+  // Хранилище: место, файл и функция были, а звал её никто — см. сторож
+  // tests/test_vault_is_offered_where_it_is_seen.py. Полоса сама решает.
+  if (typeof vaultPromoHome === 'function') vaultPromoHome();
   if (typeof refreshOpenHomePanels === 'function') refreshOpenHomePanels();
 }
 

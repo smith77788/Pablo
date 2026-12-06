@@ -20,22 +20,27 @@ import pathlib
 import re
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
-# Обработчики прокси вынесены из 25-тысячестрочного services/mini_app_api.py
-# в services/mini_app_proxies.py: контракт API от переноса не менялся, поэтому
-# читаем оба файла как один слой — ратчет не должен зависеть от того, в каком
-# файле лежит ручка.
-_API = "\n".join(
-    (_ROOT / "services" / _n).read_text(encoding="utf-8")
-    for _n in ("mini_app_api.py", "mini_app_proxies.py")
-)
-_UI = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+
+import sys  # noqa: E402
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from miniapp_source import api_function, api_source, miniapp_html  # noqa: E402
+
+# Обработчики прокси вынесены из монолита в services/mini_app_proxies.py, и
+# перечислять файлы руками больше не нужно: `api_source()` склеивает ВЕСЬ
+# слой, поэтому следующий вынос ручки этот набор не ослепит. Раньше здесь
+# стояли два имени, одно из них — путь монолита (храповик
+# test_tests_do_not_pin_the_monolith), а срез хендлера брался окном в 4000
+# символов, то есть мог молча захватить соседа или оборваться на середине.
+_API = api_source()
+_UI = miniapp_html()
 
 
 def _proxies_handler() -> str:
-    i = _API.find("    async def proxies(request: web.Request)")
-    assert i != -1, "хендлер proxies не найден"
-    j = _API.find("    async def add_proxy(", i)
-    return _API[i:j if j != -1 else i + 4000]
+    """Тело хендлера по границам функции (ast), а не окном по символам."""
+    body = api_function("proxies")
+    assert body, "хендлер proxies не найден"
+    return body
 
 
 # ── Эндпоинт отдаёт то, что рисует экран ───────────────────────────────────
