@@ -21,6 +21,7 @@ DELETE /api/miniapp/crm/deal/{deal_id}
 DELETE /api/miniapp/deeplink/{link_id}
 DELETE /api/miniapp/dm_campaign/{campaign_id}
 DELETE /api/miniapp/ecosystem/{eco_id}
+DELETE /api/miniapp/ecosystem_dna/{dna_id}
 DELETE /api/miniapp/editorial/policy
 DELETE /api/miniapp/experiment/{exp_id}
 DELETE /api/miniapp/funnel/step/{step_id}
@@ -213,6 +214,7 @@ GET /api/miniapp/dm_campaigns
 GET /api/miniapp/ecosystem/{eco_id}
 GET /api/miniapp/ecosystem/{eco_id}/drift
 GET /api/miniapp/ecosystem/{eco_id}/overlaps
+GET /api/miniapp/ecosystem_dna
 GET /api/miniapp/ecosystem_recommendations
 GET /api/miniapp/ecosystems
 GET /api/miniapp/editorial/policy
@@ -246,6 +248,8 @@ GET /api/miniapp/graph/overlaps
 GET /api/miniapp/growth/goal/{gid}/plan
 GET /api/miniapp/growth/goals
 GET /api/miniapp/growth/overview
+GET /api/miniapp/guard/chat/{chat_id}/warnings
+GET /api/miniapp/guard/chats
 GET /api/miniapp/health
 GET /api/miniapp/host_server/market
 GET /api/miniapp/host_server/my
@@ -652,6 +656,7 @@ HEAD /api/miniapp/dm_campaigns
 HEAD /api/miniapp/ecosystem/{eco_id}
 HEAD /api/miniapp/ecosystem/{eco_id}/drift
 HEAD /api/miniapp/ecosystem/{eco_id}/overlaps
+HEAD /api/miniapp/ecosystem_dna
 HEAD /api/miniapp/ecosystem_recommendations
 HEAD /api/miniapp/ecosystems
 HEAD /api/miniapp/editorial/policy
@@ -685,6 +690,8 @@ HEAD /api/miniapp/graph/overlaps
 HEAD /api/miniapp/growth/goal/{gid}/plan
 HEAD /api/miniapp/growth/goals
 HEAD /api/miniapp/growth/overview
+HEAD /api/miniapp/guard/chat/{chat_id}/warnings
+HEAD /api/miniapp/guard/chats
 HEAD /api/miniapp/health
 HEAD /api/miniapp/host_server/market
 HEAD /api/miniapp/host_server/my
@@ -988,6 +995,7 @@ POST /api/miniapp/accounts/bulk_profile
 POST /api/miniapp/accounts/check
 POST /api/miniapp/accounts/check_all
 POST /api/miniapp/accounts/mass
+POST /api/miniapp/accounts/reset_cooled
 POST /api/miniapp/accounts/revive
 POST /api/miniapp/ad_intel/channel
 POST /api/miniapp/ad_intel/channel/{username}/auto
@@ -1118,7 +1126,11 @@ POST /api/miniapp/dm_campaign/{campaign_id}/pause
 POST /api/miniapp/dm_campaigns
 POST /api/miniapp/ecosystem
 POST /api/miniapp/ecosystem/{eco_id}/auto_discover
+POST /api/miniapp/ecosystem/{eco_id}/clone
+POST /api/miniapp/ecosystem/{eco_id}/dna/apply
+POST /api/miniapp/ecosystem/{eco_id}/dna/capture
 POST /api/miniapp/ecosystem/{eco_id}/member/drop
+POST /api/miniapp/ecosystem/{eco_id}/resync
 POST /api/miniapp/editorial/review
 POST /api/miniapp/entity_analysis
 POST /api/miniapp/error_report
@@ -1154,6 +1166,8 @@ POST /api/miniapp/growth
 POST /api/miniapp/growth/goal
 POST /api/miniapp/growth/goal/{gid}/delete
 POST /api/miniapp/growth/goal/{gid}/update
+POST /api/miniapp/guard/chat/{chat_id}/setting
+POST /api/miniapp/guard/chat/{chat_id}/warnings/reset
 POST /api/miniapp/host_server/buy
 POST /api/miniapp/host_server/offering
 POST /api/miniapp/host_server/offering/{offering_id}/toggle
@@ -1287,6 +1301,7 @@ POST /api/miniapp/owner/telegram/session/trust
 POST /api/miniapp/pair
 POST /api/miniapp/pair/exchange
 POST /api/miniapp/parser/audience/delete
+POST /api/miniapp/parser/runs/combine
 POST /api/miniapp/parser/submit
 POST /api/miniapp/persona
 POST /api/miniapp/persona/preview

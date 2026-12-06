@@ -157,12 +157,15 @@ def setup_routes(app: web.Application, pool) -> None:
             clauses.append(
                 "COALESCE((SELECT UPPER(p.geo_country) FROM user_proxies p "
                 "WHERE p.id = tg_accounts.proxy_id), 'UNKNOWN') = ${}".format(len(args)))
-        # Тег (schema_v314): аккаунт в срезе, если на нём есть эта метка.
+        # Метка (schema_v424): ОДИН источник правды — массив tg_accounts.tags.
+        # Раньше срез читал таблицу account_tags, а дверь выбора аккаунтов для
+        # операций (flood_engine) — массив: метка из приложения для операций не
+        # существовала. Форма `tags @> ARRAY[$n]` берёт тот же индекс, что и
+        # дверь выбора, то есть срез на экране и срез операции — один набор.
         if tag:
             args.append(tag)
             clauses.append(
-                "EXISTS (SELECT 1 FROM account_tags t WHERE t.account_id = tg_accounts.id "
-                "AND t.tag = ${})".format(len(args)))
+                "COALESCE(tg_accounts.tags,'{{}}') @> ARRAY[${}]::text[]".format(len(args)))
         return " AND ".join(clauses), args
 
     async def accounts(request: web.Request) -> web.Response:
@@ -227,7 +230,10 @@ def setup_routes(app: web.Application, pool) -> None:
                       -- и фабрика ботов выбирала аккаунты вслепую.
                       (SELECT COUNT(*) FROM managed_bots mb
                         WHERE mb.acc_id = tg_accounts.id
-                          AND mb.deleted_at IS NULL) AS bots_owned
+                          AND mb.deleted_at IS NULL) AS bots_owned,
+                      -- Метки строки — из того же массива, по которому
+                      -- операции выбирают аккаунты (schema_v424).
+                      COALESCE(tags, '{{}}') AS tags
                FROM tg_accounts WHERE {where}
                ORDER BY {order}, id
                LIMIT ${len(args)+1} OFFSET ${len(args)+2}""", *page_args)
@@ -244,17 +250,11 @@ def setup_routes(app: web.Application, pool) -> None:
         # хотя активны»). Мержим health_status в каждую строку (owner-scoped;
         # для admin межтенантного просмотра пропускаем — health по своим).
         rows = [dict(r) for r in (rows or [])]
-        # Теги строк страницы — одним запросом. Без таблицы (миграция не
-        # прошла) список работает как раньше, просто без тегов.
-        if rows:
-            tag_rows = await _safe_fetch(pool,
-                "SELECT account_id, tag FROM account_tags WHERE account_id = ANY($1::bigint[]) "
-                "ORDER BY tag", [int(r["id"]) for r in rows])
-            tmap: dict[int, list[str]] = {}
-            for t in (tag_rows or []):
-                tmap.setdefault(int(t["account_id"]), []).append(t["tag"])
-            for r in rows:
-                r["tags"] = tmap.get(int(r["id"]), [])
+        # Метки приходят в самой строке (tg_accounts.tags) — отдельного
+        # запроса больше нет: раньше он читал вторую таблицу, и экран показывал
+        # метки, которых дверь выбора аккаунтов не видела (schema_v424).
+        for r in rows:
+            r["tags"] = sorted(str(t) for t in (r.get("tags") or []) if t)
         if not admin and rows:
             try:
                 from services.infra_memory import get_account_health
@@ -397,7 +397,8 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         rows = await _safe_fetch(pool,
-            "SELECT tag, COUNT(*) AS n FROM account_tags WHERE owner_id=$1 "
+            "SELECT tag, COUNT(*) AS n FROM tg_accounts a, unnest(a.tags) AS tag "
+            "WHERE a.owner_id=$1 AND tag <> '' "
             "GROUP BY tag ORDER BY COUNT(*) DESC, tag LIMIT 200", uid)
         return _json_resp({"tags": [{"tag": r["tag"], "count": int(r["n"])} for r in (rows or [])]})
 
@@ -892,19 +893,46 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _json_resp({"ok": True, "count": changed, "pool": new_pool,
                                    "label": _ih.pool_label(new_pool), "capped": capped})
             if op in ("add_tag", "remove_tag"):
+                # Метка пишется ОБЩЕЙ дверью в массив tg_accounts.tags — тот
+                # самый, по которому операции выбирают аккаунты. Раньше здесь
+                # стоял свой INSERT во вторую таблицу (account_tags), и метка
+                # из приложения для операций не существовала (schema_v424).
                 tag = _norm_tag(body.get("value") or body.get("tag_value"))
                 if not tag:
                     return _err("Укажите тег", 400)
-                if op == "add_tag":
-                    await pool.execute(
-                        "INSERT INTO account_tags(account_id, tag, owner_id) "
-                        "SELECT a.id, $2, a.owner_id FROM tg_accounts a WHERE a.id = ANY($1::bigint[]) "
-                        "ON CONFLICT DO NOTHING", ids, tag)
-                else:
-                    await pool.execute(
-                        "DELETE FROM account_tags WHERE account_id = ANY($1::bigint[]) AND tag = $2",
-                        ids, tag)
-                return _json_resp({"ok": True, "count": n, "tag": tag, "capped": capped})
+                if admin:
+                    return _err("Метки ставятся только своим аккаунтам", 400)
+                from services import account_bulk_attrs as _aba
+                door = _aba.add_role if op == "add_tag" else _aba.remove_role
+                try:
+                    changed = await door(pool, uid, ids, tag)
+                except ValueError as exc:
+                    return _err(str(exc) or "Метка не принята", 400)
+                return _json_resp({"ok": True, "count": int(changed), "selected": n,
+                                   "tag": tag, "capped": capped})
+            if op == "set_gender":
+                # Пол — локальная категоризация оператора (персоны под
+                # анти-детект). Умела только панель в боте.
+                from services import account_bulk_attrs as _aba
+                if admin:
+                    return _err("Пол проставляется только своим аккаунтам", 400)
+                try:
+                    changed = await _aba.set_gender(
+                        pool, uid, ids, str(body.get("value") or "").strip())
+                except ValueError as exc:
+                    return _err(str(exc) or "Неизвестный пол", 400)
+                return _json_resp({"ok": True, "count": int(changed), "selected": n,
+                                   "capped": capped})
+            if op == "regen_versions":
+                # Перегенерация device-fingerprint: у пачки аккаунтов не должно
+                # быть одинаковой сигнатуры, и каждому выдаётся своя. Умела
+                # только панель в боте, хотя действие локальное (без Telegram).
+                from services import account_bulk_attrs as _aba
+                if admin:
+                    return _err("Версии перегенерируются только своим аккаунтам", 400)
+                changed = await _aba.regenerate_versions(pool, uid, ids)
+                return _json_resp({"ok": True, "count": int(changed), "selected": n,
+                                   "capped": capped})
             if op == "check":
                 _params = {"account_ids": ids, "check_spambot": True}
                 if admin:
@@ -2624,7 +2652,48 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/account/{acc_id}/warmup/pause", pause_warmup)
     app.router.add_post("/api/miniapp/accounts/check", accounts_check)
     app.router.add_post("/api/miniapp/accounts/check_all", accounts_check)
+
+    async def accounts_reset_cooled(request: web.Request) -> web.Response:
+        """Снять кулдаун и риск-карантин со ВСЕХ остывающих аккаунтов.
+
+        В мини-аппе это делалось по одному: на флоте в сотню и тридцати
+        остывающих — тридцать нажатий, и владелец уходил делать это в бота,
+        где кнопка была (bot/handlers/health_dashboard.py). Дверь та же, что у
+        одиночного сброса и у бота — `services/account_reset`: пять шагов
+        (кулдаун в БД и в памяти flood_engine, отметка риска, транзиентный
+        acc_status, запрет suitability), и писать их заново нельзя — именно
+        так результат раньше зависел от того, откуда владелец нажал.
+
+        Набор — ровно тот, что владелец видит в срезе «Кулдаун», и не шире.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services.account_reset import cooled_account_ids, reset_all_cooled
+        try:
+            cooled = await cooled_account_ids(pool, uid)
+        except Exception:
+            log.exception("accounts_reset_cooled list uid=%d", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        if not cooled:
+            # Честный ответ вместо «сброшено 0»: нечего сбрасывать — это не
+            # сбой и не успех, и кнопка обязана сказать именно это.
+            return _json_resp({"ok": True, "reset": 0, "cooled": 0,
+                               "message": "Остывающих аккаунтов нет — сбрасывать нечего"})
+        try:
+            n = await reset_all_cooled(pool, uid)
+        except Exception:
+            log.exception("accounts_reset_cooled uid=%d", uid)
+            return _err("Сброс не удался — попробуйте позже", 500)
+        return _json_resp({
+            "ok": True, "reset": int(n), "cooled": len(cooled),
+            "message": (f"⚡ Снят кулдаун и риск-карантин: {int(n)} "
+                        f"из {len(cooled)} остывающих"
+                        if int(n) != len(cooled) else
+                        f"⚡ Кулдаун и риск-карантин сняты: {int(n)}")})
+
     app.router.add_post("/api/miniapp/accounts/mass", accounts_mass)
+    app.router.add_post("/api/miniapp/accounts/reset_cooled", accounts_reset_cooled)
     app.router.add_post("/api/miniapp/account/{acc_id}/profile", account_profile)
     app.router.add_post("/api/miniapp/account/{acc_id}/login_code", account_login_code)
     app.router.add_post("/api/miniapp/account/{acc_id}/check_restriction", account_check_restriction)

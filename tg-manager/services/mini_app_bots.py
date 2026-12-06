@@ -2220,3 +2220,212 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/bots/enable_b2b", bots_enable_b2b)
     app.router.add_get("/api/miniapp/bot/{bot_id}/webhook", bot_webhook_info)
     app.router.add_delete("/api/miniapp/bot/{bot_id}/webhook", bot_webhook_delete)
+
+    # ── Охрана чатов ────────────────────────────────────────────────────────
+    # Модуль `services/chat_guard` (чистка системного шума, приветствие,
+    # антиспам, капча, антифлуд, стоп-слова, ночной режим, ограничение
+    # новичков, предупреждения) был подключён к ОДНОМУ входу — панели /guard
+    # в боте. В мини-аппе его не было вовсе: ни экрана, ни ручки. То есть
+    # настроить охрану своей группы владелец мог только из переписки с ботом,
+    # а посмотреть, кому выданы предупреждения, не мог нигде.
+    #
+    # ОТДЕЛЬНО про скоуп: `chat_guard.get_chat/set_setting/toggle_setting`
+    # принимают chat_id БЕЗ владельца — они писались под бота, где чат уже
+    # опознан апдейтом. Здесь chat_id приходит из адреса, то есть его
+    # перебирают, поэтому владелец проверяется калиткой с РАННИМ ВОЗВРАТОМ
+    # (`_own_guard_chat`) до любого вызова движка.
+    _GUARD_BOOL = (
+        "clean_service", "clean_join", "clean_leave", "clean_other",
+        "antispam_links", "antispam_forward", "captcha", "antiflood",
+        "night_mode", "newbie_restrict",
+    )
+    # Числовые настройки и их разумные границы: сервер не должен принимать
+    # «мьют на 10^9 минут» и «порог флуда 0», потому что это не настройка, а
+    # выключенная защита с виду включённой.
+    _GUARD_INT = {
+        "welcome_ttl": (0, 3600), "max_warns": (1, 20),
+        "mute_minutes": (1, 10080), "captcha_timeout": (10, 3600),
+        "flood_count": (2, 100), "flood_window": (2, 600),
+        "night_from": (0, 23), "night_to": (0, 23), "night_tz": (-12, 14),
+        "newbie_minutes": (1, 1440),
+    }
+    _GUARD_CHOICE = {
+        "warn_action": ("mute", "ban", "kick"),
+        "captcha_action": ("kick", "ban"),
+        "flood_action": ("mute", "warn", "delete"),
+        "stopwords_action": ("delete", "warn", "mute"),
+    }
+
+    async def _own_guard_chat(chat_id: int, uid: int):
+        """Калитка: чат под охраной И принадлежит этому владельцу, иначе None."""
+        return await _safe_fetchrow(
+            pool,
+            "SELECT chat_id, title, username, is_active, settings FROM guard_chats "
+            "WHERE chat_id=$1 AND owner_id=$2",
+            chat_id, uid)
+
+    async def guard_chats(request: web.Request) -> web.Response:
+        """Чаты под охраной: состояние, ключевые настройки и число варнов."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import chat_guard
+        try:
+            rows = await chat_guard.list_chats(pool, uid)
+        except Exception:
+            log.exception("guard_chats uid=%d", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        limit = _list_limit(request, 50, 500)
+        offset = _list_offset(request)
+        total = len(rows)
+        page = rows[offset:offset + limit]
+        out = []
+        for r in page:
+            st = r.get("settings") or {}
+            try:
+                warns = await chat_guard.count_warnings(pool, int(r["chat_id"]))
+            except Exception:
+                # Счётчик — украшение строки, а не её смысл: его сбой не должен
+                # прятать от владельца сам чат.
+                warns = 0
+            out.append({
+                "chat_id": r["chat_id"], "title": r.get("title") or "",
+                "username": r.get("username") or "",
+                "is_active": bool(r.get("is_active")),
+                "warned": warns,
+                "settings": st,
+            })
+        return _json_resp({"chats": out, "total": total,
+                           "page": _page_meta(offset, limit, len(out), total),
+                           "defaults": chat_guard.DEFAULT_SETTINGS})
+
+    async def guard_chat_setting(request: web.Request) -> web.Response:
+        """Изменить одну настройку охраны чата (или инвертировать тумблер)."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        chat_id = tg_id(request.match_info.get("chat_id"))
+        if not chat_id:
+            return _err("Неверный идентификатор чата", 400)
+        if not await _own_guard_chat(chat_id, uid):
+            return _err("Этот чат не под вашей охраной", 404)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверное тело запроса", 400)
+        key = str(body.get("key") or "").strip()
+        from services import chat_guard
+        if key not in chat_guard.DEFAULT_SETTINGS:
+            return _err("Неизвестная настройка охраны", 400)
+        try:
+            if key in _GUARD_BOOL and "value" not in body:
+                settings = await chat_guard.toggle_setting(pool, chat_id, key)
+            else:
+                raw = body.get("value")
+                if key in _GUARD_BOOL:
+                    value = bool(raw)
+                elif key in _GUARD_INT:
+                    lo, hi = _GUARD_INT[key]
+                    num = validate_integer(raw, min_val=lo, max_val=hi)
+                    if num is None:
+                        return _err(f"Значение вне допустимого: от {lo} до {hi}", 400)
+                    value = int(num)
+                elif key in _GUARD_CHOICE:
+                    value = str(raw or "").strip()
+                    if value not in _GUARD_CHOICE[key]:
+                        return _err("Такого действия нет", 400)
+                elif key == "stopwords":
+                    # Список слов: по строке на слово или массивом. Пустые и
+                    # дубли отбрасываются, регистр снимается — движок ищет в
+                    # нижнем регистре, и «СПАМ» иначе не сработал бы никогда.
+                    src = raw if isinstance(raw, list) else str(raw or "").splitlines()
+                    seen, value = set(), []
+                    for w in src:
+                        w = (validate_string(w, max_len=64) or "").lower().strip()
+                        if w and w not in seen:
+                            seen.add(w)
+                            value.append(w)
+                        if len(value) >= 200:
+                            break
+                elif key == "welcome_text":
+                    value = validate_string(raw, max_len=1000) if raw else None
+                else:
+                    return _err("Эту настройку пока нельзя менять из приложения", 400)
+                settings = await chat_guard.set_setting(pool, chat_id, key, value)
+        except ValueError as exc:
+            return _err(str(exc) or "Настройка не принята", 400)
+        except Exception:
+            log.exception("guard_chat_setting uid=%d chat=%s key=%s", uid, chat_id, key)
+            return _err("Не удалось сохранить настройку", 500)
+        return _json_resp({"ok": True, "settings": settings,
+                           "message": "Настройка охраны сохранена"})
+
+    async def guard_warnings(request: web.Request) -> web.Response:
+        """Кому в чате выданы предупреждения — страницей и с честным итогом."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        chat_id = tg_id(request.match_info.get("chat_id"))
+        if not chat_id:
+            return _err("Неверный идентификатор чата", 400)
+        if not await _own_guard_chat(chat_id, uid):
+            return _err("Этот чат не под вашей охраной", 404)
+        from services import chat_guard
+        limit = _list_limit(request, 50, 500)
+        offset = _list_offset(request)
+        try:
+            rows = await chat_guard.list_warnings(pool, chat_id, limit, offset)
+            total = await chat_guard.count_warnings(pool, chat_id)
+        except Exception:
+            log.exception("guard_warnings uid=%d chat=%s", uid, chat_id)
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({
+            "warnings": [
+                {"user_id": r["user_id"], "warns": int(r["warns"] or 0),
+                 "updated_at": (r["updated_at"].isoformat()
+                                if r.get("updated_at") else None)}
+                for r in rows
+            ],
+            "total": total,
+            "page": _page_meta(offset, limit, len(rows), total)})
+
+    async def guard_warnings_reset(request: web.Request) -> web.Response:
+        """Снять предупреждения с одного участника чата.
+
+        В боте это делалось командой `/unwarn` в ОТВЕТ на сообщение человека,
+        то есть сначала надо было найти это сообщение в чате. Отсюда — по id
+        из списка.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        chat_id = tg_id(request.match_info.get("chat_id"))
+        if not chat_id:
+            return _err("Неверный идентификатор чата", 400)
+        if not await _own_guard_chat(chat_id, uid):
+            return _err("Этот чат не под вашей охраной", 404)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверное тело запроса", 400)
+        user_id = tg_id(body.get("user_id"))
+        if not user_id:
+            return _err("Укажите участника", 400)
+        from services import chat_guard
+        try:
+            had = await chat_guard.get_warnings(pool, chat_id, user_id)
+            if not had:
+                return _err("У этого участника предупреждений нет", 404)
+            await chat_guard.reset_warnings(pool, chat_id, user_id)
+        except Exception:
+            log.exception("guard_warnings_reset uid=%d chat=%s user=%s",
+                          uid, chat_id, user_id)
+            return _err("Не удалось снять предупреждения", 500)
+        return _json_resp({"ok": True, "cleared": int(had),
+                           "message": f"Снято предупреждений: {int(had)}"})
+
+    app.router.add_get("/api/miniapp/guard/chats", guard_chats)
+    app.router.add_post("/api/miniapp/guard/chat/{chat_id}/setting", guard_chat_setting)
+    app.router.add_get("/api/miniapp/guard/chat/{chat_id}/warnings", guard_warnings)
+    app.router.add_post("/api/miniapp/guard/chat/{chat_id}/warnings/reset",
+                        guard_warnings_reset)
