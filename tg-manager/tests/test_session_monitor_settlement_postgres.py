@@ -205,3 +205,89 @@ async def test_periodic_monitor_settles_only_its_current_observation(monkeypatch
             await pool.execute("DELETE FROM account_status_events WHERE acc_id=$1", aid)
             await pool.execute("DELETE FROM tg_accounts WHERE id=$1", aid)
             await pool.execute("DELETE FROM user_proxies WHERE id=$1", proxy_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["unchanged", "status_changes", "new_auth_after_verdict", "new_auth_after_noop"])
+async def test_periodic_alarm_uses_the_exact_confirmed_observation(monkeypatch, case):
+    dsn = os.getenv("INFRAGRAM_TEST_DSN")
+    if not dsn:
+        pytest.skip("disposable PostgreSQL required")
+    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+
+    from database import db
+    from services import account_alarm, account_shield, owner_safeword, session_watch
+    from services import account_manager as am
+    from services import op_worker as worker
+
+    owner, marker = 9718494, 74001
+    status_changes = case in {"status_changes", "new_auth_after_verdict"}
+    replaced = case.startswith("new_auth")
+    sent = AsyncMock(return_value=True)
+    monkeypatch.setattr(db, "notify_if_enabled", sent)
+    monkeypatch.setattr(owner_safeword, "line", AsyncMock(return_value=""))
+    monkeypatch.setattr(account_shield, "get_shield_config", AsyncMock(return_value=None))
+    monkeypatch.setattr(account_alarm, "inspect", AsyncMock(return_value={
+        "seen_id": marker,
+        "events": [{"kind": account_alarm.KIND_WEB_LOGIN, "msg_id": marker}],
+    }))
+
+    async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
+        fixture = await pool.fetchrow(
+            """INSERT INTO tg_accounts(owner_id,phone,session_str,is_active,acc_status)
+               VALUES($1,'fixture-monitor-alarm-proof','synthetic-original',TRUE,$2)
+               RETURNING id,health_state_revision""",
+            owner, "cooldown" if status_changes else "active",
+        )
+        aid, initial_revision = fixture["id"], fixture["health_state_revision"]
+
+        async def simulated_probe(session, *, _acc, on_alive, **_kwargs):
+            assert session == "synthetic-original" and _acc["id"] == aid
+            profile = {"authorizations": [], "own_session_created": 0}
+            await on_alive(object(), profile)
+            return {"status": "active", "restriction_checked": True, "profile": profile}
+
+        async def after_verdict(*_args, **_kwargs):
+            row = await pool.fetchrow(
+                "SELECT acc_status,health_state_revision FROM tg_accounts WHERE id=$1", aid,
+            )
+            assert tuple(row) == ("active", initial_revision + int(status_changes))
+            if replaced:
+                await pool.execute(
+                    "UPDATE tg_accounts SET session_str='synthetic-replacement' WHERE id=$1", aid,
+                )
+
+        handoff = AsyncMock(side_effect=after_verdict)
+        monkeypatch.setattr(am, "check_account_status_full", simulated_probe)
+        monkeypatch.setattr(session_watch, "record", handoff)
+
+        def no_real_client(*_args, **_kwargs):
+            pytest.fail("must not construct a Telegram client")
+
+        monkeypatch.setattr(am, "_make_client", no_real_client)
+        previous_pool = worker._db_pool
+        worker.init_op_worker_pool(pool)
+        key = f"accsec:{aid}:{account_alarm.KIND_WEB_LOGIN}:{marker}"
+        try:
+            await am._check_all_sessions(pool, bot=object())
+            handoff.assert_awaited_once()
+            marker_saved = await pool.fetchval(
+                "SELECT service_seen_msg_id FROM tg_accounts WHERE id=$1", aid,
+            )
+            events = await pool.fetch(
+                "SELECT owner_id,kind FROM account_security_events WHERE account_id=$1", aid,
+            )
+            reserved = await pool.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM notification_dedup WHERE user_id=$1 AND dedup_key=$2)",
+                owner, key,
+            )
+            expected = (None, [], 0, False) if replaced else (
+                marker, [(owner, account_alarm.KIND_WEB_LOGIN)], 1, True,
+            )
+            assert (marker_saved, [tuple(row) for row in events], sent.await_count, reserved) == expected
+        finally:
+            worker.init_op_worker_pool(previous_pool)
+            await pool.execute("DELETE FROM notification_dedup WHERE user_id=$1 AND dedup_key=$2", owner, key)
+            await pool.execute("DELETE FROM account_security_events WHERE account_id=$1", aid)
+            await pool.execute("DELETE FROM account_status_events WHERE acc_id=$1", aid)
+            await pool.execute("DELETE FROM tg_accounts WHERE id=$1", aid)

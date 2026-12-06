@@ -106,7 +106,12 @@ async def test_account_alarm_records_and_sends_only_current_owned_evidence(monke
                 )
                 trigger_installed = True
 
-            saved = await account_alarm.record(pool, {"id": aid, "owner_id": owner}, found, bot=object())
+            revision = await pool.fetchval(
+                "SELECT health_state_revision FROM tg_accounts WHERE id=$1", aid,
+            )
+            saved = await account_alarm.record(
+                pool, {"id": aid, "owner_id": owner}, found, bot=object(), confirmed_revision=revision,
+            )
             row = await pool.fetchrow("SELECT owner_id,service_seen_msg_id FROM tg_accounts WHERE id=$1", aid)
             rows = [(event["owner_id"], event["kind"]) for event in await journal()]
             dedup = await pool.fetchval(

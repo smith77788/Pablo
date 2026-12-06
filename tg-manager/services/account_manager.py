@@ -5305,9 +5305,10 @@ async def _check_all_sessions(pool: "asyncpg.Pool", bot=None) -> None:
                                  unsettled=_guarded.get("unsettled"),
                                  twofa_on=_prof.get("twofa_on"),
                                  own_created=int(_prof.get("own_session_created") or 0))
-            if _alarm_found:
+            if _alarm_found and settled.confirmed_revision is not None:
                 from services import account_alarm as _alarm
-                await _alarm.record(pool, dict(acc), _alarm_found, bot=bot)
+                await _alarm.record(pool, dict(acc), _alarm_found, bot=bot,
+                                    confirmed_revision=settled.confirmed_revision)
             if _guarded.get("closed") or _guarded.get("twofa") or _guarded.get("reserve"):
                 _guard_rows.setdefault(_owner, []).append((_sw.acc_label(dict(acc)), _guarded))
             if settled.conflict == "first":

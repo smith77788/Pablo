@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import asyncpg
 
@@ -17,6 +17,7 @@ class Settlement:
     conflict: str | None
     changed: bool
     observed: bool
+    confirmed_revision: int | None = None
 
 
 _OBSERVED_STATES = DEAD_STATUSES | {"active", "cooldown"}
@@ -38,7 +39,7 @@ _APPLY = """
            session_conflict_at = CASE
                WHEN $11 THEN clock_timestamp() WHEN $12 THEN NULL
                ELSE a.session_conflict_at END
-     WHERE """ + _CURRENT + " RETURNING a.id"
+     WHERE """ + _CURRENT + " RETURNING a.health_state_revision"
 _ENRICH_EVENT = """
     UPDATE account_status_events
        SET reason = COALESCE($3, reason), source = 'session_health'
@@ -86,7 +87,9 @@ async def settle(pool, acc, *, worker_id, result) -> Settlement | None:
     clear = (decision.observed and decision.conflict is None
              and result.get("status") == "active" and acc.get("session_conflict_at") is not None)
     if not (decision.changed or decision.conflict or clear):
-        return decision if await is_current(pool, acc, worker_id=worker_id) else None
+        if not await is_current(pool, acc, worker_id=worker_id):
+            return None
+        return replace(decision, confirmed_revision=acc["health_state_revision"])
 
     reason = str(result.get("reason") or "")
     confirmed = None
@@ -95,17 +98,18 @@ async def settle(pool, acc, *, worker_id, result) -> Settlement | None:
             async with conn.transaction():
                 # The UPDATE itself checks and locks the row. Event enrichment
                 # sees the completed trigger insert while that row is locked.
-                if await conn.fetchval(
+                revision = await conn.fetchval(
                     _APPLY, *_args(acc, worker_id), decision.changed, decision.status,
                     reason, decision.conflict is not None, clear, timeout=0.5,
-                ) is None:
+                )
+                if revision is None:
                     return None
                 if decision.changed:
                     await conn.execute(
                         _ENRICH_EVENT, acc["id"], acc["owner_id"], reason[:200] or None,
                         decision.status, timeout=0.5,
                     )
-            confirmed = decision
+            confirmed = replace(decision, confirmed_revision=revision)
     except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, RuntimeError, KeyError, TypeError) as exc:
         # A missing COMMIT acknowledgment is not a verdict. If the transaction
         # was acknowledged, a later connection reset cannot undo that result.

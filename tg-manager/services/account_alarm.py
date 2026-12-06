@@ -443,6 +443,7 @@ WITH owner_snapshot AS (
                                     ELSE twofa_mismatch_at END,
            recovery_email_fp = COALESCE($6, recovery_email_fp)
      WHERE id=$1 AND owner_id=$2 AND is_active IS TRUE
+       AND health_state_revision=$9
      RETURNING id, owner_id, health_state_revision
 ), journal AS (
     INSERT INTO account_security_events(owner_id, account_id, kind, detail)
@@ -489,11 +490,12 @@ async def _release_alarm_reservation(pool, owner: int, key: str, stamp: datetime
         log.debug("account_alarm: reservation cleanup not confirmed (%s)", type(exc).__name__)
 
 
-async def record(pool, acc: dict, found: dict, bot=None) -> int:
+async def record(pool, acc: dict, found: dict, bot=None, *, confirmed_revision: int) -> int:
     """Записать отметки и события, отправить тревоги. → сколько событий. Не бросает."""
     acc_id, owner = acc.get("id"), acc.get("owner_id")
     if (type(acc_id) is not int or not 0 < acc_id < 2**63
-            or type(owner) is not int or not 0 < owner < 2**63):
+            or type(owner) is not int or not 0 < owner < 2**63
+            or type(confirmed_revision) is not int or not 0 <= confirmed_revision < 2**63):
         return 0
     try:
         events = list(found.get("events") or [])
@@ -506,12 +508,13 @@ async def record(pool, acc: dict, found: dict, bot=None) -> int:
                 reset_until = datetime.fromtimestamp(int(e["until"]), tz=timezone.utc)
             journal.append({"kind": KIND_RESET_DECLINED if declined else kind,
                             "detail": {k: v for k, v in e.items() if k != "kind"}})
-        # The owner-scoped UPDATE and the insert are one PostgreSQL statement:
-        # no accepted owner row means no journal, and an insert error undoes the marker.
+        # Admit only the exact committed observation. A new authorization on
+        # the same owned row must not inherit the old probe's journal or marker.
+        # A journal insert failure also undoes the marker in this statement.
         stored = await pool.fetchrow(
             _RECORD_OWNED_ALARM, acc_id, owner, found.get("seen_id"), reset_until,
             found.get("mismatch"), found.get("email_fp"), bool(found.get("pw_read")),
-            json.dumps(journal, ensure_ascii=False), timeout=1.0,
+            json.dumps(journal, ensure_ascii=False), confirmed_revision, timeout=1.0,
         )
     except Exception as exc:
         log.warning("account_alarm.record: evidence not confirmed acc=%d (%s)",

@@ -198,7 +198,7 @@ class _AlarmPool(_Pool):
 
     async def fetchrow(self, sql, *args, timeout=None):
         assert sql == al._RECORD_OWNED_ALARM
-        assert args[:2] == (5, 7)
+        assert args[:2] == (5, 7) and args[8] == self.revision
         self.executed.append((sql, args))
         return {"health_state_revision": self.revision, "event_count": len(json.loads(args[7]))}
 
@@ -231,8 +231,8 @@ def test_alert_goes_out_once_with_a_button(monkeypatch):
              "seen_id": 41, "declined": False, "twofa_on": True, "pw_read": True}
     acc = {"id": 5, "owner_id": 7, "username": "acc5"}
     pool = _AlarmPool()
-    assert asyncio.run(al.record(pool, acc, found, bot=object())) == 1
-    assert asyncio.run(al.record(pool, acc, found, bot=object())) == 1
+    assert asyncio.run(al.record(pool, acc, found, bot=object(), confirmed_revision=pool.revision)) == 1
+    assert asyncio.run(al.record(pool, acc, found, bot=object(), confirmed_revision=pool.revision)) == 1
     assert len(sent) == 1, "одна и та же тревога пришла дважды"
     text, kb = sent[0]
     assert "сбрасывает пароль" in text
@@ -254,7 +254,8 @@ def test_declined_reset_is_logged_as_declined(monkeypatch):
     pool = _AlarmPool()
     assert asyncio.run(al.record(pool, {"id": 5, "owner_id": 7},
                                  {"events": [{"kind": al.KIND_RESET_REQUESTED, "until": NOW}],
-                                  "declined": True, "pw_read": True}, bot=object())) == 1
+                                  "declined": True, "pw_read": True}, bot=object(),
+                                 confirmed_revision=pool.revision)) == 1
     upd = pool.executed[0][1]
     assert upd[3] is None, "отменённый сброс не должен висеть на карточке"
     assert json.loads(upd[7]) == [{"kind": al.KIND_RESET_DECLINED, "detail": {"until": NOW}}]
