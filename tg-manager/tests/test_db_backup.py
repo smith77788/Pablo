@@ -34,6 +34,14 @@ def test_split_parts_small_and_large():
     assert b"".join(parts) == b"abcdefg"
 
 
+@pytest.mark.parametrize(("ending", "trailing"), [(b"\n", True), (b"\r\n", False)])
+def test_count_restore_csv_records_with_large_multiline_cell(ending, trailing):
+    field = b'"' + (b'x' * 192_000) + b' ""quoted""\r\ntext"'
+    raw = ending.join([b'id,note', b'1,' + field, b'2,done'])
+    assert bk._csv_rows(raw + (ending if trailing else b"")) == 2
+    assert bk._csv_rows(b"id,note" + ending) == 0
+
+
 def test_backup_chat_id_from_env(monkeypatch):
     monkeypatch.setenv("DB_BACKUP_CHAT_ID", "12345")
     assert bk.backup_chat_id() == 12345
@@ -237,6 +245,9 @@ def test_backup_restore_roundtrip_isolated():
                 await c.execute("INSERT INTO parent(name) VALUES('Алиса'),('Боб'),('Ева')")
                 await c.execute(
                     "INSERT INTO child(parent_id, note) VALUES(1,'a'),(1,'b'),(3,'c')")
+                large_note = 'й' * 160_000 + '\r\n"строка"'
+                await c.execute("UPDATE child SET note=$1 WHERE id=2", large_note)
+
 
             # снять дамп (ничего не исключаем)
             archive = await bk.create_archive(pool, exclude=set())
@@ -247,6 +258,12 @@ def test_backup_restore_roundtrip_isolated():
             assert manifest["row_counts"]["parent"] == 3
             assert "parent_id_seq" in manifest.get("sequences", {}) or \
                    "parent_id_seq" in " ".join(manifest.get("sequences", {}).keys())
+
+            drill = await bk.restore_drill(pool, archive)
+            assert drill == dict(ok=True, tables=2, rows=6, mismatched=[], skipped=[])
+            async with pool.acquire() as c:
+                assert await c.fetchval("SELECT to_regnamespace('restore_drill_tmp')") is None
+                assert await c.fetchval("SELECT note FROM child WHERE id=2") == large_note
 
             # испортить данные
             async with pool.acquire() as c:

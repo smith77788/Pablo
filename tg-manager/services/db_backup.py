@@ -33,6 +33,7 @@ import io
 import json
 import logging
 import os
+import re
 import tarfile
 import time
 from datetime import datetime, timezone
@@ -435,10 +436,29 @@ def verify_payload(payload: bytes, archive: bytes) -> dict:
     return {"tables": len(tables)}
 
 
+_COPY_CSV_MARKERS = re.compile(br'["]|\r\n|[\r\n]')
+
+
 def _csv_rows(raw: bytes) -> int:
-    """Число строк данных в CSV (с учётом переводов строк внутри кавычек)."""
-    reader = csv.reader(io.StringIO(raw.decode("utf-8")))
-    return max(0, sum(1 for _ in reader) - 1)
+    """Count COPY CSV records after PostgreSQL has already validated the data.
+
+    A quote pair cancels out (including doubled literal quotes). Skip record
+    separators inside a quoted field and count CRLF as one delimiter. Counting
+    markers, rather than materializing fields, has no Python CSV cell-size
+    ceiling and avoids a second decoded copy of a potentially large table.
+    """
+    quoted = False
+    records = 0
+    boundary = 0
+    for marker in _COPY_CSV_MARKERS.finditer(raw):
+        if raw[marker.start()] == 34:  # CSV double quote
+            quoted = not quoted
+        elif not quoted:
+            records += 1
+            boundary = marker.end()
+    if quoted:
+        raise ValueError("незакрытая кавычка в CSV")
+    return max(0, records + (boundary < len(raw)) - 1)
 
 
 async def restore_drill(pool, archive: bytes) -> dict:
