@@ -2988,6 +2988,15 @@ textarea.ff-control{resize:vertical}
         <div class="mgmt-tile-lbl">Прогрев</div>
         <div class="mgmt-tile-val" id="m-warmup-val"></div>
       </div>
+      <!-- Активность в СВОИХ ресурсах (services/activity_engine): аккаунты
+           владельца читают его каналы, ставят реакции и комментируют, чтобы
+           канал не выглядел мёртвым. Это обратное «Прогреву», который ходит
+           по ЧУЖИМ публичным каналам. Дверь была одна, в боте. -->
+      <div class="mgmt-tile" onclick="openResourceActivity()">
+        <div class="mgmt-tile-ico">🫀</div>
+        <div class="mgmt-tile-lbl">Оживление</div>
+        <div class="mgmt-tile-val"></div>
+      </div>
       <!-- Восстановление было обещано подписью раздела, но входа в него не
            существовало: модуль сутками возвращал аккаунты из спам-блока и
            складывал безнадёжные в очередь «нужен ручной разбор» — незримо. -->
@@ -3383,7 +3392,12 @@ textarea.ff-control{resize:vertical}
   <div class="hdr">
     <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
     <div class="hdr-title">📝 Шаблоны</div>
-    <div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:13px" onclick="openAssetTplModal()">+ Создать</button></div>
+    <div class="hdr-meta" style="display:flex;gap:6px">
+      <!-- Библиотека готовых пресетов была только в боте: в мини-аппе
+           владелец начинал с пустого списка и сочинял описание канала с нуля. -->
+      <button class="btn btn-s" style="padding:7px 12px;font-size:13px" onclick="openPresetLibrary()">📚 Библиотека</button>
+      <button class="btn btn-p" style="padding:7px 14px;font-size:13px" onclick="openAssetTplModal()">+ Создать</button>
+    </div>
   </div>
   <div class="filter-chips mod-tabs" data-module="templates" data-tab="assets" role="tablist" aria-label="Вкладки модуля «Шаблоны»"></div>
   <div class="sub-sb">
@@ -3395,6 +3409,17 @@ textarea.ff-control{resize:vertical}
       <button class="btn" onclick="filterAssetTpl('post',this)" style="flex:0 0 auto;background:var(--bg2)">📝 Пост</button>
     </div>
     <div class="lst" id="atList"><div class="spin-wrap"><div class="spin"></div></div></div>
+  </div>
+</div>
+
+<!-- ══════════════════════ SCREEN: PRESET LIBRARY ══════════════════════ -->
+<div class="screen" id="s-presetlib">
+  <div class="hdr"><div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">📚 Библиотека пресетов</div></div>
+  <div class="sub-sb">
+    <div style="font-size:12px;color:var(--hint);line-height:1.5;padding:8px 16px 4px">Готовые настройки каналов, групп, ботов и постов. Выберите пресет, при желании поправьте поля — и он скопируется в ваши шаблоны.</div>
+    <div class="filter-chips" id="plTypes" style="padding:0 16px"></div>
+    <div id="plList" style="padding:0 16px 12px"><div class="spin-wrap"><div class="spin"></div></div></div>
   </div>
 </div>
 
@@ -5895,6 +5920,46 @@ textarea.ff-control{resize:vertical}
   </div>
 </div>
 
+<!-- ══════════════════════ SCREEN: RESOURCE ACTIVITY ══════════════════════ -->
+<!-- Оживление своих каналов, групп и ботов. Подписи профиля, статуса и
+     действия приходят С СЕРВЕРА (services/activity_engine.PROFILE_LABELS,
+     STATUS_LABELS, ACTION_LABELS) — одним списком с ботом. -->
+<div class="screen" id="s-ract">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">🫀 Оживление</div>
+    <div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:13px" onclick="openRactModal()">+ Запустить</button></div>
+  </div>
+  <div class="sub-sb">
+    <div class="card" style="padding:12px;margin-bottom:8px">
+      <div style="font-size:13px;color:var(--hint)">Ваши аккаунты день за днём читают ваши каналы, отмечают прочитанным, ставят реакции и комментируют — чтобы канал не выглядел мёртвым. Это не «Прогрев»: тот ходит по чужим публичным каналам.</div>
+    </div>
+    <div id="ractList"><div class="spin-wrap"><div class="spin"></div></div></div>
+  </div>
+</div>
+
+<!-- Окно запуска сессии оживления. Классы — как у остальных окон страницы
+     (.mbg > .modal > .modal-x/.modal-title): modal-hdr/modal-body в этом
+     документе не существует, и окно осталось бы без отступов. -->
+<div class="mbg" id="ractMbg" onclick="if(event.target===this)closeModal('ractMbg')">
+  <div class="modal">
+    <div class="modal-x" onclick="closeModal('ractMbg')" role="button" tabindex="0" aria-label="Закрыть">✕</div>
+    <div class="modal-title">🫀 Запустить оживление</div>
+    <div style="font-size:12px;color:var(--hint);margin:0 0 4px">Название (не обязательно)</div>
+    <input type="text" id="ractName" class="inp" style="width:100%;box-sizing:border-box;margin-bottom:8px" placeholder="Например: оживление основного канала">
+    <div style="font-size:12px;color:var(--hint);margin:0 0 4px">Профиль активности</div>
+    <select id="ractProfile" class="inp" style="width:100%;box-sizing:border-box;margin-bottom:8px"></select>
+    <div style="font-size:12px;color:var(--hint);margin:0 0 4px">План</div>
+    <select id="ractPlan" class="inp" style="width:100%;box-sizing:border-box;margin-bottom:8px"></select>
+    <div style="font-size:12px;color:var(--hint);margin:0 0 4px">Аккаунты</div>
+    <div id="ractAccs" style="max-height:180px;overflow:auto;margin-bottom:8px"></div>
+    <div style="font-size:12px;color:var(--hint);margin:0 0 4px">Ресурсы (пусто — все свои)</div>
+    <div id="ractRes" style="max-height:160px;overflow:auto;margin-bottom:8px"></div>
+    <div id="ractErr" style="color:var(--red);font-size:13px;margin-bottom:6px;min-height:16px"></div>
+    <button class="btn btn-p" data-main id="ractBtn" style="width:100%" onclick="submitRact()">▶️ Запустить</button>
+  </div>
+</div>
+
 <!-- ══════════════════════ SCREEN: DEEPLINKS ══════════════════════ -->
 <div class="screen" id="s-deeplinks" data-reload="loadDeeplinks">
   <div class="hdr">
@@ -8239,6 +8304,10 @@ textarea.ff-control{resize:vertical}
       <span class="chip on" role="tab" data-tab="channels" onclick="adIntelTab('channels')">📺 Каналы</span>
       <span class="chip" role="tab" data-tab="advertisers" onclick="adIntelTab('advertisers')">🏢 Рекламодатели</span>
       <span class="chip" role="tab" data-tab="ads" onclick="adIntelTab('ads')">📰 Объявления</span>
+      <!-- Рынок по нише (ad_intelligence.get_market_report): средняя цена,
+           лучшие каналы и кто в нише покупает. Отчёт был только в боте —
+           экран показывал списки и ни одной цифры по нише. -->
+      <span class="chip" role="tab" data-tab="market" onclick="adIntelTab('market')">📈 Рынок</span>
     </div>
     <div style="display:flex;gap:8px;padding:0 16px 8px">
       <input type="search" id="adIntelQ" class="inp" style="flex:1 1 auto" placeholder="Поиск по имени или тексту" oninput="adIntelSearch()">
@@ -8248,6 +8317,7 @@ textarea.ff-control{resize:vertical}
     <div class="lst" id="adIntelChannels"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div class="lst" id="adIntelAdv" style="display:none"></div>
     <div class="lst" id="adIntelAds" style="display:none"></div>
+    <div id="adIntelMarket" style="display:none"></div>
     <div id="adIntelMore" style="padding:8px 16px 16px"></div>
   </div>
 </div>
@@ -8732,9 +8802,23 @@ textarea.ff-control{resize:vertical}
         <span style="font-size:14px">⚠️ Ограничения и защита аккаунтов ⚡</span>
         <input type="checkbox" id="set-notif-error" style="width:18px;height:18px;accent-color:var(--accent)" checked>
       </label>
+      <!-- Флуд — СВОЙ тумблер, а не копия «ограничений». Сервер писал в обе
+           колонки одно значение, то есть выключить шум «аккаунт поймал
+           FloodWait», оставив сообщения о спам-блоке, было неоткуда. -->
+      <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;padding:8px 0;border-bottom:1px solid var(--sep)">
+        <span style="font-size:14px">⏳ Паузы FloodWait у аккаунтов</span>
+        <input type="checkbox" id="set-notif-flood" style="width:18px;height:18px;accent-color:var(--accent)" checked>
+      </label>
       <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;padding:8px 0;border-bottom:1px solid var(--sep)">
         <span style="font-size:14px">👤 Новые подписчики ботов</span>
         <input type="checkbox" id="set-notif-newuser" style="width:18px;height:18px;accent-color:var(--accent)" checked>
+      </label>
+      <!-- Деплой: тип уведомления был в NOTIFY_PREFS с самого начала, а
+           колонки под него не существовало (заведена schema_v395), поэтому
+           он означал «включено всегда» и выключить его было нельзя нигде. -->
+      <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;padding:8px 0;border-bottom:1px solid var(--sep)">
+        <span style="font-size:14px">🚀 Выпуски и перезапуски сервиса</span>
+        <input type="checkbox" id="set-notif-deploy" style="width:18px;height:18px;accent-color:var(--accent)" checked>
       </label>
       <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;padding:8px 0;border-bottom:1px solid var(--sep)">
         <span style="font-size:14px">📈 Изменение позиций в поиске</span>
@@ -9763,6 +9847,14 @@ textarea.ff-control{resize:vertical}
     </div>
     <div class="sec" style="margin-top:12px">🔔 Последние оповещения</div>
     <div class="lst" id="rankingAlerts"><div class="spin-wrap"><div class="spin"></div></div></div>
+    <!-- ПОДТВЕРЖДЁННЫЕ изменения (services/search_observer): событие
+         становится правдой только после второго независимого наблюдения в
+         течение шести часов. Оповещения выше приходят на каждое дрожание
+         выдачи Telegram, а эти — нет. Уходили одним сообщением в Telegram и
+         не показывались больше нигде. -->
+    <div class="sec" style="margin-top:12px">✅ Подтверждённые изменения</div>
+    <div style="font-size:12px;color:var(--hint);margin:0 16px 6px">Только то, что подтвердилось вторым наблюдением — без дрожания выдачи.</div>
+    <div class="lst" id="rankingEvents"><div class="spin-wrap"><div class="spin"></div></div></div>
   </div>
 </div>
 
@@ -29308,18 +29400,54 @@ async function openRegCheck(keep) {
     const checks = REGCHK_ROWS;
     const rcTotal = totalOf(d, checks);
     if (!checks.length) { txt('regCheckList', empty('📅','История пуста','Нажмите Проверить', {label:'📅 Проверить', fn:'openRegCheckModal()'})); return; }
-    txt('regCheckList', checks.map(c=>`
-      <div class="row">
-        <div class="row-ico" style="background:var(--bg-blue-16)">${c.entity_type==='channel'?'📢':'👤'}</div>
-        <div class="row-body">
-          <div class="row-name">${esc(c.entity_name||c.username||c.entity_id)}</div>
-          <div class="row-val">${c.reg_date?'📅 '+new Date(c.reg_date).toLocaleDateString('ru-RU'):'❓ Дата не определена'} · ${c.method||''}</div>
-        </div>
-      </div>
-    `).join('') + moreBtn(checks.length, rcTotal, 'openRegCheckMore()'));
+    txt('regCheckList', checks.map(_regCheckRow).join('')
+      + moreBtn(checks.length, rcTotal, 'openRegCheckMore()'));
   } catch(e) {
     txt('regCheckList', errHtml(errRu(e), 'openRegCheck()'));
   }
+}
+
+// Одна строка истории проверок.
+//
+// ЧТО ЗДЕСЬ БЫЛО НЕ ТАК. Строка печатала `c.method` СЫРЫМ: владелец читал
+// «id_interpolation» — машинное слово по-английски, — и видел оценку с
+// погрешностью в полгода ровно так же, как точную дату канала. По этой дате
+// решают, покупать ли канал и верить ли незнакомому аккаунту: одинаковый вид
+// у разных по надёжности ответов — это ложь о деньгах, а не неудобство.
+//
+// Подпись метода, пометка «не раньше» и границы диапазона приходят С СЕРВЕРА
+// (`_REG_METHOD_RU` в services/mini_app_api.py) — тем же списком, что у бота.
+// Богатые колонки кэша (диапазон, флаги, участники, DC) лежали там с
+// schema_v93/v94 и на экран не отдавались вовсе.
+function _regCheckRow(c) {
+  const ico = {channel:'📢', supergroup:'👥', group:'👥', bot:'🤖'}[c.entity_type] || '👤';
+  const date = c.reg_date
+    ? (c.lower_bound_only ? 'не раньше ' : '')
+      + new Date(c.reg_date).toLocaleDateString('ru-RU')
+    : '❓ Дата не определена';
+  const flags = (c.verified ? ' ✅' : '') + (c.premium ? ' ⭐' : '')
+    + (c.scam ? ' ⛔' : '') + (c.fake ? ' ⛔' : '');
+  const range = (c.confidence_lo && c.confidence_hi)
+    ? '<div style="font-size:12px;color:var(--hint);margin-top:2px">Диапазон: '
+      + esc(String(c.confidence_lo).slice(0,10)) + ' … '
+      + esc(String(c.confidence_hi).slice(0,10)) + '</div>'
+    : '';
+  const extra = []
+    .concat(c.participants_count ? [num(c.participants_count) + ' 👥'] : [])
+    .concat(c.dc_id ? ['DC' + esc(String(c.dc_id))] : [])
+    .concat(c.checked_at ? [ago(c.checked_at)] : []);
+  return '<div class="card" style="padding:10px 12px;margin:0 0 6px">'
+    + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">'
+    + '<div style="font-weight:600;font-size:14px">' + ico + ' '
+    + esc(c.entity_name || c.username || String(c.entity_id)) + flags + '</div>'
+    + '<div style="font-size:12px;color:var(--hint)">' + esc(c.type_label || '') + '</div></div>'
+    + '<div style="font-size:14px;margin-top:3px">📅 ' + esc(date) + '</div>'
+    + '<div style="font-size:12px;color:var(--hint);margin-top:2px">'
+    + esc(c.method_label || '') + '</div>'
+    + range
+    + (extra.length ? '<div style="font-size:12px;color:var(--hint);margin-top:2px">'
+        + extra.join(' · ') + '</div>' : '')
+    + '</div>';
 }
 
 // ── DM Campaigns ───────────────────────────────────────
@@ -38834,6 +38962,8 @@ async function openSettings() {
   setChk('set-notif-error', s.notif_error, true);
   setChk('set-notif-newuser', s.notif_new_user, true);
   setChk('set-notif-position', s.notif_position, true);
+  setChk('set-notif-flood', s.notif_flood, true);
+  setChk('set-notif-deploy', s.notif_deploy, true);
   const ppEl = document.getElementById('set-proxy-policy');
   if (ppEl) ppEl.value = s.proxy_policy || 'allow_direct';
   txt('set-save-msg','');
@@ -38855,6 +38985,8 @@ async function openSettings() {
       setChk('set-notif-error', backend.notif_error, true);
       setChk('set-notif-newuser', backend.notif_new_user, true);
       setChk('set-notif-position', backend.notif_position, true);
+      setChk('set-notif-flood', backend.notif_flood, true);
+      setChk('set-notif-deploy', backend.notif_deploy, true);
       setChk('set-notif-leads', backend.notif_leads, true);
       setChk('set-notif-reports', backend.notif_reports, true);
       setChk('set-notif-advice', backend.notif_advice, true);
@@ -38964,6 +39096,8 @@ async function saveSettings() {
     notif_error: document.getElementById('set-notif-error')?.checked ?? true,
     notif_new_user: document.getElementById('set-notif-newuser')?.checked ?? true,
     notif_position: document.getElementById('set-notif-position')?.checked ?? true,
+    notif_flood: document.getElementById('set-notif-flood')?.checked ?? true,
+    notif_deploy: document.getElementById('set-notif-deploy')?.checked ?? true,
     notif_leads: document.getElementById('set-notif-leads')?.checked ?? true,
     notif_reports: document.getElementById('set-notif-reports')?.checked ?? true,
     notif_advice: document.getElementById('set-notif-advice')?.checked ?? true,
@@ -39262,8 +39396,75 @@ async function openAdminStats() {
     html += tile('🔄', 'Выполняется', s.ops_running||0, 'openAdminOps()');
     html += '</div>';
     html += _admOnboardingHtml(s.onboarding);
+    html += '<div class="sec">🧠 Квота ИИ</div><div id="admLlmQuota"><div class="spin-wrap"><div class="spin"></div></div></div>';
     txt('adm-stats-body', html);
+    // Своим запросом: он читает общую память лимитов (llm_cooldowns) и
+    // поднимает её кэш принудительно, а сводка сервиса ходит по десятку
+    // таблиц — складывать их в один ответ значит задерживать весь экран.
+    loadAdminLlmQuota();
   } catch(e) { txt('adm-stats-body', errHtml(errRu(e), retryCall('openAdminStats'))); }
+}
+
+// Квота ИИ: сколько запросов ушло за сутки и что сейчас стоит на паузе.
+//
+// `services/llm_gate` держит общую память о лимитах провайдеров: ответ 429
+// ставит модель (или весь провайдер на суточной квоте) на паузу до сброса,
+// паузы переживают рестарт и видны всем процессам, а `llm_usage` считает
+// запросы, успехи и упоры в лимит. У движка для экрана даже написаны две
+// готовые двери — `usage_today()` с docstring «(для экрана)» и
+// `active_pauses()`, — и их не звал НИКТО. То есть когда квота кончалась, ИИ
+// замолкал молча: виртуальный администратор не писал посты, ИИ-менеджер не
+// отвечал, а причину нельзя было узнать нигде, кроме логов.
+async function loadAdminLlmQuota() {
+  const box = document.getElementById('admLlmQuota');
+  if (!box) return;
+  let d;
+  try {
+    d = await api('/api/miniapp/admin/llm_quota');
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e, 'Квота ИИ не прочиталась'), retryCall('loadAdminLlmQuota'));
+    return;
+  }
+  const usage = listOf(d, 'usage'), pauses = listOf(d, 'pauses');
+  const share = Number(d.limited_share || 0);
+  // Пауза — это ОТВЕТ на вопрос «почему ИИ молчит», поэтому она стоит
+  // первой и красится, а не прячется под таблицей расхода.
+  let html = '';
+  if (pauses.length) {
+    html += '<div class="card" style="padding:12px;margin:0 16px 8px;border-left:3px solid var(--orange)">'
+      + '<div style="font-weight:600;font-size:14px">⏸ Сейчас на паузе: ' + num(pauses.length) + '</div>'
+      + '<div style="font-size:12px;color:var(--hint);margin-top:2px">Пока пауза держится, к этим моделям не идёт ни одного запроса.</div>'
+      + pauses.slice(0, 12).map(p => '<div style="font-size:12px;margin-top:6px">'
+          + '<span style="font-weight:600">' + esc(p.key || '') + '</span>'
+          + (p.reason ? ' — ' + esc(p.reason) : '')
+          + (p.until ? '<div style="color:var(--hint)">до ' + esc(String(p.until).slice(0, 16).replace('T', ' ')) + '</div>' : '')
+          + '</div>').join('')
+      + (pauses.length > 12 ? '<div style="font-size:12px;color:var(--hint);margin-top:6px">и ещё ' + num(pauses.length - 12) + '</div>' : '')
+      + '</div>';
+  } else {
+    html += '<div class="card" style="padding:12px;margin:0 16px 8px">'
+      + '<div style="font-size:13px">✅ Пауз по лимитам нет — ИИ отвечает</div></div>';
+  }
+  if (!usage.length) {
+    // Ноль запросов за сутки — это тоже ответ, и он не «всё хорошо»: значит
+    // ИИ сегодня не звали вовсе (или учёт не пишется).
+    html += '<div class="card" style="padding:12px;margin:0 16px 8px">'
+      + '<div style="font-size:13px;color:var(--hint)">За сегодня обращений к ИИ не было.</div></div>';
+  } else {
+    html += '<div class="card" style="padding:12px;margin:0 16px 8px">'
+      + '<div style="font-size:13px;font-weight:600">За сегодня: ' + num(d.calls_today || 0) + ' '
+      + plural(d.calls_today || 0, 'запрос', 'запроса', 'запросов')
+      + (d.limited_today ? ', из них в лимит ' + num(d.limited_today)
+          + ' (' + Math.round(share * 100) + '%)' : '')
+      + '</div>'
+      + usage.map(u => '<div style="display:flex;justify-content:space-between;gap:8px;font-size:12px;margin-top:6px">'
+          + '<div>' + esc(u.provider || '') + '</div>'
+          + '<div style="color:var(--hint)">' + num(u.ok || 0) + ' ок'
+          + (u.limited ? ' · <span style="color:var(--orange)">' + num(u.limited) + ' в лимит</span>' : '')
+          + '</div></div>').join('')
+      + '</div>';
+  }
+  box.innerHTML = html;
 }
 
 // Операции ВСЕЙ платформы: что идёт, что валится и сколько длится, по типам
@@ -39767,6 +39968,9 @@ async function openRanking() {
 async function loadRanking() {
   txt('rankingKeywords', '<div class="spin-wrap"><div class="spin"></div></div>');
   txt('rankingAlerts', '<div class="spin-wrap"><div class="spin"></div></div>');
+  // Своим запросом, а не внутри /ranking: раздел листается, и подмешивать
+  // его страницы в общую сводку значило бы тянуть всю историю сразу.
+  loadRankingSearchEvents();
   try {
     const d = await api('/api/miniapp/ranking');
     const kw = d.keywords || [];
@@ -39896,6 +40100,59 @@ function renderRankingAlerts(alerts) {
       <div class="li-right"><span style="font-size:11px;color:var(--hint)">${ago(a.created_at)}</span></div>
     </div>`;
   }).join(''));
+}
+
+// Подтверждённые изменения в поиске Telegram.
+//
+// В продукте два ряда оповещений, и экран показывал только ХУДШИЙ.
+// `ranking_engine` пишет `ranking_alerts` по ОДНОМУ наблюдению: выдача
+// Telegram дрожит, бот то виден, то нет, и оповещение приходит на каждое
+// дрожание. `services/search_observer` — конвейер с окном подтверждения:
+// событие становится правдой только после второго независимого наблюдения в
+// течение шести часов. Эти подтверждённые события уходили одним сообщением в
+// Telegram и не показывались больше НИГДЕ — пропустил сообщение, и картину
+// не восстановить.
+//
+// Подпись события приходит С СЕРВЕРА (_SEARCH_EVENT_RU): в схеме CHECK на
+// три значения, и четвёртое экран назвал бы машинным словом.
+let RSE_ROWS = [], RSE_TOTAL = 0;
+
+async function loadRankingSearchEvents(more) {
+  if (!more) { RSE_ROWS = []; RSE_TOTAL = 0; }
+  const box = document.getElementById('rankingEvents');
+  if (!box) return;
+  if (!RSE_ROWS.length) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  let d;
+  try {
+    d = await api('/api/miniapp/ranking/search_events?limit=30&offset=' + RSE_ROWS.length);
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e, 'Изменения не загрузились'), 'loadRankingSearchEvents()');
+    return;
+  }
+  RSE_ROWS = RSE_ROWS.concat(listOf(d, 'items'));
+  RSE_TOTAL = totalOf(d, RSE_ROWS);
+  if (!RSE_ROWS.length) {
+    // Пусто здесь — это ОТВЕТ, а не отсутствие данных: подтверждённых
+    // изменений не было, то есть позиции держатся. Так и говорим.
+    box.innerHTML = '<div class="empty-inline">Подтверждённых изменений не было — позиции держатся</div>';
+    return;
+  }
+  box.innerHTML = RSE_ROWS.map(e => {
+    const color = e.event_type === 'APPEARED' ? 'var(--green)'
+      : e.event_type === 'DISAPPEARED' ? 'var(--red)' : 'var(--orange)';
+    const move = (e.old_rank != null || e.new_rank != null)
+      ? ' · ' + (e.old_rank != null ? '#' + num(e.old_rank) : 'нет')
+        + ' → ' + (e.new_rank != null ? '#' + num(e.new_rank) : 'нет')
+      : '';
+    return '<div class="li"><div class="li-body">'
+      + '<div class="li-name">' + esc(e.keyword || '')
+      + (e.bot_username ? ' · @' + esc(e.bot_username) : '') + '</div>'
+      + '<div class="li-sub" style="color:' + color + '">'
+      + esc(e.event_label || '') + esc(move) + '</div></div>'
+      + '<div class="li-right"><span style="font-size:11px;color:var(--hint)">'
+      + ago(e.confirmed_at || e.occurred_at) + '</span></div></div>';
+  }).join('')
+    + moreBtn(RSE_ROWS.length, RSE_TOTAL, 'loadRankingSearchEvents(true)');
 }
 
 function renderRankingChart(kw) {
@@ -41786,6 +42043,8 @@ function renderAudSegChart(segments) {
 <script src="screens/selfpromo.js"></script>
 <script src="screens/growth_plan.js"></script>
 <script src="screens/presence_avatar.js"></script>
+<script src="screens/preset_library.js"></script>
+<script src="screens/resource_activity.js"></script>
 <script src="screens/niche.js"></script>
 <script src="screens/home_screen.js"></script>
 <script src="screens/project_overview.js"></script>

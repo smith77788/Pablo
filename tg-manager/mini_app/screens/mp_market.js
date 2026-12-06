@@ -88,6 +88,9 @@ async function mpOpenProvider(pid) {
   try {
     MP_DETAIL = await api('/api/miniapp/mp/provider/' + Number(pid));
     _mpRender();
+    // Своим запросом: история листается, и подмешивать её страницы в
+    // карточку значило бы тянуть весь журнал сразу.
+    mpAuditLoad(Number(pid));
   } catch (e) {
     txt('mpBody', errHtml(errRu(e, 'Не удалось открыть поставщика'),
                           retryCall('mpOpenProvider', Number(pid))));
@@ -315,7 +318,57 @@ function _mpProviderDetail() {
     </div>${k.revoked_at ? '' : `<button class="btn btn-s" style="padding:6px 10px;font-size:12px" onclick="mpRevokeKey(${Number(p.id)},${Number(k.id)})">Отозвать</button>`}</div>`).join('') + '</div>'
     : '<div style="font-size:13px;color:var(--hint);padding:0 16px">Ключи нужны, чтобы принимать заказы автоматически. Пока ни одного.</div>';
   h += `<div style="margin:10px 16px"><button class="btn btn-s" style="width:100%" onclick="mpIssueKey(${Number(p.id)})">Выдать новый ключ</button></div>`;
+  // История событий: до этого провайдер видел только текущий статус
+  // («Отклонён») и не мог узнать ни когда это случилось, ни по какой
+  // причине, хотя причина лежала в журнале с самого начала.
+  h += '<div class="sec">📜 История</div>'
+    + '<div id="mpAudit" style="padding:0 16px"></div>';
   return h;
+}
+
+// ── История событий поставщика ────────────────────────────────────────────
+//
+// `provider_marketplace.audit` пишет в `mp_audit_log` с schema_v203: кто
+// подал заявку, кто проверил или отклонил и ПОЧЕМУ, когда выдали и отозвали
+// ключ API, когда включили услугу. Не читал эту таблицу НИКТО — ни бот, ни
+// мини-апп. Подписи события и сущности приходят С СЕРВЕРА
+// (`AUDIT_ACTIONS_RU`): `action` — машинное слово («update_profile»,
+// «catalog_sync»), и печатать его человеку то же, что печатать имя столбца.
+let MP_AUDIT = [], MP_AUDIT_TOTAL = 0, MP_AUDIT_PID = 0;
+
+async function mpAuditLoad(pid, more) {
+  const box = document.getElementById('mpAudit');
+  if (!box) return;
+  if (!more || MP_AUDIT_PID !== Number(pid)) {
+    MP_AUDIT = []; MP_AUDIT_TOTAL = 0; MP_AUDIT_PID = Number(pid);
+  }
+  if (!MP_AUDIT.length) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  let d;
+  try {
+    d = await api('/api/miniapp/mp/provider/' + Number(pid)
+      + '/audit?limit=30&offset=' + MP_AUDIT.length);
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e, 'История не загрузилась'),
+                            retryCall('mpAuditLoad', Number(pid)));
+    return;
+  }
+  MP_AUDIT = MP_AUDIT.concat(listOf(d, 'items'));
+  MP_AUDIT_TOTAL = totalOf(d, MP_AUDIT);
+  if (!MP_AUDIT.length) {
+    box.innerHTML = '<div style="font-size:13px;color:var(--hint)">Событий пока нет.</div>';
+    return;
+  }
+  box.innerHTML = MP_AUDIT.map(e =>
+    '<div style="padding:7px 0;border-bottom:1px solid var(--sep)">'
+    + '<div style="font-size:13px">' + esc(e.action_label || '') + '</div>'
+    + '<div style="font-size:12px;color:var(--hint)">' + esc(e.entity_label || '')
+    + (e.created_at ? ' · ' + ago(e.created_at) : '') + '</div>'
+    // Причина отказа — то, ради чего журнал и открывают.
+    + (e.reason ? '<div style="font-size:12px;color:var(--orange);margin-top:2px">'
+        + esc(String(e.reason).slice(0, 300)) + '</div>' : '')
+    + '</div>').join('')
+    + moreBtn(MP_AUDIT.length, MP_AUDIT_TOTAL,
+              'mpAuditLoad(' + Number(MP_AUDIT_PID) + ',true)');
 }
 
 function _mpAdmin() {

@@ -37,6 +37,7 @@ from services import mini_app_channels
 from services import mini_app_notify_routes
 from services import mini_app_monitor
 from services import mini_app_keywords
+from services import mini_app_resource_activity
 from services import mini_app_planner
 from services import mini_app_operations
 from services import mini_app_dashboard
@@ -922,6 +923,25 @@ def _json_resp(data: Any, status: int = 200) -> web.Response:
 # читает вовсе, а действовать по такому тексту нельзя и тому, кто читает.
 # Подробности уходят в лог, наружу — одна русская фраза.
 _INTERNAL_ERROR = "Внутренняя ошибка сервера. Повторите позже."
+
+# Три метода определения даты регистрации дают три РАЗНЫХ по надёжности
+# ответа (`services/registration_checker`), и показать их одинаково — значит
+# соврать: «14 марта 2021» по первому сообщению канала и то же число по
+# интерполяции ID ±186 дн. — не одно утверждение. Экран печатал `method`
+# сырым, то есть владелец читал машинное «id_interpolation» по-английски и
+# принимал оценку за точную дату. Список один на мини-апп и на бота.
+_REG_METHOD_RU = {
+    "first_message": "✅ Точно: по первому сообщению",
+    "oldest_photo": "📷 Не раньше: по самой старой аватарке",
+    "id_interpolation": "📊 Оценка: по Telegram ID",
+    "after_verified": "🕐 Не раньше: ID выше проверенного якоря",
+}
+# Методы, которые дают НИЖНЮЮ ГРАНИЦУ, а не дату: «появился не раньше».
+_REG_LOWER_BOUND = frozenset(("oldest_photo", "after_verified"))
+_REG_TYPE_RU = {
+    "user": "Пользователь", "bot": "Бот", "channel": "Канал",
+    "supergroup": "Супергруппа", "group": "Группа",
+}
 
 # Нечитаемое тело запроса — вина клиента, и отвечать на неё надо 400.
 #
@@ -7083,13 +7103,37 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # ── Reg Checker (Registration Date) ───────────────────────────────────────
 
     async def reg_check_history(request: web.Request) -> web.Response:
+        """История проверок даты регистрации — с НАЗВАННОЙ точностью.
+
+        Движок (`services/registration_checker`) отвечает тремя методами
+        разной надёжности: точная дата канала по первому сообщению
+        (`first_message`, погрешность ноль), нижняя граница юзера по самой
+        старой аватарке (`oldest_photo`), оценка по Telegram ID с честной
+        погрешностью в днях (`id_interpolation`) и отдельно `after_verified`
+        — ID выше последнего проверенного якоря, где экстраполяция ЗАПРЕЩЕНА
+        и движок отдаёт только нижнюю границу.
+
+        Экран печатал `method` СЫРЫМ: владелец читал «id_interpolation» —
+        машинное слово по-английски, — и видел оценку с погрешностью в
+        полгода ровно так же, как точную дату. По этой дате решают, покупать
+        ли канал и верить ли незнакомому аккаунту, то есть одинаковый вид у
+        разных по надёжности ответов — это ложь о деньгах, а не неудобство.
+
+        Поэтому подпись метода, слово «не раньше» и границы диапазона
+        считаются ЗДЕСЬ, одним списком (`_REG_METHOD_RU`): собери их экран у
+        себя, и на новом методе экран с ботом сказали бы разное. Богатые
+        колонки (`confidence_lo/hi`, флаги, участники, DC) в кэше лежали с
+        schema_v93/v94 и в мини-апп не отдавались вовсе.
+        """
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
         try:
             rows = await pool.fetch(
                 """SELECT entity_id, entity_type, entity_name, username,
-                          reg_date, method, checked_at
+                          reg_date, method, checked_at, participants_count,
+                          verified, scam, fake, premium,
+                          confidence_lo, confidence_hi, confidence_score, dc_id
                    FROM reg_check_cache WHERE checked_by=$1
                    ORDER BY checked_at DESC, entity_id DESC, entity_type
                    LIMIT $2 OFFSET $3""",
@@ -7097,14 +7141,30 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             )
             total = await _safe_count(pool,
                 "SELECT COUNT(*) FROM reg_check_cache WHERE checked_by=$1", uid)
-            return _json_resp({"total": total, "checks": [
-                {
-                    **dict(r),
-                    "reg_date": r["reg_date"].isoformat() if r["reg_date"] else None,
-                    "checked_at": r["checked_at"].isoformat() if r["checked_at"] else None,
-                }
-                for r in rows
-            ]})
+            checks = []
+            for r in rows:
+                d = dict(r)
+                d["reg_date"] = (
+                    r["reg_date"].isoformat() if r["reg_date"] else None)
+                d["checked_at"] = (
+                    r["checked_at"].isoformat() if r["checked_at"] else None)
+                for key in ("confidence_lo", "confidence_hi"):
+                    d[key] = d[key].isoformat() if d.get(key) else None
+                d["method_label"] = _REG_METHOD_RU.get(
+                    d.get("method"), "⚪ Метод неизвестен")
+                d["type_label"] = _REG_TYPE_RU.get(d.get("entity_type"), "Объект")
+                # «Не раньше» — это ДРУГОЕ утверждение, чем «тогда-то».
+                d["lower_bound_only"] = d.get("method") in _REG_LOWER_BOUND
+                # confidence_score — NUMERIC, asyncpg отдаёт Decimal, а
+                # сериализатор ответа превратил бы его в СТРОКУ "0.85":
+                # экран не смог бы ни сравнить его, ни умножить.
+                if d.get("confidence_score") is not None:
+                    try:
+                        d["confidence_score"] = float(d["confidence_score"])
+                    except (TypeError, ValueError):
+                        d["confidence_score"] = None
+                checks.append(d)
+            return _json_resp({"total": total, "checks": checks})
         except Exception:
             log.exception("reg_check_history uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -8251,6 +8311,47 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             "pin_suggested": await _owner_guard.pin_suggested(pool, uid),
             "safeword_suggested": await _owner_safeword.suggested(pool, uid),
         })
+
+    async def ad_intel_market(request: web.Request) -> web.Response:
+        """Рынок рекламы ПО НИШЕ: сколько стоит, у кого покупать, кто покупает.
+
+        РАЗРЫВ. `ad_intelligence.get_market_report` отвечает на вопрос, с
+        которого начинается закупка: сколько в этой нише стоит размещение в
+        среднем, какие каналы в ней лучшие по качеству и кто в ней вообще
+        покупает рекламу за последний месяц. Дверь к отчёту была ОДНА, в боте
+        (`bot/handlers/ad_intelligence_hub.py`). Экран разведки в мини-аппе
+        показывал СПИСКИ — каналы, рекламодатели, объявления, — то есть
+        строки по одному, и ни одной цифры по нише: «дорого или нормально»
+        владелец не мог сказать, не пролистав список глазами.
+
+        Отчёт считает ДВИЖОК, а не этот обработчик: средняя цена и топ по
+        нише — его запросы, и второй их источник расходился бы с ботом на
+        первом же изменении формулы.
+
+        Ниши берём из своих же строк: предложить нишу, которой у владельца
+        нет ни в одном канале, значит обещать пустой отчёт.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        niche = validate_string(request.query.get("niche"), 60, required=False) or ""
+        try:
+            from services import ad_intelligence as _ai
+            report = await _ai.get_market_report(pool, uid, niche)
+            niches = await pool.fetch(
+                """SELECT n AS niche, COUNT(*) AS channels
+                     FROM ad_placements, unnest(niches) AS n
+                    WHERE owner_id=$1
+                    GROUP BY n
+                    ORDER BY COUNT(*) DESC, n
+                    LIMIT 30""", uid)
+            report["niches"] = [
+                {"niche": r["niche"], "channels": int(r["channels"] or 0)}
+                for r in niches]
+            return _json_resp(report)
+        except Exception:
+            log.exception("ad_intel_market uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
 
     async def ad_intel_overview(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -9802,6 +9903,13 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             settings["notif_leads"] = bool(_ns.get("leads", True))
             settings["notif_reports"] = bool(_ns.get("reports", True))
             settings["notif_advice"] = bool(_ns.get("advice", True))
+            # Флуд и деплой — отдельные преференции, которых мини-апп не
+            # показывал. Флуд был ПРИВЯЗАН к «ограничениям»: один тумблер
+            # писал обе колонки, то есть выключить шум «аккаунт поймал
+            # FloodWait», оставив сообщения о спам-блоке, было неоткуда, а
+            # сохранение настроек ЗАТИРАЛО значение, выставленное из бота.
+            settings["notif_flood"] = bool(_ns.get("flood_warning", True))
+            settings["notif_deploy"] = bool(_ns.get("deploy", True))
         except Exception as _e:
             log.debug("user_settings_get notif overlay uid=%d: %s", uid, _e)
         # Тихие часы (services/quiet_hours.py) — тоже из notification_settings.
@@ -9856,22 +9964,34 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 _nu = bool(data.get("notif_new_user", True))
                 _pos = bool(data.get("notif_position", True))
                 _has_extra = "notif_new_user" in data or "notif_position" in data
+                # Флуд — СВОЯ преференция, а не копия «ограничений». Пока
+                # запись шла как `flood_warning=$3`, у обеих колонок было
+                # одно значение: выключить шум «аккаунт поймал FloodWait»,
+                # оставив сообщения о спам-блоке, было неоткуда, а каждое
+                # сохранение настроек затирало то, что владелец выставил из
+                # бота. Прислал фронт — пишем присланное; не прислал (старый
+                # клиент) — оставляем как было, а не равняем на соседа.
+                _flood = bool(data.get("notif_flood", _notif_err))
+                _has_flood = "notif_flood" in data
                 if _has_extra:
                     await pool.execute(
                         "INSERT INTO notification_settings(user_id, op_complete, restriction, "
                         "flood_warning, new_user, position_change) "
-                        "VALUES($1,$2,$3,$3,$4,$5) "
+                        "VALUES($1,$2,$3,$6,$4,$5) "
                         "ON CONFLICT(user_id) DO UPDATE SET op_complete=$2, restriction=$3, "
-                        "flood_warning=$3, new_user=$4, position_change=$5, updated_at=now()",
-                        uid, _op, _notif_err, _nu, _pos,
+                        "flood_warning=CASE WHEN $7 THEN $6 "
+                        "ELSE notification_settings.flood_warning END, "
+                        "new_user=$4, position_change=$5, updated_at=now()",
+                        uid, _op, _notif_err, _nu, _pos, _flood, _has_flood,
                     )
                 else:
                     await pool.execute(
                         "INSERT INTO notification_settings(user_id, op_complete, restriction, flood_warning) "
-                        "VALUES($1,$2,$3,$3) "
+                        "VALUES($1,$2,$3,$4) "
                         "ON CONFLICT(user_id) DO UPDATE SET op_complete=$2, restriction=$3, "
-                        "flood_warning=$3, updated_at=now()",
-                        uid, _op, _notif_err,
+                        "flood_warning=CASE WHEN $5 THEN $4 "
+                        "ELSE notification_settings.flood_warning END, updated_at=now()",
+                        uid, _op, _notif_err, _flood, _has_flood,
                     )
             except Exception as _ne:
                 log.warning("settings→notification_settings sync failed uid=%d: %s", uid, _ne)
@@ -9881,11 +10001,15 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     # Строка уже есть: её только что записала ветка выше.
                     await pool.execute(
                         "UPDATE notification_settings SET leads=$2, reports=$3, advice=$4, "
-                        "digest_only=$5, updated_at=now() WHERE user_id=$1",
+                        "digest_only=$5, "
+                        "deploy=CASE WHEN $7 THEN $6 ELSE notification_settings.deploy END, "
+                        "updated_at=now() WHERE user_id=$1",
                         uid, bool(data.get("notif_leads", True)),
                         bool(data.get("notif_reports", True)),
                         bool(data.get("notif_advice", True)),
-                        bool(data.get("digest_only", False)))
+                        bool(data.get("digest_only", False)),
+                        bool(data.get("notif_deploy", True)),
+                        "notif_deploy" in data)
                 except Exception as _le:
                     log.warning("settings→notification levels sync failed uid=%d: %s", uid, _le)
             # Тихие часы — только если фронт их прислал (старый клиент не знает
@@ -11216,6 +11340,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_va.setup_routes(app, pool)
     mini_app_monitor.setup_routes(app, pool)
     mini_app_keywords.setup_routes(app, pool)
+    mini_app_resource_activity.setup_routes(app, pool)
     mini_app_planner.setup_routes(app, pool)
     # Analytics
     # Subscription
@@ -11253,6 +11378,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.router.add_get("/api/miniapp/ad_intel/advertisers", ad_intel_advertisers)
     app.router.add_get("/api/miniapp/ad_intel/advertiser/{username}", ad_intel_advertiser_detail)
     app.router.add_get("/api/miniapp/ad_intel/ads", ad_intel_ads)
+    app.router.add_get("/api/miniapp/ad_intel/market", ad_intel_market)
     # Network / Cluster
     # Relay (Inbox)
     app.router.add_get("/api/miniapp/relay/session/{session_id}/messages", relay_session_messages)

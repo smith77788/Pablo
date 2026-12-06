@@ -81,6 +81,41 @@ def setup_routes(app: web.Application, pool) -> None:
                            "services": await _mp.list_services(pool, pid),
                            "api_keys": await _mp.list_api_keys(pool, pid)})
 
+    async def mp_provider_audit(request):
+        """История событий своего провайдера.
+
+        РАЗРЫВ. `provider_marketplace.audit` пишет в `mp_audit_log` с
+        schema_v203: кто подал заявку, кто проверил или отклонил и ПОЧЕМУ,
+        когда выдали и отозвали ключ API, когда включили услугу. Не читал эту
+        таблицу НИКТО — ни бот, ни мини-апп. Провайдер видел только текущий
+        статус («Отклонён») и не мог узнать ни когда это случилось, ни по
+        какой причине, хотя причина лежала в `meta.reason` с самого начала.
+
+        Скоуп — тот же `_mp_owned_provider`, что у остальных ручек экрана:
+        идентификатор провайдера приходит из адреса, и его перебирают.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            pid = int(request.match_info["pid"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор", 400)
+        if not await _mp_owned_provider(uid, pid):
+            return _err("Не найдено", 404)
+        limit = _list_limit(request, 30, 200)
+        offset = _list_offset(request)
+        try:
+            rows = await _mp.audit_trail(pool, pid, limit=limit, offset=offset)
+            total = await _mp.audit_trail_count(pool, pid)
+        except Exception:
+            log.exception("mp_provider_audit uid=%s pid=%s", uid, pid)
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({
+            "items": rows,
+            "page": _page_meta(offset, limit, len(rows), total),
+        })
+
     async def mp_provider_update(request):
         uid = _get_uid(request)
         if not uid:
@@ -260,6 +295,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/mp/mine", mp_mine)
     app.router.add_get("/api/miniapp/mp/catalog", mp_catalog)
     app.router.add_get("/api/miniapp/mp/provider/{pid}", mp_provider_detail)
+    app.router.add_get("/api/miniapp/mp/provider/{pid}/audit", mp_provider_audit)
     app.router.add_patch("/api/miniapp/mp/provider/{pid}", mp_provider_update)
     app.router.add_post("/api/miniapp/mp/provider/{pid}/apikey", mp_apikey_issue)
     app.router.add_post("/api/miniapp/mp/provider/{pid}/apikey/{kid}/revoke", mp_apikey_revoke)

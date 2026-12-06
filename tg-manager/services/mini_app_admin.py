@@ -705,7 +705,51 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/admin/report/{report_id}/status", admin_report_status)
     app.router.add_get("/api/miniapp/admin/actions", admin_actions)
     app.router.add_get("/api/miniapp/admin/users", admin_users)
+    async def admin_llm_quota(request: web.Request) -> web.Response:
+        """Квота ИИ: сколько запросов ушло и что сейчас стоит на паузе.
+
+        РАЗРЫВ. `services/llm_gate` держит ОБЩУЮ память о лимитах провайдеров:
+        ответ 429 ставит модель (или весь провайдер на суточной квоте) на
+        паузу до момента сброса, паузы лежат в `llm_cooldowns` и переживают
+        рестарт, а `llm_usage` считает запросы, успехи и упоры в лимит по
+        провайдерам и дням. У движка для этого даже написаны две готовые
+        двери — `usage_today()` с docstring «(для экрана)» и
+        `active_pauses()`, — и их не звал НИКТО: ни бот, ни мини-апп. То есть
+        когда квота кончалась, ИИ замолкал молча: виртуальный администратор
+        не писал посты, ИИ-менеджер не отвечал, а причину нельзя было узнать
+        нигде, кроме логов.
+
+        ПОЧЕМУ ТОЛЬКО ВЛАДЕЛЬЦУ ПЛАТФОРМЫ. У `llm_usage` ключ (day, provider)
+        — владельца в нём нет вовсе, потому что квота провайдера общая на всю
+        установку. Отдавать такие числа любому пользователю мини-аппа значило
+        бы показывать ему состояние чужой инфраструктуры.
+        """
+        uid = _get_uid(request)
+        if not uid or not _is_admin(uid):
+            return _err("Раздел только для владельца платформы", 403)
+        try:
+            from services import llm_gate as _lg
+            usage = await _lg.usage_today()
+            pauses = await _lg.active_pauses()
+        except Exception:
+            log.exception("admin_llm_quota uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        calls = sum(int(r.get("calls") or 0) for r in usage)
+        limited = sum(int(r.get("limited") or 0) for r in usage)
+        # Доля упоров в лимит — по ВСЕМ провайдерам за сутки, а не по
+        # показанной строке: это та цифра, по которой видно, что квоты уже
+        # не хватает, и считать её по одной строке значило бы её занижать.
+        return _json_resp({
+            "usage": [dict(r) for r in usage],
+            "pauses": pauses,
+            "calls_today": calls,
+            "limited_today": limited,
+            "limited_share": round(limited / calls, 3) if calls else 0.0,
+            "paused_now": len(pauses),
+        })
+
     app.router.add_get("/api/miniapp/admin/stats", admin_stats)
+    app.router.add_get("/api/miniapp/admin/llm_quota", admin_llm_quota)
     app.router.add_get("/api/miniapp/admin/user/{user_id}", admin_user_detail)
     app.router.add_get("/api/miniapp/admin/user/{user_id}/assets", admin_user_assets)
     app.router.add_post("/api/miniapp/admin/broadcast", admin_broadcast)

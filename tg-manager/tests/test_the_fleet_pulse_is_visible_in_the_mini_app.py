@@ -26,6 +26,7 @@ docstring прямо называет вопрос владельца, ради 
 """
 from __future__ import annotations
 
+import ast
 import os
 import pathlib
 import re
@@ -105,3 +106,40 @@ def test_the_engine_still_explains_every_state_in_russian():
             f"причина «{word}» исчезла из движка — экран начнёт показывать "
             "состояние без объяснения"
         )
+
+def test_the_list_says_how_much_is_left_today():
+    """Список говорил «дневной лимит исчерпан», но не говорил, сколько
+    осталось у ОСТАЛЬНЫХ: человек не мог понять, хватит ли флота на
+    задуманную операцию, пока она не остановится на середине.
+    `account_budget` (дневной бюджет действий) — ещё один движок, дверь к
+    которому была только внутри исполнителя.
+
+    02.12.2026 отдельный экран пульса объединили с единственным списком
+    аккаунтов, поэтому остаток живёт там же, где и вердикт: в
+    `mini_app_accounts.accounts` и в `accRowHtml`.
+    """
+    accounts = (ROOT / "services" / "mini_app_accounts.py").read_text(encoding="utf-8")
+    # Границы — по функции (ast), а не окном фиксированной длины: сдвинется
+    # код, и проверка «искомого нет» станет правдой сама собой.
+    tree = ast.parse(accounts)
+    body = next(
+        ast.get_source_segment(accounts, n)
+        for n in ast.walk(tree)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and n.name == "accounts")
+    assert "remaining_bulk" in body and "get_daily_budget" in body, (
+        "остаток дневного бюджета не спрашивается у движка")
+    # Считаем по ПОКАЗАННОЙ странице: это запрос к operation_audit, и по
+    # всему парку он стоил бы дороже ради цифры, которой на экране не видно.
+    assert 'r["id"] for r in rows' in body, (
+        "остаток считается не по показанной странице, а по всему парку")
+
+    render = SCREEN[SCREEN.index("function accRowHtml("):]
+    render = render[:render.index("\nfunction ")]
+    assert "a.budget_left" in render, "строка аккаунта не показывает остаток"
+    assert "a.budget_left == null" in render, (
+        "выключенный или не посчитавшийся лимит покажется нулём, а ноль "
+        "здесь значит «больше ничего нельзя»")
+    assert "budgetNote" in render[render.index("acc-trust") - 400:
+                                  render.index("acc-trust")], (
+        "остаток посчитан, но в разметку строки не попал — он декорация")

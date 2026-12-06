@@ -275,7 +275,70 @@ def setup_routes(app: web.Application, pool) -> None:
     # POST /ranking/keywords). Ни один экран не звал их НИ РАЗУ за всю
     # историю репозитория (проверено `git log -S`), то есть и кэш мини-аппа
     # в Telegram их не спросит.
+    # Подписи события — НА СЕРВЕРЕ: CHECK в схеме знает ровно три значения
+    # (schema_v18), и собери их экран у себя, на четвёртом он покажет
+    # машинное слово, а бот — своё.
+    _SEARCH_EVENT_RU = {
+        "APPEARED": "🟢 Появился в выдаче",
+        "DISAPPEARED": "🔴 Исчез из выдачи",
+        "POSITION_CHANGED": "↕️ Сменил позицию",
+    }
+
+    async def ranking_search_events(request: web.Request) -> web.Response:
+        """ПОДТВЕРЖДЁННЫЕ изменения в поиске Telegram.
+
+        РАЗРЫВ. В продукте два ряда оповещений о поиске, и мини-апп показывал
+        ХУДШИЙ. `ranking_engine` пишет `ranking_alerts` по одному наблюдению:
+        выдача Telegram дрожит, бот то виден, то нет, и такое оповещение
+        приходит на каждое дрожание. А `services/search_observer` — конвейер
+        с ОКНОМ ПОДТВЕРЖДЕНИЯ: событие («появился», «исчез», «сменил
+        позицию») записывается неподтверждённым и становится правдой только
+        после того, как второе независимое наблюдение в течение шести часов
+        его повторит. В этом весь смысл модуля: он отличает настоящее
+        изменение от шума.
+
+        Эти подтверждённые события уходили одним сообщением в Telegram и
+        больше не показывались НИГДЕ: ни экрана, ни ручки, ни истории.
+        Владелец, который пропустил сообщение, восстановить картину не мог.
+
+        Скоуп держит JOIN на `tracked_keywords`: у самих событий owner_id
+        нет (schema_v18), ключ слова — обычное целое, и без этого JOIN'а по
+        чужому keyword_id отдавались бы чужие боты и их позиции.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        limit = _list_limit(request, 30, 200)
+        offset = _list_offset(request)
+        try:
+            rows = await pool.fetch(
+                """SELECT e.id, e.event_type, e.old_rank, e.new_rank,
+                          e.occurred_at, e.confirmed_at, e.alerted,
+                          tk.keyword, mb.username AS bot_username
+                     FROM search_change_events e
+                     JOIN tracked_keywords tk ON tk.id = e.keyword_id
+                     LEFT JOIN managed_bots mb ON mb.bot_id = tk.bot_id
+                    WHERE tk.owner_id = $1 AND e.confirmed
+                    ORDER BY e.confirmed_at DESC, e.id DESC
+                    LIMIT $2 OFFSET $3""", uid, limit, offset)
+            total = await pool.fetchval(
+                """SELECT COUNT(*) FROM search_change_events e
+                     JOIN tracked_keywords tk ON tk.id = e.keyword_id
+                    WHERE tk.owner_id = $1 AND e.confirmed""", uid)
+            items = [{**dict(r),
+                      "event_label": _SEARCH_EVENT_RU.get(
+                          r["event_type"], "⚪ Изменение")}
+                     for r in rows]
+            return _json_resp({
+                "items": items,
+                "page": _page_meta(offset, limit, len(items), int(total or 0)),
+            })
+        except Exception:
+            log.exception("ranking_search_events uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
     app.router.add_get("/api/miniapp/ranking", ranking_overview)
+    app.router.add_get("/api/miniapp/ranking/search_events", ranking_search_events)
     app.router.add_get("/api/miniapp/ranking/keywords", ranking_keywords)
     # Фронт добавляет ключ POST-ом на этот же путь. Маршрута не было вовсе:
     # кнопка «Добавить» отвечала 405, и экран нельзя было наполнить.

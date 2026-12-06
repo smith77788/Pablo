@@ -87,9 +87,11 @@ GET /api/miniapp/ad_intel/advertiser/{username}
 GET /api/miniapp/ad_intel/advertisers
 GET /api/miniapp/ad_intel/channel/{username}
 GET /api/miniapp/ad_intel/channels
+GET /api/miniapp/ad_intel/market
 GET /api/miniapp/admin/actions
 GET /api/miniapp/admin/audit
 GET /api/miniapp/admin/broadcast/recent
+GET /api/miniapp/admin/llm_quota
 GET /api/miniapp/admin/ops/stats
 GET /api/miniapp/admin/payments
 GET /api/miniapp/admin/payouts
@@ -191,6 +193,7 @@ GET /api/miniapp/crm/board
 GET /api/miniapp/crm/contacts
 GET /api/miniapp/crm/deals
 GET /api/miniapp/crm/funnel_analytics
+GET /api/miniapp/crm/inbound_notifications
 GET /api/miniapp/crm/sales_insights
 GET /api/miniapp/crm/workbench
 GET /api/miniapp/crm_connections/{wh_id}
@@ -301,6 +304,7 @@ GET /api/miniapp/mp/admin/providers
 GET /api/miniapp/mp/catalog
 GET /api/miniapp/mp/mine
 GET /api/miniapp/mp/provider/{pid}
+GET /api/miniapp/mp/provider/{pid}/audit
 GET /api/miniapp/my_data/export
 GET /api/miniapp/narrative
 GET /api/miniapp/narrative/{campaign_id}
@@ -361,6 +365,7 @@ GET /api/miniapp/presence/avatar_styles
 GET /api/miniapp/presence/map
 GET /api/miniapp/presence_pack/{pack_id}
 GET /api/miniapp/presence_packs
+GET /api/miniapp/preset_library
 GET /api/miniapp/profile_setter/status
 GET /api/miniapp/promo
 GET /api/miniapp/proxies
@@ -371,6 +376,7 @@ GET /api/miniapp/proxy_stats
 GET /api/miniapp/ranking
 GET /api/miniapp/ranking/history/{keyword_id}
 GET /api/miniapp/ranking/keywords
+GET /api/miniapp/ranking/search_events
 GET /api/miniapp/referral
 GET /api/miniapp/referral/detail
 GET /api/miniapp/referral/payouts
@@ -380,6 +386,9 @@ GET /api/miniapp/rehab/settings
 GET /api/miniapp/rehab/{acc_id}/history
 GET /api/miniapp/relay/session/{session_id}/messages
 GET /api/miniapp/report_channels
+GET /api/miniapp/resource_activity
+GET /api/miniapp/resource_activity/options
+GET /api/miniapp/resource_activity/{session_id}/log
 GET /api/miniapp/resource_feed
 GET /api/miniapp/restrictions/dead
 GET /api/miniapp/restrictions/problems
@@ -516,9 +525,11 @@ HEAD /api/miniapp/ad_intel/advertiser/{username}
 HEAD /api/miniapp/ad_intel/advertisers
 HEAD /api/miniapp/ad_intel/channel/{username}
 HEAD /api/miniapp/ad_intel/channels
+HEAD /api/miniapp/ad_intel/market
 HEAD /api/miniapp/admin/actions
 HEAD /api/miniapp/admin/audit
 HEAD /api/miniapp/admin/broadcast/recent
+HEAD /api/miniapp/admin/llm_quota
 HEAD /api/miniapp/admin/ops/stats
 HEAD /api/miniapp/admin/payments
 HEAD /api/miniapp/admin/payouts
@@ -729,6 +740,7 @@ HEAD /api/miniapp/mp/admin/providers
 HEAD /api/miniapp/mp/catalog
 HEAD /api/miniapp/mp/mine
 HEAD /api/miniapp/mp/provider/{pid}
+HEAD /api/miniapp/mp/provider/{pid}/audit
 HEAD /api/miniapp/my_data/export
 HEAD /api/miniapp/narrative
 HEAD /api/miniapp/narrative/{campaign_id}
@@ -789,6 +801,7 @@ HEAD /api/miniapp/presence/avatar_styles
 HEAD /api/miniapp/presence/map
 HEAD /api/miniapp/presence_pack/{pack_id}
 HEAD /api/miniapp/presence_packs
+HEAD /api/miniapp/preset_library
 HEAD /api/miniapp/profile_setter/status
 HEAD /api/miniapp/promo
 HEAD /api/miniapp/proxies
@@ -799,6 +812,7 @@ HEAD /api/miniapp/proxy_stats
 HEAD /api/miniapp/ranking
 HEAD /api/miniapp/ranking/history/{keyword_id}
 HEAD /api/miniapp/ranking/keywords
+HEAD /api/miniapp/ranking/search_events
 HEAD /api/miniapp/referral
 HEAD /api/miniapp/referral/detail
 HEAD /api/miniapp/referral/payouts
@@ -808,6 +822,9 @@ HEAD /api/miniapp/rehab/settings
 HEAD /api/miniapp/rehab/{acc_id}/history
 HEAD /api/miniapp/relay/session/{session_id}/messages
 HEAD /api/miniapp/report_channels
+HEAD /api/miniapp/resource_activity
+HEAD /api/miniapp/resource_activity/options
+HEAD /api/miniapp/resource_activity/{session_id}/log
 HEAD /api/miniapp/resource_feed
 HEAD /api/miniapp/restrictions/dead
 HEAD /api/miniapp/restrictions/problems
@@ -1068,6 +1085,7 @@ POST /api/miniapp/clone_adapt/rollback
 POST /api/miniapp/clone_adapt/submit
 POST /api/miniapp/cloud/file/{file_id}/delete
 POST /api/miniapp/cloud/file/{file_id}/heal
+POST /api/miniapp/cloud/files
 POST /api/miniapp/cloud/set-paid
 POST /api/miniapp/cloud/upload
 POST /api/miniapp/community/node
@@ -1083,6 +1101,7 @@ POST /api/miniapp/content_mesh
 POST /api/miniapp/content_mesh/{mesh_id}/target
 POST /api/miniapp/crm/contact
 POST /api/miniapp/crm/deal
+POST /api/miniapp/crm/inbound_notifications
 POST /api/miniapp/crm/workbench/{contact_id}/reminder
 POST /api/miniapp/crm_connections
 POST /api/miniapp/crm_connections/{wh_id}
@@ -1217,6 +1236,7 @@ POST /api/miniapp/network/template
 POST /api/miniapp/network_broadcast
 POST /api/miniapp/networks
 POST /api/miniapp/networks/{net_id}/deploy
+POST /api/miniapp/networks/{net_id}/deploy_receipt
 POST /api/miniapp/networks/{net_id}/edges
 POST /api/miniapp/networks/{net_id}/nodes
 POST /api/miniapp/networks/{net_id}/reconcile_creation
@@ -1276,6 +1296,7 @@ POST /api/miniapp/planner/operation/{op_id}/stop_repeat
 POST /api/miniapp/presence_pack
 POST /api/miniapp/presence_pack/{pack_id}/promote
 POST /api/miniapp/presence_pack/{pack_id}/seed
+POST /api/miniapp/preset_library/clone
 POST /api/miniapp/profile_setter
 POST /api/miniapp/profile_setter/preview
 POST /api/miniapp/profile_setter/twofa
@@ -1304,6 +1325,8 @@ POST /api/miniapp/rehab/settings
 POST /api/miniapp/rehab/{acc_id}/{action}
 POST /api/miniapp/rehab_bulk/{action}
 POST /api/miniapp/reporter
+POST /api/miniapp/resource_activity
+POST /api/miniapp/resource_activity/{session_id}/status
 POST /api/miniapp/resource_feed/translate
 POST /api/miniapp/restrictions/remove_dead
 POST /api/miniapp/sales/ai-journal/{rid}/rate

@@ -17,6 +17,8 @@ const ADI_SORTS = {
   advertisers: [['placements','По числу размещений'],['channels','По числу каналов'],
                 ['views','По просмотрам'],['recent','Недавние']],
   ads: [['recent','Сначала новые']],
+  // У рынка сортировать нечего: это сводка, а не список.
+  market: [],
 };
 const ADI_KINDS = [['','Все'],['channel','Каналы'],['bot','Боты'],['site','Сайты'],['invite','Закрытые']];
 const ADI_PAGE = 30;
@@ -40,7 +42,8 @@ function adIntelShowTab(tab) {
   _adi.tab = tab;
   document.querySelectorAll('#adIntelTabs .chip').forEach(c =>
     c.classList.toggle('on', c.dataset.tab === tab));
-  const ids = {channels:'adIntelChannels', advertisers:'adIntelAdv', ads:'adIntelAds'};
+  const ids = {channels:'adIntelChannels', advertisers:'adIntelAdv', ads:'adIntelAds',
+               market:'adIntelMarket'};
   Object.entries(ids).forEach(([t,id]) => {
     const el = document.getElementById(id);
     if (el) el.style.display = t === tab ? '' : 'none';
@@ -54,8 +57,14 @@ function adIntelShowTab(tab) {
     sel.style.display = opts.length > 1 ? '' : 'none';
   }
   const q = document.getElementById('adIntelQ');
-  if (q) q.placeholder = tab === 'ads' ? 'Поиск по тексту или рекламодателю'
-                      : tab === 'advertisers' ? 'Поиск рекламодателя' : 'Поиск канала';
+  if (q) {
+    // У рынка поиск по строке не к чему применять: это сводка по нише, а не
+    // список. Оставить поле значило бы предложить действие, которое ничего
+    // не делает.
+    q.style.display = tab === 'market' ? 'none' : '';
+    q.placeholder = tab === 'ads' ? 'Поиск по тексту или рекламодателю'
+                  : tab === 'advertisers' ? 'Поиск рекламодателя' : 'Поиск канала';
+  }
 }
 
 function adIntelTab(tab) {
@@ -93,6 +102,7 @@ function adIntelMore() {
 
 async function adIntelLoad(append) {
   const tab = _adi.tab;
+  if (tab === 'market') { await adIntelMarketLoad(); return; }
   const box = {channels:'adIntelChannels', advertisers:'adIntelAdv', ads:'adIntelAds'}[tab];
   const el = document.getElementById(box);
   if (!el) return;
@@ -409,4 +419,84 @@ async function openAdAdvertiser(username) {
   } catch (e) {
     txt('adAdvBody', errHtml(errRu(e), `openAdAdvertiser('${escJs(username)}')`));
   }
+}
+
+// ── Рынок рекламы по нише ──────────────────────────────────────────────────
+//
+// `ad_intelligence.get_market_report` отвечает на вопрос, с которого
+// начинается закупка: сколько в этой нише стоит размещение в среднем, какие
+// каналы в ней лучшие и кто в ней вообще покупает рекламу за месяц. Дверь к
+// отчёту была ОДНА, в боте. Экран разведки показывал СПИСКИ — каналы,
+// рекламодатели, объявления, — то есть строки по одной, и ни одной цифры по
+// нише: «дорого или нормально» владелец без отчёта сказать не мог.
+//
+// Считает отчёт ДВИЖОК: средняя цена и топ по нише — его запросы, и второй
+// их источник расходился бы с ботом на первом изменении формулы.
+function adIntelMarketNiche(n) {
+  _adi.marketNiche = (_adi.marketNiche === n) ? '' : n;
+  adIntelMarketLoad();
+}
+
+async function adIntelMarketLoad() {
+  const el = document.getElementById('adIntelMarket');
+  if (!el) return;
+  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  txt('adIntelFilters', '');
+  txt('adIntelMore', '');
+  let d;
+  try {
+    d = await api('/api/miniapp/ad_intel/market'
+      + (_adi.marketNiche ? '?niche=' + encodeURIComponent(_adi.marketNiche) : ''));
+  } catch (e) {
+    el.innerHTML = errHtml(errRu(e, 'Отчёт по рынку не загрузился'), 'adIntelMarketLoad()');
+    return;
+  }
+  const niches = listOf(d, 'niches');
+  const top = listOf(d, 'top_channels');
+  const advs = listOf(d, 'active_advertisers');
+  // Ниши — из своих же строк: предложить нишу, которой нет ни в одном
+  // канале, значит обещать пустой отчёт.
+  const chips = '<div class="filter-chips" style="padding:0 0 8px">'
+    + adiChip('Все ниши', !_adi.marketNiche, "adIntelMarketNiche('')")
+    + niches.map(n => adiChip(n.niche + ' · ' + num(n.channels),
+        _adi.marketNiche === n.niche,
+        'adIntelMarketNiche(' + JSON.stringify(n.niche) + ')')).join('')
+    + '</div>';
+  if (!Number(d.total_channels || 0)) {
+    el.innerHTML = chips + empty('📈', 'По этой нише данных нет',
+      _adi.marketNiche
+        ? 'Ни один просканированный канал не отнесён к этой нише. Снимите фильтр или добавьте каналы.'
+        : 'Добавьте каналы в разведку — средняя цена и лучшие площадки считаются по просканированным.',
+      { label: '➕ Добавить каналы', fn: 'openAdIntelModal()' });
+    return;
+  }
+  // Средняя цена — главная цифра экрана: ради неё отчёт и открывают.
+  let html = chips
+    + '<div class="card" style="padding:14px;margin:0 0 8px">'
+    + '<div style="font-size:12px;color:var(--hint)">Средняя цена размещения'
+    + (_adi.marketNiche ? ' в нише «' + esc(_adi.marketNiche) + '»' : '') + '</div>'
+    + '<div style="font-size:24px;font-weight:700;margin-top:2px">' + adiRub(d.avg_price) + '</div>'
+    + '<div style="font-size:12px;color:var(--hint);margin-top:6px">Каналов: ' + num(d.total_channels)
+    + ' · среднее качество ' + num(d.avg_quality) + ' из 100'
+    + ' · рекламных постов ' + num(d.total_ad_posts) + '</div></div>';
+  if (top.length) {
+    html += '<div class="sec" style="padding-left:0">Лучшие площадки</div>'
+      + top.map(c => '<div class="li tap" onclick="openAdChannel(\''
+        + escJs(c.channel_username || '') + '\')"><div class="li-body">'
+        + '<div class="li-name">' + esc(c.channel_title || c.channel_username || '') + '</div>'
+        + '<div class="li-sub">' + num(c.subscribers) + ' подписчиков · качество '
+        + num(Math.round(Number(c.quality_score) || 0)) + ' · ' + adiRub(c.ad_price_est) + '</div>'
+        + '</div><div class="li-right">›</div></div>').join('');
+  }
+  if (advs.length) {
+    html += '<div class="sec" style="padding-left:0">Кто покупает здесь рекламу · 30 дней</div>'
+      + '<div style="font-size:12px;color:var(--hint);margin:0 0 6px">Вернувшийся рекламодатель — честный сигнал: он увидел результат и заплатил снова.</div>'
+      + advs.map(a => '<div class="li"><div class="li-body">'
+        + '<div class="li-name">@' + esc(a.advertiser_username || '') + '</div>'
+        + '<div class="li-sub">' + num(a.placements_count) + ' '
+        + plural(a.placements_count, 'размещение', 'размещения', 'размещений')
+        + (a.niche ? ' · ' + esc(a.niche) : '')
+        + (a.last_seen_at ? ' · ' + ago(a.last_seen_at) : '') + '</div></div></div>').join('');
+  }
+  el.innerHTML = html;
 }
