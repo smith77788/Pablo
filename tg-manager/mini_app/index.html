@@ -20071,12 +20071,21 @@ async function loadProxies() {
       const stranded = (p.is_alive===false && accN)
         ? `<div class="li-sub" style="color:var(--red)">🚨 ${accN} аккаунтов простаивают — переселите на живой прокси</div>`
         : '';
+      // Устойчивость за неделю: «жив сейчас» ничего не говорит о том, падает
+      // ли этот прокси каждый день. Нет истории — молчим, ноль проверок это
+      // «не знаю», а не «всё хорошо».
+      const st = p.stability;
+      const stNote = !st ? '' : `<div class="li-sub" style="color:var(--${
+        st.uptime>=99?'hint':st.uptime>=90?'orange':'red'})">За неделю ${st.uptime}% на связи${
+        st.fails?` · ${st.fails} ${plural(st.fails,'срыв','срыва','срывов')}`:''}${
+        st.worst_ms?` · худшая задержка ${st.worst_ms} мс`:''}</div>`;
       return `<div class="li">
         <div class="ava ava-blue">🌐</div>
         <div class="li-body">
           <div class="li-name">${esc(p.label||host||'Прокси #'+p.id)}${backupBadge}</div>
           <div class="li-sub wrap">${type} · ${alive} ${p.is_alive===true?'Работает':p.is_alive===false?'Не отвечает':'Не проверен'}${checkedAt}${accNote}</div>
           ${stranded}
+          ${stNote}
         </div>
         <div class="li-right">
           <span class="icon-btn sm" role="button" tabindex="0" title="Резервный прокси" aria-label="Пометить прокси резервным" onclick="toggleProxyBackup(${p.id})">${backupIco}</span>
