@@ -17885,16 +17885,45 @@ async def _exec_check_accounts_health(
         _where = "WHERE a.owner_id=$1"
         _args = (owner_id,)
 
-    if account_ids and not _cross_owner:
-        # Чужие id в обычной операции — это либо новая дверь без скоупа, либо
-        # подбор id руками. Молча отбросить мало: без следа такое не разобрать.
+    async def _select_health_rows(full, minimal):
         try:
-            _foreign = await pool.fetchval(
-                "SELECT COUNT(*) FROM tg_accounts WHERE id = ANY($1::bigint[]) AND owner_id <> $2",
-                account_ids, owner_id,
-            )
-        except Exception:
-            _foreign = 0
+            return await pool.fetch(full, *_args)
+        except Exception as exc:
+            # При отставании миграции device-полей остаётся минимальный набор.
+            # Не превращаем вторую ошибку запроса в «Нет аккаунтов».
+            log.warning("check_accounts_health: full column set failed (%s), fallback to minimal",
+                        type(exc).__name__)
+            return await pool.fetch(minimal, *_args)
+
+    rows = None
+    selection_error = None
+    if account_ids and not _cross_owner:
+        _foreign_sql = (
+            "SELECT COUNT(*) FROM tg_accounts WHERE id = ANY($1::bigint[]) AND owner_id <> $2"
+        )
+        # Отказ и собственная выборка используют один снимок БД. Агрегат
+        # возвращает строку даже для пустого списка результатов. При смешанном
+        # списке данные сессий не читаем до аудита и повторяем обычную выборку
+        # после него, чтобы не использовать устаревшие данные владельца.
+        _scoped = (
+            f"WITH health_owner_scope(foreign_account_count) AS ({_foreign_sql}) "
+            "SELECT owned.*, scope.foreign_account_count FROM health_owner_scope scope "
+            "LEFT JOIN LATERAL ({select} AND scope.foreign_account_count=0) owned ON TRUE"
+        )
+        try:
+            scoped = await _select_health_rows(
+                _scoped.format(select=_HC_COLS + _where), _scoped.format(select=_HC_MIN + _where))
+            _foreign = scoped[0]["foreign_account_count"]
+            if not _foreign:
+                rows = [r for r in scoped if r["id"] is not None]
+        except Exception as exc:
+            selection_error = exc
+            # Даже если обе выборки данных упали, по возможности сохраняем отказ
+            # в журнале; запрос считает строки, не возвращая чужие данные.
+            try:
+                _foreign = await pool.fetchval(_foreign_sql, *_args)
+            except Exception:
+                _foreign = 0
         if _foreign:
             log.warning(
                 "check_accounts_health op=%s owner=%s: в списке %d чужих аккаунтов — отброшены",
@@ -17905,17 +17934,15 @@ async def _exec_check_accounts_health(
                 target=f"op:{op_id} count:{int(_foreign)}", result="refused",
             )
     try:
-        rows = await pool.fetch(_HC_COLS + _where, *_args)
+        if selection_error is not None:
+            raise selection_error
+        if rows is None:
+            rows = await _select_health_rows(_HC_COLS + _where, _HC_MIN + _where)
     except Exception as exc:
-        # Полный набор колонок не прошёл (лаг миграции device-полей и т.п.) —
-        # пробуем минимальный. Не глушим совсем: если и он падает — это реальная
-        # ошибка БД, её и вернём (а не ложное «нет аккаунтов»).
-        log.warning("check_accounts_health: full column set failed (%s), fallback to minimal", exc)
-        try:
-            rows = await pool.fetch(_HC_MIN + _where, *_args)
-        except Exception as exc2:
-            return {"status": "failed", "reason": f"Ошибка запроса аккаунтов: {_operation_exception_preview(exc2)[:100]}"}
+        return {"status": "failed", "reason": f"Ошибка запроса аккаунтов: {_operation_exception_preview(exc)[:100]}"}
     accounts = [dict(r) for r in rows]
+    for acc in accounts:
+        acc.pop("foreign_account_count", None)
     if not accounts:
         # Тут аккаунтов реально нет (запрос отработал) — либо у владельца их нет,
         # либо переданы чужие id. Не путаем с ошибкой запроса (см. выше).

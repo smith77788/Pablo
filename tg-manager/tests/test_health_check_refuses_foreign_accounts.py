@@ -33,6 +33,8 @@ class _Pool:
 
     async def fetch(self, sql, *a):
         self.queries.append((" ".join(sql.split()), a))
+        if "health_owner_scope" in sql:
+            return [{"id": None, "foreign_account_count": self._foreign}]
         return []
 
     async def fetchval(self, sql, *a):

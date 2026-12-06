@@ -1609,7 +1609,7 @@ async def cancel(
              FROM before b
             WHERE q.id = b.id
               AND b.status = ANY($3::text[])
-        RETURNING b.status AS was_status, q.op_type, q.params""",
+        RETURNING b.status AS was_status, q.op_type, q.params, q.finished_at""",
         op_id,
         owner_id,
         [str(x) for x in allow],
@@ -1626,17 +1626,14 @@ async def cancel(
     # (SIGTERM на деплое) — и в обоих случаях ближайший деплой отправлял
     # ОТМЕНЁННУЮ рассылку живым людям.
     await stop_linked_broadcasts(pool, row["params"])
-    # ОЖИДАЮЩУЮ операцию закрываем до конца здесь же. Запущенную закроет
-    # op_worker._finish_cancelled_op: он увидит 'cancelled' и допишет result,
-    # метрику, событие и подпись. А ожидающую воркер не подхватит НИКОГДА —
-    # значит, без этой ветки она навсегда остаётся с result=NULL, без исхода на
-    # графике, без подписи в аудит-трейле и без события `op_done`. Пара к
-    # `op_queued` из submit() обещает полный жизненный цикл в памяти организма,
-    # и ровно на отменённой из очереди операции цикл не замыкался.
+    # Итог запущенной операции пишет сам воркер, а ожидающей — эта дверь.
+    # Если журнал временно недоступен, статус всё равно сохранён: сторож
+    # сможет дописать итог, когда получит подтверждённые счётчики.
     if str(row["was_status"]) == "running":
         return True
     await _close_cancelled_pending(pool, op_id, owner_id,
-                                   str(row["op_type"] or "unknown"), row["params"])
+                                   str(row["op_type"] or "unknown"), row["params"],
+                                   finished_at=row["finished_at"])
     return True
 
 
@@ -1803,6 +1800,7 @@ async def stop_linked_broadcasts(pool: asyncpg.Pool, params) -> int:
 
 async def _close_cancelled_pending(
     pool: asyncpg.Pool, op_id: int, owner_id: int, op_type: str, params,
+    *, finished_at: datetime,
 ) -> None:
     """Дописать итог отменённой ОЖИДАЮЩЕЙ операции. Никогда не бросает.
 
@@ -1810,6 +1808,8 @@ async def _close_cancelled_pending(
     Операция возвращается в очередь после флуд-паузы, рестарта воркера и
     занятого флота, поэтому на момент отмены у неё могут быть взятые цели — и
     для владельца именно их число отвечает на вопрос «продолжать ли с нуля».
+    При недоступном журнале не сохраняем мнимые нули; сторож сможет
+    восстановить итог отдельно от уже принятой отмены.
     """
     try:
         from services import op_status
@@ -1822,17 +1822,24 @@ async def _close_cancelled_pending(
                 params = None
         if not isinstance(params, dict):
             params = {}
-        ok_n, failed_n = await _ow._journal_counters(pool, op_id)
-        summary = (f"🚫 Отменена из очереди, успело {ok_n}"
-                   if ok_n else "🚫 Отменена до запуска")
+        ok_n, failed_n = await _ow._journal_counters(pool, op_id, recovery_owner_id=owner_id)
+        if ok_n:
+            summary = f"🚫 Отменена из очереди, успело {ok_n}"
+        elif failed_n:
+            summary = "🚫 Отменена из очереди. В журнале нет подтверждённых успехов"
+        else:
+            summary = "🚫 Отменена из очереди. В журнале нет подтверждённых результатов"
         result = {"status": op_status.CANCELLED, "ok": ok_n, "failed": failed_n,
                   "total": ok_n + failed_n, "summary": summary,
                   "duration_s": 0.0, "op_type": op_type}
-        await pool.execute(
+        written = await pool.execute(
             "UPDATE operation_queue SET result=$2::jsonb, acct_wait_since=NULL "
-            "WHERE id=$1 AND status='cancelled'",
-            op_id, json.dumps(result, ensure_ascii=False),
+            "WHERE id=$1 AND status='cancelled' AND owner_id=$3 "
+            "AND finished_at=$4 AND result IS NULL",
+            op_id, json.dumps(result, ensure_ascii=False), owner_id, finished_at,
         )
+        if written != "UPDATE 1":
+            return
         await _ow._announce_op_outcome(
             pool, op_id, owner_id, op_type, params, op_status.CANCELLED,
             ok_n, failed_n, summary)

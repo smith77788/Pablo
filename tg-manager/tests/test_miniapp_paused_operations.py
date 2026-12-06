@@ -90,7 +90,7 @@ class _Pool:
             # was_status/op_type/params читает operation_bus.cancel, когда
             # дописывает исход отменённой операции.
             return {"id": 1, "was_status": was, "op_type": "mass_invite",
-                    "params": {}}
+                    "params": {}, "finished_at": None}
         return None
 
     async def fetch(self, query: str, *args):

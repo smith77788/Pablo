@@ -1,4 +1,9 @@
-"""Paired, synthetic queue-to-durable-result timing on migrated PostgreSQL."""
+"""Paired, synthetic queue-to-durable-result timing on migrated PostgreSQL.
+
+For the read-only preflight comparison, pass the canonical previous worker
+source via INFRAGRAM_HEALTH_PREFLIGHT_BASELINE in place of the verdict baseline.
+The +5ms variant delays only account selection statements in this mode.
+"""
 import ast
 import asyncio
 import json
@@ -13,8 +18,11 @@ import pytest
 
 @pytest.mark.asyncio
 async def test_paired_health_verdict_latency(monkeypatch):
-    dsn, prior_path = (os.getenv(name) for name in
-                       ("INFRAGRAM_TEST_DSN", "INFRAGRAM_HEALTH_VERDICT_BASELINE"))
+    dsn = os.getenv("INFRAGRAM_TEST_DSN")
+    preflight_path = os.getenv("INFRAGRAM_HEALTH_PREFLIGHT_BASELINE")
+    verdict_path = os.getenv("INFRAGRAM_HEALTH_VERDICT_BASELINE")
+    preflight = bool(preflight_path)
+    prior_path = preflight_path or verdict_path
     if not dsn or not prior_path:
         pytest.skip("disposable PostgreSQL and exact previous source required")
     assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
@@ -27,6 +35,8 @@ async def test_paired_health_verdict_latency(monkeypatch):
 
     prior_store = None
     prior_store_path = os.getenv("INFRAGRAM_HEALTH_VERDICT_BASELINE_STORE")
+    if preflight:
+        assert not verdict_path and not prior_store_path, "use only the preflight baseline in this mode"
     if prior_store_path:
         name = "_fixture_previous_health_store"
         spec = importlib.util.spec_from_file_location(name, prior_store_path)
@@ -42,7 +52,8 @@ async def test_paired_health_verdict_latency(monkeypatch):
     exec(compile(ast.Module(body=previous, type_ignores=[]), prior_path, "exec"), namespace)
     old, old_run = namespace["_exec_check_accounts_health"], namespace["_run_op_task"]
     new, new_run = op_worker._exec_check_accounts_health, op_worker._run_op_task
-    owner, size, rounds = 9717299, 25, 12
+    owner, size = 9717299, 25
+    rounds = 48 if preflight else 12
 
     async def noop(*args, **kwargs):
         return None
@@ -73,6 +84,8 @@ async def test_paired_health_verdict_latency(monkeypatch):
         class Meter:
             def __init__(self, delay):
                 self.counts = {"account": 0, "journal": 0}
+                if preflight:
+                    self.counts["selection"] = 0
                 self.delay = delay
 
             def __getattr__(self, name):
@@ -80,7 +93,14 @@ async def test_paired_health_verdict_latency(monkeypatch):
 
             async def _run(self, method, sql, args, kwargs):
                 text = " ".join(sql.split())
-                if (sql == account_health_verdict._SAVE or (prior_store and sql == prior_store._SAVE)
+                if preflight and (
+                    text.startswith("SELECT COUNT(*) FROM tg_accounts WHERE id = ANY")
+                    or (text.startswith("SELECT a.id, a.owner_id, a.health_state_revision, a.session_str")
+                        and "WHERE a.id = ANY($1::bigint[]) AND a.owner_id=$2" in text)
+                    or "health_owner_scope" in text
+                ):
+                    category = "selection"
+                elif (sql == account_health_verdict._SAVE or (prior_store and sql == prior_store._SAVE)
                     or text.startswith(("UPDATE tg_accounts SET is_premium=",
                                         "UPDATE tg_accounts SET acc_status="))):
                     category = "account"
@@ -92,7 +112,7 @@ async def test_paired_health_verdict_latency(monkeypatch):
                     category = None
                 if category:
                     self.counts[category] += 1
-                    if self.delay:
+                    if self.delay and ((category == "selection") == preflight):
                         await asyncio.sleep(self.delay)
                 return await method(sql, *args, **kwargs)
 
@@ -101,6 +121,12 @@ async def test_paired_health_verdict_latency(monkeypatch):
 
             async def fetchrow(self, sql, *args, **kwargs):
                 return await self._run(pool.fetchrow, sql, args, kwargs)
+
+            async def fetch(self, sql, *args, **kwargs):
+                return await self._run(pool.fetch, sql, args, kwargs)
+
+            async def fetchval(self, sql, *args, **kwargs):
+                return await self._run(pool.fetchval, sql, args, kwargs)
 
         async def trial(handler, latency):
             await pool.execute(
@@ -140,10 +166,19 @@ async def test_paired_health_verdict_latency(monkeypatch):
                 "SELECT id,is_active,acc_status,status_reason,is_premium,has_photo FROM tg_accounts "
                 "WHERE id=ANY($1::int[]) ORDER BY id", ids)]
             assert all(r[1:] == (True, "active", "fixture healthy", True, True) for r in states)
-            expected = ((1,1) if prior_store is not None else (3,2)) if handler is old else (1,0)
-            assert meter.counts == {"account":size*expected[0],"journal":size*expected[1]}
-            comparable = {k: v for k,v in result.items() if k not in
-                          {"summary", "duration_s", "save_unavailable", "superseded", "journal_unavailable"}}
+            if preflight:
+                expected = {"account": size, "journal": 0,
+                            "selection": 2 if handler is old else 1}
+            else:
+                writes = ((1, 1) if prior_store is not None else (3, 2)) if handler is old else (1, 0)
+                expected = {"account": size * writes[0], "journal": size * writes[1]}
+            assert meter.counts == expected
+            # These are the same health writer in the preflight comparison, so
+            # every persisted result field except elapsed time must agree.
+            ignored = {"duration_s"}
+            if not preflight:  # Historical verdict stores have different fields.
+                ignored.update({"summary", "save_unavailable", "superseded", "journal_unavailable"})
+            comparable = {k: v for k, v in result.items() if k not in ignored}
             return row["ms"], (comparable, records, states), meter.counts
 
         def observations(values):
@@ -168,7 +203,8 @@ async def test_paired_health_verdict_latency(monkeypatch):
                         readings[name].append(ms)
                         evidence.append(result)
                     assert evidence[0] == evidence[1]
-                print("HEALTH_VERDICT_PAIRED", json.dumps({"cohort": size, "paired_rounds": rounds,
+                label = "HEALTH_PREFLIGHT_PAIRED" if preflight else "HEALTH_VERDICT_PAIRED"
+                print(label, json.dumps({"cohort": size, "paired_rounds": rounds,
                       "added_ms_per_changed_sql": latency*1000, "sql_counts_per_operation": counts,
                       "created_to_finished": {k: observations(v) for k,v in readings.items()}}))
         finally:
