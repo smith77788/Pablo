@@ -105,7 +105,7 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты жалоб, фиксации нарушений и флуд-меток."""
     from services.mini_app_api import (
         _BAD_BODY, _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit,
-        _list_offset, _safe_count,
+        _list_offset, _page_meta, _safe_count,
         _safe_fetch, _safe_fetchrow, log,
         alive_accounts,
         bad_body_response,
@@ -156,12 +156,17 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        limit = _list_limit(request, 50, 200)
+        offset = _list_offset(request)
         rows = await _safe_fetch(pool,
             """SELECT op_type, signature, action, reason, until, auto, created_at
                  FROM immunity_policy
                 WHERE owner_id=$1 AND until > now()
                 ORDER BY until DESC, id DESC
-                LIMIT 50""", uid) or []
+                LIMIT $2 OFFSET $3""", uid, limit, offset) or []
+        paused_total = await _safe_count(pool,
+            "SELECT COUNT(*) FROM immunity_policy "
+            "WHERE owner_id=$1 AND until > now()", uid)
         sigs = await _safe_fetch(pool,
             """SELECT signature, deaths_1h, deaths_24h, exposures_24h,
                       death_rate, threat_level, updated_at
@@ -184,7 +189,9 @@ def setup_routes(app: web.Application, pool) -> None:
                             _obus.OP_REGISTRY.get(r["op_type"], {}).get("description")
                             if r["op_type"] else "Все типы операций")}
                        for r in rows],
-            "paused_total": len(rows),
+            "paused_total": max(int(paused_total or 0), offset + len(rows)),
+            "paused_page": _page_meta(offset, limit, len(rows),
+                                      max(int(paused_total or 0), offset + len(rows))),
             "signatures": [{**dict(r),
                             "threat_label": _THREAT_RU.get(r["threat_level"],
                                                            "⚪ Неизвестно")}

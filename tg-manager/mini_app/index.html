@@ -34061,10 +34061,15 @@ async function openInfraHealth(keep) {
 // на срок, и узнать об этом владелец мог ЕДИНСТВЕННЫМ способом: запустить
 // операцию и получить отказ. Теперь приостановки, их причины и срок видны
 // заранее, вместе с роллапом «что именно убивает аккаунты».
-async function loadImmunity() {
+let IMM_PAUSED = [], IMM_PAUSED_TOTAL = null;
+async function loadImmunity(more) {
   try {
-    const d = await api('/api/miniapp/immunity');
-    const paused = (d && d.paused) || [], sigs = (d && d.signatures) || [];
+    const off = more ? IMM_PAUSED.length : 0;
+    const d = await api('/api/miniapp/immunity?limit=50&offset=' + off);
+    const page = (d && d.paused) || [], sigs = (d && d.signatures) || [];
+    IMM_PAUSED = more ? IMM_PAUSED.concat(page) : page;
+    IMM_PAUSED_TOTAL = (d && d.paused_total != null) ? d.paused_total : IMM_PAUSED.length;
+    const paused = IMM_PAUSED;
     let out = '';
     if (d && d.enabled === false) {
       out += `<div class="lst"><div class="row"><div class="row-body">
@@ -34086,7 +34091,8 @@ async function loadImmunity() {
             <div class="row-val" style="white-space:normal;color:var(--hint)">${esc(r.reason||'')}</div>
             <div class="row-val">снимется ${ago(r.until)}${r.auto===false?' · поставлено вручную':''}</div>
           </div>
-        </div>`).join('') + '</div>';
+        </div>`).join('') + '</div>'
+        + moreBtn(paused.length, IMM_PAUSED_TOTAL, 'loadImmunity(true)');
     }
     if (sigs.length) {
       const hot = sigs.filter(x => (x.threat_level||'calm') !== 'calm');
@@ -34097,11 +34103,17 @@ async function loadImmunity() {
           <div class="row-name">${esc(x.threat_label||'')} ${esc(String(x.signature||'').substring(0,48))}</div>
           <div class="row-val">за сутки потеряно ${num(x.deaths_24h||0)} из ${num(x.exposures_24h||0)} · за час ${num(x.deaths_1h||0)}</div>
           <div class="row-val" style="color:var(--hint)">обновлено ${ago(x.updated_at)}</div>
-        </div></div>`).join('') + '</div>';
+        </div></div>`).join('') + '</div>'
+        + (Number(d && d.signatures_total) > show.length
+            ? `<p class="hint">Показаны ${num(show.length)} из ${num(d.signatures_total)} связок — остальные спокойны.</p>`
+            : '');
     }
     txt('ihImmunity', out);
   } catch (e) {
-    txt('ihImmunity', '');
+    // Пустой блок читается как «ничего не приостановлено» — а приостановка
+    // держит ТИП ОПЕРАЦИЙ, то есть ровно обратное тому, что человек увидит.
+    txt('ihImmunity', errHtml(errRu(e, 'Не удалось узнать, что приостановлено'),
+                              retryCall('loadImmunity')));
   }
 }
 
