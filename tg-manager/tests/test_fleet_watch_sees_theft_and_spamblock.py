@@ -236,6 +236,47 @@ def test_spambot_check_marks_its_own_column(monkeypatch):
     assert any("last_spambot_check_at=now()" in c for c in calls), calls
 
 
+@pytest.mark.parametrize("claim_raises", [False, True])
+def test_spambot_does_not_open_session_without_lease(monkeypatch, claim_raises):
+    from unittest.mock import AsyncMock
+    from services import op_worker
+
+    claim = AsyncMock(side_effect=RuntimeError("lease service unavailable")) if claim_raises else AsyncMock(return_value=False)
+    check, release, execute = AsyncMock(), AsyncMock(), AsyncMock()
+    monkeypatch.setattr(op_worker, "try_claim_account", claim)
+    monkeypatch.setattr(op_worker, "release_accounts", release)
+    pool = type("Pool", (), {})()
+    pool.execute = execute
+
+    asyncio.run(ah._spambot_check_one(pool, {"id": 1, "session_str": "s"}, check))
+
+    claim.assert_awaited_once_with(1)
+    check.assert_not_awaited()
+    release.assert_not_awaited()
+    execute.assert_not_awaited()
+
+
+@pytest.mark.parametrize("result", [{}, {"status": "unknown"}, {"status": "active", "restriction_checked": False}])
+def test_unverified_spambot_result_is_deferred_with_previous_status_intact(monkeypatch, result):
+    from unittest.mock import AsyncMock
+    from services import op_worker
+
+    claim, release = AsyncMock(return_value=True), AsyncMock()
+    execute = AsyncMock()
+    monkeypatch.setattr(op_worker, "try_claim_account", claim)
+    monkeypatch.setattr(op_worker, "release_accounts", release)
+    pool = type("Pool", (), {})()
+    pool.execute = execute
+
+    asyncio.run(ah._spambot_check_one(pool, {"id": 1, "session_str": "s"}, AsyncMock(return_value=result)))
+
+    execute.assert_awaited_once()
+    query = execute.await_args.args[0]
+    assert "last_spambot_check_at = now() - make_interval" in query
+    assert "acc_status" not in query and "last_real_check_at" not in query
+    release.assert_awaited_once_with([1])
+
+
 def test_failed_spambot_check_does_not_hog_the_queue(monkeypatch):
     calls = []
 
@@ -351,6 +392,30 @@ def test_live_spambot_cycle_picks_due_accounts_and_marks_them(pool, monkeypatch)
     marks = _run(pool.fetch("SELECT id, last_spambot_check_at > now() - interval '1 minute' AS m "
                             "FROM tg_accounts WHERE owner_id=$1", OWNER))
     assert {r["id"] for r in marks if r["m"]} == mine
+
+
+def test_live_spambot_unavailable_preserves_confirmed_restriction(pool, monkeypatch):
+    from unittest.mock import AsyncMock
+    from services import op_worker
+
+    acc_id = _acc(pool)
+    before = _run(pool.fetchval(
+        "UPDATE tg_accounts SET acc_status='spamblock', last_real_check_at=now()-interval '2 days' "
+        "WHERE id=$1 RETURNING last_real_check_at", acc_id))
+    monkeypatch.setattr(op_worker, "try_claim_account", AsyncMock(return_value=True))
+    monkeypatch.setattr(op_worker, "release_accounts", AsyncMock())
+    _run(ah._spambot_check_one(
+        pool, {"id": acc_id, "session_str": "test-only"},
+        AsyncMock(return_value={"status": "unknown", "restriction_checked": False}),
+    ))
+
+    row = _run(pool.fetchrow(
+        "SELECT acc_status, last_real_check_at, "
+        "last_spambot_check_at BETWEEN now()-interval '20 hours' AND now()-interval '16 hours' AS deferred "
+        "FROM tg_accounts WHERE id=$1", acc_id))
+    assert row["acc_status"] == "spamblock"
+    assert row["last_real_check_at"] == before
+    assert row["deferred"] is True
 
 
 def test_live_session_watch_round_trip(pool):

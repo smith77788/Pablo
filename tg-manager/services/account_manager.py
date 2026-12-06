@@ -4972,15 +4972,13 @@ async def check_account_status_full(
                         "profile": profile,
                     }
         except asyncio.TimeoutError:
-            log_exc_swallow(
-                log,
-                "Таймаут при проверке статуса через @SpamBot — считаем аккаунт активным",
-            )
+            log_exc_swallow(log, "Таймаут при проверке ограничений через @SpamBot")
         except Exception:
-            log_exc_swallow(log, "Сбой в check_account_status_full")
+            log_exc_swallow(log, "Сбой проверки ограничений через @SpamBot")
         return {
-            "status": "active",
-            "reason": "Аккаунт активен",
+            "status": "unknown",
+            "restriction_checked": False,
+            "reason": "Сессия отвечает, но ограничения Telegram не удалось проверить.",
             "display_name": display_name,
             "profile": profile,
         }
@@ -5072,8 +5070,9 @@ async def check_account_status_full(
             }
         log.exception("check_account_status_full error: %s", e)
         return {
-            "status": "active",
-            "reason": f"Нет данных: {err[:120]}",
+            "status": "unknown",
+            "restriction_checked": False,
+            "reason": "Связь с Telegram не подтверждена, состояние ограничений неизвестно.",
             "display_name": "",
         }
     finally:

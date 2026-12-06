@@ -564,15 +564,13 @@ async def _spambot_check_one(pool: asyncpg.Pool, acc, check_account_status_full)
     # status_full открывает ЖИВУЮ сессию. Снимок is_account_in_use оставлял
     # окно гонки — операция захватывала аккаунт между проверкой и коннектом →
     # одна сессия с двух IP = AUTH_KEY_DUPLICATED (особенно свежий флот).
-    _opw = None
-    _leased = True
     try:
-        from services import op_worker as _opw_mod
-        _opw = _opw_mod
+        from services import op_worker as _opw
         _leased = await _opw.try_claim_account(int(acc["id"]))
     except Exception:
-        _opw = None
-        _leased = True
+        log.warning("account_health: проверка ограничений отложена: захват аккаунта не подтверждён (acc=%s)",
+                    acc["id"], exc_info=True)
+        return
     if not _leased:
         return
     try:
@@ -582,11 +580,17 @@ async def _spambot_check_one(pool: asyncpg.Pool, acc, check_account_status_full)
             ),
             timeout=30.0,
         )
-        status = result.get("status", "active")
+        status = result.get("status") or "unknown"
         auth_error = result.get("auth_error", False)
 
         # Не обновляем acc_status для no_session — аккаунт просто не импортирован
         if result.get("no_session"):
+            return
+
+        if status == "unknown" or (status == "active" and result.get("restriction_checked") is False):
+            # Проверка не завершилась: не отмечаем её сегодняшней и не
+            # затираем подтверждённые ограничения результатом о живой сессии.
+            await _retry_spambot_later(pool, acc["id"])
             return
 
         # Только подтверждённые статусы пишем в БД — session_expired без auth_error игнорируем

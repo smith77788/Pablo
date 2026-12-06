@@ -7,7 +7,8 @@ from tests.miniapp_source import js_function, miniapp_html
 
 def test_project_overview_opens_exact_targets_and_clears_revoked_data():
     assert 'id="homeProjects" hidden' in miniapp_html()
-    assert "loadHomeProjects()" in js_function("loadHome")
+    assert "loadHomeProjects()" in js_function("refreshOpenHomePanels")
+    assert "refreshOpenHomePanels()" in js_function("loadHome")
     script = Path("mini_app/screens/project_overview.js").read_text(encoding="utf-8")
     harness = r"""
 const assert = require('node:assert/strict');

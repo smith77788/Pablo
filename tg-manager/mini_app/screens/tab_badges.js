@@ -20,6 +20,7 @@ const TAB_BADGE_OF = {
 };
 const TAB_BADGE_EVERY = 60e3;   // как часто спрашиваем сами
 let _tabBadgeAt = 0;
+let _tabBadgeInFlight = null;
 
 // Последние числа — чтобы экран мог сказать, ОТКУДА его значок.
 let TAB_BADGE_COUNTS = {};
@@ -102,29 +103,53 @@ function setTabBadge(key, n) {
     + (num ? ', требуют внимания: ' + num : ''));
 }
 
-async function refreshTabBadges(force) {
+function refreshTabBadges(force) {
+  // Таймер, возврат в приложение и online могут сработать в один момент.
+  // Делим один запрос: запоздалый старый ответ не сотрёт свежий статус.
+  if (_tabBadgeInFlight) return _tabBadgeInFlight;
   if (!force && Date.now() - _tabBadgeAt < TAB_BADGE_EVERY) return;
-  _tabBadgeAt = Date.now();
+  _tabBadgeInFlight = loadTabBadgeSnapshot().finally(() => {
+    _tabBadgeInFlight = null;
+    if (typeof opLiveBarTick === 'function') opLiveBarTick();
+  });
+  return _tabBadgeInFlight;
+}
+
+async function loadTabBadgeSnapshot() {
   try {
     const d = await api('/api/miniapp/badges');
-    TAB_BADGE_COUNTS = d || {};
+    if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('Invalid badge response');
+    TAB_BADGE_COUNTS = { ...d };
     Object.keys(TAB_BADGE_OF).forEach(k => {
+      if (k === 'operations' && d.operations_unavailable) {
+        // Ошибка чтения не означает, что очередь теперь пуста. Убираем
+        // неподтверждённое число, но явно сохраняем статус и путь к очереди.
+        delete TAB_BADGE_COUNTS[k];
+        setTabBadge(k, 0);
+        const tab = document.getElementById(TAB_BADGE_OF[k]);
+        if (tab) tab.setAttribute('aria-label', 'Разделы, статус очереди недоступен');
+        const box = document.getElementById(TAB_BADGE_SOURCE[k].slot);
+        if (box) box.innerHTML =
+          '<div class="badge-src" role="status"><span class="badge-src-body">'
+          + '<b>Статус очереди недоступен</b></span>'
+          + '<button class="btn btn-s badge-src-btn" onclick="badgeGoOperations()">'
+          + 'Открыть операции</button></div>';
+        return;
+      }
       setTabBadge(k, d[k]);
       renderBadgeSource(k, d[k]);
     });
-    // Колокольчик на главном экране показывает то же число, что вкладка
-    // «Итоги», и берёт его из этого же ответа: второй запрос ради одного
-    // числа — это второй круг по сети на каждое обновление.
+    // Колокольчик берёт число из того же ответа, без второго запроса.
     if (typeof setNotifBadge === 'function') setNotifBadge(Number(d.notifications) || 0);
-    // Плашка «идёт операция» берёт своё из этого же ответа и просит следующий
-    // чаще, пока работа идёт (screens/op_live_bar.js).
-    if (typeof renderOpLiveBar === 'function') {
+    if (d.op_unavailable || typeof d.op === 'undefined') {
+      if (typeof markOpLiveBarStale === 'function') markOpLiveBarStale();
+    } else if (typeof renderOpLiveBar === 'function') {
       renderOpLiveBar(d.op);
-      if (typeof opLiveBarTick === 'function') opLiveBarTick();
     }
+    _tabBadgeAt = Date.now();
   } catch (_) {
-    // Значок — украшение: молчим и пробуем в следующий раз.
     _tabBadgeAt = 0;
+    if (typeof markOpLiveBarStale === 'function') markOpLiveBarStale();
   }
 }
 

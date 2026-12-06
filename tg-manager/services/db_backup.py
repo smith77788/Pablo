@@ -38,6 +38,7 @@ import tarfile
 import time
 from datetime import datetime, timezone
 from typing import Awaitable, Callable, Optional
+from uuid import uuid4
 
 log = logging.getLogger(__name__)
 
@@ -167,6 +168,10 @@ def decrypt_archive(blob: bytes) -> bytes:
 
 
 # ── Снятие дампа ───────────────────────────────────────────────────────────────
+def _public_ident(name: str) -> str:
+    return 'public."' + name.replace('"', '""') + '"'
+
+
 async def _list_tables(conn, exclude: set[str]) -> list[str]:
     rows = await conn.fetch(
         "SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename")
@@ -180,7 +185,7 @@ async def _dump_sequences(conn) -> dict[str, int]:
     for r in rows:
         name = r["sequence_name"]
         try:
-            val = await conn.fetchval(f'SELECT last_value FROM "{name}"')
+            val = await conn.fetchval(f"SELECT last_value FROM {_public_ident(name)}")
             if val is not None:
                 out[name] = int(val)
         except Exception:
@@ -219,7 +224,7 @@ async def create_archive(pool, *, exclude: Optional[set[str]] = None) -> bytes:
                     data = io.BytesIO()
                     # COPY на стороне сервера — версионно-независимо и потоково.
                     status = await conn.copy_from_query(
-                        f"SELECT * FROM {_public_table(tbl)}", output=data, format="csv", header=True)
+                        f"SELECT * FROM {_public_ident(tbl)}", output=data, format="csv", header=True)
                     raw = data.getvalue()
                     manifest["tables"].append(tbl)
                     # PostgreSQL already counts records, including multiline CSV fields.
@@ -244,17 +249,24 @@ def split_parts(data: bytes, part_size: int = _PART_LIMIT) -> list[bytes]:
 
 
 # ── Отправка в Telegram ────────────────────────────────────────────────────────
-async def send_backup(bot, chat_id: int, archive: bytes, *, caption_note: str = "") -> int:
+def _backup_document(payload: bytes) -> tuple[str, str]:
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    ext = "tar.gz.enc" if is_encrypted_archive(payload) else "tar.gz"
+    # Manual and scheduled backups may share a clock second; a unique name
+    # keeps S3 PUTs and Telegram multipart filenames from colliding.
+    return ts, f"infragram_backup_{ts}_{uuid4().hex}.{ext}"
+
+
+async def send_backup(bot, chat_id: int, archive: bytes, *, caption_note: str = "",
+                      backup_document: tuple[str, str] | None = None) -> int:
     """Отправить архив (с нарезкой на части) документами в чат. Возвращает число частей."""
     from aiogram.types import BufferedInputFile
 
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    ts, filename = backup_document or _backup_document(archive)
     parts = split_parts(archive, _PART_LIMIT)
     total = len(parts)
     for idx, part in enumerate(parts, 1):
-        ext = "tar.gz.enc" if is_encrypted_archive(archive) else "tar.gz"
-        name = f"infragram_backup_{ts}.{ext}" if total == 1 \
-            else f"infragram_backup_{ts}.{ext}.part{idx:03d}of{total:03d}"
+        name = filename if total == 1 else f"{filename}.part{idx:03d}of{total:03d}"
         cap = None
         if idx == 1:
             size_mb = len(archive) / (1024 * 1024)
@@ -324,10 +336,6 @@ def parse_archive(archive: bytes) -> tuple[dict, dict[str, bytes]]:
     return manifest, tables
 
 
-def _public_table(name: str) -> str:
-    return 'public."' + name.replace('"', '""') + '"'
-
-
 def _csv_columns(raw: bytes) -> list[str]:
     """Read the first CSV record only, including quoted column names."""
     try:
@@ -385,7 +393,7 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
             # Один TRUNCATE сохраняет согласованность целевого набора.
             # CASCADE нужен для исключённых из штатных архивов журналов с FK.
             if truncate and present:
-                targets = ", ".join(_public_table(t) for t in present)
+                targets = ", ".join(_public_ident(t) for t in present)
                 await conn.execute(f"TRUNCATE TABLE {targets} CASCADE")
             for tbl in present:
                 status = await conn.copy_to_table(
@@ -401,7 +409,7 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
                 try:
                     async with conn.transaction():
                         await conn.execute(
-                            'SELECT setval($1, $2, true)', name, int(val))
+                            'SELECT setval($1, $2, true)', _public_ident(name), int(val))
                 except Exception:
                     log.debug("restore: секвенция %s не выставлена", name)
             await conn.execute("SET session_replication_role = default")
@@ -421,7 +429,7 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
 #     обратно и разбирается. Дешево, ловит порчу архива и ключа.
 #   * restore_drill — раз в DB_RESTORE_DRILL_EVERY бэкапов (по умолчанию 28,
 #     около недели при шаге 6 ч) архив по-настоящему заливается COPY во
-#     временную схему той же базы, и число строк сверяется с CSV. Всё внутри
+#     временные таблицы текущего сеанса, и число строк сверяется с CSV. Всё внутри
 #     транзакции, которая откатывается: следов в базе не остаётся, отдельная
 #     база и права CREATE DATABASE не нужны.
 
@@ -469,7 +477,7 @@ async def restore_drill(pool, archive: bytes) -> dict:
     _manifest, tables = parse_archive(archive)
     columns = _archive_columns(tables)
     report = {"ok": False, "tables": 0, "rows": 0, "mismatched": [], "skipped": []}
-    schema = "restore_drill_tmp"
+    schema = "pg_temp"
     async with pool.acquire() as conn:
         tr = conn.transaction()
         await tr.start()
@@ -478,13 +486,12 @@ async def restore_drill(pool, archive: bytes) -> dict:
             report["skipped"] = missing
             report["mismatched"] = [f"{t}: состав столбцов отличается" for t in different]
             rejected = set(missing) | set(different)
-            await conn.execute(f'CREATE SCHEMA "{schema}"')
             for tbl, raw in tables.items():
                 if tbl in rejected:
                     continue
                 quoted = '"' + tbl.replace('"', '""') + '"'
                 await conn.execute(
-                    f'CREATE TABLE "{schema}".{quoted} (LIKE {_public_table(tbl)} INCLUDING DEFAULTS)')
+                    f'CREATE TEMP TABLE {quoted} (LIKE {_public_ident(tbl)}) ON COMMIT DROP')
                 await conn.copy_to_table(tbl, schema_name=schema, source=io.BytesIO(raw),
                                          columns=columns[tbl], format="csv", header=True)
                 got = await conn.fetchval(f'SELECT count(*) FROM "{schema}".{quoted}')
@@ -646,13 +653,19 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
                         f"⚠️ Учение восстановления не пройдено: расхождения: {mismatched}, "
                         f"нет в целевой схеме: {skipped}")
             except Exception as e:
-                log.error("db_backup: учение восстановления упало: %s", e, exc_info=True)
-                result["drill"] = {"ok": False, "error": str(e)}
+                # PostgreSQL COPY errors can include a literal field value or a
+                # complete source row. Keep the SQLSTATE, not the raw exception.
+                state = getattr(e, "sqlstate", None)
+                state = state if isinstance(state, str) and re.fullmatch(r"[0-9A-Z]{5}", state) else None
+                log.error("db_backup: учение восстановления упало (тип=%s, SQLSTATE=%s)",
+                          type(e).__name__, state or "нет")
+                result["drill"] = {"ok": False, "error": "учение восстановления упало"}
+                if state:
+                    result["drill"]["sqlstate"] = state
                 note = (note + "\n" if note else "") + "⚠️ Учение восстановления упало"
+    backup_document = _backup_document(payload)
     try:
-        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        ext = "tar.gz.enc" if is_encrypted_archive(payload) else "tar.gz"
-        key = await upload_to_s3(payload, f"infragram_backup_{ts}.{ext}")
+        key = await upload_to_s3(payload, backup_document[1])
         if key:
             result["s3"] = key
             note = (note + "\n" if note else "") + "☁️ Копия в S3"
@@ -661,7 +674,8 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
         log.error("db_backup: загрузка в S3 упала: %s", e, exc_info=True)
         result["s3_error"] = str(e)
     try:
-        parts = await send_backup(bot, chat_id, payload, caption_note=note)
+        parts = await send_backup(bot, chat_id, payload, caption_note=note,
+                                  backup_document=backup_document)
     except Exception as e:
         log.warning("db_backup: отправка упала: %s", e, exc_info=True)
         return {**result, "ok": bool(result.get("s3")), "error": f"отправка: {e}"}

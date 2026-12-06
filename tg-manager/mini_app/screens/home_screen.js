@@ -47,3 +47,86 @@ try {
     tg.onEvent('homeScreenChecked', e => _hsRender(e && e.status));
   }
 } catch (_) {}
+
+// Второстепенные блоки загружаются при открытии, а не конкурируют со
+// сводкой, уведомлениями и онбордингом за подключения WebView при старте.
+const homeDetailPanelState = new WeakMap();
+function refreshOpenHomePanels() {
+  const panels = [
+    ['homeProjectsFold', () => Promise.all([loadHomeProjects(), vaultPromoHome()])],
+    ['homeMetricsFold', () => loadHomeMetrics()],
+    ['homeHealthFold', () => loadOrganismPulse()],
+  ];
+  panels.forEach(([id, loader]) => {
+    const fold = document.getElementById(id);
+    if (!fold) return;
+    let state = homeDetailPanelState.get(fold);
+    if (!state) {
+      state = {session:null, requested:false, pending:false};
+      homeDetailPanelState.set(fold, state);
+      fold.addEventListener('toggle', () => refreshHomePanel(fold, state, loader, false));
+    }
+    refreshHomePanel(fold, state, loader, true);
+  });
+}
+
+async function refreshHomePanel(fold, state, loader, force) {
+  if (!fold.open || !TK) return;
+  const session = TK;
+  if (state.session !== session) {
+    state.session = session;
+    state.requested = false;
+    state.pending = false;
+  }
+  if (state.pending || (state.requested && !force)) return;
+  state.pending = true;
+  state.requested = true;
+  try {
+    await loader();
+  } finally {
+    if (state.session === session) state.pending = false;
+  }
+}
+
+async function loadHomeMetrics() {
+  const panel = document.getElementById('homeMetricsFold');
+  if (!panel?.open || !TK) return;
+  const session = TK;
+  if (loadHomeMetrics.pending === session) return;
+  const retry = panel.contains(document.activeElement) &&
+    document.activeElement.matches('#homeDataStatus button');
+  const status = document.getElementById('homeDataStatus');
+  const cached = loadHomeMetrics.lastSession === session ? loadHomeMetrics.lastData : null;
+  if (!cached && loadHomeMetrics.lastSession !== session) {
+    for (const id of ['kpiScroll','miniChart','actList']) {
+      document.getElementById(id)?.replaceChildren();
+    }
+  }
+  loadHomeMetrics.pending = session;
+  homeLoadState('homeDataStatus', cached ? 'Обновляем показатели. Пока показаны предыдущие данные.' : 'Загружаем показатели…');
+  if (retry) status?.focus({preventScroll:true});
+  try {
+    const d = await api('/api/miniapp/dashboard');
+    if (session !== TK) return;
+    if (!d || !Array.isArray(d.recent_activity) && !Object.hasOwn(d, 'bots')) {
+      throw new Error('Нет данных в ответе');
+    }
+    renderCards(d);
+    renderAct(d.recent_activity || []);
+    loadHomeMetrics.lastSession = session;
+    loadHomeMetrics.lastData = d;
+    homeLoadState('homeDataStatus', '');
+  } catch(e) {
+    if (session !== TK) return;
+    homeLoadState('homeDataStatus', cached
+      ? 'Не удалось обновить показатели. Показаны предыдущие данные, они могут быть устаревшими.'
+      : 'Показатели недоступны. Это не нулевые значения.', true);
+    if (!cached) {
+      for (const id of ['kpiScroll','miniChart','actList']) {
+        document.getElementById(id)?.replaceChildren();
+      }
+    }
+  } finally {
+    if (loadHomeMetrics.pending === session) loadHomeMetrics.pending = null;
+  }
+}

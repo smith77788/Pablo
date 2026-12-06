@@ -1436,6 +1436,16 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
 .home-create-fold{margin-bottom:8px}
 .home-create-fold .sec-row{padding-left:0;padding-right:0}
 @media(max-width:340px){#s-home .qa-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+#s-home .qa-grid.home-primary{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+#s-home .home-primary .qa-tile{min-height:62px;min-width:0;padding:7px 2px}
+#s-home .home-primary .qa-tile-ico{width:32px;height:32px;font-size:17px}
+#s-home .home-primary .qa-tile-lbl{overflow-wrap:anywhere;text-align:center}
+#s-home .home-work-center{padding-top:5px;padding-bottom:5px}
+#s-home .home-work-center>.btn{display:grid;grid-template-columns:minmax(0,1fr) auto;
+  grid-template-rows:auto auto;gap:2px 8px;width:100%;min-height:48px;text-align:left}
+#s-home .home-work-center small{grid-row:2;color:var(--hint);font-size:11px;font-weight:400;white-space:normal}
+#s-home .home-work-center [aria-hidden]{grid-column:2;grid-row:1/3;align-self:center}
+#homeMetricsFold .home-data-status:empty{margin:0}
 
 /* ═══════════════ Advanced UI polish (Infragram) ═══════════════ */
 /* Фон экрана ровный, как в Telegram: без подсветки акцентом сверху. */
@@ -1618,47 +1628,37 @@ textarea.ff-control{resize:vertical}
     </div>
   </div>
   <div class="sb">
-    <!-- 📊 Итоги: результат за 7 дней + «требует внимания» + шесть разделов
-         (screens/summary.js, /api/miniapp/summary). Стоит ПЕРВЫМ: главный
-         экран отвечает на вопрос «что мне это принесло», а состояние флота
-         ниже. -->
-    <!-- 🚀 Онбординг: выбор цели и чеклист активации новичка. Стоит ВЫШЕ
-         итогов, но виден только до активации (loadOnboarding прячет его), так
-         что у работающего владельца первым остаются итоги. Раньше новичок
-         видел сначала стену нулей, а выбор цели — за нижним краем экрана
-         (обход 08.11.2026). -->
+    <!-- Сначала цель нового владельца, затем доступ к ежедневным действиям;
+         развёрнутая сводка с предупреждениями остаётся на главной. -->
     <div id="onboardCard" style="margin:12px 16px 12px;display:none"></div>
-    <!-- Хранилище диалогов — главное умение продукта, и оно было спрятано:
-         подсказка копайлота о нём стоит с приоритетом 72, а экран показывает
-         пять подсказок, поэтому у владельца с живым флотом она не попадала в
-         выдачу НИ РАЗУ. Эта полоса не соревнуется за место: она видна, пока
-         хранилище не подключено, и исчезает сама после подключения. -->
-    <div id="summaryWrap"></div>
-    <div class="work-center-entry">
-      <button class="btn btn-p" type="button" onclick="openWorkCenter()">Рабочий центр</button>
-      <span>Приоритеты, рабочие пространства и состояние сервиса</span>
-    </div>
-    <div id="homeDataStatus" role="status" aria-live="polite" class="home-data-status"></div>
-    <!-- Operation Progress -->
-    <div id="opProgress" style="display:none;margin:10px 16px;background:var(--bg);border-radius:14px;padding:12px 16px;border:1px solid var(--sep)">
-      <div style="font-size:13px;font-weight:600;margin-bottom:8px">⏳ Выполняется</div>
-    </div>
-    <!-- «Продолжить: …» — последний открытый раздел (screens/ux_kit.js). -->
-    <div id="homeResume"></div>
-    <!-- Закреплённое владельцем: его собственные разделы выше наших плиток.
-         Пусто, пока ничего не закреплено (screens/ux_kit.js). -->
-    <div id="homePinned"></div>
     <!-- Quick actions -->
     <div class="sec">Быстрые действия</div>
     <!-- Плитки — ЧИСТАЯ навигация (без цифр): все счётчики живут один раз в верхней
          ленте KPI. Раньше Боты/Аккаунты/Каналы/Рассылки/Операции дублировали KPI —
          «несколько дашбордов». Теперь один дашборд (KPI) + навигация (плитки). -->
-    <div class="qa-grid" aria-label="Основные разделы">
+    <div class="qa-grid home-primary" aria-label="Основные разделы">
       <button type="button" class="qa-tile" onclick="goTab('bots')"><span class="qa-tile-ico" aria-hidden="true">🤖</span><span class="qa-tile-lbl">Боты</span></button>
       <button type="button" class="qa-tile" onclick="goTab('accounts')"><span class="qa-tile-ico" aria-hidden="true">📱</span><span class="qa-tile-lbl">Аккаунты</span></button>
       <button type="button" class="qa-tile" onclick="openChannels()"><span class="qa-tile-ico" aria-hidden="true">📡</span><span class="qa-tile-lbl">Каналы</span></button>
       <button type="button" class="qa-tile" onclick="openOps()"><span class="qa-tile-ico" aria-hidden="true">⚙️</span><span class="qa-tile-lbl">Операции</span></button>
     </div>
+    <div class="work-center-entry home-work-center">
+      <button class="btn btn-s" type="button" onclick="openWorkCenter()">
+        <span>Рабочий центр</span>
+        <small>Задачи и рабочие пространства</small>
+        <span aria-hidden="true">›</span>
+      </button>
+    </div>
+    <!-- Operation Progress -->
+    <div id="opProgress" style="display:none;margin:10px 16px;background:var(--bg);border-radius:14px;padding:12px 16px;border:1px solid var(--sep)">
+      <div style="font-size:13px;font-weight:600;margin-bottom:8px">⏳ Выполняется</div>
+    </div>
+    <div id="summaryWrap"></div>
+    <!-- «Продолжить: …» — последний открытый раздел (screens/ux_kit.js). -->
+    <div id="homeResume"></div>
+    <!-- Закреплённое владельцем: его собственные разделы выше наших плиток.
+         Пусто, пока ничего не закреплено (screens/ux_kit.js). -->
+    <div id="homePinned"></div>
     <!-- Часто используемые (персонально, по реальным кликам) -->
     <div id="freqWrap" style="display:none">
       <div class="sec-row" style="margin-top:4px">
@@ -1685,6 +1685,7 @@ textarea.ff-control{resize:vertical}
       <summary><span class="home-fold-title">Ресурсы и журнал событий</span>
         <span class="home-fold-hint">Ресурсы, активность за семь дней и последние события</span></summary>
       <div class="home-fold-body">
+        <div id="homeDataStatus" role="status" aria-live="polite" class="home-data-status" tabindex="-1"></div>
         <div class="sec-row" style="margin-top:8px">
           <div class="sec">Ресурсы</div>
           <span class="sec-btn" onclick="openUnifiedDashboard()">Все показатели →</span>
@@ -12503,45 +12504,16 @@ async function fleetCleanupAll() {
   finally { if(btn){btn.disabled=false;btn.textContent='🧹 Очистить мёртвое';} }
 }
 async function loadHome() {
-  if (loadHome.pending) return;
-  loadHome.pending = true;
-  if (typeof loadHomeProjects === 'function') loadHomeProjects();
-  // Значки вкладок и колокольчик берут числа ОДНОЙ ручкой
-  // (screens/tab_badges.js): главный экран не тянет ленту ради одного числа,
-  // а таббар не делает по запросу на вкладку.
+  // Видимые блоки независимы. Тяжёлые сводки в закрытых секциях
+  // не занимают очередь старта, но обновляются вместе с главной, если открыты.
   if (typeof refreshTabBadges === 'function') refreshTabBadges(true);
-  // Закреплённые разделы — на первом экране, а не за двумя нажатиями.
   if (typeof uxPinnedHome === 'function') uxPinnedHome();
-  if (typeof vaultPromoHome === 'function') vaultPromoHome();
   if (typeof uxResumeHome === 'function') uxResumeHome();
   modernizeIcons(document.getElementById('s-home'));
-  const cached = loadHome.lastData || getCached('infragram_cache_home');
-  if (cached && !loadHome.lastData) { renderCards(cached); renderAct(cached.recent_activity||[]); }
-  homeLoadState('homeDataStatus', cached ? 'Обновляем показатели. Пока показаны предыдущие данные.' : 'Загружаем показатели…');
-  // Чеклист, пульс и итоги от показателей не зависят — грузятся разом с
-  // ними, а не после ответа /dashboard: прежде главная ждала два похода к
-  // серверу подряд, и нижние блоки появлялись на целый ответ позже.
   loadOnboarding();
-  loadOrganismPulse();
   if (typeof loadSummary === 'function') loadSummary();
-  try {
-    const d = await api('/api/miniapp/dashboard');
-    setCache('infragram_cache_home', d);
-    loadHome.lastData = d;
-    renderCards(d);
-    renderAct(d.recent_activity||[]);
-    // Время обновления уже показывает блок «Итоги» — вторая такая же строка
-    // на том же экране только шумела. Здесь остаются загрузка и ошибка.
-    homeLoadState('homeDataStatus', '');
-  } catch(e) {
-    homeLoadState('homeDataStatus', cached ? 'Не удалось обновить показатели. Показаны предыдущие данные, они могут быть устаревшими.' : 'Показатели недоступны. Это не нулевые значения.', true);
-    if (!cached) {
-      const errorHtml = errHtml(errRu(e), 'loadHome()');
-      document.getElementById('kpiScroll').innerHTML = errorHtml;
-      document.getElementById('actList').innerHTML = errorHtml;
-    }
-  } finally { loadHome.pending = false; }
   renderFrequent();
+  if (typeof refreshOpenHomePanels === 'function') refreshOpenHomePanels();
 }
 
 function homeLoadState(id, message, retry) {
@@ -12550,9 +12522,10 @@ function homeLoadState(id, message, retry) {
   el.textContent = message;
   if (retry) {
     const button = document.createElement('button');
+    button.type = 'button';
     button.className = 'btn btn-s';
     button.textContent = 'Повторить';
-    button.onclick = id === 'summaryDataStatus' ? loadSummary : loadHome;
+    button.onclick = id === 'summaryDataStatus' ? loadSummary : loadHomeMetrics;
     el.appendChild(button);
   }
 }

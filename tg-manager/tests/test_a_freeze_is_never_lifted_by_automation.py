@@ -20,6 +20,10 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
 
 from services import account_manager, account_rehab, account_status
 
@@ -55,6 +59,45 @@ def test_weak_answers_are_marked_as_unchecked():
     finally:
         account_manager._try_acquire_session = orig
     assert res["status"] == "active" and res.get("restriction_checked") is False
+
+
+@pytest.mark.parametrize("failure", [TimeoutError, RuntimeError, None])
+def test_spambot_failure_cannot_be_reported_as_active(monkeypatch, failure):
+    fake = SimpleNamespace(connect=AsyncMock(), disconnect=AsyncMock(),
+                           get_me=AsyncMock(return_value=SimpleNamespace(id=7, first_name="Test", username=None)),
+                           get_entity=AsyncMock(return_value=object()),
+                           send_message=AsyncMock(),
+                           get_messages=AsyncMock(return_value=[], side_effect=failure))
+    monkeypatch.setattr(account_manager, "_make_client", lambda *_a, **_kw: fake)
+    monkeypatch.setattr(account_manager, "_try_acquire_session", lambda *_a: True)
+    monkeypatch.setattr(account_manager, "_note_session_holder", lambda *_a: None)
+    monkeypatch.setattr(account_manager, "_release_session", lambda *_a: None)
+    monkeypatch.setattr(account_manager, "safe_disconnect", AsyncMock())
+    monkeypatch.setattr(account_manager.asyncio, "sleep", AsyncMock())
+
+    result = _run(account_manager.check_account_status_full("s" * 40, {"id": 7}))
+
+    fake.get_messages.assert_awaited_once()
+    assert result["status"] == "unknown" and result["restriction_checked"] is False
+    assert not account_manager.should_persist_account_status(
+        result["status"], restriction_checked=result["restriction_checked"])
+
+
+def test_connection_failure_cannot_be_reported_as_active(monkeypatch):
+    fake = SimpleNamespace(connect=AsyncMock(side_effect=OSError("private transport metadata")),
+                           is_connected=lambda: False)
+    from unittest.mock import Mock
+    release = Mock()
+    monkeypatch.setattr(account_manager, "_make_client", lambda *_a, **_kw: fake)
+    monkeypatch.setattr(account_manager, "_try_acquire_session", lambda *_a: True)
+    monkeypatch.setattr(account_manager, "_release_session", release)
+
+    result = _run(account_manager.check_account_status_full("s" * 40, {"id": 7}))
+
+    fake.connect.assert_awaited_once()
+    release.assert_called_once()
+    assert result["status"] == "unknown" and result["restriction_checked"] is False
+    assert "private transport metadata" not in result["reason"]
 
 
 class _MonPool:

@@ -14,12 +14,14 @@
 
 const OP_BAR_FAST = 20e3;     // как часто обновляем, пока операция идёт
 let _opBarId = null;
+let _opBarData = null;
 let _opBarTimer = null;
 
-function renderOpLiveBar(op) {
+function renderOpLiveBar(op, stale = false) {
   let bar = document.getElementById('opLiveBar');
   if (!op || !op.id) {
     _opBarId = null;
+    _opBarData = null;
     if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
     clearTimeout(_opBarTimer);
     _opBarTimer = null;
@@ -29,30 +31,63 @@ function renderOpLiveBar(op) {
     bar = document.createElement('div');
     bar.id = 'opLiveBar';
     bar.className = 'op-live';
-    bar.setAttribute('role', 'status');
+    bar.setAttribute('role', 'button');
+    bar.tabIndex = 0;
+    bar.onkeydown = (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      if (e.key === 'Enter' && !e.repeat) bar.click();
+    };
+    bar.onkeyup = (e) => {
+      if (e.key !== ' ') return;
+      e.preventDefault();
+      bar.click();
+    };
     document.body.appendChild(bar);
   }
   _opBarId = op.id;
-  const total = Number(op.total) || 0;
-  const done = Number(op.done) || 0;
-  const pct = total > 0 ? Math.min(100, Math.round(done * 100 / total)) : 0;
-  // Остаток времени считает тот же код, что и экран операции: два разных
-  // ответа про одну работу на соседних экранах — это не оценка, а шум.
+  _opBarData = op;
+  const count = value => typeof value === 'number'
+    || (typeof value === 'string' && /^\d+$/.test(value)) ? Number(value) : NaN;
+  const total = count(op.total);
+  const done = count(op.done);
+  const measured = !stale && Number.isSafeInteger(total) && Number.isSafeInteger(done)
+    && total > 0 && done >= 0 && done <= total;
+  const finishing = measured && done === total;
+  // Это счётчик обработки, а не подтверждённый итог. Даже если все цели
+  // обработаны, API вернул ещё работающую операцию: не показываем «100%» до
+  // завершения. Несогласованные счётчики не заменяем выдуманным прогрессом.
+  const pct = measured ? Math.floor(done * 100 / total) : 0;
   let eta = '';
   try {
-    if (typeof _opEta === 'function') eta = _opEta(done, total, op.started_at);
+    if (measured && !finishing && typeof _opEta === 'function') {
+      eta = _opEta(done, total, op.started_at);
+    }
   } catch (_) { eta = ''; }
-  const right = total > 0 ? pct + '%' : '…';
+  const label = op.label || 'Операция';
+  const progress = stale ? 'Не удалось обновить статус'
+    : measured ? num(done) + ' из ' + num(total) : 'Прогресс уточняется';
+  const status = finishing ? 'Итог ещё не подтверждён' : eta;
+  // На узком экране конец строки скрывается. Важный статус ставим раньше
+  // названия, чтобы длинное имя операции не спрятало отсутствие данных.
+  const description = stale ? progress + ' · ' + label
+    : finishing ? status + ' · ' + label + ' · ' + progress
+    : label + ' · ' + progress + (status ? ' · ' + status : '');
+  bar.setAttribute('aria-label', 'Открыть операцию №' + op.id + ': ' + description);
   bar.innerHTML =
-    '<span class="op-live-ico">⚙️</span>' +
-    '<span class="op-live-txt">' + esc(op.label || 'Операция') +
-    (total > 0 ? ' · ' + num(done) + ' из ' + num(total) : '') +
-    (eta ? ' · ' + esc(eta) : '') + '</span>' +
-    '<span class="op-live-pct">' + right + '</span>' +
-    '<span class="op-live-fill" style="width:' + pct + '%"></span>';
+    '<span class="op-live-ico" aria-hidden="true">⚙️</span>' +
+    '<span class="op-live-txt">' + esc(description) + '</span>' +
+    '<span class="op-live-pct" aria-hidden="true">' + (measured && !finishing ? pct + '%' : '…') + '</span>' +
+    '<span class="op-live-fill" aria-hidden="true" style="width:' + pct + '%"></span>';
   bar.onclick = () => {
     if (typeof openOpDetail === 'function') openOpDetail(op.id);
   };
+}
+
+// Последнее состояние полезно как ссылка, но на сетевом сбое больше
+// нельзя показывать его цифры как текущие.
+function markOpLiveBarStale() {
+  if (_opBarData) renderOpLiveBar(_opBarData, true);
 }
 
 // Пока операция идёт, числа устаревают за секунды, поэтому спрашиваем чаще
