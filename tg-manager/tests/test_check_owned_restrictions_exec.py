@@ -197,21 +197,35 @@ def test_full_findings_are_retained_beyond_operation_log_first_page():
 
 def test_exact_worker_selection_never_probes_other_resource_kinds():
     class ExactPool(_FakePool):
+        catalog_calls = None
+
         async def fetch(self, query, *args):
             rows = await super().fetch(query, *args)
-            if "managed_channels" in query:
-                assert args == (99, [101])
-                return [row for row in rows if row["channel_id"] in args[1]]
-            if "managed_bots" in query:
-                assert args == (99, [])
-                return []
+            for kind, key, selected in (
+                ("managed_channels","channel_id","SELECT DISTINCT ON (channel_id) channel_id"),
+                ("managed_bots","bot_id","SELECT bot_id, username, first_name, token"),
+            ):
+                if kind in query and selected in query:
+                    self.catalog_calls.append((kind, args))
+                    return [row for row in rows if row[key] in args[1]] if len(args) == 2 else rows
             return rows
 
-    pool = ExactPool(channels=[_ch(101, "a"), _ch(102, "b")],
-                     bots=[_bot(201, "testbot")], accounts=[_acc(1)])
-    result = _exec(pool, [_verdict(erc.STATUS_HIDDEN)],
-                   {"selection_mode": "exact", "channel_ids": [101]})
-    assert result["checked"] == 1 and [item["id"] for item in result["findings"]] == [101]
+    for fixture_index, (params, wanted, calls) in enumerate([
+        ({"selection_mode":"exact", "channel_ids":[101]}, [101], [("managed_channels", (99,[101]))]),
+        ({"selection_mode":"exact", "bot_ids":[201]}, [201], [("managed_bots", (99,[201]))]),
+        ({"selection_mode":"exact"}, [], []),
+        ({}, [101,102,201], [("managed_channels",(99,)), ("managed_bots",(99,))]),
+    ]):
+        pool = ExactPool(channels=[_ch(101,"chan_a"),_ch(102,"chan_b")],
+                         bots=[_bot(201,"testbot")], accounts=[_acc(701+fixture_index)])
+        pool.catalog_calls = []
+        result = _exec(pool, [_verdict(erc.STATUS_HIDDEN) for _ in wanted], params)
+        assert pool.catalog_calls == calls
+        if wanted:
+            assert result.get("checked") == len(wanted), (params, result)
+            assert sorted(item["id"] for item in result["findings"]) == wanted
+        else:
+            assert result["status"] == "failed"
 
 
 def test_no_entities_fails_clearly():

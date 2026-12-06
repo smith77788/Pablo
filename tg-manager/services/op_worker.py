@@ -7229,7 +7229,9 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # Dynamic registry handlers do not receive extra kwargs.
             health_claimed_at = (row.get("dispatch_claimed_at")
                                  if _handler is _exec_check_accounts_health else None)
-            outcome_claimed_at = project_claimed_at or health_claimed_at
+            catalogue_claimed_at = (row.get("dispatch_claimed_at")
+                                    if _handler is _exec_reclassify_channels else None)
+            outcome_claimed_at = project_claimed_at or health_claimed_at or catalogue_claimed_at
             if _handler is None:
                 log.warning(
                     "op_worker: unknown op_type=%r for op_id=%s owner_id=%s — marking failed",
@@ -18114,7 +18116,7 @@ async def _exec_check_accounts_health(
         try:
             from services import account_health as _ah
 
-            snapshot_cohort: dict[int, int] = {}
+            snapshot_cohort = {}
             await _ah.load_from_db(pool, owner_id, snapshot_cohort=snapshot_cohort)
             if snapshot_cohort:
                 await _ah._persist_health_snapshots(pool, owner_id, snapshot_cohort=snapshot_cohort)
@@ -18223,7 +18225,7 @@ async def _exec_check_owned_restrictions(
     if only_channels or exact:
         _ch_where += " AND channel_id = ANY($2::bigint[])"
         _ch_args.append(only_channels)
-    ch_rows = await _safe_fetch(
+    ch_rows = [] if exact and not only_channels else await _safe_fetch(
         pool,
         f"SELECT DISTINCT ON (channel_id) channel_id, username, title, type, acc_id, "
         f"access_hash FROM managed_channels {_ch_where} ORDER BY channel_id",
@@ -18235,7 +18237,7 @@ async def _exec_check_owned_restrictions(
     if only_bots or exact:
         _bot_where += " AND bot_id = ANY($2::bigint[])"
         _bot_args.append(only_bots)
-    bot_rows = await _safe_fetch(
+    bot_rows = [] if exact and not only_bots else await _safe_fetch(
         pool,
         f"SELECT bot_id, username, first_name, token FROM managed_bots {_bot_where}",
         *_bot_args,
@@ -19408,15 +19410,15 @@ _MEMBERS_REFRESH_CAP = max(1, int(os.getenv("CHANNELS_MEMBERS_REFRESH_CAP", "200
 
 
 async def _exec_reclassify_channels(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
+    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict, *, claimed_at=None
 ) -> dict:
     """Переопределить «мою инфраструктуру»: пройтись живыми сессиями по диалогам,
     проставить каждой строке managed_channels роль (is_admin/is_creator) и убрать
     чужие каналы/группы, где ни один аккаунт не является создателем/админом.
 
-    Безопасность: удаляем ТОЛЬКО строки, которые сессия положительно
-    подтвердила как «только участник». Каналы недоступных (мёртвых) сессий и
-    любые, что не встретились в диалогах, остаются нетронутыми (роль NULL)."""
+    Отрицательный вывод требует явной роли участника от каждого выбранного
+    аккаунта: отсутствие канала в ограниченной выборке не считается доказательством.
+    Карточки с ранее подтверждёнными правами не удаляем этим обходом."""
     from services import account_manager
 
     prune = bool(params.get("prune", True))
@@ -19430,7 +19432,9 @@ async def _exec_reclassify_channels(
     if not claimed_ids:
         return {"status": "requeue",
                 "summary": "⏳ Все аккаунты заняты другой операцией — попробуйте позже"}
-    accounts = [a for a in accounts if int(a["id"]) in set(claimed_ids)]
+    eligible_count = len(accounts)
+    claimed_set = set(claimed_ids)
+    accounts = [a for a in accounts if int(a["id"]) in claimed_set]
 
     try:
         n = len(accounts)
@@ -19445,13 +19449,18 @@ async def _exec_reclassify_channels(
         # об этом не узнавал, — а «участников» стояло 0 у всех, потому что колонку
         # managed_channels.members_count не заполнял никто.
         meta_map: dict[int, dict] = {}
-        errors = 0
+        errors, checked = 0, 0
+        incomplete = n != eligible_count
+        local_failures = False
+        seen_as_members: dict[int, set[int]] = {}
 
         for idx, acc in enumerate(accounts):
             if await _is_cancelled(pool, op_id):
-                break
+                return {"status": "cancelled", "checked": checked, "summary": "Обновление каталога отменено"}
             try:
                 dialogs = await account_manager.get_dialogs(acc["session_str"], limit=300, _acc=acc) or []
+                if not dialogs or len(dialogs) >= 300:
+                    incomplete = True
                 for d in dialogs:
                     cid = d.get("id")
                     if cid is None:
@@ -19459,6 +19468,8 @@ async def _exec_reclassify_channels(
                     cid = int(cid)
                     rank = 2 if d.get("is_creator") else (1 if d.get("is_admin") else 0)
                     rank_map[cid] = max(rank_map.get(cid, 0), rank)
+                    if rank == 0 and d.get("is_admin") is False and d.get("is_creator") is False:
+                        seen_as_members.setdefault(cid, set()).add(int(acc["id"]))
                     _m = meta_map.setdefault(cid, {})
                     # Пустое значение НЕ затирает уже известное: один аккаунт может
                     # видеть карточку беднее другого. Отдельный случай — username:
@@ -19483,18 +19494,69 @@ async def _exec_reclassify_channels(
                 raise
             except Exception as exc:
                 errors += 1
+                incomplete = True
                 log.warning("_exec_reclassify_channels acc=%s: %s", acc.get("id"), exc)
+            checked += 1
             await _safe_execute(pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
             if idx < n - 1:
                 await session_simulator.short_pause(1.0, 2.5)
 
+        if await _is_cancelled(pool, op_id):
+            return {"status": "cancelled", "checked": checked, "summary": "Обновление каталога отменено"}
         if not rank_map:
             return {"status": "failed",
                     "summary": "⚠️ Не удалось прочитать диалоги ни одной сессией — роли не изменены"}
 
         owned_ids = [c for c, r in rank_map.items() if r >= 1]
         creator_ids = [c for c, r in rank_map.items() if r >= 2]
-        foreign_ids = [c for c, r in rank_map.items() if r == 0]
+        member_candidates = [c for c, r in rank_map.items() if r == 0]
+        foreign_ids = [] if incomplete else [
+            c for c in member_candidates if len(seen_as_members.get(c, ())) == eligible_count
+        ]
+
+        # Число участников обходом диалогов НЕ берётся: participants_count там —
+        # необязательное поле, и Telegram присылает его редко. Именно поэтому
+        # кнопка «🔄 Обновить данные» подтягивала имя и ссылку, а число
+        # участников молча оставляла прежним — сколько её ни жми.
+        #
+        # Досчитываем его прямым GetFullChannel по тем каналам, о которых обход
+        # промолчал: одно подключение на аккаунт, с паузами и потолком.
+        counted = 0
+        _crows = []
+        _need_count = [cid for cid, m in meta_map.items() if not m.get("members")]
+        if _need_count and accounts:
+            _acc0 = accounts[0]
+            try:
+                _full = await account_manager.get_channels_full_info(
+                    _acc0["session_str"], _need_count, _acc=_acc0,
+                    limit=_MEMBERS_REFRESH_CAP,
+                )
+            except Exception as _fexc:
+                log.warning("_exec_reclassify_channels: счётчики не собраны: %s", _fexc)
+                _full = {}
+            _crows = [(int(cid), int(info.get("members_count") or 0))
+                      for cid, info in (_full or {}).items()
+                      if cid in meta_map and int(info.get("members_count") or 0) > 0]
+
+        if claimed_at is not None:
+            try:
+                current = await pool.fetchrow(
+                    """SELECT status, pause_requested, requires_approval, scheduled_for>now() AS deferred
+                       FROM operation_queue WHERE id=$1 AND owner_id=$2 AND op_type='reclassify_channels'
+                         AND claimed_by=$3 AND started_at=$4""",
+                    op_id, owner_id, _WORKER_ID, claimed_at)
+            except Exception:
+                current = None
+            if current and current["status"] == "cancelled":
+                return {"status": "cancelled", "checked": checked,
+                        "summary": "Обновление каталога отменено"}
+            if (not current or current["status"] != "running" or current["pause_requested"]
+                    or current["requires_approval"] or current["deferred"]):
+                if current and current["status"] == "running":
+                    await _recover_claimed_dispatch(
+                        pool, op_id, owner_id, claimed_at, where="catalogue_owner_intent")
+                return {"status": "partial", "checked": checked,
+                        "summary": "Допуск к записи каталога не подтверждён. Данные не изменены."}
 
         # Карточка канала приводится к тому, что сейчас в Telegram: имя, ссылка,
         # число участников, тип, access_hash. Данные уже добыты обходом выше —
@@ -19515,7 +19577,7 @@ async def _exec_reclassify_channels(
             try:
                 # One owner-scoped update for the fetched cards, without
                 # rewriting unchanged tuples or issuing one UPDATE per card.
-                await pool.execute(
+                changes = await pool.execute(
                     """UPDATE managed_channels AS c SET
                          title         = COALESCE(i.title, c.title),
                          username      = COALESCE(i.username, c.username),
@@ -19533,79 +19595,93 @@ async def _exec_reclassify_channels(
                                  COALESCE(i.type,c.type), COALESCE(i.access_hash,c.access_hash))""",
                     owner_id, *zip(*_rows),
                 )
-                refreshed = len(_rows)
+                refreshed = int(changes.split()[-1])
             except Exception as _mexc:
                 # Обновление карточек — не причина заваливать переопределение ролей.
-                log.warning("_exec_reclassify_channels: карточки не обновлены: %s", _mexc)
+                local_failures = True
+                log.warning("_exec_reclassify_channels: карточки не обновлены: %s", type(_mexc).__name__)
 
-        # Число участников обходом диалогов НЕ берётся: participants_count там —
-        # необязательное поле, и Telegram присылает его редко. Именно поэтому
-        # кнопка «🔄 Обновить данные» подтягивала имя и ссылку, а число
-        # участников молча оставляла прежним — сколько её ни жми.
-        #
-        # Досчитываем его прямым GetFullChannel по тем каналам, о которых обход
-        # промолчал: одно подключение на аккаунт, с паузами и потолком.
-        counted = 0
-        _need_count = [cid for cid, m in meta_map.items() if not m.get("members")]
-        if _need_count and accounts:
-            _acc0 = accounts[0]
+        if _crows:
             try:
-                _full = await account_manager.get_channels_full_info(
-                    _acc0["session_str"], _need_count, _acc=_acc0,
-                    limit=_MEMBERS_REFRESH_CAP,
+                changes = await pool.execute(
+                    """UPDATE managed_channels AS c SET members_count=i.members_count
+                       FROM unnest($2::bigint[], $3::int[]) AS i(channel_id, members_count)
+                       WHERE c.owner_id=$1 AND c.channel_id=i.channel_id
+                         AND c.members_count IS DISTINCT FROM i.members_count""",
+                    owner_id, *zip(*_crows),
                 )
-            except Exception as _fexc:
-                log.warning("_exec_reclassify_channels: счётчики не собраны: %s", _fexc)
-                _full = {}
-            _crows = [
-                (owner_id, cid, int(info.get("members_count") or 0))
-                for cid, info in (_full or {}).items()
-                if int(info.get("members_count") or 0) > 0
-            ]
-            if _crows:
-                try:
-                    await pool.executemany(
-                        "UPDATE managed_channels SET members_count=$3 "
-                        "WHERE owner_id=$1 AND channel_id=$2",
-                        _crows,
-                    )
-                    counted = len(_crows)
-                except Exception as _cexc:
-                    log.warning(
-                        "_exec_reclassify_channels: счётчики не записаны: %s", _cexc)
+                counted = int(changes.split()[-1])
+            except Exception as _cexc:
+                local_failures = True
+                log.warning("_exec_reclassify_channels: счётчики не записаны: %s", type(_cexc).__name__)
 
         # Проставляем роль по подтверждённым каналам.
         if owned_ids:
-            await _safe_execute(
+            changed = await _safe_execute(
                 pool,
                 "UPDATE managed_channels SET is_admin=TRUE "
-                "WHERE owner_id=$1 AND channel_id = ANY($2::bigint[])",
+                "WHERE owner_id=$1 AND channel_id = ANY($2::bigint[]) AND is_admin IS NOT TRUE",
                 owner_id, owned_ids,
             )
+            local_failures |= not isinstance(changed, str) or not changed.startswith("UPDATE ")
         if creator_ids:
-            await _safe_execute(
+            changed = await _safe_execute(
                 pool,
                 "UPDATE managed_channels SET is_creator=TRUE "
-                "WHERE owner_id=$1 AND channel_id = ANY($2::bigint[])",
+                "WHERE owner_id=$1 AND channel_id = ANY($2::bigint[]) AND is_creator IS NOT TRUE",
                 owner_id, creator_ids,
             )
-        removed = 0
+            local_failures |= not isinstance(changed, str) or not changed.startswith("UPDATE ")
+        removed = marked = preserved = 0
+        if foreign_ids and prune and claimed_at is None:
+            # Direct/internal callers without a dispatcher claim cannot prune.
+            local_failures = True
+            foreign_ids = []
         if foreign_ids:
-            await _safe_execute(
-                pool,
-                "UPDATE managed_channels SET is_admin=FALSE "
-                "WHERE owner_id=$1 AND channel_id = ANY($2::bigint[])",
-                owner_id, foreign_ids,
-            )
+            # Never downgrade a previously confirmed owner/administrator from
+            # an older or limited membership observation. Serialize removal with
+            # cancellation; this is only the local catalogue, not Telegram.
             if prune:
-                res = await _safe_fetchval(
+                res = await _safe_fetchrow(
                     pool,
-                    "WITH d AS (DELETE FROM managed_channels "
-                    "WHERE owner_id=$1 AND channel_id = ANY($2::bigint[]) RETURNING 1) "
-                    "SELECT COUNT(*) FROM d",
+                    """WITH current_op AS MATERIALIZED (
+                         SELECT id FROM operation_queue
+                         WHERE id=$3 AND owner_id=$1 AND status='running'
+                           AND op_type='reclassify_channels' AND claimed_by=$4 AND started_at=$5
+                           AND NOT COALESCE(pause_requested,FALSE)
+                           AND NOT COALESCE(requires_approval,FALSE)
+                           AND (scheduled_for IS NULL OR scheduled_for<=now())
+                         FOR UPDATE
+                       ), candidates AS MATERIALIZED (
+                         SELECT id, is_admin, is_creator FROM managed_channels
+                          WHERE owner_id=$1 AND channel_id=ANY($2::bigint[])
+                       ), gone AS (
+                         DELETE FROM managed_channels c USING current_op, candidates a
+                          WHERE c.id=a.id AND c.owner_id=$1
+                            AND c.is_admin IS NOT TRUE AND c.is_creator IS NOT TRUE
+                         RETURNING c.id
+                       )
+                       SELECT (SELECT COUNT(*) FROM gone) AS removed,
+                              (SELECT COUNT(*) FROM candidates WHERE is_admin IS TRUE OR is_creator IS TRUE) AS preserved
+                         FROM current_op""",
+                    owner_id, foreign_ids, op_id, _WORKER_ID, claimed_at,
+                )
+                if res is None:
+                    local_failures = True
+                else:
+                    removed, preserved = int(res["removed"]), int(res["preserved"])
+            else:
+                changes = await _safe_execute(
+                    pool,
+                    "UPDATE managed_channels SET is_admin=FALSE "
+                    "WHERE owner_id=$1 AND channel_id = ANY($2::bigint[]) "
+                    "AND is_admin IS NULL AND is_creator IS NOT TRUE",
                     owner_id, foreign_ids,
                 )
-                removed = int(res or 0)
+                if not isinstance(changes, str) or not changes.startswith("UPDATE "):
+                    local_failures = True
+                else:
+                    marked = int(changes.split()[-1])
 
         kept = len(owned_ids)
         err_note = f"\n⚠️ Сессий с ошибкой: {errors}" if errors else ""
@@ -19614,21 +19690,27 @@ async def _exec_reclassify_channels(
         # каналы, у которых число участников осталось старым, — отчёт обещал
         # больше, чем было сделано.
         cnt_note = f"\n👥 Пересчитано участников: {counted}" if counted else ""
-        if _need_count and not counted:
-            cnt_note = ("\n👥 Число участников не обновилось: Telegram не отдал "
-                        "его ни по одному каналу (проверьте живую сессию и прокси)")
-        if prune:
-            summary = (f"✅ Инфраструктура переопределена\n"
-                       f"👑 Моих каналов/групп: {kept}\n"
-                       f"🚫 Убрано чужих (только участник): {removed}"
-                       f"{upd_note}{cnt_note}{err_note}")
-        else:
-            summary = (f"✅ Список обновлён\n"
-                       f"👑 Моих: {kept} · 🚫 Чужих помечено: {len(foreign_ids)}"
-                       f"{upd_note}{cnt_note}{err_note}")
+        if _need_count and not _crows:
+            cnt_note = "\n👥 Не получено подтверждённых чисел участников для каталога"
+        skipped_roles = len(member_candidates) - len(foreign_ids)
+        guard_note = (f"\n🛡 Недостаточно данных о ролях: {skipped_roles}; карточки сохранены"
+                      if skipped_roles else "")
+        if incomplete and not skipped_roles:
+            guard_note += "\n🛡 Полный обход не подтверждён"
+        if preserved:
+            guard_note += f"\n🛡 Ранее подтверждённые права сохранены: {preserved}"
+        if local_failures:
+            guard_note += "\n⚠️ Часть изменений каталога не подтверждена"
+        primary = (f"🚫 Убрано карточек: {removed}" if prune
+                   else f"🚫 Помечено карточек: {marked}")
+        partial = incomplete or bool(skipped_roles) or local_failures
+        summary = (("⚠️ Каталог обновлён частично" if partial else "✅ Каталог проверен")
+                   + f"\n👑 Подтверждены права: {kept}\n{primary}"
+                   + upd_note + cnt_note + guard_note + err_note)
         return {
-            "status": "done",
+            "status": "partial" if partial else "done",
             "owned": kept,
+            "roles_unconfirmed": skipped_roles,
             "foreign_removed": removed,
             "refreshed": refreshed,
             "members_refreshed": counted,

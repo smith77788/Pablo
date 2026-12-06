@@ -26,6 +26,7 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from dataclasses import dataclass, field
@@ -223,8 +224,22 @@ def update_after_failure(
     health.last_updated = time.monotonic()
 
 
+@dataclass(frozen=True)
+class _HealthSnapshot:
+    owner_id: int
+    revision: int
+    source_trust: float | None
+    health_score: float
+    load_score: float
+    flood_events_7d: int
+    success_ops: int
+    fail_ops: int
+    warmup_state: str
+    suitability_json: str
+
+
 async def load_from_db(
-    pool: asyncpg.Pool, owner_id: int, *, snapshot_cohort: dict[int, int] | None = None,
+    pool: asyncpg.Pool, owner_id: int, *, snapshot_cohort: dict[int, _HealthSnapshot] | None = None,
 ) -> int:
     """Загружает статистику здоровья всех аккаунтов из БД.
 
@@ -235,9 +250,11 @@ async def load_from_db(
     """
     # Independent aggregates avoid multiplying each account's audit rows by
     # its flood history merely to de-duplicate both primary keys afterward.
+    revision_column = "a.health_state_revision," if snapshot_cohort is not None else ""
     rows = await pool.fetch(
-        """SELECT
+        f"""SELECT
                a.id,
+               {revision_column}
                a.trust_score,
                COALESCE(a.flood_count_7d, 0) AS flood_count_7d,
                COALESCE(a.acc_status, 'active') AS acc_status,
@@ -306,7 +323,13 @@ async def load_from_db(
             health.suitability["invite"] = False
 
         if snapshot_cohort is not None:
-            snapshot_cohort[int(acc_id)] = int(owner_id)
+            # Freeze values before another task may update the process cache.
+            snapshot_cohort[int(acc_id)] = _HealthSnapshot(
+                int(owner_id), int(row["health_state_revision"]), row["trust_score"],
+                round(score, 2), round(health.load_score, 2), int(health.flood_events_7d),
+                int(health.success_ops), int(health.fail_ops), warmup.value,
+                json.dumps(health.suitability, ensure_ascii=False),
+            )
         loaded += 1
 
     log.info("account_health: loaded %d accounts for owner=%d", loaded, owner_id)
@@ -390,9 +413,9 @@ def get_health_summary(account_ids: list[int]) -> list[dict]:
 
 async def _persist_health_snapshots(
     pool: asyncpg.Pool, owner_id: int | None = None,
-    *, snapshot_cohort: dict[int, int] | None = None,
+    *, snapshot_cohort: dict[int, _HealthSnapshot] | None = None,
 ) -> int:
-    """Сохраняет текущие health_score из in-memory кеша в account_health_history.
+    """Сохраняет наблюдения здоровья в account_health_history.
 
     ОДНИМ запросом, а не строкой на аккаунт. Раньше здесь был `pool.execute`
     на каждый аккаунт кеша: флот в 6000 аккаунтов — 6000 отдельных захватов
@@ -406,16 +429,14 @@ async def _persist_health_snapshots(
     Десять проверок подряд — десять копий истории всех аккаунтов всех
     клиентов (на стенде 96 тыс. строк за минуту вместо ~2 тыс.).
 
-    Плановый запуск передаёт пары аккаунт/владелец, пересчитанные именно
-    в этом цикле. Старый кеш не выдаём за новую проверку.
+    Плановая и ручная проверки передают неизменяемые наблюдения этого
+    цикла, не содержимое кеша на момент записи. Старый вызов без cohort
+    по-прежнему поддерживается.
     """
-    if not _health_cache:
-        return 0
+    if snapshot_cohort is not None:
+        return await _persist_observed_health_snapshots(pool, owner_id, snapshot_cohort)
 
-    import json as _json
-
-    items = [(aid, h) for aid, h in _health_cache.items()
-             if snapshot_cohort is None or aid in snapshot_cohort]
+    items = list(_health_cache.items())
     if not items:
         return 0
     acc_ids = [int(acc_id) for acc_id, _ in items]
@@ -434,7 +455,7 @@ async def _persist_health_snapshots(
     cols: list[list] = [[] for _ in range(10)]
     for acc_id, health in items:
         info = info_map.get(int(acc_id))
-        if info is None or (snapshot_cohort is not None and snapshot_cohort[acc_id] != info[0]):
+        if info is None:
             continue
         row = (
             int(acc_id), info[0],
@@ -443,7 +464,7 @@ async def _persist_health_snapshots(
             max(0.0, min(info[1], 9.9999)),
             int(health.flood_events_7d or 0), int(health.success_ops or 0),
             int(health.fail_ops or 0), health.warmup_state.value,
-            _json.dumps(health.suitability, ensure_ascii=False),
+            json.dumps(health.suitability, ensure_ascii=False),
         )
         for i, v in enumerate(row):
             cols[i].append(v)
@@ -458,12 +479,8 @@ async def _persist_health_snapshots(
                  FROM unnest($1::int[], $2::bigint[], $3::numeric[], $4::numeric[],
                              $5::numeric[], $6::int[], $7::int[], $8::int[],
                              $9::text[], $10::text[])
-                      AS u(a, o, h, l, t, f, s, x, w, j)
-                WHERE NOT $11::boolean OR EXISTS (
-                    SELECT 1 FROM tg_accounts live
-                    WHERE live.id = u.a AND live.owner_id = u.o AND live.is_active IS TRUE
-                )""",
-            *cols, snapshot_cohort is not None,
+                      AS u(a, o, h, l, t, f, s, x, w, j)""",
+            *cols,
         )
     except Exception:
         log_exc_swallow(
@@ -472,7 +489,44 @@ async def _persist_health_snapshots(
             accounts=len(cols[0]),
         )
         return 0
-    # The INSERT may have skipped a now-inactive or transferred account.
+    return int(inserted.rsplit(" ", 1)[-1])
+
+
+async def _persist_observed_health_snapshots(
+    pool: asyncpg.Pool, owner_id: int | None, cohort: dict[int, _HealthSnapshot],
+) -> int:
+    rows = [
+        (aid, h.owner_id, h.health_score, h.load_score,
+         max(0.0, min(float(h.source_trust or 0), 9.9999)),
+         h.flood_events_7d, h.success_ops, h.fail_ops, h.warmup_state,
+         h.suitability_json, h.revision, h.source_trust)
+        for aid, h in cohort.items() if owner_id is None or owner_id == h.owner_id
+    ]
+    if not rows:
+        return 0
+    try:
+        # Keep eligibility and insertion in one statement. Lease churn alone
+        # does not invalidate evidence, but an identity/status revision does.
+        inserted = await pool.execute(
+            """INSERT INTO account_health_history
+                   (account_id, owner_id, health_score, load_score, trust_score,
+                    flood_events_7d, success_ops, fail_ops, warmup_state, suitability)
+               SELECT a, o, h, l, t, f, s, x, w, j::jsonb
+                 FROM unnest($1::int[], $2::bigint[], $3::numeric[], $4::numeric[],
+                             $5::numeric[], $6::int[], $7::int[], $8::int[],
+                             $9::text[], $10::text[], $11::bigint[], $12::double precision[])
+                      AS u(a, o, h, l, t, f, s, x, w, j, rev, source_trust)
+                WHERE EXISTS (
+                    SELECT 1 FROM tg_accounts live
+                    WHERE live.id = u.a AND live.owner_id = u.o AND live.is_active IS TRUE
+                      AND live.health_state_revision = u.rev
+                      AND live.trust_score IS NOT DISTINCT FROM u.source_trust
+                )""",
+            *zip(*rows),
+        )
+    except Exception:
+        log_exc_swallow(log, "Сбой записи наблюдений здоровья", accounts=len(rows))
+        return 0
     return int(inserted.rsplit(" ", 1)[-1])
 
 
@@ -697,7 +751,7 @@ async def run_health_check_loop(pool: asyncpg.Pool, interval_s: int = 3600) -> N
             owners = await pool.fetch(
                 "SELECT DISTINCT owner_id FROM tg_accounts WHERE is_active=TRUE"
             )
-            snapshot_cohort: dict[int, int] = {}
+            snapshot_cohort: dict[int, _HealthSnapshot] = {}
             for row in owners:
                 await load_from_db(pool, row["owner_id"], snapshot_cohort=snapshot_cohort)
 
