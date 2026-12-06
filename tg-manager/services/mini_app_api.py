@@ -10999,13 +10999,12 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             except Exception:
                 return []
 
-        async def fetch_op_progress() -> list:
-            """Fetch running operations with progress for real-time updates."""
+        async def fetch_op_progress() -> list[dict[str, Any]] | None:
+            """Distinguish a verified empty queue from an unavailable snapshot."""
             try:
                 rows = await pool.fetch(
-                    f"""SELECT id, op_type, COALESCE(label, op_type) AS label,
-                              total_items, done_items, status,
-                              {op_status.sql_error_reason()} AS error_msg
+                    """SELECT id, op_type, COALESCE(label, op_type) AS label,
+                              total_items, done_items, status
                        FROM operation_queue WHERE owner_id=$1 AND status='running'
                        ORDER BY created_at DESC""",
                     uid)
@@ -11025,7 +11024,20 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     })
                 return result
             except Exception:
-                return []
+                log.debug("miniapp/events operation progress read failed", exc_info=True)
+                return None
+
+        async def push_op_progress(progress: list[dict[str, Any]] | None) -> None:
+            # Older tabs still understand every op_progress as a full snapshot.
+            # A separate event lets them keep the last data instead of clearing it.
+            # Invalidate the other event's cache on transition so the first
+            # successful refresh is delivered even when the counts did not move.
+            if progress is None:
+                _last_sent.pop("op_progress", None)
+                await push("op_progress_unavailable", {}, only_if_changed=True)
+            else:
+                _last_sent.pop("op_progress_unavailable", None)
+                await push("op_progress", {"items": progress}, only_if_changed=True)
 
         # Завершённые операции, о которых уже сказали. Раньше набор ЦЕЛИКОМ
         # очищался на 500 записях — а запрос ниже возвращает всё, что
@@ -11069,7 +11081,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             data = await _stats(pool, uid, _adm)
             await push("stats", data)
             await push("activity", {"items": await fetch_activity()})
-            await push("op_progress", {"items": await fetch_op_progress()})
+            await push_op_progress(await fetch_op_progress())
             while True:
                 await asyncio.sleep(SSE_TICK_SECONDS)
                 # Токен сверяется НЕ только на входе. Поток живёт столько, сколько
@@ -11101,7 +11113,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 completed = await fetch_completed_ops()
                 await push("stats", data, only_if_changed=True)
                 await push("activity", {"items": activity}, only_if_changed=True)
-                await push("op_progress", {"items": progress}, only_if_changed=True)
+                await push_op_progress(progress)
                 unseen = [op for op in completed if op["id"] not in _seen_completed]
                 action_context = await load_batch(pool, uid, [op for op in unseen if op["status"] != "cancelled"])
                 for op in unseen:

@@ -388,6 +388,11 @@ def setup_routes(app: web.Application, pool) -> None:
     )
 
     def _apply_operation_journal(d, _journal, op_id):
+        if _journal is None:
+            # An optional journal outage is not an empty target history.
+            d["targets"] = None
+            d["journal_unavailable"] = True
+            return
         try:
             _counts = (_journal or {}).get("counts")
             if isinstance(_counts, str):
@@ -794,16 +799,26 @@ def setup_routes(app: web.Application, pool) -> None:
                             SELECT status, count(*) AS n FROM {scope} GROUP BY status
                         ) grouped
                     )
-                    SELECT owned.journal_pruned, tally.counts, (
-                        SELECT json_agg(page ORDER BY step_num,id) FROM (
-                            SELECT log.id,log.step_num,log.target,log.status,log.message,
-                                   log.created_at,log.acc_id
-                            FROM (
-                                SELECT id FROM {scope} {page_status}
-                                ORDER BY step_num,id LIMIT {lim} OFFSET {off}
-                            ) k JOIN operation_log log ON log.id=k.id
-                        ) page
-                    ) AS logs
+                    , page AS MATERIALIZED (
+                        SELECT log.id,log.step_num,log.target,log.status,log.message,
+                               log.created_at,log.acc_id,
+                               CASE WHEN btrim(log.target) ~ '^[0-9]{{1,10}}$'
+                                    THEN btrim(log.target)::bigint END AS target_key
+                        FROM (
+                            SELECT id FROM {scope} {page_status}
+                            ORDER BY step_num,id LIMIT {lim} OFFSET {off}
+                        ) k JOIN operation_log log ON log.id=k.id
+                    ), keys AS (
+                        SELECT acc_id AS id FROM page WHERE acc_id IS NOT NULL
+                        UNION
+                        SELECT target_key FROM page WHERE target_key BETWEEN 1 AND 2147483647
+                    )
+                    SELECT owned.journal_pruned, tally.counts,
+                        (SELECT json_agg(page ORDER BY step_num,id) FROM page) AS logs,
+                        (SELECT json_agg(a) FROM (
+                            SELECT a.id,a.first_name,a.username,a.phone FROM tg_accounts a
+                              JOIN keys k ON k.id=a.id WHERE a.owner_id=$2
+                        ) a) AS labels
                     FROM owned CROSS JOIN tally""",
                 *args,
             )
@@ -819,22 +834,33 @@ def setup_routes(app: web.Application, pool) -> None:
             rows = _json.loads(entry["logs"] or "[]")
             targets = ((row["target"] or "").strip() for row in rows)
             target_ids = [validate_integer(t, min_val=1) if t.isdigit() else None for t in targets]
-            ids = {n for n in target_ids if n is not None}
-            ids.update(r["acc_id"] for r in rows if r["acc_id"] is not None)
-            labels = {}
-            if ids:
-                accounts = await pool.fetch(
-                    "SELECT id, first_name, username, phone FROM tg_accounts "
-                    "WHERE owner_id=$1 AND id=ANY($2::bigint[])", uid, list(ids))
-                labels = {a["id"]: (a["first_name"] or "").strip()
-                          or (f"@{a['username']}" if a["username"] else a["phone"])
-                          for a in accounts}
+            accounts = _json.loads(entry["labels"] or "[]")
+            labels = {a["id"]: (a["first_name"] or "").strip()
+                      or (f"@{a['username']}" if a["username"] else a["phone"])
+                      for a in accounts}
+            # Python accepted unusual legacy forms (Unicode digits, leading
+            # whitespace and long runs of zeros). Preserve those rare names
+            # without a second lookup for ordinary IDs or already loaded names.
+            fallback_ids = {tid for row, tid in zip(rows, target_ids)
+                            if tid is not None and tid not in labels and row["target_key"] != tid}
+            if fallback_ids:
+                try:
+                    extra = await pool.fetch(
+                        "SELECT id, first_name, username, phone FROM tg_accounts "
+                        "WHERE owner_id=$1 AND id=ANY($2::bigint[])", uid, list(fallback_ids))
+                    labels.update({a["id"]: (a["first_name"] or "").strip()
+                                   or (f"@{a['username']}" if a["username"] else a["phone"])
+                                   for a in extra})
+                except Exception as exc:
+                    # Labels are optional. The already-read journal remains valid.
+                    log.debug("operation_log legacy labels unavailable (%s)", type(exc).__name__)
         except Exception:
             log.exception("operation_log op=%s", op_id)
             return _err("Не удалось загрузить журнал. Повторите попытку.", 503)
 
         for row, target_id in zip(rows, target_ids):
             row.pop("id")
+            row.pop("target_key")
             row["target"] = labels.get(target_id) or row["target"]
             acc_id = row["acc_id"]
             row["acc_name"] = (labels.get(acc_id) or f"#{acc_id}") if acc_id is not None else None

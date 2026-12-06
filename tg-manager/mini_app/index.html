@@ -1650,6 +1650,7 @@ textarea.ff-control{resize:vertical}
       </button>
     </div>
     <!-- Operation Progress -->
+    <div id="opProgressNotice" role="status" hidden style="margin:10px 16px;color:var(--hint);font-size:13px"></div>
     <div id="opProgress" style="display:none;margin:10px 16px;background:var(--bg);border-radius:14px;padding:12px 16px;border:1px solid var(--sep)">
       <div style="font-size:13px;font-weight:600;margin-bottom:8px">⏳ Выполняется</div>
     </div>
@@ -11045,10 +11046,23 @@ async function openSSE() {
     if (!isCurrent()) return;
     try { renderAct((JSON.parse(e.data).items)||[]); } catch(_) {}
   });
+  stream.addEventListener('op_progress_unavailable', () => {
+    if (!isCurrent()) return;
+    const notice = document.getElementById('opProgressNotice');
+    if (notice) {
+      notice.textContent = _hadOpProgress
+        ? 'Прогресс не обновляется. Показаны последние известные данные.'
+        : 'Прогресс операций пока недоступен. Проверим снова автоматически.';
+      notice.hidden = false;
+    }
+  });
   stream.addEventListener('op_progress', e => {
     if (!isCurrent()) return;
     try {
-      const items = (JSON.parse(e.data).items)||[];
+      const items = JSON.parse(e.data)?.items;
+      if (!Array.isArray(items)) return;
+      const notice = document.getElementById('opProgressNotice');
+      if (notice) notice.hidden = true;
       renderOpProgress(items);
       // Панель живого прогресса живёт только на Главной. Списки операций и
       // карточка операции показывали те же числа, но замирали на момент
@@ -11307,9 +11321,9 @@ function renderOpProgress(items) {
   if (!el) return;
   if (!items.length) {
     el.style.display = 'none';
-    // Переход «были активные операции → стало пусто» = операция завершилась.
-    // Обновляем контекст сразу (копайлот + частые), не дожидаясь перезагрузки —
-    // «после каждого действия система понимает контекст».
+    // Подтверждённый пустой снимок значит, что операций в статусе running
+    // больше нет. Итог не выводим из этого перехода: его сообщает op_complete.
+    // Контекст (копайлот, частые действия, онбординг) обновляем без перезагрузки.
     if (_hadOpProgress) {
       _hadOpProgress = false;
       try { loadNextActions(true); } catch(_) {}
@@ -17513,6 +17527,7 @@ function _opDetLiveHtml(o) {
   h += `<div data-op-wall class="field-note">${esc(wallText)}</div>`;
   if (timing.attempt) h += `<div data-op-attempt class="field-note">Текущая попытка: ${esc(_opDuration(timing.attempt.elapsed))}
     · с ${esc(_opClock(timing.attempt.started))}</div>`;
+  if (o.journal_unavailable === true) h += '<div class="field-note">Журнал временно недоступен. Показан счётчик очереди, без данных журнала.</div>';
   h += _opLastEventHtml(o);
   h += `<div id="opdetFresh" style="font-size:11px;color:var(--hint);margin-top:6px">Обновлено в ${esc(_opClock(new Date().toISOString()))}</div></div>`;
   // Честные счётчики по целям: каждая цель ровно в одном состоянии.

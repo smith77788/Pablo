@@ -141,6 +141,19 @@ if(!baseline) test('a reopened running operation has no finish forecast, includi
   assert.deepEqual(writes,[]);
 });
 
+if(!baseline) test('journal outage is distinguished from a verified empty journal',async t=>{
+  const {p,writes,update}=await fixture(t,390);
+  await update({...base,targets:null,journal_unavailable:true});
+  const live=screen(p).locator('#opdetLive');
+  assert.match(await live.textContent(),/Журнал временно недоступен/);
+  assert.match(await live.textContent(),/7\s*из 25/);
+  assert.doesNotMatch(await live.textContent(),/Последнее событие/);
+  await update({...base,targets:{total:25,states:[{key:'done',n:2,label:'Выполнены'}]}});
+  assert.doesNotMatch(await live.textContent(),/Журнал временно недоступен/);
+  assert.match(await live.textContent(),/2\s*из 25/);
+  assert.deepEqual(writes,[]);
+});
+
 if(!baseline) test('a terminal interval uses confirmed finish, never the current clock or last-attempt time',async t=>{
   const {p,writes,update}=await fixture(t,390);
   await p.evaluate(()=>{window.fixtureNow=Date.parse('2026-12-07T10:00:00Z');});

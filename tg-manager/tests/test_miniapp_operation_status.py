@@ -157,11 +157,14 @@ def test_operation_status_distinguishes_unavailable_from_not_found(monkeypatch):
 
     class FixturePool:
         fail_lookup = False
+        journal_absent = False
         lookups = []
 
         async def fetchrow(self, sql, *args):
             if "FROM operation_queue WHERE id=$1 AND owner_id=$2" not in sql:
-                return None
+                if "breakdown.counts" in sql and self.journal_absent:
+                    raise asyncpg.PostgresConnectionError("synthetic journal failure")
+                return {"counts": None, "event_id": None} if "breakdown.counts" in sql else None
             self.lookups.append(args)
             if self.fail_lookup:
                 raise asyncpg.PostgresConnectionError("SYNTHETIC_PRIVATE_DB_DETAIL")
@@ -209,6 +212,13 @@ def test_operation_status_distinguishes_unavailable_from_not_found(monkeypatch):
             assert status == 200 and body["operation_id"] == "88"
             assert body["status"] == "pending"
             assert pool.lookups == [(88, 20), (89, 19), (88, 19), (88, 19)]
+            assert "journal_unavailable" not in body and body["targets"]["seen"] == 0
+            pool.journal_absent = True
+            status, no_journal = await get(88, 19)
+            assert status == 200 and no_journal["status"] == "pending"
+            assert no_journal["journal_unavailable"] and no_journal["targets"] is None
+            assert "synthetic journal failure" not in str(no_journal)
+            pool.journal_absent = False
             for op_id, life in ((90, "stopping"), (91, "stopped")):
                 status, body = await get(op_id, 19)
                 assert status == 200 and body["lifecycle"] == life
