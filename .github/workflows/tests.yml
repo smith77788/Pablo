@@ -192,6 +192,19 @@ jobs:
       - name: Install browser for Mini App checks
         # Tests in multiple shards use a real DOM. A runner's preinstalled
         # Chrome does not include the Playwright Node package.
+        #
+        # continue-on-error — тот же урок, что ниже у отчёта о времени:
+        # служебный шаг НЕ должен решать судьбу прогона. 06.12.2026 этот шаг
+        # падал во всех четырёх частях, шаг «Run tests» из-за этого
+        # пропускался целиком, и CI не прогонял НИ ОДНОГО теста — при этом в
+        # аннотациях не было ни строки FAILED, то есть снаружи это выглядело
+        # обычным красным. Набор без браузера не врёт: DOM-тесты сами
+        # проверяют CHROME_BIN/PLAYWRIGHT_JS и уходят в skip (например
+        # tests/test_main_button.py). Чтобы молчания не было, ниже стоит
+        # отдельный шаг, который краснеет, если браузер так и не встал, —
+        # уже ПОСЛЕ тестов.
+        continue-on-error: true
+        id: browser
         run: |
           set -euo pipefail
           browser_tools="$RUNNER_TEMP/infragram-browser"
@@ -225,6 +238,18 @@ jobs:
         run: |
           set -o pipefail
           python -m pytest tests/ -q -rf --durations=25 --junitxml=/tmp/junit-${{ matrix.shard }}.xml | tee /tmp/pytest-out.txt
+
+      - name: Браузер для DOM-проверок встал
+        if: always()
+        # Стоит ПОСЛЕ тестов сознательно: красным остаётся, но набор при этом
+        # прогоняется. «Пропущенный тест — не зелёный тест», поэтому молча
+        # жить без браузера нельзя.
+        run: |
+          if [ -z "${CHROME_BIN:-}" ] || [ ! -x "${CHROME_BIN:-/nonexistent}" ]; then
+            echo "::error::Браузер для DOM-проверок не встал — DOM-тесты ушли в skip. Шаг «Install browser for Mini App checks» выше показывает причину."
+            exit 1
+          fi
+          echo "Браузер на месте: $CHROME_BIN"
 
       - name: Отчёт о времени (для весов частей)
         if: always()
