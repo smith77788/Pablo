@@ -11,7 +11,8 @@ import sys
 import types
 
 # ── Окружение по умолчанию (не секреты) ──────────────────────────────────────
-os.environ.setdefault("MANAGER_BOT_TOKEN", "1:test")
+# Синтетический токен, пригодный для подписи в HTTP-тестах; к Telegram не относится.
+os.environ.setdefault("MANAGER_BOT_TOKEN", "1:test-only-infragram-miniapp-signing")
 os.environ.setdefault("DATABASE_URL", "postgres://test")
 os.environ.setdefault("TG_API_ID", "1")
 os.environ.setdefault("TG_API_HASH", "x")

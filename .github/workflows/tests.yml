@@ -189,6 +189,22 @@ jobs:
             -c "ALTER SYSTEM SET log_min_error_statement = 'panic'" \
             -c "SELECT pg_reload_conf()" || true
 
+      - name: Install browser for Mini App checks
+        # Tests in multiple shards use a real DOM. A runner's preinstalled
+        # Chrome does not include the Playwright Node package.
+        run: |
+          set -euo pipefail
+          browser_tools="$RUNNER_TEMP/infragram-browser"
+          npm install --prefix "$browser_tools" --no-save --no-package-lock --ignore-scripts playwright@1.57.0
+          export PLAYWRIGHT_BROWSERS_PATH="$browser_tools/browsers"
+          "$browser_tools/node_modules/.bin/playwright" install --with-deps chromium
+          export PLAYWRIGHT_JS="$browser_tools/node_modules/playwright/index.mjs"
+          CHROME_BIN="$(node --input-type=module -e 'const {chromium} = await import(process.env.PLAYWRIGHT_JS); process.stdout.write(chromium.executablePath());')"
+          test -f "$PLAYWRIGHT_JS"
+          test -x "$CHROME_BIN"
+          printf 'PLAYWRIGHT_BROWSERS_PATH=%s\nPLAYWRIGHT_JS=%s\nCHROME_BIN=%s\n' \
+            "$PLAYWRIGHT_BROWSERS_PATH" "$PLAYWRIGHT_JS" "$CHROME_BIN" >> "$GITHUB_ENV"
+
       - name: Run tests
         # Схему по базе раскатывают сами тесты (все schema*.sql по возрастанию
         # версии) — отдельного шага миграций не нужно.
