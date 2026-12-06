@@ -80,6 +80,8 @@ try {
   async function fill(values){
     for(const [id,v] of Object.entries(values)){
       const el=root.locator('#'+id);
+      const collapsed=el.locator('xpath=ancestor::details[not(@open)][1]/summary');
+      if(await collapsed.count()) await collapsed.click();
       if(typeof v==='boolean')await el.setChecked(v);
       else if(id==='cfNameMode')await el.selectOption(v);
       else await el.fill(v);

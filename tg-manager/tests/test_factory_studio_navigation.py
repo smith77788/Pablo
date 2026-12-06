@@ -39,3 +39,14 @@ def test_channel_drafts_survive_type_switches_without_reusing_launch_approval():
     assert run.returncode == 0, run.stdout + run.stderr
     assert run.stdout.count("8 полей восстановлены") == 3
     assert run.stdout.count("0 записей") == 3
+
+
+@pytest.mark.skipif(not shutil.which("node") or not os.getenv("CHROME_BIN"), reason="нужен Chromium")
+def test_compact_factory_forms_validate_mobile_drafts_without_writing():
+    run = subprocess.run(
+        ["node", "deploy/scripts/check_compact_factory_forms_dom.mjs"],
+        cwd=ROOT, text=True, capture_output=True, timeout=80, check=False,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "390×844 touch Chromium" in run.stdout
+    assert "no production requests" in run.stdout
