@@ -11,6 +11,7 @@ import random
 import re
 import time
 from collections.abc import Awaitable, Callable
+from datetime import datetime as _HealthClaimStamp
 
 import aiohttp
 import asyncpg
@@ -5293,6 +5294,7 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
         log_exc_swallow(log, "op_worker: проверка получателя защитных алертов")
     _role = (os.getenv("INFRAGRAM_ROLE") or "all").strip().lower()
     from services.factory_dispatch_hint import listen
+    from services.owner_health_hint import listen as listen_owner_health
 
     factory_wake = listen(pool, immediate=_role == "all" and not sharded_mode())
     await _ensure_claimed_by_column(pool)
@@ -5306,6 +5308,7 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
     # База отсчёта для счётчиков защитных записей — локальная, не модульная.
     _protective_seen: dict = {}
     _watchdog_tick = 0
+    health_recovery = None
     while True:
         # Счётчик двигается ДО работы: иначе сбой в разборе очереди заодно
         # останавливал бы и сторожей, которые в этот момент нужнее всего.
@@ -5344,6 +5347,9 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
             await _reset_stale_running(pool, bot)
             _did_startup_reset = True
         await _maintenance_step("private_factory_lease_handoff", factory_wake.advance_ready_waits)
+        if health_recovery is not None:
+            if await _restore_unconfirmed_health_claim(pool, health_recovery):
+                health_recovery = None
         try:
             await _process_pending(pool, bot)
         except asyncio.CancelledError:
@@ -5446,17 +5452,39 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
         if not factory_wake.immediate:
             await asyncio.sleep(_POLL_INTERVAL)
             continue
-        # One extra, scoped claim at most per normal round; watcher cadence
-        # and split/sharded deployments keep their normal fallback.
+        # Wait independently, serialize claims (both read the same in-process
+        # capacity), and retain the ordinary scan deadline if nothing wakes us.
         deadline = time.monotonic() + _POLL_INTERVAL
+        claims = asyncio.Lock()
+
         async def dispatch_factory_hint():
             hints = await factory_wake.take(_POLL_INTERVAL)
-            if hints and await _rguard.acquire_executor_lease(pool, _WORKER_ID, _role):
-                await _process_pending(pool, bot, factory_hint_ids=hints)
+            if hints:
+                async with claims:
+                    if await _rguard.acquire_executor_lease(pool, _WORKER_ID, _role):
+                        await _process_pending(pool, bot, factory_hint_ids=hints)
 
-        # Ускорение одного заказа не должно перезапускать исполнителя и
-        # прерывать нормальный разбор всей очереди, если ожидание подсказки упало.
-        await _maintenance_step("factory_dispatch_hint", dispatch_factory_hint)
+        if _role == "all" and not sharded_mode() and health_recovery is None:
+            with listen_owner_health(pool) as health_wake:
+                async def dispatch_owner_health_hint():
+                    nonlocal health_recovery
+                    if health_wake is None:
+                        return
+                    hints = await health_wake.take(_POLL_INTERVAL)
+                    if hints:
+                        async with claims:
+                            if deadline - time.monotonic() >= 0.8:
+                                # The claim verifies the existing lease in SQL.
+                                # A hint never renews or takes over leadership.
+                                health_recovery = await _process_pending(
+                                    pool, bot, health_hint_ids=hints)
+
+                await asyncio.gather(
+                    _maintenance_step("factory_dispatch_hint", dispatch_factory_hint),
+                    _maintenance_step("owner_health_dispatch_hint", dispatch_owner_health_hint),
+                )
+        else:
+            await _maintenance_step("factory_dispatch_hint", dispatch_factory_hint)
         await asyncio.sleep(max(0, deadline - time.monotonic()))
 
 
@@ -6191,20 +6219,61 @@ async def _admit_claimed_dispatch(pool, row: dict) -> bool:
         return False
 
 
+_OwnerHealthClaim = tuple[int, int, _HealthClaimStamp]
+
+
+async def _restore_unconfirmed_health_claim(pool, ticket: _OwnerHealthClaim) -> bool:
+    """Clear only the fast-path attempt that we know never reached a handler."""
+    op_id, owner_id, claimed_at = ticket
+    try:
+        async with pool.acquire(timeout=0.12) as conn:
+            async with conn.transaction():
+                await conn.execute("SET LOCAL statement_timeout = '200ms'", timeout=0.12)
+                # Lock even an apparently pending row: an earlier COMMIT can
+                # still be in flight while an unlocked read sees its old state.
+                await conn.fetchval(
+                    "SELECT id FROM operation_queue WHERE id=$1 AND owner_id=$2 FOR UPDATE",
+                    op_id, owner_id, timeout=0.25,
+                )
+                await conn.execute(
+                    "UPDATE operation_queue SET "
+                    "status=CASE WHEN pause_requested THEN 'paused' "
+                    "WHEN requires_approval THEN 'waiting_approval' ELSE 'pending' END,"
+                    "started_at=NULL,claimed_by=NULL,acct_wait_since=NULL "
+                    "WHERE id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4 "
+                    "AND status='running' AND op_type='check_accounts_health'",
+                    op_id, owner_id, _WORKER_ID, claimed_at, timeout=0.25,
+                )
+    except Exception:
+        # The exact predicate makes retries safe if the update itself committed
+        # without acknowledgement. Keep the ticket and never dispatch from it.
+        log.warning("owner health dispatch: claim reconciliation unconfirmed", exc_info=True)
+        return False
+    return True
+
+
 async def _process_pending(pool: asyncpg.Pool, bot: Bot,
                            slot_cap: int | None = None,
-                           *, factory_hint_ids: list[int] | None = None) -> None:
+                           *, factory_hint_ids: list[int] | None = None,
+                           health_hint_ids: list[int] | None = None) -> _OwnerHealthClaim | None:
     """Разобрать очередь. slot_cap — потолок операций процесса ниже
-    _MAX_PARALLEL (канарейка горизонтального исполнителя для не-лидера)."""
+    _MAX_PARALLEL (канарейка горизонтального исполнителя для не-лидера).
+
+    The health path alone may return one exact unconfirmed claim to reconcile;
+    no handler is started for it until a subsequent ordinary claim.
+    """
     if _shutting_down:
+        return
+    if health_hint_ids is not None and (not health_hint_ids or factory_hint_ids is not None):
         return
     # Режим совместной работы на аккаунте (/fleet_parallel) живёт в базе:
     # перечитываем не чаще раза в полминуты, сбой чтения ничего не меняет.
-    try:
-        from services import shared_sessions as _ss
-        await _ss.refresh_from_db(pool)
-    except Exception:
-        pass
+    if health_hint_ids is None:
+        try:
+            from services import shared_sessions as _ss
+            await _ss.refresh_from_db(pool)
+        except Exception:
+            pass
     async with _active_lock:
         active_now = frozenset(_active_op_ids)
         available_slots = _MAX_PARALLEL - len(active_now)
@@ -6226,7 +6295,7 @@ async def _process_pending(pool: asyncpg.Pool, bot: Bot,
     # ЗАНОВО, то есть аварийный тормоз отпускался ровно там, где операцию
     # наконец можно было остановить безопасно. Намерение владельца живёт в
     # pause_requested, и здесь оно наконец применяется.
-    if factory_hint_ids is None:
+    if factory_hint_ids is None and health_hint_ids is None:
         await _safe_execute(
             pool,
             "UPDATE operation_queue SET status='paused', acct_wait_since=NULL "
@@ -6318,6 +6387,9 @@ async def _process_pending(pool: asyncpg.Pool, bot: Bot,
            normal_head AS (
                SELECT id FROM candidates ORDER BY created_at ASC, id ASC LIMIT $1
            ),
+           first_eligible AS (
+               SELECT id FROM candidates ORDER BY created_at ASC, id ASC LIMIT 1
+           ),
            picked AS (
                SELECT oq.id
                FROM operation_queue oq
@@ -6338,6 +6410,30 @@ async def _process_pending(pool: asyncpg.Pool, bot: Bot,
                      AND COALESCE(oq.params->>'engage_count','0')='0'
                      AND NOT (oq.params ?| ARRAY['strict_usernames','ordered_name_plan'])
                  ))
+                 AND ($7::bigint[] IS NULL OR (
+                     oq.id=ANY($7) AND oq.id IN (SELECT id FROM first_eligible)
+                     AND EXISTS (SELECT 1 FROM executor_lease l WHERE l.id=1
+                                  AND l.worker_id=$5 AND l.expires_at>statement_timestamp()
+                                  FOR SHARE)
+                     AND oq.op_type='check_accounts_health'
+                     AND oq.scheduled_for IS NULL AND oq.started_at IS NULL
+                     AND COALESCE(oq.retry_count,0)=0
+                     AND oq.params->'check_spambot'='false'::jsonb
+                     AND COALESCE(oq.params->'cross_owner','false'::jsonb)='false'::jsonb
+                     AND CASE WHEN jsonb_typeof(oq.params)='object'
+                          THEN oq.params - ARRAY['account_ids','check_spambot','cross_owner']='{}'::jsonb
+                          ELSE FALSE END
+                     AND CASE WHEN jsonb_typeof(oq.params->'account_ids')='array'
+                          THEN jsonb_array_length(oq.params->'account_ids') = oq.total_items
+                               AND oq.total_items BETWEEN 1 AND 32
+                               AND NOT EXISTS (
+                                   SELECT 1 FROM jsonb_array_elements(oq.params->'account_ids') a(value)
+                                   WHERE NOT CASE WHEN a.value::text ~ '^[1-9][0-9]{0,18}$'
+                                       THEN a.value::text::numeric < 9223372036854775808
+                                       ELSE FALSE END
+                               )
+                          ELSE FALSE END
+                 ))
                ORDER BY candidates.created_at ASC, oq.id ASC
                LIMIT $1
                FOR UPDATE OF oq SKIP LOCKED
@@ -6353,13 +6449,43 @@ async def _process_pending(pool: asyncpg.Pool, bot: Bot,
         (list(active_now) or None),
         _WORKER_ID,
         factory_hint_ids,
+        health_hint_ids,
     )
     # Несколько исполнителей (OP_SHARDED_EXECUTOR) отбирают одним и тем же
     # запросом. Лимит на владельца при этом не превышается и без отдельной
     # блокировки: одновременные отборы видят одни и те же первые N ожидающих
     # владельца, и FOR UPDATE SKIP LOCKED отдаёт каждую строку одному из них
     # (проверено на живой базе: test_sharded_executor_postgres).
-    rows = await _safe_fetch(pool, _claim_sql, *_claim_args)
+    if health_hint_ids is None:
+        rows = await _safe_fetch(pool, _claim_sql, *_claim_args)
+    else:
+        # Optional work must not wait for a saturated pool or a blocked
+        # queue query. Roll back in the transaction on a statement timeout;
+        # do not cancel the whole claim across its COMMIT boundary.
+        claimed = []
+        committed_rows = None
+        try:
+            async with pool.acquire(timeout=0.12) as conn:
+                async with conn.transaction():
+                    await conn.execute("SET LOCAL statement_timeout = '200ms'", timeout=0.12)
+                    claimed = await conn.fetch(_claim_sql, *_claim_args, timeout=0.25)
+                committed_rows = claimed
+        except Exception as exc:
+            if committed_rows is None:
+                if claimed:
+                    log.warning("owner health dispatch: unconfirmed claim commit; deferring to poll",
+                                exc_info=True)
+                    row = claimed[0]
+                    return row["id"], row["owner_id"], row["dispatch_claimed_at"]
+                if isinstance(exc, (TimeoutError, asyncpg.QueryCanceledError)):
+                    return
+                raise
+            # The pool's release/reset uses the acquisition timeout too.
+            # A confirmed commit survives a release error; run those exact
+            # rows instead of leaving them falsely marked as running.
+            log.warning("owner health dispatch: connection release failed after commit",
+                        exc_info=True)
+        rows = committed_rows
 
     for row in rows:
         op_id = row["id"]
