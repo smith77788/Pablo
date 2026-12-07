@@ -30,8 +30,21 @@ class _Pool:
         return self.row
 
 
+def _fleet(total, paused, limited, expired):
+    """Строка общего счётчика флота (services/owner_counts.accounts_sql).
+
+    Раздел берёт числа оттуда же, откуда главная приложения, — заглушка
+    отдаёт строку в его форме: «с ограничениями» = ограничены + потеряны.
+    """
+    return {"total": total, "ready": 0, "cooldown": paused, "restricted": limited,
+            "session_expired": expired, "lost": 0, "off": 0}
+
+
 def _open(monkeypatch, key, row, fetched=None):
     from bot.handlers import botmother_menu as bm
+
+    if key == "accounts" and isinstance(row, dict) and "paused" in row:
+        row = _fleet(row["total"], row["paused"], row["limited"], row["expired"])
 
     shown: list[tuple[str, object]] = []
 

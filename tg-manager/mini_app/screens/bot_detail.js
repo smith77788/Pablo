@@ -29,7 +29,7 @@ async function openBot(botId) {
   const b = BOTS.find(x => catalogResourceId(x, 'bot') === String(botId));
   const name = b?(b.username?'@'+b.username:(b.first_name||'Бот #'+botId)):'Бот';
   CUR_BOT = {id:botId, name};
-  txt('bd-name', name);
+  txt('bd-name', esc(name));
   txt('bd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-botdetail');
   try {
@@ -174,7 +174,9 @@ function buildBotDetail(d) {
         ? `<button type="button" class="btn btn-p" onclick="openRelay(${bid},'${bnJs}')">💬 Входящие</button>`
         : `<button type="button" class="btn btn-p" onclick="botPowerConfirm(${bid},'${bnJs}',false)">▶ Вернуть в работу</button>`}
       <button type="button" class="btn btn-s" onclick="openBotStats(${bid},'${bnJs}')">📊 Статистика</button>
-      <button type="button" class="btn btn-s" onclick="openBotSettings(${Number(bid)})">⚙️ Настройки Telegram</button>
+      ${b.is_owned === true && b.is_active === true ? `
+        <button type="button" class="btn btn-s" onclick="openBotProfile(${bid})">🎨 Профиль бота</button>
+        <button type="button" class="btn btn-s" onclick="openBotSettings(${Number(bid)})">⚙️ Настройки Telegram</button>` : ''}
     </div>
     ${mgmtSections.map(section => {
       const tiles = section.tiles.filter(tile => !tile.requiresActive || b.is_active);
@@ -186,10 +188,9 @@ function buildBotDetail(d) {
     ${UI.resourceFold('Последняя активность', 'Рассылки и подписчики', `
       <div class="sec">Последние рассылки</div>${bcasts}
       <div class="sec">Последние подписчики</div>${subs}`)}
-    ${UI.resourceFold('Управление ботом', 'Профиль, пауза и удаление из системы', `
+    ${UI.resourceFold('Управление ботом', 'Пауза и удаление из системы', `
       <div class="ui-resource-grid">
         ${!b.is_active?`<button type="button" class="btn btn-s" onclick="openRelay(${bid},'${bnJs}')">💬 История входящих</button>`:''}
-        <button type="button" class="btn btn-s" ${b.is_active?'':'disabled'} onclick="openBotProfile(${bid})">🎨 Профиль</button>
         ${b.is_active?`<button type="button" class="btn btn-s" onclick="botPowerConfirm(${bid},'${bnJs}',true)">⏸ На паузу</button>`:''}
         <button type="button" class="btn btn-d" onclick="botDeleteConfirm(${bid},'${bnJs}')" aria-label="Удалить бота">🗑 Удалить из системы</button>
       </div>`)}
@@ -198,7 +199,7 @@ function buildBotDetail(d) {
 
 // ── Bot Funnels ────────────────────────────────────────
 async function openBotFunnels(botId, botName) {
-  txt('bf-name', 'Воронки · '+botName);
+  txt('bf-name', 'Воронки · '+esc(botName));
   txt('bfList', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-botfunnels');
   try {
@@ -395,7 +396,7 @@ async function openBotSubs(botId, botName, tag = '') {
   BS_OFFSET = 0;
   BS_TAG = (tag || '');
   BS_NAME = botName || '';
-  txt('bs-name', BS_TAG ? ('#'+BS_TAG+' · '+botName) : ('Подписчики · '+botName));
+  txt('bs-name', esc(BS_TAG ? '#'+BS_TAG+' · '+botName : 'Подписчики · '+botName));
   txt('bs-cnt', '');
   txt('bsList', '<div class="spin-wrap"><div class="spin"></div></div>');
   const more = document.getElementById('bs-more');
@@ -639,7 +640,7 @@ async function openBotStats(botId, botName) {
   window._bstatsLast = null;
   BSTATS_BOT_ID = botId;
   BSTATS_BOT_NAME = botName || '';
-  txt('bstats-title', '📊 ' + (botName || 'Статистика бота'));
+  txt('bstats-title', '📊 ' + esc(botName || 'Статистика бота'));
   push('s-botstats');
   txt('bstatsGrid', '<div class="spin-wrap" style="grid-column:1/-1"><div class="spin"></div></div>');
   txt('bstatsChart', '');

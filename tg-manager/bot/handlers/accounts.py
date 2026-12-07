@@ -67,13 +67,13 @@ from services.account_manager import (
     scan_owned_assets,
     send_message,
     send_message_via_account,
-    effective_account_status,
     should_persist_account_status,
     start_login,
     start_qr_login,
     wait_qr_login,
 )
 from bot.utils.owner_error import owner_error
+from services import owner_counts as _owner_counts
 
 from bot.utils.fmt import num_ru, plural  # noqa: E402
 from bot.utils.op_helpers import cancel_kb
@@ -100,6 +100,7 @@ _STATUS_EMOJI: dict[str, str] = {
     "deleted": "💀",
     "frozen": "🧊",
     "session_expired": "🔑",
+    "no_session": "🔌",
     "archived": "📦",
 }
 
@@ -107,14 +108,9 @@ _STATUS_EMOJI: dict[str, str] = {
 
 
 def _display_acc_status(acc: dict) -> str:
-    has_session = bool(acc.get("has_session")) or bool(
-        acc.get("session_str") or acc.get("session_string")
-    )
-    return effective_account_status(
-        acc.get("acc_status"),
-        has_session=has_session,
-        is_active=bool(acc.get("is_active", True)),
-    )
+    # Тот же статус, что у приложения и у двери выбора аккаунтов: отозванная
+    # сессия и кулдаун не выдаются за «✅ Активен» (services/owner_counts.py).
+    return _owner_counts.display_status(acc)
 
 
 def _display_acc_status_label(acc: dict) -> str:
@@ -128,6 +124,7 @@ def _display_acc_status_label(acc: dict) -> str:
         "deleted": "💀 Удалён в Telegram",
         "frozen": "🧊 Заморожен Telegram",
         "session_expired": "🔑 Сессия истекла",
+        "no_session": "🔌 Нет сессии — войдите заново",
         "archived": "⏸ Отключён",
     }
     return labels.get(status, f"⚠️ {status}")
@@ -458,13 +455,13 @@ async def _show_accounts_menu(
         shown = [
             a
             for a in (all_accounts or [])
-            if _display_acc_status(a) == "active" and a.get("is_active", True)
+            if _owner_counts.is_ready(a)
         ]
     elif status_filter == "problem":
         shown = [
             a
             for a in (all_accounts or [])
-            if _display_acc_status(a) != "active" or not a.get("is_active", True)
+            if not _owner_counts.is_ready(a)
         ]
     else:
         shown = list(all_accounts or [])
@@ -476,9 +473,13 @@ async def _show_accounts_menu(
     for a in all_accounts or []:
         s = _display_acc_status(a)
         _cnt[s] = _cnt.get(s, 0) + 1
-    active_cnt = _cnt.get("active", 0)
+    # «Активные» — те, кого возьмёт операция; тем же условием считает чип
+    # «Активные» в приложении (ACTIVE_ACC_SQL), иначе числа расходятся.
+    active_cnt = sum(1 for a in all_accounts or [] if _owner_counts.is_ready(a))
     expired_cnt = _cnt.get("session_expired", 0)
-    problem_cnt = sum(v for k, v in _cnt.items() if k not in ("active", "archived"))
+    problem_cnt = sum(
+        1 for a in all_accounts or []
+        if a.get("is_active", True) and not _owner_counts.is_ready(a))
 
     # Account list buttons (1 per row)
     if shown:
@@ -2682,7 +2683,7 @@ async def cb_pools_view(callback: CallbackQuery, pool: asyncpg.Pool, state: FSMC
     for p_name in sorted_pools[:_POOLS_SHOWN]:
         accs = pool_groups[p_name]
         icon = _POOL_ICON.get(p_name, "⚪")
-        active_cnt = sum(1 for a in accs if a.get("is_active", True))
+        active_cnt = sum(1 for a in accs if _owner_counts.is_ready(a))
         lines.append(
             f"\n{icon} <b>{escape(p_name)}</b> ({len(accs)} акк., {active_cnt} активных):"
         )

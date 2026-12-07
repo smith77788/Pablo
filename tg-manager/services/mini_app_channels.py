@@ -387,10 +387,37 @@ def setup_routes(app: web.Application, pool) -> None:
             acc = await _safe_fetchrow(pool,
                 "SELECT id, phone, first_name, username FROM tg_accounts WHERE id=$1 AND owner_id=$2",
                 ch["acc_id"], uid)
-        recent_ops = await _safe_fetch(pool,
-            """SELECT id, op_type, label, status, done_items, total_items, created_at
-               FROM operation_queue WHERE owner_id=$1
-               ORDER BY created_at DESC, id DESC LIMIT 8""", uid)
+        # Card preview, not the workspace-wide operations list. Use only typed
+        # targets written by the corresponding producer. Titles, usernames and
+        # operation_log.target do not prove a link; some "channel_ids" are row IDs.
+        try:
+            recent_ops = [dict(row) for row in await pool.fetch(
+                """WITH recent AS MATERIALIZED (
+                       SELECT id, op_type, label, status, done_items, total_items,
+                              created_at, params
+                       FROM operation_queue WHERE owner_id=$1
+                       ORDER BY created_at DESC, id DESC LIMIT 512
+                   )
+                   SELECT id, op_type, label, status, done_items, total_items, created_at
+                   FROM recent
+                   WHERE CASE
+                       WHEN op_type IN ('mass_publish', 'bulk_seo_apply', 'check_owned_restrictions')
+                           THEN params->'channel_ids' @> jsonb_build_array($2::bigint)
+                       WHEN op_type='bulk_chan_exec'
+                           THEN params->'channel_acc_pairs'
+                                @> jsonb_build_array(jsonb_build_object('channel_id', $2::bigint))
+                       WHEN op_type='promote_all_admins'
+                           THEN params->'channel_id'=to_jsonb($2::bigint)
+                       WHEN op_type='pin_last_post'
+                           THEN params->'channel_ref' IN (to_jsonb($2::bigint), to_jsonb($2::bigint::text))
+                       WHEN op_type='bulk_create_channels'
+                           THEN params->'replaces_channel_id'=to_jsonb($2::bigint)
+                       ELSE FALSE
+                   END
+                   ORDER BY created_at DESC, id DESC LIMIT 8""", uid, ch_id)]
+        except Exception as exc:
+            log.warning("channel_detail: resource journal unavailable error_type=%s", type(exc).__name__)
+            recent_ops = None
         # ── Статистика роста участников (снимок за день + дельты) ─────────────
         mc = int(ch.get("member_count") or 0)
         if mc > 0:

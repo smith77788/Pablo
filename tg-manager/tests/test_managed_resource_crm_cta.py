@@ -53,13 +53,17 @@ def test_exact_cta_is_private_only_and_never_added_to_channel_route(monkeypatch,
 
     asyncio.run(run(False))
     assert route.await_args.args == (pool, bot, 42)
-    routed_rows = route.await_args.kwargs["reply_markup"].inline_keyboard
-    assert not any(button.web_app for row in routed_rows for button in row)
+    assert route.await_args.kwargs.get("reply_markup") is None
+    assert route.await_args.kwargs == {
+        "bot_id": 0 if kind == "join_request" else 31, "event": kind, "count": 1,
+        **({"new": 1} if kind == "start" else {}),
+    }
     assert notify.await_args.args[:4] == (pool, bot, 42, "new_user")
     assert notify.await_args.kwargs["link"] == _LINK
     rows = notify.await_args.kwargs["reply_markup"].inline_keyboard
-    assert len(rows) == len(routed_rows) + 1
-    assert rows[:-1] == routed_rows
+    private_actions = rows[:-1]
+    assert any(button.callback_data for row in private_actions for button in row)
+    assert not any(button.web_app for row in private_actions for button in row)
     assert rows[-1][0].web_app.url.endswith(f"/miniapp/#obj:contacts.{_CONTACT}")
     assert pool.fetchval.await_args.args[1:5] == (42, 6, 701, kind)
 
@@ -77,7 +81,7 @@ def test_exact_cta_is_private_only_and_never_added_to_channel_route(monkeypatch,
     asyncio.run(run(False))
     notify.assert_awaited_once()
     assert notify.await_args.kwargs["link"] is None
-    assert notify.await_args.kwargs["reply_markup"] == route.await_args.kwargs["reply_markup"]
+    assert notify.await_args.kwargs["reply_markup"].inline_keyboard == private_actions
 
 
 def test_fallback_identity_is_not_native_provenance_and_batch_has_no_exact_cta():

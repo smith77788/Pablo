@@ -2728,7 +2728,7 @@ async def _confirm_waited_account_lease(pool, op_id, ids):
 
 async def _claim_with_provisional(
     pool, ids: list[int], *, op_id: int | None = None, cap: int | None = None,
-    shared: bool = False,
+    shared: bool = False, after_background_wait: bool = False,
 ) -> list[int]:
     """Confirm the existing DB reservation before a local marker can be renewed.
 
@@ -2755,7 +2755,10 @@ async def _claim_with_provisional(
 
     # Maintenance and capacity are not evidence of an occupied account.
     # Nothing belongs to this attempt while it waits, so cancellation is safe.
-    waited = False
+    # The background handoff and the local admission queue both yield
+    # control. Reuse the same durable dispatch fence for either kind of wait.
+    waited = after_background_wait
+    fence_op_id = op_id if op_id is not None else _current_op.get()
     while True:
         async with _daily_lease_snapshot_gate:
             async with _accounts_lock:
@@ -2777,7 +2780,7 @@ async def _claim_with_provisional(
                     budget = max(budget, len(local))
                 if pending + len(local) <= budget:
                     request = (
-                        _confirm_waited_account_lease(pool, op_id, local) if waited
+                        _confirm_waited_account_lease(pool, fence_op_id, local) if waited
                         else _db_claim(local, confirmation_pool=pool)
                     )
                     ticket = _DailyProvisionalLease(
@@ -2861,7 +2864,7 @@ async def claim_background_held(acc_ids: list[int], wait_s: float | None = None)
             break
         _note_op_demand(waiting)
         await asyncio.sleep(_BG_HOLD_POLL_S)
-        more = await _try_claim_accounts_now(waiting)
+        more = await _try_claim_accounts_now(waiting, after_background_wait=True)
         if more:
             _drop_op_demand(more)
             got.extend(more)
@@ -2872,7 +2875,9 @@ async def claim_background_held(acc_ids: list[int], wait_s: float | None = None)
     return got
 
 
-async def _try_claim_accounts_now(acc_ids: list[int]) -> list[int]:
+async def _try_claim_accounts_now(
+    acc_ids: list[int], *, after_background_wait: bool = False,
+) -> list[int]:
     """Атомарно захватить СВОБОДНЫЕ аккаунты из списка под живые сессии.
 
     Возвращает подмножество реально захваченных id (те, что были свободны).
@@ -2899,9 +2904,11 @@ async def _try_claim_accounts_now(acc_ids: list[int]) -> list[int]:
         if not ids:
             return []
     if shared_ops_mode() and op_id is not None:
-        return await _claim_shared(op_id, ids)
+        return await _claim_shared(op_id, ids, after_background_wait=after_background_wait)
     if _db_pool is not None:
-        return await _claim_with_provisional(_db_pool, ids)
+        return await _claim_with_provisional(
+            _db_pool, ids, after_background_wait=after_background_wait,
+        )
     # Lightweight deployments/tests without a lease pool keep their old path.
     async with _accounts_lock:
         local = [a for a in ids if a not in _accounts_in_use]
@@ -2970,7 +2977,9 @@ async def release_operation_accounts(op_id: int) -> None:
     await _finish_daily_guarded_release(freed)
 
 
-async def _claim_shared(op_id: int, ids: list[int]) -> list[int]:
+async def _claim_shared(
+    op_id: int, ids: list[int], *, after_background_wait: bool = False,
+) -> list[int]:
     """Захват под операцию в режиме совместной работы (см. _op_shares).
 
     Свободный аккаунт берётся как раньше (локально + аренда в БД) и становится
@@ -2980,7 +2989,10 @@ async def _claim_shared(op_id: int, ids: list[int]) -> list[int]:
     повторно не берутся — ровно как без флага.
     """
     if _db_pool is not None:
-        return await _claim_with_provisional(_db_pool, ids, op_id=op_id, shared=True)
+        return await _claim_with_provisional(
+            _db_pool, ids, op_id=op_id, shared=True,
+            after_background_wait=after_background_wait,
+        )
     fresh: list[int] = []
     joined: list[int] = []
     async with _accounts_lock:
@@ -3116,12 +3128,13 @@ async def _claim_available_accounts(
     прогона. Захват дизъюнктен → одна сессия никогда не используется двумя
     операциями одновременно (защита от AUTH_KEY_DUPLICATED сохраняется).
     Кого просили и кого дали — в _claim_ledger (честный итог операции)."""
-    async def _claim_pass(rows: list, cap: int | None) -> list:
+    async def _claim_pass(rows: list, cap: int | None, *, after_background_wait: bool) -> list:
         """Один проход исключающего захвата: свободные аккаунты (не больше limit)
         локально + аренда в БД. Возвращает реально выданные строки."""
         if _db_pool is not None:
             got = set(await _claim_with_provisional(
                 _db_pool, [int(a["id"]) for a in rows], op_id=op_id, cap=cap,
+                after_background_wait=after_background_wait,
             ))
             return [a for a in rows if int(a["id"]) in got]
         async with _accounts_lock:
@@ -3166,14 +3179,17 @@ async def _claim_available_accounts(
                 n_free = sum(1 for a in accounts if int(a["id"]) not in _accounts_in_use)
             limit = max(_MIN_ACCOUNTS_PER_OP, -(-n_free // (1 + rivals)))
 
-    async def _pass(rows, lim):
+    async def _pass(rows, lim, *, after_background_wait: bool = False):
         if shared:
             # Совместная работа: доля флота не режется — каждая операция берёт
             # весь доступный флот, а одновременность на аккаунте ограничивает
             # OP_ACCOUNT_MAX_SHARED_OPS и общий темп подключения.
-            got = set(await _claim_shared(op_id, [int(a["id"]) for a in rows]))
+            got = set(await _claim_shared(
+                op_id, [int(a["id"]) for a in rows],
+                after_background_wait=after_background_wait,
+            ))
             return [a for a in rows if int(a["id"]) in got]
-        return await _claim_pass(rows, lim)
+        return await _claim_pass(rows, lim, after_background_wait=after_background_wait)
 
     claimed = await _pass(accounts, limit)
     got_ids = {int(a["id"]) for a in claimed}
@@ -3191,7 +3207,10 @@ async def _claim_available_accounts(
         # и 45 секунд ожидания здесь почти никогда не хватало.
         _note_op_demand(int(a["id"]) for a in waiting)
         await asyncio.sleep(_BG_HOLD_POLL_S)
-        more = await _pass(waiting, None if limit is None else limit - len(got_ids))
+        more = await _pass(
+            waiting, None if limit is None else limit - len(got_ids),
+            after_background_wait=True,
+        )
         got_ids.update(int(a["id"]) for a in more)
         _drop_op_demand(int(a["id"]) for a in more)
     if len(got_ids) > len(claimed):
@@ -6346,7 +6365,7 @@ async def shutdown(
     # Отпустить аренду исполнителя: следующий процесс берёт очередь сразу, а не
     # через полторы минуты. Railway шлёт SIGTERM на каждом деплое, и ожидание
     # TTL означало бы паузу очереди на каждом выпуске.
-    await _rguard.release_executor_lease(pool, _WORKER_ID)
+    await _rguard.release_executor_lease(pool, _WORKER_ID, retire=True)
 
     log.warning(
         "op_worker shutdown: %d операций возвращено в очередь, %d аккаунтов освобождено",
@@ -7195,6 +7214,7 @@ def _build_dispatch() -> dict:
         "scan_owned_bots": _exec_scan_owned_bots,
         "connect_discovered_bots": _exec_connect_discovered_bots,
         "enable_bot_to_bot": _exec_enable_bot_to_bot,
+        "enable_bot_settings_b2b": _exec_enable_bot_settings_b2b,
         "account_warmup": _exec_account_warmup,
         "auto_register": _exec_auto_register,
         "leave_all_chats": _exec_leave_all_chats,
@@ -20042,6 +20062,15 @@ async def _exec_connect_discovered_bots(
     if failed:
         summary += "\nНе удалось:\n" + "\n".join(f"• {x}" for x in failed[:15])
     return {"status": "done", "connected": connected, "summary": summary}
+
+
+async def _exec_enable_bot_settings_b2b(
+    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
+) -> dict:
+    from services import bot_b2b_settings_job
+    return await bot_b2b_settings_job.run(
+        pool, op_id, owner_id, params, attempt=_current_dispatch_attempt.get(),
+    )
 
 
 async def _exec_enable_bot_to_bot(

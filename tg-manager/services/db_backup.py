@@ -387,19 +387,38 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
     заливаются при выключенных FK-триггерах (session_replication_role=replica),
     затем поправляются секвенции. Возвращает отчёт {restored, skipped, rows}.
     При truncate=True каскад очищает и зависимые таблицы, в том числе
-    исключённые из дампа журналы. Использовать только для подготовленной базы.
+    исключённые из дампа журналы. Только для подготовленной базы без активных
+    писателей. Роль восстановления должна владеть последовательностями или
+    иметь полномочия их владельца. Любая ошибка восстановления счётчика
+    откатывает транзакцию вместе с таблицами.
     """
     manifest, tables = parse_archive(archive)
     columns = _archive_columns(tables)
+    sequences = manifest.get("sequences", {})
+    if not isinstance(sequences, dict) or any(
+        not name or "\x00" in name or type(value) is not int or not -(2**63) <= value < 2**63
+        for name, value in sequences.items()
+    ):
+        raise ValueError("неверное состояние последовательностей в манифесте")
+    called = manifest.get("sequence_is_called", {})
     report = {"restored": [], "skipped": [], "rows": 0}
     async with pool.acquire() as conn:
         async with conn.transaction():
+            # PostgreSQL truncates overlong identifiers even when quoted.
+            if sequences and await conn.fetchval("""
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_catalog.unnest($1::text[]) AS manifest(name)
+                    WHERE pg_catalog.octet_length(name)
+                          > pg_catalog.current_setting('max_identifier_length')::int
+                )
+            """, list(sequences)):
+                raise ValueError("слишком длинное имя последовательности в манифесте")
             missing, different = await _restore_shape(conn, columns)
             if different:
                 raise ValueError("состав столбцов отличается: " + ", ".join(different))
             report["skipped"] = missing
             present = [t for t in tables if t not in missing]
-            await conn.execute("SET session_replication_role = replica")
+            await conn.execute("SET LOCAL session_replication_role = replica")
             # Один TRUNCATE сохраняет согласованность целевого набора.
             # CASCADE нужен для исключённых из штатных архивов журналов с FK.
             if truncate and present:
@@ -411,20 +430,14 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
                     columns=columns[tbl], format="csv", header=True)
                 report["restored"].append(tbl)
                 report["rows"] += int(status.removeprefix("COPY "))
-            # Секвенции — после заливки данных.
-            # Legacy archives did not store whether nextval had been called.
-            called = manifest.get("sequence_is_called", {})
-            for name, val in (manifest.get("sequences") or {}).items():
-                # Точка сохранения: восстановление идёт одной транзакцией, и
-                # одна отсутствующая секвенция без неё ломала всю транзакцию —
-                # откатывалось восстановление ВСЕХ таблиц.
-                try:
-                    async with conn.transaction():
-                        await conn.execute(
-                            'SELECT setval($1, $2, $3)', _public_ident(name), int(val), called.get(name, True))
-                except Exception:
-                    log.debug("restore: секвенция %s не выставлена", name)
-            await conn.execute("SET session_replication_role = default")
+            for name, value in sorted(sequences.items()):
+                ident = _public_ident(name)
+                # RESTART rewrites the sequence into transaction-owned storage.
+                # Set the exact called flag there; nextval would advance the
+                # stored value with CACHE > 1, and plain setval cannot roll back.
+                await conn.execute(f"ALTER SEQUENCE {ident} RESTART WITH {value}")
+                if called.get(name, True):  # Legacy v1 archives assume called.
+                    await conn.execute("SELECT setval($1, $2, true)", ident, value)
     return report
 
 
