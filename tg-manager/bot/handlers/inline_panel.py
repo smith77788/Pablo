@@ -727,26 +727,16 @@ async def _launch_results(pool, uid: int, c: _Ctx, query: str):
     return results
 
 
-def results_button(query: str):
-    """Кнопка над списком: Mini App прямо поверх чата, без перехода в бота.
+def results_button(_query: str):
+    """Open the private bot before launching an authenticated workcenter.
 
-    Так же устроен каталог в velvet house concierge: кнопка над результатами
-    открывает приложение в том же чате. Нет адреса Mini App — ведём в рабочий
-    стол бота, как раньше.
+    Telegram does not send WebAppInitData to a Web App launched directly from
+    inline mode. A Bot API start_parameter is only a route, not a credential:
+    the private chat supplies a normal web_app button for Telegram sign-in.
     """
-    from aiogram.types import InlineQueryResultsButton, WebAppInfo
+    from aiogram.types import InlineQueryResultsButton
 
-    from services.inline_catalog import workspace_start
-
-    try:
-        from bot.handlers.start import _app_entry_url
-        from config import MINI_APP_URL
-
-        url = _app_entry_url(MINI_APP_URL)
-    except Exception:
-        url = ""
-    if url:
-        return InlineQueryResultsButton(text="🎛 Открыть Infragram: операции · флот · разделы",
-                                        web_app=WebAppInfo(url=f"{url}#workcenter"))
-    return InlineQueryResultsButton(text="🏠 Открыть рабочий стол в боте",
-                                    start_parameter=workspace_start(query))
+    return InlineQueryResultsButton(
+        text="🎛 Разделы Infragram · через бота",
+        start_parameter="share_ops",
+    )

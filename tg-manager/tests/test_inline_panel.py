@@ -298,13 +298,23 @@ async def test_inline_dispatcher_answers_with_the_live_panel_and_an_app_button(m
     assert answer.results[0].id == "igp-home"
 
 
-def test_button_above_results_opens_the_app_over_the_chat(monkeypatch):
+@pytest.mark.parametrize("query", ["", "разделы", "id:guard", "не доверять ссылке"])
+def test_button_above_results_hands_off_to_authenticated_private_app(monkeypatch, query):
+    import config
+    monkeypatch.setattr(config, "MINI_APP_URL", "https://infragram.example/miniapp/")
+    button = panel.results_button(query)
+    assert button.web_app is None
+    assert button.start_parameter == "share_ops"
+
+
+@pytest.mark.asyncio
+async def test_private_app_button_targets_workcenter_without_an_identity_token(monkeypatch):
     import config
     from bot.handlers import start
 
-    monkeypatch.setattr(config, "MINI_APP_URL", "https://app.example.org/mini")
-    monkeypatch.setattr(start, "_app_entry_url", lambda v: v)
-    button = panel.results_button("")
-    assert button.web_app and button.web_app.url == "https://app.example.org/mini#workcenter"
-    monkeypatch.setattr(start, "_app_entry_url", lambda v: "")
-    assert panel.results_button("").start_parameter == "infragram_work"
+    monkeypatch.setattr(config, "MINI_APP_URL", "https://infragram.example/miniapp/?ignore=1")
+    message = SimpleNamespace(answer=AsyncMock())
+    await start.cmd_app(message, prefer_workcenter=True)
+    keyboard = message.answer.await_args.kwargs["reply_markup"].inline_keyboard
+    assert keyboard[0][0].web_app.url == "https://infragram.example/miniapp/#workcenter"
+    assert keyboard[0][0].callback_data is None
