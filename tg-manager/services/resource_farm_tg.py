@@ -34,17 +34,41 @@ log = logging.getLogger(__name__)
 
 _BOTFATHER = "BotFather"
 
+# Потолок ОДНОГО запроса к Telegram. Щедрый сознательно: живой Telegram
+# отвечает за секунды, поэтому 45 означают мёртвый сокет (половина паузы
+# half-open прокси), а ложный таймаут на УСПЕШНОЙ передаче владельца увёл бы
+# позицию в повтор — то есть в лишний запрос по аккаунту, который её уже
+# выполнил. Тот же _OP_TIMEOUT, что у account_manager; стережёт
+# tests/test_no_unbounded_telegram_request.py.
+_REQ_TIMEOUT = 45.0
+# Диалог с BotFather идёт опросом чата и живёт минутами: его потолок — у
+# каждого отдельного запроса внутри (клиент обёрнут account_manager.timeboxed).
+_BF_REPLY_TIMEOUT = 40.0
+
 
 def _err_name(e: BaseException) -> str:
     return f"{type(e).__name__} {e}".upper()
 
 
 def _seconds_in(e: BaseException, default: int = 3600) -> int:
+    """Секунды паузы из ошибки Telegram.
+
+    ПЕРВОЕ число в тексте брать НЕЛЬЗЯ: сообщение про свежий пароль звучит как
+    «The password was modified less than 24 hours ago, try again in 3600
+    seconds», и первое число там — 24, то есть позиция вернулась бы в очередь
+    через две минуты вместо часа и сожгла бы попытки впустую (поймано
+    tests/test_resource_farm.py). Поэтому: атрибут `seconds` Telethon, затем
+    число ПОСЛЕ «try again in», и только потом — наибольшее число в тексте.
+    """
     s = getattr(e, "seconds", None)
     if isinstance(s, int) and s > 0:
         return s
-    m = re.search(r"(\d+)", str(e))
-    return int(m.group(1)) if m else default
+    text = str(e)
+    m = re.search(r"try again in\s+(\d+)", text, re.IGNORECASE)
+    if m:
+        return int(m.group(1))
+    nums = [int(x) for x in re.findall(r"\d+", text)]
+    return max(nums) if nums else default
 
 
 def classify_error(e: BaseException) -> dict:
@@ -97,7 +121,7 @@ async def _channel_peer(client, tg_id: int, access_hash: int = 0):
 async def _srp(client, password: str):
     from telethon.password import compute_check
     from telethon.tl.functions.account import GetPasswordRequest
-    pwd = await client(GetPasswordRequest())
+    pwd = await asyncio.wait_for(client(GetPasswordRequest()), timeout=_REQ_TIMEOUT)
     if not getattr(pwd, "has_password", False):
         return None
     return compute_check(pwd, password)
@@ -117,7 +141,8 @@ async def _participant_role(client, peer, user) -> str:
     """'creator' | 'admin' | 'member' | 'none'."""
     from telethon.tl.functions.channels import GetParticipantRequest
     try:
-        res = await client(GetParticipantRequest(channel=peer, participant=user))
+        res = await asyncio.wait_for(
+            client(GetParticipantRequest(channel=peer, participant=user)), timeout=_REQ_TIMEOUT)
     except Exception as e:
         if "NOT_PARTICIPANT" in _err_name(e).replace(" ", "_") or "NOTPARTICIPANT" in _err_name(e):
             return "none"
@@ -138,7 +163,7 @@ async def owner_of(acc: dict, tg_id: int, access_hash: int, recipient: str) -> d
     try:
         client = await _connect(acc, "farm_verify")
         peer = await _channel_peer(client, tg_id, access_hash)
-        user = await client.get_input_entity(recipient)
+        user = await asyncio.wait_for(client.get_input_entity(recipient), timeout=_REQ_TIMEOUT)
         return {"outcome": "ok", "role": await _participant_role(client, peer, user)}
     except Exception as e:
         return classify_error(e)
@@ -161,7 +186,8 @@ async def transfer_channel(acc: dict, tg_id: int, access_hash: int, recipient: s
         client = await _connect(acc, "farm_transfer")
         peer = await _channel_peer(client, tg_id, access_hash)
         try:
-            user = await client.get_input_entity(recipient)
+            user = await asyncio.wait_for(client.get_input_entity(recipient),
+                                          timeout=_REQ_TIMEOUT)
         except Exception as e:
             out = classify_error(e)
             if out["outcome"] == "error":
@@ -176,8 +202,10 @@ async def transfer_channel(acc: dict, tg_id: int, access_hash: int, recipient: s
                 delete_messages=True, ban_users=True, invite_users=True,
                 pin_messages=True, add_admins=True, manage_call=True, other=True)
             try:
-                await client(EditAdminRequest(channel=peer, user_id=user,
-                                              admin_rights=rights, rank=""))
+                await asyncio.wait_for(
+                    client(EditAdminRequest(channel=peer, user_id=user,
+                                            admin_rights=rights, rank="")),
+                    timeout=_REQ_TIMEOUT)
             except Exception as e:
                 out = classify_error(e)
                 if out["outcome"] == "error" and "NOT_MODIFIED" in _err_name(e):
@@ -190,7 +218,8 @@ async def transfer_channel(acc: dict, tg_id: int, access_hash: int, recipient: s
         srp = await _srp(client, password)
         if srp is None:
             return {"outcome": "no_2fa", "error": "У аккаунта-владельца не включён пароль 2FA"}
-        await client(_edit_creator_request(peer, user, srp))
+        await asyncio.wait_for(client(_edit_creator_request(peer, user, srp)),
+                               timeout=_REQ_TIMEOUT)
         return {"outcome": "ok"}
     except Exception as e:
         return classify_error(e)
@@ -214,7 +243,7 @@ class _BotFather:
         msgs = await self.c.get_messages(self.bf, limit=1)
         return msgs[0].id if msgs else 0
 
-    async def _wait_new(self, baseline: int, timeout: float = 40.0):
+    async def _wait_new(self, baseline: int, timeout: float = _BF_REPLY_TIMEOUT):
         loop = asyncio.get_event_loop()
         deadline = loop.time() + timeout
         while loop.time() < deadline:
@@ -224,7 +253,7 @@ class _BotFather:
                     return m
         return None
 
-    async def _wait_edit_or_new(self, msg, baseline: int, timeout: float = 40.0):
+    async def _wait_edit_or_new(self, msg, baseline: int, timeout: float = _BF_REPLY_TIMEOUT):
         """BotFather часто РЕДАКТИРУЕТ сообщение с кнопками вместо нового."""
         loop = asyncio.get_event_loop()
         deadline = loop.time() + timeout
@@ -401,11 +430,15 @@ async def view_and_react(acc: dict, tg_id: int, access_hash: int, msg_ids: list[
         client = await _connect(acc, "farm_view")
         peer = await _channel_peer(client, tg_id, access_hash)
         if msg_ids:
-            await client(GetMessagesViewsRequest(peer=peer, id=list(msg_ids)[-10:], increment=True))
+            await asyncio.wait_for(
+                client(GetMessagesViewsRequest(peer=peer, id=list(msg_ids)[-10:],
+                                               increment=True)), timeout=_REQ_TIMEOUT)
         if react and msg_ids:
             await asyncio.sleep(random.uniform(2, 6))
-            await client(SendReactionRequest(peer=peer, msg_id=int(msg_ids[-1]),
-                                             reaction=[ReactionEmoji(emoticon=emoji)]))
+            await asyncio.wait_for(
+                client(SendReactionRequest(peer=peer, msg_id=int(msg_ids[-1]),
+                                           reaction=[ReactionEmoji(emoticon=emoji)])),
+                timeout=_REQ_TIMEOUT)
         return {"outcome": "ok"}
     except Exception as e:
         return classify_error(e)
@@ -420,7 +453,8 @@ async def check_alive(acc: dict, tg_id: int, access_hash: int) -> dict:
     try:
         client = await _connect(acc, "farm_check")
         peer = await _channel_peer(client, tg_id, access_hash)
-        full = await client(GetFullChannelRequest(channel=peer))
+        full = await asyncio.wait_for(client(GetFullChannelRequest(channel=peer)),
+                                      timeout=_REQ_TIMEOUT)
         chats = getattr(full, "chats", None) or []
         ch = chats[0] if chats else None
         restricted = bool(getattr(ch, "restricted", False) or getattr(ch, "scam", False)
@@ -514,10 +548,13 @@ async def promote_bot(acc: dict, tg_id: int, access_hash: int, bot_username: str
     try:
         client = await _connect(acc, "farm_promote_bot")
         peer = await _channel_peer(client, tg_id, access_hash)
-        user = await client.get_input_entity(bot_username)
-        await client(EditAdminRequest(channel=peer, user_id=user, rank="",
-                                      admin_rights=ChatAdminRights(post_messages=True,
-                                                                   edit_messages=True)))
+        user = await asyncio.wait_for(client.get_input_entity(bot_username),
+                                      timeout=_REQ_TIMEOUT)
+        await asyncio.wait_for(
+            client(EditAdminRequest(channel=peer, user_id=user, rank="",
+                                    admin_rights=ChatAdminRights(post_messages=True,
+                                                                 edit_messages=True))),
+            timeout=_REQ_TIMEOUT)
         return {"outcome": "ok"}
     except Exception as e:
         return classify_error(e)

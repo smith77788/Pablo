@@ -20,7 +20,6 @@ Telegram в один-два дня не обнуляет три недели р�
 """
 from __future__ import annotations
 
-import csv
 import io
 import logging
 import math
@@ -28,6 +27,8 @@ import random
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
+
+from services.security import safe_csv_writer
 
 log = logging.getLogger(__name__)
 
@@ -376,7 +377,10 @@ async def summary(pool, owner_id: int) -> dict:
 async def export_csv(pool, owner_id: int, **filters) -> str:
     data = await list_resources(pool, owner_id, limit=500, **filters)
     buf = io.StringIO()
-    w = csv.writer(buf, delimiter=";")
+    # Через общую дверь: название ресурса и ник получателя — чужой текст, и
+    # «=HYPERLINK(…)» в нём становится формулой Excel (services/security.py,
+    # стережёт tests/test_csv_exports_neutralize_formulas.py).
+    w = safe_csv_writer(buf, delimiter=";")
     w.writerow(["ID", "Тип", "Статус", "Название", "Ссылка", "Создан", "Возраст, дн.",
                 "Готовность", "Постов", "Последний пост", "Получатель", "Передан"])
     for r in data["items"]:
@@ -446,12 +450,18 @@ async def save_profile(pool, owner_id: int, data: dict) -> dict:
     topic = str(data.get("topic") or "").strip()[:300]
     prompt = str(data.get("ai_prompt") or "").strip()[:2000]
     pid = data.get("id")
+    if pid not in (None, "", 0):
+        # Мусор в теле запроса — это ответ владельцу, а не ошибка сервера.
+        try:
+            pid = int(pid)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "Неверный номер профиля"}
     if pid:
         row = await pool.fetchrow(
             """UPDATE farm_profiles SET name=$3, preset=$4, topic=$5, ai_prompt=$6,
                       ai_share=$7, activity=$8, updated_at=now()
                 WHERE id=$1 AND owner_id=$2 RETURNING *""",
-            int(pid), owner_id, name, preset, topic, prompt, ai_share, activity)
+            pid, owner_id, name, preset, topic, prompt, ai_share, activity)
     else:
         row = await pool.fetchrow(
             """INSERT INTO farm_profiles(owner_id, name, preset, topic, ai_prompt, ai_share, activity)

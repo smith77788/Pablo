@@ -73,6 +73,14 @@ async def _with_twofa(pool, owner_id: int, acc: dict) -> dict:
     return {**acc, "twofa_enc": enc}
 
 
+async def _bots_owned(pool, owner_id: int) -> dict[int, int]:
+    """Сколько живых ботов на каждом аккаунте: предел BotFather считается по ним."""
+    return {int(r["creator_acc_id"]): int(r["n"]) for r in await pool.fetch(
+        """SELECT creator_acc_id, count(*) AS n FROM farm_resources
+            WHERE owner_id=$1 AND kind='bot' AND status NOT IN ('failed','transferred','confirmed')
+              AND creator_acc_id IS NOT NULL GROUP BY creator_acc_id""", owner_id)}
+
+
 async def _pace_rows(pool, owner_id: int, kind: str, acc_ids: list[int]) -> dict[int, dict]:
     rows = await pool.fetch(
         "SELECT * FROM farm_account_pace WHERE kind=$1 AND acc_id = ANY($2::bigint[])",
@@ -107,9 +115,16 @@ async def _pace_update(pool, owner_id: int, acc_id: int, kind: str, *, done: int
         acc_id, kind, owner_id, done, learned_cap, until, exhausted)
 
 
-def _ready_at(p: Optional[dict], kind: str, daily_cap: int, rng: random.Random) -> Optional[datetime]:
-    """Когда аккаунт снова может создавать; None — сегодня/навсегда нельзя."""
-    now = _now()
+def _ready_at(p: Optional[dict], kind: str, daily_cap: int, rng: random.Random,
+              now: Optional[datetime] = None) -> Optional[datetime]:
+    """Когда аккаунт снова может создавать; None — сегодня/навсегда нельзя.
+
+    `now` обязателен для вызова из круга: тот, кто сравнивает «пора ли», должен
+    мерить момент теми же часами. Иначе свежий аккаунт без отметок получает срок
+    на микросекунды позже момента сравнения, круг считает, что ждать ещё рано, и
+    задание не создаёт НИ ОДНОГО ресурса, бесконечно засыпая на доли секунды.
+    """
+    now = now or _now()
     if not p:
         return now
     if p.get("exhausted"):
@@ -177,10 +192,7 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
     if not accs:
         return {"status": "failed", "summary": "Нет доступных аккаунтов: все на паузе, в карантине или не активны"}
     if kind == "bot":
-        owned = {int(r["creator_acc_id"]): int(r["n"]) for r in await pool.fetch(
-            """SELECT creator_acc_id, count(*) AS n FROM farm_resources
-                WHERE owner_id=$1 AND kind='bot' AND status NOT IN ('failed','transferred','confirmed')
-                  AND creator_acc_id IS NOT NULL GROUP BY creator_acc_id""", owner_id)}
+        owned = await _bots_owned(pool, owner_id)
         accs = [a for a in accs if owned.get(int(a["id"]), 0) < rf.bot_limit(a.get("is_premium"))]
     order = {int(a["id"]): i for i, a in enumerate(accs)}
     by_id = {int(a["id"]): a for a in accs}
@@ -286,13 +298,23 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
     async def pick() -> tuple[Optional[dict], Optional[float]]:
         """Аккаунт, чья очередь подошла раньше всех (по кругу); иначе — сколько ждать."""
         paces = await _pace_rows(pool, owner_id, pace_kind, list(by_id))
+        # Предел ботов считаем КАЖДЫЙ раз: иначе аккаунт с девятью ботами получит
+        # в одном прогоне ещё три и уйдёт за предел BotFather (10 без Premium,
+        # 20 с ним), а дальше BotFather начнёт отказывать всему заданию.
+        room = None
+        if pace_kind == "bot":
+            owned_now = await _bots_owned(pool, owner_id)
+            room = {aid for aid, a in by_id.items()
+                    if owned_now.get(aid, 0) < rf.bot_limit(a.get("is_premium"))}
         best = None
         soonest = None
         now = _now()
         for aid, acc in by_id.items():
             if aid in busy or acc_fail.get(aid, 0) >= 3:
                 continue
-            t = _ready_at(paces.get(aid), pace_kind, int(job["daily_cap"]), rng)
+            if room is not None and aid not in room:
+                continue
+            t = _ready_at(paces.get(aid), pace_kind, int(job["daily_cap"]), rng, now=now)
             if t is None:
                 continue
             if t <= now:
@@ -846,6 +868,8 @@ async def exec_transfer(pool, bot, op_id: int, owner_id: int, params: dict) -> d
     if not order:
         return {"status": "failed", "summary": "Заказ не найден"}
     if order["status"] != "running":
+        # Даже у заказа на паузе создателю пора выйти из подтверждённых каналов.
+        await _leave_confirmed(pool, owner_id, order_id, op_id, random.Random())
         return {"status": "done", "ok": 0, "summary": "Заказ не выполняется (пауза или завершён)"}
     pace = rf.PACES.get(order["pace"], rf.PACES["careful"])
     rng = random.Random()
@@ -1156,12 +1180,23 @@ async def _leave_confirmed(pool, owner_id: int, order_id: int, op_id: int, rng) 
 
 
 async def _maybe_finish_order(pool, owner_id: int, order_id: int) -> None:
+    """Заказ закрывается, только когда делать по нему больше нечего.
+
+    «Передано» — ещё не конец: владелец подтверждает получение руками, и лишь
+    после подтверждения создатель выходит из канала. Если закрыть заказ сразу
+    после передачи, подтверждение придёт в закрытый заказ, такт его обходит, и
+    создатель НАВСЕГДА остаётся в канале — а это место в его пределе Telegram.
+    """
     prog = await rf.order_progress(pool, owner_id, order_id)
     if not prog or prog["status"] != "running":
         return
     c = prog["counts"]
-    live = sum(c.get(s, 0) for s in ("planned", "awaiting_join", "transferring"))
-    if live == 0 and prog["shortfall"] == 0:
+    live = sum(c.get(s, 0) for s in ("planned", "awaiting_join", "transferring", "transferred"))
+    pending_exit = await pool.fetchval(
+        """SELECT 1 FROM farm_order_items i JOIN farm_resources r ON r.id=i.resource_id
+            WHERE i.order_id=$1 AND i.status='confirmed'
+              AND NOT r.creator_left AND r.kind <> 'bot' LIMIT 1""", order_id)
+    if live == 0 and not pending_exit and prog["shortfall"] == 0:
         await pool.execute("UPDATE farm_orders SET status='done', updated_at=now() "
                            "WHERE id=$1 AND status='running'", order_id)
 
