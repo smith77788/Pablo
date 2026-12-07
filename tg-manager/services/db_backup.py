@@ -380,6 +380,17 @@ async def _restore_shape(conn, columns: dict[str, list[str]]) -> tuple[list[str]
     return missing, different
 
 
+def _archive_sequence_values(manifest: dict) -> dict[str, int]:
+    """Both restore paths accept the same bigint counters, including legacy v1."""
+    sequences = manifest.get("sequences", {})
+    if not isinstance(sequences, dict) or any(
+        not name or "\x00" in name or type(value) is not int or not -(2**63) <= value < 2**63
+        for name, value in sequences.items()
+    ):
+        raise ValueError("неверное состояние последовательностей в манифесте")
+    return sequences
+
+
 async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dict:
     """Восстановить данные из архива. ВНИМАНИЕ: перезаписывает таблицы из дампа.
 
@@ -394,12 +405,7 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
     """
     manifest, tables = parse_archive(archive)
     columns = _archive_columns(tables)
-    sequences = manifest.get("sequences", {})
-    if not isinstance(sequences, dict) or any(
-        not name or "\x00" in name or type(value) is not int or not -(2**63) <= value < 2**63
-        for name, value in sequences.items()
-    ):
-        raise ValueError("неверное состояние последовательностей в манифесте")
+    sequences = _archive_sequence_values(manifest)
     called = manifest.get("sequence_is_called", {})
     report = {"restored": [], "skipped": [], "rows": 0}
     async with pool.acquire() as conn:
@@ -494,13 +500,33 @@ def _csv_rows(raw: bytes) -> int:
     return max(0, records + (boundary < len(raw)) - 1)
 
 
-async def restore_drill(pool, archive: bytes) -> dict:
-    """Учение: залить архив во временную схему и сверить строки. Без следов.
+async def _drill_sequence_checks(conn, sequences: dict[str, int]) -> dict:
+    """Check saved counters against target metadata only; never touch current state."""
+    rows = await conn.fetch("""
+        SELECT c.relname::text AS name, s.seqmin, s.seqmax
+          FROM pg_catalog.pg_namespace n
+          JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid
+          JOIN pg_catalog.pg_sequence s ON s.seqrelid = c.oid
+         WHERE n.nspname = 'public' AND c.relkind = 'S'
+           AND c.relname::text COLLATE pg_catalog."C" = ANY($1::text[])
+    """, list(sequences)) if sequences else []
+    bounds = {r["name"]: (r["seqmin"], r["seqmax"]) for r in rows}
+    missing = sorted(sequences.keys() - bounds.keys())
+    out_of_range = sorted(name for name, (lo, hi) in bounds.items()
+                          if not lo <= sequences[name] <= hi)
+    return {"recorded": len(sequences), "checked": len(bounds) - len(out_of_range),
+            "missing": missing, "out_of_range": out_of_range}
 
-    Возвращает {ok, tables, rows, mismatched: [...], skipped: [...]}.
+
+async def restore_drill(pool, archive: bytes) -> dict:
+    """Учение: сверить строки во временных таблицах и границы сохранённых счётчиков.
+
+    Метаданные не доказывают полноту архива или полномочия для записи в public.
+    Изменения временных таблиц откатываются.
     """
-    _manifest, tables = parse_archive(archive)
+    manifest, tables = parse_archive(archive)
     columns = _archive_columns(tables)
+    sequences = _archive_sequence_values(manifest)
     report = {"ok": False, "tables": 0, "rows": 0, "mismatched": [], "skipped": []}
     schema = "pg_temp"
     async with pool.acquire() as conn:
@@ -525,7 +551,9 @@ async def restore_drill(pool, archive: bytes) -> dict:
                 report["rows"] += int(got)
                 if int(got) != want:
                     report["mismatched"].append(f"{tbl}: {got} из {want}")
-            report["ok"] = bool(report["tables"]) and not (report["mismatched"] or report["skipped"])
+            counters = report["sequence_checks"] = await _drill_sequence_checks(conn, sequences)
+            report["ok"] = bool(report["tables"]) and not (
+                report["mismatched"] or report["skipped"] or counters["missing"] or counters["out_of_range"])
         finally:
             await tr.rollback()
     return report
@@ -665,18 +693,22 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
             try:
                 rep = await restore_drill(pool, archive)
                 result["drill"] = rep
+                counters = rep["sequence_checks"]
                 if rep["ok"]:
                     note = (note + "\n" if note else "") + (
-                        f"🧪 Учение восстановления: {rep['tables']} таблиц, "
-                        f"{rep['rows']} строк — ок")
+                        f"🧪 Учение восстановления: {rep['tables']} таблиц, {rep['rows']} строк — ок. "
+                        f"Проверены границы счётчиков из архива: {counters['checked']}.")
                 else:
                     mismatched = len(rep["mismatched"])
                     skipped = len(rep["skipped"])
+                    missing = len(counters["missing"])
+                    out_of_range = len(counters["out_of_range"])
                     log.error("db_backup: учение восстановления не пройдено: расхождения=%d, "
-                              "отсутствуют в целевой схеме=%d", mismatched, skipped)
+                              "отсутствуют таблицы=%d, отсутствуют счётчики=%d, вне границ=%d",
+                              mismatched, skipped, missing, out_of_range)
                     note = (note + "\n" if note else "") + (
-                        f"⚠️ Учение восстановления не пройдено: расхождения: {mismatched}, "
-                        f"нет в целевой схеме: {skipped}")
+                        f"⚠️ Учение не пройдено. Таблицы: расхождения {mismatched}, отсутствуют {skipped}. "
+                        f"Счётчики: отсутствуют {missing}, вне границ {out_of_range}.")
             except Exception as e:
                 # PostgreSQL COPY errors can include a literal field value or a
                 # complete source row. Keep the SQLSTATE, not the raw exception.
