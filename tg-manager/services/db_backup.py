@@ -718,9 +718,17 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
     except _SequenceDumpError as exc:
         log.warning("db_backup: проверка счётчиков не прошла (SQLSTATE=%s)", exc.sqlstate or "нет")
         return {"ok": False, "error": f"дамп: {exc}"}
-    except Exception as e:
-        log.warning("db_backup: снятие дампа упало: %s", e, exc_info=True)
-        return {"ok": False, "error": f"дамп: {e}"}
+    except Exception as exc:  # noqa: BLE001 - archive construction is a failure boundary
+        # PostgreSQL diagnostics can contain relation names and field data.
+        # The reason and SQLSTATE are useful without the text or traceback.
+        state = _backup_sqlstate(exc)
+        log.warning("db_backup: снятие дампа упало (тип=%s, SQLSTATE=%s)",
+                    type(exc).__name__, state or "нет")
+        message = ("недостаточно прав чтения для резервной копии"
+                   if state == "42501" else "не удалось сформировать резервную копию")
+        if state:
+            message += f" ({state})"
+        return {"ok": False, "error": f"дамп: {message}"}
     payload = archive
     if _encrypt_enabled():
         try:
