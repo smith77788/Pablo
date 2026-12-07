@@ -771,16 +771,17 @@ def shared_ops_mode(owner_id: "int | None" = None) -> bool:
 
 
 class _DailyProvisionalLease:
-    def __init__(self, task: asyncio.Task):
+    def __init__(self, task: asyncio.Task, *, exclusive_pool=None):
         self.task = task
         self.abandoned = False
+        self.exclusive_pool = exclusive_pool
 
 
 # Same local exclusion as a live holder, but never eligible for heartbeat.
-# Only the daily background claim path participates; all other admissions
-# keep the current semantics.
+# Background checks and the exclusive claim entry point share the quarantine.
 _daily_provisional_leases: dict[int, _DailyProvisionalLease] = {}
 _MAX_DAILY_PROVISIONALS = 128
+_MAX_EXCLUSIVE_PROVISIONALS = 2048
 _daily_lease_snapshot_gate = asyncio.Lock()
 _daily_releases_in_flight: dict[int, int] = {}
 _daily_uncertain_releases: set[int] = set()
@@ -1083,7 +1084,8 @@ async def _claim_confirmed_background_lease(pool, owner_id: int, account_id: int
                     if (account_id in _accounts_in_use or account_id in _daily_provisional_leases
                             or account_id in _daily_releases_in_flight
                             or account_id in _daily_uncertain_releases or _daily_uncertain_release_overflow
-                            or len(_daily_provisional_leases) >= _MAX_DAILY_PROVISIONALS):
+                            or sum(t.exclusive_pool is None for t in _daily_provisional_leases.values())
+                            >= _MAX_DAILY_PROVISIONALS):
                         return False
                     ticket = _DailyProvisionalLease(asyncio.create_task(start()))
                     _accounts_in_use.add(account_id)
@@ -1119,6 +1121,7 @@ async def _reap_daily_provisionals(pool) -> None:
         resolved = {
             aid: ticket for aid, ticket in _daily_provisional_leases.items()
             if ticket.abandoned and ticket.task.done()
+            and (ticket.exclusive_pool is None or ticket.exclusive_pool is pool)
         }
     if not resolved:
         return
@@ -1606,7 +1609,8 @@ async def _requeue_op_no_accounts(
             else:
                 await _finish_fleet_starved_op(
                     pool, op_id, owner_id,
-                    waited_min=int(waited.total_seconds() // 60), bot=bot)
+                    waited_min=int(waited.total_seconds() // 60), bot=bot,
+                    current_reason=reason)
             return
     wake = None
     if factory_wait and owner_id and factory_claimed_at is not None:
@@ -2261,7 +2265,7 @@ async def _finish_cancelled_op(
 
 async def _finish_fleet_starved_op(
     pool: "asyncpg.Pool", op_id: int, owner_id: int | None,
-    waited_min: int, bot=None,
+    waited_min: int, bot=None, *, current_reason: str = "",
 ) -> None:
     """Закрыть операцию, так и не дождавшуюся свободного флота, — честно.
 
@@ -2321,9 +2325,11 @@ async def _finish_fleet_starved_op(
     # очередь вместо настоящей помехи. Теперь берём слова исполнителя, которые
     # запомнил `_requeue_op_no_accounts`, и утверждаем от себя только то, что
     # знаем точно: сколько ждали и чем кончилось.
-    _last = str(info.get("last_error") or "").strip()
-    _held = _last if _last else "причину ожидания не удалось подтвердить"
-    reason = f"Не удалось начать работу за {waited_min} мин: {_held}"
+    _latest = str(current_reason or "").strip()[:300]
+    _last = str(info.get("last_error") or "").strip()[:300]
+    _held = _latest or _last or "причину ожидания не удалось подтвердить"
+    phase = "продолжить" if ok_n else "начать"
+    reason = f"Не удалось {phase} работу за {waited_min} мин: {_held}"
     summary = (
         f"⚠️ Успело {ok_n}, остальные цели не дождались своей очереди "
         f"за {waited_min} мин: {_held}"
@@ -2349,7 +2355,7 @@ async def _finish_fleet_starved_op(
     ):
         return
     log.warning(
-        "op_worker: op=%d op_type=%s → %s: флот был занят %d мин (ok=%d failed=%d)",
+        "op_worker: op=%d op_type=%s → %s: ожидание завершилось через %d мин (ok=%d failed=%d)",
         op_id, op_type, status, waited_min, ok_n, failed_n)
     _reliability_metric("infragram_op_fleet_starved_total", op_type=op_type)
     await _announce_op_outcome(
@@ -2357,16 +2363,17 @@ async def _finish_fleet_starved_op(
     # Этот исход НЕ проходит через общий блок уведомлений в _run_op_task (он
     # ниже по коду, а путь делает return), поэтому раньше операция владельца
     # умирала молча: он видел «ожидает», потом ничего.
+    from html import escape as _escape_wait_reason
+
     await _notify_owner_about_op(
         pool, bot, owner_id,
         (f"⚠️ <b>Операция #{op_id}</b> остановлена: {ok_n} целей уже "
          f"отработано, остальные {waited_min} мин не могли начать.\n\n"
-         f"Помеха: {_held}\n\nПовтор продолжит с того же места — уже "
-         f"отработанные цели он пропустит."
+         f"Последняя причина ожидания: {_escape_wait_reason(_held)}. "
+         f"Проверьте журнал перед повторным запуском."
          if ok_n else
-         f"❌ <b>Операция #{op_id}</b> не запустилась: {waited_min} мин не "
-         f"удавалось начать работу.\n\nПомеха: {_held}\n\nЗапустите её "
-         f"снова, когда помеха уйдёт."),
+         f"❌ <b>Операция #{op_id}</b>: за {waited_min} мин не удалось начать работу. "
+         f"Последняя причина ожидания: {_escape_wait_reason(_held)}."),
         dedup_key=f"no-accounts:{op_id}", op_id=op_id,
     )
 
@@ -2686,6 +2693,52 @@ def account_wanted_by_operation(acc_id: int) -> bool:
     return True
 
 
+async def _claim_exclusive_with_provisional(pool, ids: list[int]) -> list[int]:
+    """Confirm the existing DB reservation before a local marker can be renewed.
+
+    An abandoned reservation is never opened or renewed. If its transaction
+    might have committed, the existing reaper waits for a DB observation and
+    never shortens, forcibly releases, or transfers a current reservation.
+    """
+    # Do not translate a slow maintenance query into "all accounts busy".
+    # Before the provisional marker is installed, cancellation simply stops
+    # this wait; no local or database reservation belongs to this attempt.
+    async with _daily_lease_snapshot_gate:
+        async with _accounts_lock:
+            if pool is not _db_pool or _shutting_down:
+                return []
+            local = [a for a in dict.fromkeys(ids)
+                     if a not in _accounts_in_use and a not in _daily_releases_in_flight]
+            if not local or len(_daily_provisional_leases) + len(local) > _MAX_EXCLUSIVE_PROVISIONALS:
+                return []
+            ticket = _DailyProvisionalLease(
+                asyncio.create_task(_db_claim(local)), exclusive_pool=pool,
+            )
+            _accounts_in_use.update(local)
+            _daily_provisional_leases.update(dict.fromkeys(local, ticket))
+    try:
+        granted = set(await asyncio.shield(ticket.task))
+        async with _accounts_lock:
+            if ticket.abandoned or pool is not _db_pool or _shutting_down:
+                ticket.abandoned = True
+                return []
+            if any(_daily_provisional_leases.get(a) is not ticket for a in local):
+                ticket.abandoned = True
+                return []
+            for aid in local:
+                _daily_provisional_leases.pop(aid)
+                if aid not in granted:
+                    _accounts_in_use.discard(aid)
+            return [aid for aid in local if aid in granted]
+    except asyncio.CancelledError:
+        ticket.abandoned = True
+        raise
+    except Exception as exc:
+        ticket.abandoned = True
+        log.warning("Exclusive reservation not confirmed (%s)", type(exc).__name__)
+        return []
+
+
 async def try_claim_accounts(acc_ids: list[int]) -> list[int]:
     """Захват под живые сессии; операция, не получившая НИЧЕГО, ждёт фон.
 
@@ -2768,6 +2821,9 @@ async def _try_claim_accounts_now(acc_ids: list[int]) -> list[int]:
             return []
     if shared_ops_mode() and op_id is not None:
         return await _claim_shared(op_id, ids)
+    if _db_pool is not None:
+        return await _claim_exclusive_with_provisional(_db_pool, ids)
+    # Lightweight deployments/tests without a lease pool keep their old path.
     async with _accounts_lock:
         local = [a for a in ids if a not in _accounts_in_use]
         _accounts_in_use.update(local)          # предварительный захват
@@ -7988,7 +8044,8 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                         pool, op_id, bot=bot, owner_id=owner_id,
                         # Слова исполнителя о помехе: по истечении предела их
                         # сообщают владельцу вместо выдуманной причины.
-                        reason=str(result.get("reason") or ""),
+                        reason=(str(result.get("reason") or "").strip()
+                                or str(result.get("summary") or "").strip()),
                         factory_wait=result.get("factory_wait"), factory_claimed_at=row.get("dispatch_claimed_at"),
                         **({"factory_unconfirmed": True}
                            if op_type == "bulk_create_channels" and result.get("factory_unconfirmed") is True
@@ -18642,9 +18699,18 @@ async def _exec_check_accounts_health(
     _cross_owner = bool(params.get("cross_owner"))
     permanent_admin = False
     if account_ids and _cross_owner:
-        from bot.utils.subscription import _admin_ids
+        # Проверка ПРАВ, а не список получателей — и берётся она общей дверью
+        # `is_platform_admin`, а не переменной окружения ADMIN_IDS. Разница
+        # настоящая: в том узком списке нет вошедших в админку по секрету, а
+        # мини-апп таких людей админами считает — то есть владелец, которому
+        # дверь уже разрешила платформенный срез, здесь получал бы
+        # `permanent_admin=False` и зависел от того, успела ли его сессия лечь
+        # в `platform_admin_sessions`. Плюс чтение того списка в этом файле
+        # стережёт ратчет: оповещения о защите не должны резолвить получателей
+        # своим узким списком (tests/test_a_protective_alert_reaches_someone.py).
+        from bot.utils.subscription import is_platform_admin
 
-        permanent_admin = owner_id in _admin_ids()
+        permanent_admin = is_platform_admin(owner_id)
         _where = """WHERE a.id = ANY($1::bigint[])
                      AND (a.owner_id=$2 OR $3::boolean OR EXISTS (
                          SELECT 1 FROM platform_admin_sessions s
@@ -20973,8 +21039,9 @@ async def _exec_deploy_network(
                            and await _store_project_create_receipt(pool,instance_id,op_id,fields))
                 if not await _record_network_node(pool, **fields, **({"receipt_op":op_id} if receipt else {})):
                     if receipt:
+                        message = "Ответ Telegram сохранён. Повторим только запись в каталог."
                         return {"status":"requeue","project_local_repair":True,"created":created,"ok":created,
-                                "summary":"Ответ Telegram сохранён. Повторим только запись в каталог."}
+                                "reason":message,"summary":message}
                     return {"status": "partial" if created else "failed", "ok": created, "failed": 1,
                             "unmarked": 1, "created": created, "wired": wired,
                             "summary": f"Требуется сверка узла #{n['id']}: Telegram вернул ID {ch_id}, но запись не подтвердилась."}

@@ -74,7 +74,7 @@ def test_stale_clock_closes_the_operation_instantly(monkeypatch):
     """Цена ненулевых часов: закрытие на первой же встрече с занятым флотом."""
     closed: list[int] = []
 
-    async def _close(pool, op_id, owner_id, waited_min=0, bot=None):
+    async def _close(pool, op_id, owner_id, waited_min=0, bot=None, *, current_reason=""):
         closed.append(waited_min)
 
     monkeypatch.setattr(op_worker, "_finish_fleet_starved_op", _close)

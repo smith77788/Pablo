@@ -236,7 +236,9 @@ def test_owner_hears_the_plain_truth_when_nothing_ran(spies):
     pool = _Pool(ok_n=0)
     _starve(pool, spies)
     _owner, text = spies["notified"][0]
-    assert "не запустилась" in text and "занят" in text
+    assert "не удалось начать работу" in text
+    assert "причину ожидания не удалось подтвердить" in text
+    assert "занят" not in text
 
 
 # ── Чужой терминальный статус не затирается ──────────────────────────────────

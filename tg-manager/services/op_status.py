@@ -296,7 +296,9 @@ def sql_error_reason(alias: str = "") -> str:
     пока операция ещё 'pending' и реально ждёт, — её и ради неё писали.
 
     После завершения известные сообщения о возврате в очередь при рестарте
-    больше не описывают состояние операции. Остальные причины сохраняются.
+    больше не описывают состояние операции. У отменённой операции причина
+    ожидания тоже уже не является причиной остановки; оставляем только
+    явно записанную терминальную причину и причину из результата.
 
     Так же и причина ожидания флота («Все аккаунты заняты другой операцией»).
     Её пишет каждый возврат в очередь, и никто не стирает, когда операция
@@ -313,9 +315,9 @@ def sql_error_reason(alias: str = "") -> str:
     return (
         f"CASE WHEN {a}status = 'running' THEN NULL ELSE "
         f"COALESCE(NULLIF({a}error_msg, ''), "
-        f"NULLIF(CASE WHEN {a}status IN {sql_terminal_list()} "
+        f"NULLIF(CASE WHEN {a}status = 'cancelled' OR ({a}status IN {sql_terminal_list()} "
         f"AND ({a}last_error IN ('{REVIVE_AFTER_RESTART}', '{REQUEUE_ON_SHUTDOWN}') "
-        f"OR {a}last_error LIKE '{FLEET_WAIT_LIKE}') "
+        f"OR {a}last_error LIKE '{FLEET_WAIT_LIKE}')) "
         f"THEN NULL ELSE {a}last_error END, ''), "
         f"{a}result->>'reason') END"
     )

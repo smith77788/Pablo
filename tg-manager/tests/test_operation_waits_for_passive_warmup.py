@@ -187,7 +187,7 @@ def test_fleet_wait_reason_still_visible_while_waiting_and_on_real_starvation():
     starved = "Не удалось начать работу за 21 мин: " + BUSY
     assert _reason("failed", BUSY, error_msg=starved) == starved
     # Чужие причины у завершённой операции не прячем.
-    assert _reason("cancelled", "FloodWait 300 с") == "FloodWait 300 с"
+    assert _reason("partial", "FloodWait 300 с") == "FloodWait 300 с"
 
 
 def test_shared_claim_door_also_makes_warmup_yield(monkeypatch):

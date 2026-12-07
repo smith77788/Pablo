@@ -54,7 +54,10 @@ async def _reasons() -> dict[str, str | None]:
               ('partial_shutdown',   'partial', NULL::text, $2::text, '{{"reason":"Часть целей пропущена"}}'::jsonb),
               ('failed_shutdown',    'failed',  'Реальный отказ'::text, $2::text, NULL::jsonb),
               ('pending_shutdown',   'pending', NULL::text, $2::text, NULL::jsonb),
-              ('cancelled_note',      'cancelled', NULL::text, 'Последняя причина'::text, NULL::jsonb)
+              ('cancelled_note',      'cancelled', NULL::text, 'Последняя причина'::text, NULL::jsonb),
+              ('cancelled_reason',    'cancelled', NULL::text, 'Устаревшее ожидание'::text,
+                  '{{"reason":"Остановка подтверждена"}}'::jsonb),
+              ('cancelled_error',     'cancelled', 'Терминальная причина'::text, 'Устаревшее ожидание'::text, NULL::jsonb)
             ) AS t(tag, status, error_msg, last_error, result)
             """,
             op_status.REVIVE_AFTER_RESTART,
@@ -93,4 +96,6 @@ async def test_terminal_operation_suppresses_only_known_restart_messages():
     assert by["partial_shutdown"] == "Часть целей пропущена"
     assert by["failed_shutdown"] == "Реальный отказ"
     assert by["pending_shutdown"] == op_status.REQUEUE_ON_SHUTDOWN
-    assert by["cancelled_note"] == "Последняя причина"
+    assert by["cancelled_note"] is None
+    assert by["cancelled_reason"] == "Остановка подтверждена"
+    assert by["cancelled_error"] == "Терминальная причина"

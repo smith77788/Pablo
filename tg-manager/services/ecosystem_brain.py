@@ -1532,6 +1532,29 @@ async def sync_ecosystem_scores(
 # ── Member Sync Engine ────────────────────────────────────────────────────────
 
 
+def _proxy_label(row, oid) -> str:
+    """Как назвать прокси в отчёте синхронизации — через общую дверь показа.
+
+    Раньше здесь стояло `row["proxy_url"]` прямо из базы, а колонка хранится
+    ЗАШИФРОВАННОЙ (token_vault): в отчёте стоял кусок шифротекста «ENC:8f2a…»,
+    то есть владелец не мог отличить один свой прокси от другого — и это при
+    том, что расшифрованный адрес нёс бы логин и пароль, которым в отчёте
+    делать нечего. `proxy_hygiene.proxy_display` решает оба: свой ярлык, иначе
+    адрес без логина-пароля.
+    """
+    from services.proxy_hygiene import proxy_display
+
+    try:
+        if not (row.get("label") or row["proxy_url"]):
+            # `proxy_display` отдаёт здесь «без названия» — для карточки прокси
+            # это верно, а в отчёте о составе так назвались бы ВСЕ такие
+            # строки, и владелец не отличил бы их друг от друга.
+            return f"proxy#{oid}"
+        return proxy_display(row["proxy_url"], row.get("label")) or f"proxy#{oid}"
+    except Exception:  # отчёт не должен падать из-за подписи одной строки
+        return f"proxy#{oid}"
+
+
 async def sync_ecosystem_members(
     pool: asyncpg.Pool,
     ecosystem_id: int,
@@ -1595,7 +1618,7 @@ async def sync_ecosystem_members(
     )
     await _prefetch(
         ("proxy",),
-        "SELECT id, is_active, is_alive, proxy_url FROM user_proxies "
+        "SELECT id, is_active, is_alive, proxy_url, label FROM user_proxies "
         "WHERE id = ANY($1::bigint[]) AND owner_id=$2",
         lambda r: _proxies.__setitem__(int(r["id"]), dict(r)),
     )
@@ -1674,7 +1697,7 @@ async def sync_ecosystem_members(
                         {
                             "type": otype,
                             "id": oid,
-                            "label": row["proxy_url"] or f"proxy#{oid}",
+                            "label": _proxy_label(row, oid),
                             "issue": "прокси неактивен",
                         }
                     )
@@ -1683,7 +1706,7 @@ async def sync_ecosystem_members(
                         {
                             "type": otype,
                             "id": oid,
-                            "label": row["proxy_url"] or f"proxy#{oid}",
+                            "label": _proxy_label(row, oid),
                             "issue": "прокси недоступен (is_alive=False)",
                         }
                     )
