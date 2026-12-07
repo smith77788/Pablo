@@ -37,6 +37,7 @@ _STATUS_ICON = {
     "pending": "⏳",
     "running": "🔄",
     "skipped": "⏩",
+    "observed": "📝",
 }
 _ANOMALY_ICON = {
     "error_spike": "⚡",
@@ -122,7 +123,7 @@ async def _show_hc_menu(
     if warning_count:
         lines.append(f"🟡 Предупреждений: <b>{warning_count}</b>")
     if recent_recoveries:
-        lines.append(f"🔄 Восстановлений за 24ч: <b>{recent_recoveries}</b>")
+        lines.append(f"🔄 Записей в истории восстановления за 24ч: <b>{recent_recoveries}</b>")
 
     if not critical_count and not warning_count:
         lines.append("✅ <b>Инфраструктура в норме — аномалий нет</b>")
@@ -295,6 +296,8 @@ async def cb_hc_recoveries(
         icon = _RECOVERY_ICON.get(rtype, "⚙️")
         status_icon = _STATUS_ICON.get(ev.get("status", ""), "•")
         action = ev.get("action", "")
+        if action == "report_unfinished":
+            action = "Требует проверки; не восстановлена"
         target_id = ev.get("target_id")
         target_label = f"#{target_id}" if target_id else ""
         created = ""
@@ -346,29 +349,34 @@ async def cb_hc_run_recovery(
         from services import recovery_engine
 
         # Запустить recovery engine для этого пользователя
-        actions = await recovery_engine._recover_owner(pool, None, owner_id)
+        actions = await recovery_engine._recover_owner(pool, None, owner_id, report_trigger="manual")
         success = [a for a in actions if a.status == "success"]
         skipped = [a for a in actions if a.status == "skipped"]
+        observed = [a for a in actions if a.status == "observed"]
 
         lines = ["🔄 <b>Восстановление — результаты</b>\n"]
         if not actions:
-            lines.append("✅ Проблем не обнаружено — инфраструктура в норме.")
+            lines.append("Новых действий или записей нет. Нерешённые случаи можно проверить в истории.")
         else:
             for a in actions[:8]:
                 icon = _RECOVERY_ICON.get(a.recovery_type, "⚙️")
                 status_icon = _STATUS_ICON.get(a.status, "•")
                 sev_icon = _SEVERITY_ICON.get(a.severity, "⚠️")
                 label = a.details.get("label", f"#{a.target_id}")
+                action = {
+                    "report_unfinished": "Требует проверки; не восстановлена",
+                    "report_unavailable": "Не удалось подтвердить запись в истории",
+                }.get(a.action, a.action)
                 lines.append(
-                    f"{status_icon}{icon} {sev_icon} <b>{a.recovery_type}</b> → {a.action}"
-                    f" ({html.escape(str(label))})"
+                    f"{status_icon}{icon} {sev_icon} <b>{a.recovery_type}</b> → {action}"
+                    f"{f' ({html.escape(str(label))})' if a.target_id is not None else ''}"
                 )
             if len(actions) > 8:
-                lines.append(f"<i>...и ещё {len(actions) - 8} действий</i>")
+                lines.append(f"<i>...и ещё {len(actions) - 8} событий</i>")
 
             lines.append(
-                f"\n<b>Итого:</b> {len(actions)} действий, "
-                f"{len(success)} успешных, {len(skipped)} пропущено."
+                f"\n<b>Итого:</b> {len(actions)} событий: "
+                f"{len(success)} успешных, {len(skipped)} пропущено, {len(observed)} требуют проверки."
             )
 
         kb = InlineKeyboardBuilder()

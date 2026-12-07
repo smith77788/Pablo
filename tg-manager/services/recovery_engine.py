@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from dataclasses import dataclass, field
@@ -94,13 +95,13 @@ async def run_full_recovery(pool: asyncpg.Pool, bot) -> list[RecoveryAction]:
 
 
 async def _recover_owner(
-    pool: asyncpg.Pool, bot, owner_id: int
+    pool: asyncpg.Pool, bot, owner_id: int, *, report_trigger: str = 'auto',
 ) -> list[RecoveryAction]:
     tasks = [
         _account_recovery(pool, bot, owner_id),
         _proxy_recovery(pool, bot, owner_id),
         _queue_recovery(pool, bot, owner_id),
-        _operation_recovery(pool, bot, owner_id),
+        _operation_recovery(pool, bot, owner_id, report_trigger=report_trigger),
     ]
     results = await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -694,67 +695,85 @@ async def _queue_recovery(
 
 
 async def _operation_recovery(
-    pool: asyncpg.Pool, bot, owner_id: int
+    pool: asyncpg.Pool, bot, owner_id: int, *, report_trigger: str = 'auto',
 ) -> list[RecoveryAction]:
-    """Восстанавливает операции с retry_count >= max_retries — уведомляет владельца."""
-    actions: list[RecoveryAction] = []
+    """Record observations of exhausted attempts; do not retry or send a notice."""
+    from services import op_status as _ost_reason
 
     try:
-        from services import op_status as _ost_reason
-
-        # 'partial' здесь обязателен наравне с 'failed': операция, взявшая часть
-        # целей и исчерпавшая попытки, недоведена ровно так же, и её владелец
-        # должен узнать. Пока фильтр был только по 'failed', эскалация молча
-        # пропускала как раз те операции, где незакрытой работы больше всего.
-        terminal_failed = await pool.fetch(
-            f"""SELECT id, op_type, retry_count, max_retries, status,
-                      {_ost_reason.sql_error_reason()} AS error_msg, created_at
-               FROM operation_queue
-               WHERE owner_id=$1
-                 AND status IN {_ost_reason.sql_unfinished_list()}
-                 AND dead_letter_receipt_due_at IS NULL
-                 AND retry_count >= COALESCE(max_retries, 3)
-                 AND finished_at > NOW() - INTERVAL '1 hour'
-                 AND (notified_at IS NULL OR notified_at < NOW() - INTERVAL '3 hours')
-               ORDER BY finished_at DESC
-               LIMIT 5""",
-            owner_id,
-        )
-        if terminal_failed:
-            # Обновляем notified_at для предотвращения дублей
-            ids = [r["id"] for r in terminal_failed]
-            await pool.execute(
-                "UPDATE operation_queue SET notified_at=NOW() WHERE id=ANY($1)",
-                ids,
-            )
-
-            for op in terminal_failed:
-                # Defense-in-depth: успешную операцию (DONE) не эскалируем, даже
-                # если она просочилась в выборку. SQL-фильтр её исключает, но
-                # завершённая операция с остаточным error_msg/retry_count не
-                # должна тревожить владельца «провалом» — это ложный сигнал.
-                if _ost_reason.normalize(op.get("status")) in _ost_reason.SUCCESSFUL:
-                    continue
-                action = RecoveryAction(
-                    recovery_type="operation",
-                    target_type="operation",
-                    target_id=op["id"],
-                    action="escalate",
-                    severity="warning",
-                    owner_id=owner_id,
-                    details={
-                        "op_type": op["op_type"],
-                        "retry_count": op.get("retry_count"),
-                        "error_msg": (op.get("error_msg") or "")[:200],
-                    },
-                    outcome={"notification": "sent"},
-                    status="success",
+        async with pool.acquire() as conn:
+            async with conn.transaction(isolation="read_committed"):
+                # Serialize reports for one owner. The following statement sees
+                # the prior committed report (unlike locking inside its snapshot).
+                locked = await conn.fetchval(
+                    "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))",
+                    f"infragram:unfinished-recovery-report:{owner_id}",
                 )
-                actions.append(action)
+                if not locked:
+                    return []
+                entries = await conn.fetch(
+                    f"""WITH candidates AS (
+                        SELECT oq.id, oq.owner_id, oq.op_type, oq.status, oq.retry_count,
+                               jsonb_build_array(oq.retry_count, EXTRACT(EPOCH FROM oq.started_at),
+                                                 EXTRACT(EPOCH FROM oq.finished_at)) AS attempt,
+                               oq.finished_at
+                        FROM operation_queue oq
+                        WHERE oq.owner_id=$1
+                          AND oq.status IN {_ost_reason.sql_unfinished_list()}
+                          AND oq.dead_letter_receipt_due_at IS NULL
+                          AND oq.retry_count >= COALESCE(oq.max_retries, 3)
+                          AND oq.finished_at > statement_timestamp() - INTERVAL '1 hour'
+                          AND oq.finished_at <= statement_timestamp()
+                          AND NOT EXISTS (
+                              SELECT 1 FROM recovery_events r
+                              WHERE r.owner_id=oq.owner_id AND r.target_id=oq.id
+                                AND r.recovery_type='operation' AND r.target_type='operation'
+                                AND r.action='report_unfinished'
+                                AND r.created_at > statement_timestamp() - INTERVAL '3 hours'
+                                AND r.details->'attempt' = jsonb_build_array(
+                                    oq.retry_count, EXTRACT(EPOCH FROM oq.started_at),
+                                    EXTRACT(EPOCH FROM oq.finished_at))
+                          )
+                        ORDER BY oq.finished_at DESC, oq.id DESC
+                        LIMIT 5
+                        FOR SHARE OF oq SKIP LOCKED
+                    ), recorded AS (
+                    INSERT INTO recovery_events (
+                        owner_id, recovery_type, target_type, target_id, trigger,
+                        action, status, severity, details, outcome, started_at, completed_at
+                    )
+                    SELECT owner_id, 'operation', 'operation', id, $2,
+                           'report_unfinished', 'observed', 'warning',
+                           jsonb_build_object('op_type', op_type, 'status', status,
+                                              'retry_count', retry_count, 'attempt', attempt),
+                           jsonb_build_object('notification', 'not_sent', 'restored', false),
+                           statement_timestamp(), statement_timestamp()
+                    FROM candidates ORDER BY finished_at DESC, id DESC
+                    RETURNING id, target_id, details
+                    )
+                    SELECT target_id, details FROM recorded ORDER BY id""",
+                    owner_id, report_trigger,
+                )
     except Exception as e:
-        log.debug("operation_recovery failed owner=%d: %s", owner_id, e)
+        log.debug("operation recovery observation unavailable owner=%d (%s)", owner_id, type(e).__name__)
+        if report_trigger == "manual":
+            return [RecoveryAction(
+                recovery_type="operation", target_type="operation", target_id=None,
+                action="report_unavailable", severity="warning", owner_id=owner_id,
+                status="failed",
+            )]
+        return []
 
-    return actions
+    # Return a report only after the durable journal transaction commits.
+    return [
+        RecoveryAction(
+            recovery_type="operation", target_type="operation", target_id=row["target_id"],
+            action="report_unfinished", severity="warning", owner_id=owner_id,
+            details=json.loads(row["details"]) if isinstance(row["details"], str) else row["details"],
+            outcome={"notification": "not_sent", "restored": False}, status="observed",
+        )
+        for row in entries
+    ]
 
 
 # ─── Запись в БД ──────────────────────────────────────────────────────────────
