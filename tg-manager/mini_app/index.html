@@ -1552,6 +1552,9 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 :is(input,textarea).ff-control{width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px}
 textarea.ff-control{resize:vertical}
 .ff-gap{margin-top:4px}
+/* Named first-level shortcuts stay readable on a 320px Telegram viewport. */
+.collection-shortcuts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(125px,100%),1fr));gap:6px;margin:0 0 10px}
+.collection-shortcuts .btn{min-width:0;min-height:44px;padding:6px 8px;white-space:normal;overflow-wrap:anywhere;font-size:12px;line-height:1.25}
 </style>
 <script>
   /* PWA: регистрируем service worker после загрузки — не мешаем запуску
@@ -1790,6 +1793,10 @@ textarea.ff-control{resize:vertical}
       <div class="sec-row" style="margin:0 0 8px"><div class="sec" style="margin:0">🧭 Что делать дальше</div><span class="sec-btn" onclick="loadNextActions(true)">Обновить</span></div>
       <div class="copilot-list"></div>
     </div>
+    <div id="botCatalogShortcuts" class="collection-shortcuts" role="group" aria-label="Переходы по ботам">
+      <button type="button" class="btn btn-s" onclick="showDiscoveredBots()">Найденные боты</button>
+      <button type="button" class="btn btn-s" onclick="openBotNet()">Сеть ботов</button>
+    </div>
     <!-- Инструменты списка прячутся, пока ботов нет (renderBots): десять
          действий над пустотой выталкивали «подключите первого бота» за край
          экрана, и новичок не понимал, с чего начать. -->
@@ -1805,7 +1812,6 @@ textarea.ff-control{resize:vertical}
       <!-- Инвентаризация флота: боты, созданные с аккаунтов, скану ресурсов
            не видны (бот — не канал), и раньше их нельзя было найти вовсе. -->
       <button class="btn btn-s" onclick="scanFleetBots()" style="flex:1 1 auto;font-size:13px;padding:10px 6px">🔍 Найти на флоте</button>
-      <button class="btn btn-s" onclick="showDiscoveredBots()" style="flex:1 1 auto;font-size:13px;padding:10px 6px">📋 Найденные</button>
       <button class="btn btn-p" onclick="connectDiscoveredBots()" style="flex:1 1 auto;font-size:13px;padding:10px 6px">🔌 Подключить найденных</button>
       <!-- Bot Mesh: без включённого режима bot-to-bot боты не получают апдейты
            друг от друга; включает только аккаунт-владелец через @BotFather. -->
@@ -1938,6 +1944,12 @@ textarea.ff-control{resize:vertical}
     </div>
   </div>
   <div class="sb">
+    <div id="accountCatalogShortcuts" class="collection-shortcuts" role="group" aria-label="Переходы по аккаунтам">
+      <button type="button" class="btn btn-s" onclick="openProfilesHub()">Оформление профилей</button>
+      <button type="button" class="btn btn-s" onclick="openDevices()">Входы Infragram</button>
+      <button type="button" class="btn btn-s" onclick="openFleetDoctor()">Диагностика флота</button>
+      <button type="button" class="btn btn-s" onclick="openSettings()">Настройки Infragram</button>
+    </div>
     <!-- Откуда красная цифра на вкладке «Аккаунты» (screens/tab_badges.js). -->
     <div id="badgeSrc-accounts"></div>
     <div class="card" id="accOwnerSessions" style="margin:0 0 12px;padding:12px">
@@ -1995,7 +2007,6 @@ textarea.ff-control{resize:vertical}
     <!-- Поднять флот: снять залипшие блокировки с недавно переподключённых аккаунтов -->
     <button class="btn btn-g" onclick="reviveFleet()" title="Снять залипшие блокировки (in_operation/кулдаун/траст) с переподключённого флота, чтобы он сразу заработал" style="width:100%;margin:0 0 8px">🚀 Поднять флот</button>
     <button class="btn btn-t" onclick="openChatWarmup()" title="Флот вступает в указанный чат и ведёт осмысленный ИИ-диалог: между собой и с реальными участниками" style="width:100%;margin:0 0 8px">💬 Разогрев чата флотом</button>
-    <button class="btn btn-o" onclick="openFleetDoctor()" title="Почему операции не исполняются: воронка отбора аккаунтов, залипшие состояния, последние ошибки" style="width:100%;margin:0 0 8px">🩺 Диагностика флота</button>
     <!-- Поиск по аккаунтам (серверный, снимает 100-лимит) -->
     <input id="accSearch" type="text" oninput="onAccSearch(this.value)" placeholder="🔍 Поиск: телефон / имя / @username" style="width:100%;padding:9px 12px;margin-bottom:8px;border-radius:var(--radius);border:1.5px solid rgba(var(--fg-rgb),.12);background:rgba(var(--fg-rgb),.06);color:var(--text);font-size:13px">
     <!-- Сортировка и сохранённые виды (screens/fleet_tools.js) -->
@@ -2341,8 +2352,8 @@ textarea.ff-control{resize:vertical}
   <div class="sub-sb">
     <!-- Действия по каналам. Было шесть рядов кнопок (десять штук) над
          списком, и сам список уезжал за экран. На виду — частое: публикация,
-         создание, выбор, администратор каналов. Редкое и служебное (импорт,
-         обновление данных, чистка чужих, удалённые) — в «⋯ Ещё». -->
+         создание, выбор, администратор каналов и каталог. Отдельная
+         очистка каталога остаётся в «⋯ Ещё». -->
     <div style="display:flex;gap:8px;padding:4px 0 6px">
       <button class="btn btn-p" onclick="openMassPub()" style="flex:2 1 auto;font-size:13px;padding:10px 6px">📤 Публикация</button>
       <button class="btn btn-s" onclick="openChannelFactory()" style="flex:1 1 auto;font-size:13px;padding:10px 6px">🏭 Создать</button>
@@ -2355,6 +2366,11 @@ textarea.ff-control{resize:vertical}
            не находили вовсе. -->
       <button class="btn btn-s" onclick="openVaAdmin()" style="flex:1 1 auto;font-size:13px;padding:10px 6px" title="Свой администратор на каждый канал: сам изучает нишу, строит контент-план, пишет и публикует посты, следит за статистикой">🧠 Администратор</button>
       <button class="btn btn-s" onclick="openVaPosts()" style="flex:1 1 auto;font-size:13px;padding:10px 6px" title="Что реально опубликовал виртуальный администратор — с переходом к посту в канале">📝 Посты</button>
+    </div>
+    <div id="channelCatalogShortcuts" class="collection-shortcuts" role="group" aria-label="Управление каталогом каналов">
+      <button type="button" class="btn btn-s" onclick="chooseChannelCatalogImport()">Импорт каналов и групп</button>
+      <button type="button" class="btn btn-s" onclick="refreshChannelsMeta()">Обновить данные</button>
+      <button type="button" class="btn btn-s" onclick="openRemovedChannels()">Удалённые и недоступные</button>
     </div>
     <!-- Поиск и срезы. Список рисовался целиком и без фильтров: после «Фабрики
          каналов» это сотни строк, а роль (владелец / админ / просто участник)
@@ -35862,24 +35878,21 @@ async function importAllResources(kind) {
 
 // Переопределить «мою инфраструктуру»: сессии проверяют роль аккаунта в каждом
 // канале, чужие (только участник) удаляются из списка. Операция reclassify_channels.
-// «⋯ Ещё» на экране каналов: редкие и служебные действия. Подпись под каждым
-// объясняет, что именно случится, — раньше это жило во всплывающем title,
-// которого на телефоне не видно.
+async function chooseChannelCatalogImport() {
+  const v = await askChoice('Импорт в каталог', [
+    {value:'channels', label:'📥 Каналы', sub:'Где ваш аккаунт владелец или администратор'},
+    {value:'groups', label:'💬 Группы', sub:'Где состоят ваши подключённые аккаунты'},
+  ]);
+  if (v === 'channels' || v === 'groups') await importAllResources(v);
+}
+
 async function chMoreActions() {
   const v = await askChoice('Ещё по каналам', [
-    {value: 'imp_ch', label: '📥 Импорт каналов с аккаунтов', sub: 'Найти каналы, где ваш аккаунт создатель или админ, и завести их сюда'},
-    {value: 'imp_gr', label: '📥 Импорт групп', sub: 'Найти группы, где состоят ваши аккаунты, и завести их сюда'},
-    {value: 'refresh', label: '🔄 Обновить данные из Telegram', sub: 'Имя, ссылка и число участников. Ничего не удаляет'},
     {value: 'mine', label: '🧹 Только мои (убрать чужие)', sub: 'Убрать карточки только при подтверждённой роли участника у всех проверенных аккаунтов'},
-    {value: 'problems', label: '🛡 Убрать проблемные', sub: 'По итогу проверки: заблокированные, в теневом бане и недоступные — убрать из списка'},
-    {value: 'removed', label: '🗑 Удалённые и недоступные', sub: 'Что вы удалили и что пропало в Telegram'},
+    {value: 'problems', label: '🛡 Убрать проблемные', sub: 'Открыть очистку каталога по результатам проверки'},
   ]);
-  if (v === 'imp_ch') return importAllResources('channels');
-  if (v === 'imp_gr') return importAllResources('groups');
-  if (v === 'refresh') return refreshChannelsMeta();
   if (v === 'mine') return reclassifyChannels();
   if (v === 'problems') return openRestrictionCleanup(0);
-  if (v === 'removed') return openRemovedChannels();
 }
 async function reclassifyChannels() {
   if (!await askConfirm('Проверить роль во всех каналах/группах и убрать чужие (где аккаунт только подписчик)?\n\nУбираются только карточки без подтверждённых прав, когда все аккаунты подтвердили роль участника. При неполной проверке карточки сохраняются. В Telegram ничего не удаляется.')) return;
