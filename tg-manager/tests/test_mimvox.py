@@ -104,6 +104,15 @@ def test_authenticated_voice_workflow_and_isolation(monkeypatch):
                 before = len(calls)
                 monkeypatch.setenv("MIMVOX_ENABLED", "false")
                 assert not (await (await client.get(path, headers=auth)).json())["enabled"]
+                for invalid in ({}, {**payload, "voice": []}, {**payload, "format": "raw"},
+                                {**payload, "consent": False}, {**payload, "text": 123},
+                                {**payload, "language": []}, {**payload, "voice": ""}):
+                    assert (await client.post(path + "/speech", json=invalid, headers=auth)).status == 400
+                assert (await client.post(path + "/speech", json=payload, headers=auth)).status == 503
+                assert len(calls) == before
+                monkeypatch.setenv("MIMVOX_ENABLED", "true")
+                monkeypatch.delenv("MIMVOX_BASE_URL")
+                assert (await client.post(path + "/speech", json={}, headers=auth)).status == 400
                 assert (await client.post(path + "/speech", json=payload, headers=auth)).status == 503
                 assert len(calls) == before
 
