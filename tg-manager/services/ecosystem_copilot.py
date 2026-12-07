@@ -90,6 +90,30 @@ async def reload_snoozes_from_db(pool: asyncpg.Pool) -> None:
             _snooze_until.pop(owner_id, None)
 
 
+async def snooze_until(pool: asyncpg.Pool, owner_id: int) -> float:
+    """До какого времени (unix) заглушены оповещения — ИЗ БАЗЫ, не из памяти.
+
+    `is_snoozed` ниже читает только словарь этого процесса, и для web-процесса
+    (мини-апп) он всегда пуст: заглушку ставят в одном процессе, а словарь
+    живёт в каждом свой. То есть экран, спросивший `is_snoozed`, ответил бы
+    «оповещения приходят» владельцу, который их только что отложил, — ровно
+    та ошибка, из-за которой саму заглушку и переносили в БД. Истина —
+    `platform_settings`, и спрашивать её надо там.
+
+    Ноль означает «не заглушено»: истёкший срок тоже ноль.
+    """
+    import time
+
+    from database import db as _db
+
+    try:
+        raw = await _db.get_platform_setting(pool, f"{_SNOOZE_PREFIX}{owner_id}")
+        exp = float(raw or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return exp if exp > time.time() else 0.0
+
+
 def is_snoozed(owner_id: int) -> bool:
     import time
 

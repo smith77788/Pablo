@@ -3901,6 +3901,7 @@ textarea.ff-control{resize:vertical}
   </div>
   <div class="sub-sb">
     <div id="ecoRecs"></div>
+    <div id="ecoSnooze" style="padding:0 16px 8px"></div>
     <div class="sec">Мои экосистемы</div>
     <div class="lst" id="ecoList"><div class="spin-wrap"><div class="spin"></div></div></div>
   </div>
@@ -17097,8 +17098,10 @@ const OPS_STATUS_LABELS = {pending:'ожидают', running:'работают',
 function OPS_STATUS_RU(s) { return OPS_STATUS_LABELS[s] || s; }
 let OPS_PROJECT_ID = null;
 let OPS_TIMING_RUN = 0;
+let OPS_TIMING_TARGET = null;
 function _resetOpsTiming() {
   ++OPS_TIMING_RUN;
+  OPS_TIMING_TARGET = null;
   const section = document.getElementById('opsTiming');
   section.open = false;
   section.hidden = OPS_PROJECT_ID !== null;
@@ -17109,11 +17112,13 @@ function _resetOpsTiming() {
 function elOpsTiming(suffix) { return document.getElementById('opsTiming' + suffix); }
 elOpsTiming('Days').addEventListener('change', () => {
   ++OPS_TIMING_RUN;
+  OPS_TIMING_TARGET = null;
   elOpsTiming('Read').disabled = false;
   elOpsTiming('Report').replaceChildren();
   elOpsTiming('Message').textContent = 'Период изменён. Нажмите «Рассчитать».';
 });
-elOpsTiming('Read').addEventListener('click', async () => {
+elOpsTiming('Read').addEventListener('click', () => _readOpsTiming(OPS_TIMING_TARGET));
+async function _readOpsTiming(target) {
   const token = TK, button = elOpsTiming('Read'), section = elOpsTiming('');
   if (button.disabled || !section.open || OPS_PROJECT_ID !== null || STACK.at(-1) !== 's-ops') return;
   const host = elOpsTiming('Report'), message = elOpsTiming('Message');
@@ -17121,35 +17126,59 @@ elOpsTiming('Read').addEventListener('click', async () => {
   if (!token) { message.textContent = 'Откройте Mini App заново для доступа к отчёту.'; return; }
   const days = Number(elOpsTiming('Days').value);
   if (![1, 7, 30].includes(days)) return;
+  OPS_TIMING_TARGET = target;
   const run = ++OPS_TIMING_RUN;
   const current = () => run === OPS_TIMING_RUN && TK === token
     && OPS_PROJECT_ID === null && STACK.at(-1) === 's-ops';
+  const goBack = target?.parent ? () => {
+    if (current()) void _readOpsTiming(target.parent);
+  } : null;
   button.disabled = true;
   message.textContent = 'Считаем время по журналу…';
   try {
     const { renderOwnerOperationTiming } = await import('/miniapp/operation_timing_view.js');
     if (!current()) return;
+    const params = target ? {start:target.start,end:target.end} : {days:String(days)};
     const r = await fetchT('/api/miniapp/operation_timing?' +
-      new URLSearchParams({days:String(days),limit:'1000'}), {
+      new URLSearchParams({...params,limit:'1000'}), {
         method:'GET',headers:{Authorization:'Bearer '+token},cache:'no-store',
       },5000);
     if (!r.ok) throw Object.assign(new Error('timing unavailable'),{status:r.status});
     const body = await r.json();
     if (!current()) return;
-    renderOwnerOperationTiming(host,body,{days,label:opRu});
+    renderOwnerOperationTiming(host,body,{
+      days,window:target,label:opRu,
+      onSlice: interval => {
+        if (!current()) return;
+        const parent = target || {
+          start:body.sample.window_start,end:body.sample.window_end,parent:null,
+        };
+        void _readOpsTiming({...interval,parent});
+      },
+      onBack: goBack,
+    });
     message.textContent = 'Расчёт завершён.';
   } catch (e) {
     if (!current()) return;
     message.textContent = e?.status === 401 ? 'Нет доступа. Откройте Mini App заново.'
       : e?.status === 400 ? 'Сервер отклонил период. Выберите другой период или обновите Mini App.'
       : 'Отчёт недоступен. Нажмите «Рассчитать», чтобы повторить.';
+    if (goBack) {
+      const back = document.createElement('button');
+      back.type = 'button';
+      back.className = 'btn btn-s';
+      back.style.minHeight = '44px';
+      back.textContent = 'К предыдущему интервалу';
+      back.addEventListener('click',goBack);
+      host.append(back);
+    }
   } finally {
     if (run === OPS_TIMING_RUN) {
       button.disabled = false;
       if (!current()) message.textContent = '';
     }
   }
-});
+}
 
 function openOps(projectId, projectName) {
   const nextProject = Number.isSafeInteger(projectId) && projectId > 0 ? projectId : null;
@@ -36029,12 +36058,51 @@ async function openEcosystems() {
   push('s-ecosystems');
   txt('ecoList','<div class="spin-wrap"><div class="spin"></div></div>');
   ecoLoadRecs();
+  ecoLoadSnooze();
   try {
     const d = await api('/api/miniapp/ecosystems?limit=30&offset=0');
     ECO_ROWS = listOf(d, 'ecosystems');
     ECO_PAGE = (d && !Array.isArray(d) && d.page) ? d.page : null;
     openEcosystemsRender();
   } catch(e) { txt('ecoList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('openEcosystems')})); }
+}
+
+// Заглушка оповещений по экосистемам. Копилот сам находит деградацию,
+// перегрузку и нехватку ресурсов и пишет в Telegram, а отложить этот поток
+// можно было только кнопкой в боте: в приложении, где экосистемы и живут,
+// выключателя не было. Состояние читается ИЗ БАЗЫ — в памяти web-процесса
+// заглушки нет никогда, и спроси экран её там, он отвечал бы «приходят»
+// владельцу, который их только что отложил.
+let ECO_SNOOZE_OPTS = [];
+async function ecoLoadSnooze() {
+  try {
+    const d = await api('/api/miniapp/ecosystem/alerts_snooze');
+    ECO_SNOOZE_OPTS = d.options || [];
+    txt('ecoSnooze', d.snoozed
+      ? `<div class="lst"><div class="row"><div class="row-body">
+           <div class="row-name">🔕 Оповещения отложены</div>
+           <div class="row-val" style="color:var(--hint)">вернутся ${ago(d.until)}</div>
+         </div><div class="row-right tap" role="button" tabindex="0" style="min-height:30px;line-height:30px;color:var(--blue);cursor:pointer" onclick="ecoSnoozeSet(0)">🔔 Присылать снова</div></div></div>`
+      : `<div class="lst"><div class="row tap" role="button" tabindex="0" onclick="ecoSnoozePick()"><div class="row-body">
+           <div class="row-name">🔔 Оповещения по экосистемам приходят</div>
+           <div class="row-val" style="color:var(--hint)">деградация, перегрузка и нехватка ресурсов</div>
+         </div><div class="row-right">🔕 Отложить</div></div></div>`);
+  } catch(e) { txt('ecoSnooze', ''); }
+}
+async function ecoSnoozePick() {
+  const opts = ECO_SNOOZE_OPTS.length ? ECO_SNOOZE_OPTS : [{hours:24, label:'24 часа'}];
+  const h = await askChoice('На сколько отложить оповещения',
+    opts.map(o => ({label: o.label, value: String(o.hours)})));
+  if (!h) return;
+  await ecoSnoozeSet(Number(h));
+}
+async function ecoSnoozeSet(hours) {
+  try {
+    const r = await api('/api/miniapp/ecosystem/alerts_snooze',
+      {method:'POST', body: JSON.stringify({hours: Number(hours)})});
+    toast(r.message || 'Готово');
+    ecoLoadSnooze();
+  } catch(e) { toast('❗ ' + errRu(e)); }
 }
 
 // Отрисовка списка экосистем: читает глобалы, поэтому догрузка не

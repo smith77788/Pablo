@@ -1311,6 +1311,79 @@ def setup_routes(app: web.Application, pool) -> None:
 
 
     app.router.add_get("/api/miniapp/network", network_overview)
+    # ── Заглушка оповещений по экосистемам ──────────────────────────────────
+    #
+    # Ecosystem Copilot сам находит деградацию, перегрузку и нехватку ресурсов
+    # и пишет владельцу в Telegram. Отложить этот поток можно было ТОЛЬКО
+    # кнопкой в боте: в мини-аппе, где экосистемы и живут, выключателя не было.
+    # Владелец, разбирающий экосистему на экране, получал её же оповещения в
+    # то же время и глушить их уходил в другое приложение.
+
+    _ECO_SNOOZE_HOURS = (1.0, 8.0, 24.0, 72.0)
+
+    async def ecosystem_snooze_get(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import ecosystem_copilot as _ec
+        try:
+            exp = await _ec.snooze_until(pool, uid)
+        except Exception:
+            log.exception("ecosystem_snooze_get uid=%s", uid)
+            return _err("Не удалось прочитать настройку оповещений", 500)
+        import datetime as _dt
+        return _json_resp({
+            "snoozed": bool(exp),
+            "until": (_dt.datetime.fromtimestamp(
+                exp, _dt.timezone.utc).isoformat() if exp else None),
+            "options": [{"hours": h, "label": _snooze_label(h)}
+                        for h in _ECO_SNOOZE_HOURS],
+        })
+
+    def _snooze_label(h: float) -> str:
+        n = int(h)
+        if n % 24 == 0 and n >= 24:
+            d = n // 24
+            return f"{d} " + ("день" if d == 1 else "дня" if d < 5 else "дней")
+        return f"{n} " + ("час" if n == 1 else "часа" if n < 5 else "часов")
+
+    async def ecosystem_snooze_set(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Не удалось разобрать запрос", 400)
+        raw = (body or {}).get("hours")
+        try:
+            hours = float(raw)
+        except (TypeError, ValueError):
+            return _err("Укажите, на сколько отложить", 400)
+        # Ноль — это «присылать снова», а не «отложить на ноль часов»: без
+        # отдельной ветки снятие заглушки выглядело бы как её установка.
+        from services import ecosystem_copilot as _ec
+        try:
+            if hours <= 0:
+                await _ec.clear_snooze_db(pool, uid)
+                return _json_resp({"ok": True, "snoozed": False,
+                                   "message": "Оповещения по экосистемам снова приходят"})
+            if hours not in _ECO_SNOOZE_HOURS:
+                return _err("Такого срока нет", 400)
+            await _ec.snooze_ecosystem_alerts_db(pool, uid, hours)
+        except Exception:
+            log.exception("ecosystem_snooze_set uid=%s", uid)
+            return _err("Не удалось изменить настройку оповещений", 500)
+        return _json_resp({
+            "ok": True, "snoozed": True,
+            "message": f"Оповещения по экосистемам отложены на {_snooze_label(hours)}",
+        })
+
+    # Регистрация ДО `/ecosystem/{eco_id}`: иначе слово «alerts_snooze»
+    # уехало бы в неё как идентификатор экосистемы и экран получил бы
+    # «Неверный идентификатор» вместо настройки.
+    app.router.add_get("/api/miniapp/ecosystem/alerts_snooze", ecosystem_snooze_get)
+    app.router.add_post("/api/miniapp/ecosystem/alerts_snooze", ecosystem_snooze_set)
     app.router.add_get("/api/miniapp/ecosystems", ecosystems_list)
     app.router.add_get("/api/miniapp/ecosystem/{eco_id}", ecosystem_detail)
     app.router.add_post("/api/miniapp/ecosystem/{eco_id}/auto_discover", ecosystem_auto_discover)

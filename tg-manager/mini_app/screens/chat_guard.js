@@ -14,7 +14,7 @@
 'use strict';
 
 let GRD_CHATS = [], GRD_DEFAULTS = {}, GRD_OPEN = null, GRD_WARNS = null,
-    GRD_WARNS_TOTAL = 0, GRD_LOADING = false;
+    GRD_WARNS_TOTAL = 0, GRD_LOADING = false, GRD_TOTAL = 0;
 
 // Подписи настроек. Экран НЕ печатает ключи (`antiflood`, `warn_action`) —
 // это то же, что показать владельцу имя столбца.
@@ -80,14 +80,21 @@ async function openChatGuard() {
   await loadChatGuard();
 }
 
-async function loadChatGuard() {
+// Страницами, а не одним куском на 200 строк: у владельца с сетью групп
+// двести первый чат просто не существовал, причём молча — ни подписи
+// «показаны N из M», ни кнопки догрузки. Итог называет сервер по всей
+// таблице (`total`), поэтому подпись честная и при включённых фильтрах.
+async function loadChatGuard(more) {
   if (GRD_LOADING) return;
   GRD_LOADING = true;
   try {
-    const d = await api('/api/miniapp/guard/chats?limit=200');
-    GRD_CHATS = listOf(d, 'chats');
+    const off = more ? (GRD_CHATS || []).length : 0;
+    const d = await api('/api/miniapp/guard/chats?limit=50&offset=' + off);
+    const rows = listOf(d, 'chats');
+    GRD_CHATS = off ? (GRD_CHATS || []).concat(rows) : rows;
+    GRD_TOTAL = totalOf(d, GRD_CHATS);
     GRD_DEFAULTS = (d && d.defaults) || {};
-    txt('m-guard-cnt', GRD_CHATS.length ? num(GRD_CHATS.length) + ' под охраной' : '');
+    txt('m-guard-cnt', GRD_TOTAL ? num(GRD_TOTAL) + ' под охраной' : '');
     _guardRender();
   } catch (e) {
     txt('guardBody', errHtml(errRu(e, 'Не удалось загрузить охрану чатов'),
@@ -110,6 +117,10 @@ function _guardRender() {
 }
 
 function _guardList() {
+  return _guardListRows() + moreBtn(GRD_CHATS.length, GRD_TOTAL, 'loadChatGuard(1)');
+}
+
+function _guardListRows() {
   return GRD_CHATS.map(c => {
     const st = c.settings || {};
     // Что включено — одной строкой: список тумблеров без сводки заставляет
@@ -241,17 +252,21 @@ function _guardWarnList() {
       + '<div style="flex:1 1 auto;font-size:13px">ID ' + esc(String(w.user_id)) + ' · ' + num(w.warns) + ' '
       + plural(w.warns, 'предупреждение', 'предупреждения', 'предупреждений')
       + '<div style="font-size:12px;color:var(--hint)">' + esc(ago(w.updated_at)) + '</div></div>'
-      + '<button class="btn btn-s" style="flex:0 0 auto;font-size:12px;padding:6px 10px" onclick="guardResetWarns(' + Number(w.user_id) + ')">Снять</button></div>').join('');
+      + '<button class="btn btn-s" style="flex:0 0 auto;font-size:12px;padding:6px 10px" onclick="guardResetWarns(' + Number(w.user_id) + ')">Снять</button></div>').join('')
+    + moreBtn(rows.length, GRD_WARNS_TOTAL, 'guardWarnings(1)');
 }
 
-async function guardWarnings() {
+async function guardWarnings(more) {
   const c = _guardChat(GRD_OPEN);
   if (!c) return;
   const box = document.getElementById('guardWarnBox');
-  if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  const off = more ? (GRD_WARNS || []).length : 0;
+  if (box && !off) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/guard/chat/' + c.chat_id + '/warnings?limit=100');
-    GRD_WARNS = listOf(d, 'warnings');
+    const d = await api('/api/miniapp/guard/chat/' + c.chat_id
+      + '/warnings?limit=50&offset=' + off);
+    const rows = listOf(d, 'warnings');
+    GRD_WARNS = off ? (GRD_WARNS || []).concat(rows) : rows;
     GRD_WARNS_TOTAL = totalOf(d, GRD_WARNS);
   } catch (e) {
     if (box) box.innerHTML = errHtml(errRu(e, 'Не удалось получить предупреждения'), 'guardWarnings()');
