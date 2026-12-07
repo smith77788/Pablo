@@ -25,19 +25,40 @@ function _botShowsRead(screen, read) {
 async function openBot(botId) {
   const seq = ++_botCardSequence, session = TK;
   const active = () => seq === _botCardSequence && session === TK && document.getElementById('s-botdetail')?.classList.contains('show');
-  const resourceMenu = prepareResourceCardMenu('bd-resource-menu', 'bot', botId);
-  const b = BOTS.find(x => catalogResourceId(x, 'bot') === String(botId));
-  const name = b?(b.username?'@'+b.username:(b.first_name||'Бот #'+botId)):'Бот';
-  CUR_BOT = {id:botId, name};
-  txt('bd-name', name);
+  const expected = typeof botId === 'string' ? botId : Number.isSafeInteger(botId) ? String(botId) : '';
+  const valid = /^[1-9]\d{0,18}$/.test(expected) && (expected.length < 19 || expected <= '9223372036854775807');
+  const resourceMenu = prepareResourceCardMenu('bd-resource-menu', 'bot', expected);
+  const b = valid && BOTS.find(x => catalogResourceId(x, 'bot') === expected);
+  const name = b?(b.username?'@'+b.username:(b.first_name||'Бот #'+expected)):'Бот';
+  CUR_BOT = valid ? {id:botId, name} : null;
+  txt('bd-name', esc(name));
   txt('bd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-botdetail');
+  if (!valid) {
+    txt('bd-body', errHtml('Не удалось определить точный ID бота. Откройте карточку из списка.'));
+    return;
+  }
   try {
-    const d = await api('/api/miniapp/bot/'+botId);
-    if (!active() || String(CUR_BOT?.id) !== String(botId)) return;
-    CUR_BOT.d = d;
-    resourceMenu(d.bot);
+    const d = await api('/api/miniapp/bot/'+expected);
+    if (!active() || String(CUR_BOT?.id) !== expected) return;
+    const actual = d?.bot;
+    const id = actual?.bot_id;
+    if (id !== Number(expected) || !Number.isInteger(id)
+        || ('bot_id_text' in actual ? actual.bot_id_text : Number.isSafeInteger(id) && String(id)) !== expected) {
+      throw new Error('Ответ не совпал с выбранным ботом.');
+    }
+    // Existing action handlers use numeric IDs. Never offer them for an
+    // identity they cannot represent faithfully.
+    if (!Number.isSafeInteger(id)) {
+      const title = actual.first_name || (actual.username ? '@'+actual.username : 'Бот');
+      txt('bd-body', `<div class="card"><div class="bot-phdr-name">${esc(title)}</div>
+        <p class="field-note">ID ${expected} · Доступен только просмотр.</p>
+        <p>Подписчики: ${num(d.total_subscribers||0)}</p></div>`);
+      return;
+    }
     txt('bd-body', buildBotDetail(d));
+    CUR_BOT.d = d;
+    resourceMenu(actual);
     modernizeIcons(document.getElementById('s-botdetail'));
   } catch(e) {
     if (active()) txt('bd-body', errHtml(errRu(e), retryCall('openBot', botId)));
@@ -174,7 +195,9 @@ function buildBotDetail(d) {
         ? `<button type="button" class="btn btn-p" onclick="openRelay(${bid},'${bnJs}')">💬 Входящие</button>`
         : `<button type="button" class="btn btn-p" onclick="botPowerConfirm(${bid},'${bnJs}',false)">▶ Вернуть в работу</button>`}
       <button type="button" class="btn btn-s" onclick="openBotStats(${bid},'${bnJs}')">📊 Статистика</button>
-      <button type="button" class="btn btn-s" onclick="openBotSettings(${Number(bid)})">⚙️ Настройки Telegram</button>
+      ${b.is_owned === true && b.is_active === true ? `
+        <button type="button" class="btn btn-s" onclick="openBotProfile(${bid})">🎨 Профиль бота</button>
+        <button type="button" class="btn btn-s" onclick="openBotSettings(${Number(bid)})">⚙️ Настройки Telegram</button>` : ''}
     </div>
     ${mgmtSections.map(section => {
       const tiles = section.tiles.filter(tile => !tile.requiresActive || b.is_active);
@@ -186,10 +209,9 @@ function buildBotDetail(d) {
     ${UI.resourceFold('Последняя активность', 'Рассылки и подписчики', `
       <div class="sec">Последние рассылки</div>${bcasts}
       <div class="sec">Последние подписчики</div>${subs}`)}
-    ${UI.resourceFold('Управление ботом', 'Профиль, пауза и удаление из системы', `
+    ${UI.resourceFold('Управление ботом', 'Пауза и удаление из системы', `
       <div class="ui-resource-grid">
         ${!b.is_active?`<button type="button" class="btn btn-s" onclick="openRelay(${bid},'${bnJs}')">💬 История входящих</button>`:''}
-        <button type="button" class="btn btn-s" ${b.is_active?'':'disabled'} onclick="openBotProfile(${bid})">🎨 Профиль</button>
         ${b.is_active?`<button type="button" class="btn btn-s" onclick="botPowerConfirm(${bid},'${bnJs}',true)">⏸ На паузу</button>`:''}
         <button type="button" class="btn btn-d" onclick="botDeleteConfirm(${bid},'${bnJs}')" aria-label="Удалить бота">🗑 Удалить из системы</button>
       </div>`)}
@@ -198,7 +220,7 @@ function buildBotDetail(d) {
 
 // ── Bot Funnels ────────────────────────────────────────
 async function openBotFunnels(botId, botName) {
-  txt('bf-name', 'Воронки · '+botName);
+  txt('bf-name', 'Воронки · '+esc(botName));
   txt('bfList', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-botfunnels');
   try {
@@ -395,7 +417,7 @@ async function openBotSubs(botId, botName, tag = '') {
   BS_OFFSET = 0;
   BS_TAG = (tag || '');
   BS_NAME = botName || '';
-  txt('bs-name', BS_TAG ? ('#'+BS_TAG+' · '+botName) : ('Подписчики · '+botName));
+  txt('bs-name', esc(BS_TAG ? '#'+BS_TAG+' · '+botName : 'Подписчики · '+botName));
   txt('bs-cnt', '');
   txt('bsList', '<div class="spin-wrap"><div class="spin"></div></div>');
   const more = document.getElementById('bs-more');
@@ -639,7 +661,7 @@ async function openBotStats(botId, botName) {
   window._bstatsLast = null;
   BSTATS_BOT_ID = botId;
   BSTATS_BOT_NAME = botName || '';
-  txt('bstats-title', '📊 ' + (botName || 'Статистика бота'));
+  txt('bstats-title', '📊 ' + esc(botName || 'Статистика бота'));
   push('s-botstats');
   txt('bstatsGrid', '<div class="spin-wrap" style="grid-column:1/-1"><div class="spin"></div></div>');
   txt('bstatsChart', '');

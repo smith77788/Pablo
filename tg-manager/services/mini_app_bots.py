@@ -211,6 +211,8 @@ def setup_routes(app: web.Application, pool) -> None:
         # на чтение. Заодно убираем метку уведомления — она внутренняя.
         bot = {k: v for k, v in dict(bot).items()
                if k not in ("token", "dead_notified_at")}
+        # Same exact decimal ID as in the list; JSON numbers can round in JS.
+        bot["bot_id_text"] = str(bot["bot_id"])
         try:
             from services import bot_health as _bh
 
@@ -1192,36 +1194,39 @@ def setup_routes(app: web.Application, pool) -> None:
                            "pending": int(pending)})
 
     async def bots_enable_b2b(request: web.Request) -> web.Response:
-        """Массово включить режим bot-to-bot у управляемых ботов (@BotFather).
+        """Queue explicit owner-scoped bots for the official Bot API settings method."""
+        from services import bot_b2b_settings_job
 
-        Нужно для сети ботов (Bot Mesh): без включённого режима боты не получают
-        апдейты друг от друга. Включает только аккаунт-владелец бота — операция
-        группирует ботов по владельцу сама. Первый прогон — канарейкой (limit).
-        """
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
         try:
             body = await request.json()
-        except Exception:
-            body = {}
+        except (ValueError, TypeError):
+            return _err("Не удалось разобрать запрос", 400)
+        if not isinstance(body, dict) or set(body) - {"limit", "only_disabled"}:
+            return _err("Неверные параметры операции", 400)
+        limit = body.get("limit", 50)
+        only_disabled = body.get("only_disabled", True)
+        if type(limit) is not int or not 1 <= limit <= bot_b2b_settings_job.CAP or type(only_disabled) is not bool:
+            return _err("Неверные параметры операции", 400)
         try:
-            limit = max(1, min(200, int(body.get("limit") or 50)))
-        except (TypeError, ValueError):
-            limit = 50
-        only_disabled = bool(body.get("only_disabled", True))
-        cond = "AND COALESCE(b2b_enabled, FALSE)=FALSE" if only_disabled else ""
-        pending = await _safe_count(pool,
-            f"SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 AND is_active=TRUE "
-            f"AND username IS NOT NULL AND acc_id IS NOT NULL {cond}", uid)
-        if not pending:
-            return _err("Нечего включать: у ботов либо уже включён режим, либо нет "
-                        "аккаунта-владельца (тогда только вручную в @BotFather)", 409)
+            bot_ids, pending = await bot_b2b_settings_job.plan(
+                pool, uid, limit=limit, only_disabled=only_disabled,
+            )
+        except Exception as exc:
+            # Отказ без строки в логе — поломка, о которой не узнает никто:
+            # владелец видит «временно недоступен», а причина нигде не осталась.
+            log.warning("bots_b2b_settings: plan unavailable uid=%s error_type=%s",
+                        uid, type(exc).__name__)
+            return _err("Список подключённых ботов временно недоступен", 503)
+        if not bot_ids:
+            return _err("Нет подключённых ботов, которым нужно включить этот режим", 409)
         try:
             op_id = await _obus.submit(
-                pool, uid, "enable_bot_to_bot",
-                {"limit": limit, "only_disabled": only_disabled},
-                total_items=min(int(pending), limit),
+                pool, uid, "enable_bot_settings_b2b",
+                {"settings_bot_ids": bot_ids},
+                total_items=len(bot_ids),
                 label="Включение bot-to-bot")
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
@@ -2270,15 +2275,18 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         from services import chat_guard
+        limit = _list_limit(request, 50, 500)
+        offset = _list_offset(request)
         try:
-            rows = await chat_guard.list_chats(pool, uid)
+            # Страница берётся из БАЗЫ, а не срезом по всему списку: срез в
+            # памяти тянул тысячу строк с jsonb-настройками, чтобы показать
+            # пятьдесят, и вдобавок ехал по неоднозначной сортировке.
+            page = await chat_guard.list_chats(pool, uid, limit=limit,
+                                               offset=offset)
+            total = await chat_guard.count_chats(pool, uid)
         except Exception:
             log.exception("guard_chats uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
-        limit = _list_limit(request, 50, 500)
-        offset = _list_offset(request)
-        total = len(rows)
-        page = rows[offset:offset + limit]
         out = []
         for r in page:
             st = r.get("settings") or {}

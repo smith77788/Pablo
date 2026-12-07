@@ -1552,6 +1552,9 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 :is(input,textarea).ff-control{width:100%;padding:10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:14px}
 textarea.ff-control{resize:vertical}
 .ff-gap{margin-top:4px}
+/* Named first-level shortcuts stay readable on a 320px Telegram viewport. */
+.collection-shortcuts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(125px,100%),1fr));gap:6px;margin:0 0 10px}
+.collection-shortcuts .btn{min-width:0;min-height:44px;padding:6px 8px;white-space:normal;overflow-wrap:anywhere;font-size:12px;line-height:1.25}
 </style>
 <script>
   /* PWA: регистрируем service worker после загрузки — не мешаем запуску
@@ -1790,6 +1793,10 @@ textarea.ff-control{resize:vertical}
       <div class="sec-row" style="margin:0 0 8px"><div class="sec" style="margin:0">🧭 Что делать дальше</div><span class="sec-btn" onclick="loadNextActions(true)">Обновить</span></div>
       <div class="copilot-list"></div>
     </div>
+    <div id="botCatalogShortcuts" class="collection-shortcuts" role="group" aria-label="Переходы по ботам">
+      <button type="button" class="btn btn-s" onclick="showDiscoveredBots()">Найденные боты</button>
+      <button type="button" class="btn btn-s" onclick="openBotNet()">Сеть ботов</button>
+    </div>
     <!-- Инструменты списка прячутся, пока ботов нет (renderBots): десять
          действий над пустотой выталкивали «подключите первого бота» за край
          экрана, и новичок не понимал, с чего начать. -->
@@ -1805,7 +1812,6 @@ textarea.ff-control{resize:vertical}
       <!-- Инвентаризация флота: боты, созданные с аккаунтов, скану ресурсов
            не видны (бот — не канал), и раньше их нельзя было найти вовсе. -->
       <button class="btn btn-s" onclick="scanFleetBots()" style="flex:1 1 auto;font-size:13px;padding:10px 6px">🔍 Найти на флоте</button>
-      <button class="btn btn-s" onclick="showDiscoveredBots()" style="flex:1 1 auto;font-size:13px;padding:10px 6px">📋 Найденные</button>
       <button class="btn btn-p" onclick="connectDiscoveredBots()" style="flex:1 1 auto;font-size:13px;padding:10px 6px">🔌 Подключить найденных</button>
       <!-- Bot Mesh: без включённого режима bot-to-bot боты не получают апдейты
            друг от друга; включает только аккаунт-владелец через @BotFather. -->
@@ -1938,6 +1944,12 @@ textarea.ff-control{resize:vertical}
     </div>
   </div>
   <div class="sb">
+    <div id="accountCatalogShortcuts" class="collection-shortcuts" role="group" aria-label="Переходы по аккаунтам">
+      <button type="button" class="btn btn-s" onclick="openProfilesHub()">Оформление профилей</button>
+      <button type="button" class="btn btn-s" onclick="openDevices()">Входы Infragram</button>
+      <button type="button" class="btn btn-s" onclick="openFleetDoctor()">Диагностика флота</button>
+      <button type="button" class="btn btn-s" onclick="openSettings()">Настройки Infragram</button>
+    </div>
     <!-- Откуда красная цифра на вкладке «Аккаунты» (screens/tab_badges.js). -->
     <div id="badgeSrc-accounts"></div>
     <div class="card" id="accOwnerSessions" style="margin:0 0 12px;padding:12px">
@@ -1995,7 +2007,6 @@ textarea.ff-control{resize:vertical}
     <!-- Поднять флот: снять залипшие блокировки с недавно переподключённых аккаунтов -->
     <button class="btn btn-g" onclick="reviveFleet()" title="Снять залипшие блокировки (in_operation/кулдаун/траст) с переподключённого флота, чтобы он сразу заработал" style="width:100%;margin:0 0 8px">🚀 Поднять флот</button>
     <button class="btn btn-t" onclick="openChatWarmup()" title="Флот вступает в указанный чат и ведёт осмысленный ИИ-диалог: между собой и с реальными участниками" style="width:100%;margin:0 0 8px">💬 Разогрев чата флотом</button>
-    <button class="btn btn-o" onclick="openFleetDoctor()" title="Почему операции не исполняются: воронка отбора аккаунтов, залипшие состояния, последние ошибки" style="width:100%;margin:0 0 8px">🩺 Диагностика флота</button>
     <!-- Поиск по аккаунтам (серверный, снимает 100-лимит) -->
     <input id="accSearch" type="text" oninput="onAccSearch(this.value)" placeholder="🔍 Поиск: телефон / имя / @username" style="width:100%;padding:9px 12px;margin-bottom:8px;border-radius:var(--radius);border:1.5px solid rgba(var(--fg-rgb),.12);background:rgba(var(--fg-rgb),.06);color:var(--text);font-size:13px">
     <!-- Сортировка и сохранённые виды (screens/fleet_tools.js) -->
@@ -2341,8 +2352,8 @@ textarea.ff-control{resize:vertical}
   <div class="sub-sb">
     <!-- Действия по каналам. Было шесть рядов кнопок (десять штук) над
          списком, и сам список уезжал за экран. На виду — частое: публикация,
-         создание, выбор, администратор каналов. Редкое и служебное (импорт,
-         обновление данных, чистка чужих, удалённые) — в «⋯ Ещё». -->
+         создание, выбор, администратор каналов и каталог. Отдельная
+         очистка каталога остаётся в «⋯ Ещё». -->
     <div style="display:flex;gap:8px;padding:4px 0 6px">
       <button class="btn btn-p" onclick="openMassPub()" style="flex:2 1 auto;font-size:13px;padding:10px 6px">📤 Публикация</button>
       <button class="btn btn-s" onclick="openChannelFactory()" style="flex:1 1 auto;font-size:13px;padding:10px 6px">🏭 Создать</button>
@@ -2355,6 +2366,11 @@ textarea.ff-control{resize:vertical}
            не находили вовсе. -->
       <button class="btn btn-s" onclick="openVaAdmin()" style="flex:1 1 auto;font-size:13px;padding:10px 6px" title="Свой администратор на каждый канал: сам изучает нишу, строит контент-план, пишет и публикует посты, следит за статистикой">🧠 Администратор</button>
       <button class="btn btn-s" onclick="openVaPosts()" style="flex:1 1 auto;font-size:13px;padding:10px 6px" title="Что реально опубликовал виртуальный администратор — с переходом к посту в канале">📝 Посты</button>
+    </div>
+    <div id="channelCatalogShortcuts" class="collection-shortcuts" role="group" aria-label="Управление каталогом каналов">
+      <button type="button" class="btn btn-s" onclick="chooseChannelCatalogImport()">Импорт каналов и групп</button>
+      <button type="button" class="btn btn-s" onclick="refreshChannelsMeta()">Обновить данные</button>
+      <button type="button" class="btn btn-s" onclick="openRemovedChannels()">Удалённые и недоступные</button>
     </div>
     <!-- Поиск и срезы. Список рисовался целиком и без фильтров: после «Фабрики
          каналов» это сотни строк, а роль (владелец / админ / просто участник)
@@ -3909,6 +3925,7 @@ textarea.ff-control{resize:vertical}
   </div>
   <div class="sub-sb">
     <div id="ecoRecs"></div>
+    <div id="ecoSnooze" style="padding:0 16px 8px"></div>
     <div class="sec">Мои экосистемы</div>
     <div class="lst" id="ecoList"><div class="spin-wrap"><div class="spin"></div></div></div>
   </div>
@@ -14332,7 +14349,7 @@ async function submitQuickChannel() {
 // ── Auto-replies ───────────────────────────────────────
 async function openArScreen() {
   if (!CUR_BOT) return;
-  txt('ar-name', 'Авто-ответы · '+CUR_BOT.name);
+  txt('ar-name', 'Авто-ответы · '+esc(CUR_BOT.name));
   txt('arList', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-autoreplies');
   loadAiStatus();
@@ -14889,16 +14906,13 @@ async function promoteChannel(chId) {
     if (!u) return;
     return _promoteOne(chId, {username: u.replace(/^@/,'')});
   }
-  // Выбор одного аккаунта флота.
-  let accs;
-  try { accs = (await api('/api/miniapp/accounts?filter=active&limit=500')).accounts || []; }
-  catch(e){ toast('⚠️ '+errRu(e,'Аккаунты не загрузились')); return; }
-  if (!accs.length) { toast('Нет активных аккаунтов'); return; }
-  const picked = await askChoice('Кого сделать админом', accs.map(a => ({
-    label: (a.first_name || (a.username?'@'+a.username:a.phone) || ('#'+a.id)),
-    sub: a.phone || (a.username?'@'+a.username:''),
-    value: a.id,
-  })));
+  // Выбор одного аккаунта флота — общим пикером: `?limit=500` здесь молча
+  // превращался в двести строк (ручка режет потолок на сервере), а список в
+  // askChoice ни итога не называл, ни поиска не имел, то есть двести первый
+  // аккаунт администратором назначить было нельзя.
+  const picked = await pickAccounts({
+    title: 'Кого сделать админом', multi: false, filter: 'active',
+  });
   if (!picked) return;
   return _promoteOne(chId, {account_id: picked});
 }
@@ -15900,6 +15914,10 @@ const CH_PAGE = 500;            // размер страницы
 let CH_TOTAL = 0;               // сколько всего каналов (серверный счёт)
 let CH_OFFSET = 0;              // сколько строк уже получено с сервера
 let CH_LOADING = false;
+let CH_GENERATION = 0;
+let CH_LOADED_SCOPE = null;
+let CH_PAGING_INCOMPLETE = false;
+let CH_SELECTION_REV = 0;
 let CH_SEARCH = '';
 let CH_FILTER = 'all';
 let _chSearchT = null;
@@ -15920,53 +15938,67 @@ function _chQuery(offset) {
 async function openChannels() {
   push('s-channels');
   fleetToolsInit('channels');
-  txt('chList', '<div class="spin-wrap"><div class="spin"></div></div>');
-  const box = document.getElementById('chLoadMore'); if (box) box.innerHTML = '';
+  return reloadChannels();
+}
+
+function _chInvalidate() {
+  clearTimeout(_chSearchT);
+  _chSearchT = null;
+  CH_GENERATION++;
+  CH_LOADED_SCOPE = null;
+  CH_PAGING_INCOMPLETE = false;
+  CH_LOADING = false;
   CH_OFFSET = 0;
-  try {
-    const d = await api(_chQuery(0));
-    catalogResourceMenus.channel = d.resource_menu === true;
-    CUR_CHANNELS = d.channels||[];
-    CH_OFFSET = CUR_CHANNELS.length;
-    CH_TOTAL = (d.total!=null?d.total:CUR_CHANNELS.length);
-    CH_COUNTS = d.counts || null;
-    renderChBlocks(d.blocks);
-    txt('ch-cnt', _chCountLabel());
-    renderChFilterChips();
-    if (!CUR_CHANNELS.length) { txt('chList', empty('📡','Нет каналов','Создайте сеть каналов или импортируйте существующие',
-      {label:'📡 Фабрика каналов', fn:'openChannelFactory()'})); renderChLoadMore(0); return; }
-    renderChannels();
-  } catch(e) {
-    txt('chList', errHtml(errRu(e),'openChannels()'));
-  }
+  CH_TOTAL = 0;
+  CUR_CHANNELS = [];
+  CH_SEL.clear();
+  CH_SELECTION_REV++;
+  delete FX_LAST.channels;
+  updateChSelBar();
+  txt('ch-cnt', '');
+  txt('chList', '<div class="spin-wrap" role="status" aria-label="Загрузка каталога"><div class="spin"></div></div>');
+  txt('chLoadMore', '');
+  renderChFilterChips();
+  if (typeof _fxMarkViews === 'function') _fxMarkViews('channels');
+}
+
+function _chCurrent(generation, scope) {
+  return generation === CH_GENERATION && scope === _chQuery(0);
 }
 
 async function loadMoreChannels() {
-  if (CH_LOADING || CH_OFFSET >= CH_TOTAL) return;
+  const generation = CH_GENERATION, scope = _chQuery(0), offset = CH_OFFSET;
+  if (CH_LOADED_SCOPE !== scope || CH_LOADING || offset >= CH_TOTAL) return;
   CH_LOADING = true;
   const box = document.getElementById('chLoadMore');
   if (box) box.innerHTML = '<div class="spin-wrap" style="padding:8px"><div class="spin"></div></div>';
   try {
-    const d = await api(_chQuery(CH_OFFSET));
+    const d = await api(_chQuery(offset));
+    if (!_chCurrent(generation, scope)) return;
     const more = d.channels||[];
     if (d.counts) CH_COUNTS = d.counts;
     // Страница могла вернуться пустой (каналы удалили между запросами) — тогда
     // дальше идти некуда, иначе кнопка «загрузить ещё» осталась бы вечной.
-    if (!more.length) { CH_TOTAL = CUR_CHANNELS.length; }
+    if (!more.length) {
+      // The snapshot changed between requests; do not certify completeness.
+      CH_PAGING_INCOMPLETE = true;
+      CH_TOTAL = CUR_CHANNELS.length;
+    }
     else {
       const known = new Set(CUR_CHANNELS.map(c=>String(c.channel_id)));
       more.forEach(c => { if (!known.has(String(c.channel_id))) CUR_CHANNELS.push(c); });
       CH_OFFSET += more.length;
       if (d.total!=null) CH_TOTAL = d.total;
     }
-    txt('ch-cnt', _chCountLabel());
+    txt('ch-cnt', 'Найдено: '+CH_TOTAL);
     renderChFilterChips();
     renderChannels();
     if (CH_SEL_MODE) updateChSelBar();
   } catch(e) {
+    if (!_chCurrent(generation, scope)) return;
     toast('⚠️ '+(errRu(e,'Ошибка')));
     if (box) box.innerHTML = '<button class="btn btn-s" onclick="loadMoreChannels()" style="width:100%;font-size:13px;padding:10px">↺ Повторить загрузку</button>';
-  } finally { CH_LOADING = false; }
+  } finally { if (_chCurrent(generation, scope)) CH_LOADING = false; }
 }
 
 // Срез и поиск применяет СЕРВЕР (см. _chQuery): фильтровать здесь ещё раз
@@ -15976,27 +16008,31 @@ function _chFiltered() { return CUR_CHANNELS; }
 // Смена поиска или среза — это НОВЫЙ запрос с первой страницы, а не фильтр по
 // уже загруженному: иначе видно только то, что успело приехать.
 async function reloadChannels() {
-  txt('chList', '<div class="spin-wrap"><div class="spin"></div></div>');
-  CH_OFFSET = 0;
+  _chInvalidate();
+  const generation = CH_GENERATION, scope = _chQuery(0);
   try {
-    const d = await api(_chQuery(0));
+    const d = await api(scope);
+    if (!_chCurrent(generation, scope)) return;
     catalogResourceMenus.channel = d.resource_menu === true;
     CUR_CHANNELS = d.channels || [];
     CH_OFFSET = CUR_CHANNELS.length;
     CH_TOTAL = (d.total != null ? d.total : CUR_CHANNELS.length);
-    if (d.counts) CH_COUNTS = d.counts;
+    CH_COUNTS = d.counts || null;
+    CH_LOADED_SCOPE = scope;
     renderChBlocks(d.blocks);
-    txt('ch-cnt', _chCountLabel());
+    txt('ch-cnt', 'Найдено: '+CH_TOTAL);
     renderChFilterChips();
     renderChannels();
-    if (CH_SEL_MODE) updateChSelBar();
   } catch(e) {
+    if (!_chCurrent(generation, scope)) return;
     txt('chList', errHtml(errRu(e), 'reloadChannels()'));
   }
 }
 function onChSearch(v) {
-  CH_SEARCH = (v||'').trim().toLowerCase();
-  clearTimeout(_chSearchT);
+  const value = (v||'').trim().toLowerCase();
+  if (value === CH_SEARCH) return;
+  CH_SEARCH = value;
+  _chInvalidate();
   _chSearchT = setTimeout(reloadChannels, 300);
 }
 function filterChannels(mode) {
@@ -16038,7 +16074,7 @@ function renderChFilterChips() {
   box.innerHTML = vis.map(([k,lbl,n]) =>
     `<span class="lf-chip${CH_FILTER===k?' on':''}" role="button" tabindex="0" aria-pressed="${CH_FILTER===k}" onclick="filterChannels('${k}')">${lbl} ${n}</span>`).join('');
 }
-function renderChLoadMore(shownCount) {
+function renderChLoadMore() {
   const box = document.getElementById('chLoadMore');
   if (!box) return;
   const loaded = CUR_CHANNELS.length;
@@ -16099,21 +16135,24 @@ function renderChBlocks(b) {
   el.innerHTML = html;
 }
 
-function renderChannels(_ignored) {
+function renderChannels() {
+  if (CH_LOADED_SCOPE !== _chQuery(0)) return;
   // Подсветка активного сохранённого вида идёт за фильтром и поиском.
   if (typeof _fxMarkViews === 'function') _fxMarkViews('channels');
   if (catalogResourceMenus.channel) {
     bindCatalogResourceActions(document.getElementById('chList'), 'channel', () => CUR_CHANNELS);
   }
   const list = _chFiltered();
-  if (CUR_CHANNELS.length && !list.length) {
-    txt('chList', empty('🔍','Ничего не найдено',
-      'Ни один канал не подходит под поиск и выбранный срез',
-      {label:'✖️ Сбросить поиск и срез', fn:'resetChFilters()'}));
-    renderChLoadMore(0);
+  if (!list.length) {
+    txt('chList', (CH_SEARCH || CH_FILTER !== 'all')
+      ? empty('🔍','Ничего не найдено','Ни один канал или чат не подходит под выбранный срез',
+          {label:'Сбросить поиск и срез', fn:'resetChFilters()'})
+      : empty('📡','Нет каналов и чатов','Создайте сеть каналов или импортируйте существующие',
+          {label:'📡 Фабрика каналов', fn:'openChannelFactory()'}));
+    renderChLoadMore();
     return;
   }
-  renderChLoadMore(list.length);
+  renderChLoadMore();
   txt('chList', list.map(c=>{
     const name = c.title||(c.username?'@'+c.username:'Канал #'+c.channel_id);
     const type = c.type==='supergroup'?'💬 Группа':c.type==='channel'?'📡 Канал':'💬 Чат';
@@ -16121,11 +16160,12 @@ function renderChannels(_ignored) {
     const isGroup = (c.type==='supergroup'||c.type==='group'||c.type==='chat');
     const blk = c.tg_block;
     const blkLine = blk ? `<div class="li-sub" style="color:var(--red,#e5484d)">⛔️ Заблокирован Telegram · ${esc(blk.reason)} · ${ago(blk.since)}</div>` : '';
-    const sel = CH_SEL.has(c.channel_id);
-    const onclick = CH_SEL_MODE ? `toggleChSel('${c.channel_id}',event)` : `openChannel(${c.channel_id})`;
+    const sel = CH_SEL.has(Number(c.channel_id));
+    const id = catalogResourceId(c, 'channel');
+    const onclick = CH_SEL_MODE ? `toggleChSel('${c.channel_id}',event)` : `openChannel('${escJs(id)}')`;
     const checkbox = CH_SEL_MODE ? `<div class="acc-check ${sel?'on':''}">${sel?'✓':''}</div>` : '';
     const right = CH_SEL_MODE ? '' : `<div class="li-right"><span class="badge b-bl">${num(c.member_count||0)}</span><span class="chev">›</span></div>`;
-    const menuId = !CH_SEL_MODE && catalogResourceMenus.channel ? catalogResourceId(c, 'channel') : '';
+    const menuId = !CH_SEL_MODE && catalogResourceMenus.channel ? id : '';
     return `<div class="li tap ${CH_SEL_MODE&&sel?'sel':''}" ${menuId ? `data-resource-node="${esc(menuId)}"` : ''} onclick="${onclick}">
       ${checkbox}
       <div class="ava ava-purple">${isGroup?'💬':'📡'}</div>
@@ -16147,20 +16187,24 @@ let CHM_OP = null;
 let CHM_TARGETS = [];
 function toggleChSelMode() {
   CH_SEL_MODE = !CH_SEL_MODE;
+  CH_SELECTION_REV++;
+  delete FX_LAST.channels;
   CH_SEL.clear();
   const btn = document.getElementById('chSelToggle');
   if (btn) btn.textContent = CH_SEL_MODE ? '✖️ Отмена' : '☑️ Выбрать';
   document.getElementById('chSelBar').style.display = CH_SEL_MODE ? '' : 'none';
   syncSelBarGap('chSelBar');
-  renderChannels(CUR_CHANNELS);
+  renderChannels();
   updateChSelBar();
 }
 function toggleChSel(id, ev) {
+  if (!CH_SEL_MODE || CH_LOADED_SCOPE !== _chQuery(0)) return;
   id = Number(id);
+  CH_SELECTION_REV++;
   if (!fleetRangePick('channels', _chFiltered().map(c=>Number(c.channel_id)), CH_SEL, id, ev)) {
     if (CH_SEL.has(id)) CH_SEL.delete(id); else CH_SEL.add(id);
   }
-  renderChannels(CUR_CHANNELS);
+  renderChannels();
   updateChSelBar();
 }
 // «Все» — это все, кто сейчас в списке после поиска и среза. Раньше сюда
@@ -16168,6 +16212,8 @@ function toggleChSel(id, ev) {
 // 700 каналах и странице в 500 массовое действие молча уходило по неполному
 // набору, а подтверждение обещало «в 500 каналах».
 function chSelAll() {
+  if (!CH_SEL_MODE || CH_LOADED_SCOPE !== _chQuery(0)) return;
+  CH_SELECTION_REV++;
   const list = _chFiltered();
   list.forEach(c=>CH_SEL.add(Number(c.channel_id)));
   renderChannels(); updateChSelBar();
@@ -16175,7 +16221,7 @@ function chSelAll() {
     toast(`Выбрано ${list.length} · загружено ${CUR_CHANNELS.length} из ${CH_TOTAL}`);
   }
 }
-function chSelClear() { CH_SEL.clear(); renderChannels(CUR_CHANNELS); updateChSelBar(); }
+function chSelClear() { CH_SELECTION_REV++; delete FX_LAST.channels; CH_SEL.clear(); renderChannels(); updateChSelBar(); }
 function updateChSelBar() {
   const el = document.getElementById('chSelCount');
   if (el) el.textContent = 'Выбрано: '+CH_SEL.size;
@@ -16245,20 +16291,40 @@ async function openChannel(chId) {
   const seq = ++_chCardSeq, session = TK;
   const matches = () => seq === _chCardSeq && session === TK;
   const active = () => matches() && document.getElementById('s-chdetail')?.classList.contains('show');
+  const expected = typeof chId === 'string' ? chId
+    : Number.isSafeInteger(chId) ? String(chId) : '';
+  // Compare decimal text to the PostgreSQL bigint endpoints without rounding.
+  const negative = expected[0] === '-';
+  const magnitude = negative ? expected.slice(1) : expected;
+  const validId = /^[1-9]\d{0,18}$/.test(magnitude)
+    && (magnitude.length < 19 || magnitude <= (negative ? '9223372036854775808' : '9223372036854775807'));
   const resourceMenu = prepareResourceCardMenu('chd-resource-menu', 'channel', chId);
-  const c = CUR_CHANNELS.find(x => catalogResourceId(x, 'channel') === String(chId));
+  const c = validId && CUR_CHANNELS.find(x => catalogResourceId(x, 'channel') === expected);
   const name = c?(c.title||(c.username?'@'+c.username:'Канал #'+chId)):'Канал';
   txt('chd-name', esc(name));
   txt('chd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-chdetail');
+  if (!validId) {
+    txt('chd-body', errHtml('Не удалось определить точный ID. Откройте карточку из списка.'));
+    return;
+  }
   try {
-    const d = await api('/api/miniapp/channel/'+chId);
+    const d = await api('/api/miniapp/channel/'+expected);
     if (!active()) return;
-    resourceMenu(d.channel);
-    if (d.channel?.title) txt('chd-name', esc(d.channel.title));
-    txt('chd-body', buildChDetail(d));
-    loadChAutoposts(chId, 'chdAutoposts');  // screens/channel_manage.js
-    bindChNames(chId, matches, active);
+
+    // Не смешиваем данные другой карточки с действиями по запрошенному ID.
+    const returned = d?.channel;
+    const numericId = returned?.channel_id;
+    if (numericId !== Number(expected) || !Number.isInteger(numericId)
+        || ('channel_id_text' in returned ? returned.channel_id_text : Number.isSafeInteger(numericId) && String(numericId)) !== expected) {
+      throw new Error('Ответ не совпал с выбранным каналом или чатом.');
+    }
+    const html = buildChDetail(d);
+    if (returned.title) txt('chd-name', esc(returned.title));
+    txt('chd-body', html);
+    resourceMenu(returned);
+    loadChAutoposts(expected, 'chdAutoposts');  // screens/channel_manage.js
+    bindChNames(expected, matches, active);
   } catch(e) {
     if (active()) txt('chd-body', errHtml(errRu(e), retryCall('openChannel', chId)));
   }
@@ -16385,24 +16451,19 @@ async function revertChName(state, row, button) {
 }
 
 function buildChDetail(d) {
-  // Ответ без самого канала — состояние, которое этот код сам же и допускал
-  // (`d.channel||{}`), но рисовал из пустоты: выходило «Канал #undefined» и
-  // ещё десяток пустых полей. Машинное слово в тексте для человека читается
-  // как поломка, причём непонятно чья. Лучше сказать прямо.
-  if (!d || !d.channel) {
-    return empty('📡','Канал не открылся','Сервер не вернул данные канала. Обновите список и попробуйте снова');
-  }
-  const c = d.channel||{};
+  const c = d.channel;
   const pinChannelId = catalogResourceId(c, "channel");
-  const acc = d.linked_account;
-  const ops = d.recent_ops||[];
 
-  const name = c.title||(c.username?'@'+c.username:'Канал #'+c.channel_id);
+  // Старые кнопки передают число; меню ⋯ сохраняет точный строковый ID.
+  const numericActions = Number.isSafeInteger(c.channel_id);
+  const acc = d.linked_account;
+  const ops = d.recent_ops;
+
+  const name = c.title||(c.username?'@'+c.username:'Канал #'+pinChannelId);
   const initials = name.slice(0,2).toUpperCase();
   const type = c.type==='supergroup'?'💬 Супергруппа':c.type==='channel'?'📡 Канал':'💬 Чат';
 
-  const recentOpsHtml = ops.length ? `
-    <div class="sec" style="margin-top:8px">Последние операции</div>
+  const recentOpsHtml = ops?.length ? `
     <div class="lst">${ops.map(o=>{
       const [bc,bl]=stb(o.status);
       return `<div class="li" style="cursor:default">
@@ -16414,54 +16475,54 @@ function buildChDetail(d) {
         ${Number.isSafeInteger(Number(o.id)) && Number(o.id) > 0
           ? `<button type="button" class="btn btn-s ui-resource-operation" onclick="openOpDetail(${Number(o.id)})" aria-label="Открыть операцию">›</button>` : ''}
       </div>`;
-    }).join('')}</div>` : '';
+    }).join('')}</div>`
+    : ops===null ? errHtml('Журнал недоступен', retryCall('openChannel',pinChannelId)) : '';
 
   return `
     <div class="profile-hdr">
       <div class="profile-ava pava-purple">${esc(initials)}</div>
       <div class="profile-name">${esc(name)}</div>
-      ${c.username?`<div class="profile-sub" style="cursor:pointer;color:var(--accent)" onclick="openTgUser('${escJs(c.username)}')" role="button" tabindex="0">@${esc(c.username)} ↗</div>
-      <div class="profile-sub"><button type="button" class="btn btn-s ui-profile-external" onclick="openTgUser('${escJs(c.username)}')">↗ Открыть в Telegram</button></div>`:''}
+      ${c.username?`<div class="profile-sub"><button type="button" class="btn btn-s ui-profile-external" onclick="openTgUser('${escJs(c.username)}')">↗ Открыть в Telegram · @${esc(c.username)}</button></div>`:''}
       <div class="profile-badges"><span class="badge b-bl">${type}</span>${c.tg_block?' <span class="badge b-rd">⛔️ Заблокирован Telegram</span>':''}</div>
     </div>
     ${c.tg_block ? `<div class="card" style="border-left:3px solid var(--red,#e5484d);margin:8px 0;padding:10px 12px">
       <div style="font-weight:600">⛔️ Канал заблокирован Telegram</div>
-      <div class="li-sub" style="margin-top:4px">Причина: ${esc(c.tg_block.reason)} · замечено ${ago(c.tg_block.since)}. Канал выведен из автопостинга и рассылок, данные сохранены. Если Telegram снимет блокировку, он вернётся в работу сам при следующей проверке.</div>
+      <div class="li-sub" style="margin-top:4px">Причина: ${esc(c.tg_block.reason)} · замечено ${ago(c.tg_block.since)}. Данные сохранены. Автопостинг и рассылки приостановлены.</div>
       ${c.tg_block.replaced_by
-        ? `<div class="li-sub" style="margin-top:6px">🔁 Заменён новым каналом — ведение передано ему.</div>`
-        : `<button class="btn btn-p" style="margin-top:8px;width:100%" onclick="replaceBlockedChannel('${escJs(String(c.channel_id))}', this)">🔁 Заменить канал</button>`}
+        ? `<div class="li-sub">🔁 Заменён новым каналом.</div>`
+        : numericActions ? `<button class="btn btn-p" onclick="replaceBlockedChannel('${escJs(String(c.channel_id))}', this)">🔁 Заменить канал</button>` : ''}
     </div>` : ''}
 
-    <div class="ui-resource-actions" role="group" aria-label="Основные действия ресурса">
-      ${c.tg_block ? '' : `<button class="btn btn-p" onclick="openChPostModal(${c.channel_id})" style="flex:1 1 auto;min-width:88px">📝 Опубликовать</button>`}
-      ${c.role==='member' ? '' : `<button class="btn btn-s" onclick="openChSettings('${escJs(String(c.channel_id))}')" style="flex:1 1 auto;min-width:88px" title="Тип, обсуждение, реакции, автоудаление, заявки, разрешения">⚙️ Настройки</button>`}
-      ${c.username?`<button type="button" class="btn btn-s" onclick="openTgUser('${escJs(c.username)}')">Открыть в Telegram ↗</button>`:''}
+    ${numericActions ? `<div class="ui-resource-actions" role="group" aria-label="Действия">
+      ${c.tg_block ? '' : `<button class="btn btn-p" onclick="openChPostModal(${c.channel_id})">📝 Опубликовать</button>`}
+      ${c.role==='member' ? '' : `<button class="btn btn-s" onclick="openChSettings('${escJs(String(c.channel_id))}')">⚙️ Настройки</button>`}
     </div>
-    ${UI.resourceFold('Публикации и оформление', 'Закрепление, изменения и автопостинг', `
+    ${UI.resourceFold('Публикации и оформление', '', `
       <div class="ui-resource-grid">
-        ${pinChannelId ? `<button class="btn btn-s" onclick="pinLastPost('${escJs(pinChannelId)}')" style="flex:1 1 auto;min-width:88px">📌 Закрепить пост</button>` : ''}
-        <button class="btn btn-s" onclick="openChanEdit(${c.channel_id})" style="flex:1 1 auto;min-width:88px">✏️ Изменить</button>
-        <button class="btn btn-s" onclick="openChAutopost([${c.channel_id}])" style="flex:1 1 auto;min-width:88px">🔁 Автопостинг</button>
+        ${pinChannelId ? `<button class="btn btn-s" onclick="pinLastPost('${escJs(pinChannelId)}')">📌 Закрепить пост</button>` : ''}
+        <button class="btn btn-s" onclick="openChanEdit(${c.channel_id})">✏️ Изменить</button>
+        <button class="btn btn-s" onclick="openChAutopost([${c.channel_id}])">🔁 Автопостинг</button>
       </div>
-      <div id="chdAutoposts"></div>`)}
-    ${UI.resourceFold('История названий', 'Прежние названия и возврат через журнал операций', '<div id="chdNames"></div>')}
-    ${UI.resourceFold('Участники и доступ', 'Ссылки, приглашения и администраторы', `
+      <div id="chdAutoposts"></div>`)}` :
+    '<p class="field-note">Действия в меню ⋯.</p>'}
+    ${UI.resourceFold('История названий', '', '<div id="chdNames"></div>')}
+    ${numericActions ? `${UI.resourceFold('Участники и доступ', 'Ссылки и права', `
       <div class="ui-resource-grid">
-        <button class="btn btn-s" onclick="getChannelInviteLink(${c.channel_id})" style="flex:1 1 auto;min-width:88px">🔗 Ссылка</button>
-        <button class="btn btn-s" onclick="promoteChannel(${c.channel_id})" style="flex:1 1 auto;min-width:88px">👑 Админы</button>
-        <button class="btn btn-s" onclick="openMassInviteForChannel(${c.channel_id})" style="flex:1 1 auto;min-width:88px">👥 Инвайтинг</button>
-        <button class="btn btn-s" onclick="openParserForChannel(${c.channel_id})" style="flex:1 1 auto;min-width:88px">📊 Собрать аудиторию</button>
-        ${c.type==='channel' ? '' : `<button class="btn btn-p" onclick="startChatWarmup('${escJs(c.username||'')}', this)" style="flex:1 1 100%" title="Флот вступит в чат и будет вести в нём живой диалог">🔥 Разогрев флотом</button>`}
+        <button class="btn btn-s" onclick="getChannelInviteLink(${c.channel_id})">🔗 Ссылка</button>
+        <button class="btn btn-s" onclick="promoteChannel(${c.channel_id})">👑 Админы</button>
+        <button class="btn btn-s" onclick="openMassInviteForChannel(${c.channel_id})">👥 Инвайтинг</button>
+        <button class="btn btn-s" onclick="openParserForChannel(${c.channel_id})">📊 Собрать аудиторию</button>
+        ${c.type==='channel' ? '' : `<button class="btn btn-p" onclick="startChatWarmup('${escJs(c.username||'')}', this)" style="flex:1 1 100%">🔥 Разогрев флотом</button>`}
       </div>`)}
-    ${UI.resourceFold('Очистка и удаление', 'Действия с последствиями для ресурса', `
+    ${UI.resourceFold('Очистка и удаление', '', `
       <div class="ui-resource-grid">
-        <button class="btn btn-s" onclick="openChDestructive('clear',[${c.channel_id}])" style="flex:1 1 auto;min-width:88px">🧹 Очистить посты</button>
+        <button class="btn btn-s" onclick="openChDestructive('clear',[${c.channel_id}])">🧹 Очистить посты</button>
         ${c.role==='member'
-        ? `<button class="btn btn-d" onclick="runChLeave([${c.channel_id}])" style="flex:1 1 auto;min-width:88px">🚪 Покинуть</button>`
-        : `<button class="btn btn-d" onclick="openChDestructive('delete',[${c.channel_id}])" style="flex:1 1 auto;min-width:88px">💥 Удалить в Telegram</button>`}
-      <button class="btn btn-s" onclick="removeChannel(${c.channel_id}, this)" style="flex:1 1 auto;min-width:88px">🗑 Убрать из системы</button>
-      </div>`)}
-    ${UI.resourceFold('Сведения о ресурсе', 'Участники, идентификатор и аккаунт-владелец', `
+        ? `<button class="btn btn-d" onclick="runChLeave([${c.channel_id}])">🚪 Покинуть</button>`
+        : `<button class="btn btn-d" onclick="openChDestructive('delete',[${c.channel_id}])">💥 Удалить в Telegram</button>`}
+      <button class="btn btn-s" onclick="removeChannel(${c.channel_id}, this)">🗑 Убрать из системы</button>
+      </div>`)}` : ''}
+    ${UI.resourceFold('Сведения', 'Статистика и владелец', `
     <div class="lst">
       <div class="row"><div class="row-ico" style="background:var(--bg-blue-16)">👥</div>
         <div class="row-body"><div class="row-name">Участников</div><div class="row-val">${num(c.member_count||0)}</div></div>
@@ -16474,8 +16535,8 @@ function buildChDetail(d) {
         <div class="row-body" onclick="openTgUser('${escJs(c.username)}')" style="cursor:pointer"><div class="row-name">Ссылка</div><div class="row-val" style="color:var(--accent)">t.me/${esc(c.username)} ↗</div></div>
         <div class="row-right" onclick="copyToClipboard('https://t.me/${esc(c.username)}')"><span style="font-size:20px;cursor:pointer">📋</span></div>
       </div>`:''}
-      ${c.channel_id?`<div class="row"><div class="row-ico" style="background:rgba(113,113,122,.16)">🆔</div>
-        <div class="row-body"><div class="row-name">ID канала</div><div class="row-val">${c.channel_id}</div></div>
+      ${pinChannelId?`<div class="row"><div class="row-ico" style="background:rgba(113,113,122,.16)">🆔</div>
+        <div class="row-body"><div class="row-name">ID канала</div><div class="row-val">${esc(pinChannelId)}</div></div>
       </div>`:''}
       ${c.added_at?`<div class="row"><div class="row-ico" style="background:var(--bg-yellow-16)">📅</div>
         <div class="row-body"><div class="row-name">Добавлен</div><div class="row-val">${new Date(c.added_at).toLocaleDateString('ru-RU')}</div></div>
@@ -16498,7 +16559,7 @@ function buildChDetail(d) {
     </div>`:''}
 
     `)}
-    ${recentOpsHtml ? UI.resourceFold('Журнал ресурса', 'Последние операции', recentOpsHtml) : ''}
+    ${recentOpsHtml ? UI.resourceFold('Журнал ресурса', '', recentOpsHtml, ops===null) : ''}
     <div style="height:16px"></div>`;
 }
 
@@ -17103,8 +17164,10 @@ const OPS_STATUS_LABELS = {pending:'ожидают', running:'работают',
 function OPS_STATUS_RU(s) { return OPS_STATUS_LABELS[s] || s; }
 let OPS_PROJECT_ID = null;
 let OPS_TIMING_RUN = 0;
+let OPS_TIMING_TARGET = null;
 function _resetOpsTiming() {
   ++OPS_TIMING_RUN;
+  OPS_TIMING_TARGET = null;
   const section = document.getElementById('opsTiming');
   section.open = false;
   section.hidden = OPS_PROJECT_ID !== null;
@@ -17115,11 +17178,13 @@ function _resetOpsTiming() {
 function elOpsTiming(suffix) { return document.getElementById('opsTiming' + suffix); }
 elOpsTiming('Days').addEventListener('change', () => {
   ++OPS_TIMING_RUN;
+  OPS_TIMING_TARGET = null;
   elOpsTiming('Read').disabled = false;
   elOpsTiming('Report').replaceChildren();
   elOpsTiming('Message').textContent = 'Период изменён. Нажмите «Рассчитать».';
 });
-elOpsTiming('Read').addEventListener('click', async () => {
+elOpsTiming('Read').addEventListener('click', () => _readOpsTiming(OPS_TIMING_TARGET));
+async function _readOpsTiming(target) {
   const token = TK, button = elOpsTiming('Read'), section = elOpsTiming('');
   if (button.disabled || !section.open || OPS_PROJECT_ID !== null || STACK.at(-1) !== 's-ops') return;
   const host = elOpsTiming('Report'), message = elOpsTiming('Message');
@@ -17127,35 +17192,59 @@ elOpsTiming('Read').addEventListener('click', async () => {
   if (!token) { message.textContent = 'Откройте Mini App заново для доступа к отчёту.'; return; }
   const days = Number(elOpsTiming('Days').value);
   if (![1, 7, 30].includes(days)) return;
+  OPS_TIMING_TARGET = target;
   const run = ++OPS_TIMING_RUN;
   const current = () => run === OPS_TIMING_RUN && TK === token
     && OPS_PROJECT_ID === null && STACK.at(-1) === 's-ops';
+  const goBack = target?.parent ? () => {
+    if (current()) void _readOpsTiming(target.parent);
+  } : null;
   button.disabled = true;
   message.textContent = 'Считаем время по журналу…';
   try {
     const { renderOwnerOperationTiming } = await import('/miniapp/operation_timing_view.js');
     if (!current()) return;
+    const params = target ? {start:target.start,end:target.end} : {days:String(days)};
     const r = await fetchT('/api/miniapp/operation_timing?' +
-      new URLSearchParams({days:String(days),limit:'1000'}), {
+      new URLSearchParams({...params,limit:'1000'}), {
         method:'GET',headers:{Authorization:'Bearer '+token},cache:'no-store',
       },5000);
     if (!r.ok) throw Object.assign(new Error('timing unavailable'),{status:r.status});
     const body = await r.json();
     if (!current()) return;
-    renderOwnerOperationTiming(host,body,{days,label:opRu});
+    renderOwnerOperationTiming(host,body,{
+      days,window:target,label:opRu,
+      onSlice: interval => {
+        if (!current()) return;
+        const parent = target || {
+          start:body.sample.window_start,end:body.sample.window_end,parent:null,
+        };
+        void _readOpsTiming({...interval,parent});
+      },
+      onBack: goBack,
+    });
     message.textContent = 'Расчёт завершён.';
   } catch (e) {
     if (!current()) return;
     message.textContent = e?.status === 401 ? 'Нет доступа. Откройте Mini App заново.'
       : e?.status === 400 ? 'Сервер отклонил период. Выберите другой период или обновите Mini App.'
       : 'Отчёт недоступен. Нажмите «Рассчитать», чтобы повторить.';
+    if (goBack) {
+      const back = document.createElement('button');
+      back.type = 'button';
+      back.className = 'btn btn-s';
+      back.style.minHeight = '44px';
+      back.textContent = 'К предыдущему интервалу';
+      back.addEventListener('click',goBack);
+      host.append(back);
+    }
   } finally {
     if (run === OPS_TIMING_RUN) {
       button.disabled = false;
       if (!current()) message.textContent = '';
     }
   }
-});
+}
 
 function openOps(projectId, projectName) {
   const nextProject = Number.isSafeInteger(projectId) && projectId > 0 ? projectId : null;
@@ -19173,7 +19262,7 @@ async function openAudience(botId, botName) {
 // бы тот же экран в стек, и «назад» пришлось бы жать дважды.
 async function loadAudience(botId, botName) {
   AUD_BOT = botId; AUD_NAME = botName || ''; AUD_ACTIVE = 0;
-  txt('aud-name', 'Аудитория · '+botName);
+  txt('aud-name', 'Аудитория · '+esc(botName));
   txt('aud-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
     const d = await api('/api/miniapp/bot/'+botId+'/audience');
@@ -19270,7 +19359,7 @@ let SCH_BOT_NAME = '';
 async function openSchedule(botId, botName) {
   SCH_BOT_ID = botId;
   SCH_BOT_NAME = botName;
-  txt('sch-name', 'Расписание · '+botName);
+  txt('sch-name', 'Расписание · '+esc(botName));
   txt('schList', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-schedule');
   await loadSchedules();
@@ -29563,19 +29652,32 @@ async function deleteGhost(id, _el) {
 // «все» в чекбоксах накрывала часть, а нужного аккаунта в выпадашке просто не
 // существовало — и починить это было нечем, поиска в пикере не было.
 // Берём максимум, честно говорим, если показано не всё, и даём поиск.
+// Потолок ручки — 200 строк (`min(200, …)` НА СЕРВЕРЕ), и просить больше
+// бессмысленно: лишнее молча отрезается. Поэтому страницы берутся подряд, пока
+// сервер не скажет, что всё, — до разумного предела. Раньше пикер брал ОДНУ
+// страницу и честно писал «остальные найдите поиском»: честно, но аккаунт за
+// двухсотым всё равно нельзя было ни отметить галочкой, ни выбрать «все»
+// осмысленно — отметка накрывала показанное, а не флот.
+const ACC_PICKER_PAGE = 200;
+const ACC_PICKER_MAX = 1000;   // пять запросов: дальше пикер сам становится хуже поиска
 async function accPickerLoad(filter, q) {
-  let u = '/api/miniapp/accounts?limit=200';
-  if (filter) u += '&filter=' + encodeURIComponent(filter);
-  if (q) u += '&q=' + encodeURIComponent(q);
-  const d = await api(u);
-  const accs = d.accounts || [];
-  const page = d.page || {};
-  return {
-    accs: accs,
-    total: (page.filtered_total != null) ? Number(page.filtered_total) : accs.length,
-    more: !!page.has_more,
-    q: q || ''
-  };
+  const accs = [];
+  let total = 0, more = false;
+  for (let off = 0; off < ACC_PICKER_MAX; off += ACC_PICKER_PAGE) {
+    let u = '/api/miniapp/accounts?limit=' + ACC_PICKER_PAGE + '&offset=' + off;
+    if (filter) u += '&filter=' + encodeURIComponent(filter);
+    if (q) u += '&q=' + encodeURIComponent(q);
+    const d = await api(u);
+    const rows = d.accounts || [];
+    const page = d.page || {};
+    accs.push.apply(accs, rows);
+    total = (page.filtered_total != null) ? Number(page.filtered_total) : accs.length;
+    more = !!page.has_more;
+    // Пустая страница — тоже конец: иначе ручка, не отдающая has_more,
+    // крутила бы цикл до предела на каждом открытии пикера.
+    if (!more || !rows.length) break;
+  }
+  return {accs: accs, total: total, more: more, q: q || ''};
 }
 
 // Приписка под списком. Молчит, когда показано всё, — лишняя строка под каждым
@@ -29584,7 +29686,7 @@ function accPickerNote(r) {
   if (!r) return '';
   if (r.more) {
     return '⚠️ Показаны ' + r.accs.length + ' ' + plural(r.accs.length, 'аккаунт', 'аккаунта', 'аккаунтов')
-         + ' из ' + r.total + '. Остальные за один раз не помещаются — найдите нужный поиском.';
+         + ' из ' + r.total + ' — это предел одного пикера. Остальные достанет поиск.';
   }
   if (r.q) {
     return 'Найдено: ' + r.accs.length + ' ' + plural(r.accs.length, 'аккаунт', 'аккаунта', 'аккаунтов') + '.';
@@ -32215,34 +32317,15 @@ async function shieldResume(accId, _el) {
 // Исключения: аккаунты, которых щит не трогает (личный, тестовый, уже
 // прогретый «тяжеловес»). Мультивыбор из своих аккаунтов.
 async function shieldPickExempt() {
-  let accs = [];
-  try {
-    const d = await api('/api/miniapp/accounts?filter=all&limit=500');
-    accs = (d.accounts||[]);
-  } catch(e) { toast('⚠️ '+errRu(e,'Не удалось загрузить аккаунты')); return; }
-  if (!accs.length) { toast('Аккаунтов пока нет'); return; }
-  const pre = new Set((SHIELD_CFG.exempt_account_ids||[]).map(Number));
-  const picked = await new Promise(res => {
-    const bg = document.createElement('div');
-    bg.className = 'mbg show';
-    bg.style.zIndex = '9999';
-    const rows = accs.map(a => {
-      const nm = a.first_name || (a.username ? '@'+a.username : '') || a.phone || ('#'+a.id);
-      return '<label style="display:flex;align-items:center;gap:10px;padding:8px 4px;border-bottom:1px solid var(--bg2)">'
-        + '<input type="checkbox" class="_sxe" value="' + Number(a.id) + '"' + (pre.has(Number(a.id)) ? ' checked' : '') + '>'
-        + '<span>' + esc(nm) + (a.username ? ' <span style="color:var(--hint)">@' + esc(a.username) + '</span>' : '') + '</span></label>';
-    }).join('');
-    bg.innerHTML = '<div class="modal"><div class="modal-title">Кого щит не трогает</div>'
-      + '<div style="font-size:12px;color:var(--hint);margin:4px 0 6px">Риск этих аккаунтов считается, но щит их не охлаждает и не ставит на паузу.</div>'
-      + '<div style="max-height:52vh;overflow-y:auto">' + rows + '</div>'
-      + '<div style="display:flex;gap:8px;margin-top:10px">'
-      + '<button class="btn btn-d" id="_sxc" style="flex:1 1 auto">Отмена</button>'
-      + '<button class="btn btn-p" id="_sxo" style="flex:1 1 auto">Сохранить</button></div></div>';
-    document.body.appendChild(bg);
-    const done = v => { try { document.body.removeChild(bg); } catch(_) {} res(v); };
-    bg.querySelector('#_sxo').onclick = () => done(Array.from(bg.querySelectorAll('._sxe:checked')).map(x => Number(x.value)));
-    bg.querySelector('#_sxc').onclick = () => done(null);
-    bg.onclick = e => { if (e.target === bg) done(null); };
+  // Своя модалка здесь просила 500 аккаунтов, а ручка режет limit до 200 НА
+  // СЕРВЕРЕ: пикер получал двести строк и показывал их как весь флот, то
+  // есть двести первый аккаунт в исключения было не внести никак. Теперь
+  // общий пикер: страница с сервера, поиск по всему флоту и честная подпись.
+  const picked = await pickAccounts({
+    title: 'Кого щит не трогает',
+    multi: true,
+    filter: 'all',
+    preselected: (SHIELD_CFG.exempt_account_ids || []),
   });
   if (picked === null) return;
   shieldSave({exempt_account_ids: picked}, picked.length ? 'Исключений: ' + picked.length : 'Исключений нет');
@@ -32621,7 +32704,7 @@ async function openRelay(botId, botName, keep) {
   // второй раз (кнопка «назад» вела бы на тот же экран), а спиннер стёр бы
   // уже показанные диалоги.
   if (!keep) {
-    txt('relay-title', '💬 Входящие · '+(botName||''));
+    txt('relay-title', '💬 Входящие · '+esc(botName||''));
     push('s-relay');
     txt('relay-toggle','');
     txt('relayList','<div class="spin-wrap"><div class="spin"></div></div>');
@@ -32672,7 +32755,7 @@ function retryRelaySession() {
 }
 async function openRelaySession(sessionId, name, keep) {
   _RELAY_ARGS = [sessionId, name];
-  if (!keep) { RELAY_ROWS = []; RELAY_OFFSET = 0; txt('relaymsgs-title', '💬 '+name); push('s-relaymsgs'); }
+  if (!keep) { RELAY_ROWS = []; RELAY_OFFSET = 0; txt('relaymsgs-title', '💬 '+esc(name)); push('s-relaymsgs'); }
   if (!keep) txt('relayMsgBody','<div class="spin-wrap"><div class="spin"></div></div>');
   try {
     const d = await api('/api/miniapp/relay/session/'+sessionId+'/messages?limit=100&offset='+RELAY_OFFSET);
@@ -34663,10 +34746,14 @@ async function openKwModal() {
   document.getElementById('kwMbg').classList.add('show');
   const sel = document.getElementById('kwAcc');
   try {
-    const accs = (await api('/api/miniapp/accounts?filter=active&limit=500')).accounts || [];
+    // Общая дверь пикеров: она знает серверный потолок и добирает страницы,
+    // а приписка под выпадашкой честно говорит, если показано не всё.
+    const r = await accPickerLoad('active', '');
+    const accs = r.accs;
     sel.innerHTML = accs.length
       ? accs.map(a => `<option value="${Number(a.id)}">${esc(a.first_name || a.phone || ('аккаунт #' + a.id))}</option>`).join('')
       : '<option value="">Нет живых аккаунтов</option>';
+    accPickerSetNote('kwAcc', accPickerNote(r));
   } catch (e) {
     sel.innerHTML = '<option value="">Аккаунты не загрузились</option>';
   }
@@ -35842,24 +35929,21 @@ async function importAllResources(kind) {
 
 // Переопределить «мою инфраструктуру»: сессии проверяют роль аккаунта в каждом
 // канале, чужие (только участник) удаляются из списка. Операция reclassify_channels.
-// «⋯ Ещё» на экране каналов: редкие и служебные действия. Подпись под каждым
-// объясняет, что именно случится, — раньше это жило во всплывающем title,
-// которого на телефоне не видно.
+async function chooseChannelCatalogImport() {
+  const v = await askChoice('Импорт в каталог', [
+    {value:'channels', label:'📥 Каналы', sub:'Где ваш аккаунт владелец или администратор'},
+    {value:'groups', label:'💬 Группы', sub:'Где состоят ваши подключённые аккаунты'},
+  ]);
+  if (v === 'channels' || v === 'groups') await importAllResources(v);
+}
+
 async function chMoreActions() {
   const v = await askChoice('Ещё по каналам', [
-    {value: 'imp_ch', label: '📥 Импорт каналов с аккаунтов', sub: 'Найти каналы, где ваш аккаунт создатель или админ, и завести их сюда'},
-    {value: 'imp_gr', label: '📥 Импорт групп', sub: 'Найти группы, где состоят ваши аккаунты, и завести их сюда'},
-    {value: 'refresh', label: '🔄 Обновить данные из Telegram', sub: 'Имя, ссылка и число участников. Ничего не удаляет'},
     {value: 'mine', label: '🧹 Только мои (убрать чужие)', sub: 'Убрать карточки только при подтверждённой роли участника у всех проверенных аккаунтов'},
-    {value: 'problems', label: '🛡 Убрать проблемные', sub: 'По итогу проверки: заблокированные, в теневом бане и недоступные — убрать из списка'},
-    {value: 'removed', label: '🗑 Удалённые и недоступные', sub: 'Что вы удалили и что пропало в Telegram'},
+    {value: 'problems', label: '🛡 Убрать проблемные', sub: 'Открыть очистку каталога по результатам проверки'},
   ]);
-  if (v === 'imp_ch') return importAllResources('channels');
-  if (v === 'imp_gr') return importAllResources('groups');
-  if (v === 'refresh') return refreshChannelsMeta();
   if (v === 'mine') return reclassifyChannels();
   if (v === 'problems') return openRestrictionCleanup(0);
-  if (v === 'removed') return openRemovedChannels();
 }
 async function reclassifyChannels() {
   if (!await askConfirm('Проверить роль во всех каналах/группах и убрать чужие (где аккаунт только подписчик)?\n\nУбираются только карточки без подтверждённых прав, когда все аккаунты подтвердили роль участника. При неполной проверке карточки сохраняются. В Telegram ничего не удаляется.')) return;
@@ -36035,12 +36119,51 @@ async function openEcosystems() {
   push('s-ecosystems');
   txt('ecoList','<div class="spin-wrap"><div class="spin"></div></div>');
   ecoLoadRecs();
+  ecoLoadSnooze();
   try {
     const d = await api('/api/miniapp/ecosystems?limit=30&offset=0');
     ECO_ROWS = listOf(d, 'ecosystems');
     ECO_PAGE = (d && !Array.isArray(d) && d.page) ? d.page : null;
     openEcosystemsRender();
   } catch(e) { txt('ecoList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('openEcosystems')})); }
+}
+
+// Заглушка оповещений по экосистемам. Копилот сам находит деградацию,
+// перегрузку и нехватку ресурсов и пишет в Telegram, а отложить этот поток
+// можно было только кнопкой в боте: в приложении, где экосистемы и живут,
+// выключателя не было. Состояние читается ИЗ БАЗЫ — в памяти web-процесса
+// заглушки нет никогда, и спроси экран её там, он отвечал бы «приходят»
+// владельцу, который их только что отложил.
+let ECO_SNOOZE_OPTS = [];
+async function ecoLoadSnooze() {
+  try {
+    const d = await api('/api/miniapp/ecosystem/alerts_snooze');
+    ECO_SNOOZE_OPTS = d.options || [];
+    txt('ecoSnooze', d.snoozed
+      ? `<div class="lst"><div class="row"><div class="row-body">
+           <div class="row-name">🔕 Оповещения отложены</div>
+           <div class="row-val" style="color:var(--hint)">вернутся ${ago(d.until)}</div>
+         </div><div class="row-right tap" role="button" tabindex="0" style="min-height:30px;line-height:30px;color:var(--blue);cursor:pointer" onclick="ecoSnoozeSet(0)">🔔 Присылать снова</div></div></div>`
+      : `<div class="lst"><div class="row tap" role="button" tabindex="0" onclick="ecoSnoozePick()"><div class="row-body">
+           <div class="row-name">🔔 Оповещения по экосистемам приходят</div>
+           <div class="row-val" style="color:var(--hint)">деградация, перегрузка и нехватка ресурсов</div>
+         </div><div class="row-right">🔕 Отложить</div></div></div>`);
+  } catch(e) { txt('ecoSnooze', ''); }
+}
+async function ecoSnoozePick() {
+  const opts = ECO_SNOOZE_OPTS.length ? ECO_SNOOZE_OPTS : [{hours:24, label:'24 часа'}];
+  const h = await askChoice('На сколько отложить оповещения',
+    opts.map(o => ({label: o.label, value: String(o.hours)})));
+  if (!h) return;
+  await ecoSnoozeSet(Number(h));
+}
+async function ecoSnoozeSet(hours) {
+  try {
+    const r = await api('/api/miniapp/ecosystem/alerts_snooze',
+      {method:'POST', body: JSON.stringify({hours: Number(hours)})});
+    toast(r.message || 'Готово');
+    ecoLoadSnooze();
+  } catch(e) { toast('❗ ' + errRu(e)); }
 }
 
 // Отрисовка списка экосистем: читает глобалы, поэтому догрузка не
@@ -39058,10 +39181,6 @@ function num(v) {
 function kpiTone(n, tone) { return Number(n) > 0 ? 'color:var(--' + tone + ')' : ''; }
 
 // Счётчик над списком каналов: «1 каналов» и «3 каналов» не склонялись.
-function _chCountLabel() {
-  const n = (CH_COUNTS && CH_COUNTS.all!=null) ? CH_COUNTS.all : CH_TOTAL;
-  return n + ' ' + plural(n, 'канал', 'канала', 'каналов');
-}
 function plural(n, one, few, many) {
   n = Math.abs(Math.trunc(Number(n) || 0));
   const d = n % 10, h = n % 100;
@@ -39374,6 +39493,7 @@ const OP_RU = {
   create_group:'Создание группы',
   deploy_network:'Развернуть связку',
   enable_bot_to_bot:'Включение режима bot-to-bot у сети ботов',
+  enable_bot_settings_b2b:'Включение режима bot-to-bot',
   gift_scan:'Сканирование подарков',
   gift_transfer:'Передача Telegram-подарков',
   farm_create:'Ферма: создание ресурсов', farm_tend:'Ферма: отлёжка', farm_transfer:'Ферма: передача владельца',
@@ -42855,6 +42975,7 @@ function renderAudSegChart(segments) {
 <script src="screens/account_login.js"></script>
 <script src="screens/integrations.js"></script>
 <script src="screens/mailboxes.js"></script>
+<script src="screens/account_picker.js"></script>
 <script src="screens/accounts_list.js"></script>
 <script src="screens/owner_telegram.js"></script>
 <script src="screens/account_code.js"></script>

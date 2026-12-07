@@ -30,11 +30,12 @@ from bot.callbacks import (
 )
 from bot.utils.op_helpers import safe_edit
 from services.account_manager import (
-    effective_account_status,
     is_verified_account_restriction,
     should_persist_account_status,
 )
 from services.logger import log_exc_swallow
+from services import account_status as _acc_status
+from services import owner_counts as _owner_counts
 from database.db import fetch_bots
 from bot.utils.op_helpers import safe_answer
 
@@ -47,14 +48,9 @@ router = Router()
 
 
 def _effective_acc_status(acc: dict) -> str:
-    has_session = bool(acc.get("has_session")) or bool(
-        acc.get("session_str") or acc.get("session_string")
-    )
-    return effective_account_status(
-        acc.get("acc_status"),
-        has_session=has_session,
-        is_active=bool(acc.get("is_active", True)),
-    )
+    # Статус — тот же, что в списке аккаунтов бота и в приложении
+    # (services/owner_counts.display_status): отозванная сессия не «активна».
+    return _owner_counts.display_status(acc)
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
@@ -145,14 +141,17 @@ async def _fetch_account_stats(pool: asyncpg.Pool, owner_id: int) -> dict:
             """
             SELECT
                 COUNT(*) AS total,
-                COUNT(CASE WHEN is_active THEN 1 END) AS active,
+                -- «Активных» = готовы к работе: то же условие, что у двери
+                -- выбора и у чипа «Активные» в приложении. Раньше было
+                -- `is_active` — вместе с забаненными и отозванными.
+                COUNT(*) FILTER (WHERE {ready}) AS active,
                 COUNT(CASE WHEN cooldown_until > now() THEN 1 END) AS in_cooldown,
                 ROUND(AVG(COALESCE(trust_score, 1.0))::numeric, 2) AS avg_trust,
                 COUNT(CASE WHEN trust_score < 0.3 AND is_active THEN 1 END) AS critical,
                 COUNT(CASE WHEN trust_score >= 0.3 AND trust_score < 0.6 AND is_active THEN 1 END) AS low_trust
             FROM tg_accounts
             WHERE owner_id=$1
-            """,
+            """.format(ready=_owner_counts.ready_sql()),
             owner_id,
         )
     except Exception:
@@ -333,13 +332,16 @@ async def cb_health_menu(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
         )
     try:
         problem_cnt = await pool.fetchval(
-            """SELECT COUNT(*) FROM tg_accounts
+            # Весь словарь мёртвых статусов, а не два из шести: заморозка,
+            # удаление и отозванная сессия — тоже «проблемный аккаунт».
+            f"""SELECT COUNT(*) FROM tg_accounts
                WHERE owner_id=$1 AND is_active=TRUE
-                 AND COALESCE(acc_status,'active') IN ('banned','spamblock')""",
+                 AND COALESCE(acc_status,'active') IN ({_acc_status.sql_dead_list()})""",
             user_id,
         )
         if (problem_cnt or 0) > 0:
-            extra_alerts.append(f"🚨 {problem_cnt} проблемных аккаунта")
+            extra_alerts.append(
+                f"🚨 {problem_cnt} {plural(problem_cnt, 'проблемный аккаунт', 'проблемных аккаунта', 'проблемных аккаунтов')}")
     except Exception:
         log_exc_swallow(
             log, f"health_dashboard: problem_cnt fetch failed user_id={user_id}"

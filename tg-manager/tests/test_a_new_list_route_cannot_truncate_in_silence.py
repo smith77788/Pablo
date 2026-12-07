@@ -56,6 +56,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 # «показано N из M» и даёт «показать ещё».
 # И 44 -> 43: список пользователей платформы (админский экран) тоже стал
 # страницей с итогом, и к нему добавился поиск на сервере.
+# 07.12.2026: 44 -> 43 без закрытия ни одного потолка — снова правился
+# ИЗМЕРИТЕЛЬ. Карточка канала завела CTE-окно `LIMIT 512` под внешним
+# `LIMIT 8`: наружу уходит восемь строк, то есть виджет, а детектор считал
+# внутреннее окно молчаливым потолком. Пробники на обе стороны стоят ниже.
 BASELINE = 43
 
 _LIMIT = re.compile(r"\bLIMIT\s+(\d+)")
@@ -92,6 +96,21 @@ def _docstring_lines(src: str) -> set[int]:
     return out
 
 
+def _outer_cap_is_small(lines: list[str], i: int) -> bool:
+    """Закрывается ли ЭТОТ ЖЕ запрос потолком меньше двадцати.
+
+    Смотрим вперёд до конца строкового литерала запроса (тройная кавычка) —
+    дальше идёт уже другой запрос, и его потолок об этом ничего не говорит.
+    """
+    for line in lines[i + 1:i + 40]:
+        m = _LIMIT.search(line)
+        if m and int(m.group(1)) < 20:
+            return True
+        if '"""' in line:
+            break
+    return False
+
+
 def _scan(lines: list[str], label: str, skip: set[int] | None = None) -> list[str]:
     """Один разбор на всех: и по файлам, и по пробникам.
 
@@ -124,6 +143,14 @@ def _scan(lines: list[str], label: str, skip: set[int] | None = None) -> list[st
         # шестьдесят имён, из которых часть была здорова, — а храповик, который
         # краснеет не по делу, перестают читать.
         if "has_more" in window and re.search(r"COUNT\(\*\)|_safe_count\(", window):
+            continue
+        # Потолок ВНУТРЕННЕГО окна, за которым в том же запросе стоит маленький
+        # внешний потолок, списка не обрезает: наружу уходит ровно столько, сколько
+        # разрешил внешний LIMIT, то есть виджет. Так устроена карточка канала:
+        # CTE берёт последние 512 операций владельца, а отдаётся из них не больше
+        # восьми (`LIMIT 8`). Считать это молчаливым потолком — ложная находка, а
+        # храповик с ложной находкой перестают читать (CLAUDE.md).
+        if _outer_cap_is_small(lines, i):
             continue
         out.append(f"{label}:{i + 1} LIMIT {m.group(1)}")
     return out
@@ -227,3 +254,27 @@ def test_the_measurer_does_not_flag_a_paged_route():
         '        return _json_resp({"items": rows, "page": _page_meta(0, limit, len(rows), 7)})',
     ])
     assert not _probe(src), "ручка со страницей считается находкой"
+
+
+def test_the_detector_ignores_an_inner_window_closed_by_a_small_limit():
+    """Пробник: CTE-окно под маленьким внешним потолком — не находка."""
+    good = '''
+    rows = await pool.fetch(
+        """WITH recent AS MATERIALIZED (
+               SELECT id FROM operation_queue WHERE owner_id=$1
+               ORDER BY id DESC LIMIT 512
+           )
+           SELECT id FROM recent WHERE ok ORDER BY id DESC LIMIT 8""", uid)
+'''
+    assert _probe(good) == [], (
+        "внутреннее окно под внешним LIMIT 8 наружу ничего не обрезает")
+
+
+def test_the_detector_still_sees_a_plain_ceiling_after_the_relaxation():
+    """Обратный пробник: послабление не должно глушить обычный потолок."""
+    bad = '''
+    rows = await pool.fetch(
+        """SELECT id FROM posts WHERE owner_id=$1 ORDER BY id DESC LIMIT 50""", uid)
+    return _json_resp({"items": [dict(r) for r in rows]})
+'''
+    assert len(_probe(bad)) == 1, "обычный молчаливый потолок перестал находиться"

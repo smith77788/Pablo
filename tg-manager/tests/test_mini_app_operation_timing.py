@@ -279,3 +279,47 @@ def test_signed_route_reads_the_written_cancel_receipt_not_the_request_marker(mo
                     "DELETE FROM operation_queue WHERE id=ANY($1::int[])", [oid, waiting, foreign, queued])
 
     asyncio.run(go())
+
+
+@pytest.mark.skipif(not os.getenv("OP_OWNER_TIMING_TEST_DSN"), reason="disposable PostgreSQL required")
+def test_adjacent_signed_windows_assign_boundary_receipt_once(monkeypatch):
+    """A receipt at the exact split appears only in the right window."""
+    monkeypatch.setattr(mini_app_api, "_bot_token", lambda: _TEST_KEY)
+    middle = _START + timedelta(microseconds=3)
+    end = _START + timedelta(microseconds=8)
+
+    def iso(dt):
+        return dt.isoformat().replace("+00:00", "Z")
+
+    async def go():
+        async with asyncpg.create_pool(os.environ["OP_OWNER_TIMING_TEST_DSN"], min_size=1, max_size=1) as pool:
+            async with pool.acquire() as conn:
+                await conn.execute("""
+                    CREATE TEMP TABLE operation_queue (
+                        id bigint PRIMARY KEY, owner_id bigint NOT NULL, op_type text NOT NULL,
+                        status text NOT NULL, created_at timestamptz NOT NULL, scheduled_for timestamptz,
+                        started_at timestamptz, finished_at timestamptz, total_items integer,
+                        cancel_receipt_confirmed_at timestamptz, retry_count integer DEFAULT 0,
+                        revive_count integer DEFAULT 0, revive_total integer DEFAULT 0,
+                        revive_mark integer DEFAULT 0, requires_approval boolean DEFAULT false,
+                        approved_at timestamptz, pause_requested boolean DEFAULT false
+                    )
+                """)
+                await conn.executemany("""
+                    INSERT INTO operation_queue(id,owner_id,op_type,status,created_at,total_items)
+                    VALUES($1,$2,'check_accounts_health',$3,$4,1)
+                """, [(101, 71, "pending", _START), (102, 71, "running", middle),
+                      (103, 71, "running", end), (104, 72, "pending", middle)])
+            async with TestClient(TestServer(app_for(pool))) as client:
+                for start, stop, expected in [(_START, middle, "pending"), (middle, end, "running")]:
+                    response = await client.get(_PATH, headers=auth(), params={
+                        "start": iso(start), "end": iso(stop), "limit": "1000",
+                    })
+                    assert response.status == 200
+                    body = await response.json()
+                    assert body["sample"]["window_start"] == iso(start)
+                    assert body["sample"]["window_end"] == iso(stop)
+                    assert body["sample"]["count"] == 1
+                    assert body["status_counts"] == {expected: 1}
+
+    asyncio.run(go())

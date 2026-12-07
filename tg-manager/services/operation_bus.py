@@ -655,6 +655,12 @@ OP_REGISTRY: dict[str, dict] = {
         "max_retries": 1,
         "icon": "🕸",
     },
+    "enable_bot_settings_b2b": {
+        "description": "Включение bot-to-bot через официальный Bot API",
+        "min_plan": "starter",
+        "max_retries": 0,
+        "icon": "🕸",
+    },
     "reclassify_channels": {
         "description": "Переопределение моей инфраструктуры (убрать чужие каналы)",
         "min_plan": "starter",

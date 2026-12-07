@@ -22,6 +22,11 @@ function asTime(s) {
   const micros = dt.valueOf() * 1000 + Number(fractional.slice(3));
   return Number.isSafeInteger(micros) ? micros : NaN;
 }
+function isoMicros(micros) {
+  const ms = Math.floor(micros / 1000);
+  const trailing = String(micros - ms * 1000).padStart(3,'0');
+  return new Date(ms).toISOString().replace(/Z$/,trailing+'Z');
+}
 const asDict = x => x && typeof x === 'object' && !Array.isArray(x);
 function phase(packet, count) {
   if (!asDict(packet) || !integer(packet.observed) || !integer(packet.unobserved)
@@ -29,12 +34,15 @@ function phase(packet, count) {
   return packet.observed === 0 ? packet.p50_ms === null && packet.p95_ms === null
     : integer(packet.p50_ms) && integer(packet.p95_ms) && packet.p50_ms <= packet.p95_ms;
 }
-function parse(body, {days}) {
+function parse(body, {days,window}) {
   const s = body?.sample, observed = asTime(s?.observed_at);
   const start = asTime(s?.window_start), end = asTime(s?.window_end);
   const cohorts = body?.cohorts;
+  const exactWindow = window
+    ? start === asTime(window.start) && end === asTime(window.end)
+    : [1,7,30].includes(days) && end - start === days * 86400000000;
   if (body?.ok !== true || body.version !== 1 || !asDict(s) || s.limit !== 1000
-    || ![1,7,30].includes(days) || end - start !== days * 86400000000
+    || !exactWindow || !(start < end)
     || !(observed >= end) || !integer(s.count) || s.count > s.limit
     || !integer(s.unknown_type_count) || s.unknown_type_count > s.count
     || typeof s.truncated !== 'boolean' || (s.truncated && s.count !== s.limit)
@@ -88,12 +96,37 @@ function renderPhase(list,label,p,min=20) {
   else if (p.observed) value += ` p95 требует ≥${min} замеров.`;
   append(list,'dd',value);
 }
+function navButton(host,label,handler) {
+  const button = append(host,'button',label);
+  button.type = 'button';
+  button.className = 'btn btn-s';
+  button.style.whiteSpace = 'normal';
+  button.style.minHeight = '44px';
+  button.addEventListener('click',handler);
+}
 export function renderOwnerOperationTiming(host,body,config) {
   const {s,cohorts,start,end,observed} = parse(body,config);
   const report = host.ownerDocument.createDocumentFragment();
   append(report,'p',`Постановка в очередь: ${date.format(start / 1000)} — ${date.format(end / 1000)} (не включая конец). Состояние на ${date.format(observed / 1000)}.`);
   append(report,'p',`Записей в выборке: ${s.count}.`);
-  if (s.truncated) append(report,'p','Показаны только 1000 последних записей за период. Выберите более короткий период: это не полный отчёт.');
+  if (config.onBack) navButton(report,'К предыдущему интервалу',config.onBack);
+  if (s.truncated) {
+    append(report,'p','Показаны только 1000 последних записей за период: это не полный отчёт.');
+    if (end - start > 1 && config.onSlice) {
+      const midpoint = start + Math.floor((end - start) / 2);
+      const mid = isoMicros(midpoint);
+      // The two half-open intervals cover precisely the source interval.
+      // Keep microseconds so a boundary event belongs to exactly one side.
+      const middle = end - start >= 120000000 ? date.format(midpoint / 1000) : mid;
+      navButton(report,'Ранняя половина · до '+middle,() =>
+        config.onSlice({start:s.window_start,end:mid}));
+      navButton(report,'Поздняя половина · с '+middle,() =>
+        config.onSlice({start:mid,end:s.window_end}));
+      append(report,'p','Каждая половина считается отдельно. Медианы и p95 половин нельзя складывать.');
+    } else if (end - start <= 1) {
+      append(report,'p','На этой отметке времени слишком много записей. Делить период дальше нельзя.');
+    }
+  }
   if (s.unknown_type_count) append(report,'p',`Без известного типа: ${s.unknown_type_count}. Их время не включено в группы.`);
   if (!cohorts.length) {
     append(report,'p',s.count ? 'Нет записей известного типа.' : 'Операций, поставленных в очередь за этот период, нет.');

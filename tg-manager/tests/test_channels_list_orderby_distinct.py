@@ -156,17 +156,72 @@ def _norm_key(expr: str) -> str:
     return e.split(".")[-1] if "(" not in e else e
 
 
-def _order_exprs(low: str) -> list[str]:
-    m = re.search(r"\border\s+by\s+(.*?)(?=\blimit\b|\boffset\b|$)", low, re.S)
-    return [_norm_key(p) for p in _split_top(m.group(1))] if m else []
+def _depth_at(low: str, pos: int) -> int:
+    """Скобочная глубина в этой точке — адрес области, а не всего запроса."""
+    d = 0
+    for ch in low[:pos]:
+        if ch == "(":
+            d += 1
+        elif ch == ")":
+            d -= 1
+    return d
 
 
-def _order_cols(low: str) -> list[str]:
-    m = re.search(r"\border\s+by\s+(.*?)(?=\blimit\b|\boffset\b|$)", low, re.S)
-    if not m:
+def _order_after(low: str, pos: int) -> str:
+    """Текст ORDER BY, относящегося к SELECT'у в точке `pos`.
+
+    ЗАЧЕМ ТАК. Прежняя версия брала ПЕРВЫЙ `order by` во всём литерале, и на
+    запросе из нескольких CTE это был чужой: у `mini_app_presence` детектор
+    приписал CTE `receipts` (`DISTINCT ON (params->>'plan_id') … ORDER BY
+    params->>'plan_id', …`) сортировку соседнего CTE `visible` (`ORDER BY
+    created_at DESC`) и объявил сломанным заведомо верный запрос. Та же щель
+    ловила `ORDER BY` ВНУТРИ агрегата (`jsonb_agg(… ORDER BY score DESC …)`),
+    который к `SELECT DISTINCT` рядом отношения не имеет.
+
+    Своя область — та же глубина скобок, и до её закрытия: `)` на глубину
+    ниже означает, что область кончилась и дальше чужой запрос.
+    """
+    base = _depth_at(low, pos)
+    d = base
+    i = pos
+    while i < len(low):
+        ch = low[i]
+        if ch == "(":
+            d += 1
+        elif ch == ")":
+            d -= 1
+            if d < base:
+                return ""
+        elif d == base and low.startswith("order by", i):
+            tail = low[i + len("order by"):]
+            # Конец списка сортировки: limit/offset своей области или её
+            # закрывающая скобка.
+            out, dd = "", 0
+            for ch2 in tail:
+                if ch2 == "(":
+                    dd += 1
+                elif ch2 == ")":
+                    if dd == 0:
+                        break
+                    dd -= 1
+                out += ch2
+            cut = re.split(r"\blimit\b|\boffset\b", out, maxsplit=1)[0]
+            return cut
+        i += 1
+    return ""
+
+
+def _order_exprs(low: str, pos: int = 0) -> list[str]:
+    text = _order_after(low, pos)
+    return [_norm_key(p) for p in _split_top(text)] if text.strip() else []
+
+
+def _order_cols(low: str, pos: int = 0) -> list[str]:
+    text = _order_after(low, pos)
+    if not text.strip():
         return []
     cols = []
-    for part in m.group(1).split(","):
+    for part in text.split(","):
         part = part.strip()
         if not part or part.startswith("("):
             cols.append("")
@@ -193,7 +248,8 @@ def test_distinct_on_is_ordered_by_its_own_keys_first():
         if inner is None:
             continue
         keys = [_norm_key(c) for c in _split_top(inner) if c.strip()]
-        head = _order_exprs(low)[:len(keys)]
+        at = low.index("distinct on")
+        head = _order_exprs(low, at)[:len(keys)]
         if head != keys:
             bad.append(f"{fname}:{line}: DISTINCT ON ({', '.join(keys)}), "
                        f"а ORDER BY начинается с {head or '—'}")
@@ -210,9 +266,10 @@ def test_plain_distinct_orders_only_by_selected_columns():
         low = " ".join(text.lower().split())
         if "distinct on" in low or "select distinct" not in low or "from" not in low:
             continue
-        head = low.index("select distinct") + len("select distinct")
+        at = low.index("select distinct")
+        head = at + len("select distinct")
         select_list = low[head:low.index("from", head)]
-        for col in _order_cols(low):
+        for col in _order_cols(low, at):
             if not col:
                 continue
             if not re.search(rf"\b{re.escape(col)}\b", select_list):
@@ -271,6 +328,51 @@ def test_postgres_accepts_the_queries_the_handler_sends():
         "проглотит это и отдаст пустой список:\n  " + "\n  ".join(broken))
 
 
+def test_the_rule_is_not_fooled_by_a_neighbouring_cte():
+    """Проба мерки на СОСЕДНЕМ запросе, оба исхода.
+
+    07.12.2026 правило покраснело на верном запросе `mini_app_presence`: там
+    пять CTE, и детектор, бравший ПЕРВЫЙ `order by` во всём литерале, приписал
+    CTE `receipts` сортировку соседнего CTE `visible`. Та же щель объявляла
+    сломанным `SELECT DISTINCT source … ORDER BY source`, когда рядом стоял
+    `jsonb_agg(… ORDER BY score DESC …)`: агрегатная сортировка к соседнему
+    SELECT'у отношения не имеет. Чинить надо было мерку — её и починили:
+    ORDER BY ищется в ТОЙ ЖЕ скобочной области.
+    """
+    def head_matches(sql: str) -> bool:
+        low = " ".join(sql.lower().split())
+        inner = _distinct_on(low)
+        assert inner is not None, sql
+        keys = [_norm_key(c) for c in _split_top(inner) if c.strip()]
+        return _order_exprs(low, low.index("distinct on"))[:len(keys)] == keys
+
+    # Верный запрос: у своего CTE сортировка правильная, у соседнего — другая.
+    good = ("WITH visible AS (SELECT id FROM plans ORDER BY created_at DESC LIMIT 5), "
+            "receipts AS (SELECT DISTINCT ON (q.plan_id) q.plan_id, q.status FROM q "
+            "ORDER BY q.plan_id, q.id DESC) SELECT * FROM receipts")
+    # Сломанный: у своего CTE сортировка начинается не с ключа различения.
+    bad = ("WITH visible AS (SELECT id FROM plans ORDER BY plan_id LIMIT 5), "
+           "receipts AS (SELECT DISTINCT ON (q.plan_id) q.plan_id FROM q "
+           "ORDER BY q.id DESC) SELECT * FROM receipts")
+    assert head_matches(good), "мерка снова читает сортировку соседнего CTE"
+    assert not head_matches(bad), (
+        "мерка перестала видеть настоящую ошибку: сортировка соседа сошла за "
+        "свою")
+
+
+def test_the_rule_ignores_an_aggregate_order_by():
+    """`ORDER BY` внутри агрегата — не сортировка соседнего SELECT'а."""
+    low = (" ".join(("SELECT DISTINCT source FROM posts "
+                     "ORDER BY source").lower().split()))
+    assert _order_cols(low, low.index("select distinct")) == ["source"]
+    nested = " ".join(("SELECT jsonb_agg(to_jsonb(p) ORDER BY score DESC) AS items, "
+                       "ARRAY(SELECT DISTINCT source FROM posts ORDER BY source) AS s "
+                       "FROM page p").lower().split())
+    cols = _order_cols(nested, nested.index("select distinct"))
+    assert cols == ["source"], (
+        f"мерка приписала агрегатную сортировку соседнему SELECT'у: {cols}")
+
+
 def test_the_rule_is_not_fooled_by_a_function_key():
     """Проба мерки на ключе-функции: оба исхода, на заведомых примерах.
 
@@ -284,7 +386,7 @@ def test_the_rule_is_not_fooled_by_a_function_key():
         inner = _distinct_on(low)
         assert inner is not None, sql
         keys = [_norm_key(c) for c in _split_top(inner) if c.strip()]
-        return _order_exprs(low)[:len(keys)] == keys
+        return _order_exprs(low, low.index("distinct on"))[:len(keys)] == keys
 
     good = ("SELECT DISTINCT ON (op_type, COALESCE(label, '')) id FROM q "
             "ORDER BY op_type, COALESCE(label, ''), id DESC")
