@@ -358,3 +358,171 @@ def test_two_recovery_ticks_only_commit_one_decision(pool, monkeypatch, retry):
     assert dict(row) == ({"status": "partial", "retry_count": 3} if retry == 3
                          else {"status": "pending", "retry_count": 2})
     assert len(announcements) == int(retry == 3)
+
+
+def _finish_for_review(pool, op_id, *, age=5):
+    _run(pool.execute(
+        "UPDATE operation_queue SET finished_at=now()-make_interval(mins=>$2), "
+        "error_msg='test-sensitive-detail', last_error='test-sensitive-detail' "
+        "WHERE id=$1", op_id, age))
+
+
+def test_unfinished_recovery_is_a_durable_observation_not_a_notification(pool):
+    from services import recovery_engine
+
+    op_id = _run(_op(pool, status="partial"))
+    _finish_for_review(pool, op_id)
+    before = _run(pool.fetchrow("SELECT q.*, xmin::text AS version FROM operation_queue q WHERE id=$1", op_id))
+    actions = _run(recovery_engine._operation_recovery(pool, None, OWNER))
+    after = _run(pool.fetchrow("SELECT q.*, xmin::text AS version FROM operation_queue q WHERE id=$1", op_id))
+    assert dict(after) == dict(before), "a report must not mutate the original queue row"
+    assert [(a.target_id, a.action, a.status, a.outcome) for a in actions] == [
+        (op_id, "report_unfinished", "observed", {"notification": "not_sent", "restored": False})
+    ]
+    rows = _run(recovery_engine.get_recent_recovery_events(pool, OWNER))
+    stored = next(r for r in rows if r["target_id"] == op_id)
+    assert stored["action"] == "report_unfinished" and stored["status"] == "observed"
+    assert "test-sensitive-detail" not in str(stored)
+    assert _run(recovery_engine.get_recent_recovery_events(pool, OWNER + 1)) == []
+    assert _run(recovery_engine._operation_recovery(pool, None, OWNER)) == []
+
+
+def test_unfinished_observations_page_past_already_reported_and_exclude_ineligible(pool):
+    from services import recovery_engine
+
+    ids = [_run(_op(pool, status="partial" if i % 2 else "failed")) for i in range(6)]
+    for i, op_id in enumerate(ids):
+        _finish_for_review(pool, op_id, age=2+i)
+    for status in ("done", "cancelled", "pending"):
+        invalid = _run(_op(pool, status=status))
+        _finish_for_review(pool, invalid)
+    not_exhausted = _run(_op(pool, status="failed", retry=2))
+    _finish_for_review(pool, not_exhausted)
+    expired = _run(_op(pool, status="failed"))
+    _finish_for_review(pool, expired, age=70)
+    future = _run(_op(pool, status="failed"))
+    _finish_for_review(pool, future, age=-5)
+    pending_receipt = _run(_op(pool, status="failed"))
+    _finish_for_review(pool, pending_receipt)
+    _run(pool.execute(
+        "UPDATE operation_queue SET dead_letter_receipt_due_at=now() WHERE id=$1",
+        pending_receipt))
+    assert [a.target_id for a in _run(recovery_engine._operation_recovery(pool,None,OWNER))] == ids[:5]
+    assert [a.target_id for a in _run(recovery_engine._operation_recovery(pool,None,OWNER))] == ids[5:]
+    assert _run(recovery_engine._operation_recovery(pool,None,OWNER)) == []
+
+
+def test_parallel_unfinished_review_has_one_durable_observation(pool):
+    from services import recovery_engine
+
+    op_id = _run(_op(pool, status="failed"))
+    _finish_for_review(pool, op_id)
+
+    async def run_both():
+        return await asyncio.gather(*(
+            recovery_engine._operation_recovery(pool, None, OWNER) for _ in range(2)
+        ))
+
+    actions = _run(run_both())
+    assert sorted(map(len, actions)) == [0, 1]
+    events = _run(pool.fetch(
+        "SELECT id FROM recovery_events WHERE owner_id=$1 AND target_id=$2 AND action='report_unfinished'",
+        OWNER, op_id))
+    assert len(events) == 1
+
+
+def test_contended_terminal_operation_is_observed_only_when_stable(pool):
+    from services import recovery_engine
+
+    op_id = _run(_op(pool, status="partial"))
+    _finish_for_review(pool, op_id)
+
+    async def race():
+        async with pool.acquire() as c, c.transaction():
+            await c.fetchval("SELECT id FROM operation_queue WHERE id=$1 FOR UPDATE", op_id)
+            assert await asyncio.wait_for(recovery_engine._operation_recovery(pool, None, OWNER), 2) == []
+            await c.execute("UPDATE operation_queue SET status='done' WHERE id=$1", op_id)
+        assert await recovery_engine._operation_recovery(pool, None, OWNER) == []
+        assert await pool.fetchval("SELECT count(*) FROM recovery_events WHERE target_id=$1", op_id) == 0
+
+    _run(race())
+
+
+def test_rejected_report_does_not_claim_success_and_retries_on_next_tick(pool):
+    from services import recovery_engine
+
+    op_id = _run(_op(pool, status="partial"))
+    _finish_for_review(pool, op_id)
+    name = "test_operation_observation_write_reject"
+    _run(pool.execute(
+        f"ALTER TABLE recovery_events ADD CONSTRAINT {name} "
+        "CHECK (action <> 'report_unfinished') NOT VALID"))
+    try:
+        assert _run(recovery_engine._operation_recovery(pool, None, OWNER)) == []
+        manual = _run(recovery_engine._operation_recovery(pool, None, OWNER, report_trigger="manual"))
+        assert [(a.action, a.target_id, a.status) for a in manual] == [
+            ("report_unavailable", None, "failed")
+        ]
+        assert _run(pool.fetchval(
+            "SELECT count(*) FROM recovery_events WHERE owner_id=$1 AND target_id=$2",
+            OWNER, op_id)) == 0
+        assert _run(pool.fetchval("SELECT notified_at FROM operation_queue WHERE id=$1", op_id)) is None
+    finally:
+        _run(pool.execute(f"ALTER TABLE recovery_events DROP CONSTRAINT {name}"))
+    actions = _run(recovery_engine._operation_recovery(pool, None, OWNER, report_trigger="manual"))
+    assert [a.target_id for a in actions] == [op_id]
+    assert _run(pool.fetchval(
+        "SELECT trigger FROM recovery_events WHERE owner_id=$1 AND target_id=$2",
+        OWNER, op_id)) == "manual"
+
+
+def test_lost_commit_ack_never_duplicates_observation(pool):
+    from contextlib import asynccontextmanager
+
+    from services import recovery_engine
+
+    op_id = _run(_op(pool, status="failed"))
+    _finish_for_review(pool, op_id)
+
+    class LostAcknowledgement:
+        @asynccontextmanager
+        async def acquire(self):
+            async with pool.acquire() as connection:
+                class Transaction:
+                    def __getattr__(self, name):
+                        return getattr(connection, name)
+
+                    @asynccontextmanager
+                    async def transaction(self, **options):
+                        async with connection.transaction(**options):
+                            yield
+                        raise ConnectionError("synthetic lost commit acknowledgement")
+                yield Transaction()
+
+    assert _run(recovery_engine._operation_recovery(LostAcknowledgement(), None, OWNER)) == []
+    assert _run(recovery_engine._operation_recovery(pool, None, OWNER)) == []
+    assert _run(pool.fetchval(
+        "SELECT count(*) FROM recovery_events WHERE owner_id=$1 AND target_id=$2 AND status='observed'",
+        OWNER, op_id)) == 1
+
+
+def test_observation_owner_partition_and_new_terminal_attempt(pool):
+    from services import recovery_engine
+
+    original = _run(_op(pool, status="failed"))
+    foreign = _run(_op(pool, status="partial"))
+    other = OWNER + 101
+    _finish_for_review(pool, original)
+    _finish_for_review(pool, foreign)
+    _run(pool.execute("UPDATE operation_queue SET owner_id=$2 WHERE id=$1", foreign, other))
+    try:
+        assert [r.target_id for r in _run(recovery_engine._operation_recovery(pool, None, OWNER))] == [original]
+        assert [r.target_id for r in _run(recovery_engine._operation_recovery(pool, None, other))] == [foreign]
+        _run(pool.execute(
+            "UPDATE operation_queue SET started_at=started_at + interval '10 seconds', "
+            "retry_count=retry_count+1 WHERE id=$1", original))
+        assert [r.target_id for r in _run(recovery_engine._operation_recovery(pool, None, OWNER))] == [original]
+        assert _run(recovery_engine._operation_recovery(pool, None, OWNER)) == []
+    finally:
+        _run(pool.execute("DELETE FROM recovery_events WHERE owner_id=$1 AND target_id=$2", other, foreign))
+        _run(pool.execute("DELETE FROM operation_queue WHERE owner_id=$1 AND id=$2", other, foreign))

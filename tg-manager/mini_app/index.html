@@ -34548,6 +34548,7 @@ const IH_RECOVERY = {account:'аккаунт', operation:'операция', pro
 const IH_ACTION = {
   cooldown:'поставлено на охлаждение', reassign:'переназначено',
   escalate:'передано владельцу', retry:'перезапущено', pause:'приостановлено',
+  report_unfinished:'требует проверки',
 };
 function ihAnomalyName(t) { return (IH_ANOMALY[t] || [])[0] || (t || 'находка'); }
 function ihAnomalyGo(t) { return (IH_ANOMALY[t] || [])[1] || ''; }
@@ -34651,13 +34652,13 @@ async function openInfraHealth(keep) {
     // Итог называет сервер по всей таблице.
     const recTotal = (d && d.recovery_total != null) ? Number(d.recovery_total) : recovery.length;
     if (!recovery.length) {
-      txt('ihRecovery', empty('🔄','Система ничего не чинила','Здесь появятся аккаунты и прокси, которые она починила сама'));
+      txt('ihRecovery', empty('🔄','История пока пуста','Здесь будут действия восстановления и операции, требующие проверки'));
     } else {
       txt('ihRecovery', recovery.map(r=>`
         <div class="row">
           <div class="row-body">
             <div class="row-name">${esc(ihRecoveryRu(r.recovery_type))} · ${esc(ihActionRu(r.action))}</div>
-            <div class="row-val"><span class="badge ${sevCls[r.severity]||'b-gy'}">${esc(sevRu(r.severity))}</span> · ${stb(r.status)[1]}</div>
+            <div class="row-val"><span class="badge ${sevCls[r.severity]||'b-gy'}">${esc(sevRu(r.severity))}</span> · ${r.status==='observed'?'Не восстановлена':stb(r.status)[1]}</div>
             <div class="row-val" style="color:var(--hint)">${ago(r.created_at)}</div>
           </div>
         </div>
