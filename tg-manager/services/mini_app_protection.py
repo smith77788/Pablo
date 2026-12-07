@@ -469,9 +469,14 @@ def setup_routes(app: web.Application, pool) -> None:
                     f"SELECT COUNT(*) FROM strike_history {_where}",
                     uid, like, state) or 0
             targets = []
+            targets_total = 0
+            targets_sum = None
             if group:
                 # Свод по цели: сколько раз били, сколько жалоб ушло, что с
                 # целью по последней проверке.
+                # Свод по целям обрывался сотней целей без слова об остальных:
+                # у владельца с длинной историей «🗂 По целям» показывал сотню
+                # как все цели, по которым он когда-либо работал.
                 targets = await _safe_fetch(pool,
                     """SELECT target, COUNT(*) AS runs,
                               SUM(COALESCE(peer_reported,0) + COALESCE(msgs_reported,0)
@@ -482,7 +487,30 @@ def setup_routes(app: web.Application, pool) -> None:
                               (ARRAY_AGG(reason ORDER BY created_at DESC))[1] AS last_reason
                        FROM strike_history
                        WHERE owner_id=$1 AND ($2::text IS NULL OR target ILIKE $2)
-                       GROUP BY target ORDER BY MAX(created_at) DESC LIMIT 100""",
+                       GROUP BY target ORDER BY MAX(created_at) DESC, target
+                       LIMIT $3 OFFSET $4""",
+                    uid, like, lim, off)
+                targets_total = await _safe_count(pool,
+                    "SELECT COUNT(DISTINCT target) FROM strike_history"
+                    " WHERE owner_id=$1 AND ($2::text IS NULL OR target ILIKE $2)",
+                    uid, like)
+                # Плитки свода считаются по ВСЕМ целям, а не по загруженной
+                # странице: сумма по странице — это число, которое меняется от
+                # нажатия «показать ещё», то есть не ответ на вопрос «сколько
+                # целей я снял».
+                targets_sum = await _safe_fetchrow(pool,
+                    """SELECT COUNT(*) AS targets,
+                              COALESCE(SUM(runs), 0) AS runs,
+                              COUNT(*) FILTER (WHERE last_down IS TRUE) AS down,
+                              COUNT(*) FILTER (WHERE last_down IS FALSE) AS up
+                         FROM (
+                           SELECT target, COUNT(*) AS runs,
+                                  (ARRAY_AGG(verified_down ORDER BY created_at DESC))[1]
+                                    AS last_down
+                             FROM strike_history
+                            WHERE owner_id=$1 AND ($2::text IS NULL OR target ILIKE $2)
+                            GROUP BY target
+                         ) AS per_target""",
                     uid, like)
         except Exception:
             log.exception("strike_history uid=%d", uid)
@@ -550,6 +578,15 @@ def setup_routes(app: web.Application, pool) -> None:
                                     else "unknown"),
                 "last_reason": t["last_reason"],
             } for t in (targets or [])],
+            "targets_total": int(targets_total),
+            "targets_summary": ({
+                "targets": int(targets_sum["targets"] or 0),
+                "runs": int(targets_sum["runs"] or 0),
+                "down": int(targets_sum["down"] or 0),
+                "up": int(targets_sum["up"] or 0),
+            } if targets_sum else None),
+            "targets_page": {"offset": off, "limit": lim,
+                             "has_more": off + len(targets or []) < int(targets_total)},
         })
 
     async def strike_status(request: web.Request) -> web.Response:

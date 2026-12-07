@@ -2444,10 +2444,17 @@ async def _warmup_bulk_core(
 
 async def _check_all_proxies_core(pool: asyncpg.Pool, uid: int) -> dict:
     """Проверить все прокси владельца (ограниченная конкурентность)."""
+    # «Проверить все прокси» проверяла двести и отвечала «проверено 200»: у
+    # владельца с большим пулом прокси за двухсотой не проверялась никогда, а
+    # экран читался как «все живые проверены». Потолок остаётся (это живые
+    # коннекты), но теперь отдаём и общее число, чтобы экран назвал остаток.
     rows = await _safe_fetch(pool,
-        "SELECT id, proxy_url FROM user_proxies WHERE owner_id=$1 LIMIT 200", uid)
+        "SELECT id, proxy_url FROM user_proxies WHERE owner_id=$1"
+        " ORDER BY id LIMIT 500", uid)
+    total = await _safe_count(pool,
+        "SELECT COUNT(*) FROM user_proxies WHERE owner_id=$1", uid) or 0
     if not rows:
-        return {"ok": True, "checked": 0, "alive": 0}
+        return {"ok": True, "checked": 0, "alive": 0, "total": int(total)}
     from services.proxy_selector import probe_proxy
     sem = asyncio.Semaphore(10)
     verdicts: dict[int, bool] = {}
@@ -2469,7 +2476,8 @@ async def _check_all_proxies_core(pool: asyncpg.Pool, uid: int) -> dict:
         # проверенное не пропало, если запрос прервали на середине.
         await _persist_proxy_verdicts(pool, uid, verdicts)
     alive = sum(1 for x in results if x is True)
-    return {"ok": True, "checked": len(rows), "alive": alive}
+    return {"ok": True, "checked": len(rows), "alive": alive,
+            "total": int(total or len(rows))}
 
 
 # Окно, внутри которого повторное нажатие «Отправить» с ТЕМ ЖЕ текстом — это

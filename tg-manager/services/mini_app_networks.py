@@ -201,10 +201,17 @@ def setup_routes(app: web.Application, pool) -> None:
             )
             if not eco:
                 return _err("Не найдено", 404)
+            # Страницы нужны не ради красоты: убрать участника можно только с
+            # той строки, что на экране. Пока список обрывался пятьюдесятью,
+            # участника за пятидесятым нельзя было ни увидеть, ни убрать —
+            # экран честно писал «показано 50 из 70», и это был тупик.
+            _lim = _list_limit(request, 50, 200)
+            _off = _list_offset(request)
             rows = await pool.fetch(
                 "SELECT object_type, object_id, role, added_at "
-                "FROM ecosystem_members WHERE ecosystem_id=$1 ORDER BY added_at DESC LIMIT 50",
-                eco_id,
+                "FROM ecosystem_members WHERE ecosystem_id=$1 "
+                "ORDER BY added_at DESC, id LIMIT $2 OFFSET $3",
+                eco_id, _lim, _off,
             )
             members = [dict(m) for m in rows]
             await _eco_member_names(uid, members)
@@ -223,6 +230,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 "members": members,
                 "members_total": int(members_total or len(members)),
                 "events": [dict(ev) for ev in events],
+                **_page_meta(_off, _lim, len(members), members_total),
             })
         except Exception:
             log.exception("ecosystem_detail uid=%d eco=%d", uid, eco_id)
