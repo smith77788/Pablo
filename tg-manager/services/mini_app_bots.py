@@ -211,6 +211,8 @@ def setup_routes(app: web.Application, pool) -> None:
         # на чтение. Заодно убираем метку уведомления — она внутренняя.
         bot = {k: v for k, v in dict(bot).items()
                if k not in ("token", "dead_notified_at")}
+        # Same exact decimal ID as in the list; JSON numbers can round in JS.
+        bot["bot_id_text"] = str(bot["bot_id"])
         try:
             from services import bot_health as _bh
 
