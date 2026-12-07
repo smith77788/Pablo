@@ -16152,10 +16152,11 @@ function renderChannels() {
     const blk = c.tg_block;
     const blkLine = blk ? `<div class="li-sub" style="color:var(--red,#e5484d)">⛔️ Заблокирован Telegram · ${esc(blk.reason)} · ${ago(blk.since)}</div>` : '';
     const sel = CH_SEL.has(Number(c.channel_id));
-    const onclick = CH_SEL_MODE ? `toggleChSel('${c.channel_id}',event)` : `openChannel(${c.channel_id})`;
+    const id = catalogResourceId(c, 'channel');
+    const onclick = CH_SEL_MODE ? `toggleChSel('${c.channel_id}',event)` : `openChannel('${escJs(id)}')`;
     const checkbox = CH_SEL_MODE ? `<div class="acc-check ${sel?'on':''}">${sel?'✓':''}</div>` : '';
     const right = CH_SEL_MODE ? '' : `<div class="li-right"><span class="badge b-bl">${num(c.member_count||0)}</span><span class="chev">›</span></div>`;
-    const menuId = !CH_SEL_MODE && catalogResourceMenus.channel ? catalogResourceId(c, 'channel') : '';
+    const menuId = !CH_SEL_MODE && catalogResourceMenus.channel ? id : '';
     return `<div class="li tap ${CH_SEL_MODE&&sel?'sel':''}" ${menuId ? `data-resource-node="${esc(menuId)}"` : ''} onclick="${onclick}">
       ${checkbox}
       <div class="ava ava-purple">${isGroup?'💬':'📡'}</div>
@@ -16283,7 +16284,11 @@ async function openChannel(chId) {
   const active = () => matches() && document.getElementById('s-chdetail')?.classList.contains('show');
   const expected = typeof chId === 'string' ? chId
     : Number.isSafeInteger(chId) ? String(chId) : '';
-  const validId = /^-?[1-9]\d*$/.test(expected);
+  // Compare decimal text to the PostgreSQL bigint endpoints without rounding.
+  const negative = expected[0] === '-';
+  const magnitude = negative ? expected.slice(1) : expected;
+  const validId = /^[1-9]\d{0,18}$/.test(magnitude)
+    && (magnitude.length < 19 || magnitude <= (negative ? '9223372036854775808' : '9223372036854775807'));
   const resourceMenu = prepareResourceCardMenu('chd-resource-menu', 'channel', chId);
   const c = validId && CUR_CHANNELS.find(x => catalogResourceId(x, 'channel') === expected);
   const name = c?(c.title||(c.username?'@'+c.username:'Канал #'+chId)):'Канал';
