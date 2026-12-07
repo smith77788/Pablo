@@ -6,6 +6,8 @@
 Инвариант держится несколькими механизмами; тест сторожит их от регресса при
 рефакторинге (op_worker импортирует telethon → проверяем исходником)."""
 from __future__ import annotations
+
+import ast
 import os
 import re
 
@@ -15,6 +17,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def _read(rel):
     with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
         return f.read()
+
+
+def _function(source, name):
+    node = next(
+        node for node in ast.parse(source).body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name
+    )
+    return ast.get_source_segment(source, node)
 
 
 def test_run_op_task_releases_on_crash():
@@ -38,15 +48,14 @@ def test_run_op_task_releases_on_crash():
 
 def test_release_operation_accounts_resets_flag():
     ow = _read("services/op_worker.py")
-    seg = ow[ow.index("async def release_operation_accounts"):
-             ow.index("async def release_operation_accounts") + 900]
-    # снимает аренду в БД (через _db_release — он же гарантирует, что чужую
-    # живую аренду мы не трогаем) и чистит in-memory реестр по op_id
-    assert "_db_release(" in seg
-    assert "_operation_account_locks.pop(op_id" in seg
-    assert "_accounts_in_use.discard" in seg
-    # сам _db_release обязан снимать флаг и скоупиться владельцем аренды
-    rel = ow[ow.index("async def _db_release"):ow.index("async def _db_release") + 900]
+    release = _function(ow, "release_operation_accounts")
+    assert "_operation_account_locks.pop(op_id" in release
+    assert "_discard_confirmed_holder_locked(" in release
+    assert "_accounts_in_use.discard" in _function(ow, "_discard_confirmed_holder_locked")
+    # Release reaches the replica-scoped DB update via the guarded helper.
+    assert "await _finish_daily_guarded_release(freed)" in release
+    assert "await _db_release(ids)" in _function(ow, "_finish_daily_guarded_release")
+    rel = _function(ow, "_db_release")
     assert "in_operation   = FALSE" in rel
     assert "op_lease_owner = $2" in rel, "освобождение должно скоупиться своей репликой"
 
@@ -55,16 +64,18 @@ def test_claim_registers_accounts_per_op():
     """Аккаунты, взятые исполнителем, регистрируются под op_id — иначе finally
     их не освободит."""
     ow = _read("services/op_worker.py")
-    start = ow.index("async def _claim_available_accounts")
-    end = ow.index("\n# Как часто долгий исполнитель", start)
-    seg = ow[start:end]
-    assert "_operation_account_locks.setdefault(op_id" in seg
-    # Режим совместной работы (FLEET_SHARED_SESSIONS) регистрирует аккаунты
-    # под op_id в _claim_shared — та же дверь освобождения в finally.
-    assert "_claim_shared(op_id" in seg
-    sh = ow[ow.index("async def _claim_shared"):]
-    sh = sh[:sh.index("\nasync def ", 10)]
-    assert "_operation_account_locks.setdefault(op_id" in sh
+    batch = _function(ow, "_claim_available_accounts")
+    calls = {
+        node.func.id for node in ast.walk(ast.parse(batch))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+    assert {"_claim_shared", "_claim_with_provisional"} <= calls
+    assert "_operation_account_locks.setdefault(op_id" in batch
+    shared = _function(ow, "_claim_shared")
+    assert "_claim_with_provisional(" in shared
+    assert "_operation_account_locks.setdefault(op_id" in shared
+    confirmed = _function(ow, "_claim_with_provisional")
+    assert "_operation_account_locks.setdefault(op_id" in confirmed
 
 
 def test_stale_reset_on_startup_exists():

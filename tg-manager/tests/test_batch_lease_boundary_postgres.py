@@ -141,3 +141,85 @@ async def test_capacity_waiter_can_cancel_without_reserving(monkeypatch, cancel)
             await pool.execute("DELETE FROM operation_queue WHERE id=$1", op_id)
             await pool.execute("DELETE FROM tg_accounts WHERE id=ANY($1::int[])", [first, second])
             w.init_op_worker_pool(previous)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry,shared", [("batch", False), ("batch", True),
+                                          ("direct", False), ("direct", True)])
+@pytest.mark.parametrize("decision", ["cancel", "reclaim", "continue"])
+async def test_background_wait_respects_durable_dispatch(monkeypatch, entry, shared, decision):
+    dsn = os.getenv("INFRAGRAM_TEST_DSN")
+    if not dsn:
+        pytest.skip("disposable PostgreSQL required")
+    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+
+    from services import op_worker as w, operation_bus
+    monkeypatch.setattr(w, "shared_ops_mode", lambda *_: shared)
+    monkeypatch.setattr(w, "_BG_HOLD_POLL_S", 0.01)
+    monkeypatch.setattr(w, "_BG_HOLD_WAIT_S", 2.0)
+    owner = 9718512
+    async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
+        aid = await pool.fetchval("""
+            INSERT INTO tg_accounts(owner_id,phone,session_str,is_active)
+            VALUES($1,'fixture-background-fence','synthetic',TRUE) RETURNING id
+        """, owner)
+        dispatch = await pool.fetchrow("""
+            INSERT INTO operation_queue(owner_id,op_type,status,params,started_at,claimed_by)
+            VALUES($1,'fleet_health','running','{}',now(),$2) RETURNING id,started_at
+        """, owner, w._WORKER_ID)
+        op_id = dispatch["id"]
+        previous = w._db_pool
+        w.init_op_worker_pool(pool)
+        waiting = asyncio.Event()
+        note = w._note_op_demand
+
+        def mark_demand(ids):
+            note(ids)
+            waiting.set()
+
+        monkeypatch.setattr(w, "_note_op_demand", mark_demand)
+
+        async def claim():
+            token = w._current_op.set(op_id)
+            attempt = w._current_dispatch_attempt.set(
+                (op_id, owner, w._WORKER_ID, dispatch["started_at"]),
+            )
+            try:
+                if entry == "direct":
+                    return await w.try_claim_accounts([aid])
+                rows = await w._claim_available_accounts(op_id, [{"id": aid}])
+                return [row["id"] for row in rows]
+            finally:
+                w._current_dispatch_attempt.reset(attempt)
+                w._current_op.reset(token)
+
+        task = None
+        try:
+            assert await w.try_claim_account(aid)
+            task = asyncio.create_task(claim())
+            await asyncio.wait_for(waiting.wait(), 1)
+            assert not task.done()
+            if decision == "cancel":
+                assert await operation_bus.cancel(pool, op_id, owner)
+            elif decision == "reclaim":
+                await pool.execute("""
+                    UPDATE operation_queue SET started_at=started_at+interval '1 second'
+                     WHERE id=$1
+                """, op_id)
+            await w.release_accounts([aid])
+            assert await asyncio.wait_for(task, 2) == ([aid] if decision == "continue" else [])
+            assert bool(await pool.fetchval(
+                "SELECT in_operation FROM tg_accounts WHERE id=$1", aid,
+            )) == (decision == "continue")
+            assert (aid in w._accounts_in_use) == (decision == "continue")
+        finally:
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            await w.release_operation_accounts(op_id)
+            await w.release_accounts([aid])
+            w._op_account_demand.pop(aid, None)
+            w._claim_ledger.pop(op_id, None)
+            await pool.execute("DELETE FROM operation_queue WHERE id=$1", op_id)
+            await pool.execute("DELETE FROM tg_accounts WHERE id=$1", aid)
+            w.init_op_worker_pool(previous)
