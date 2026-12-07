@@ -27,6 +27,8 @@ class _Pool:
         self.sql.append((sql, a))
         if "GROUP BY op_type" in sql:
             return [{"op_type": "mass_invite", "n": 12}, {"op_type": "mass_publish", "n": 3}]
+        if "operation_page_snapshot" in sql:
+            return [{"id": None, "_total": 0, "_counts": None}]
         return []
 
     async def fetchval(self, sql, *a):

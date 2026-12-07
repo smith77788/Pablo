@@ -2569,7 +2569,7 @@ async def _retry_sources(
     """
     if not op_ids:
         return {}
-    rows = await _safe_fetch(pool,
+    rows = await pool.fetch(
         "SELECT id, op_type, params, label, total_items FROM operation_queue "
         "WHERE id = ANY($1::bigint[]) AND owner_id=$2", op_ids, uid)
     return {int(r["id"]): r for r in (rows or [])}
@@ -2646,6 +2646,11 @@ async def _apply_next_action(pool: asyncpg.Pool, uid: int, action_id: str) -> di
 
     if action_id == "review_failed_ops":
         r = await _retry_failed_ops_core(pool, uid)
+        if not r.get("retried"):
+            if r.get("receipt_source_busy"):
+                raise _obus.DeadLetterSourceBusy()
+            if r.get("receipt_pending"):
+                raise _obus.DeadLetterReceiptPending()
         msg = f"Перезапущено операций: {r.get('retried', 0)}"
         if r.get("skipped"):
             msg += f" (массовых публикаций пропущено: {r['skipped']} — повторите точечно из карточки)"
@@ -7264,15 +7269,25 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         try:
+            lim = _list_limit(request, 50, 200)
+            off = _list_offset(request)
             rows = await pool.fetch(
                 """SELECT id, name, status, sent_count, fail_count, total_targets,
                           text_template, target_type, params, created_at
                    FROM dm_campaigns WHERE owner_id=$1
-                   ORDER BY created_at DESC LIMIT 50""",
-                uid,
+                   ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3""",
+                uid, lim, off,
             )
             total = await _safe_count(pool,
                 "SELECT COUNT(*) FROM dm_campaigns WHERE owner_id=$1", uid)
+            # Плитки «Запущено» и «Завершено» экран считал по ЗАГРУЖЕННОЙ
+            # странице, то есть по последним пятидесяти кампаниям: у владельца
+            # с длинной историей они показывали не «сколько идёт», а «сколько
+            # идёт среди пятидесяти свежих». Счёт — по всей выборке, в базе.
+            _by_status = await _safe_fetch(pool,
+                "SELECT status, COUNT(*) AS n FROM dm_campaigns WHERE owner_id=$1"
+                " GROUP BY status", uid) or []
+            status_counts = {str(r["status"]): int(r["n"] or 0) for r in _by_status}
             # Срок считаем на сервере тем же движком, что задаёт паузы между
             # отправками: раньше на экране было только «0/5000 отправлено», и
             # пользователь не знал, что это недели, а не часы.
@@ -7298,7 +7313,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 d["eta_seconds"] = _eta(d.get("target_type"), d["pace"], _remaining)
                 d["created_at"] = r["created_at"].isoformat() if r["created_at"] else None
                 out.append(d)
-            return _json_resp({"campaigns": out, "total": int(total or 0)})
+            return _json_resp({"campaigns": out, "total": int(total or 0),
+                               "status_counts": status_counts,
+                               **_page_meta(off, lim, len(rows), total)})
         except Exception:
             log.exception("dm_campaigns_list uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -11724,6 +11741,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             except Exception:  # учёт реакции не должен ломать применение
                 log.debug("next_actions feedback applied", exc_info=True)
             return _json_resp(result)
+        except _obus.DeadLetterSourceBusy as exc:
+            return _err(str(exc), 503)
+        except _obus.DeadLetterReceiptPending as exc:
+            return _err(str(exc), 409)
         except PermissionError as exc:
             # Нет подписки или предохранитель Ban Weather — честный отказ с
             # причиной, а не «не удалось».

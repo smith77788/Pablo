@@ -43,7 +43,7 @@ function _fmReady(box) {
 const _FM_OPEN = {
   contacts:   id => openContactDetail(id),
   deals:      id => _fmOpenDeal(Number(id)),
-  bots:       id => openBot(Number(id)),
+  bots:       id => openBot(id),
   accounts:   id => openAccount(Number(id)),
   channels:   id => openChannel(id),
   personas:   id => openPersonaEditor(Number(id)),

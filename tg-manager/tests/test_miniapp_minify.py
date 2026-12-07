@@ -516,16 +516,24 @@ def test_first_open_budget():
     # до 200 на сервере — то есть показывали двести аккаунтов как весь флот.
     # Живой замер 971 055. После слияния с канонной веткой (её правки того же
     # дня) — 971 931, поэтому потолок 950 КБ = 972 800, запас 869 байт.
+    # 07.12.2026, круг 21: 950 -> 951 КБ, прибавка 1 025 байт. Это семь
+    # списков, переведённых со жёсткого LIMIT на страницы: в каждом экране
+    # прибавилось накопление строк (concat), запрос с offset и кнопка
+    # «показать ещё» через общий moreBtn. Замер до круга — 971 931, после —
+    # 972 956, то есть по ~146 байт на список. Потолок 951 КБ = 973 824,
+    # запас 868 байт. Удаления кода в этом круге не было: сокращать здесь
+    # нечего, пока не возьмёмся за описанную выше опись.
     #
-    # 07.12.2026, экран операции по ТЗ владельца: 950 -> 956 КБ. Экран добавил
+    # 07.12.2026, экран операции по ТЗ владельца: 951 -> 957 КБ. Экран добавил
     # 5 849 байт (замер на базе bc7cbac5 этим же кодом): `screens/op_detail_kit.js`
     # (вкладки, шапка, «Факты системы» отдельно от рекомендации, история, итог
     # «Что получилось?», подтверждение остановки с целями и последствиями,
     # контекстное меню, список операций слева на широком окне) и
     # `op_detail.css`. Стили — отдельным файлом, он подключается при первом
     # открытии операции: в бюджет ПЕРВОГО открытия приложения экран не
-    # добавил ничего. Потолок 956 КБ = 978 944.
-    assert total < 956 * 1024, f"весь код мини-аппа {total // 1024} КБ — больше потолка 956 КБ"
+    # добавил ничего. После слияния с кругом 21 замер — 979 234;
+    # потолок 957 КБ = 979 968, запас 734 байта.
+    assert total < 957 * 1024, f"весь код мини-аппа {total // 1024} КБ — больше потолка 957 КБ"
 
 
 def test_service_worker_waits_for_the_first_minutes():
@@ -550,3 +558,33 @@ def test_explicit_semicolon_can_share_line_but_asi_and_html_comment_cannot():
     assert "return\n{x,y};\n}" in compact
     assert "a();\n-->" in compact and "\nb();" in compact
     assert ";\n}" in compact
+
+def test_open_brace_line_join_preserves_asi_literals_and_classic_comments():
+    source = """const results = [];
+function run(){
+  return
+  {ignored: 1};
+}
+if (true){
+  results.push(run() === undefined);
+}
+if (true){
+   --> legacy line comment (not a JS expression)
+  results.push(2);
+}
+const value = `line{
+  content`;
+const number = ({
+  count: 3
+}).count;
+console.log(JSON.stringify([results, value, number]));
+"""
+    compact = mm.strip_js(source)
+    assert "function run(){return\n" in compact
+    assert "({count:3" in compact
+    assert "{\n  content`" in compact
+    assert "{\n\u00a0-->" in compact
+    if not shutil.which("node"):
+        pytest.skip("нужен node")
+    outputs = [subprocess.check_output(["node", "-e", js], text=True) for js in (source, compact)]
+    assert [json.loads(output) for output in outputs] == [[[True, 2], "line{\n  content", 3]] * 2

@@ -1116,10 +1116,14 @@ def setup_routes(app: web.Application, pool) -> None:
         channel_id = tg_id(raw_id) if raw_id is not None else None
         if raw_id is not None and (channel_id is None or len(request.query.getall("channel_id")) != 1):
             return _err("Неверный идентификатор канала", 400)
+        lim = _list_limit(request, 200, 500)
+        off = _list_offset(request)
         try:
-            from database.db import list_removed_channels
+            from database.db import count_removed_channels, list_removed_channels
 
-            rows = await list_removed_channels(pool, uid, channel_id=channel_id)
+            rows = await list_removed_channels(
+                pool, uid, limit=lim, channel_id=channel_id, offset=off)
+            total = await count_removed_channels(pool, uid, channel_id=channel_id)
         except Exception:
             log.exception("channels_removed uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -1127,7 +1131,7 @@ def setup_routes(app: web.Application, pool) -> None:
         # точную строку, поскольку JavaScript округляет большие Telegram ID.
         return _json_resp({"channels": [
             {**row, "channel_id_text": str(row["channel_id"])} for row in rows
-        ], "total": len(rows)})
+        ], **_page_meta(off, lim, len(rows), total)})
 
     async def channel_restore(request: web.Request) -> web.Response:
         """Вернуть удалённый канал/чат в систему."""

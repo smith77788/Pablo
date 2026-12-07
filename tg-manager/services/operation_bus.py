@@ -1059,6 +1059,26 @@ CATALOG_PUBLICATION_TYPES = frozenset({"mass_publish", "quick_post", "bulk_post_
 CATALOG_PUBLISH_REVIEW_MESSAGE = "Заново откройте публикацию и подтвердите актуальный список каналов."
 
 
+DEAD_LETTER_RECEIPT_PENDING_MESSAGE = (
+    "Операция остановлена, но её итог ещё не сохранён. Дождитесь результата."
+)
+
+
+class DeadLetterReceiptPending(RuntimeError):
+    def __init__(self) -> None:
+        super().__init__(DEAD_LETTER_RECEIPT_PENDING_MESSAGE)
+
+
+DEAD_LETTER_SOURCE_BUSY_MESSAGE = (
+    "Не удалось подтвердить источник повтора. Повтор не запущен; попробуйте позже."
+)
+
+
+class DeadLetterSourceBusy(RuntimeError):
+    def __init__(self) -> None:
+        super().__init__(DEAD_LETTER_SOURCE_BUSY_MESSAGE)
+
+
 class ProjectPublishReviewRequired(PermissionError):
     def __init__(self, message: str = PROJECT_PUBLISH_REVIEW_MESSAGE) -> None:
         super().__init__(message)
@@ -1220,6 +1240,7 @@ async def submit(
     replay_presence_creation: bool = False,
     factory_launch: "FactoryLaunch | None" = None,
     geo_series_step: tuple[str, int] | None = None,
+    receipt_source_op_id: int | None = None,
 ) -> int:
     """Поставить операцию в очередь. Возвращает op_id.
 
@@ -1259,6 +1280,28 @@ async def submit(
         raise ValueError(
             f"operation_bus: unknown op_type={op_type!r}. Register in OP_REGISTRY first."
         )
+
+    # A user already waiting for stored evidence should not consume a quota
+    # unit just to learn that their next submission cannot be admitted. The
+    # database guard remains authoritative if the state changes after this read.
+    lineage = []
+    if receipt_source_op_id is not None:
+        if type(receipt_source_op_id) is not int or not 0 < receipt_source_op_id <= 2147483647:
+            raise ValueError("invalid receipt source identifier")
+        lineage.append(receipt_source_op_id)
+    for key in ("retry_of_op", "cloned_from_op"):
+        value = params.get(key)
+        text = str(value) if isinstance(value, (int, str)) else ""
+        if (text and len(text) <= 10 and text[0] != "0"
+                and text.isascii() and text.isdecimal() and int(text) <= 2147483647):
+            lineage.append(int(text))
+    if lineage and await pool.fetchval(
+        """SELECT EXISTS (
+             SELECT 1 FROM operation_queue WHERE owner_id=$1 AND id=ANY($2::int[])
+               AND status='failed' AND result IS NULL AND dead_letter_receipt_due_at IS NOT NULL
+           )""", owner_id, lineage,
+    ):
+        raise DeadLetterReceiptPending()
 
     if factory_launch:
         if op_type not in ("bulk_create_channels", "bot_factory"):
@@ -1505,6 +1548,18 @@ async def submit(
                         op_id = int(existing)
                         reused = True
                 if not reused:
+                    # Some legacy retry surfaces deliberately insert no lineage
+                    # into params. Honor their explicit source without changing
+                    # dedup keys, worker target logic or journal inheritance.
+                    if receipt_source_op_id is not None:
+                        source_pending = await conn.fetchval(
+                            "SELECT _lock_dead_letter_receipt_source($1,$2,$3)",
+                            receipt_source_op_id, owner_id, op_type,
+                        )
+                        if source_pending is None:
+                            raise ValueError("receipt source is no longer available")
+                        if source_pending:
+                            raise DeadLetterReceiptPending()
                     if factory_plan_error:
                         from services import free_quota as _factory_quota
                         if not await _factory_quota.consume(conn, owner_id, op_type):
@@ -1548,10 +1603,16 @@ async def submit(
                 except Exception:
                     # An unconfirmed commit can still be handled by the regular poll.
                     pass
-    except Exception:
+    except Exception as exc:
         if _by_quota:
             from services import free_quota
             await free_quota.refund(pool, owner_id)
+        if (isinstance(exc, asyncpg.CheckViolationError) and
+                exc.constraint_name == "operation_queue_dead_letter_receipt_ready"):
+            raise DeadLetterReceiptPending() from exc
+        if (isinstance(exc, asyncpg.LockNotAvailableError) and
+                exc.constraint_name == "operation_queue_dead_letter_source_busy"):
+            raise DeadLetterSourceBusy() from exc
         raise
     if reused and _by_quota:
         # Двойной тап: операция уже стоит, вторую единицу квоты не берём.
@@ -2382,6 +2443,7 @@ async def submit_retry_failed(
     row = await pool.fetchrow(
         "SELECT owner_id, op_type, params, status, "
         "       (result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
+        "       (dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
         "       (result->>'project_publish_scope_refused' IS NOT NULL "
         "        OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required "
         "FROM operation_queue WHERE id=$1", src_op_id
@@ -2431,8 +2493,10 @@ async def submit_retry_failed(
         op_id = await submit(pool, owner_id, op_type, new_params, total_items=len(failed))
     except PlanRequiredError:
         raise
-    except ProjectPublishReviewRequired as exc:
+    except (ProjectPublishReviewRequired, DeadLetterReceiptPending) as exc:
         return {"ok": False, "op_id": None, "count": 0, "code": 409, "reason": str(exc)}
+    except DeadLetterSourceBusy as exc:
+        return {"ok": False, "op_id": None, "count": 0, "code": 503, "reason": str(exc)}
     except Exception as exc:
         log.error("operation_bus: повтор op=%s не поставлен: %s", src_op_id, exc)
         return {"ok": False, "op_id": None, "count": len(failed), "reason": "Не удалось поставить операцию"}
@@ -2485,6 +2549,16 @@ async def _retry_total_items(pool: asyncpg.Pool, op_id: int, src_total) -> int:
     return max(0, total - done) if done else total
 
 
+async def has_pending_dead_letter_receipt(pool, owner_id: int, hours: int) -> bool:
+    return bool(await pool.fetchval(
+        """SELECT EXISTS (
+            SELECT 1 FROM operation_queue WHERE owner_id=$1 AND status='failed'
+              AND dead_letter_receipt_due_at IS NOT NULL AND result IS NULL
+              AND created_at > now() - ($2 * INTERVAL '1 hour')
+        )""", owner_id, hours,
+    ))
+
+
 async def resubmit_unfinished(
     pool: asyncpg.Pool, owner_id: int, hours: int = 24, limit: int = 100
 ) -> dict:
@@ -2513,6 +2587,7 @@ async def resubmit_unfinished(
         f"""SELECT id, op_type, params, label, total_items FROM operation_queue
            WHERE owner_id=$1 AND status IN {_ost.sql_unfinished_list()}
              AND created_at > NOW() - ($2 * INTERVAL '1 hour')
+             AND (dead_letter_receipt_due_at IS NULL OR result IS NOT NULL)
              -- Операции с убранным журналом целей не предлагаем вообще:
              -- повтор по ним сделал бы всю работу заново (см. resubmit_one).
              -- Окно здесь в часах, так что в норме таких тут и не бывает;
@@ -2531,6 +2606,7 @@ async def resubmit_unfinished(
            ORDER BY created_at DESC LIMIT {int(limit)}""",
         owner_id, hours)
     retried, skipped, dropped, plan_blocked = 0, 0, 0, 0
+    pending = busy = False
     for r in (rows or []):
         if r["op_type"] == "mass_publish":
             skipped += 1
@@ -2549,14 +2625,19 @@ async def resubmit_unfinished(
         # (иначе один тап по «повторить» заводит ВТОРУЮ цепочку автопостинга с
         # тем же интервалом — каналы получают посты вдвое чаще, а для флота это
         # прямой путь в бан).
-        if drops_recurrence(params):
-            dropped += 1
+        had_schedule = drops_recurrence(params)
         try:
             _left = await _retry_total_items(pool, int(r["id"]), r["total_items"])
             await submit(pool, owner_id, r["op_type"],
                          params_for_retry(int(r["id"]), params),
                          total_items=_left, label=r["label"])
             retried += 1
+            if had_schedule:
+                dropped += 1
+        except DeadLetterReceiptPending:
+            pending = True
+        except DeadLetterSourceBusy:
+            busy = True
         except PlanRequiredError:
             # Отдельно от skipped: «нечего повторять» и «тариф не пускает» — это
             # разные ответы. Поверхность, которая их смешивала, говорила «нет
@@ -2565,13 +2646,18 @@ async def resubmit_unfinished(
             skipped += 1
         except Exception as exc:
             log.debug("resubmit_unfinished op_type=%s: %s", r["op_type"], exc)
+    if not retried and not pending and not busy:
+        pending = await has_pending_dead_letter_receipt(pool, owner_id, hours)
     return {"ok": True, "retried": retried, "skipped": skipped,
-            "recurrence_dropped": dropped, "plan_blocked": plan_blocked}
+            "recurrence_dropped": dropped, "plan_blocked": plan_blocked,
+            "receipt_pending": pending, "receipt_source_busy": busy}
 
 
 def retry_stop_blocker(operation) -> str | None:
     """A cancel request is not proof that the previous attempt stopped."""
     evidence = dict(operation)
+    if evidence.get("status") == "failed" and evidence.get("receipt_pending") is True:
+        return DEAD_LETTER_RECEIPT_PENDING_MESSAGE
     if evidence.get("status") == "cancelled" and evidence.get("stop_confirmed") is not True:
         return "Остановка ещё не подтверждена. Дождитесь результата перед повтором."
     return None
@@ -2696,6 +2782,7 @@ async def resubmit_one(pool: asyncpg.Pool, owner_id: int, op_id: int) -> dict:
     row = await pool.fetchrow(
         "SELECT owner_id, op_type, params, label, status, total_items, done_items, "
         "       (result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
+        "       (dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
         "       (result->>'project_publish_scope_refused' IS NOT NULL "
         "        OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required, "
         "       (SELECT COUNT(*) FROM operation_log ol "
@@ -2744,8 +2831,10 @@ async def resubmit_one(pool: asyncpg.Pool, owner_id: int, op_id: int) -> dict:
         try:
             return await submit(pool, owner_id, op_type, new_params,
                                 total_items=total_items, label=label), None
-        except ProjectPublishReviewRequired as exc:
+        except (ProjectPublishReviewRequired, DeadLetterReceiptPending) as exc:
             return None, {"code": 409, "reason": str(exc)}
+        except DeadLetterSourceBusy as exc:
+            return None, {"code": 503, "reason": str(exc)}
         except ValueError:
             # Тип переименован или убран из реестра. Копирование строки очереди
             # раньше воскрешало такую операцию, и она навсегда зависала
@@ -2786,7 +2875,7 @@ async def resubmit_one(pool: asyncpg.Pool, owner_id: int, op_id: int) -> dict:
             res.setdefault("note", _note)
             res.setdefault("kind", "targets")
             return res
-        if res.get("code") == 409:
+        if res.get("code") in (409, 503):
             return res
 
     # Размер повтора — остаток, а не потолок предка: иначе повтор, доделавший

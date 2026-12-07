@@ -30,11 +30,8 @@ async def test_archive_reports_missing_select_as_aggregate_without_disclosing_id
         """)
         role_pool = await asyncpg.create_pool(_db(db), user=role, min_size=1, max_size=1)
         try:
-            with caplog.at_level("INFO", logger=bk.log.name):
-                first = await bk.create_archive(role_pool, exclude=set())
-            manifest, tables = bk.parse_archive(first)
-            assert list(tables) == ["fixture_table"]
-            assert manifest["sequences"] == {"fixture_counter_select": 1}
+            with caplog.at_level("INFO", logger=bk.log.name), pytest.raises(RuntimeError, match="42501"):
+                await bk.create_archive(role_pool, exclude=set())
             assert "backup sequence read preflight: total=2 unavailable=1" in caplog.text
 
             await pool.execute(f"GRANT SELECT ON public.fixture_counter_hidden TO {role}")
