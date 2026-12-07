@@ -141,6 +141,26 @@ if(!baseline) test('a reopened running operation has no finish forecast, includi
   assert.deepEqual(writes,[]);
 });
 
+if(!baseline) for(const width of [320,390]) {
+  test(width+'px: unconfirmed stop count cannot be mistaken for confirmed cancellations',async t=>{
+    const {p,writes,update}=await fixture(t,width);
+    const stop={...base,status:'cancelled',lifecycle:'stopping',total_items:5,done_items:3};
+    const known=[{key:'done',n:1,label:'Выполнены',filter:'ok'},
+      {key:'needs_check',n:1,label:'Нужна сверка',filter:'started'},
+      {key:'unlogged',n:1,label:'Обработаны без записи по цели',filter:''}];
+    await update({...stop,targets:{total:5,states:[...known,{key:'stop_pending',n:2,label:'Остановка не подтверждена',filter:''}]}});
+    const pending=screen(p).locator('.lf-chip[title="Остановка не подтверждена"]');
+    assert.match(await pending.textContent(),/Остановка не подтверждена 2/);
+    assert.equal(await pending.getAttribute('role'),null);
+    assert.equal(await screen(p).locator('.lf-chip[title="Отменены до выполнения"]').count(),0);
+    await update({...stop,lifecycle:'stopped',targets:{total:5,states:[...known,{key:'cancelled',n:2,label:'Отменены до выполнения',filter:''}]}});
+    assert.equal(await pending.count(),0);
+    assert.match(await screen(p).locator('.lf-chip[title="Отменены до выполнения"]').textContent(),/2/);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    assert.deepEqual(writes,[]);
+  });
+}
+
 if(!baseline) test('journal outage is distinguished from a verified empty journal',async t=>{
   const {p,writes,update}=await fixture(t,390);
   await update({...base,targets:null,journal_unavailable:true});
