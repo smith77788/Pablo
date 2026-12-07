@@ -40,8 +40,15 @@ def _source(rel: str) -> str:
 
 
 def _op_stats_sql(rel: str) -> str:
-    """SQL сводки по operation_queue из исходника экрана."""
+    """SQL сводки по operation_queue из исходника экрана.
+
+    Экран, который берёт сводку из общего `services/owner_counts` (одни и те
+    же числа в боте и в приложении), проверяется по ЕГО запросу.
+    """
     src = _source(rel)
+    if "_oc.operations(" in src:
+        from services import owner_counts
+        return owner_counts.operations_sql()
     for node in ast.walk(ast.parse(src)):
         if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
             continue
