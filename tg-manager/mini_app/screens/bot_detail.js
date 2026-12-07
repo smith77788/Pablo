@@ -23,8 +23,9 @@ function _botShowsRead(screen, read) {
   return _botOwnsRead(screen, read) && document.getElementById(screen)?.classList.contains('show');
 }
 async function openBot(botId) {
-  const seq = ++_botCardSequence, session = TK;
-  const active = () => seq === _botCardSequence && session === TK && document.getElementById('s-botdetail')?.classList.contains('show');
+  const seq = ++_botCardSequence, session = _editorAuth();
+  const visible = () => seq === _botCardSequence && document.getElementById('s-botdetail')?.classList.contains('show');
+  const active = () => visible() && session === _editorAuth();
   const expected = typeof botId === 'string' ? botId : Number.isSafeInteger(botId) ? String(botId) : '';
   const valid = /^[1-9]\d{0,18}$/.test(expected) && (expected.length < 19 || expected <= '9223372036854775807');
   const resourceMenu = prepareResourceCardMenu('bd-resource-menu', 'bot', expected);
@@ -39,8 +40,10 @@ async function openBot(botId) {
     return;
   }
   try {
-    const d = await api('/api/miniapp/bot/'+expected);
-    if (!active() || String(CUR_BOT?.id) !== expected) return;
+    const d = await api('/api/miniapp/bot/'+expected, {editorScope:session});
+    if (!visible()) return;
+    if (!active()) throw new Error('Сеанс изменился');
+    if (String(CUR_BOT?.id) !== expected) return;
     const actual = d?.bot;
     const id = actual?.bot_id;
     if (id !== Number(expected) || !Number.isInteger(id)
@@ -61,7 +64,15 @@ async function openBot(botId) {
     resourceMenu(actual);
     modernizeIcons(document.getElementById('s-botdetail'));
   } catch(e) {
-    if (active()) txt('bd-body', errHtml(errRu(e), retryCall('openBot', botId)));
+    if (!visible()) return;
+    if (!active()) {
+      CUR_BOT = null;
+      txt('bd-name', 'Бот');
+      // Do not retry an old resource automatically after authorization changed.
+      txt('bd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+      return;
+    }
+    txt('bd-body', errHtml(errRu(e), retryCall('openBot', botId)));
   }
 }
 
