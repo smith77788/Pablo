@@ -187,3 +187,74 @@ def test_the_holder_lets_go_once_the_lease_could_have_expired(rg, monkeypatch):
         "срок аренды в базе уже мог истечь — работать дальше нельзя"
     # База ответила и аренда снова наша — работа продолжается.
     assert asyncio.run(rg.acquire_executor_lease(pool, "w-1", "all")) is True
+
+
+def test_renewal_reply_delay_does_not_add_minutes_to_the_lease(rg, monkeypatch):
+    from types import SimpleNamespace
+
+    now = [1000.0]
+    monkeypatch.setattr(rg, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    class SlowOnce:
+        async def fetchrow(self, *_):
+            if now[0] == 1000.0:
+                now[0] += 25
+                return _Row(worker_id="fixture-local")
+            raise OSError("fixture interrupted socket")
+
+    async def go():
+        pool = SlowOnce()
+        assert await rg.acquire_executor_lease(pool, "fixture-local")
+        assert rg.holds_executor_lease()
+        now[0] = 1000.0 + rg._EXEC_LEASE_TTL_S - rg._EXEC_LEASE_MARGIN_S
+        assert not rg.holds_executor_lease()
+        assert not await rg.acquire_executor_lease(pool, "fixture-local")
+
+    asyncio.run(go())
+
+
+def test_out_of_order_receipt_cannot_replace_newer_valid_confirmation(rg, monkeypatch):
+    from types import SimpleNamespace
+
+    now = [1000.0]
+    monkeypatch.setattr(rg, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    async def go():
+        requested, deliver = asyncio.Event(), asyncio.Event()
+
+        class Old:
+            async def fetchrow(self, *_):
+                requested.set()
+                await deliver.wait()
+                return _Row(worker_id="fixture-local")
+
+        pending = asyncio.create_task(rg.acquire_executor_lease(Old(), "fixture-local"))
+        try:
+            await requested.wait()
+            now[0] = 1020.0
+            assert await rg.acquire_executor_lease(_Pool([_Row(worker_id="fixture-local")]), "fixture-local")
+            now[0] = 1080.0  # first receipt past usable window; new one still live
+            deliver.set()
+            assert await pending
+            assert rg.holds_executor_lease()
+            assert rg._lease_confirmed_at == 1020.0
+        finally:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+
+    asyncio.run(go())
+
+
+def test_hung_renewal_is_bounded_without_granting_a_newcomer(rg, monkeypatch):
+    monkeypatch.setattr(rg, "_EXEC_LEASE_QUERY_TIMEOUT_S", 0.02, raising=False)
+
+    class Unresponsive:
+        async def fetchrow(self, *_):
+            await asyncio.Event().wait()
+
+    async def go():
+        call = rg.acquire_executor_lease(Unresponsive(), "fixture-newcomer")
+        assert await asyncio.wait_for(call, 0.4) is False
+        assert not rg.holds_executor_lease()
+
+    asyncio.run(go())
