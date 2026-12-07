@@ -3901,6 +3901,7 @@ textarea.ff-control{resize:vertical}
   </div>
   <div class="sub-sb">
     <div id="ecoRecs"></div>
+    <div id="ecoSnooze" style="padding:0 16px 8px"></div>
     <div class="sec">Мои экосистемы</div>
     <div class="lst" id="ecoList"><div class="spin-wrap"><div class="spin"></div></div></div>
   </div>
@@ -36026,12 +36027,51 @@ async function openEcosystems() {
   push('s-ecosystems');
   txt('ecoList','<div class="spin-wrap"><div class="spin"></div></div>');
   ecoLoadRecs();
+  ecoLoadSnooze();
   try {
     const d = await api('/api/miniapp/ecosystems?limit=30&offset=0');
     ECO_ROWS = listOf(d, 'ecosystems');
     ECO_PAGE = (d && !Array.isArray(d) && d.page) ? d.page : null;
     openEcosystemsRender();
   } catch(e) { txt('ecoList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('openEcosystems')})); }
+}
+
+// Заглушка оповещений по экосистемам. Копилот сам находит деградацию,
+// перегрузку и нехватку ресурсов и пишет в Telegram, а отложить этот поток
+// можно было только кнопкой в боте: в приложении, где экосистемы и живут,
+// выключателя не было. Состояние читается ИЗ БАЗЫ — в памяти web-процесса
+// заглушки нет никогда, и спроси экран её там, он отвечал бы «приходят»
+// владельцу, который их только что отложил.
+let ECO_SNOOZE_OPTS = [];
+async function ecoLoadSnooze() {
+  try {
+    const d = await api('/api/miniapp/ecosystem/alerts_snooze');
+    ECO_SNOOZE_OPTS = d.options || [];
+    txt('ecoSnooze', d.snoozed
+      ? `<div class="lst"><div class="row"><div class="row-body">
+           <div class="row-name">🔕 Оповещения отложены</div>
+           <div class="row-val" style="color:var(--hint)">вернутся ${ago(d.until)}</div>
+         </div><div class="row-right tap" role="button" tabindex="0" style="min-height:30px;line-height:30px;color:var(--blue);cursor:pointer" onclick="ecoSnoozeSet(0)">🔔 Присылать снова</div></div></div>`
+      : `<div class="lst"><div class="row tap" role="button" tabindex="0" onclick="ecoSnoozePick()"><div class="row-body">
+           <div class="row-name">🔔 Оповещения по экосистемам приходят</div>
+           <div class="row-val" style="color:var(--hint)">деградация, перегрузка и нехватка ресурсов</div>
+         </div><div class="row-right">🔕 Отложить</div></div></div>`);
+  } catch(e) { txt('ecoSnooze', ''); }
+}
+async function ecoSnoozePick() {
+  const opts = ECO_SNOOZE_OPTS.length ? ECO_SNOOZE_OPTS : [{hours:24, label:'24 часа'}];
+  const h = await askChoice('На сколько отложить оповещения',
+    opts.map(o => ({label: o.label, value: String(o.hours)})));
+  if (!h) return;
+  await ecoSnoozeSet(Number(h));
+}
+async function ecoSnoozeSet(hours) {
+  try {
+    const r = await api('/api/miniapp/ecosystem/alerts_snooze',
+      {method:'POST', body: JSON.stringify({hours: Number(hours)})});
+    toast(r.message || 'Готово');
+    ecoLoadSnooze();
+  } catch(e) { toast('❗ ' + errRu(e)); }
 }
 
 // Отрисовка списка экосистем: читает глобалы, поэтому догрузка не
