@@ -83,6 +83,11 @@ _ASSEMBLED_TAILS = frozenset({
     # есть (_vaDraftButtons, vaDraftWhy).
     "/api/miniapp/va/drafts/{did}/reject",
     "/api/miniapp/va/drafts/{did}/regenerate",
+    # index.html, saveAccEditor:
+    #   api('/api/miniapp/account/' + id + '/' + kind, {method:'POST'})
+    # где kind — meta | note | tags, и форма каждого вида на экране есть
+    # (openAccMeta/submitAccMeta, openAccNote, теги аккаунта).
+    "/api/miniapp/account/{acc_id}/meta",
 })
 
 
@@ -110,19 +115,69 @@ def _tail(path: str) -> str:
     return path.rsplit("}", 1)[1] if "}" in path else ""
 
 
+def _assembled_from_prefix(path: str, front: str) -> bool:
+    """Дверь, собранная из префикса и ИМЕНИ ручки.
+
+    `api('/api/miniapp/bots/' + endpoint, …)` и
+    `api('/api/miniapp/account/' + id + '/' + kind, …)` — настоящие двери,
+    которых мерка «путь написан буквально» не видит. Докстринг файла раньше
+    утверждал, что такого в слое нет; теперь есть, и обещание заменено
+    проверкой.
+
+    Требуем ОБА признака, иначе проверка выродится в «последний сегмент
+    где-нибудь встречается»:
+      * фронт действительно склеивает путь под этим префиксом
+        (`'<префикс>/'+`), и
+      * имя ручки стоит во фронте строковым литералом.
+    """
+    head, _, last = path.rpartition("/")
+    if not last or "{" in last or "}" in last or "{" in head:
+        return False
+    flat = front.replace(" ", "")
+    glued = (f"'{head}/'+" in flat or f'"{head}/"+' in flat
+             or f"'{head}/'}}" in flat or f"`{head}/" in flat)
+    named = f"'{last}'" in flat or f'"{last}"' in flat or f"`{last}`" in flat
+    return glued and named
+
+
 def _doorless(front: str | None = None) -> list[str]:
     front = _front_source() if front is None else front
     out = []
     for p in _miniapp_paths():
         if p.split("{")[0].rstrip("/") not in front:
+            if _assembled_from_prefix(p, front):
+                continue
             out.append(p)
             continue
         if p in _ASSEMBLED_TAILS:
             continue
         t = _tail(p)
         if t not in ("", "/") and t not in front:
+            if _assembled_from_prefix(p, front):
+                continue
             out.append(p)
     return out
+
+
+def test_an_assembled_door_needs_both_halves():
+    """Пробник самой послабки: одного признака не хватает.
+
+    Иначе любая ручка, чьё последнее слово где-то встречается в кавычках,
+    объявлялась бы достижимой.
+    """
+    glued_only = "api('/api/miniapp/bots/' + endpoint)"
+    assert not _assembled_from_prefix("/api/miniapp/bots/nosuchname", glued_only)
+    named_only = "const kind = 'profile_preview';"
+    assert not _assembled_from_prefix("/api/miniapp/bots/profile_preview",
+                                      named_only)
+    both = glued_only + named_only
+    assert _assembled_from_prefix("/api/miniapp/bots/profile_preview", both)
+    # и живой фронт: обе сборки, которые я прочитал глазами
+    front = _front_source()
+    assert _assembled_from_prefix("/api/miniapp/bots/profile_preview", front), (
+        "предпросмотр профиля ботов зовётся из screens/bots_list.js")
+    assert "/api/miniapp/account/{acc_id}/meta" in _ASSEMBLED_TAILS, (
+        "правка метки аккаунта зовётся из saveAccEditor тем же способом")
 
 
 # ── Мерка видит оба случая ──────────────────────────────────────────────────

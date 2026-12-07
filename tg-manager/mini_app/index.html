@@ -42970,9 +42970,23 @@ let _AUDSEG = null;
 async function openAudSegment(i) {
   const seg = _AUD_SEGMENTS[i];
   if (!seg || !seg.key) return;
+  _audSegOpen(seg.key, seg.name || '', 0, '');
+}
+
+// Тот же экран, но срезом ОДНОГО бота: аудитория бота показывала «Спящие ·
+// 1 240» и на этом заканчивалась, хотя ручка умела считать по боту с самого
+// начала. Экран сегмента сам советовал «сузьте сегмент по боту» — двери к
+// этому не было.
+function openAudSegmentForBot(key, name, botId, botName) {
+  if (!key) return;
+  _audSegOpen(String(key), String(name || ''), Number(botId) || 0,
+              String(botName || ''));
+}
+
+function _audSegOpen(key, name, botId, botName) {
   push('s-audseg');
-  txt('audseg-title', seg.name||'');
-  _AUDSEG = {key: seg.key, name: seg.name||''};
+  txt('audseg-title', name + (botId && botName ? ' · ' + botName : ''));
+  _AUDSEG = {key: key, name: name, bot: botId || 0, botName: botName || ''};
   loadAudSegment(100);
 }
 
@@ -42982,7 +42996,8 @@ async function loadAudSegment(limit) {
   txt('audsegBody','<div class="spin-wrap"><div class="spin"></div></div>');
   try {
     const d = await api('/api/miniapp/audience_analytics/segment?key='
-      + encodeURIComponent(_AUDSEG.key) + '&limit=' + cap);
+      + encodeURIComponent(_AUDSEG.key) + '&limit=' + cap
+      + (_AUDSEG.bot ? '&bot_id=' + Number(_AUDSEG.bot) : ''));
     _AUDSEG_ROWS = d.items||[];
     _AUDSEG_TOTAL = Number(d.total||_AUDSEG_ROWS.length);
     if (!_AUDSEG_ROWS.length) {
@@ -42995,7 +43010,7 @@ async function loadAudSegment(limit) {
     if (_AUDSEG_TOTAL > _AUDSEG_ROWS.length) {
       note += cap < 500
         ? `<button class="btn btn-s" style="width:100%;margin:0 0 8px" onclick="loadAudSegment(500)">⬇️ Догрузить до 500</button>`
-        : `<div class="lst-more-note">Больше 500 человек за раз экран не отдаёт. Сузьте сегмент по боту или берите номера рассылкой по сегменту.</div>`;
+        : `<div class="lst-more-note">Больше 500 человек за раз экран не отдаёт. ${_AUDSEG.bot ? 'Это уже срез одного бота — берите номера рассылкой по сегменту.' : 'Сузьте сегмент по боту (раздел «Аудитория бота») или берите номера рассылкой по сегменту.'}</div>`;
     }
     txt('audsegBody', note +
       `<div class="lst">` + _AUDSEG_ROWS.map(r=>{

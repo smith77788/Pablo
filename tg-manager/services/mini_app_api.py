@@ -12109,11 +12109,24 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if key not in _aa.SEGMENT_PREDICATES:
             return _err("Неизвестный сегмент", 400)
         limit = _list_limit(request, 100, 500)
-        rows = await _aa.segment_members(pool, uid, key, limit)
+        # Сужение по боту: экран аудитории одного бота показывал сегменты и
+        # заканчивался на числе, а эта ручка умела считать по боту с самого
+        # начала — просто бот до неё не доезжал. Чужой бот = 404, а не тихий
+        # платформенный срез под видом бота.
+        bot_id = None
+        _raw_bot = request.query.get("bot_id")
+        if _raw_bot:
+            try:
+                bot_id = int(_raw_bot)
+            except (TypeError, ValueError):
+                return _err("Неверный идентификатор бота", 400)
+            if not await _owns_bot(uid, bot_id):
+                return _err("Бот не найден", 404)
+        rows = await _aa.segment_members(pool, uid, key, limit, bot_id)
         # Экран существует, чтобы забрать номера сегмента для рассылки. Без
         # полного числа и список, и кнопка «Скопировать номера» молчали о
         # потолке: в буфер уезжала первая сотня из тысячи с лишним.
-        total = await _aa.segment_member_count(pool, uid, key)
+        total = await _aa.segment_member_count(pool, uid, key, bot_id)
         ids = [int(r["user_id"]) for r in rows if r.get("user_id") is not None]
         names: dict[int, dict] = {}
         if ids:
@@ -12788,6 +12801,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _json_resp({"segments": [
                 {
                     "name": s.name,
+                    "key": s.key,
                     "user_count": s.user_count,
                     "percentage": s.percentage,
                     "avg_engagement": s.avg_engagement,

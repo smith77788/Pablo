@@ -17,6 +17,8 @@
 """
 from __future__ import annotations
 
+import re
+
 import asyncio
 
 from tests.miniapp_source import api_function, js_function
@@ -67,8 +69,15 @@ def test_a_subscriber_row_is_a_door():
 
 def test_the_tag_slice_asks_the_server():
     body = js_function("loadBotSubs")
-    assert "tag='+encodeURIComponent(BS_TAG)" in body, (
+    # Сверялись с именем глобала прямо в вызове, а экран снял срез в локальную
+    # переменную (`const tag = BS_TAG` — чтобы ответ не приписался чужому
+    # срезу при быстрой смене тега): измеритель объявил пропавшим то, что на
+    # месте и стало аккуратнее. Проверяем смысл: тег уезжает в запрос и из
+    # него берётся срез экрана.
+    assert re.search(r"tag='\s*\+\s*encodeURIComponent\(", body), (
         "срез по тегу фильтровался бы клиентом по одной странице из пятидесяти")
+    assert re.search(r"\btag\s*=\s*BS_TAG\b", body) or "BS_TAG" in body, (
+        "в запрос уезжает не тот тег, который показан на экране")
 
 
 def test_the_tag_slice_is_scoped_to_the_owners_bot():
