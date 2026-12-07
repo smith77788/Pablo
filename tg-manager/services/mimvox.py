@@ -132,21 +132,25 @@ class Client:
         return result
 
     async def speech(self, owner_id: int, data: dict) -> tuple[bytes, str]:
-        config = settings()
-        if not config.enabled or not config.base:
-            raise MimvoxError("Озвучка Mimvox не подключена", 503)
         text, voice = data.get("text"), data.get("voice")
         fmt, language = data.get("format", "mp3"), data.get("language", "")
         if data.get("consent") is not True:
             raise MimvoxError("Подтвердите право использовать выбранный голос")
         if not isinstance(text, str) or not text.strip() or len(text) > MAX_CHARS:
             raise MimvoxError("Введите текст длиной от 1 до 4096 символов")
-        if not isinstance(voice, str) or voice not in config.voices_for(owner_id):
-            raise MimvoxError("Выбранный голос вам недоступен")
+        if not isinstance(voice, str) or not voice.strip() or len(voice) > 200:
+            raise MimvoxError("Выберите доступный голос")
         if not isinstance(fmt, str) or fmt not in FORMATS:
             raise MimvoxError("Выберите формат MP3, WAV или Opus")
         if not isinstance(language, str) or (language and not re.fullmatch(r"[a-z]{2,3}(?:-[A-Za-z]{2,4})?", language)):
             raise MimvoxError("Неверный язык озвучки")
+        # Validate the request before checking availability. A disconnected
+        # provider must not turn the same invalid input into a server error.
+        config = settings()
+        if not config.enabled or not config.base:
+            raise MimvoxError("Озвучка Mimvox не подключена", 503)
+        if voice not in config.voices_for(owner_id):
+            raise MimvoxError("Выбранный голос вам недоступен")
         if self._generating.locked():
             raise MimvoxError("Озвучка уже выполняется. Дождитесь завершения", 409)
         async with self._generating:
