@@ -442,10 +442,13 @@ async function submitBotBroadcast() {
 }
 
 // ── Массовое изменение профиля (имя/описание/приветствие) ──────────────────
-let botProfileTargets = [];
+let botProfileForm;
 function openBotProfileEdit() {
-  botProfileTargets = [...BOT_SEL];
-  if (!botProfileTargets.length) { toast('❗ Выберите хотя бы одного бота'); return; }
+  const ids=[...BOT_SEL];
+  if (!ids.length) { toast('❗ Выберите хотя бы одного бота'); return; }
+  botProfileForm={ids, editorScope:_editorAuth()};
+  const btn=document.getElementById('bpBtn');
+  btn.disabled=false; btn.textContent='Применить к выбранным';
   ['bpName','bpDesc','bpShort','bpGreet'].forEach(id=>{ const e=document.getElementById(id); if(e) e.value=''; });
   document.getElementById('bpErr').textContent='';
   document.getElementById('bpHint').textContent = `Изменения применятся к ${BOT_SEL.size} ${plural(BOT_SEL.size,'выбранному боту','выбранным ботам','выбранным ботам')}.`;
@@ -461,42 +464,45 @@ async function submitBotProfileEdit() {
   if(!name && !description && !short_description && !greeting){
     errEl.textContent='Заполните хотя бы одно поле'; return;
   }
-  if (!botProfileTargets.length) { errEl.textContent='Выберите ботов заново'; return; }
-  const _p={bot_ids:botProfileTargets};
+  const form=botProfileForm, editorScope=form?.editorScope;
+  const active=()=>form && form===botProfileForm && editorScope===_editorAuth()
+    && document.getElementById('mo-bot-profile').classList.contains('show');
+  if (!active()) { errEl.textContent='Откройте редактор заново'; return; }
+  const _p={bot_ids:form.ids};
   if(name) _p.name=name;
   if(description) _p.description=description;
   if(short_description) _p.short_description=short_description;
   if(greeting) _p.greeting=greeting;
-  const btn=document.getElementById('bpBtn'); btn.disabled=true;
-  // 1) Предпросмотр «было → станет» ДО применения.
-  let pv;
-  btn.textContent='Готовлю предпросмотр…';
-  try { pv=await api('/api/miniapp/bots/profile_preview',{method:'POST',body:JSON.stringify(_p)}); }
-  catch(e){ errEl.textContent=errRu(e,'Не удалось получить предпросмотр'); btn.disabled=false; btn.textContent='Применить к выбранным'; return; }
-  btn.disabled=false; btn.textContent='Применить к выбранным';
-  const _fl=(s,m)=>{ s=String(s==null?'':s).replace(/\n/g,' '); return s.length>m?s.slice(0,m)+'…':(s||'—'); };
-  const _lab={name:'имя',description:'описание',short_description:'короткое описание',greeting:'приветствие'};
-  const _keys=Object.keys(pv.after||{});
-  let txt=`Изменить у ${pv.total} ${plural(pv.total,'бота','ботов','ботов')}.\n\nСтанет:\n`;
-  _keys.forEach(k=>{ txt+=`• ${_lab[k]}: «${_fl(pv.after[k],60)}»\n`; });
-  if(pv.targets && pv.targets.length){
-    txt+=`\nПримеры (было → станет):\n`;
-    pv.targets.forEach(t=>{
-      const ch=_keys.map(k=>`${_lab[k]}: «${_fl((t.before||{})[k],28)}» → «${_fl(pv.after[k],28)}»`).join('; ');
-      txt+=`• ${_fl(t.title,22)}: ${ch}\n`;
-    });
-    if(pv.total>pv.shown) txt+=`…и ещё ${pv.total-pv.shown} ${plural(pv.total-pv.shown,'бот','бота','ботов')} (изменятся так же).\n`;
-  }
-  txt+=`\nПрименить? Это можно будет откатить («↩️ Откатить профиль» в итоге операции).`;
-  if(!await askConfirm(txt)) return;
-  // 2) Применение.
-  btn.disabled=true; btn.textContent='Запускаю…';
+  const btn=document.getElementById('bpBtn');
+  const start=(endpoint)=>api('/api/miniapp/bots/'+endpoint,{method:'POST',body:JSON.stringify(_p),editorScope,editorActive:active});
+  let stage='Не удалось получить предпросмотр';
+  btn.disabled=true; btn.textContent='Готовлю предпросмотр…';
   try {
-    const r=await api('/api/miniapp/bots/bulk_profile',{method:'POST',body:JSON.stringify(_p)});
+    const pv=await start('profile_preview');
+    if (!active()) return;
+    const _fl=(s,m)=>{ s=String(s==null?'':s).replace(/\n/g,' '); return s.length>m?s.slice(0,m)+'…':(s||'—'); };
+    const _lab={name:'имя',description:'описание',short_description:'короткое описание',greeting:'приветствие'};
+    const _keys=Object.keys(pv.after||{});
+    let txt=`Изменить у ${pv.total} ${plural(pv.total,'бота','ботов','ботов')}.\n\nСтанет:\n`;
+    _keys.forEach(k=>{ txt+=`• ${_lab[k]}: «${_fl(pv.after[k],60)}»\n`; });
+    if(pv.targets && pv.targets.length){
+      txt+=`\nПримеры (было → станет):\n`;
+      pv.targets.forEach(t=>{
+        const ch=_keys.map(k=>`${_lab[k]}: «${_fl((t.before||{})[k],28)}» → «${_fl(pv.after[k],28)}»`).join('; ');
+        txt+=`• ${_fl(t.title,22)}: ${ch}\n`;
+      });
+      if(pv.total>pv.shown) txt+=`…и ещё ${pv.total-pv.shown} ${plural(pv.total-pv.shown,'бот','бота','ботов')} (изменятся так же).\n`;
+    }
+    txt+=`\nПрименить? Это можно будет откатить («↩️ Откатить профиль» в итоге операции).`;
+    if (!await askConfirm(txt) || !active()) return;
+    stage='Не удалось изменить профиль';
+    btn.textContent='Запускаю…';
+    const r=await start('bulk_profile');
+    if (!active()) return;
     toast(`✏️ Изменение профиля запущено: ${r.count||pv.total} ${plural(r.count||pv.total,'бот','бота','ботов')}`);
     closeModal('mo-bot-profile'); toggleBotSelMode();
-  } catch(e){ errEl.textContent=errRu(e,'Ошибка'); }
-  finally { btn.disabled=false; btn.textContent='Применить к выбранным'; }
+  } catch(e){ if (active()) errEl.textContent=errRu(e,stage); }
+  finally { if (active()) { btn.disabled=false; btn.textContent='Применить к выбранным'; } }
 }
 
 // Откат массового изменения профиля — «вернуть как было». Вызывается кнопкой
