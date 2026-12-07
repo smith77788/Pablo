@@ -1,0 +1,143 @@
+"""Database-only admission at the previous single-reservation memory boundary."""
+import asyncio
+import os
+from urllib.parse import urlsplit
+
+import asyncpg
+import pytest
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [2048, 2049])
+async def test_free_batch_is_not_rejected_as_busy(monkeypatch, size):
+    dsn = os.getenv("INFRAGRAM_TEST_DSN")
+    if not dsn:
+        pytest.skip("disposable PostgreSQL required")
+    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+
+    from services import op_worker as w
+    monkeypatch.setattr(w, "shared_ops_mode", lambda *_: False)
+    async with asyncpg.create_pool(dsn, min_size=1, max_size=3) as pool:
+        fixture = await pool.fetch("""
+            INSERT INTO tg_accounts(owner_id,phone,session_str,is_active)
+            SELECT 9718510,'fixture-op-batch-'||i,'synthetic',TRUE
+              FROM generate_series(1,$1::int) i
+            RETURNING id
+        """, size)
+        requested = [{"id": row["id"]} for row in fixture]
+        ids = {row["id"] for row in requested}
+        previous = w._db_pool
+        op_id = 9871210
+        w.init_op_worker_pool(pool)
+        try:
+            got = await w._claim_available_accounts(op_id, requested)
+            assert {row["id"] for row in got} == ids, f"admitted {len(got)} of {size} free accounts"
+            assert await pool.fetchval("""
+                SELECT count(*) FROM tg_accounts
+                 WHERE id=ANY($1::int[]) AND op_lease_owner=$2
+            """, list(ids), w._WORKER_ID) == size
+        finally:
+            await w.release_operation_accounts(op_id)
+            w._claim_ledger.pop(op_id, None)
+            await pool.execute("DELETE FROM tg_accounts WHERE id=ANY($1::int[])", list(ids))
+            w.init_op_worker_pool(previous)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", ["none", "task", "owner", "owner_before_watchdog", "reclaimed"])
+async def test_capacity_waiter_can_cancel_without_reserving(monkeypatch, cancel):
+    dsn = os.getenv("INFRAGRAM_TEST_DSN")
+    if not dsn:
+        pytest.skip("disposable PostgreSQL required")
+    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+
+    from services import op_worker as w, operation_bus
+    monkeypatch.setattr(w, "shared_ops_mode", lambda *_: False)
+    monkeypatch.setattr(w, "_MAX_EXCLUSIVE_PROVISIONALS", 1)
+    monkeypatch.setattr(w, "_CANCEL_HARD_STOP_S", 0)
+    monkeypatch.setattr(w, "_PROVISIONAL_CAPACITY_POLL_S", 0.01)
+    async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
+        fixtures = await pool.fetch("""
+            INSERT INTO tg_accounts(owner_id,phone,session_str,is_active)
+            VALUES(9718511,'fixture-budget-first','synthetic',TRUE),
+                  (9718511,'fixture-budget-second','synthetic',TRUE)
+            RETURNING id
+        """)
+        first, second = [row["id"] for row in fixtures]
+        previous = w._db_pool
+        w.init_op_worker_pool(pool)
+        entered, resolve = asyncio.Event(), asyncio.Event()
+        real_claim = w._db_claim
+
+        async def slow_first(ids, **kwargs):
+            if ids == [first]:
+                entered.set()
+                await resolve.wait()
+            return await real_claim(ids, **kwargs)
+
+        monkeypatch.setattr(w, "_db_claim", slow_first)
+        first_claim = asyncio.create_task(w._claim_available_accounts(9871211, [{"id": first}]))
+        second_claim = None
+        dispatch = dict(await pool.fetchrow("""
+            INSERT INTO operation_queue(owner_id,op_type,status,params,started_at,claimed_by)
+            VALUES(9718511,'fleet_health','running','{}',now(),$1)
+            RETURNING id, owner_id, started_at AS dispatch_claimed_at
+        """, w._WORKER_ID))
+        op_id = dispatch["id"]
+        receipt = []
+
+        async def run_claim(_pool, _bot, row):
+            receipt.extend(await w._claim_available_accounts(row["id"], [{"id": second}]))
+
+        monkeypatch.setattr(w, "_run_op_task", run_claim)
+        interrupt_tasks = []
+        try:
+            await asyncio.wait_for(entered.wait(), 1)
+            second_claim = asyncio.create_task(
+                w._run_op_task_guarded(pool, None, dispatch), name=f"op:{op_id}",
+            )
+            w._active_op_ids.add(op_id)
+            w._active_op_tasks.add(second_claim)
+            await asyncio.sleep(0.05)
+            assert not second_claim.done()
+            assert second not in w._accounts_in_use
+            assert not await pool.fetchval("SELECT in_operation FROM tg_accounts WHERE id=$1", second)
+            if cancel == "owner":
+                assert await operation_bus.cancel(pool, op_id, 9718511)
+                assert await w._enforce_owner_stops(pool) == {"cancel": [op_id]}
+                interrupt_tasks = list(w._owner_interrupt_tasks)
+                assert await pool.fetchval("SELECT status FROM operation_queue WHERE id=$1", op_id) == "cancelled"
+            elif cancel == "owner_before_watchdog":
+                assert await operation_bus.cancel(pool, op_id, 9718511)
+            elif cancel == "task":
+                second_claim.cancel()
+            elif cancel == "reclaimed":
+                await pool.execute("""
+                    UPDATE operation_queue SET started_at=now()+interval '1 second' WHERE id=$1
+                """, op_id)
+            if cancel in {"owner", "task"}:
+                with pytest.raises(asyncio.CancelledError):
+                    await second_claim
+            resolve.set()
+            assert await asyncio.wait_for(first_claim, 2) == [{"id": first}]
+            if cancel not in {"owner", "task"}:
+                await asyncio.wait_for(second_claim, 2)
+            if cancel != "none":
+                assert receipt == []
+                assert not await pool.fetchval("SELECT in_operation FROM tg_accounts WHERE id=$1", second)
+            else:
+                assert receipt == [{"id": second}]
+        finally:
+            resolve.set()
+            pending = [task for task in (first_claim, second_claim) if task is not None]
+            await asyncio.gather(*pending, return_exceptions=True)
+            await w.release_operation_accounts(9871211)
+            await asyncio.gather(*interrupt_tasks)
+            w._active_op_ids.discard(op_id)
+            w._active_op_tasks.discard(second_claim)
+            await w.release_operation_accounts(op_id)
+            w._claim_ledger.pop(9871211, None)
+            w._claim_ledger.pop(op_id, None)
+            await pool.execute("DELETE FROM operation_queue WHERE id=$1", op_id)
+            await pool.execute("DELETE FROM tg_accounts WHERE id=ANY($1::int[])", [first, second])
+            w.init_op_worker_pool(previous)

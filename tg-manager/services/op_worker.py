@@ -758,6 +758,9 @@ _MAX_SHARED_OPS = _int_env("OP_ACCOUNT_MAX_SHARED_OPS", 3, 1, 16)
 # задачами (asyncio копирует контекст).
 _current_op: "contextvars.ContextVar[int | None]" = contextvars.ContextVar(
     "op_worker_current_op", default=None)
+# Exact database attempt supplied by the dispatcher, inherited by child tasks.
+_current_dispatch_attempt: "contextvars.ContextVar[tuple | None]" = contextvars.ContextVar(
+    "op_worker_dispatch_attempt", default=None)
 
 
 def shared_ops_mode(owner_id: "int | None" = None) -> bool:
@@ -771,16 +774,18 @@ def shared_ops_mode(owner_id: "int | None" = None) -> bool:
 
 
 class _DailyProvisionalLease:
-    def __init__(self, task: asyncio.Task):
+    def __init__(self, task: asyncio.Task, *, exclusive_pool=None):
         self.task = task
         self.abandoned = False
+        self.exclusive_pool = exclusive_pool
 
 
 # Same local exclusion as a live holder, but never eligible for heartbeat.
-# Only the daily background claim path participates; all other admissions
-# keep the current semantics.
+# Background checks and the exclusive claim entry point share the quarantine.
 _daily_provisional_leases: dict[int, _DailyProvisionalLease] = {}
 _MAX_DAILY_PROVISIONALS = 128
+_MAX_EXCLUSIVE_PROVISIONALS = 2048
+_PROVISIONAL_CAPACITY_POLL_S = 0.2
 _daily_lease_snapshot_gate = asyncio.Lock()
 _daily_releases_in_flight: dict[int, int] = {}
 _daily_uncertain_releases: set[int] = set()
@@ -956,7 +961,7 @@ def init_op_worker_pool(pool: "asyncpg.Pool") -> None:
     _ocb.set_pool(pool)
 
 
-async def _db_claim(acc_ids: list[int]) -> list[int]:
+async def _db_claim(acc_ids: list[int], *, confirmation_pool=None) -> list[int]:
     """Атомарно взять аренду на аккаунты. Возвращает РЕАЛЬНО захваченные id.
 
     Единственный межпроцессный арбитр. Один UPDATE ... RETURNING: Postgres
@@ -968,14 +973,18 @@ async def _db_claim(acc_ids: list[int]) -> list[int]:
 
     FAIL-CLOSED: сбой БД → пустой список. Взять сессию без арбитража опаснее,
     чем не взять: цена ошибки — мёртвый auth-key, а не задержка операции.
+    Путь с confirmation_pool сохраняет исход «неизвестно» при потере
+    ответа БД: обработчик подтверждения сверит аренду, а не примет сбой
+    за отказ. Используется тот же пул, на котором создана отметка.
     """
     if not acc_ids:
         return []
-    if not _db_pool:
+    pool = confirmation_pool if confirmation_pool is not None else _db_pool
+    if pool is None:
         # Нет пула (тесты, одиночный процесс без БД) — решает локальный фильтр.
         return list(acc_ids)
     try:
-        rows = await _db_pool.fetch(
+        rows = await pool.fetch(
             """UPDATE tg_accounts
                   SET in_operation   = TRUE,
                       op_lease_owner = $2,
@@ -996,6 +1005,8 @@ async def _db_claim(acc_ids: list[int]) -> list[int]:
         )
         return [int(r["id"]) for r in rows]
     except Exception as e:
+        if confirmation_pool is not None:
+            raise
         log.error(
             "op_worker: захват аренды не удался (%s) — НИЧЕГО не захватываем "
             "(fail-closed: сессия без арбитража рискует auth-key)", e,
@@ -1083,7 +1094,8 @@ async def _claim_confirmed_background_lease(pool, owner_id: int, account_id: int
                     if (account_id in _accounts_in_use or account_id in _daily_provisional_leases
                             or account_id in _daily_releases_in_flight
                             or account_id in _daily_uncertain_releases or _daily_uncertain_release_overflow
-                            or len(_daily_provisional_leases) >= _MAX_DAILY_PROVISIONALS):
+                            or sum(t.exclusive_pool is None for t in _daily_provisional_leases.values())
+                            >= _MAX_DAILY_PROVISIONALS):
                         return False
                     ticket = _DailyProvisionalLease(asyncio.create_task(start()))
                     _accounts_in_use.add(account_id)
@@ -1119,6 +1131,7 @@ async def _reap_daily_provisionals(pool) -> None:
         resolved = {
             aid: ticket for aid, ticket in _daily_provisional_leases.items()
             if ticket.abandoned and ticket.task.done()
+            and (ticket.exclusive_pool is None or ticket.exclusive_pool is pool)
         }
     if not resolved:
         return
@@ -1606,7 +1619,8 @@ async def _requeue_op_no_accounts(
             else:
                 await _finish_fleet_starved_op(
                     pool, op_id, owner_id,
-                    waited_min=int(waited.total_seconds() // 60), bot=bot)
+                    waited_min=int(waited.total_seconds() // 60), bot=bot,
+                    current_reason=reason)
             return
     wake = None
     if factory_wait and owner_id and factory_claimed_at is not None:
@@ -2261,7 +2275,7 @@ async def _finish_cancelled_op(
 
 async def _finish_fleet_starved_op(
     pool: "asyncpg.Pool", op_id: int, owner_id: int | None,
-    waited_min: int, bot=None,
+    waited_min: int, bot=None, *, current_reason: str = "",
 ) -> None:
     """Закрыть операцию, так и не дождавшуюся свободного флота, — честно.
 
@@ -2321,9 +2335,11 @@ async def _finish_fleet_starved_op(
     # очередь вместо настоящей помехи. Теперь берём слова исполнителя, которые
     # запомнил `_requeue_op_no_accounts`, и утверждаем от себя только то, что
     # знаем точно: сколько ждали и чем кончилось.
-    _last = str(info.get("last_error") or "").strip()
-    _held = _last if _last else "причину ожидания не удалось подтвердить"
-    reason = f"Не удалось начать работу за {waited_min} мин: {_held}"
+    _latest = str(current_reason or "").strip()[:300]
+    _last = str(info.get("last_error") or "").strip()[:300]
+    _held = _latest or _last or "причину ожидания не удалось подтвердить"
+    phase = "продолжить" if ok_n else "начать"
+    reason = f"Не удалось {phase} работу за {waited_min} мин: {_held}"
     summary = (
         f"⚠️ Успело {ok_n}, остальные цели не дождались своей очереди "
         f"за {waited_min} мин: {_held}"
@@ -2349,7 +2365,7 @@ async def _finish_fleet_starved_op(
     ):
         return
     log.warning(
-        "op_worker: op=%d op_type=%s → %s: флот был занят %d мин (ok=%d failed=%d)",
+        "op_worker: op=%d op_type=%s → %s: ожидание завершилось через %d мин (ok=%d failed=%d)",
         op_id, op_type, status, waited_min, ok_n, failed_n)
     _reliability_metric("infragram_op_fleet_starved_total", op_type=op_type)
     await _announce_op_outcome(
@@ -2357,16 +2373,17 @@ async def _finish_fleet_starved_op(
     # Этот исход НЕ проходит через общий блок уведомлений в _run_op_task (он
     # ниже по коду, а путь делает return), поэтому раньше операция владельца
     # умирала молча: он видел «ожидает», потом ничего.
+    from html import escape as _escape_wait_reason
+
     await _notify_owner_about_op(
         pool, bot, owner_id,
         (f"⚠️ <b>Операция #{op_id}</b> остановлена: {ok_n} целей уже "
          f"отработано, остальные {waited_min} мин не могли начать.\n\n"
-         f"Помеха: {_held}\n\nПовтор продолжит с того же места — уже "
-         f"отработанные цели он пропустит."
+         f"Последняя причина ожидания: {_escape_wait_reason(_held)}. "
+         f"Проверьте журнал перед повторным запуском."
          if ok_n else
-         f"❌ <b>Операция #{op_id}</b> не запустилась: {waited_min} мин не "
-         f"удавалось начать работу.\n\nПомеха: {_held}\n\nЗапустите её "
-         f"снова, когда помеха уйдёт."),
+         f"❌ <b>Операция #{op_id}</b>: за {waited_min} мин не удалось начать работу. "
+         f"Последняя причина ожидания: {_escape_wait_reason(_held)}."),
         dedup_key=f"no-accounts:{op_id}", op_id=op_id,
     )
 
@@ -2633,7 +2650,229 @@ async def accounts_busy_now(acc_ids: list[int]) -> set[int]:
         return {int(a) for a in acc_ids if int(a) in _accounts_in_use}
 
 
+# ── Спрос операций на аккаунты, которые держит фоновый цикл ─────────────────
+#
+# Жалоба владельца (06.12.2026, операция #987 «Global Presence — каналы»):
+# «операции падают с „Все аккаунты заняты другой операцией“, хотя флот свободен
+# и лишь на постоянном пассивном прогреве». Так и было: прогрев берёт аккаунт
+# через тот же арбитр, что и операции, и держит его ВЕСЬ дневной прогон —
+# десятки действий с паузами 30–90 с, а иногда и 5–30 минут сна, во время
+# которого сессия ничего не делает. Исполнители с отказным захватом
+# (`try_claim_accounts`: Global Presence и ещё полтора десятка) не ждали ни
+# секунды: прогрев держит — значит «все заняты», возврат в очередь, и через
+# 20 минут таких кругов операция падала. Прогрев при этом операции не уступал
+# никогда: его проверка «уступить рабочей задаче» знала только две операции.
+#
+# Теперь операция, которой отказали, ОСТАВЛЯЕТ СПРОС на эти аккаунты, а
+# фоновый прогрев спрашивает его перед захватом и в каждой паузе между
+# действиями и уступает сессию. Сама операция, не получив ничего, ждёт
+# (до _BG_HOLD_WAIT_S), пока фоновые держатели этого процесса отпустят.
+# Спрос живёт недолго и обновляется на каждой попытке операции, поэтому
+# брошенная операция прогрев не блокирует.
+_OP_DEMAND_TTL_S = 180.0
+_op_account_demand: dict[int, float] = {}
+
+
+def _note_op_demand(acc_ids) -> None:
+    """Запомнить, что операции нужны эти аккаунты (TTL _OP_DEMAND_TTL_S)."""
+    until = time.monotonic() + _OP_DEMAND_TTL_S
+    for aid in acc_ids:
+        _op_account_demand[int(aid)] = until
+
+
+def _drop_op_demand(acc_ids) -> None:
+    for aid in acc_ids:
+        _op_account_demand.pop(int(aid), None)
+
+
+def account_wanted_by_operation(acc_id: int) -> bool:
+    """Ждёт ли этот аккаунт операция — фоновому циклу пора уступить сессию.
+
+    Синхронно и без БД: зовётся из пауз прогрева раз в несколько секунд.
+    """
+    try:
+        aid = int(acc_id)
+    except (TypeError, ValueError):
+        return False
+    until = _op_account_demand.get(aid)
+    if until is None:
+        return False
+    if until < time.monotonic():
+        _op_account_demand.pop(aid, None)
+        return False
+    return True
+
+
+
+async def _confirm_waited_account_lease(pool, op_id, ids):
+    """A batch leaving capacity wait cannot acquire after durable cancellation."""
+    async with pool.acquire() as conn, conn.transaction():
+        # The owner cancel path locks the same operation row. No leases are
+        # acquired if it cancelled first; no Telegram work runs in this txn.
+        attempt = _current_dispatch_attempt.get()
+        if attempt is not None and attempt[0] == op_id:
+            runnable = await conn.fetchval(
+                "SELECT id FROM operation_queue WHERE id=$1 AND status='running' "
+                "AND owner_id=$2 AND claimed_by=$3 AND started_at=$4 FOR SHARE",
+                *attempt,
+            )
+        else:
+            runnable = await conn.fetchval(
+                "SELECT id FROM operation_queue WHERE id=$1 AND status='running' FOR SHARE",
+                op_id,
+            )
+        if runnable is None:
+            return None
+        return await _db_claim(ids, confirmation_pool=conn)
+
+
+async def _claim_with_provisional(
+    pool, ids: list[int], *, op_id: int | None = None, cap: int | None = None,
+    shared: bool = False,
+) -> list[int]:
+    """Confirm the existing DB reservation before a local marker can be renewed.
+
+    An abandoned reservation is never opened or renewed. If its transaction
+    might have committed, the existing reaper waits for a DB observation and
+    never shortens, forcibly releases, or transfers a current reservation.
+    """
+    ids = list(dict.fromkeys(ids))
+
+    def confirmed_locked(granted, joinable):
+        # Joins must still be eligible after waiting for database admission.
+        joined = {a for a in joinable if _shareable_locked(a, op_id)}
+        confirmed = granted | joined
+        if op_id is not None and confirmed:
+            _operation_account_locks.setdefault(op_id, set()).update(confirmed)
+        if shared:
+            for aid in granted:
+                _op_shares[aid] = 1
+            for aid in joined:
+                _op_shares[aid] += 1
+        if joined:
+            _reliability_metric("infragram_op_shared_account_joins_total", len(joined))
+        return [a for a in ids if a in confirmed]
+
+    # Maintenance and capacity are not evidence of an occupied account.
+    # Nothing belongs to this attempt while it waits, so cancellation is safe.
+    waited = False
+    while True:
+        async with _daily_lease_snapshot_gate:
+            async with _accounts_lock:
+                if pool is not _db_pool or _shutting_down:
+                    return []
+                local = [a for a in ids
+                         if a not in _accounts_in_use and a not in _daily_releases_in_flight]
+                if cap is not None:
+                    local = local[:max(0, cap)]
+                joinable = [a for a in ids if shared and _shareable_locked(a, op_id)]
+                if not local and not (waited and joinable):
+                    return confirmed_locked(set(), joinable)
+                pending = len(_daily_provisional_leases)
+                # An existing operation keeps its full requested batch. A
+                # batch bigger than the local budget runs alone in this
+                # admission phase; it does not change execution concurrency.
+                budget = _MAX_EXCLUSIVE_PROVISIONALS
+                if op_id is not None:
+                    budget = max(budget, len(local))
+                if pending + len(local) <= budget:
+                    request = (
+                        _confirm_waited_account_lease(pool, op_id, local) if waited
+                        else _db_claim(local, confirmation_pool=pool)
+                    )
+                    ticket = _DailyProvisionalLease(
+                        asyncio.create_task(request), exclusive_pool=pool,
+                    )
+                    _accounts_in_use.update(local)
+                    _daily_provisional_leases.update(dict.fromkeys(local, ticket))
+                    break
+                if op_id is None:
+                    return []
+        # Do not hold either lock while a different claim settles or the
+        # existing reaper checks an abandoned claim.
+        waited = True
+        await asyncio.sleep(_PROVISIONAL_CAPACITY_POLL_S)
+    try:
+        outcome = await asyncio.shield(ticket.task)
+        granted = set(outcome or ())
+        async with _accounts_lock:
+            if ticket.abandoned or pool is not _db_pool or _shutting_down:
+                ticket.abandoned = True
+                return []
+            if any(_daily_provisional_leases.get(a) is not ticket for a in local):
+                ticket.abandoned = True
+                return []
+            for aid in local:
+                _daily_provisional_leases.pop(aid)
+                if aid not in granted:
+                    _accounts_in_use.discard(aid)
+            if outcome is None:
+                return []
+            return confirmed_locked(granted.intersection(local), joinable)
+    except asyncio.CancelledError:
+        ticket.abandoned = True
+        raise
+    except Exception as exc:
+        ticket.abandoned = True
+        log.warning("Exclusive reservation not confirmed (%s)", type(exc).__name__)
+        return []
+
+
 async def try_claim_accounts(acc_ids: list[int]) -> list[int]:
+    """Захват под живые сессии; операция, не получившая НИЧЕГО, ждёт фон.
+
+    Вне операции (прогрев, призрак, монитор) — ровно `_try_claim_accounts_now`.
+    В операции отказанные аккаунты становятся спросом (см. выше), и если не
+    выдано ни одного, а кого-то держит фоновый цикл этого процесса, — ждём до
+    _BG_HOLD_WAIT_S, пока он уступит. Частичный захват возвращается сразу, как
+    и раньше: исполнители умеют работать с тем, что дали.
+    """
+    ids = [int(a) for a in acc_ids]
+    granted = await _try_claim_accounts_now(ids)
+    if _current_op.get() is None:
+        return granted
+    _drop_op_demand(granted)
+    missing = [a for a in ids if a not in set(granted)]
+    if not missing:
+        return granted
+    _note_op_demand(missing)
+    if granted:
+        return granted
+    return await claim_background_held(missing)
+
+
+async def claim_background_held(acc_ids: list[int], wait_s: float | None = None) -> list[int]:
+    """Дождаться и захватить аккаунты, которые держат ФОНОВЫЕ циклы процесса.
+
+    Только для операции (спрос пишется на её имя). Ждём, пока среди
+    `acc_ids` есть удерживаемые фоном и не вышел срок; аккаунты, которые
+    держит другая операция или реплика, не ждём — их удержание длинное.
+    Возвращает захваченные за время ожидания.
+    """
+    pending = [int(a) for a in acc_ids]
+    got: list[int] = []
+    if not pending or _current_op.get() is None:
+        return got
+    deadline = time.monotonic() + (_BG_HOLD_WAIT_S if wait_s is None else float(wait_s))
+    while pending:
+        async with _accounts_lock:
+            waiting = [a for a in pending if _held_by_background_locked(a)]
+        if not waiting or time.monotonic() >= deadline:
+            break
+        _note_op_demand(waiting)
+        await asyncio.sleep(_BG_HOLD_POLL_S)
+        more = await _try_claim_accounts_now(waiting)
+        if more:
+            _drop_op_demand(more)
+            got.extend(more)
+            pending = [a for a in pending if a not in set(more)]
+    if got:
+        log.info("op=%s: дождался %d аккаунтов, которые уступил фоновый прогрев",
+                 _current_op.get(), len(got))
+    return got
+
+
+async def _try_claim_accounts_now(acc_ids: list[int]) -> list[int]:
     """Атомарно захватить СВОБОДНЫЕ аккаунты из списка под живые сессии.
 
     Возвращает подмножество реально захваченных id (те, что были свободны).
@@ -2661,6 +2900,9 @@ async def try_claim_accounts(acc_ids: list[int]) -> list[int]:
             return []
     if shared_ops_mode() and op_id is not None:
         return await _claim_shared(op_id, ids)
+    if _db_pool is not None:
+        return await _claim_with_provisional(_db_pool, ids)
+    # Lightweight deployments/tests without a lease pool keep their old path.
     async with _accounts_lock:
         local = [a for a in ids if a not in _accounts_in_use]
         _accounts_in_use.update(local)          # предварительный захват
@@ -2737,6 +2979,8 @@ async def _claim_shared(op_id: int, ids: list[int]) -> list[int]:
     продлевается heartbeat'ом. Аккаунт фонового цикла и свой же аккаунт
     повторно не берутся — ровно как без флага.
     """
+    if _db_pool is not None:
+        return await _claim_with_provisional(_db_pool, ids, op_id=op_id, shared=True)
     fresh: list[int] = []
     joined: list[int] = []
     async with _accounts_lock:
@@ -2793,7 +3037,9 @@ async def _claim_shared(op_id: int, ids: list[int]) -> list[int]:
 
 # Сколько ждать аккаунты, которые держат фоновые циклы этого процесса.
 _BG_HOLD_WAIT_S = float(_int_env("OP_BG_HOLD_WAIT_SEC", 45, 0, 600))
-_BG_HOLD_POLL_S = 2.0
+# Опрос в памяти процесса (без БД, пока аккаунт держит фон): прогрев уступает
+# за доли секунды, и операция должна забрать аккаунт так же быстро.
+_BG_HOLD_POLL_S = 0.25
 # Сколько секунд после старта операция без аккаунтов считается претендентом на
 # долю флота. Дольше — значит, аккаунты ей не нужны (или она их уже получила
 # другим путём), и резать ради неё флот соседу бессмысленно.
@@ -2873,6 +3119,11 @@ async def _claim_available_accounts(
     async def _claim_pass(rows: list, cap: int | None) -> list:
         """Один проход исключающего захвата: свободные аккаунты (не больше limit)
         локально + аренда в БД. Возвращает реально выданные строки."""
+        if _db_pool is not None:
+            got = set(await _claim_with_provisional(
+                _db_pool, [int(a["id"]) for a in rows], op_id=op_id, cap=cap,
+            ))
+            return [a for a in rows if int(a["id"]) in got]
         async with _accounts_lock:
             free = [a for a in rows if int(a["id"]) not in _accounts_in_use]
             if cap is not None:
@@ -2936,9 +3187,13 @@ async def _claim_available_accounts(
                        and _held_by_background_locked(int(a["id"]))]
         if not waiting or time.monotonic() >= deadline:
             break
+        # Спрос: без него прогрев держал бы сессию весь свой дневной прогон,
+        # и 45 секунд ожидания здесь почти никогда не хватало.
+        _note_op_demand(int(a["id"]) for a in waiting)
         await asyncio.sleep(_BG_HOLD_POLL_S)
         more = await _pass(waiting, None if limit is None else limit - len(got_ids))
         got_ids.update(int(a["id"]) for a in more)
+        _drop_op_demand(int(a["id"]) for a in more)
     if len(got_ids) > len(claimed):
         log.info("op=%d: добрал %d аккаунтов, освобождённых фоновыми циклами",
                  op_id, len(got_ids) - len(claimed))
@@ -7430,6 +7685,11 @@ async def _run_op_task_guarded(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
     терминальный статус с причиной.
     """
     op_id = int(row["id"])
+    claimed_at = row.get("dispatch_claimed_at")
+    owner_id = row.get("owner_id")
+    attempt = ((op_id, owner_id, _WORKER_ID, claimed_at)
+               if owner_id is not None and claimed_at is not None else None)
+    dispatch_token = _current_dispatch_attempt.set(attempt)
     try:
         await _run_op_task(pool, bot, row)
     except asyncio.CancelledError:
@@ -7513,6 +7773,7 @@ async def _run_op_task_guarded(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
         except Exception:
             log_exc_swallow(log, f"op_worker: разбор сбоя пролога op={op_id}")
     finally:
+        _current_dispatch_attempt.reset(dispatch_token)
         async with _active_lock:
             _active_op_ids.discard(op_id)
 
@@ -7875,7 +8136,8 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                         pool, op_id, bot=bot, owner_id=owner_id,
                         # Слова исполнителя о помехе: по истечении предела их
                         # сообщают владельцу вместо выдуманной причины.
-                        reason=str(result.get("reason") or ""),
+                        reason=(str(result.get("reason") or "").strip()
+                                or str(result.get("summary") or "").strip()),
                         factory_wait=result.get("factory_wait"), factory_claimed_at=row.get("dispatch_claimed_at"),
                         **({"factory_unconfirmed": True}
                            if op_type == "bulk_create_channels" and result.get("factory_unconfirmed") is True
@@ -11516,8 +11778,23 @@ async def _exec_global_presence_channel(
     if not claimed_ids:
         return {"status": "requeue",
                 "reason": "Все аккаунты заняты другой операцией — попробуйте позже"}
-    _busy = len(accounts_rows) - len(claimed_ids)
+    # Цель привязана к СВОЕМУ аккаунту: не взятый сейчас аккаунт означал
+    # провал всех его целей («Аккаунт недоступен») навсегда, хотя его лишь на
+    # минуту держал фоновый прогрев. Дожидаемся, пока прогрев уступит.
+    _wanted_bg = [int(a["id"]) for a in accounts_rows if int(a["id"]) not in set(claimed_ids)]
+    if _wanted_bg:
+        claimed_ids = list(claimed_ids) + await claim_background_held(_wanted_bg)
+    # Аккаунты, которые так и остались заняты (другая операция), — не повод
+    # проваливать их цели: они остаются в ожидании до следующего прогона.
+    _busy_ids = {int(a["id"]) for a in accounts_rows} - set(claimed_ids)
+    _busy = len(_busy_ids)
+    _deferred_busy = 0
     accounts_rows = [a for a in accounts_rows if int(a["id"]) in set(claimed_ids)]
+    # Ожидание флота кончилось: операция стартовала. Без сброса отметки
+    # отложенные цели (см. ниже) вернулись бы в очередь со старым началом
+    # ожидания и провалились бы «не дождались флота» посреди работы.
+    await _safe_execute(
+        pool, "UPDATE operation_queue SET acct_wait_since=NULL WHERE id=$1", op_id)
 
     try:
         acc_by_id = {a["id"]: dict(a) for a in accounts_rows}
@@ -11545,6 +11822,12 @@ async def _exec_global_presence_channel(
 
             acc_id = target["selected_account_id"]
             acc = acc_by_id.get(acc_id)
+
+            if not acc and acc_id is not None and int(acc_id) in _busy_ids:
+                # Аккаунт жив, но занят другой операцией: цель остаётся
+                # 'pending' и уйдёт в работу на следующем прогоне.
+                _deferred_busy += 1
+                continue
 
             if not acc:
                 await _safe_execute(
@@ -12182,6 +12465,14 @@ async def _exec_global_presence_channel(
                 # Only between finished targets: the next loop iteration checks
                 # cancellation before claiming a target or sending a request.
                 await cancellable_pause(pool, op_id, seconds, pause_kind)
+
+        if _deferred_busy:
+            # План не закрываем: цели занятых аккаунтов ждут в 'pending', а
+            # операция возвращается в очередь и доделает их своим аккаунтом.
+            return {"status": "requeue", "ok": created_count, "created": created_count,
+                    "failed": failed_count,
+                    "reason": (f"Целей ждут свой аккаунт: {_deferred_busy} — он занят "
+                               "другой операцией, продолжим автоматически")}
 
         total_created = historical_done + created_count
         total_failed = historical_failed + failed_count - unresolved
@@ -20840,8 +21131,9 @@ async def _exec_deploy_network(
                            and await _store_project_create_receipt(pool,instance_id,op_id,fields))
                 if not await _record_network_node(pool, **fields, **({"receipt_op":op_id} if receipt else {})):
                     if receipt:
+                        message = "Ответ Telegram сохранён. Повторим только запись в каталог."
                         return {"status":"requeue","project_local_repair":True,"created":created,"ok":created,
-                                "summary":"Ответ Telegram сохранён. Повторим только запись в каталог."}
+                                "reason":message,"summary":message}
                     return {"status": "partial" if created else "failed", "ok": created, "failed": 1,
                             "unmarked": 1, "created": created, "wired": wired,
                             "summary": f"Требуется сверка узла #{n['id']}: Telegram вернул ID {ch_id}, но запись не подтвердилась."}

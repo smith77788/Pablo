@@ -276,6 +276,7 @@ PROCESS_LOCAL: dict[str, str] = {
     "services/op_worker.py:_daily_uncertain_release_overflow": (
         "При переполнении локального списка неопределённости дневной захват закрыт."),
     "services/op_worker.py:_accounts_in_use": "быстрый локальный фильтр; арбитр — аренда в БД",
+    "services/op_worker.py:_op_account_demand": "спрос операции к фоновым циклам ЭТОГО процесса (прогрев уступает сессию); арбитр — аренда в БД, расхождение = прогрев уступит позже",
     "services/op_worker.py:_operation_account_locks": "то же, привязка операция→аккаунты",
     "services/op_worker.py:_op_started_mono": (
         "когда операция ЭТОГО процесса стартовала (monotonic) — только для "
@@ -286,6 +287,9 @@ PROCESS_LOCAL: dict[str, str] = {
     "services/op_worker.py:_op_shares": (
         "сколько операций ЭТОГО процесса делят аккаунт; аренда в БД одна на "
         "процесс, поэтому счётчик по смыслу локален"),
+    "services/op_worker.py:_current_dispatch_attempt": (
+        "контекст точной попытки внутри задачи и её детей; владелец, процесс и время "
+        "старта сверяются с PostgreSQL перед поздним захватом, между процессами не делится"),
     "services/op_worker.py:_current_op": (
         "ContextVar: какая операция идёт в задаче — живёт в пределах задачи"),
     "services/shared_sessions.py:_entries": (

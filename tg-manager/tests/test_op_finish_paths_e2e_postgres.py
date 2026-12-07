@@ -551,3 +551,39 @@ def test_journal_success_row_lands_on_real_sql(pool):
     assert [r["status"] for r in rows] == ["ok", "ok"]
     assert [r["target"] for r in rows] == ["ch#5", "ch#6"]
     assert rows[0]["message"] is None and rows[1]["message"] == "опубликовано"
+
+
+@pytest.mark.parametrize("finished_first", [False, True])
+@pytest.mark.parametrize("waiting_expired", [False, True])
+def test_fleet_wait_uses_current_reason_and_keeps_confirmed_work(pool, finished_first, waiting_expired):
+    """Drive the real dispatcher and PostgreSQL; no Telegram client or operation is run."""
+    from services import op_worker as w
+
+    current = "Аккаунты заняты другой операцией — попробуйте позже"
+    old = "Предыдущая попытка: не удалось прочитать каталог"
+
+    async def handler(p, bot, op_id, owner_id, params):
+        if finished_first:
+            await _log_ok(p, op_id, ["synthetic-owned-fixture"])
+        await p.execute(
+            "UPDATE operation_queue SET last_error=$2, acct_wait_since="
+            "CASE WHEN $3::boolean THEN now()-make_interval(mins=>$4) ELSE NULL END WHERE id=$1",
+            op_id, old, waiting_expired, w._ACCT_WAIT_MAX_MIN + 1,
+        )
+        return {"status": "requeue", "summary": current}
+
+    async def check():
+        op_id, row = await _drive(pool, handler)
+        if not waiting_expired:
+            assert row["status"] == "pending"
+            assert await pool.fetchval("SELECT last_error FROM operation_queue WHERE id=$1", op_id) == current
+        else:
+            assert row["status"] == ("partial" if finished_first else "failed")
+            assert row["ok"] == ("1" if finished_first else "0")
+            assert current in row["error_msg"] and old not in row["error_msg"]
+            assert current in row["summary"]
+        assert await pool.fetchval(
+            "SELECT count(*) FROM operation_log WHERE op_id=$1 AND status='ok'", op_id,
+        ) == int(finished_first)
+
+    _run(check())
