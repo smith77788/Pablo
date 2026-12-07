@@ -67,8 +67,13 @@ def strip_js(src: str) -> str:
             while following < n and src[following] in " \t":
                 following += 1
             keep_break = src.startswith(("}", "-->", "<!--"), following)
+            # A literal opening brace already separates the following word
+            # or number. Leave punctuation, strings and non-ASCII whitespace
+            # alone, notably Annex B's line-start HTML-style comments.
+            head = src[following:following + 1]
+            after_open = last == "{" and out and out[-1] == "{" and head.isascii() and head.isalnum()
             if out and not out[-1].endswith("\n") and (
-                keep_break or not out[-1].endswith(";")
+                keep_break or (not after_open and not out[-1].endswith(";"))
             ):
                 emit("\n")
             i += 1; at_line_start = True; continue

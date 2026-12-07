@@ -10560,7 +10560,7 @@ function _mirrorId() {
   } catch(_) { return null; }
 }
 
-async function acquireSessionToken() {
+async function acquireSessionToken(accept = token => token, allows) {
   if (tg.initData) {                       // обычный путь внутри Telegram
     const _body = {initData: tg.initData};
     const _m = _mirrorId(); if (_m) _body.mirror = _m;
@@ -10571,28 +10571,46 @@ async function acquireSessionToken() {
     if (!r.ok) throw new Error('Auth '+r.status);
     const _a = await r.json();
     if (typeof _a.is_admin === 'boolean') window._AUTH_IS_ADMIN = _a.is_admin;
-    return _a.token;
+    return accept(_a.token);
   }
   // Вне Telegram: связывание устройства.
   let dt = null;
   try { dt = localStorage.getItem(DEVICE_TOKEN_KEY); } catch(_) {}
+  const current = () => !allows || allows(dt);
   if (dt) {
     const tok = await exchangeDeviceToken(dt);
-    if (tok) return tok;
-    try { localStorage.removeItem(DEVICE_TOKEN_KEY); } catch(_) {}
+    if (!current()) return;
+    if (tok) return accept(tok, dt);
+    try { if(localStorage.getItem(DEVICE_TOKEN_KEY)===dt) localStorage.removeItem(DEVICE_TOKEN_KEY); } catch(_) {}
+    dt = null;
   }
-  for (;;) {                               // просим код из бота, пока не войдём
-    const code = await askPairingCode();
-    const pr = await fetchT('/api/miniapp/pair', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({code, label: (navigator.userAgent||'').slice(0,80)}),
-    });
-    if (!pr.ok) { showPairingError('Код неверный или истёк. Возьмите новый в боте: /pair'); continue; }
-    const newDt = (await pr.json()).device_token;
-    try { localStorage.setItem(DEVICE_TOKEN_KEY, newDt); } catch(_) {}
-    const tok = await exchangeDeviceToken(newDt);
-    if (tok) { hidePairingOverlay(); return tok; }
-    showPairingError('Не удалось войти. Попробуйте ещё раз.');
+  const owner = {};
+  // Automatic renewal must not leave another browsing session blocked by our prompt.
+  const timer = allows && setInterval(() => {
+    if (!current()) hidePairingOverlay(owner);
+  }, 200);
+  try {
+    while (current()) {                    // просим код из бота, пока не войдём
+      const code = await askPairingCode(owner);
+      if (!code || !current()) return;
+      const pr = await fetchT('/api/miniapp/pair', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({code, label: (navigator.userAgent||'').slice(0,80)}),
+      });
+      if (!current()) return;
+      if (!pr.ok) { showPairingError('Код неверный или истёк. Возьмите новый в боте: /pair'); continue; }
+      const newDt = (await pr.json()).device_token;
+      if (!current()) return;
+      dt = newDt;
+      try { localStorage.setItem(DEVICE_TOKEN_KEY, dt); } catch(_) {}
+      const tok = await exchangeDeviceToken(dt);
+      if (!current()) return;
+      if (tok) return accept(tok, dt);
+      showPairingError('Не удалось войти. Попробуйте ещё раз.');
+    }
+  } finally {
+    clearInterval(timer);
+    hidePairingOverlay(owner);
   }
 }
 
@@ -10608,7 +10626,7 @@ async function exchangeDeviceToken(dt) {
 }
 
 // Оверлей ввода кода связывания. Возвращает Promise<код>.
-function askPairingCode() {
+function askPairingCode(owner) {
   return new Promise((resolve) => {
     let ov = document.getElementById('pairOverlay');
     if (!ov) {
@@ -10642,6 +10660,8 @@ function askPairingCode() {
       ov = wrap.firstElementChild;
       document.body.appendChild(ov);
     }
+    ov.stopPair?.();
+    ov.pairOwner = owner;
     ov.style.display = 'flex';
     const input = ov.querySelector('#pairInput');
     const btn = ov.querySelector('#pairBtn');
@@ -10654,21 +10674,29 @@ function askPairingCode() {
       this.style.boxShadow='none'; };
     ov.querySelector('#pairErr').textContent = '';
     input.value = '';
-    setTimeout(function(){ try{input.focus();}catch(_){} }, 50);
+    setTimeout(() => { if(ov.pairOwner===owner && ov.stopPair) input.focus(); }, 50);
     const submit = function () {
       const v = (input.value||'').trim();
       if (v.replace(/[^0-9A-Za-z]/g,'').length < 8) { showPairingError('Введите код полностью.'); return; }
-      btn.removeEventListener('click', submit);
-      input.removeEventListener('keydown', onKey);
-      resolve(v);
+      finish(v);
     };
     const onKey = function (e) { if (e.key === 'Enter') submit(); };
+    const finish=(value=null)=>{
+      btn.removeEventListener('click', submit);
+      input.removeEventListener('keydown', onKey);
+      if(ov.stopPair===finish) ov.stopPair=null;
+      resolve(value);
+    };
+    ov.stopPair=finish;
     btn.addEventListener('click', submit);
     input.addEventListener('keydown', onKey);
   });
 }
 function showPairingError(msg){ const e=document.getElementById('pairErr'); if(e) e.textContent=msg; }
-function hidePairingOverlay(){ const ov=document.getElementById('pairOverlay'); if(ov) ov.style.display='none'; }
+function hidePairingOverlay(owner){
+  const ov=document.getElementById('pairOverlay');
+  if(ov?.pairOwner===owner){ ov.stopPair?.(); ov.style.display='none'; }
+}
 
 // ── Boot ───────────────────────────────────────────────
 (async function boot() {
@@ -10846,14 +10874,29 @@ function errHtml(msg, retryFn) {
 // Теперь обновление одно, а его результат общий: все ждут одно и то же обещание
 // и повторяют запрос уже с новым токеном. Ссылка обнуляется по завершении, так
 // что следующий 401 (и неудачная попытка) обновит токен заново.
-let _reAuthInFlight = null;
+let _reAuthInFlight = null, _editorScope;
+function _editorProof() {
+  if(tg.initData) return 'tg:'+(_mirrorId()||'')+':'+tg.initData;
+  try { return localStorage.getItem(DEVICE_TOKEN_KEY); } catch(_) { return null; }
+}
+function _editorAuth() {
+  const proof=_editorProof();
+  if(_editorScope?.token!==TK || _editorScope?.proof!==proof) _editorScope={token:TK,proof,pending:new Map()};
+  return _editorScope;
+}
 function _reAuth() {
   if (_reAuthInFlight) return _reAuthInFlight;
+  const scope=_editorAuth(), before=TK;
+  const renew=(token,proof)=>{
+    if(!token || TK!==before || proof!==_editorProof()) return;
+    // Only a successful exchange using the same credential may carry pending writes.
+    if(proof && proof===scope.proof && _editorScope===scope) scope.token=token;
+    TK=token; openSSE();
+  };
   _reAuthInFlight = (async () => {
     try {
       if (!tg.initData) {
-        TK = await acquireSessionToken();
-        openSSE();
+        await acquireSessionToken(renew, proof => TK===before && proof===_editorProof());
         return;
       }
       const _rb = {initData: tg.initData || ''};
@@ -10862,7 +10905,7 @@ function _reAuth() {
         method:'POST', headers:{'Content-Type':'application/json', 'Authorization':'Bearer '+TK},
         body: JSON.stringify(_rb),
       });
-      if (r.ok) { TK = (await r.json()).token; openSSE(); }
+      if (r.ok) renew((await r.json()).token,'tg:'+(_rm||'')+':'+_rb.initData);
     } catch(_) {}
   })().finally(() => { _reAuthInFlight = null; });
   return _reAuthInFlight;
@@ -10895,10 +10938,11 @@ async function api(path, opts={}) {
   const _isFormBody = (typeof FormData !== 'undefined' && opts.body instanceof FormData);
   if (_m === 'GET' || _isFormBody) return _apiRaw(path, opts);
   const _key = _m + ' ' + path + ' ' + (typeof opts.body === 'string' ? opts.body : '');
-  const _running = _API_INFLIGHT.get(_key);
+  const _pending = opts.editorScope?.pending || _API_INFLIGHT;
+  const _running = _pending.get(_key);
   if (_running) return _running;
-  const _p = _apiRaw(path, opts).finally(() => { _API_INFLIGHT.delete(_key); });
-  _API_INFLIGHT.set(_key, _p);
+  const _p = _apiRaw(path, opts).finally(() => { _pending.delete(_key); });
+  _pending.set(_key, _p);
   return _p;
 }
 
@@ -10907,13 +10951,25 @@ async function _apiRaw(path, opts={}) {
   // FormData (загрузка файла) — НЕ ставим Content-Type: браузер сам выставит
   // multipart с boundary. JSON — как раньше.
   const _isForm = (typeof FormData !== 'undefined' && opts.body instanceof FormData);
-  const _hdr = () => _isForm
-    ? {'Authorization':'Bearer '+TK, ...(opts.headers||{})}
-    : {'Authorization':'Bearer '+TK, 'Content-Type':'application/json', ...(opts.headers||{})};
+  const {editorScope,..._req}=opts;
+  const _checkScope=()=>{
+    if(editorScope && editorScope!==_editorAuth()) throw new Error('Сеанс изменился');
+  };
+  const _hdr = () => {
+    _checkScope();
+    return _isForm
+      ? {'Authorization':'Bearer '+TK, ...(opts.headers||{})}
+      : {'Authorization':'Bearer '+TK, 'Content-Type':'application/json', ...(opts.headers||{})};
+  };
   // Таймаут по умолчанию рассчитан на ответ API. Загрузка файла живёт минутами,
   // и общий 30-секундный предел рвал бы её на полпути, показывая «сервер не
   // отвечает» вместо загрузки. Поэтому вызывающий может задать свой.
   const _ms = Number(opts.timeoutMs) || FETCH_TIMEOUT_MS;
+  const _send=async()=>{
+    const response=await fetchT(path,{..._req,headers:_hdr()},_ms);
+    _checkScope();
+    return response;
+  };
   // Чтение (GET) переживает секундный сбой: обрыв сети, 502/503/504 от
   // платформы, 429 с коротким Retry-After — повторяем молча, и человек не
   // видит красную ошибку там, где через секунду всё ответило бы. Запись НЕ
@@ -10923,7 +10979,7 @@ async function _apiRaw(path, opts={}) {
     let _netErr = null;
     r = null;
     try {
-      r = await fetchT(path, { ...opts, headers: _hdr() }, _ms);
+      r = await _send();
     } catch(e) { _netErr = e; }
     const _wait = _canRetry ? await _readRetryDelay(r, _netErr, _try) : null;
     if (_wait == null) {
@@ -10933,11 +10989,12 @@ async function _apiRaw(path, opts={}) {
     await new Promise(res => setTimeout(res, _wait));
   }
   if (r.status === 401) {
+    _checkScope();
     // Auto re-auth: token may have expired (2h lifetime)
     await _reAuth();
     // Retry once with new token
     try {
-      r = await fetchT(path, { ...opts, headers: _hdr() }, _ms);
+      r = await _send();
     } catch(e) { throw new Error((e && e.message) || 'Нет соединения с сервером'); }
     if (r.status === 401) {
       const error = new Error('Сессия истекла, перезапустите приложение');
@@ -10953,13 +11010,14 @@ async function _apiRaw(path, opts={}) {
     let _pj = null;
     try { _pj = await r.clone().json(); } catch(_) {}
     if (_pj && _pj.need_pin) {
+      _checkScope();
       const ok = await askOwnerPin(!!_pj.locked);
       if (!ok) {
         const e = new Error('Нужен код Infragram'); e.need_pin = true; e.cancelled = true; throw e;
       }
       opts._pinTried = true;
       try {
-        r = await fetchT(path, { ...opts, headers: _hdr() }, _ms);
+        r = await _send();
       } catch(e) { throw new Error((e && e.message) || 'Нет соединения с сервером'); }
     }
   }
@@ -10969,7 +11027,7 @@ async function _apiRaw(path, opts={}) {
   for (let _i = 0; _i < BOOT_RETRY_MAX && await _serverBooting(r); _i++) {
     await new Promise(res => setTimeout(res, BOOT_RETRY_MS));
     try {
-      r = await fetchT(path, { ...opts, headers: _hdr() }, _ms);
+      r = await _send();
     } catch(e) { throw new Error((e && e.message) || 'Нет соединения с сервером'); }
   }
   if (await _serverBooting(r)) throw new Error(BOOT_MSG);
@@ -14680,23 +14738,43 @@ async function submitAccProxy() {
   finally { btn.disabled=false; btn.textContent='Сохранить'; }
 }
 // ── Заметка аккаунта ────────────────────────────────────
-let ANT_ACC_ID = null;
-function openAccNote(id, item = window._accDetail) {
-  ANT_ACC_ID = id;
-  const ta=document.getElementById('antText'); if(ta) ta.value = item?.account_notes || '';
-  const e=document.getElementById('antErr'); if(e) e.textContent='';
-  showModal('mo-acc-note');
+let accEditor;
+function showAccEditor(kind,id,prefix) {
+  const modal=document.getElementById('mo-acc-'+kind);
+  accEditor?.modal.classList.remove('show');
+  const btn=document.getElementById(prefix+'Btn'),err=document.getElementById(prefix+'Err');
+  accEditor={kind,id,session:_editorAuth(),modal,btn,err};
+  err.textContent=''; btn.disabled=false; btn.textContent='Сохранить';
+  showModal(modal.id);
 }
-async function submitAccNote() {
-  const err=document.getElementById('antErr'); err.textContent='';
-  const note=document.getElementById('antText').value.trim();
-  const btn=document.getElementById('antBtn'); btn.disabled=true; btn.textContent='Сохраняю…';
+async function saveAccEditor(kind, body, update, message) {
+  if(!accEditor) return;
+  const editor=accEditor, {id,session,modal,btn,err}=editor;
+  const shown=()=>editor===accEditor && modal.classList.contains('show');
+  if(editor.kind!==kind || btn.disabled || !shown()) return;
+  err.textContent=''; btn.disabled=true; btn.textContent='Сохраняю…';
   try {
-    await api('/api/miniapp/account/'+ANT_ACC_ID+'/note',{method:'POST',body:JSON.stringify({note})});
-    toast('✅ Заметка сохранена'); closeModal('mo-acc-note');
-    if(window._accDetail) window._accDetail.account_notes=note;
-  } catch(e){ err.textContent=errRu(e,'Ошибка'); }
-  finally { btn.disabled=false; btn.textContent='Сохранить'; }
+    await api('/api/miniapp/account/'+id+'/'+kind,{method:'POST',body:JSON.stringify(body),editorScope:session});
+    if(!shown() || session!==_editorAuth()) return;
+    const detail=window._accDetail, same=String(detail?.id)===String(id);
+    if(same) Object.assign(detail,update);
+    toast(message); closeModal(modal.id);
+    if(kind==='meta' && same && STACK.at(-1)==='s-accdetail') openAccount(id);
+  } catch(e){ if(shown() && session===_editorAuth()) err.textContent=errRu(e,'Ошибка'); }
+  finally {
+    if(shown()){
+      btn.disabled=session!==_editorAuth(); btn.textContent='Сохранить';
+      if(btn.disabled) err.textContent='Сеанс изменился. Откройте форму заново.';
+    }
+  }
+}
+function openAccNote(id, item = window._accDetail) {
+  document.getElementById('antText').value=item?.account_notes||'';
+  showAccEditor('note',id,'ant');
+}
+function submitAccNote() {
+  const note=document.getElementById('antText').value.trim();
+  return saveAccEditor('note',{note},{account_notes:note},'✅ Заметка сохранена');
 }
 // ── CRM-статусы аккаунта (жизненный цикл) ────────
 const ACC_STAGES = {
@@ -14717,33 +14795,19 @@ function stageBadge(stage) {
   return `<span class="badge" style="background:var(--sep);color:var(--hint)" title="Этап работы — его ставите вы, на состояние аккаунта он не влияет">Этап: ${s.label.toLowerCase()}</span>`;
 }
 // ── Кластер / метка аккаунта ────────────────────
-let AM_ACC_ID = null;
 function openAccMeta(id, d = window._accDetail || {}) {
-  AM_ACC_ID = id;
-  const li=document.getElementById('amLabel'); if(li) li.value = d.first_name || '';
-  const ci=document.getElementById('amCluster'); if(ci) ci.value = d.cluster || '';
-  const si=document.getElementById('amStage'); if(si) si.value = d.stage || '';
-  const e=document.getElementById('amErr'); if(e) e.textContent='';
-  showModal('mo-acc-meta');
+  document.getElementById('amLabel').value=d.first_name||'';
+  document.getElementById('amCluster').value=d.cluster||'';
+  document.getElementById('amStage').value=d.stage||'';
+  showAccEditor('meta',id,'am');
 }
-async function submitAccMeta() {
-  const err=document.getElementById('amErr'); err.textContent='';
+function submitAccMeta() {
   const label=document.getElementById('amLabel').value.trim();
   const cluster=document.getElementById('amCluster').value.trim();
   const stage=document.getElementById('amStage').value;
-  if(!label){ err.textContent='Укажите метку'; return; }
-  const btn=document.getElementById('amBtn'); btn.disabled=true; btn.textContent='Сохраняю…';
-  const id=AM_ACC_ID;
-  try {
-    await api('/api/miniapp/account/'+id+'/meta',{method:'POST',body:JSON.stringify({label, cluster, stage})});
-    toast('✅ Сохранено'); closeModal('mo-acc-meta');
-    const d=window._accDetail;
-    if(String(d?.id)===String(id)){
-      d.first_name=label; d.cluster=cluster||null; d.stage=stage||null;
-      if(STACK.at(-1)==='s-accdetail') openAccount(id);
-    }
-  } catch(e){ err.textContent=errRu(e,'Ошибка'); }
-  finally { btn.disabled=false; btn.textContent='Сохранить'; }
+  if(!label){ document.getElementById('amErr').textContent='Укажите метку'; return; }
+  return saveAccEditor('meta',{label,cluster,stage},
+    {first_name:label,cluster:cluster||null,stage:stage||null},'✅ Сохранено');
 }
 // Массовое перемещение в статус
 let massStageScope = null;
