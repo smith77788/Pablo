@@ -14340,7 +14340,7 @@ async function submitQuickChannel() {
 // ── Auto-replies ───────────────────────────────────────
 async function openArScreen() {
   if (!CUR_BOT) return;
-  txt('ar-name', 'Авто-ответы · '+CUR_BOT.name);
+  txt('ar-name', 'Авто-ответы · '+esc(CUR_BOT.name));
   txt('arList', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-autoreplies');
   loadAiStatus();
@@ -19240,7 +19240,7 @@ async function openAudience(botId, botName) {
 // бы тот же экран в стек, и «назад» пришлось бы жать дважды.
 async function loadAudience(botId, botName) {
   AUD_BOT = botId; AUD_NAME = botName || ''; AUD_ACTIVE = 0;
-  txt('aud-name', 'Аудитория · '+botName);
+  txt('aud-name', 'Аудитория · '+esc(botName));
   txt('aud-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
     const d = await api('/api/miniapp/bot/'+botId+'/audience');
@@ -19337,7 +19337,7 @@ let SCH_BOT_NAME = '';
 async function openSchedule(botId, botName) {
   SCH_BOT_ID = botId;
   SCH_BOT_NAME = botName;
-  txt('sch-name', 'Расписание · '+botName);
+  txt('sch-name', 'Расписание · '+esc(botName));
   txt('schList', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-schedule');
   await loadSchedules();
@@ -32688,7 +32688,7 @@ async function openRelay(botId, botName, keep) {
   // второй раз (кнопка «назад» вела бы на тот же экран), а спиннер стёр бы
   // уже показанные диалоги.
   if (!keep) {
-    txt('relay-title', '💬 Входящие · '+(botName||''));
+    txt('relay-title', '💬 Входящие · '+esc(botName||''));
     push('s-relay');
     txt('relay-toggle','');
     txt('relayList','<div class="spin-wrap"><div class="spin"></div></div>');
@@ -32739,7 +32739,7 @@ function retryRelaySession() {
 }
 async function openRelaySession(sessionId, name, keep) {
   _RELAY_ARGS = [sessionId, name];
-  if (!keep) { RELAY_ROWS = []; RELAY_OFFSET = 0; txt('relaymsgs-title', '💬 '+name); push('s-relaymsgs'); }
+  if (!keep) { RELAY_ROWS = []; RELAY_OFFSET = 0; txt('relaymsgs-title', '💬 '+esc(name)); push('s-relaymsgs'); }
   if (!keep) txt('relayMsgBody','<div class="spin-wrap"><div class="spin"></div></div>');
   try {
     const d = await api('/api/miniapp/relay/session/'+sessionId+'/messages?limit=100&offset='+RELAY_OFFSET);
