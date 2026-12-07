@@ -8,7 +8,7 @@
 
 Что проверяется на живой базе:
 
-  * `recovery_engine._dead_letter_op` — закрытие зависшей операции, исчерпавшей
+  * `recovery_engine._queue_recovery` — закрытие зависшей операции, исчерпавшей
     повторы: статус параметром, `RETURNING` с `EXTRACT(EPOCH …)`, `result`
     jsonb-ом, снятые часы ожидания флота;
   * `operation_bus.closed_targets_count` — `op_id = ANY($1::bigint[])` плюс
@@ -108,12 +108,12 @@ async def _journal(pool, op_id, n_ok, *, prefix="u", status="ok", start=0):
 def test_dead_letter_closes_with_an_honest_status(pool):
     from services import recovery_engine
 
-    op_id = _run(_op(pool))
+    op_id = _run(_op(pool, age_min=600))
     _run(_journal(pool, op_id, 203))
 
-    closed = _run(recovery_engine._dead_letter_op(pool, OWNER, op_id, 420, 3, 3))
-    assert closed, "строка не закрыта"
-    status, msg = closed
+    actions = _run(recovery_engine._queue_recovery(pool, None, OWNER))
+    assert len(actions) == 1 and actions[0].action == "fail", "строка не закрыта"
+    status, msg = (actions[0].outcome[k] for k in ("new_status", "error_msg"))
 
     row = _run(pool.fetchrow(
         "SELECT status, error_msg, last_error, acct_wait_since, "
@@ -132,7 +132,7 @@ def test_dead_letter_does_not_touch_a_row_someone_else_closed(pool):
     from services import recovery_engine
 
     op_id = _run(_op(pool, status="cancelled"))
-    assert _run(recovery_engine._dead_letter_op(pool, OWNER, op_id, 60, 3, 3)) is None
+    assert _run(recovery_engine._queue_recovery(pool, None, OWNER)) == []
     assert _run(pool.fetchval(
         "SELECT status FROM operation_queue WHERE id=$1", op_id)) == "cancelled"
 
@@ -244,3 +244,117 @@ def test_targeted_retry_does_not_queue_work_when_family_is_blocked(pool, pruned)
     assert _run(pool.fetchval(
         "SELECT count(*) FROM operation_queue WHERE owner_id=$1 "
         "AND params->>'retry_of_op'=$2", OWNER, str(original))) == expected_children
+
+
+@pytest.mark.parametrize("retry", [1, 3], ids=["resume", "exhausted"])
+@pytest.mark.parametrize("change", [
+    "started_at=now()",
+    "claimed_by='synthetic-other-worker'",
+    "retry_count=retry_count+1",
+    "max_retries=max_retries+1",
+    "done_items=done_items+1",
+    "pause_requested=true",
+    "status='cancelled'",
+])
+def test_queue_recovery_cannot_apply_a_stale_decision(pool, monkeypatch, retry, change):
+    from services import op_worker, recovery_engine
+
+    op_id = _run(_op(pool, retry=retry, age_min=600))
+    _run(_journal(pool, op_id, 1))
+    announced = []
+    events = []
+
+    async def announce(*args, **kwargs):
+        announced.append(args)
+
+    async def log_event(*args, **kwargs):
+        events.append(args)
+
+    class ChangeAfterScan:
+        expected = None
+
+        async def fetch(self, query, *args):
+            rows = await pool.fetch(query, *args)
+            if "AS stuck_minutes" not in query:
+                return rows
+            assert [row["id"] for row in rows] == [op_id]
+            self.expected = await pool.fetchrow(
+                f"UPDATE operation_queue SET {change} WHERE id=$1 RETURNING *", op_id)
+            return rows
+
+        def __getattr__(self, attr):
+            return getattr(pool, attr)
+
+    monkeypatch.setattr(op_worker, "_announce_op_outcome", announce)
+    monkeypatch.setattr(recovery_engine, "_log_recovery_event", log_event)
+    wrapped = ChangeAfterScan()
+    actions = _run(recovery_engine._queue_recovery(wrapped, None, OWNER))
+    assert wrapped.expected is not None, "the scan must see the stale candidate"
+    row = _run(pool.fetchrow("SELECT * FROM operation_queue WHERE id=$1", op_id))
+    assert dict(row) == dict(wrapped.expected), "recovery changed the new state"
+    assert actions == [] and announced == [] and events == []
+
+
+def test_legacy_null_retry_budget_counter_is_incremented_once(pool):
+    from services import recovery_engine
+
+    op_id = _run(_op(pool, retry=None, age_min=600))
+    actions = _run(recovery_engine._queue_recovery(pool, None, OWNER))
+    assert len(actions) == 1 and actions[0].action == "resume"
+    row = _run(pool.fetchrow(
+        "SELECT status, retry_count, scheduled_for > now() AS deferred, "
+        "started_at, acct_wait_since FROM operation_queue WHERE id=$1", op_id))
+    assert dict(row) == {"status": "pending", "retry_count": 1, "deferred": True,
+                         "started_at": None, "acct_wait_since": None}
+    assert _run(recovery_engine._queue_recovery(pool, None, OWNER)) == []
+
+
+@pytest.mark.parametrize("retry", [1, 3], ids=["resume", "exhausted"])
+def test_two_recovery_ticks_only_commit_one_decision(pool, monkeypatch, retry):
+    from services import op_worker, recovery_engine
+
+    op_id = _run(_op(pool, retry=retry, age_min=600))
+    _run(_journal(pool, op_id, 1))
+    announcements = []
+    events = []
+
+    async def announce(*args, **kwargs):
+        announcements.append(args)
+
+    async def event(_pool, action):
+        events.append(action)
+
+    class BothObserved:
+        arrived = 0
+        ready = None
+
+        def __init__(self):
+            self.ready = asyncio.Event()
+
+        async def fetch(self, query, *args):
+            rows = await pool.fetch(query, *args)
+            if "AS stuck_minutes" in query:
+                assert [row["id"] for row in rows] == [op_id]
+                self.arrived += 1
+                if self.arrived == 2:
+                    self.ready.set()
+                await asyncio.wait_for(self.ready.wait(), 3)
+            return rows
+
+        def __getattr__(self, attr):
+            return getattr(pool, attr)
+
+    async def run_both():
+        wrapped = BothObserved()
+        return await asyncio.wait_for(asyncio.gather(*(
+            recovery_engine._queue_recovery(wrapped, None, OWNER) for _ in range(2)
+        )), 5)
+
+    monkeypatch.setattr(op_worker, "_announce_op_outcome", announce)
+    monkeypatch.setattr(recovery_engine, "_log_recovery_event", event)
+    results = _run(run_both())
+    assert sorted(map(len, results)) == [0, 1] and len(events) == 1
+    row = _run(pool.fetchrow("SELECT status, retry_count FROM operation_queue WHERE id=$1", op_id))
+    assert dict(row) == ({"status": "partial", "retry_count": 3} if retry == 3
+                         else {"status": "pending", "retry_count": 2})
+    assert len(announcements) == int(retry == 3)
