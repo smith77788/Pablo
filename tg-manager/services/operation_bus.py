@@ -1616,6 +1616,18 @@ async def submit(
             # It is already committed; the next regular scan still sees it.
             log.debug("operation_bus: optional owner-health hint unavailable", exc_info=True)
 
+    # Разбудить исполнителя: операция «на сейчас» стартует сразу, а не через
+    # остаток 10-секундного сна поллера (services/op_submit_wake.py). Только
+    # после коммита — будильник до вставки строки разбудил бы пустой разбор.
+    # Отложенную будить незачем: поллер не возьмёт её раньше срока.
+    if sched is None:
+        try:
+            from services import op_submit_wake
+
+            op_submit_wake.poke()
+        except Exception:
+            log.debug("operation_bus: будильник исполнителя недоступен", exc_info=True)
+
     return op_id
 
 
