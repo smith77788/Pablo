@@ -416,7 +416,8 @@ def setup_routes(app: web.Application, pool) -> None:
             if isinstance(_counts, str):
                 _counts = _json.loads(_counts)
             d["targets"] = op_status.target_breakdown(
-                _counts or {}, d.get("total_items"), d.get("status"), d.get("done_items"))
+                _counts or {}, d.get("total_items"), d.get("status"), d.get("done_items"),
+                lifecycle=d.get("lifecycle"))
         except Exception as _e:
             log.debug("operation_status targets op=%s: %s", op_id, _e)
             d["targets"] = None
@@ -494,33 +495,41 @@ def setup_routes(app: web.Application, pool) -> None:
         # той же операции в списке — показывала. Подзапрос — отдельной
         # переменной, основной запрос — одним литералом (храповик скоупа).
         _err_cnt = ("(SELECT COUNT(*) FROM operation_log ol "
-                    "WHERE ol.op_id=operation_queue.id AND ol.status='error'"
-                    + _obus.REAL_TARGET_SQL + ") AS err_cnt")
+                    "WHERE ol.op_id=q.id AND ol.status='error'"
+                    + _obus.REAL_TARGET_SQL.replace("target", "ol.target") + ") AS err_cnt")
+        _detail_cols = (
+            "q.id, q.op_type, q.status, q.label, q.total_items, q.done_items, "
+            f"{op_status.sql_lifecycle('q.')} AS lifecycle, "
+            "q.params->'stopped_account_ids' AS stopped_account_ids, "
+            f"{op_status.sql_error_reason('q.')} AS error_msg, "
+            "q.created_at, q.started_at, q.finished_at, q.scheduled_for, "
+            "COALESCE(q.result->>'summary', q.result->>'reason') AS summary, "
+            f"q.result AS _result, q.params AS _params, {_err_cnt}"
+        )
+        _owned = " WHERE q.id=$1 AND q.owner_id=$2"
         try:
+            # The card's core state and target evidence must describe the same
+            # instant. A worker may commit the stop while this read is on its way.
             row = await pool.fetchrow(
-                "SELECT id, op_type, status, label, total_items, done_items, "
-                # Что СЕЙЧАС происходит: «Остановка запрошена» до подтверждения
-                # исполнителя, «Приостанавливается» до его остановки
-                # (op_status.lifecycle_state).
-                f"{op_status.sql_lifecycle()} AS lifecycle, "
-                "params->'stopped_account_ids' AS stopped_account_ids, "
-                # Причина честно по ОБЕИМ колонкам: error_msg — терминальный
-                # провал, last_error — почему операция ждёт (флуд-пауза, повторная
-                # попытка, рестарт воркера). Читая только первую, экран молчал о
-                # том, что операция отложена Telegram на час.
-                f"{op_status.sql_error_reason()} AS error_msg, "
-                "created_at, started_at, finished_at, scheduled_for, "
-                "COALESCE(result->>'summary', result->>'reason') AS summary, "
-                f"result AS _result, params AS _params, {_err_cnt} "
-                "FROM operation_queue WHERE id=$1 AND owner_id=$2", op_id, uid)
+                "SELECT " + _detail_cols + ", " + _JOURNAL_COLS
+                + " FROM operation_queue q" + _JOURNAL_JOINS + _owned, op_id, uid)
         except Exception as exc:
-            # A failed read does not prove the operation disappeared. Do not
-            # expose the exception details (which can contain DB metadata).
-            log.warning("operation_status: queue read unavailable (%s)", type(exc).__name__)
-            return _err("Статус операции временно недоступен. Попробуйте ещё раз.", 503)
+            log.warning("operation_status: detail evidence read unavailable (%s)", type(exc).__name__)
+            try:
+                row = await pool.fetchrow(
+                    "SELECT " + _detail_cols + " FROM operation_queue q" + _owned, op_id, uid)
+            except Exception as queue_exc:
+                log.warning("operation_status: queue read unavailable (%s)", type(queue_exc).__name__)
+                return _err("Статус операции временно недоступен. Попробуйте ещё раз.", 503)
         if not row:
             return _err("Операция не найдена", 404)
         d = dict(row)
+        # Internal evidence is never returned as raw fields; only the redacted
+        # preview and the derived buckets go through the public response.
+        journal_keys = ("counts", "event_target", "event_status", "message", "age_s", "event_id")
+        has_evidence = "counts" in d
+        fields = {key: d.pop(key, None) for key in journal_keys}
+        _journal = fields if has_evidence else None
         d["operation_id"] = str(op_id)
         d["lifecycle_label"] = op_status.LIFECYCLE_LABELS.get(
             str(d.get("lifecycle") or ""), "")
@@ -654,10 +663,6 @@ def setup_routes(app: web.Application, pool) -> None:
         # Тот же флаг, что в списке: поддержан ли точечный повтор по упавшим
         # целям. Реестр типов — в движке, экран его не угадывает.
         d["retry_targets_ok"] = _obus.supports_retry_failed(str(d.get("op_type") or ""))
-        # Both journal projections use the same authorized operation.
-        _journal = await _safe_fetchrow(pool,
-            "SELECT " + _JOURNAL_COLS + " FROM operation_queue q" + _JOURNAL_JOINS
-            + " WHERE q.id=$1 AND q.owner_id=$2", op_id, uid)
         _apply_operation_journal(d, _journal, op_id)
         if d["op_type"] == "global_presence_channel" and d["lifecycle"] == "stopped":
             # The cancellation payload reports only the last run. Report

@@ -472,6 +472,7 @@ TARGET_STATES: tuple[tuple[str, str], ...] = (
     ("failed", "Ошибка"),
     ("needs_check", "Нужна сверка"),
     ("skipped", "Пропущены"),
+    ("stop_pending", "Остановка не подтверждена"),
     ("cancelled", "Отменены до выполнения"),
     ("other", "Другой исход"),
     ("unlogged", "Обработаны без записи по цели"),
@@ -496,14 +497,15 @@ _LOG_TO_TARGET: dict[str, str] = {
 # Пояснения в журнале, а не исход цели: в счётчики целей не идут.
 _LOG_NOT_OUTCOME = frozenset({"info"})
 
-def target_breakdown(latest_counts, total_items, status, done_items=0) -> dict:
+def target_breakdown(latest_counts, total_items, status, done_items=0, *, lifecycle=None) -> dict:
     """Непересекающиеся счётчики целей операции.
 
     `latest_counts` — {статус последнего события цели: число целей} (одна цель
     — одно последнее событие). `total_items` — сколько целей допущено к
     выполнению. `status` — статус операции: от него зависит, чем считать цели
-    без итога. `done_items` — сколько целей исполнитель сам назвал
-    обработанными: у части операций журнал пишет не каждую цель, и без этой
+    без итога. `lifecycle` отличает запрос остановки от её подтверждения.
+    `done_items` — сколько целей исполнитель назвал обработанными: у части
+    операций журнал пишет не каждую цель, и без этой
     поправки обработанные, но не записанные цели выглядели бы «не
     обработанными». Возвращает {"total", "seen", "states": [{key,label,n,filter}]};
     в `states` только ненулевые состояния, в порядке TARGET_STATES.
@@ -538,7 +540,7 @@ def target_breakdown(latest_counts, total_items, status, done_items=0) -> dict:
         if in_flight:
             n["waiting"] += rest
         elif st == CANCELLED:
-            n["cancelled"] += rest
+            n["stop_pending" if lifecycle == "stopping" else "cancelled"] += rest
         else:
             n["untouched"] += rest
     states = [

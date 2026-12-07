@@ -45,7 +45,7 @@ try {
         }
         if(p==='/api/miniapp/bot/'+wide){
           requests.push(p);
-          return route.fulfill({json:{bot:{bot_id:wide,username:found.username,first_name:title,is_active:false},
+          return route.fulfill({json:{bot:{bot_id:Number(wide),bot_id_text:wide,username:found.username,first_name:title,is_active:false},
             active_subscribers:0,total_subscribers:0,recent_users:[]}});
         }
         return route.fulfill({json:{ok:true}});

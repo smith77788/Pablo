@@ -115,7 +115,7 @@ async def test_real_read_model_and_latency(monkeypatch):
                 SELECT $1,i,'foreign','info','foreign private journal' FROM generate_series(1,128) s(i)
             """, foreign_op)
 
-            async def measure(module, expected_calls):
+            async def measure(module, expected_calls, pending_key):
                 measured = MeasuredPool(pool, .035)
                 async with TestClient(TestServer(_app(module, measured))) as client:
                     async def get(oid, headers):
@@ -144,18 +144,22 @@ async def test_real_read_model_and_latency(monkeypatch):
                     assert body["executors"][0]["stopped"] and body["last_event"]["message"] == "latest journal marker"
                     assert "Foreign secret" not in repr(body)
                     assert {s["key"]: s["n"] for s in body["targets"]["states"]} == {
-                        "done": 1, "failed": 1, "other": 2, "cancelled": 6,
+                        "done": 1, "failed": 1, "other": 2, pending_key: 6,
                     }
                     body["last_event"].pop("age_s")
                     return body, no_log, median(samples)
 
-            candidate, candidate_empty, candidate_p50 = await measure(mini_app_operations, 6)
+            candidate, candidate_empty, candidate_p50 = await measure(mini_app_operations, 5, "stop_pending")
             baseline = _baseline()
             if baseline:
-                old, old_empty, baseline_p50 = await measure(baseline, 7)
+                old, old_empty, baseline_p50 = await measure(baseline, 7, "cancelled")
+                # The old response called the unconfirmed remainder cancelled.
+                # Compare the rest of the legacy/modern read models unchanged.
+                pending = next(s for s in old["targets"]["states"] if s["key"] == "cancelled")
+                pending.update(key="stop_pending", label="Остановка не подтверждена")
                 assert (candidate, candidate_empty) == (old, old_empty)
                 print(f"owner GET warmed, 35ms artificial RTT: baseline=7/{baseline_p50*1000:.1f}ms "
-                      f"candidate=6/{candidate_p50*1000:.1f}ms")
+                      f"candidate=5/{candidate_p50*1000:.1f}ms")
             # Re-poll immediately after this operation enters the last
             # global window; the recent fast path must see new INFO too.
             await pool.execute("""

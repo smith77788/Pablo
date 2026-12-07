@@ -960,6 +960,7 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 
 .field-note{font-size:11px;color:var(--hint);margin-top:4px}
 .field-err{font-size:12px;color:var(--red);background:rgba(248,113,113,.08);border-radius:var(--radius);padding:7px 10px;margin-top:6px;display:none}
+:is(#antErr,#amErr):not(:empty){display:block}
 /* Поле ввода внутри flex-ряда. У <input> и <select> есть СОБСТВЕННАЯ
    минимальная ширина по содержимому: у поля — около 20 символов, у списка —
    самый длинный пункт. Для flex-элемента это min-width:auto, и его не
@@ -4457,7 +4458,7 @@ textarea.ff-control{resize:vertical}
     <div class="field">
       <textarea id="antText" rows="4" maxlength="500" placeholder="Пометка для себя: назначение, кластер, статус…" class="ff-control"></textarea>
     </div>
-    <div class="field-err" id="antErr"></div>
+    <div class="field-err" id="antErr" role="alert"></div>
     <button class="btn btn-p" data-main id="antBtn" onclick="submitAccNote()" style="width:100%">Сохранить</button>
   </div>
 </div>
@@ -4489,7 +4490,7 @@ textarea.ff-control{resize:vertical}
         <option value="reserve">📦 Резерв</option>
       </select>
     </div>
-    <div class="field-err" id="amErr"></div>
+    <div class="field-err" id="amErr" role="alert"></div>
     <button class="btn btn-p" data-main id="amBtn" onclick="submitAccMeta()" style="width:100%">Сохранить</button>
   </div>
 </div>
@@ -14732,11 +14733,15 @@ async function submitAccMeta() {
   const stage=document.getElementById('amStage').value;
   if(!label){ err.textContent='Укажите метку'; return; }
   const btn=document.getElementById('amBtn'); btn.disabled=true; btn.textContent='Сохраняю…';
+  const id=AM_ACC_ID;
   try {
-    await api('/api/miniapp/account/'+AM_ACC_ID+'/meta',{method:'POST',body:JSON.stringify({label, cluster, stage})});
+    await api('/api/miniapp/account/'+id+'/meta',{method:'POST',body:JSON.stringify({label, cluster, stage})});
     toast('✅ Сохранено'); closeModal('mo-acc-meta');
-    if(window._accDetail){ window._accDetail.first_name=label; window._accDetail.cluster=cluster||null; window._accDetail.stage=stage||null; }
-    openAccount(AM_ACC_ID);
+    const d=window._accDetail;
+    if(String(d?.id)===String(id)){
+      d.first_name=label; d.cluster=cluster||null; d.stage=stage||null;
+      if(STACK.at(-1)==='s-accdetail') openAccount(id);
+    }
   } catch(e){ err.textContent=errRu(e,'Ошибка'); }
   finally { btn.disabled=false; btn.textContent='Сохранить'; }
 }
