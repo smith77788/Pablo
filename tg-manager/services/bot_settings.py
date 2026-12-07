@@ -116,9 +116,11 @@ async def read_settings(session, token: str, bot_id: int) -> dict:
     return public_info(result)
 
 
-async def update_settings(session, token: str, bot_id: int, raw) -> dict:
+async def update_settings(session, token: str, bot_id: int, raw, *, before_write=None) -> dict:
     patch = validate_patch(raw)
     await read_settings(session, token, bot_id)
+    if before_write is not None and not await before_write():
+        raise BotSettingsError("Задача остановлена или бот был переподключён.", 409)
     result = _result(await bot_api._call(session, token, "setMySettings", **patch))
     if result is not True:
         raise BotSettingsError("Telegram не подтвердил изменение настроек")

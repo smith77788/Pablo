@@ -651,23 +651,7 @@ async def cb_main(
             from services import infra_pressure as _ip
 
             row, pdata = await asyncio.gather(
-                pool.fetchrow(
-                    """SELECT
-                        (SELECT COUNT(*) FROM operation_audit
-                         WHERE owner_id=$1 AND occurred_at >= CURRENT_DATE)
-                        + (SELECT COUNT(*) FROM operation_queue
-                           WHERE owner_id=$1 AND created_at >= CURRENT_DATE
-                             AND status IN ('pending','running')) AS today_ops,
-                        (SELECT COUNT(*) FROM operation_queue
-                         WHERE owner_id=$1 AND status IN ('pending','running')) AS running_ops,
-                        COUNT(DISTINCT ta.id) FILTER (WHERE ta.is_active = TRUE) AS active_accs,
-                        COUNT(DISTINCT ta.id) FILTER (WHERE ta.cooldown_until > now()) AS in_cooldown,
-                        COUNT(DISTINCT re.id) FILTER (WHERE re.created_at > now() - INTERVAL '24h') AS new_alerts
-                    FROM (SELECT 1) x
-                    LEFT JOIN tg_accounts ta ON ta.owner_id=$1
-                    LEFT JOIN restriction_events re ON re.owner_id=$1""",
-                    user_id,
-                ),
+                pool.fetchrow(_main_stats_sql(), user_id),
                 _ip.compute_pressure(pool, user_id),
                 return_exceptions=True,
             )
@@ -691,7 +675,7 @@ async def cb_main(
                 cooldown_str = f" · ⏳ {in_cooldown} на паузе" if in_cooldown else ""
                 status_line = (
                     f"\n\n<i>📈 Сегодня: {today_ops} {plural(today_ops, 'операция', 'операции', 'операций')}"
-                    f" · {active_accs} {plural(active_accs, 'аккаунт', 'аккаунта', 'аккаунтов')}"
+                    f" · {active_accs} {plural(active_accs, 'аккаунт готов', 'аккаунта готовы', 'аккаунтов готовы')}"
                     f"{pressure_str}{cooldown_str}{alert_str}</i>"
                 )
                 try:
@@ -791,6 +775,28 @@ async def cb_section(
     await _edit(callback, text, _section_kb(sec.key, plan, live_buttons))
 
 
+def _main_stats_sql() -> str:
+    """Строка статистики главного меню — одним запросом ($1 = owner_id).
+
+    Аккаунты и очередь — те же числа, что на главной приложения
+    (services/owner_counts): подзапросы — ровно тексты общего счётчика.
+    Раньше «N аккаунтов» здесь было `is_active` — вместе с забаненными и
+    отозванными, а «сегодня операций» складывало ДЕЙСТВИЯ аккаунтов
+    (operation_audit) с ОПЕРАЦИЯМИ очереди.
+    """
+    from services import owner_counts as _oc
+
+    return f"""SELECT
+        (SELECT COUNT(*) FROM operation_queue
+          WHERE owner_id=$1 AND created_at >= CURRENT_DATE) AS today_ops,
+        o.running + o.pending AS running_ops,
+        f.ready AS active_accs,
+        f.cooldown AS in_cooldown,
+        (SELECT COUNT(*) FROM restriction_events
+          WHERE owner_id=$1 AND created_at > now() - INTERVAL '24h') AS new_alerts
+    FROM ({_oc.accounts_sql()}) f, ({_oc.operations_sql()}) o"""
+
+
 _SECTION_LIVE_WAIT = 1.5
 
 
@@ -803,15 +809,18 @@ async def _section_live(pool: asyncpg.Pool, uid: int, key: str) -> tuple[str, li
     ровно туда, где это чинится. Пустой флот — кнопка «добавить» первой.
     """
     if key == "accounts":
-        row = await pool.fetchrow(
-            """SELECT COUNT(*) AS total,
-                      COUNT(*) FILTER (WHERE cooldown_until > now()) AS paused,
-                      COUNT(*) FILTER (WHERE acc_status IN
-                          ('banned','spamblock','deactivated','restricted')) AS limited,
-                      COUNT(*) FILTER (WHERE acc_status = 'session_expired') AS expired
-               FROM tg_accounts WHERE owner_id=$1""",
-            uid,
-        )
+        # Те же числа, что на главной приложения (services/owner_counts).
+        # Раньше «с ограничениями» считались по своему списку статусов, где
+        # был несуществующий `restricted` и не было `frozen` и `deleted`.
+        from services import owner_counts as _oc
+
+        fleet = await _oc.accounts(pool, uid)
+        row = {
+            "total": fleet["total"],
+            "paused": fleet["cooldown"],
+            "limited": fleet["restricted"] + fleet["lost"],
+            "expired": fleet["session_expired"],
+        }
         total = int(row["total"] or 0) if row else 0
         if not total:
             return (
@@ -834,9 +843,13 @@ async def _section_live(pool: asyncpg.Pool, uid: int, key: str) -> tuple[str, li
             buttons.append((f"⚠️ С ограничениями: {limited}", HealthCb(action="menu")))
         return "\n\n<i>Сейчас: " + " · ".join(parts) + "</i>", buttons
     if key == "channels":
+        from services.mini_app_api import _BOTS_VISIBLE_SQL, _CHANNELS_VISIBLE_SQL
+
         row = await pool.fetchrow(
-            """SELECT (SELECT COUNT(*) FROM managed_bots WHERE added_by=$1) AS bots,
-                      (SELECT COUNT(*) FROM managed_channels WHERE owner_id=$1) AS chans""",
+            # Видимость — та же, что у списков приложения: без удалённых
+            # ботов, со своими, экосистемными и из рабочих пространств.
+            f"""SELECT (SELECT COUNT(*) FROM managed_bots mb WHERE {_BOTS_VISIBLE_SQL}) AS bots,
+                      (SELECT COUNT(*) FROM managed_channels WHERE {_CHANNELS_VISIBLE_SQL}) AS chans""",
             uid,
         )
         bots = int(row["bots"] or 0) if row else 0

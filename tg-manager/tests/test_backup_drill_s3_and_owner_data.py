@@ -150,10 +150,16 @@ def test_restore_drill_reports_missing_tables_even_when_copy_succeeds():
             archive = await bk.create_archive(pool, exclude=set())
             await pool.execute("DROP TABLE missing")
             partial = await bk.restore_drill(pool, archive)
+            assert partial.pop("sequence_checks") == {
+                "recorded": 0, "checked": 0, "missing": [], "out_of_range": [],
+            }
             assert partial == {"ok": False, "tables": 1, "rows": 1,
                                "mismatched": [], "skipped": ["missing"]}
             await pool.execute("DROP TABLE retained")
             absent = await bk.restore_drill(pool, archive)
+            assert absent.pop("sequence_checks") == {
+                "recorded": 0, "checked": 0, "missing": [], "out_of_range": [],
+            }
             assert absent == {"ok": False, "tables": 0, "rows": 0,
                               "mismatched": [], "skipped": ["missing", "retained"]}
         finally:
@@ -234,7 +240,8 @@ def test_restore_drills_are_isolated_from_existing_schema_and_each_other():
                 asyncio.gather(bk.restore_drill(pool, archive), bk.restore_drill(pool, archive)),
                 timeout=10,
             )
-            expected = {"ok": True, "tables": 1, "rows": 1, "mismatched": [], "skipped": []}
+            expected = {"ok": True, "tables": 1, "rows": 1, "mismatched": [], "skipped": [],
+                        "sequence_checks": {"recorded": 0, "checked": 0, "missing": [], "out_of_range": []}}
             assert results == [expected, expected]
             assert await pool.fetchval("SELECT id FROM restore_drill_tmp.notes") == 91
             assert await pool.fetchval("SELECT id FROM public.notes") == 1

@@ -6365,7 +6365,7 @@ async def shutdown(
     # Отпустить аренду исполнителя: следующий процесс берёт очередь сразу, а не
     # через полторы минуты. Railway шлёт SIGTERM на каждом деплое, и ожидание
     # TTL означало бы паузу очереди на каждом выпуске.
-    await _rguard.release_executor_lease(pool, _WORKER_ID)
+    await _rguard.release_executor_lease(pool, _WORKER_ID, retire=True)
 
     log.warning(
         "op_worker shutdown: %d операций возвращено в очередь, %d аккаунтов освобождено",
@@ -7214,6 +7214,7 @@ def _build_dispatch() -> dict:
         "scan_owned_bots": _exec_scan_owned_bots,
         "connect_discovered_bots": _exec_connect_discovered_bots,
         "enable_bot_to_bot": _exec_enable_bot_to_bot,
+        "enable_bot_settings_b2b": _exec_enable_bot_settings_b2b,
         "account_warmup": _exec_account_warmup,
         "auto_register": _exec_auto_register,
         "leave_all_chats": _exec_leave_all_chats,
@@ -20061,6 +20062,15 @@ async def _exec_connect_discovered_bots(
     if failed:
         summary += "\nНе удалось:\n" + "\n".join(f"• {x}" for x in failed[:15])
     return {"status": "done", "connected": connected, "summary": summary}
+
+
+async def _exec_enable_bot_settings_b2b(
+    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
+) -> dict:
+    from services import bot_b2b_settings_job
+    return await bot_b2b_settings_job.run(
+        pool, op_id, owner_id, params, attempt=_current_dispatch_attempt.get(),
+    )
 
 
 async def _exec_enable_bot_to_bot(

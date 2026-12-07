@@ -45,7 +45,7 @@ const _FM_OPEN = {
   deals:      id => _fmOpenDeal(Number(id)),
   bots:       id => openBot(Number(id)),
   accounts:   id => openAccount(Number(id)),
-  channels:   id => openChannel(Number(id)),
+  channels:   id => openChannel(id),
   personas:   id => openPersonaEditor(Number(id)),
   operations: id => openOpDetail(Number(id)),
 };

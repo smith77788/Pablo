@@ -286,11 +286,20 @@ def private(chat, user) -> bool:
     return bool(user and chat and chat.type == "private" and chat.id == user.id)
 
 
-async def open_workspace(message: Message, start: str = "") -> None:
+async def open_workspace(message: Message, start: str = "", pool=None) -> None:
     if not private(message.chat, message.from_user):
         return
     nav = start.removeprefix(WORKSPACE_PREFIX)
-    if nav.startswith(PREVIEW_CARD_PREFIX):
+    # «Подробности» из пульта в чате: карточка операции в личке, где есть Mini App.
+    op_id = _id(nav.removeprefix("op_")) if nav.startswith("op_") else None
+    if op_id and pool is not None:
+        try:
+            row = await asyncio.wait_for(one_op(pool, message.from_user.id, op_id), 4)
+        except Exception as exc:
+            log.warning("workspace op deep link unavailable: %s", type(exc).__name__)
+            row = None
+        text, buttons = detail_panel(row)
+    elif nav.startswith(PREVIEW_CARD_PREFIX):
         text, buttons = tool(nav.removeprefix(PREVIEW_CARD_PREFIX), 0)
     elif nav.startswith(PREVIEW_SEARCH_PREFIX):
         text, buttons = tools(nav)

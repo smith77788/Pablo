@@ -349,7 +349,7 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
 
     if is_workspace_start(start_param):
         from bot.handlers.inline_workspace import open_workspace
-        await open_workspace(message, start_param)
+        await open_workspace(message, start_param, pool)
         return
 
     if is_preview_start(start_param):
@@ -611,50 +611,22 @@ async def cmd_stats(message: Message, pool: asyncpg.Pool) -> None:
 
     uid = message.from_user.id
 
-    # Accounts
+    # Аккаунты и очередь — те же числа, что на главной приложения
+    # (services/owner_counts.py). Раньше «Активных» здесь было `is_active`,
+    # то есть вместе с забаненными и отозванными, «ошибок за 24ч» считались
+    # по времени создания, а операции на паузе и отложенные не считались вовсе.
+    from services import owner_counts as _oc
     try:
-        acc_total = await pool.fetchval(
-            "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active=TRUE", uid
-        ) or 0
+        fleet = await _oc.accounts(pool, uid)
     except Exception:
-        acc_total = 0
-
+        fleet = {k: 0 for k in _oc.ACCOUNT_KEYS}
     try:
-        acc_banned = await pool.fetchval(
-            "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND acc_status IN ('banned','spamblock','deactivated')", uid
-        ) or 0
-    except Exception:
-        acc_banned = 0
-
-    try:
-        acc_cooldown = await pool.fetchval(
-            "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND cooldown_until > NOW()", uid
-        ) or 0
-    except Exception:
-        acc_cooldown = 0
-
-    # Operations stats
-    try:
-        op_stats = await pool.fetchrow(
-            """SELECT
-                   COUNT(*) FILTER (WHERE status='running')  AS running,
-                   COUNT(*) FILTER (WHERE status='pending')  AS pending,
-                   COUNT(*) FILTER (WHERE status='done'
-                       AND finished_at > NOW() - INTERVAL '24h') AS done_24h,
-                   -- 'partial' — «работа была, но не доведена»: отдельный
-                   -- терминальный исход (см. services/op_status). Без своего
-                   -- числа такая операция не попадала НИ в «завершено», НИ в
-                   -- «ошибок».
-                   COUNT(*) FILTER (WHERE status='partial'
-                       AND finished_at > NOW() - INTERVAL '24h') AS partial_24h,
-                   COUNT(*) FILTER (WHERE status='failed'
-                       AND created_at > NOW() - INTERVAL '24h')  AS failed_24h,
-                   COUNT(*) AS total
-               FROM operation_queue WHERE owner_id=$1""",
-            uid,
-        )
+        op_stats = await _oc.operations(pool, uid)
     except Exception:
         op_stats = None
+    acc_total = fleet["ready"]
+    acc_banned = fleet["restricted"] + fleet["lost"] + fleet["session_expired"]
+    acc_cooldown = fleet["cooldown"]
 
     # Recent errors from operation_audit
     try:
@@ -679,11 +651,11 @@ async def cmd_stats(message: Message, pool: asyncpg.Pool) -> None:
         floods_24h = 0
 
     running = int(op_stats["running"] or 0) if op_stats else 0
-    pending = int(op_stats["pending"] or 0) if op_stats else 0
+    pending = int(op_stats["queued"] or 0) if op_stats else 0
+    paused_ops = int(op_stats["paused"] or 0) if op_stats else 0
     done_24h = int(op_stats["done_24h"] or 0) if op_stats else 0
     partial_24h = int(op_stats["partial_24h"] or 0) if op_stats else 0
     failed_24h = int(op_stats["failed_24h"] or 0) if op_stats else 0
-    total_ops = int(op_stats["total"] or 0) if op_stats else 0
 
     # Pressure score
     try:
@@ -699,20 +671,21 @@ async def cmd_stats(message: Message, pool: asyncpg.Pool) -> None:
     text = (
         "📊 <b>Статистика Infragram OS</b>\n\n"
         f"📱 <b>Аккаунты:</b>\n"
-        f"   Активных: <b>{acc_total}</b>"
-        + (f"  |  Забанено/спам: <b>{acc_banned}</b>" if acc_banned else "")
+        f"   Готовы к работе: <b>{acc_total}</b> из {fleet['total']}"
+        + (f"  |  Ограничены/потеряны: <b>{acc_banned}</b>" if acc_banned else "")
         + (f"  |  Кулдаун: <b>{acc_cooldown}</b>" if acc_cooldown else "")
         + "\n\n"
         f"⚙️ <b>Операции:</b>\n"
-        f"   🔄 Активных: <b>{running}</b>  ⏳ Ожидают: <b>{pending}</b>\n"
+        f"   🔄 Выполняются: <b>{running}</b>  ⏳ Ожидают: <b>{pending}</b>"
+        + (f"  ⏸ На паузе: <b>{paused_ops}</b>" if paused_ops else "") + "\n"
         f"   ✅ Завершено (24ч): <b>{done_24h}</b>  ❌ Ошибок (24ч): <b>{failed_24h}</b>\n"
         # Строка только при ненулевом числе — см. тот же приём в /ops.
         + (f"   ⚠️ Частично (24ч): <b>{partial_24h}</b> — работа была, но не доведена\n"
            if partial_24h else "")
-        + f"   Всего в очереди: <b>{total_ops}</b>\n\n"
+        + "\n"
         f"🛡 <b>Здоровье:</b>\n"
         f"   ⚡ Flood-событий (24ч): <b>{floods_24h}</b>\n"
-        f"   📋 Ошибок операций (24ч): <b>{errors_24h}</b>\n"
+        f"   📋 Неудачных действий аккаунтов (24ч): <b>{errors_24h}</b>\n"
         + (f"   {pressure_line}\n" if pressure_line else "")
     )
 
@@ -942,9 +915,8 @@ async def cmd_app(message: Message, prefer_workcenter: bool = False) -> None:
     kb.adjust(1)
     await message.answer(
         "📱 <b>Infragram Mini App</b>\n\n"
-        "Откройте приложение кнопкой ниже. Если Telegram X не поддерживает "
-        "мини-приложения, отправьте /browser для входа в браузере. Вход подтверждается "
-        "одноразовым кодом из этого бота.",
+        "Откройте приложение кнопкой ниже внутри Telegram. Для входа "
+        "из отдельного браузера отправьте /browser: там понадобится одноразовый код.",
         parse_mode="HTML",
         reply_markup=kb.as_markup(),
     )

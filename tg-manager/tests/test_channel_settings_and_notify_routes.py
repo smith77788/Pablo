@@ -138,17 +138,17 @@ def _route(i, chat, bots=None, events=("start", "join_request"), mute=False):
 def test_event_goes_to_every_matching_channel():
     pool = _Pool([_route(1, -101, [5]), _route(2, -102, None), _route(3, -103, [6])])
     bot = _Bot()
-    mute = asyncio.run(R.deliver(pool, bot, 1, bot_id=5, event="start", text="t"))
+    mute = asyncio.run(R.deliver(pool, bot, 1, bot_id=5, event="start", count=1))
     assert [c for c, _ in bot.sent] == [-101, -102]
     assert mute is False
 
 
 def test_dm_is_muted_only_after_real_delivery():
     pool = _Pool([_route(1, -101, None, mute=True)])
-    assert asyncio.run(R.deliver(pool, _Bot(), 1, bot_id=5, event="start", text="t")) is True
+    assert asyncio.run(R.deliver(pool, _Bot(), 1, bot_id=5, event="start", count=1)) is True
     pool = _Pool([_route(1, -101, None, mute=True)])
     assert asyncio.run(R.deliver(pool, _Bot(fail={-101}), 1, bot_id=5,
-                                 event="start", text="t")) is False
+                                 event="start", count=1)) is False
     assert pool.marks and "убрали" in pool.marks[-1][1]
 
 

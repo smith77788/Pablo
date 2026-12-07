@@ -100,7 +100,7 @@ def test_channel_failure_keeps_personal_notification(monkeypatch):
     monkeypatch.setattr(routes, 'list_routes', AsyncMock(return_value=[{
         'id': 1, 'chat_id': -1002, 'enabled': True, 'mute_dm': True, 'events': ['join'], 'bot_ids': None}]))
     pool = SimpleNamespace(execute=AsyncMock())
-    assert asyncio.run(routes.deliver(pool, bot, 42, bot_id=11, event='join', text='new member')) is False
+    assert asyncio.run(routes.deliver(pool, bot, 42, bot_id=11, event='join', count=1)) is False
     assert pool.execute.await_count == 1
 
 
