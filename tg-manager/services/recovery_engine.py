@@ -692,6 +692,7 @@ async def _operation_recovery(
                FROM operation_queue
                WHERE owner_id=$1
                  AND status IN {_ost_reason.sql_unfinished_list()}
+                 AND dead_letter_receipt_due_at IS NULL
                  AND retry_count >= COALESCE(max_retries, 3)
                  AND finished_at > NOW() - INTERVAL '1 hour'
                  AND (notified_at IS NULL OR notified_at < NOW() - INTERVAL '3 hours')

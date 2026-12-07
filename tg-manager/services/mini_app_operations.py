@@ -1297,6 +1297,7 @@ def setup_routes(app: web.Application, pool) -> None:
             row = await pool.fetchrow(
                 f"SELECT op_type, params, label, status, total_items, done_items, "
                 f"(result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
+                f"(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
                 f"(result->>'project_publish_scope_refused' IS NOT NULL "
                 f" OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required, "
                 f"{_err_cnt} "
@@ -1416,8 +1417,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 _resp["note"] = ("Повтор запущен один раз — расписание исходной "
                                  "операции не копируется.")
             return _json_resp(_resp)
-        except _obus.ProjectPublishReviewRequired as exc:
+        except (_obus.ProjectPublishReviewRequired, _obus.DeadLetterReceiptPending) as exc:
             return _err(str(exc), 409)
+        except _obus.DeadLetterSourceBusy as exc:
+            return _err(str(exc), 503)
         except PermissionError as exc:
             # Отказ по тарифу (operation_bus.PlanRequiredError) или предохранитель
             # Ban Weather (ImmunityBlockedError) — это НЕ сбой: честный 403 с
@@ -1444,42 +1447,54 @@ def setup_routes(app: web.Application, pool) -> None:
         _err_cnt = ("(SELECT COUNT(*) FROM operation_log ol "
                     " WHERE ol.op_id=oq.id AND ol.status='error'"
                     + _obus.REAL_TARGET_SQL + ") AS err_cnt")
-        rows = await _safe_fetch(pool,
-            f"""SELECT oq.id, oq.op_type, oq.label, oq.status,
-                      oq.done_items, oq.total_items,
-                      {_err_cnt}
-                 FROM operation_queue oq
-                WHERE oq.owner_id=$1
-                  -- 'cancelled' сюда НЕ входит: отменённое владелец гасил
-                  -- сам, и массовый повтор запускал его снова (см.
-                  -- operation_retry.pick_retryable). 'partial' — входит:
-                  -- это и есть недоведённая работа, а раньше её не брали.
-                  AND oq.status IN ('failed','partial','done')
-                  AND oq.created_at > now() - INTERVAL '7 days'
-                  -- Уже перезапущенные из выборки исключаются, иначе каждое
-                  -- нажатие брало ОДНИ И ТЕ ЖЕ двадцать пять новейших: дедуп
-                  -- превращал их в ничто, остальные недоведённые не брались
-                  -- никогда, и «нажмите ещё раз» было бы неправдой.
-                  AND NOT EXISTS (
-                        SELECT 1 FROM operation_queue r
-                         WHERE r.owner_id=$1
-                           AND r.params->>'retry_of_op' = oq.id::text)
-                ORDER BY oq.created_at DESC, oq.id DESC
-                LIMIT 300""", uid)
-        candidates = _oretry.pick_retryable([dict(r) for r in (rows or [])])
-        if not candidates:
-            return _json_resp({"ok": True, "retried": 0,
-                               "note": "Недоведённых операций за неделю нет"})
+        try:
+            rows = await pool.fetch(
+                f"""SELECT oq.id, oq.op_type, oq.label, oq.status,
+                          oq.done_items, oq.total_items,
+                          {_err_cnt}
+                     FROM operation_queue oq
+                    WHERE oq.owner_id=$1
+                      -- 'cancelled' сюда НЕ входит: отменённое владелец гасил
+                      -- сам, и массовый повтор запускал его снова (см.
+                      -- operation_retry.pick_retryable). 'partial' — входит:
+                      -- это и есть недоведённая работа, а раньше её не брали.
+                      AND oq.status IN ('failed','partial','done')
+                      AND oq.created_at > now() - INTERVAL '7 days'
+                      AND (oq.dead_letter_receipt_due_at IS NULL OR oq.result IS NOT NULL)
+                      -- Уже перезапущенные из выборки исключаются, иначе каждое
+                      -- нажатие брало ОДНИ И ТЕ ЖЕ двадцать пять новейших: дедуп
+                      -- превращал их в ничто, остальные недоведённые не брались
+                      -- никогда, и «нажмите ещё раз» было бы неправдой.
+                      AND NOT EXISTS (
+                            SELECT 1 FROM operation_queue r
+                             WHERE r.owner_id=$1
+                               AND r.params->>'retry_of_op' = oq.id::text)
+                    ORDER BY oq.created_at DESC, oq.id DESC
+                    LIMIT 300""", uid)
+            candidates = _oretry.pick_retryable([dict(r) for r in (rows or [])])
+            if not candidates:
+                if await _obus.has_pending_dead_letter_receipt(pool, uid, 7 * 24):
+                    return _err(_obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE, 409)
+                return _json_resp({"ok": True, "retried": 0,
+                                   "note": "Недоведённых операций за неделю нет"})
+        except Exception:
+            log.warning("bulk retry: could not read candidates", exc_info=True)
+            return _err("Не удалось прочитать список операций. Повтор не запущен.", 503)
         import json as _json2
 
         retried, skipped = [], []
         dropped_schedules = 0
         review_required = 0
+        receipts_pending = sources_busy = 0
         chosen = candidates[:25]    # потолок: не заваливаем очередь одним нажатием
         # Параметры всех выбранных операций — ОДНИМ запросом. Раньше здесь был
         # отдельный запрос на каждую: до 25 обращений к базе подряд, и владелец
         # ждал их все, прежде чем увидеть результат нажатия.
-        _srcs = await _retry_sources(pool, uid, [int(c["id"]) for c in chosen])
+        try:
+            _srcs = await _retry_sources(pool, uid, [int(c["id"]) for c in chosen])
+        except Exception:
+            log.warning("bulk retry: could not read sources", exc_info=True)
+            return _err("Не удалось прочитать список операций. Повтор не запущен.", 503)
         for c in chosen:
             src = _srcs.get(int(c["id"]))
             if not src:
@@ -1517,6 +1532,12 @@ def setup_routes(app: web.Application, pool) -> None:
                 # обещала бы владельцу запуски, которых не было.
                 if _had_schedule:
                     dropped_schedules += 1
+            except _obus.DeadLetterReceiptPending as exc:
+                receipts_pending += 1
+                skipped.append({"id": int(c["id"]), "why": str(exc)})
+            except _obus.DeadLetterSourceBusy as exc:
+                sources_busy += 1
+                skipped.append({"id": int(c["id"]), "why": str(exc)})
             except _obus.ProjectPublishReviewRequired as exc:
                 review_required += 1
                 skipped.append({"id": int(c["id"]), "why": str(exc)})
@@ -1528,6 +1549,10 @@ def setup_routes(app: web.Application, pool) -> None:
         # Если по тарифу отказано ВО ВСЁМ — это отказ, а не «успех с пропусками»:
         # честный 403 с причиной, иначе платное ограничение выглядело бы как
         # молчаливое ничегонеделание. Частичный успех остаётся успехом.
+        if not retried and sources_busy:
+            return _err(_obus.DEAD_LETTER_SOURCE_BUSY_MESSAGE, 503)
+        if not retried and receipts_pending:
+            return _err(_obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE, 409)
         if not retried and review_required:
             return _err(_obus.PROJECT_PUBLISH_REVIEW_MESSAGE, 409)
         if not retried and skipped:
@@ -1542,6 +1567,8 @@ def setup_routes(app: web.Application, pool) -> None:
             "candidates": len(candidates), "left": left, "items": retried[:25],
             "note": (f"Перезапущено {len(retried)}"
                      + (f", пропущено {len(skipped)}" if skipped else "")
+                     + (f". Ждут сохранения итога: {receipts_pending}" if receipts_pending else "")
+                     + (f". Источник временно недоступен: {sources_busy}" if sources_busy else "")
                      + (f". Нужен новый предпросмотр публикаций: {review_required}" if review_required else "")
                      + (f". Разовым запуском, без копирования расписания: "
                         f"{dropped_schedules}" if dropped_schedules else "")
@@ -1765,6 +1792,7 @@ def setup_routes(app: web.Application, pool) -> None:
         row = await pool.fetchrow(
             "SELECT op_type, params, label, status, total_items, "
             "(result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
+            "(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
             "(result->>'project_publish_scope_refused' IS NOT NULL "
             " OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required "
             "FROM operation_queue WHERE id=$1 AND owner_id=$2", op_id, uid)
@@ -1886,8 +1914,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 new_id = await _obus.submit(pool, uid, row["op_type"], params,
                                             total_items=int(row["total_items"] or 0),
                                             label=label)
-            except _obus.ProjectPublishReviewRequired as exc:
+            except (_obus.ProjectPublishReviewRequired, _obus.DeadLetterReceiptPending) as exc:
                 return _err(str(exc), 409)
+            except _obus.DeadLetterSourceBusy as exc:
+                return _err(str(exc), 503)
             except PermissionError as exc:
                 # Отказ по тарифу или предохранителю — не сбой: честный 403.
                 return _err(str(exc) or "Требуется подписка", 403)
@@ -1940,7 +1970,7 @@ def setup_routes(app: web.Application, pool) -> None:
             reason = str(res.get("reason") or "Повторять нечего")
             # 404 только для «не найдена»: остальное — осознанный отказ по
             # делу, и для экрана это разные случаи.
-            status = 404 if "не найдена" in reason.lower() else 409
+            status = 503 if res.get("code") == 503 else (404 if "не найдена" in reason.lower() else 409)
             return _err(reason, status)
         return _json_resp({"ok": True, "op_id": res.get("op_id"),
                            "count": int(res.get("count") or 0)})

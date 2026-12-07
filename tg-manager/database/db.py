@@ -322,6 +322,30 @@ async def apply_schema_lock_timeout(conn) -> None:
         log.warning("не удалось задать lock_timeout: %s", exc)
 
 
+async def verify_dead_letter_receipt_guard(conn) -> None:
+    """Do not accept traffic with only part of the retry admission guard installed."""
+    ready = await conn.fetchval("""
+        SELECT EXISTS (
+            SELECT 1 FROM pg_attribute
+            WHERE attrelid=to_regclass('public.operation_queue')
+              AND attname='dead_letter_receipt_due_at'
+              AND atttypid='timestamp with time zone'::regtype AND NOT attisdropped
+        ) AND to_regprocedure(
+            'public._lock_dead_letter_receipt_source(integer,bigint,text)'
+        ) IS NOT NULL AND EXISTS (
+            SELECT 1 FROM pg_trigger
+            WHERE tgrelid=to_regclass('public.operation_queue')
+              AND tgname='trg_guard_operation_dead_letter_receipt'
+              AND tgfoid=to_regprocedure('public._guard_operation_dead_letter_receipt()')
+              AND tgtype=7 AND tgenabled IN ('O','A') AND NOT tgisinternal
+        )
+    """)
+    if ready is not True:
+        raise SchemaMigrationError(
+            "Очередь не готова: отсутствует защита повторов schema_v426_dead_letter_receipt.sql"
+        )
+
+
 async def create_pool() -> asyncpg.Pool:
     """Create asyncpg connection pool and apply all schema migrations.
 
@@ -370,6 +394,7 @@ async def create_pool() -> asyncpg.Pool:
                         "в asyncpg нет Pool._acquire")
     except Exception:
         log_exc_swallow(log, "pool_metrics: замер ожидания пула")
+    receipt_guard_error = None
     async with pool.acquire() as conn:
         # ── ПОТОЛОК ОЖИДАНИЯ БЛОКИРОВКИ ──────────────────────────────────────
         # Без него DDL миграции ждёт блокировку БЕСКОНЕЧНО, и это кладёт продукт
@@ -573,7 +598,20 @@ async def create_pool() -> asyncpg.Pool:
             raise SchemaMigrationError(
                 f"SCHEMA_STRICT: миграции с ошибками: {', '.join(failed_files[:30])}")
 
-        await verify_vault_key(conn, strict=_strict)
+        # Unlike optional historical migrations, this one is an admission
+        # prerequisite for the running code. Verify the actual DB objects, not
+        # just a recorded 'ok' or the global SCHEMA_STRICT setting.
+        try:
+            await verify_dead_letter_receipt_guard(conn)
+        except Exception as exc:
+            receipt_guard_error = exc
+        else:
+            await verify_vault_key(conn, strict=_strict)
+    if receipt_guard_error is not None:
+        # Pool creation is retried during bootstrap; do not leak connections
+        # from rejected schemas into the next startup attempt.
+        pool.terminate()
+        raise receipt_guard_error
     return pool
 
 

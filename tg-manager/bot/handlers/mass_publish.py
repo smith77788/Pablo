@@ -655,11 +655,20 @@ async def cb_mpub_retry_failed(
     src_op_id = callback_data.target_id
     # 1) Исходная операция — параметры и владелец
     op_row = await pool.fetchrow(
-        "SELECT owner_id, op_type, params FROM operation_queue WHERE id=$1",
-        src_op_id,
+        "SELECT params, status, "
+        "(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending "
+        "FROM operation_queue WHERE id=$1 AND owner_id=$2 AND op_type='mass_publish'",
+        src_op_id, callback.from_user.id,
     )
-    if not op_row or op_row["owner_id"] != callback.from_user.id or op_row["op_type"] != "mass_publish":
+    if not op_row:
         await callback.answer("Операция не найдена.", show_alert=True)
+        return
+
+    blocked = operation_bus.retry_stop_blocker(op_row) if op_row["status"] == "failed" else None
+    if blocked:
+        await callback.message.edit_text(
+            blocked, reply_markup=_back_menu_kb().as_markup(),
+        )
         return
 
     try:
@@ -729,7 +738,13 @@ async def cb_mpub_retry_failed(
             "mass_publish",
             retry_params,
             total_items=len(failed_ids),
+            receipt_source_op_id=src_op_id,
         )
+    except (operation_bus.DeadLetterReceiptPending, operation_bus.DeadLetterSourceBusy) as exc:
+        await callback.message.edit_text(
+            str(exc), reply_markup=_back_menu_kb().as_markup(),
+        )
+        return
     except Exception as exc:
         log.exception("mass_publish retry submit error: %s", exc)
         await callback.message.edit_text(
