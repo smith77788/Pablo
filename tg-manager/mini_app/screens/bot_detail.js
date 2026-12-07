@@ -29,7 +29,7 @@ async function openBot(botId) {
   const b = BOTS.find(x => catalogResourceId(x, 'bot') === String(botId));
   const name = b?(b.username?'@'+b.username:(b.first_name||'Бот #'+botId)):'Бот';
   CUR_BOT = {id:botId, name};
-  txt('bd-name', name);
+  txt('bd-name', esc(name));
   txt('bd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-botdetail');
   try {
@@ -199,7 +199,7 @@ function buildBotDetail(d) {
 
 // ── Bot Funnels ────────────────────────────────────────
 async function openBotFunnels(botId, botName) {
-  txt('bf-name', 'Воронки · '+botName);
+  txt('bf-name', 'Воронки · '+esc(botName));
   txt('bfList', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-botfunnels');
   try {
@@ -396,7 +396,7 @@ async function openBotSubs(botId, botName, tag = '') {
   BS_OFFSET = 0;
   BS_TAG = (tag || '');
   BS_NAME = botName || '';
-  txt('bs-name', BS_TAG ? ('#'+BS_TAG+' · '+botName) : ('Подписчики · '+botName));
+  txt('bs-name', esc(BS_TAG ? '#'+BS_TAG+' · '+botName : 'Подписчики · '+botName));
   txt('bs-cnt', '');
   txt('bsList', '<div class="spin-wrap"><div class="spin"></div></div>');
   const more = document.getElementById('bs-more');
@@ -640,7 +640,7 @@ async function openBotStats(botId, botName) {
   window._bstatsLast = null;
   BSTATS_BOT_ID = botId;
   BSTATS_BOT_NAME = botName || '';
-  txt('bstats-title', '📊 ' + (botName || 'Статистика бота'));
+  txt('bstats-title', '📊 ' + esc(botName || 'Статистика бота'));
   push('s-botstats');
   txt('bstatsGrid', '<div class="spin-wrap" style="grid-column:1/-1"><div class="spin"></div></div>');
   txt('bstatsChart', '');

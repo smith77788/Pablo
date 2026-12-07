@@ -17,7 +17,11 @@ before(async()=>{
   browser=await (await chromiumOf()).launch(LAUNCH);
 });
 after(async()=>{await browser?.close();if(temp) fs.rmSync(temp,{recursive:true,force:true});});
-async function fixture(t,width) {
+const literalName = 'Студия <i>Север</i> &amp; Ко';
+const namedAccount = {id:811,first_name:literalName,is_active:true,acc_status:'active'};
+const namedBot = {id:812,bot_id:812,first_name:literalName,is_active:true,is_owned:true};
+const namedChannel = {channel_id:-100813,title:literalName,type:'channel',role:'owner'};
+async function fixture(t,width,names=false) {
   const p=await browser.newPage({viewport:{width,height:830},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
@@ -27,6 +31,14 @@ async function fixture(t,width) {
     if(route.endsWith('/telegram-web-app.js')) return r.fulfill({contentType:'application/javascript',body:''});
     if(u.hostname!=='fixture.invalid') return r.abort();
     if(route==='/api/miniapp/auth') return r.fulfill({json:{token:'offline-owner'}});
+    if(names) {
+      if(route==='/api/miniapp/accounts') return r.fulfill({json:{accounts:[namedAccount]}});
+      if(route==='/api/miniapp/bots') return r.fulfill({json:{bots:[namedBot],total:1}});
+      if(route==='/api/miniapp/channels') return r.fulfill({json:{channels:[namedChannel],total:1}});
+      if(route==='/api/miniapp/account/811') return r.fulfill({json:{account:namedAccount}});
+      if(route==='/api/miniapp/bot/812') return r.fulfill({json:{bot:namedBot}});
+      if(route==='/api/miniapp/channel/-100813') return r.fulfill({json:{channel:namedChannel}});
+    }
     const detail = /^\/api\/miniapp\/bot\/(711|712|713)$/.exec(route);
     if (detail) {
       const id = Number(detail[1]);
@@ -101,5 +113,51 @@ test('bot profile and Telegram settings only on a currently owned, active bot',a
     assert.equal(await actions.getByRole('button',{name:/Профиль бота/}).count(),id===711?1:0);
     assert.equal(await actions.getByRole('button',{name:/Настройки Telegram/}).count(),id===711?1:0);
     await p.evaluate(()=>back());
+  }
+});
+
+// Ordinary formatting characters only, to show how legitimate names render.
+for(const width of [320,390]) for(const kind of ['accounts','bots','channels']) {
+  test(`${width}px: ${kind} detail title preserves the literal display name`,async t=>{
+    const {p,writes}=await fixture(t,width,true);
+    const headerId={accounts:'acd-name',bots:'bd-name',channels:'chd-name'}[kind];
+    await p.evaluate(async kind=>{
+      if(kind==='accounts') {goTab('accounts'); await reloadAccounts();}
+      if(kind==='bots') {goTab('bots'); await loadBots();}
+      if(kind==='channels') await openChannels();
+    },kind);
+    const list=p.locator({accounts:'#accList',bots:'#botList',channels:'#chList'}[kind]);
+    await list.getByText(literalName,{exact:true}).first().waitFor();
+    const resource=list.getByText(literalName,{exact:true}).first();
+    await resource.click();
+    const title=p.locator('.screen.show #'+headerId);
+    await title.waitFor();
+    assert.equal(await title.textContent(),literalName);
+    assert.equal(await title.locator('i').count(),0);
+    assert.equal(writes.some(s=>/\/account\/811|\/bot\/812|\/channel\/-100813/.test(s)),false);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    await p.evaluate(()=>back());
+    await list.waitFor();
+  });
+}
+
+test('bot subpage titles keep literal bot and subscriber tag names',async t=>{
+  const {p}=await fixture(t,390,true);
+  await p.evaluate(async()=>{goTab('bots'); await loadBots();});
+  await p.locator('#botList').getByText(literalName,{exact:true}).first().click();
+  await p.locator('#bd-body button[onclick^="openBotStats("]').waitFor();
+  for(const [id,open,expected] of [
+    ['bstats-title',()=>p.locator('#bd-body button[onclick^="openBotStats("]').click(),'📊 '+literalName],
+    ['bf-name',()=>p.evaluate(()=>openBotFunnels(CUR_BOT.id,CUR_BOT.name)),'Воронки · '+literalName],
+    ['bs-name',()=>p.evaluate(()=>openBotSubs(CUR_BOT.id,CUR_BOT.name,'Редакция <i>А</i>')),'#Редакция <i>А</i> · '+literalName],
+  ]) {
+    await open();
+    const title=p.locator('.screen.show #'+id);
+    await title.waitFor();
+    // The stats shortcut may replace its decorative emoji with an icon.
+    assert.equal((await title.textContent()).trim().replace(/^📊\s*/,''),expected.trim().replace(/^📊\s*/,''));
+    assert.equal(await title.locator('i').count(),0);
+    await p.evaluate(()=>back());
+    await p.locator('#s-botdetail.show').waitFor();
   }
 });
