@@ -21,6 +21,18 @@ from services import mini_app_api
 from tests.miniapp_source import api_source, miniapp_source
 
 
+
+def _is_operation_lookup(sql: str) -> bool:
+    """Это чтение самой операции, а не её журнала.
+
+    Сверять по точному тексту нельзя: запрос карточки живёт с псевдонимом
+    таблицы и может его менять. Признак — таблица очереди плюс скоуп
+    владельца на той же строке условия.
+    """
+    s = " ".join(str(sql).split())
+    return ("FROM operation_queue" in s
+            and "owner_id=$2" in s.replace("q.owner_id", "owner_id"))
+
 def _api_src() -> str:
     return api_source()
 
@@ -161,23 +173,38 @@ def test_operation_status_distinguishes_unavailable_from_not_found(monkeypatch):
         lookups = []
 
         async def fetchrow(self, sql, *args):
-            if "FROM operation_queue WHERE id=$1 AND owner_id=$2" not in sql:
+            # Стенд сверялся с ТЕКСТОМ запроса без псевдонима таблицы, а
+            # запрос карточки получил псевдоним (`FROM operation_queue q
+            # WHERE q.id=$1`): ветка перестала совпадать, стенд отдавал ряд
+            # журнала вместо ряда операции, и ручка падала на отсутствующем
+            # поле. Сверяемся с таблицей и скоупом владельца, а не с пробелами.
+            if not _is_operation_lookup(sql):
                 if "breakdown.counts" in sql and self.journal_absent:
                     raise asyncpg.PostgresConnectionError("synthetic journal failure")
                 return {"counts": None, "event_id": None} if "breakdown.counts" in sql else None
-            self.lookups.append(args)
+            # Карточка читает операцию и её журнал ОДНИМ запросом, а при сбое
+            # джойна добирает операцию без журнала. Считаем один просмотр на
+            # запрос — добор это та же попытка, а не вторая.
+            joined = "breakdown.counts" in sql
+            if joined:
+                self.lookups.append(args)
             if self.fail_lookup:
                 raise asyncpg.PostgresConnectionError("SYNTHETIC_PRIVATE_DB_DETAIL")
+            if joined and self.journal_absent:
+                raise asyncpg.PostgresConnectionError("synthetic journal failure")
+            row = None
             if args == (88, 19):
-                return {"id": 88, "op_type": "fixture", "status": "pending"}
-            if args[0] in (90, 91, 92) and args[1] == 19:
+                row = {"id": 88, "op_type": "fixture", "status": "pending"}
+            elif args[0] in (90, 91, 92) and args[1] == 19:
                 start = datetime(2026, 1, 1, tzinfo=UTC)
                 status = "done" if args[0] == 92 else "cancelled"
                 life = {90: "stopping", 91: "stopped", 92: "done"}[args[0]]
-                return {"id": args[0], "op_type": "fixture", "status": status,
-                        "lifecycle": life, "started_at": start,
-                        "finished_at": start + timedelta(seconds=30)}
-            return None
+                row = {"id": args[0], "op_type": "fixture", "status": status,
+                       "lifecycle": life, "started_at": start,
+                       "finished_at": start + timedelta(seconds=30)}
+            if row is not None and joined:
+                row.update({"counts": None, "event_id": None})
+            return row
 
         async def fetch(self, *args):
             return []
@@ -251,22 +278,30 @@ def test_latest_diagnostic_masks_credentials_before_clipping(monkeypatch):
         async def fetchrow(self, sql, *args):
             if args != (op_id, owner):
                 return None
-            if "FROM operation_queue WHERE id=$1 AND owner_id=$2" in sql:
-                return {
+            journal = {
+                "counts": None,
+                "event_target": "#demo",
+                "event_status": "error",
+                "message": self.message,
+                "age_s": 4,
+                "event_id": 12,
+            }
+            if _is_operation_lookup(sql):
+                row = {
                     "id": op_id,
                     "op_type": "fixture",
                     "status": "failed",
                     "lifecycle": "failed",
                     "summary": "Проверка не завершилась",
                 }
+                # Карточка читает операцию и её последнее событие ОДНИМ
+                # запросом (журнал подмешан джойном). Стенд, отдававший
+                # событие отдельной веткой, оставлял карточку без события.
+                if "latest.id AS event_id" in sql:
+                    row.update(journal)
+                return row
             if "latest.id AS event_id" in sql:
-                return {
-                    "target": "#demo",
-                    "message": self.message,
-                    "status": "error",
-                    "age_s": 4,
-                    "event_id": 12,
-                }
+                return dict(journal, target="#demo", status="error")
             return None
 
         async def fetch(self, *args):
