@@ -1,25 +1,10 @@
-"""Операционный пульт Infragram в ЛЮБОМ чате.
+"""Safe inline entries for Infragram.
 
-Владелец набирает @MEXAHI3MBOT в любом чате и сразу видит своё состояние: список
-результатов строит этот модуль по живым данным (сводка очереди, что ждёт
-решения, что идёт, что упало, флот). Список видит только тот, кто набирает.
-
-Выбранный результат отправляет в чат пульт — сообщение с кнопками, которое
-дальше живёт само: кнопки переключают экраны в ТОМ ЖЕ сообщении (сводка,
-списки операций по фильтрам, карточка операции, флот, очередь) и выполняют
-действия: пауза, продолжить, запустить сейчас, подтвердить, отменить, пауза и
-возобновление всей очереди. Отмена и подтверждение — со вторым нажатием.
-
-Безопасность.
-  * Пульт привязан к владельцу: в кнопке лежит метка владельца (HMAC от его id
-    на ключе бота, сам id в чат не попадает). Нажатие чужого человека
-    отвечает всплывающим отказом и ничего не читает и не меняет.
-  * Каждое действие скоупится по owner_id в самом запросе
-    (services/op_owner_controls.py) — метка только отсекает чужого раньше.
-  * В общих чатах пульт сдержанный: сообщение видят все участники, поэтому
-    в нём только счётчики, номера, статусы и тип операции по-русски, без
-    названий, которые придумал владелец, и без имён аккаунтов. Полный вид —
-    только в «Избранном» (чат с самим собой), где сообщение видит один владелец.
+Any shareable chat receives a neutral link to the private workspace; no owner
+queries run for that result. Telegram's explicit Saved Messages context can
+receive owner-scoped status snapshots with a private link, never command buttons.
+Old inline buttons are rejected before private reads or commands. Only a callback
+in the same actor's private bot chat can dispatch; queries still bind owner_id.
 """
 from __future__ import annotations
 
@@ -428,12 +413,19 @@ async def panel_callback(callback: CallbackQuery, callback_data: PanelCb, bot: B
         await callback.answer("Это чужой пульт. Наберите @MEXAHI3MBOT в строке сообщения, "
                               "чтобы открыть свой.", show_alert=True)
         return
+    message = callback.message
+    chat = getattr(message, "chat", None)
+    if callback.inline_message_id or getattr(chat, "type", None) != "private" or getattr(chat, "id", None) != uid:
+        # A callback on an old shared inline message has no trustworthy chat
+        # privacy context. Never read private data, edit the public text, or
+        # dispatch a command there, even when the sender owns the old card.
+        await callback.answer("Откройте личный рабочий стол Infragram в боте.", show_alert=True)
+        return
     c = _Ctx(callback_data.o, bool(callback_data.d))
     try:
         if pool is None:
             raise RuntimeError("no pool")
-        text, markup, note = await render(pool, uid, c, callback_data.v, callback_data.k, bot=bot,
-                                          inline_message_id=callback.inline_message_id or "")
+        text, markup, note = await render(pool, uid, c, callback_data.v, callback_data.k, bot=bot)
     except Exception as exc:
         log.warning("inline panel %s failed: %s", callback_data.v, type(exc).__name__)
         await callback.answer("Не удалось загрузить экран. Ничего не изменено, попробуйте ещё раз.",
@@ -441,12 +433,7 @@ async def panel_callback(callback: CallbackQuery, callback_data: PanelCb, bot: B
         return
     await callback.answer(note[:190], show_alert=bool(note) and callback_data.v == "a")
     try:
-        if callback.inline_message_id:
-            await bot.edit_message_text(text=text, inline_message_id=callback.inline_message_id,
-                                        reply_markup=markup, parse_mode="HTML",
-                                        link_preview_options=LinkPreviewOptions(is_disabled=True))
-        elif callback.message:
-            await callback.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+        await message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     except TelegramBadRequest as exc:
         if "message is not modified" not in exc.message.lower():
             raise
@@ -454,12 +441,12 @@ async def panel_callback(callback: CallbackQuery, callback_data: PanelCb, bot: B
 
 # ── Список результатов в строке сообщения ──────────────────────────────────
 
-def _article(rid: str, title: str, description: str, text: str, markup: InlineKeyboardMarkup):
+def _article(rid: str, title: str, description: str, text: str):
     return InlineQueryResultArticle(
         id=rid[:64], title=title[:120], description=description[:200],
         input_message_content=InputTextMessageContent(
             message_text=text, parse_mode="HTML", link_preview_options=LinkPreviewOptions(is_disabled=True)),
-        reply_markup=markup,
+        reply_markup=_markup([[_url("Открыть личный рабочий стол")]]),
     )
 
 
@@ -489,37 +476,39 @@ def _intent(query: str) -> tuple[str, int | None]:
 
 async def build_results(pool, uid: int, query: str, chat_type: str | None):
     """Живой список для строки сообщения. Пустой список — запрос не про пульт."""
-    c = _Ctx(owner_tag(uid), discreet_for(chat_type))
-    launch = await _launch_results(pool, uid, c, query)
-    if launch is not None:
-        return launch
+    if chat_type != "sender":
+        # is_personal scopes suggestion caching, not the message published by
+        # choosing a result. The shared card must not depend on query, uid,
+        # target references, or any database data from the owner's workspace.
+        return [_article(
+            "igp-private-workspace", "🎛 Открыть свой Infragram",
+            "Переход в личный рабочий стол без данных в этом чате",
+            "<b>Infragram</b>\n\nОперации, аккаунты и настройки доступны в личном рабочем столе.",
+        )]
+    c = _Ctx(owner_tag(uid), False)
     intent, ident = _intent(query)
     results = []
     if intent == "op":
         row = await asyncio.wait_for(read_op(pool, uid, ident), _TIMEOUT)
         if row:
-            text, markup = detail_screen(c, row)
+            text, _ = detail_screen(c, row)
             results.append(_article(f"igp-op-{row['id']}", f"#{row['id']} · {caption(row, False)}",
                                     _status_line(row) + (" · " + _progress(row) if _progress(row) else ""),
-                                    text, markup))
+                                    text))
         return results
     counts, fleet_data = await asyncio.gather(
         asyncio.wait_for(read_counts(pool, uid), _TIMEOUT),
         _fleet_full_or_none(pool, uid) if intent in {"home", "fleet"} else _none(),
     )
     fleet = fleet_data[0] if fleet_data else None
-    if intent == "home" and chat_type in {"group", "supergroup", "channel"}:
-        body, markup = launcher_screen(c, None, here=True)
-        results.append(_article("igp-run", "🎯 Действия флотом с этим чатом",
-                                "Вступить, покинуть, разобрать участников и другое", body, markup))
     if intent in {"home", "fleet"}:
         if intent == "home":
-            text, markup = home_screen(c, counts, fleet)
-            results.append(_article("igp-home", "🎛 Пульт Infragram: отправить в чат",
-                                    summary_line(counts), text, markup))
+            text, _ = home_screen(c, counts, fleet)
+            results.append(_article("igp-home", "🎛 Снимок Infragram для Избранного",
+                                    summary_line(counts), text))
         if fleet_data:
-            text, markup = fleet_screen(c, *fleet_data)
-            results.append(_article("igp-fleet", "💓 Флот", fleet_line(fleet), text, markup))
+            text, _ = fleet_screen(c, *fleet_data)
+            results.append(_article("igp-fleet", "💓 Флот", fleet_line(fleet), text))
     groups = {"home": ("attention", "active", "issues"), "ops": ("all",), "attention": ("attention",),
               "issues": ("issues",), "fleet": (), "search": ("all",)}[intent]
     seen: set[int] = set()
@@ -531,19 +520,26 @@ async def build_results(pool, uid: int, query: str, chat_type: str | None):
             records = [r for r in records if needle in caption(r, False).casefold()
                        or needle in str(r["op_type"] or "").casefold()]
         if intent == "home" and records:
-            text, markup = list_screen(c, records, group, None)
+            lines = [
+                f"• #{r['id']} · {escape(caption(r, False))} · {_status_line(r)}"
+                for r in records[:_PAGE]
+            ]
+            text = (
+                f"<b>Снимок очереди › {escape(FILTERS[group][0])}</b>\n"
+                + "\n".join(lines) + "\n\nДействия доступны в личном рабочем столе."
+            )
             results.append(_article(f"igp-list-{group}", f"📋 {FILTERS[group][0]}: {len(records[:_PAGE])}"
                                     + ("+" if len(records) > _PAGE else ""),
-                                    "Открыть список с действиями", text, markup))
+                                    "Снимок. Действия в личном рабочем столе", text))
         for r in records[:_PAGE]:
             if r["id"] in seen:
                 continue
             seen.add(r["id"])
-            text, markup = detail_screen(c, r, group)
+            text, _ = detail_screen(c, r, group)
             bar = _progress(r)
             results.append(_article(f"igp-op-{r['id']}", f"{op_status.icon(r['status'])} #{r['id']} · "
                                     f"{caption(r, False)}", _status_line(r) + (f" · {bar}" if bar else ""),
-                                    text, markup))
+                                    text))
     return results[:30]
 
 
@@ -689,42 +685,6 @@ async def _launch_view(pool, uid: int, c: _Ctx, view: str, key: str, *, bot=None
         return (*launcher_screen(c, target), note)
     row = await asyncio.wait_for(read_op(pool, uid, op_id), _TIMEOUT)
     return (*detail_screen(c, row, "active", note), note)
-
-
-_LAUNCH_WORDS = ("запуск", "запусти", "🚀")
-
-
-async def _launch_results(pool, uid: int, c: _Ctx, query: str):
-    """Строка про запуск: «запуск @канал», «t.me/канал/123» или просто «запуск»."""
-    from services import chat_quick_launch as quick
-
-    text = query.strip()
-    wants = text.casefold().startswith(_LAUNCH_WORDS)
-    rest = text.split(maxsplit=1)[1] if wants and len(text.split(maxsplit=1)) > 1 else ("" if wants else text)
-    target = quick.parse_target(rest)
-    if not wants and not target:
-        return None
-    if target:
-        if not _fits(c, "c", f"vw0.{_tkey(target)}"):
-            return []
-        body, markup = launcher_screen(c, target)
-        return [_article(f"igp-run-{target.username}-{target.post or 0}", f"🚀 Запуск: {target.title}",
-                         "Просмотры, реакции, подписчики, разбор участников" if target.post
-                         else "Подписчики, разбор участников", body, markup)]
-    try:
-        own = await asyncio.wait_for(quick.own_targets(pool, uid), _TIMEOUT)
-    except Exception as exc:
-        log.info("inline panel own targets unavailable: %s", type(exc).__name__)
-        own = []
-    body, markup = launcher_screen(c, None, own, here=True)
-    results = [_article("igp-run", "🎯 Действия флотом с этим чатом", "Вступить, покинуть, разобрать "
-                        "участников. Или допишите @канал / ссылку на пост", body, markup)]
-    for t in own:
-        if _fits(c, "c", f"vw0.{_tkey(t)}"):
-            body, markup = launcher_screen(c, t)
-            results.append(_article(f"igp-run-{t.username}-0", f"🚀 {t.ref}", "Мой канал: запустить операцию",
-                                    body, markup))
-    return results
 
 
 def results_button(_query: str):
