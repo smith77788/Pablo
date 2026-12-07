@@ -282,6 +282,7 @@ def _wrap_client_flood_floor(client, account_id):
     from services import flood_engine as _fe
 
     from services import account_gate as _gate
+    from services import pace_guard as _pg
 
     async def _call(sender, request, *a, **k):
         names = _request_names(request)
@@ -312,6 +313,16 @@ def _wrap_client_flood_floor(client, account_id):
                 break
             inline_budget -= left
             await asyncio.sleep(left)
+        # Предохранитель темпа (services/pace_guard): интервал, лимит в час и
+        # в сутки на аккаунт по виду действия. Короткий остаток интервала
+        # выжидает сам, дольше — отказ той же FloodWaitError с остатком.
+        # Действие считается ДО отправки: ушедший запрос, на который ответ не
+        # пришёл, для Telegram всё равно был.
+        _in_op = _gate.in_operation()
+        _kinds = await _pg.guard(aid, request, in_operation=_in_op,
+                                 to_a_person=_gate._to_a_person)
+        if _kinds:
+            _pg.note_sent(aid, _kinds)
         try:
             _res = await _orig_call(sender, request, *a, **k)
             if not _gate.in_operation():
@@ -320,6 +331,9 @@ def _wrap_client_flood_floor(client, account_id):
         except Exception as e:
             if type(e).__name__ == "FloodWaitError":
                 secs = getattr(e, "seconds", 0) or 0
+                # Настоящая пауза Telegram: отметка «пауза наша» больше не
+                # верна, флуд обязан засчитаться как флуд.
+                _pg.clear_self_imposed(aid)
                 for n in names:
                     _fe.note_floor(aid, n, secs)
             else:

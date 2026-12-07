@@ -12446,6 +12446,9 @@ const SCREEN_MODULES = {
       {key:'accounts',  label:'📱 Аккаунты',             sid:'s-shield',      open: () => openShield()},
       {key:'resources', label:'🕶 Каналы, чаты, боты',   sid:'s-shieldcheck', open: () => openShieldCheck()},
       {key:'habits',    label:'⚛️ Риск бана',             sid:'s-physics',     open: () => openPhysics()},
+      // Состояние каждого аккаунта прямо сейчас и предохранитель темпа
+      // (лимиты по видам действий) — screens/pace_guard.js.
+      {key:'pace',      label:'⏱ Темп и состояние',      sid:'s-pace',        open: () => openPaceGuard()},
     ],
   },
   // «CRM», «Сделки», «Воронка денег» и «Когорты и LTV» смотрели на одних и
@@ -42839,6 +42842,7 @@ function renderAudSegChart(segments) {
 <script src="screens/channel_settings.js"></script>
 <script src="screens/notify_routes.js"></script>
 <script src="screens/shield_check.js"></script>
+<script src="screens/pace_guard.js"></script>
 <script src="screens/op_cleanup.js"></script>
 <script src="screens/ad_intel.js"></script>
 <script src="screens/account_login.js"></script>
