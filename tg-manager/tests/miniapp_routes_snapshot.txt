@@ -302,6 +302,7 @@ GET /api/miniapp/mass_publish/targets
 GET /api/miniapp/mass_targets
 GET /api/miniapp/mesh/task/{task_id}
 GET /api/miniapp/mesh/tasks
+GET /api/miniapp/mimvox
 GET /api/miniapp/mirror
 GET /api/miniapp/money_funnel
 GET /api/miniapp/money_settings
@@ -744,6 +745,7 @@ HEAD /api/miniapp/mass_publish/targets
 HEAD /api/miniapp/mass_targets
 HEAD /api/miniapp/mesh/task/{task_id}
 HEAD /api/miniapp/mesh/tasks
+HEAD /api/miniapp/mimvox
 HEAD /api/miniapp/mirror
 HEAD /api/miniapp/money_funnel
 HEAD /api/miniapp/money_settings
@@ -1234,6 +1236,7 @@ POST /api/miniapp/media/receipt
 POST /api/miniapp/media/upload
 POST /api/miniapp/mesh/task
 POST /api/miniapp/mesh/task/{task_id}/drop
+POST /api/miniapp/mimvox/speech
 POST /api/miniapp/mirror
 POST /api/miniapp/money_funnel/spend
 POST /api/miniapp/money_settings

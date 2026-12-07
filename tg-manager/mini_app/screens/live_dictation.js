@@ -20,6 +20,11 @@ function liveDictationCancel(text) {
   const store = _liveDictationStore();
   if (store.api) store.api.cancel(text);
 }
+function liveDictationSpeak(name) {
+  const editor = name === 'vault' ? document.getElementById('vchatInput')
+    : name === 'inbox' ? _ibEl('ibReplyText') : null;
+  if (editor) { liveDictationCancel(); return openMimvox(editor.value); }
+}
 window.liveDictationControls = liveDictationControls;
 window.liveDictationStart = liveDictationStart;
 window.liveDictationStop = liveDictationStop;
@@ -88,6 +93,7 @@ function createLiveDictationCore() {
       <button type="button" class="btn btn-s" data-dictation-session hidden style="min-height:44px;min-width:44px;white-space:normal" onclick="liveDictationStop()">Остановить</button>
       <button type="button" class="btn btn-s" data-dictation-session hidden style="min-height:44px;min-width:44px;white-space:normal" onclick="liveDictationCancel()">Отменить</button></div>` : ''}
       <div data-dictation-status role="status" aria-live="polite" style="font-size:12px"></div>
+      <button type="button" class="btn btn-s" style="min-height:44px;margin-top:4px" onclick="liveDictationSpeak('${name}')">🎙 Озвучить черновик</button>
       <div data-dictation-interim aria-label="Промежуточный текст диктовки" style="font-size:12px;color:var(--hint);white-space:pre-wrap"></div></div>`;
   };
   function start(name) {
