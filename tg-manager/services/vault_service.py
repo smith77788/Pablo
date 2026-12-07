@@ -326,20 +326,26 @@ async def set_notify_prefs(pool, owner_id: int, notify_deleted: bool | None = No
 # ── Лента «Недавно удалённое / изменённое» (кросс-чат) ───────────────────────
 
 async def recent_activity(pool, owner_id: int, kind: str = "deleted",
-                          limit: int = 100) -> list[dict]:
+                          limit: int = 100, offset: int = 0) -> list[dict]:
     """Последние удалённые (kind='deleted') или изменённые (kind='edited') сообщения
-    по всем чатам — экран «ловца»."""
+    по всем чатам — экран «ловца».
+
+    `offset` нужен ровно потому, что лента обрезалась сотней записей, а экран
+    печатал «total» равным длине этой сотни: у владельца, которому собеседники
+    чистят переписку, сто последних удалений — это день-два, а выглядело это
+    как вся история хранилища.
+    """
     if kind == "edited":
-        cond, order = "is_edited=TRUE", "edited_at DESC"
+        cond, order = "is_edited=TRUE", "edited_at DESC, msg_id DESC"
     else:
-        cond, order = "is_deleted=TRUE", "deleted_at DESC"
+        cond, order = "is_deleted=TRUE", "deleted_at DESC, msg_id DESC"
     rows = await pool.fetch(
         f"""SELECT chat_id, msg_id, direction, text_enc, edit_history, media_type,
                    peer_name, peer_username, msg_date, deleted_at, edited_at,
                    is_deleted, is_edited
             FROM vault_messages WHERE owner_id=$1 AND {cond}
-            ORDER BY {order} NULLS LAST LIMIT $2""",
-        owner_id, min(int(limit), 500))
+            ORDER BY {order} NULLS LAST LIMIT $2 OFFSET $3""",
+        owner_id, min(int(limit), 500), max(0, int(offset)))
     out = []
     for r in rows:
         d = _ui_message(r)
@@ -352,6 +358,14 @@ async def recent_activity(pool, owner_id: int, kind: str = "deleted",
             d["was"] = decrypt_token(hist[-1]) if hist else ""   # прошлая версия
         out.append(d)
     return out
+
+
+async def recent_activity_total(pool, owner_id: int, kind: str = "deleted") -> int:
+    """Сколько записей в ленте «ловца» всего — для честного «показано N из M»."""
+    cond = "is_edited=TRUE" if kind == "edited" else "is_deleted=TRUE"
+    return int(await pool.fetchval(
+        f"SELECT COUNT(*) FROM vault_messages WHERE owner_id=$1 AND {cond}",
+        owner_id) or 0)
 
 
 # ── Чтение архива (для мини-аппа), строго owner-scoped ───────────────────────

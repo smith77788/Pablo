@@ -4968,8 +4968,14 @@ def removed_channel_restore_reason(has_binding: bool) -> str:
 
 
 async def list_removed_channels(pool: asyncpg.Pool, owner_id: int, limit: int = 500,
-                                *, channel_id: int | None = None) -> list[dict]:
-    """Удалённые владельцем и пропавшие в Telegram каналы — для экрана."""
+                                *, channel_id: int | None = None,
+                                offset: int = 0) -> list[dict]:
+    """Удалённые владельцем и пропавшие в Telegram каналы — для экрана.
+
+    `offset` нужен потому, что экран печатал «total» равным длине выдачи:
+    пятьсот строк выглядели как пятьсот из пятисот при любом числе удалённых,
+    а «Вернуть» для остальных просто не существовало.
+    """
     rows = await pool.fetch(
         f"""SELECT channel_id, reason, detail, title, username, type, removed_at,
                   r.acc_id IS NOT NULL AS has_binding,
@@ -4977,8 +4983,8 @@ async def list_removed_channels(pool: asyncpg.Pool, owner_id: int, limit: int = 
              FROM removed_channels r
             WHERE owner_id=$1 AND ($3::bigint IS NULL OR channel_id=$3)
             ORDER BY removed_at DESC, channel_id
-            LIMIT $2""",
-        owner_id, int(limit), channel_id,
+            LIMIT $2 OFFSET $4""",
+        owner_id, int(limit), channel_id, max(0, int(offset)),
     )
     result = []
     for row in rows or []:
@@ -4988,6 +4994,15 @@ async def list_removed_channels(pool: asyncpg.Pool, owner_id: int, limit: int = 
             item["restore_reason"] = removed_channel_restore_reason(has_binding)
         result.append(item)
     return result
+
+
+async def count_removed_channels(pool: asyncpg.Pool, owner_id: int,
+                                 *, channel_id: int | None = None) -> int:
+    """Сколько удалённых/пропавших ресурсов всего — для честного «из N»."""
+    return int(await pool.fetchval(
+        "SELECT COUNT(*) FROM removed_channels"
+        " WHERE owner_id=$1 AND ($2::bigint IS NULL OR channel_id=$2)",
+        owner_id, channel_id) or 0)
 
 
 async def forget_removed_channels(pool: asyncpg.Pool, owner_id: int, channel_ids: list) -> None:

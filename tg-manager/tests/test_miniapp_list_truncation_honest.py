@@ -60,12 +60,24 @@ def test_list_loaders_request_explicit_page():
     assert "limit" in builder and "offset" in builder, (
         "_chQuery обязан задавать и limit, и offset — иначе страница «как выйдет»")
 
-    for fn in ("openChannels", "reloadChannels"):
-        assert _asks_for_a_page(_body(fn)), (
-            f"{fn} должен запрашивать страницу явно (limit+offset)")
+    # openChannels теперь только открывает экран и зовёт reloadChannels —
+    # страницу задаёт тот. Делегирование признаём ровно к нему, потому что он
+    # проверяется здесь же: иначе «передал дальше» стало бы способом не
+    # задавать страницу вовсе.
+    assert _asks_for_a_page(_body("reloadChannels")), (
+        "reloadChannels должен запрашивать страницу явно (limit+offset)")
+    opener = _body("openChannels")
+    assert _asks_for_a_page(opener) or "reloadChannels(" in opener, (
+        "openChannels не запрашивает страницу и не передаёт это reloadChannels")
 
     more = _body("loadMoreChannels")
-    assert "offset=" in more or "_chQuery(CH_OFFSET)" in more, (
+    # Смещение сначала снимают в локальную переменную (вместе с поколением и
+    # срезом, чтобы поздний ответ не дописал чужую страницу), поэтому
+    # `_chQuery(CH_OFFSET)` дословно больше не встречается. Важно другое:
+    # догрузка берёт смещение ИЗ CH_OFFSET и отдаёт его сборщику адреса.
+    assert "CH_OFFSET" in more, "догрузка каналов больше не смотрит на смещение"
+    assert ("offset=" in more or "_chQuery(offset)" in more
+            or "_chQuery(CH_OFFSET)" in more), (
         "догрузка каналов идёт по offset")
 
 

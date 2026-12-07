@@ -1235,14 +1235,25 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        lim = _list_limit(request, 200, 500)
+        off = _list_offset(request)
         rows = await _safe_fetch(pool,
             """SELECT d.username, d.acc_id, d.linked_bot_id, d.last_seen,
                       a.first_name, a.phone
                  FROM discovered_bots d
                  LEFT JOIN tg_accounts a ON a.id = d.acc_id
                 WHERE d.owner_id=$1
-                ORDER BY (d.linked_bot_id IS NULL) DESC, d.username
-                LIMIT 500""", uid)
+                ORDER BY (d.linked_bot_id IS NULL) DESC, d.username, d.id
+                LIMIT $2 OFFSET $3""", uid, lim, off)
+        # Плитки «Найдено / Подключено / Осталось» считались по ЗАГРУЖЕННОЙ
+        # странице: `total` равнялся длине куска, то есть пятистам при любом
+        # числе найденных ботов, а «Осталось» выходило нулём ровно тогда, когда
+        # неподключённые не влезли. Счёт — в базе, по всей выборке.
+        _tally = await _safe_fetchrow(pool,
+            "SELECT COUNT(*) AS n, COUNT(linked_bot_id) AS linked"
+            " FROM discovered_bots WHERE owner_id=$1", uid)
+        total_n = int((_tally or {}).get("n") or 0)
+        connected_n = int((_tally or {}).get("linked") or 0)
         out = []
         for r in (rows or []):
             d = dict(r)
@@ -1252,8 +1263,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 f"#{d['acc_id']}" if d.get("acc_id") else "")
             out.append(d)
         return _json_resp({"ok": True, "bots": out,
-                           "total": len(out),
-                           "connected": sum(1 for x in out if x["connected"])})
+                           "connected": connected_n,
+                           **_page_meta(off, lim, len(out), total_n)})
 
     async def set_bot_swarm_api(request: web.Request) -> web.Response:
         """Включить или выключить бота в «Рое».

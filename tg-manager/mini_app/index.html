@@ -13363,12 +13363,19 @@ async function cwStart(){
 let CW_DETAIL_ID = 0;
 function cwOpenDetail(id){ CW_DETAIL_ID=id; push('s-cwdetail'); cwDetailLoad(); }
 const CW_KIND_LBL = {reply:'ответ', seed:'своя реплика', reaction:'реакция', turn:'ход'};
-async function cwDetailLoad(){
+// Журнал ходов копится страницами: раньше он обрезался шестьюдесятью записями
+// молча, и у сессии, проработавшей неделю, «Журнал ходов» показывал последний
+// день как всю историю.
+let CW_LOG = [], CW_LOG_TOTAL = 0;
+async function cwDetailLoad(more){
   const el=document.getElementById('cwDetailBody'); if(!el||!CW_DETAIL_ID) return;
-  el.innerHTML='<div class="spin-wrap"><div class="spin"></div></div>';
+  if(!more){ CW_LOG=[]; CW_LOG_TOTAL=0; el.innerHTML='<div class="spin-wrap"><div class="spin"></div></div>'; }
   try{
-    const r=await api(`/api/miniapp/chatwarmup/session/${CW_DETAIL_ID}`);
-    const s=r.session||{}, accs=r.by_account||[], lg=r.log||[];
+    const _off = more ? CW_LOG.length : 0;
+    const r=await api(`/api/miniapp/chatwarmup/session/${CW_DETAIL_ID}?limit=60&offset=${_off}`);
+    CW_LOG = _off ? CW_LOG.concat(listOf(r,'log')) : listOf(r,'log');
+    CW_LOG_TOTAL = totalOf(r, CW_LOG);
+    const s=r.session||{}, accs=r.by_account||[], lg=CW_LOG;
     const badge=s.status==='active'?'🟢 активен':(s.status==='paused'?'⏸ пауза':'⏹ остановлен');
     const modeLbl=({mixed:'смешанный',engage:'вовлечение',seed:'оживление'})[s.mode]||s.mode||'';
     let html_hint='';
@@ -13415,7 +13422,7 @@ async function cwDetailLoad(){
           return `<div class="li"><div class="li-body"><div class="li-name" style="font-size:12px">${head}</div>
             <div class="li-sub" style="white-space:normal">${body}</div>
             <div class="li-sub" style="color:var(--hint)">${x.at?ago(x.at):''}</div></div></div>`;
-        }).join('')+'</div>'
+        }).join('')+'</div>'+moreBtn(lg.length, CW_LOG_TOTAL, 'cwDetailLoad(1)')
       : '<div style="font-size:12px;color:var(--hint)">Пока пусто. Записи появятся после первого хода флота.</div>';
     el.innerHTML=html;
   }catch(e){el.innerHTML=errHtml(errRu(e),'cwDetailLoad()');}
@@ -14576,18 +14583,21 @@ async function removeChannel(chId, _el, label) {
 // Удалённые владельцем и пропавшие в Telegram каналы/чаты. Раньше удалённый
 // канал возвращал следующий «Импорт с аккаунтов», а канал, удалённый в самом
 // Telegram, висел в списке и брался в рассылки, пока не падал каждый раз.
-async function openRemovedChannels(channelId = '') {
-  showModal('mo-removed-channels');
+let RMCH_ROWS = [], RMCH_TOTAL = 0;
+async function openRemovedChannels(channelId = '', more) {
+  if (!more) { showModal('mo-removed-channels'); RMCH_ROWS = []; RMCH_TOTAL = 0; }
   const box = document.getElementById('rmChList');
   if (!box) return;
   const request = Symbol();
   box.removalRequest = request;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (!more) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/channels/removed' +
-      (channelId ? '?channel_id=' + encodeURIComponent(channelId) : ''));
+    const _off = more ? RMCH_ROWS.length : 0;
+    const d = await api('/api/miniapp/channels/removed?limit=200&offset=' + _off +
+      (channelId ? '&channel_id=' + encodeURIComponent(channelId) : ''));
     if (box.removalRequest !== request) return;
-    const rows = d.channels || [];
+    const rows = _off ? RMCH_ROWS.concat(listOf(d, 'channels')) : listOf(d, 'channels');
+    RMCH_ROWS = rows; RMCH_TOTAL = totalOf(d, rows);
     if (!rows.length) {
       box.innerHTML = empty('✅', 'Пусто', channelId
         ? 'Этот ресурс уже отсутствует в списке восстановления'
@@ -14606,7 +14616,8 @@ async function openRemovedChannels(channelId = '') {
       const restore = unavailable ? '' :
         `<button class="btn btn-s" style="padding:6px 10px;min-width:0;font-size:12px" data-restore-channel="${esc(id)}" data-restore-scope="${esc(channelId)}" onclick="restoreRemovedChannel(this.dataset.restoreChannel, this)">↩️ Вернуть</button>`;
       return `<div class="li" style="cursor:default"><div class="li-body"><div class="li-name">${esc(name)}</div>${why}${hint}${unavailable}</div>${restore}</div>`;
-    }).join('');
+    }).join('') + moreBtn(rows.length, RMCH_TOTAL,
+      "openRemovedChannels('" + escJs(channelId) + "', 1)");
   } catch(e) {
     if (box.removalRequest === request) box.innerHTML = errHtml(errRu(e), retryCall('openRemovedChannels', channelId));
   }
@@ -23871,13 +23882,19 @@ async function vaultDoSearch() {
 }
 
 // «Ловец»: лента удалённых/изменённых собеседником по всем чатам.
-async function openVaultRecent(kind) {
-  push('s-vaultrecent');
-  txt('vrecent-title', kind === 'edited' ? '✏️ Изменённые' : '🗑 Удалённые собеседником');
-  txt('vaultRecentList','<div class="spin-wrap"><div class="spin"></div></div>');
+let VREC_ROWS = [], VREC_TOTAL = 0, VREC_KIND = '';
+async function openVaultRecent(kind, more) {
+  if (!more) {
+    push('s-vaultrecent');
+    txt('vrecent-title', kind === 'edited' ? '✏️ Изменённые' : '🗑 Удалённые собеседником');
+    txt('vaultRecentList','<div class="spin-wrap"><div class="spin"></div></div>');
+    VREC_ROWS = []; VREC_TOTAL = 0; VREC_KIND = kind;
+  }
   try {
-    const d = await api(vaultPath('/api/miniapp/vault/recent?type='+kind));
-    const items = d.items || [];
+    const _off = more ? VREC_ROWS.length : 0;
+    const d = await api(vaultPath('/api/miniapp/vault/recent?type='+kind+'&limit=100&offset='+_off));
+    const items = _off ? VREC_ROWS.concat(listOf(d, 'items')) : listOf(d, 'items');
+    VREC_ROWS = items; VREC_TOTAL = totalOf(d, items);
     if (!items.length) { txt('vaultRecentList', empty(kind==='edited'?'✏️':'🗑', 'Пока пусто', kind==='edited'?'Изменённые собеседником сообщения появятся здесь':'Удалённые собеседником сообщения появятся здесь')); return; }
     items.forEach(m => { VAULT_NAMES[m.chat_id] = m.peer_name; });
     txt('vaultRecentList', items.map(m => {
@@ -23893,7 +23910,7 @@ async function openVaultRecent(kind) {
         <div class="li-body"><div class="li-name">${esc(m.peer_name)}</div>${bodyHtml}
           <div style="font-size:10px;color:var(--hint);margin-top:2px">${when}</div></div>
         <div class="li-right"><span class="chev">›</span></div></div>`;
-    }).join(''));
+    }).join('') + moreBtn(items.length, VREC_TOTAL, "openVaultRecent('"+escJs(kind)+"', 1)"));
   } catch(e) { txt('vaultRecentList', errHtml(errRu(e),"openVaultRecent('"+kind+"')")); }
 }
 
@@ -28756,7 +28773,7 @@ let SPC = {data: null, edit: null, previewTimer: 0, counts: null};
 // «🎯 План роста» (screens/growth_plan.js): цели и открытая цель.
 let GP = {data: null, goal: null, edit: null};
 // «🔭 Радар ниши» (screens/niche.js): кампании ниши и каталог найденного.
-let NR = {data: null, edit: null, openCampaign: null, status: ''};
+let NR = {data: null, edit: null, openCampaign: null, status: '', log: [], logTotal: 0};
 let UC_CHAT_SEL = new Map();
 
 const UC_KIND_BOX = {channels:'ucKChannels', chats:'ucKChats', bots:'ucKBots', dm:'ucKDm'};
@@ -29952,6 +29969,7 @@ function _regCheckRow(c) {
 // Композер Кампаний в ЛС единый — openCmpModal()/saveCmp() (см. выше).
 // Прежний тонкий openDmModal/submitDmCampaign удалён (дубль-путь).
 let CUR_DM_CAMPAIGNS = [];   // кэш списка: правка берёт кампанию отсюда
+let DM_CMP_TOTAL = 0;        // сколько кампаний всего (сервер считает по всей выборке)
 const DM_STATUS = {draft:'📝 Черновик',running:'▶️ Выполняется',paused:'⏸ Пауза',done:'✅ Завершена',failed:'❌ Ошибка'};
 // Подпись аудитории: со списком в 20 кампаний по одному названию не понять,
 // куда какая целится. 'crm' — устаревшая цель (легаси-таблица), новые
@@ -29962,17 +29980,25 @@ const DM_TARGET = {
   segment:'сегмент контактов', parsed_audience:'аудитория парсера',
   import_list:'свой список', crm:'CRM-контакты (устар.)',
 };
-async function openDmCampaigns() {
-  push('s-dmcampaigns');
-  txt('dmStats','<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('dmList','');
+async function openDmCampaigns(more) {
+  if (!more) {
+    push('s-dmcampaigns');
+    txt('dmStats','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('dmList','');
+    CUR_DM_CAMPAIGNS = []; DM_CMP_TOTAL = 0;
+  }
   try {
-    const d = await api('/api/miniapp/dm_campaigns');
-    const cmp = d.campaigns||[];
+    const _off = more ? CUR_DM_CAMPAIGNS.length : 0;
+    const d = await api('/api/miniapp/dm_campaigns?limit=50&offset='+_off);
+    const cmp = _off ? CUR_DM_CAMPAIGNS.concat(listOf(d, 'campaigns')) : listOf(d, 'campaigns');
     CUR_DM_CAMPAIGNS = cmp;
-    const cmpTotal = (d.total!=null?d.total:cmp.length);
-    const running = cmp.filter(c=>c.status==='running').length;
-    const done = cmp.filter(c=>c.status==='done').length;
+    const cmpTotal = totalOf(d, cmp);
+    DM_CMP_TOTAL = cmpTotal;
+    // Счёт по статусам приходит с сервера по ВСЕЙ выборке: посчитанный по
+    // загруженной странице, он отвечал «сколько идёт среди свежих пятидесяти».
+    const sc = d.status_counts || {};
+    const running = sc.running != null ? sc.running : cmp.filter(c=>c.status==='running').length;
+    const done = sc.done != null ? sc.done : cmp.filter(c=>c.status==='done').length;
     txt('dmStats',`
       <div class="kpi-card"><div class="kpi-val">${cmpTotal}</div><div class="kpi-lbl">Всего</div></div>
       <div class="kpi-card"><div class="kpi-val" style="color:var(--green)">${running}</div><div class="kpi-lbl">Запущено</div></div>
@@ -30010,7 +30036,7 @@ async function openDmCampaigns() {
           <button class="icon-btn sm danger" onclick="deleteDm(${c.id},'${c.status}', this)" aria-label="Удалить" title="Удалить">🗑</button>
         </div>
       </div>`;
-    }).join(''));
+    }).join('') + moreBtn(cmp.length, cmpTotal, 'openDmCampaigns(1)'));
   } catch(e) {
     txt('dmStats','');
     txt('dmList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('openDmCampaigns')}));
@@ -31722,7 +31748,8 @@ const WLOG_ACTION = {
   top_peers:'Обновлял частые контакты', open_folders:'Открывал папки',
   settings_peek:'Заглядывал в настройки'};
 let _WL_ID = null;        // план, чей журнал открыт
-let _WL_ACTS = [];        // загруженные действия (60 последних)
+let _WL_ACTS = [];        // загруженные действия (страница за страницей)
+let _WL_TOTAL = 0;        // сколько действий всего в журнале аккаунта
 let _WL_FAIL_ONLY = false;
 // Длинную ошибку строка не вмещает: раньше её обрезало на 70 символах и
 // остаток пропадал, хотя именно в нём обычно сказано, что делать.
@@ -31755,15 +31782,18 @@ function wlogRender() {
         <div class="row-name">${esc(WLOG_ACTION[a.action]||a.action)}${a.target?' · '+esc(String(a.target).substring(0,40)):''}</div>
         <div class="li-sub wrap">${esc(ago(a.at))}${err?' · '+esc(err.substring(0,70)):''}</div>
       </div><span class="chev">›</span></div>`;
-  }).join(''));
+  }).join('') + (_WL_FAIL_ONLY ? '' : moreBtn(_WL_ACTS.length, _WL_TOTAL, 'openWarmupLog(_WL_ID, 1)')));
 }
-async function openWarmupLog(planId) {
-  push('s-warmuplog');
-  _WL_ID = planId; _WL_FAIL_ONLY = false;
-  txt('wlogHead','');
-  txt('wlogList','<div class="spin-wrap"><div class="spin"></div></div>');
+async function openWarmupLog(planId, more) {
+  if (!more) {
+    push('s-warmuplog');
+    _WL_ID = planId; _WL_FAIL_ONLY = false; _WL_ACTS = []; _WL_TOTAL = 0;
+    txt('wlogHead','');
+    txt('wlogList','<div class="spin-wrap"><div class="spin"></div></div>');
+  }
   try {
-    const d = await api('/api/miniapp/warmup/'+planId+'/log');
+    const _off = more ? _WL_ACTS.length : 0;
+    const d = await api('/api/miniapp/warmup/'+planId+'/log?limit=60&offset='+_off);
     const p = d.plan||{}, h = p.health||{}, w = d.week||{}, c = d.circle||{};
     const col = WARMUP_STATE_COLOR[h.state] || 'var(--hint)';
     // Управление планом жило только в списке прогрева, а решение «остановить»
@@ -31784,13 +31814,16 @@ async function openWarmupLog(planId) {
       </div>
       ${ctl.length?`<div style="display:flex;gap:8px;margin-top:10px">${ctl.join('')}</div>`:''}`);
     _WL_CIRCLE = c.examples||[];
-    _WL_ACTS = d.actions||[];
+    _WL_ACTS = _off ? _WL_ACTS.concat(listOf(d, 'actions')) : listOf(d, 'actions');
+    _WL_TOTAL = totalOf(d, _WL_ACTS);
     // Фильтр по загруженным действиям, а не по всей истории: так и написано,
-    // чтобы число под фильтром не спорило с недельной сводкой выше.
+    // чтобы число под фильтром не спорило с недельной сводкой выше. Поэтому
+    // же в подписи стоит «из N»: раньше журнал обрезался шестьюдесятью
+    // строками молча, и «Все 60» читались как вся история прогрева.
     const fails = _WL_ACTS.filter(a=>!a.success).length;
     if (_WL_ACTS.length && fails) {
       txt('wlogSeg', `<div class="seg">
-        <div class="seg-opt on" onclick="wlogSeg(false,this)" role="button" tabindex="0">Все ${_WL_ACTS.length}</div>
+        <div class="seg-opt on" onclick="wlogSeg(false,this)" role="button" tabindex="0">Все ${_WL_ACTS.length}${_WL_TOTAL > _WL_ACTS.length ? ' из '+num(_WL_TOTAL) : ''}</div>
         <div class="seg-opt" onclick="wlogSeg(true,this)" role="button" tabindex="0">Неудачные ${fails}</div>
       </div>`);
     } else { txt('wlogSeg',''); }
