@@ -3,7 +3,8 @@
 Владелец заводит сколько угодно маршрутов — по одному на сеть проектов:
 КУДА (канал/группа, где главный бот админ), КАКИЕ боты (все или выбранные;
 id 0 — каналы/чаты, где админ сам главный бот) и КАКИЕ события («запустили
-бота», «заявка на вступление»). Событие уходит во ВСЕ подходящие маршруты.
+бота», «заявка на вступление»). Только обезличенная сводка уходит во все
+подходящие маршруты.
 
 Личка владельца остаётся страховкой: она замолкает, только если подходящий
 маршрут с «не дублировать в личку» действительно доставил сообщение. Канал,
@@ -120,11 +121,22 @@ async def delete_route(pool, owner_id: int, route_id: int) -> bool:
 
 
 async def deliver(pool, main_bot, owner_id: int, *, bot_id: int, event: str,
-                  text: str, reply_markup=None) -> bool:
-    """Разослать по подходящим маршрутам. True — личку можно не дублировать.
+                  count: int, new: int = 0) -> bool:
+    """Send an aggregate, never an identity, source label, or action target.
 
-    Сбой чтения маршрутов или доставки не мешает личке: вернётся False.
+    True suppresses the private copy only after a configured route succeeds.
     """
+    if type(count) is not int or count < 1 or type(new) is not int or not 0 <= new <= count:
+        return False
+    if event == "start":
+        text = f"👤 <b>Запуски бота: {count}</b> · новых: {new}"
+    elif event == "join_request":
+        text = f"📨 <b>Заявки на вступление: {count}</b>"
+    elif event == "join":
+        text = f"👥 <b>Новые участники: {count}</b>"
+    else:
+        return False
+
     try:
         routes = await list_routes(pool, owner_id)
     except Exception:
@@ -137,7 +149,7 @@ async def deliver(pool, main_bot, owner_id: int, *, bot_id: int, event: str,
             continue
         try:
             await main_bot.send_message(int(r["chat_id"]), text, parse_mode="HTML",
-                                        reply_markup=reply_markup,
+                                        reply_markup=None,
                                         disable_web_page_preview=True)
             if r.get("last_error"):
                 await _mark(pool, r["id"], None)

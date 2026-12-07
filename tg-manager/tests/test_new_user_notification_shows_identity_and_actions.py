@@ -10,7 +10,9 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import AsyncMock
 
+from database import db
 from services import bot_event_notify as ben
 from services import bot_notify_routes as routes
 from services import lead_desk as ld
@@ -144,11 +146,12 @@ def test_start_notification_goes_out_with_identity_and_menu(monkeypatch):
     sent = {}
     pending = []
 
-    async def deliver(pool, bot, owner, **kw):
-        sent.update(kw)
+    async def deliver_private(pool, bot, owner, kind, text, **kw):
+        sent.update(text=text, **kw)
         return True
 
-    monkeypatch.setattr(routes, "deliver", deliver)
+    monkeypatch.setattr(routes, "deliver", AsyncMock(return_value=False))
+    monkeypatch.setattr(db, "notify_if_enabled", deliver_private)
     monkeypatch.setattr(ben, "submit", lambda key, event, send: pending.append((event, send)))
     pool = _Pool()
 
@@ -170,11 +173,12 @@ def test_notification_survives_a_dead_database(monkeypatch):
     sent = {}
     pending = []
 
-    async def deliver(pool, bot, owner, **kw):
-        sent.update(kw)
+    async def deliver_private(pool, bot, owner, kind, text, **kw):
+        sent.update(text=text, **kw)
         return True
 
-    monkeypatch.setattr(routes, "deliver", deliver)
+    monkeypatch.setattr(routes, "deliver", AsyncMock(return_value=False))
+    monkeypatch.setattr(db, "notify_if_enabled", deliver_private)
     monkeypatch.setattr(ben, "submit", lambda key, event, send: pending.append((event, send)))
 
     async def run():
@@ -227,7 +231,6 @@ class _LivePool:
 
 
 def _live_run(monkeypatch, profile_result):
-    from database import db
     from services import account_console
 
     calls = []
@@ -244,11 +247,12 @@ def _live_run(monkeypatch, profile_result):
     sent = {}
     pending = []
 
-    async def deliver(pool, bot, owner, **kw):
-        sent.update(kw)
+    async def deliver_private(pool, bot, owner, kind, text, **kw):
+        sent.update(text=text, **kw)
         return True
 
-    monkeypatch.setattr(routes, "deliver", deliver)
+    monkeypatch.setattr(routes, "deliver", AsyncMock(return_value=False))
+    monkeypatch.setattr(db, "notify_if_enabled", deliver_private)
     monkeypatch.setattr(ben, "submit", lambda key, event, send: pending.append((event, send)))
     pool = _LivePool()
 
