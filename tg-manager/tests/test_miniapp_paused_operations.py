@@ -95,6 +95,8 @@ class _Pool:
 
     async def fetch(self, query: str, *args):
         self.queries.append(query)
+        if "operation_page_snapshot" in query:
+            return [{"id": None, "_total": 0, "_counts": None}]
         return []
 
     async def fetchval(self, query: str, *args):
