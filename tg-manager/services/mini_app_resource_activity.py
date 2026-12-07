@@ -66,14 +66,22 @@ def setup_routes(app, pool) -> None:
         except Exception:
             log.debug("ract_options: ресурсы uid=%s", uid, exc_info=True)
             resources = []
+        # Список выбора обрезался двумя сотнями БЕЗ слова об остатке: у
+        # владельца с большим флотом аккаунты за двухсотым нельзя было ни
+        # увидеть, ни выбрать — галочки существуют только у нарисованной
+        # строки. Потолок поднят, а остаток теперь считается и называется.
         accounts = await _safe_fetch(pool,
             """SELECT id, COALESCE(NULLIF(first_name,''), phone, '') AS name
                  FROM tg_accounts
                 WHERE owner_id=$1 AND session_str IS NOT NULL
                 ORDER BY id
-                LIMIT 200""", uid) or []
+                LIMIT 1000""", uid) or []
+        accounts_total = await _safe_count(pool,
+            "SELECT COUNT(*) FROM tg_accounts"
+            " WHERE owner_id=$1 AND session_str IS NOT NULL", uid)
         return _json_resp({
             "accounts": [dict(a) for a in accounts],
+            "accounts_total": int(accounts_total or 0),
             "resources": resources,
             "profiles": [{"key": k, "label": v}
                          for k, v in _ae.PROFILE_LABELS.items()],

@@ -72,9 +72,15 @@ async function igCrmSaveSegment(overwrite){
     igEl('igCrmSegmentStatus').textContent='Фильтры сохранены. Сообщения не отправлялись.';
   }catch(error){igError('igCrmSegmentStatus',error);}finally{igGetState().busy.delete('segment');}
 }
+// Удаление сегмента было привязано к кнопке напрямую и спрашивало НИЧЕГО:
+// одно касание — и сохранённый набор фильтров исчезал. Восстановить его
+// можно только собрав фильтры заново, то есть действие необратимо.
 async function igCrmDeleteSegment(){
   const id=Number(igValue('igCrmSegmentSelect'));
   if(!id){igEl('igCrmSegmentStatus').textContent='Выберите сегмент для удаления.';return;}
+  const chosen=(igGetCrmState().segments||[]).find(segment=>Number(segment.id)===id);
+  if(!await askConfirm('Удалить сегмент'+(chosen&&chosen.name?' «'+chosen.name+'»':'')+
+    '?\n\nНабор фильтров исчезнет — собрать его заново придётся вручную. Карточки контактов сохранятся.'))return;
   if(igGetState().busy.has('segment'))return;
   igGetState().busy.add('segment');
   try{

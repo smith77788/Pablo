@@ -146,16 +146,46 @@ async function openRactModal() {
     + esc(p.label) + '</option>').join('');
   // Аккаунт без живой сессии сервер всё равно не возьмёт, поэтому таких в
   // списке нет вовсе: предложить и молча потерять — хуже, чем не предложить.
+  const accsTotal = Number(RACT_OPTS && RACT_OPTS.accounts_total || accs.length);
+  // Поиск по списку: на флоте в сотни аккаунтов пролистать галочки глазами
+  // нельзя, а пропущенный аккаунт — это аккаунт, который не оживляют.
+  const accsHead = accs.length > 12
+    ? '<input type="text" class="inp" id="ractAccQ" placeholder="🔍 Найти аккаунт"'
+      + ' aria-label="Поиск по аккаунтам" autocomplete="off"'
+      + ' oninput="ractFilterAccs(this.value)" style="margin:0 0 6px">'
+      + '<div id="ractAccNone" style="display:none;font-size:12px;color:var(--hint);padding:4px 0">Ничего не найдено</div>'
+    : '';
+  // Остаток называем вслух: обрезанный список выбора молча лишает владельца
+  // аккаунтов, которых он в нём не видит.
+  const accsTail = accsTotal > accs.length
+    ? '<div style="font-size:12px;color:var(--orange);padding:6px 0">Показаны первые '
+      + num(accs.length) + ' из ' + num(accsTotal) + ' аккаунтов — уточните поиск.</div>'
+    : '';
   document.getElementById('ractAccs').innerHTML = accs.length
-    ? accs.map(a => '<label style="display:flex;gap:8px;align-items:center;font-size:13px;padding:4px 0">'
+    ? accsHead + accs.map(a => '<label class="ract-acc-row" data-name="' + esc(String(a.name || ('Аккаунт ' + a.id)).toLowerCase()) + '" style="display:flex;gap:8px;align-items:center;font-size:13px;padding:4px 0">'
         + '<input type="checkbox" class="ract-acc" value="' + Number(a.id) + '">'
-        + '<span>' + esc(a.name || ('Аккаунт ' + a.id)) + '</span></label>').join('')
+        + '<span>' + esc(a.name || ('Аккаунт ' + a.id)) + '</span></label>').join('') + accsTail
     : '<div style="font-size:12px;color:var(--orange)">Нет аккаунтов с живой сессией — подключите аккаунт в разделе «Аккаунты».</div>';
   document.getElementById('ractRes').innerHTML = res.length
     ? res.map(r => '<label style="display:flex;gap:8px;align-items:center;font-size:13px;padding:4px 0">'
         + '<input type="checkbox" class="ract-res" value="' + esc(r.ref) + '">'
         + '<span>' + esc(r.label || r.ref) + '</span></label>').join('')
     : '<div style="font-size:12px;color:var(--hint)">Своих каналов и ботов не найдено — оживлять пока нечего.</div>';
+}
+
+// Фильтр прячет строки, а НЕ снимает галочки: выбранный и отфильтрованный
+// аккаунт обязан уехать в запуск, иначе поиск молча сужал бы выбор.
+function ractFilterAccs(v) {
+  const q = String(v || '').trim().toLowerCase();
+  let shown = 0;
+  document.querySelectorAll('#ractAccs .ract-acc-row').forEach(row => {
+    const box = row.querySelector('.ract-acc');
+    const hit = !q || (row.dataset.name || '').indexOf(q) >= 0 || (box && box.checked);
+    row.style.display = hit ? 'flex' : 'none';
+    if (hit) shown++;
+  });
+  const none = document.getElementById('ractAccNone');
+  if (none) none.style.display = shown ? 'none' : 'block';
 }
 
 function closeRactModal() { closeModal('ractMbg'); }
