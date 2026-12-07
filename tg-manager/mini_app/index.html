@@ -15908,6 +15908,10 @@ const CH_PAGE = 500;            // размер страницы
 let CH_TOTAL = 0;               // сколько всего каналов (серверный счёт)
 let CH_OFFSET = 0;              // сколько строк уже получено с сервера
 let CH_LOADING = false;
+let CH_GENERATION = 0;
+let CH_LOADED_SCOPE = null;
+let CH_PAGING_INCOMPLETE = false;
+let CH_SELECTION_REV = 0;
 let CH_SEARCH = '';
 let CH_FILTER = 'all';
 let _chSearchT = null;
@@ -15928,53 +15932,67 @@ function _chQuery(offset) {
 async function openChannels() {
   push('s-channels');
   fleetToolsInit('channels');
-  txt('chList', '<div class="spin-wrap"><div class="spin"></div></div>');
-  const box = document.getElementById('chLoadMore'); if (box) box.innerHTML = '';
+  return reloadChannels();
+}
+
+function _chInvalidate() {
+  clearTimeout(_chSearchT);
+  _chSearchT = null;
+  CH_GENERATION++;
+  CH_LOADED_SCOPE = null;
+  CH_PAGING_INCOMPLETE = false;
+  CH_LOADING = false;
   CH_OFFSET = 0;
-  try {
-    const d = await api(_chQuery(0));
-    catalogResourceMenus.channel = d.resource_menu === true;
-    CUR_CHANNELS = d.channels||[];
-    CH_OFFSET = CUR_CHANNELS.length;
-    CH_TOTAL = (d.total!=null?d.total:CUR_CHANNELS.length);
-    CH_COUNTS = d.counts || null;
-    renderChBlocks(d.blocks);
-    txt('ch-cnt', _chCountLabel());
-    renderChFilterChips();
-    if (!CUR_CHANNELS.length) { txt('chList', empty('📡','Нет каналов','Создайте сеть каналов или импортируйте существующие',
-      {label:'📡 Фабрика каналов', fn:'openChannelFactory()'})); renderChLoadMore(0); return; }
-    renderChannels();
-  } catch(e) {
-    txt('chList', errHtml(errRu(e),'openChannels()'));
-  }
+  CH_TOTAL = 0;
+  CUR_CHANNELS = [];
+  CH_SEL.clear();
+  CH_SELECTION_REV++;
+  delete FX_LAST.channels;
+  updateChSelBar();
+  txt('ch-cnt', '');
+  txt('chList', '<div class="spin-wrap" role="status" aria-label="Загрузка каталога"><div class="spin"></div></div>');
+  txt('chLoadMore', '');
+  renderChFilterChips();
+  if (typeof _fxMarkViews === 'function') _fxMarkViews('channels');
+}
+
+function _chCurrent(generation, scope) {
+  return generation === CH_GENERATION && scope === _chQuery(0);
 }
 
 async function loadMoreChannels() {
-  if (CH_LOADING || CH_OFFSET >= CH_TOTAL) return;
+  const generation = CH_GENERATION, scope = _chQuery(0), offset = CH_OFFSET;
+  if (CH_LOADED_SCOPE !== scope || CH_LOADING || offset >= CH_TOTAL) return;
   CH_LOADING = true;
   const box = document.getElementById('chLoadMore');
   if (box) box.innerHTML = '<div class="spin-wrap" style="padding:8px"><div class="spin"></div></div>';
   try {
-    const d = await api(_chQuery(CH_OFFSET));
+    const d = await api(_chQuery(offset));
+    if (!_chCurrent(generation, scope)) return;
     const more = d.channels||[];
     if (d.counts) CH_COUNTS = d.counts;
     // Страница могла вернуться пустой (каналы удалили между запросами) — тогда
     // дальше идти некуда, иначе кнопка «загрузить ещё» осталась бы вечной.
-    if (!more.length) { CH_TOTAL = CUR_CHANNELS.length; }
+    if (!more.length) {
+      // The snapshot changed between requests; do not certify completeness.
+      CH_PAGING_INCOMPLETE = true;
+      CH_TOTAL = CUR_CHANNELS.length;
+    }
     else {
       const known = new Set(CUR_CHANNELS.map(c=>String(c.channel_id)));
       more.forEach(c => { if (!known.has(String(c.channel_id))) CUR_CHANNELS.push(c); });
       CH_OFFSET += more.length;
       if (d.total!=null) CH_TOTAL = d.total;
     }
-    txt('ch-cnt', _chCountLabel());
+    txt('ch-cnt', 'Найдено: '+CH_TOTAL);
     renderChFilterChips();
     renderChannels();
     if (CH_SEL_MODE) updateChSelBar();
   } catch(e) {
+    if (!_chCurrent(generation, scope)) return;
     toast('⚠️ '+(errRu(e,'Ошибка')));
     if (box) box.innerHTML = '<button class="btn btn-s" onclick="loadMoreChannels()" style="width:100%;font-size:13px;padding:10px">↺ Повторить загрузку</button>';
-  } finally { CH_LOADING = false; }
+  } finally { if (_chCurrent(generation, scope)) CH_LOADING = false; }
 }
 
 // Срез и поиск применяет СЕРВЕР (см. _chQuery): фильтровать здесь ещё раз
@@ -15984,27 +16002,31 @@ function _chFiltered() { return CUR_CHANNELS; }
 // Смена поиска или среза — это НОВЫЙ запрос с первой страницы, а не фильтр по
 // уже загруженному: иначе видно только то, что успело приехать.
 async function reloadChannels() {
-  txt('chList', '<div class="spin-wrap"><div class="spin"></div></div>');
-  CH_OFFSET = 0;
+  _chInvalidate();
+  const generation = CH_GENERATION, scope = _chQuery(0);
   try {
-    const d = await api(_chQuery(0));
+    const d = await api(scope);
+    if (!_chCurrent(generation, scope)) return;
     catalogResourceMenus.channel = d.resource_menu === true;
     CUR_CHANNELS = d.channels || [];
     CH_OFFSET = CUR_CHANNELS.length;
     CH_TOTAL = (d.total != null ? d.total : CUR_CHANNELS.length);
-    if (d.counts) CH_COUNTS = d.counts;
+    CH_COUNTS = d.counts || null;
+    CH_LOADED_SCOPE = scope;
     renderChBlocks(d.blocks);
-    txt('ch-cnt', _chCountLabel());
+    txt('ch-cnt', 'Найдено: '+CH_TOTAL);
     renderChFilterChips();
     renderChannels();
-    if (CH_SEL_MODE) updateChSelBar();
   } catch(e) {
+    if (!_chCurrent(generation, scope)) return;
     txt('chList', errHtml(errRu(e), 'reloadChannels()'));
   }
 }
 function onChSearch(v) {
-  CH_SEARCH = (v||'').trim().toLowerCase();
-  clearTimeout(_chSearchT);
+  const value = (v||'').trim().toLowerCase();
+  if (value === CH_SEARCH) return;
+  CH_SEARCH = value;
+  _chInvalidate();
   _chSearchT = setTimeout(reloadChannels, 300);
 }
 function filterChannels(mode) {
@@ -16046,7 +16068,7 @@ function renderChFilterChips() {
   box.innerHTML = vis.map(([k,lbl,n]) =>
     `<span class="lf-chip${CH_FILTER===k?' on':''}" role="button" tabindex="0" aria-pressed="${CH_FILTER===k}" onclick="filterChannels('${k}')">${lbl} ${n}</span>`).join('');
 }
-function renderChLoadMore(shownCount) {
+function renderChLoadMore() {
   const box = document.getElementById('chLoadMore');
   if (!box) return;
   const loaded = CUR_CHANNELS.length;
@@ -16107,21 +16129,24 @@ function renderChBlocks(b) {
   el.innerHTML = html;
 }
 
-function renderChannels(_ignored) {
+function renderChannels() {
+  if (CH_LOADED_SCOPE !== _chQuery(0)) return;
   // Подсветка активного сохранённого вида идёт за фильтром и поиском.
   if (typeof _fxMarkViews === 'function') _fxMarkViews('channels');
   if (catalogResourceMenus.channel) {
     bindCatalogResourceActions(document.getElementById('chList'), 'channel', () => CUR_CHANNELS);
   }
   const list = _chFiltered();
-  if (CUR_CHANNELS.length && !list.length) {
-    txt('chList', empty('🔍','Ничего не найдено',
-      'Ни один канал не подходит под поиск и выбранный срез',
-      {label:'✖️ Сбросить поиск и срез', fn:'resetChFilters()'}));
-    renderChLoadMore(0);
+  if (!list.length) {
+    txt('chList', (CH_SEARCH || CH_FILTER !== 'all')
+      ? empty('🔍','Ничего не найдено','Ни один канал или чат не подходит под выбранный срез',
+          {label:'Сбросить поиск и срез', fn:'resetChFilters()'})
+      : empty('📡','Нет каналов и чатов','Создайте сеть каналов или импортируйте существующие',
+          {label:'📡 Фабрика каналов', fn:'openChannelFactory()'}));
+    renderChLoadMore();
     return;
   }
-  renderChLoadMore(list.length);
+  renderChLoadMore();
   txt('chList', list.map(c=>{
     const name = c.title||(c.username?'@'+c.username:'Канал #'+c.channel_id);
     const type = c.type==='supergroup'?'💬 Группа':c.type==='channel'?'📡 Канал':'💬 Чат';
@@ -16129,7 +16154,7 @@ function renderChannels(_ignored) {
     const isGroup = (c.type==='supergroup'||c.type==='group'||c.type==='chat');
     const blk = c.tg_block;
     const blkLine = blk ? `<div class="li-sub" style="color:var(--red,#e5484d)">⛔️ Заблокирован Telegram · ${esc(blk.reason)} · ${ago(blk.since)}</div>` : '';
-    const sel = CH_SEL.has(c.channel_id);
+    const sel = CH_SEL.has(Number(c.channel_id));
     const onclick = CH_SEL_MODE ? `toggleChSel('${c.channel_id}',event)` : `openChannel(${c.channel_id})`;
     const checkbox = CH_SEL_MODE ? `<div class="acc-check ${sel?'on':''}">${sel?'✓':''}</div>` : '';
     const right = CH_SEL_MODE ? '' : `<div class="li-right"><span class="badge b-bl">${num(c.member_count||0)}</span><span class="chev">›</span></div>`;
@@ -16155,20 +16180,24 @@ let CHM_OP = null;
 let CHM_TARGETS = [];
 function toggleChSelMode() {
   CH_SEL_MODE = !CH_SEL_MODE;
+  CH_SELECTION_REV++;
+  delete FX_LAST.channels;
   CH_SEL.clear();
   const btn = document.getElementById('chSelToggle');
   if (btn) btn.textContent = CH_SEL_MODE ? '✖️ Отмена' : '☑️ Выбрать';
   document.getElementById('chSelBar').style.display = CH_SEL_MODE ? '' : 'none';
   syncSelBarGap('chSelBar');
-  renderChannels(CUR_CHANNELS);
+  renderChannels();
   updateChSelBar();
 }
 function toggleChSel(id, ev) {
+  if (!CH_SEL_MODE || CH_LOADED_SCOPE !== _chQuery(0)) return;
   id = Number(id);
+  CH_SELECTION_REV++;
   if (!fleetRangePick('channels', _chFiltered().map(c=>Number(c.channel_id)), CH_SEL, id, ev)) {
     if (CH_SEL.has(id)) CH_SEL.delete(id); else CH_SEL.add(id);
   }
-  renderChannels(CUR_CHANNELS);
+  renderChannels();
   updateChSelBar();
 }
 // «Все» — это все, кто сейчас в списке после поиска и среза. Раньше сюда
@@ -16176,6 +16205,8 @@ function toggleChSel(id, ev) {
 // 700 каналах и странице в 500 массовое действие молча уходило по неполному
 // набору, а подтверждение обещало «в 500 каналах».
 function chSelAll() {
+  if (!CH_SEL_MODE || CH_LOADED_SCOPE !== _chQuery(0)) return;
+  CH_SELECTION_REV++;
   const list = _chFiltered();
   list.forEach(c=>CH_SEL.add(Number(c.channel_id)));
   renderChannels(); updateChSelBar();
@@ -16183,7 +16214,7 @@ function chSelAll() {
     toast(`Выбрано ${list.length} · загружено ${CUR_CHANNELS.length} из ${CH_TOTAL}`);
   }
 }
-function chSelClear() { CH_SEL.clear(); renderChannels(CUR_CHANNELS); updateChSelBar(); }
+function chSelClear() { CH_SELECTION_REV++; delete FX_LAST.channels; CH_SEL.clear(); renderChannels(); updateChSelBar(); }
 function updateChSelBar() {
   const el = document.getElementById('chSelCount');
   if (el) el.textContent = 'Выбрано: '+CH_SEL.size;
@@ -39130,10 +39161,6 @@ function num(v) {
 function kpiTone(n, tone) { return Number(n) > 0 ? 'color:var(--' + tone + ')' : ''; }
 
 // Счётчик над списком каналов: «1 каналов» и «3 каналов» не склонялись.
-function _chCountLabel() {
-  const n = (CH_COUNTS && CH_COUNTS.all!=null) ? CH_COUNTS.all : CH_TOTAL;
-  return n + ' ' + plural(n, 'канал', 'канала', 'каналов');
-}
 function plural(n, one, few, many) {
   n = Math.abs(Math.trunc(Number(n) || 0));
   const d = n % 10, h = n % 100;

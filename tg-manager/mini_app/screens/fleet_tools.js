@@ -258,7 +258,19 @@ async function botSelWholeFilter() {
   botSelAll();
 }
 async function chSelWholeFilter() {
-  await _fxLoadAll(() => CUR_CHANNELS.length, () => CH_TOTAL, loadMoreChannels);
+  const generation = CH_GENERATION, scope = CH_LOADED_SCOPE;
+  if (!scope || !CH_SEL_MODE || !_chCurrent(generation, scope)) return;
+  const selection = ++CH_SELECTION_REV;
+  const active = () => CH_SEL_MODE && CH_SELECTION_REV === selection &&
+    _chCurrent(generation, scope) && document.getElementById('s-channels')?.classList.contains('show');
+  // Do not bulk-select a partial slice or change selection after a newer click.
+  await _fxLoadAll(() => CUR_CHANNELS.length, () => active() ? CH_TOTAL : 0,
+    () => { if (active()) return loadMoreChannels(); });
+  if (!active()) return;
+  if (CH_PAGING_INCOMPLETE || CH_OFFSET < CH_TOTAL || CUR_CHANNELS.length < CH_TOTAL || CH_TOTAL > FLEET_MASS_CAP) {
+    toast('Весь срез не выбран. Догрузите список или уточните фильтр.');
+    return;
+  }
   chSelAll();
 }
 async function ppSelWholeFilter() {
