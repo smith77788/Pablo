@@ -202,20 +202,50 @@ async def _log_sequence_read_preflight(conn) -> None:
     log.info("backup sequence read preflight: total=%d unavailable=%d", row["total"], row["unavailable"])
 
 
+def _backup_sqlstate(error: Exception) -> str | None:
+    state = getattr(error, "sqlstate", None)
+    return state if isinstance(state, str) and re.fullmatch(r"[0-9A-Z]{5}", state) else None
+
+
+class _SequenceDumpError(RuntimeError):
+    """No sequence names, values or driver details may reach logs or chat."""
+
+    def __init__(self, message: str, sqlstate: str | None = None):
+        super().__init__(message)
+        self.sqlstate = sqlstate
+
+
 async def _dump_sequences(conn) -> tuple[dict[str, int], dict[str, bool]]:
-    rows = await conn.fetch(
-        "SELECT sequence_name FROM information_schema.sequences WHERE sequence_schema='public'")
+    # information_schema hides sequences when the backup role has no grants.
+    # Omitting one would make a syntactically valid archive lose its ID state.
+    try:
+        rows = await conn.fetch("""
+            SELECT c.relname AS sequence_name
+            FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public' AND c.relkind = 'S'
+            ORDER BY c.relname
+        """)
+    except Exception as exc:
+        raise _SequenceDumpError("не удалось прочитать каталог последовательностей",
+                                 _backup_sqlstate(exc)) from None
     values: dict[str, int] = {}
     called: dict[str, bool] = {}
-    for r in rows:
-        name = r["sequence_name"]
+    for row in rows:
         try:
+            name = row["sequence_name"]
             state = await conn.fetchrow(f"SELECT last_value, is_called FROM {_public_ident(name)}")
-            if state and state["last_value"] is not None:
-                values[name] = int(state["last_value"])
-                called[name] = bool(state["is_called"])
-        except Exception:
-            log.debug("db_backup: секвенция %s недоступна", name)
+            value = state["last_value"] if state is not None else None
+            flag = state["is_called"] if state is not None else None
+        except Exception as exc:
+            code = _backup_sqlstate(exc)
+            reason = ("недостаточно прав SELECT для чтения последовательности (42501)"
+                      if code == "42501" else "не удалось прочитать состояние последовательности")
+            raise _SequenceDumpError(reason, code) from None
+        if type(value) is not int or type(flag) is not bool:
+            raise _SequenceDumpError("полное состояние последовательности недоступно")
+        values[name] = value
+        called[name] = flag
     return values, called
 
 
@@ -241,7 +271,7 @@ async def create_archive(pool, *, exclude: Optional[set[str]] = None) -> bytes:
         # дампами разных таблиц дают несогласованный архив (child ссылается на
         # parent, которого нет в его дампе). При restore FK-триггеры выключены
         # (session_replication_role=replica), поэтому такой мусор зальётся МОЛЧА.
-        # Так же обеспечивает консистентность pg_dump.
+        # Это согласованный снимок строк таблиц; счётчики не подчиняются MVCC.
         async with conn.transaction(isolation="repeatable_read"):
             tables = await _list_tables(conn, exclude)
             await _log_sequence_read_preflight(conn)
@@ -685,6 +715,9 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
         return {"ok": False, "error": "нет назначения: задайте DB_BACKUP_CHAT_ID или ADMIN_IDS"}
     try:
         archive = await create_archive(pool)
+    except _SequenceDumpError as exc:
+        log.warning("db_backup: проверка счётчиков не прошла (SQLSTATE=%s)", exc.sqlstate or "нет")
+        return {"ok": False, "error": f"дамп: {exc}"}
     except Exception as e:
         log.warning("db_backup: снятие дампа упало: %s", e, exc_info=True)
         return {"ok": False, "error": f"дамп: {e}"}
@@ -737,8 +770,7 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
             except Exception as e:
                 # PostgreSQL COPY errors can include a literal field value or a
                 # complete source row. Keep the SQLSTATE, not the raw exception.
-                state = getattr(e, "sqlstate", None)
-                state = state if isinstance(state, str) and re.fullmatch(r"[0-9A-Z]{5}", state) else None
+                state = _backup_sqlstate(e)
                 log.error("db_backup: учение восстановления упало (тип=%s, SQLSTATE=%s)",
                           type(e).__name__, state or "нет")
                 result["drill"] = {"ok": False, "error": "учение восстановления упало"}
