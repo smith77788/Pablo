@@ -1212,7 +1212,11 @@ def setup_routes(app: web.Application, pool) -> None:
             bot_ids, pending = await bot_b2b_settings_job.plan(
                 pool, uid, limit=limit, only_disabled=only_disabled,
             )
-        except Exception:
+        except Exception as exc:
+            # Отказ без строки в логе — поломка, о которой не узнает никто:
+            # владелец видит «временно недоступен», а причина нигде не осталась.
+            log.warning("bots_b2b_settings: plan unavailable uid=%s error_type=%s",
+                        uid, type(exc).__name__)
             return _err("Список подключённых ботов временно недоступен", 503)
         if not bot_ids:
             return _err("Нет подключённых ботов, которым нужно включить этот режим", 409)

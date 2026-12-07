@@ -27,10 +27,16 @@ import pytest
 
 from tests.miniapp_source import miniapp_source
 
-# выпадашка → функция, которая её наполняет
+# выпадашка → функция, которая её наполняет.
+#
+# Для фабрики ботов это `_bfLoadEcosystems`, а не `openBotFactory`: открывашку
+# разбили на загрузчики, и сам `openBotFactory` в сеть больше не ходит. Тест об
+# этом не узнал и краснел «проверка устарела» — ровно то, что он и должен был
+# сказать, но увидел это не человек, а CI, который в те дни тестов не прогонял
+# вовсе.
 CASES = {
     "crChannel": "openChannelRanks",
-    "bfEcosystem": "openBotFactory",
+    "bfEcosystem": "_bfLoadEcosystems",
 }
 
 
@@ -64,8 +70,12 @@ def test_select_is_cleared_before_the_request(sel_id, fn):
         f"{fn} уходит в сеть, не тронув выпадашку {sel_id}: до ответа сервера там "
         "лежит список с прошлого открытия экрана, и по нему можно выбрать"
     )
-    assert re.search(r"innerHTML\s*=", head), (
-        f"{fn} упоминает {sel_id} до запроса, но ничего в неё не пишет"
+    # Годных защит две, и вторая не слабее первой: либо выпадашку
+    # ПЕРЕЗАПИСАЛИ (innerHTML), либо ВЫКЛЮЧИЛИ до ответа — выключенная
+    # выпадашка не даёт выбрать прошлый список, а это и есть цена бага.
+    assert re.search(r"innerHTML\s*=", head) or re.search(r"disabled\s*=\s*true", head), (
+        f"{fn} упоминает {sel_id} до запроса, но ни не перезаписывает её, ни "
+        "не выключает: до ответа сервера по прошлому списку можно выбрать"
     )
 
 
@@ -74,8 +84,12 @@ def test_select_is_actually_filled_from_the_response(sel_id, fn):
     """Иначе проверка выше стерегла бы выпадашку, которую никто не наполняет."""
     body = _body(fn)
     tail = body[body.index(_read_marker(fn)):]
-    target = sel_id
-    assert target in tail, f"{sel_id} больше не наполняется ответом в {fn}"
+    # Элемент берут ДО запроса (это проверено тестом выше: его id стоит в
+    # голове), а после ответа пишут в уже взятую переменную. Поэтому искать в
+    # хвосте сам id нельзя — так проверка краснела на коде, который как раз
+    # и делает всё правильно.
+    assert re.search(r"innerHTML\s*=", tail), (
+        f"{sel_id} больше не наполняется ответом в {fn}")
     assert "<option" in tail, f"в {fn} после запроса не кладут <option>"
 
 
