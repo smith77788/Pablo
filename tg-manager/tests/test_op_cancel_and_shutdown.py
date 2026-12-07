@@ -39,113 +39,202 @@ def _source() -> str:
 
 # ── Храповик: ни одна запись статуса не идёт мимо защиты ────────────────────
 
-# Окно, в котором ищется WHERE того же запроса. Запросы здесь — с пояснениями
-# на несколько абзацев, поэтому окно держим с запасом: при тесном окне отбор
-# `status='running'` оказывается ЗА границей, и проверка называет нарушением
-# здоровый запрос, которому всего-то дописали комментарий. Так уже было
-# 09.10.2026 (запрос поллера) и 05.11.2026 (возврат зависших операций после
-# правки бюджета живучести). Запас смысла не размывает: запрос всё равно
-# обрезается по следующему `UPDATE operation_queue`.
-_QUERY_WINDOW = 2200
+# This source tripwire is intentionally not a SQL parser. It examines a single
+# SQL expression, not neighbouring Python code, and accepts the two lock shapes
+# used by this worker only when it can prove that they select the written row.
+def _sql_parts(node):
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return (node.value,)
+    if isinstance(node, ast.FormattedValue):
+        return ("{" + ast.unparse(node.value) + "}",)
+    if isinstance(node, ast.IfExp):
+        return _sql_parts(node.body) + _sql_parts(node.orelse)
+    if isinstance(node, (ast.JoinedStr, ast.BinOp)):
+        if isinstance(node, ast.BinOp) and not isinstance(node.op, ast.Add):
+            return ("{}",)
+        children = node.values if isinstance(node, ast.JoinedStr) else (node.left, node.right)
+        out = ("",)
+        for part in children:
+            out = tuple(a + b for a in out for b in _sql_parts(part))
+        return out
+    return ("{" + ast.unparse(node) + "}",)
+
+
+def _sql_tokens(sql):
+    pattern = r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|/\*[\s\S]*?\*/|--[^\n]*|\{[^{}]*\}|\$\d+|\w+|[^\s]"
+    return [m.group().lower() for m in re.finditer(pattern, sql)
+            if not m.group().startswith(("--", "/*"))]
+
+
+def _at_level(tokens, names):
+    depth = 0
+    for i, token in enumerate(tokens):
+        if depth == 0 and token in names:
+            yield i
+        depth += (token == "(") - (token == ")")
+
+
+# Existing optional suffixes append extra AND predicates or a RETURNING
+# clause; they are never the reason a write is accepted as guarded.
+_RESTRICTIVE_SUFFIXES = {"{fence}", "{finish_fence}", "{claim_write}",
+                         "{project_fence}", "{_failure_fence}",
+                         "{_private_factory_running_admission}"}
+
+
+def _has_status_guard(tokens, column=("status",)):
+    if tokens and tokens[-1] in _RESTRICTIVE_SUFFIXES:
+        tokens = tokens[:-1]
+    while (tokens and tokens[0] == "(" and tokens[-1] == ")"
+           and not list(_at_level(tokens[1:-1], {")"}))):
+        tokens = tokens[1:-1]
+    for op, combine in (("or", all), ("and", any)):
+        breaks = list(_at_level(tokens, {op}))
+        if breaks:
+            bounds = [-1, *breaks, len(tokens)]
+            return combine(_has_status_guard(tokens[i+1:j], column)
+                           for i, j in zip(bounds, bounds[1:]))
+    n = len(column)
+    if tuple(tokens[:n]) != column:
+        return False
+    tail = tokens[n:]
+    return (tail == ["not", "in", "{op_status.sql_terminal_list()}"]
+            or (len(tail) == 2 and tail[0] == "="
+                and tail[1] in {"'running'", "'pending'", "'cancelled'", "'failed'"}))
+
+
+def _locked_claim(before, where):
+    if where != _sql_tokens("id IN (SELECT id FROM picked)"):
+        return False
+    head = _sql_tokens("picked AS (SELECT oq.id FROM operation_queue oq")
+    start = next((i for i in range(len(before)) if before[i:i+len(head)] == head), -1)
+    if start < 0 or before[-1:] != [")"]:
+        return False
+    picked = before[start+len(head):-1]
+    tail = _sql_tokens("FOR UPDATE OF oq SKIP LOCKED")
+    if picked[-len(tail):] != tail or list(_at_level(picked, {"union", "intersect", "except"})):
+        return False
+    a = next(_at_level(picked, {"where"}), -1)
+    b = next(_at_level(picked, {"order", "limit", "for"}), len(picked))
+    predicate = picked[a+1:b]
+    # Prove pending, not merely one of the other allowed guarded transitions.
+    return (a >= 0 and b > a
+            and not list(_at_level(predicate, {"or"}))
+            and predicate[:5] == _sql_tokens("oq.status='pending'")
+            and (len(predicate) == 5 or predicate[5] == "and"))
+
+
+def _locked_project_writes(tree):
+    """Explicit same-connection transaction + lock + truthy fetched row."""
+    accepted = set()
+    required = _sql_tokens("""select pause_requested,requires_approval,scheduled_for>now() as deferred
+        from operation_queue where id=$1 and owner_id=$2 and claimed_by=$3 and started_at=$4
+        and status='running' and op_type='deploy_network' for update""")
+    for fn in tree.body:
+        if not isinstance(fn, ast.AsyncFunctionDef) or fn.name != "_project_effect_gate":
+            continue
+        for cm in ast.walk(fn):
+            if not isinstance(cm, ast.AsyncWith) or len(cm.items) != 2 or len(cm.body) != 2:
+                continue
+            acquire, tx = cm.items
+            if (not isinstance(acquire.optional_vars, ast.Name)
+                    or acquire.optional_vars.id != "conn"
+                    or ast.unparse(acquire.context_expr) != "pool.acquire(timeout=1.0)"
+                    or ast.unparse(tx.context_expr) != "conn.transaction()"):
+                continue
+            assign, branch = cm.body
+            if (not isinstance(assign, ast.Assign) or len(assign.targets) != 1
+                    or ast.unparse(assign.targets[0]) != "current"
+                    or not isinstance(assign.value, ast.Await)
+                    or not isinstance(read := assign.value.value, ast.Call)
+                    or ast.unparse(read.func) != "conn.fetchrow"
+                    or not read.args or _sql_tokens(_sql_parts(read.args[0])[0]) != required
+                    or [ast.unparse(x) for x in read.args[1:]] != ["op_id", "owner_id", "_WORKER_ID", "claimed_at"]
+                    or not isinstance(branch, ast.If) or ast.unparse(branch.test) != "current"):
+                continue
+            for stmt in branch.body:
+                if (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Await)
+                        and isinstance(call := stmt.value.value, ast.Call)
+                        and ast.unparse(call.func) == "conn.execute" and len(call.args) == 3
+                        and ast.unparse(call.args[1]) == "op_id"
+                        and _sql_tokens(_sql_parts(call.args[0])[0]) == _sql_tokens(
+                            "UPDATE operation_queue SET status=$2,started_at=NULL,claimed_by=NULL WHERE id=$1")):
+                    accepted.add(call.args[0])
+    return accepted
+
+
+def _scan_status_writes(src):
+    tree = ast.parse(src)
+    project = _locked_project_writes(tree)
+    sites, offenders = set(), set()
+    update_lines = {i for i, line in enumerate(src.splitlines(), 1)
+                    if re.search(r"\bupdate\b", line, re.I)}
+    for node in ast.walk(tree):
+        leaves = node.args if isinstance(node, ast.Call) else [node.value] if isinstance(node, ast.Assign) else []
+        for expr in leaves:
+            if not any(expr.lineno <= i <= expr.end_lineno for i in update_lines):
+                continue
+            for sql in _sql_parts(expr):
+                if not re.search(r"\bupdate\s+operation_queue\b", sql, re.I):
+                    continue
+                words = _sql_tokens(sql)
+                for i in range(len(words)-1):
+                    if words[i:i+2] != ["update", "operation_queue"]:
+                        continue
+                    fragment = words[i+2:]
+                    set_at = next(_at_level(fragment, {"set", ";", ")"}), -1)
+                    if set_at < 0 or fragment[set_at] != "set" or set_at > 2:
+                        continue
+                    tail = fragment[set_at+1:]
+                    end_set = next(_at_level(tail, {"where", "returning", ";", ")"}), len(tail))
+                    cols = [0, *(x+1 for x in _at_level(tail[:end_set], {","}))]
+                    if not any(tail[x:x+2] == ["status", "="] for x in cols):
+                        continue
+                    sites.add(expr.lineno)
+                    where = []
+                    if tail[end_set:end_set+1] == ["where"]:
+                        where = tail[end_set+1:]
+                        where = where[:next(_at_level(where, {"returning", ";", ")"}), len(where))]
+                    alias_tokens = fragment[:set_at]
+                    alias = alias_tokens[-1] if alias_tokens else None
+                    if not (_has_status_guard(where)
+                            or (alias and _has_status_guard(where, (alias, ".", "status")))
+                            or _locked_claim(words[:i], where) or expr in project):
+                        offenders.add(expr.lineno)
+    return sites, offenders
 
 
 def test_no_status_write_without_terminal_guard():
-    """Любой UPDATE, меняющий status очереди, обязан щадить терминальный статус.
-
-    Проверка по исходнику, а не по месту: правило ломается ровно тем, что
-    кто-то пишет ещё один «очевидный» `WHERE id=$1`.
-
-    Смотрим ТОЛЬКО на запросы, у которых `status` стоит в части SET. Запросы,
-    двигающие прогресс (`SET done_items=...`), к этому правилу отношения не
-    имеют, и детектор, который их ловит, сломан — а сломанный детектор чинят
-    вместо кода.
-
-    Исключены намеренно: сторожа зависших (`_reset_stale_running`,
-    `_watchdog_stale`) и `shutdown` — они фильтруют `status='running'` в самом
-    WHERE, то есть терминальную операцию не тронут по построению.
-    """
-    src = _source()
-    offenders = []
-    for m in re.finditer(r"UPDATE operation_queue", src):
-        seg = src[m.start():m.start() + _QUERY_WINDOW]
-        nxt = seg.find("UPDATE operation_queue", 1)
-        if nxt > 0:
-            seg = seg[:nxt]
-        where_at = seg.upper().find("WHERE")
-        set_part = seg[:where_at] if where_at > 0 else seg
-        if not re.search(r"\bstatus\s*=", set_part):
-            continue                      # запрос двигает прогресс, а не статус
-        where_part = seg[where_at:where_at + 400] if where_at > 0 else ""
-        # Отбор может стоять и ВЫШЕ по тому же запросу — как у поллера, где
-        # UPDATE берёт строки из CTE с `status = 'pending'` и FOR UPDATE
-        # SKIP LOCKED. Это такой же отбор по не-терминальному статусу, просто
-        # выраженный подзапросом, поэтому смотрим и начало литерала запроса.
-        lit = src.rfind('"""', 0, m.start())
-        # Окно до начала литерала держим с запасом: запрос поллера — CTE на
-        # полторы сотни строк вместе с пояснениями, и при тесном окне отбор
-        # `status = 'pending'` в его первой CTE оказывался ЗА границей. Тогда
-        # проверка называла нарушением здоровый запрос, которому всего-то
-        # дописали строку комментария (проверено 09.10.2026). Запас не
-        # размывает смысл: условие ищется в ТОМ ЖЕ литерале запроса.
-        prefix = src[lit:m.start()] if lit > 0 and m.start() - lit < 4000 else ""
-        # `status='failed'` — тоже отбор, а не его отсутствие: такой запрос
-        # УТОЧНЯЕТ строку, которую сторож бюджета живучести только что погасил
-        # сам (`_finish_poisoned_op` переписывает ровный `failed` на `partial`,
-        # когда журнал показывает взятые цели). Отмену владельца он не тронет по
-        # построению: 'cancelled' под это условие не попадает.
-        has_guard = (
-            "sql_terminal_list" in where_part
-            or re.search(r"status\s*=\s*'(running|cancelled|failed)'", where_part)
-            or re.search(r"status\s*=\s*'pending'", prefix)
-        )
-        if not has_guard:
-            line = src[:m.start()].count("\n") + 1
-            offenders.append(f"  строка {line}: {seg.splitlines()[0].strip()}")
-    assert not offenders, (
-        "запись статуса операции без защиты от терминального — отмена владельца "
-        "будет переписана, а операция пойдёт вторым кругом:\n" + "\n".join(offenders)
-    )
+    _, offenders = _scan_status_writes(_source())
+    assert not offenders, f"записи статуса без защиты от терминального: строки {sorted(offenders)}"
 
 
 def test_the_guard_detector_actually_sees_status_writes():
-    """Детектор, который ничего не видит, зелёный всегда — правило тогда мертво."""
+    sites, _ = _scan_status_writes(_source())
+    assert len(sites) >= 25, f"детектор нашёл лишь {len(sites)} записей статуса"
+
+
+@pytest.mark.parametrize("tail", ["id=$1", "id=$1 -- AND status='running'",
+                                  "id=$1 OR status='running'", "id=$1 AND other.status='running'",
+                                  "id=$1 AND status='running' IS NOT TRUE"])
+def test_the_guard_detector_flags_a_bare_status_write(tail):
+    src = f'db.execute("UPDATE operation_queue SET status=\'pending\' WHERE {tail}", op_id)'
+    assert _scan_status_writes(src) == ({1}, {1})
+
+
+def test_scanner_requires_the_actual_claim_lock():
     src = _source()
-    seen = 0
-    for m in re.finditer(r"UPDATE operation_queue", src):
-        seg = src[m.start():m.start() + _QUERY_WINDOW]
-        where_at = seg.upper().find("WHERE")
-        set_part = seg[:where_at] if where_at > 0 else seg
-        if re.search(r"\bstatus\s*=", set_part):
-            seen += 1
-    assert seen >= 5, f"детектор нашёл лишь {seen} записей статуса — он сломан"
+    assert "FOR UPDATE OF oq SKIP LOCKED" in src
+    for bad in ("/* FOR UPDATE OF oq SKIP LOCKED */", "FOR UPDATE OF candidates SKIP LOCKED"):
+        assert _scan_status_writes(src.replace("FOR UPDATE OF oq SKIP LOCKED", bad, 1))[1]
 
 
-def test_the_guard_detector_flags_a_bare_status_write():
-    """Второй конец самопроверки: голый запрос обязан попасть в находки.
-
-    Проверка выше доказывает, что детектор что-то ВИДИТ, но не что он умеет
-    сказать «нарушение». Без этого конца достаточно было расширить окно поиска
-    настолько, чтобы любое условие попадало внутрь, и правило тихо умерло бы
-    зелёным.
-    """
-    bare = (
-        'await pool.execute(\n'
-        '    """UPDATE operation_queue\n'
-        "       SET status = 'pending'\n"
-        '       WHERE id = $1""", op_id)\n')
-    offenders = []
-    for m in re.finditer(r"UPDATE operation_queue", bare):
-        seg = bare[m.start():m.start() + _QUERY_WINDOW]
-        where_at = seg.upper().find("WHERE")
-        set_part = seg[:where_at] if where_at > 0 else seg
-        if not re.search(r"\bstatus\s*=", set_part):
-            continue
-        where_part = seg[where_at:where_at + 400] if where_at > 0 else ""
-        if not re.search(r"status\s*=\s*'(running|cancelled|failed)'", where_part):
-            offenders.append(seg.splitlines()[0])
-    assert offenders, (
-        "детектор не считает нарушением запрос, который пишет статус по одному "
-        "id без всякого отбора — то есть он больше ничего не защищает")
+def test_scanner_requires_project_row_lock_inside_matching_transaction():
+    src = _source()
+    lock = "AND status='running' AND op_type='deploy_network' FOR UPDATE"
+    assert lock in src
+    assert _scan_status_writes(src.replace(lock, lock.removesuffix("FOR UPDATE") + "-- FOR UPDATE", 1))[1]
+    assert _scan_status_writes(src.replace("async with pool.acquire(timeout=1.0) as conn, conn.transaction():\n            current",
+                                           "async with pool.acquire(timeout=1.0) as conn:\n            current", 1))[1]
 
 
 # ── Поведение: повтор не воскрешает отменённую операцию ─────────────────────

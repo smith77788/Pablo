@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import os
-from time import perf_counter
+from time import monotonic, perf_counter, time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -49,6 +50,15 @@ def test_confirmed_private_factory_preserves_every_target(monkeypatch, scenario)
 
     monkeypatch.setattr(account_manager, "_make_client", no_client)
     owner = 68120800 + SCENARIOS.index(scenario)
+    clock = [0.0]
+    if scenario == "cooldown_release":
+        from services import flood_engine
+
+        # Advance only the flood engine's fixture clock, not asyncio or
+        # the worker's clocks. The account pause is enforced until expiry.
+        monkeypatch.setattr(flood_engine, "time", SimpleNamespace(
+            monotonic=lambda: monotonic() + clock[0], time=time))
+        monkeypatch.setattr(flood_engine, "_flood_state", {})
 
     async def run():
         calls = []
@@ -135,8 +145,12 @@ def test_confirmed_private_factory_preserves_every_target(monkeypatch, scenario)
                 assert waiting["status"] == "pending" and waiting["total_items"] == target_count and not calls
                 assert 0 <= (waiting["scheduled_for"] - until).total_seconds() < 2
                 assert "пауза" in waiting["last_error"]
-                assert (await dispatch())["status"] == "pending"
-                await pool.execute("UPDATE tg_accounts SET cooldown_until=NULL WHERE id=$1", b)
+                assert flood_engine.is_account_cooling(b)
+                assert (await dispatch())["status"] == "pending" and not calls
+                clock[0] += 601
+                assert not flood_engine.is_account_cooling(b)
+                await pool.execute(
+                    "UPDATE tg_accounts SET cooldown_until=now()-interval '1 sec' WHERE id=$1", b)
                 await pool.execute("UPDATE operation_queue SET scheduled_for=now()-interval '1 sec' WHERE id=$1", op)
             elif scenario == "owner_stopped":
                 assert (await operation_bus.stop_accounts(pool, op, owner, [b]))["ok"]

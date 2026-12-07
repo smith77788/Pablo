@@ -7,6 +7,7 @@ import sys
 import os
 from time import perf_counter
 from unittest.mock import AsyncMock
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import asyncpg
@@ -16,6 +17,25 @@ from aiohttp.test_utils import TestClient, TestServer
 
 DSN = os.getenv("INFRAGRAM_TEST_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="requires disposable PostgreSQL")
+_FIXTURE_OWNERS = (68126001, 68126002, 68126003, 68126005, 68126006, 68126009, 68126010)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_fixture_operations():
+    # Some scenarios intentionally leave due jobs. The shared test cluster is
+    # disposable, but a later worker scenario must never claim those rows.
+    assert urlsplit(DSN).hostname in {"127.0.0.1", "::1", "localhost"}
+    yield
+
+    async def clean():
+        conn = await asyncpg.connect(DSN)
+        try:
+            await conn.execute("DELETE FROM operation_queue WHERE owner_id=ANY($1::bigint[])",
+                               _FIXTURE_OWNERS)
+        finally:
+            await conn.close()
+
+    asyncio.run(clean())
 
 
 _RELEASE_WORKER = """
@@ -77,6 +97,7 @@ asyncio.run(main())
                          [(False,False,False),(True,False,False),(True,True,False),(True,True,True)],
                          ids=["same-process","separate-process","cold-executor","cold-backlog"])
 def test_private_lease_handoff_avoids_remaining_backoff(monkeypatch, sharded, restart, backlog):
+    from bot.utils.subscription import invalidate_plan_cache
     from services import account_manager, brand_injection, factory_dispatch_hint, mini_app_api
     from services import op_worker as worker, operation_bus
     from services.mini_app_auth import make_token
@@ -137,6 +158,25 @@ def test_private_lease_handoff_avoids_remaining_backoff(monkeypatch, sharded, re
             app = web.Application()
             mini_app_api.setup_routes(app,pool)
             async with TestClient(TestServer(app)) as client:
+                auth = {"Authorization": "Bearer " + make_token(owner, secret)}
+                payload = {"title": "North", "channel_count": 2, "name_mode": "num",
+                           "account_ids": roster, "request_id": str(uuid4())}
+                if not sharded:
+                    # Six planned channels exceed the real free-plan cap.
+                    denied = await client.post("/api/miniapp/channels/bulk_create",
+                                               json=payload, headers=auth)
+                    assert denied.status == 403, await denied.text()
+                    assert "в задании 6" in await denied.text()
+                    assert not await pool.fetchval(
+                        "SELECT EXISTS(SELECT 1 FROM operation_queue WHERE owner_id=$1)", owner)
+                    payload["request_id"] = str(uuid4())
+                # The handoff scenarios must enter the queue without relaxing admission.
+                await pool.execute(
+                    "INSERT INTO subscriptions(user_id, plan, is_active, expires_at) "
+                    "VALUES($1,'starter',true, now() + interval '30 days')", owner,
+                )
+                # Fixture inserts directly; mirror the normal entitlement-cache update.
+                invalidate_plan_cache(owner)
                 loop_task = asyncio.create_task(worker.run(pool,None))
                 holder = cold = None
                 try:
@@ -160,11 +200,9 @@ def test_private_lease_handoff_avoids_remaining_backoff(monkeypatch, sharded, re
                         holder.stdin.write((str(aid) + "\n").encode())
                         await holder.stdin.drain()
                         assert await asyncio.wait_for(holder.stdout.readline(), 4) == b"released\n"
-                    payload={"title":"North","channel_count":2,"name_mode":"num",
-                             "account_ids":roster,"request_id":str(uuid4())}
-                    auth={"Authorization":"Bearer "+make_token(owner,secret)}
-                    response=await client.post("/api/miniapp/channels/bulk_create",json=payload,headers=auth)
-                    assert response.status==200
+                    response = await client.post("/api/miniapp/channels/bulk_create",
+                                                 json=payload, headers=auth)
+                    assert response.status == 200, await response.text()
                     op=int((await response.json())["operation_id"])
                     async def read_wait():
                         for _ in range((worker._POLL_INTERVAL+4)*40):
