@@ -180,3 +180,50 @@ test('cancelled receipt evidence is separate from the request and not Telegram s
   await button(p).click();
   await status(p).getByText(/Отчёт недоступен/).waitFor();
 });
+
+test('truncated reports split the exact server window and keep boundaries on going back',async t=>{
+  const {p,queries,set,writes}=await fixture(t,320);
+  await part(p).locator('summary').first().click();
+  const respond = async u=>{
+    const start=u.searchParams.get('start'), last=u.searchParams.get('end');
+    const data=packet(new URL('https://fixture.invalid/?days=7'));
+    if (!start) return {json:{...data,sample:{...data.sample,count:1000,truncated:true,unknown_type_count:972}}};
+    const original = start === data.sample.window_start && last === data.sample.window_end;
+    return {json:{...data,sample:{...data.sample,window_start:start,window_end:last,
+      ...(original ? {count:1000,truncated:true,unknown_type_count:972} : {})}}};
+  };
+  set(respond);
+  await button(p).click();
+  const earlier=()=>report(p).getByRole('button',{name:/Ранняя половина/});
+  const later=()=>report(p).getByRole('button',{name:/Поздняя половина/});
+  const back=()=>report(p).getByRole('button',{name:'К предыдущему интервалу'});
+  await earlier().click({timeout:3000});
+  await back().waitFor();
+  const left=Object.fromEntries(queries.at(-1).u.searchParams);
+  assert.deepEqual(left,{start:serverIso(end-7*86400000),end:serverIso(end-3.5*86400000),limit:'1000'});
+  assert.equal(await earlier().count(),0);
+  set(async u=>{
+    const reply=await respond(u);
+    reply.json.sample.window_end=reply.json.sample.window_end.replace('123456Z','123457Z');
+    return reply;
+  });
+  await button(p).click();
+  await status(p).getByText(/Отчёт недоступен/).waitFor();
+  assert.equal(await report(p).getByText(/Записей в выборке/).count(),0);
+  assert.equal(await back().count(),1);
+  set(respond);
+  await button(p).click();
+  await report(p).getByText(/Записей в выборке/).waitFor();
+  assert.deepEqual(Object.fromEntries(queries.at(-1).u.searchParams),left);
+  await back().click();
+  await later().click();
+  await back().waitFor();
+  const parent=Object.fromEntries(queries.at(-2).u.searchParams);
+  const right=Object.fromEntries(queries.at(-1).u.searchParams);
+  assert.deepEqual(parent,{start:left.start,end:right.end,limit:'1000'});
+  assert.equal(left.end,right.start);
+  assert.equal(right.end,serverIso(end));
+  assert.ok(queries.every(q=>q.auth==='Bearer offline-owner'&&q.method==='GET'));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(writes,[]);
+});
