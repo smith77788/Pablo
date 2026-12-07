@@ -1019,6 +1019,7 @@ POST /api/miniapp/asset_template
 POST /api/miniapp/audience_dna/{bot_id}/compute
 POST /api/miniapp/auth
 POST /api/miniapp/auto_funnel
+POST /api/miniapp/auto_funnel/{funnel_id}/launch
 POST /api/miniapp/auto_funnel/{funnel_id}/step
 POST /api/miniapp/autoreg
 POST /api/miniapp/boost

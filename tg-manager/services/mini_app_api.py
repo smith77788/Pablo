@@ -6357,9 +6357,20 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 bot_u = await _resolve_bot_username()
                 if bot_u:
                     ref_link = f"https://t.me/{bot_u}?start={code}"
+            # Начисления ДНЯМИ подписки — вторая, отдельная награда программы
+            # (`referral_commissions`: доля от оплаченного срока приглашённого
+            # с КАЖДОЙ оплаты). Экран показывал только денежную комиссию
+            # амбассадора, а дни владелец видел ровно один раз — во всплывшем
+            # уведомлении «+N дн. подписки» — и больше нигде. Итог по ним
+            # считает та же дверь, что печатает бот (`/referral`).
+            from services import referral_commission as _rc
+            bonus_n, bonus_days = await _rc.totals(pool, uid)
             return _json_resp({
                 "ref_code": code,
                 "ref_link": ref_link,
+                "bonus_count": bonus_n,
+                "bonus_days": bonus_days,
+                "bonus_pct": _rc.commission_pct(),
                 "tier": amb_row["tier_key"] if amb_row else "basic",
                 "tier_name": amb_row["tier_name"] if amb_row else "Базовый",
                 "commission_rate": float(amb_row["commission_rate"] or 0) if amb_row else 0,

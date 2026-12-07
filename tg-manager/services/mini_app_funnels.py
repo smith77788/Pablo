@@ -451,10 +451,18 @@ def setup_routes(app: web.Application, pool) -> None:
                 if r["status"] == "active":
                     key = str(r["next_step_num"])
                     by_step[key] = by_step.get(key, 0) + int(r["cnt"])
+            # Срезы запуска едут вместе с карточкой, а не отдельной ручкой:
+            # ручка `/auto_funnel/segments` встала бы ПОСЛЕ
+            # `/auto_funnel/{funnel_id}` и слово «segments» ушло бы в неё как
+            # идентификатор воронки. Подписи — с сервера (auto_funnel.
+            # LAUNCH_SEGMENTS), чтобы бот и экран называли срез одинаково.
+            from services import auto_funnel as _af
             return _json_resp({
                 "funnel": dict(funnel), "steps": [dict(s) for s in steps],
                 "runs": {"by_status": by_status, "waiting_on_step": by_step,
                          "total": sum(by_status.values())},
+                "segments": [{"value": k, "label": v}
+                             for k, v in _af.LAUNCH_SEGMENTS.items()],
             })
         except Exception:
             log.exception("auto_funnel_detail uid=%d fid=%d", uid, fid)
@@ -835,6 +843,46 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/auto_funnel/{funnel_id}", auto_funnel_detail)
     app.router.add_get("/api/miniapp/auto_funnel/{funnel_id}/people", auto_funnel_people)
     app.router.add_delete("/api/miniapp/auto_funnel/{funnel_id}", auto_funnel_delete)
+    async def auto_funnel_launch(request: web.Request) -> web.Response:
+        """Запустить авто-воронку по срезу подписчиков бота.
+
+        Воронку в мини-аппе можно было завести, наполнить шагами и
+        посмотреть, кто по ней идёт, — а ЗАПУСТИТЬ нельзя: единственная дверь
+        к `auto_funnel.launch_funnel` жила в боте. То есть владелец, собравший
+        воронку на экране, оставался с воронкой, по которой не идёт никто.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            fid = int(request.match_info["funnel_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор воронки", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Не удалось разобрать запрос", 400)
+        from services import auto_funnel as _af
+        segment = str((body or {}).get("segment") or "").strip()
+        if segment not in _af.LAUNCH_SEGMENTS:
+            return _err("Выберите срез подписчиков", 400)
+        if not await _own_funnel(uid, fid):
+            return _err("Воронка не найдена", 404)
+        try:
+            rep = await _af.launch_funnel_report(pool, fid, uid, segment)
+        except Exception:
+            log.exception("auto_funnel_launch uid=%s fid=%s", uid, fid)
+            return _err("Не удалось запустить воронку", 500)
+        # Отчёт отдаём как есть: его `message` уже по-русски и уже различает
+        # «в срезе никого» от «все уже идут» — именно это число раньше
+        # приходило нулём без объяснения.
+        return _json_resp({
+            **rep,
+            "segment": segment,
+            "segment_ru": _af.LAUNCH_SEGMENTS[segment],
+        })
+
+    app.router.add_post("/api/miniapp/auto_funnel/{funnel_id}/launch", auto_funnel_launch)
     app.router.add_post("/api/miniapp/auto_funnel/{funnel_id}/step", auto_funnel_step_add)
     app.router.add_put("/api/miniapp/auto_funnel/{funnel_id}/step/{step_id}", auto_funnel_step_update)
     app.router.add_delete("/api/miniapp/auto_funnel/{funnel_id}/step/{step_id}", auto_funnel_step_delete)
