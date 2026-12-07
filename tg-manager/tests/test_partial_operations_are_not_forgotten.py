@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from contextlib import asynccontextmanager
 
 import pytest
 
@@ -86,14 +87,27 @@ class _QueuePool:
                 else [r for r in self.rows if r["status"] in allowed])
         return [_with_aliases(r, query) for r in rows]
 
+    @asynccontextmanager
+    async def acquire(self):
+        yield self
+
+    @asynccontextmanager
+    async def transaction(self, **_kwargs):
+        yield
+
     async def fetch(self, query, *args):
-        return self._select(query)
+        rows = self._select(query)
+        if "INSERT INTO recovery_events" in query:
+            return [{"target_id": r["id"], "details": {"status": r["status"]}} for r in rows]
+        return rows
 
     async def fetchrow(self, query, *args):
         rows = self._select(query)
         return rows[0] if rows else None
 
     async def fetchval(self, query, *args):
+        if "pg_try_advisory_xact_lock" in query:
+            return True
         row = await self.fetchrow(query, *args)
         if not row:
             return None
@@ -165,7 +179,8 @@ def test_escalation_notices_partial_operation():
     assert [a.target_id for a in actions] == [4242], (
         "операция, исчерпавшая попытки с частично сделанной работой, "
         f"не эскалирована: {actions}")
-    assert actions[0].action == "escalate"
+    assert actions[0].action == "report_unfinished"
+    assert actions[0].status == "observed" and actions[0].outcome["notification"] == "not_sent"
 
 
 def test_escalation_ignores_successful_operation():

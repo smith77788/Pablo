@@ -653,7 +653,8 @@ def setup_routes(app: web.Application, pool) -> None:
         # целям. Реестр типов — в движке, экран его не угадывает.
         d["retry_targets_ok"] = _obus.supports_retry_failed(str(d.get("op_type") or ""))
         _apply_operation_journal(d, _journal, op_id)
-        if d["op_type"] == "global_presence_channel" and d["lifecycle"] == "stopped":
+        if (d.get("op_type") == "global_presence_channel"
+                and d.get("lifecycle") == "stopped"):
             # The cancellation payload reports only the last run. Report
             # distinct outcomes in the owned journal without treating queue
             # position or unjournaled actions as confirmed results.

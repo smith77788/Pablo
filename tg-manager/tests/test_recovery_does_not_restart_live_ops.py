@@ -81,6 +81,8 @@ def _row(op_id, stuck_minutes, retry_count=0, op_type="mass_invite"):
         "max_retries": 3,
         "status": "running",
         "stuck_minutes": stuck_minutes,
+        "started_at": None, "claimed_by": None,
+        "done_items": None, "total_items": None, "pause_requested": False,
     }
 
 
