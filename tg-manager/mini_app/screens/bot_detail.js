@@ -174,7 +174,9 @@ function buildBotDetail(d) {
         ? `<button type="button" class="btn btn-p" onclick="openRelay(${bid},'${bnJs}')">💬 Входящие</button>`
         : `<button type="button" class="btn btn-p" onclick="botPowerConfirm(${bid},'${bnJs}',false)">▶ Вернуть в работу</button>`}
       <button type="button" class="btn btn-s" onclick="openBotStats(${bid},'${bnJs}')">📊 Статистика</button>
-      <button type="button" class="btn btn-s" onclick="openBotSettings(${Number(bid)})">⚙️ Настройки Telegram</button>
+      ${b.is_owned === true && b.is_active === true ? `
+        <button type="button" class="btn btn-s" onclick="openBotProfile(${bid})">🎨 Профиль бота</button>
+        <button type="button" class="btn btn-s" onclick="openBotSettings(${Number(bid)})">⚙️ Настройки Telegram</button>` : ''}
     </div>
     ${mgmtSections.map(section => {
       const tiles = section.tiles.filter(tile => !tile.requiresActive || b.is_active);
@@ -186,10 +188,9 @@ function buildBotDetail(d) {
     ${UI.resourceFold('Последняя активность', 'Рассылки и подписчики', `
       <div class="sec">Последние рассылки</div>${bcasts}
       <div class="sec">Последние подписчики</div>${subs}`)}
-    ${UI.resourceFold('Управление ботом', 'Профиль, пауза и удаление из системы', `
+    ${UI.resourceFold('Управление ботом', 'Пауза и удаление из системы', `
       <div class="ui-resource-grid">
         ${!b.is_active?`<button type="button" class="btn btn-s" onclick="openRelay(${bid},'${bnJs}')">💬 История входящих</button>`:''}
-        <button type="button" class="btn btn-s" ${b.is_active?'':'disabled'} onclick="openBotProfile(${bid})">🎨 Профиль</button>
         ${b.is_active?`<button type="button" class="btn btn-s" onclick="botPowerConfirm(${bid},'${bnJs}',true)">⏸ На паузу</button>`:''}
         <button type="button" class="btn btn-d" onclick="botDeleteConfirm(${bid},'${bnJs}')" aria-label="Удалить бота">🗑 Удалить из системы</button>
       </div>`)}
