@@ -193,7 +193,7 @@ async def ensure_public_inline(bot: Bot) -> None:
 
 
 @router.inline_query()
-async def public_share_cards(query: InlineQuery, bot: Bot) -> None:
+async def public_share_cards(query: InlineQuery, bot: Bot, pool=None) -> None:
     # The dispatcher is shared by mirrors. Brand cards belong to the main bot only.
     me = await bot.me()
     primary = (me.username or "").casefold() == BOT_USERNAME.casefold()
@@ -212,6 +212,20 @@ async def public_share_cards(query: InlineQuery, bot: Bot) -> None:
         ))
         return
     explicitly_sharing = query.query.casefold().startswith("id:")
+    if not explicitly_sharing and pool is not None:
+        # Операционный пульт: живой список своих операций, флота и действий
+        # флотом. Не собрался (база, таймаут) — прежний ответ ниже, без пульта.
+        from bot.handlers import inline_panel
+        try:
+            results = await inline_panel.build_results(pool, query.from_user.id, query.query,
+                                                       query.chat_type)
+        except Exception as exc:
+            log.warning("inline panel results unavailable: %s", type(exc).__name__)
+            results = None
+        if results is not None:
+            await query.answer(results, cache_time=0, is_personal=True,
+                               button=inline_panel.results_button(query.query))
+            return
     await query.answer([], cache_time=0, is_personal=True, button=InlineQueryResultsButton(
         text=("Предпросмотр карточки" if explicitly_sharing
               else ("Открыть рабочий стол" if find_cards(query.query) or not query.query.strip()
@@ -221,4 +235,6 @@ async def public_share_cards(query: InlineQuery, bot: Bot) -> None:
 
 
 from bot.handlers.inline_workspace import router as workspace_router  # noqa: E402
+from bot.handlers.inline_panel import router as panel_router  # noqa: E402
 router.include_router(workspace_router)
+router.include_router(panel_router)
