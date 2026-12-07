@@ -33,9 +33,20 @@ def test_bot_counter_is_declined():
 
 
 def test_channel_counter_is_declined():
-    js = ("let CH_COUNTS = null, CH_TOTAL = 0;" + _fn(INDEX, "plural") + _fn(INDEX, "_chCountLabel")
-          + "const out=[]; for (const n of [1,4,25]) { CH_COUNTS={all:n}; out.push(_chCountLabel()); }"
-          + "CH_COUNTS=null; CH_TOTAL=2; out.push(_chCountLabel()); console.log(JSON.stringify(out))")
+    """Подпись плитки «Каналы» склоняется там, где её теперь печатают.
+
+    Отдельной `_chCountLabel` больше нет: счётчик каналов переехал в плитку
+    (`m-ch-cnt`, screens/accounts_list.js), а срезы показывают число чипами.
+    Проверка по имени удалённой функции краснела на переезде, а не на
+    пропавшем склонении, поэтому проверяем ЖИВУЮ строку: что её собирает
+    `plural` с тремя формами, и что сам `plural` склоняет верно.
+    """
+    line = next(ln for ln in ACCS.split("\n") if "'m-ch-cnt'" in ln)
+    assert "plural(" in line and "'канал', 'канала', 'каналов'" in line, (
+        "подпись плитки «Каналы» снова печатается без склонения: " + line.strip())
+    js = (_fn(INDEX, "plural")
+          + "console.log(JSON.stringify([1,4,25,2].map("
+          + "n => n + ' ' + plural(n, 'канал', 'канала', 'каналов'))))")
     assert _run(js) == ["1 канал", "4 канала", "25 каналов", "2 канала"]
 
 

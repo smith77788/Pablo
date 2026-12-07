@@ -221,8 +221,13 @@ def test_the_api_serves_the_turn_history():
     assert "by_account" in body and "GROUP BY" in body
     # Подпись аккаунта, а не голый id: по id владелец аккаунт не узнаёт.
     assert "username" in body and "first_name" in body
-    # Скоуп по владельцу в обоих запросах — чужой журнал не показываем.
-    assert body.count("owner_id=$2") == 2
+    # Скоуп по владельцу в КАЖДОМ запросе к журналу — чужого не показываем.
+    # Счёт «ровно два» ломался от любого нового запроса (например итога
+    # страницы), хотя тот тоже заскоупен; требуем, чтобы заскоупленных
+    # запросов было не меньше, чем обращений к журналу.
+    assert body.count("FROM chat_warmup_log") == body.count("owner_id=$2"), (
+        "какой-то запрос к журналу разогрева перестал брать владельца")
+    assert body.count("owner_id=$2") >= 2
 
 
 def test_the_row_in_the_list_opens():
@@ -234,12 +239,12 @@ def test_the_row_in_the_list_opens():
         "с которой всё началось"
     )
     assert 'id="s-cwdetail"' in html, "экрана хода разогрева нет"
-    assert "async function cwDetailLoad()" in html
+    assert "async function cwDetailLoad(" in html
 
 
 def test_the_detail_screen_shows_what_the_owner_asked_for():
     html = _read("mini_app", "index.html")
-    body = html[html.index("async function cwDetailLoad()"):html.index("async function cwStatus(")]
+    body = html[html.index("async function cwDetailLoad("):html.index("async function cwStatus(")]
     assert "Кто что написал" in body, "нет разбивки по аккаунтам флота"
     assert "Журнал ходов" in body, "нет журнала ходов"
     assert "Сейчас мешает" in body, (
@@ -352,7 +357,7 @@ def test_an_empty_journal_still_answers_the_question():
     assert 'r["status"] == "ok"' in body
 
     html = _read("mini_app", "index.html")
-    detail = html[html.index("async function cwDetailLoad()"):html.index("async function cwStatus(")]
+    detail = html[html.index("async function cwDetailLoad("):html.index("async function cwStatus(")]
     assert "r.hint" in detail, "подсказка не выводится на экране"
     assert "esc(r.hint)" in detail
 
@@ -364,7 +369,7 @@ def test_the_screen_answers_before_the_first_turn():
     assert "chat_warmup.diagnose" in body and '"diagnose"' in body
 
     html = _read("mini_app", "index.html")
-    detail = html[html.index("async function cwDetailLoad()"):html.index("async function cwStatus(")]
+    detail = html[html.index("async function cwDetailLoad("):html.index("async function cwStatus(")]
     assert "Почему молчит сейчас" in detail
     assert "r.diagnose" in detail
     assert "dg.ready" in detail, "не видно, сколько аккаунтов вообще готовы к ходу"

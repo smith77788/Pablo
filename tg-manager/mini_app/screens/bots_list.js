@@ -196,16 +196,22 @@ async function enableBotMesh() {
 // Полноценный экран, а не всплывающее окно: из списка найденных надо уметь
 // ДЕЙСТВОВАТЬ — подключить конкретного бота или открыть управление уже
 // подключённым. Раньше это был текст без единого действия.
-async function showDiscoveredBots() {
-  push('s-foundbots');
-  txt('foundBotsStats','<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('foundBotsList','');
+let _FB_ROWS = [], _FB_TOTAL = 0;
+async function showDiscoveredBots(more) {
+  if (!more) {
+    push('s-foundbots');
+    txt('foundBotsStats','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('foundBotsList','');
+    _FB_ROWS = []; _FB_TOTAL = 0;
+  }
   try {
-    const d = await api('/api/miniapp/bots/discovered');
-    const bots = d.bots||[];
-    const pending = (d.total||0) - (d.connected||0);
+    const _off = more ? _FB_ROWS.length : 0;
+    const d = await api('/api/miniapp/bots/discovered?limit=200&offset='+_off);
+    const bots = _off ? _FB_ROWS.concat(listOf(d, 'bots')) : listOf(d, 'bots');
+    _FB_ROWS = bots; _FB_TOTAL = totalOf(d, bots);
+    const pending = (_FB_TOTAL||0) - (d.connected||0);
     txt('foundBotsStats', `
-      <div class="kpi-card"><div class="kpi-val">${d.total||0}</div><div class="kpi-lbl">Найдено</div></div>
+      <div class="kpi-card"><div class="kpi-val">${_FB_TOTAL||0}</div><div class="kpi-lbl">Найдено</div></div>
       <div class="kpi-card"><div class="kpi-val" style="${kpiTone(d.connected,'green')}">${d.connected||0}</div><div class="kpi-lbl">Подключено</div></div>
       <div class="kpi-card"><div class="kpi-val" style="color:${pending?'var(--orange,#f59e0b)':'var(--hint)'}">${pending}</div><div class="kpi-lbl">Осталось</div></div>`);
     if (!bots.length) {
@@ -224,7 +230,7 @@ async function showDiscoveredBots() {
             ? `<button class="btn btn-s" style="padding:5px 10px;font-size:12px;min-width:0" onclick="openBotByUsername('${escJs(b.username)}')">⚙️ Управление</button>`
             : `<button class="btn btn-p" style="padding:5px 10px;font-size:12px;min-width:0" onclick="connectOneBot('${escJs(b.username)}')">🔌 Подключить</button>`}
         </div>
-      </div>`).join(''));
+      </div>`).join('') + moreBtn(bots.length, _FB_TOTAL, 'showDiscoveredBots(1)'));
   } catch(e) {
     txt('foundBotsList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('showDiscoveredBots')}));
     txt('foundBotsStats', '');
