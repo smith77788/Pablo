@@ -113,7 +113,7 @@ def test_live_wiring_and_deep_links_match_the_catalog():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("param", sorted(cards.SHARE_START_PARAMS | {"share_preview", "pv_invalid", "pvs_123", "infragram_work", "ws_pv_guard"}))
+@pytest.mark.parametrize("param", sorted(cards.SHARE_START_PARAMS | {"share_preview", "pv_invalid", "pvs_123", "infragram_work", "ws_pv_guard", "share_ops"}))
 async def test_group_deep_links_stop_before_accessing_private_workflows(param):
     from types import SimpleNamespace
     from bot.handlers.start import cmd_start

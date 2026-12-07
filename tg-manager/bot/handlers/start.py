@@ -915,9 +915,8 @@ async def cmd_app(message: Message, prefer_workcenter: bool = False) -> None:
     kb.adjust(1)
     await message.answer(
         "📱 <b>Infragram Mini App</b>\n\n"
-        "Откройте приложение кнопкой ниже. Если Telegram X не поддерживает "
-        "мини-приложения, отправьте /browser для входа в браузере. Вход подтверждается "
-        "одноразовым кодом из этого бота.",
+        "Откройте приложение кнопкой ниже внутри Telegram. Для входа "
+        "из отдельного браузера отправьте /browser: там понадобится одноразовый код.",
         parse_mode="HTML",
         reply_markup=kb.as_markup(),
     )
