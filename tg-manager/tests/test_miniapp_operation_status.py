@@ -161,23 +161,31 @@ def test_operation_status_distinguishes_unavailable_from_not_found(monkeypatch):
         lookups = []
 
         async def fetchrow(self, sql, *args):
-            if "FROM operation_queue WHERE id=$1 AND owner_id=$2" not in sql:
-                if "breakdown.counts" in sql and self.journal_absent:
-                    raise asyncpg.PostgresConnectionError("synthetic journal failure")
-                return {"counts": None, "event_id": None} if "breakdown.counts" in sql else None
-            self.lookups.append(args)
+            assert "FROM operation_queue q" in sql
+            assert sql.endswith(" WHERE q.id=$1 AND q.owner_id=$2")
+            assert len(args) == 2
+            primary = "breakdown.counts" in sql
+            assert primary == ("latest.id AS event_id" in sql)
+            self.lookups.append(("primary" if primary else "fallback", args))
             if self.fail_lookup:
                 raise asyncpg.PostgresConnectionError("SYNTHETIC_PRIVATE_DB_DETAIL")
+            if primary and self.journal_absent:
+                raise asyncpg.PostgresConnectionError("synthetic journal failure")
             if args == (88, 19):
-                return {"id": 88, "op_type": "fixture", "status": "pending"}
-            if args[0] in (90, 91, 92) and args[1] == 19:
+                row = {"id": 88, "op_type": "fixture", "status": "pending"}
+            elif args[0] in (90, 91, 92) and args[1] == 19:
                 start = datetime(2026, 1, 1, tzinfo=UTC)
                 status = "done" if args[0] == 92 else "cancelled"
                 life = {90: "stopping", 91: "stopped", 92: "done"}[args[0]]
-                return {"id": args[0], "op_type": "fixture", "status": status,
-                        "lifecycle": life, "started_at": start,
-                        "finished_at": start + timedelta(seconds=30)}
-            return None
+                row = {"id": args[0], "op_type": "fixture", "status": status,
+                       "lifecycle": life, "started_at": start,
+                       "finished_at": start + timedelta(seconds=30)}
+            else:
+                return None
+            if primary:
+                row.update(counts=None, event_target=None, event_status=None,
+                           message=None, age_s=None, event_id=None)
+            return row
 
         async def fetch(self, *args):
             return []
@@ -211,13 +219,18 @@ def test_operation_status_distinguishes_unavailable_from_not_found(monkeypatch):
             status, body = await get(88, 19)
             assert status == 200 and body["operation_id"] == "88"
             assert body["status"] == "pending"
-            assert pool.lookups == [(88, 20), (89, 19), (88, 19), (88, 19)]
+            assert pool.lookups == [
+                ("primary", (88, 20)), ("primary", (89, 19)),
+                ("primary", (88, 19)), ("fallback", (88, 19)),
+                ("primary", (88, 19)),
+            ]
             assert "journal_unavailable" not in body and body["targets"]["seen"] == 0
             pool.journal_absent = True
             status, no_journal = await get(88, 19)
             assert status == 200 and no_journal["status"] == "pending"
             assert no_journal["journal_unavailable"] and no_journal["targets"] is None
             assert "synthetic journal failure" not in str(no_journal)
+            assert pool.lookups[-2:] == [("primary", (88, 19)), ("fallback", (88, 19))]
             pool.journal_absent = False
             for op_id, life in ((90, "stopping"), (91, "stopped")):
                 status, body = await get(op_id, 19)
@@ -248,26 +261,30 @@ def test_latest_diagnostic_masks_credentials_before_clipping(monkeypatch):
     class FixturePool:
         message = ordinary
 
+        def __init__(self):
+            self.lookups = []
+
         async def fetchrow(self, sql, *args):
+            assert "FROM operation_queue q" in sql
+            assert sql.endswith(" WHERE q.id=$1 AND q.owner_id=$2")
+            assert "breakdown.counts" in sql and "latest.id AS event_id" in sql
+            assert len(args) == 2
+            self.lookups.append(args)
             if args != (op_id, owner):
                 return None
-            if "FROM operation_queue WHERE id=$1 AND owner_id=$2" in sql:
-                return {
-                    "id": op_id,
-                    "op_type": "fixture",
-                    "status": "failed",
-                    "lifecycle": "failed",
-                    "summary": "Проверка не завершилась",
-                }
-            if "latest.id AS event_id" in sql:
-                return {
-                    "target": "#demo",
-                    "message": self.message,
-                    "status": "error",
-                    "age_s": 4,
-                    "event_id": 12,
-                }
-            return None
+            return {
+                "id": op_id,
+                "op_type": "fixture",
+                "status": "failed",
+                "lifecycle": "failed",
+                "summary": "Проверка не завершилась",
+                "counts": None,
+                "event_target": "#demo",
+                "event_status": "error",
+                "message": self.message,
+                "age_s": 4,
+                "event_id": 12,
+            }
 
         async def fetch(self, *args):
             return []
@@ -289,6 +306,7 @@ def test_latest_diagnostic_masks_credentials_before_clipping(monkeypatch):
             body = await response.json()
             expected = {"target": "#demo", "message": ordinary, "status": "error", "age_s": 4}
             assert body["last_event"] == expected
+            assert not {"counts", "event_target", "event_status", "message", "age_s", "event_id"} & body.keys()
 
             pool.message = diagnostic
             response = await get(owner)
@@ -306,5 +324,6 @@ def test_latest_diagnostic_masks_credentials_before_clipping(monkeypatch):
             assert "слишком длинная" in (await response.json())["last_event"]["message"]
             assert private_value[:9] not in await response.text()
             assert (await get(owner + 1)).status == 404
+            assert pool.lookups == [(op_id, owner)] * 3 + [(op_id, owner + 1)]
 
     asyncio.run(scenario())

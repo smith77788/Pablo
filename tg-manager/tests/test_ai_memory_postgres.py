@@ -92,7 +92,12 @@ def test_overview_and_search_queries_run(pool):
     q = re.search(r'"""(\s*SELECT mb\.bot_id.*?)"""', src[i:], re.S).group(1)
     q = q.replace("WHERE mb.added_by = $1", "WHERE mb.bot_id = $1")
     try:
-        rows = _run(pool.fetch(q, BOT))
+        # Список обзавёлся страницами и поиском ($2 limit, $3 offset, $4 запрос) —
+        # считаем аргументы по самому тексту запроса, чтобы следующая такая
+        # правка краснела на смысле, а не на числе плейсхолдеров.
+        n_args = max(int(m) for m in re.findall(r"\$(\d+)", q))
+        extra = [100, 0, ""][: n_args - 1]
+        rows = _run(pool.fetch(q, BOT, *extra))
     except Exception as exc:  # managed_bots может требовать полей — проверяем подзапросы
         pytest.fail(f"запрос списка ботов не принят базой: {exc}")
     assert rows == [] or rows[0]["fact_count"] == 2

@@ -10,6 +10,26 @@ import asyncpg
 import pytest
 
 
+async def _sweep_only(pool, aid: int) -> list[int]:
+    """Сузить проход монитора до одного аккаунта — и вернуть, кого спрятали.
+
+    `_check_all_sessions` берёт ВСЕ активные аккаунты базы, а тест утверждает
+    «проверен ровно мой». В одиночку он зелёный, в наборе красный: соседние
+    файлы оставляют свои аккаунты, и проход честно проверяет и их (на этой базе
+    их набралось 65). Тот же класс, что чужие pending-строки в тестах очереди:
+    фикстура обязана убирать чужое, а не надеяться на пустую базу.
+
+    Прячем ровно тем признаком, которым монитор пропускает занятые аккаунты
+    (`in_operation`), и возвращаем список, чтобы снять признак в finally.
+    """
+    rows = await pool.fetch(
+        "UPDATE tg_accounts SET in_operation=TRUE"
+        " WHERE id <> $1 AND is_active = TRUE AND session_str IS NOT NULL"
+        "   AND COALESCE(in_operation, FALSE) = FALSE RETURNING id", aid,
+    )
+    return [int(r["id"]) for r in rows]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("change", "status"),
@@ -154,6 +174,7 @@ async def test_periodic_monitor_settles_only_its_current_observation(monkeypatch
 
             monkeypatch.setattr(asyncpg.Connection, "execute", fail_enrichment)
         worker.init_op_worker_pool(pool)
+        hidden = await _sweep_only(pool, aid)
         try:
             await am._check_all_sessions(pool)
             assert probes == [(session, aid)]
@@ -203,6 +224,9 @@ async def test_periodic_monitor_settles_only_its_current_observation(monkeypatch
                 )
         finally:
             worker.init_op_worker_pool(previous_pool)
+            if hidden:
+                await pool.execute(
+                    "UPDATE tg_accounts SET in_operation=FALSE WHERE id = ANY($1::bigint[])", hidden)
             await pool.execute("DELETE FROM account_status_events WHERE acc_id=$1", aid)
             await pool.execute("DELETE FROM tg_accounts WHERE id=$1", aid)
             await pool.execute("DELETE FROM user_proxies WHERE id=$1", proxy_id)

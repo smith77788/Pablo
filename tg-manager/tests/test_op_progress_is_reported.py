@@ -130,13 +130,18 @@ def _service_source(mod: str) -> str:
 
 
 def _delegated_modules(body: str) -> set[str]:
-    """Модули services, которым функция передаёт саму операцию (`op_id=`).
+    """Модули services, которым функция передаёт саму операцию (op_id).
 
     Движок, получивший op_id, ведёт счётчики операции сам — так устроена
     рассылка в dm_engine. Не учитывать это значит записать честный прогресс
     в нарушители.
+
+    Передача бывает и позиционной: `bot_b2b_settings_job.run(pool, op_id, …)`.
+    Требовать именно `op_id=` значит объявить такого исполнителя глухим, хотя
+    счётчик он двигает честно (проверено 07.12.2026 на enable_bot_settings_b2b
+    и check_accounts_health).
     """
-    if "op_id=" not in body:
+    if not re.search(r"\bop_id\b", body):
         return set()
     mods: set[str] = set()
     for m in re.finditer(r"from\s+services\s+import\s+([^\n]+)", body):
@@ -147,6 +152,28 @@ def _delegated_modules(body: str) -> set[str]:
     for m in re.finditer(r"from\s+services\.([A-Za-z0-9_.]+)\s+import", body):
         mods.add(m.group(1))
     return mods
+
+
+def _module_moves_the_bar(src: str) -> bool:
+    """Двигает ли движок, которому передали операцию, её счётчик.
+
+    Две честные формы, и обе должны считаться:
+
+    * счётчик пишется внутри цикла движка (`bot_b2b_settings_job.run` идёт по
+      ботам сам);
+    * счётчик пишется ПРИРАЩЕНИЕМ на одну единицу (`done_items=COALESCE(
+      q.done_items,0)+1`) — тогда цикл стоит у зовущего, а движок отвечает за
+      одну единицу работы. Так устроена запись вердикта здоровья аккаунта:
+      `account_health_verdict.persist` зовётся на каждый аккаунт, и требовать
+      от неё собственного цикла — значит объявить глухим исполнителя, который
+      считает честнее остальных (по одной единице и в одной транзакции с
+      самим результатом).
+    """
+    if "operation_queue" not in src:
+        return False
+    if _marks_inside_loop(src):
+        return True
+    return bool(re.search(r"done_items\s*=\s*COALESCE\([^)]*\)\s*\+\s*1", src))
 
 
 def _reports_progress(fn_name: str, seen: frozenset[str] = frozenset()) -> bool:
@@ -167,8 +194,7 @@ def _reports_progress(fn_name: str, seen: frozenset[str] = frozenset()) -> bool:
     if _sets_scale(body) or _marks_inside_loop(body):
         return True
     for mod in _delegated_modules(body):
-        src = _service_source(mod)
-        if "operation_queue" in src and _marks_inside_loop(src):
+        if _module_moves_the_bar(_service_source(mod)):
             return True
     nxt = seen | {fn_name}
     return any(_reports_progress(c, nxt) for c in _calls(body) if c in funcs and c != fn_name)
@@ -218,6 +244,14 @@ def test_dispatch_and_submit_sites_are_found():
     assert _reports_progress("_exec_dm_campaign"), (
         "измеритель не видит прогресс там, где он точно есть: DM-кампания ведёт "
         "счётчик в dm_engine.run_campaign (делегирование в движок по op_id)")
+    assert _reports_progress("_exec_enable_bot_settings_b2b"), (
+        "измеритель не видит прогресс там, где он точно есть: исполнитель отдаёт "
+        "операцию в bot_b2b_settings_job.run ПОЗИЦИОННЫМ op_id, а тот пишет "
+        "done_items в своём цикле по ботам")
+    assert _reports_progress("_exec_check_accounts_health"), (
+        "измеритель не видит прогресс там, где он точно есть: проверка здоровья "
+        "двигает счётчик приращением на каждый аккаунт внутри "
+        "account_health_verdict.persist")
 
 
 def _refuses_without_working(name: str) -> bool:

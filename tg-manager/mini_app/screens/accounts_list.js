@@ -566,25 +566,41 @@ async function exportAccountsJson() {
 // ── Account Detail ─────────────────────────────────────
 let _accCardSequence = 0;
 async function openAccount(accId) {
-  const seq = ++_accCardSequence, session = TK;
-  const active = () => seq === _accCardSequence && session === TK &&
+  const seq = ++_accCardSequence, session = _editorAuth();
+  const visible = () => seq === _accCardSequence &&
     document.getElementById('s-accdetail')?.classList.contains('show');
-  const resourceMenu = prepareResourceCardMenu('acd-resource-menu', 'account', accId);
-  const a = CUR_ACCS.find(x=>x.id==accId);
-  const name = a?(a.first_name||(a.username?'@'+a.username:a.phone||'Аккаунт #'+accId)):'Аккаунт';
+  const active = () => visible() && session === _editorAuth();
+  const id = typeof accId === 'string' && /^[1-9]\d{0,9}$/.test(accId) ? Number(accId) : accId;
+  const valid = Number.isInteger(id) && id > 0 && id <= 2147483647;
+  const resourceMenu = prepareResourceCardMenu('acd-resource-menu', 'account', id);
+  window._accDetail = null;
+  const a = valid && CUR_ACCS.find(x=>x.id==id);
+  const name = a?(a.first_name||(a.username?'@'+a.username:a.phone||'Аккаунт #'+id)):'Аккаунт';
   txt('acd-name', esc(name));
   txt('acd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-accdetail');
+  if (!valid) {
+    txt('acd-body', invalidResourceNotice('Не удалось определить аккаунт. Откройте карточку из списка.'));
+    return;
+  }
   try {
-    const d = await api('/api/miniapp/account/'+accId);
-    if (!active()) return;
-    window._accDetail = d.account || {};
-    resourceMenu(d.account);
+    const d = await api('/api/miniapp/account/'+id, {editorScope:session});
+    if (!visible()) return;
+    if (!active()) throw new Error('Сеанс изменился');
+    if (d?.account?.id !== id) throw new Error('Ответ не совпал с выбранным аккаунтом.');
     txt('acd-body', buildAccDetail(d)
         + '<div id="acdBanRisk" style="padding:0 16px 10px"></div>');
-    loadAccBanRisk(accId, active);
+    window._accDetail = d.account;
+    resourceMenu(d.account);
+    loadAccBanRisk(id, active, session);
   } catch(e) {
-    if (active()) txt('acd-body', errHtml(errRu(e), retryCall('openAccount', accId)));
+    if (!visible()) return;
+    if (!active()) {
+      txt('acd-name', 'Аккаунт');
+      txt('acd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+      return;
+    }
+    txt('acd-body', errHtml(errRu(e), retryCall('openAccount', id)));
   }
 }
 
@@ -592,13 +608,13 @@ async function openAccount(accId) {
 // тревогу в Telegram при «критично», но спросить балл по своей воле было
 // негде: владелец узнавал о риске только из тревоги — поздно и только про
 // критичные.
-async function loadAccBanRisk(accId, isCurrent = () => true) {
+async function loadAccBanRisk(accId, isCurrent, session) {
   const el = document.getElementById('acdBanRisk');
   if (!el) return;
   el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Считаю риск бана…</div>';
   let d;
   try {
-    d = await api('/api/miniapp/account/' + accId + '/ban_risk');
+    d = await api('/api/miniapp/account/' + accId + '/ban_risk', {editorScope:session});
   } catch (e) {
     if (!el.isConnected || !isCurrent()) return;
     el.innerHTML = '<div style="font-size:12px;color:var(--hint)">'

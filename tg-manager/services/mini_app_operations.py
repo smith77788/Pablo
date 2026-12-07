@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 
 from aiohttp import web
@@ -236,13 +237,6 @@ def setup_routes(app: web.Application, pool) -> None:
                                  min_val=0) or 0, 0)
         except (ValueError, TypeError):
             offset = 0
-        # Счётчики — по ВСЕЙ очереди владельца, одним проходом, а не по странице.
-        # Считаем ДО выборки строк: гейт на фильтр статуса смотрит на последний
-        # запрос к operation_queue, и агрегат, вставший после, читался бы там как
-        # «фильтр не дошёл до запроса».
-        # Счётчики считаются под ТЕМ ЖЕ срезом, что и список. Иначе плитки
-        # «Всего / Готово / Ошибки» отвечали бы на другой вопрос, чем список под
-        # ними: ищешь «инвайт», видишь три строки и «Всего 214».
         # Период: «что было за неделю» — первый вопрос к истории, а листать
         # её до нужной даты было единственным способом. Только из списка, мусор
         # — отказ, а не молча «всё время».
@@ -252,10 +246,8 @@ def setup_routes(app: web.Application, pool) -> None:
             if _days_raw not in ("1", "7", "30", "90"):
                 return _err("Период — 1, 7, 30 или 90 дней", 400)
             days = int(_days_raw)
-        # Какие типы операций вообще есть у владельца — для выбора типа на
-        # экране (ДО остальных запросов: гейт фильтра статуса судит последний
-        # запрос к operation_queue). Типов у продукта больше восьмидесяти, а у человека — свои
-        # пять-десять; список «все восемьдесят» был бы стеной.
+        # Список типов — вспомогательный каталог владельца. Для страницы,
+        # счётчиков статусов и total общее наблюдение БД обязательно.
         types: list = []
         try:
             for r in await pool.fetch(
@@ -265,26 +257,6 @@ def setup_routes(app: web.Application, pool) -> None:
                 types.append({"op_type": r["op_type"], "n": int(r["n"] or 0)})
         except Exception:
             log.debug("operations: список типов недоступен uid=%s", uid)
-        grouped_counts: dict[str, int] | None = None
-        _cwhere = "owner_id=$1" + project_sql
-        _cargs = project_args.copy()
-        if days:
-            _cargs.append(days)
-            _cwhere += f" AND created_at >= now() - make_interval(days => ${len(_cargs)})"
-        if op_type_filter:
-            _cargs.append(op_type_filter)
-            _cwhere += f" AND op_type = ANY(${len(_cargs)}::text[])"
-        if _q:
-            _cargs.append(f"%{_q}%")
-            _cwhere += (f" AND (label ILIKE ${len(_cargs)} "
-                        f"OR op_type ILIKE ${len(_cargs)})")
-        try:
-            _cnt_rows = await pool.fetch(
-                f"""SELECT status, COUNT(*) AS n FROM operation_queue
-                    WHERE {_cwhere} GROUP BY status""", *_cargs)
-            grouped_counts = {str(r["status"]): int(r["n"] or 0) for r in _cnt_rows}
-        except Exception:
-            log.debug("operations: счётчики по статусам недоступны uid=%s", uid)
         _cols = f"""oq.id, oq.op_type, oq.status, oq.label, oq.total_items, oq.done_items,
                           {op_status.sql_lifecycle("oq.")} AS lifecycle,
                           {op_status.sql_error_reason("oq.")} AS error_msg,
@@ -293,60 +265,71 @@ def setup_routes(app: web.Application, pool) -> None:
                           (oq.result->>'project_publish_scope_refused' IS NOT NULL
                            OR oq.result->>'recurring_stop_reason' IS NOT NULL) AS project_review_required,
                           {_err_sub}"""
-        _where = "oq.owner_id=$1" + (project_predicate("oq.") if project_id else "")
-        _wargs = project_args.copy()
+        _scope = "oq.owner_id=$1" + (project_predicate("oq.") if project_id else "")
+        _args = project_args.copy()
         if days:
-            _wargs.append(days)
-            _where += f" AND oq.created_at >= now() - make_interval(days => ${len(_wargs)})"
-        if active_only:
-            _where += " AND oq.status IN ('pending','running')"
-        if status_filter:
-            _wargs.append(status_filter)
-            _where += f" AND oq.status=${len(_wargs)}"
+            _args.append(days)
+            _scope += f" AND oq.created_at >= now() - make_interval(days => ${len(_args)})"
         if op_type_filter:
-            _wargs.append(op_type_filter)
-            _where += f" AND oq.op_type = ANY(${len(_wargs)}::text[])"
+            _args.append(op_type_filter)
+            _scope += f" AND oq.op_type = ANY(${len(_args)}::text[])"
         if _q:
-            _wargs.append(f"%{_q}%")
-            _where += (f" AND (oq.label ILIKE ${len(_wargs)} "
-                       f"OR oq.op_type ILIKE ${len(_wargs)})")
+            _args.append(f"%{_q}%")
+            _scope += (f" AND (oq.label ILIKE ${len(_args)} "
+                       f"OR oq.op_type ILIKE ${len(_args)})")
+        _status = ""
+        if active_only:
+            _status = "status IN ('pending','running')"
+        elif status_filter:
+            _args.append(status_filter)
+            _status = f"status=${len(_args)}"
+        _where = _scope + (f" AND oq.{_status}" if _status else "")
         if _errors_only:
-            # Тем же условием, что считает err_cnt в выдаче: иначе срез и
-            # цифра в строке разошлись бы — значок обещает, список не
-            # показывает.
             _where += (" AND EXISTS (SELECT 1 FROM operation_log ol"
                        " WHERE ol.op_id=oq.id AND ol.status='error'"
                        + _obus.REAL_TARGET_SQL + ")")
+
+        # Keep page columns typed; the LEFT JOIN produces one metadata row even
+        # when the requested page is empty. The three signals share one snapshot.
+        page_sql = f"""SELECT {_cols} FROM operation_queue oq WHERE {_where}
+                      ORDER BY oq.created_at DESC, oq.id
+                      LIMIT ${len(_args) + 1} OFFSET ${len(_args) + 2}"""
+        scoped_total = f"(SELECT COUNT(*) FROM operation_queue oq WHERE {_where})"
+        status_total = "SUM(n)" + (f" FILTER (WHERE {_status})" if _status else "")
+        total_sql = scoped_total if _errors_only else f"COALESCE({status_total}, 0)::bigint"
+        counts_sql = f"""SELECT jsonb_object_agg(COALESCE(status, 'None'), n)::text AS _counts,
+                                {total_sql} AS _total
+                         FROM (SELECT oq.status, COUNT(*) AS n
+                               FROM operation_queue oq WHERE {_scope} GROUP BY status) states"""
+
+        async def snapshot(meta_sql):
+            return await pool.fetch(
+                f"""SELECT page.*, operation_page_snapshot.*
+                    FROM ({meta_sql}) operation_page_snapshot
+                    LEFT JOIN LATERAL ({page_sql}) page ON true
+                    ORDER BY page.created_at DESC, page.id""",
+                *_args, limit, offset)
+
         try:
-            rows = [dict(row) for row in await pool.fetch(
-                f"""SELECT {_cols}
-                   FROM operation_queue oq WHERE {_where}
-                   ORDER BY oq.created_at DESC, oq.id
-                   LIMIT ${len(_wargs) + 1} OFFSET ${len(_wargs) + 2}""",
-                *_wargs, limit, offset)]
+            frame = await snapshot(counts_sql)
         except Exception as exc:
-            log.warning("operations: page unavailable (%s)", type(exc).__name__)
-            return _err("Список операций временно недоступен", 503)
-        # The aggregate already scanned the same slice, except for status.
-        # Use its full-slice snapshot, not len(page). An empty aggregate is a
-        # verified zero; only a failed aggregate needs the old fallback query.
-        # Свод по статусам срез «с упавшими целями» НЕ учитывает: он считает
-        # по статусу, а здесь фильтр по журналу. Взять его итог значило бы
-        # написать над десятью строками «всего 200» — та же ложь, что
-        # «Посты (50)» над пятьюдесятью из восьмисот.
-        if grouped_counts is None or _errors_only:
+            log.debug("operations: aggregate snapshot unavailable (%s)", type(exc).__name__)
+            # Counter chips are optional. The fallback is still one snapshot
+            # of the exact filtered total and page, not a partial success.
             try:
-                total = await pool.fetchval(
-                    f"SELECT COUNT(*) FROM operation_queue oq WHERE {_where}", *_wargs)
-            except Exception as exc:
-                log.warning("operations: total unavailable (%s)", type(exc).__name__)
+                frame = await snapshot(f"SELECT NULL::text AS _counts, {scoped_total} AS _total")
+            except Exception as fallback_exc:
+                log.warning("operations: page snapshot unavailable (%s)", type(fallback_exc).__name__)
                 return _err("Список операций временно недоступен", 503)
-        elif active_only:
-            total = grouped_counts.get("pending", 0) + grouped_counts.get("running", 0)
-        elif status_filter:
-            total = grouped_counts.get(status_filter, 0)
-        else:
-            total = sum(grouped_counts.values())
+
+        total = frame[0]["_total"]
+        grouped_counts = json.loads(frame[0]["_counts"] or "{}")
+        rows = []
+        for record in frame:
+            if record["id"] is not None:
+                row = dict(record)
+                del row["_total"], row["_counts"]
+                rows.append(row)
         # Поддержан ли точечный повтор по упавшим целям. Флаг нужен именно с
         # сервера: реестр поддерживаемых типов живёт в движке
         # (`operation_bus.retry_targets_meta`), и кнопка, которая у половины
@@ -356,7 +339,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({
             "operations": rows,
             "total": int(total or 0),
-            "counts": grouped_counts or {},
+            "counts": grouped_counts,
             "types": types,
             "days": days,
             "op_type": (",".join(op_type_filter) if op_type_filter else None),
@@ -416,7 +399,8 @@ def setup_routes(app: web.Application, pool) -> None:
             if isinstance(_counts, str):
                 _counts = _json.loads(_counts)
             d["targets"] = op_status.target_breakdown(
-                _counts or {}, d.get("total_items"), d.get("status"), d.get("done_items"))
+                _counts or {}, d.get("total_items"), d.get("status"), d.get("done_items"),
+                lifecycle=d.get("lifecycle"))
         except Exception as _e:
             log.debug("operation_status targets op=%s: %s", op_id, _e)
             d["targets"] = None
@@ -494,33 +478,41 @@ def setup_routes(app: web.Application, pool) -> None:
         # той же операции в списке — показывала. Подзапрос — отдельной
         # переменной, основной запрос — одним литералом (храповик скоупа).
         _err_cnt = ("(SELECT COUNT(*) FROM operation_log ol "
-                    "WHERE ol.op_id=operation_queue.id AND ol.status='error'"
-                    + _obus.REAL_TARGET_SQL + ") AS err_cnt")
+                    "WHERE ol.op_id=q.id AND ol.status='error'"
+                    + _obus.REAL_TARGET_SQL.replace("target", "ol.target") + ") AS err_cnt")
+        _detail_cols = (
+            "q.id, q.op_type, q.status, q.label, q.total_items, q.done_items, "
+            f"{op_status.sql_lifecycle('q.')} AS lifecycle, "
+            "q.params->'stopped_account_ids' AS stopped_account_ids, "
+            f"{op_status.sql_error_reason('q.')} AS error_msg, "
+            "q.created_at, q.started_at, q.finished_at, q.scheduled_for, "
+            "COALESCE(q.result->>'summary', q.result->>'reason') AS summary, "
+            f"q.result AS _result, q.params AS _params, {_err_cnt}"
+        )
+        _owned = " WHERE q.id=$1 AND q.owner_id=$2"
         try:
+            # The card's core state and target evidence must describe the same
+            # instant. A worker may commit the stop while this read is on its way.
             row = await pool.fetchrow(
-                "SELECT id, op_type, status, label, total_items, done_items, "
-                # Что СЕЙЧАС происходит: «Остановка запрошена» до подтверждения
-                # исполнителя, «Приостанавливается» до его остановки
-                # (op_status.lifecycle_state).
-                f"{op_status.sql_lifecycle()} AS lifecycle, "
-                "params->'stopped_account_ids' AS stopped_account_ids, "
-                # Причина честно по ОБЕИМ колонкам: error_msg — терминальный
-                # провал, last_error — почему операция ждёт (флуд-пауза, повторная
-                # попытка, рестарт воркера). Читая только первую, экран молчал о
-                # том, что операция отложена Telegram на час.
-                f"{op_status.sql_error_reason()} AS error_msg, "
-                "created_at, started_at, finished_at, scheduled_for, "
-                "COALESCE(result->>'summary', result->>'reason') AS summary, "
-                f"result AS _result, params AS _params, {_err_cnt} "
-                "FROM operation_queue WHERE id=$1 AND owner_id=$2", op_id, uid)
+                "SELECT " + _detail_cols + ", " + _JOURNAL_COLS
+                + " FROM operation_queue q" + _JOURNAL_JOINS + _owned, op_id, uid)
         except Exception as exc:
-            # A failed read does not prove the operation disappeared. Do not
-            # expose the exception details (which can contain DB metadata).
-            log.warning("operation_status: queue read unavailable (%s)", type(exc).__name__)
-            return _err("Статус операции временно недоступен. Попробуйте ещё раз.", 503)
+            log.warning("operation_status: detail evidence read unavailable (%s)", type(exc).__name__)
+            try:
+                row = await pool.fetchrow(
+                    "SELECT " + _detail_cols + " FROM operation_queue q" + _owned, op_id, uid)
+            except Exception as queue_exc:
+                log.warning("operation_status: queue read unavailable (%s)", type(queue_exc).__name__)
+                return _err("Статус операции временно недоступен. Попробуйте ещё раз.", 503)
         if not row:
             return _err("Операция не найдена", 404)
         d = dict(row)
+        # Internal evidence is never returned as raw fields; only the redacted
+        # preview and the derived buckets go through the public response.
+        journal_keys = ("counts", "event_target", "event_status", "message", "age_s", "event_id")
+        has_evidence = "counts" in d
+        fields = {key: d.pop(key, None) for key in journal_keys}
+        _journal = fields if has_evidence else None
         d["operation_id"] = str(op_id)
         d["lifecycle_label"] = op_status.LIFECYCLE_LABELS.get(
             str(d.get("lifecycle") or ""), "")
@@ -624,16 +616,22 @@ def setup_routes(app: web.Application, pool) -> None:
                     })
         except Exception:
             d["params_view"] = []
-        # Duration from recorded start. For cancellation, finished_at
-        # can be the request timestamp the worker preserves when it closes.
-        try:
-            from datetime import datetime as _dt, timezone as _tz
-            _st = d.get("started_at")
-            if _st is not None and op_status.normalize(d.get("status")) != op_status.CANCELLED:
-                _end = d.get("finished_at") or _dt.now(_tz.utc)
-                d["duration_s"] = max(0, int((_end - _st).total_seconds()))
-        except Exception:
-            pass
+        # This is recorded claim-to-finish time, not active handler time.
+        # Only a current running attempt may use the observation clock.
+        # Cancellation's finished_at can mark the request, not the stop.
+        from datetime import UTC, datetime
+
+        _state = op_status.normalize(d.get("status"))
+        _start, _end = d.get("started_at"), d.get("finished_at")
+        _now = datetime.now(UTC)
+        if _state == op_status.RUNNING and _end is None:
+            _end = _now
+        elif _state not in (op_status.DONE, op_status.PARTIAL, op_status.FAILED):
+            _end = None
+        if (isinstance(_start, datetime) and _start.utcoffset() is not None
+                and isinstance(_end, datetime) and _end.utcoffset() is not None
+                and _start <= _end <= _now):
+            d["duration_s"] = int((_end - _start).total_seconds())
         _operation_iso(d)
         # Влияние операции на аккаунты: какие аккаунты словили FloodWait за эту
         # операцию (account_flood_log.operation_id). Замыкает петлю «операция → её
@@ -654,10 +652,6 @@ def setup_routes(app: web.Application, pool) -> None:
         # Тот же флаг, что в списке: поддержан ли точечный повтор по упавшим
         # целям. Реестр типов — в движке, экран его не угадывает.
         d["retry_targets_ok"] = _obus.supports_retry_failed(str(d.get("op_type") or ""))
-        # Both journal projections use the same authorized operation.
-        _journal = await _safe_fetchrow(pool,
-            "SELECT " + _JOURNAL_COLS + " FROM operation_queue q" + _JOURNAL_JOINS
-            + " WHERE q.id=$1 AND q.owner_id=$2", op_id, uid)
         _apply_operation_journal(d, _journal, op_id)
         if d["op_type"] == "global_presence_channel" and d["lifecycle"] == "stopped":
             # The cancellation payload reports only the last run. Report
@@ -1303,6 +1297,7 @@ def setup_routes(app: web.Application, pool) -> None:
             row = await pool.fetchrow(
                 f"SELECT op_type, params, label, status, total_items, done_items, "
                 f"(result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
+                f"(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
                 f"(result->>'project_publish_scope_refused' IS NOT NULL "
                 f" OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required, "
                 f"{_err_cnt} "
@@ -1422,8 +1417,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 _resp["note"] = ("Повтор запущен один раз — расписание исходной "
                                  "операции не копируется.")
             return _json_resp(_resp)
-        except _obus.ProjectPublishReviewRequired as exc:
+        except (_obus.ProjectPublishReviewRequired, _obus.DeadLetterReceiptPending) as exc:
             return _err(str(exc), 409)
+        except _obus.DeadLetterSourceBusy as exc:
+            return _err(str(exc), 503)
         except PermissionError as exc:
             # Отказ по тарифу (operation_bus.PlanRequiredError) или предохранитель
             # Ban Weather (ImmunityBlockedError) — это НЕ сбой: честный 403 с
@@ -1450,42 +1447,54 @@ def setup_routes(app: web.Application, pool) -> None:
         _err_cnt = ("(SELECT COUNT(*) FROM operation_log ol "
                     " WHERE ol.op_id=oq.id AND ol.status='error'"
                     + _obus.REAL_TARGET_SQL + ") AS err_cnt")
-        rows = await _safe_fetch(pool,
-            f"""SELECT oq.id, oq.op_type, oq.label, oq.status,
-                      oq.done_items, oq.total_items,
-                      {_err_cnt}
-                 FROM operation_queue oq
-                WHERE oq.owner_id=$1
-                  -- 'cancelled' сюда НЕ входит: отменённое владелец гасил
-                  -- сам, и массовый повтор запускал его снова (см.
-                  -- operation_retry.pick_retryable). 'partial' — входит:
-                  -- это и есть недоведённая работа, а раньше её не брали.
-                  AND oq.status IN ('failed','partial','done')
-                  AND oq.created_at > now() - INTERVAL '7 days'
-                  -- Уже перезапущенные из выборки исключаются, иначе каждое
-                  -- нажатие брало ОДНИ И ТЕ ЖЕ двадцать пять новейших: дедуп
-                  -- превращал их в ничто, остальные недоведённые не брались
-                  -- никогда, и «нажмите ещё раз» было бы неправдой.
-                  AND NOT EXISTS (
-                        SELECT 1 FROM operation_queue r
-                         WHERE r.owner_id=$1
-                           AND r.params->>'retry_of_op' = oq.id::text)
-                ORDER BY oq.created_at DESC, oq.id DESC
-                LIMIT 300""", uid)
-        candidates = _oretry.pick_retryable([dict(r) for r in (rows or [])])
-        if not candidates:
-            return _json_resp({"ok": True, "retried": 0,
-                               "note": "Недоведённых операций за неделю нет"})
+        try:
+            rows = await pool.fetch(
+                f"""SELECT oq.id, oq.op_type, oq.label, oq.status,
+                          oq.done_items, oq.total_items,
+                          {_err_cnt}
+                     FROM operation_queue oq
+                    WHERE oq.owner_id=$1
+                      -- 'cancelled' сюда НЕ входит: отменённое владелец гасил
+                      -- сам, и массовый повтор запускал его снова (см.
+                      -- operation_retry.pick_retryable). 'partial' — входит:
+                      -- это и есть недоведённая работа, а раньше её не брали.
+                      AND oq.status IN ('failed','partial','done')
+                      AND oq.created_at > now() - INTERVAL '7 days'
+                      AND (oq.dead_letter_receipt_due_at IS NULL OR oq.result IS NOT NULL)
+                      -- Уже перезапущенные из выборки исключаются, иначе каждое
+                      -- нажатие брало ОДНИ И ТЕ ЖЕ двадцать пять новейших: дедуп
+                      -- превращал их в ничто, остальные недоведённые не брались
+                      -- никогда, и «нажмите ещё раз» было бы неправдой.
+                      AND NOT EXISTS (
+                            SELECT 1 FROM operation_queue r
+                             WHERE r.owner_id=$1
+                               AND r.params->>'retry_of_op' = oq.id::text)
+                    ORDER BY oq.created_at DESC, oq.id DESC
+                    LIMIT 300""", uid)
+            candidates = _oretry.pick_retryable([dict(r) for r in (rows or [])])
+            if not candidates:
+                if await _obus.has_pending_dead_letter_receipt(pool, uid, 7 * 24):
+                    return _err(_obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE, 409)
+                return _json_resp({"ok": True, "retried": 0,
+                                   "note": "Недоведённых операций за неделю нет"})
+        except Exception:
+            log.warning("bulk retry: could not read candidates", exc_info=True)
+            return _err("Не удалось прочитать список операций. Повтор не запущен.", 503)
         import json as _json2
 
         retried, skipped = [], []
         dropped_schedules = 0
         review_required = 0
+        receipts_pending = sources_busy = 0
         chosen = candidates[:25]    # потолок: не заваливаем очередь одним нажатием
         # Параметры всех выбранных операций — ОДНИМ запросом. Раньше здесь был
         # отдельный запрос на каждую: до 25 обращений к базе подряд, и владелец
         # ждал их все, прежде чем увидеть результат нажатия.
-        _srcs = await _retry_sources(pool, uid, [int(c["id"]) for c in chosen])
+        try:
+            _srcs = await _retry_sources(pool, uid, [int(c["id"]) for c in chosen])
+        except Exception:
+            log.warning("bulk retry: could not read sources", exc_info=True)
+            return _err("Не удалось прочитать список операций. Повтор не запущен.", 503)
         for c in chosen:
             src = _srcs.get(int(c["id"]))
             if not src:
@@ -1523,6 +1532,12 @@ def setup_routes(app: web.Application, pool) -> None:
                 # обещала бы владельцу запуски, которых не было.
                 if _had_schedule:
                     dropped_schedules += 1
+            except _obus.DeadLetterReceiptPending as exc:
+                receipts_pending += 1
+                skipped.append({"id": int(c["id"]), "why": str(exc)})
+            except _obus.DeadLetterSourceBusy as exc:
+                sources_busy += 1
+                skipped.append({"id": int(c["id"]), "why": str(exc)})
             except _obus.ProjectPublishReviewRequired as exc:
                 review_required += 1
                 skipped.append({"id": int(c["id"]), "why": str(exc)})
@@ -1534,6 +1549,10 @@ def setup_routes(app: web.Application, pool) -> None:
         # Если по тарифу отказано ВО ВСЁМ — это отказ, а не «успех с пропусками»:
         # честный 403 с причиной, иначе платное ограничение выглядело бы как
         # молчаливое ничегонеделание. Частичный успех остаётся успехом.
+        if not retried and sources_busy:
+            return _err(_obus.DEAD_LETTER_SOURCE_BUSY_MESSAGE, 503)
+        if not retried and receipts_pending:
+            return _err(_obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE, 409)
         if not retried and review_required:
             return _err(_obus.PROJECT_PUBLISH_REVIEW_MESSAGE, 409)
         if not retried and skipped:
@@ -1548,6 +1567,8 @@ def setup_routes(app: web.Application, pool) -> None:
             "candidates": len(candidates), "left": left, "items": retried[:25],
             "note": (f"Перезапущено {len(retried)}"
                      + (f", пропущено {len(skipped)}" if skipped else "")
+                     + (f". Ждут сохранения итога: {receipts_pending}" if receipts_pending else "")
+                     + (f". Источник временно недоступен: {sources_busy}" if sources_busy else "")
                      + (f". Нужен новый предпросмотр публикаций: {review_required}" if review_required else "")
                      + (f". Разовым запуском, без копирования расписания: "
                         f"{dropped_schedules}" if dropped_schedules else "")
@@ -1771,6 +1792,7 @@ def setup_routes(app: web.Application, pool) -> None:
         row = await pool.fetchrow(
             "SELECT op_type, params, label, status, total_items, "
             "(result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
+            "(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
             "(result->>'project_publish_scope_refused' IS NOT NULL "
             " OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required "
             "FROM operation_queue WHERE id=$1 AND owner_id=$2", op_id, uid)
@@ -1892,8 +1914,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 new_id = await _obus.submit(pool, uid, row["op_type"], params,
                                             total_items=int(row["total_items"] or 0),
                                             label=label)
-            except _obus.ProjectPublishReviewRequired as exc:
+            except (_obus.ProjectPublishReviewRequired, _obus.DeadLetterReceiptPending) as exc:
                 return _err(str(exc), 409)
+            except _obus.DeadLetterSourceBusy as exc:
+                return _err(str(exc), 503)
             except PermissionError as exc:
                 # Отказ по тарифу или предохранителю — не сбой: честный 403.
                 return _err(str(exc) or "Требуется подписка", 403)
@@ -1946,7 +1970,7 @@ def setup_routes(app: web.Application, pool) -> None:
             reason = str(res.get("reason") or "Повторять нечего")
             # 404 только для «не найдена»: остальное — осознанный отказ по
             # делу, и для экрана это разные случаи.
-            status = 404 if "не найдена" in reason.lower() else 409
+            status = 503 if res.get("code") == 503 else (404 if "не найдена" in reason.lower() else 409)
             return _err(reason, status)
         return _json_resp({"ok": True, "op_id": res.get("op_id"),
                            "count": int(res.get("count") or 0)})

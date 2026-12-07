@@ -165,6 +165,7 @@ const clearTimeout = () => {};
 const setTimeout = () => {};
 let OPLOG_ID, OPLOG_FILTER, OPLOG_Q, OPLOG_ROWS, _opDoneTimer;
 const OP_LIFE_BADGE = {}, OPDET_NO_ACCOUNTS = [], STACK = [], _opLogNum = String;
+const OPLOG_READ_INITIAL = new WeakMap();
 let OPDET_T = null, OPDET_OK_AT = 0, OPDET_RUN = 0, OPDET_STOP = null, OPDET_REPORT;
 let OPLOG_T, OPLOG_ACC, OPLOG_ACC_NAME, OPLOG_TOTAL, OPLOG_COUNTS, OPLOG_LOADING, OPLOG_REV = 0;
 const TK = 'synthetic';
@@ -205,6 +206,7 @@ const api = async path => path === '/log' ? {logs: []} : result;
         "showOpComplete", "_opLifeBadge", "_opIsLive", "_opClock", "_opNowLine",
         "_opDetLiveHtml", "_opDetControlsHtml", "_opDetExecutorsHtml",
         "_opDetWatch", "_opLastEventHtml", "_opDetailCurrent", "_opSnapshotStamp",
+        "_opJournalRetained",
         "_opSnapshotTiming", "_opDetTime", "_opQueueScope", "_opDetActiveWait", "_opGeoCountersAllowed"))
     subprocess.run([node, "-"], input=source + "\n" + script, text=True, check=True)
 

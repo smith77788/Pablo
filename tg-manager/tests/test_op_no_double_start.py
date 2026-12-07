@@ -125,6 +125,10 @@ def test_requeue_paths_return_before_cleanup_so_the_window_is_real():
     скажет об этом, а не молчит.
     """
     body = _run_op_task_body(_read("services/op_worker.py"))
-    requeue_at = body.index('if result.get("status") == "requeue":')
+    # Условие ветки обрастает оговорками (например «и проект не отменён»),
+    # поэтому ищем её началом, а не строкой целиком: иначе сторож ломается
+    # от безобидной правки и молчит о настоящей перестановке.
+    m = re.search(r'if result\.get\("status"\) == "requeue"', body)
+    assert m, "ветка возврата в очередь пропала из _run_op_task"
     finally_at = body.rindex("finally:")
-    assert requeue_at < finally_at
+    assert m.start() < finally_at

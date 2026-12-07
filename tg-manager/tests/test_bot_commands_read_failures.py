@@ -43,7 +43,11 @@ def _read(monkeypatch, upstream, owner=True, authenticated=True):
 ])
 def test_editor_does_not_turn_failed_read_into_empty_menu(monkeypatch, upstream):
     (status, body), call = _read(monkeypatch, upstream)
-    assert status == 502
+    # 503, а не 502: отказ временный («повторите попытку»), и ровно так его
+    # теперь отдаёт ручка вместе со строкой в логе. Важно здесь не число само
+    # по себе, а что это НЕ успех с пустым списком — иначе редактор команд
+    # заменил бы живое меню бота пустым.
+    assert status == 503
     assert "commands" not in body
     assert "sensitive token-shaped value" not in str(body)
     call.assert_awaited_once()
