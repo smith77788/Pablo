@@ -2569,7 +2569,7 @@ async def _retry_sources(
     """
     if not op_ids:
         return {}
-    rows = await _safe_fetch(pool,
+    rows = await pool.fetch(
         "SELECT id, op_type, params, label, total_items FROM operation_queue "
         "WHERE id = ANY($1::bigint[]) AND owner_id=$2", op_ids, uid)
     return {int(r["id"]): r for r in (rows or [])}
@@ -2646,6 +2646,11 @@ async def _apply_next_action(pool: asyncpg.Pool, uid: int, action_id: str) -> di
 
     if action_id == "review_failed_ops":
         r = await _retry_failed_ops_core(pool, uid)
+        if not r.get("retried"):
+            if r.get("receipt_source_busy"):
+                raise _obus.DeadLetterSourceBusy()
+            if r.get("receipt_pending"):
+                raise _obus.DeadLetterReceiptPending()
         msg = f"Перезапущено операций: {r.get('retried', 0)}"
         if r.get("skipped"):
             msg += f" (массовых публикаций пропущено: {r['skipped']} — повторите точечно из карточки)"
@@ -11736,6 +11741,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             except Exception:  # учёт реакции не должен ломать применение
                 log.debug("next_actions feedback applied", exc_info=True)
             return _json_resp(result)
+        except _obus.DeadLetterSourceBusy as exc:
+            return _err(str(exc), 503)
+        except _obus.DeadLetterReceiptPending as exc:
+            return _err(str(exc), 409)
         except PermissionError as exc:
             # Нет подписки или предохранитель Ban Weather — честный отказ с
             # причиной, а не «не удалось».
