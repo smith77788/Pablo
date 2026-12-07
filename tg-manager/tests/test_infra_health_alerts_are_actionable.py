@@ -120,4 +120,5 @@ def test_error_has_a_way_out():
 def test_empty_state_says_what_is_being_watched():
     body = _js_func("openInfraHealth")
     assert "каждые пять минут" in body, "пустота не объясняет, что вообще проверяется"
-    assert "Система ничего не чинила" in body
+    assert "История пока пуста" in body
+    assert "действия восстановления и операции, требующие проверки" in body

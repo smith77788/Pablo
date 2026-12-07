@@ -25,7 +25,8 @@ try {
       if (url.hostname!=='bot-settings.test') return route.abort();
       if (url.pathname.endsWith('/telegram-web-app.js')) return route.fulfill({contentType:'application/javascript',body:''});
       if (url.pathname.startsWith('/api/')) {
-        if (url.pathname==='/api/miniapp/bot/77') return route.fulfill({json:{bot:{bot_id:77,username:'own_test',is_active:true}}});
+        if (url.pathname==='/api/miniapp/auth') return route.fulfill({json:{token:'fixture-owned'}});
+        if (url.pathname==='/api/miniapp/bot/77') return route.fulfill({json:{bot:{bot_id:77,username:'own_test',is_active:true,is_owned:true}}});
         if (/^\/api\/miniapp\/bot\/\d+\/settings$/.test(url.pathname)) {
           if (route.request().method()==='POST') {
             const data=route.request().postDataJSON();
@@ -62,13 +63,13 @@ try {
         showConfirm:(text,done)=>{(window.settingConfirms ||= []).push({text,done});},
         HapticFeedback:{impactOccurred:noop,notificationOccurred:noop}, BackButton:{show:noop, hide:noop, onClick:noop}};
       Object.defineProperty(window, 'Telegram', {get:() => ({WebApp:wa}), set:noop});
-      localStorage.setItem('infragram_session_token','stub');
     }, theme);
 
 
     await page.goto('http://bot-settings.test/miniapp/');
+    await page.waitForFunction(()=>TK==='fixture-owned');
     await page.evaluate(()=>openBot(77));
-    await page.getByRole('button',{name:/Настройки Telegram и приглашения/}).click();
+    await page.getByRole('button',{name:/Настройки Telegram/}).click();
     const dialog=page.locator('#mo-bot-settings');
     const save=dialog.getByRole('button',{name:'Применить изменения'});
     const text=dialog.getByRole('textbox',{name:'Подсказка'});
