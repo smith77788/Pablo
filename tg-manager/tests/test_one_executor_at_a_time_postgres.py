@@ -157,3 +157,30 @@ def test_two_workers_are_counted(pool):
     _run(rg.beat(pool, "host:2:wrk", "all"))
     assert _run(rg.active_replica_count(pool)) == 2
     assert _run(rg.check_single_replica(pool)) == 2
+
+
+def test_late_confirmation_cannot_reactivate_a_replaced_executor(pool, monkeypatch):
+    from types import SimpleNamespace
+
+    from services import replica_guard as rg
+
+    before = [2000.0]
+    monkeypatch.setattr(rg, "time", SimpleNamespace(monotonic=lambda: before[0]))
+    monkeypatch.setattr(rg, "_lease_held_by", None)
+    monkeypatch.setattr(rg, "_lease_confirmed_at", 0.0)
+
+    class DelayedReceipt:
+        async def fetchrow(self, query, old_id, role, ttl):
+            row = await pool.fetchrow(query, old_id, role, ttl)
+            assert row["worker_id"] == old_id
+            # Deterministically advance only the synthetic lease. The waiting
+            # application hasn't received its successful reply yet.
+            await pool.execute("UPDATE executor_lease SET expires_at=now()-interval '1s' WHERE id=1")
+            successor = await pool.fetchrow(query, "fixture-successor", role, ttl)
+            assert successor["worker_id"] == "fixture-successor"
+            before[0] += rg._EXEC_LEASE_TTL_S + 1
+            return row
+
+    assert _run(rg.acquire_executor_lease(DelayedReceipt(), "fixture-original")) is False
+    assert not rg.holds_executor_lease()
+    assert _run(rg.executor_lease_holder(pool)) == "fixture-successor"
