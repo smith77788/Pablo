@@ -380,9 +380,12 @@ def test_op_type_registered_and_dispatched():
 # ── API + UI: цепочка UI→route→submit подключена ──────────────────────────────
 
 def test_api_routes_and_submit_wired():
-    import pathlib
-    root = pathlib.Path(__file__).resolve().parents[1]
-    api = (root / "services" / "mini_app_api.py").read_text(encoding="utf-8")
+    # Источник — ВЕСЬ API-слой через общую дверь: привязка к пути монолита
+    # слепнет при первом же выносе ручки в отдельный модуль
+    # (храповик `test_tests_do_not_pin_the_monolith`).
+    from tests.miniapp_source import api_source
+
+    api = api_source()
     # оба роута зарегистрированы
     assert '"/api/miniapp/check_owned_restrictions/targets"' in api
     assert '"/api/miniapp/check_owned_restrictions"' in api

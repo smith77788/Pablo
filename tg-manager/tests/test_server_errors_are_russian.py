@@ -54,6 +54,38 @@ def test_the_probe_sees_the_refusals():
         f"найдено всего {total} отказов 5xx — проверка измеряет не то")
 
 
+# Константы фраз отказа живут в движке очереди: `operation_bus` объявляет их
+# один раз, и те же строки печатает бот. Такой отказ — не «вычисленный текст»,
+# и измеритель, который видит только литерал на месте первого аргумента,
+# требовал бы дублировать фразу в каждой ручке, то есть ровно того, из-за чего
+# в этом продукте уже расходились подписи между ботом и мини-аппом.
+def _engine_phrase(node) -> str | None:
+    """Текст константы-фразы, если первый аргумент `_err` — она."""
+    if not (isinstance(node, ast.Attribute) and node.attr.endswith("_MESSAGE")):
+        return None
+    if not (isinstance(node.value, ast.Name)
+            and node.value.id in ("_obus", "operation_bus")):
+        return None
+    from services import operation_bus as _ob
+
+    value = getattr(_ob, node.attr, None)
+    return value if isinstance(value, str) else None
+
+
+def test_the_engine_phrase_probe_reads_a_real_constant():
+    """Пробник: измеритель обязан читать настоящую константу, а не форму."""
+    good = ast.parse("_err(_obus.DEAD_LETTER_SOURCE_BUSY_MESSAGE, 503)")
+    call = good.body[0].value
+    phrase = _engine_phrase(call.args[0])
+    assert phrase and CYRILLIC.search(phrase), (
+        "фраза движка не читается — послабление стало бы дырой")
+    nope = ast.parse("_err(str(exc), 503)").body[0].value
+    assert _engine_phrase(nope.args[0]) is None
+    missing = ast.parse("_err(_obus.NO_SUCH_MESSAGE, 503)").body[0].value
+    assert _engine_phrase(missing.args[0]) is None, (
+        "несуществующая константа принимается как фраза")
+
+
 def test_every_server_refusal_speaks_russian():
     bad = []
     for p in _modules():
@@ -67,6 +99,17 @@ def test_every_server_refusal_speaks_russian():
             if isinstance(msg, ast.Constant) and isinstance(msg.value, str) \
                     and CYRILLIC.search(msg.value):
                 continue
+            # Фраза отказа ДВИЖКА, объявленная константой: та же гарантия, что
+            # у литерала, и даже сильнее — один текст на все интерфейсы
+            # продукта, бот и мини-апп. Проверяем не форму записи, а сам
+            # текст: константу читаем и требуем русского (см. _engine_phrase).
+            if _engine_phrase(msg) is not None:
+                phrase = _engine_phrase(msg)
+                if CYRILLIC.search(phrase):
+                    continue
+                shown = ast.dump(msg)[:80]
+                bad.append(f"{p.name}:{node.lineno} {shown} → {phrase!r}")
+                continue
             shown = ast.dump(msg)[:80]
             bad.append(f"{p.name}:{node.lineno} {shown}")
     assert not bad, (
@@ -75,8 +118,12 @@ def test_every_server_refusal_speaks_russian():
 
 
 def test_the_shared_phrase_is_russian_and_says_what_to_do():
-    src = (SERVICES / "mini_app_api.py").read_text("utf-8")
-    m = re.search(r'^_INTERNAL_ERROR = "([^"]+)"', src, re.M)
+    # Источник — ВЕСЬ API-слой через общую дверь, а не путь к монолиту:
+    # привязка к `services/mini_app_api.py` слепнет при первом же выносе
+    # ручки (храповик `test_tests_do_not_pin_the_monolith`).
+    from tests.miniapp_source import api_source
+
+    m = re.search(r'^_INTERNAL_ERROR = "([^"]+)"', api_source(), re.M)
     assert m, "общая фраза отказа пропала — её место займёт текст исключения"
     phrase = m.group(1)
     assert CYRILLIC.search(phrase), "общая фраза отказа не на русском"

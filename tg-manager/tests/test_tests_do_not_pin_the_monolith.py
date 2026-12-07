@@ -35,7 +35,7 @@ TESTS = ROOT / "tests"
 # 06.12.2026: 14 -> 13. `test_proxy_list_contract` перечислял два файла слоя
 # руками (один из них — монолит) и брал срез хендлера окном в 4000 символов;
 # переведён на `api_source()` и `api_function("proxies")`.
-CEILING = 13
+CEILING = 12
 
 # Имя файла КАК ЛИТЕРАЛ — в любом виде, которым его собирают в путь:
 # `"services/mini_app_api.py"`, `ROOT / "services" / "mini_app_api.py"`,

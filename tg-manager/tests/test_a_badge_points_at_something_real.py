@@ -23,7 +23,7 @@ from __future__ import annotations
 import pathlib
 import re
 
-from tests.miniapp_source import js_function
+from tests.miniapp_source import api_function, js_function
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 HTML = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
@@ -84,7 +84,17 @@ def test_the_operations_badge_leads_to_the_same_rows_it_counted():
     assert 'status_filter == "active"' in OPS, (
         "у операций нет среза «в работе» — значок вёл бы в «Работают» или "
         "«Ожидают», то есть мог открыть пустой список")
-    assert "AND oq.status IN ('pending','running')" in OPS
+    # Условие среза СОБИРАЕТСЯ (`_status` + `AND oq.{_status}`), поэтому
+    # склеенной строки в исходнике нет и быть не может: сторож, который ищет
+    # её литералом, краснеет на живом и правильном коде. Проверяем ОБЕ
+    # половины — саму пару статусов и то, что она попадает в WHERE с
+    # префиксом таблицы.
+    ops = api_function("operations")
+    assert re.search(r"""_status = ["']status IN \('pending','running'\)["']""", ops), (
+        "срез «в работе» перестал считать ровно pending+running — значок и "
+        "список разойдутся")
+    assert '_where = _scope + (f" AND oq.{_status}"' in ops, (
+        "условие среза не попадает в WHERE — срез откроет всё подряд")
     assert "opsGo('active')" in TABS, "полоса ведёт не на тот срез"
     assert "active:'в работе'" in HTML, (
         "срез без русской подписи объяснит пустой список сырым ключом «active»")

@@ -122,8 +122,11 @@ def test_lists_warm_up_from_the_cache_and_say_so():
     assert "getCached(cacheKey)" in ACC
     assert "setCache(cacheKey" in ACC
     assert "'infragram_cache_accounts:' + owner" in ACC
-    assert "getCached('infragram_cache_bots')" in BOTS
-    assert "setCache('infragram_cache_bots'" in BOTS
+    # Ключ ПОИМЁННЫЙ, как у аккаунтов: общий `infragram_cache_bots` показывал
+    # бы чужой флот после входа другим владельцем.
+    assert "getCached(cacheKey)" in BOTS
+    assert "setCache(cacheKey" in BOTS
+    assert "'infragram_cache_bots:' + owner" in BOTS
     assert "uxStale('accList', true)" in ACC and "uxStale('botList', true)" in BOTS
     # Срез в кэш не кладём: показанный из кэша фильтр — это не то, что выбрано.
     assert "_accUnfiltered()" in ACC

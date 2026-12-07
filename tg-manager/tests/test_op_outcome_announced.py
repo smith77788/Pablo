@@ -52,6 +52,16 @@ def _functions(src: str) -> list[tuple[str, str]]:
     return out
 
 
+def _status_literals(body: str) -> set[str]:
+    """Строковые литералы, которые функция кладёт в переменную статуса.
+
+    `status = "paused"`, `next_status = \'pending\'`, а также ветки
+    `CASE WHEN … THEN \'paused\'` внутри самого запроса.
+    """
+    return {m.group(2) for m in re.finditer(
+        r"\b(?:next_status|new_status|status)\s*=\s*(['\"])([a-z_]+)\1", body)}
+
+
 def _writes_terminal_status(body: str) -> bool:
     """Пишет ли функция в operation_queue терминальный статус.
 
@@ -71,6 +81,16 @@ def _writes_terminal_status(body: str) -> bool:
         if re.search(r"status\s*=\s*'(%s)'" % "|".join(_TERMINAL), set_part):
             return True
         if re.search(r"status\s*=\s*\$\d", set_part):
+            # Параметр — ещё не терминальный статус. Два допуска к исполнению
+            # (`_admit_claimed_dispatch`, `_project_effect_gate`) пишут
+            # ПАРАМЕТРОМ ровно 'paused'/'waiting_approval'/'pending': это
+            # возврат попытки, а не закрытие операции, объявлять там нечего.
+            # Поэтому смотрим, какие именно литералы функция кладёт в это
+            # имя: пустой набор (или хоть один терминальный) — считаем
+            # закрытием, как раньше.
+            if _status_literals(body) and not (
+                    _status_literals(body) & set(_TERMINAL)):
+                continue
             return True
     return False
 
@@ -373,3 +393,48 @@ def test_the_hand_off_excuse_is_checkable():
         assert closer in body, (
             f"{rel}: `{fn_name}` гасит операцию, но строку `{closer}` больше "
             "не передаёт — исход останется необъявленным, а храповик молчит")
+
+
+# ── Пробники измерителя ────────────────────────────────────────────────────
+# Допуск к исполнению пишет статус ПАРАМЕТРОМ, и ровно нетерминальный. Правило
+# «параметр = закрытие» на нём ложно, а ослаблять его целиком нельзя: именно
+# переход на параметр и был бы способом обойти храповик. Поэтому у смягчения
+# есть два пробника — на здоровом и на больном примере.
+
+_ADMISSION = """
+async def f(pool, row):
+    if current["pause_requested"]:
+        next_status = "paused"
+    elif current["requires_approval"]:
+        next_status = "waiting_approval"
+    else:
+        next_status = "pending"
+    await conn.execute(
+        "UPDATE operation_queue SET status=$5,started_at=NULL WHERE id=$1", next_status)
+"""
+
+_CLOSE_BY_PARAM = """
+async def f(pool, op_id):
+    status = "failed"
+    await conn.execute(
+        "UPDATE operation_queue SET status=$2 WHERE id=$1", op_id, status)
+"""
+
+_CLOSE_WITHOUT_A_HINT = """
+async def f(pool, op_id, status):
+    await conn.execute(
+        "UPDATE operation_queue SET status=$2 WHERE id=$1", op_id, status)
+"""
+
+
+def test_the_probe_lets_the_admission_through():
+    assert not _writes_terminal_status(_ADMISSION), (
+        "возврат попытки в очередь принят за закрытие операции")
+
+
+def test_the_probe_still_bites_a_close_written_by_parameter():
+    assert _writes_terminal_status(_CLOSE_BY_PARAM), (
+        "закрытие через параметр снова обходит храповик")
+    assert _writes_terminal_status(_CLOSE_WITHOUT_A_HINT), (
+        "запись статуса параметром без видимых литералов обязана считаться "
+        "закрытием: иначе обойти храповик хватит одного аргумента функции")

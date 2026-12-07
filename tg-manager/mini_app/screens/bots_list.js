@@ -17,6 +17,13 @@ function _botsCountLabel(n) {
 
 let _botListGen = 0, _botListBusy = false, _botListSort = null;
 
+// Ключ кэша списка ботов — на владельца. При входе через браузер владелец
+// Telegram неизвестен, и общего кэша тогда нет вовсе.
+function _botListCacheKey() {
+  const owner = String(tg?.initDataUnsafe?.user?.id || '');
+  return /^\d+$/.test(owner) ? 'infragram_cache_bots:' + owner : null;
+}
+
 async function loadBots() {
   const gen=++_botListGen, sort=fleetSortQS('bots');
   _botListBusy=true; BOT_LOADING=false;
@@ -25,11 +32,34 @@ async function loadBots() {
     document.getElementById('botSearch')?.insertAdjacentHTML('afterend',
       '<button class="btn btn-s" id="botCatalogGo" onclick="botCatalogGo(this)">Поиск по всем своим ботам</button>');
   }
-  // Keep current page rows on a transient refresh failure, but never reuse
-  // a bot list persisted by a different application launch.
-  try { localStorage.removeItem('infragram_cache_bots'); } catch (_) {}
+  const query = '/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=0' + sort;
+  // Тёплый старт: пока идёт запрос, показываем прежние строки из кэша и
+  // честно помечаем их полосой «последние данные» (`uxStale`). Кэш
+  // ПОИМЁННЫЙ — ключ с id владельца, как у списка аккаунтов: прежний общий
+  // ключ `infragram_cache_bots` показал бы чужой флот после входа другим
+  // владельцем, поэтому его и выбрасывали при каждом открытии, а вместе с
+  // ним пропал и тёплый старт — экран ботов открывался пустым всегда.
+  //
+  // Снимок сверяется с ТЕКУЩИМ запросом (порядок/лимит): иначе строки из
+  // кэша выглядели бы ответом на другой срез. Итогового числа и кнопки
+  // «Загрузить ещё» у снимка нет — догружать страницу поверх непроверенного
+  // среза нельзя, поэтому `_botListSort` остаётся null, и `renderBotLoadMore`
+  // говорит «Показан сохранённый список» с кнопкой повтора.
+  const cacheKey = _botListCacheKey();
+  if (!BOTS.length) {
+    const cached = cacheKey ? getCached(cacheKey) : null;
+    if (cached && cached.query === query && (cached.bots || []).length) {
+      BOTS = cached.bots;
+      BOT_OFFSET = BOTS.length;
+      BOT_TOTAL = BOTS.length;
+      renderBotFilterChips();
+      renderBots();
+      renderBotLoadMore(_botsFiltered().length);
+      if (typeof uxStale === 'function') uxStale('botList', true);
+    }
+  }
   try {
-    const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=0' + sort);
+    const d = await api(query);
     if (gen!==_botListGen) return;
     _botListSort=sort;
     catalogResourceMenus.bot = d.resource_menu === true;
@@ -40,6 +70,7 @@ async function loadBots() {
     if (cntEl) cntEl.textContent = _botsCountLabel(BOT_TOTAL);
     renderBotFilterChips();
     renderBots();
+    if (cacheKey) setCache(cacheKey, {query, bots: BOTS.slice(0, 60)});
     if (typeof uxStale === 'function') uxStale('botList', false);
   } catch(e) {
     if (gen!==_botListGen) return;

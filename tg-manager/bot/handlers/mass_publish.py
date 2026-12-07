@@ -740,9 +740,18 @@ async def cb_mpub_retry_failed(
             total_items=len(failed_ids),
             receipt_source_op_id=src_op_id,
         )
-    except (operation_bus.DeadLetterReceiptPending, operation_bus.DeadLetterSourceBusy) as exc:
+    except (operation_bus.DeadLetterReceiptPending,
+            operation_bus.DeadLetterSourceBusy) as exc:
+        # Текст отказа — КОНСТАНТА движка (по-русски), а не `str(исключения)`:
+        # через текст исключения в сообщение бота однажды придёт английская
+        # фраза с `<…>`, и Telegram отвергнет HTML целиком. Храповик
+        # `test_no_raw_exception_text_in_bot_replies` держит это правило.
+        log.warning("повтор не поставлен в очередь: %s", type(exc).__name__)
         await callback.message.edit_text(
-            str(exc), reply_markup=_back_menu_kb().as_markup(),
+            operation_bus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE
+            if isinstance(exc, operation_bus.DeadLetterReceiptPending)
+            else operation_bus.DEAD_LETTER_SOURCE_BUSY_MESSAGE,
+            reply_markup=_back_menu_kb().as_markup(),
         )
         return
     except Exception as exc:

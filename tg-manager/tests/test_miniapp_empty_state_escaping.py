@@ -52,7 +52,14 @@ def test_empty_escapes_action_label():
 
 def test_err_html_still_escapes():
     """Паритет с соседним хелпером — он и был образцом."""
-    assert "${esc(msg)}" in _fn_source("errHtml")
+    # `errHtml` собирает рамку общей дверью `errorBlockHtml` — экранирование
+    # живёт там. Сторож, который ищет `esc(msg)` в самом `errHtml`, краснеет
+    # на правильном коде: проверяем ту дверь, которой он пользуется.
+    body = _fn_source("errHtml")
+    assert "errorBlockHtml(" in body, (
+        "errHtml больше не ходит через общую рамку — экранирование придётся "
+        "искать заново")
+    assert "${esc(msg)}" in _fn_source("errorBlockHtml")
 
 
 def _empty_call_args(src: str) -> list[str]:

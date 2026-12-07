@@ -11904,10 +11904,17 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             except Exception:  # учёт реакции не должен ломать применение
                 log.debug("next_actions feedback applied", exc_info=True)
             return _json_resp(result)
-        except _obus.DeadLetterSourceBusy as exc:
-            return _err(str(exc), 503)
-        except _obus.DeadLetterReceiptPending as exc:
-            return _err(str(exc), 409)
+        except _obus.DeadLetterSourceBusy:
+            # Текст отказа — КОНСТАНТА движка, а не текст исключения: сторож
+            # русских отказов не может знать, что внутри всегда русская фраза,
+            # и однажды вычисленным текстом окажется англоязычное сообщение
+            # библиотеки. Плюс строка в журнал: отказ 5xx без следа — это
+            # поломка, о которой не узнает никто.
+            log.warning("повтор не подтверждён: источник занят uid=%s", uid)
+            return _err(_obus.DEAD_LETTER_SOURCE_BUSY_MESSAGE, 503)
+        except _obus.DeadLetterReceiptPending:
+            log.warning("повтор не подтверждён: квитанция в пути uid=%s", uid)
+            return _err(_obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE, 409)
         except PermissionError as exc:
             # Нет подписки или предохранитель Ban Weather — честный отказ с
             # причиной, а не «не удалось».

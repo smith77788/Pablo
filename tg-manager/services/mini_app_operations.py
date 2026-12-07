@@ -1418,10 +1418,24 @@ def setup_routes(app: web.Application, pool) -> None:
                 _resp["note"] = ("Повтор запущен один раз — расписание исходной "
                                  "операции не копируется.")
             return _json_resp(_resp)
-        except (_obus.ProjectPublishReviewRequired, _obus.DeadLetterReceiptPending) as exc:
-            return _err(str(exc), 409)
-        except _obus.DeadLetterSourceBusy as exc:
-            return _err(str(exc), 503)
+        except (_obus.ProjectPublishReviewRequired,
+                _obus.DeadLetterReceiptPending) as exc:
+            # Обе фразы — константы движка (PROJECT_PUBLISH_REVIEW_MESSAGE и
+            # DEAD_LETTER_RECEIPT_PENDING_MESSAGE), и подменять их вычисленным
+            # текстом нельзя; выбираем по типу, а не по тексту.
+            log.warning("повтор отклонён: %s uid=%s", type(exc).__name__, uid)
+            return _err(
+                _obus.PROJECT_PUBLISH_REVIEW_MESSAGE
+                if isinstance(exc, _obus.ProjectPublishReviewRequired)
+                else _obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE, 409)
+        except _obus.DeadLetterSourceBusy:
+            # Текст отказа — КОНСТАНТА движка, а не текст исключения: сторож
+            # русских отказов не может знать, что внутри всегда русская фраза,
+            # и однажды вычисленным текстом окажется англоязычное сообщение
+            # библиотеки. Плюс строка в журнал: отказ 5xx без следа — это
+            # поломка, о которой не узнает никто.
+            log.warning("повтор не подтверждён: источник занят uid=%s", uid)
+            return _err(_obus.DEAD_LETTER_SOURCE_BUSY_MESSAGE, 503)
         except PermissionError as exc:
             # Отказ по тарифу (operation_bus.PlanRequiredError) или предохранитель
             # Ban Weather (ImmunityBlockedError) — это НЕ сбой: честный 403 с
@@ -1915,10 +1929,16 @@ def setup_routes(app: web.Application, pool) -> None:
                 new_id = await _obus.submit(pool, uid, row["op_type"], params,
                                             total_items=int(row["total_items"] or 0),
                                             label=label)
-            except (_obus.ProjectPublishReviewRequired, _obus.DeadLetterReceiptPending) as exc:
-                return _err(str(exc), 409)
-            except _obus.DeadLetterSourceBusy as exc:
-                return _err(str(exc), 503)
+            except (_obus.ProjectPublishReviewRequired,
+                    _obus.DeadLetterReceiptPending) as exc:
+                log.warning("повтор отклонён: %s uid=%s", type(exc).__name__, uid)
+                return _err(
+                    _obus.PROJECT_PUBLISH_REVIEW_MESSAGE
+                    if isinstance(exc, _obus.ProjectPublishReviewRequired)
+                    else _obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE, 409)
+            except _obus.DeadLetterSourceBusy:
+                log.warning("повтор не подтверждён: источник занят uid=%s", uid)
+                return _err(_obus.DEAD_LETTER_SOURCE_BUSY_MESSAGE, 503)
             except PermissionError as exc:
                 # Отказ по тарифу или предохранителю — не сбой: честный 403.
                 return _err(str(exc) or "Требуется подписка", 403)
