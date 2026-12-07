@@ -10856,7 +10856,16 @@ function errHtml(msg, retryFn) {
   } else {
     btn = `<button class="err-retry" onclick="reloadView()">↺ Повторить</button>`;
   }
-  return `<div class="err-msg"><div class="err-msg-ico">⚠️</div><div class="err-msg-txt">${esc(msg)}</div>${btn}</div>`;
+  return errorBlockHtml(msg, btn);
+}
+
+function errorBlockHtml(msg, button) {
+  return `<div class="err-msg"><div class="err-msg-ico">⚠️</div><div class="err-msg-txt">${esc(msg)}</div>${button}</div>`;
+}
+
+// An unverifiable resource has no valid retry target.
+function invalidResourceNotice(msg) {
+  return errorBlockHtml(msg, '<button class="err-retry" data-resource-back onclick="back()">← Назад</button>');
 }
 
 // ── API ────────────────────────────────────────────────
@@ -16359,9 +16368,10 @@ async function runChMass(op) {
 
 let _chCardSeq = 0;
 async function openChannel(chId) {
-  const seq = ++_chCardSeq, session = TK;
-  const matches = () => seq === _chCardSeq && session === TK;
-  const active = () => matches() && document.getElementById('s-chdetail')?.classList.contains('show');
+  const seq = ++_chCardSeq, session = _editorAuth();
+  const matches = () => seq === _chCardSeq && session === _editorAuth();
+  const visible = () => seq === _chCardSeq && document.getElementById('s-chdetail')?.classList.contains('show');
+  const active = () => visible() && matches();
   const expected = typeof chId === 'string' ? chId
     : Number.isSafeInteger(chId) ? String(chId) : '';
   // Compare decimal text to the PostgreSQL bigint endpoints without rounding.
@@ -16376,12 +16386,13 @@ async function openChannel(chId) {
   txt('chd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-chdetail');
   if (!validId) {
-    txt('chd-body', errHtml('Не удалось определить точный ID. Откройте карточку из списка.'));
+    txt('chd-body', invalidResourceNotice('Не удалось определить точный ID. Откройте карточку из списка.'));
     return;
   }
   try {
-    const d = await api('/api/miniapp/channel/'+expected);
-    if (!active()) return;
+    const d = await api('/api/miniapp/channel/'+expected, {editorScope:session});
+    if (!visible()) return;
+    if (!matches()) throw new Error('Сеанс изменился');
 
     // Не смешиваем данные другой карточки с действиями по запрошенному ID.
     const returned = d?.channel;
@@ -16397,7 +16408,14 @@ async function openChannel(chId) {
     loadChAutoposts(expected, 'chdAutoposts');  // screens/channel_manage.js
     bindChNames(expected, matches, active);
   } catch(e) {
-    if (active()) txt('chd-body', errHtml(errRu(e), retryCall('openChannel', chId)));
+    if (!visible()) return;
+    if (!matches()) {
+      txt('chd-name', 'Канал');
+      // Do not retry an old resource automatically after authorization changed.
+      txt('chd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+      return;
+    }
+    txt('chd-body', errHtml(errRu(e), retryCall('openChannel', chId)));
   }
 }
 
