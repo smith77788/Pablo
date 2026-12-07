@@ -14881,16 +14881,13 @@ async function promoteChannel(chId) {
     if (!u) return;
     return _promoteOne(chId, {username: u.replace(/^@/,'')});
   }
-  // Выбор одного аккаунта флота.
-  let accs;
-  try { accs = (await api('/api/miniapp/accounts?filter=active&limit=500')).accounts || []; }
-  catch(e){ toast('⚠️ '+errRu(e,'Аккаунты не загрузились')); return; }
-  if (!accs.length) { toast('Нет активных аккаунтов'); return; }
-  const picked = await askChoice('Кого сделать админом', accs.map(a => ({
-    label: (a.first_name || (a.username?'@'+a.username:a.phone) || ('#'+a.id)),
-    sub: a.phone || (a.username?'@'+a.username:''),
-    value: a.id,
-  })));
+  // Выбор одного аккаунта флота — общим пикером: `?limit=500` здесь молча
+  // превращался в двести строк (ручка режет потолок на сервере), а список в
+  // askChoice ни итога не называл, ни поиска не имел, то есть двести первый
+  // аккаунт администратором назначить было нельзя.
+  const picked = await pickAccounts({
+    title: 'Кого сделать админом', multi: false, filter: 'active',
+  });
   if (!picked) return;
   return _promoteOne(chId, {account_id: picked});
 }
@@ -29555,19 +29552,32 @@ async function deleteGhost(id, _el) {
 // «все» в чекбоксах накрывала часть, а нужного аккаунта в выпадашке просто не
 // существовало — и починить это было нечем, поиска в пикере не было.
 // Берём максимум, честно говорим, если показано не всё, и даём поиск.
+// Потолок ручки — 200 строк (`min(200, …)` НА СЕРВЕРЕ), и просить больше
+// бессмысленно: лишнее молча отрезается. Поэтому страницы берутся подряд, пока
+// сервер не скажет, что всё, — до разумного предела. Раньше пикер брал ОДНУ
+// страницу и честно писал «остальные найдите поиском»: честно, но аккаунт за
+// двухсотым всё равно нельзя было ни отметить галочкой, ни выбрать «все»
+// осмысленно — отметка накрывала показанное, а не флот.
+const ACC_PICKER_PAGE = 200;
+const ACC_PICKER_MAX = 1000;   // пять запросов: дальше пикер сам становится хуже поиска
 async function accPickerLoad(filter, q) {
-  let u = '/api/miniapp/accounts?limit=200';
-  if (filter) u += '&filter=' + encodeURIComponent(filter);
-  if (q) u += '&q=' + encodeURIComponent(q);
-  const d = await api(u);
-  const accs = d.accounts || [];
-  const page = d.page || {};
-  return {
-    accs: accs,
-    total: (page.filtered_total != null) ? Number(page.filtered_total) : accs.length,
-    more: !!page.has_more,
-    q: q || ''
-  };
+  const accs = [];
+  let total = 0, more = false;
+  for (let off = 0; off < ACC_PICKER_MAX; off += ACC_PICKER_PAGE) {
+    let u = '/api/miniapp/accounts?limit=' + ACC_PICKER_PAGE + '&offset=' + off;
+    if (filter) u += '&filter=' + encodeURIComponent(filter);
+    if (q) u += '&q=' + encodeURIComponent(q);
+    const d = await api(u);
+    const rows = d.accounts || [];
+    const page = d.page || {};
+    accs.push.apply(accs, rows);
+    total = (page.filtered_total != null) ? Number(page.filtered_total) : accs.length;
+    more = !!page.has_more;
+    // Пустая страница — тоже конец: иначе ручка, не отдающая has_more,
+    // крутила бы цикл до предела на каждом открытии пикера.
+    if (!more || !rows.length) break;
+  }
+  return {accs: accs, total: total, more: more, q: q || ''};
 }
 
 // Приписка под списком. Молчит, когда показано всё, — лишняя строка под каждым
@@ -29576,7 +29586,7 @@ function accPickerNote(r) {
   if (!r) return '';
   if (r.more) {
     return '⚠️ Показаны ' + r.accs.length + ' ' + plural(r.accs.length, 'аккаунт', 'аккаунта', 'аккаунтов')
-         + ' из ' + r.total + '. Остальные за один раз не помещаются — найдите нужный поиском.';
+         + ' из ' + r.total + ' — это предел одного пикера. Остальные достанет поиск.';
   }
   if (r.q) {
     return 'Найдено: ' + r.accs.length + ' ' + plural(r.accs.length, 'аккаунт', 'аккаунта', 'аккаунтов') + '.';
@@ -32207,34 +32217,15 @@ async function shieldResume(accId, _el) {
 // Исключения: аккаунты, которых щит не трогает (личный, тестовый, уже
 // прогретый «тяжеловес»). Мультивыбор из своих аккаунтов.
 async function shieldPickExempt() {
-  let accs = [];
-  try {
-    const d = await api('/api/miniapp/accounts?filter=all&limit=500');
-    accs = (d.accounts||[]);
-  } catch(e) { toast('⚠️ '+errRu(e,'Не удалось загрузить аккаунты')); return; }
-  if (!accs.length) { toast('Аккаунтов пока нет'); return; }
-  const pre = new Set((SHIELD_CFG.exempt_account_ids||[]).map(Number));
-  const picked = await new Promise(res => {
-    const bg = document.createElement('div');
-    bg.className = 'mbg show';
-    bg.style.zIndex = '9999';
-    const rows = accs.map(a => {
-      const nm = a.first_name || (a.username ? '@'+a.username : '') || a.phone || ('#'+a.id);
-      return '<label style="display:flex;align-items:center;gap:10px;padding:8px 4px;border-bottom:1px solid var(--bg2)">'
-        + '<input type="checkbox" class="_sxe" value="' + Number(a.id) + '"' + (pre.has(Number(a.id)) ? ' checked' : '') + '>'
-        + '<span>' + esc(nm) + (a.username ? ' <span style="color:var(--hint)">@' + esc(a.username) + '</span>' : '') + '</span></label>';
-    }).join('');
-    bg.innerHTML = '<div class="modal"><div class="modal-title">Кого щит не трогает</div>'
-      + '<div style="font-size:12px;color:var(--hint);margin:4px 0 6px">Риск этих аккаунтов считается, но щит их не охлаждает и не ставит на паузу.</div>'
-      + '<div style="max-height:52vh;overflow-y:auto">' + rows + '</div>'
-      + '<div style="display:flex;gap:8px;margin-top:10px">'
-      + '<button class="btn btn-d" id="_sxc" style="flex:1 1 auto">Отмена</button>'
-      + '<button class="btn btn-p" id="_sxo" style="flex:1 1 auto">Сохранить</button></div></div>';
-    document.body.appendChild(bg);
-    const done = v => { try { document.body.removeChild(bg); } catch(_) {} res(v); };
-    bg.querySelector('#_sxo').onclick = () => done(Array.from(bg.querySelectorAll('._sxe:checked')).map(x => Number(x.value)));
-    bg.querySelector('#_sxc').onclick = () => done(null);
-    bg.onclick = e => { if (e.target === bg) done(null); };
+  // Своя модалка здесь просила 500 аккаунтов, а ручка режет limit до 200 НА
+  // СЕРВЕРЕ: пикер получал двести строк и показывал их как весь флот, то
+  // есть двести первый аккаунт в исключения было не внести никак. Теперь
+  // общий пикер: страница с сервера, поиск по всему флоту и честная подпись.
+  const picked = await pickAccounts({
+    title: 'Кого щит не трогает',
+    multi: true,
+    filter: 'all',
+    preselected: (SHIELD_CFG.exempt_account_ids || []),
   });
   if (picked === null) return;
   shieldSave({exempt_account_ids: picked}, picked.length ? 'Исключений: ' + picked.length : 'Исключений нет');
@@ -34655,10 +34646,14 @@ async function openKwModal() {
   document.getElementById('kwMbg').classList.add('show');
   const sel = document.getElementById('kwAcc');
   try {
-    const accs = (await api('/api/miniapp/accounts?filter=active&limit=500')).accounts || [];
+    // Общая дверь пикеров: она знает серверный потолок и добирает страницы,
+    // а приписка под выпадашкой честно говорит, если показано не всё.
+    const r = await accPickerLoad('active', '');
+    const accs = r.accs;
     sel.innerHTML = accs.length
       ? accs.map(a => `<option value="${Number(a.id)}">${esc(a.first_name || a.phone || ('аккаунт #' + a.id))}</option>`).join('')
       : '<option value="">Нет живых аккаунтов</option>';
+    accPickerSetNote('kwAcc', accPickerNote(r));
   } catch (e) {
     sel.innerHTML = '<option value="">Аккаунты не загрузились</option>';
   }
@@ -42884,6 +42879,7 @@ function renderAudSegChart(segments) {
 <script src="screens/account_login.js"></script>
 <script src="screens/integrations.js"></script>
 <script src="screens/mailboxes.js"></script>
+<script src="screens/account_picker.js"></script>
 <script src="screens/accounts_list.js"></script>
 <script src="screens/owner_telegram.js"></script>
 <script src="screens/account_code.js"></script>
