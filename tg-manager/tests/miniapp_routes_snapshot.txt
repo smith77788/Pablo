@@ -211,6 +211,7 @@ GET /api/miniapp/diag
 GET /api/miniapp/dm_campaign/{campaign_id}/log
 GET /api/miniapp/dm_campaign/{campaign_id}/report
 GET /api/miniapp/dm_campaigns
+GET /api/miniapp/ecosystem/alerts_snooze
 GET /api/miniapp/ecosystem/{eco_id}
 GET /api/miniapp/ecosystem/{eco_id}/drift
 GET /api/miniapp/ecosystem/{eco_id}/overlaps
@@ -654,6 +655,7 @@ HEAD /api/miniapp/diag
 HEAD /api/miniapp/dm_campaign/{campaign_id}/log
 HEAD /api/miniapp/dm_campaign/{campaign_id}/report
 HEAD /api/miniapp/dm_campaigns
+HEAD /api/miniapp/ecosystem/alerts_snooze
 HEAD /api/miniapp/ecosystem/{eco_id}
 HEAD /api/miniapp/ecosystem/{eco_id}/drift
 HEAD /api/miniapp/ecosystem/{eco_id}/overlaps
@@ -1128,6 +1130,7 @@ POST /api/miniapp/dm_campaign/{campaign_id}/launch
 POST /api/miniapp/dm_campaign/{campaign_id}/pause
 POST /api/miniapp/dm_campaigns
 POST /api/miniapp/ecosystem
+POST /api/miniapp/ecosystem/alerts_snooze
 POST /api/miniapp/ecosystem/{eco_id}/auto_discover
 POST /api/miniapp/ecosystem/{eco_id}/clone
 POST /api/miniapp/ecosystem/{eco_id}/dna/apply
