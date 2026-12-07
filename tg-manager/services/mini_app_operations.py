@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 
 from aiohttp import web
@@ -236,13 +237,6 @@ def setup_routes(app: web.Application, pool) -> None:
                                  min_val=0) or 0, 0)
         except (ValueError, TypeError):
             offset = 0
-        # Счётчики — по ВСЕЙ очереди владельца, одним проходом, а не по странице.
-        # Считаем ДО выборки строк: гейт на фильтр статуса смотрит на последний
-        # запрос к operation_queue, и агрегат, вставший после, читался бы там как
-        # «фильтр не дошёл до запроса».
-        # Счётчики считаются под ТЕМ ЖЕ срезом, что и список. Иначе плитки
-        # «Всего / Готово / Ошибки» отвечали бы на другой вопрос, чем список под
-        # ними: ищешь «инвайт», видишь три строки и «Всего 214».
         # Период: «что было за неделю» — первый вопрос к истории, а листать
         # её до нужной даты было единственным способом. Только из списка, мусор
         # — отказ, а не молча «всё время».
@@ -252,10 +246,8 @@ def setup_routes(app: web.Application, pool) -> None:
             if _days_raw not in ("1", "7", "30", "90"):
                 return _err("Период — 1, 7, 30 или 90 дней", 400)
             days = int(_days_raw)
-        # Какие типы операций вообще есть у владельца — для выбора типа на
-        # экране (ДО остальных запросов: гейт фильтра статуса судит последний
-        # запрос к operation_queue). Типов у продукта больше восьмидесяти, а у человека — свои
-        # пять-десять; список «все восемьдесят» был бы стеной.
+        # Список типов — вспомогательный каталог владельца. Для страницы,
+        # счётчиков статусов и total общее наблюдение БД обязательно.
         types: list = []
         try:
             for r in await pool.fetch(
@@ -265,26 +257,6 @@ def setup_routes(app: web.Application, pool) -> None:
                 types.append({"op_type": r["op_type"], "n": int(r["n"] or 0)})
         except Exception:
             log.debug("operations: список типов недоступен uid=%s", uid)
-        grouped_counts: dict[str, int] | None = None
-        _cwhere = "owner_id=$1" + project_sql
-        _cargs = project_args.copy()
-        if days:
-            _cargs.append(days)
-            _cwhere += f" AND created_at >= now() - make_interval(days => ${len(_cargs)})"
-        if op_type_filter:
-            _cargs.append(op_type_filter)
-            _cwhere += f" AND op_type = ANY(${len(_cargs)}::text[])"
-        if _q:
-            _cargs.append(f"%{_q}%")
-            _cwhere += (f" AND (label ILIKE ${len(_cargs)} "
-                        f"OR op_type ILIKE ${len(_cargs)})")
-        try:
-            _cnt_rows = await pool.fetch(
-                f"""SELECT status, COUNT(*) AS n FROM operation_queue
-                    WHERE {_cwhere} GROUP BY status""", *_cargs)
-            grouped_counts = {str(r["status"]): int(r["n"] or 0) for r in _cnt_rows}
-        except Exception:
-            log.debug("operations: счётчики по статусам недоступны uid=%s", uid)
         _cols = f"""oq.id, oq.op_type, oq.status, oq.label, oq.total_items, oq.done_items,
                           {op_status.sql_lifecycle("oq.")} AS lifecycle,
                           {op_status.sql_error_reason("oq.")} AS error_msg,
@@ -293,60 +265,71 @@ def setup_routes(app: web.Application, pool) -> None:
                           (oq.result->>'project_publish_scope_refused' IS NOT NULL
                            OR oq.result->>'recurring_stop_reason' IS NOT NULL) AS project_review_required,
                           {_err_sub}"""
-        _where = "oq.owner_id=$1" + (project_predicate("oq.") if project_id else "")
-        _wargs = project_args.copy()
+        _scope = "oq.owner_id=$1" + (project_predicate("oq.") if project_id else "")
+        _args = project_args.copy()
         if days:
-            _wargs.append(days)
-            _where += f" AND oq.created_at >= now() - make_interval(days => ${len(_wargs)})"
-        if active_only:
-            _where += " AND oq.status IN ('pending','running')"
-        if status_filter:
-            _wargs.append(status_filter)
-            _where += f" AND oq.status=${len(_wargs)}"
+            _args.append(days)
+            _scope += f" AND oq.created_at >= now() - make_interval(days => ${len(_args)})"
         if op_type_filter:
-            _wargs.append(op_type_filter)
-            _where += f" AND oq.op_type = ANY(${len(_wargs)}::text[])"
+            _args.append(op_type_filter)
+            _scope += f" AND oq.op_type = ANY(${len(_args)}::text[])"
         if _q:
-            _wargs.append(f"%{_q}%")
-            _where += (f" AND (oq.label ILIKE ${len(_wargs)} "
-                       f"OR oq.op_type ILIKE ${len(_wargs)})")
+            _args.append(f"%{_q}%")
+            _scope += (f" AND (oq.label ILIKE ${len(_args)} "
+                       f"OR oq.op_type ILIKE ${len(_args)})")
+        _status = ""
+        if active_only:
+            _status = "status IN ('pending','running')"
+        elif status_filter:
+            _args.append(status_filter)
+            _status = f"status=${len(_args)}"
+        _where = _scope + (f" AND oq.{_status}" if _status else "")
         if _errors_only:
-            # Тем же условием, что считает err_cnt в выдаче: иначе срез и
-            # цифра в строке разошлись бы — значок обещает, список не
-            # показывает.
             _where += (" AND EXISTS (SELECT 1 FROM operation_log ol"
                        " WHERE ol.op_id=oq.id AND ol.status='error'"
                        + _obus.REAL_TARGET_SQL + ")")
+
+        # Keep page columns typed; the LEFT JOIN produces one metadata row even
+        # when the requested page is empty. The three signals share one snapshot.
+        page_sql = f"""SELECT {_cols} FROM operation_queue oq WHERE {_where}
+                      ORDER BY oq.created_at DESC, oq.id
+                      LIMIT ${len(_args) + 1} OFFSET ${len(_args) + 2}"""
+        scoped_total = f"(SELECT COUNT(*) FROM operation_queue oq WHERE {_where})"
+        status_total = "SUM(n)" + (f" FILTER (WHERE {_status})" if _status else "")
+        total_sql = scoped_total if _errors_only else f"COALESCE({status_total}, 0)::bigint"
+        counts_sql = f"""SELECT jsonb_object_agg(COALESCE(status, 'None'), n)::text AS _counts,
+                                {total_sql} AS _total
+                         FROM (SELECT oq.status, COUNT(*) AS n
+                               FROM operation_queue oq WHERE {_scope} GROUP BY status) states"""
+
+        async def snapshot(meta_sql):
+            return await pool.fetch(
+                f"""SELECT page.*, operation_page_snapshot.*
+                    FROM ({meta_sql}) operation_page_snapshot
+                    LEFT JOIN LATERAL ({page_sql}) page ON true
+                    ORDER BY page.created_at DESC, page.id""",
+                *_args, limit, offset)
+
         try:
-            rows = [dict(row) for row in await pool.fetch(
-                f"""SELECT {_cols}
-                   FROM operation_queue oq WHERE {_where}
-                   ORDER BY oq.created_at DESC, oq.id
-                   LIMIT ${len(_wargs) + 1} OFFSET ${len(_wargs) + 2}""",
-                *_wargs, limit, offset)]
+            frame = await snapshot(counts_sql)
         except Exception as exc:
-            log.warning("operations: page unavailable (%s)", type(exc).__name__)
-            return _err("Список операций временно недоступен", 503)
-        # The aggregate already scanned the same slice, except for status.
-        # Use its full-slice snapshot, not len(page). An empty aggregate is a
-        # verified zero; only a failed aggregate needs the old fallback query.
-        # Свод по статусам срез «с упавшими целями» НЕ учитывает: он считает
-        # по статусу, а здесь фильтр по журналу. Взять его итог значило бы
-        # написать над десятью строками «всего 200» — та же ложь, что
-        # «Посты (50)» над пятьюдесятью из восьмисот.
-        if grouped_counts is None or _errors_only:
+            log.debug("operations: aggregate snapshot unavailable (%s)", type(exc).__name__)
+            # Counter chips are optional. The fallback is still one snapshot
+            # of the exact filtered total and page, not a partial success.
             try:
-                total = await pool.fetchval(
-                    f"SELECT COUNT(*) FROM operation_queue oq WHERE {_where}", *_wargs)
-            except Exception as exc:
-                log.warning("operations: total unavailable (%s)", type(exc).__name__)
+                frame = await snapshot(f"SELECT NULL::text AS _counts, {scoped_total} AS _total")
+            except Exception as fallback_exc:
+                log.warning("operations: page snapshot unavailable (%s)", type(fallback_exc).__name__)
                 return _err("Список операций временно недоступен", 503)
-        elif active_only:
-            total = grouped_counts.get("pending", 0) + grouped_counts.get("running", 0)
-        elif status_filter:
-            total = grouped_counts.get(status_filter, 0)
-        else:
-            total = sum(grouped_counts.values())
+
+        total = frame[0]["_total"]
+        grouped_counts = json.loads(frame[0]["_counts"] or "{}")
+        rows = []
+        for record in frame:
+            if record["id"] is not None:
+                row = dict(record)
+                del row["_total"], row["_counts"]
+                rows.append(row)
         # Поддержан ли точечный повтор по упавшим целям. Флаг нужен именно с
         # сервера: реестр поддерживаемых типов живёт в движке
         # (`operation_bus.retry_targets_meta`), и кнопка, которая у половины
@@ -356,7 +339,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({
             "operations": rows,
             "total": int(total or 0),
-            "counts": grouped_counts or {},
+            "counts": grouped_counts,
             "types": types,
             "days": days,
             "op_type": (",".join(op_type_filter) if op_type_filter else None),
