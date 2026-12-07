@@ -42,6 +42,8 @@ class _StuckPool:
             "done_items": ok_n,
             "total_items": total_items,
             "stuck_minutes": 420.0,
+            "started_at": None, "claimed_by": None,
+            "pause_requested": False,
         }
         self.writes: list[tuple[str, tuple]] = []
 
@@ -72,16 +74,15 @@ class _StuckPool:
     async def _update(self, query, args):
         """Применяет предикат статуса честно: иначе тест не отличил бы фикс."""
         self.writes.append((query, args))
-        if "WHERE id=$1 AND status='running'" in query:
+        if "AND status='running'" in query:
             if self.row["status"] != "running":
                 return None
         elif "AND status='failed'" in query:
             if self.row["status"] != "failed":
                 return None
-        # новый статус передан параметром $2 во всех путях закрытия
-        if len(args) >= 2 and isinstance(args[1], str) and args[1] in {
-                op_status.FAILED, op_status.PARTIAL, op_status.DONE}:
-            self.row["status"] = args[1]
+        status_param = re.search(r"SET\s+status=\$(\d+)", query)
+        if status_param:
+            self.row["status"] = args[int(status_param.group(1)) - 1]
         m = re.search(r"SET\s+status\s*=\s*'(\w+)'", query)
         if m:
             self.row["status"] = m.group(1)
