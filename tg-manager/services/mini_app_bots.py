@@ -2270,15 +2270,18 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         from services import chat_guard
+        limit = _list_limit(request, 50, 500)
+        offset = _list_offset(request)
         try:
-            rows = await chat_guard.list_chats(pool, uid)
+            # Страница берётся из БАЗЫ, а не срезом по всему списку: срез в
+            # памяти тянул тысячу строк с jsonb-настройками, чтобы показать
+            # пятьдесят, и вдобавок ехал по неоднозначной сортировке.
+            page = await chat_guard.list_chats(pool, uid, limit=limit,
+                                               offset=offset)
+            total = await chat_guard.count_chats(pool, uid)
         except Exception:
             log.exception("guard_chats uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
-        limit = _list_limit(request, 50, 500)
-        offset = _list_offset(request)
-        total = len(rows)
-        page = rows[offset:offset + limit]
         out = []
         for r in page:
             st = r.get("settings") or {}
