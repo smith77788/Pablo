@@ -20,6 +20,7 @@ after(async()=>{await browser?.close();if(temp) fs.rmSync(temp,{recursive:true,f
 const literalName = 'Студия <i>Север</i> &amp; Ко';
 const namedAccount = {id:811,first_name:literalName,is_active:true,acc_status:'active'};
 const namedBot = {id:812,bot_id:812,first_name:literalName,is_active:true,is_owned:true};
+const relayName = 'Клиент <i>Восток</i> &amp; Партнёры';
 const namedChannel = {channel_id:-100813,title:literalName,type:'channel',role:'owner'};
 async function fixture(t,width,names=false) {
   const p=await browser.newPage({viewport:{width,height:830},isMobile:true,hasTouch:true,serviceWorkers:'block'});
@@ -37,6 +38,10 @@ async function fixture(t,width,names=false) {
       if(route==='/api/miniapp/channels') return r.fulfill({json:{channels:[namedChannel],total:1}});
       if(route==='/api/miniapp/account/811') return r.fulfill({json:{account:namedAccount}});
       if(route==='/api/miniapp/bot/812') return r.fulfill({json:{bot:namedBot}});
+      if(route==='/api/miniapp/bot/812/relay/sessions') return r.fulfill({json:{
+        sessions:[{id:814,name:relayName,messages_count:0}],total:1,
+      }});
+      if(route==='/api/miniapp/relay/session/814/messages') return r.fulfill({json:{messages:[],total:0}});
       if(route==='/api/miniapp/channel/-100813') return r.fulfill({json:{channel:namedChannel}});
     }
     const detail = /^\/api\/miniapp\/bot\/(711|712|713)$/.exec(route);
@@ -161,3 +166,31 @@ test('bot subpage titles keep literal bot and subscriber tag names',async t=>{
     await p.locator('#s-botdetail.show').waitFor();
   }
 });
+
+for(const width of [320,390]) for(const [id, handler, prefix] of [
+  ['ar-name','openArScreen','Авто-ответы · '],
+  ['aud-name','openAudience','Аудитория · '],
+  ['sch-name','openSchedule','Расписание · '],
+  ['relay-title','openRelay','Входящие · '],
+  ['relaymsgs-title','openRelay',''],
+]) {
+  test(`${width}px: ${id} displays the original name as text`,async t=>{
+    const {p,writes}=await fixture(t,width,true);
+    await p.evaluate(async()=>{goTab('bots'); await loadBots();});
+    await p.locator('#botList').getByText(literalName,{exact:true}).first().click();
+    const button=p.locator('#bd-body button[onclick^="'+handler+'("]');
+    await button.waitFor({state:'attached'});
+    await button.evaluate(el=>{ const details=el.closest('details'); if(details) details.open=true; });
+    await button.click();
+    const thread=id==='relaymsgs-title';
+    if(thread) await p.locator('#relayList').getByText(relayName,{exact:true}).click();
+    const title=p.locator('.screen.show #'+id);
+    await title.waitFor();
+    assert.equal((await title.textContent()).trim().replace(/^💬\s*/,''),prefix+(thread?relayName:literalName));
+    assert.equal(await title.locator('i').count(),0);
+    assert.equal(writes.some(s=>/\/api\/miniapp\/(bot\/812|relay\/session\/814)/.test(s)),false);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    await p.evaluate(()=>back());
+    await p.locator(thread?'#s-relay.show':'#s-botdetail.show').waitFor();
+  });
+}
