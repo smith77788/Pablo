@@ -16284,20 +16284,36 @@ async function openChannel(chId) {
   const seq = ++_chCardSeq, session = TK;
   const matches = () => seq === _chCardSeq && session === TK;
   const active = () => matches() && document.getElementById('s-chdetail')?.classList.contains('show');
+  const expected = typeof chId === 'string' ? chId
+    : Number.isSafeInteger(chId) ? String(chId) : '';
+  const validId = /^-?[1-9]\d*$/.test(expected);
   const resourceMenu = prepareResourceCardMenu('chd-resource-menu', 'channel', chId);
-  const c = CUR_CHANNELS.find(x => catalogResourceId(x, 'channel') === String(chId));
+  const c = validId && CUR_CHANNELS.find(x => catalogResourceId(x, 'channel') === expected);
   const name = c?(c.title||(c.username?'@'+c.username:'Канал #'+chId)):'Канал';
   txt('chd-name', esc(name));
   txt('chd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-chdetail');
+  if (!validId) {
+    txt('chd-body', errHtml('Не удалось определить точный ID. Откройте карточку из списка.'));
+    return;
+  }
   try {
-    const d = await api('/api/miniapp/channel/'+chId);
+    const d = await api('/api/miniapp/channel/'+expected);
     if (!active()) return;
-    resourceMenu(d.channel);
-    if (d.channel?.title) txt('chd-name', esc(d.channel.title));
-    txt('chd-body', buildChDetail(d));
-    loadChAutoposts(chId, 'chdAutoposts');  // screens/channel_manage.js
-    bindChNames(chId, matches, active);
+
+    // Не смешиваем данные другой карточки с действиями по запрошенному ID.
+    const returned = d?.channel;
+    const numericId = returned?.channel_id;
+    if (numericId !== Number(expected) || !Number.isInteger(numericId)
+        || ('channel_id_text' in returned ? returned.channel_id_text : Number.isSafeInteger(numericId) && String(numericId)) !== expected) {
+      throw new Error('Ответ не совпал с выбранным каналом или чатом.');
+    }
+    const html = buildChDetail(d);
+    if (returned.title) txt('chd-name', esc(returned.title));
+    txt('chd-body', html);
+    resourceMenu(returned);
+    loadChAutoposts(expected, 'chdAutoposts');  // screens/channel_manage.js
+    bindChNames(expected, matches, active);
   } catch(e) {
     if (active()) txt('chd-body', errHtml(errRu(e), retryCall('openChannel', chId)));
   }
@@ -16424,19 +16440,15 @@ async function revertChName(state, row, button) {
 }
 
 function buildChDetail(d) {
-  // Ответ без самого канала — состояние, которое этот код сам же и допускал
-  // (`d.channel||{}`), но рисовал из пустоты: выходило «Канал #undefined» и
-  // ещё десяток пустых полей. Машинное слово в тексте для человека читается
-  // как поломка, причём непонятно чья. Лучше сказать прямо.
-  if (!d || !d.channel) {
-    return empty('📡','Канал не открылся','Сервер не вернул данные канала. Обновите список и попробуйте снова');
-  }
-  const c = d.channel||{};
+  const c = d.channel;
   const pinChannelId = catalogResourceId(c, "channel");
+
+  // Старые кнопки передают число; меню ⋯ сохраняет точный строковый ID.
+  const numericActions = Number.isSafeInteger(c.channel_id);
   const acc = d.linked_account;
   const ops = d.recent_ops||[];
 
-  const name = c.title||(c.username?'@'+c.username:'Канал #'+c.channel_id);
+  const name = c.title||(c.username?'@'+c.username:'Канал #'+pinChannelId);
   const initials = name.slice(0,2).toUpperCase();
   const type = c.type==='supergroup'?'💬 Супергруппа':c.type==='channel'?'📡 Канал':'💬 Чат';
 
@@ -16459,48 +16471,47 @@ function buildChDetail(d) {
     <div class="profile-hdr">
       <div class="profile-ava pava-purple">${esc(initials)}</div>
       <div class="profile-name">${esc(name)}</div>
-      ${c.username?`<div class="profile-sub" style="cursor:pointer;color:var(--accent)" onclick="openTgUser('${escJs(c.username)}')" role="button" tabindex="0">@${esc(c.username)} ↗</div>
-      <div class="profile-sub"><button type="button" class="btn btn-s ui-profile-external" onclick="openTgUser('${escJs(c.username)}')">↗ Открыть в Telegram</button></div>`:''}
+      ${c.username?`<div class="profile-sub"><button type="button" class="btn btn-s ui-profile-external" onclick="openTgUser('${escJs(c.username)}')">↗ Открыть в Telegram · @${esc(c.username)}</button></div>`:''}
       <div class="profile-badges"><span class="badge b-bl">${type}</span>${c.tg_block?' <span class="badge b-rd">⛔️ Заблокирован Telegram</span>':''}</div>
     </div>
     ${c.tg_block ? `<div class="card" style="border-left:3px solid var(--red,#e5484d);margin:8px 0;padding:10px 12px">
       <div style="font-weight:600">⛔️ Канал заблокирован Telegram</div>
-      <div class="li-sub" style="margin-top:4px">Причина: ${esc(c.tg_block.reason)} · замечено ${ago(c.tg_block.since)}. Канал выведен из автопостинга и рассылок, данные сохранены. Если Telegram снимет блокировку, он вернётся в работу сам при следующей проверке.</div>
+      <div class="li-sub" style="margin-top:4px">Причина: ${esc(c.tg_block.reason)} · замечено ${ago(c.tg_block.since)}. Данные сохранены. Автопостинг и рассылки приостановлены.</div>
       ${c.tg_block.replaced_by
-        ? `<div class="li-sub" style="margin-top:6px">🔁 Заменён новым каналом — ведение передано ему.</div>`
-        : `<button class="btn btn-p" style="margin-top:8px;width:100%" onclick="replaceBlockedChannel('${escJs(String(c.channel_id))}', this)">🔁 Заменить канал</button>`}
+        ? `<div class="li-sub">🔁 Заменён новым каналом.</div>`
+        : numericActions ? `<button class="btn btn-p" onclick="replaceBlockedChannel('${escJs(String(c.channel_id))}', this)">🔁 Заменить канал</button>` : ''}
     </div>` : ''}
 
-    <div class="ui-resource-actions" role="group" aria-label="Основные действия ресурса">
-      ${c.tg_block ? '' : `<button class="btn btn-p" onclick="openChPostModal(${c.channel_id})" style="flex:1 1 auto;min-width:88px">📝 Опубликовать</button>`}
-      ${c.role==='member' ? '' : `<button class="btn btn-s" onclick="openChSettings('${escJs(String(c.channel_id))}')" style="flex:1 1 auto;min-width:88px" title="Тип, обсуждение, реакции, автоудаление, заявки, разрешения">⚙️ Настройки</button>`}
-      ${c.username?`<button type="button" class="btn btn-s" onclick="openTgUser('${escJs(c.username)}')">Открыть в Telegram ↗</button>`:''}
+    ${numericActions ? `<div class="ui-resource-actions" role="group" aria-label="Действия">
+      ${c.tg_block ? '' : `<button class="btn btn-p" onclick="openChPostModal(${c.channel_id})">📝 Опубликовать</button>`}
+      ${c.role==='member' ? '' : `<button class="btn btn-s" onclick="openChSettings('${escJs(String(c.channel_id))}')">⚙️ Настройки</button>`}
     </div>
-    ${UI.resourceFold('Публикации и оформление', 'Закрепление, изменения и автопостинг', `
+    ${UI.resourceFold('Публикации и оформление', '', `
       <div class="ui-resource-grid">
-        ${pinChannelId ? `<button class="btn btn-s" onclick="pinLastPost('${escJs(pinChannelId)}')" style="flex:1 1 auto;min-width:88px">📌 Закрепить пост</button>` : ''}
-        <button class="btn btn-s" onclick="openChanEdit(${c.channel_id})" style="flex:1 1 auto;min-width:88px">✏️ Изменить</button>
-        <button class="btn btn-s" onclick="openChAutopost([${c.channel_id}])" style="flex:1 1 auto;min-width:88px">🔁 Автопостинг</button>
+        ${pinChannelId ? `<button class="btn btn-s" onclick="pinLastPost('${escJs(pinChannelId)}')">📌 Закрепить пост</button>` : ''}
+        <button class="btn btn-s" onclick="openChanEdit(${c.channel_id})">✏️ Изменить</button>
+        <button class="btn btn-s" onclick="openChAutopost([${c.channel_id}])">🔁 Автопостинг</button>
       </div>
-      <div id="chdAutoposts"></div>`)}
-    ${UI.resourceFold('История названий', 'Прежние названия и возврат через журнал операций', '<div id="chdNames"></div>')}
-    ${UI.resourceFold('Участники и доступ', 'Ссылки, приглашения и администраторы', `
+      <div id="chdAutoposts"></div>`)}` :
+    '<p class="field-note">Для этого ID доступны действия из меню ⋯.</p>'}
+    ${UI.resourceFold('История названий', '', '<div id="chdNames"></div>')}
+    ${numericActions ? `${UI.resourceFold('Участники и доступ', 'Ссылки и права', `
       <div class="ui-resource-grid">
-        <button class="btn btn-s" onclick="getChannelInviteLink(${c.channel_id})" style="flex:1 1 auto;min-width:88px">🔗 Ссылка</button>
-        <button class="btn btn-s" onclick="promoteChannel(${c.channel_id})" style="flex:1 1 auto;min-width:88px">👑 Админы</button>
-        <button class="btn btn-s" onclick="openMassInviteForChannel(${c.channel_id})" style="flex:1 1 auto;min-width:88px">👥 Инвайтинг</button>
-        <button class="btn btn-s" onclick="openParserForChannel(${c.channel_id})" style="flex:1 1 auto;min-width:88px">📊 Собрать аудиторию</button>
-        ${c.type==='channel' ? '' : `<button class="btn btn-p" onclick="startChatWarmup('${escJs(c.username||'')}', this)" style="flex:1 1 100%" title="Флот вступит в чат и будет вести в нём живой диалог">🔥 Разогрев флотом</button>`}
+        <button class="btn btn-s" onclick="getChannelInviteLink(${c.channel_id})">🔗 Ссылка</button>
+        <button class="btn btn-s" onclick="promoteChannel(${c.channel_id})">👑 Админы</button>
+        <button class="btn btn-s" onclick="openMassInviteForChannel(${c.channel_id})">👥 Инвайтинг</button>
+        <button class="btn btn-s" onclick="openParserForChannel(${c.channel_id})">📊 Собрать аудиторию</button>
+        ${c.type==='channel' ? '' : `<button class="btn btn-p" onclick="startChatWarmup('${escJs(c.username||'')}', this)" style="flex:1 1 100%">🔥 Разогрев флотом</button>`}
       </div>`)}
-    ${UI.resourceFold('Очистка и удаление', 'Действия с последствиями для ресурса', `
+    ${UI.resourceFold('Очистка и удаление', '', `
       <div class="ui-resource-grid">
-        <button class="btn btn-s" onclick="openChDestructive('clear',[${c.channel_id}])" style="flex:1 1 auto;min-width:88px">🧹 Очистить посты</button>
+        <button class="btn btn-s" onclick="openChDestructive('clear',[${c.channel_id}])">🧹 Очистить посты</button>
         ${c.role==='member'
-        ? `<button class="btn btn-d" onclick="runChLeave([${c.channel_id}])" style="flex:1 1 auto;min-width:88px">🚪 Покинуть</button>`
-        : `<button class="btn btn-d" onclick="openChDestructive('delete',[${c.channel_id}])" style="flex:1 1 auto;min-width:88px">💥 Удалить в Telegram</button>`}
-      <button class="btn btn-s" onclick="removeChannel(${c.channel_id}, this)" style="flex:1 1 auto;min-width:88px">🗑 Убрать из системы</button>
-      </div>`)}
-    ${UI.resourceFold('Сведения о ресурсе', 'Участники, идентификатор и аккаунт-владелец', `
+        ? `<button class="btn btn-d" onclick="runChLeave([${c.channel_id}])">🚪 Покинуть</button>`
+        : `<button class="btn btn-d" onclick="openChDestructive('delete',[${c.channel_id}])">💥 Удалить в Telegram</button>`}
+      <button class="btn btn-s" onclick="removeChannel(${c.channel_id}, this)">🗑 Убрать из системы</button>
+      </div>`)}` : ''}
+    ${UI.resourceFold('Сведения о ресурсе', 'Статистика и владелец', `
     <div class="lst">
       <div class="row"><div class="row-ico" style="background:var(--bg-blue-16)">👥</div>
         <div class="row-body"><div class="row-name">Участников</div><div class="row-val">${num(c.member_count||0)}</div></div>
@@ -16513,8 +16524,8 @@ function buildChDetail(d) {
         <div class="row-body" onclick="openTgUser('${escJs(c.username)}')" style="cursor:pointer"><div class="row-name">Ссылка</div><div class="row-val" style="color:var(--accent)">t.me/${esc(c.username)} ↗</div></div>
         <div class="row-right" onclick="copyToClipboard('https://t.me/${esc(c.username)}')"><span style="font-size:20px;cursor:pointer">📋</span></div>
       </div>`:''}
-      ${c.channel_id?`<div class="row"><div class="row-ico" style="background:rgba(113,113,122,.16)">🆔</div>
-        <div class="row-body"><div class="row-name">ID канала</div><div class="row-val">${c.channel_id}</div></div>
+      ${pinChannelId?`<div class="row"><div class="row-ico" style="background:rgba(113,113,122,.16)">🆔</div>
+        <div class="row-body"><div class="row-name">ID канала</div><div class="row-val">${esc(pinChannelId)}</div></div>
       </div>`:''}
       ${c.added_at?`<div class="row"><div class="row-ico" style="background:var(--bg-yellow-16)">📅</div>
         <div class="row-body"><div class="row-name">Добавлен</div><div class="row-val">${new Date(c.added_at).toLocaleDateString('ru-RU')}</div></div>
@@ -16537,7 +16548,7 @@ function buildChDetail(d) {
     </div>`:''}
 
     `)}
-    ${recentOpsHtml ? UI.resourceFold('Журнал ресурса', 'Последние операции', recentOpsHtml) : ''}
+    ${recentOpsHtml ? UI.resourceFold('Журнал ресурса', '', recentOpsHtml) : ''}
     <div style="height:16px"></div>`;
 }
 
