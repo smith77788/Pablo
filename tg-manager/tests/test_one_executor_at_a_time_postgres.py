@@ -184,3 +184,47 @@ def test_late_confirmation_cannot_reactivate_a_replaced_executor(pool, monkeypat
     assert _run(rg.acquire_executor_lease(DelayedReceipt(), "fixture-original")) is False
     assert not rg.holds_executor_lease()
     assert _run(rg.executor_lease_holder(pool)) == "fixture-successor"
+
+
+@pytest.mark.parametrize("query_first", [True, False])
+def test_executor_shutdown_fences_pending_and_new_renewals(pool, monkeypatch, query_first):
+    """Close the race both before PostgreSQL writes and after a lost/late receipt."""
+    from services import replica_guard as rg
+
+    monkeypatch.setattr(rg, "_lease_held_by", None)
+    monkeypatch.setattr(rg, "_lease_confirmed_at", 0.0)
+    monkeypatch.setattr(rg, "_local_lease_windows", {})
+
+    async def scenario():
+        entered, proceed = asyncio.Event(), asyncio.Event()
+        holder = "fixture-local-shutdown"
+
+        class Delayed:
+            async def fetchrow(self, query, *args):
+                row = await pool.fetchrow(query, *args) if query_first else None
+                entered.set()
+                await proceed.wait()
+                return row if query_first else await pool.fetchrow(query, *args)
+
+        first = asyncio.create_task(rg.acquire_executor_lease(Delayed(), holder))
+        release = None
+        try:
+            await asyncio.wait_for(entered.wait(), 1)
+            assert await rg.executor_lease_holder(pool) == (holder if query_first else None)
+            release = asyncio.create_task(rg.release_executor_lease(pool, holder, retire=True))
+            await asyncio.sleep(0)
+            assert not release.done()
+            assert not await rg.acquire_executor_lease(pool, holder)
+            assert not rg.holds_executor_lease()
+            proceed.set()
+            assert not await asyncio.wait_for(first, 1)
+            await asyncio.wait_for(release, 1)
+            assert await rg.executor_lease_holder(pool) is None
+            assert await rg.acquire_executor_lease(pool, "fixture-next")
+            assert not await rg.acquire_executor_lease(pool, holder)
+            assert await rg.executor_lease_holder(pool) == "fixture-next"
+        finally:
+            proceed.set()
+            await asyncio.gather(first, *([release] if release else []), return_exceptions=True)
+
+    _run(scenario())
