@@ -403,6 +403,30 @@ OP_REGISTRY: dict[str, dict] = {
         "max_retries": 2,
         "icon": "↩️",
     },
+    # ── Ферма отлёжки (services/resource_farm*) ──────────────────────────────
+    # Прогон каждой из трёх укладывается в бюджет исполнителя (≤ 50 минут),
+    # дальше работу подхватывает следующий прогон от фонового цикла фермы.
+    "farm_create": {
+        "description": "Ферма: создание каналов, групп и ботов",
+        "min_plan": "pro",
+        "max_retries": 2,
+        "icon": "🌾",
+        "timeout_sec": 2 * 3600,
+    },
+    "farm_tend": {
+        "description": "Ферма: отлёжка (публикации и активность)",
+        "min_plan": "pro",
+        "max_retries": 1,
+        "icon": "🌾",
+        "timeout_sec": 2 * 3600,
+    },
+    "farm_transfer": {
+        "description": "Ферма: передача владельца по заказу",
+        "min_plan": "pro",
+        "max_retries": 2,
+        "icon": "🎁",
+        "timeout_sec": 2 * 3600,
+    },
     "bulk_create_channels": {
         "description": "Массовое создание каналов",
         "min_plan": "pro",

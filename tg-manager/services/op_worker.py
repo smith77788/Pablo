@@ -7102,6 +7102,27 @@ async def _dispatch_gift_transfer(pool, bot, op_id, owner_id, params) -> dict:
     return await _exec_gift_transfer(pool, op_id, params)
 
 
+async def _dispatch_farm_create(pool, bot, op_id, owner_id, params) -> dict:
+    """Ферма отлёжки живёт в своём модуле: круг по флоту, отметка слота до создания."""
+    from services.resource_farm_ops import exec_create
+
+    return await exec_create(pool, bot, op_id, owner_id, params)
+
+
+async def _dispatch_farm_tend(pool, bot, op_id, owner_id, params) -> dict:
+    """Отлёжка фермы: слот поста занимается до отправки (farm_post_log)."""
+    from services.resource_farm_ops import exec_tend
+
+    return await exec_tend(pool, bot, op_id, owner_id, params)
+
+
+async def _dispatch_farm_transfer(pool, bot, op_id, owner_id, params) -> dict:
+    """Выдача фермы: позиция метится 'transferring' до запроса, повтор сверяет владельца."""
+    from services.resource_farm_ops import exec_transfer
+
+    return await exec_transfer(pool, bot, op_id, owner_id, params)
+
+
 async def _dispatch_instagram_sync(pool, bot, op_id, owner_id, params) -> dict:
     """Официальная история Direct использует своё соединение и checkpoint."""
     from services.instagram_sync import execute_sync
@@ -7262,6 +7283,10 @@ def _build_dispatch() -> dict:
         "parse_audience": _exec_parse_audience,
         "gift_scan": _exec_gift_scan,
         "gift_transfer": _dispatch_gift_transfer,
+        # ── Ферма отлёжки ─────────────────────────────────────────────────────
+        "farm_create": _dispatch_farm_create,
+        "farm_tend": _dispatch_farm_tend,
+        "farm_transfer": _dispatch_farm_transfer,
         # ── Прочее ────────────────────────────────────────────────────────────
         "contacts_sync": _dispatch_contacts_sync,
         "contacts_push": _dispatch_contacts_push,

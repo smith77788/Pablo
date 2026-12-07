@@ -1,0 +1,1169 @@
+"""Ферма отлёжки — исполнители операций очереди.
+
+Три операции, все через `operation_bus.submit` и `op_worker` (аренда
+аккаунтов, «Стоп», сторож застоя — общие):
+
+  farm_create   — задание на создание: по кругу, по одному ресурсу с каждого
+                  аккаунта флота. Аккаунт возвращается в круг только после
+                  своей паузы — точной, из ответа Telegram (FloodWait N) или
+                  BotFather («try again in N seconds»), и не раньше
+                  минимального интервала. Пока аккаунт на паузе, работает
+                  следующий; весь флот на паузе — ждём ближайшего.
+  farm_tend     — отлёжка владельца за такт: посты по пресету, активность
+                  флота (вступления, просмотры, реакции, реплики в группах),
+                  посты ботов в канал-хозяин, резервный админ, проверка живости.
+  farm_transfer — выдача по заказу: передача владельца с паролем 2FA,
+                  разнесённая по отправителю, получателю и флоту; пробные
+                  первые передачи; заполненный получатель отдаёт остаток другим.
+
+ИДЕМПОТЕНТНОСТЬ. Необратимое отмечается ДО действия:
+  • создание — строка ресурса в статусе 'creating' занимает слот задания
+    (уникальный индекс job_id+job_slot); оборванный слот не создаётся заново;
+  • пост — строка журнала (resource_id, slot_at) занимается до отправки;
+  • передача — позиция переводится в 'transferring' до запроса, а повтор
+    сначала СВЕРЯЕТ, кто владелец, и только потом решает.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import random
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+
+from services import resource_farm as rf
+from services import resource_farm_tg as tg
+
+log = logging.getLogger(__name__)
+
+# Минимальный интервал между созданиями ОДНИМ аккаунтом (сек). На круге из
+# десятков аккаунтов фактический интервал больше: аккаунт ждёт своей очереди.
+_MIN_GAP_S = {"channel": (150, 300), "group": (150, 300), "bot": (240, 480)}
+# Сколько длится один прогон операции, прежде чем вернуть очередь другим
+# (следующий прогон поставит фоновый цикл фермы).
+_RUN_BUDGET_S = 50 * 60
+# Ожидание освобождения аккаунта внутри прогона; дольше — завершаем прогон.
+_MAX_IDLE_WAIT_S = 20 * 60
+_TRANSFER_MAX_ATTEMPTS = 6
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _aware(dt):
+    if dt is None:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+async def _accounts(pool, owner_id: int, ids: list[int] | None, action: str) -> list[dict]:
+    """Аккаунты для действия через единую дверь (статус, карантин, кулдаун, прокси)."""
+    from services import resource_selector
+    rows = await resource_selector.select_all_active(
+        pool, owner_id, include_ids=ids if ids else None, action_type=action,
+        respect_cooldown=True)
+    return [dict(r) for r in rows]
+
+
+async def _with_twofa(pool, owner_id: int, acc: dict) -> dict:
+    enc = await pool.fetchval(
+        "SELECT twofa_enc FROM tg_accounts WHERE id=$1 AND owner_id=$2", int(acc["id"]), owner_id)
+    return {**acc, "twofa_enc": enc}
+
+
+async def _pace_rows(pool, owner_id: int, kind: str, acc_ids: list[int]) -> dict[int, dict]:
+    rows = await pool.fetch(
+        "SELECT * FROM farm_account_pace WHERE kind=$1 AND acc_id = ANY($2::bigint[])",
+        kind, acc_ids)
+    today = _now().date()
+    out = {}
+    for r in rows:
+        d = dict(r)
+        if d["day"] != today:
+            d["done_today"] = 0
+            d["day"] = today
+        out[int(d["acc_id"])] = d
+    return out
+
+
+async def _pace_update(pool, owner_id: int, acc_id: int, kind: str, *, done: int = 0,
+                       flood_s: int = 0, exhausted: bool = False,
+                       learned_cap: Optional[int] = None) -> None:
+    until = _now() + timedelta(seconds=flood_s) if flood_s else None
+    await pool.execute(
+        """INSERT INTO farm_account_pace(acc_id, kind, owner_id, day, done_today, learned_cap,
+                  flood_until, last_action_at, exhausted)
+           VALUES($1,$2,$3,CURRENT_DATE,$4,$5,$6,now(),$7)
+           ON CONFLICT (acc_id, kind) DO UPDATE SET
+             done_today = CASE WHEN farm_account_pace.day = CURRENT_DATE
+                               THEN farm_account_pace.done_today + $4 ELSE $4 END,
+             day = CURRENT_DATE,
+             learned_cap = COALESCE($5, farm_account_pace.learned_cap),
+             flood_until = COALESCE($6, farm_account_pace.flood_until),
+             last_action_at = now(),
+             exhausted = farm_account_pace.exhausted OR $7""",
+        acc_id, kind, owner_id, done, learned_cap, until, exhausted)
+
+
+def _ready_at(p: Optional[dict], kind: str, daily_cap: int, rng: random.Random) -> Optional[datetime]:
+    """Когда аккаунт снова может создавать; None — сегодня/навсегда нельзя."""
+    now = _now()
+    if not p:
+        return now
+    if p.get("exhausted"):
+        return None
+    cap = min(daily_cap, p.get("learned_cap") or daily_cap)
+    if int(p.get("done_today") or 0) >= cap:
+        return None
+    t = now
+    fu = _aware(p.get("flood_until"))
+    if fu and fu > t:
+        t = fu
+    la = _aware(p.get("last_action_at"))
+    if la:
+        lo, hi = _MIN_GAP_S.get(kind, (150, 300))
+        t = max(t, la + timedelta(seconds=rng.uniform(lo, hi)))
+    return t
+
+
+def _flood_seconds(res: dict) -> int:
+    for k in ("flood_wait", "seconds"):
+        v = res.get(k)
+        if v:
+            try:
+                return int(v)
+            except (TypeError, ValueError):
+                pass
+    return 0
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# farm_create
+# ═════════════════════════════════════════════════════════════════════════════
+
+async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
+    from services.op_worker import (
+        _declare_total_items, _is_cancelled, _note_flood_penalty, cancellable_pause,
+        release_accounts, try_claim_account)
+
+    job_id = int(params.get("job_id") or 0)
+    job = await pool.fetchrow(
+        "SELECT * FROM farm_create_jobs WHERE id=$1 AND owner_id=$2", job_id, owner_id)
+    if not job:
+        return {"status": "failed", "summary": "Задание фермы не найдено"}
+    if job["status"] != "active":
+        return {"status": "done", "ok": 0, "summary": "Задание не активно — создавать нечего"}
+    kind = job["kind"]
+    rng = random.Random()
+
+    # Оборванные слоты прошлых прогонов: был ли ресурс создан — неизвестно.
+    # Второй раз его не создаём (дубль хуже недобора), слот закрываем честно.
+    await pool.execute(
+        """UPDATE farm_resources SET status='failed', updated_at=now(),
+                  last_error='Создание оборвалось на перезапуске — ресурс мог появиться у аккаунта '
+                             'без отметки; проверьте аккаунт вручную'
+            WHERE job_id=$1 AND status='creating' AND tg_id IS NULL
+              AND updated_at < now() - interval '10 minutes'""", job_id)
+
+    profile = None
+    if job["profile_id"]:
+        profile = await rf.get_profile(pool, owner_id, int(job["profile_id"]))
+    topic = (profile or {}).get("topic") or job["title_base"] or ""
+
+    accs = await _accounts(pool, owner_id, list(job["account_ids"] or []),
+                           "create_channel" if kind != "bot" else "create_bot")
+    if not accs:
+        return {"status": "failed", "summary": "Нет доступных аккаунтов: все на паузе, в карантине или не активны"}
+    if kind == "bot":
+        owned = {int(r["creator_acc_id"]): int(r["n"]) for r in await pool.fetch(
+            """SELECT creator_acc_id, count(*) AS n FROM farm_resources
+                WHERE owner_id=$1 AND kind='bot' AND status NOT IN ('failed','transferred','confirmed')
+                  AND creator_acc_id IS NOT NULL GROUP BY creator_acc_id""", owner_id)}
+        accs = [a for a in accs if owned.get(int(a["id"]), 0) < rf.bot_limit(a.get("is_premium"))]
+    order = {int(a["id"]): i for i, a in enumerate(accs)}
+    by_id = {int(a["id"]): a for a in accs}
+
+    async def remaining() -> int:
+        made = await pool.fetchval(
+            "SELECT count(*) FROM farm_resources WHERE job_id=$1 AND status <> 'failed'", job_id)
+        return int(job["requested"]) - int(made or 0)
+
+    left = await remaining()
+    await _declare_total_items(pool, op_id, int(job["requested"]))
+    if left <= 0:
+        await pool.execute("UPDATE farm_create_jobs SET status='done', updated_at=now() "
+                           "WHERE id=$1 AND status='active'", job_id)
+        return {"status": "done", "ok": 0, "summary": "Задание уже выполнено"}
+
+    titles = await rf.gen_titles(topic, min(left, 60), job["title_base"], owner_id=owner_id, kind=kind)
+    created = failed = 0
+    started = time.monotonic()
+    slot_lock = asyncio.Lock()
+    stop = {"reason": ""}
+
+    async def next_slot(acc_id: int, title: str, about: str) -> Optional[int]:
+        async with slot_lock:
+            for _ in range(5):
+                slot = int(await pool.fetchval(
+                    "SELECT COALESCE(max(job_slot),0)+1 FROM farm_resources WHERE job_id=$1", job_id))
+                try:
+                    return await pool.fetchval(
+                        """INSERT INTO farm_resources(owner_id, kind, status, job_id, job_slot,
+                                  profile_id, creator_acc_id, title, about)
+                           VALUES($1,$2,'creating',$3,$4,$5,$6,$7,$8) RETURNING id""",
+                        owner_id, kind, job_id, slot, job["profile_id"], acc_id, title, about)
+                except Exception as e:
+                    if "unique" not in str(e).lower():
+                        raise
+        return None
+
+    async def create_one(acc: dict, title: str, about: str) -> str:
+        """Один ресурс одним аккаунтом. Возвращает 'ok' | 'flood' | 'skip' | 'exhausted' | 'fail'."""
+        nonlocal created, failed
+        from services import account_manager as am
+        rid = await next_slot(int(acc["id"]), title, about)
+        if rid is None:
+            return "fail"
+        if kind in ("channel", "group"):
+            res = await am.create_channel(acc["session_str"], title, about=about,
+                                          megagroup=(kind == "group"), _acc=acc, brand_promo=False)
+            if res.get("channel_id") and not res.get("error"):
+                created_at = _now()
+                await pool.execute(
+                    """UPDATE farm_resources SET tg_id=$2, access_hash=$3, status='warming',
+                              created_at=$4, next_post_at=$5, updated_at=now()
+                        WHERE id=$1""",
+                    rid, int(res["channel_id"]), int(res.get("access_hash") or 0), created_at,
+                    rf.first_post_at((profile or {}).get("preset") or "medium", created_at, rng))
+                created += 1
+                await _decorate_channel(pool, owner_id, rid, acc, job, profile, rng)
+                return "ok"
+        else:
+            cands = rf.bot_username_candidates(title, rng)
+            res = await am.create_bot_via_botfather(
+                acc["session_str"], title[:60], cands[0], _acc=acc, username_alternatives=cands[1:])
+            if res.get("token") and not res.get("error"):
+                from services.token_vault import encrypt_token
+                created_at = _now()
+                await pool.execute(
+                    """UPDATE farm_resources SET bot_token_enc=$2, bot_username=$3, tg_id=$4,
+                              status='warming', created_at=$5, next_post_at=$6, updated_at=now()
+                        WHERE id=$1""",
+                    rid, encrypt_token(res["token"]), res.get("username"),
+                    int(str(res["token"]).split(":")[0]), created_at,
+                    rf.first_post_at("medium", created_at, rng))
+                created += 1
+                await _decorate_bot(pool, owner_id, rid, res["token"], title, about, job, rng)
+                return "ok"
+        # Неудача. Отказ Telegram (флуд/лимит) — ресурс не создан, слот освобождаем.
+        err = str(res.get("error") or "")
+        flood = _flood_seconds(res)
+        refused = bool(res.get("creation_refused") or flood or "20 ботов" in err
+                       or "CHANNELS_TOO_MUCH" in err.upper())
+        if refused:
+            await pool.execute("DELETE FROM farm_resources WHERE id=$1 AND status='creating'", rid)
+        else:
+            failed += 1
+            await pool.execute(
+                "UPDATE farm_resources SET status='failed', last_error=$2, updated_at=now() WHERE id=$1",
+                rid, err[:300] or "Telegram не создал ресурс")
+        if flood:
+            await _note_flood_penalty(pool, int(acc["id"]), flood, f"farm_create_{kind}", op_id)
+            return "flood:" + str(flood)
+        if "20 ботов" in err or "CHANNELS_TOO_MUCH" in err.upper() or (kind == "bot" and "больше" in err):
+            return "exhausted"
+        if res.get("banned") or res.get("peer_flood"):
+            return "skip"
+        return "fail"
+
+    pace_kind = kind
+    worker_n = max(1, min(int(job["concurrency"] or 1), len(accs)))
+    busy: set[int] = set()
+    acc_fail: dict[int, int] = {}
+
+    async def pick() -> tuple[Optional[dict], Optional[float]]:
+        """Аккаунт, чья очередь подошла раньше всех (по кругу); иначе — сколько ждать."""
+        paces = await _pace_rows(pool, owner_id, pace_kind, list(by_id))
+        best = None
+        soonest = None
+        now = _now()
+        for aid, acc in by_id.items():
+            if aid in busy or acc_fail.get(aid, 0) >= 3:
+                continue
+            t = _ready_at(paces.get(aid), pace_kind, int(job["daily_cap"]), rng)
+            if t is None:
+                continue
+            if t <= now:
+                key = (_aware(paces.get(aid, {}).get("last_action_at")) or datetime.min.replace(tzinfo=timezone.utc),
+                       order[aid])
+                if best is None or key < best[0]:
+                    best = (key, acc)
+            else:
+                wait = (t - now).total_seconds()
+                soonest = wait if soonest is None else min(soonest, wait)
+        return (best[1] if best else None), soonest
+
+    async def worker(n: int) -> None:
+        nonlocal titles
+        while True:
+            if stop["reason"]:
+                return
+            if await _is_cancelled(pool, op_id):
+                stop["reason"] = "cancelled"
+                return
+            if time.monotonic() - started > _RUN_BUDGET_S:
+                stop["reason"] = "budget"
+                return
+            if await remaining() - len(busy) <= 0:
+                return
+            acc, wait = await pick()
+            if acc is None:
+                if wait is None:
+                    stop["reason"] = stop["reason"] or "no_accounts"
+                    return
+                if wait > _MAX_IDLE_WAIT_S:
+                    stop["reason"] = stop["reason"] or "all_cooling"
+                    return
+                await cancellable_pause(pool, op_id, wait + rng.uniform(1, 15), "farm_create_wait")
+                continue
+            aid = int(acc["id"])
+            busy.add(aid)
+            try:
+                if not await try_claim_account(aid):
+                    # Аккаунт занят другой операцией — круг идёт к следующему.
+                    acc_fail[aid] = acc_fail.get(aid, 0) + 1
+                    continue
+                try:
+                    if not titles:
+                        titles = await rf.gen_titles(topic, 30, job["title_base"], owner_id=owner_id, kind=kind)
+                    title, about = titles.pop()
+                    out = await create_one(acc, title, about)
+                finally:
+                    await release_accounts([aid])
+                if out == "ok":
+                    acc_fail.pop(aid, None)
+                    paces = await _pace_rows(pool, owner_id, pace_kind, [aid])
+                    p = paces.get(aid) or {}
+                    await _pace_update(pool, owner_id, aid, pace_kind, done=1,
+                                       learned_cap=rf.next_cap(p.get("learned_cap"),
+                                                               int(job["daily_cap"]), flood=False))
+                    await pool.execute(
+                        "UPDATE operation_queue SET done_items=$2 WHERE id=$1", op_id,
+                        int(job["requested"]) - await remaining())
+                elif out.startswith("flood:"):
+                    secs = int(out.split(":")[1])
+                    paces = await _pace_rows(pool, owner_id, pace_kind, [aid])
+                    p = paces.get(aid) or {}
+                    await _pace_update(pool, owner_id, aid, pace_kind, flood_s=secs + rng.randint(30, 120),
+                                       learned_cap=rf.next_cap(p.get("learned_cap"),
+                                                               int(job["daily_cap"]), flood=True))
+                elif out == "exhausted":
+                    await _pace_update(pool, owner_id, aid, pace_kind, exhausted=True)
+                elif out == "skip":
+                    acc_fail[aid] = 99
+                else:
+                    # Непонятный отказ — аккаунт отдыхает 10 минут, круг идёт дальше.
+                    acc_fail[aid] = acc_fail.get(aid, 0) + 1
+                    await _pace_update(pool, owner_id, aid, pace_kind, flood_s=600)
+            finally:
+                busy.discard(aid)
+            # Сдвиг между рабочими, чтобы не было залпа «все аккаунты в одну секунду».
+            await asyncio.sleep(rng.uniform(3, 12))
+
+    workers = []
+    for i in range(worker_n):
+        workers.append(asyncio.create_task(worker(i)))
+        await asyncio.sleep(rng.uniform(5, 20))
+    await asyncio.gather(*workers, return_exceptions=False)
+
+    left = await remaining()
+    await pool.execute(
+        "UPDATE farm_create_jobs SET created_count=$2, updated_at=now(), "
+        "status=CASE WHEN status='active' AND $3 <= 0 THEN 'done' ELSE status END "
+        "WHERE id=$1", job_id, int(job["requested"]) - max(0, left), left)
+    why = {
+        "cancelled": "остановлено владельцем",
+        "budget": "прогон завершён по времени — продолжу следующим",
+        "all_cooling": "все аккаунты на паузе Telegram — продолжу, когда освободятся",
+        "no_accounts": "у аккаунтов исчерпан суточный предел — продолжу завтра",
+    }.get(stop["reason"], "")
+    summary = f"Создано: {created}, ошибок: {failed}, осталось по заданию: {max(0, left)}"
+    if why:
+        summary += f" ({why})"
+    return {"status": "cancelled" if stop["reason"] == "cancelled" else "done",
+            "ok": created, "created": created, "failed": failed, "summary": summary}
+
+
+async def _decorate_channel(pool, owner_id, rid, acc, job, profile, rng) -> None:
+    """Оформление сразу после создания: аватар, приглашение, @username, обсуждение.
+
+    Сбой оформления не делает ресурс неудачным — он уже создан и отмечен.
+    """
+    from services import account_manager as am
+    r = await pool.fetchrow("SELECT * FROM farm_resources WHERE id=$1", rid)
+    if not r:
+        return
+    tg_id, ah = int(r["tg_id"]), int(r["access_hash"] or 0)
+    try:
+        if job["with_avatar"]:
+            from services import avatar_factory
+            await asyncio.sleep(rng.uniform(8, 25))
+            photo = await asyncio.to_thread(avatar_factory.generate_avatar, rng.randint(1, 2**31), r["title"])
+            await am.set_channel_photo(acc["session_str"], tg_id, photo, access_hash=ah, _acc=acc)
+        await asyncio.sleep(rng.uniform(5, 15))
+        inv = await am.create_channel_invite_link(acc["session_str"], tg_id, acc, ah, title="ферма")
+        if inv.get("link"):
+            await pool.execute("UPDATE farm_resources SET invite_link=$2 WHERE id=$1", rid, inv["link"])
+        if job["make_public"]:
+            await asyncio.sleep(rng.uniform(45, 120))
+            for cand in rf.bot_username_candidates(r["title"], rng):
+                uname = cand.replace("_bot", "")
+                if not await am.set_channel_username(acc["session_str"], tg_id, uname, _acc=acc):
+                    await pool.execute("UPDATE farm_resources SET username=$2 WHERE id=$1", rid, uname)
+                    break
+                await asyncio.sleep(rng.uniform(5, 10))
+        if job["with_discussion"] and r["kind"] == "channel":
+            await asyncio.sleep(rng.uniform(20, 60))
+            g = await am.create_channel(acc["session_str"], f"{r['title']} — обсуждение"[:120],
+                                        about="", megagroup=True, _acc=acc, brand_promo=False)
+            if g.get("channel_id"):
+                await am.set_discussion_group(acc["session_str"], tg_id, int(g["channel_id"]), acc,
+                                              channel_hash=ah, group_hash=int(g.get("access_hash") or 0))
+                await pool.execute("UPDATE farm_resources SET discussion_tg_id=$2 WHERE id=$1",
+                                   rid, int(g["channel_id"]))
+        await pool.execute("UPDATE farm_resources SET decorated=TRUE WHERE id=$1", rid)
+    except Exception as e:
+        if "FloodWait" in type(e).__name__:
+            await _pace_update(pool, owner_id, int(acc["id"]), r["kind"],
+                               flood_s=int(getattr(e, "seconds", 300)))
+        log.warning("resource_farm: оформление ресурса %s не завершено: %s", rid, type(e).__name__)
+
+
+async def _decorate_bot(pool, owner_id, rid, token, title, about, job, rng) -> None:
+    try:
+        photo = None
+        if job["with_avatar"]:
+            from services import avatar_factory
+            photo = await asyncio.to_thread(avatar_factory.generate_avatar, rng.randint(1, 2**31), title)
+        await tg.bot_setup(token, description=about or title, short=(about or title)[:120],
+                           commands=[("start", "Начать"), ("help", "Помощь")], photo=photo)
+        await pool.execute("UPDATE farm_resources SET decorated=TRUE WHERE id=$1", rid)
+    except Exception as e:
+        log.warning("resource_farm: оформление бота %s не завершено: %s", rid, type(e).__name__)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# farm_tend — отлёжка
+# ═════════════════════════════════════════════════════════════════════════════
+
+_TEND_BATCH = 400
+_TEND_PARALLEL = 4
+# Такт отлёжки короче прогона создания: не доделанное подхватит следующий такт.
+_TEND_BUDGET_S = 35 * 60
+
+
+async def _make_text(pool, owner_id: int, res: dict, profile: dict | None,
+                     rng: random.Random) -> tuple[str, str]:
+    """Текст поста: ИИ по теме или заготовка. Пустая строка — нечем публиковать."""
+    profile = profile or {}
+    templates = profile.get("templates") or []
+    src = rf.choose_source(int(profile.get("ai_share", 50)), bool(templates), rng)
+    if src == "ai":
+        recent = [x["text_head"] for x in await pool.fetch(
+            "SELECT text_head FROM farm_post_log WHERE resource_id=$1 AND ok AND text_head IS NOT NULL "
+            "ORDER BY posted_at DESC LIMIT 5", res["id"])]
+        system, prompt = rf.ai_post_prompt(profile, res["title"], recent)
+        try:
+            from services import ai_gateway
+            txt = await ai_gateway.complete(prompt, system=system, owner_id=owner_id,
+                                            max_tokens=700, temperature=0.9)
+        except Exception:
+            txt = None
+        if txt and len(txt.strip()) >= 40:
+            return txt.strip()[:3900], "ai"
+        if not templates:
+            return "", ""
+    body = rng.choice(templates)
+    return rf.spin(body, rng)[:3900], "template"
+
+
+async def _post_one(pool, owner_id: int, acc: dict, res: dict, profile, rng) -> str:
+    """Опубликовать один пост ресурса. Слот занимается ДО отправки."""
+    from services import account_manager as am
+    slot = _aware(res["next_post_at"]) or _now()
+    claim = await pool.fetchval(
+        "INSERT INTO farm_post_log(resource_id, owner_id, slot_at) VALUES($1,$2,$3) "
+        "ON CONFLICT (resource_id, slot_at) DO NOTHING RETURNING id", res["id"], owner_id, slot)
+    preset = (profile or {}).get("preset") or "medium"
+    age = rf.age_days(res["created_at"])
+    if not claim:
+        # Слот уже разыгран прошлым прогоном — второй пост не шлём, двигаем расписание.
+        await pool.execute("UPDATE farm_resources SET next_post_at=$2 WHERE id=$1",
+                           res["id"], rf.next_post_at(preset, _now(), age, rng))
+        return "dup"
+    text, src = await _make_text(pool, owner_id, res, profile, rng)
+    if not text:
+        await pool.execute("UPDATE farm_post_log SET ok=FALSE, error=$2 WHERE id=$1", claim,
+                           "Нет текста: ИИ не ответил, заготовок нет")
+        await pool.execute("UPDATE farm_resources SET next_post_at=now() + interval '45 minutes' "
+                           "WHERE id=$1", res["id"])
+        return "notext"
+    out = await am.post_to_channel(acc["session_str"], int(res["tg_id"]), text,
+                                   access_hash=int(res["access_hash"] or 0),
+                                   username=res.get("username") or "", _acc=acc)
+    if out.get("msg_id"):
+        await pool.execute(
+            "UPDATE farm_post_log SET ok=TRUE, posted_at=now(), source=$2, msg_id=$3, text_head=$4 "
+            "WHERE id=$1", claim, src, int(out["msg_id"]), text[:160])
+        await pool.execute(
+            """UPDATE farm_resources SET last_post_at=now(), posts_total=posts_total+1,
+                      post_fail_streak=0, last_error=NULL, next_post_at=$2, updated_at=now()
+                WHERE id=$1""", res["id"], rf.next_post_at(preset, _now(), age, rng))
+        return "ok"
+    err = str(out.get("error") or "")[:300]
+    await pool.execute("UPDATE farm_post_log SET ok=FALSE, error=$2 WHERE id=$1", claim, err)
+    flood = _flood_seconds(out)
+    delay = max(flood + 60, rng.randint(1800, 5400))
+    await pool.execute(
+        """UPDATE farm_resources SET post_fail_streak=post_fail_streak+1, last_error=$2,
+                  next_post_at=now() + make_interval(secs => $3), updated_at=now()
+            WHERE id=$1""", res["id"], err, float(delay))
+    return f"flood:{flood}" if flood else "fail"
+
+
+async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
+    from services.op_worker import (
+        _is_cancelled, _note_flood_penalty, cancellable_pause, release_accounts, try_claim_account)
+    rng = random.Random()
+    t0 = time.monotonic()
+    counters = {"posts": 0, "post_fail": 0, "bot_posts": 0, "joins": 0, "views": 0,
+                "chat": 0, "backup": 0, "checked": 0, "lost": 0}
+    profiles: dict[int, dict] = {}
+
+    async def profile_of(pid):
+        if not pid:
+            return None
+        if pid not in profiles:
+            profiles[pid] = await rf.get_profile(pool, owner_id, int(pid)) or {}
+        return profiles[pid]
+
+    # ── 1. Посты каналов и групп, по аккаунту-создателю ──────────────────────
+    due = [dict(r) for r in await pool.fetch(
+        """SELECT * FROM farm_resources
+            WHERE owner_id=$1 AND kind IN ('channel','group') AND status IN ('warming','ready','reserved')
+              AND next_post_at <= now() AND tg_id IS NOT NULL
+            ORDER BY next_post_at LIMIT $2""", owner_id, _TEND_BATCH)]
+    by_acc: dict[int, list[dict]] = {}
+    for r in due:
+        by_acc.setdefault(int(r["creator_acc_id"] or 0), []).append(r)
+    usable = {int(a["id"]): a for a in await _accounts(
+        pool, owner_id, [a for a in by_acc if a], "post")}
+    sem = asyncio.Semaphore(_TEND_PARALLEL)
+    cancelled = {"v": False}
+
+    async def run_acc(acc_id: int, items: list[dict]) -> None:
+        acc = usable.get(acc_id)
+        if acc is None:
+            # Создатель недоступен — пробуем резервного админа ресурса.
+            for r in items:
+                b = r.get("backup_acc_id")
+                if b:
+                    by_backup.setdefault(int(b), []).append(r)
+                else:
+                    await pool.execute(
+                        "UPDATE farm_resources SET next_post_at=now()+interval '2 hours', "
+                        "last_error='Аккаунт-создатель недоступен, резервного админа нет' WHERE id=$1",
+                        r["id"])
+            return
+        async with sem:
+            if not await try_claim_account(acc_id):
+                return
+            try:
+                for r in items:
+                    if await _is_cancelled(pool, op_id):
+                        cancelled["v"] = True
+                        return
+                    if time.monotonic() - t0 > _TEND_BUDGET_S:
+                        return
+                    out = await _post_one(pool, owner_id, acc, r, await profile_of(r["profile_id"]), rng)
+                    if out == "ok":
+                        counters["posts"] += 1
+                        # Прогресс для сторожа застоя и экрана очереди.
+                        await pool.execute(
+                            "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
+                    elif out == "fail" or out.startswith("flood:"):
+                        counters["post_fail"] += 1
+                        if out.startswith("flood:"):
+                            # Пауза Telegram у аккаунта — остальные его посты ждут, круг идёт дальше.
+                            await _note_flood_penalty(pool, acc_id, int(out.split(":")[1]), "farm_post", op_id)
+                            return
+                    await cancellable_pause(pool, op_id, rng.uniform(15, 60), "farm_post_gap")
+            finally:
+                await release_accounts([acc_id])
+
+    by_backup: dict[int, list[dict]] = {}
+    await asyncio.gather(*(run_acc(a, items) for a, items in by_acc.items()))
+    if by_backup and not cancelled["v"]:
+        backups = {int(a["id"]): a for a in await _accounts(pool, owner_id, list(by_backup), "post")}
+        usable.update(backups)
+        await asyncio.gather(*(run_acc(a, items) for a, items in by_backup.items() if a in backups))
+    if cancelled["v"]:
+        return _tend_result(counters, cancelled=True)
+
+    # ── 2. Боты: пост в канал-хозяин или живая проверка ──────────────────────
+    bots = [dict(r) for r in await pool.fetch(
+        """SELECT b.*, h.tg_id AS host_tg_id FROM farm_resources b
+             LEFT JOIN farm_resources h ON h.id=b.host_resource_id
+                  AND h.status IN ('warming','ready','reserved')
+            WHERE b.owner_id=$1 AND b.kind='bot' AND b.status IN ('warming','ready','reserved')
+              AND b.next_post_at <= now() ORDER BY b.next_post_at LIMIT 200""", owner_id)]
+    from services.token_vault import decrypt_token
+    for b in bots:
+        if await _is_cancelled(pool, op_id):
+            return _tend_result(counters, cancelled=True)
+        token = decrypt_token(b["bot_token_enc"] or "") if b["bot_token_enc"] else ""
+        slot = _aware(b["next_post_at"]) or _now()
+        claim = await pool.fetchval(
+            "INSERT INTO farm_post_log(resource_id, owner_id, slot_at) VALUES($1,$2,$3) "
+            "ON CONFLICT (resource_id, slot_at) DO NOTHING RETURNING id", b["id"], owner_id, slot)
+        nxt = rf.next_post_at("slow", _now(), rf.age_days(b["created_at"]), rng)
+        if not claim or not token:
+            await pool.execute("UPDATE farm_resources SET next_post_at=$2 WHERE id=$1", b["id"], nxt)
+            continue
+        if b["host_tg_id"]:
+            text, src = await _make_text(pool, owner_id, b, await profile_of(b["profile_id"]), rng)
+            out = await tg.bot_post(token, tg.bot_chat_id(int(b["host_tg_id"])), text) if text \
+                else await tg.bot_alive(token)
+            src = src if text else "heartbeat"
+        else:
+            out = await tg.bot_alive(token)
+            src = "heartbeat"
+        ok = out.get("outcome") == "ok"
+        await pool.execute(
+            "UPDATE farm_post_log SET ok=$2, posted_at=CASE WHEN $2 THEN now() END, source=$3, "
+            "msg_id=$4, error=$5 WHERE id=$1",
+            claim, ok, src, out.get("msg_id"), None if ok else tg.short_reason(out))
+        if ok:
+            counters["bot_posts"] += 1
+            await pool.execute(
+                "UPDATE farm_resources SET last_post_at=now(), posts_total=posts_total+1, "
+                "post_fail_streak=0, next_post_at=$2, updated_at=now() WHERE id=$1", b["id"], nxt)
+        elif out.get("outcome") == "not_found":
+            counters["lost"] += 1
+            await pool.execute(
+                "UPDATE farm_resources SET status='failed', last_error=$2, updated_at=now() "
+                "WHERE id=$1 AND status IN ('warming','ready')", b["id"], tg.short_reason(out))
+        else:
+            await pool.execute(
+                "UPDATE farm_resources SET post_fail_streak=post_fail_streak+1, last_error=$2, "
+                "next_post_at=now()+interval '1 hour' WHERE id=$1", b["id"], tg.short_reason(out))
+        await asyncio.sleep(rng.uniform(1, 4))
+
+    # ── 3. Обслуживание: хозяин для ботов, резервный админ, живость, проверка ─
+    await _maintain(pool, owner_id, op_id, counters, rng)
+    return _tend_result(counters, cancelled=False)
+
+
+def _tend_result(c: dict, *, cancelled: bool) -> dict:
+    ok = c["posts"] + c["bot_posts"] + c["joins"] + c["views"] + c["chat"]
+    parts = [f"постов: {c['posts']}", f"постов ботов: {c['bot_posts']}",
+             f"вступлений флота: {c['joins']}", f"просмотров/реакций: {c['views']}",
+             f"реплик в группах: {c['chat']}"]
+    if c["post_fail"]:
+        parts.append(f"не опубликовано: {c['post_fail']}")
+    if c["lost"]:
+        parts.append(f"потеряно ресурсов: {c['lost']}")
+    return {"status": "cancelled" if cancelled else "done", "ok": ok,
+            "summary": "Отлёжка: " + ", ".join(parts), **c}
+
+
+async def _maintain(pool, owner_id: int, op_id: int, counters: dict, rng) -> None:
+    from services import account_manager as am
+    from services.op_worker import _is_cancelled, release_accounts, try_claim_account
+
+    # Боты без канала-хозяина: создатель канала делает бота админом.
+    orphans = await pool.fetch(
+        """SELECT id, bot_username FROM farm_resources
+            WHERE owner_id=$1 AND kind='bot' AND host_resource_id IS NULL AND bot_username IS NOT NULL
+              AND status IN ('warming','ready','reserved') LIMIT 10""", owner_id)
+    for b in orphans:
+        host = await pool.fetchrow(
+            """SELECT h.* FROM farm_resources h
+                WHERE h.owner_id=$1 AND h.kind='channel' AND h.status IN ('warming','ready')
+                ORDER BY (SELECT count(*) FROM farm_resources x WHERE x.host_resource_id=h.id), random()
+                LIMIT 1""", owner_id)
+        if not host:
+            break
+        accs = await _accounts(pool, owner_id, [int(host["creator_acc_id"])], "post")
+        if not accs or not await try_claim_account(int(accs[0]["id"])):
+            continue
+        try:
+            out = await tg.promote_bot(accs[0], int(host["tg_id"]), int(host["access_hash"] or 0),
+                                       b["bot_username"])
+        finally:
+            await release_accounts([int(accs[0]["id"])])
+        if out.get("outcome") == "ok":
+            await pool.execute("UPDATE farm_resources SET host_resource_id=$2 WHERE id=$1",
+                               b["id"], host["id"])
+        await asyncio.sleep(rng.uniform(10, 30))
+
+    # Живость: вступления флота, просмотры и реакции, реплики в группах.
+    tended = [dict(r) for r in await pool.fetch(
+        """SELECT r.*, COALESCE(p.activity,'normal') AS activity
+             FROM farm_resources r LEFT JOIN farm_profiles p ON p.id=r.profile_id
+            WHERE r.owner_id=$1 AND r.kind IN ('channel','group')
+              AND r.status IN ('warming','ready','reserved') AND r.invite_link IS NOT NULL
+            ORDER BY random() LIMIT 25""", owner_id)]
+    if tended:
+        fleet = await _accounts(pool, owner_id, None, "join")
+        for r in tended:
+            if await _is_cancelled(pool, op_id):
+                return
+            lvl = rf.ACTIVITY_LEVELS.get(r["activity"], rf.ACTIVITY_LEVELS["normal"])
+            if not lvl["joins_day"] or not fleet:
+                continue
+            target = r["target_members"] or rng.randint(*lvl["members"])
+            if not r["target_members"]:
+                await pool.execute("UPDATE farm_resources SET target_members=$2 WHERE id=$1",
+                                   r["id"], target)
+            members = list(r["member_acc_ids"] or [])
+            cand = [a for a in fleet if int(a["id"]) not in members
+                    and int(a["id"]) != int(r["creator_acc_id"] or 0)]
+            # Вступление: не чаще joins_day в сутки (такт фермы — каждые 15 минут).
+            if len(members) < target and cand and rng.random() < lvl["joins_day"] / 96 * 4:
+                a = rng.choice(cand)
+                if await try_claim_account(int(a["id"])):
+                    try:
+                        res = await am.join_channel(a["session_str"], r["invite_link"], a)
+                    finally:
+                        await release_accounts([int(a["id"])])
+                    if not res.get("error"):
+                        counters["joins"] += 1
+                        await pool.execute(
+                            "UPDATE farm_resources SET member_acc_ids=array_append(member_acc_ids,$2) "
+                            "WHERE id=$1 AND NOT ($2 = ANY(member_acc_ids))", r["id"], int(a["id"]))
+                        members.append(int(a["id"]))
+            # Просмотры и реакция на свежие посты — от вступивших.
+            msg_ids = [int(x["msg_id"]) for x in await pool.fetch(
+                "SELECT msg_id FROM farm_post_log WHERE resource_id=$1 AND ok AND msg_id IS NOT NULL "
+                "AND posted_at > now() - interval '2 days' ORDER BY posted_at DESC LIMIT 5", r["id"])]
+            viewers = [a for a in fleet if int(a["id"]) in members]
+            if msg_ids and viewers and rng.random() < lvl["views"] / 4:
+                a = rng.choice(viewers)
+                if await try_claim_account(int(a["id"])):
+                    try:
+                        out = await tg.view_and_react(a, int(r["tg_id"]), 0, sorted(msg_ids),
+                                                      react=rng.random() < lvl["react"],
+                                                      emoji=rng.choice(["👍", "🔥", "❤", "👏"]))
+                    finally:
+                        await release_accounts([int(a["id"])])
+                    if out.get("outcome") == "ok":
+                        counters["views"] += 1
+            # Реплики в группах: короткие сообщения участников-аккаунтов.
+            if r["kind"] == "group" and len(viewers) >= 2:
+                lo, hi = lvl["chat_msgs"]
+                if hi and rng.random() < (lo + hi) / 2 / 48:
+                    a = rng.choice(viewers)
+                    prof = await rf.get_profile(pool, owner_id, int(r["profile_id"])) if r["profile_id"] else {}
+                    text = await _chat_line(owner_id, r["title"], (prof or {}).get("topic") or "")
+                    if text and await try_claim_account(int(a["id"])):
+                        try:
+                            out = await am.post_to_channel(a["session_str"], int(r["tg_id"]), text, _acc=a)
+                        finally:
+                            await release_accounts([int(a["id"])])
+                        if out.get("msg_id"):
+                            counters["chat"] += 1
+            # Резервный админ: первый вступивший из флота получает полные права.
+            if not r["backup_acc_id"] and viewers:
+                b = viewers[0]
+                accs = await _accounts(pool, owner_id, [int(r["creator_acc_id"])], "post")
+                if accs and b.get("tg_user_id") and await try_claim_account(int(accs[0]["id"])):
+                    try:
+                        out = await tg.promote_backup(accs[0], int(r["tg_id"]),
+                                                      int(r["access_hash"] or 0), int(b["tg_user_id"]))
+                    finally:
+                        await release_accounts([int(accs[0]["id"])])
+                    if out.get("outcome") == "ok":
+                        counters["backup"] += 1
+                        await pool.execute("UPDATE farm_resources SET backup_acc_id=$2 WHERE id=$1",
+                                           r["id"], int(b["id"]))
+            await asyncio.sleep(rng.uniform(3, 10))
+
+    # Проверка живости раз в сутки.
+    stale = [dict(x) for x in await pool.fetch(
+        """SELECT * FROM farm_resources WHERE owner_id=$1 AND kind IN ('channel','group')
+              AND status IN ('warming','ready','reserved')
+              AND (alive_checked_at IS NULL OR alive_checked_at < now() - interval '24 hours')
+            ORDER BY alive_checked_at NULLS FIRST LIMIT 20""", owner_id)]
+    for r in stale:
+        if await _is_cancelled(pool, op_id):
+            return
+        accs = await _accounts(pool, owner_id, [int(r["creator_acc_id"])], "post")
+        if not accs or not await try_claim_account(int(accs[0]["id"])):
+            continue
+        try:
+            out = await tg.check_alive(accs[0], int(r["tg_id"]), int(r["access_hash"] or 0))
+        finally:
+            await release_accounts([int(accs[0]["id"])])
+        counters["checked"] += 1
+        if out.get("outcome") == "ok" and not out.get("restricted"):
+            await pool.execute("UPDATE farm_resources SET alive_checked_at=now() WHERE id=$1", r["id"])
+        elif out.get("outcome") in ("not_found",) or out.get("restricted"):
+            counters["lost"] += 1
+            await pool.execute(
+                "UPDATE farm_resources SET status='failed', alive_checked_at=now(), updated_at=now(), "
+                "last_error=$2 WHERE id=$1 AND status IN ('warming','ready')", r["id"],
+                "Ресурс заблокирован Telegram или недоступен создателю" if out.get("restricted")
+                else tg.short_reason(out))
+        await asyncio.sleep(rng.uniform(2, 6))
+
+
+async def _chat_line(owner_id: int, title: str, topic: str) -> str:
+    try:
+        from services import ai_gateway
+        txt = await ai_gateway.complete(
+            f"Напиши одну короткую естественную реплику (до 120 символов) участника чата «{title}» "
+            f"на тему {topic or title}. Без кавычек и эмодзи-спама.",
+            system="Ты — обычный участник Telegram-чата. Пиши по-русски, разговорно.",
+            owner_id=owner_id, max_tokens=80, temperature=1.0)
+        return (txt or "").strip().strip('"«»')[:200]
+    except Exception:
+        return ""
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# farm_transfer — выдача по заказу
+# ═════════════════════════════════════════════════════════════════════════════
+
+async def exec_transfer(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
+    from services.op_worker import (
+        _is_cancelled, _note_flood_penalty, cancellable_pause, release_accounts, try_claim_account)
+    order_id = int(params.get("order_id") or 0)
+    order = await pool.fetchrow(
+        "SELECT * FROM farm_orders WHERE id=$1 AND owner_id=$2", order_id, owner_id)
+    if not order:
+        return {"status": "failed", "summary": "Заказ не найден"}
+    if order["status"] != "running":
+        return {"status": "done", "ok": 0, "summary": "Заказ не выполняется (пауза или завершён)"}
+    pace = rf.PACES.get(order["pace"], rf.PACES["careful"])
+    rng = random.Random()
+    started = time.monotonic()
+    done = fails = 0
+
+    async def fleet_last() -> Optional[datetime]:
+        return _aware(await pool.fetchval(
+            "SELECT max(started_at) FROM farm_order_items WHERE owner_id=$1 AND started_at IS NOT NULL",
+            owner_id))
+
+    async def eligible() -> tuple[Optional[dict], Optional[float]]:
+        """Позиция, которую можно передавать сейчас, или через сколько секунд."""
+        rows = [dict(r) for r in await pool.fetch(
+            """SELECT i.*, r.kind, r.tg_id, r.access_hash, r.bot_username, r.creator_acc_id, r.title,
+                      r.invite_link, rc.username AS recipient, rc.last_received_at, rc.is_full
+                 FROM farm_order_items i
+                 JOIN farm_resources r ON r.id=i.resource_id
+                 JOIN farm_order_recipients rc ON rc.id=i.recipient_id
+                WHERE i.order_id=$1 AND i.status IN ('planned','awaiting_join','transferring')
+                ORDER BY (i.status='transferring') DESC, i.next_attempt_at, i.id LIMIT 500""",
+            order_id)]
+        if not rows:
+            return None, None
+        now = _now()
+        fl = await fleet_last()
+        fleet_gate = (fl + timedelta(seconds=rf.pick_gap(order["pace"], "fleet", rng))) if fl else now
+        senders = {int(r["creator_acc_id"] or 0) for r in rows}
+        paces = await _pace_rows(pool, owner_id, "transfer", list(senders))
+        recv_today = {r["recipient_id"]: int(r["n"]) for r in await pool.fetch(
+            """SELECT recipient_id, count(*) AS n FROM farm_order_items
+                WHERE order_id=$1 AND transferred_at >= date_trunc('day', now())
+                GROUP BY recipient_id""", order_id)}
+        soonest = None
+        for it in rows:
+            if it["status"] == "transferring":
+                return it, 0.0
+            t = max(now, _aware(it["next_attempt_at"]) or now, fleet_gate)
+            p = paces.get(int(it["creator_acc_id"] or 0)) or {}
+            if int(p.get("done_today") or 0) >= pace["sender_day"]:
+                continue
+            if p.get("flood_until") and _aware(p["flood_until"]) > t:
+                t = _aware(p["flood_until"])
+            if p.get("last_action_at"):
+                t = max(t, _aware(p["last_action_at"]) + timedelta(
+                    seconds=rf.pick_gap(order["pace"], "sender", rng)))
+            if recv_today.get(it["recipient_id"], 0) >= pace["recipient_day"]:
+                continue
+            if it["last_received_at"]:
+                t = max(t, _aware(it["last_received_at"]) + timedelta(
+                    seconds=rf.pick_gap(order["pace"], "recipient", rng)))
+            if t <= now:
+                return it, 0.0
+            w = (t - now).total_seconds()
+            soonest = w if soonest is None else min(soonest, w)
+        return None, soonest
+
+    async def canary_blocked() -> Optional[str]:
+        rows = await pool.fetch(
+            "SELECT status, error FROM farm_order_items WHERE order_id=$1 "
+            "AND status IN ('transferred','confirmed','failed') ORDER BY id LIMIT $2",
+            order_id, rf.CANARY_SIZE)
+        if len(rows) >= rf.CANARY_SIZE and all(r["status"] == "failed" for r in rows):
+            return rows[0]["error"] or "первые передачи не прошли"
+        return None
+
+    stop = ""
+    while True:
+        if await _is_cancelled(pool, op_id):
+            stop = "cancelled"
+            break
+        if time.monotonic() - started > _RUN_BUDGET_S:
+            stop = "budget"
+            break
+        st = await pool.fetchval("SELECT status FROM farm_orders WHERE id=$1", order_id)
+        if st != "running":
+            stop = "order_stopped"
+            break
+        why = await canary_blocked()
+        if why:
+            await pool.execute(
+                "UPDATE farm_orders SET status='paused', stop_reason=$2, updated_at=now() "
+                "WHERE id=$1 AND status='running'", order_id,
+                f"Пробные передачи не прошли: {why}. Исправьте причину и снимите паузу.")
+            stop = "canary"
+            break
+        it, wait = await eligible()
+        if it is None:
+            if wait is None or wait > _MAX_IDLE_WAIT_S:
+                break
+            await cancellable_pause(pool, op_id, wait + rng.uniform(1, 20), "farm_transfer_wait")
+            continue
+        sender_id = int(it["creator_acc_id"] or 0)
+        accs = await _accounts(pool, owner_id, [sender_id], "transfer")
+        if not accs:
+            await pool.execute(
+                "UPDATE farm_order_items SET next_attempt_at=now()+interval '1 hour', "
+                "error='Аккаунт-владелец сейчас недоступен (пауза, карантин или бан)' WHERE id=$1",
+                it["id"])
+            continue
+        acc = await _with_twofa(pool, owner_id, accs[0])
+        if not await try_claim_account(sender_id):
+            await pool.execute("UPDATE farm_order_items SET next_attempt_at=now()+interval '5 minutes' "
+                               "WHERE id=$1", it["id"])
+            continue
+        try:
+            out = await _transfer_item(pool, owner_id, acc, it, rng)
+        finally:
+            await release_accounts([sender_id])
+        oc = out.get("outcome")
+        if oc == "ok":
+            done += 1
+            await _pace_update(pool, owner_id, sender_id, "transfer", done=1)
+        elif oc == "flood":
+            await _note_flood_penalty(pool, sender_id, int(out.get("seconds") or 300), "farm_transfer", op_id)
+            await _pace_update(pool, owner_id, sender_id, "transfer", flood_s=int(out.get("seconds") or 300))
+        elif oc == "failed":
+            fails += 1
+        await pool.execute(
+            "UPDATE operation_queue SET done_items=(SELECT count(*) FROM farm_order_items "
+            "WHERE order_id=$2 AND status IN ('transferred','confirmed','failed')) WHERE id=$1",
+            op_id, order_id)
+
+    if stop != "cancelled":
+        await _leave_confirmed(pool, owner_id, order_id, op_id, rng)
+    await _maybe_finish_order(pool, owner_id, order_id)
+    summary = f"Передано: {done}, ошибок: {fails}"
+    if stop == "canary":
+        summary += ". Заказ на паузе: пробные передачи не прошли"
+    elif stop == "budget":
+        summary += ". Продолжу следующим прогоном"
+    return {"status": "cancelled" if stop == "cancelled" else "done", "ok": done,
+            "transferred": done, "failed": fails, "summary": summary}
+
+
+async def _transfer_item(pool, owner_id: int, acc: dict, it: dict, rng) -> dict:
+    """Одна позиция: отметка до действия, передача, разбор исхода."""
+    from services import account_manager as am
+    recipient = it["recipient"]
+    password = tg.password_of(acc)
+    # Повтор после обрыва: сначала сверяем, не стал ли получатель уже владельцем.
+    if it["status"] == "transferring":
+        if it["kind"] == "bot":
+            chk = await tg.bot_owned(acc, it["bot_username"] or "")
+            already = chk.get("outcome") == "ok" and chk.get("owned") is False
+        else:
+            chk = await tg.owner_of(acc, int(it["tg_id"]), int(it["access_hash"] or 0), recipient)
+            already = chk.get("role") == "creator"
+        if already:
+            await _mark_transferred(pool, owner_id, it)
+            return {"outcome": "ok"}
+    claimed = await pool.fetchval(
+        """UPDATE farm_order_items SET status='transferring', attempts=attempts+1, started_at=now()
+            WHERE id=$1 AND status IN ('planned','awaiting_join','transferring') RETURNING id""", it["id"])
+    if not claimed:
+        return {"outcome": "skip"}
+    await pool.execute("UPDATE farm_resources SET status='transferring', recipient=$2, updated_at=now() "
+                       "WHERE id=$1 AND status IN ('reserved','transferring')", it["resource_id"], recipient)
+    if it["kind"] == "bot":
+        out = await tg.transfer_bot(acc, it["bot_username"] or "", recipient, password)
+    else:
+        out = await tg.transfer_channel(acc, int(it["tg_id"]), int(it["access_hash"] or 0),
+                                        recipient, password)
+    oc = out.get("outcome")
+    if oc == "ok":
+        await _mark_transferred(pool, owner_id, it)
+        return out
+    if oc == "need_join":
+        link = it.get("invite_link")
+        if not link:
+            inv = await am.create_channel_invite_link(acc["session_str"], int(it["tg_id"]), acc,
+                                                      int(it["access_hash"] or 0), title="получатель")
+            link = inv.get("link") or ""
+            if link:
+                await pool.execute("UPDATE farm_resources SET invite_link=$2 WHERE id=$1",
+                                   it["resource_id"], link)
+        joined = await _fleet_recipient_join(pool, owner_id, recipient, link)
+        await _back_to_queue(pool, it, "planned" if joined else "awaiting_join",
+                             60 if joined else 1800, None if joined else out.get("error"), link)
+        return {"outcome": "need_join"}
+    if oc in ("flood", "retry_after"):
+        await _back_to_queue(pool, it, "planned", int(out.get("seconds") or 600) + rng.randint(30, 300),
+                             out.get("error") or "Пауза Telegram")
+        return out
+    if oc == "recipient_full":
+        await _back_to_queue(pool, it, "planned", 60, "Получатель заполнен — позиция отдана другому")
+        moved, stuck = await reroute_full_recipient(pool, int(it["order_id"]), int(it["recipient_id"]))
+        return {"outcome": "rerouted" if moved else "failed", "moved": moved, "stuck": stuck}
+    if oc in ("no_2fa", "bad_2fa", "banned", "not_found") or int(it.get("attempts") or 0) + 1 >= _TRANSFER_MAX_ATTEMPTS:
+        await _fail_item(pool, it, tg.short_reason(out))
+        return {"outcome": "failed"}
+    await _back_to_queue(pool, it, "planned", rng.randint(900, 2700), tg.short_reason(out))
+    return out
+
+
+async def reroute_full_recipient(pool, order_id: int, recipient_id: int) -> tuple[int, int]:
+    """Получатель упёрся в потолок: его невыданные позиции раздать остальным.
+
+    По одной — самому недогруженному из незаполненных, не выше предела заказа
+    на получателя. Квоты двигаются вместе с позициями (rf.rebalance — та же
+    логика на чистых числах). Кому некуда — позиция падает с причиной, ресурс
+    возвращается на ферму готовым.
+    """
+    await pool.execute("UPDATE farm_order_recipients SET is_full=TRUE WHERE id=$1", recipient_id)
+    cap = int(await pool.fetchval("SELECT per_recipient_cap FROM farm_orders WHERE id=$1", order_id) or 0)
+    items = await pool.fetch(
+        "SELECT id, resource_id FROM farm_order_items WHERE recipient_id=$1 "
+        "AND status IN ('planned','awaiting_join') ORDER BY id", recipient_id)
+    moved = stuck = 0
+    for it in items:
+        new_rc = await pool.fetchval(
+            """SELECT rc.id FROM farm_order_recipients rc
+                WHERE rc.order_id=$1 AND NOT rc.is_full
+                  AND (SELECT count(*) FROM farm_order_items i WHERE i.recipient_id=rc.id
+                        AND i.status IN ('planned','awaiting_join','transferring','transferred','confirmed')) < $2
+                ORDER BY (SELECT count(*) FROM farm_order_items i WHERE i.recipient_id=rc.id
+                           AND i.status IN ('planned','awaiting_join','transferring','transferred','confirmed')),
+                         rc.id
+                LIMIT 1""", order_id, cap)
+        if not new_rc:
+            await _fail_item(pool, {"id": it["id"], "resource_id": it["resource_id"]},
+                             "Все получатели заполнены (500 каналов и групп на участника)")
+            stuck += 1
+            continue
+        await pool.execute("UPDATE farm_order_recipients SET quota=quota+1 WHERE id=$1", new_rc)
+        await pool.execute("UPDATE farm_order_recipients SET quota=GREATEST(quota-1,0) WHERE id=$1",
+                           recipient_id)
+        await pool.execute("UPDATE farm_order_items SET recipient_id=$2, status='planned', "
+                           "invite_link=NULL WHERE id=$1", it["id"], new_rc)
+        moved += 1
+    return moved, stuck
+
+
+async def _mark_transferred(pool, owner_id: int, it: dict) -> None:
+    await pool.execute(
+        "UPDATE farm_order_items SET status='transferred', transferred_at=now(), error=NULL WHERE id=$1",
+        it["id"])
+    await pool.execute(
+        "UPDATE farm_resources SET status='transferred', transferred_at=now(), recipient=$2, "
+        "updated_at=now() WHERE id=$1", it["resource_id"], it["recipient"])
+    await pool.execute("UPDATE farm_order_recipients SET last_received_at=now() WHERE id=$1",
+                       it["recipient_id"])
+
+
+async def _back_to_queue(pool, it: dict, status: str, delay_s: int, error, link=None) -> None:
+    await pool.execute(
+        """UPDATE farm_order_items SET status=$2, next_attempt_at=now()+make_interval(secs => $3),
+                  error=$4, invite_link=COALESCE($5, invite_link) WHERE id=$1""",
+        it["id"], status, float(delay_s), (error or None) and str(error)[:300], link)
+    await pool.execute("UPDATE farm_resources SET status='reserved', updated_at=now() "
+                       "WHERE id=$1 AND status='transferring'", it["resource_id"])
+
+
+async def _fail_item(pool, it: dict, error: str) -> None:
+    await pool.execute("UPDATE farm_order_items SET status='failed', error=$2 WHERE id=$1",
+                       it["id"], error[:300])
+    # Ресурс остаётся нашим: возвращаем его на ферму готовым.
+    await pool.execute("UPDATE farm_resources SET status='ready', order_id=NULL, recipient=NULL, "
+                       "last_error=$2, updated_at=now() WHERE id=$1 AND status IN ('transferring','reserved')",
+                       it["resource_id"], error[:300])
+
+
+async def _fleet_recipient_join(pool, owner_id: int, recipient: str, link: str) -> bool:
+    """Получатель — аккаунт этого же флота: вступает по ссылке сам."""
+    if not link:
+        return False
+    from services import account_manager as am
+    from services.op_worker import release_accounts, try_claim_account
+    aid = await pool.fetchval(
+        "SELECT id FROM tg_accounts WHERE owner_id=$1 AND lower(username)=lower($2) AND is_active",
+        owner_id, recipient)
+    if not aid:
+        return False
+    accs = await _accounts(pool, owner_id, [int(aid)], "join")
+    if not accs or not await try_claim_account(int(aid)):
+        return False
+    try:
+        res = await am.join_channel(accs[0]["session_str"], link, accs[0])
+    finally:
+        await release_accounts([int(aid)])
+    return not res.get("error")
+
+
+async def _leave_confirmed(pool, owner_id: int, order_id: int, op_id: int, rng) -> None:
+    """После ручного подтверждения создатель выходит из канала — освобождает место."""
+    from services import account_manager as am
+    from services.op_worker import _is_cancelled, release_accounts, try_claim_account
+    rows = await pool.fetch(
+        """SELECT r.id, r.tg_id, r.creator_acc_id FROM farm_order_items i
+             JOIN farm_resources r ON r.id=i.resource_id
+            WHERE i.order_id=$1 AND i.status='confirmed' AND r.kind IN ('channel','group')
+              AND NOT r.creator_left LIMIT 30""", order_id)
+    for r in rows:
+        if await _is_cancelled(pool, op_id):
+            return
+        accs = await _accounts(pool, owner_id, [int(r["creator_acc_id"])], "leave")
+        if not accs or not await try_claim_account(int(accs[0]["id"])):
+            continue
+        try:
+            res = await am.leave_channel(accs[0]["session_str"], int(r["tg_id"]), accs[0])
+        except Exception as e:
+            res = {"ok": False, "error": type(e).__name__}
+        finally:
+            await release_accounts([int(accs[0]["id"])])
+        if res.get("ok"):
+            await pool.execute("UPDATE farm_resources SET creator_left=TRUE WHERE id=$1", r["id"])
+        await asyncio.sleep(rng.uniform(20, 60))
+
+
+async def _maybe_finish_order(pool, owner_id: int, order_id: int) -> None:
+    prog = await rf.order_progress(pool, owner_id, order_id)
+    if not prog or prog["status"] != "running":
+        return
+    c = prog["counts"]
+    live = sum(c.get(s, 0) for s in ("planned", "awaiting_join", "transferring"))
+    if live == 0 and prog["shortfall"] == 0:
+        await pool.execute("UPDATE farm_orders SET status='done', updated_at=now() "
+                           "WHERE id=$1 AND status='running'", order_id)
+
+
+__all__ = ["exec_create", "exec_tend", "exec_transfer", "reroute_full_recipient"]
