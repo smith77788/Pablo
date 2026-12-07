@@ -616,16 +616,22 @@ def setup_routes(app: web.Application, pool) -> None:
                     })
         except Exception:
             d["params_view"] = []
-        # Duration from recorded start. For cancellation, finished_at
-        # can be the request timestamp the worker preserves when it closes.
-        try:
-            from datetime import datetime as _dt, timezone as _tz
-            _st = d.get("started_at")
-            if _st is not None and op_status.normalize(d.get("status")) != op_status.CANCELLED:
-                _end = d.get("finished_at") or _dt.now(_tz.utc)
-                d["duration_s"] = max(0, int((_end - _st).total_seconds()))
-        except Exception:
-            pass
+        # This is recorded claim-to-finish time, not active handler time.
+        # Only a current running attempt may use the observation clock.
+        # Cancellation's finished_at can mark the request, not the stop.
+        from datetime import UTC, datetime
+
+        _state = op_status.normalize(d.get("status"))
+        _start, _end = d.get("started_at"), d.get("finished_at")
+        _now = datetime.now(UTC)
+        if _state == op_status.RUNNING and _end is None:
+            _end = _now
+        elif _state not in (op_status.DONE, op_status.PARTIAL, op_status.FAILED):
+            _end = None
+        if (isinstance(_start, datetime) and _start.utcoffset() is not None
+                and isinstance(_end, datetime) and _end.utcoffset() is not None
+                and _start <= _end <= _now):
+            d["duration_s"] = int((_end - _start).total_seconds())
         _operation_iso(d)
         # Влияние операции на аккаунты: какие аккаунты словили FloodWait за эту
         # операцию (account_flood_log.operation_id). Замыкает петлю «операция → её
