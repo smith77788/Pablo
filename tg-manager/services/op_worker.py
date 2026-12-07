@@ -6365,7 +6365,7 @@ async def shutdown(
     # Отпустить аренду исполнителя: следующий процесс берёт очередь сразу, а не
     # через полторы минуты. Railway шлёт SIGTERM на каждом деплое, и ожидание
     # TTL означало бы паузу очереди на каждом выпуске.
-    await _rguard.release_executor_lease(pool, _WORKER_ID)
+    await _rguard.release_executor_lease(pool, _WORKER_ID, retire=True)
 
     log.warning(
         "op_worker shutdown: %d операций возвращено в очередь, %d аккаунтов освобождено",

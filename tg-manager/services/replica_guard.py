@@ -76,6 +76,16 @@ _lease_confirmed_at: float = 0.0
 _EXEC_LEASE_MARGIN_S = 15
 
 
+class _LocalLeaseWindow:
+    def __init__(self) -> None:
+        self.pending: set[asyncio.Future] = set()
+        self.closing = False
+        self.retired = False
+
+
+_local_lease_windows: dict[str, _LocalLeaseWindow] = {}
+
+
 # Имя этого процесса для аренд — ОДНО на процесс.
 #
 # Аренду исполнителя спрашивал только `op_worker.run`, своим `_WORKER_ID`. Как
@@ -170,6 +180,22 @@ async def active_process_count(pool) -> int:
 
 
 async def acquire_executor_lease(pool, worker_id: str, role: str = "all") -> bool:
+    """Track this request so orderly release can fence its acknowledgement."""
+    window = _local_lease_windows.setdefault(worker_id, _LocalLeaseWindow())
+    if window.closing:
+        return False
+    done = asyncio.get_running_loop().create_future()
+    window.pending.add(done)
+    try:
+        return await _acquire_executor_lease(pool, worker_id, role, window)
+    finally:
+        window.pending.discard(done)
+        done.set_result(None)
+        if not window.closing and not window.pending:
+            _local_lease_windows.pop(worker_id, None)
+
+
+async def _acquire_executor_lease(pool, worker_id: str, role: str, window: _LocalLeaseWindow) -> bool:
     """Взять или продлить аренду исполнителя. True — очередь разбираем МЫ.
 
     Одна строка (id=1) на всю установку: держатель разбирает очередь, остальные
@@ -215,6 +241,8 @@ async def acquire_executor_lease(pool, worker_id: str, role: str = "all") -> boo
                        OR executor_lease.expires_at < now()
                    RETURNING worker_id""",
                 worker_id, role, float(_EXEC_LEASE_TTL_S))
+        if window.closing:
+            return False
         if not row or row["worker_id"] != worker_id:
             _lease_held_by = None
             return False
@@ -236,6 +264,8 @@ async def acquire_executor_lease(pool, worker_id: str, role: str = "all") -> boo
     except Exception:
         log_exc_swallow(log, "replica_guard.acquire_executor_lease")
         _metric("infragram_executor_lease_errors_total")
+        if window.closing:
+            return False
         if _lease_held_by == worker_id:
             if holds_executor_lease():
                 return True
@@ -260,24 +290,36 @@ async def acquire_executor_lease(pool, worker_id: str, role: str = "all") -> boo
         return False
 
 
-async def release_executor_lease(pool, worker_id: str) -> None:
-    """Отпустить аренду при плановой остановке — ТОЛЬКО свою.
+async def release_executor_lease(pool, worker_id: str, *, retire: bool = False) -> None:
+    """Fence local confirmations before releasing only this worker's DB lease.
 
-    Без этого следующий процесс ждёт истечения срока: деплой Railway означал бы
-    паузу очереди до полутора минут на каждом выпуске.
+    Existing writes must settle before releasing the row: otherwise a slow
+    renewal could restore it afterwards. On shutdown, don't let another loop
+    in the same process take the lease back while resources are being closed.
+    If a write cannot be drained, use the existing DB expiry, not a blind unlock.
     """
     global _lease_held_by
+    window = _local_lease_windows.setdefault(worker_id, _LocalLeaseWindow())
+    window.retired |= retire
+    if window.closing:
+        return
+    window.closing = True
     if _lease_held_by == worker_id:
-        # Отпускаем до запроса: даже если UPDATE не дойдёт, себя держателем мы
-        # больше не считаем, и сбой следующего запроса не вернёт нам очередь.
         _lease_held_by = None
     try:
-        await pool.execute(
-            "UPDATE executor_lease SET expires_at = now() - make_interval(secs => 1) "
-            "WHERE id = 1 AND worker_id = $1",
-            worker_id)
+        async with asyncio.timeout(_EXEC_LEASE_QUERY_TIMEOUT_S + 2.0):
+            if window.pending:
+                await asyncio.gather(*(asyncio.shield(done) for done in tuple(window.pending)))
+        async with asyncio.timeout(_EXEC_LEASE_QUERY_TIMEOUT_S):
+            await pool.execute(
+                "UPDATE executor_lease SET expires_at = now() - make_interval(secs => 1) "
+                "WHERE id = 1 AND worker_id = $1",
+                worker_id)
     except Exception:
         log_exc_swallow(log, "replica_guard.release_executor_lease")
+    finally:
+        if not window.retired:
+            _local_lease_windows.pop(worker_id, None)
 
 
 async def executor_lease_holder(pool) -> "str | None":
