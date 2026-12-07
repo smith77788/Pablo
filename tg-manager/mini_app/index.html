@@ -7924,6 +7924,21 @@ textarea.ff-control{resize:vertical}
   </div>
 </div>
 
+<!-- ══════════════════════ SCREEN: НАБЛЮДЕНИЕ ══════════════════════ -->
+<!-- Слежение за объектами было построено целиком (таблицы, фоновый сторож,
+     кнопка и список в боте) и в мини-аппе отсутствовало полностью. Экран —
+     в screens/follows.js. -->
+<div class="screen" id="s-follows">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">👀 Наблюдение</div>
+    <div class="hdr-meta"><button class="btn btn-s" style="padding:7px 14px;font-size:13px" onclick="loadFollows()">🔄</button></div>
+  </div>
+  <div class="sub-sb">
+    <div id="fwBody"><div class="spin-wrap"><div class="spin"></div></div></div>
+  </div>
+</div>
+
 <!-- ══════════════════════ SCREEN: DM CAMPAIGNS ══════════════════════ -->
 <div class="screen" id="s-dmcampaigns">
   <div class="hdr">
@@ -30058,6 +30073,15 @@ function _regCheckRow(c) {
     + range
     + (extra.length ? '<div style="font-size:12px;color:var(--hint);margin-top:2px">'
         + extra.join(' · ') + '</div>' : '')
+    // Дверь к наблюдению: id и тип объекта в строке уже есть, поэтому
+    // наблюдение ставится без повторного разбора ссылки. В боте такая кнопка
+    // была с самого начала, в мини-аппе — нет, и список наблюдения тоже.
+    + '<div style="display:flex;gap:6px;margin-top:8px">'
+    + '<button class="btn btn-s" style="flex:1;padding:8px 10px;font-size:12px" onclick="fwFollow('
+    + Number(c.entity_id) + ", '" + escJs(String(c.entity_name || c.username || c.entity_id))
+    + '\')">📌 Следить</button>'
+    + '<button class="btn btn-s" style="flex:1;padding:8px 10px;font-size:12px" onclick="openFollows()">👀 Наблюдение</button>'
+    + '</div>'
     + '</div>';
 }
 
@@ -43135,6 +43159,7 @@ function renderAudSegChart(segments) {
 <script src="screens/channel_manage.js"></script>
 <script src="screens/channel_settings.js"></script>
 <script src="screens/notify_routes.js"></script>
+<script src="screens/follows.js"></script>
 <script src="screens/shield_check.js"></script>
 <script src="screens/op_cleanup.js"></script>
 <script src="screens/ad_intel.js"></script>
