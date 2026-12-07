@@ -30,7 +30,7 @@ LIVE = ("running", "pausing", "waiting", "paused", "stopping", "needs_review")
 TERMINAL = ("done", "partial", "failed", "stopped")
 _BAD_ACC = {"banned": "заблокирован", "spamblock": "спам-блок",
             "deactivated": "удалён", "session_expired": "сессия истекла",
-            "frozen": "заморожен"}
+            "frozen": "заморожен", "deleted": "удалён"}
 
 
 def _int(v: Any) -> int:

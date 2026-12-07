@@ -29,7 +29,16 @@ function _odkTime(iso, withDate) {
 
 // Вкладка помнится, пока открыта та же операция: экран перерисовывается
 // сам (смена состояния), и прыжок на «Обзор» посреди журнала сбивал бы.
+// Стили экрана — отдельный файл (op_detail.css), подключаемый при первом
+// открытии операции: в первое открытие приложения они не входят.
+function _odkStyles() {
+  if (document.getElementById('odkCss')) return;
+  const l = document.createElement('link');
+  l.id = 'odkCss'; l.rel = 'stylesheet'; l.href = 'op_detail.css';
+  document.head.appendChild(l);
+}
 function opDetTabReset(opId) {
+  _odkStyles();
   if (String(OPDET_TAB_OP) !== String(opId)) { OPDET_TAB = 'overview'; OPDET_TAB_OP = String(opId); }
 }
 function opDetTabsHtml(o) {
