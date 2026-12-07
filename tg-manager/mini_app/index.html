@@ -2742,6 +2742,12 @@ textarea.ff-control{resize:vertical}
         <div class="mgmt-tile-lbl">Журнал действий</div>
         <div class="mgmt-tile-val"></div>
       </div>
+      <!-- Наблюдение за объектами: раздел был только в боте. -->
+      <div class="mgmt-tile" onclick="openFollows()">
+        <div class="mgmt-tile-ico">👀</div>
+        <div class="mgmt-tile-lbl">Наблюдение</div>
+        <div class="mgmt-tile-val"></div>
+      </div>
     </div>
 
     <!-- 👥 Аудитория — состав раздела: services/task_sections.py -->
@@ -2964,6 +2970,13 @@ textarea.ff-control{resize:vertical}
         <div class="mgmt-tile-ico">👤</div>
         <div class="mgmt-tile-lbl">CRM</div>
         <div class="mgmt-tile-val" id="m-crm-cnt"></div>
+      </div>
+      <!-- Лиды из уведомлений: модуль был построен целиком и жил только в
+           переписке с ботом. -->
+      <div class="mgmt-tile" onclick="openLeads()">
+        <div class="mgmt-tile-ico">🆕</div>
+        <div class="mgmt-tile-lbl">Новые люди</div>
+        <div class="mgmt-tile-val"></div>
       </div>
       <div class="mgmt-tile" onclick="openInbox(_ibWaitingCount > 0)">
         <div class="mgmt-tile-ico">📥</div>
@@ -7921,6 +7934,20 @@ textarea.ff-control{resize:vertical}
          была доступна одна дата регистрации. -->
     <button class="btn btn-s" style="width:100%;margin-bottom:8px" onclick="openEntityAnalysisModal()">📋 Полный разбор объекта</button>
     <div class="lst" id="regCheckList"><div class="spin-wrap"><div class="spin"></div></div></div>
+  </div>
+</div>
+
+<!-- ══════════════════════ SCREEN: НОВЫЕ ЛЮДИ ══════════════════════ -->
+<!-- Модуль нового пользователя (lead_desk) был построен целиком и в мини-аппе
+     отсутствовал полностью. Экран — в screens/leads.js. -->
+<div class="screen" id="s-leads">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title">🆕 Новые люди</div>
+    <div class="hdr-meta"><button class="btn btn-s" style="padding:7px 14px;font-size:13px" onclick="loadLeads()">🔄</button></div>
+  </div>
+  <div class="sub-sb">
+    <div id="ldBody"><div class="spin-wrap"><div class="spin"></div></div></div>
   </div>
 </div>
 
@@ -43160,6 +43187,7 @@ function renderAudSegChart(segments) {
 <script src="screens/channel_settings.js"></script>
 <script src="screens/notify_routes.js"></script>
 <script src="screens/follows.js"></script>
+<script src="screens/leads.js"></script>
 <script src="screens/shield_check.js"></script>
 <script src="screens/op_cleanup.js"></script>
 <script src="screens/ad_intel.js"></script>
