@@ -10512,7 +10512,7 @@ try {
 try { tg.BackButton?.onClick(() => back()); } catch(_) {}
 
 // ── State ──────────────────────────────────────────────
-let TK = null;         // auth token
+let TK = null, _deviceProof; // false retires the current PWA document
 let CUR = 'home';      // current tab
 let STACK = [];        // sub-screen stack
 let LOADED = {};       // which tabs loaded
@@ -10560,7 +10560,7 @@ function _mirrorId() {
   } catch(_) { return null; }
 }
 
-async function acquireSessionToken(accept = token => token, allows) {
+async function acquireSessionToken(accept=(token,proof)=>(_deviceProof=proof,token), allows) {
   if (tg.initData) {                       // обычный путь внутри Telegram
     const _body = {initData: tg.initData};
     const _m = _mirrorId(); if (_m) _body.mirror = _m;
@@ -10574,14 +10574,13 @@ async function acquireSessionToken(accept = token => token, allows) {
     return accept(_a.token);
   }
   // Вне Telegram: связывание устройства.
-  let dt = null;
-  try { dt = localStorage.getItem(DEVICE_TOKEN_KEY); } catch(_) {}
+  let dt = _editorProof();
   const current = () => !allows || allows(dt);
   if (dt) {
     const tok = await exchangeDeviceToken(dt);
     if (!current()) return;
     if (tok) return accept(tok, dt);
-    try { if(localStorage.getItem(DEVICE_TOKEN_KEY)===dt) localStorage.removeItem(DEVICE_TOKEN_KEY); } catch(_) {}
+    try { if(_editorProof()===dt) localStorage.removeItem(DEVICE_TOKEN_KEY); } catch(_) {}
     dt = null;
   }
   const owner = {};
@@ -10620,8 +10619,7 @@ async function exchangeDeviceToken(dt) {
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({device_token: dt}),
     });
-    if (!r.ok) return null;
-    return (await r.json()).token;
+    return r.ok ? (await r.json()).token : null;
   } catch(_) { return null; }
 }
 
@@ -10898,8 +10896,15 @@ function _reAuth() {
   const scope=_editorAuth(), before=TK;
   const renew=(token,proof)=>{
     if(!token || TK!==before || proof!==_editorProof()) return;
+    if(!tg.initData && proof!==_deviceProof) {
+      TK=false; openSSE();
+      document.body.textContent='Обновите страницу.';
+      uxForgetLocal(true);
+      location.replace(location.pathname+'?'+Date.now()+(CUR==='bots'&&!STACK.length?'#bot-list':''));
+      return;
+    }
     // Only a successful exchange using the same credential may carry pending writes.
-    if(proof && proof===scope.proof && _editorScope===scope) scope.token=token;
+    if(proof===scope.proof && _editorScope===scope) scope.token=token;
     TK=token; openSSE();
   };
   _reAuthInFlight = (async () => {
@@ -10908,7 +10913,7 @@ function _reAuth() {
         await acquireSessionToken(renew, proof => TK===before && proof===_editorProof());
         return;
       }
-      const _rb = {initData: tg.initData || ''};
+      const _rb = {initData: tg.initData};
       const _rm = _mirrorId(); if (_rm) _rb.mirror = _rm;
       const r = await fetchT('/api/miniapp/auth', {
         method:'POST', headers:{'Content-Type':'application/json', 'Authorization':'Bearer '+TK},
@@ -10916,7 +10921,10 @@ function _reAuth() {
       });
       if (r.ok) renew((await r.json()).token,'tg:'+(_rm||'')+':'+_rb.initData);
     } catch(_) {}
-  })().finally(() => { _reAuthInFlight = null; });
+  })().finally(() => {
+    if (TK===false) throw new Error('Сеанс или форма изменились');
+    _reAuthInFlight=null;
+  });
   return _reAuthInFlight;
 }
 // Двойной тап по кнопке отправлял ДВА одинаковых запроса. Гасить это по кнопкам
@@ -10961,7 +10969,7 @@ async function _apiRaw(path, opts={}) {
   // multipart с boundary. JSON — как раньше.
   const _isForm = (typeof FormData !== 'undefined' && opts.body instanceof FormData);
   const {editorScope,editorActive,..._req}=opts;
-  const _inactive=()=>editorScope && editorScope!==_editorAuth() || editorActive && !editorActive();
+  const _inactive=()=>TK===false || editorScope && editorScope!==_editorAuth() || editorActive && !editorActive();
   const _checkScope=()=>{ if (_inactive()) throw new Error('Сеанс или форма изменились'); };
   const _hdr = () => {
     _checkScope();
@@ -11146,6 +11154,7 @@ async function openSSE() {
   const previous = SSE;
   SSE = null;
   if (previous) { try { previous.close(); } catch (_) {} }
+  if (!TK) return;
   const paintConnection = (connected, text) => {
     const hLive = document.getElementById('hLive');
     const sseVal = document.getElementById('sseVal');
@@ -11224,7 +11233,7 @@ async function openSSE() {
   stream.addEventListener('auth_expired', () => {
     if (!isCurrent()) return;
     disconnect();
-    _reAuth();          // получит новый токен и сам переоткроет поток
+    _reAuth().catch(()=>{}); // новый токен переоткроет поток в том же сеансе
     reconnect(15000);
   });
   stream.onopen = () => {
@@ -11241,7 +11250,7 @@ async function openSSE() {
     // переоткроет поток.
     // openSSE() гасит таймер первым делом, поэтому удачный _reAuth отменит
     // запасное переподключение сам, а неудачный — не оставит поток мёртвым.
-    if (_sseRetry === 2) _reAuth();
+    if (_sseRetry === 2) _reAuth().catch(()=>{});
     reconnect(Math.min(6000 * Math.pow(2, _sseRetry - 1), 60000));
   };
 }
@@ -13686,6 +13695,7 @@ function runPulseAction(a) {
   if (k==='geo') return openGlobalPresence();
   if (k==='growth') return openGrowthHub();
   if (k==='bots') return openNetwork();
+  if (k==='bot-list') return goTab('bots');
   if (k==='community') return openCommunity();
   if (k==='seo') return openSeo();
   if (k==='retention') return openRetention();
