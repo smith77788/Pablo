@@ -90,6 +90,9 @@ async def test_live_card_projection_is_owned_and_exact(monkeypatch):
                 meter.fail=True
                 failed=await fetch(op_ids[0])
                 assert failed[0]==503 and "private driver" not in str(failed[1])
+                failed_full = await fetch(op_ids[0], live=False)
+                assert failed_full[0] == 503 and failed_full[3] == 2
+                assert "private driver" not in str(failed_full[1])
                 meter.fail=False
                 for oid in op_ids:
                     narrow, full = await fetch(oid), await fetch(oid,live=False)
@@ -157,7 +160,7 @@ async def test_cancelled_geo_detail_does_not_confuse_last_run_with_full_receipt(
                     return getattr(pool, name)
 
                 async def fetchrow(self, sql, *args, **kwargs):
-                    if journal == "unavailable" and "SELECT breakdown.counts" in sql:
+                    if journal == "unavailable" and "breakdown.counts" in sql:
                         raise asyncpg.PostgresConnectionError("synthetic journal outage")
                     return await pool.fetchrow(sql, *args, **kwargs)
 
