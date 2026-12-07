@@ -222,19 +222,20 @@ for(const width of [320,390]){
     await list(p).getByText('Fixture new-order page 2',{exact:true}).waitFor();
     assert.deepEqual(writes,[]);
   });
-  test(`${width}px: a saved list cannot paginate until its order is loaded from the server`,async t=>{
+  test(`${width}px: a cold catalogue never restores or persists an old saved list`,async t=>{
     const saved=bots('Fixture saved row',45,2);
     const {p,next,reads,writes}=await fixture(t,width,false,saved);
     await (await next()).reply({error:'Fixture offline'},500);
-    // First open legitimately retries the catalog; fail that request as well.
     await p.evaluate(()=>goTab('bots'));
     await (await next()).reply({error:'Fixture offline'},500);
-    await list(p).getByText('Fixture saved row',{exact:true}).waitFor();
-    await p.getByText('Показан сохранённый список.').waitFor();
+    const retry=list(p).getByRole('button',{name:/Повторить/});
+    await retry.waitFor();
+    assert.equal(await list(p).getByText('Fixture saved row',{exact:true}).count(),0);
+    assert.equal(await p.evaluate(()=>localStorage.getItem('infragram_cache_bots')),null);
     assert.equal(await p.getByRole('button',{name:/Загрузить ещё/}).count(),0);
     await p.evaluate(()=>loadMoreBots());
     assert.deepEqual(reads,[]);
-    await p.locator('#botLoadMore').getByRole('button',{name:/Повторить/}).click();
+    await retry.click();
     const ready=await next();
     assert.equal(ready.offset,'0');
     await ready.reply(bots('Fixture verified order',46,2));
@@ -244,6 +245,7 @@ for(const width of [320,390]){
     assert.equal(second.offset,'1');
     await second.reply(bots('Fixture verified page 2',47,2));
     await list(p).getByText('Fixture verified page 2',{exact:true}).waitFor();
+    assert.equal(await p.evaluate(()=>localStorage.getItem('infragram_cache_bots')),null);
     assert.deepEqual(writes,[]);
   });
 }

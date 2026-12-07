@@ -25,18 +25,9 @@ async function loadBots() {
     document.getElementById('botSearch')?.insertAdjacentHTML('afterend',
       '<button class="btn btn-s" id="botCatalogGo" onclick="botCatalogGo(this)">Поиск по всем своим ботам</button>');
   }
-  // Последние данные — сразу, свежие заменят их, когда придут (ux_kit.uxStale
-  // держит полоску «показаны последние данные»).
-  if (!BOTS.length) {
-    const c = getCached('infragram_cache_bots');
-    if (c && (c.bots || []).length) {
-      BOTS = c.bots;
-      BOT_OFFSET = BOTS.length;
-      BOT_TOTAL = c.total != null ? c.total : BOTS.length;
-      renderBots();
-      if (typeof uxStale === 'function') uxStale('botList', true);
-    }
-  }
+  // Keep current page rows on a transient refresh failure, but never reuse
+  // a bot list persisted by a different application launch.
+  try { localStorage.removeItem('infragram_cache_bots'); } catch (_) {}
   try {
     const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=0' + sort);
     if (gen!==_botListGen) return;
@@ -50,7 +41,6 @@ async function loadBots() {
     renderBotFilterChips();
     renderBots();
     if (typeof uxStale === 'function') uxStale('botList', false);
-    setCache('infragram_cache_bots', {bots: BOTS.slice(0, 60), total: BOT_TOTAL});
   } catch(e) {
     if (gen!==_botListGen) return;
     if (typeof uxStale === 'function') uxStale('botList', false);
