@@ -393,7 +393,9 @@ async def run_resource_activity_session(pool: asyncpg.Pool, session: dict) -> di
         try:
             from services import op_worker as _opw_mod
             _opw = _opw_mod
-            _act_leased = await _opw.try_claim_account(int(acc_id))
+            # Аккаунт ждёт рабочая операция — фоновое оживление уступает.
+            _act_leased = (not _opw.account_wanted_by_operation(int(acc_id))
+                           and await _opw.try_claim_account(int(acc_id)))
         except Exception:
             _opw = None
             _act_leased = True  # op_worker недоступен — best-effort
@@ -520,7 +522,11 @@ async def run_resource_activity_session(pool: asyncpg.Pool, session: dict) -> di
                     pause = base_delay * flood_multiplier
                     if (i + 1) % 4 == 0:
                         pause = max(pause * 2, 60.0)
-                    await asyncio.sleep(pause + random.uniform(-5, 15))
+                    from services.account_warmer import _pause_or_yield
+                    if await _pause_or_yield(acc_id, pause + random.uniform(-5, 15)):
+                        log.info("activity_session acc=%d нужен операции — уступаем сессию",
+                                 acc_id)
+                        break
 
         except Exception as exc:
             etype = type(exc).__name__

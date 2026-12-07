@@ -112,7 +112,10 @@ def test_no_branch_marks_an_action_done_without_doing_it():
 
 def test_both_paths_use_the_single_dispatcher():
     src = _read("services/account_warmer.py")
-    assert src.count("await perform_action(") >= 2, (
+    # Шаг прогрева идёт через _act_or_yield(..., perform_action(...)): так его
+    # обрывает спрос операции, но диспетчер по-прежнему один.
+    calls = src.count("await perform_action(") + src.count(", perform_action(")
+    assert calls >= 2, (
         "один из путей прогрева снова исполняет действия сам — диспетчеры разъедутся"
     )
 

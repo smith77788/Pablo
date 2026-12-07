@@ -139,7 +139,9 @@ def test_background_connectors_claim_atomically_and_release():
 
 def test_both_claim_paths_go_through_db_arbiter():
     src = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
-    for fn in ("try_claim_accounts", "_claim_available_accounts"):
+    # Отказной захват живёт в _try_claim_accounts_now; try_claim_accounts
+    # над ним только ждёт, пока фоновый прогрев уступит сессию операции.
+    for fn in ("_try_claim_accounts_now", "_claim_available_accounts"):
         i = src.index(f"async def {fn}(")
         body = src[i:i + 3000]
         assert "_db_claim(" in body, (
