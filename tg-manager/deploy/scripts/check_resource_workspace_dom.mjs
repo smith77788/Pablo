@@ -33,6 +33,10 @@ try {
     const bot = { bot_id: 21, username: 'demo_fixture', first_name: 'Демо', is_active: true };
     const op = { id: 54, label: 'Проверка', status: 'done', total_items: 1, done_items: 1 };
     const account = { id: 32, first_name: 'Новый профиль', is_active: true, acc_status: 'active', trust_score: 71 };
+    const accountEntries=[], accountRisk=[];
+    const unsafeAccount = '/api/miniapp/account/33';
+    let accountTry = 0;
+    const accountMutations=[];
     await page.route('**/*', async route => {
       const url = new URL(route.request().url()), p = url.pathname;
       if (url.hostname !== 'compact.test') return route.abort();
@@ -86,6 +90,19 @@ try {
       if (p === '/api/miniapp/account/32') return route.fulfill({ json: {
         account, capabilities: { can_invite: false }, recent_ops: [op], security: { foreign_sessions: 1, has_2fa: true },
       } });
+      if (p.startsWith('/api/miniapp/account/')) {
+        if (route.request().method()!=='GET') accountMutations.push(p);
+        else if (p.endsWith('/ban_risk')) accountRisk.push(p);
+        else accountEntries.push(url.pathname+url.search);
+      }
+      if (p === unsafeAccount) {
+        const attempt=accountTry++;
+        if (attempt===0) return route.fulfill({json:{account:{...account,id:34,first_name:'Не тот аккаунт'}}});
+        if (attempt===1) return route.fulfill({json:{account:{first_name:'Неизвестный аккаунт'}}});
+        if (attempt===2) return route.fulfill({status:403,json:{error:'Доступ закрыт'}});
+        return route.fulfill({json:{account:{...account,id:33,first_name:'Верный аккаунт'}}});
+      }
+
       if (p.startsWith('/api/')) return route.fulfill({ json: { ok: true, items: [], total: 0, risk_score: 8, recent_activity: [] } });
       const name = p.replace(/^\/miniapp\//, '') || 'index.html';
       const file = path.resolve(output, name);
@@ -207,6 +224,39 @@ try {
     assert.equal(await card.getByText('Не проверено', { exact: true }).count(), 5);
     assert.equal(await card.getByText('✗ Нет', { exact: true }).count(), 1);
     assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    const accMenu=page.locator('#acd-resource-menu');
+    const rejected='Ответ не совпал с выбранным аккаунтом.';
+    await page.evaluate(()=>openAccount('33'));
+    assert.equal(await card.getByText('Не тот аккаунт',{exact:true}).count(),0);
+    await card.getByText(rejected,{exact:true}).waitFor({timeout:2000});
+    assert.ok(await accMenu.isHidden());
+    assert.equal(await page.evaluate(()=>window._accDetail),null);
+    assert.deepEqual(accountRisk.filter(p=>p.startsWith(unsafeAccount+'/')),[]);
+
+    await card.getByRole('button',{name:/Повторить/}).click();
+    await card.getByText(rejected,{exact:true}).waitFor();
+    assert.ok(await accMenu.isHidden());
+    assert.equal(await card.getByText('Неизвестный аккаунт',{exact:true}).count(),0);
+    await card.getByRole('button',{name:/Повторить/}).click();
+    await card.getByText('Доступ закрыт',{exact:true}).waitFor();
+    assert.ok(await accMenu.isHidden());
+    assert.deepEqual(accountRisk.filter(p=>p.startsWith(unsafeAccount+'/')),[]);
+
+    await card.getByRole('button',{name:/Повторить/}).click();
+    await card.getByText('Верный аккаунт',{exact:true}).waitFor();
+    await card.getByText(/Риск бана за сутки/).waitFor();
+    assert.ok(await accMenu.isVisible());
+    assert.equal(await page.evaluate(()=>window._accDetail.id),33);
+    assert.deepEqual(accountEntries.filter(p=>p.startsWith(unsafeAccount)),
+      [unsafeAccount,unsafeAccount,unsafeAccount,unsafeAccount]);
+    assert.deepEqual(accountRisk.filter(p=>p.startsWith(unsafeAccount+'/')),[unsafeAccount+'/ban_risk']);
+    await page.evaluate(()=>openAccount('33?fixture=1'));
+    assert.ok(await card.getByText(/Не удалось определить аккаунт/).isVisible());
+    assert.ok(await accMenu.isHidden());
+    assert.deepEqual(accountEntries.filter(p=>p.startsWith(unsafeAccount)),
+      [unsafeAccount,unsafeAccount,unsafeAccount,unsafeAccount]);
+    assert.deepEqual(accountMutations,[]);
+
     assert.deepEqual(errors, []);
     console.log('OK:', width, theme);
     await page.close();
