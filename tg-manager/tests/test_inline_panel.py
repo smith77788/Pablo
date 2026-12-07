@@ -242,16 +242,6 @@ def test_there_is_no_fleet_report_action():
 
 
 @pytest.mark.asyncio
-async def test_results_in_a_group_lead_with_this_chat_actions_and_stay_discreet():
-    pool = FakePool(ops=[_op()])
-    results = await panel.build_results(pool, 1, "", "supergroup")
-    assert results[0].title.startswith("🎯 Действия флотом")
-    sent = " ".join(r.input_message_content.message_text for r in results)
-    assert "Секретный" not in sent                       # в чат — без названий
-    assert any("Секретный" in r.title for r in results)  # а в списке, который видит один владелец, — с ними
-
-
-@pytest.mark.asyncio
 async def test_op_number_query_returns_that_operation():
     pool = FakePool(op=_op(id=314))
     results = await panel.build_results(pool, 1, "#314", "sender")
@@ -259,9 +249,12 @@ async def test_op_number_query_returns_that_operation():
 
 
 @pytest.mark.asyncio
-async def test_launch_query_returns_a_launcher_for_the_target():
-    results = await panel.build_results(FakePool(), 1, "t.me/chan/5", "group")
-    assert results[0].title == "🚀 Запуск: @chan, пост 5"
+async def test_saved_message_snapshot_links_to_private_workspace_without_dead_buttons():
+    pool = FakePool(op=_op(id=314))
+    result, = await panel.build_results(pool, 1, "#314", "sender")
+    buttons = _buttons(result.reply_markup)
+    assert len(buttons) == 1 and not buttons[0].callback_data
+    assert buttons[0].url == "https://t.me/MEXAHI3MBOT?start=infragram_work"
 
 
 @pytest.mark.asyncio
@@ -318,3 +311,44 @@ async def test_private_app_button_targets_workcenter_without_an_identity_token(m
     keyboard = message.answer.await_args.kwargs["reply_markup"].inline_keyboard
     assert keyboard[0][0].web_app.url == "https://infragram.example/miniapp/#workcenter"
     assert keyboard[0][0].callback_data is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_type", ["private", "group", "supergroup", "channel", None])
+async def test_shared_inline_cards_are_neutral_and_do_not_read_owner_data(chat_type):
+    pool = FakePool(op=_op(label="private-fixture"), ops=[_op(label="private-fixture")])
+    for query in ("", "#77", "флот", "операции", "неприменимый запрос"):
+        results = await panel.build_results(pool, 42, query, chat_type)
+        assert len(results) == 1 and results[0].id == "igp-private-workspace"
+        body = " ".join((results[0].title, results[0].description, results[0].input_message_content.message_text))
+        assert "private-fixture" not in body and "#77" not in body
+        buttons = _buttons(results[0].reply_markup)
+        assert len(buttons) == 1 and not buttons[0].callback_data
+        assert buttons[0].url == "https://t.me/MEXAHI3MBOT?start=infragram_work"
+    pool.fetchrow.assert_not_awaited()
+    pool.fetch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("context", ["inline", "group", "different-private", "unknown", "own-private"])
+async def test_only_authored_private_context_can_dispatch_owner_callback(monkeypatch, context):
+    # This is a fake Telegram callback fixture: no live data or write.
+    pool = FakePool()
+    bot = SimpleNamespace(edit_message_text=AsyncMock())
+    chat = {"group": ("supergroup", -9), "different-private": ("private", 99),
+            "own-private": ("private", 42)}.get(context)
+    msg = SimpleNamespace(chat=SimpleNamespace(type=chat[0], id=chat[1]), edit_text=AsyncMock()) if chat else None
+    cb = SimpleNamespace(from_user=SimpleNamespace(id=42), message=msg,
+                         inline_message_id="fixture" if context == "inline" else None,
+                         answer=AsyncMock())
+    data = panel.PanelCb(v="h", k="", o=panel.owner_tag(42), d=1)
+    render = AsyncMock(return_value=("ok", None, ""))
+    monkeypatch.setattr(panel, "render", render)
+    await panel.panel_callback(cb, data, bot, pool)
+    if context == "own-private":
+        assert render.await_args.args[1] == 42
+        assert msg.edit_text.await_count == 1
+    else:
+        render.assert_not_awaited()
+        bot.edit_message_text.assert_not_awaited()
+        assert cb.answer.await_args.kwargs.get("show_alert") is True

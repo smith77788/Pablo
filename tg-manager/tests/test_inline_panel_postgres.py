@@ -97,3 +97,41 @@ def test_panel_reads_and_controls_on_a_real_schema():
             await pool.close()
 
     _run(go())
+
+
+def test_account_picker_returns_only_the_authenticated_owners_current_fleet():
+    from urllib.parse import urlsplit
+    from uuid import uuid4
+
+    import asyncpg
+
+    from services import chat_quick_launch as quick
+
+    assert urlsplit(DSN).hostname in {"127.0.0.1", "localhost", "::1"}
+
+    async def go():
+        pool = await asyncpg.create_pool(DSN, min_size=1, max_size=1)
+        try:
+            async with pool.acquire() as conn:
+                tx = conn.transaction()
+                await tx.start()
+                try:
+                    suffix = uuid4().hex
+                    first = 100_000_000 + int(suffix[:8], 16)
+                    second = first + 1
+                    ids = []
+                    for uid in (first, first, second):
+                        ids.append(await conn.fetchval(
+                            "INSERT INTO tg_accounts(owner_id,phone,session_str,is_active) "
+                            "VALUES($1,$2,'fixture-session',TRUE) RETURNING id",
+                            uid, f"fixture-{suffix}-{len(ids)}"))
+                    assert set(await quick.pick_accounts(conn, first, 100)) == set(ids[:2])
+                    assert await quick.pick_accounts(conn, second, 100) == [ids[2]]
+                    await conn.execute("UPDATE tg_accounts SET owner_id=$1 WHERE id=$2", second, ids[0])
+                    assert await quick.pick_accounts(conn, first, 100) == [ids[1]]
+                finally:
+                    await tx.rollback()
+        finally:
+            await pool.close()
+
+    _run(go())
