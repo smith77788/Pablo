@@ -17763,6 +17763,7 @@ function _opLastEventHtml(o) {
   return h;
 }
 function opDetShowTargets(filter) {
+  if (typeof opDetTab === 'function') opDetTab('targets');
   filterOpLog(filter);
   const sec = document.getElementById('oplogSec');
   if (sec && sec.scrollIntoView) { try { sec.scrollIntoView({behavior:'smooth', block:'start'}); } catch(_) {} }
@@ -17795,7 +17796,8 @@ function _opDetControlsHtml(o) {
 // чтобы человек сразу увидел, что изменилось («Приостанавливается»,
 // «Остановка запрошена»), а не возвращался в список гадать.
 async function opDetAct(kind, id) {
-  if (kind === 'cancel') await cancelOp(id, true);
+  // «Остановить» спрашивает с точными целями и последствиями (services/op_screen.stop_confirm).
+  if (kind === 'cancel') await cancelOp(id, (OPDET_SCREEN && String(OPDET_SCREEN.id) === String(id) && OPDET_SCREEN.screen && OPDET_SCREEN.screen.stop_confirm) || true);
   else if (kind === 'pause') await pauseOp(id);
   else if (kind === 'resume') await resumeOp(id);
   else if (kind === 'run_now') await runNowOp(id);
@@ -17856,6 +17858,9 @@ async function opDetStopAccounts(opId) {
 // Сменилось состояние (например, «Приостанавливается» → «Приостановлена») —
 // экран перерисовывается целиком, потому что меняются и кнопки.
 let OPDET_STOP = null, OPDET_OK_AT = 0, OPDET_RUN = 0;
+// Экран операции (screens/op_detail_kit.js): вкладка, текущая операция, меню.
+let OPDET_TAB = 'overview', OPDET_TAB_OP = null, OPDET_SCREEN = null, OPDET_MENU = null,
+    _odkSideRows = null, _odkSideAt = 0;
 function _opDetailCurrent(run) { return run === OPDET_RUN && STACK.at(-1) === 's-opdetail'; }
 function _opJournalRetained(run, panel) {
   // Requests started from this journal may finish under a child screen.
@@ -17995,7 +18000,16 @@ async function openOpDetail(opId) {
     if (!_sameOp) { OPLOG_FILTER = ''; OPLOG_Q = ''; OPLOG_ACC = 0; OPLOG_ACC_NAME = ''; }
     OPLOG_ROWS = []; OPLOG_TOTAL = 0; OPLOG_COUNTS = {}; OPLOG_LOADING = false;
     const geoCounters = _opGeoCountersAllowed(o);
-    let html = `<div id="opdetLive">${_opDetLiveHtml(o)}</div>
+    // Экран по ТЗ владельца (screens/op_detail_kit.js): шапка, «что
+    // происходит сейчас», управление — сверху; ниже вкладки Обзор / Цели /
+    // Исполнители / Параметры / История. Секции те же, что были, — они
+    // разложены по вкладкам, а не переписаны.
+    if (typeof opDetTabReset === 'function') opDetTabReset(o.id);
+    OPDET_SCREEN = o;
+    const top = (typeof opDetHeadHtml === 'function' ? opDetHeadHtml(o) : '')
+      + `<div id="opdetLive">${_opDetLiveHtml(o)}</div>`;
+    let pr = '', ex = '';
+    let html = (typeof opDetOutcomeHtml === 'function' ? opDetOutcomeHtml(o) + opDetGuardHtml(o) : '') + `
       ${geoCounters?'<details class="card" id="opdetGeoCounters" style="margin:8px 16px"><summary style="display:list-item;min-height:44px;cursor:pointer">Сводка всего плана Геосети</summary><div></div></details>':''}
       <div id="opdetReview" hidden style="padding:8px 16px 0"></div>
       <div class="lst" style="margin:12px 16px 0">
@@ -18011,7 +18025,7 @@ async function openOpDetail(opId) {
     // С какими настройками запускали — текст, цели, аккаунты, пауза.
     const _pv = Array.isArray(o.params_view) ? o.params_view : [];
     if (_pv.length) {
-      html += `<div class="sec" style="margin-top:12px">🧾 Параметры запуска</div>
+      pr += `<div class="sec" style="margin-top:12px">🧾 Параметры запуска</div>
         <div class="lst" style="margin:0 16px">` + _pv.map(p =>
           `<div class="row"><div class="row-body"><div class="row-name">${esc(p.label)}</div>
            <div class="row-val" style="white-space:pre-line">${esc(p.value)}</div></div></div>`).join('') + `</div>`;
@@ -18041,8 +18055,8 @@ async function openOpDetail(opId) {
         OPDET_REPORT = _rep.export;
       }
     }
-    html += _opDetControlsHtml(o);
-    html += _opDetExecutorsHtml(o);
+    const ctl = _opDetControlsHtml(o);
+    ex += (typeof opDetAdmissionHtml === 'function' ? opDetAdmissionHtml(o) : '') + _opDetExecutorsHtml(o);
     // Повтор — по тому же правилу, что у строки списка (opCanRetry): кроме
     // проваленных это отменённые, недоведённые и завершённые с ошибками.
     // Раньше здесь стояло только status==='failed', и у недоведённой
@@ -18095,7 +18109,7 @@ async function openOpDetail(opId) {
     // «операция → её след на аккаунтах» (раньше приходилось смотреть каждый акк).
     const imp = o.accounts_impact||[];
     if (imp.length) {
-      html += `<div class="sec" style="margin-top:12px">📱 Влияние на аккаунты (FloodWait: ${imp.length})</div>
+      ex += `<div class="sec" style="margin-top:12px">📱 Влияние на аккаунты (FloodWait: ${imp.length})</div>
         <div class="lst" style="margin:0 16px">
           ${imp.map(a=>{
             const nm = esc(a.first_name||a.phone||('#'+a.id));
@@ -18107,7 +18121,20 @@ async function openOpDetail(opId) {
           }).join('')}
         </div>`;
     }
-    txt('opdetBody', html + '<section id="opdetJournal" aria-label="Журнал операции"></section>');
+    if (typeof opDetTabsHtml === 'function') {
+      if (!ex) ex = '<div class="field-note" style="padding:12px 16px">Аккаунты этой операции не назначались по одному — исполнителей подбирал флот.</div>';
+      pr = (pr || '<div class="field-note" style="padding:12px 16px">Параметров для показа нет.</div>') + opDetParamsPolicyHtml(o)
+        + (!['waiting','paused'].includes(String(o.lifecycle||'')) ? '' : `<div style="padding:8px 16px 0"><button class="btn btn-s" onclick="openOpClone(${Number(o.id)})" style="width:100%">✏️ Повторить с правками</button></div>`);
+      // Телефон: одна колонка, управление закреплено снизу. Широкий экран:
+      // список операций слева, операция справа (opDetSideMount).
+      txt('opdetBody', '<div class="odk-split"><aside class="odk-side" id="opdetSide" aria-label="Операции"></aside><div class="odk-layout">'
+        + top + (ctl ? '<div class="odk-ctl">' + ctl + '</div>' : '') + opDetTabsHtml(o)
+        + opDetPane('overview', html) + opDetPane('targets', '<section id="opdetJournal" aria-label="Журнал операции"></section>')
+        + opDetPane('executors', ex) + opDetPane('params', pr) + opDetPane('history', opDetHistoryHtml(o)) + '</div></div>');
+      opDetSideMount(o.id, run);
+    } else {
+      txt('opdetBody', top + ctl + html + ex + pr + '<section id="opdetJournal" aria-label="Журнал операции"></section>');
+    }
     if (geoCounters) _opGeoCountersMount(o.id,run);
     _opDetWatch(o);
     OPLOG_READ_INITIAL.set(document.getElementById('opdetJournal'), readJournal);
@@ -18172,6 +18199,7 @@ async function openOpDetail(opId) {
             heading.focus();
             heading.scrollIntoView({block:'start'});
           };
+          if (typeof opDetTab === 'function') opDetTab('targets');
           if (key === null) { focus(); return; }
           clearTimeout(OPLOG_T);
           OPLOG_Q = ''; OPLOG_ACC = 0; OPLOG_ACC_NAME = '';
@@ -18400,7 +18428,12 @@ async function cancelOp(id, confirm = true) {
   // передавали: мелкая ссылка «Отмена» в строке списка операций (рядом с
   // «▶ Возобновить» — промах пальцем) и «отменить» у запланированной
   // публикации. Оба отменяли операцию с одного касания.
-  if (confirm !== false && !(await askConfirm('Отменить операцию? Вернуть её в очередь будет нельзя — только повторить заново.'))) return;
+  // confirm может быть описанием {title, targets, consequences, button} —
+  // тогда спрашиваем с целями и последствиями (экран операции).
+  const _ask = (confirm && typeof confirm === 'object' && typeof opDetConfirm === 'function')
+    ? () => opDetConfirm(confirm)
+    : () => askConfirm('Отменить операцию? Вернуть её в очередь будет нельзя — только повторить заново.');
+  if (confirm !== false && !(await _ask())) return;
   try {
     await api('/api/miniapp/operation/'+id+'/cancel', {method:'POST'});
     // Идущая операция останавливается после текущего действия — «отменена»
@@ -42960,6 +42993,7 @@ function renderAudSegChart(segments) {
 <script src="screens/notify_routes.js"></script>
 <script src="screens/shield_check.js"></script>
 <script src="screens/op_cleanup.js"></script>
+<script src="screens/op_detail_kit.js"></script>
 <script src="screens/ad_intel.js"></script>
 <script src="screens/account_login.js"></script>
 <script src="screens/integrations.js"></script>

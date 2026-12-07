@@ -691,6 +691,19 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception as _e:
             log.debug("operation_status executors op=%s: %s", op_id, _e)
             d["executors"] = []
+        # Экран операции (ТЗ владельца): шапка, допуск исполнителей,
+        # подтверждение остановки с целями и последствиями, история событий,
+        # «Факты системы» отдельно от рекомендации, итог «Что получилось?».
+        # Чистые функции services/op_screen.py — по уже собранному ответу.
+        try:
+            import json as _json_sc
+            from services import op_screen as _osc
+            _psc = (_prm_raw if isinstance(_prm_raw, dict)
+                    else _json_sc.loads(_prm_raw or "{}"))
+            d["screen"] = _osc.extras(d, _psc if isinstance(_psc, dict) else {})
+        except Exception as _e:
+            log.debug("operation_status screen op=%s: %s", op_id, _e)
+            d["screen"] = None
         return _json_resp(d)
 
     async def _op_executors(uid, params_raw, stopped_ids, impact,
