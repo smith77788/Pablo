@@ -448,7 +448,25 @@ async def _active_op_ids_here() -> frozenset[int] | None:
         return None
 
 
-async def _dead_letter_op(pool, owner_id: int, op_id: int, stuck_min: int,
+_QUEUE_OBSERVATION_MATCH = """
+    id=$1 AND owner_id=$2 AND status='running'
+    AND started_at IS NOT DISTINCT FROM $3
+    AND claimed_by IS NOT DISTINCT FROM $4
+    AND retry_count IS NOT DISTINCT FROM $5
+    AND max_retries IS NOT DISTINCT FROM $6
+    AND done_items IS NOT DISTINCT FROM $7
+    AND total_items IS NOT DISTINCT FROM $8
+    AND pause_requested=$9
+"""
+
+
+def _queue_observation_args(op, owner_id: int) -> tuple:
+    return (op["id"], owner_id, op["started_at"], op["claimed_by"],
+            op["retry_count"], op["max_retries"], op["done_items"],
+            op["total_items"], op["pause_requested"])
+
+
+async def _dead_letter_op(pool, observation: tuple, stuck_min: int,
                           retry: int, max_ret: int) -> tuple[str, str] | None:
     """Закрывает зависшую операцию, исчерпавшую повторы, — ЧЕСТНЫМ исходом.
 
@@ -471,6 +489,7 @@ async def _dead_letter_op(pool, owner_id: int, op_id: int, stuck_min: int,
     from services import op_status as _ost
     from services import op_worker as _ow
 
+    op_id, owner_id = observation[:2]
     ok_n, failed_n = await _ow._journal_counters(pool, op_id)
     msg = (f"Остановлена автоматически: операция не отвечала {stuck_min} мин "
            f"и исчерпала повторы ({retry} из {max_ret}).")
@@ -478,13 +497,13 @@ async def _dead_letter_op(pool, owner_id: int, op_id: int, stuck_min: int,
         msg += f" Успешно обработано целей: {ok_n}."
     row = await pool.fetchrow(
         """UPDATE operation_queue
-              SET status=$2, error_msg=$3, last_error=$3,
+              SET status=$10, error_msg=$11, last_error=$11,
                   finished_at=COALESCE(finished_at, now()),
                   acct_wait_since=NULL
-            WHERE id=$1 AND status='running'
+            WHERE """ + _QUEUE_OBSERVATION_MATCH + """
         RETURNING op_type, params, done_items, total_items,
                   EXTRACT(EPOCH FROM (now() - started_at)) AS dur_s""",
-        op_id, _ost.FAILED, msg)
+        *observation, _ost.FAILED, msg)
     if not row:
         return None
     info = dict(row)
@@ -569,8 +588,8 @@ async def _queue_recovery(
         stuck = await pool.fetch(
             # account_id в operation_queue нет — очередь принадлежит владельцу,
             # а не аккаунту; дальше по коду оно и не используется.
-            """SELECT id, op_type, retry_count,
-                      COALESCE(max_retries, 3) AS max_retries,
+            """SELECT id, op_type, retry_count, started_at, claimed_by,
+                      done_items, total_items, pause_requested, max_retries,
                       EXTRACT(EPOCH FROM (NOW() - started_at)) / 60 AS stuck_minutes
                FROM operation_queue
                WHERE owner_id=$1
@@ -611,28 +630,29 @@ async def _queue_recovery(
                 new_msg = ""
                 action_name = "fail"
 
+            observation = _queue_observation_args(op, owner_id)
             try:
                 if new_status == "pending":
-                    await pool.execute(
+                    result = await pool.execute(
                         """UPDATE operation_queue
-                           SET status='pending', error_msg=$1,
+                           SET status='pending', error_msg=$10,
                                started_at=NULL,
                                -- Возобновление — новая попытка: накопленное
                                -- ожидание флота к ней не относится, иначе первый
                                -- же занятый флот закроет её словами «не
                                -- дождались за N мин» с чужим N.
                                acct_wait_since=NULL,
-                               last_error=$1,
-                               retry_count=retry_count+1,
-                               scheduled_for=now() + ($2 * INTERVAL '1 second')
-                           WHERE id=$3 AND status='running'""",
-                        new_msg,
-                        backoff_s,
-                        op_id,
+                               last_error=$10,
+                               retry_count=COALESCE(retry_count, 0)+1,
+                               scheduled_for=now() + ($11 * INTERVAL '1 second')
+                           WHERE """ + _QUEUE_OBSERVATION_MATCH,
+                        *observation, new_msg, backoff_s,
                     )
+                    if result != "UPDATE 1":
+                        continue
                 else:
                     closed = await _dead_letter_op(
-                        pool, owner_id, op_id, stuck_min, retry, max_ret)
+                        pool, observation, stuck_min, retry, max_ret)
                     if not closed:
                         continue
                     new_status, new_msg = closed
