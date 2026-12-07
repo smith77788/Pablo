@@ -147,9 +147,20 @@ def test_no_function_is_left_dead():
 def test_the_two_operations_found_this_way_are_reachable():
     """Импорт групп и рассылка по сети — вход к ним, а не только ручка."""
     html = miniapp_html()
-    assert "importAllResources('groups')" in html, (
+    # Вход может быть и не прямым вызовом с литералом: сейчас это выбор
+    # «Каналы / Группы» (chooseChannelCatalogImport), который зовёт
+    # importAllResources выбранным значением. Поэтому проверяем ЦЕПОЧКУ —
+    # кнопка в разметке → функция выбора → вызов импорта с вариантом groups, —
+    # а не одну строку: измеритель, который требует литерал, краснеет от
+    # безобидного рефакторинга и молчит, если дверь уберут вместе с ним.
+    openers = [n for n, b in js_functions().items() if "importAllResources(" in b
+               and n != "importAllResources"]
+    live = _referenced()
+    doors = [n for n in openers if n in live
+             and re.search(r"""['"]groups['"]""", js_function(n))]
+    assert doors, (
         "импорт групп с аккаунтов снова некуда нажать, хотя ручка "
-        "/api/miniapp/groups/import_all на сервере есть")
+        f"/api/miniapp/groups/import_all на сервере есть (нашлись вызывающие: {openers})")
     assert 'onclick="openNetBcModal()"' in html, (
         "рассылку по сети ботов снова нельзя открыть")
     # Массовая операция, которую не отменить одной кнопкой, обязана спрашивать.
