@@ -25,19 +25,40 @@ function _botShowsRead(screen, read) {
 async function openBot(botId) {
   const seq = ++_botCardSequence, session = TK;
   const active = () => seq === _botCardSequence && session === TK && document.getElementById('s-botdetail')?.classList.contains('show');
-  const resourceMenu = prepareResourceCardMenu('bd-resource-menu', 'bot', botId);
-  const b = BOTS.find(x => catalogResourceId(x, 'bot') === String(botId));
-  const name = b?(b.username?'@'+b.username:(b.first_name||'Бот #'+botId)):'Бот';
-  CUR_BOT = {id:botId, name};
+  const expected = typeof botId === 'string' ? botId : Number.isSafeInteger(botId) ? String(botId) : '';
+  const valid = /^[1-9]\d{0,18}$/.test(expected) && (expected.length < 19 || expected <= '9223372036854775807');
+  const resourceMenu = prepareResourceCardMenu('bd-resource-menu', 'bot', expected);
+  const b = valid && BOTS.find(x => catalogResourceId(x, 'bot') === expected);
+  const name = b?(b.username?'@'+b.username:(b.first_name||'Бот #'+expected)):'Бот';
+  CUR_BOT = valid ? {id:botId, name} : null;
   txt('bd-name', esc(name));
   txt('bd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-botdetail');
+  if (!valid) {
+    txt('bd-body', errHtml('Не удалось определить точный ID бота. Откройте карточку из списка.'));
+    return;
+  }
   try {
-    const d = await api('/api/miniapp/bot/'+botId);
-    if (!active() || String(CUR_BOT?.id) !== String(botId)) return;
-    CUR_BOT.d = d;
-    resourceMenu(d.bot);
+    const d = await api('/api/miniapp/bot/'+expected);
+    if (!active() || String(CUR_BOT?.id) !== expected) return;
+    const actual = d?.bot;
+    const id = actual?.bot_id;
+    if (id !== Number(expected) || !Number.isInteger(id)
+        || ('bot_id_text' in actual ? actual.bot_id_text : Number.isSafeInteger(id) && String(id)) !== expected) {
+      throw new Error('Ответ не совпал с выбранным ботом.');
+    }
+    // Existing action handlers use numeric IDs. Never offer them for an
+    // identity they cannot represent faithfully.
+    if (!Number.isSafeInteger(id)) {
+      const title = actual.first_name || (actual.username ? '@'+actual.username : 'Бот');
+      txt('bd-body', `<div class="card"><div class="bot-phdr-name">${esc(title)}</div>
+        <p class="field-note">ID ${expected} · Доступен только просмотр.</p>
+        <p>Подписчики: ${num(d.total_subscribers||0)}</p></div>`);
+      return;
+    }
     txt('bd-body', buildBotDetail(d));
+    CUR_BOT.d = d;
+    resourceMenu(actual);
     modernizeIcons(document.getElementById('s-botdetail'));
   } catch(e) {
     if (active()) txt('bd-body', errHtml(errRu(e), retryCall('openBot', botId)));
