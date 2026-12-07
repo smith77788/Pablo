@@ -349,7 +349,7 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
 
     if is_workspace_start(start_param):
         from bot.handlers.inline_workspace import open_workspace
-        await open_workspace(message, start_param)
+        await open_workspace(message, start_param, pool)
         return
 
     if is_preview_start(start_param):
