@@ -14341,7 +14341,11 @@ async function loadAiStatus() {
       box.innerHTML = `<div class="li" style="cursor:default"><div class="ava ava-orange">⚠️</div><div class="li-body"><div class="li-name">ИИ не настроен</div><div class="li-sub">${esc(d.hint||'Авто-ответы с ИИ работать не будут.')}</div></div></div>`;
       return;
     }
-    box.innerHTML = (d.providers||[]).map(p=>`<div class="li" style="cursor:default"><div class="ava ava-blue">🧠</div><div class="li-body"><div class="li-name">${esc(p.name)}</div><div class="li-sub">${esc(p.model||'')}</div></div><span class="badge b-gy">настроен</span></div>`).join('');
+    // Claude — основной путь ИИ, но в списке providers его нет (он не
+    // OpenAI-совместимый): без отдельной строки владелец с одним ключом Claude
+    // видел пустой блок.
+    const rows = (d.claude ? [{name:'Claude', model:(d.claude_models||[]).join(', ')}] : []).concat(d.providers||[]);
+    box.innerHTML = rows.map(p=>`<div class="li" style="cursor:default"><div class="ava ava-blue">🧠</div><div class="li-body"><div class="li-name">${esc(p.name)}</div><div class="li-sub">${esc(p.model||'')}</div></div><span class="badge b-gy">ключ задан</span></div>`).join('');
   } catch(e) { box.innerHTML = errHtml(errRu(e),'loadAiStatus()'); }
 }
 async function testAi(btn) {
@@ -14350,7 +14354,7 @@ async function testAi(btn) {
   try {
     const d = await api('/api/miniapp/ai/test', {method:'POST'});
     const provs = d.providers||[];
-    box.innerHTML = provs.length ? provs.map(p=>`<div class="li" style="cursor:default"><div class="ava ${p.ok?'ava-green':'ava-red'}">${p.ok?'✅':'❌'}</div><div class="li-body"><div class="li-name">${esc(p.name)}</div><div class="li-sub">${p.ms} мс</div></div><span class="badge ${p.ok?'b-gr':'b-rd'}">${p.ok?'работает':'сбой'}</span></div>`).join('') : empty('🧠','ИИ не настроен','Задайте ключи провайдеров ИИ');
+    box.innerHTML = provs.length ? provs.map(p=>`<div class="li" style="cursor:default"><div class="ava ${p.ok?'ava-green':'ava-red'}">${p.ok?'✅':'❌'}</div><div class="li-body"><div class="li-name">${esc(p.name)}</div><div class="li-sub">${p.ok ? p.ms+' мс' : esc(p.reason||'сбой')}${(p.models||[p.model]).filter(Boolean).length ? ' · '+esc((p.models||[p.model]).filter(Boolean).join(', ')) : ''}</div></div><span class="badge ${p.ok?'b-gr':'b-rd'}">${p.ok?'работает':'сбой'}</span></div>`).join('') : empty('🧠','ИИ не настроен','Задайте ключи провайдеров ИИ');
     toast(d.any_ok ? '✅ ИИ отвечает' : '⚠️ ИИ не отвечает');
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
   finally { if (btn) btn.textContent = 'Проверить →'; }

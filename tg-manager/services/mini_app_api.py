@@ -4484,9 +4484,13 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             from services.ai_providers import configured_providers
             provs = configured_providers()
             claude_on = False
+            claude_models: list[str] = []
             try:
                 from services import ai_claude
                 claude_on = ai_claude.enabled()
+                # Какие модели Claude в работе: разговор с клиентом и длинные
+                # тексты (одна и та же, если env не разводит их).
+                claude_models = list(dict.fromkeys([ai_claude.CHAT_MODEL, ai_claude.MODEL]))
             except Exception:
                 claude_on = False
             # Модель Groq, зафиксированная для разогрева чатов (переопр. env).
@@ -4504,6 +4508,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     "ответы и тексты, которые пишет ИИ, не будут работать",
                     admin=_is_admin(uid)),
                 "claude": claude_on,
+                "claude_models": claude_models if claude_on else [],
                 "warmup_groq_model": GROQ_WARMUP_MODEL,
                 "providers": [{"name": p.name, "model": (p.models[0] if p.models else None)}
                               for p in provs],
