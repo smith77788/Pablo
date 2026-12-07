@@ -10856,7 +10856,16 @@ function errHtml(msg, retryFn) {
   } else {
     btn = `<button class="err-retry" onclick="reloadView()">↺ Повторить</button>`;
   }
-  return `<div class="err-msg"><div class="err-msg-ico">⚠️</div><div class="err-msg-txt">${esc(msg)}</div>${btn}</div>`;
+  return errorBlockHtml(msg, btn);
+}
+
+function errorBlockHtml(msg, button) {
+  return `<div class="err-msg"><div class="err-msg-ico">⚠️</div><div class="err-msg-txt">${esc(msg)}</div>${button}</div>`;
+}
+
+// An unverifiable resource has no valid retry target.
+function invalidResourceNotice(msg) {
+  return errorBlockHtml(msg, '<button class="err-retry" data-resource-back onclick="back()">← Назад</button>');
 }
 
 // ── API ────────────────────────────────────────────────
@@ -16377,7 +16386,7 @@ async function openChannel(chId) {
   txt('chd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-chdetail');
   if (!validId) {
-    txt('chd-body', errHtml('Не удалось определить точный ID. Откройте карточку из списка.'));
+    txt('chd-body', invalidResourceNotice('Не удалось определить точный ID. Откройте карточку из списка.'));
     return;
   }
   try {

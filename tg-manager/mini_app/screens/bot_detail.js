@@ -36,7 +36,7 @@ async function openBot(botId) {
   txt('bd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-botdetail');
   if (!valid) {
-    txt('bd-body', errHtml('Не удалось определить точный ID бота. Откройте карточку из списка.'));
+    txt('bd-body', invalidResourceNotice('Не удалось определить точный ID бота. Откройте карточку из списка.'));
     return;
   }
   try {

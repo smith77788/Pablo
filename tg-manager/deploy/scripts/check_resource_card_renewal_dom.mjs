@@ -45,7 +45,7 @@ async function fixture(t,width,variant) {
       } else await r.fulfill({json:{token}});
       return;
     }
-    if(/^\/api\/miniapp\/(?:channel|bot)\/-?[0-9]+$/.test(route)) {
+    if(/^\/api\/miniapp\/(?:channel|bot|account)\/-?[0-9]+$/.test(route)) {
       assert.equal(req.method(),'GET');
       await new Promise(resolve=>requests.push({u,auth:req.headers().authorization,reply:async (json,status=200)=>{
         await r.fulfill({status,json});
@@ -80,15 +80,15 @@ async function fixture(t,width,variant) {
 
 
 for(const width of [320,390]) {
-  for(const kind of ['channel','bot']) {
+  for(const kind of ['channel','bot','account']) {
     for(const variant of ['normal','renewal','paired-renewal','replacement','during-renewal-replacement','reopen']) {
       test(width+' '+kind+' '+variant,{timeout:15000},async t=>{
         const {p,next,writes,requests,authPaths,pendingAuth}=await fixture(t,width,variant);
         const label='Fresh fixture '+kind;
         const obsolete='Obsolete fixture '+kind;
-        const details=title=>kind==='channel'?{channel:{channel_id:45,channel_id_text:'45',title,type:'channel',role:'owner'}}:{bot:{bot_id:45,bot_id_text:'45',first_name:title,is_active:true},total_subscribers:1,active_subscribers:1,recent_users:[]};
+        const details=title=>kind==='account'?{account:{id:45,first_name:title,is_active:true}}:kind==='channel'?{channel:{channel_id:45,channel_id_text:'45',title,type:'channel',role:'owner'}}:{bot:{bot_id:45,bot_id_text:'45',first_name:title,is_active:true},total_subscribers:1,active_subscribers:1,recent_users:[]};
         const payload=details(label);
-        await p.evaluate(k=>{window.opening=(k==='channel'?openChannel:openBot)('45');},kind);
+        await p.evaluate(k=>{window.opening=({channel:openChannel,bot:openBot,account:openAccount}[k])('45');},kind);
         const req=await next();
         assert.equal(req.auth,'Bearer offline-owner');
         if(variant==='renewal'||variant==='paired-renewal'){
@@ -110,7 +110,7 @@ for(const width of [320,390]) {
           await p.evaluate(k=>{
             window.priorOpening=window.opening;
             back();
-            window.opening=(k==='channel'?openChannel:openBot)('45');
+            window.opening=({channel:openChannel,bot:openBot,account:openAccount}[k])('45');
           },kind);
           const second=await next();
           assert.equal(second.u.pathname,req.u.pathname);
@@ -126,7 +126,7 @@ for(const width of [320,390]) {
         assert.deepEqual(requests,[]);
         assert.deepEqual(writes,[]);
         if(variant==='during-renewal-replacement') assert.equal(await p.evaluate(()=>TK),'offline-owner');
-        const body=p.locator(kind==='channel'?'#chd-body':'#bd-body');
+        const body=p.locator({channel:'#chd-body',bot:'#bd-body',account:'#acd-body'}[kind]);
         const spin=await body.locator('.spin-wrap').count();
         const shown=await body.getByText(label,{exact:true}).count();
         assert.equal(await body.getByText(obsolete,{exact:true}).count(),0);
