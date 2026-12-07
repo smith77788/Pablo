@@ -572,7 +572,7 @@ async function openAccount(accId) {
   const resourceMenu = prepareResourceCardMenu('acd-resource-menu', 'account', accId);
   const a = CUR_ACCS.find(x=>x.id==accId);
   const name = a?(a.first_name||(a.username?'@'+a.username:a.phone||'Аккаунт #'+accId)):'Аккаунт';
-  txt('acd-name', name);
+  txt('acd-name', esc(name));
   txt('acd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-accdetail');
   try {
