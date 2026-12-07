@@ -18,6 +18,15 @@ const TAB_BADGE_OF = {
   broadcasts: 't-broadcasts',
   operations: 't-more',
 };
+// Тон значка. Красный — только беда, которую чинит владелец (аккаунты).
+// Непрочитанное и идущая работа — спокойный цвет: красная «8» на «Итогах»
+// читалась как поломка, хотя там просто новые события (жалоба 07.12.2026).
+const TAB_BADGE_TONE = {
+  notifications: 'info',
+  accounts: 'bad',
+  broadcasts: 'info',
+  operations: 'info',
+};
 const TAB_BADGE_EVERY = 60e3;   // как часто спрашиваем сами
 let _tabBadgeAt = 0;
 let _tabBadgeInFlight = null;
@@ -33,13 +42,13 @@ const TAB_BADGE_SOURCE = {
   operations: {
     slot: 'badgeSrc-more', icon: '⚙️',
     text: n => 'В работе ' + n + ' ' + plural(n, 'операция', 'операции', 'операций'),
-    hint: 'Пока операция идёт, цифра держится: это не непрочитанное, а работа.',
+    hint: 'Цифра погаснет сама, когда операции закончатся.',
     cta: 'Открыть операции', fn: 'badgeGoOperations()',
   },
   accounts: {
     slot: 'badgeSrc-accounts', icon: '📱',
     text: n => n + ' ' + plural(n, 'аккаунт требует', 'аккаунта требуют', 'аккаунтов требуют') + ' внимания',
-    hint: 'Бан, спамблок, слетевшая сессия или мёртвый прокси — пока не почините, цифра держится.',
+    hint: 'Бан, спамблок, слетевшая сессия или мёртвый прокси.',
     cta: 'Показать их', fn: 'badgeGoAccounts()',
   },
   broadcasts: {
@@ -68,7 +77,15 @@ function badgeGoBroadcasts() {
   if (typeof loadBroadcasts === 'function') loadBroadcasts();
 }
 
-// Полоса-источник на экране, которому принадлежит значок.
+// «Видел» — тихие уведомления (screens/quiet_notices.js). Без помощника
+// (стенды) всё просто показывается.
+function _badgeQuiet(key, n) {
+  return typeof quietHidden === 'function' && quietHidden(key, n);
+}
+
+// Полоса-источник на экране, которому принадлежит значок. Одна строка:
+// что случилось, куда идти и «×». Пояснение — во всплывающей подсказке:
+// абзац под каждой полосой делал экран стеной текста.
 function renderBadgeSource(key, n) {
   const src = TAB_BADGE_SOURCE[key];
   if (!src) return;
@@ -76,12 +93,40 @@ function renderBadgeSource(key, n) {
   if (!box) return;
   const num = Number(n) || 0;
   if (!num) { box.innerHTML = ''; return; }
-  box.innerHTML = '<div class="badge-src" role="status">'
+  // Владелец сказал «видел» — молчим, пока число не вырастет.
+  if (_badgeQuiet('src:' + key, num)) { box.innerHTML = ''; return; }
+  const tone = TAB_BADGE_TONE[key] === 'bad' ? '' : ' is-info';
+  box.innerHTML = '<div class="badge-src' + tone + '" role="status" title="' + esc(src.hint) + '">'
     + '<span class="badge-src-ico" aria-hidden="true">' + src.icon + '</span>'
-    + '<span class="badge-src-body"><b>' + esc(src.text(num)) + '</b>'
-    + '<span class="badge-src-hint">' + esc(src.hint) + '</span></span>'
+    + '<span class="badge-src-body"><b>' + esc(src.text(num)) + '</b></span>'
     + '<button class="btn btn-s badge-src-btn" onclick="' + src.fn + '">'
-    + esc(src.cta) + '</button></div>';
+    + esc(src.cta) + '</button>'
+    + '<button type="button" class="badge-src-x" aria-label="Скрыть, пока не станет больше"'
+    + ' onclick="badgeSrcHide(\'' + key + '\')">×</button></div>';
+}
+
+// «×» на полосе: прячет её и успокаивает значок вкладки, пока число не
+// вырастет. Беда не исчезает — на вкладке остаётся тихая точка.
+function badgeSrcHide(key) {
+  const n = Number(TAB_BADGE_COUNTS[key]) || 0;
+  if (typeof quietAck === 'function') {
+    quietAck('src:' + key, n);
+    quietAck('tab:' + key, n);
+  }
+  renderBadgeSource(key, n);
+  setTabBadge(key, n);
+}
+
+// Открыл вкладку — значит увидел её числа. Непрочитанное и идущая работа
+// после этого не горят, пока не появится новое; беда (аккаунты) горит, пока
+// её не признают «×» на полосе — один взгляд на вкладку её не чинит.
+function tabBadgeSeen(tab) {
+  Object.keys(TAB_BADGE_OF).forEach(k => {
+    if (TAB_BADGE_OF[k] !== 't-' + tab || TAB_BADGE_TONE[k] === 'bad') return;
+    if (!(k in TAB_BADGE_COUNTS)) return;
+    if (typeof quietAck === 'function') quietAck('tab:' + k, TAB_BADGE_COUNTS[k]);
+    setTabBadge(k, TAB_BADGE_COUNTS[k]);
+  });
 }
 
 function setTabBadge(key, n) {
@@ -94,8 +139,12 @@ function setTabBadge(key, n) {
     tab.appendChild(el);
   }
   const num = Number(n) || 0;
-  el.textContent = num > 99 ? '99+' : String(num);
-  el.style.display = num ? '' : 'none';
+  const bad = TAB_BADGE_TONE[key] === 'bad';
+  // Увиденное: беда остаётся тихой точкой без цифры, остальное гаснет.
+  const seen = num > 0 && _badgeQuiet('tab:' + key, num);
+  el.className = 'tab-badge' + (bad ? '' : ' is-info') + (seen ? ' is-dot' : '');
+  el.textContent = seen ? '' : (num > 99 ? '99+' : String(num));
+  el.style.display = num && (bad || !seen) ? '' : 'none';
   // Вкладка со значком обязана называть его вслух: иначе человек со
   // скринридером слышит «Аккаунты», а не «Аккаунты, 3 требуют внимания».
   tab.setAttribute('aria-label', (tab.querySelector('.tab-lbl')
@@ -139,6 +188,8 @@ async function loadTabBadgeSnapshot() {
       setTabBadge(k, d[k]);
       renderBadgeSource(k, d[k]);
     });
+    // Значок на вкладке, которую владелец сейчас и смотрит, — шум.
+    if (typeof CUR !== 'undefined' && CUR) tabBadgeSeen(CUR);
     // Колокольчик берёт число из того же ответа, без второго запроса.
     if (typeof setNotifBadge === 'function') setNotifBadge(Number(d.notifications) || 0);
     if (d.op_unavailable || typeof d.op === 'undefined') {

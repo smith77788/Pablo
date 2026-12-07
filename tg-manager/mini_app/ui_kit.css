@@ -185,6 +185,17 @@
 .badge-src-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;font-size:var(--ui-fs-sm)}
 .badge-src-hint{font-size:var(--ui-fs-xs);color:var(--ui-muted);line-height:1.4}
 .badge-src-btn{flex:0 0 auto;align-self:center;white-space:nowrap}
+.badge-src{align-items:center}
+.badge-src.is-info{border-left-color:var(--ui-line)}
+.badge-src[hidden]{display:none}
+.badge-src-body b{font-weight:var(--ui-fw);overflow:hidden;text-overflow:ellipsis}
+/* «×»: признать уведомление. Вернётся само, если станет хуже
+   (screens/quiet_notices.js). */
+.badge-src .badge-src-btn{padding:6px 12px;font-size:13px;min-height:0}
+.badge-src-x{flex:0 0 auto;align-self:center;width:32px;height:32px;margin:-4px -6px -4px 0;
+             border:0;border-radius:var(--ui-r-sm);background:none;color:var(--ui-muted);
+             font-size:20px;line-height:1;cursor:pointer}
+.badge-src-x:active{background:var(--ui-line)}
 
 /* Живое уведомление: строка, которая обновляется на месте, пока дело идёт
    (прогресс операции, schema_v388). Пульс отличает её от прочитанной
@@ -283,3 +294,9 @@
 #s-home .qa-tile:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
 
 .ui-resource-operation {min-width:44px;min-height:44px}
+
+/* Выживаемость флота (screens/accounts_list.js): одна строка, подробности по
+   нажатию. */
+.acc-surv > summary{cursor:pointer;font-weight:var(--ui-fw-b);align-items:baseline;white-space:nowrap}
+.acc-surv-flag{margin-left:auto;font-weight:400;font-size:var(--ui-fs-sm);overflow:hidden;text-overflow:ellipsis}
+.acc-surv-body{margin-top:6px}
