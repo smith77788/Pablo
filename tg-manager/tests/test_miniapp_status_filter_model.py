@@ -22,14 +22,14 @@
 """
 from __future__ import annotations
 
-import inspect
+import ast
 import re
 
 import pytest
 from aiohttp import web
 
 from services import mini_app_api, op_status
-from tests.miniapp_source import api_source
+from tests.miniapp_source import api_files, api_source
 
 
 class _Pool:
@@ -40,6 +40,8 @@ class _Pool:
 
     async def fetch(self, query: str, *args):
         self.queries.append(query)
+        if "operation_page_snapshot" in query:
+            return [{"id": None, "_total": 0, "_counts": None}]
         return []
 
     async def fetchrow(self, query: str, *args):
@@ -166,6 +168,20 @@ def test_no_hand_written_exceptions():
 
 
 def test_model_is_imported_once():
-    """Дубль импорта — след автоправки; синтаксис его не ловит."""
-    src = api_source()
-    assert src.count("from services import op_status\n") == 1
+    """Each owning module gets one canonical model binding, not a shared text count."""
+    owners = {
+        "mini_app_api.py": "services",
+        "mini_app_operation_timing.py": "services",
+        "mini_app_operations.py": "services.mini_app_api",
+    }
+    files = {path.name: path for path in api_files()}
+    for name, expected in owners.items():
+        src = ast.parse(files[name].read_text(encoding="utf-8"), filename=name)
+        bindings = [
+            node.module
+            for node in ast.walk(src)
+            if isinstance(node, ast.ImportFrom) and node.module is not None
+            for alias in node.names
+            if (alias.asname or alias.name) == "op_status"
+        ]
+        assert bindings == [expected], (name, bindings)

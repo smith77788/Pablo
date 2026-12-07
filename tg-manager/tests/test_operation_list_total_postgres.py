@@ -61,12 +61,12 @@ def test_grouped_total_matches_exact_owner_project_filter_and_pagination(monkeyp
                         raise asyncpg.PostgresConnectionError("fixture: grouped count unavailable")
                     if self.page_outage and "ORDER BY oq.created_at" in query:
                         raise asyncpg.PostgresConnectionError("synthetic private database detail")
+                    if self.total_outage and "NULL::text AS _counts" in query:
+                        raise asyncpg.PostgresConnectionError("synthetic private database detail")
                     return await conn.fetch(query, *args)
 
                 async def fetchval(self, query, *args):
                     self.reads.append(query)
-                    if self.total_outage and query.startswith("SELECT COUNT(*) FROM operation_queue"):
-                        raise asyncpg.PostgresConnectionError("synthetic private database detail")
                     return await conn.fetchval(query, *args)
 
             pool = Observed()
@@ -75,13 +75,13 @@ def test_grouped_total_matches_exact_owner_project_filter_and_pagination(monkeyp
             route = next(r for r in app.router.routes()
                          if r.method == "GET" and r.resource.canonical == "/api/miniapp/operations")
 
-            async def get(params, *, status=200, calls=4, fallback=False):
+            async def get(params, *, status=200, calls=3, fallback=False):
                 pool.reads.clear()
                 response = await route.handler(make_mocked_request(
                     "GET", "/api/miniapp/operations" + params))
                 assert response.status == status
                 assert len(pool.reads) == calls
-                assert any(sql.startswith("SELECT COUNT(*) FROM operation_queue")
+                assert any("NULL::text AS _counts" in sql
                            for sql in pool.reads) == fallback
                 return json.loads(response.text)
 
@@ -106,18 +106,18 @@ def test_grouped_total_matches_exact_owner_project_filter_and_pagination(monkeyp
             assert verified_empty["total"] == 0 and verified_empty["counts"] == {}
             offset_exhausted = await get(filt + "&offset=100")
             assert offset_exhausted["total"] == 7 and not offset_exhausted["page"]["has_more"]
-            assert (await get("?limit=1", calls=3))["total"] == 10
+            assert (await get("?limit=1", calls=2))["total"] == 10
             await get("?project_id=30", status=404, calls=1)
             pool.grouped_outage = True
-            recovered = await get(filt + "&status=active&limit=1", calls=5, fallback=True)
+            recovered = await get(filt + "&status=active&limit=1", calls=4, fallback=True)
             assert recovered["total"] == 2 and recovered["counts"] == {} and recovered["page"]["has_more"]
 
             pool.total_outage = True
-            unavailable = await get(filt, status=503, calls=5, fallback=True)
+            unavailable = await get(filt, status=503, calls=4, fallback=True)
             assert "operations" not in unavailable and "private database" not in str(unavailable)
             pool.grouped_outage = False
             pool.page_outage = True
-            unavailable = await get(filt, status=503)
+            unavailable = await get(filt, status=503, calls=4, fallback=True)
             assert "operations" not in unavailable and "private database" not in str(unavailable)
         finally:
             await conn.close()

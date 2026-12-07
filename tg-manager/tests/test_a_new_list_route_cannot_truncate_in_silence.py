@@ -56,11 +56,22 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 # «показано N из M» и даёт «показать ещё».
 # И 44 -> 43: список пользователей платформы (админский экран) тоже стал
 # страницей с итогом, и к нему добавился поиск на сервере.
+# 07.12.2026, круг 21: 39 -> 37, и снова правился ИЗМЕРИТЕЛЬ, а не код. Поиск
+# по своим ботам (`find.find_owned_bots`) и ещё одно место собирают конверт
+# страницы запросом: CTE `matches`, из него `page` с `OFFSET $n`, рядом
+# `tally` с `count(*)`, итог уходит колонкой `total`. Слова `has_more` в этой
+# форме нет, и детектор считал её молчаливым потолком. Пробник ниже.
+# 07.12.2026, круг 21: 43 -> 39. Закрыты четыре настоящих потолка: журнал
+# кампании «Радар ниши», журнал прогрева аккаунта, журнал ходов разогрева
+# чата и список кампаний ЛС. У каждого теперь `_list_limit` + честный
+# COUNT(*) + `_page_meta`, экран просит offset и рисует «показать ещё». У
+# кампаний ЛС заодно починены плитки: «Запущено»/«Завершено» считались по
+# загруженной пятидесятке, теперь считает сервер по всей выборке.
 # 07.12.2026: 44 -> 43 без закрытия ни одного потолка — снова правился
 # ИЗМЕРИТЕЛЬ. Карточка канала завела CTE-окно `LIMIT 512` под внешним
 # `LIMIT 8`: наружу уходит восемь строк, то есть виджет, а детектор считал
 # внутреннее окно молчаливым потолком. Пробники на обе стороны стоят ниже.
-BASELINE = 43
+BASELINE = 37
 
 _LIMIT = re.compile(r"\bLIMIT\s+(\d+)")
 
@@ -94,6 +105,36 @@ def _docstring_lines(src: str) -> set[int]:
                 and isinstance(first.value.value, str)):
             out.update(range(first.lineno, (first.end_lineno or first.lineno) + 1))
     return out
+
+
+def _query_text(lines: list[str], i: int) -> str:
+    """Текст ТОГО ЖЕ запроса, в строке которого найден потолок.
+
+    Границы — тройные кавычки: окно ±40/25 строк захватывает соседние запросы,
+    и их OFFSET о нашем не говорит ничего.
+    """
+    start = i
+    while start > 0 and '"""' not in lines[start]:
+        start -= 1
+    end = i
+    while end < len(lines) - 1 and '"""' not in lines[end + 1]:
+        end += 1
+    return "\n".join(lines[start:end + 2])
+
+
+def _query_pages_itself(lines: list[str], i: int, window: str) -> bool:
+    """Запрос сам считает итог и сам берёт страницу.
+
+    Такой формой написан поиск по своим ботам: CTE `matches`, из него `page`
+    с `OFFSET $5` и `tally` с `count(*)`, итог уходит на экран колонкой
+    `total`. Конверт собран руками и без слова `has_more`, но контракт тот же,
+    а детектор считал это молчаливым потолком.
+    """
+    q = _query_text(lines, i)
+    if not re.search(r"OFFSET\s*\$", q, re.I):
+        return False
+    return bool(re.search(r"count\(\*\)", q, re.I)
+                or re.search(r"COUNT\(\*\)|_safe_count\(", window))
 
 
 def _outer_cap_is_small(lines: list[str], i: int) -> bool:
@@ -151,6 +192,8 @@ def _scan(lines: list[str], label: str, skip: set[int] | None = None) -> list[st
         # восьми (`LIMIT 8`). Считать это молчаливым потолком — ложная находка, а
         # храповик с ложной находкой перестают читать (CLAUDE.md).
         if _outer_cap_is_small(lines, i):
+            continue
+        if _query_pages_itself(lines, i, window):
             continue
         out.append(f"{label}:{i + 1} LIMIT {m.group(1)}")
     return out
@@ -278,3 +321,15 @@ def test_the_detector_still_sees_a_plain_ceiling_after_the_relaxation():
     return _json_resp({"items": [dict(r) for r in rows]})
 '''
     assert len(_probe(bad)) == 1, "обычный молчаливый потолок перестал находиться"
+
+
+def test_the_detector_ignores_a_query_that_pages_and_counts_itself():
+    """Пробник: CTE со своим count(*) и OFFSET — не молчаливый потолок."""
+    good = '''
+    row = await pool.fetchrow(
+        """WITH matches AS (SELECT * FROM bots WHERE added_by=$1),
+                page AS (SELECT * FROM matches ORDER BY bot_id LIMIT 30 OFFSET $2),
+                tally AS (SELECT count(*) AS total FROM matches)
+           SELECT page.*, total FROM tally LEFT JOIN page ON true""", uid, off)
+'''
+    assert _probe(good) == [], "запрос сам считает итог и сам листает"

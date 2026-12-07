@@ -42,6 +42,9 @@ def setup_routes(app: web.Application, pool) -> None:
         _get_uid,
         _is_admin,
         _json_resp,
+        _list_limit,
+        _list_offset,
+        _page_meta,
         _resolve_bot_username,
         _text,
         _vault_export_html,
@@ -241,12 +244,16 @@ def setup_routes(app: web.Application, pool) -> None:
         if kind not in ("deleted", "edited"):
             kind = "deleted"
         from services import vault_service as _v
+        lim = _list_limit(request, 100, 500)
+        off = _list_offset(request)
         try:
-            items = await _v.recent_activity(pool, owner_id, kind, limit=100)
+            items = await _v.recent_activity(pool, owner_id, kind, limit=lim, offset=off)
+            total = await _v.recent_activity_total(pool, owner_id, kind)
         except Exception:
             log.exception("vault_recent viewer=%s owner=%s", uid, owner_id)
             return _err(_INTERNAL_ERROR, 500)
-        return _json_resp({"items": items, "kind": kind, "total": len(items)})
+        return _json_resp({"items": items, "kind": kind,
+                           **_page_meta(off, lim, len(items), total)})
 
     async def vault_settings(request: web.Request) -> web.Response:
         """GET — текущие настройки уведомлений; POST — переключить."""

@@ -597,7 +597,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     pool, uid, src["op_type"], params,
                     total_items=int(src["total_items"] or 0),
                     scheduled_for=when, label=label)
-            except _obus.ProjectPublishReviewRequired as exc:
+            except _obus.DeadLetterSourceBusy as exc:
+                return _err(str(exc), 503)
+            except (_obus.ProjectPublishReviewRequired, _obus.DeadLetterReceiptPending) as exc:
                 return _err(str(exc), 409)
             except PermissionError as exc:
                 return _err(str(exc) or "Требуется подписка", 403)

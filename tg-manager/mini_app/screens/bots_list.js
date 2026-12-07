@@ -15,27 +15,23 @@ function _botsCountLabel(n) {
   return n ? n + ' ' + plural(n, 'бот', 'бота', 'ботов') : '';
 }
 
+let _botListGen = 0, _botListBusy = false, _botListSort = null;
+
 async function loadBots() {
+  const gen=++_botListGen, sort=fleetSortQS('bots');
+  _botListBusy=true; BOT_LOADING=false;
   fleetToolsInit('bots');
   if (!document.getElementById('botCatalogGo')) {
     document.getElementById('botSearch')?.insertAdjacentHTML('afterend',
       '<button class="btn btn-s" id="botCatalogGo" onclick="botCatalogGo(this)">Поиск по всем своим ботам</button>');
   }
-  // Последние данные — сразу, свежие заменят их, когда придут (ux_kit.uxStale
-  // держит полоску «показаны последние данные»).
-  if (!BOTS.length) {
-    const c = getCached('infragram_cache_bots');
-    if (c && (c.bots || []).length) {
-      BOTS = c.bots;
-      BOT_OFFSET = BOTS.length;
-      BOT_TOTAL = c.total != null ? c.total : BOTS.length;
-      renderBots();
-      if (typeof uxStale === 'function') uxStale('botList', true);
-    }
-  }
+  // Keep current page rows on a transient refresh failure, but never reuse
+  // a bot list persisted by a different application launch.
+  try { localStorage.removeItem('infragram_cache_bots'); } catch (_) {}
   try {
-    BOT_OFFSET = 0;
-    const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=0' + fleetSortQS('bots'));
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=0' + sort);
+    if (gen!==_botListGen) return;
+    _botListSort=sort;
     catalogResourceMenus.bot = d.resource_menu === true;
     BOTS = d.bots||[];
     BOT_OFFSET = BOTS.length;
@@ -45,13 +41,17 @@ async function loadBots() {
     renderBotFilterChips();
     renderBots();
     if (typeof uxStale === 'function') uxStale('botList', false);
-    setCache('infragram_cache_bots', {bots: BOTS.slice(0, 60), total: BOT_TOTAL});
   } catch(e) {
+    if (gen!==_botListGen) return;
     if (typeof uxStale === 'function') uxStale('botList', false);
-    if (BOTS.length) { toast('⚠️ ' + errRu(e, 'Не удалось обновить список')); return; }
+    if (BOTS.length) {
+      renderBotLoadMore(_botsFiltered().length);
+      if (_botListSort===fleetSortQS('bots')) toast('⚠️ ' + errRu(e, 'Не удалось обновить список'));
+      return;
+    }
     const wrap = document.getElementById('botList');
     if (wrap) { wrap.className=''; wrap.innerHTML = errHtml(errRu(e),'loadBots()'); }
-  }
+  } finally { if (gen===_botListGen) _botListBusy=false; }
 }
 
 // «Загрузить ещё» догружает СЛЕДУЮЩУЮ страницу. Раньше эндпоинт не умел offset,
@@ -59,12 +59,15 @@ async function loadBots() {
 // строки заново, и всё это с потолком 5000, за которым боты были недостижимы.
 // Выбор хранится по bot_id, догрузка его не рвёт.
 async function loadMoreBots() {
-  if (BOT_LOADING || BOTS.length >= BOT_TOTAL) return;
+  if (_botListBusy || BOT_LOADING || BOTS.length >= BOT_TOTAL) return;
+  const gen=_botListGen, sort=fleetSortQS('bots');
+  if (sort!==_botListSort) return;
   BOT_LOADING = true;
   const box = document.getElementById('botLoadMore');
   if (box) box.innerHTML = '<div class="spin-wrap" style="padding:8px"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=' + BOT_OFFSET + fleetSortQS('bots'));
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=' + BOT_OFFSET + sort);
+    if (gen!==_botListGen) return;
     const more = d.bots||[];
     // Пустая страница (ботов удалили между запросами) — дальше идти некуда,
     // иначе кнопка «загрузить ещё» осталась бы вечной.
@@ -81,10 +84,11 @@ async function loadMoreBots() {
     renderBots();
     if (BOT_SEL_MODE) updateBotSelBar();
   } catch(e) {
+    if (gen!==_botListGen) return;
     toast('⚠️ '+(errRu(e,'Ошибка')));
     // Не оставляем застрявшую крутилку: у сценария всегда есть видимый выход.
     if (box) box.innerHTML = '<button class="btn btn-s" onclick="loadMoreBots()" style="width:100%;font-size:13px;padding:10px">↺ Повторить загрузку</button>';
-  } finally { BOT_LOADING = false; }
+  } finally { if (gen===_botListGen) BOT_LOADING = false; }
 }
 
 function onBotSearch(v) {
@@ -129,6 +133,11 @@ function renderBotLoadMore(shownCount) {
   const box = document.getElementById('botLoadMore');
   if (!box) return;
   const loaded = BOTS.length;
+  if (loaded && _botListSort!==fleetSortQS('bots')) {
+    box.innerHTML=`<div class="lst-more-note">${_botListSort===null?'Показан сохранённый список.':'Показан прежний порядок списка.'}</div>`
+      + '<button class="btn btn-s" onclick="loadBots()" style="width:100%;font-size:13px;padding:10px">↺ Повторить обновление</button>';
+    return;
+  }
   if (!loaded || loaded >= BOT_TOTAL) { box.innerHTML=''; return; }
   const filtering = !!(BOT_SEARCH || BOT_FILTER !== 'all');
   // Поиск идёт по загруженным: «ничего не найдено» при неполном списке — не
@@ -196,16 +205,22 @@ async function enableBotMesh() {
 // Полноценный экран, а не всплывающее окно: из списка найденных надо уметь
 // ДЕЙСТВОВАТЬ — подключить конкретного бота или открыть управление уже
 // подключённым. Раньше это был текст без единого действия.
-async function showDiscoveredBots() {
-  push('s-foundbots');
-  txt('foundBotsStats','<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('foundBotsList','');
+let _FB_ROWS = [], _FB_TOTAL = 0;
+async function showDiscoveredBots(more) {
+  if (!more) {
+    push('s-foundbots');
+    txt('foundBotsStats','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('foundBotsList','');
+    _FB_ROWS = []; _FB_TOTAL = 0;
+  }
   try {
-    const d = await api('/api/miniapp/bots/discovered');
-    const bots = d.bots||[];
-    const pending = (d.total||0) - (d.connected||0);
+    const _off = more ? _FB_ROWS.length : 0;
+    const d = await api('/api/miniapp/bots/discovered?limit=200&offset='+_off);
+    const bots = _off ? _FB_ROWS.concat(listOf(d, 'bots')) : listOf(d, 'bots');
+    _FB_ROWS = bots; _FB_TOTAL = totalOf(d, bots);
+    const pending = (_FB_TOTAL||0) - (d.connected||0);
     txt('foundBotsStats', `
-      <div class="kpi-card"><div class="kpi-val">${d.total||0}</div><div class="kpi-lbl">Найдено</div></div>
+      <div class="kpi-card"><div class="kpi-val">${_FB_TOTAL||0}</div><div class="kpi-lbl">Найдено</div></div>
       <div class="kpi-card"><div class="kpi-val" style="${kpiTone(d.connected,'green')}">${d.connected||0}</div><div class="kpi-lbl">Подключено</div></div>
       <div class="kpi-card"><div class="kpi-val" style="color:${pending?'var(--orange,#f59e0b)':'var(--hint)'}">${pending}</div><div class="kpi-lbl">Осталось</div></div>`);
     if (!bots.length) {
@@ -224,7 +239,7 @@ async function showDiscoveredBots() {
             ? `<button class="btn btn-s" style="padding:5px 10px;font-size:12px;min-width:0" onclick="openBotByUsername('${escJs(b.username)}')">⚙️ Управление</button>`
             : `<button class="btn btn-p" style="padding:5px 10px;font-size:12px;min-width:0" onclick="connectOneBot('${escJs(b.username)}')">🔌 Подключить</button>`}
         </div>
-      </div>`).join(''));
+      </div>`).join('') + moreBtn(bots.length, _FB_TOTAL, 'showDiscoveredBots(1)'));
   } catch(e) {
     txt('foundBotsList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('showDiscoveredBots')}));
     txt('foundBotsStats', '');

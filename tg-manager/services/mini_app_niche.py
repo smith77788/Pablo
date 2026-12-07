@@ -180,12 +180,20 @@ def setup_routes(app: web.Application, pool) -> None:
         c = await _own(uid, request.match_info.get("cid"))
         if not c:
             return _err("Кампания не найдена", 404)
+        lim = _list_limit(request, 60, 200)
+        off = _list_offset(request)
         rows = await pool.fetch(
             """SELECT a.kind, a.status, a.detail, a.created_at, n.title, n.username
                  FROM niche_asset_actions a JOIN niche_assets n ON n.id = a.asset_id
                 WHERE a.owner_id=$1 AND n.campaign_id=$2
-                ORDER BY a.created_at DESC LIMIT 60""", uid, int(c["id"]))
-        return _json_resp({"items": [dict(r) for r in rows]})
+                ORDER BY a.created_at DESC, a.id DESC LIMIT $3 OFFSET $4""",
+            uid, int(c["id"]), lim, off)
+        total = await _safe_count(pool,
+            """SELECT COUNT(*) FROM niche_asset_actions a
+                 JOIN niche_assets n ON n.id = a.asset_id
+                WHERE a.owner_id=$1 AND n.campaign_id=$2""", uid, int(c["id"]))
+        return _json_resp({"items": [dict(r) for r in rows],
+                           **_page_meta(off, lim, len(rows), total)})
 
     async def niche_asset_skip(request: web.Request) -> web.Response:
         """Убрать ресурс из работы: не наша тема, не хотим туда."""

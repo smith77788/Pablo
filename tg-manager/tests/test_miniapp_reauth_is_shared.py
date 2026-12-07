@@ -119,7 +119,8 @@ def _run() -> dict:
            # try/catch, обновление не случалось НИ РАЗУ, и проверка мерила
            # поломку стенда, а не код. В node `location` нет — настоящая
            # функция честно отвечает «не зеркало».
-           .replace("__REAUTH__", _fn_source("_mirrorId") + "\n" + _fn_source("_reAuth"))
+           .replace("__REAUTH__", "\n".join(_fn_source(name)
+                    for name in ("_mirrorId", "_editorProof", "_editorAuth", "_reAuth")))
            # Проверка «сервер перезапускается» вызывается из _apiRaw; у
            # подставных ответов нет заголовков — она обязана сказать «нет».
            .replace("__BOOTING__", "const BOOT_RETRY_MAX = 6, BOOT_RETRY_MS = 1;\n"
@@ -132,7 +133,7 @@ def _run() -> dict:
     # `_reAuth` опирается на переменную-ссылку рядом с собой; в вырезанном куске
     # её нет, поэтому объявляем сами — так же, как объявлены подставные fetchT и tg.
     if "_reAuthInFlight" in src:
-        src = "let _reAuthInFlight = null;\n" + src
+        src = "let _reAuthInFlight = null, _editorScope;\n" + src
     if "_reAuthPending" in src:
         src = "let _reAuthPending = false;\n" + src
     with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False,

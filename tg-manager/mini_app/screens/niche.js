@@ -348,22 +348,25 @@ async function nrPresence() {
   }
 }
 
-async function nrOpenLog() {
+async function nrOpenLog(more) {
   const id = NR.openCampaign;
   if (!id) return;
   const box = document.getElementById('nrLog');
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (!more) { NR.log = []; NR.logTotal = 0; box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>'; }
   try {
-    const d = await api(`/api/miniapp/niche/campaign/${Number(id)}/log`);
+    const off = more ? NR.log.length : 0;
+    const d = await api(`/api/miniapp/niche/campaign/${Number(id)}/log?limit=60&offset=${off}`);
+    NR.log = off ? NR.log.concat(listOf(d, 'items')) : listOf(d, 'items');
+    NR.logTotal = totalOf(d, NR.log);
     const kinds = {join: '➕ вступление', comment: '💬 комментарий', reaction: '👍 реакция', error: '⚠️ ошибка'};
-    box.innerHTML = (d.items || []).length ? d.items.map(a => `
+    box.innerHTML = NR.log.length ? NR.log.map(a => `
       <div class="row">
         <div class="row-ico" style="background:${a.status === 'ok' ? 'var(--bg-green-16)' : 'var(--bg-red-16)'}">${a.status === 'ok' ? '✓' : '!'}</div>
         <div class="row-body">
           <div class="row-name">${esc(kinds[a.kind] || a.kind)} · ${esc(a.title || '@' + a.username)}</div>
           <div class="row-val" style="white-space:normal;color:var(--hint)">${esc((a.detail || '').slice(0, 160))}</div>
         </div>
-      </div>`).join('')
+      </div>`).join('') + moreBtn(NR.log.length, NR.logTotal, 'nrOpenLog(1)')
       : empty('📝', 'Действий ещё не было', 'Запустите присутствие — здесь появится, что и где сделали.');
   } catch (e) {
     box.innerHTML = errHtml(errRu(e, 'Не удалось загрузить журнал'), 'nrOpenLog()');

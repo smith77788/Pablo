@@ -96,7 +96,13 @@ def test_the_executor_marks_it_only_after_a_successful_rename():
 
 def test_the_card_shows_the_section_and_the_button():
     assert '<div id="chdNames"></div>' in HTML, "раздела нет в карточке"
-    assert "bindChNames(chId, matches, active);" in HTML, "раздел никто не наполняет"
+    # Имя переменной с id канала в карточке менялось (`chId` -> `expected`),
+    # и проверка литерала краснела от переименования, а не от пропавшей двери.
+    # Нужно другое: раздел наполняется ИЗ ОТКРЫТИЯ карточки и с тремя
+    # доводами — id, сверка актуальности и признак видимости.
+    import re as _re
+    assert _re.search(r"bindChNames\([^)]+,[^)]+,[^)]+\)", HTML), (
+        "раздел никто не наполняет")
     i = HTML.index("function _chNamesRender(")
     body = HTML[i:HTML.index("async function revertChName(", i)]
     assert "revertChName(" in body, "кнопки возврата нет"
