@@ -10960,10 +10960,9 @@ async function _apiRaw(path, opts={}) {
   // FormData (загрузка файла) — НЕ ставим Content-Type: браузер сам выставит
   // multipart с boundary. JSON — как раньше.
   const _isForm = (typeof FormData !== 'undefined' && opts.body instanceof FormData);
-  const {editorScope,..._req}=opts;
-  const _checkScope=()=>{
-    if(editorScope && editorScope!==_editorAuth()) throw new Error('Сеанс изменился');
-  };
+  const {editorScope,editorActive,..._req}=opts;
+  const _inactive=()=>editorScope && editorScope!==_editorAuth() || editorActive && !editorActive();
+  const _checkScope=()=>{ if (_inactive()) throw new Error('Сеанс или форма изменились'); };
   const _hdr = () => {
     _checkScope();
     return _isForm
@@ -11020,7 +11019,7 @@ async function _apiRaw(path, opts={}) {
     try { _pj = await r.clone().json(); } catch(_) {}
     if (_pj && _pj.need_pin) {
       _checkScope();
-      const ok = await askOwnerPin(!!_pj.locked);
+      const ok = await askOwnerPin(!!_pj.locked, _inactive);
       if (!ok) {
         const e = new Error('Нужен код Infragram'); e.need_pin = true; e.cancelled = true; throw e;
       }
@@ -25791,11 +25790,11 @@ async function ownGuardRemove() {
 // Спросить код перед опасным действием и подтвердить его на сервере. Возвращает
 // true, когда сеанс подтверждён (api() повторит исходный запрос). Крутится,
 // пока код не верен или владелец не отменит.
-async function askOwnerPin(locked) {
+async function askOwnerPin(locked, inactive) {
   if (locked) { toast('⚠️ Слишком много попыток — попробуйте позже'); return false; }
   for (;;) {
     const pin = await askPrompt('🔑 Код Infragram', {type:'number', placeholder:'введите код'});
-    if (pin == null) return false;
+    if (pin == null || inactive()) return false;
     try {
       // Прямой fetch, не api(): иначе ответ need_pin этой же ручки зациклил бы.
       const r = await fetchT('/api/miniapp/owner/guard/verify', {
@@ -25804,6 +25803,7 @@ async function askOwnerPin(locked) {
       });
       if (r.ok) return true;
       let j = {}; try { j = await r.json(); } catch(_) {}
+      if (inactive()) return false;
       if (j.locked) { toast('⚠️ Слишком много попыток — попробуйте позже'); return false; }
       toast('⚠️ ' + (j.error || 'Код неверный') + (j.attempts_left != null ? ` (осталось попыток: ${j.attempts_left})` : ''));
     } catch(e) { toast('⚠️ Не удалось проверить код'); return false; }
