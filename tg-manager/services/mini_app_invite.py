@@ -723,10 +723,20 @@ def setup_routes(app: web.Application, pool) -> None:
             rows = await _safe_fetch(pool,
                 "SELECT id FROM tg_accounts WHERE owner_id=$1 AND id=ANY($2::bigint[]) "
                 "AND is_active AND session_str IS NOT NULL", uid, _ids)
+            _eligible = len(rows or [])
         else:
+            # «Вступить всеми» берёт двести самых доверенных аккаунтов — живое
+            # вступление флотом стоит коннекта на каждый аккаунт, и снимать
+            # потолок нельзя. Но молчать о нём нельзя тоже: владелец с тремя
+            # сотнями аккаунтов читал «вступление всеми» и получал двести, не
+            # узнав об этом ниоткуда. Отдаём оба числа.
             rows = await _safe_fetch(pool,
                 "SELECT id FROM tg_accounts WHERE owner_id=$1 AND is_active "
-                "AND session_str IS NOT NULL ORDER BY trust_score DESC NULLS LAST LIMIT 200", uid)
+                "AND session_str IS NOT NULL"
+                " ORDER BY trust_score DESC NULLS LAST, id LIMIT 200", uid)
+            _eligible = await _safe_count(pool,
+                "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active"
+                " AND session_str IS NOT NULL", uid) or 0
         acc_ids = [int(r["id"]) for r in (rows or [])]
         if not acc_ids:
             return _err("Нет доступных активных аккаунтов", 400)
@@ -747,7 +757,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 total_items=len(acc_ids),
                 label=f"Вступление в {group} × {len(acc_ids)} акк.",
             )
-            return _json_resp({"ok": True, "op_id": op_id, "accounts": len(acc_ids)})
+            return _json_resp({"ok": True, "op_id": op_id,
+                               "accounts": len(acc_ids),
+                               "accounts_eligible": int(_eligible or len(acc_ids))})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
         except Exception:

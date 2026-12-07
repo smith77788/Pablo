@@ -21007,7 +21007,10 @@ async function checkAllProxies() {
   toast('🔄 Проверяю все прокси…');
   try {
     const r = await api('/api/miniapp/proxies/check_all', {method:'POST'});
-    toast(`✅ Проверено: ${r.checked} · 🟢 живых: ${r.alive}`);
+    const pxTotal = Number(r.total || r.checked || 0);
+    // Остаток называем вслух: «проверено 200» при трёхстах прокси читалось
+    // как «проверены все», и мёртвая прокси за двухсотой не всплывала никогда.
+    toast(`✅ Проверено: ${r.checked}${pxTotal > Number(r.checked || 0) ? ' из ' + num(pxTotal) : ''} · 🟢 живых: ${r.alive}`);
     loadProxies();
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
@@ -29272,7 +29275,13 @@ async function joinAllToGroup() {
   if (el) el.innerHTML = '<span style="color:var(--hint)">Ставлю операцию вступления…</span>';
   try {
     const r = await api('/api/miniapp/invite/join_all', {method:'POST', body:JSON.stringify({group})});
-    if (el) el.innerHTML = `<div style="padding:8px 10px;background:var(--bg2);border-radius:10px;line-height:1.6">🚪 Вступление запущено фоном (операция #${r.op_id}) — ${r.accounts||0} акк. вступают в «${esc(group)}». Прогресс — в разделе «Операции».</div>`;
+    // Потолок вступления — двести аккаунтов; у владельца с большим флотом
+    // «вступить всеми» брало двести и не говорило об остальных.
+    const jaTaken = Number(r.accounts || 0), jaAll = Number(r.accounts_eligible || 0);
+    const jaRest = jaAll > jaTaken
+      ? ` Взято ${num(jaTaken)} самых доверенных из ${num(jaAll)} — остальные можно добавить вторым запуском.`
+      : '';
+    if (el) el.innerHTML = `<div style="padding:8px 10px;background:var(--bg2);border-radius:10px;line-height:1.6">🚪 Вступление запущено фоном (операция #${r.op_id}) — ${jaTaken} акк. вступают в «${esc(group)}».${jaRest} Прогресс — в разделе «Операции».</div>`;
     toast('✅ Вступление запущено (операция #'+r.op_id+')');
   } catch(e) { if (el) el.innerHTML = '<span style="color:var(--red)">'+esc(errRu(e,'Ошибка'))+'</span>'; }
 }
@@ -32921,7 +32930,9 @@ async function loadOfficialReportChannels() {
 // цели одним нажатием и группировка по цели. Раньше строки не открывались,
 // а список обрывался на последних тридцати.
 let STRIKE_Q = '', STRIKE_STATE = '', STRIKE_GROUP = false, STRIKE_OPS = [],
-    STRIKE_TARGETS = [], STRIKE_PAGE = null, STRIKE_HAS_ACCESS = false, STRIKE_QT = null;
+    STRIKE_TARGETS = [], STRIKE_TARGETS_TOTAL = 0, STRIKE_TARGETS_SUM = null,
+    STRIKE_PAGE = null,
+    STRIKE_HAS_ACCESS = false, STRIKE_QT = null;
 function _strikeHistQuery(offset) {
   let u = '/api/miniapp/strike/history?limit=30&offset=' + (offset || 0);
   if (STRIKE_Q) u += '&q=' + encodeURIComponent(STRIKE_Q);
@@ -32932,7 +32943,11 @@ function _strikeHistQuery(offset) {
 function _strikeTakePage(hist, more) {
   const ops = (hist && hist.operations) || [];
   STRIKE_OPS = more ? STRIKE_OPS.concat(ops.filter(o => !o.in_progress)) : ops;
-  if (!more) STRIKE_TARGETS = (hist && hist.targets) || [];
+  if (hist && hist.targets_summary) STRIKE_TARGETS_SUM = hist.targets_summary;
+  const tg = (hist && hist.targets) || [];
+  STRIKE_TARGETS = more ? STRIKE_TARGETS.concat(tg) : tg;
+  if (hist && hist.targets_total != null) STRIKE_TARGETS_TOTAL = Number(hist.targets_total) || 0;
+  else if (!more) STRIKE_TARGETS_TOTAL = tg.length;
   STRIKE_PAGE = (hist && hist.page) || null;
 }
 // Каркас управления строится из JS: разметка экрана грузится при первом
@@ -32975,6 +32990,13 @@ async function loadMoreStrike() {
   catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось загрузить')); return; }
   renderStrikeList();
 }
+// Свод «по целям» тоже страница: без этой кнопки владелец с длинной историей
+// видел сотню целей как все цели, по которым он когда-либо работал.
+async function loadMoreStrikeTargets() {
+  try { _strikeTakePage(await api(_strikeHistQuery(STRIKE_TARGETS.length)), true); }
+  catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось загрузить')); return; }
+  renderStrikeList();
+}
 function _strikeDownBadge(vs, blocked) {
   return vs === 'down' ? '<span class="badge b-gr">🎯 цель снята</span>'
     : vs === 'up' ? '<span class="badge b-or">⚠️ цель не заблокирована</span>'
@@ -32984,11 +33006,22 @@ function renderStrikeList() {
   _strikeRenderChips();
   if (STRIKE_GROUP) {
     if (!STRIKE_TARGETS.length) { txt('strikeList', empty('🗂', 'Целей не найдено', STRIKE_Q ? 'Измените поиск' : 'Жалоб пока не было')); return; }
-    txt('strikeList', STRIKE_TARGETS.map((t, i) => `<div class="row" style="cursor:pointer" role="button" tabindex="0" onclick="strikeOpenTarget(${i})">
+    // Плитки считает СЕРВЕР по всем целям: сумма по загруженной странице
+    // менялась бы от нажатия «показать ещё» и не отвечала бы на вопрос
+    // «сколько целей я снял».
+    const sm = STRIKE_TARGETS_SUM;
+    const kpi = sm ? `<div style="display:flex;gap:6px;margin:0 0 10px">`
+      + `<div class="kpi-mini"><div class="kpi-mini-v">${num(sm.targets)}</div><div class="kpi-mini-l">целей</div></div>`
+      + `<div class="kpi-mini"><div class="kpi-mini-v">${num(sm.runs)}</div><div class="kpi-mini-l">запусков</div></div>`
+      + `<div class="kpi-mini"><div class="kpi-mini-v" style="color:var(--green)">${num(sm.down)}</div><div class="kpi-mini-l">снято</div></div>`
+      + `<div class="kpi-mini"><div class="kpi-mini-v" style="color:var(--orange)">${num(sm.up)}</div><div class="kpi-mini-l">стоят</div></div>`
+      + `</div>` : '';
+    txt('strikeList', kpi + STRIKE_TARGETS.map((t, i) => `<div class="row" style="cursor:pointer" role="button" tabindex="0" onclick="strikeOpenTarget(${i})">
         <div class="row-ico" style="background:var(--bg-red-16)">🎯</div>
         <div class="row-body"><div class="row-name">${esc(t.target)} ${_strikeDownBadge(t.verified_status)}</div>
         <div class="row-val">Запусков: ${num(t.runs)} · жалоб: ${num(t.reports)}${t.last_at ? ' · ' + ago(t.last_at) : ''}</div></div>
-        <div class="row-right"><span class="chev">›</span></div></div>`).join(''));
+        <div class="row-right"><span class="chev">›</span></div></div>`).join('')
+      + moreBtn(STRIKE_TARGETS.length, STRIKE_TARGETS_TOTAL, 'loadMoreStrikeTargets()'));
     return;
   }
   const ops = STRIKE_OPS;
@@ -36301,15 +36334,24 @@ async function ecoEdit() {
     openEcoDetail(CUR_ECO_ID, name.trim());
   } catch(err) { toast('⚠️ ' + errRu(err, 'Не удалось сохранить')); }
 }
-async function openEcoDetail(ecoId, ecoName) {
+// Участники копятся страницами: убрать участника можно только с той строки,
+// что на экране, а список обрывался пятьюдесятью — и экран честно писал
+// «показано 50 из 70», то есть объявлял тупик.
+let ECO_MEMBERS = [];
+async function openEcoDetail(ecoId, ecoName, more) {
   CUR_ECO_ID = ecoId;
-  push('s-ecodetail');
-  document.getElementById('ecodetail-name').textContent = ecoName||'Экосистема';
-  txt('ecodetail-body','<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!more) {
+    push('s-ecodetail');
+    ECO_MEMBERS = [];
+    document.getElementById('ecodetail-name').textContent = ecoName||'Экосистема';
+    txt('ecodetail-body','<div class="spin-wrap"><div class="spin"></div></div>');
+  }
   try {
-    const d = await api(`/api/miniapp/ecosystem/${ecoId}`);
+    const _off = more ? ECO_MEMBERS.length : 0;
+    const d = await api(`/api/miniapp/ecosystem/${ecoId}?limit=50&offset=${_off}`);
     const e = d.eco;
-    const members = d.members||[];
+    ECO_MEMBERS = _off ? ECO_MEMBERS.concat(listOf(d, 'members')) : listOf(d, 'members');
+    const members = ECO_MEMBERS;
     const total = d.members_total != null ? d.members_total : members.length;
     const events = d.events||[];
     const sevCls = {info:'b-bl',warning:'b-or',error:'b-rd',critical:'b-rd'};
@@ -36350,9 +36392,8 @@ async function openEcoDetail(ecoId, ecoName) {
             <span class="chev">›</span>
           </div></div>`;
       }).join('');
-      if (total > members.length) {
-        html += `<div style="padding:8px 12px;font-size:11px;color:var(--hint)">Показано ${num(members.length)} из ${num(total)} — последние добавленные.</div>`;
-      }
+      html += moreBtn(members.length, total,
+        `openEcoDetail(${Number(ecoId)}, '${escJs(String(ecoName||''))}', 1)`);
     }
     html += `</div>
       <div class="sec" style="margin-top:8px">События${events.length?' ('+events.length+')':''}</div>
