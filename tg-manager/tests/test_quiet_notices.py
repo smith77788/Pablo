@@ -11,8 +11,8 @@
 Правило теперь такое:
   * «×» на полосе — «видел»: полоса молчит, пока число не ВЫРАСТЕТ; стало
     лучше — порог опускается, чтобы новая беда после починки не пряталась;
-  * красный значок — только беда (аккаунты); признанная беда остаётся на
-    вкладке тихой точкой, а не исчезает;
+  * красный значок — только беда (аккаунты); «×» на полосе прячет и его,
+    пока беды не станет больше (уточнение владельца: «их нельзя скрыть»);
   * непрочитанное и идущая работа — спокойный цвет, и гаснут, когда вкладку
     открыли;
   * строка входов владельца появляется, только когда другие входы есть, а
@@ -82,7 +82,7 @@ assert.equal(run("quietHidden('k', 1)"), false, 'ноль стирает «ви�
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="нужен node")
-def test_red_is_for_trouble_and_seen_trouble_is_a_quiet_dot():
+def test_red_is_for_trouble_and_hidden_trouble_comes_back_when_worse():
     _node(r"""
 run("CUR = 'bots'");
 run("TAB_BADGE_COUNTS = {accounts: 1, notifications: 8}");
@@ -102,12 +102,12 @@ assert.equal(acc.textContent, '1', 'один взгляд беду не чини
 
 run("badgeSrcHide('accounts')");
 assert.equal(nodes['badgeSrc-accounts'].innerHTML, '', '«×» прячет полосу');
-assert.match(acc.className, /is-dot/, 'признанная беда — тихая точка');
-assert.equal(acc.style.display, '', 'и не исчезает совсем');
+assert.equal(acc.style.display, 'none', '«×» прячет и цифру на вкладке');
 
 run("TAB_BADGE_COUNTS = {accounts: 2, notifications: 9}");
 run("setTabBadge('accounts', 2); renderBadgeSource('accounts', 2); setTabBadge('notifications', 9)");
-assert.equal(acc.className, 'tab-badge', 'стало хуже — снова красная цифра');
+assert.equal(acc.style.display, '', 'стало хуже — снова красная цифра');
+assert.equal(acc.className, 'tab-badge');
 assert.equal(acc.textContent, '2');
 assert.notEqual(nodes['badgeSrc-accounts'].innerHTML, '', 'и полоса вернулась');
 assert.equal(home.style.display, '', 'новое непрочитанное — снова видно');
@@ -138,6 +138,23 @@ ctx.api = async () => { if (answer instanceof Error) throw answer; return answer
   await run('loadAccOwnerSessions()');
   assert.equal(box.hidden, false, 'сбой проверки не прячется за «видел»');
 })().catch(e => { console.error(e); process.exitCode = 1; });
+""", "quiet_notices.js", "accounts_list.js")
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="нужен node")
+def test_survival_remark_can_be_hidden_until_it_gets_worse():
+    _node(r"""
+const d = lvl => ({windows: {'7': {lost: 0, base: 3}, '30': {base: 3, lost: 0, lost_pct: 0,
+  restricted: 2, recovered: 2, survival_pct: 100}}, verdict: {level: lvl, text: 'Ограничений больше нормы'}});
+let html = run('renderAccSurvival')(d('warn'));
+assert.match(html, /есть замечание/);
+assert.match(html, /accSurvivalHide\(1\)/, 'замечание можно скрыть');
+run('quietAck')('survival', 1);
+html = run('renderAccSurvival')(d('warn'));
+assert.doesNotMatch(html, /есть замечание/, 'скрытое молчит');
+assert.doesNotMatch(html, /accSurvivalHide/);
+html = run('renderAccSurvival')(d('bad'));
+assert.match(html, /потери выше нормы/, 'стало хуже — вернулось');
 """, "quiet_notices.js", "accounts_list.js")
 
 

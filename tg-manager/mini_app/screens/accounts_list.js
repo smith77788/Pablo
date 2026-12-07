@@ -892,6 +892,12 @@ function accRu(v) {
 // Выживаемость флота — главная цифра здоровья: сколько аккаунтов из ста ушло
 // за неделю и месяц, лучше ли это прошлой недели и что убивает флот. Карточка
 // второстепенна: любая ошибка просто прячет её, список аккаунтов не трогает.
+// «Скрыть замечание» выживаемости: до ухудшения уровня.
+function accSurvivalHide(rank) {
+  if (typeof quietAck === 'function') quietAck('survival', rank);
+  loadAccSurvival();
+}
+
 async function loadAccSurvival() {
   const box = document.getElementById('accSurvival');
   if (!box) return;
@@ -914,7 +920,11 @@ function renderAccSurvival(d) {
   const trTxt = tr.direction === 'better' ? '↓ лучше прошлой недели (' + tr.prev_week + ')'
               : tr.direction === 'worse' ? '↑ хуже прошлой недели (' + tr.prev_week + ')'
               : 'как на прошлой неделе';
-  const flag = v.level === 'bad' ? '⚠ потери выше нормы' : (v.level === 'warn' ? '⚠ есть замечание' : '');
+  // Замечание тоже можно скрыть: молчит, пока уровень не станет хуже
+  // (warn → bad). Владелец: «их нельзя скрыть» (07.12.2026).
+  const rank = v.level === 'bad' ? 2 : (v.level === 'warn' ? 1 : 0);
+  const quiet = rank && typeof quietHidden === 'function' && quietHidden('survival', rank);
+  const flag = quiet ? '' : (rank === 2 ? '⚠ потери выше нормы' : (rank === 1 ? '⚠ есть замечание' : ''));
   const head = '<summary class="acc-surv-head"><span>🛡 Выживаемость 30 дней: <span style="color:' + tone + '">'
     + w30.survival_pct + '%</span></span>'
     + (flag ? '<span class="acc-surv-flag" style="color:' + tone + '">' + flag + '</span>' : '')
@@ -939,7 +949,9 @@ function renderAccSurvival(d) {
       ' аккаунто-часов, отказов прокси — ' + pd.outages +
       (pd.open_now ? '. Сейчас стоят ' + pd.accounts_now + ' ' + plural(pd.accounts_now, 'аккаунт', 'аккаунта', 'аккаунтов') + ' на ' + pd.open_now + ' мёртвых прокси' : '') + '</div>');
   }
-  if (v.text) lines.push('<div style="margin-top:4px;color:' + tone + '">' + esc(v.text) + '</div>');
+  if (v.text) lines.push('<div style="margin-top:4px;color:' + (quiet ? 'var(--hint)' : tone) + '">' + esc(v.text) + '</div>');
+  if (rank && !quiet) lines.push('<button type="button" class="btn btn-s" style="margin-top:6px;padding:6px 12px;font-size:13px"'
+    + ' onclick="accSurvivalHide(' + rank + ')">Скрыть замечание</button>');
   return '<details class="acc-surv">' + head + '<div class="acc-surv-body">' + lines.join('') + '</div></details>';
 }
 

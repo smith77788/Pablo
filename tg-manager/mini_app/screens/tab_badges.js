@@ -105,8 +105,7 @@ function renderBadgeSource(key, n) {
     + ' onclick="badgeSrcHide(\'' + key + '\')">×</button></div>';
 }
 
-// «×» на полосе: прячет её и успокаивает значок вкладки, пока число не
-// вырастет. Беда не исчезает — на вкладке остаётся тихая точка.
+// «×» на полосе: прячет её и цифру на вкладке, пока число не вырастет.
 function badgeSrcHide(key) {
   const n = Number(TAB_BADGE_COUNTS[key]) || 0;
   if (typeof quietAck === 'function') {
@@ -140,11 +139,13 @@ function setTabBadge(key, n) {
   }
   const num = Number(n) || 0;
   const bad = TAB_BADGE_TONE[key] === 'bad';
-  // Увиденное: беда остаётся тихой точкой без цифры, остальное гаснет.
+  // Увиденное или скрытое «×» гаснет совсем, пока число не вырастет:
+  // владелец просил именно «скрыть», а не «приглушить» (07.12.2026). Сама
+  // беда остаётся видна на экране — в счётчиках «Мёртвые», «Спамблок».
   const seen = num > 0 && _badgeQuiet('tab:' + key, num);
-  el.className = 'tab-badge' + (bad ? '' : ' is-info') + (seen ? ' is-dot' : '');
-  el.textContent = seen ? '' : (num > 99 ? '99+' : String(num));
-  el.style.display = num && (bad || !seen) ? '' : 'none';
+  el.className = 'tab-badge' + (bad ? '' : ' is-info');
+  el.textContent = num > 99 ? '99+' : String(num);
+  el.style.display = num && !seen ? '' : 'none';
   // Вкладка со значком обязана называть его вслух: иначе человек со
   // скринридером слышит «Аккаунты», а не «Аккаунты, 3 требуют внимания».
   tab.setAttribute('aria-label', (tab.querySelector('.tab-lbl')
