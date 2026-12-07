@@ -7144,6 +7144,8 @@ textarea.ff-control{resize:vertical}
   <div class="sub-sb">
     <div id="referralStats" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:8px 16px 12px"></div>
     <div id="referralCode" style="padding:8px 16px 12px"></div>
+    <div class="sec">Начисления днями подписки</div>
+    <div id="referralBonus" style="padding:0 16px 12px"></div>
     <div class="sec">Выплата комиссии</div>
     <div id="referralPayout" style="padding:0 16px 12px"></div>
     <div class="sec">Рефералы</div>
@@ -27728,7 +27730,18 @@ async function openReferral() {
       <div class="kpi-card"><div class="kpi-val">${d.referral_count||0}</div><div class="kpi-lbl">Рефералов</div></div>
       <div class="kpi-card"><div class="kpi-val">${d.paid_count||0}</div><div class="kpi-lbl">Оплативших</div></div>
       <div class="kpi-card"><div class="kpi-val" style="${kpiTone(d.total_earned,'green')}">$${Number(d.total_earned||0).toFixed(2).replace('.',',')}</div><div class="kpi-lbl">Заработано</div></div>
+      ${Number(d.bonus_days||0)?`<div class="kpi-card"><div class="kpi-val" style="${kpiTone(d.bonus_days,'green')}">+${num(d.bonus_days)}</div><div class="kpi-lbl">дней подписки</div></div>`:''}
     `);
+    // Вторая награда программы — ДНИ подписки с каждой оплаты приглашённого
+    // (referral_commissions). Экран показывал только денежную комиссию
+    // амбассадора, а дни владелец видел один раз во всплывшем уведомлении и
+    // больше нигде.
+    txt('referralBonus', Number(d.bonus_days||0)
+      ? `<div class="lst"><div class="row"><div class="row-body">
+           <div class="row-name">Начислено дней подписки</div>
+           <div class="row-val" style="white-space:normal">${num(d.bonus_count)} ${plural(Number(d.bonus_count||0),'начисление','начисления','начислений')} · ${d.bonus_pct||0}% от срока, который оплачивают приглашённые</div>
+         </div><div class="row-right" style="${kpiTone(d.bonus_days,'green')}">+${num(d.bonus_days)} ${plural(Number(d.bonus_days||0),'день','дня','дней')}</div></div></div>`
+      : `<div class="hint" style="padding:0 16px 8px">Пока ни одного начисления днями. С каждой оплаты приглашённого вам идёт ${d.bonus_pct||0}% его срока подписки.</div>`);
     txt('m-ref-val',`${d.referral_count||0} рефералов · ${d.commission_rate||0}% комиссия`);
     // Экран показывал голый код и писал «Поделитесь кодом!» — поделиться было
     // нечем: ни копирования, ни ссылки. Бот отдаёт t.me/<бот>?start=<код>
@@ -38766,7 +38779,11 @@ async function openFunnelSteps(fid, fname) {
       </div>
       <div class="sec" style="margin-top:8px">Кто сейчас в воронке</div>`;
     if (!runs.total) {
-      html += `<div class="hint" style="padding:0 16px 8px">Пока никто: люди попадают в воронку сами, когда подходят под сегмент «${esc(AF_SEG_RU[f.target_segment]||f.target_segment||'')}».</div>`;
+      // Подсказка здесь ВРАЛА: «люди попадают в воронку сами». Сами они не
+      // попадают — `auto_funnel_runs` заполняет ровно один путь, запуск по
+      // срезу, и его единственная дверь жила в боте. То есть воронка,
+      // собранная в приложении, не отправляла ничего и никогда.
+      html += `<div class="hint" style="padding:0 16px 8px">Пока никто. Люди не попадают в воронку сами — её нужно запустить по срезу подписчиков бота; повторный запуск безопасен, тех, кто уже идёт, он не трогает.</div>`;
     } else {
       const _fp = (q, t) => `openFunnelPeople('auto',${fid},'${esc(t)}','${q}')`;
       html += `<div style="display:flex;gap:8px;padding:0 16px 8px;flex-wrap:wrap">
@@ -38798,10 +38815,36 @@ async function openFunnelSteps(fid, fname) {
       html += '</div>';
       html += `<div style="padding:12px 16px"><button class="btn btn-p" style="width:100%" onclick="afStepAdd(${fid})">+ Добавить шаг</button></div>`;
     }
+    // Запуск по срезу: до этого воронку в приложении можно было собрать, но
+    // не включить. Срезы и их подписи приходят с сервером (d.segments).
+    AF_LAUNCH_SEG = (d.segments || []);
+    if (steps.length) {
+      html += `<div style="padding:0 16px 14px"><button class="btn btn-s" style="width:100%" onclick="afLaunch(${fid})">🚀 Поставить в воронку подписчиков</button>
+        <div class="hint" style="margin-top:6px">Добавит в воронку всех из выбранного среза, кто в ней ещё не идёт.</div></div>`;
+    }
     txt('afsteps-body', html);
   } catch(e) {
     txt('afsteps-body', errHtml(errRu(e), `openFunnelSteps(${Number(fid)},'${esc(String(fname||''))}')`));
   }
+}
+
+let AF_LAUNCH_SEG = [];
+// Запуск авто-воронки по срезу подписчиков. Отчёт приходит с сервера уже
+// по-русски и уже различает «в срезе никого» от «все уже идут»: раньше на
+// оба случая экран бота печатал «Запущено: 0».
+async function afLaunch(fid) {
+  const segs = AF_LAUNCH_SEG.length ? AF_LAUNCH_SEG
+    : [{value:'all', label:'Все подписчики бота'}];
+  const seg = await askChoice('Кого поставить в воронку',
+    segs.map(s2 => ({label: s2.label, value: s2.value})));
+  if (!seg) return;
+  if (!await askConfirm('Поставить этих подписчиков в воронку? Тех, кто уже идёт по ней, это не затронет.')) return;
+  try {
+    const r = await api(`/api/miniapp/auto_funnel/${Number(fid)}/launch`,
+      {method:'POST', body: JSON.stringify({segment: seg})});
+    toast(r.message || 'Готово');
+    await openFunnelSteps(fid, document.getElementById('afsteps-name').textContent);
+  } catch(e) { toast('❗ ' + errRu(e)); }
 }
 
 // Шаги заводились только из Telegram-бота, и экран честно отправлял туда.
