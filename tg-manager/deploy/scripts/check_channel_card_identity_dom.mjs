@@ -84,6 +84,37 @@ async function flush(p) {
 }
 
 for (const width of [320,390]) {
+  test(`${width}px: resource journal changes with card and reports read failure with retry`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    await p.evaluate(()=>{window.detailAttempt=openChannel('-101');});
+    await (await next()).reply({channel:row(-101,'Канал А'),recent_ops:[
+      {id:11,label:'Проверка канала А',status:'done',done_items:1,total_items:1},
+    ]});
+    await p.evaluate(()=>window.detailAttempt);
+    await body(p).getByText('Журнал ресурса',{exact:true}).click();
+    assert.ok(await body(p).getByText('Проверка канала А',{exact:true}).isVisible());
+    assert.ok(await body(p).getByRole('button',{name:'Открыть операцию'}).isVisible());
+
+    await p.evaluate(()=>{window.detailAttempt=openChannel('-202');});
+    const failure=await next();
+    await failure.reply({channel:row(-202,'Чат Б','supergroup'),recent_ops:null});
+    await p.evaluate(()=>window.detailAttempt);
+    assert.ok(await body(p).getByText('Чат Б',{exact:true}).isVisible());
+    assert.ok(await body(p).getByText('Журнал недоступен',{exact:true}).isVisible());
+    assert.ok(await menu(p).isVisible(),'journal failure must not disable the resource menu');
+    assert.equal(await body(p).getByText('Проверка канала А',{exact:true}).count(),0);
+    await body(p).getByRole('button',{name:/Повторить/}).click();
+    const retry=await next();
+    assert.equal(retry.u.pathname,failure.u.pathname);
+    await retry.reply({channel:row(-202,'Чат Б','supergroup'),recent_ops:[]});
+    await body(p).getByText('Чат Б',{exact:true}).waitFor();
+    assert.equal(await body(p).getByText('Журнал ресурса',{exact:true}).count(),0);
+    assert.equal(await body(p).getByText('Журнал недоступен',{exact:true}).count(),0);
+    assert.equal(await body(p).getByText('Проверка канала А',{exact:true}).count(),0);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    assert.deepEqual(writes,[]);
+  });
+
   test(`${width}px: refuse inconsistent detail before displaying controls; retry same resource`,async t=>{
     const {p,next,writes,secondary}=await fixture(t,width);
     await p.evaluate(()=>{window.detailAttempt=openChannel('-101');});

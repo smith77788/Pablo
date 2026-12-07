@@ -16446,14 +16446,13 @@ function buildChDetail(d) {
   // Старые кнопки передают число; меню ⋯ сохраняет точный строковый ID.
   const numericActions = Number.isSafeInteger(c.channel_id);
   const acc = d.linked_account;
-  const ops = d.recent_ops||[];
+  const ops = d.recent_ops;
 
   const name = c.title||(c.username?'@'+c.username:'Канал #'+pinChannelId);
   const initials = name.slice(0,2).toUpperCase();
   const type = c.type==='supergroup'?'💬 Супергруппа':c.type==='channel'?'📡 Канал':'💬 Чат';
 
-  const recentOpsHtml = ops.length ? `
-    <div class="sec" style="margin-top:8px">Последние операции</div>
+  const recentOpsHtml = ops?.length ? `
     <div class="lst">${ops.map(o=>{
       const [bc,bl]=stb(o.status);
       return `<div class="li" style="cursor:default">
@@ -16465,7 +16464,8 @@ function buildChDetail(d) {
         ${Number.isSafeInteger(Number(o.id)) && Number(o.id) > 0
           ? `<button type="button" class="btn btn-s ui-resource-operation" onclick="openOpDetail(${Number(o.id)})" aria-label="Открыть операцию">›</button>` : ''}
       </div>`;
-    }).join('')}</div>` : '';
+    }).join('')}</div>`
+    : ops===null ? errHtml('Журнал недоступен', retryCall('openChannel',pinChannelId)) : '';
 
   return `
     <div class="profile-hdr">
@@ -16493,7 +16493,7 @@ function buildChDetail(d) {
         <button class="btn btn-s" onclick="openChAutopost([${c.channel_id}])">🔁 Автопостинг</button>
       </div>
       <div id="chdAutoposts"></div>`)}` :
-    '<p class="field-note">Для этого ID доступны действия из меню ⋯.</p>'}
+    '<p class="field-note">Действия в меню ⋯.</p>'}
     ${UI.resourceFold('История названий', '', '<div id="chdNames"></div>')}
     ${numericActions ? `${UI.resourceFold('Участники и доступ', 'Ссылки и права', `
       <div class="ui-resource-grid">
@@ -16511,7 +16511,7 @@ function buildChDetail(d) {
         : `<button class="btn btn-d" onclick="openChDestructive('delete',[${c.channel_id}])">💥 Удалить в Telegram</button>`}
       <button class="btn btn-s" onclick="removeChannel(${c.channel_id}, this)">🗑 Убрать из системы</button>
       </div>`)}` : ''}
-    ${UI.resourceFold('Сведения о ресурсе', 'Статистика и владелец', `
+    ${UI.resourceFold('Сведения', 'Статистика и владелец', `
     <div class="lst">
       <div class="row"><div class="row-ico" style="background:var(--bg-blue-16)">👥</div>
         <div class="row-body"><div class="row-name">Участников</div><div class="row-val">${num(c.member_count||0)}</div></div>
@@ -16548,7 +16548,7 @@ function buildChDetail(d) {
     </div>`:''}
 
     `)}
-    ${recentOpsHtml ? UI.resourceFold('Журнал ресурса', '', recentOpsHtml) : ''}
+    ${recentOpsHtml ? UI.resourceFold('Журнал ресурса', '', recentOpsHtml, ops===null) : ''}
     <div style="height:16px"></div>`;
 }
 
