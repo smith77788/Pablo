@@ -178,6 +178,30 @@ async def _list_tables(conn, exclude: set[str]) -> list[str]:
     return [r["tablename"] for r in rows if r["tablename"] not in exclude]
 
 
+async def _log_sequence_read_preflight(conn) -> None:
+    """Report aggregate read ACLs on the same connection that takes the backup.
+
+    Diagnostic only: a missing privilege or a failed check must not alter
+    archive creation. A savepoint contains PostgreSQL statement failures.
+    """
+    try:
+        async with conn.transaction():
+            row = await conn.fetchrow("""
+                SELECT count(*) AS total,
+                       count(*) FILTER (
+                           WHERE NOT pg_catalog.has_schema_privilege(n.oid, 'USAGE')
+                              OR NOT pg_catalog.has_sequence_privilege(c.oid, 'SELECT')
+                       ) AS unavailable
+                  FROM pg_catalog.pg_namespace n
+                  JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid
+                 WHERE n.nspname = 'public' AND c.relkind = 'S'
+            """, timeout=3.0)
+    except Exception as exc:
+        log.warning("backup sequence read preflight failed: error_type=%s", type(exc).__name__)
+        return
+    log.info("backup sequence read preflight: total=%d unavailable=%d", row["total"], row["unavailable"])
+
+
 async def _dump_sequences(conn) -> tuple[dict[str, int], dict[str, bool]]:
     rows = await conn.fetch(
         "SELECT sequence_name FROM information_schema.sequences WHERE sequence_schema='public'")
@@ -220,6 +244,7 @@ async def create_archive(pool, *, exclude: Optional[set[str]] = None) -> bytes:
         # Так же обеспечивает консистентность pg_dump.
         async with conn.transaction(isolation="repeatable_read"):
             tables = await _list_tables(conn, exclude)
+            await _log_sequence_read_preflight(conn)
             manifest["sequences"], manifest["sequence_is_called"] = await _dump_sequences(conn)
             with tarfile.open(fileobj=buf, mode="w:gz") as tar:
                 for tbl in tables:
