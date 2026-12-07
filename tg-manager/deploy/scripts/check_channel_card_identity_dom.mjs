@@ -41,7 +41,7 @@ async function fixture(t,width) {
       }}));
       return;
     }
-    if(/^\/api\/miniapp\/channel\/-[0-9]+$/.test(route)) {
+    if(/^\/api\/miniapp\/channel\/-?[0-9]+$/.test(route)) {
       assert.equal(req.method(),'GET');
       await new Promise(resolve=>requests.push({u,reply:async (json,status=200)=>{
         await r.fulfill({status,json});
@@ -84,6 +84,80 @@ async function flush(p) {
 }
 
 for (const width of [320,390]) {
+  test(`${width}px: PostgreSQL bigint endpoints retain exact identity`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    for (const exact of ['9223372036854775807','-9223372036854775808']) {
+      await p.evaluate(id=>{window.boundaryOpen=openChannel(id);},exact);
+      const request=await next();
+      assert.equal(request.u.pathname,'/api/miniapp/channel/'+exact);
+      await request.reply({channel:row(Number(exact),'Граница '+exact,'channel',exact)});
+      await p.evaluate(()=>window.boundaryOpen);
+      assert.ok(await body(p).getByText('Граница '+exact,{exact:true}).isVisible());
+      assert.ok(await menu(p).isVisible());
+      assert.equal(await body(p).locator('.ui-resource-actions').count(),0);
+    }
+    assert.deepEqual(writes,[]);
+  });
+
+  test(`${width}px: out-of-range decimal IDs never issue a detail request`,async t=>{
+    const {p,requests,writes,secondary}=await fixture(t,width);
+    for (const id of ['9223372036854775808','-9223372036854775809','9'.repeat(42),'01','+1','0','-0']) {
+      await p.evaluate(id=>{window.badChannel=openChannel(id);},id);
+      await flush(p);
+      assert.ok(await body(p).getByText(/Не удалось определить точный ID/).isVisible());
+      assert.ok(await menu(p).isHidden());
+      assert.deepEqual(requests,[]);
+    }
+    assert.deepEqual(secondary,[]);
+    assert.deepEqual(writes,[]);
+  });
+
+  test(`${width}px: main catalogue tap carries exact signed wide resource ID`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    const exact='-9007199254741011';
+    await p.evaluate(()=>{window.catalogOpening=openChannels();});
+    const catalogue=await next();
+    assert.equal(catalogue.u.pathname,'/api/miniapp/channels');
+    await catalogue.reply([row(Number(exact),'Большой канал','channel',exact)]);
+    await p.evaluate(()=>window.catalogOpening);
+    await p.locator('#chList').getByText('Большой канал',{exact:true}).click();
+    const request=await next();
+    assert.equal(request.u.pathname,'/api/miniapp/channel/'+exact);
+    await request.reply({channel:row(Number(exact),'Большой канал','channel',exact)});
+    await body(p).getByText('Большой канал',{exact:true}).waitFor();
+    assert.deepEqual(writes,[]);
+  });
+
+  test(`${width}px: /find bot deep link preserves exact signed wide channel ID`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    const exact='-9007199254741013';
+    await p.evaluate(ref=>{window.deepOpen=openFoundObject(ref);},'channels.'+exact);
+    const request=await next();
+    assert.equal(request.u.pathname,'/api/miniapp/channel/'+exact);
+    await request.reply({channel:row(Number(exact),'Группа из бота','supergroup',exact)});
+    await p.evaluate(()=>window.deepOpen);
+    assert.ok(await body(p).getByText('Группа из бота',{exact:true}).isVisible());
+    assert.deepEqual(writes,[]);
+  });
+
+  test(`${width}px: normal legacy catalogue ID works and malformed link cannot query a resource`,async t=>{
+    const {p,next,requests,writes}=await fixture(t,width);
+    await p.evaluate(()=>{window.catalogOpening=openChannels();});
+    const old=row(-100152,'Обычный канал');
+    delete old.channel_id_text;
+    await (await next()).reply([old]);
+    await p.evaluate(()=>window.catalogOpening);
+    await p.locator('#chList').getByText('Обычный канал',{exact:true}).click();
+    const request=await next();
+    assert.equal(request.u.pathname,'/api/miniapp/channel/-100152');
+    await request.reply({channel:old});
+    await body(p).getByText('Обычный канал',{exact:true}).waitFor();
+    await p.evaluate(()=>openFoundObject('channels.-100152?foreign=1'));
+    assert.ok(await body(p).getByText(/Не удалось определить точный ID/).isVisible());
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[]);
+  });
+
   test(`${width}px: resource journal changes with card and reports read failure with retry`,async t=>{
     const {p,next,writes}=await fixture(t,width);
     await p.evaluate(()=>{window.detailAttempt=openChannel('-101');});

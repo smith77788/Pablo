@@ -260,7 +260,10 @@ def test_backup_restore_roundtrip_isolated():
                    "parent_id_seq" in " ".join(manifest.get("sequences", {}).keys())
 
             drill = await bk.restore_drill(pool, archive)
-            assert drill == dict(ok=True, tables=2, rows=6, mismatched=[], skipped=[])
+            assert drill == dict(
+                ok=True, tables=2, rows=6, mismatched=[], skipped=[],
+                sequence_checks={"recorded": 2, "checked": 2, "missing": [], "out_of_range": []},
+            )
             async with pool.acquire() as c:
                 assert await c.fetchval("SELECT to_regnamespace('restore_drill_tmp')") is None
                 assert await c.fetchval("SELECT note FROM child WHERE id=2") == large_note
