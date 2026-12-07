@@ -21,6 +21,11 @@ from aiohttp import web
 from services import account_status as _st
 from services import pace_guard as _pg
 
+_PAUSE_LABELS = {
+    "pace": "⏸ Лимит темпа",
+    "flood": "⏳ Пауза Telegram",
+    "rest": "😴 Отдых",
+}
 _FLOOD_WORDS = ("floodwait", "flood_wait", "flood", "пауза telegram")
 
 
@@ -45,12 +50,13 @@ def classify(row: dict, now: _dt.datetime) -> dict:
     if cd and cd > now:
         low = reason.lower()
         if low.startswith("предохранитель темпа"):
-            kind, label = "pace", "⏸ Лимит темпа"
+            kind = "pace"
         elif any(w in low for w in _FLOOD_WORDS):
-            kind, label = "flood", "⏳ Пауза Telegram"
+            kind = "flood"
         else:
-            kind, label = "rest", "😴 Отдых"
-        return {"state": kind, "label": label, "until": cd, "reason": reason}
+            kind = "rest"
+        return {"state": kind, "label": _PAUSE_LABELS[kind], "until": cd,
+                "reason": reason}
     if shield and shield > now:
         return {"state": "shield", "label": "🛡 Пауза щита", "until": shield,
                 "reason": reason}

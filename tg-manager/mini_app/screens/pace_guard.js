@@ -39,7 +39,7 @@ async function paceLoad() {
     PACE_DATA = await api('/api/miniapp/pace_guard');
     paceRender();
   } catch (e) {
-    body.innerHTML = '<div class="empty">Не удалось загрузить: ' + esc(e && e.message || e) + '</div>';
+    body.innerHTML = '<div class="empty">' + esc(errRu(e, 'Не удалось загрузить состояние аккаунтов. Нажмите «Защита аккаунтов» ещё раз.')) + '</div>';
   }
 }
 
@@ -148,7 +148,7 @@ async function pacePreset(key) {
     PACE_DATA = await api('/api/miniapp/pace_guard', {method: 'POST', body: JSON.stringify({preset: key})});
     paceRender();
     toast('Профиль темпа сохранён');
-  } catch (e) { toast('Не сохранилось: ' + (e && e.message || e)); }
+  } catch (e) { toast(errRu(e, 'Не сохранилось. Попробуйте ещё раз.')); }
 }
 
 async function paceSave() {
@@ -166,5 +166,5 @@ async function paceSave() {
     PACE_DATA = await api('/api/miniapp/pace_guard', {method: 'POST', body: JSON.stringify({overrides})});
     paceRender();
     toast('Лимиты сохранены');
-  } catch (e) { toast('Не сохранилось: ' + (e && e.message || e)); }
+  } catch (e) { toast(errRu(e, 'Не сохранилось. Попробуйте ещё раз.')); }
 }
