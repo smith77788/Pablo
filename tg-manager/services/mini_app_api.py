@@ -11365,6 +11365,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_dashboard.setup_routes(app, pool)
     mini_app_dm.setup_routes(app, pool)
     mini_app_warmup.setup_routes(app, pool)
+    # Ферма отлёжки ресурсов (services/mini_app_farm.py).
+    from services import mini_app_farm
+    mini_app_farm.setup_routes(app, pool)
     mini_app_accounts.setup_routes(app, pool)
     mini_app_links.setup_routes(app, pool)
     mini_app_deals_board.setup_routes(app, pool)
