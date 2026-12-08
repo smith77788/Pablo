@@ -568,21 +568,20 @@ const UX_LOCAL_KEYS = [
   'infragram_theme',
 ];
 
-function uxForgetLocal() {
+function uxForgetLocal(keepTheme) {
   let n = 0;
   // Кэши списков и экранов зовутся одинаково (infragram_cache_*), поэтому
   // перебираем хранилище, а не держим второй список их имён: он устарел бы на
   // первом же новом экране.
   try {
-    const keys = [];
-    for (let i = 0; i < localStorage.length; i++) keys.push(localStorage.key(i));
-    keys.forEach(k => {
-      if (!k) return;
-      if (UX_LOCAL_KEYS.indexOf(k) >= 0 || k.indexOf('infragram_cache_') === 0) {
+    // Storage may reorder keys after a removal; enumerate a snapshot first.
+    const keys = Array.from({length:localStorage.length}, (_, i)=>localStorage.key(i));
+    for(const k of keys) {
+      if (k && k!==(keepTheme&&'infragram_theme') && (k.startsWith('infragram_cache_') || UX_LOCAL_KEYS.includes(k))) {
         localStorage.removeItem(k);
         n++;
       }
-    });
+    }
   } catch (_) { return 0; }
   return n;
 }
