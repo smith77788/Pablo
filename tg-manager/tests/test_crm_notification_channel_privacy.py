@@ -1,4 +1,11 @@
-"""Never publish a CRM lead card to a shared Telegram channel."""
+"""Карточка нового пользователя в канале — только по выбору владельца.
+
+#360 перевёл канал уведомлений на обезличенную сводку безусловно, и владелец,
+заводивший канал ради карточки (имя, TG ID, @username, телефон, кнопки),
+потерял её. Теперь это настройка маршрута (schema_v428, `details`): по
+умолчанию карточка с меню, выключено — только счётчик для каналов, которые
+видят посторонние. Ссылка на CRM в мини-аппе в канал не уходит никогда.
+"""
 import asyncio
 import os
 from unittest.mock import AsyncMock
@@ -55,12 +62,37 @@ def harness(monkeypatch):
 
 
 @pytest.mark.parametrize("kind", EXPECTED)
+def test_detailed_channel_gets_the_card_with_actions(monkeypatch, harness, kind):
+    """Регресс 08.12.2026: в канал приходило «Запуски бота: 1 · новых: 1»."""
+    pending, public, private = harness
+    pool = AsyncMock()
+    pool.fetchval.return_value = None
+    monkeypatch.setattr(routes, "list_routes", AsyncMock(return_value=[{
+        "id": 1, "chat_id": DEST, "enabled": True, "mute_dm": True, "events": [kind],
+        "bot_ids": [BOT],
+    }]))
+    bot = type("FakeBot", (), {"send_message": public})()
+    asyncio.run(_emit(kind, pool, bot, pending))
+    public.assert_awaited_once()
+    dest, text = public.await_args.args
+    assert dest == DEST and text != EXPECTED[kind]
+    assert f"<code>{PEER}</code>" in text and "@privatehandle" in text
+    assert "+15550100001" in text
+    markup = public.await_args.kwargs["reply_markup"]
+    buttons = [b for row in markup.inline_keyboard for b in row]
+    assert any((b.callback_data or "").startswith("lead:crm:") for b in buttons)
+    assert not any(getattr(b, "web_app", None) for b in buttons)
+    private.assert_not_awaited()  # «без лички» и доставлено в канал
+
+
+@pytest.mark.parametrize("kind", EXPECTED)
 def test_channel_carries_only_counts_private_dm_keeps_identity(monkeypatch, harness, kind):
     pending, public, private = harness
     pool = AsyncMock()
     pool.fetchval.return_value = None
     monkeypatch.setattr(routes, "list_routes", AsyncMock(return_value=[{
         "id": 1, "chat_id": DEST, "enabled": True, "mute_dm": False, "events": [kind], "bot_ids": [BOT],
+        "details": False,
     }]))
     bot = type("FakeBot", (), {"send_message": public})()
     asyncio.run(_emit(kind, pool, bot, pending))
@@ -90,13 +122,13 @@ def test_real_route_scope_mute_fallback_and_route_removal(harness):
                 """)
                 await conn.execute("""
                     INSERT INTO bot_notify_routes
-                        (id,owner_id,name,chat_id,chat_title,bot_ids,events,mute_dm,enabled)
+                        (id,owner_id,name,chat_id,chat_title,bot_ids,events,mute_dm,enabled,details)
                     VALUES
-                        (501,$1,'wanted',$3,'fixture title',ARRAY[$2::bigint],ARRAY['start'],true,true),
-                        (502,$1::bigint+1,'wrong owner',$4,'fixture title',ARRAY[$2::bigint],ARRAY['start'],true,true),
-                        (503,$1,'disabled',$4,'fixture title',ARRAY[$2::bigint],ARRAY['start'],true,false),
-                        (504,$1,'wrong bot',$4,'fixture title',ARRAY[$2::bigint+1],ARRAY['start'],true,true),
-                        (505,$1,'wrong event',$4,'fixture title',ARRAY[$2::bigint],ARRAY['join'],true,true)
+                        (501,$1,'wanted',$3,'fixture title',ARRAY[$2::bigint],ARRAY['start'],true,true,false),
+                        (502,$1::bigint+1,'wrong owner',$4,'fixture title',ARRAY[$2::bigint],ARRAY['start'],true,true,false),
+                        (503,$1,'disabled',$4,'fixture title',ARRAY[$2::bigint],ARRAY['start'],true,false,false),
+                        (504,$1,'wrong bot',$4,'fixture title',ARRAY[$2::bigint+1],ARRAY['start'],true,true,false),
+                        (505,$1,'wrong event',$4,'fixture title',ARRAY[$2::bigint],ARRAY['join'],true,true,false)
                 """, OWNER, BOT, DEST, FOREIGN)
                 await _emit("start", conn, bot, pending, batch=2)
                 public.assert_awaited_once()
