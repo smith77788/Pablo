@@ -2894,6 +2894,14 @@ textarea.ff-control{resize:vertical}
         <div class="mgmt-tile-lbl">Виртуальный администратор</div>
         <div class="mgmt-tile-val"></div>
       </div>
+      <!-- Ферма отлёжки (screens/resource_farm.js, /api/miniapp/farm/*):
+           создание по кругу с флота, ежедневная отлёжка, выдача по заказу
+           с передачей владельца и автоматическим вводом 2FA. -->
+      <div class="mgmt-tile" onclick="openResourceFarm()">
+        <div class="mgmt-tile-ico">🌾</div>
+        <div class="mgmt-tile-lbl">Ферма отлёжки</div>
+        <div class="mgmt-tile-val"></div>
+      </div>
       <!-- Одна «Фабрика» с вкладками Боты / Каналы / Группы (SCREEN_MODULES.factory). -->
       <div class="mgmt-tile" onclick="openFactory()">
         <div class="mgmt-tile-ico">🏭</div>
@@ -12052,6 +12060,7 @@ function goTab(tab) {
 // Пер-модульные описания «что делает» (по названию плитки). Показываются
 // подписью в боковом меню и как tooltip на плитках каталога «Все функции».
 const MODULE_DESCS = {
+  'Ферма отлёжки':'Создание каналов, групп и ботов, отлёжка с ежедневными публикациями и выдача готовых на ваши аккаунты',
   'Поиск по своему':'Один запрос по аккаунтам, ботам, каналам, контактам, рассылкам и операциям',
   'Уведомления':'История событий: итоги операций, ограничения аккаунтов, новые подписчики',
   
@@ -39659,6 +39668,7 @@ const OP_RU = {
   enable_bot_settings_b2b:'Включение режима bot-to-bot',
   gift_scan:'Сканирование подарков',
   gift_transfer:'Передача Telegram-подарков',
+  farm_create:'Ферма: создание', farm_tend:'Ферма: отлёжка', farm_transfer:'Ферма: передача',
   global_presence_bot:'Глобальное присутствие — бот',
   global_presence_channel:'Глобальное присутствие — каналы',
   global_presence_full_package:'Глобальное присутствие — полный пакет',
@@ -43122,6 +43132,7 @@ function renderAudSegChart(segments) {
 <script src="screens/contact_invite_link.js"></script>
 <script src="screens/sales_manager.js"></script>
 <script src="screens/flood_guard.js"></script>
+<script src="screens/resource_farm.js"></script>
 <script src="screens/eco_overlaps.js"></script>
 <script src="screens/retention.js"></script>
 <script src="screens/editorial.js"></script>

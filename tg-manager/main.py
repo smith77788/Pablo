@@ -1420,6 +1420,10 @@ async def main() -> None:
         # (профиль, контент-план, посты, статистика, отчёт) — без участия владельца.
         from services import channel_admin_runner
         _spawn(_resilient("channel_admin_runner", channel_admin_runner.run, pool, bot))
+        # Ферма отлёжки: сама ставит в очередь создание, отлёжку и выдачу
+        # ресурсов (services/resource_farm_runner) — в Telegram не ходит.
+        from services import resource_farm_runner
+        _spawn(_resilient("resource_farm_runner", resource_farm_runner.run, pool, bot))
         _spawn(
             _resilient("payment_checker", payment_checker.run, pool, http, bot)
         )
