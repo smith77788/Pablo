@@ -173,6 +173,20 @@ RAW_ALLOWED = {
     ("services/account_manager.py", "demote_from_admin_batch"),
     # добавление СВОЕГО бота админом в свой канал — не люди
     ("services/brand_injection.py", "add_botmother_as_channel_admin"),
+    # Ферма отлёжки: EditAdmin здесь не приглашает людей.
+    #   • promote_bot — СВОЙ бот фермы становится админом СВОЕГО канала фермы,
+    #     чтобы у бота была настоящая активность (это тот же случай, что
+    #     brand_injection выше);
+    #   • transfer_channel — шаг, которого требует сам Telegram перед
+    #     channels.editCreator: получатель, названный владельцем в заказе,
+    #     обязан быть админом канала. Это ОДИН адресат, выбранный владельцем,
+    #     а не аудитория: журнал приглашённых и лимиты инвайта к нему
+    #     неприменимы, зато применимы свои — темп передач по отправителю,
+    #     получателю и флоту (resource_farm.PACES) и разбор исходов
+    #     resource_farm_tg.classify_error (USER_PRIVACY_RESTRICTED →
+    #     ссылка-приглашение, USER_CHANNELS_TOO_MUCH → получатель заполнен).
+    ("services/resource_farm_tg.py", "promote_bot"),
+    ("services/resource_farm_tg.py", "transfer_channel"),
 }
 
 CALLERS_ALLOWED = {
