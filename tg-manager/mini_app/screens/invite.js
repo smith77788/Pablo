@@ -1047,12 +1047,12 @@ async function removeInviteOptout(target, el) {
 // Разметка строится при первом открытии по той же причине.
 // 0 — открыть, 1 — сводка и отчёт, 2 — загрузить базу, 3 — разослать ботом,
 // 4 — остаток в инвайт флотом, 5 — согласия из подписчиков бота,
-// 6 — ЛС от назначенных аккаунтов-менеджеров.
+// 6 — ЛС от выбранных аккаунтов флота, 7 — выбрать все аккаунты.
 async function invConsent(act) {
   const $ = id => document.getElementById(id);
   if (act === 0) {
     const body = $('invConsentBody');
-    if (body && !body.innerHTML) body.innerHTML = '<div style=\"padding:0 14px 14px\"><div style=\"font-size:12px;color:var(--hint)\">Колонки: ник/ID/телефон, согласие (да/нет/дата), источник. Без колонки согласия укажите источник для всего файла. Чат для приглашения — из поля «Группа / канал» выше.</div> <input id=\"invConsentSource\" class=\"inp\" placeholder=\"Источник согласия\"> <input id=\"invConsentFile\" type=\"file\" class=\"inp\"> <button class=\"btn btn-s\" style=\"width:100%\" onclick=\"invConsent(2)\">📥 Загрузить базу</button> <button class=\"btn btn-s\" style=\"width:100%\" onclick=\"invConsent(5)\">🤖 Согласия = подписчики выбранного бота</button> <div id=\"invConsentSummary\"></div> <select id=\"invConsentBot\" class=\"sel\"></select> <textarea id=\"invConsentText\" class=\"inp\" rows=\"3\" placeholder=\"Текст приглашения\"></textarea> <button class=\"btn btn-p\" style=\"width:100%\" onclick=\"invConsent(3)\">📨 Разослать ботом</button> <select id=\"invConsentMgr\" class=\"sel\" multiple></select> <button class=\"btn btn-p\" style=\"width:100%\" onclick=\"invConsent(6)\">👤 Разослать от менеджера</button> <button class=\"btn btn-s\" style=\"width:100%\" onclick=\"invConsent(4)\">👥 Остаток — в инвайт флотом</button> <div id=\"invConsentCamps\"></div></div>';
+    if (body && !body.innerHTML) body.innerHTML = '<div style=\"padding:0 14px 14px\"><div style=\"font-size:12px;color:var(--hint)\">Колонки: ник/ID/телефон, согласие (да/нет/дата), источник. Без колонки согласия укажите источник для всего файла. Чат для приглашения — из поля «Группа / канал» выше.</div> <input id=\"invConsentSource\" class=\"inp\" placeholder=\"Источник согласия\"> <input id=\"invConsentFile\" type=\"file\" class=\"inp\"> <button class=\"btn btn-s\" style=\"width:100%\" onclick=\"invConsent(2)\">📥 Загрузить базу</button> <button class=\"btn btn-s\" style=\"width:100%\" onclick=\"invConsent(5)\">🤖 Согласия = подписчики выбранного бота</button> <div id=\"invConsentSummary\"></div> <select id=\"invConsentBot\" class=\"sel\"></select> <textarea id=\"invConsentText\" class=\"inp\" rows=\"3\" placeholder=\"Текст приглашения\"></textarea> <button class=\"btn btn-p\" style=\"width:100%\" onclick=\"invConsent(3)\">📨 Разослать ботом</button> <button class=\"btn btn-s\" style=\"width:100%\" onclick=\"invConsent(7)\">☑️ Выбрать все аккаунты</button> <select id=\"invConsentMgr\" class=\"sel\" multiple></select> <button class=\"btn btn-p\" style=\"width:100%\" onclick=\"invConsent(6)\">👥 Разослать с выбранных аккаунтов</button> <button class=\"btn btn-s\" style=\"width:100%\" onclick=\"invConsent(4)\">👥 Остаток — в инвайт флотом</button> <div id=\"invConsentCamps\"></div></div>';
     setTimeout(() => invConsent(1), 0);
     return;
   }
@@ -1077,7 +1077,7 @@ async function invConsent(act) {
       try {
         const a = await api('/api/miniapp/accounts?filter=active&limit=500');
         mg.innerHTML = (a.accounts || []).map(x => '<option value="' + x.id + '">' + esc(x.first_name || x.phone || ('#' + x.id)) + '</option>').join('');
-      } catch (e) { /* без списка менеджеров сводка всё равно полезна */ }
+      } catch (e) { /* без списка аккаунтов сводка всё равно полезна */ }
     }
     const sel = $('invConsentBot');
     if (sel && !sel.options.length) {
@@ -1118,11 +1118,14 @@ async function invConsent(act) {
       d = await api('/api/miniapp/invite/consent/import_bot', {method: 'POST', body: JSON.stringify({bot_id: $('invConsentBot').value})});
     } catch (e) { toast(errRu(e, 'Не получилось')); return; }
     toast('✅ Согласия из @' + d.bot + ': ' + num(d.saved));
+  } else if (act === 7) {
+    for (const o of $('invConsentMgr').options) o.selected = true;
+    return;
   } else if (act === 6) {
     const chat = ($('massInviteGroup').value || '').trim();
     const ids = Array.from($('invConsentMgr').selectedOptions).map(o => o.value);
-    if (!chat || !ids.length) { toast('❗ Укажите группу выше и выберите менеджера'); return; }
-    if (!await askConfirm('Разослать приглашение в ЛС от выбранных менеджеров? Темп — по суточным лимитам их аккаунтов.')) return;
+    if (!chat || !ids.length) { toast('❗ Укажите группу выше и выберите аккаунты'); return; }
+    if (!await askConfirm('Разослать приглашение в ЛС с выбранных аккаунтов флота (' + ids.length + ')? Темп — по суточным лимитам ЛС каждого.')) return;
     try {
       d = await api('/api/miniapp/invite/consent/manager', {method: 'POST', body: JSON.stringify({
         chat, bot_id: $('invConsentBot').value, manager_ids: ids, text: $('invConsentText').value})});

@@ -1071,7 +1071,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True, **res})
 
     async def invite_consent_manager(request: web.Request) -> web.Response:
-        """ЛС с назначенных аккаунтов-менеджеров всем из базы согласий, кому
+        """ЛС с выбранных аккаунтов флота всем из базы согласий, кому
         приглашение в этот чат ещё не назначено. Темп — лимиты ЛС аккаунтов."""
         uid = _get_uid(request)
         if not uid:

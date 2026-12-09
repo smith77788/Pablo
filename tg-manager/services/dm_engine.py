@@ -1414,14 +1414,13 @@ async def run_campaign(
         return
 
     # Назначенные отправители (params.account_ids): кампания пишет ТОЛЬКО с
-    # них — например, с аккаунта-менеджера, от имени которого человек ждёт
-    # приглашение. Пустой список — весь живой флот, как раньше.
+    # них — с тех аккаунтов флота, которые владелец выбрал для этой рассылки. Пустой список — весь живой флот, как раньше.
     _only = _assigned_accounts(campaign.get("params"))
     if _only:
         accounts = [a for a in (accounts or []) if int(a["id"]) in _only]
         if not accounts:
-            await _fail("Назначенные аккаунты-менеджеры сейчас недоступны.",
-                        "Проверьте их в разделе «Аккаунты» или назначьте других.")
+            await _fail("Выбранные для рассылки аккаунты сейчас недоступны.",
+                        "Проверьте их в разделе «Аккаунты» или выберите другие.")
             return
 
     if not accounts:
@@ -1615,7 +1614,7 @@ async def run_campaign(
         _quar = await _im.quarantined_accounts(pool, [_a["id"] for _a in acc_cycle])
         _kept = [_a for _a in acc_cycle if int(_a["id"]) not in _quar]
         if _only and not _kept:
-            # Назначенные менеджеры все в карантине. Во «весь флот» правило
+            # Выбранные аккаунты все в карантине. Во «весь флот» правило
             # «лучше рискнуть» терпимо, а здесь это значило бы писать людям с
             # флагнутого аккаунта, которому они доверяют, — ждём до завтра.
             await pool.execute(
@@ -1644,7 +1643,7 @@ async def run_campaign(
                     log.warning("dm_engine campaign=%s: радар жалоб отвёл весь флот",
                                 campaign_id)
                     if _only:
-                        # Менеджеров радар отвёл на отдых — не пишем с них.
+                        # Выбранные аккаунты радар отвёл на отдых — не пишем с них.
                         await pool.execute(
                             "UPDATE dm_campaigns SET status='paused' WHERE id=$1",
                             campaign_id)

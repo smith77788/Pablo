@@ -220,13 +220,13 @@ def test_consent_from_bot_and_manager_campaign(pool, monkeypatch):
                                         manager_ids=[mgr], text="Ещё раз")
         assert again["recipients"] == 0
 
-        # Чужой аккаунт менеджером назначить нельзя.
+        # Чужой аккаунт выбрать для рассылки нельзя.
         import pytest as _pt
         with _pt.raises(cc.CampaignError):
             await cc.launch_manager(pool, None, OWNER, chat="@club2", link_bot_id=BOT_ID,
                                     manager_ids=[987654321], text="x")
 
-        # ЛС-кампания пишет ТОЛЬКО с назначенных: менеджера нет среди живых —
+        # ЛС-кампания пишет ТОЛЬКО с выбранных: выбранного нет среди живых —
         # кампания падает с понятной причиной, а не уходит с другого аккаунта.
         async def no_mgr(pool_, owner_id):
             return [{"id": 555555, "session_str": "s"}]

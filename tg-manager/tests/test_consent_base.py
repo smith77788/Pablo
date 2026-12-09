@@ -108,7 +108,7 @@ def test_every_invitation_says_how_to_stop():
     assert cc.render_text(cc.render_text("x")).count(cc.STOP_HINT) == 1
 
 
-# ── ЛС от аккаунта-менеджера ────────────────────────────────────────────────
+# ── ЛС с выбранных аккаунтов флота ────────────────────────────────────────────────
 def test_manager_writes_only_to_people_it_can_find():
     sel = cc.manager_targets(
         ["10", "11", "12", "13", "@boris"],
