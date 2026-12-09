@@ -44,7 +44,7 @@ try {
           const id=Number(m[1]);
           if(m[2]){
             if(id===11){gotSlow();await delayed;}
-            if(mode==='fail')return route.fulfill({status:503,json:{error:'Журнал недоступен'}});
+            if(mode==='fail'||mode.startsWith('card-no-journal'))return route.fulfill({status:503,json:{error:'Журнал недоступен'}});
             if(mode==='expired')return route.fulfill({json:{logs:[],total:0,journal_pruned:true}});
             if(mode==='new-empty')return route.fulfill({json:{logs:[],total:0,journal_pruned:false}});
             if(mode==='counts'){
@@ -60,6 +60,11 @@ try {
               message:'Полная запись '+id,created_at:'2026-12-04T00:00:00Z'}],total:1}});
           }
           if(id===22)reads22++;
+          if(mode.startsWith('card-no-journal')){
+            const st=mode.endsWith('-paused')?'paused':'failed';
+            return route.fulfill({json:{id,label:'Контроль '+id,status:st,lifecycle:st,
+            total_items:4,done_items:1,op_type:'test',targets:null,err_cnt:null,journal_unavailable:true}});
+          }
           return route.fulfill({json:{id,label:'Контроль '+id,status:'done',total_items:1,done_items:1,op_type:'test'}});
         }
         return route.fulfill({json:{ok:true}});
@@ -233,6 +238,20 @@ try {
       const shots=process.env.OP_VIEW_SHOTS;
       if(shots)await page.screenshot({path:path.join(shots,'ops-'+width+'.png')});
       assert.ok(await review.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+      mode='card-no-journal';
+      await page.evaluate(()=>openOpDetail(22));
+      await review.getByText('Журнал временно недоступен.',{exact:false}).first().waitFor();
+      assert.equal(await review.locator('button[onclick^="retryOp("],button[onclick^="openOpClone("]').count(),0,
+        'unavailable evidence must not expose either whole-operation replay path');
+      mode='card-no-journal-paused';
+      await page.evaluate(()=>openOpDetail(22));
+      await review.getByRole('tab',{name:'Параметры',exact:true}).click();
+      assert.equal(await review.locator('button[onclick^="openOpClone("]').count(),0,
+        'paused operation must not expose full replay from parameters while evidence is unavailable');
+      mode='';
+      await page.evaluate(()=>openOpDetail(22));
+      await review.getByRole("tab",{name:"Обзор",exact:true}).click();
+      await review.locator('button[onclick^="openOpClone("]').waitFor();
       await page.evaluate(id=>openOpDetail(id),exact);
       await showTargets();
       await review.getByText('Точный адрес',{exact:true}).waitFor();
