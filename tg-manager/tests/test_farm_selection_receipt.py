@@ -8,9 +8,9 @@ from services import op_screen, resource_farm_ops as ops
 
 
 @pytest.mark.parametrize(("due", "expected"), [
-    ([], "К этому запуску не найдено ресурсов для публикаций или проверок ботов."),
+    ([], "В выборку на этот запуск не попали ресурсы для публикаций или проверок ботов."),
     ([{"id": 9, "creator_acc_id": 7, "backup_acc_id": None}],
-     "В выборке к публикации или проверке бота: 1. Причина пропуска не зафиксирована."),
+     "В выборке к публикации или проверке бота: 1."),
 ])
 def test_worker_records_existing_selection_without_another_read_or_rpc(monkeypatch, due, expected):
     class Pool:
@@ -52,4 +52,15 @@ def test_missing_or_malformed_selection_does_not_backfill_a_reason():
     for bad in ({}, {"channel_group": 0}, {"channel_group": False, "bot": 0},
                 {"channel_group": 0, "bot": -1}, {"channel_group": 0, "bot": "0"}):
         assert op_screen.outcome(d, executor_result={**base, "selection": bad}) == old
-    assert "не найдено ресурсов" not in " ".join(old["lines"])
+    assert "не попали ресурсы" not in " ".join(old["lines"])
+
+
+
+def test_known_publication_failure_is_not_called_a_skip():
+    result = dict(posts=0, bot_posts=0, joins=0, views=0, chat=0, post_fail=1,
+                  checked=0, lost=0, selection={"channel_group": 1, "bot": 0})
+    d = {"lifecycle": "done", "op_type": "farm_tend"}
+    lines = op_screen.outcome(d, executor_result=result)["lines"]
+    assert "Публикаций не выполнено: 1." in lines
+    assert "В выборке к публикации или проверке бота: 1." in lines
+    assert "пропуск" not in " ".join(lines).lower()

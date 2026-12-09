@@ -281,8 +281,8 @@ def _farm_tend_outcome(result: object) -> list[str]:
                     for k in ("channel_group", "bot"))):
         selected = selection["channel_group"] + selection["bot"]
         lines.append(
-            f"В выборке к публикации или проверке бота: {selected}. Причина пропуска не зафиксирована."
-            if selected else "К этому запуску не найдено ресурсов для публикаций или проверок ботов.")
+            f"В выборке к публикации или проверке бота: {selected}."
+            if selected else "В выборку на этот запуск не попали ресурсы для публикаций или проверок ботов.")
     return lines
 
 
