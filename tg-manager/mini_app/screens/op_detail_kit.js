@@ -45,7 +45,7 @@ function opDetTabsHtml(o) {
   const st = (o.targets && o.targets.states) || [];
   const bad = st.filter(x => x.key === 'failed' || x.key === 'needs_check').reduce((a, x) => a + (+x.n || 0), 0);
   return `<div class="odk-tabs" role="tablist" aria-label="Разделы операции">${OPDET_TABS.map(([k, l]) =>
-    `<button type="button" role="tab" class="odk-tab${OPDET_TAB === k ? ' on' : ''}" data-tab="${k}" aria-selected="${OPDET_TAB === k}" onclick="opDetTab('${k}')">${esc(l)}${k === 'targets' && bad ? ` <span class="odk-badge">${num(bad)}</span>` : ''}</button>`).join('')}</div>`;
+    `<button type="button" role="tab" class="odk-tab${OPDET_TAB === k ? ' on' : ''}" data-tab="${k}" id="odk-tab-${k}" aria-controls="odk-pane-${k}" aria-selected="${OPDET_TAB === k}" tabindex="${OPDET_TAB === k ? 0 : -1}" onclick="opDetTab('${k}')" onkeydown="opDetTabKey(event,this)">${esc(l)}${k === 'targets' && bad ? ` <span class="odk-badge">${num(bad)}</span>` : ''}</button>`).join('')}</div>`;
 }
 function opDetTab(key) {
   if (!OPDET_TABS.some(t => t[0] === key)) return;
@@ -55,11 +55,24 @@ function opDetTab(key) {
   body.querySelectorAll('[data-optab]').forEach(el => { el.hidden = el.dataset.optab !== key; });
   body.querySelectorAll('.odk-tab').forEach(b => {
     const on = b.dataset.tab === key;
-    b.classList.toggle('on', on); b.setAttribute('aria-selected', on);
+    b.classList.toggle('on', on); b.setAttribute('aria-selected', on); b.tabIndex = on ? 0 : -1;
   });
 }
+function opDetTabKey(e, tab) {
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const keys = ['ArrowLeft','ArrowRight','Home','End'];
+  if (!keys.includes(e.key)) return;
+  const items = Array.from(tab.parentElement.querySelectorAll('.odk-tab'));
+  const i = items.indexOf(tab), n = items.length;
+  if (i < 0) return;
+  const next = items[e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 :
+    (i + (e.key === 'ArrowRight' ? 1 : -1) + n) % n];
+  e.preventDefault();
+  opDetTab(next.dataset.tab);
+  next.focus();
+}
 function opDetPane(key, html) {
-  return `<div data-optab="${key}" role="tabpanel"${OPDET_TAB === key ? '' : ' hidden'}>${html}</div>`;
+  return `<div data-optab="${key}" id="odk-pane-${key}" role="tabpanel" aria-labelledby="odk-tab-${key}" tabindex="0"${OPDET_TAB === key ? '' : ' hidden'}>${html}</div>`;
 }
 
 // ── Шапка ────────────────────────────────────────────────────────────────
