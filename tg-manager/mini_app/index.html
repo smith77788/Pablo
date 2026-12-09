@@ -3704,16 +3704,24 @@ textarea.ff-control{resize:vertical}
       </div>
       <div id="gpNewFlow" hidden>
       <p id="gpCreateSummary" role="status" aria-live="polite" class="field-note"></p>
-      <label style="font-size:13px;color:var(--hint);display:block;margin-bottom:4px">Тип актива *</label>
-      <select id="gpAssetType" class="inp" onchange="document.getElementById('gpBotSuffixChoice').hidden=this.value!=='bot';gpUpdateCityCount()">
-        <option value="channel">📡 Канал</option>
-        <option value="group">👥 Группа</option>
-        <option value="bot">🤖 Бот (BotFather)</option>
-        <option value="package">📦 Пакет (Канал+Группа)</option>
-        <option value="full_package">🎁 Полный пакет (К+Г+Б)</option>
-      </select>
-      
-      <details style="border:1px solid var(--border-input);border-radius:10px;padding:10px;margin:12px 0">
+      <div style="display:flex;gap:10px;align-items:flex-end">
+        <div style="flex:1">
+          <label style="font-size:13px;color:var(--hint);display:block;margin-bottom:4px">Тип актива *</label>
+          <select id="gpAssetType" class="inp" onchange="document.getElementById('gpBotSuffixChoice').hidden=this.value!=='bot';gpUpdateCityCount()">
+            <option value="channel">📡 Канал</option>
+            <option value="group">👥 Группа</option>
+            <option value="bot">🤖 Бот (BotFather)</option>
+            <option value="package">📦 Пакет (Канал+Группа)</option>
+            <option value="full_package">🎁 Полный пакет (К+Г+Б)</option>
+          </select>
+        </div>
+        <div style="flex:0 0 96px">
+          <label for="gpPerCity" style="font-size:13px;color:var(--hint);display:block;margin-bottom:4px">На город</label>
+          <input type="number" id="gpPerCity" class="inp" min="1" max="50" value="1" oninput="gpUpdateCityCount()">
+        </div>
+      </div>
+
+      <details style="border:1px solid var(--border-input);border-radius:10px;padding:10px;margin:10px 0">
         <summary style="min-height:32px;padding:4px 0;cursor:pointer">Собрать шаблон из образца</summary>
         <div style="font-size:11px;color:var(--hint);margin-bottom:8px">Введите название, @ и город-образец.</div>
         <input type="text" id="gpRefName" placeholder="Название-образец: Новости Москва" style="width:100%;padding:9px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:13px;margin-bottom:6px">
@@ -3722,9 +3730,9 @@ textarea.ff-control{resize:vertical}
         <button class="btn btn-s" style="width:100%;font-size:13px;padding:8px" onclick="gpApplyReference()">✨ Собрать паттерны из референса</button>
       </details>
 
-      <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Шаблон названия *</label>
+      <label style="font-size:13px;color:var(--hint);display:block;margin:10px 0 4px">Шаблон названия *</label>
       <input type="text" id="gpNamePattern" placeholder="Новости {{CITY_NAME}}" class="inp">
-      <div style="font-size:11px;color:var(--hint);margin-top:4px">Можно подставить: {{CITY_NAME}}, {{CITY}}, {{CITY_EN}}, {{COUNTRY}}, {{COUNTRY_CODE}}, {{INDEX}}.</div>
+      <div style="font-size:11px;color:var(--hint);margin-top:4px">Подстановки: {{CITY_NAME}}, {{CITY}}, {{CITY_EN}}, {{COUNTRY}}, {{COUNTRY_CODE}}, {{INDEX}}.</div>
 
       <details style="margin:10px 0;border:1px solid var(--border-input);border-radius:10px;padding:10px">
         <summary style="min-height:32px;padding:4px 0;cursor:pointer">Адрес (@ или приватный), аватар и описания</summary>
@@ -3764,10 +3772,7 @@ textarea.ff-control{resize:vertical}
       <input type="text" id="gpShortDesc" placeholder="{Помощник|Бот} {{CITY_NAME}}" class="inp">
       </details>
 
-      <label for="gpPerCity" class="field-note">Ресурсов на город</label>
-      <input type="number" id="gpPerCity" class="inp" min="1" max="50" value="1" oninput="gpUpdateCityCount()">
-
-      <details style="margin-top:12px;border:1px solid var(--border-input);border-radius:10px;padding:10px">
+      <details style="margin-top:10px;border:1px solid var(--border-input);border-radius:10px;padding:10px">
         <summary style="cursor:pointer;font-size:13px">🚀 Рост после создания (первый пост, подписчики, оживление)</summary>
         <label style="font-size:13px;color:var(--hint);display:block;margin:10px 0 4px">Первый пост (необязательно)</label>
         <textarea id="gpFirstPost" rows="2" placeholder="{Добро пожаловать|Привет}! Новости {{CITY_NAME}} — подпишитесь" class="ff-control" style="resize:none"></textarea>
