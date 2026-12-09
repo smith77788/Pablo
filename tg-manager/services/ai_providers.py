@@ -220,18 +220,25 @@ def configured_providers() -> list[AiProvider]:
 
 async def ping_providers(timeout: int = 8) -> list[dict]:
     """Live-пинг каждого настроенного провайдера (реюз в admin-статусе и в
-    owner-эндпоинте mini-app). Возвращает [{name, ok, ms}] в порядке failover.
+    owner-эндпоинте mini-app). Возвращает [{name, ok, ms, reason}] в порядке
+    failover: первым — Claude (основной путь ai_gateway), затем
+    OpenAI-совместимые.
 
-    ok=True при HTTP<500 (провайдер отвечает); сетевые/ключевые сбои → ok=False.
-    Не бросает — ошибки инкапсулированы в ok=False, чтобы UI показал честный статус.
+    ok=True только при успешном ответе (2xx). Раньше годился любой код ниже
+    500, то есть отвергнутый ключ (401) и исчерпанный баланс (429)
+    показывались владельцу как «работает». Не бросает — ошибки инкапсулированы
+    в ok=False с русской причиной, чтобы UI показал честный статус.
     """
     import asyncio
     import time as _time
 
     import aiohttp
 
+    from services import ai_claude
+
     providers = configured_providers()
-    if not providers:
+    claude_on = ai_claude.enabled()
+    if not providers and not claude_on:
         return []
 
     async def _one(p: "AiProvider") -> dict:
@@ -247,10 +254,17 @@ async def ping_providers(timeout: int = 8) -> list[dict]:
                              "Content-Type": "application/json"},
                     timeout=aiohttp.ClientTimeout(total=timeout),
                 ) as resp:
-                    return {"name": p.name, "ok": resp.status < 500,
-                            "ms": int((_time.monotonic() - t0) * 1000)}
+                    ok = 200 <= resp.status < 300
+                    return {"name": p.name, "ok": ok,
+                            "ms": int((_time.monotonic() - t0) * 1000),
+                            "model": p.models[0],
+                            "reason": "" if ok else ai_claude.status_reason(resp.status)}
         except Exception:
             return {"name": p.name, "ok": False,
-                    "ms": int((_time.monotonic() - t0) * 1000)}
+                    "ms": int((_time.monotonic() - t0) * 1000),
+                    "model": p.models[0], "reason": "нет связи с сервисом"}
 
-    return await asyncio.gather(*[_one(p) for p in providers])
+    jobs = [_one(p) for p in providers]
+    if claude_on:
+        jobs.insert(0, ai_claude.ping(timeout=max(float(timeout), 15.0)))
+    return list(await asyncio.gather(*jobs))
