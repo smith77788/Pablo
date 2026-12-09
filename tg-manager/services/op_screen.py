@@ -261,7 +261,24 @@ def guard(d: dict, now: datetime) -> dict:
 
 # ── «Что получилось?» ────────────────────────────────────────────────────────
 
-def outcome(d: dict) -> dict | None:
+def _farm_tend_outcome(result: object) -> list[str]:
+    # A missing counter is not zero. This is a persisted aggregate from the
+    # worker, not proof of individual external actions or of their absence.
+    keys = ("posts", "bot_posts", "joins", "views", "chat", "checked", "post_fail", "lost")
+    if not isinstance(result, dict) or any(
+        type(result.get(key)) is not int or not 0 <= result[key] <= 2**63 - 1 for key in keys
+    ):
+        return []
+    done = sum(result[key] for key in keys[:5])
+    lines = [f"Выполнено действий: {done}." if done else "За этот запуск не выполнено ни одного действия."]
+    for key, label in (("checked", "Проверено ресурсов"), ("post_fail", "Публикаций не выполнено"),
+                       ("lost", "Ресурсов отмечено потерянными")):
+        if result[key]:
+            lines.append(f"{label}: {result[key]}.")
+    return lines
+
+
+def outcome(d: dict, *, executor_result: object = None) -> dict | None:
     lc = str(d.get("lifecycle") or "")
     if lc not in TERMINAL:
         return None
@@ -277,6 +294,8 @@ def outcome(d: dict) -> dict | None:
             if s.get(k):
                 lines.append(f"{lbl}: {s[k]}.")
     else:
+        if d.get("op_type") == "farm_tend" and lc == "done":
+            lines.extend(_farm_tend_outcome(executor_result))
         lines.append("Журнала по целям нет — итог только со слов исполнителя.")
     if lc == "stopped":
         lines.append("Остановлена владельцем; исполнитель подтвердил остановку.")
@@ -304,7 +323,8 @@ def params_policy(d: dict) -> str:
             "сделанным. Приостановите операцию, если нужно что-то изменить.")
 
 
-def extras(d: dict, params: dict | None = None, now: datetime | None = None) -> dict:
+def extras(d: dict, params: dict | None = None, now: datetime | None = None, *,
+           executor_result: object = None) -> dict:
     now = now or datetime.now(timezone.utc)
     params = params if isinstance(params, dict) else {}
     return {
@@ -313,6 +333,6 @@ def extras(d: dict, params: dict | None = None, now: datetime | None = None) -> 
         "stop_confirm": stop_confirm(d),
         "history": history(d, now),
         "guard": guard(d, now),
-        "outcome": outcome(d),
+        "outcome": outcome(d, executor_result=executor_result),
         "params_policy": params_policy(d),
     }
