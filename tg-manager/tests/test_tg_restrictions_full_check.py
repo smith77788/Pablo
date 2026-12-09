@@ -206,8 +206,8 @@ def test_scheduled_check_runs_in_background_and_stays_quiet():
     assert "check_wave(" in exec_src
 
 
-def test_schema_v428():
-    sql = open(os.path.join(_ROOT, "schema_v428_tg_restrictions_full.sql"),
+def test_schema_v429():
+    sql = open(os.path.join(_ROOT, "schema_v429_tg_restrictions_full.sql"),
                encoding="utf-8").read()
     for col in ("tg_partial_reason", "tg_search_hidden_at", "tg_blocked_at", "tg_block_reason"):
         assert f"ADD COLUMN IF NOT EXISTS {col}" in sql

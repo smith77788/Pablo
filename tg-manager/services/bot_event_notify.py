@@ -23,8 +23,9 @@
 окончании окна (таймер), а не «когда придёт кто-то ещё». Защита от накрутки
 (не больше одного сообщения в минуту на источник) при этом сохраняется.
 
-Куда уходит: в каналы-приёмники только обезличенная сводка. Карточка,
-контакты и действия остаются в личке владельца, если её не выключили.
+Куда уходит: в каналы-приёмники — карточка с меню действий или, если у
+маршрута выключены подробности, обезличенная сводка (schema_v428); и в личку,
+если её не выключили.
 """
 from __future__ import annotations
 
@@ -608,11 +609,6 @@ async def notify_join_request(pool, main_bot, owner_id: int, *, bot_id: int,
     async def _send(batch: list[dict]) -> None:
         lead_id = await _enrich(pool, owner_id, batch, kind="join_request", bot_id=bot_id,
                                 chat_id=chat_id, title=chat.get("title") or "")
-        # A channel can have readers outside the CRM workspace. Its payload
-        # must depend only on the event type and count, not the private card.
-        if await _routes.deliver(pool, main_bot, owner_id, bot_id=bot_id,
-                                 event="join_request", count=len(batch)):
-            return
         markup = None
         if len(batch) == 1 and batch[0].get("user_id"):
             markup = _safe_lead_buttons(
@@ -624,6 +620,12 @@ async def notify_join_request(pool, main_bot, owner_id: int, *, bot_id: int,
                 except Exception:
                     log.debug("join buttons", exc_info=True)
         text = join_note(chat, batch, via_bot)
+        # Канал с details получает ту же карточку с меню, канал без него —
+        # обезличенную сводку (bot_notify_routes.deliver, schema_v428).
+        if await _routes.deliver(pool, main_bot, owner_id, bot_id=bot_id,
+                                 event="join_request", count=len(batch),
+                                 card=text, reply_markup=markup):
+            return
         link = await _private_crm_contact_link(
             pool, owner_id, lead_id, batch, kind="join_request", bot_id=bot_id,
             chat_id=chat_id, chat_type=chat.get("type") or "",
@@ -648,11 +650,11 @@ async def notify_start(pool, main_bot, owner_id: int, *, bot_id: int,
         lead_id = await _enrich(pool, owner_id, batch, kind="start", bot_id=bot_id,
                                 title="@" + str(bot_name).lstrip("@") if bot_name else "")
         new = sum(1 for event in batch if event.get("kind") in ("new", "invited"))
-        if await _routes.deliver(pool, main_bot, owner_id, bot_id=bot_id, event="start",
-                                 count=len(batch), new=new):
-            return
         markup = _safe_lead_buttons(lead_id, batch, bot_write=bool(bot_id))
         text = start_note(bot_name, batch)
+        if await _routes.deliver(pool, main_bot, owner_id, bot_id=bot_id, event="start",
+                                 count=len(batch), new=new, card=text, reply_markup=markup):
+            return
         link = await _private_crm_contact_link(
             pool, owner_id, lead_id, batch, kind="start", bot_id=bot_id,
         )
@@ -688,11 +690,12 @@ async def notify_member_join(pool, main_bot, owner_id: int, *, bot_id: int,
             lead_id = await _enrich(pool, owner_id, unique, kind="join", bot_id=bot_id,
                                     chat_id=int(chat.get("id") or 0),
                                     title=chat.get("title") or "")
-            if await _routes.deliver(pool, main_bot, owner_id, bot_id=bot_id, event="join", count=len(unique)):
-                return
             markup = _safe_lead_buttons(lead_id, unique, bot_write=False,
                                         in_chat=bool(chat.get("id")))
             text = member_join_note(chat, unique, via_bot)
+            if await _routes.deliver(pool, main_bot, owner_id, bot_id=bot_id, event="join",
+                                     count=len(unique), card=text, reply_markup=markup):
+                return
             link = await _private_crm_contact_link(
                 pool, owner_id, lead_id, unique, kind="join", bot_id=bot_id,
                 chat_id=int(chat["id"]), chat_type=chat.get("type") or "",
