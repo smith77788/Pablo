@@ -16517,9 +16517,10 @@ function _chNamesRender(state) {
   status.className = 'hint';
   status.setAttribute('role', 'status');
   status.tabIndex = -1;
+  status.dataset.historyAction = oldFocused || 'page';
   status.textContent = pending ? 'Загружается история названий…' : error
     ? 'Не удалось обновить историю. ' + error
-    : rows.length ? '' : 'Переименований пока нет.';
+    : rows.length ? 'Записей загружено: ' + rows.length + '.' : 'Переименований пока нет.';
   box.append(status);
   const more = state.total != null && state.offset < state.total;
   if (more || error) {
@@ -16536,8 +16537,8 @@ function _chNamesRender(state) {
     const btn = box.querySelector(`[data-history-action="revert-${i}"]`);
     if (btn) btn.onclick = () => revertChName(state, row, btn);
   });
-  if (oldFocused && state.isVisible()) {
-    const nextFocus = [...box.querySelectorAll('[data-history-action]')].find(
+  if (oldFocused && state.isVisible() && box.closest('details')?.open) {
+    const nextFocus = [...box.querySelectorAll('button[data-history-action]')].find(
       btn => btn.dataset.historyAction === oldFocused && !btn.disabled);
     (nextFocus || status).focus({preventScroll:true});
   }
