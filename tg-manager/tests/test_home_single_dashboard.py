@@ -14,7 +14,7 @@ HTML = (Path(__file__).resolve().parent.parent / "mini_app" / "index.html").read
 
 
 def _qa_grid():
-    m = re.search(r'<div class="sec">Быстрые действия</div>(.*?)</div>\s*<div class="work-center-entry home-work-center">',
+    m = re.search(r'<div class="sec">Быстрые действия</div>(.*?)</div>\s*<!-- Operation Progress -->',
                   HTML, re.DOTALL)
     assert m, "блок быстрых действий не найден"
     return m.group(1)

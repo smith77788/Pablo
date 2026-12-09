@@ -307,9 +307,6 @@ _JUSTIFIED = (
     ("ORDER BY score DESC, published_at DESC, key DESC LIMIT $6 OFFSET $7",
      "лента: key — n+PK inbox либо r+PK образца+ordinality; префиксы раздельны, "
      "DISTINCT ON выбирает одну строку из повторных ссылок на источник"),
-    ("FROM totals LEFT JOIN chosen ON TRUE ORDER BY chosen.next_reminder_at, chosen.contact_id",
-     "рабочий центр: totals — одна строка агрегата, chosen закреплён owner_id=$1; "
-     "PRIMARY KEY(owner_id,contact_id) даёт одну строку на контакт, пустой chosen — одну NULL-строку"),
 )
 
 
