@@ -2378,6 +2378,7 @@ textarea.ff-control{resize:vertical}
     <!-- Блокировки Telegram: сколько каналов закрыто сейчас и не было ли
          волны «упало N разом». Пусто, когда блокировок нет. -->
     <div id="chBlocks"></div>
+    <div id="chFarmPins" hidden></div>
     <input type="text" id="chSearch" class="inp lst-search" oninput="onChSearch(this.value)"
            placeholder="🔍 Поиск: название или @username" autocomplete="off" aria-label="Поиск по каналам">
     <div id="fx-channels"></div>
@@ -10525,7 +10526,7 @@ try { tg.BackButton?.onClick(() => back()); } catch(_) {}
 // ── State ──────────────────────────────────────────────
 let TK = null, _deviceProof; // false retires the current PWA document
 let CUR = 'home';      // current tab
-let STACK = [];        // sub-screen stack
+let STACK = [], STACK_REV=0;        // sub-screen stack
 let LOADED = {};       // which tabs loaded
 let SSE = null;
 let BOTS = [];         // cached bot list
@@ -10582,7 +10583,7 @@ async function acquireSessionToken(accept=(token,proof)=>(_deviceProof=proof,tok
     if (!r.ok) throw new Error('Auth '+r.status);
     const _a = await r.json();
     if (typeof _a.is_admin === 'boolean') window._AUTH_IS_ADMIN = _a.is_admin;
-    return accept(_a.token);
+    return accept(_a.token,'tg:'+(_m||'')+':'+_body.initData);
   }
   // Вне Telegram: связывание устройства.
   let dt = _editorProof();
@@ -10899,7 +10900,10 @@ function _editorProof() {
 }
 function _editorAuth() {
   const proof=_editorProof();
-  if(_editorScope?.token!==TK || _editorScope?.proof!==proof) _editorScope={token:TK,proof,pending:new Map()};
+  if(_editorScope?.token!==TK || _editorScope?.proof!==proof) {
+    _editorScope={token:TK,proof,pending:new Map()};
+    if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
+  }
   return _editorScope;
 }
 function _reAuth() {
@@ -10916,7 +10920,7 @@ function _reAuth() {
     }
     // Only a successful exchange using the same credential may carry pending writes.
     if(proof===scope.proof && _editorScope===scope) scope.token=token;
-    TK=token; openSSE();
+    _deviceProof=proof; TK=token; openSSE();
   };
   _reAuthInFlight = (async () => {
     try {
@@ -12412,6 +12416,7 @@ function push(sid) {
   }
   document.querySelectorAll('.screen.show').forEach(s=>s.classList.remove('show'));
   STACK.push(sid);
+  STACK_REV++;
   const el = document.getElementById(sid);
   // Новый экран открывается сверху — это переход, а не возврат.
   if (typeof uxForgetScroll === 'function') uxForgetScroll(sid);
@@ -16071,6 +16076,8 @@ function _chInvalidate() {
   txt('chList', '<div class="spin-wrap" role="status" aria-label="Загрузка каталога"><div class="spin"></div></div>');
   txt('chLoadMore', '');
   renderChFilterChips();
+  const farm = document.getElementById('chFarmPins');
+  if (farm) { farm.hidden=true; farm.replaceChildren(); }
   if (typeof _fxMarkViews === 'function') _fxMarkViews('channels');
 }
 
@@ -16122,6 +16129,7 @@ function _chFiltered() { return CUR_CHANNELS; }
 async function reloadChannels() {
   _chInvalidate();
   const generation = CH_GENERATION, scope = _chQuery(0);
+  if (typeof farmCatalogueLoad === 'function') void farmCatalogueLoad(generation,scope,CH_FILTER,CH_SEARCH);
   try {
     const d = await api(scope);
     if (!_chCurrent(generation, scope)) return;
@@ -39616,6 +39624,32 @@ function empty(ico,txt2,sub,action) {
   // каналов/контактов из Telegram. Соседний errHtml() уже звал esc(), а здесь
   // строка попадала в innerHTML как разметка — внешний контент это данные.
   return `<div class="empty"><div class="empty-ico">${ico}</div><div class="empty-txt">${esc(txt2)}</div>${sub?`<div class="empty-sub">${esc(sub)}</div>`:''}${btn}</div>`;
+}
+// Shared shell for screens with the existing keyboard refresh control.
+// Titles are text, and only the calling screen supplies a refresh function.
+function _mountClassicScreen(id, title, refresh, {titleId,tabs,burger}={}) {
+  const current = document.getElementById(id);
+  if (current) return current;
+  const screen = document.createElement('div');
+  screen.className = 'screen';
+  screen.id = id;
+  const key = esc(id);
+  const nav = burger ? '<div class="hdr-burger" onclick="back()">‹</div>' :
+    '<div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>';
+  const reload = burger ? '<div class="hdr-burger"'+ (refresh ?
+    ' role="button" tabindex="0" aria-label="Обновить" title="Обновить">⟳' : '>') + '</div>' :
+    '<div class="icon-btn" role="button" tabindex="0" aria-label="Обновить" style="margin-left:auto">🔄</div>';
+  screen.innerHTML = '<div class="hdr">' + nav +
+    '<div class="hdr-title"' + (titleId ? ' id="' + key + '-title"' : '') + '>' + esc(title) + '</div>' + reload + '</div>' +
+    // Fixed module names, keys and labels only; nothing comes from API data.
+    (tabs ? '<div class="filter-chips mod-tabs" '+(tabs==='money' ?
+      'data-module="crm" data-tab="money" aria-label="Вкладки модуля «CRM»"' :
+      'data-module="integrations" data-tab="connect" aria-label="Вкладки модуля «Интеграции»"')+' role="tablist"></div>' : '') +
+    '<div class="sb"><div id="' + key + '-body"' + (burger?' class="sb-pass"':'') +
+    ' style="padding:6px 0"><div class="spin-wrap"><div class="spin"></div></div></div></div>';
+  if (refresh) screen.querySelector('.hdr').lastElementChild.onclick = refresh;
+  document.body.appendChild(screen);
+  return screen;
 }
 function txt(id, html) {
   const el=document.getElementById(id);

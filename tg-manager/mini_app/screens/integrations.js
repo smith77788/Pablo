@@ -9,27 +9,13 @@ let _igWhId = null;
 let _igCrm = null;
 const _IG_CRM_KINDS = ['amocrm', 'bitrix24'];
 
-function _igScreen(id, title, reloadFn) {
-  let el = document.getElementById(id);
-  if (el) return el;
-  el = document.createElement('div');
-  el.className = 'screen';
-  el.id = id;
-  el.innerHTML =
-    '<div class="hdr">' +
-      '<div class="hdr-burger" onclick="back()">‹</div>' +
-      '<div class="hdr-title">' + esc(title) + '</div>' +
-      '<div class="hdr-burger" onclick="' + reloadFn + '" title="Обновить">⟳</div>' +
-    '</div>' +
-    // Экран «Интеграций» — вкладка модуля (SCREEN_MODULES.integrations).
-    (id === 's-integrations' ? '<div class="filter-chips mod-tabs" data-module="integrations" data-tab="connect" role="tablist" aria-label="Вкладки модуля «Интеграции»"></div>' : '') +
-    '<div class="sb"><div id="' + id + '-body" class="sb-pass" style="padding:6px 0">' +
-      '<div class="spin-wrap"><div class="spin"></div></div>' +
-    '</div></div>';
-  document.body.appendChild(el);
-  // Экран рождается после загрузки страницы: общий рендер вкладок его не видел.
+function _igScreen(id,title,reload) {
+  const current = document.getElementById(id);
+  if (current) return current;
+  const screen = _mountClassicScreen(id,title,reload,{burger:true,
+    tabs:id==='s-integrations'});
   if (typeof _renderModuleTabs === 'function') _renderModuleTabs();
-  return el;
+  return screen;
 }
 
 function _igBox(inner, tone) {
@@ -42,7 +28,7 @@ function _igHint(t) {
 }
 
 async function openIntegrations() {
-  _igScreen('s-integrations', '🔌 Интеграции', 'openIntegrations()');
+  _igScreen('s-integrations', '🔌 Интеграции', ()=>openIntegrations());
   push('s-integrations');
   const body = document.getElementById('s-integrations-body');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
@@ -216,7 +202,7 @@ function igNewWebhook(kind) {
     toast('Сначала подключите Google Sheets — раздел ниже');
     return;
   }
-  _igScreen('s-ig-new', '📡 Новый получатель', 'igNewWebhook(_igNewKind)');
+  _igScreen('s-ig-new', '📡 Новый получатель', ()=>igNewWebhook(_igNewKind));
   window._igNewKind = kind;
   push('s-ig-new');
   const body = document.getElementById('s-ig-new-body');
@@ -270,7 +256,7 @@ async function openWebhook(id, focusFilter) {
   if (_igWhId !== id) _igRenderWebhook.failedOnly = false;
   _igWhId = id;
   const seq = openWebhook.seq = (openWebhook.seq || 0) + 1;
-  _igScreen('s-ig-wh', '📡 Получатель', 'openWebhook(_igWhId)');
+  _igScreen('s-ig-wh', '📡 Получатель', ()=>openWebhook(_igWhId));
   push('s-ig-wh');
   const body = document.getElementById('s-ig-wh-body');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
@@ -490,7 +476,7 @@ function igOpenDocs() {
 
 // ── CRM: amoCRM, Bitrix24 ──────────────────────────────────────────────────
 function igNewCrm(kind) {
-  _igScreen('s-ig-crm-new', '🤝 Подключить CRM', 'igNewCrm(window._igCrmKind)');
+  _igScreen('s-ig-crm-new', '🤝 Подключить CRM', ()=>igNewCrm(window._igCrmKind));
   window._igCrmKind = kind;
   push('s-ig-crm-new');
   const body = document.getElementById('s-ig-crm-new-body');
@@ -543,7 +529,7 @@ async function igCrmConnect() {
 }
 
 async function openCrm(id) {
-  _igScreen('s-ig-crm', '🤝 CRM', 'igReloadCrm()');
+  _igScreen('s-ig-crm', '🤝 CRM', ()=>igReloadCrm());
   push('s-ig-crm');
   const body = document.getElementById('s-ig-crm-body');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';

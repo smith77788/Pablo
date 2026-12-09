@@ -12,24 +12,9 @@
 let _rtDays = 30;
 const RT_PERIODS = [[7, '7 дней'], [30, '30 дней'], [90, '90 дней']];
 
+
 function _rtScreen(id) {
-  let el = document.getElementById(id);
-  if (el) return el;
-  el = document.createElement('div');
-  el.className = 'screen';
-  el.id = id;
-  el.innerHTML =
-    '<div class="hdr">' +
-      '<div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>' +
-      '<div class="hdr-title">🧲 Удержание приглашённых</div>' +
-      '<div class="icon-btn" role="button" tabindex="0" aria-label="Обновить" ' +
-        'style="margin-left:auto" onclick="openRetention(_rtDays)">🔄</div>' +
-    '</div>' +
-    '<div class="sb"><div id="' + id + '-body" style="padding:6px 0">' +
-      '<div class="spin-wrap"><div class="spin"></div></div>' +
-    '</div></div>';
-  document.body.appendChild(el);
-  return el;
+  return _mountClassicScreen(id, '🧲 Удержание приглашённых', () => openRetention(_rtDays));
 }
 
 const RT_HEALTH = {
