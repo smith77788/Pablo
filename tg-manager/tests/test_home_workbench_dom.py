@@ -8,12 +8,13 @@ import sys
 import pytest
 
 
-def test_mobile_home_workbench_browser():
+@pytest.mark.parametrize("scenario",[[],["--frequent"]],ids=["dashboard","shortcuts"])
+def test_mobile_home_workbench_browser(scenario):
     if not shutil.which("node") or not os.getenv("CHROME_BIN"):
         pytest.skip("нужен локальный Chromium")
     root = Path(__file__).resolve().parents[1]
     result = subprocess.run(
-        ["node", "deploy/scripts/check_home_workbench_dom.mjs"],
+        ["node", "deploy/scripts/check_home_workbench_dom.mjs", *scenario],
         cwd=root,
         env={**os.environ,"PYTHON":sys.executable},
         capture_output=True,
