@@ -275,6 +275,14 @@ def _farm_tend_outcome(result: object) -> list[str]:
                        ("lost", "Ресурсов отмечено потерянными")):
         if result[key]:
             lines.append(f"{label}: {result[key]}.")
+    selection = result.get("selection")
+    if (not result["posts"] and not result["bot_posts"] and isinstance(selection, dict)
+            and all(type(selection.get(k)) is int and 0 <= selection[k] <= 2**31 - 1
+                    for k in ("channel_group", "bot"))):
+        selected = selection["channel_group"] + selection["bot"]
+        lines.append(
+            f"В выборке к публикации или проверке бота: {selected}. Причина пропуска не зафиксирована."
+            if selected else "К этому запуску не найдено ресурсов для публикаций или проверок ботов.")
     return lines
 
 
