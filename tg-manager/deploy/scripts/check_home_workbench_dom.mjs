@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { LAUNCH, chromiumOf } from './_chrome.mjs';
 
 const baseline = process.argv.includes('--baseline');
+const frequent = process.argv.includes('--frequent');
 const output = fs.mkdtempSync(path.join(os.tmpdir(), 'infragram-home-workbench-'));
 const widths = [[320, 'dark'], [390, 'light']];
 const detailRoutes = [
@@ -21,7 +22,7 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir("mini_app", sys.argv[1])', output]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   for (const [width, color] of widths) {
-    for (const scenario of baseline ? ['main'] : ['main', 'empty', 'error']) {
+    for (const scenario of baseline || frequent ? ['main'] : ['main', 'empty', 'error']) {
       const page = await browser.newPage({viewport:{width,height:640}, serviceWorkers:'block'});
       page.setDefaultTimeout(7000);
       const errors = [], requests = [];
@@ -56,7 +57,7 @@ try {
         if (p === '/api/miniapp/organism/pulse') {
           return route.fulfill({json:{narrative:'Синтетический пульс',suggestions:[]}});
         }
-        if (p === '/api/miniapp/vault/status') return route.fulfill({json:{connected:true}});
+        if (p === '/api/miniapp/vault/status') return route.fulfill({json:{connected:scenario!=='empty'}});
         if (p.startsWith('/api/')) return route.fulfill({json:{ok:true,items:[],total:0}});
         const asset = path.resolve(output,p.replace(/^\/miniapp\//,'') || 'index.html');
         if (!asset.startsWith(output + path.sep) || !fs.existsSync(asset)) return route.fulfill({status:404});
@@ -85,7 +86,7 @@ try {
       const initial = await quick.boundingBox();
       const initialCount = requests.filter(p => detailRoutes.includes(p)).length;
       console.log(JSON.stringify({width, color, scenario, quickBottom:Math.round(initial.y + initial.height),detailRequests:initialCount}));
-      if (!baseline) {
+      if (!baseline && !frequent) {
         assert.ok(initial.y >= 0 && initial.y + initial.height <= 280,'Primary controls should fit at the top of a short phone');
         assert.equal(initialCount,0);
         assert.equal(await quick.getByRole('button').count(),4);
@@ -108,6 +109,10 @@ try {
         assert.equal(requests.filter(p => p === detailRoutes[0]).length,metricsCalls);
         await home.locator('#homeProjectsFold summary').click();
         await home.getByText('Проектов пока нет.',{exact:false}).waitFor();
+        assert.equal(requests.filter(p=>p==='/api/miniapp/vault/status').length,1);
+        const vault=home.locator('#vaultPromo');
+        if(scenario==='empty')await vault.getByRole('button',{name:'🔌 Подключить'}).waitFor();
+        else assert.equal(await vault.isVisible(),false);
         await home.locator('#homeHealthFold summary').click();
         await home.getByText('Синтетический пульс',{exact:true}).waitFor();
         assert.equal(requests.filter(p => detailRoutes.includes(p)).length,metricsCalls + 3);
@@ -115,6 +120,38 @@ try {
         await page.locator('#s-bots.show').waitFor();
         assert.deepEqual(errors,[]);
       }
+      if (frequent) {
+          await page.evaluate(()=>{
+            const usage=Object.fromEntries([
+              ["openOps();", "Дубликат операций"],["openWorkCenter()", "Дубликат центра"],
+              ["openCompetitors()", "Конкуренты"],["openContacts()", "Контакты"],
+              ["openAnalytics()", "Аналитика"],["openSettings()", "Настройки"],
+              ["openTemplates()", "Шаблоны"]
+            ].map(([key,label],i)=>[key,{label,icon:'🗂',count:20-i}]));
+            localStorage.setItem('infragram_usage',JSON.stringify(usage));
+            renderFrequent();
+          });
+          const usage=home.locator('#freqList');
+          assert.equal(await usage.getByText(/Дубликат/).count(),0,'already-visible destination must not be repeated');
+          const normal=usage.getByRole('button',{name:'Конкуренты'});
+          assert.equal(await normal.count(),1);
+          assert.equal(await usage.getByRole('button').count(),4);
+          const sample=await usage.getByRole('button').evaluateAll(es=>es.map(el=>Math.round(el.getBoundingClientRect().top)));
+          assert.equal(new Set(sample).size,1,'four shortcuts must fit one row');
+          const apiBefore=requests.length;
+          await page.evaluate(()=>uxNavPin('Конкуренты','🗂','openCompetitors();'));
+          assert.equal(await normal.count(),0);
+          assert.equal(await home.locator('#homePinned').getByText('Конкуренты',{exact:true}).count(),1);
+          assert.equal(await usage.getByRole('button',{name:'Шаблоны'}).count(),1);
+          await page.evaluate(()=>uxNavPin('Конкуренты','🗂','openCompetitors();'));
+          assert.equal(await normal.count(),1);
+          assert.equal(await usage.getByRole('button',{name:'Шаблоны'}).count(),0);
+          assert.equal(requests.length,apiBefore,'pin/repaint should not start a network request');
+          await normal.focus();
+          await normal.press('Enter');
+          await page.locator('#s-competitors.show').waitFor();
+          assert.deepEqual(errors,[]);
+        }
       await page.close();
     }
   }
