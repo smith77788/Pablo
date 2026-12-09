@@ -485,6 +485,22 @@ DB_BACKED: dict[str, str] = {
     "services/infra_memory.py:_dirty_proxy_keys": "очередь флаша",
     "services/op_circuit_breaker.py:_circuit_breaker_state": "op_circuit_breaker, решение под блокировкой строки",
     "services/llm_gate.py:_STATE": "llm_cooldowns, кэш пауз перечитывается раз в 30 с",
+    "services/pace_guard.py:_WINDOWS": (
+        "окна лимитов темпа по (аккаунт, вид): свои действия уходят в "
+        "account_pace_events, чужие дочитываются циклом pacing_store раз в 5 с"),
+    "services/pace_guard.py:_NEXT_AT": (
+        "минимальный интервал до следующего действия; после рестарта "
+        "восстанавливается по последнему действию окна не точнее интервала"),
+    "services/pace_guard.py:_UNSAVED": "очередь записи в account_pace_events (pacing_store)",
+    "services/pace_guard.py:_POLICIES": "account_pace_policy, перечитывается раз в 30 с",
+    "services/pace_guard.py:_LIMITS_CACHE": "производное от _POLICIES",
+    "services/pace_guard.py:_hydrated": "отметка «окна уже дочитаны из базы за сутки» этим процессом",
+    "services/pace_guard.py:_last_seen_id": "до какой строки account_pace_events дочитаны чужие действия",
+    "services/pace_guard.py:_last_policy_at": "троттл перечитывания account_pace_policy",
+    "services/pace_guard.py:_last_prune_at": "троттл уборки хвоста account_pace_events",
+    "services/pace_guard.py:_SELF_IMPOSED": (
+        "отметка «эту паузу выписал предохранитель» на 2 минуты, читается тем "
+        "же процессом сразу после отказа двери; сама пауза пишется в tg_accounts"),
 }
 
 # Расхождение реально стоит качества, но пока принято. СПИСОК НЕ ДОЛЖЕН РАСТИ.
