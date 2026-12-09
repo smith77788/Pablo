@@ -9845,6 +9845,10 @@ async def _exec_mass_publish(
     # so we download the file bytes first using the main bot token.
     media_bytes: bytes | None = None
     media_filename: str = "media"
+    # Альбом из собственного медиа владельца (media_urls): список (bytes, имя).
+    # При одном файле идёт общим одиночным путём (media_bytes); при нескольких —
+    # уходит одной группой через post_to_channel(media_items=...).
+    album_items: list[tuple[bytes, str]] = []
     if media_file_id and media_type:
         try:
             tg_file = await bot.get_file(media_file_id)
@@ -9872,6 +9876,34 @@ async def _exec_mass_publish(
                 op_id, _media_exc,
             )
             media_bytes = None
+
+    # Своё медиа владельца по ссылкам (media_urls) — фото/видео/файл, одно или
+    # альбомом. Скачиваем на исполнителе (SSRF-гард в _download_media обязателен:
+    # fetch отложен от момента сабмита, адрес мог смениться). Fail-open, как и у
+    # остального медиа: что не скачалось — пропускаем; не скачалось ничего — пост
+    # уходит текстом, его не теряем.
+    if media_bytes is None and not postbot_reference and params.get("media_urls"):
+        from services.dm_engine import _download_media
+        _urls = [str(u) for u in (params.get("media_urls") or []) if str(u).strip()][:10]
+        for _url in _urls:
+            try:
+                _mb, _fn = await _download_media(_url)
+                if _mb:
+                    album_items.append((_mb, _fn or "media"))
+            except Exception as _own_exc:
+                log.warning(
+                    "_exec_mass_publish op=%d: media_url download failed (%s), пропускаю",
+                    op_id, _own_exc,
+                )
+        if album_items:
+            # Один файл идёт одиночным путём; тип Telethon определит по байтам/имени,
+            # но ветка `media_bytes and media_type` требует непустой media_type.
+            media_bytes, media_filename = album_items[0]
+            media_type = media_type or "photo"
+            if len(album_items) == 1:
+                album_items = []
+            log.info("_exec_mass_publish op=%d: своё медиа владельца — %d файл(ов)",
+                     op_id, len(_urls))
 
     # Иллюстрация вирт.администратора. Приоритет владельца: если в канале-
     # референсе есть фото — берём ЕГО, иначе генерируем своё (ИИ). И референс,
@@ -10272,6 +10304,7 @@ async def _exec_mass_publish(
                     media_bytes=media_bytes,
                     media_type=media_type,
                     media_filename=media_filename,
+                    media_items=album_items or None,
                 )
                 if result.get("proxy_error"):
                     raise ConnectionError(
@@ -10397,6 +10430,7 @@ async def _exec_mass_publish(
                                 media_bytes=media_bytes,
                                 media_type=media_type,
                                 media_filename=media_filename,
+                                media_items=album_items or None,
                             )
                             if fallback_result.get("proxy_error"):
                                 raise ConnectionError(

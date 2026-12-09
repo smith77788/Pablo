@@ -8260,6 +8260,7 @@ async def post_to_channel(
     media_type: str | None = None,
     media_bytes: bytes | None = None,
     media_filename: str = "media",
+    media_items: list[tuple[bytes, str]] | None = None,
 ) -> dict:
     """Post a text (or media+caption) message to a channel/group.
 
@@ -8282,7 +8283,7 @@ async def post_to_channel(
             "error": "Неверный формат. Укажите @PostBot и один код публикации",
             "validation_error": True,
         }
-    if postbot_reference and (media_bytes or media_file_id):
+    if postbot_reference and (media_bytes or media_file_id or media_items):
         return {
             "error": (
                 "Публикация PostBot уже содержит собственные вложения. "
@@ -8364,11 +8365,33 @@ async def post_to_channel(
                 postbot_reference,
                 timeout=_OP_TIMEOUT,
             )
-        elif media_bytes and media_type:
+        elif media_items and len(media_items) > 1:
+            # Альбом (media group): Telethon шлёт список файлов одной группой.
+            # Подпись у альбома одна — на первом вложении, Telegram покажет её
+            # под всей группой.
+            import io as _io
+            _files = []
+            for _mb, _fn in media_items[:10]:
+                _fo = _io.BytesIO(_mb)
+                _fo.name = _fn or "media"
+                _files.append(_fo)
+            msg = await asyncio.wait_for(
+                client.send_file(peer, file=_files, caption=text, parse_mode="html"),
+                timeout=_OP_TIMEOUT,
+            )
+            # send_file со списком возвращает список сообщений — для msg_id берём первое.
+            if isinstance(msg, (list, tuple)) and msg:
+                msg = msg[0]
+        elif (media_bytes and media_type) or media_items:
             # Send media via raw bytes (Bot API file_ids don't work in MTProto/Telethon).
             import io as _io
-            file_obj = _io.BytesIO(media_bytes)
-            file_obj.name = media_filename
+            if media_items:
+                _mb, _fn = media_items[0]
+                file_obj = _io.BytesIO(_mb)
+                file_obj.name = _fn or media_filename
+            else:
+                file_obj = _io.BytesIO(media_bytes)
+                file_obj.name = media_filename
             msg = await asyncio.wait_for(
                 client.send_file(peer, file=file_obj, caption=text, parse_mode="html"),
                 timeout=_OP_TIMEOUT,

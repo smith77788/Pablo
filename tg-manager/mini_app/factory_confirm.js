@@ -107,7 +107,7 @@ export async function submitGeoFactory(root, {accounts, cities, labels, save, re
   if (firstPost) _growthLine += `\nПервый пост${pinFirst?' + закреп':''}`;
   if (seedCount>0) _growthLine += `\nАвтопосев: +${seedCount} на каждый`;
   if (engageCount>0) _growthLine += `\nОживление: ${engageCount} аккаунтов`;
-  const preview = `${mix?'Параметры новых каналов':('Сохранить план: '+(labels[assetType]||assetType)+'?')}\n\nШаблон названия: ${namePattern}\nUsername: ${usernamePattern || '(авто)'}\nГео: ${geoLbl}\nГородов: ${cityCount}\nНа город: ${perCity}${seoPermute?' (перестановка ключей)':''}\nАккаунтов: ${accountIds.length}\nНазначение: ${destination}${_growthLine}${vaEnabled?'\nАдминистратор: '+vaTopic+' ('+(vaMode==='review'?'проверка':'авто')+')':''}`;
+  const preview = `${mix?'Параметры новых каналов':('Сохранить план: '+(labels[assetType]||assetType)+'?')}\n\nШаблон названия: ${namePattern}\nUsername: ${usernamePattern || 'без @ — приватные каналы (доступ по ссылке)'}\nГео: ${geoLbl}\nГородов: ${cityCount}\nНа город: ${perCity}${seoPermute?' (перестановка ключей)':''}\nАккаунтов: ${accountIds.length}\nНазначение: ${destination}${_growthLine}${vaEnabled?'\nАдминистратор: '+vaTopic+' ('+(vaMode==='review'?'проверка':'авто')+')':''}`;
   const summary = mix ? `Сохранить смешанный план?\nСвои каналы: ${mixPlan.assignments.length} (без изменений)\nНовые: ${mixPlan.total-mixPlan.assignments.length} (только для них применятся настройки).\n\n${preview}` : preview;
   const payload = {
     asset_type: assetType,

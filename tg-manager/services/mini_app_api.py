@@ -9322,6 +9322,30 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # уходит текстом — так было всегда, и это остаётся по умолчанию.
             if body.get("require_media") is True:
                 params["require_media"] = True
+        # Своё медиа владельца (фото/видео/файл по ссылке): одно вложение или
+        # несколько — альбомом. Исполнитель скачивает каждую ссылку перед
+        # публикацией (SSRF-гард там обязателен — fetch отложен от сабмита).
+        # Синтаксический гард здесь отбивает очевидно внутренние адреса сразу.
+        _media_raw = body.get("media_urls")
+        if _media_raw is not None:
+            if not isinstance(_media_raw, list):
+                return _err("Неверный формат медиа: ожидается список ссылок", 400)
+            _media_urls: list[str] = []
+            for _u in _media_raw:
+                _us = str(_u or "").strip()
+                if not _us:
+                    continue
+                if not is_safe_public_url(_us):
+                    return _err("Ссылка на медиа должна быть публичной https", 400)
+                _media_urls.append(_us)
+            if _media_urls:
+                if len(_media_urls) > 10:
+                    return _err("В альбом помещается до 10 файлов", 400)
+                if _mprompt:
+                    return _err("Нельзя задать и своё медиа, и описание ИИ-картинки", 400)
+                if _postbot.has_explicit_intent(text):
+                    return _err("У поста @PostBot свои вложения: уберите своё медиа", 400)
+                params["media_urls"] = _media_urls
         # Рубрика поста (контент-микс редактора): только из рубрик владельца,
         # иначе история заполнится опечатками и микс перестанет что-то значить.
         _pillar = str(body.get("pillar") or "").strip()
