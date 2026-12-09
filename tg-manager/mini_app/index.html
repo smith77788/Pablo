@@ -1648,13 +1648,6 @@ textarea.ff-control{resize:vertical}
       <button type="button" class="qa-tile" onclick="openChannels()"><span class="qa-tile-ico" aria-hidden="true">📡</span><span class="qa-tile-lbl">Каналы</span></button>
       <button type="button" class="qa-tile" onclick="openOps()"><span class="qa-tile-ico" aria-hidden="true">⚙️</span><span class="qa-tile-lbl">Операции</span></button>
     </div>
-    <div class="work-center-entry home-work-center">
-      <button class="btn btn-s" type="button" onclick="openWorkCenter()">
-        <span>Рабочий центр</span>
-        <small>Задачи и рабочие пространства</small>
-        <span aria-hidden="true">›</span>
-      </button>
-    </div>
     <!-- Operation Progress -->
     <div id="opProgressNotice" role="status" hidden style="margin:10px 16px;color:var(--hint);font-size:13px"></div>
     <div id="opProgress" style="display:none;margin:10px 16px;background:var(--bg);border-radius:14px;padding:12px 16px;border:1px solid var(--sep)">
@@ -1669,7 +1662,7 @@ textarea.ff-control{resize:vertical}
     <!-- Часто используемые (персонально, по реальным кликам) -->
     <div id="freqWrap" style="display:none">
       <div class="sec-row" style="margin-top:4px">
-        <div class="sec">⭐ Часто используемые</div>
+        <div class="sec">🕘 Часто используемые</div>
         <span class="sec-btn" onclick="clearFrequent()">🗑 Очистить</span>
       </div>
       <div class="freq-row" id="freqList"></div>
@@ -14023,6 +14016,11 @@ function replayAction(onclick) {
   try { window[fn].apply(window, args); }
   catch(e) { try { toast('⚠️ Не удалось открыть раздел'); } catch(_){} }
 }
+// Раздел уже показан на главной ВЫШЕ (плитки «Быстрые действия» и
+// «Закреплённое») — значит в «Часто используемых» он дубль: владелец видел
+// «Гео-сеть» дважды, а «Операции» — и плиткой, и в частых. Собираем строки
+// вызова уже показанных плиток и выкидываем их из частых. Нормализуем, чтобы
+// `openOps()` и `openOps();` считались одним.
 function renderFrequent() {
   const wrap = document.getElementById('freqWrap');
   const list = document.getElementById('freqList');
