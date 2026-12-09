@@ -5823,6 +5823,16 @@ textarea.ff-control{resize:vertical}
         <label class="chk-row" id="mpImageReqRow" style="margin:8px 0 0;font-size:13px;display:none"><input type="checkbox" id="mpImageRequired"> Без картинки не публиковать</label>
         <div class="field-note" id="mpImageNote">ИИ нарисует картинку один раз, и она уйдёт во все каналы этого запуска.</div>
       </div>
+      <!-- Своё медиа к посту. ИИ-картинка выше рисуется по описанию, а это —
+           готовое фото/видео/файл владельца по ссылке (или загруженное с
+           устройства). Несколько ссылок, по одной на строку, уходят альбомом.
+           Скачивается на исполнителе через SSRF-гард (как медиа ЛС-рассылки). -->
+      <div class="field" id="mpMediaWrap" style="margin-bottom:12px">
+        <label>📎 Своё медиа к посту (необязательно)</label>
+        <textarea id="mpMedia" rows="2" maxlength="4000" placeholder="https://example.com/photo.jpg&#10;По одной ссылке на строку — несколько уйдут альбомом" oninput="renderMpMediaNote()"></textarea>
+        <button type="button" class="btn btn-s" style="min-height:44px;margin-top:6px;width:100%;font-size:13px" onclick="pickMediaAppend('mpMedia', this, 'image/*,video/*')">📎 Загрузить с устройства</button>
+        <div class="field-note" id="mpMediaNote">Публичные https-ссылки на фото/видео/файл. Текст поста станет подписью. Своё медиа и ИИ-картинку одновременно задать нельзя — оставьте описание выше пустым.</div>
+      </div>
       <div class="field" style="margin-bottom:12px">
         <label>Задержка между постами</label>
         <select id="mpDelay">
@@ -19976,6 +19986,10 @@ function openMassPub(projectId, channelId) {
   document.getElementById('mpLen').textContent='0';
   { const _c=document.getElementById('mpCanary'); if(_c) _c.value='0'; }
   { const _s=document.getElementById('mpSchedule'); if(_s) _s.value=''; }
+  { const _md=document.getElementById('mpMedia'); if(_md) _md.value=''; }
+  { const _ip=document.getElementById('mpImagePrompt'); if(_ip) _ip.value=''; }
+  { const _ir=document.getElementById('mpImageRequired'); if(_ir) _ir.checked=false; }
+  if (typeof renderMpImageNote === 'function') renderMpImageNote();
   { const _n=document.getElementById('mpCanaryNote'); if(_n) _n.style.display='none'; }
   { const _e=document.getElementById('mpEditorial'); if(_e) _e.innerHTML=''; }
   document.getElementById('mpErr').style.display='none';
@@ -20080,6 +20094,33 @@ function renderMpImageNote() {
   const has = !!(document.getElementById('mpImagePrompt')?.value || '').trim();
   const row = document.getElementById('mpImageReqRow');
   if (row) row.style.display = has ? '' : 'none';
+  renderMpMediaNote();
+}
+
+// Ссылки медиа: по одной на строку. Возвращает список непустых строк.
+function mpMediaUrls() {
+  return (document.getElementById('mpMedia')?.value || '')
+    .split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+}
+
+// Своё медиа и ИИ-картинка взаимоисключимы (у поста одно вложение). Когда задано
+// одно — показываем это в подписи второго и подсвечиваем конфликт.
+function renderMpMediaNote() {
+  const note = document.getElementById('mpMediaNote');
+  if (!note) return;
+  const urls = mpMediaUrls();
+  const imgOn = (document.getElementById('mpImageWrap')?.style.display !== 'none')
+    && !!(document.getElementById('mpImagePrompt')?.value || '').trim();
+  if (urls.length && imgOn) {
+    note.style.color = 'var(--orange)';
+    note.textContent = '⚠️ Задано и своё медиа, и описание ИИ-картинки. Оставьте что-то одно — очистите описание выше или это поле.';
+  } else if (urls.length > 1) {
+    note.style.color = '';
+    note.textContent = urls.length + ' ' + plural(urls.length, 'файл уйдёт', 'файла уйдут', 'файлов уйдут') + ' альбомом, текст поста станет подписью. До 10 в альбоме.';
+  } else {
+    note.style.color = '';
+    note.textContent = 'Публичные https-ссылки на фото/видео/файл. Текст поста станет подписью. Своё медиа и ИИ-картинку одновременно задать нельзя — оставьте описание выше пустым.';
+  }
 }
 
 // Подпись кнопки = то, что случится по нажатию. Раньше она обещала «во все
@@ -20303,9 +20344,30 @@ async function sendMassPublish() {
   const _repCount = _repMin > 0 ? (parseInt(document.getElementById('mpRepeatCount')?.value || '0') || 0) : 0;
   const _imgPrompt = ((document.getElementById('mpImageWrap')?.style.display !== 'none')
     && (document.getElementById('mpImagePrompt')?.value || '').trim()) || '';
+  // Своё медиа (фото/видео/файл) — по одной ссылке на строку; несколько = альбом.
+  // Сервер проверяет ссылки SSRF-гардом, здесь — только явные ошибки ввода, чтобы
+  // не ставить операцию, которая всё равно отобьётся.
+  const _mediaUrls = mpMediaUrls();
+  if (_mediaUrls.length && _imgPrompt) {
+    errEl.textContent = 'Нельзя задать и своё медиа, и описание ИИ-картинки. Оставьте что-то одно.';
+    errEl.style.display = 'block'; return;
+  }
+  if (_mediaUrls.length > 10) {
+    errEl.textContent = 'В альбом помещается до 10 файлов. Уберите лишние ссылки.';
+    errEl.style.display = 'block'; return;
+  }
+  const _badMedia = _mediaUrls.find(u => !/^https:\/\//i.test(u));
+  if (_badMedia) {
+    errEl.textContent = 'Ссылка на медиа должна начинаться с https:// — проверьте: ' + _badMedia.slice(0, 60);
+    errEl.style.display = 'block'; return;
+  }
+  const _mediaNote = _mediaUrls.length
+    ? '\n\nМедиа: ' + (_mediaUrls.length > 1 ? _mediaUrls.length + ' ' + plural(_mediaUrls.length, 'файл альбомом', 'файла альбомом', 'файлов альбомом') : '1 файл') + ', текст станет подписью.'
+    : '';
   const _repNote = (_repMin > 0 ? '\n\nПовтор: ' + _repLbl
       + (_repCount > 0 ? ', всего ' + _repCount + ' ' + plural(_repCount, 'раз', 'раза', 'раз') : '')
       + '. Останавливается в «Очереди операций».' : '')
+    + _mediaNote
     + (_imgPrompt ? '\n\nКартинка: нарисует ИИ по описанию' + (document.getElementById('mpImageRequired')?.checked ? ', без неё пост не уйдёт.' : '. Не получится — пост уйдёт текстом.') : '');
   // Совет редактора: повтор недавнего поста и правила канала. Это подсказка,
   // а не запрет — она дописывается в подтверждение, решает человек.
@@ -20395,9 +20457,11 @@ async function sendMassPublish() {
       payload.media_prompt = _imgPrompt;
       if (document.getElementById('mpImageRequired')?.checked) payload.require_media = true;
     }
+    if (_mediaUrls.length) payload.media_urls = _mediaUrls;
     const d = await api('/api/miniapp/mass_publish', {method:'POST', body: JSON.stringify(payload)});
     document.getElementById('mpText').value='';
     document.getElementById('mpLen').textContent='0';
+    { const _md=document.getElementById('mpMedia'); if(_md) _md.value=''; renderMpMediaNote(); }
     { const _s=document.getElementById('mpSchedule'); if(_s) _s.value=''; }
     { const _r=document.getElementById('mpRepeat'); if(_r) _r.value='0'; }
     { const _rc=document.getElementById('mpRepeatCount'); if(_rc) _rc.value=''; }
@@ -26924,6 +26988,38 @@ function pickMediaInto(inputId, btn, accept) {
       const inp = document.getElementById(inputId);
       if (inp) { inp.value = d.url || ''; inp.dispatchEvent(new Event('input')); }
       toast('✅ Файл загружен, ссылка подставлена');
+    } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось загрузить')); }
+    finally { btn.disabled = false; btn.textContent = label; }
+  };
+  document.body.appendChild(picker);
+  picker.click();
+}
+
+// Как pickMediaInto, но ссылку ДОПИСЫВАЕТ новой строкой — для полей-альбомов
+// (несколько медиа по одной ссылке на строку), чтобы загрузка второго файла не
+// затирала первый.
+function pickMediaAppend(inputId, btn, accept) {
+  const picker = document.createElement('input');
+  picker.type = 'file';
+  picker.accept = accept || 'image/*';
+  picker.style.display = 'none';
+  picker.onchange = async () => {
+    const file = picker.files && picker.files[0];
+    picker.remove();
+    if (!file) return;
+    if (file.size > MEDIA_UPLOAD_MAX) { toast('⚠️ Файл больше 20 МБ'); return; }
+    const label = btn.textContent;
+    btn.disabled = true; btn.textContent = '⏳ Загружаю…';
+    try {
+      const budget = Math.min(10 * 60 * 1000, 60000 + (file.size / 1024 / 50) * 1000);
+      const d = await uploadInlineMedia(file, budget);
+      const inp = document.getElementById(inputId);
+      if (inp && d.url) {
+        const prev = inp.value.replace(/\s+$/, '');
+        inp.value = (prev ? prev + '\n' : '') + d.url;
+        inp.dispatchEvent(new Event('input'));
+      }
+      toast('✅ Файл загружен, ссылка добавлена');
     } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось загрузить')); }
     finally { btn.disabled = false; btn.textContent = label; }
   };
