@@ -78,12 +78,13 @@ export function showOperationLogRow(l, index, rows, badgeOf, statusOf) {
   function render() {
     const msg = l.message || '';
     heading.textContent = l.target || 'Цель';
-    status.className = 'badge '+badgeOf(l.status);
-    status.textContent = statusOf(l.status);
+    status.className = 'badge '+(l.publication?'b-or':badgeOf(l.status));
+    status.textContent = l.publication?.label || statusOf(l.status);
     const date = new Date(l.created_at || '');
     meta.textContent = [
       items.length > 1 && `${index+1} из ${items.length} загруженных`,
-      l.step_num != null && 'шаг '+l.step_num,
+      l.publication?.target_id ? 'цель #'+l.publication.target_id
+        : l.publication?.channel_id ? 'ресурс #'+l.publication.channel_id : l.step_num != null && 'шаг '+l.step_num,
       l.acc_name && 'аккаунт '+l.acc_name,
       !Number.isNaN(date.valueOf()) && date.toLocaleString('ru-RU'),
     ].filter(Boolean).map(x=>' · '+x).join('');

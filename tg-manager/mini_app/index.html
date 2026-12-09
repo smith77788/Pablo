@@ -17774,17 +17774,18 @@ function _opSnapshotTiming(o) {
   const terminal = !cancelled && ['done','partial','failed'].includes(state);
   const live = ['waiting','pending','scheduled','waiting_approval','running','pausing','paused','stopping','needs_review'].includes(state);
   const created = _opSnapshotStamp(o.created_at);
-  const finished = terminal ? _opSnapshotStamp(o.finished_at) : null;
+  const now = Date.now(), endStamp = terminal ? _opSnapshotStamp(o.finished_at) : null;
+  const finished = endStamp !== null && endStamp <= now ? endStamp : null;
   const mark = cancelled ? _opSnapshotStamp(o.finished_at) : null;
   const cancellation = mark !== null && (created === null || mark >= created) ? mark : null;
-  const end = terminal ? finished : live && (!cancelled || stopping) ? Date.now() : null;
-  if (created === null || end === null || end < created) return {wall:null,attempt:null,finished,cancellation,cancelled,stopping};
+  const end = terminal ? finished : live && (!cancelled || stopping) ? now : null;
+  if (created === null || end === null || end < created) return {wall:null,attempt:null,settledAttempt:null,finished,cancellation,cancelled,stopping};
   const wall = Math.floor((end-created)/1000);
   const started = _opSnapshotStamp(o.started_at);
-  const elapsed = started !== null && started > created && started <= end ? Math.floor((end-started)/1000) : null;
+  const elapsed = started !== null && started >= created && started <= end ? Math.floor((end-started)/1000) : null;
   const attempt = state==='running' && o.status==='running' && !o.active_wait && !_opDetTime(o.scheduled_for)
     && elapsed !== null && elapsed < wall ? {elapsed,started} : null;
-  return {wall,attempt,finished,cancellation,cancelled,stopping};
+  return {wall,attempt,settledAttempt:terminal?elapsed:null,finished,cancellation,cancelled,stopping};
 }
 function _opQueueScope(o) {
   return String(o.op_type||'').startsWith('global_presence_')
@@ -17855,6 +17856,7 @@ function _opDetLiveHtml(o) {
   h += `<div data-op-wall class="field-note">${esc(wallText)}</div>`;
   if (timing.attempt) h += `<div data-op-attempt class="field-note">Текущая попытка: ${esc(_opDuration(timing.attempt.elapsed))}
     · с ${esc(_opClock(timing.attempt.started))}</div>`;
+  if (timing.settledAttempt !== null) h += `<div data-op-settled-attempt class="field-note">От последнего запуска до итога: ${esc(_opDuration(timing.settledAttempt))}</div>`;
   if (o.journal_unavailable === true) h += '<div class="field-note">Журнал временно недоступен. Показан счётчик очереди, без данных журнала.</div>';
   h += _opLastEventHtml(o);
   h += `<div id="opdetFresh" style="font-size:11px;color:var(--hint);margin-top:6px">Обновлено в ${esc(_opClock(new Date().toISOString()))}</div></div>`;
@@ -18294,7 +18296,7 @@ async function openOpDetail(opId) {
         OPLOG_COUNTS = logs.counts || {};
         txt('opdetJournal', `<div class="sec" style="margin-top:12px" id="oplogSec"></div>
           <div style="padding:0 16px 8px"><input type="text" id="oplogSearch" class="inp" placeholder="🔍 Найти цель или причину" aria-label="Поиск по логу операции" autocomplete="off" value="${esc(OPLOG_Q)}" oninput="onOpLogSearch(this.value)"></div>
-          <div id="oplogChips" class="lf-chips"></div>
+          <div id="oplogChips" class="lf-chips"${/^global_presence_(channel|group)$/.test(o.op_type) ? ' data-geo-creation' : ''}></div>
           <div style="padding:0 16px 8px;display:flex;gap:8px;flex-wrap:wrap">
             <button class="btn btn-s" style="flex:1 1 auto" onclick="exportCSV('/api/miniapp/operation/${o.id}/log.csv')">⬇️ Журнал CSV</button>
             ${(OPLOG_COUNTS.error||OPLOG_COUNTS.failed||OPLOG_COUNTS.fail)?`<button class="btn btn-s" style="flex:1 1 auto" onclick="exportCSV('/api/miniapp/operation/${o.id}/log.csv?status=error')">⬇️ Только ошибки</button>`:''}
@@ -18427,7 +18429,7 @@ function renderOpLog() {
     el.innerHTML = OPLOG_ROWS.length
       ? OPLOG_ROWS.map((l,i)=>`<button class="row tap" style="width:100%;border-width:0 0 1px;background:none;text-align:left;color:inherit" onclick="openOpLogRow(${i})"><span class="row-body" style="display:block;overflow-wrap:anywhere">
           <span class="row-name" style="display:block">${esc(l.target)}</span>
-          <span class="row-val" style="display:block">${esc((l.message||'').replace(/\n/g,'; ')).substring(0,160)}${(l.message||'').length>160?'…':''} <span class="badge ${_opLogBadge(l.status)}">${esc(_opLogStRu(l.status))}</span></span>${(l.acc_name && !OPLOG_ACC) ? `<span class="row-val" style="display:block;color:var(--hint)">Аккаунт: ${esc(l.acc_name)}</span>` : ''}
+          <span class="row-val" style="display:block">${esc((l.message||'').replace(/\n/g,'; ')).substring(0,160)}${(l.message||'').length>160?'…':''} <span class="badge ${l.publication?'b-or':_opLogBadge(l.status)}">${esc(l.publication?.label||_opLogStRu(l.status))}</span></span>${(l.acc_name && !OPLOG_ACC) ? `<span class="row-val" style="display:block;color:var(--hint)">Аккаунт: ${esc(l.acc_name)}</span>` : ''}
         </span><span class="chev">›</span></button>`).join('')
       : `<div style="padding:14px;font-size:13px;color:var(--hint);text-align:center">${OPLOG_Q ? 'По этому поиску записей нет.' : 'По этому срезу записей нет.'}</div>`;
   }
@@ -18451,7 +18453,7 @@ function renderOpLogChips() {
   const bad = Object.keys(c).filter(k => k !== 'ok');
   // OPLOG_TOTAL приходит с сервера уже с учётом поиска — чип «Все» и список
   // считают один и тот же набор.
-  const defs = [['', 'Все', OPLOG_TOTAL], ['ok', '🟢 Успешно', c.ok || 0]];
+  const defs = [['', 'Все', OPLOG_TOTAL], ['ok', box.hasAttribute('data-geo-creation')?'Результат записан':'🟢 Успешно', c.ok || 0]];
   bad.forEach(k => defs.push([k, (k === 'started' ? '🔵 ' : (k === 'skipped' || k === 'skip') ? '⚪ ' : '🔴 ') + _opLogStRu(k), c[k] || 0]));
   // Срез, за которым никого нет, не показываем: обещание без содержания.
   const vis = defs.filter(([k,,n]) => k === '' || n > 0);
