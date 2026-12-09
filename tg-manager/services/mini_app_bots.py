@@ -137,7 +137,8 @@ def setup_routes(app: web.Application, pool) -> None:
         # без них (см. ту же защиту в обзоре прогрева).
         # extra_username (schema_v261) — сюда же: без миграции запасной запрос
         # просто не покажет второй username, а список останется.
-        _BOT_HEALTH_COLS = "mb.last_error, mb.fail_streak, mb.last_ok_at, mb.extra_username,"
+        _BOT_HEALTH_COLS = ("mb.last_error, mb.fail_streak, mb.last_ok_at, mb.extra_username, "
+                            "mb.tg_blocked_at, mb.tg_block_reason,")
         _BOTS_SQL = """SELECT DISTINCT mb.bot_id, mb.username, mb.first_name, mb.is_active,
                       {health}
                       BOOL_OR(mb.added_by=$1) AS is_owned,
@@ -153,7 +154,8 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             rows = await pool.fetch(
                 _BOTS_SQL.format(health=_BOT_HEALTH_COLS, visible=_BOTS_VISIBLE_SQL,
-                                 group=",\n mb.last_error, mb.fail_streak, mb.last_ok_at, mb.extra_username",
+                                 group=",\n mb.last_error, mb.fail_streak, mb.last_ok_at, mb.extra_username,"
+                                       " mb.tg_blocked_at, mb.tg_block_reason",
                                  order=order),
                 uid, limit, offset)
         except Exception:

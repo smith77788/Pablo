@@ -8003,10 +8003,14 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # Запустить фоновый монитор прогресса для длинных операций.
             # Обслуживающие op-типы (contacts_sync) НЕ мониторим — иначе поминутный
             # спам «0%» по одной и той же операции.
-            if transport_failure is None and op_type not in _QUIET_PROGRESS_OPS:
-                progress_task = asyncio.create_task(
-                    _progress_monitor(pool, bot, op_id, owner_id, op_type)
-                )
+            # Плановая фоновая проверка (params.scheduled) — тоже без прогресса:
+            # владелец её не запускал и о ходе знать не должен.
+            _scheduled_run = isinstance(params, dict) and bool(params.get("scheduled"))
+            if op_type not in _QUIET_PROGRESS_OPS:
+                if transport_failure is None and not _scheduled_run:
+                    progress_task = asyncio.create_task(
+                        _progress_monitor(pool, bot, op_id, owner_id, op_type)
+                    )
 
             # Диспетчеризация по таблице (см. _build_dispatch выше): раньше здесь
             # стояла цепочка из ~70 `elif op_type == ...`.
@@ -8568,16 +8572,19 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 op_id, op_type, f"{_notify_verb} за {duration_seconds}с", _notify_icon) + "\n"
             _max_summary = 4096 - len(_notify_header) - 50
             _summary_notify = summary[:_max_summary] + ("…" if len(summary) > _max_summary else "")
-            await db.notify_if_enabled(
-                pool,
-                bot,
-                owner_id,
-                "op_complete",
-                _notify_header + _summary_notify,
-                reply_markup=_report_markup,
-                dedup_key=f"done:{op_id}",
-                link=_operation_notice_link(op_id),
-            )
+            # Плановая проверка, которую владелец не запускал, отчитывается
+            # только когда нашла НОВОЕ: ежедневное «проверено, всё чисто» — шум.
+            if not (params.get("scheduled") and not result.get("notify_owner")):
+                await db.notify_if_enabled(
+                    pool,
+                    bot,
+                    owner_id,
+                    "op_complete",
+                    _notify_header + _summary_notify,
+                    reply_markup=_report_markup,
+                    dedup_key=f"done:{op_id}",
+                    link=_operation_notice_link(op_id),
+                )
             # Фиксируем исход в Infrastructure Memory для всех аккаунтов из params
             try:
                 from services.infra_memory import record_account_op
@@ -19519,6 +19526,8 @@ async def _exec_check_owned_restrictions(
 
     counts: dict[str, int] = {}
     findings: list[dict] = []
+    _new_blocked: list[str] = []   # впервые замеченные блокировки — для алерта волны
+    _new_hidden: list[str] = []    # впервые замеченное скрытие из поиска
     vis_unmeasured = 0   # публичные сущности, где видимость проверить было нечем
     _KIND_RU = {"channel": "Канал", "group": "Чат", "bot": "Бот"}
 
@@ -19636,19 +19645,42 @@ async def _exec_check_owned_restrictions(
             # Блокировка канала Telegram — то же состояние, что видит сверка
             # (managed_channels.tg_blocked_at): ручная проверка ставит и снимает
             # его так же, иначе экран канала и итог проверки говорили бы разное.
-            if ent["kind"] != "bot" and status != _erc.STATUS_CHECK_FAILED:
+            # Плановая проверка (tg_block_watch.run_scheduled_checks) идёт этим
+            # же путём, поэтому здесь же пишутся все отметки, которые показывает
+            # экран: блокировка канала и бота, ограничение на отдельных
+            # платформах, скрытие из поиска.
+            if status != _erc.STATUS_CHECK_FAILED:
                 try:
                     from services import tg_block as _tgb, tg_block_watch as _tgbw
                     _sig = verdict.get("signals") or {}
                     _bv = _tgb.block_verdict(_sig.get("restricted"),
                                              _sig.get("restriction_reasons"))
-                    if _bv["blocked"]:
-                        await _tgbw.mark_channel_blocked(pool, owner_id, int(ent["id"]),
-                                                         _bv["reason"])
-                    elif status == _erc.STATUS_CLEAN:
-                        await _tgbw.clear_channel_blocked(pool, owner_id, int(ent["id"]))
+                    _eid = int(ent["id"])
+                    if ent["kind"] == "bot":
+                        if _bv["blocked"]:
+                            if await _tgbw.mark_bot_blocked(pool, owner_id, _eid, _bv["reason"]):
+                                _new_blocked.append(_title)
+                        elif status == _erc.STATUS_CLEAN:
+                            await _tgbw.clear_bot_blocked(pool, owner_id, _eid)
+                    else:
+                        if _bv["blocked"]:
+                            if await _tgbw.mark_channel_blocked(pool, owner_id, _eid,
+                                                                _bv["reason"]):
+                                _new_blocked.append(_title)
+                        else:
+                            if status == _erc.STATUS_CLEAN:
+                                await _tgbw.clear_channel_blocked(pool, owner_id, _eid)
+                            await _tgbw.sync_partial(
+                                pool, owner_id,
+                                {_eid: _bv["reason"]} if _bv["partial"] else {},
+                                [] if _bv["partial"] else [_eid])
+                        if status == _erc.STATUS_HIDDEN:
+                            if await _tgbw.set_search_hidden(pool, owner_id, _eid, True):
+                                _new_hidden.append(_title)
+                        elif status == _erc.STATUS_CLEAN and ent.get("username"):
+                            await _tgbw.set_search_hidden(pool, owner_id, _eid, False)
                 except Exception as e:
-                    log.debug("check_owned_restrictions: отметка блокировки не записана: %s", e)
+                    log.debug("check_owned_restrictions: отметка ограничения не записана: %s", e)
 
             await _safe_execute(
                 pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
@@ -19669,6 +19701,13 @@ async def _exec_check_owned_restrictions(
         await _og.mark_for_recheck(pool, _used)
         _og.remember_run(params, _used)
 
+    if _new_blocked:
+        try:
+            from services import tg_block_watch as _tgbw
+            await _tgbw.check_wave(pool, bot, owner_id)
+        except Exception as e:
+            log.debug("check_owned_restrictions: проверка волны не удалась: %s", e)
+
     summary = _erc.build_summary(counts, n)
     # Честность про непроверенную видимость: если у владельца всего один аккаунт
     # (или все связаны с сущностью), внешнего наблюдателя нет — теневой бан по
@@ -19685,6 +19724,8 @@ async def _exec_check_owned_restrictions(
         "findings_version": 2,
         "visibility_unmeasured": vis_unmeasured,
         "summary": summary,
+        # Плановой проверке есть о чём сказать, только если нашлось новое.
+        "notify_owner": bool(_new_blocked or _new_hidden),
     }
 
 
