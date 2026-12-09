@@ -12,6 +12,8 @@ let FARM_LIST = [];
 let FARM_TOTAL = 0;
 let FARM_ORDER_OPEN = 0;
 let FARM_PROFILE_EDIT = null;
+let FARM_READ = 0, FARM_SCOPE = null, FARM_MORE = false;
+let FARM_SUM = null;
 
 const FARM_INP = 'width:100%;box-sizing:border-box;background:var(--bg3);border:1px solid var(--border-input);' +
   'border-radius:8px;padding:8px;font-size:13px;color:var(--text);outline:none';
@@ -37,36 +39,61 @@ function _farmScreen() {
   return el;
 }
 
-async function openResourceFarm(tab) {
-  if (tab) FARM_TAB = tab;
-  _farmScreen();
-  push('s-farm');
-  if (!FARM_META) {
-    try { FARM_META = await api('/api/miniapp/farm/meta'); } catch (e) { FARM_META = null; }
-  }
-  farmRender();
+function _farmCurrent(read, scope) {
+  return read === FARM_READ && STACK.at(-1) === 's-farm' && scope === _editorAuth() && !!scope.token;
 }
 
-function farmTab(t) { FARM_TAB = t; farmRender(); }
+function openResourceFarm(tab) {
+  FARM_TAB = ['create','orders','content'].includes(tab) ? tab : 'res';
+  _farmScreen();
+  push('s-farm');
+  return farmRender();
+}
+
+function farmTab(t) { FARM_TAB = t; return farmRender(); }
 
 async function farmRender() {
-  const tabs = document.getElementById('farm-tabs');
-  if (tabs) {
-    tabs.innerHTML = UI.segmented([
-      { value: 'res', label: 'Ресурсы' }, { value: 'create', label: 'Создание' },
-      { value: 'orders', label: 'Выдача' }, { value: 'content', label: 'Контент' },
-    ], FARM_TAB, 'farmTab');
+  const scope = _editorAuth(), read = ++FARM_READ, tab = FARM_TAB;
+  FARM_MORE = false;
+  if (scope !== FARM_SCOPE) {
+    FARM_SCOPE = scope;
+    FARM_META = FARM_SUM = FARM_PROFILE_EDIT = null;
+    FARM_LIST = []; FARM_TOTAL = FARM_ORDER_OPEN = 0;
+    FARM_FILTER = {kind:'',status:'',min_age:0,sort:'created_desc',q:''};
   }
-  const body = document.getElementById('farm-body');
-  if (!body) return;
+  const tabs = document.getElementById('farm-tabs'), body = document.getElementById('farm-body');
+  if (!body || !_farmCurrent(read,scope)) return;
+  if (tabs) tabs.innerHTML = UI.segmented([
+    { value: 'res', label: 'Ресурсы' }, { value: 'create', label: 'Создание' },
+    { value: 'orders', label: 'Выдача' }, { value: 'content', label: 'Контент' },
+  ], tab, 'farmTab');
   body.innerHTML = UI.skeleton(4);
   try {
-    if (FARM_TAB === 'res') body.innerHTML = await _farmResources(false);
-    else if (FARM_TAB === 'create') body.innerHTML = await _farmCreate();
-    else if (FARM_TAB === 'orders') body.innerHTML = FARM_ORDER_OPEN ? await _farmOrderDetail(FARM_ORDER_OPEN) : await _farmOrders();
-    else body.innerHTML = await _farmContent();
+    if (tab === 'res') {
+      FARM_SUM = null;
+      api('/api/miniapp/farm/summary',{editorScope:scope}).then(sum => {
+        if (_farmCurrent(read,scope)) { FARM_SUM=sum; txt('farm-summary',_farmOverview()); }
+      }).catch(() => {
+        if (_farmCurrent(read,scope)) { FARM_SUM=false; txt('farm-summary',_farmOverview()); }
+      });
+      const list = await _farmResourcePage(0);
+      if (!_farmCurrent(read,scope)) return;
+      FARM_LIST = list.items;
+      FARM_TOTAL = list.total;
+      body.innerHTML = _farmResources();
+      return;
+    }
+    if (!FARM_META) {
+      const meta = await api('/api/miniapp/farm/meta',{editorScope:scope});
+      if (!_farmCurrent(read,scope)) return;
+      FARM_META = meta;
+    }
+    const html = tab === 'create' ? await _farmCreate() :
+      tab === 'orders' ? await (FARM_ORDER_OPEN ? _farmOrderDetail(FARM_ORDER_OPEN) : _farmOrders()) :
+      await _farmContent();
+    if (_farmCurrent(read,scope)) body.innerHTML = html;
   } catch (e) {
-    body.innerHTML = errHtml(errRu(e, 'Ферма не загрузилась'), 'farmRender()');
+    if (_farmCurrent(read,scope)) body.innerHTML = errHtml(errRu(e, 'Ферма не загрузилась'), 'farmRender()');
   }
 }
 
@@ -85,39 +112,49 @@ function _farmQuery(offset) {
   return p.toString();
 }
 
-async function _farmResources(append) {
-  const [sum, list] = await Promise.all([
-    api('/api/miniapp/farm/summary'),
-    api('/api/miniapp/farm/resources?' + _farmQuery(append ? FARM_LIST.length : 0)),
-  ]);
-  FARM_LIST = append ? FARM_LIST.concat(list.items || []) : (list.items || []);
-  FARM_TOTAL = list.total || 0;
-  const t = sum.totals || {};
+async function _farmResourcePage(offset) {
+  const list = await api('/api/miniapp/farm/resources?' + _farmQuery(offset),{editorScope:FARM_SCOPE});
+  if (!Array.isArray(list.items) || !Number.isSafeInteger(list.total) || list.total < 0 || list.offset !== offset)
+    throw Error('Список ресурсов не подтверждён');
+  return list;
+}
+
+function _farmOverview() {
+  if (!FARM_SUM) return '<div role="status" class="field-note">' +
+    (FARM_SUM === false ? 'Сводка недоступна. Список можно просматривать.' : 'Загрузка сводки…') + '</div>';
+  const t = FARM_SUM.totals || {};
   let h = UI.stats([
     { ico: '🌱', label: 'Отлёживается', value: UI.num(t.warming || 0), fn: 'farmSetStatus', args: ['warming'] },
     { ico: '✅', label: 'Готово', value: UI.num(t.ready || 0), fn: 'farmSetStatus', args: ['ready'] },
-    { ico: '📦', label: 'В заказах', value: UI.num((t.reserved || 0) + (t.transferring || 0)), fn: 'farmSetStatus', args: ['reserved'] },
-    { ico: '📤', label: 'Передано', value: UI.num((t.transferred || 0) + (t.confirmed || 0)), fn: 'farmSetStatus', args: ['transferred'] },
+    { ico: '📦', label: 'В заказах', value: UI.num(t.reserved || 0), fn: 'farmSetStatus', args: ['reserved'] },
+    { ico: '🔄', label: 'Передаётся', value: UI.num(t.transferring || 0), fn: 'farmSetStatus', args: ['transferring'] },
+    { ico: '📤', label: 'Передано', value: UI.num(t.transferred || 0), fn: 'farmSetStatus', args: ['transferred'] },
+    { ico: '🤝', label: 'Подтверждено', value: UI.num(t.confirmed || 0), fn: 'farmSetStatus', args: ['confirmed'] },
   ]);
-  const ra = sum.ready_age || {};
+  const ra = FARM_SUM.ready_age || {};
   const kinds = (FARM_META && FARM_META.kinds) || { channel: 'Канал', group: 'Группа', bot: 'Бот' };
   const ageLine = Object.keys(kinds).map(k => kinds[k] + 'ы: готово от месяца ' + UI.num((ra[k] || {}).m1 || 0) +
     ', от года ' + UI.num((ra[k] || {}).y1 || 0)).join(' · ');
   h += '<div style="font-size:12px;color:var(--hint);margin:6px 2px 10px">' + UI.esc(ageLine) + '</div>';
-  h += _farmFilters();
+  return h;
+}
+
+function _farmResources() {
+  let h = '<div id="farm-summary">' + _farmOverview() + '</div>' + _farmFilters();
   if (!FARM_LIST.length) {
     h += UI.empty(FARM_FILTER.kind || FARM_FILTER.status || FARM_FILTER.min_age || FARM_FILTER.q
       ? 'В этом срезе ресурсов нет' : 'Ферма пуста — создайте первые ресурсы на вкладке «Создание»');
     return h;
   }
-  h += FARM_LIST.map(_farmRow).join('');
-  h += UI.more({ shown: FARM_LIST.length, total: FARM_TOTAL, fn: 'farmMore' });
-  return h;
+  return h + FARM_LIST.map(_farmRow).join('') + _farmPager();
 }
 
+const _farmPager=()=>UI.more({shown:FARM_LIST.length,total:FARM_TOTAL,fn:'farmMore'});
+
 function _farmFilters() {
-  const st = (FARM_META && FARM_META.statuses) || {};
-  const kinds = (FARM_META && FARM_META.kinds) || {};
+  const st = {warming:'Отлёживается',ready:'Готово',reserved:'В заказах',transferring:'Передаётся',
+    transferred:'Передано',confirmed:'Подтверждено',failed:'Ошибка'};
+  const kinds = {channel:'Канал',group:'Группа',bot:'Бот'};
   const sel = (id, opts, val, all) => '<select id="' + id + '" onchange="farmApplyFilter()" style="' + FARM_INP + ';flex:1 1 30%">' +
     '<option value="">' + UI.esc(all) + '</option>' +
     Object.keys(opts).filter(k => k !== 'creating').map(k => '<option value="' + UI.esc(k) + '"' + (k === val ? ' selected' : '') + '>' + UI.esc(opts[k]) + '</option>').join('') +
@@ -147,7 +184,11 @@ function _farmRow(r) {
     r.members ? 'флот в ресурсе ' + UI.num(r.members) : '',
     r.recipient ? '→ @' + r.recipient : '',
   ].filter(Boolean).join(' · ');
-  return '<div class="row" style="align-items:flex-start">' +
+  const publicName = r.username || r.bot_username;
+  const publicLink = /^[A-Za-z0-9_]{4,32}$/.test(publicName || '')
+    ? '<a class="btn btn-s" target="_blank" rel="noopener noreferrer" href="https://t.me/' + publicName + '">Открыть в Telegram</a>'
+    : '<span class="field-note">Публичный адрес не записан.</span>';
+  return '<details class="farm-resource"><summary class="row" style="align-items:flex-start">'  +
     '<div class="row-ico">' + (FARM_KIND_ICO[r.kind] || '•') + '</div>' +
     '<div class="row-body"><div class="row-name">' + UI.esc(r.title || ('#' + r.id)) + (link ? ' <span style="color:var(--hint)">' + UI.esc(link) + '</span>' : '') + '</div>' +
     '<div class="row-val">' + UI.esc(meta) + '</div>' +
@@ -155,7 +196,7 @@ function _farmRow(r) {
       (r.creator_phone ? ' · аккаунт ' + UI.esc(r.creator_username ? '@' + r.creator_username : r.creator_phone) : '') +
       ' · готовность ' + UI.num(r.readiness) + '%</div>' + bar +
     (r.last_error && r.status !== 'confirmed' ? '<div class="row-val" style="color:var(--yellow)">⚠️ ' + UI.esc(r.last_error) + '</div>' : '') +
-    '</div></div>';
+    '</div></summary><div class="field-note">' + publicLink + '</div>' + '</details>';
 }
 
 function farmSetStatus(st) { FARM_FILTER.status = st; FARM_TAB = 'res'; farmRender(); }
@@ -172,8 +213,24 @@ function farmApplyFilter() {
 }
 
 async function farmMore() {
-  const body = document.getElementById('farm-body');
-  try { body.innerHTML = await _farmResources(true); } catch (e) { toast(errRu(e, 'Не загрузилось')); }
+  const pager=document.querySelector('#farm-body>.ui-more'), read=FARM_READ, scope=FARM_SCOPE;
+  if (!pager || FARM_MORE || !_farmCurrent(read,scope)) return;
+  FARM_MORE = true;
+  try {
+    const list = await _farmResourcePage(FARM_LIST.length);
+    if (!_farmCurrent(read,scope)) return;
+    const ids=FARM_LIST.concat(list.items).map(r=>r.resource_id_text||(Number.isSafeInteger(r.id)&&String(r.id)));
+    if (!list.items.length||ids.includes(false)||new Set(ids).size!==ids.length) return toast('Обновите Ферму.');
+    const last=pager.contains(document.activeElement)&&pager.previousElementSibling;
+    pager.insertAdjacentHTML('beforebegin',list.items.map(_farmRow).join(''));
+    FARM_LIST.push(...list.items); FARM_TOTAL = list.total;
+    pager.outerHTML=_farmPager();
+    last?.nextElementSibling?.firstElementChild?.focus();
+  } catch (e) {
+    if (_farmCurrent(read,scope)) toast(errRu(e, 'Не загрузилось'));
+  } finally {
+    if (_farmCurrent(read,scope)) FARM_MORE = false;
+  }
 }
 
 async function farmExport() {
