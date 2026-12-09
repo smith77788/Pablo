@@ -685,7 +685,10 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
 
     # ── 3. Обслуживание: хозяин для ботов, резервный админ, живость, проверка ─
     await _maintain(pool, owner_id, op_id, counters, rng)
-    return _tend_result(counters, cancelled=False)
+    result = _tend_result(counters, cancelled=False)
+    # Reporting only: sizes of the two existing, bounded snapshots, not counts of external actions.
+    result["selection"] = {"channel_group": len(due), "bot": len(bots)}
+    return result
 
 
 def _tend_result(c: dict, *, cancelled: bool) -> dict:
