@@ -474,11 +474,11 @@ async function submitBotProfileEdit() {
   if(short_description) _p.short_description=short_description;
   if(greeting) _p.greeting=greeting;
   const btn=document.getElementById('bpBtn');
-  const start=(endpoint)=>api('/api/miniapp/bots/'+endpoint,{method:'POST',body:JSON.stringify(_p),editorScope,editorActive:active});
+  const start=(endpoint)=>api(endpoint,{method:'POST',body:JSON.stringify(_p),editorScope,editorActive:active});
   let stage='Не удалось получить предпросмотр';
   btn.disabled=true; btn.textContent='Готовлю предпросмотр…';
   try {
-    const pv=await start('profile_preview');
+    const pv=await start('/api/miniapp/bots/profile_preview');
     if (!active()) return;
     const _fl=(s,m)=>{ s=String(s==null?'':s).replace(/\n/g,' '); return s.length>m?s.slice(0,m)+'…':(s||'—'); };
     const _lab={name:'имя',description:'описание',short_description:'короткое описание',greeting:'приветствие'};
@@ -497,7 +497,7 @@ async function submitBotProfileEdit() {
     if (!await askConfirm(txt) || !active()) return;
     stage='Не удалось изменить профиль';
     btn.textContent='Запускаю…';
-    const r=await start('bulk_profile');
+    const r=await start('/api/miniapp/bots/bulk_profile');
     if (!active()) return;
     toast(`✏️ Изменение профиля запущено: ${r.count||pv.total} ${plural(r.count||pv.total,'бот','бота','ботов')}`);
     closeModal('mo-bot-profile'); toggleBotSelMode();

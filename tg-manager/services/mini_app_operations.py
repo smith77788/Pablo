@@ -20,6 +20,8 @@ import re
 
 from aiohttp import web
 
+from services.op_publication_receipt import GEO_CHANNEL_OPERATIONS, publication_evidence
+
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты очереди операций на приложении мини-аппа."""
@@ -835,7 +837,7 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             entry = await pool.fetchrow(
                 f"""WITH owned AS MATERIALIZED (
-                        SELECT id, journal_pruned FROM operation_queue WHERE id=$1 AND owner_id=$2
+                        SELECT id, journal_pruned, op_type FROM operation_queue WHERE id=$1 AND owner_id=$2
                     ), matching AS NOT MATERIALIZED (
                         SELECT id, step_num, status FROM operation_log
                         WHERE op_id=(SELECT id FROM owned){narrowed}
@@ -860,7 +862,7 @@ def setup_routes(app: web.Application, pool) -> None:
                         UNION
                         SELECT target_key FROM page WHERE target_key BETWEEN 1 AND 2147483647
                     )
-                    SELECT owned.journal_pruned, tally.counts,
+                    SELECT owned.journal_pruned, owned.op_type, tally.counts,
                         (SELECT json_agg(page ORDER BY step_num,id) FROM page) AS logs,
                         (SELECT json_agg(a) FROM (
                             SELECT a.id,a.first_name,a.username,a.phone FROM tg_accounts a
@@ -911,6 +913,9 @@ def setup_routes(app: web.Application, pool) -> None:
             row["target"] = labels.get(target_id) or row["target"]
             acc_id = row["acc_id"]
             row["acc_name"] = (labels.get(acc_id) or f"#{acc_id}") if acc_id is not None else None
+            receipt = publication_evidence(entry.get("op_type"), row["status"], row["message"])
+            if receipt:
+                row["publication"] = receipt
         total = sum(counts.values())
         shown_total = counts.get(status, 0) if status else total
         return _json_resp({
@@ -1625,11 +1630,24 @@ def setup_routes(app: web.Application, pool) -> None:
         st_ru = {"ok": "Успешно", "error": "Ошибка", "failed": "Ошибка", "fail": "Ошибка",
                  "skip": "Пропущено", "skipped": "Пропущено", "started": "Запрос подготовлен"}
         header = ["Шаг", "Цель", "Статус", "Причина / сообщение", "Время"]
-        data = [[r["step_num"], r["target"] or "", st_ru.get((r["status"] or "").lower(),
-                 r["status"] or ""), r["message"] or "", str(r["created_at"] or "")]
-                for r in rows[:cap]]
+        geo = owns.get("op_type") in GEO_CHANNEL_OPERATIONS
+        if geo:
+            header += ["ID созданного ресурса", "ID цели плана", "Публичный адрес"]
+        data = []
+        for row in rows[:cap]:
+            status, message = row["status"] or "", row["message"] or ""
+            receipt = publication_evidence(owns.get("op_type"), status, message)
+            status_label = st_ru.get(status.lower(), status)
+            if receipt:
+                status_label = ("Создание записано" if receipt["channel_id"] else "Запись без чека создания")
+            cells = [row["step_num"], row["target"] or "", status_label,
+                     message, str(row["created_at"] or "")]
+            if geo:
+                cells += [receipt[key] or "" for key in ("channel_id", "target_id", "label")] if receipt else ["", "", ""]
+            data.append(cells)
         if len(rows) > cap:
-            data.append(["", "", "", f"Журнал длиннее {cap} строк — в файл вошли первые {cap}.", ""])
+            data.append(["", "", "", f"Журнал длиннее {cap} строк — в файл вошли первые {cap}.", ""]
+                        + (["", "", ""] if geo else []))
         name = f"operation_{op_id}_{'errors' if only_errors else 'log'}.csv"
         return _csv_resp(name, header, data)
 

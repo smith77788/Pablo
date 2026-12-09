@@ -12467,7 +12467,8 @@ async def _exec_global_presence_channel(
                 op_id,
                 created_count + failed_count,
                 f"{target.get('city', '?')} → {catalog_title}",
-                f"channel_id={channel_id} | {title_source}"
+                f"channel_id={channel_id} | {title_source} | gp_target_id={int(target['id'])}"
+                + (f" | recorded_username={applied_username}" if applied_username else "")
                 + (f" | username_err={username_error}" if username_error else "")
                 + (" | va_install_failed" if va_installed is False else ""))
             await _safe_execute(
