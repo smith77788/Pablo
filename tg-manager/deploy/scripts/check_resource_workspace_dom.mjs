@@ -20,6 +20,9 @@ try {
     let releaseOld, oldStarted;
     const oldGate = new Promise(resolve => { releaseOld = resolve; });
     const oldRequested = new Promise(resolve => { oldStarted = resolve; });
+    let releasePageFail, pageFailStarted;
+    const pageFailGate = new Promise(resolve => { releasePageFail = resolve; });
+    const pageFailRequest = new Promise(resolve => { pageFailStarted = resolve; });
     const historyRequests = [];
     const revertRequests = [];
     let firstFailures = 0, pageFailures = 0, releaseStaleHistory, staleHistoryStarted;
@@ -78,7 +81,11 @@ try {
           }
           return route.fulfill({json:{items:[row(11,'Старое имя','Редакционный чат')],total:3}});
         }
-        if (pageFailures++ === 0) return route.fulfill({status:500, json:{detail:'Недоступно'}});
+        if (pageFailures++ === 0) {
+          pageFailStarted();
+          await pageFailGate;
+          return route.fulfill({status:500, json:{detail:'Недоступно'}});
+        }
         return route.fulfill({json:{items:[row(11,'Старое имя','Редакционный чат'),
           {...row(12,'Первое имя','Старое имя'), reverted_at:'2026-11-30T10:00:00Z'}],total:3}});
       }
@@ -159,13 +166,24 @@ try {
     const history = channel.locator('#chdNames');
     await history.getByRole('button', {name:'Повторить'}).click();
     await history.getByText('Старое имя → Редакционный чат', {exact:true}).waitFor();
-    await history.getByRole('button', {name:'Показать ещё'}).click();
+    const moreHistory = history.getByRole('button', {name:'Показать ещё'});
+    assert.ok(await moreHistory.evaluate(e => e===document.activeElement), 'retry returns focus to next-page control');
+    await moreHistory.click();
+    await pageFailRequest;
+    const status = history.getByRole('status');
+    assert.ok(await status.evaluate(e => e===document.activeElement), 'pending history transfer moves focus to status');
+    const summary = channel.locator('summary').filter({hasText:'История названий'});
+    await summary.focus();
+    releasePageFail();
     await history.getByRole('button', {name:'Повторить'}).waitFor();
+    assert.ok(await summary.evaluate(e => e===document.activeElement), 'do not steal focus after user moves away');
     assert.equal(await history.getByText('Старое имя → Редакционный чат', {exact:true}).count(), 1);
     await history.getByRole('button', {name:'Повторить'}).click();
     await history.getByText('Первое имя → Старое имя', {exact:true}).waitFor();
     assert.equal(await history.getByText('Старое имя → Редакционный чат', {exact:true}).count(), 1);
     assert.equal(await history.getByRole('button', {name:'Показать ещё'}).count(), 0);
+    assert.ok(await status.evaluate(e => e===document.activeElement), 'final response keeps focus on history status');
+    assert.match(await status.textContent(), /Записей загружено: 2/);
     assert.equal(await history.getByRole('button', {name:'Вернуть'}).count(), 1);
     assert.deepEqual(historyRequests.map(x => x[1]), [0,0,1,1]);
 
