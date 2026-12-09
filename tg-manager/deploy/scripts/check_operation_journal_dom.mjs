@@ -104,7 +104,33 @@ try {
     assert.equal(stale,base);
     assert.equal(await page.locator('#opdetTitle').textContent(),'Контроль 22 · #22');
     if(!base){
-      await showTargets();
+      const tabs=review.getByRole('tab');
+      const overview=review.getByRole('tab',{name:'Обзор',exact:true});
+      const targets=review.getByRole('tab',{name:/^Цели/});
+      const history=review.getByRole('tab',{name:'История',exact:true});
+      const checkTab=async tab=>{
+        assert.equal(await tab.getAttribute('aria-selected'),'true');
+        assert.equal(await tab.evaluate(e=>e===document.activeElement),true);
+        assert.deepEqual(await tabs.evaluateAll(items=>items.filter(e=>e.tabIndex===0).map(e=>e.dataset.tab)),[await tab.getAttribute('data-tab')]);
+        const panel=review.locator('#'+await tab.getAttribute('aria-controls'));
+        assert.equal(await panel.getAttribute('aria-labelledby'),await tab.getAttribute('id'));
+        assert.equal(await panel.isVisible(),true);
+        assert.equal(await review.getByRole('tabpanel').count(),1);
+      };
+      await overview.focus();
+      await overview.press('ArrowRight');
+      assert.equal(await targets.getAttribute('aria-selected'),'true','ArrowRight opens the next pane');
+      await checkTab(targets);
+      await targets.press('End');
+      await checkTab(history);
+      await history.press('ArrowRight');
+      await checkTab(overview);
+      await overview.press('ArrowLeft');
+      await checkTab(history);
+      await history.press('Home');
+      await checkTab(overview);
+      await overview.press('ArrowRight');
+      await checkTab(targets);
       await review.getByText('Событие 22',{exact:true}).click();
       await page.getByText('Полная запись 22',{exact:true}).last().waitFor();
       await page.getByRole('button',{name:'Закрыть',exact:true}).last().click();
