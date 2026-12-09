@@ -1047,6 +1047,60 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(_INTERNAL_ERROR, 500)
         return _json_resp({"ok": True, "targets": targets, "total": len(targets)})
 
+    async def invite_consent_import_bot(request: web.Request) -> web.Response:
+        """База согласий из подписчиков бота, вход в которого — через
+        принятие правил (бот-авторизатор)."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import consent_base as _cb
+        try:
+            body = await request.json()
+            bot_id = int(body.get("bot_id") or 0)
+        except Exception:
+            return _err("Неверный запрос", 400)
+        if not bot_id:
+            return _err("Выберите бота", 400)
+        try:
+            res = await _cb.import_from_bot(pool, uid, bot_id)
+        except ValueError as exc:
+            return _err(str(exc), 400)
+        except Exception:
+            log.exception("consent import from bot failed")
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, **res})
+
+    async def invite_consent_manager(request: web.Request) -> web.Response:
+        """ЛС с назначенных аккаунтов-менеджеров всем из базы согласий, кому
+        приглашение в этот чат ещё не назначено. Темп — лимиты ЛС аккаунтов."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import consent_campaign as _cc
+        try:
+            body = await request.json()
+            bot_id = int(body.get("bot_id") or 0)
+            managers = [int(x) for x in (body.get("manager_ids") or [])]
+        except Exception:
+            return _err("Неверный запрос", 400)
+        if not bot_id:
+            return _err("Выберите бота-админа чата", 400)
+        import aiohttp as _aiohttp
+        try:
+            async with _aiohttp.ClientSession() as http:
+                res = await _cc.launch_manager(
+                    pool, http, uid, chat=str(body.get("chat") or ""),
+                    link_bot_id=bot_id, manager_ids=managers,
+                    text=str(body.get("text") or ""))
+        except _cc.CampaignError as exc:
+            return _err(str(exc), 400)
+        except PermissionError as exc:
+            return _err(str(exc) or "Требуется подписка", 403)
+        except Exception:
+            log.exception("consent manager launch failed")
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, **res})
+
     async def invite_optout_list(request: web.Request) -> web.Response:
         """Страница реестра «не приглашать» с общим числом."""
         uid = _get_uid(request)
@@ -1155,5 +1209,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/invite/consent/campaign", invite_consent_campaign)
     app.router.add_get("/api/miniapp/invite/consent/campaigns", invite_consent_campaigns)
     app.router.add_get("/api/miniapp/invite/consent/fleet", invite_consent_fleet)
+    app.router.add_post("/api/miniapp/invite/consent/import_bot", invite_consent_import_bot)
+    app.router.add_post("/api/miniapp/invite/consent/manager", invite_consent_manager)
     app.router.add_post("/api/miniapp/invite/optout/add", invite_optout_add)
     app.router.add_post("/api/miniapp/invite/optout/remove", invite_optout_remove)

@@ -27,6 +27,7 @@ def _run(coro):
 
 
 async def _cleanup(p):
+    await p.execute("DELETE FROM dm_campaigns WHERE owner_id=$1", OWNER)
     await p.execute("DELETE FROM consent_campaigns WHERE owner_id=$1", OWNER)
     await p.execute("DELETE FROM consent_campaign_recipients WHERE owner_id=$1", OWNER)
     await p.execute("DELETE FROM consent_contacts WHERE owner_id=$1", OWNER)
@@ -158,5 +159,83 @@ def test_campaign_launch_dedup_approve_and_report(pool, monkeypatch):
 
         fleet = await cc.fleet_remainder(pool, OWNER)
         assert fleet == ["@boris"]
+
+    _run(go())
+
+
+def test_consent_from_bot_and_manager_campaign(pool, monkeypatch):
+    from services import bot_api, consent_base as cb, consent_campaign as cc
+    from services import dm_engine, operation_bus
+
+    async def fake_call(http, token, method, **params):
+        if method == "getChat":
+            return {"ok": True, "result": {"id": -1009940520, "title": "Клуб 2"}}
+        if method == "createChatInviteLink":
+            links.append(1)
+            return {"ok": True, "result": {"invite_link": f"https://t.me/+mgr{len(links)}"}}
+        return {"ok": False}
+
+    submitted, links = [], []
+
+    async def fake_submit(pool_, owner_id, op_type, params, **kw):
+        submitted.append((op_type, params))
+        return 991000 + len(submitted)
+
+    monkeypatch.setattr(bot_api, "_call", fake_call)
+    monkeypatch.setattr(operation_bus, "submit", fake_submit)
+    monkeypatch.setattr("services.token_vault.decrypt_token", lambda t: "tok")
+
+    async def go():
+        # Согласия — все подписчики бота (кроме отказавшихся в момент рассылки).
+        await pool.execute("DELETE FROM consent_contacts WHERE owner_id=$1", OWNER)
+        await pool.execute(
+            "INSERT INTO bot_users(bot_id, user_id, username) VALUES($1, 444, 'Dina') "
+            "ON CONFLICT DO NOTHING", BOT_ID)
+        res = await cb.import_from_bot(pool, OWNER, BOT_ID)
+        assert res["saved"] == 4  # 111, 222, 333, 444
+        src = await pool.fetchval(
+            "SELECT source FROM consent_contacts WHERE owner_id=$1 AND target='444'", OWNER)
+        assert src == "правила бота @consent_test_bot"
+
+        mgr = await pool.fetchval(
+            "SELECT id FROM tg_accounts WHERE owner_id=$1 ORDER BY id LIMIT 1", OWNER)
+        out = await cc.launch_manager(pool, None, OWNER, chat="@club2", link_bot_id=BOT_ID,
+                                      manager_ids=[mgr], text="Здравствуйте!")
+        # 222 (@anna) и 444 (@dina) — с ником; 111 без ника; 333 отказался.
+        assert out["recipients"] == 2
+        assert out["no_username"] == 1
+        op_type, params = submitted[-1]
+        assert op_type == "dm_campaign"
+        camp = await pool.fetchrow(
+            "SELECT text_template, params FROM dm_campaigns WHERE id=$1", params["campaign_id"])
+        import json
+        p = json.loads(camp["params"]) if isinstance(camp["params"], str) else camp["params"]
+        assert p["account_ids"] == [mgr]
+        assert sorted(t["user_id"] for t in p["import_list"]) == [222, 444]
+        assert "https://t.me/+mgr1" in camp["text_template"]
+        assert cc.STOP_HINT in camp["text_template"]
+
+        # Повтор в тот же чат — никому второй раз.
+        again = await cc.launch_manager(pool, None, OWNER, chat="@club2", link_bot_id=BOT_ID,
+                                        manager_ids=[mgr], text="Ещё раз")
+        assert again["recipients"] == 0
+
+        # Чужой аккаунт менеджером назначить нельзя.
+        import pytest as _pt
+        with _pt.raises(cc.CampaignError):
+            await cc.launch_manager(pool, None, OWNER, chat="@club2", link_bot_id=BOT_ID,
+                                    manager_ids=[987654321], text="x")
+
+        # ЛС-кампания пишет ТОЛЬКО с назначенных: менеджера нет среди живых —
+        # кампания падает с понятной причиной, а не уходит с другого аккаунта.
+        async def no_mgr(pool_, owner_id):
+            return [{"id": 555555, "session_str": "s"}]
+        monkeypatch.setattr("services.flood_engine.get_active_accounts", no_mgr)
+        await dm_engine.run_campaign(pool, None, params["campaign_id"])
+        st = await pool.fetchval("SELECT status FROM dm_campaigns WHERE id=$1",
+                                 params["campaign_id"])
+        sent = await pool.fetchval("SELECT COUNT(*) FROM dm_campaign_log WHERE campaign_id=$1",
+                                   params["campaign_id"])
+        assert st == "failed" and sent == 0
 
     _run(go())

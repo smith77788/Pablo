@@ -440,6 +440,24 @@ CAMPAIGN_DAILY_CAP = "daily_cap"
 CAMPAIGN_LIMIT_UNREADABLE = "limit_unreadable"
 
 
+def _assigned_accounts(params) -> set[int]:
+    """Назначенные отправители кампании из params.account_ids (или пусто)."""
+    if isinstance(params, str):
+        try:
+            import json as _json
+            params = _json.loads(params)
+        except (TypeError, ValueError):
+            return set()
+    raw = (params or {}).get("account_ids") if isinstance(params, dict) else None
+    out: set[int] = set()
+    for x in raw or ():
+        try:
+            out.add(int(x))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def effective_daily_cap(raw) -> int:
     """Суточный потолок ЛС с одного аккаунта: заданный (1..MAX) или дефолт."""
     try:
@@ -1395,6 +1413,17 @@ async def run_campaign(
                     "Попробуйте запустить кампанию ещё раз.")
         return
 
+    # Назначенные отправители (params.account_ids): кампания пишет ТОЛЬКО с
+    # них — например, с аккаунта-менеджера, от имени которого человек ждёт
+    # приглашение. Пустой список — весь живой флот, как раньше.
+    _only = _assigned_accounts(campaign.get("params"))
+    if _only:
+        accounts = [a for a in (accounts or []) if int(a["id"]) in _only]
+        if not accounts:
+            await _fail("Назначенные аккаунты-менеджеры сейчас недоступны.",
+                        "Проверьте их в разделе «Аккаунты» или назначьте других.")
+            return
+
     if not accounts:
         log.error(
             "dm_engine: no active accounts for campaign %d owner=%d",
@@ -1585,6 +1614,13 @@ async def run_campaign(
         # читался как «аккаунт чист» — гейт отключал себя на большом флоте.
         _quar = await _im.quarantined_accounts(pool, [_a["id"] for _a in acc_cycle])
         _kept = [_a for _a in acc_cycle if int(_a["id"]) not in _quar]
+        if _only and not _kept:
+            # Назначенные менеджеры все в карантине. Во «весь флот» правило
+            # «лучше рискнуть» терпимо, а здесь это значило бы писать людям с
+            # флагнутого аккаунта, которому они доверяют, — ждём до завтра.
+            await pool.execute(
+                "UPDATE dm_campaigns SET status='paused' WHERE id=$1", campaign_id)
+            return CAMPAIGN_DAILY_CAP
         if _kept and len(_kept) != len(acc_cycle):
             log.info("dm_engine campaign=%s: пропущено %d аккаунтов в карантине",
                      campaign_id, len(acc_cycle) - len(_kept))
@@ -1607,6 +1643,12 @@ async def run_campaign(
                 elif not _kept2:
                     log.warning("dm_engine campaign=%s: радар жалоб отвёл весь флот",
                                 campaign_id)
+                    if _only:
+                        # Менеджеров радар отвёл на отдых — не пишем с них.
+                        await pool.execute(
+                            "UPDATE dm_campaigns SET status='paused' WHERE id=$1",
+                            campaign_id)
+                        return CAMPAIGN_DAILY_CAP
     except Exception:
         log_exc_swallow(log, "dm_engine: complaint radar filter failed")
     # Тёплые пути (schema_v400): первый контакт — с аккаунта, у которого есть
