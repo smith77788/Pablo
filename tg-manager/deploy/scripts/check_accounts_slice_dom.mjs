@@ -19,7 +19,7 @@ try {
     const page=await browser.newPage({viewport:{width,height:720},serviceWorkers:'block'});
     page.setDefaultTimeout(9000);
     const errors=[], reads=[], writes=[];
-    const old=hold(), olderPage=hold();
+    const old=hold(), olderPage=hold(), pageFail=hold(), endPage=hold();
     let slowFirst=true, midCalls=0, refreshFails=false;
     page.on('pageerror',e=>errors.push(e.message));
     await page.route('**/*',async route=>{
@@ -37,7 +37,13 @@ try {
           if(refreshFails)return route.fulfill({status:500,json:{error:'offline'}});
           return route.fulfill({json:list([account(20,'Актуальный аккаунт')],2,true)});
         }
-        if(q==='средний'&&n===2 && midCalls++===0)return route.fulfill({status:500,json:{error:'offline'}});
+        if(q==='средний'&&n===2 && midCalls++===0){
+          pageFail.ready();await pageFail.gate;
+          return route.fulfill({status:500,json:{error:'offline'}});
+        }
+        if(q==='конец'&&n===1){endPage.ready();await endPage.gate;
+          return route.fulfill({json:list([account(73,'Последний аккаунт')],2,false)});}
+        if(q==='конец')return route.fulfill({json:list([account(72,'Первый из двух')],2,true)});
         if(q==='средний'&&n===2)return route.fulfill({json:list([account(32,'Вторая строка'),account(33,'Третья строка')],6,true)});
         if(q==='средний'&&n===4){olderPage.ready();await olderPage.gate;
           return route.fulfill({json:list([account(34,'Устаревшая страница')],6,true)});}
@@ -101,11 +107,23 @@ try {
     await rows.getByText('Первая строка',{exact:true}).waitFor();
     let next=pager.getByRole('button',{name:/Загрузить ещё/});
     assert.ok((await next.boundingBox()).height>=44);
-    await next.click();
-    await pager.getByRole('button',{name:'Повторить загрузку страницы'}).click();
+    await next.focus();
+    await next.press('Enter');
+    await pageFail.requested;
+    const loading=pager.getByRole('status');
+    await loading.getByText('Загружаем следующую страницу…',{exact:true}).waitFor();
+    assert.equal(await loading.evaluate(e=>e===document.activeElement),true,'loading owns keyboard focus');
+    pageFail.release();
+    const retry=pager.getByRole('button',{name:'Повторить загрузку страницы'});
+    await retry.waitFor();
+    assert.equal(await retry.evaluate(e=>e===document.activeElement),true,'retry has keyboard focus');
+    await retry.press('Enter');
     await rows.getByText('Третья строка',{exact:true}).waitFor();
     assert.equal(await rows.getByText('Вторая строка',{exact:true}).count(),1);
-    await pager.getByRole('button',{name:/показано 3 из 6/}).click();
+    const more=pager.getByRole('button',{name:/показано 3 из 6/});
+    await more.waitFor();
+    assert.equal(await more.evaluate(e=>e===document.activeElement),true);
+    await more.press('Enter');
     await olderPage.requested;
     await input.fill('пусто');
     await rows.getByText('Ничего не найдено',{exact:true}).waitFor();
@@ -116,6 +134,19 @@ try {
     assert.equal(await rows.getByText('Устаревшая страница',{exact:true}).count(),0);
     assert.equal(await input.isVisible(),true);
     assert.equal(await pager.getByRole('button').count(),0);
+    await input.fill('конец');
+    await rows.getByText('Первый из двух',{exact:true}).waitFor();
+    const ending=pager.getByRole('button',{name:/Загрузить ещё/});
+    await ending.focus();await ending.press('Enter');
+    await endPage.requested;await input.focus();endPage.release();
+    await rows.getByText('Последний аккаунт',{exact:true}).waitFor();
+    assert.equal(await input.evaluate(e=>e===document.activeElement),true,'completion does not steal focus');
+    await page.evaluate(()=>reloadAccounts());
+    const finalPager=pager.getByRole('button',{name:/Загрузить ещё/});
+    await finalPager.focus();await finalPager.press('Enter');
+    const complete=pager.getByRole('status').getByText('Все аккаунты по фильтру загружены.',{exact:true});
+    await complete.waitFor();
+    assert.equal(await complete.evaluate(e=>e===document.activeElement),true,'last page announces completion');
     await input.fill('сбой');
     await page.getByText(/^Список недоступен:/).waitFor();
     assert.equal(await rows.locator('.acc-row').count(),0);
