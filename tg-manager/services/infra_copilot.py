@@ -1286,7 +1286,13 @@ async def run_copilot_loop(pool: asyncpg.Pool, bot) -> None:
                         pool, owner_id, include_predictions=False
                     )
                     critical = [i for i in insights if i.severity == "critical"]
-                    if critical:
+                    # Тот же набор критических проблем каждые 30 минут — это
+                    # спам («ИИ-аналитик: критические проблемы» десятками в
+                    # ленте). Пишем сразу, когда набор проблем изменился, а
+                    # неизменный повторяем не чаще раза в сутки.
+                    if critical and await _db.notify_dedup_ok(
+                            pool, owner_id, _critical_alert_key(critical[:3]),
+                            _CRITICAL_REPEAT_S):
                         report = _format_critical_alert(critical[:3])
                         markup = _snooze_markup()
                         await _db.notify_if_enabled(
@@ -1306,6 +1312,24 @@ async def run_copilot_loop(pool: asyncpg.Pool, bot) -> None:
             log.warning("infra_copilot loop error: %s", e)
 
         await asyncio.sleep(1800)  # 30 минут
+
+
+_CRITICAL_REPEAT_S = 24 * 3600
+
+
+def _critical_alert_key(insights: list[CopilotInsight]) -> str:
+    """Отпечаток набора проблем: категория и заголовок без чисел.
+
+    Числа убираем, чтобы «3 аккаунта в бане» → «4 аккаунта в бане» не считалось
+    новой проблемой и не будило владельца каждые полчаса.
+    """
+    import hashlib
+    import re
+
+    parts = sorted(
+        f"{i.category}|" + re.sub(r"\d+", "#", " ".join(str(i.title).split()))
+        for i in insights)
+    return "copilot_critical:" + hashlib.sha1("\n".join(parts).encode()).hexdigest()[:16]
 
 
 def _format_critical_alert(insights: list[CopilotInsight]) -> str:
