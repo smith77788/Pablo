@@ -414,8 +414,11 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
     summary = f"Создано: {created}, ошибок: {failed}, осталось по заданию: {max(0, left)}"
     if why:
         summary += f" ({why})"
+    # Плановый прогон отчитывается владельцу, только если что-то создал или
+    # споткнулся; «создано: 0, ошибок: 0» каждые 5 минут — это шум.
     return {"status": "cancelled" if stop["reason"] == "cancelled" else "done",
-            "ok": created, "created": created, "failed": failed, "summary": summary}
+            "ok": created, "created": created, "failed": failed, "summary": summary,
+            "notify_owner": bool(created or failed)}
 
 
 async def _decorate_channel(pool, owner_id, rid, acc, job, profile, rng) -> None:
@@ -700,8 +703,12 @@ def _tend_result(c: dict, *, cancelled: bool) -> dict:
         parts.append(f"не опубликовано: {c['post_fail']}")
     if c["lost"]:
         parts.append(f"потеряно ресурсов: {c['lost']}")
+    # Рутинная отлёжка идёт каждые 15 минут и о себе не докладывает: её итоги
+    # собирает суточная сводка фермы. Владельцу пишем только о проблемах —
+    # посты не вышли или ресурс потерян.
     return {"status": "cancelled" if cancelled else "done", "ok": ok,
-            "summary": "Отлёжка: " + ", ".join(parts), **c}
+            "summary": "Отлёжка: " + ", ".join(parts), **c,
+            "notify_owner": bool(c["post_fail"] or c["lost"])}
 
 
 async def _maintain(pool, owner_id: int, op_id: int, counters: dict, rng) -> None:
@@ -1005,7 +1012,8 @@ async def exec_transfer(pool, bot, op_id: int, owner_id: int, params: dict) -> d
     elif stop == "budget":
         summary += ". Продолжу следующим прогоном"
     return {"status": "cancelled" if stop == "cancelled" else "done", "ok": done,
-            "transferred": done, "failed": fails, "summary": summary}
+            "transferred": done, "failed": fails, "summary": summary,
+            "notify_owner": bool(done or fails or stop == "canary")}
 
 
 async def _transfer_item(pool, owner_id: int, acc: dict, it: dict, rng) -> dict:

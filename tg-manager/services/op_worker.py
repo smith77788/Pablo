@@ -1421,10 +1421,16 @@ def _operation_notice_title(op_id, op_type, state, icon):
     return f"{icon} <b>Операция #{op_id}</b> {state}{type_label}"
 
 
-async def _notify_operation_accepted(pool, bot, owner_id, op_id, op_type, *, miniapp_feed_only=False):
+async def _notify_operation_accepted(pool, bot, owner_id, op_id, op_type, *,
+                                    miniapp_feed_only=False, scheduled=False):
     """Report executor acceptance, not success or a finished action."""
     prediction = ""
     delivery = {}
+    if scheduled:
+        # Плановую операцию (ферма, фоновые проверки) владелец не запускал, и
+        # «принята исполнителем» по ней каждые 15 минут — чистый шум и в
+        # Telegram, и в ленте мини-аппа. Об итоге скажет отчёт или сбой.
+        return True
     if miniapp_feed_only:
         # The quick-check screen already confirms queueing. Keep the linked
         # acceptance in its history; Telegram is for the actual outcome.
@@ -1450,6 +1456,39 @@ async def _notify_operation_accepted(pool, bot, owner_id, op_id, op_type, *, min
         link=_operation_notice_link(op_id),
         **delivery,
     )
+
+
+# Одна и та же неудача плановой операции (например, «нет доступных аккаунтов»
+# у фермы, которая перезапускается каждые 5 минут) — не чаще раза в 6 часов.
+_SCHEDULED_FAIL_DEDUP_S = 6 * 3600
+
+
+def _scheduled_fail_key(op_type, summary) -> str:
+    import hashlib
+
+    # Цифры убираем: «осталось 41» и «осталось 40» — та же проблема.
+    norm = re.sub(r"\d+", "#", " ".join(str(summary or "").split()))
+    return f"sched_fail:{op_type}:" + hashlib.sha256(norm.encode()).hexdigest()[:16]
+
+
+async def _scheduled_report_wanted(pool, owner_id, op_type, params, result, final_status, summary) -> bool:
+    """Нужен ли владельцу итоговый отчёт об операции.
+
+    Ручной запуск — всегда. Плановый — когда исполнитель сам попросил
+    (notify_owner) или операция не удалась; одинаковую неудачу повторяем
+    не чаще _SCHEDULED_FAIL_DEDUP_S, иначе фоновый цикл снова заспамит.
+    """
+    if not (isinstance(params, dict) and params.get("scheduled")):
+        return True
+    if isinstance(result, dict) and result.get("notify_owner"):
+        return True
+    if op_status.is_productive(final_status) or op_status.normalize(final_status) == op_status.CANCELLED:
+        return False
+    try:
+        return await db.notify_dedup_ok(pool, owner_id, _scheduled_fail_key(op_type, summary),
+                                        _SCHEDULED_FAIL_DEDUP_S)
+    except Exception:
+        return True
 
 
 async def _notify_operation_failed_attempt(pool, bot, owner_id, op_id, op_type, final_status, error, retry_info):
@@ -7979,7 +8018,9 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                     await _notify_operation_accepted(
                         pool, bot, owner_id, op_id, op_type, miniapp_feed_only=True)
                 else:
-                    await _notify_operation_accepted(pool, bot, owner_id, op_id, op_type)
+                    await _notify_operation_accepted(
+                        pool, bot, owner_id, op_id, op_type,
+                        scheduled=isinstance(params, dict) and bool(params.get("scheduled")))
             except Exception:
                 log_exc_swallow(log, f"Сбой отправки уведомления о запуске операции #{op_id}")
 
@@ -8623,9 +8664,11 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 op_id, op_type, f"{_notify_verb} за {duration_seconds}с", _notify_icon) + "\n"
             _max_summary = 4096 - len(_notify_header) - 50
             _summary_notify = summary[:_max_summary] + ("…" if len(summary) > _max_summary else "")
-            # Плановая проверка, которую владелец не запускал, отчитывается
-            # только когда нашла НОВОЕ: ежедневное «проверено, всё чисто» — шум.
-            if not (params.get("scheduled") and not result.get("notify_owner")):
+            # Плановая операция, которую владелец не запускал, отчитывается
+            # только когда нашла НОВОЕ: ежедневное «проверено, всё чисто» и
+            # «отлёжка: постов 0» каждые 15 минут — шум.
+            if await _scheduled_report_wanted(pool, owner_id, op_type, params, result,
+                                              _final_status, summary):
                 await db.notify_if_enabled(
                     pool,
                     bot,
