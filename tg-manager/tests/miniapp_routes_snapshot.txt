@@ -200,7 +200,6 @@ GET /api/miniapp/crm/deals
 GET /api/miniapp/crm/funnel_analytics
 GET /api/miniapp/crm/inbound_notifications
 GET /api/miniapp/crm/sales_insights
-GET /api/miniapp/crm/workbench
 GET /api/miniapp/crm_connections/{wh_id}
 GET /api/miniapp/crosspost/links
 GET /api/miniapp/dashboard
@@ -449,7 +448,6 @@ GET /api/miniapp/topology
 GET /api/miniapp/topology/links
 GET /api/miniapp/topology/nodes
 GET /api/miniapp/transport
-GET /api/miniapp/uch/bulk/results
 GET /api/miniapp/uch/conflicts
 GET /api/miniapp/uch/contacts
 GET /api/miniapp/uch/contacts/{contact_id}
@@ -656,7 +654,6 @@ HEAD /api/miniapp/crm/contacts
 HEAD /api/miniapp/crm/deals
 HEAD /api/miniapp/crm/funnel_analytics
 HEAD /api/miniapp/crm/sales_insights
-HEAD /api/miniapp/crm/workbench
 HEAD /api/miniapp/crm_connections/{wh_id}
 HEAD /api/miniapp/crosspost/links
 HEAD /api/miniapp/dashboard
@@ -903,7 +900,6 @@ HEAD /api/miniapp/topology
 HEAD /api/miniapp/topology/links
 HEAD /api/miniapp/topology/nodes
 HEAD /api/miniapp/transport
-HEAD /api/miniapp/uch/bulk/results
 HEAD /api/miniapp/uch/conflicts
 HEAD /api/miniapp/uch/contacts
 HEAD /api/miniapp/uch/contacts/{contact_id}
@@ -1144,7 +1140,6 @@ POST /api/miniapp/content_mesh/{mesh_id}/target
 POST /api/miniapp/crm/contact
 POST /api/miniapp/crm/deal
 POST /api/miniapp/crm/inbound_notifications
-POST /api/miniapp/crm/workbench/{contact_id}/reminder
 POST /api/miniapp/crm_connections
 POST /api/miniapp/crm_connections/{wh_id}
 POST /api/miniapp/crm_connections/{wh_id}/backfill

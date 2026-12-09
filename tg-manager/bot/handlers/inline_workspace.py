@@ -114,8 +114,6 @@ def tool(key: str, page: int, *, search_key: str = "", choice: str = ""):
         primary = native("Мои аккаунты", AccCb(action="menu"))
     elif card.key == "channel_list":
         primary = native("Мои каналы", ChanCb(action="menu"))
-    elif card.key == "operations":
-        primary = app_button("Открыть Рабочий центр", "workcenter")
     else:
         primary = app_button(card.main_label, card.route or "")
     rows = ([[primary]] if primary else [])

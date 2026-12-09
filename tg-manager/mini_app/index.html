@@ -2369,6 +2369,7 @@ textarea.ff-control{resize:vertical}
     <div id="channelCatalogShortcuts" class="collection-shortcuts" role="group" aria-label="Управление каталогом каналов">
       <button type="button" class="btn btn-s" onclick="chooseChannelCatalogImport()">Импорт каналов и групп</button>
       <button type="button" class="btn btn-s" onclick="refreshChannelsMeta()">Обновить данные</button>
+      <button type="button" class="btn btn-s" onclick="openChannelDescriptionPlan()">План описаний</button>
       <button type="button" class="btn btn-s" onclick="openRemovedChannels()">Удалённые и недоступные</button>
     </div>
     <!-- Поиск и срезы. Список рисовался целиком и без фильтров: после «Фабрики
@@ -5546,7 +5547,7 @@ textarea.ff-control{resize:vertical}
   <div class="filter-chips mod-tabs" data-module="crm" data-tab="clients" role="tablist" aria-label="Вкладки модуля «CRM»"></div>
   <div class="sub-sb">
     <div class="work-center-entry">
-      <button class="btn btn-s" type="button" onclick="openWorkCenter()">Задачи на сегодня</button>
+      <button class="btn btn-s" type="button" onclick="openUchReminders()">Задачи на сегодня</button>
       <span>Просроченные и предстоящие напоминания</span>
     </div>
     <div style="padding:8px 16px 4px">
@@ -5556,87 +5557,6 @@ textarea.ff-control{resize:vertical}
     <div class="lst" id="crmList"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div id="crm-more" style="padding:12px 16px;display:none">
       <button class="btn btn-s" id="crmMoreBtn" style="width:100%" onclick="loadMoreCRM()">Загрузить ещё</button>
-    </div>
-  </div>
-</div>
-
-<div class="screen" id="s-work-center" data-reload="loadWorkCenter">
-  <div class="hdr">
-    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
-    <div class="hdr-title">Рабочий центр</div>
-    <div class="hdr-meta">
-      <button class="btn btn-s" type="button" onclick="loadWorkCenter()">Обновить</button>
-    </div>
-  </div>
-  <div class="sub-sb">
-    <details class="work-center-panel fleet-registry" id="workCenterFleet" ontoggle="workCenterFleetOpened()">
-      <summary><span class="fleet-registry-title">Парк Telegram</span><span class="fleet-registry-subtitle">Аккаунты, каналы, группы и боты в вашем реестре</span></summary>
-      <p>Реестр Infragram. Запись не подтверждает права, доступность или текущее состояние в Telegram.</p>
-      <div class="fleet-registry-controls">
-        <label class="fleet-registry-field">Поиск
-          <input id="workCenterFleetQuery" type="search" maxlength="120" placeholder="Название или @username" oninput="setWorkCenterFleetFilters(true)">
-        </label>
-        <label class="fleet-registry-field">Тип ресурса
-          <select id="workCenterFleetKind" onchange="setWorkCenterFleetFilters()">
-            <option value="all">Все типы</option><option value="account">Аккаунты</option>
-            <option value="channel">Каналы</option><option value="group">Группы</option>
-            <option value="bot">Боты</option><option value="unknown">Нераспознанные</option>
-          </select>
-        </label>
-        <label class="fleet-registry-field">Роль в реестре
-          <select id="workCenterFleetRole" onchange="setWorkCenterFleetFilters()">
-            <option value="all">Любая</option><option value="owner">Владелец</option>
-            <option value="admin">Администратор</option><option value="member">Участник</option>
-            <option value="unknown">Неизвестно</option>
-          </select>
-        </label>
-        <label class="fleet-registry-attention">
-          <input id="workCenterFleetAttention" type="checkbox" onchange="setWorkCenterFleetFilters()"> Требуют внимания
-        </label>
-      </div>
-      <div class="fleet-registry-controls">
-        <label class="fleet-registry-field">Сохранённый вид
-          <select id="workCenterFleetViews" onchange="applyWorkCenterFleetView(this.value)">
-            <option value="">Выбрать вид</option>
-          </select>
-        </label>
-        <button type="button" class="btn btn-s" onclick="saveWorkCenterFleetView()">Сохранить фильтры</button>
-        <button type="button" class="btn btn-s" onclick="deleteWorkCenterFleetView()">Удалить вид</button>
-      </div>
-      <p id="workCenterFleetViewStatus" role="status"></p>
-      <button type="button" class="btn btn-s" onclick="openChannelDescriptionPlan()">План описаний каналов</button>
-      <p id="workCenterFleetCoverage"></p>
-      <p id="workCenterFleetStatus" role="status" aria-live="polite"></p>
-      <div id="workCenterFleetBody" aria-busy="false"></div>
-    </details>
-    <details class="work-center-panel fleet-registry" id="workCenterReceipts" ontoggle="workCenterReceiptsOpened()">
-      <summary><span class="fleet-registry-title">Массовые правки</span><span class="fleet-registry-subtitle">Последние подтверждённые результаты</span></summary>
-      <p>До 20 правок избранного, важности и оценок с момента появления истории. Здесь итог на момент правки, а не текущие значения контактов.</p>
-      <div id="workCenterReceiptList" aria-live="polite"></div>
-    </details>
-    <div class="work-center-layout">
-      <section class="work-center-panel" aria-labelledby="workCenterTasksTitle">
-        <div class="work-center-heading">
-          <div><h2 id="workCenterTasksTitle">Следующие действия</h2><p>Напоминания по вашим клиентам</p></div>
-          <button class="btn btn-s" type="button" onclick="openCrmHub('clients')">Клиенты</button>
-        </div>
-        <div id="workCenterBuckets" class="work-center-buckets" aria-label="Срок напоминания"></div>
-        <div id="workCenterTasks"></div>
-        <div id="workCenterNotice" class="work-center-notice" role="status" aria-live="polite"></div>
-      </section>
-      <aside class="work-center-sidebar" aria-label="Контекст работы">
-        <section class="work-center-panel" aria-labelledby="workCenterSpacesTitle">
-          <div class="work-center-heading">
-            <h2 id="workCenterSpacesTitle">Пространства</h2>
-            <button class="btn btn-s" type="button" onclick="openWorkspaces()">Все</button>
-          </div>
-          <div id="workCenterSpaces"></div>
-        </section>
-        <section class="work-center-panel" aria-labelledby="workCenterHealthTitle">
-          <h2 id="workCenterHealthTitle">Готовность сервиса</h2>
-          <div id="workCenterHealth" role="status" aria-live="polite"></div>
-        </section>
-      </aside>
     </div>
   </div>
 </div>
@@ -12467,7 +12387,6 @@ function back() {
   const prev = STACK.length ? STACK[STACK.length - 1] : ('s-' + CUR);
   const pel = document.getElementById(prev);
   if (pel) pel.classList.add('show');
-  if (prev === 's-work-center' && typeof loadWorkCenter === 'function') loadWorkCenter();
   if (prev === 's-globalpresence' && gpRefresh) openGlobalPresence(false,true);
   if (prev === 's-gpdetail' && gpRefresh && _GPD_ARGS) openGpDetail(..._GPD_ARGS);
   // …и ровно туда, где человек его оставил (screens/ux_kit.js).
@@ -13747,7 +13666,6 @@ function runPulseAction(a) {
   if (k==='va_channel' && _n) return openVaChannel(_n);
   if (k==='va') return openVaAdmin();
   if (k==='channels') return openChannels();
-  if (k==='workcenter') return openWorkCenter();
   if (k==='crm_contact') {
     if (typeof prm !== 'string' || prm.length !== 36 || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(prm)) {
       toast('⚠️ Ссылка на CRM-карточку повреждена');
@@ -43315,7 +43233,6 @@ function renderAudSegChart(segments) {
 <script src="screens/instagram.js"></script>
 <script src="screens/instagram_crm.js"></script>
 <script src="screens/crm_clients.js"></script>
-<script src="screens/work_center.js"></script>
 <script src="screens/instagram_campaigns.js"></script>
 <script src="screens/instagram_tools.js"></script>
 <script src="screens/instagram_sync.js"></script>

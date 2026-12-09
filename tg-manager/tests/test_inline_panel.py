@@ -301,15 +301,15 @@ def test_button_above_results_hands_off_to_authenticated_private_app(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_private_app_button_targets_workcenter_without_an_identity_token(monkeypatch):
+async def test_private_app_button_opens_the_app_home_without_an_identity_token(monkeypatch):
     import config
     from bot.handlers import start
 
     monkeypatch.setattr(config, "MINI_APP_URL", "https://infragram.example/miniapp/?ignore=1")
     message = SimpleNamespace(answer=AsyncMock())
-    await start.cmd_app(message, prefer_workcenter=True)
+    await start.cmd_app(message)
     keyboard = message.answer.await_args.kwargs["reply_markup"].inline_keyboard
-    assert keyboard[0][0].web_app.url == "https://infragram.example/miniapp/#workcenter"
+    assert keyboard[0][0].web_app.url == "https://infragram.example/miniapp/"
     assert keyboard[0][0].callback_data is None
 
 
