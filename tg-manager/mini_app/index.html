@@ -3727,11 +3727,17 @@ textarea.ff-control{resize:vertical}
       <div style="font-size:11px;color:var(--hint);margin-top:4px">Можно подставить: {{CITY_NAME}}, {{CITY}}, {{CITY_EN}}, {{COUNTRY}}, {{COUNTRY_CODE}}, {{INDEX}}.</div>
 
       <details style="margin:10px 0;border:1px solid var(--border-input);border-radius:10px;padding:10px">
-        <summary style="min-height:32px;padding:4px 0;cursor:pointer">Адрес, аватар и описания</summary>
-      <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Шаблон username</label>
+        <summary style="min-height:32px;padding:4px 0;cursor:pointer">Адрес (@ или приватный), аватар и описания</summary>
+      <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Шаблон username (@) — необязательно</label>
       <input type="text" id="gpUsernamePattern" placeholder="novosti_{{CITY_SLUG}}" class="inp">
       <label class="field-note"><input type="checkbox" id="gpExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
       <div style="font-size:11px;color:var(--hint);margin-top:4px">Плейсхолдеры: {{CITY_SLUG}}, {{COUNTRY_SLUG}}, {{INDEX}}</div>
+      <!-- Приватные каналы без @ поддерживались всегда (пустой шаблон → канал без
+           публичного адреса, посев и доступ по ссылке-приглашению), но экран это
+           не называл: поле лежало в свёрнутом блоке, а подтверждение писало
+           «(авто)», будто @ всё равно назначится. Жалоба владельца: «невозможно
+           создать гео-сеть приватных каналов без юзернеймов». -->
+      <div style="font-size:11px;color:var(--hint);margin-top:6px">🔒 Оставьте пустым — каналы будут <b>приватными</b>: без публичного @, доступ и посев по ссылке-приглашению.</div>
       <label id="gpBotSuffixChoice" hidden>Окончание @ бота
         <select id="gpBotSuffix" class="inp"><option value="bot">Слитно: …bot</option><option value="_bot">С подчёркиванием: …_bot</option></select>
       </label>
@@ -35741,7 +35747,7 @@ async function openGpDetail(planId, planName, more = false) {
       : null;
     const status=inFlight?operationLabel:stb(p.status)[1];
     const facts=[['Тип',GP_TYPES[p.asset_type]||p.asset_type],['Тематики',rolesLine],
-      ['Статус',status],['Паттерн',p.name_pattern],['Шаблон имени',p.username_pattern],
+      ['Статус',status],['Паттерн',p.name_pattern],['Адрес',p.username_pattern||'приватные (без @)'],
       ['Экосистема',d.ecosystem_unavailable?null:d.ecosystem_name||'Без экосистемы'],['Оформление',dressLine]].filter(r=>r[1]);
     let html = `
       ${operationId ? `<div style="padding:12px 16px"><button class="btn btn-p" onclick="openOpDetail('${operationId}')" style="width:100%">Открыть запуск · ${esc(operationLabel)}</button></div>` : ''}
