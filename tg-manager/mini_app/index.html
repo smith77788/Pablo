@@ -462,6 +462,9 @@ html.tg-back .hdr > .back{display:none}
 .op-live-fill{position:absolute;left:0;bottom:0;height:2px;background:var(--accent);transition:width .4s var(--ease)}
 .tab{position:relative}
 .tab-badge{position:absolute;top:2px;left:50%;margin-left:6px;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:var(--red,#f87171);color:#fff;font-size:10px;font-weight:700;line-height:16px;text-align:center;box-shadow:0 0 0 2px var(--bg,#111)}
+/* Тон значка (screens/tab_badges.js): красный — только беда; непрочитанное и
+   идущая работа — спокойный акцент. */
+.tab-badge.is-info{background:var(--accent,#4a98ea)}
 .ux-top:active{opacity:.7}
 .hdr-badge{position:absolute;top:-2px;right:-2px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--red);color:#fff;font-size:10px;font-weight:700;line-height:16px;text-align:center}
 .icon-tap{display:inline-flex;align-items:center;justify-content:center;min-width:36px;min-height:36px;flex-shrink:0;cursor:pointer;border-radius:10px;-webkit-tap-highlight-color:transparent}
@@ -1952,11 +1955,14 @@ textarea.ff-control{resize:vertical}
     </div>
     <!-- Откуда красная цифра на вкладке «Аккаунты» (screens/tab_badges.js). -->
     <div id="badgeSrc-accounts"></div>
-    <div class="card" id="accOwnerSessions" style="margin:0 0 12px;padding:12px">
-      <div class="card-head-t">Входы в Infragram</div>
-      <div id="accOwnerSessionsStatus" role="status" aria-live="polite" style="font-size:13px;margin:6px 0">Проверка входов…</div>
-      <div style="font-size:12px;color:var(--hint);margin-bottom:8px">Это входы владельца в приложение. Устройства Telegram-аккаунтов смотрите в карточке нужного аккаунта.</div>
-      <div class="actions" style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-o" onclick="openDevices()">Посмотреть входы</button><button class="btn btn-s" onclick="loadAccOwnerSessions()">Обновить</button></div>
+    <!-- Входы владельца: одна тихая строка, и только когда есть другие входы
+         (screens/accounts_list.js). Раньше это была постоянная карточка на
+         пол-экрана с абзацем пояснения и двумя кнопками. -->
+    <div class="badge-src is-info" id="accOwnerSessions" hidden title="Это входы владельца в приложение. Устройства Telegram-аккаунтов смотрите в карточке нужного аккаунта.">
+      <span class="badge-src-ico" aria-hidden="true">🔐</span>
+      <span class="badge-src-body"><b id="accOwnerSessionsStatus" role="status" aria-live="polite">Проверка входов…</b></span>
+      <button class="btn btn-s badge-src-btn" onclick="openDevices()">Посмотреть</button>
+      <button type="button" class="badge-src-x" aria-label="Скрыть, пока входов не станет больше" onclick="accOwnerSessionsHide()">×</button>
     </div>
     <div class="copilot-wrap" style="display:none;margin:0 0 10px">
       <div class="sec-row" style="margin:0 0 8px"><div class="sec" style="margin:0">🧭 Что делать дальше</div><span class="sec-btn" onclick="loadNextActions(true)">Обновить</span></div>
@@ -12056,6 +12062,7 @@ function goTab(tab) {
   if (tab === 'more') { buildMoreCategories(); try { loadInboxBadge(); } catch(_) {}
     // Числа плиток: см. screens/catalog_counters.js.
     if (typeof loadCatalogCounters === 'function') loadCatalogCounters(); }
+  try { tabBadgeSeen(tab); } catch(_) {}
   try { refreshTabBadges(); } catch(_) {}
   tg.HapticFeedback?.impactOccurred('light');
   if (!LOADED[tab]) { LOADED[tab]=true; loadTab(tab); }
@@ -43241,6 +43248,7 @@ function renderAudSegChart(segments) {
 <script src="screens/integrations.js"></script>
 <script src="screens/mailboxes.js"></script>
 <script src="screens/account_picker.js"></script>
+<script src="screens/quiet_notices.js"></script>
 <script src="screens/accounts_list.js"></script>
 <script src="screens/owner_telegram.js"></script>
 <script src="screens/account_code.js"></script>

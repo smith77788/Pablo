@@ -258,12 +258,17 @@ async function _accLoadFirst() {
 }
 
 // Вход владельца в Infragram относится ко всему приложению, не к строке флота.
+// Строка показывается, только когда есть о чём сказать: других входов нет —
+// её нет; владелец нажал «×» — молчит, пока входов не станет больше
+// (screens/quiet_notices.js). Сбой проверки показывается: «не знаю» — не «ноль».
 async function loadAccOwnerSessions() {
   const box = document.getElementById('accOwnerSessions');
   const status = document.getElementById('accOwnerSessionsStatus');
   if (!box || !status) return;
   const sequence = (Number(box.dataset.request) || 0) + 1;
   box.dataset.request = String(sequence);
+  // Пока идёт проверка, строку не показываем: мигание «Проверка входов…»
+  // на каждом открытии экрана — тоже уведомление, и пустое.
   status.textContent = 'Проверка входов…';
   try {
     const data = await api('/api/miniapp/owner/sessions');
@@ -273,13 +278,25 @@ async function loadAccOwnerSessions() {
     const count = data.tracked ? live.filter(session => !session.current).length : live.length;
     const prefix = data.sessions.length >= Number(data.limit || 50) ? 'не менее ' : '';
     status.textContent = data.tracked
-      ? 'Других незавершённых входов: ' + prefix + count + '. Проверьте устройства.'
+      ? 'Других незавершённых входов: ' + prefix + count + '.'
       : 'Незавершённых входов: ' + prefix + count + '. Текущий вход не распознан.';
+    box.dataset.count = String(count);
+    box.hidden = !count || (typeof quietHidden === 'function' && quietHidden('owner_sessions', count));
   } catch (error) {
     if (box.dataset.request !== String(sequence)) return;
-    status.textContent = 'Не удалось проверить входы. Обновите проверку или откройте список входов.';
+    status.textContent = 'Не удалось проверить входы.';
+    box.dataset.count = '';
+    box.hidden = false;
   }
+}
 
+// «×» на строке входов: видел, не напоминать, пока их не станет больше.
+function accOwnerSessionsHide() {
+  const box = document.getElementById('accOwnerSessions');
+  if (!box) return;
+  const n = Number(box.dataset.count) || 0;
+  if (n && typeof quietAck === 'function') quietAck('owner_sessions', n);
+  box.hidden = true;
 }
 
 async function loadAccounts() {
@@ -883,6 +900,12 @@ function accRu(v) {
 // Выживаемость флота — главная цифра здоровья: сколько аккаунтов из ста ушло
 // за неделю и месяц, лучше ли это прошлой недели и что убивает флот. Карточка
 // второстепенна: любая ошибка просто прячет её, список аккаунтов не трогает.
+// «Скрыть замечание» выживаемости: до ухудшения уровня.
+function accSurvivalHide(rank) {
+  if (typeof quietAck === 'function') quietAck('survival', rank);
+  loadAccSurvival();
+}
+
 async function loadAccSurvival() {
   const box = document.getElementById('accSurvival');
   if (!box) return;
@@ -893,6 +916,9 @@ async function loadAccSurvival() {
   } catch(e) { box.style.display = 'none'; }
 }
 
+// Карточка свёрнута в одну строку: процент и короткий вердикт. Подробности —
+// по нажатию. Развёрнутая по умолчанию, она добавляла к экрану ещё одно
+// цветное предупреждение на пять строк (жалоба 07.12.2026).
 function renderAccSurvival(d) {
   if (!d || !d.windows || !d.windows['30'] || !d.windows['30'].base) return '';
   const w7 = d.windows['7'], w30 = d.windows['30'];
@@ -902,8 +928,16 @@ function renderAccSurvival(d) {
   const trTxt = tr.direction === 'better' ? '↓ лучше прошлой недели (' + tr.prev_week + ')'
               : tr.direction === 'worse' ? '↑ хуже прошлой недели (' + tr.prev_week + ')'
               : 'как на прошлой неделе';
+  // Замечание тоже можно скрыть: молчит, пока уровень не станет хуже
+  // (warn → bad). Владелец: «их нельзя скрыть» (07.12.2026).
+  const rank = v.level === 'bad' ? 2 : (v.level === 'warn' ? 1 : 0);
+  const quiet = rank && typeof quietHidden === 'function' && quietHidden('survival', rank);
+  const flag = quiet ? '' : (rank === 2 ? '⚠ потери выше нормы' : (rank === 1 ? '⚠ есть замечание' : ''));
+  const head = '<summary class="acc-surv-head"><span>🛡 Выживаемость 30 дней: <span style="color:' + tone + '">'
+    + w30.survival_pct + '%</span></span>'
+    + (flag ? '<span class="acc-surv-flag" style="color:' + tone + '">' + flag + '</span>' : '')
+    + '</summary>';
   const lines = [
-    '<div style="font-weight:700;margin-bottom:2px">🛡 Выживаемость за 30 дней: <span style="color:' + tone + '">' + w30.survival_pct + '%</span></div>',
     '<div>Потеряно ' + w30.lost + ' из ' + w30.base + ' (' + w30.lost_pct + '%) · ограничено ' + w30.restricted +
       ' · вернулось в строй ' + w30.recovered + '</div>',
     '<div style="color:var(--hint)">За 7 дней: потеряно ' + w7.lost + ', ' + trTxt + '</div>',
@@ -923,8 +957,10 @@ function renderAccSurvival(d) {
       ' аккаунто-часов, отказов прокси — ' + pd.outages +
       (pd.open_now ? '. Сейчас стоят ' + pd.accounts_now + ' ' + plural(pd.accounts_now, 'аккаунт', 'аккаунта', 'аккаунтов') + ' на ' + pd.open_now + ' мёртвых прокси' : '') + '</div>');
   }
-  if (v.text) lines.push('<div style="margin-top:4px;color:' + tone + '">' + esc(v.text) + '</div>');
-  return lines.join('');
+  if (v.text) lines.push('<div style="margin-top:4px;color:' + (quiet ? 'var(--hint)' : tone) + '">' + esc(v.text) + '</div>');
+  if (rank && !quiet) lines.push('<button type="button" class="btn btn-s" style="margin-top:6px;padding:6px 12px;font-size:13px"'
+    + ' onclick="accSurvivalHide(' + rank + ')">Скрыть замечание</button>');
+  return '<details class="acc-surv">' + head + '<div class="acc-surv-body">' + lines.join('') + '</div></details>';
 }
 
 // Настройка темпа остаётся в инструментах единственного списка аккаунтов.
