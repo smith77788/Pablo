@@ -4834,7 +4834,9 @@ async def _enforce_owner_stops(pool: asyncpg.Pool) -> dict:
         _owner_interrupts[op_id] = reason
         log.warning("op_worker: op=%d — останавливаю проход по кнопке владельца "
                     "(%s)", op_id, reason)
-        task.cancel()
+        # Preserve an already-running async finally when safety stops overlap.
+        if task not in _op_awaiting_child_cleanup:
+            task.cancel()
         settle = asyncio.create_task(
             _settle_owner_interrupt(pool, op_id, task, reason),
             name=f"op-interrupt:{op_id}")
@@ -4958,7 +4960,7 @@ async def _fence_lost_ops(pool: asyncpg.Pool) -> list[int]:
     lost = [int(r["id"]) for r in rows]
     for op_id in lost:
         t = tasks.get(f"op:{op_id}")
-        if t is not None:
+        if t is not None and not t.done() and t not in _op_awaiting_child_cleanup:
             t.cancel()
     if lost:
         log.error(
@@ -6248,7 +6250,8 @@ async def _stand_down_after_lease_loss(
 
         if tasks:
             for t in tasks:
-                t.cancel()
+                if t not in _op_awaiting_child_cleanup and not t.done():
+                    t.cancel()
             try:
                 await asyncio.wait(tasks, timeout=max(0.0, float(grace_s)))
             except Exception as e:
@@ -6375,7 +6378,7 @@ async def shutdown(
         except Exception as e:
             log_exc_swallow(log, f"op_worker shutdown: ожидание задач: {e}")
         for t in tasks:
-            if not t.done():
+            if not t.done() and t not in _op_awaiting_child_cleanup:
                 t.cancel()
         # ОТМЕНА — ЕЩЁ НЕ ОСТАНОВКА. `cancel()` только ставит отмену в
         # очередь цикла: до возврата из `shutdown` задача не получает
@@ -7676,6 +7679,9 @@ async def _describe_stall(pool, op_id: int, done: int, stalled_min: int) -> str:
     return where
 
 
+_op_awaiting_child_cleanup: set[asyncio.Task] = set()
+
+
 async def _run_with_stall_guard(pool: asyncpg.Pool, coro, op_id: int, op_type: str,
                                 timeout_s: float):
     """Выполнить исполнителя с ДВУМЯ ограничениями: потолок времени и застой.
@@ -7699,6 +7705,7 @@ async def _run_with_stall_guard(pool: asyncpg.Pool, coro, op_id: int, op_type: s
     last_done = -1
     last_move = time.monotonic()
     stall_s = _OP_STALL_MIN * 60
+    stop_delivered = False
 
     try:
         while True:
@@ -7760,15 +7767,28 @@ async def _run_with_stall_guard(pool: asyncpg.Pool, coro, op_id: int, op_type: s
                 raise _OpStalled(
                     await _describe_stall(pool, op_id, done, _stalled_min),
                     _stalled_min)
+    except asyncio.CancelledError:
+        stop_delivered = True
+        raise
     finally:
         if not task.done():
-            task.cancel()
-            # Дать исполнителю развернуть свои finally (освобождение ресурсов,
-            # запись журнала): брошенная без ожидания задача продолжала бы жить.
+            # An independently fenced child can already be in finally.
+            # A second CancelledError there can skip its only receipt write.
+            if not isinstance(task, asyncio.Task) or not task.cancelling():
+                task.cancel()
+            # Do not cancel the wrapper's cleanup wait twice through another
+            # ownership fence. This is bounded, not proof the transport closed.
+            # A first stop must still supersede a natural timeout.
+            wrapper = asyncio.current_task() if stop_delivered else None
+            if wrapper is not None:
+                _op_awaiting_child_cleanup.add(wrapper)
             try:
                 await asyncio.wait([task], timeout=30)
             except Exception:
                 log_exc_swallow(log, f"op_worker: сворачивание op={op_id}")
+            finally:
+                if wrapper is not None:
+                    _op_awaiting_child_cleanup.discard(wrapper)
 
 
 async def _park_failed_dispatch_if_held(pool, op_id, owner_id, claimed_at):
