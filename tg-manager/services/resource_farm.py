@@ -345,6 +345,7 @@ async def list_resources(pool, owner_id: int, *, kind: str = "", status: str = "
     items = []
     for r in rows:
         d = dict(r)
+        d["resource_id_text"] = str(d["id"])
         d["age_days"] = age_days(d["created_at"], now)
         d["kind_label"] = KIND_LABELS.get(d["kind"], d["kind"])
         d["status_label"] = STATUS_LABELS.get(d["status"], d["status"])

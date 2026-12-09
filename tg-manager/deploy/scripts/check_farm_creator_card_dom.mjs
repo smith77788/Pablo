@@ -17,14 +17,15 @@ before(async()=>{
   browser=await (await chromiumOf()).launch(LAUNCH);
 });
 after(async()=>{await browser?.close();if(temp) fs.rmSync(temp,{recursive:true,force:true});});
-async function fixture(t,width,{hold=false,statuses=false,drift=false}={}) {
+async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=false,drift=false,holdExport=false,readPins=false}={}) {
   const p=await browser.newPage({viewport:{width,height:830},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
-  const writes=[], gets=[], pending=new Map(),pins=new Set(),puts=[];
-  let pages=0;
+  const writes=[], gets=[], pending=new Map(),pins=new Set(),puts=[],resourceQueries=[];
+  let denied=false,pages=0,authCalls=0;
+  const pinReads=[];
   const next=async key=>{
-    for(let i=0;i<200&&!pending.has(key);i++)await new Promise(r=>setTimeout(r,10));
+    for(let i=0;i<400&&!pending.has(key);i++)await new Promise(r=>setTimeout(r,10));
     assert.ok(pending.has(key),'request not held: '+key);
     return pending.get(key);
   };
@@ -32,7 +33,7 @@ async function fixture(t,width,{hold=false,statuses=false,drift=false}={}) {
     const req=r.request(),u=new URL(req.url()),route=u.pathname;
     if(route.endsWith('/telegram-web-app.js')) return r.fulfill({contentType:'application/javascript',body:''});
     if(u.hostname!=='fixture.invalid') return r.abort();
-    if(route==='/api/miniapp/auth') return r.fulfill({json:{token:'offline-owner'}});
+    if(route==='/api/miniapp/auth') { authCalls++; return r.fulfill({json:{token:'offline-owner'}}); }
     if(route.startsWith('/api/miniapp/farm/'))gets.push(route);
     if(hold && ['/api/miniapp/farm/summary','/api/miniapp/farm/jobs'].includes(route)){
       const key=route.split('/').at(-1);
@@ -41,25 +42,42 @@ async function fixture(t,width,{hold=false,statuses=false,drift=false}={}) {
         resolve();
       }}));
     }
+    if(holdExport&&route==='/api/miniapp/farm/export')
+      return new Promise(resolve=>pending.set('export',{reply:async(context)=>{
+        pending.delete('export');
+        const status=context==='error'?401:200;
+        await r.fulfill({status,json:{csv:context==='malformed'?null:'SYNTHETIC EXPORT',detail:'fixture expired'}});
+        resolve();
+      }}));
     if(route==='/api/miniapp/farm/catalogue'){
       if(req.method()==='PUT'){
+        if(renew&&!denied){denied=true;return r.fulfill({status:401,json:{detail:'reissue fixture'}});}
         const data=req.postDataJSON();puts.push(data);
         for(const id of data.ids)data.pinned?pins.add(id):pins.delete(id);
         return r.fulfill({json:{ok:true,changed:data.ids.length}});
+      }
+      if(readPins){
+        pinReads.push(u.search);
+        const key='pins-'+pinReads.length;
+        return new Promise(resolve=>pending.set(key,{reply:async(status,items)=>{
+          await r.fulfill({status,json:status===200?{ok:true,items}:{detail:'internal fixture secret'}});
+          resolve();
+        }}));
       }
       const items=[...pins].map(id=>({id,kind:'channel',title:'Новый канал из Фермы',username:'allowed_fixture'}));
       return r.fulfill({json:{ok:true,items}});
     }
     if(statuses && route==='/api/miniapp/farm/summary')
-      return r.fulfill({json:{totals:{reserved:1,transferring:2,transferred:3,confirmed:4}}});
+      return r.fulfill({json:{totals:{reserved:1,transferring:2,transferred:3,confirmed:4,failed:5}}});
     if(statuses && route==='/api/miniapp/farm/resources'){
-      const items=Object.entries({reserved:1,transferring:2,transferred:3,confirmed:4}).flatMap(([status,n],index)=>
+      const items=Object.entries({reserved:1,transferring:2,transferred:3,confirmed:4,failed:5}).flatMap(([status,n],index)=>
         Array.from({length:n},(_,i)=>({id:1+index*10+i,kind:'channel',status,title:status+' '+i})));
       const filtered=items.filter(x=>!u.searchParams.get('status')||x.status===u.searchParams.get('status'));
       return r.fulfill({json:{items:filtered,total:filtered.length,limit:100,offset:0}});
     }
     if(route==='/api/miniapp/farm/resources'){
       assert.equal(req.method(),'GET');
+      resourceQueries.push(Object.fromEntries(u.searchParams));
       const items=[
         {id:9007199254740992,resource_id_text:'9007199254740993',kind:'channel',status:'warming',title:'Новый канал',created_at:'2026-12-09',
          username:'allowed_fixture',creator_username:'fixture',creator_phone:'fixture-only',posts_total:0,readiness:0,
@@ -71,6 +89,12 @@ async function fixture(t,width,{hold=false,statuses=false,drift=false}={}) {
         const offset=Number(u.searchParams.get('offset'));
         const variants=[[],[items[0]],[{...items[0],resource_id_text:'9007199254740992',title:'Соседний ID'}]];
         return r.fulfill({json:{items:offset?variants[pages++]:items,total:3,limit:100,offset}});
+      }
+      if(paged){
+        const offset=Number(u.searchParams.get('offset'));
+        if(offset && ++pages===1) return r.fulfill({status:400,json:{detail:'Страница недоступна'}});
+        if(offset) return r.fulfill({json:{items:[{...items[1],id:3,resource_id_text:'3',title:'Канал со второй страницы'}],total:3,limit:100,offset}});
+        return r.fulfill({json:{items,total:3,limit:100,offset:0}});
       }
       return r.fulfill({json:{items,total:items.length,limit:100,offset:0}});
     }
@@ -96,7 +120,7 @@ async function fixture(t,width,{hold=false,statuses=false,drift=false}={}) {
   await p.goto('https://fixture.invalid/miniapp/');
   await p.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
   await p.waitForFunction(()=>window.loadSummary?.request>0&&!window.loadSummary.pending);
-  return {p,writes,next,gets,puts};
+  return {p,writes,next,gets,puts,resourceQueries,pinReads,authCalls:()=>authCalls};
 }
 
 
@@ -142,13 +166,68 @@ for(const width of [320,390]) test(width+'px: saved Farm rows open without waiti
   assert.deepEqual(writes,[]);
 });
 
+for(const width of [320,390]) test(width+'px: add only selected Farm references to the channels catalogue',async t=>{
+  const {p,writes,puts}=await fixture(t,width);
+  await p.evaluate(()=>openResourceFarm('res'));
+  const farm=p.locator('#s-farm');
+  await farm.getByText(/Новый канал/).first().tap();
+  const choice=farm.getByRole('checkbox',{name:'Выбрать для каталога',exact:true});
+  await choice.check();
+  const add=farm.getByRole('button',{name:/Сохранить в «Каналы и чаты»/});
+  await add.tap();
+  await p.waitForFunction(()=>typeof window.fixtureFarmConfirm==='function');
+  await p.evaluate(()=>{const cb=window.fixtureFarmConfirm; delete window.fixtureFarmConfirm; cb(false);});
+  assert.deepEqual(puts,[]);
+  await add.tap();
+  await p.waitForFunction(()=>typeof window.fixtureFarmConfirm==='function');
+  await p.evaluate(()=>{const cb=window.fixtureFarmConfirm; delete window.fixtureFarmConfirm; cb(true);});
+  for(let i=0;i<100&&!puts.length;i++)await new Promise(r=>setTimeout(r,10));
+  assert.deepEqual(puts,[{ids:['9007199254740993'],pinned:true}]);
+  await p.evaluate(()=>openChannels());
+  const pin=p.locator('#chFarmPins');
+  await pin.getByText(/Новый канал из Фермы/).first().waitFor();
+  assert.match(await pin.textContent(),/не участвуют в массовых действиях|без массовых действий|Только ссылки/);
+  assert.deepEqual(await pin.getByRole('button').allTextContents(),['Убрать']);
+  assert.equal(await pin.getByRole('checkbox').count(),0);
+  assert.equal(await p.locator('#chList').getByText(/Новый канал из Фермы/).count(),0);
+  await pin.getByRole('button',{name:'Убрать',exact:true}).tap();
+  await p.waitForFunction(()=>typeof window.fixtureFarmConfirm==='function');
+  await p.evaluate(()=>{const cb=window.fixtureFarmConfirm; delete window.fixtureFarmConfirm; cb(true);});
+  await pin.waitFor({state:'hidden'});
+  assert.deepEqual(puts,[{ids:['9007199254740993'],pinned:true},{ids:['9007199254740993'],pinned:false}]);
+  assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,390]) test(width+'px: retire painted Farm bookmarks after a proof change',async t=>{
+  const {p,writes,puts}=await fixture(t,width,{renew:true});
+  await p.evaluate(()=>openResourceFarm('res'));
+  const farm=p.locator('#s-farm');
+  await farm.getByText(/Новый канал/).first().tap();
+  await farm.getByRole('checkbox',{name:'Выбрать для каталога'}).check();
+  await farm.getByRole('button',{name:/Сохранить в «Каналы и чаты»/}).tap();
+  await p.waitForFunction(()=>typeof window.fixtureFarmConfirm==='function');
+  await p.evaluate(()=>{const cb=window.fixtureFarmConfirm; delete window.fixtureFarmConfirm; cb(true);});
+  for(let i=0;i<100&&!puts.length;i++)await new Promise(r=>setTimeout(r,10));
+  assert.deepEqual(puts,[{ids:['9007199254740993'],pinned:true}]);
+  await p.evaluate(()=>openChannels());
+  const block=p.locator('#chFarmPins'), title=block.getByText('Новый канал из Фермы',{exact:false}).first();
+  await title.waitFor();
+  const detached=await block.getByRole('button',{name:'Убрать',exact:true}).elementHandle();
+  await p.evaluate(()=>{Telegram.WebApp.initData='other-fixture-proof'; window.dispatchEvent(new Event('focus'));});
+  // The bearer in this fixture did not change. Only a new proof was seen.
+  await title.waitFor({state:'detached',timeout:1500});
+  assert.equal(await block.getByRole('link').count(),0);
+  await detached.evaluate(e=>e.click());
+  assert.deepEqual(puts,[{ids:['9007199254740993'],pinned:true}]);
+  assert.deepEqual(writes,[]);
+});
 
 for(const width of [320,390]) test(width+'px: Farm state counts match the rows opened from summary',async t=>{
   const {p,writes}=await fixture(t,width,{statuses:true});
   await p.evaluate(()=>openResourceFarm('res'));
   const screen=p.locator('#s-farm'), summary=screen.locator('#farm-summary');
   for(const [status,label,n] of [['reserved','В заказах',1],['transferring','Передаётся',2],
-                                 ['transferred','Передано',3],['confirmed','Подтверждено',4]]){
+                                 ['transferred','Передано',3],['confirmed','Подтверждено',4],['failed','Ошибка',5]]){
     const tile=summary.locator('[onclick*="farmSetStatus"]').filter({hasText:label});
     await tile.waitFor();
     assert.equal((await tile.innerText()).trim(),label+'\n'+n);
@@ -160,11 +239,40 @@ for(const width of [320,390]) test(width+'px: Farm state counts match the rows o
   }
   assert.deepEqual(writes,[]);
 });
+
+
+for (const width of [320,390]) test(width+'px: Farm next page preserves opened cards and selection',async t=>{
+  const {p,writes,puts,gets}=await fixture(t,width,{paged:true});
+  await p.evaluate(()=>openResourceFarm('res'));
+  const screen=p.locator('#s-farm'), first=screen.locator('details').first();
+  await first.locator('summary').tap();
+  await first.getByRole('checkbox').check();
+  await first.evaluate(el=>{window.originalFarmCard=el;});
+  const more=screen.getByRole('button',{name:'Загрузить ещё'});
+  await more.focus();
+  await more.press('Enter');
+  await p.waitForFunction(()=>document.body.innerText.includes('Страница недоступна'));
+  assert.equal(await more.evaluate(el=>document.activeElement===el),true);
+  assert.equal(await first.getByRole('checkbox').isChecked(),true);
+  await more.press('Enter');
+  const added=screen.locator('summary').filter({hasText:'Канал со второй страницы'});
+  await added.waitFor();
+  assert.equal(await first.evaluate(el=>el===window.originalFarmCard && el.open),true);
+  assert.equal(await first.getByRole('checkbox').isChecked(),true);
+  assert.equal(await added.evaluate(el=>el===document.activeElement),true);
+  assert.equal(await more.count(),0);
+  assert.equal(gets.filter(x=>x==='/api/miniapp/farm/resources').length,3);
+  assert.deepEqual(writes,[]);
+  assert.deepEqual(puts,[]);
+});
+
+
 for (const width of [320,390]) test(width+'px: Farm retains opened rows when its next page drifts',async t=>{
   const {p,writes,puts,gets}=await fixture(t,width,{drift:true});
   await p.evaluate(()=>openResourceFarm('res'));
   const screen=p.locator('#s-farm'), first=screen.locator('details').first();
   await first.locator('summary').tap();
+  await first.getByRole('checkbox').check();
   await first.evaluate(el=>{window.driftOriginal=el;});
   const more=screen.getByRole('button',{name:'Загрузить ещё'});
   await more.focus();
@@ -179,9 +287,154 @@ for (const width of [320,390]) test(width+'px: Farm retains opened rows when its
   const added=screen.locator('summary').filter({hasText:'Соседний ID'});
   await added.waitFor();
   assert.equal(await first.evaluate(el=>el===window.driftOriginal && el.open),true);
+  assert.equal(await first.getByRole('checkbox').isChecked(),true);
   assert.equal(await added.evaluate(el=>el===document.activeElement),true);
   assert.equal(await more.count(),0);
   assert.equal(gets.filter(x=>x==='/api/miniapp/farm/resources').length,4);
   assert.deepEqual(writes,[]);
   assert.deepEqual(puts,[]);
+});
+
+
+for (const width of [320,390]) test(width+'px: Farm filters keep their signed READ parameters across pages',async t=>{
+  const {p,writes,puts,resourceQueries}=await fixture(t,width,{drift:true});
+  await p.evaluate(()=>openResourceFarm('res'));
+  const screen=p.locator('#s-farm');
+  await screen.locator('#farm-f-q').waitFor();
+  assert.deepEqual(resourceQueries[0],{sort:'created_desc',limit:'100',offset:'0'});
+  await screen.locator('#farm-f-q').evaluate(input=>{
+    const controls={kind:'channel',status:'warming',sort:'created_asc',age:'12'};
+    for(const [key,value] of Object.entries(controls)) document.getElementById('farm-f-'+key).value=value;
+    input.value='  Тест & @abc  ';
+    input.dispatchEvent(new Event('change',{bubbles:true}));
+  });
+  const more=screen.getByRole('button',{name:'Загрузить ещё'});
+  await more.focus();
+  const wanted={kind:'channel',status:'warming',sort:'created_asc',min_age:'12',q:'Тест & @abc',limit:'100'};
+  assert.deepEqual(resourceQueries[1],{...wanted,offset:'0'});
+  await more.press('Enter');
+  await p.waitForFunction(()=>document.body.innerText.includes('Обновите Ферму.'));
+  assert.deepEqual(resourceQueries[2],{...wanted,offset:'2'});
+  assert.deepEqual(writes,[]);
+  assert.deepEqual(puts,[]);
+});
+
+for(const width of [320,390])for(const mode of ['same','proof','navigation','return','filter','late-401','same-401','malformed'])test(
+  width+'px: Farm export respects current view and session ('+mode+')',async t=>{
+    const {p,next,gets,writes,puts,resourceQueries,authCalls}=await fixture(t,width,{holdExport:true});
+    await p.evaluate(()=>openResourceFarm('res'));
+    const button=p.getByRole('button',{name:/Выгрузить CSV/});
+    await button.waitFor();
+    await p.evaluate(()=>{
+      const real=farmExport;
+      farmExport=(...args)=>(window.exportPromise=real(...args));
+      const create=URL.createObjectURL.bind(URL);
+      window.fixtureExportBlobs=[];
+      URL.createObjectURL=blob=>{window.fixtureExportBlobs.push(blob);return create(blob);};
+    });
+    await button.tap();
+    const response=await next('export');
+    if(mode==='proof'||mode==='late-401')
+      await p.evaluate(()=>{Telegram.WebApp.initData='different-fixture-proof';});
+    if(mode==='navigation'||mode==='return')await p.evaluate(()=>openChannels());
+    if(mode==='return'){
+      await p.evaluate(()=>back());
+      await button.waitFor();
+    }
+    if(mode==='filter'){
+      await p.locator('#farm-f-q').evaluate(el=>{el.value='новый';el.dispatchEvent(new Event('change'));});
+      await button.waitFor();
+      assert.equal(resourceQueries.at(-1).q,'новый');
+    }
+    const refreshing=mode.endsWith('401');
+    const initialAuth=authCalls();
+    await response.reply(refreshing?'error':mode==='malformed'?'malformed':'ok');
+    // Detect attempts to refresh/reissue under the new proof without leaving
+    // the recorded first request indefinitely blocked.
+    if(refreshing){
+      let settled=false;
+      const done=p.evaluate(()=>window.exportPromise).finally(()=>{settled=true;});
+      while(!settled&&gets.filter(route=>route==='/api/miniapp/farm/export').length===1)
+        await new Promise(resolve=>setTimeout(resolve,20));
+      if(!settled){const again=await next('export');await again.reply('ok');}
+      await done;
+    }else await p.evaluate(()=>window.exportPromise);
+    const allow=['same','same-401'].includes(mode);
+    const blobs=await p.evaluate(()=>Promise.all(window.fixtureExportBlobs.map(b=>b.text())));
+    assert.deepEqual(blobs,allow?['SYNTHETIC EXPORT']:[]);
+    assert.equal(gets.filter(route=>route==='/api/miniapp/farm/export').length,mode==='same-401'?2:1);
+    assert.equal(authCalls(),initialAuth+(mode==='same-401'?1:0));
+    assert.deepEqual(writes,[]);
+    assert.deepEqual(puts,[]);
+  });
+
+for(const width of [320,390]) test(width+'px: Farm references distinguish failed reads and retry the same search',async t=>{
+  const {p,writes,next,puts,pinReads}=await fixture(t,width,{readPins:true});
+  await p.evaluate(async()=>{await openResourceFarm('res');await openChannels();});
+  await (await next('pins-1')).reply(200,[]);
+  const block=p.locator('#chFarmPins');
+  await block.waitFor({state:'hidden'});
+  await p.locator('#chSearch').fill('example');
+  for(const i of [2,3,4]) await (await next('pins-'+i)).reply(503);
+  const retry=block.getByRole('button',{name:/Повторить/});
+  await retry.waitFor({timeout:1800});
+  assert.doesNotMatch(await block.innerText(),/fixture secret/);
+  await retry.focus();
+  await retry.press('Enter');
+  const request=await next('pins-5');
+  assert.equal(pinReads[1],pinReads[4]);
+  assert.equal(await retry.getAttribute('aria-disabled'),'true');
+  await request.reply(200,[{id:'22',title:'Saved example',username:'fixture_owner'}]);
+  await block.getByText('Saved example',{exact:false}).first().waitFor();
+  assert.equal(await retry.count(),0);
+  assert.equal(await block.getByRole('link').count(),1);
+  assert.equal(await block.getByRole('link').evaluate(el=>el===document.activeElement),true);
+  assert.deepEqual(puts,[]);
+  assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,390]) test(width+'px: hidden Farm errors stay hidden only for stale or truly empty reads',async t=>{
+  const {p,writes,next,pinReads}=await fixture(t,width,{readPins:true});
+  await p.evaluate(async()=>{await openResourceFarm('res');await openChannels();});
+  const block=p.locator('#chFarmPins'), search=p.locator('#chSearch');
+  const late=await next('pins-1');
+  await search.fill('other');
+  const current=await next('pins-2');
+  await late.reply(400);
+  await current.reply(200,[]);
+  await block.waitFor({state:'hidden'});
+  await search.fill('badpayload');
+  await (await next('pins-3')).reply(200,[{id:12,title:'do not paint'}]);
+  const retry=block.getByRole('button',{name:'Повторить'});
+  await retry.waitFor({timeout:1800});
+  assert.doesNotMatch(await block.innerText(),/do not paint/);
+  const old=await retry.elementHandle();
+  await p.evaluate(()=>{Telegram.WebApp.initData='next-proof';window.dispatchEvent(new Event('focus'));});
+  await block.waitFor({state:'hidden'});
+  await old.evaluate(el=>el.click());
+  assert.equal(pinReads.length,3);
+  assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,390]) test(width+'px: fresh Farm references wait for proof-backed session renewal',async t=>{
+  const {p,writes,gets,next,pinReads,authCalls}=await fixture(t,width,{readPins:true});
+  await p.evaluate(async()=>{await openResourceFarm('res');await openChannels();});
+  await (await next('pins-1')).reply(200,[{id:'91',title:'Previous-owner fixture',username:'fixture_owner'}]);
+  const box=p.locator('#chFarmPins');
+  await box.getByText('Previous-owner fixture',{exact:false}).first().waitFor();
+  await p.evaluate(async()=>{
+    Telegram.WebApp.initData='replacement-proof';
+    window.dispatchEvent(new Event('focus'));
+    await reloadChannels();
+    await openResourceFarm('res');
+  });
+  assert.equal(pinReads.length,1,'do not send a fresh Farm reference read using the previous bearer');
+  assert.equal(gets.filter(x=>x==='/api/miniapp/farm/resources').length,1);
+  const before=authCalls();
+  await p.evaluate(async()=>{await _reAuth();await openChannels();});
+  assert.equal(authCalls(),before+1);
+  await (await next('pins-2')).reply(200,[{id:'92',title:'New proof fixture',username:'fixture_new'}]);
+  await box.getByText('New proof fixture',{exact:false}).first().waitFor();
+  assert.equal(await box.getByText('Previous-owner fixture',{exact:false}).count(),0);
+  assert.deepEqual(writes,[]);
 });

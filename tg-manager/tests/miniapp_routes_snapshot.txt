@@ -225,6 +225,7 @@ GET /api/miniapp/error_reports
 GET /api/miniapp/events
 GET /api/miniapp/experiment/{exp_id}
 GET /api/miniapp/experiments
+GET /api/miniapp/farm/catalogue
 GET /api/miniapp/farm/export
 GET /api/miniapp/farm/jobs
 GET /api/miniapp/farm/meta
@@ -680,6 +681,7 @@ HEAD /api/miniapp/error_reports
 HEAD /api/miniapp/events
 HEAD /api/miniapp/experiment/{exp_id}
 HEAD /api/miniapp/experiments
+HEAD /api/miniapp/farm/catalogue
 HEAD /api/miniapp/farm/export
 HEAD /api/miniapp/farm/jobs
 HEAD /api/miniapp/farm/meta
@@ -1548,6 +1550,7 @@ PUT /api/miniapp/crm/deal/{deal_id}
 PUT /api/miniapp/crm/deal/{deal_id}/stage
 PUT /api/miniapp/ecosystem/{eco_id}
 PUT /api/miniapp/editorial/policy
+PUT /api/miniapp/farm/catalogue
 PUT /api/miniapp/funnel/{funnel_id}/toggle
 PUT /api/miniapp/ghost/bulk_toggle
 PUT /api/miniapp/ghost/{profile_id}

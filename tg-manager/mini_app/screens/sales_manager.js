@@ -171,31 +171,15 @@ let _spBots = [];         // боты пользователя (для прив�
 let _spCurrent = null;    // редактируемая персона
 let _spPreselectBot = null; // бот для предвыбора при создании (вход из карточки бота)
 
-function _spScreen(id, title, refreshFn) {
-  let el = document.getElementById(id);
-  if (el) return el;
-  el = document.createElement('div');
-  el.className = 'screen';
-  el.id = id;
-  el.innerHTML =
-    '<div class="hdr">' +
-      '<div class="hdr-burger" onclick="back()">‹</div>' +
-      '<div class="hdr-title">' + esc(title) + '</div>' +
-      (refreshFn ? '<div class="hdr-burger" onclick="' + refreshFn + '" title="Обновить">⟳</div>'
-                 : '<div class="hdr-burger"></div>') +
-    '</div>' +
-    '<div class="sb"><div id="' + id + '-body" class="sb-pass" style="padding:6px 0">' +
-      '<div class="spin-wrap"><div class="spin"></div></div>' +
-    '</div></div>';
-  document.body.appendChild(el);
-  return el;
+function _spScreen(id,title,refresh) {
+  return _mountClassicScreen(id,title,refresh,{burger:true});
 }
 
 // ── Список персон ──────────────────────────────────────────────────────────────
 // botId (необязательно): вход из карточки бота — сразу открыть/создать менеджера
 // именно для этого бота.
 async function openSalesManager(botId) {
-  _spScreen('s-sales', '🧑‍💼 Менеджеры продаж', 'openSalesManager()');
+  _spScreen('s-sales', '🧑‍💼 Менеджеры продаж', ()=>openSalesManager());
   push('s-sales');
   const body = document.getElementById('s-sales-body');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
@@ -253,7 +237,7 @@ async function openSalesManager(botId) {
 function _fcPct(p) { return Math.round((Number(p) || 0) * 100) + '%'; }
 
 async function openPurchaseForecast() {
-  _spScreen('s-forecast', '🔮 Прогноз покупок', 'openPurchaseForecast()');
+  _spScreen('s-forecast', '🔮 Прогноз покупок', ()=>openPurchaseForecast());
   push('s-forecast');
   const body = document.getElementById('s-forecast-body');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
@@ -1178,7 +1162,7 @@ const SP_AI_TASK = { customer: 'ответы клиентам', background: 'в�
 
 async function spAiJournal(only, keep) {
   if (!keep) {
-    _spScreen('s-salesai', '📋 Ответы ИИ клиентам', 'spAiJournal(SP_AI_ONLY)');
+    _spScreen('s-salesai', '📋 Ответы ИИ клиентам', ()=>spAiJournal(SP_AI_ONLY));
     push('s-salesai');
     SP_AI_ROWS = []; SP_AI_TOTAL = 0;
     SP_AI_ONLY = only || '';
