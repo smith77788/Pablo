@@ -391,6 +391,65 @@ def _status_label(status: Any) -> str | None:
             "UserStatusEmpty": "давно не заходил(а)"}.get(name)
 
 
+async def profile_via_client(client, user_id: int, access_hash: int | None = None,
+                             deep: dict | None = None,
+                             username: str | None = None) -> dict[str, Any]:
+    """Профиль человека уже подключённым клиентом (без захвата и коннекта).
+
+    Тело `get_user_profile`. Отдельно — для аккаунта, который держит ЖИВОЕ
+    соединение (менеджер слушает входящие): второе подключение той же
+    сессии — AUTH_KEY_DUPLICATED, поэтому берётся его клиент. Ошибки
+    Telethon пробрасываются вызывающему.
+    """
+    from services.account_manager import PeerUnresolvedError, resolve_user_peer
+
+    peer = None
+    uname = (username or "").strip().lstrip("@")
+    if uname:
+        try:
+            ent = await asyncio.wait_for(client.get_input_entity(uname),
+                                         timeout=_ACTION_TIMEOUT)
+            if getattr(ent, "user_id", None) == int(user_id):
+                peer = ent
+        except (ValueError, TypeError):
+            peer = None
+    if peer is None:
+        try:
+            peer = await asyncio.wait_for(
+                resolve_user_peer(client, int(user_id), access_hash, deep),
+                timeout=_ACTION_TIMEOUT * 8)
+        except PeerUnresolvedError as exc:
+            return {"ok": False, "code": "unresolved", "error": str(exc)}
+    from telethon.tl.functions.users import GetFullUserRequest
+    full = await asyncio.wait_for(client(GetFullUserRequest(peer)),
+                                  timeout=_ACTION_TIMEOUT)
+    user = next((u for u in (getattr(full, "users", None) or [])
+                 if getattr(u, "id", None) == int(user_id)), None)
+    fu = getattr(full, "full_user", None)
+    usernames = [getattr(x, "username", None)
+                 for x in (getattr(user, "usernames", None) or [])
+                 if getattr(x, "active", True)]
+    main_un = getattr(user, "username", None) or next(
+        (u for u in usernames if u), None)
+    return {"ok": True, "profile": {
+        "id": int(user_id),
+        "first_name": getattr(user, "first_name", None),
+        "last_name": getattr(user, "last_name", None),
+        "username": main_un,
+        "usernames": [u for u in usernames if u],
+        "phone": getattr(user, "phone", None),
+        "bio": getattr(fu, "about", None),
+        "premium": bool(getattr(user, "premium", False)),
+        "verified": bool(getattr(user, "verified", False)),
+        "bot": bool(getattr(user, "bot", False)),
+        "scam": bool(getattr(user, "scam", False) or getattr(user, "fake", False)),
+        "deleted": bool(getattr(user, "deleted", False)),
+        "mutual_contact": bool(getattr(user, "mutual_contact", False)),
+        "common_chats": getattr(fu, "common_chats_count", None),
+        "status": _status_label(getattr(user, "status", None)),
+    }}
+
+
 async def get_user_profile(session_string: str, acc: dict | None, user_id: int,
                            access_hash: int | None = None,
                            pool=None, deep: dict | None = None,
@@ -408,8 +467,7 @@ async def get_user_profile(session_string: str, acc: dict | None, user_id: int,
     `username` — если ник известен, сначала резолвим по нику: так человека
     находит любой аккаунт, даже не видевший его ни в одном чате.
     """
-    from services.account_manager import (PeerUnresolvedError, _make_client,
-                                          resolve_user_peer)
+    from services.account_manager import _make_client
 
     _acc_id, _busy = await _claim(acc)
     if _busy:
@@ -418,51 +476,7 @@ async def get_user_profile(session_string: str, acc: dict | None, user_id: int,
     try:
         client = _make_client(session_string, acc)
         await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
-        peer = None
-        uname = (username or "").strip().lstrip("@")
-        if uname:
-            try:
-                ent = await asyncio.wait_for(client.get_input_entity(uname),
-                                             timeout=_ACTION_TIMEOUT)
-                if getattr(ent, "user_id", None) == int(user_id):
-                    peer = ent
-            except (ValueError, TypeError):
-                peer = None
-        if peer is None:
-            try:
-                peer = await asyncio.wait_for(
-                    resolve_user_peer(client, int(user_id), access_hash, deep),
-                    timeout=_ACTION_TIMEOUT * 8)
-            except PeerUnresolvedError as exc:
-                return {"ok": False, "code": "unresolved", "error": str(exc)}
-        from telethon.tl.functions.users import GetFullUserRequest
-        full = await asyncio.wait_for(client(GetFullUserRequest(peer)),
-                                      timeout=_ACTION_TIMEOUT)
-        user = next((u for u in (getattr(full, "users", None) or [])
-                     if getattr(u, "id", None) == int(user_id)), None)
-        fu = getattr(full, "full_user", None)
-        usernames = [getattr(x, "username", None)
-                     for x in (getattr(user, "usernames", None) or [])
-                     if getattr(x, "active", True)]
-        main_un = getattr(user, "username", None) or next(
-            (u for u in usernames if u), None)
-        return {"ok": True, "profile": {
-            "id": int(user_id),
-            "first_name": getattr(user, "first_name", None),
-            "last_name": getattr(user, "last_name", None),
-            "username": main_un,
-            "usernames": [u for u in usernames if u],
-            "phone": getattr(user, "phone", None),
-            "bio": getattr(fu, "about", None),
-            "premium": bool(getattr(user, "premium", False)),
-            "verified": bool(getattr(user, "verified", False)),
-            "bot": bool(getattr(user, "bot", False)),
-            "scam": bool(getattr(user, "scam", False) or getattr(user, "fake", False)),
-            "deleted": bool(getattr(user, "deleted", False)),
-            "mutual_contact": bool(getattr(user, "mutual_contact", False)),
-            "common_chats": getattr(fu, "common_chats_count", None),
-            "status": _status_label(getattr(user, "status", None)),
-        }}
+        return await profile_via_client(client, user_id, access_hash, deep, username)
     except Exception as exc:
         code, human = await note_error(pool, acc, exc)
         log.warning("account_console.get_user_profile acc=%s: %s",

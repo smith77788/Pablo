@@ -127,7 +127,7 @@ async def delete_route(pool, owner_id: int, route_id: int) -> bool:
 
 async def deliver(pool, main_bot, owner_id: int, *, bot_id: int, event: str,
                   count: int, new: int = 0, card: str | None = None,
-                  reply_markup=None) -> bool:
+                  reply_markup=None, sent: list | None = None) -> bool:
     """Разослать по подходящим маршрутам. True — личку можно не дублировать.
 
     Маршрут с details (по умолчанию) получает карточку `card` с меню
@@ -135,6 +135,9 @@ async def deliver(pool, main_bot, owner_id: int, *, bot_id: int, event: str,
     details — только обезличенную сводку из вида события и чисел: она не
     зависит ни от текста, ни от кнопок вызывающего кода (#360). Нет карточки
     — сводку получают все.
+
+    `sent` — сюда (chat_id, message_id) каждой ушедшей КАРТОЧКИ: её потом
+    правят, когда номер из профиля Telegram найдётся (bot_event_notify).
     """
     if type(count) is not int or count < 1 or type(new) is not int or not 0 <= new <= count:
         return False
@@ -159,10 +162,13 @@ async def deliver(pool, main_bot, owner_id: int, *, bot_id: int, event: str,
             continue
         detailed = bool(card) and r.get("details", True) is not False
         try:
-            await main_bot.send_message(int(r["chat_id"]), card if detailed else text,
-                                        parse_mode="HTML",
-                                        reply_markup=reply_markup if detailed else None,
-                                        disable_web_page_preview=True)
+            msg = await main_bot.send_message(int(r["chat_id"]), card if detailed else text,
+                                              parse_mode="HTML",
+                                              reply_markup=reply_markup if detailed else None,
+                                              disable_web_page_preview=True)
+            mid = getattr(msg, "message_id", None)
+            if detailed and sent is not None and type(mid) is int:
+                sent.append((int(r["chat_id"]), mid))
             if r.get("last_error"):
                 await _mark(pool, r["id"], None)
             if r.get("mute_dm"):

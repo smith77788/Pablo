@@ -2284,11 +2284,16 @@ async def alive_accounts(pool: asyncpg.Pool, uid: int,
     На уровне модуля, а не замыканием: тот же список нужен ручкам контактов,
     вынесенным в services/mini_app_uch.py.
     """
+    # «Все аккаунты» — без виртуального менеджера: он держит живое
+    # соединение под ответы людей (audience_listener) и не должен светиться
+    # в массовых рассылках. Явно выбранный — по выбору владельца.
     rows = await _safe_fetch(
         pool,
         "SELECT id FROM tg_accounts WHERE owner_id=$1 AND is_active "
         "AND session_str IS NOT NULL"
-        + (" AND id = ANY($2::bigint[])" if wanted else "")
+        + (" AND id = ANY($2::bigint[])" if wanted else
+           " AND id NOT IN (SELECT account_id FROM virtual_managers "
+           "WHERE owner_id=$1 AND enabled)")
         + " ORDER BY id",
         *([uid, wanted] if wanted else [uid]),
     )
@@ -11333,6 +11338,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_invite.setup_routes(app, pool)
     mini_app_channels.setup_routes(app, pool)
     mini_app_notify_routes.setup_routes(app, pool)
+    from services import mini_app_leads
+    mini_app_leads.setup_routes(app, pool)
     from services import mini_app_crm_inbound
     crm_alert_get, crm_alert_post = mini_app_crm_inbound.make_handlers(pool)
     # Путь ЛИТЕРАЛОМ в одной строке (как и у mini_app_operation_timing):

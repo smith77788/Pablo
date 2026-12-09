@@ -397,12 +397,13 @@ def join_buttons(bot_id: int, chat_id: int, user_id: int):
 
 
 def lead_buttons(lead_id: int, *, bot_write: bool, join: tuple | None = None,
-                 username: str = "", in_chat: bool = False):
+                 username: str = "", in_chat: bool = False, batch_id: int | None = None):
     """Меню быстрых действий под уведомлением об ОДНОМ человеке.
 
     `join` = (bot_id, chat_id, user_id) — заявка: сверху «Одобрить/Отклонить».
-    `in_chat` — человек вступил в чат: можно исключить. Кнопки несут только id
-    лида; владелец проверяется в обработчике запросом.
+    `in_chat` — человек вступил в чат: можно исключить. `batch_id` — меню
+    открыто из сводки нескольких человек: снизу «← Ко всем». Кнопки несут
+    только id лида; владелец проверяется в обработчике запросом.
     """
     from aiogram.types import InlineKeyboardButton
     from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -439,10 +440,62 @@ def lead_buttons(lead_id: int, *, bot_write: bool, join: tuple | None = None,
     else:
         kb.row(b("📋 Карточка и история", "card"))
     kb.row(b("📊 Аналитика новых", "stats"))
+    if batch_id:
+        kb.row(InlineKeyboardButton(text="← Ко всем в сводке", callback_data=LeadCb(
+            action="bl", lead=lid, arg=str(int(batch_id))).pack()))
     return kb.as_markup()
 
 
-def menu_for(lead: dict):
+def batch_buttons(batch_id: int, people: list[tuple[int, str]]):
+    """Сводка о нескольких людях: по кнопке на человека → его меню."""
+    from aiogram.types import InlineKeyboardButton
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+    from bot.callbacks import LeadCb
+
+    kb = InlineKeyboardBuilder()
+    for lid, label in people[:_leads.BATCH_BUTTONS]:
+        kb.button(text="👤 " + label[:40], callback_data=LeadCb(
+            action="pick", lead=int(lid), arg=str(int(batch_id))))
+    kb.adjust(2)
+    kb.row(InlineKeyboardButton(text="📊 Аналитика новых", callback_data=LeadCb(
+        action="stats", lead=0).pack()))
+    return kb.as_markup()
+
+
+def batch_label(lead: dict) -> str:
+    """Подпись кнопки человека в сводке: @ник, иначе имя, иначе ID."""
+    uname = (lead.get("username") or "").strip()
+    if uname:
+        return "@" + uname
+    name = _leads.full_name(lead)
+    return name or f"ID {int(lead.get('tg_user_id') or 0)}"
+
+
+def reply_buttons(lead: dict):
+    """Под ответом человека менеджеру: ответить, стадия, заметка, карточка."""
+    from aiogram.types import InlineKeyboardButton
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+    from bot.callbacks import LeadCb
+
+    lid = int(lead["id"])
+
+    def b(text: str, action: str) -> InlineKeyboardButton:
+        return InlineKeyboardButton(text=text, callback_data=LeadCb(
+            action=action, lead=lid).pack())
+
+    kb = InlineKeyboardBuilder()
+    kb.row(b("↩️ Ответить от менеджера", "wm"))
+    kb.row(b("🎯 Стадия", "stg"), b("📝 Заметка", "note"))
+    kb.row(b("⏰ Напомнить", "rem"), b("📋 Карточка и переписка", "card"))
+    uname = (lead.get("username") or "").strip().lstrip("@")
+    if uname:
+        kb.row(InlineKeyboardButton(text="👤 Профиль", url=f"https://t.me/{uname}"))
+    return kb.as_markup()
+
+
+def menu_for(lead: dict, batch_id: int | None = None):
     """То же меню, собранное по строке лида (возврат из подменю)."""
     kind = lead.get("source_kind")
     join = None
@@ -451,15 +504,22 @@ def menu_for(lead: dict):
                 int(lead["tg_user_id"]))
     return lead_buttons(int(lead["id"]), bot_write=_leads.bot_can_write(lead), join=join,
                         username=lead.get("username") or "",
-                        in_chat=(kind == "join" and bool(lead.get("source_chat_id"))))
+                        in_chat=(kind == "join" and bool(lead.get("source_chat_id"))),
+                        batch_id=batch_id)
 
 
 async def _enrich(pool, owner_id: int, batch: list[dict], *, kind: str, bot_id: int,
                   chat_id: int = 0, title: str = "") -> int | None:
-    """Завести лиды пачки; для ОДНОГО человека — найти телефон.
+    """Завести лиды пачки; для ОДНОГО человека — найти телефон у нас.
 
-    Возвращает id лида, если в пачке один человек (под него — кнопки).
-    Fail-soft: без базы уведомление уходит как раньше, просто без кнопок.
+    Возвращает id лида, если в пачке один человек (под него — кнопки). Id
+    каждого лида кладётся в событие (`lead_id`) — для кнопок сводки.
+
+    Живую проверку номера в профиле Telegram здесь НЕ ждём: она шла до
+    ~50 секунд, и всё это время уведомление не уходило. Теперь человек
+    помечен «проверяю», а `_phone_followup` после отправки правит
+    уведомление (`_phone_pending`). Fail-soft: без базы уведомление уходит
+    как раньше, просто без кнопок.
     """
     lead_id = None
     for e in batch:
@@ -468,16 +528,78 @@ async def _enrich(pool, owner_id: int, batch: list[dict], *, kind: str, bot_id: 
             continue
         lid = await _leads.record_lead(pool, owner_id, ident, kind=kind, bot_id=bot_id,
                                        chat_id=chat_id, title=title)
+        e["lead_id"] = lid
         if len(batch) == 1:
             lead_id = lid
             e["phone"] = await _leads.lookup_phone(pool, owner_id, ident["id"])
-            if not e["phone"]:
-                # Нет у нас — спросим сам Telegram: аккаунт флота видит номер
-                # в профиле, если человек открыл его в приватности. Только для
-                # одиночного события (сводка — это волна, на неё не ходим).
-                e["phone"], e["phone_state"] = await _leads.live_phone(
-                    pool, owner_id, lid, ident, chat_id=chat_id)
+            if not e["phone"] and lid:
+                cached = await _cached_phone(pool, owner_id, lid)
+                if cached is not None:
+                    e["phone"], e["phone_state"] = cached
+                else:
+                    e["phone_state"] = "checking"
     return lead_id
+
+
+async def _cached_phone(pool, owner_id: int, lead_id: int):
+    """(номер, состояние) из свежей проверки на лиде, иначе None."""
+    try:
+        row = await pool.fetchrow(
+            "SELECT tg_phone, phone_state FROM user_leads WHERE id = $1 AND owner_id = $2 "
+            "AND phone_checked_at > now() - make_interval(days => $3)",
+            int(lead_id), int(owner_id), _leads.LIVE_CACHE_DAYS)
+    except Exception:
+        return None
+    return (row["tg_phone"], row["phone_state"]) if row else None
+
+
+def _phone_pending(batch: list[dict]) -> bool:
+    return len(batch) == 1 and batch[0].get("phone_state") == "checking"
+
+
+async def _phone_followup(pool, main_bot, owner_id: int, lead_id: int, batch: list[dict], *,
+                          chat_id: int, rebuild, markup, sent: list,
+                          dm_markup=None, dm_live_key: str | None = None) -> None:
+    """Проверить номер в профиле Telegram и поправить уже ушедшее уведомление."""
+    from database import db
+
+    e = batch[0]
+    phone, state = await _leads.live_phone(pool, owner_id, lead_id, e["ident"],
+                                           chat_id=chat_id)
+    e["phone"], e["phone_state"] = phone, state
+    text = rebuild()
+    for chat, mid in sent:
+        try:
+            await main_bot.edit_message_text(text, chat_id=chat, message_id=mid,
+                                             parse_mode="HTML", reply_markup=markup,
+                                             disable_web_page_preview=True)
+        except Exception:
+            log.debug("bot_event_notify: номер в уведомлении не обновлён", exc_info=True)
+    if dm_live_key:
+        await db.notify_if_enabled(pool, main_bot, owner_id, "new_user", text,
+                                   reply_markup=dm_markup, live_key=dm_live_key)
+
+
+async def _batch_markup(pool, owner_id: int, batch: list[dict]):
+    """Кнопки людей для сводки (None — один человек или нет базы)."""
+    if len(batch) < 2:
+        return None
+    people = [(e["lead_id"], e) for e in batch if e.get("lead_id")]
+    bid = await _leads.save_batch(pool, owner_id, [lid for lid, _ in people])
+    if not bid:
+        return None
+    labels = []
+    for lid, e in people[:_leads.BATCH_BUTTONS]:
+        ident = e.get("ident") or {}
+        labels.append((lid, batch_label({"username": ident.get("username"),
+                                         "first_name": ident.get("first_name"),
+                                         "last_name": ident.get("last_name"),
+                                         "tg_user_id": ident.get("id")})))
+    try:
+        return batch_buttons(bid, labels)
+    except Exception:
+        log.debug("batch buttons", exc_info=True)
+        return None
 
 
 def _safe_lead_buttons(lead_id: int | None, batch: list[dict] | None = None, **kw):
@@ -577,6 +699,41 @@ def _private_crm_markup(markup, link: dict | None):
     return markup
 
 
+async def _dispatch(pool, main_bot, owner_id: int, *, bot_id: int, event: str, kind: str,
+                    batch: list[dict], lead_id: int | None, markup, rebuild, dedup: str,
+                    new: int = 0, chat_id: int = 0, chat_type: str = "") -> None:
+    """Каналы уведомлений, иначе личка; затем — номер из профиля, если ждём."""
+    from database import db
+
+    text = rebuild()
+    sent: list = []
+    pending = bool(lead_id) and _phone_pending(batch)
+    if await _routes.deliver(pool, main_bot, owner_id, bot_id=bot_id, event=event,
+                             count=len(batch), new=new, card=text, reply_markup=markup,
+                             sent=sent):
+        if pending:
+            _spawn(_phone_followup(pool, main_bot, owner_id, lead_id, batch,
+                                   chat_id=chat_id, rebuild=rebuild, markup=markup,
+                                   sent=sent), f"phone:{lead_id}")
+        return
+    link = await _private_crm_contact_link(
+        pool, owner_id, lead_id, batch, kind=kind, bot_id=bot_id,
+        chat_id=chat_id, chat_type=chat_type)
+    dm_markup = _private_crm_markup(markup, link)
+    extra = {}
+    if pending:
+        # Одно сообщение на человека: номер дописывается правкой, а не вторым.
+        extra["live_key"] = f"lead_phone:{lead_id}:{next(_seq)}"
+    await db.notify_if_enabled(pool, main_bot, owner_id, "new_user", text,
+                               reply_markup=dm_markup, dedup_key=dedup_key(dedup),
+                               link=link, **extra)
+    if pending:
+        _spawn(_phone_followup(pool, main_bot, owner_id, lead_id, batch, chat_id=chat_id,
+                               rebuild=rebuild, markup=markup, sent=sent,
+                               dm_markup=dm_markup, dm_live_key=extra["live_key"]),
+               f"phone:{lead_id}")
+
+
 def join_error_ru(desc: str) -> str:
     """Отказ Telegram на одобрение/отклонение — по-русски."""
     d = (desc or "").upper()
@@ -598,8 +755,6 @@ async def notify_join_request(pool, main_bot, owner_id: int, *, bot_id: int,
     Источник окна — пара (владелец, чат): волна заявок после рекламы уходит
     одной сводкой в минуту, а одиночная заявка — сразу и с кнопками.
     """
-    from database import db
-
     chat = cjr.get("chat") or {}
     chat_id = int(chat.get("id") or 0)
     if not owner_id or not chat_id or main_bot is None:
@@ -619,20 +774,14 @@ async def notify_join_request(pool, main_bot, owner_id: int, *, bot_id: int,
                     markup = join_buttons(bot_id, chat_id, batch[0]["user_id"])
                 except Exception:
                     log.debug("join buttons", exc_info=True)
-        text = join_note(chat, batch, via_bot)
+        if markup is None:
+            markup = await _batch_markup(pool, owner_id, batch)
         # Канал с details получает ту же карточку с меню, канал без него —
         # обезличенную сводку (bot_notify_routes.deliver, schema_v428).
-        if await _routes.deliver(pool, main_bot, owner_id, bot_id=bot_id,
-                                 event="join_request", count=len(batch),
-                                 card=text, reply_markup=markup):
-            return
-        link = await _private_crm_contact_link(
-            pool, owner_id, lead_id, batch, kind="join_request", bot_id=bot_id,
-            chat_id=chat_id, chat_type=chat.get("type") or "",
-        )
-        await db.notify_if_enabled(
-            pool, main_bot, owner_id, "new_user", text,
-            reply_markup=_private_crm_markup(markup, link), dedup_key=dedup_key(key), link=link)
+        await _dispatch(pool, main_bot, owner_id, bot_id=bot_id, event="join_request",
+                        kind="join_request", batch=batch, lead_id=lead_id, markup=markup,
+                        rebuild=lambda: join_note(chat, batch, via_bot), dedup=key,
+                        chat_id=chat_id, chat_type=chat.get("type") or "")
 
     submit(key, join_event(cjr), _send)
 
@@ -640,8 +789,6 @@ async def notify_join_request(pool, main_bot, owner_id: int, *, bot_id: int,
 async def notify_start(pool, main_bot, owner_id: int, *, bot_id: int,
                        bot_name: str, event: dict) -> None:
     """Сообщить владельцу о запуске его бота: сразу или сводкой за минуту."""
-    from database import db
-
     if not owner_id or main_bot is None:
         return
     key = f"start:{bot_id}"
@@ -650,17 +797,11 @@ async def notify_start(pool, main_bot, owner_id: int, *, bot_id: int,
         lead_id = await _enrich(pool, owner_id, batch, kind="start", bot_id=bot_id,
                                 title="@" + str(bot_name).lstrip("@") if bot_name else "")
         new = sum(1 for event in batch if event.get("kind") in ("new", "invited"))
-        markup = _safe_lead_buttons(lead_id, batch, bot_write=bool(bot_id))
-        text = start_note(bot_name, batch)
-        if await _routes.deliver(pool, main_bot, owner_id, bot_id=bot_id, event="start",
-                                 count=len(batch), new=new, card=text, reply_markup=markup):
-            return
-        link = await _private_crm_contact_link(
-            pool, owner_id, lead_id, batch, kind="start", bot_id=bot_id,
-        )
-        await db.notify_if_enabled(
-            pool, main_bot, owner_id, "new_user", text, reply_markup=_private_crm_markup(markup, link),
-            dedup_key=dedup_key(key), link=link)
+        markup = (_safe_lead_buttons(lead_id, batch, bot_write=bool(bot_id))
+                  or await _batch_markup(pool, owner_id, batch))
+        await _dispatch(pool, main_bot, owner_id, bot_id=bot_id, event="start", kind="start",
+                        batch=batch, lead_id=lead_id, markup=markup, new=new,
+                        rebuild=lambda: start_note(bot_name, batch), dedup=key)
 
     submit(key, event, _send)
 
@@ -690,19 +831,13 @@ async def notify_member_join(pool, main_bot, owner_id: int, *, bot_id: int,
             lead_id = await _enrich(pool, owner_id, unique, kind="join", bot_id=bot_id,
                                     chat_id=int(chat.get("id") or 0),
                                     title=chat.get("title") or "")
-            markup = _safe_lead_buttons(lead_id, unique, bot_write=False,
-                                        in_chat=bool(chat.get("id")))
-            text = member_join_note(chat, unique, via_bot)
-            if await _routes.deliver(pool, main_bot, owner_id, bot_id=bot_id, event="join",
-                                     count=len(unique), card=text, reply_markup=markup):
-                return
-            link = await _private_crm_contact_link(
-                pool, owner_id, lead_id, unique, kind="join", bot_id=bot_id,
-                chat_id=int(chat["id"]), chat_type=chat.get("type") or "",
-            )
-            await db.notify_if_enabled(
-                pool, main_bot, owner_id, "new_user", text,
-                reply_markup=_private_crm_markup(markup, link), dedup_key=dedup_key(key), link=link)
+            markup = (_safe_lead_buttons(lead_id, unique, bot_write=False,
+                                         in_chat=bool(chat.get("id")))
+                      or await _batch_markup(pool, owner_id, unique))
+            await _dispatch(pool, main_bot, owner_id, bot_id=bot_id, event="join", kind="join",
+                            batch=unique, lead_id=lead_id, markup=markup,
+                            rebuild=lambda: member_join_note(chat, unique, via_bot), dedup=key,
+                            chat_id=int(chat["id"]), chat_type=chat.get("type") or "")
         except Exception:
             for fingerprint in claimed:
                 await db.notify_dedup_forget(pool, owner_id, fingerprint)

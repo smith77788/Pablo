@@ -43,13 +43,10 @@ from services.logger import log_exc_swallow
 log = logging.getLogger(__name__)
 router = Router()
 
-# Шаблоны первого сообщения. Владелец может написать и своё.
-TEMPLATES = [
-    ("👋 Приветствие", "Здравствуйте! Спасибо, что заглянули. Подскажите, что вас "
-                      "интересует — с радостью помогу."),
-    ("🎁 Предложение", "Здравствуйте! У нас для новых участников есть специальное "
-                      "предложение. Рассказать подробнее?"),
-]
+# Встроенные шаблоны первого сообщения; свои владелец добавляет кнопкой
+# «➕ Новый шаблон» (lead_desk.add_template) или в мини-аппе.
+TEMPLATES = ld.BUILTIN_TEMPLATES
+_TEMPLATE_BUTTONS = 8
 
 _NOT_YOURS = "⛔️ Этот пользователь пришёл не к вашим ботам и каналам."
 _MSG_LIMIT = 4096
@@ -161,10 +158,42 @@ async def cb_lead_crm(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
 
 def _prompt_kb(lead_id: int, via: str):
     kb = InlineKeyboardBuilder()
-    for i, (label, _text) in enumerate(TEMPLATES):
-        kb.button(text=label, callback_data=LeadCb(action="tpl", lead=lead_id, arg=f"{via}:{i}"))
+    kb.button(text="📄 Выбрать шаблон", callback_data=LeadCb(
+        action="wb" if via == "bot" else "wm", lead=lead_id))
     kb.button(text="✖️ Отмена", callback_data=LeadCb(action="x", lead=lead_id))
-    kb.adjust(*([1] * (len(TEMPLATES) + 1)))
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+def _v(via: str) -> str:
+    """Короткий код отправителя для callback_data: b — бот, m — менеджер."""
+    return "b" if via in ("b", "bot") else "m"
+
+
+def _via(code: str) -> str:
+    return "bot" if code in ("b", "bot") else "mgr"
+
+
+def _plain(text: str, limit: int = 190) -> str:
+    """HTML-итог → текст всплывающего ответа (лимит Telegram — 200)."""
+    t = html.unescape(re.sub(r"<[^>]+>", "", text or ""))
+    return t if len(t) <= limit else t[:limit - 1] + "…"
+
+
+async def _write_menu(pool, owner_id: int, lead_id: int, via: str):
+    """Подменю «написать» прямо в уведомлении: шаблоны, свой текст, новый шаблон."""
+    v = _v(via)
+    kb = InlineKeyboardBuilder()
+    templates = await ld.list_templates(pool, owner_id)
+    for t in templates[:_TEMPLATE_BUTTONS]:
+        kb.button(text="📄 " + t["title"][:40],
+                  callback_data=LeadCb(action="tpl", lead=lead_id, arg=f"{v}-{t['key']}"))
+    kb.adjust(1)
+    kb.row(InlineKeyboardButton(text="✍️ Свой текст", callback_data=LeadCb(
+               action="wt", lead=lead_id, arg=v).pack()),
+           InlineKeyboardButton(text="➕ Новый шаблон", callback_data=LeadCb(
+               action="ta", lead=lead_id, arg=v).pack()))
+    _back(kb, lead_id)
     return kb.as_markup()
 
 
@@ -188,8 +217,9 @@ async def _ask_manager(cb: CallbackQuery, bot: Bot, pool, lead_id: int) -> None:
     sent = await _dm(bot, cb.from_user.id,
                      "👩‍💼 <b>Назначьте виртуального менеджера</b>\n"
                      "С этого аккаунта будут уходить личные сообщения и приглашения "
-                     "из уведомлений о новых пользователях. Лучше отдельный "
-                     "аккаунт, который не участвует в рассылках.",
+                     "из уведомлений о новых пользователях, и сюда же придут ответы "
+                     "людей. Аккаунт будет постоянно на связи, а из рассылок «всеми "
+                     "аккаунтами» он исключается. Лучше отдельный аккаунт.",
                      _manager_picker(lead_id, accounts))
     await cb.answer("Выберите менеджера — отправил список в личку с ботом."
                     if sent else "Откройте личку с ботом и нажмите /start.",
@@ -228,14 +258,62 @@ async def cb_lead_write(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
             await cb.answer("Бот не может написать этому человеку первым: он не "
                             "запускал бота. Напишите от менеджера.", show_alert=True)
             return
-        await _start_writing(cb, bot, pool, state, lead, "bot")
+        await _open_write_menu(cb, pool, lead, "bot", "бот, которого он запустил")
         return
-    if not await ld.get_manager(pool, cb.from_user.id):
+    mgr = await ld.get_manager(pool, cb.from_user.id)
+    if not mgr:
         ctx = _private_ctx(state, bot, cb.from_user.id)
         await _remember_origin(ctx, lead["id"], cb)
         await _ask_manager(cb, bot, pool, lead["id"])
         return
-    await _start_writing(cb, bot, pool, state, lead, "mgr")
+    await _open_write_menu(cb, pool, lead, "mgr", "менеджер " + ld.account_label(mgr))
+
+
+async def _open_write_menu(cb: CallbackQuery, pool, lead: dict, via: str, sender: str) -> None:
+    try:
+        markup = await _write_menu(pool, cb.from_user.id, int(lead["id"]), via)
+    except Exception:
+        log_exc_swallow(log, "lead_actions: меню шаблонов")
+        await cb.answer("⚠️ Шаблоны не загрузились, попробуйте ещё раз.", show_alert=True)
+        return
+    await cb.answer(_plain(f"Отправит: {sender}. Выберите шаблон или «Свой текст»."))
+    await _swap_menu(cb, markup)
+
+
+@router.callback_query(LeadCb.filter(F.action == "wt"))
+async def cb_lead_write_own(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
+                            pool: asyncpg.Pool, state: FSMContext) -> None:
+    """«✍️ Свой текст»: ввод в личке с ботом, результат — отметкой в уведомлении."""
+    lead = await _lead_or_refuse(cb, pool, callback_data.lead)
+    if not lead:
+        return
+    via = _via(callback_data.arg)
+    if via == "bot" and not ld.bot_can_write(lead):
+        await cb.answer("Бот не может написать этому человеку первым. Напишите от "
+                        "менеджера.", show_alert=True)
+        return
+    await _start_writing(cb, bot, pool, state, lead, via)
+
+
+@router.callback_query(LeadCb.filter(F.action == "ta"))
+async def cb_lead_template_add(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
+                               pool: asyncpg.Pool, state: FSMContext) -> None:
+    """«➕ Новый шаблон»: текст — в личке, потом он появится в меню «Написать»."""
+    lead = await _lead_or_refuse(cb, pool, callback_data.lead)
+    if not lead:
+        return
+    ctx = _private_ctx(state, bot, cb.from_user.id)
+    await ctx.set_state(LeadMessageFSM.waiting_text)
+    await ctx.update_data(lead_id=int(lead["id"]), via="tpladd")
+    kb = InlineKeyboardBuilder()
+    kb.button(text="✖️ Отмена", callback_data=LeadCb(action="x", lead=lead["id"]))
+    sent = await _dm(bot, cb.from_user.id,
+                     "➕ <b>Новый шаблон сообщения</b>\nПришлите текст. Первая строка "
+                     "станет названием кнопки, если начинается с «#», например:\n"
+                     "<code># Скидка\nЗдравствуйте! Для вас скидка 10%…</code>",
+                     kb.as_markup())
+    await cb.answer("Пришлите текст шаблона в личке с ботом." if sent
+                    else "Откройте личку с ботом и нажмите /start.", show_alert=not sent)
 
 
 @router.callback_query(LeadCb.filter(F.action == "setm"))
@@ -272,7 +350,7 @@ async def _deliver(bot: Bot, pool, http, owner_id: int, lead: dict, via: str,
         res = await ld.send_from_bot(pool, http, owner_id, lead, html.escape(text),
                                      reply_markup=markup)
         ok = res.get("ok")
-        detail = res.get("error") or ("@" + res.get("bot", ""))
+        detail = res.get("error") or text
         op_id = None
         done = f"✅ Бот отправил {'приглашение' if action == 'invite' else 'сообщение'}"
     else:
@@ -284,11 +362,16 @@ async def _deliver(bot: Bot, pool, http, owner_id: int, lead: dict, via: str,
             log_exc_swallow(log, "lead_actions: ЛС от менеджера")
             res = {"ok": False, "error": "Не удалось поставить отправку"}
         ok = res.get("ok")
-        detail = res.get("error") or res.get("manager", "")
+        # В журнал — сам текст: из него карточка собирает переписку.
+        detail = res.get("error") or text
         op_id = res.get("op_id")
-        done = (f"⏳ Менеджер {html.escape(res.get('manager', ''))} отправит "
-                f"{'приглашение' if action == 'invite' else 'сообщение'} "
-                f"(операция №{op_id}, итог — в «Операциях»)")
+        what = "приглашение" if action == "invite" else "сообщение"
+        if res.get("sent"):
+            done = (f"✅ Менеджер {html.escape(res.get('manager', ''))} отправил {what}. "
+                    "Ответ человека придёт сюда")
+        else:
+            done = (f"⏳ Менеджер {html.escape(res.get('manager', ''))} отправит {what} "
+                    f"(операция №{op_id}, итог — в «Операциях»)")
     status = ("invited" if action == "invite" else "messaged") if ok else None
     await ld.log_action(pool, owner_id, lead["id"], action, via=via, ok=bool(ok),
                         detail=detail, op_id=op_id, status=status)
@@ -333,6 +416,26 @@ async def on_lead_text(message: Message, bot: Bot, pool: asyncpg.Pool,
         await message.answer("Слишком длинный текст: до 4000 символов. Пришлите "
                              "короче или отмените.", reply_markup=cancel_kb())
         return
+    if data.get("via") == "tpladd":
+        title, body = "", text
+        if text.startswith("#"):
+            first, _, rest = text.partition("\n")
+            title, body = first.lstrip("#").strip(), rest.strip()
+        try:
+            res = await ld.add_template(pool, message.from_user.id, body, title)
+        except Exception:
+            log_exc_swallow(log, "lead_actions: новый шаблон")
+            res = {"ok": False, "error": "База недоступна, попробуйте ещё раз"}
+        if not res.get("ok"):
+            await state.set_state(LeadMessageFSM.waiting_text)
+            await message.answer("⚠️ " + html.escape(res.get("error") or "Шаблон не сохранён")
+                                 + ". Пришлите другой текст или отмените.",
+                                 reply_markup=cancel_kb())
+            return
+        await message.answer("✅ Шаблон сохранён: он есть в меню «Написать» у каждого "
+                             "нового пользователя. Удалить — в мини-аппе, «Лиды».",
+                             reply_markup=_after_kb(lead))
+        return
     if data.get("via") == "note":
         try:
             await ld.add_note(pool, message.from_user.id, lead, text)
@@ -352,27 +455,66 @@ async def on_lead_text(message: Message, bot: Bot, pool: asyncpg.Pool,
     await message.answer(result, parse_mode="HTML", reply_markup=_after_kb(lead))
 
 
+def _template_ref(arg: str) -> tuple[str, str] | None:
+    """arg кнопки шаблона «b-t12» / «m-d0» → (via, ключ).
+
+    Разделитель — дефис: «:» — разделитель самого callback_data, и aiogram
+    отказывается собирать кнопку с ним в значении (так прежние кнопки
+    шаблонов «bot:0» роняли открытие ввода сообщения).
+    """
+    code, _, key = (arg or "").partition("-")
+    if code not in ("b", "m") or not key:
+        return None
+    return _via(code), key
+
+
 @router.callback_query(LeadCb.filter(F.action == "tpl"))
-async def cb_lead_template(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
-                           pool: asyncpg.Pool, http: aiohttp.ClientSession,
-                           state: FSMContext) -> None:
+async def cb_lead_template(cb: CallbackQuery, callback_data: LeadCb,
+                           pool: asyncpg.Pool) -> None:
+    """Шаблон выбран: показать текст и спросить подтверждение (не шлём в один тап)."""
     lead = await _lead_or_refuse(cb, pool, callback_data.lead)
     if not lead:
         return
-    via, _, idx = callback_data.arg.partition(":")
-    try:
-        text = TEMPLATES[int(idx)][1]
-    except (ValueError, IndexError):
-        await cb.answer("Кнопка устарела. Нажмите «Написать» заново.", show_alert=True)
+    ref = _template_ref(callback_data.arg)
+    tpl = await ld.get_template(pool, cb.from_user.id, ref[1]) if ref else None
+    if not tpl:
+        await cb.answer("Шаблон не найден: возможно, его удалили. Нажмите «Написать» "
+                        "заново.", show_alert=True)
         return
-    await state.set_state(None)
-    result = await _deliver(bot, pool, http, cb.from_user.id, lead,
-                            "bot" if via == "bot" else "mgr", text, ctx=state)
-    await cb.answer()
-    try:
-        await cb.message.edit_text(result, parse_mode="HTML")
-    except Exception:
-        await _dm(bot, cb.from_user.id, result)
+    via, key = ref
+    kb = InlineKeyboardBuilder()
+    kb.button(text=f"✅ Отправить «{tpl['title'][:30]}»",
+              callback_data=LeadCb(action="tps", lead=lead["id"], arg=f"{_v(via)}-{key}"))
+    kb.button(text="← К шаблонам",
+              callback_data=LeadCb(action="wb" if via == "bot" else "wm", lead=lead["id"]))
+    kb.adjust(1)
+    _back(kb, lead["id"])
+    await cb.answer(_plain(tpl["body"]), show_alert=True)
+    await _swap_menu(cb, kb.as_markup())
+
+
+@router.callback_query(LeadCb.filter(F.action == "tps"))
+async def cb_lead_template_send(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
+                                pool: asyncpg.Pool, http: aiohttp.ClientSession,
+                                state: FSMContext) -> None:
+    lead = await _lead_or_refuse(cb, pool, callback_data.lead)
+    if not lead:
+        return
+    ref = _template_ref(callback_data.arg)
+    tpl = await ld.get_template(pool, cb.from_user.id, ref[1]) if ref else None
+    if not tpl:
+        await cb.answer("Шаблон не найден: возможно, его удалили. Нажмите «Написать» "
+                        "заново.", show_alert=True)
+        return
+    ctx = _private_ctx(state, bot, cb.from_user.id)
+    await _remember_origin(ctx, lead["id"], cb)
+    result = await _deliver(bot, pool, http, cb.from_user.id, lead, ref[0], tpl["body"],
+                            ctx=ctx)
+    from services import bot_event_notify as ben
+    # Текст уведомления не трогаем (его дописывает _mark_origin) — только
+    # меню возвращается к действиям по человеку.
+    await _swap_menu(cb, ben.menu_for(lead))
+    await cb.answer(_plain(result), show_alert=result.startswith("⚠️"))
 
 
 @router.callback_query(LeadCb.filter(F.action == "x"))
@@ -525,13 +667,24 @@ async def cb_lead_invite_pick(cb: CallbackQuery, callback_data: LeadCb,
     kb = InlineKeyboardBuilder()
     kb.row(InlineKeyboardButton(text="📋 Скопировать ссылку", copy_text=CopyTextButton(text=link)))
     kb.row(InlineKeyboardButton(text="↗ Открыть ресурс", url=link))
+    note = ""
+    if key.startswith("b"):
+        # Bot API 10.5: t.me/botinvite/<бот> — Telegram сам предложит выбрать
+        # людей, и бот сможет писать им первым. Открывается только у ВЛАДЕЛЬЦА
+        # бота (аккаунт, создавший его в BotFather), у остальных — ошибка.
+        kb.row(InlineKeyboardButton(text="🤝 Пригласить в бота через Telegram",
+                                    url=ld.botinvite_url(_PUBLIC_TG_LINK.fullmatch(link)[1])))
+        note = ("\n\n🤝 «Пригласить в бота через Telegram» работает только у владельца "
+                "бота: того аккаунта, который создал его в @BotFather. С другого "
+                "аккаунта Telegram покажет ошибку — тогда отправьте человеку ссылку.")
     kb.row(InlineKeyboardButton(text="← К списку ресурсов", callback_data=LeadCb(
         action="ivback", lead=lead["id"], arg=key[0]).pack()))
     try:
         await cb.message.edit_text(
             f"🔗 <b>{html.escape(resource['title'])}</b>\n"
             f"<code>{html.escape(link)}</code>\n\n"
-            "Скопируйте ссылку, если человек согласился её получить. Ничего не отправлено.",
+            "Скопируйте ссылку, если человек согласился её получить. Ничего не отправлено."
+            + note,
             parse_mode="HTML", reply_markup=kb.as_markup(), disable_web_page_preview=True)
     except Exception:
         log_exc_swallow(log, "lead_actions: показ публичной ссылки")
@@ -583,6 +736,8 @@ def _card_text(lead: dict, phone: str | None, actions: list[dict], stage: str | 
              f"Событий: {int(lead.get('events') or 1)}, первое — "
              f"{lead['first_seen_at']:%d.%m.%Y %H:%M} UTC",
              f"Статус: {ld.STATUS_LABELS.get(lead.get('status') or 'new', lead.get('status'))}"]
+    if lead.get("replies"):
+        lines.append(f"Ответов менеджеру: {int(lead['replies'])}")
     if stage:
         lines.append(f"CRM: «{html.escape(stage)}»")
     if actions:
@@ -616,10 +771,18 @@ async def cb_lead_card(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
         except Exception:
             log_exc_swallow(log, "lead_actions: стадия CRM")
     actions = await ld.recent_actions(pool, owner, lead["id"])
+    try:
+        talk = ld.dialog_text(await ld.dialog(pool, owner, lead["id"]))
+    except Exception:
+        log_exc_swallow(log, "lead_actions: переписка")
+        talk = ""
     ctx = _private_ctx(state, bot, owner)
     await _remember_origin(ctx, lead["id"], cb)
     from services import bot_event_notify as ben
-    sent = await _dm(bot, owner, _card_text(lead, phone, actions, stage, phone_state), ben.menu_for(lead))
+    card = _card_text(lead, phone, actions, stage, phone_state)
+    if talk and len(card) + len(talk) + 2 <= _MSG_LIMIT:
+        card += "\n\n" + talk
+    sent = await _dm(bot, owner, card, ben.menu_for(lead))
     await cb.answer("Карточка — в личке с ботом." if sent
                     else "Откройте личку с ботом и нажмите /start.", show_alert=not sent)
 
@@ -647,11 +810,65 @@ async def cmd_leads(message: Message, pool: asyncpg.Pool) -> None:
 
 # ── Подменю прямо в уведомлении ────────────────────────────────────────────
 
+def _batch_row(markup) -> list | None:
+    """Строка «← Ко всем в сводке» текущего меню, если оно открыто из сводки."""
+    for row in getattr(markup, "inline_keyboard", None) or ():
+        for btn in row:
+            if str(getattr(btn, "callback_data", "") or "").startswith("lead:bl:"):
+                return list(row)
+    return None
+
+
 async def _swap_menu(cb: CallbackQuery, markup) -> None:
+    """Сменить меню под сообщением, сохранив возврат к сводке нескольких людей."""
+    keep = _batch_row(getattr(cb.message, "reply_markup", None))
+    if keep and markup is not None and not _batch_row(markup):
+        from aiogram.types import InlineKeyboardMarkup
+        markup = InlineKeyboardMarkup(inline_keyboard=[*markup.inline_keyboard, keep])
     try:
         await cb.message.edit_reply_markup(reply_markup=markup)
     except Exception:
         log_exc_swallow(log, "lead_actions: смена меню")
+
+
+# ── Сводка о нескольких людях ──────────────────────────────────────────────
+
+@router.callback_query(LeadCb.filter(F.action == "pick"))
+async def cb_lead_pick(cb: CallbackQuery, callback_data: LeadCb, pool: asyncpg.Pool) -> None:
+    """Человек в сводке → его меню в том же сообщении."""
+    lead = await _lead_or_refuse(cb, pool, callback_data.lead)
+    if not lead:
+        return
+    from services import bot_event_notify as ben
+    bid = int(callback_data.arg) if callback_data.arg.isdigit() else None
+    await cb.answer(_plain(f"{ld.recipient_label(lead)} · ID {int(lead['tg_user_id'])}"))
+    await _swap_menu(cb, ben.menu_for(lead, batch_id=bid))
+
+
+@router.callback_query(LeadCb.filter(F.action == "bl"))
+async def cb_lead_batch_list(cb: CallbackQuery, callback_data: LeadCb,
+                             pool: asyncpg.Pool) -> None:
+    """«← Ко всем в сводке»: снова кнопки всех людей."""
+    from services import bot_event_notify as ben
+    if not callback_data.arg.isdigit():
+        await cb.answer("Кнопка устарела. Откройте человека из нового уведомления.",
+                        show_alert=True)
+        return
+    try:
+        leads = await ld.batch_leads(pool, cb.from_user.id, int(callback_data.arg))
+    except Exception:
+        log_exc_swallow(log, "lead_actions: сводка")
+        await cb.answer("⚠️ База недоступна, попробуйте ещё раз.", show_alert=True)
+        return
+    if not leads:
+        await cb.answer(_NOT_YOURS, show_alert=True)
+        return
+    await cb.answer()
+    try:
+        await cb.message.edit_reply_markup(reply_markup=ben.batch_buttons(
+            int(callback_data.arg), [(int(x["id"]), ben.batch_label(x)) for x in leads]))
+    except Exception:
+        log_exc_swallow(log, "lead_actions: возврат к сводке")
 
 
 def _back(kb: InlineKeyboardBuilder, lead_id: int) -> None:
