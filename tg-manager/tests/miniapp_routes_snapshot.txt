@@ -28,6 +28,7 @@ DELETE /api/miniapp/farm/profiles/{pid}
 DELETE /api/miniapp/funnel/step/{step_id}
 DELETE /api/miniapp/ghost/{profile_id}
 DELETE /api/miniapp/keyword_watcher/{watcher_id}
+DELETE /api/miniapp/leads/templates/{tpl_id}
 DELETE /api/miniapp/mailboxes/{mailbox_id}
 DELETE /api/miniapp/mirror
 DELETE /api/miniapp/network/template/{template_id}
@@ -306,6 +307,7 @@ GET /api/miniapp/invite/rights_check
 GET /api/miniapp/invite/segment_options
 GET /api/miniapp/keyword_hits
 GET /api/miniapp/keyword_watchers
+GET /api/miniapp/leads
 GET /api/miniapp/links
 GET /api/miniapp/mailboxes
 GET /api/miniapp/mass_ops
@@ -760,6 +762,7 @@ HEAD /api/miniapp/invite/rights_check
 HEAD /api/miniapp/invite/segment_options
 HEAD /api/miniapp/keyword_hits
 HEAD /api/miniapp/keyword_watchers
+HEAD /api/miniapp/leads
 HEAD /api/miniapp/links
 HEAD /api/miniapp/mailboxes
 HEAD /api/miniapp/mass_ops
@@ -1244,6 +1247,8 @@ POST /api/miniapp/instagram/tools
 POST /api/miniapp/intent/plan
 POST /api/miniapp/invite/consent/campaign
 POST /api/miniapp/invite/consent/import
+POST /api/miniapp/invite/consent/import_bot
+POST /api/miniapp/invite/consent/manager
 POST /api/miniapp/invite/grant_admin
 POST /api/miniapp/invite/join_all
 POST /api/miniapp/invite/optout/add
@@ -1252,6 +1257,7 @@ POST /api/miniapp/invite/parse_file
 POST /api/miniapp/invite/parse_list
 POST /api/miniapp/keyword_watcher
 POST /api/miniapp/keyword_watcher/{watcher_id}/status
+POST /api/miniapp/leads/templates
 POST /api/miniapp/links/create
 POST /api/miniapp/links/delete
 POST /api/miniapp/links/qr

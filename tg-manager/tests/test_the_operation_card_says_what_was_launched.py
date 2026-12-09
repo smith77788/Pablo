@@ -62,8 +62,10 @@ _NOW = datetime.now(timezone.utc)
 
 class _Pool:
     async def fetchrow(self, sql, *a):
-        if "FROM operation_queue WHERE id=$1 AND owner_id=$2" in sql and "params AS _params" in sql:
-            return {"id": 5, "op_type": "mass_publish", "status": "done", "label": None,
+        if "FROM operation_queue q" in sql and "q.params AS _params" in sql:
+            assert "WHERE q.id=$1 AND q.owner_id=$2" in sql and a == (5, 777)
+            assert "breakdown.counts" in sql, "карточка запрашивает доказательства тем же запросом"
+            return {"counts": {}, "id": 5, "op_type": "mass_publish", "status": "done", "label": None,
                     "total_items": 10, "done_items": 10, "error_msg": None,
                     "created_at": _NOW - timedelta(minutes=30),
                     "started_at": _NOW - timedelta(minutes=20),
@@ -140,11 +142,37 @@ def test_history_export_speaks_russian():
 def test_card_screen_shows_what_was_launched():
     body = js_function("openOpDetail")
     assert "params_view" in body and "Параметры запуска" in body
-    assert "duration_s" in body and "started_at" in body
+    assert "_opDetLiveHtml(o)" in body
     assert "log.csv" in body and "status=error" in body
     assert "max-height:300px" not in body, "журнал снова в окошке с прокруткой"
     assert "a.fn === 'retryOp'" in body, "«Повторить» снова дублируется"
 
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="нет node")
+def test_finished_operation_shows_observed_attempt_window_not_cancel_time():
+    names = ("_opSnapshotStamp", "_opSnapshotTiming", "_opDetTime", "_opDetActiveWait",
+             "_opNowLine", "_opDuration", "_opClock", "_opLastEventHtml", "_opDetLiveHtml")
+    script = "\n".join(js_function(name) for name in names) + r'''
+const assert=require('node:assert/strict');
+const esc=String,num=String;
+const a={id:5,lifecycle:'done',status:'done',
+  created_at:'2026-01-01T00:00:00Z',started_at:'2026-01-01T00:03:00Z',finished_at:'2026-01-01T00:05:00Z'};
+assert.equal(_opSnapshotTiming(a).settledAttempt,120);
+assert.equal(_opSnapshotTiming(a).wall,300);
+const display=_opDetLiveHtml(a);
+assert.match(display,/data-op-settled-attempt[^>]*>От последнего запуска до итога: 2 мин/);
+assert.match(display,/Всего с создания: 5 мин/);
+for(const input of [
+  {...a,lifecycle:'stopped',status:'cancelled'},
+  {...a,lifecycle:'stopping',status:'cancelled'},
+  {...a,started_at:null},
+  {...a,started_at:'2025-12-31T23:59:30Z'},
+  {...a,finished_at:'2999-01-01T00:00:00Z'},
+]) assert.doesNotMatch(_opDetLiveHtml(input),/data-op-settled-attempt/);
+assert.equal(_opSnapshotTiming({...a,started_at:a.created_at}).settledAttempt,300);
+'''
+    subprocess.run(["node", "-"],input=script,text=True,check=True)
 
 def test_strike_card_distinguishes_selected_and_passed_to_executor(monkeypatch):
     class StrikePool(_Pool):

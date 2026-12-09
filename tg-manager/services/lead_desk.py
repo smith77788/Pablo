@@ -42,6 +42,7 @@ STATUS_LABELS = {
     "in_crm": "в CRM",
     "messaged": "написали",
     "invited": "пригласили",
+    "replied": "ответил менеджеру",
 }
 
 ACTION_LABELS = {
@@ -54,13 +55,15 @@ ACTION_LABELS = {
     "favorite": "⭐ Избранное",
     "opt_out": "🚫 Не писать",
     "kick": "🚷 Исключение",
+    "reply": "💬 Ответ человека",
 }
 VIA_LABELS = {"bot": "от бота", "mgr": "от менеджера", "manager": "от менеджера",
-              "botinvite": "в бота (Telegram)"}
+              "botinvite": "в бота (Telegram)", "lead": "менеджеру"}
 
 PHONE_UNKNOWN = ("нет данных — Telegram не передаёт номер ботам, пока человек "
                  "сам им не поделится")
 PHONE_HIDDEN = "скрыт настройками приватности Telegram"
+PHONE_CHECKING = "проверяю в профиле Telegram…"
 
 # Живая проверка номера аккаунтом флота (профиль Telegram). Каждая — живая
 # сессия и запрос резолва, поэтому: кэш на лиде, потолок в час на владельца
@@ -113,8 +116,9 @@ def identity_block(ident: dict | None, phone: str | None,
     if phone:
         lines.append(f"📞 Телефон: <code>{html.escape(phone)}</code>")
     else:
-        lines.append("📞 Телефон: " + (PHONE_HIDDEN if phone_state == "hidden"
-                                      else PHONE_UNKNOWN))
+        lines.append("📞 Телефон: " + {"hidden": PHONE_HIDDEN,
+                                      "checking": PHONE_CHECKING}.get(
+                                          phone_state or "", PHONE_UNKNOWN))
     extra = []
     if ident.get("language_code"):
         extra.append(f"язык {html.escape(ident['language_code'])}")
@@ -254,14 +258,22 @@ async def _live_phone(pool, owner_id, lead_id, ident, *, chat_id=0):
             "name": full_name(ident)[:64], "scan_groups": False}
     phone, state = None, None
     for acc_id in order[:LIVE_ACCOUNTS]:
-        acc = await db.get_account_for_telethon(pool, acc_id, int(owner_id))
-        if not acc or not acc.get("session_str"):
-            continue
+        live = _listener_client(acc_id)
         try:
-            r = await asyncio.wait_for(account_console.get_user_profile(
-                acc["session_str"], dict(acc), uid, pool=pool, deep=deep,
-                username=ident.get("username") or None), timeout=LIVE_TIMEOUT_S)
-        except asyncio.TimeoutError:
+            if live is not None:
+                # Менеджер держит живое соединение (слушает ответы): второй
+                # коннект той же сессии убил бы ключ — спрашиваем его клиентом.
+                r = await asyncio.wait_for(account_console.profile_via_client(
+                    live, uid, None, deep, ident.get("username") or None),
+                    timeout=LIVE_TIMEOUT_S)
+            else:
+                acc = await db.get_account_for_telethon(pool, acc_id, int(owner_id))
+                if not acc or not acc.get("session_str"):
+                    continue
+                r = await asyncio.wait_for(account_console.get_user_profile(
+                    acc["session_str"], dict(acc), uid, pool=pool, deep=deep,
+                    username=ident.get("username") or None), timeout=LIVE_TIMEOUT_S)
+        except Exception:
             continue
         if r.get("ok"):
             phone = normalize_phone((r.get("profile") or {}).get("phone"))
@@ -571,6 +583,15 @@ async def get_manager(pool, owner_id: int) -> dict | None:
     return dict(row) if row else None
 
 
+def _listener_client(acc_id: int):
+    """Клиент аккаунта, если его слушает этот процесс (см. audience_listener)."""
+    try:
+        from services import audience_listener
+        return audience_listener.client_for(int(acc_id))
+    except Exception:
+        return None
+
+
 async def manager_candidates(pool, owner_id: int, limit: int = 8) -> list[dict]:
     rows = await pool.fetch(
         "SELECT id, phone, username, first_name FROM tg_accounts "
@@ -586,10 +607,22 @@ async def set_manager(pool, owner_id: int, account_id: int) -> bool:
         "AND session_str IS NOT NULL", int(account_id), int(owner_id))
     if not ok:
         return False
+    prev = await pool.fetchval(
+        "SELECT account_id FROM virtual_managers WHERE owner_id = $1", int(owner_id))
     await pool.execute(
         "INSERT INTO virtual_managers (owner_id, account_id) VALUES ($1, $2) "
         "ON CONFLICT (owner_id) DO UPDATE SET account_id = EXCLUDED.account_id, "
         "enabled = TRUE, updated_at = now()", int(owner_id), int(account_id))
+    # Менеджер принимает ответы: аккаунт держит постоянное соединение
+    # (audience_listener подключит его в течение минуты). Прежний менеджер
+    # слушать перестаёт и возвращается в обычные операции.
+    await pool.execute(
+        "UPDATE tg_accounts SET listener_enabled = TRUE WHERE id = $1 AND owner_id = $2",
+        int(account_id), int(owner_id))
+    if prev and int(prev) != int(account_id):
+        await pool.execute(
+            "UPDATE tg_accounts SET listener_enabled = FALSE WHERE id = $1 AND owner_id = $2",
+            int(prev), int(owner_id))
     return True
 
 
@@ -603,15 +636,90 @@ def account_label(acc: dict) -> str:
     return (name + " " + tail).strip() or f"аккаунт {acc.get('id') or acc.get('account_id')}"
 
 
+# Потолок ручных сообщений менеджера в час: живой аккаунт, пишущий
+# незнакомым, быстрее всего ловит спам-блок (PeerFlood).
+MANAGER_PER_HOUR = 30
+DIRECT_TIMEOUT_S = 40.0
+
+
+def _telethon_error_ru(exc: BaseException) -> str:
+    name = type(exc).__name__
+    text = str(exc)
+    if name == "PeerUnresolvedError":
+        return ("Менеджер не нашёл человека: у него нет @username, а общих "
+                "чатов и переписки нет")
+    if "PeerFlood" in name or "PEER_FLOOD" in text:
+        return "Telegram временно запретил менеджеру писать незнакомым. Попробуйте завтра"
+    if "FloodWait" in name or "FLOOD_WAIT" in text:
+        return "Telegram просит подождать с отправкой, попробуйте через несколько минут"
+    if "Privacy" in name or "PRIVACY" in text:
+        return "Человек запретил писать ему тем, кого нет в контактах"
+    if "Blocked" in name or "BLOCKED" in text:
+        return "Человек заблокировал аккаунт менеджера"
+    if isinstance(exc, TimeoutError) or name == "TimeoutError":
+        return "Telegram не ответил вовремя, попробуйте ещё раз"
+    return "Telegram не принял сообщение менеджера"
+
+
+async def _send_direct(client, lead: dict, text: str) -> None:
+    """ЛС живым клиентом менеджера. Ошибки Telethon — наружу."""
+    import asyncio
+
+    from services.account_manager import resolve_user_peer
+
+    uid = int(lead["tg_user_id"])
+    peer = None
+    uname = (lead.get("username") or "").strip().lstrip("@")
+    if uname:
+        try:
+            ent = await asyncio.wait_for(client.get_input_entity(uname), timeout=15)
+            if getattr(ent, "user_id", None) == uid:
+                peer = ent
+        except (ValueError, TypeError):
+            peer = None
+    if peer is None:
+        peer = await resolve_user_peer(client, uid, None, manager_peer_deep(lead))
+    await asyncio.wait_for(client.send_message(peer, text), timeout=15)
+
+
 async def send_from_manager(pool, owner_id: int, lead: dict, text: str) -> dict:
-    """Поставить ЛС от менеджера операцией (тот же исполнитель и защита от
-    бана, что у ЛС контакту из карточки). {"ok", "op_id"|"error"}."""
+    """ЛС от виртуального менеджера.
+
+    Менеджер слушает ответы, то есть держит живое соединение, и операция его
+    не получит (аккаунт арендован слушателем). Поэтому, когда этот процесс
+    его слушает, сообщение уходит сразу его же клиентом. Иначе (ещё не
+    подключился, другой процесс) — операцией ЛС, как раньше.
+
+    {"ok", "sent"|"op_id", "manager"} или {"ok": False, "error"}.
+    """
     mgr = await get_manager(pool, owner_id)
     if not mgr:
         return {"ok": False, "error": "Виртуальный менеджер не назначен"}
     ref = dm_ref(lead)
     if not ref:
         return {"ok": False, "error": "Некому писать: нет ни @username, ни ID"}
+    from services import contact_opt_out
+    for raw in (str(int(lead["tg_user_id"])), lead.get("username") or ""):
+        if raw and await contact_opt_out.is_opted_out(pool, int(owner_id), raw):
+            return {"ok": False, "error": "Человек отмечен «Не писать». Снять отметку "
+                                          "можно в карточке контакта"}
+    sent_hour = await pool.fetchval(
+        "SELECT count(*) FROM lead_actions WHERE owner_id = $1 AND via = 'mgr' "
+        "AND ok AND created_at > now() - interval '1 hour'", int(owner_id))
+    if int(sent_hour or 0) >= MANAGER_PER_HOUR:
+        return {"ok": False, "error": f"Менеджер уже отправил {MANAGER_PER_HOUR} сообщений "
+                                      "за час. Так Telegram не заблокирует его за спам: "
+                                      "продолжите через час"}
+    label = account_label(mgr)
+    client = _listener_client(int(mgr["account_id"]))
+    if client is not None:
+        import asyncio
+        try:
+            await asyncio.wait_for(_send_direct(client, lead, text), timeout=DIRECT_TIMEOUT_S)
+        except Exception as exc:
+            log.info("lead_desk: ЛС менеджера lead=%s: %s", lead.get("id"), exc)
+            return {"ok": False, "error": _telethon_error_ru(exc), "manager": label}
+        return {"ok": True, "sent": True, "manager": label}
     params: dict[str, Any] = {"account_ids": [int(mgr["account_id"])],
                               "usernames": [ref], "text": text, "delay": 5}
     if ref.isdigit():
@@ -620,7 +728,189 @@ async def send_from_manager(pool, owner_id: int, lead: dict, text: str) -> dict:
     op_id = await operation_bus.submit(
         pool, int(owner_id), "bulk_dm_adhoc", params, total_items=1,
         label=f"Менеджер → {('@' + ref) if not ref.isdigit() else 'ID ' + ref}")
-    return {"ok": True, "op_id": op_id, "manager": account_label(mgr)}
+    return {"ok": True, "op_id": op_id, "manager": label}
+
+
+# ── Ответы человека менеджеру и переписка ──────────────────────────────────
+
+REPLY_PREVIEW = 700
+
+
+async def on_manager_inbound(pool, bot, owner_id: int, acc_id: int, peer: dict,
+                             text: str) -> bool:
+    """Личное сообщение, пришедшее аккаунту. Если это менеджер владельца и
+    пишет его лид: записать ответ, продвинуть по CRM, показать владельцу
+    текст с кнопками. True — это был ответ лида.
+    """
+    uid = peer.get("peer_user_id")
+    if not uid or not text:
+        return False
+    is_mgr = await pool.fetchval(
+        "SELECT 1 FROM virtual_managers WHERE owner_id = $1 AND account_id = $2 "
+        "AND enabled", int(owner_id), int(acc_id))
+    if not is_mgr:
+        return False
+    row = await pool.fetchrow(
+        "UPDATE user_leads SET replies = replies + 1, last_inbound_at = now(), "
+        " status = 'replied', "
+        " username = COALESCE(NULLIF($3, ''), username) "
+        "WHERE owner_id = $1 AND tg_user_id = $2 RETURNING *",
+        int(owner_id), int(uid), (peer.get("peer_username") or "")[:64])
+    if not row:
+        return False
+    lead = dict(row)
+    await log_action(pool, owner_id, lead["id"], "reply", via="lead", detail=text,
+                     status="replied")
+    stage_line = ""
+    try:
+        res = await to_crm(pool, owner_id, lead)
+        lead["contact_id"] = res["contact_id"]
+        from services.contacts_hub import crm_engine
+        await crm_engine.log_crm_activity(pool, int(owner_id), res["contact_id"],
+                                          "message", ("Ответ: " + text)[:300])
+        if res["stage"] == "lead":
+            # Ответил — уже не холодный лид: «Контакт» установлен.
+            res = await set_stage(pool, owner_id, lead, "contact")
+            stage_line = f"\n🎯 CRM: «{html.escape(res['stage_label'])}» — человек ответил"
+    except Exception:
+        log.debug("lead_desk: CRM по ответу", exc_info=True)
+    body = text if len(text) <= REPLY_PREVIEW else text[:REPLY_PREVIEW] + "…"
+    msg = (f"💬 <b>{recipient_label(lead)} ответил менеджеру</b> "
+           f"(<code>{int(lead['tg_user_id'])}</code>)\n\n"
+           f"<blockquote>{html.escape(body)}</blockquote>{stage_line}")
+    from database import db
+    from services import bot_event_notify as ben
+    await db.notify_if_enabled(pool, bot, int(owner_id), "lead_reply", msg,
+                               reply_markup=ben.reply_buttons(lead),
+                               dedup_key=f"lead_reply:{lead['id']}:{lead['replies']}")
+    return True
+
+
+async def dialog(pool, owner_id: int, lead_id: int, limit: int = 8) -> list[dict]:
+    """Переписка с человеком: наши сообщения и его ответы, старые сверху."""
+    rows = await pool.fetch(
+        "SELECT action, via, detail, created_at FROM lead_actions "
+        "WHERE owner_id = $1 AND lead_id = $2 AND ok "
+        "AND action IN ('message', 'invite', 'reply') AND detail <> '' "
+        "ORDER BY created_at DESC LIMIT $3", int(owner_id), int(lead_id), int(limit))
+    return [dict(r) for r in reversed(rows or ())]
+
+
+def dialog_text(items: list[dict]) -> str:
+    if not items:
+        return ""
+    lines = ["<b>Переписка</b>"]
+    for it in items:
+        who = "← Человек" if it["action"] == "reply" else (
+            "→ Бот" if it.get("via") == "bot" else "→ Менеджер")
+        body = (it.get("detail") or "")[:200]
+        lines.append(f"{it['created_at']:%d.%m %H:%M} {who}: {html.escape(body)}")
+    return "\n".join(lines)
+
+
+# ── Шаблоны сообщений ──────────────────────────────────────────────────────
+
+BUILTIN_TEMPLATES = [
+    ("👋 Приветствие", "Здравствуйте! Спасибо, что заглянули. Подскажите, что вас "
+                      "интересует — с радостью помогу."),
+    ("🎁 Предложение", "Здравствуйте! У нас для новых участников есть специальное "
+                      "предложение. Рассказать подробнее?"),
+]
+TEMPLATES_MAX = 20
+TEMPLATE_TITLE_MAX = 32
+
+
+async def list_templates(pool, owner_id: int) -> list[dict]:
+    """Шаблоны владельца: сначала свои (ключ t<id>), затем встроенные (d<i>)."""
+    out: list[dict] = []
+    try:
+        rows = await pool.fetch(
+            "SELECT id, title, body FROM lead_templates WHERE owner_id = $1 "
+            "ORDER BY id LIMIT $2", int(owner_id), TEMPLATES_MAX)
+        out = [{"key": f"t{int(r['id'])}", "title": r["title"], "body": r["body"],
+                "custom": True} for r in rows or ()]
+    except Exception:
+        log.debug("lead_desk: свои шаблоны", exc_info=True)
+    out += [{"key": f"d{i}", "title": t, "body": b, "custom": False}
+            for i, (t, b) in enumerate(BUILTIN_TEMPLATES)]
+    return out
+
+
+async def get_template(pool, owner_id: int, key: str) -> dict | None:
+    key = str(key or "")
+    if key.startswith("d") and key[1:].isdigit():
+        i = int(key[1:])
+        if i < len(BUILTIN_TEMPLATES):
+            t, b = BUILTIN_TEMPLATES[i]
+            return {"key": key, "title": t, "body": b, "custom": False}
+        return None
+    if key.startswith("t") and key[1:].isdigit() and len(key) <= 20:
+        r = await pool.fetchrow(
+            "SELECT id, title, body FROM lead_templates WHERE id = $1 AND owner_id = $2",
+            int(key[1:]), int(owner_id))
+        if r:
+            return {"key": key, "title": r["title"], "body": r["body"], "custom": True}
+    return None
+
+
+def template_title(body: str, title: str = "") -> str:
+    """Подпись кнопки: своя или начало текста."""
+    t = (title or "").strip() or " ".join((body or "").split())
+    return t if len(t) <= TEMPLATE_TITLE_MAX else t[:TEMPLATE_TITLE_MAX - 1].rstrip() + "…"
+
+
+async def add_template(pool, owner_id: int, body: str, title: str = "") -> dict:
+    body = (body or "").strip()
+    if not body:
+        return {"ok": False, "error": "Пустой текст шаблона"}
+    if len(body) > 4000:
+        return {"ok": False, "error": "Текст длиннее 4000 символов"}
+    n = await pool.fetchval("SELECT count(*) FROM lead_templates WHERE owner_id = $1",
+                            int(owner_id))
+    if int(n or 0) >= TEMPLATES_MAX:
+        return {"ok": False, "error": f"Уже {TEMPLATES_MAX} шаблонов. Удалите ненужный"}
+    tid = await pool.fetchval(
+        "INSERT INTO lead_templates (owner_id, title, body) VALUES ($1, $2, $3) RETURNING id",
+        int(owner_id), template_title(body, title), body)
+    return {"ok": True, "id": int(tid)}
+
+
+async def delete_template(pool, owner_id: int, template_id: int) -> bool:
+    r = await pool.execute("DELETE FROM lead_templates WHERE id = $1 AND owner_id = $2",
+                           int(template_id), int(owner_id))
+    return r == "DELETE 1"
+
+
+# ── Сводка «пришли несколько человек» ──────────────────────────────────────
+
+BATCH_BUTTONS = 8
+
+
+async def save_batch(pool, owner_id: int, lead_ids: list[int]) -> int | None:
+    ids = [int(x) for x in lead_ids if x][:BATCH_BUTTONS]
+    if len(ids) < 2:
+        return None
+    try:
+        return await pool.fetchval(
+            "INSERT INTO lead_batches (owner_id, lead_ids) VALUES ($1, $2) RETURNING id",
+            int(owner_id), ids)
+    except Exception:
+        log.debug("lead_desk: состав сводки", exc_info=True)
+        return None
+
+
+async def batch_leads(pool, owner_id: int, batch_id: int) -> list[dict]:
+    """Люди сводки (только свои лиды), в исходном порядке."""
+    ids = await pool.fetchval(
+        "SELECT lead_ids FROM lead_batches WHERE id = $1 AND owner_id = $2",
+        int(batch_id), int(owner_id))
+    if not ids:
+        return []
+    rows = await pool.fetch(
+        "SELECT * FROM user_leads WHERE owner_id = $1 AND id = ANY($2::bigint[])",
+        int(owner_id), list(ids))
+    by_id = {int(r["id"]): dict(r) for r in rows or ()}
+    return [by_id[int(i)] for i in ids if int(i) in by_id]
 
 
 # ── Сообщение от бота ──────────────────────────────────────────────────────

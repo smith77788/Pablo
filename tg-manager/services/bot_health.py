@@ -110,6 +110,18 @@ def describe(row: dict, now: datetime | None = None) -> dict:
                         " Подписчики и история сохранены — добавьте тот же"
                         " токен заново, чтобы вернуть бота.",
                 "attention": False}
+    if row.get("tg_blocked_at"):
+        # Telegram пометил самого бота (флаг restricted, «нарушал правила»):
+        # пользователи его не открывают, даже если токен жив. Это видно только
+        # снаружи — ставит плановая проверка ограничений (tg_block_watch).
+        reason = row.get("tg_block_reason") or "ограничение Telegram"
+        return {"state": "tg_blocked", "kind": "tg_blocked",
+                "label": "⛔️ Заблокирован Telegram",
+                "hint": f"Telegram заблокировал этого бота: {reason}. Пользователи"
+                        " не могут его открыть. Подписчики, воронки и история"
+                        " сохранены. Если Telegram снимет блокировку, отметка"
+                        " пропадёт сама при следующей проверке.",
+                "attention": True}
     if (row.get("is_active") is False
             and (row.get("last_error") or "").lower() == UNAUTHORIZED
             and streak >= FAIL_STREAK_TO_ALERT):
