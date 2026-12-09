@@ -249,3 +249,42 @@ for(const width of [320,390]){
     assert.deepEqual(writes,[]);
   });
 }
+
+for(const width of [320,390]){
+  test(`${width}px: bot paging keeps keyboard focus through status, retry and final page`,async t=>{
+    const {p,next,writes}=await fixture(t,width,false);
+    const first=bots('Fixture kept bot',45,3);
+    await (await next()).reply(first);
+    await list(p).getByText('Fixture kept bot',{exact:true}).waitFor({state:'attached'});
+    await enterBots(p,next,first);
+    const nextButton=p.getByRole('button',{name:/Загрузить ещё/});
+    await nextButton.focus();
+    await p.keyboard.press('Enter');
+    const fail=await next();
+    assert.equal(fail.offset,'1');
+    const loading=p.locator('#botLoadMore').getByRole('status');
+    await loading.getByText('Загружаем ещё…',{exact:true}).waitFor();
+    assert.ok(await loading.evaluate(el=>el===document.activeElement));
+    await fail.reply({error:'offline'},500);
+    const retry=p.getByRole('button',{name:/Повторить загрузку/});
+    await retry.waitFor();
+    assert.ok(await retry.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press('Enter');
+    const page2=await next();
+    assert.equal(page2.offset,'1');
+    const search=p.locator('#botSearch');
+    await search.focus();
+    await page2.reply(bots('Fixture second bot',46,3));
+    await list(p).getByText('Fixture second bot',{exact:true}).waitFor();
+    assert.ok(await search.evaluate(el=>el===document.activeElement));
+    await nextButton.focus();
+    await p.keyboard.press('Enter');
+    const page3=await next();
+    assert.equal(page3.offset,'2');
+    // An exhausted page after a concurrent deletion should not strand focus.
+    await page3.reply({bots:[],total:2});
+    await p.waitForFunction(()=>document.activeElement?.id==='bots-title');
+    assert.equal(await nextButton.count(),0);
+    assert.deepEqual(writes,[]);
+  });
+}
