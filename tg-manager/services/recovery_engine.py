@@ -782,8 +782,6 @@ async def _operation_recovery(
 async def _log_recovery_event(pool: asyncpg.Pool, action: RecoveryAction) -> int | None:
     """Записать действие по восстановлению в recovery_events."""
     try:
-        import json
-
         row = await pool.fetchrow(
             """INSERT INTO recovery_events
                (owner_id, recovery_type, target_type, target_id, trigger,
@@ -819,8 +817,6 @@ async def log_manual_recovery(
     status: str = "success",
 ) -> int | None:
     """Записать ручное действие по восстановлению (из UI)."""
-    import json
-
     try:
         row = await pool.fetchrow(
             """INSERT INTO recovery_events
@@ -850,8 +846,6 @@ async def log_manual_recovery(
 async def take_health_snapshot(pool: asyncpg.Pool, owner_id: int) -> int:
     """Сделать снапшот состояния системы и вернуть health_score 0-100."""
     try:
-        import json
-
         acc_row = await pool.fetchrow(
             """SELECT
                    COUNT(*) FILTER (WHERE is_active) AS total,

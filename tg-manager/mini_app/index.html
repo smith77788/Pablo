@@ -1783,7 +1783,7 @@ textarea.ff-control{resize:vertical}
 <div class="screen" id="s-bots" data-reload="loadBots">
   <div class="hdr">
     <button class="hdr-burger" type="button" onclick="openDrawer(this)" aria-label="Меню" aria-controls="navDrawer" aria-expanded="false">☰</button>
-    <div class="hdr-title">🤖 Мои боты</div>
+    <div class="hdr-title" id="bots-title" tabindex="-1">🤖 Мои боты</div>
     <div class="hdr-meta" style="display:flex;align-items:center;gap:8px">
       <span class="hdr-user" id="bots-cnt"></span>
       <button class="btn btn-p" style="flex:0 0 auto;padding:7px 14px;font-size:13px" onclick="openBotAddModal()">+ Бот</button>
@@ -8932,6 +8932,10 @@ textarea.ff-control{resize:vertical}
         <span style="font-size:14px">📡 Каналы уведомлений о ботах<div style="font-size:12px;color:var(--hint);line-height:1.35">Запуски ботов и заявки — в свой канал на каждую сеть проектов</div></span>
         <span class="chev">›</span>
       </div>
+      <div onclick="openLeadDesk()" role="button" tabindex="0" style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;padding:10px 0;border-top:1px solid var(--sep)">
+        <span style="font-size:14px">👥 Новые пользователи и менеджер<div style="font-size:12px;color:var(--hint);line-height:1.35">Кто пришёл, кто ответил менеджеру, свои шаблоны сообщений</div></span>
+        <span class="chev">›</span>
+      </div>
       <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;padding:8px 0;border-top:1px solid var(--sep)">
         <span style="font-size:14px">🗞 Несрочное — одной сводкой в день (в 09:00)</span>
         <input type="checkbox" id="set-digest-only" style="width:18px;height:18px;accent-color:var(--accent)">
@@ -12420,6 +12424,8 @@ function push(sid) {
 }
 
 function back() {
+  const journalRow = document.querySelector('dialog.oplog-review[open]');
+  if (journalRow) { journalRow.close(); return; }
   const review=document.getElementById('contactReview');
   if (review?.open) { review.close(); return; }
   const destinationPicker=document.getElementById('gpEcoPicker');
@@ -16257,7 +16263,8 @@ function renderChannels() {
     const role = c.role==='owner'?' · 👑 владелец':c.role==='admin'?' · 🛡 админ':c.role==='member'?' · 👤 участник':'';
     const isGroup = (c.type==='supergroup'||c.type==='group'||c.type==='chat');
     const blk = c.tg_block;
-    const blkLine = blk ? `<div class="li-sub" style="color:var(--red,#e5484d)">⛔️ Заблокирован Telegram · ${esc(blk.reason)} · ${ago(blk.since)}</div>` : '';
+    const blkLine = (blk ? `<div class="li-sub" style="color:var(--red,#e5484d)">⛔️ Заблокирован Telegram · ${esc(blk.reason)} · ${ago(blk.since)}</div>` : '')
+      + (c.tg_limits||[]).map(l => `<div class="li-sub" style="color:var(--orange,#f5a524)">${esc(l.label)} · ${esc(l.reason)}</div>`).join('');
     const sel = CH_SEL.has(Number(c.channel_id));
     const id = catalogResourceId(c, 'channel');
     const onclick = CH_SEL_MODE ? `toggleChSel('${c.channel_id}',event)` : `openChannel('${escJs(id)}')`;
@@ -16592,6 +16599,10 @@ function buildChDetail(d) {
       ${c.username?`<div class="profile-sub"><button type="button" class="btn btn-s ui-profile-external" onclick="openTgUser('${escJs(c.username)}')">↗ Открыть в Telegram · @${esc(c.username)}</button></div>`:''}
       <div class="profile-badges"><span class="badge b-bl">${type}</span>${c.tg_block?' <span class="badge b-rd">⛔️ Заблокирован Telegram</span>':''}</div>
     </div>
+    ${(c.tg_limits||[]).map(l => `<div class="card" style="border-left:3px solid var(--orange,#f5a524);margin:8px 0;padding:10px 12px">
+      <div style="font-weight:600">${esc(l.label)}</div>
+      <div class="li-sub" style="margin-top:4px">${esc(l.reason)}${l.since ? ' · замечено '+ago(l.since) : ''}. Канал работает и из автопостинга не выведен, но часть аудитории его не видит.</div>
+    </div>`).join('')}
     ${c.tg_block ? `<div class="card" style="border-left:3px solid var(--red,#e5484d);margin:8px 0;padding:10px 12px">
       <div style="font-weight:600">⛔️ Канал заблокирован Telegram</div>
       <div class="li-sub" style="margin-top:4px">Причина: ${esc(c.tg_block.reason)} · замечено ${ago(c.tg_block.since)}. Данные сохранены. Автопостинг и рассылки приостановлены.</div>
@@ -17765,17 +17776,18 @@ function _opSnapshotTiming(o) {
   const terminal = !cancelled && ['done','partial','failed'].includes(state);
   const live = ['waiting','pending','scheduled','waiting_approval','running','pausing','paused','stopping','needs_review'].includes(state);
   const created = _opSnapshotStamp(o.created_at);
-  const finished = terminal ? _opSnapshotStamp(o.finished_at) : null;
+  const now = Date.now(), endStamp = terminal ? _opSnapshotStamp(o.finished_at) : null;
+  const finished = endStamp !== null && endStamp <= now ? endStamp : null;
   const mark = cancelled ? _opSnapshotStamp(o.finished_at) : null;
   const cancellation = mark !== null && (created === null || mark >= created) ? mark : null;
-  const end = terminal ? finished : live && (!cancelled || stopping) ? Date.now() : null;
-  if (created === null || end === null || end < created) return {wall:null,attempt:null,finished,cancellation,cancelled,stopping};
+  const end = terminal ? finished : live && (!cancelled || stopping) ? now : null;
+  if (created === null || end === null || end < created) return {wall:null,attempt:null,settledAttempt:null,finished,cancellation,cancelled,stopping};
   const wall = Math.floor((end-created)/1000);
   const started = _opSnapshotStamp(o.started_at);
-  const elapsed = started !== null && started > created && started <= end ? Math.floor((end-started)/1000) : null;
+  const elapsed = started !== null && started >= created && started <= end ? Math.floor((end-started)/1000) : null;
   const attempt = state==='running' && o.status==='running' && !o.active_wait && !_opDetTime(o.scheduled_for)
     && elapsed !== null && elapsed < wall ? {elapsed,started} : null;
-  return {wall,attempt,finished,cancellation,cancelled,stopping};
+  return {wall,attempt,settledAttempt:terminal?elapsed:null,finished,cancellation,cancelled,stopping};
 }
 function _opQueueScope(o) {
   return String(o.op_type||'').startsWith('global_presence_')
@@ -17846,6 +17858,7 @@ function _opDetLiveHtml(o) {
   h += `<div data-op-wall class="field-note">${esc(wallText)}</div>`;
   if (timing.attempt) h += `<div data-op-attempt class="field-note">Текущая попытка: ${esc(_opDuration(timing.attempt.elapsed))}
     · с ${esc(_opClock(timing.attempt.started))}</div>`;
+  if (timing.settledAttempt !== null) h += `<div data-op-settled-attempt class="field-note">От последнего запуска до итога: ${esc(_opDuration(timing.settledAttempt))}</div>`;
   if (o.journal_unavailable === true) h += '<div class="field-note">Журнал временно недоступен. Показан счётчик очереди, без данных журнала.</div>';
   h += _opLastEventHtml(o);
   h += `<div id="opdetFresh" style="font-size:11px;color:var(--hint);margin-top:6px">Обновлено в ${esc(_opClock(new Date().toISOString()))}</div></div>`;
@@ -17879,6 +17892,7 @@ function _opLastEventHtml(o) {
   return h;
 }
 function opDetShowTargets(filter) {
+  if (typeof opDetTab === 'function') opDetTab('targets');
   filterOpLog(filter);
   const sec = document.getElementById('oplogSec');
   if (sec && sec.scrollIntoView) { try { sec.scrollIntoView({behavior:'smooth', block:'start'}); } catch(_) {} }
@@ -17911,7 +17925,9 @@ function _opDetControlsHtml(o) {
 // чтобы человек сразу увидел, что изменилось («Приостанавливается»,
 // «Остановка запрошена»), а не возвращался в список гадать.
 async function opDetAct(kind, id) {
-  if (kind === 'cancel') await cancelOp(id, true);
+  // «Остановить» спрашивает с точными целями и последствиями (services/op_screen.stop_confirm).
+  const _sc = OPDET_SCREEN && String(OPDET_SCREEN.id) === String(id) && OPDET_SCREEN.screen && OPDET_SCREEN.screen.stop_confirm;
+  if (kind === 'cancel') { if (_sc) await cancelOp(id, _sc); else await cancelOp(id, true); }
   else if (kind === 'pause') await pauseOp(id);
   else if (kind === 'resume') await resumeOp(id);
   else if (kind === 'run_now') await runNowOp(id);
@@ -17972,6 +17988,9 @@ async function opDetStopAccounts(opId) {
 // Сменилось состояние (например, «Приостанавливается» → «Приостановлена») —
 // экран перерисовывается целиком, потому что меняются и кнопки.
 let OPDET_STOP = null, OPDET_OK_AT = 0, OPDET_RUN = 0;
+// Экран операции (screens/op_detail_kit.js): вкладка, текущая операция, меню.
+let OPDET_TAB = 'overview', OPDET_TAB_OP = null, OPDET_SCREEN = null, OPDET_MENU = null,
+    _odkSideRows = null, _odkSideAt = 0;
 function _opDetailCurrent(run) { return run === OPDET_RUN && STACK.at(-1) === 's-opdetail'; }
 function _opJournalRetained(run, panel) {
   // Requests started from this journal may finish under a child screen.
@@ -18111,9 +18130,18 @@ async function openOpDetail(opId) {
     if (!_sameOp) { OPLOG_FILTER = ''; OPLOG_Q = ''; OPLOG_ACC = 0; OPLOG_ACC_NAME = ''; }
     OPLOG_ROWS = []; OPLOG_TOTAL = 0; OPLOG_COUNTS = {}; OPLOG_LOADING = false;
     const geoCounters = _opGeoCountersAllowed(o);
-    let html = `<div id="opdetLive">${_opDetLiveHtml(o)}</div>
+    // Экран по ТЗ владельца (screens/op_detail_kit.js): шапка, «что
+    // происходит сейчас», управление — сверху; ниже вкладки Обзор / Цели /
+    // Исполнители / Параметры / История. Секции те же, что были, — они
+    // разложены по вкладкам, а не переписаны.
+    if (typeof opDetTabReset === 'function') opDetTabReset(o.id);
+    OPDET_SCREEN = o;
+    const top = (typeof opDetHeadHtml === 'function' ? opDetHeadHtml(o) : '')
+      + '<div id="opdetReview" hidden style="padding:8px 16px 0"></div>'
+      + `<div id="opdetLive">${_opDetLiveHtml(o)}</div>`;
+    let pr = '', ex = '';
+    let html = (typeof opDetOutcomeHtml === 'function' ? opDetOutcomeHtml(o) + opDetGuardHtml(o) : '') + `
       ${geoCounters?'<details class="card" id="opdetGeoCounters" style="margin:8px 16px"><summary style="display:list-item;min-height:44px;cursor:pointer">Сводка всего плана Геосети</summary><div></div></details>':''}
-      <div id="opdetReview" hidden style="padding:8px 16px 0"></div>
       <div class="lst" style="margin:12px 16px 0">
         <div class="row"><div class="row-body"><div class="row-name">Тип</div><div class="row-val">${esc(o.label || opRu(o.op_type) || '')}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Статус</div><div class="row-val"><span class="badge ${bc}" id="opdetBadge">${bl}</span></div></div></div>
@@ -18127,7 +18155,7 @@ async function openOpDetail(opId) {
     // С какими настройками запускали — текст, цели, аккаунты, пауза.
     const _pv = Array.isArray(o.params_view) ? o.params_view : [];
     if (_pv.length) {
-      html += `<div class="sec" style="margin-top:12px">🧾 Параметры запуска</div>
+      pr += `<div class="sec" style="margin-top:12px">🧾 Параметры запуска</div>
         <div class="lst" style="margin:0 16px">` + _pv.map(p =>
           `<div class="row"><div class="row-body"><div class="row-name">${esc(p.label)}</div>
            <div class="row-val" style="white-space:pre-line">${esc(p.value)}</div></div></div>`).join('') + `</div>`;
@@ -18157,8 +18185,8 @@ async function openOpDetail(opId) {
         OPDET_REPORT = _rep.export;
       }
     }
-    html += _opDetControlsHtml(o);
-    html += _opDetExecutorsHtml(o);
+    const ctl = _opDetControlsHtml(o);
+    ex += (typeof opDetAdmissionHtml === 'function' ? opDetAdmissionHtml(o) : '') + _opDetExecutorsHtml(o);
     // Повтор — по тому же правилу, что у строки списка (opCanRetry): кроме
     // проваленных это отменённые, недоведённые и завершённые с ошибками.
     // Раньше здесь стояло только status==='failed', и у недоведённой
@@ -18211,7 +18239,7 @@ async function openOpDetail(opId) {
     // «операция → её след на аккаунтах» (раньше приходилось смотреть каждый акк).
     const imp = o.accounts_impact||[];
     if (imp.length) {
-      html += `<div class="sec" style="margin-top:12px">📱 Влияние на аккаунты (FloodWait: ${imp.length})</div>
+      ex += `<div class="sec" style="margin-top:12px">📱 Влияние на аккаунты (FloodWait: ${imp.length})</div>
         <div class="lst" style="margin:0 16px">
           ${imp.map(a=>{
             const nm = esc(a.first_name||a.phone||('#'+a.id));
@@ -18223,7 +18251,20 @@ async function openOpDetail(opId) {
           }).join('')}
         </div>`;
     }
-    txt('opdetBody', html + '<section id="opdetJournal" aria-label="Журнал операции"></section>');
+    if (typeof opDetTabsHtml === 'function') {
+      if (!ex) ex = '<div class="field-note" style="padding:12px 16px">Аккаунты этой операции не назначались по одному — исполнителей подбирал флот.</div>';
+      pr = (pr || '<div class="field-note" style="padding:12px 16px">Параметров для показа нет.</div>') + opDetParamsPolicyHtml(o)
+        + (!['waiting','paused'].includes(String(o.lifecycle||'')) ? '' : `<div style="padding:8px 16px 0"><button class="btn btn-s" onclick="openOpClone(${Number(o.id)})" style="width:100%">✏️ Повторить с правками</button></div>`);
+      // Телефон: одна колонка, управление закреплено снизу. Широкий экран:
+      // список операций слева, операция справа (opDetSideMount).
+      txt('opdetBody', '<div class="odk-split"><aside class="odk-side" id="opdetSide" aria-label="Операции"></aside><div class="odk-layout">'
+        + top + (ctl ? '<div class="odk-ctl">' + ctl + '</div>' : '') + opDetTabsHtml(o)
+        + opDetPane('overview', html) + opDetPane('targets', '<section id="opdetJournal" aria-label="Журнал операции"></section>')
+        + opDetPane('executors', ex) + opDetPane('params', pr) + opDetPane('history', opDetHistoryHtml(o)) + '</div></div>');
+      opDetSideMount(o.id, run);
+    } else {
+      txt('opdetBody', top + ctl + html + ex + pr + '<section id="opdetJournal" aria-label="Журнал операции"></section>');
+    }
     if (geoCounters) _opGeoCountersMount(o.id,run);
     _opDetWatch(o);
     OPLOG_READ_INITIAL.set(document.getElementById('opdetJournal'), readJournal);
@@ -18257,7 +18298,7 @@ async function openOpDetail(opId) {
         OPLOG_COUNTS = logs.counts || {};
         txt('opdetJournal', `<div class="sec" style="margin-top:12px" id="oplogSec"></div>
           <div style="padding:0 16px 8px"><input type="text" id="oplogSearch" class="inp" placeholder="🔍 Найти цель или причину" aria-label="Поиск по логу операции" autocomplete="off" value="${esc(OPLOG_Q)}" oninput="onOpLogSearch(this.value)"></div>
-          <div id="oplogChips" class="lf-chips"></div>
+          <div id="oplogChips" class="lf-chips"${/^global_presence_(channel|group)$/.test(o.op_type) ? ' data-geo-creation' : ''}></div>
           <div style="padding:0 16px 8px;display:flex;gap:8px;flex-wrap:wrap">
             <button class="btn btn-s" style="flex:1 1 auto" onclick="exportCSV('/api/miniapp/operation/${o.id}/log.csv')">⬇️ Журнал CSV</button>
             ${(OPLOG_COUNTS.error||OPLOG_COUNTS.failed||OPLOG_COUNTS.fail)?`<button class="btn btn-s" style="flex:1 1 auto" onclick="exportCSV('/api/miniapp/operation/${o.id}/log.csv?status=error')">⬇️ Только ошибки</button>`:''}
@@ -18288,6 +18329,7 @@ async function openOpDetail(opId) {
             heading.focus();
             heading.scrollIntoView({block:'start'});
           };
+          if (typeof opDetTab === 'function') opDetTab('targets');
           if (key === null) { focus(); return; }
           clearTimeout(OPLOG_T);
           OPLOG_Q = ''; OPLOG_ACC = 0; OPLOG_ACC_NAME = '';
@@ -18389,7 +18431,7 @@ function renderOpLog() {
     el.innerHTML = OPLOG_ROWS.length
       ? OPLOG_ROWS.map((l,i)=>`<button class="row tap" style="width:100%;border-width:0 0 1px;background:none;text-align:left;color:inherit" onclick="openOpLogRow(${i})"><span class="row-body" style="display:block;overflow-wrap:anywhere">
           <span class="row-name" style="display:block">${esc(l.target)}</span>
-          <span class="row-val" style="display:block">${esc((l.message||'').replace(/\n/g,'; ')).substring(0,160)}${(l.message||'').length>160?'…':''} <span class="badge ${_opLogBadge(l.status)}">${esc(_opLogStRu(l.status))}</span></span>${(l.acc_name && !OPLOG_ACC) ? `<span class="row-val" style="display:block;color:var(--hint)">Аккаунт: ${esc(l.acc_name)}</span>` : ''}
+          <span class="row-val" style="display:block">${esc((l.message||'').replace(/\n/g,'; ')).substring(0,160)}${(l.message||'').length>160?'…':''} <span class="badge ${l.publication?'b-or':_opLogBadge(l.status)}">${esc(l.publication?.label||_opLogStRu(l.status))}</span></span>${(l.acc_name && !OPLOG_ACC) ? `<span class="row-val" style="display:block;color:var(--hint)">Аккаунт: ${esc(l.acc_name)}</span>` : ''}
         </span><span class="chev">›</span></button>`).join('')
       : `<div style="padding:14px;font-size:13px;color:var(--hint);text-align:center">${OPLOG_Q ? 'По этому поиску записей нет.' : 'По этому срезу записей нет.'}</div>`;
   }
@@ -18413,7 +18455,7 @@ function renderOpLogChips() {
   const bad = Object.keys(c).filter(k => k !== 'ok');
   // OPLOG_TOTAL приходит с сервера уже с учётом поиска — чип «Все» и список
   // считают один и тот же набор.
-  const defs = [['', 'Все', OPLOG_TOTAL], ['ok', '🟢 Успешно', c.ok || 0]];
+  const defs = [['', 'Все', OPLOG_TOTAL], ['ok', box.hasAttribute('data-geo-creation')?'Результат записан':'🟢 Успешно', c.ok || 0]];
   bad.forEach(k => defs.push([k, (k === 'started' ? '🔵 ' : (k === 'skipped' || k === 'skip') ? '⚪ ' : '🔴 ') + _opLogStRu(k), c[k] || 0]));
   // Срез, за которым никого нет, не показываем: обещание без содержания.
   const vis = defs.filter(([k,,n]) => k === '' || n > 0);
@@ -18516,7 +18558,12 @@ async function cancelOp(id, confirm = true) {
   // передавали: мелкая ссылка «Отмена» в строке списка операций (рядом с
   // «▶ Возобновить» — промах пальцем) и «отменить» у запланированной
   // публикации. Оба отменяли операцию с одного касания.
-  if (confirm !== false && !(await askConfirm('Отменить операцию? Вернуть её в очередь будет нельзя — только повторить заново.'))) return;
+  // confirm может быть описанием {title, targets, consequences, button} —
+  // тогда спрашиваем с целями и последствиями (экран операции).
+  const _ask = (confirm && typeof confirm === 'object' && typeof opDetConfirm === 'function')
+    ? () => opDetConfirm(confirm)
+    : () => askConfirm('Отменить операцию? Вернуть её в очередь будет нельзя — только повторить заново.');
+  if (confirm !== false && !(await _ask())) return;
   try {
     await api('/api/miniapp/operation/'+id+'/cancel', {method:'POST'});
     // Идущая операция останавливается после текущего действия — «отменена»
@@ -43141,8 +43188,10 @@ function renderAudSegChart(segments) {
 <script src="screens/channel_manage.js"></script>
 <script src="screens/channel_settings.js"></script>
 <script src="screens/notify_routes.js"></script>
+<script src="screens/lead_desk.js"></script>
 <script src="screens/shield_check.js"></script>
 <script src="screens/op_cleanup.js"></script>
+<script src="screens/op_detail_kit.js"></script>
 <script src="screens/ad_intel.js"></script>
 <script src="screens/account_login.js"></script>
 <script src="screens/integrations.js"></script>

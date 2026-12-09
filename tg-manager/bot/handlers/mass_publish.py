@@ -741,9 +741,10 @@ async def cb_mpub_retry_failed(
             receipt_source_op_id=src_op_id,
         )
     except (operation_bus.DeadLetterReceiptPending, operation_bus.DeadLetterSourceBusy) as exc:
-        await callback.message.edit_text(
-            str(exc), reply_markup=_back_menu_kb().as_markup(),
-        )
+        message = (operation_bus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE
+                   if isinstance(exc, operation_bus.DeadLetterReceiptPending)
+                   else operation_bus.DEAD_LETTER_SOURCE_BUSY_MESSAGE)
+        await callback.message.edit_text(message, reply_markup=_back_menu_kb().as_markup())
         return
     except Exception as exc:
         log.exception("mass_publish retry submit error: %s", exc)

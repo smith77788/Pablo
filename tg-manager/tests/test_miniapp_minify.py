@@ -556,7 +556,19 @@ def test_first_open_budget():
     # опыту этих же слияний канонная ветка добавляет свои ~900 байт уже ПОСЛЕ
     # замера, и запас в 264 байта покраснел бы на следующем слиянии, а не на
     # правке. Запас — 1 288 байт.
-    assert total < 961 * 1024, f"весь код мини-аппа {total // 1024} КБ — больше потолка 961 КБ"
+    # 07.12.2026, экран операции по ТЗ владельца. Экран добавил
+    # 5 849 байт (замер на базе bc7cbac5 этим же кодом): `screens/op_detail_kit.js`
+    # (вкладки, шапка, «Факты системы» отдельно от рекомендации, история, итог
+    # «Что получилось?», подтверждение остановки с целями и последствиями,
+    # контекстное меню, список операций слева на широком окне) и
+    # `op_detail.css`. Стили — отдельным файлом, он подключается при первом
+    # открытии операции: в бюджет ПЕРВОГО открытия приложения экран не
+    # добавил ничего. Он уже в составе этой ветки. После слияния Фермы отлёжки с экраном
+    # операции живой замер этим же кодом — 988 752 байта (965,6 КБ).
+    # Потолок взят 967 КБ = 990 208, а не 966 КБ = 989 184: по опыту этих
+    # слияний канонная ветка добавляет ~900 байт уже ПОСЛЕ замера, и запас в
+    # 432 байта покраснел бы на следующем слиянии. Запас — 1 456 байт.
+    assert total < 967 * 1024, f"весь код мини-аппа {total // 1024} КБ — больше потолка 967 КБ"
 
 
 def test_service_worker_waits_for_the_first_minutes():
@@ -578,9 +590,8 @@ def test_explicit_semicolon_can_share_line_but_asi_and_html_comment_cannot():
     source = "let a = 1;\nlet b = 2;\nfunction f(){\nreturn\n{x,y};\n}\na();\n  --> comment\nb();"
     compact = mm.strip_js(source)
     assert "a=1;let b=2;function" in compact
-    assert "return\n{x,y};\n}" in compact
+    assert "return\n{x,y};}" in compact  # ASI before the block remains; separator before } is explicit
     assert "a();\n-->" in compact and "\nb();" in compact
-    assert ";\n}" in compact
 
 
 def test_open_brace_line_join_preserves_asi_literals_and_classic_comments():
@@ -612,3 +623,58 @@ console.log(JSON.stringify([results, value, number]));
         pytest.skip("нужен node")
     outputs = [subprocess.check_output(["node", "-e", js], text=True) for js in (source, compact)]
     assert [json.loads(output) for output in outputs] == [[[True, 2], "line{\n  content", 3]] * 2
+
+
+def test_continuation_delimiters_join_without_crossing_asi_or_html_comments():
+    source = """const trace = [];
+const $result = Math.max(
+  3,
+  4);
+const items =
+  [
+    $result,
+    2
+  ];
+const wrap = {
+  value:
+    items[0],
+  label: `before
+  after`,
+};
+let i = 0;
+i++
+trace.push(i);
+<!-- legacy comment; (
+trace.push(wrap.value);
+ --> other legacy comment; {
+trace.push(items.length);
+function answer() {
+  return
+  {ambiguous: 1};
+}
+trace.push(answer() === undefined, wrap.label);
+console.log(JSON.stringify(trace));
+"""
+    compact = mm.strip_js(source)
+    assert 'Math.max(3,4)' in compact
+    assert '[$result,2' in compact
+    assert 'value:items' in compact
+    assert 'i++\ntrace' in compact and 'return\n{' in compact
+    assert 'comment;\n' in compact or 'comment; (\n' in compact or 'comment;(\n' in compact
+    assert 'comment;{\n' in compact or 'comment; {\n' in compact
+    assert '`before\n  after`' in compact
+    assert subprocess.check_output(["node", "-e", compact]) == subprocess.check_output(["node", "-e", source])
+
+
+@pytest.mark.parametrize("separator", ["\r", "\u2028", "\u2029", "\n/* пояснение */ "])
+def test_continuation_ignores_delimiters_in_legacy_comment_after_js_line_end(separator):
+    source = "let x=0;" + separator + "--> legacy (\nx=1;\nconsole.log(x)"
+    assert subprocess.check_output(["node", "-e", mm.strip_js(source)]) == b"1\n"
+
+
+def test_hashbang_remains_opaque_and_does_not_swallow_code():
+    head = "#! /some/bin/env  node ("
+    source = head + "\nconsole.log(1);"
+    compact = mm.strip_js(source)
+    assert compact.splitlines()[0] == head
+    assert subprocess.check_output(["node", "-e", compact]) == b"1\n"
