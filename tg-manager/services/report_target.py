@@ -153,3 +153,155 @@ async def resolve_report_target(
     except Exception:
         ent = await asyncio.wait_for(client.get_entity(target_ref), timeout=timeout)
         return ent, False
+
+
+# ── Выбор повода в опционном потоке messages.report — ОДНО место на продукт ──
+#
+# Telegram сменил messages.report: вместо готовой причины (reason:ReportReason)
+# метод принимает option:bytes и отвечает ReportResult — сервер сам присылает
+# СПИСОК поводов (ReportResultChooseOption → [MessageReportOption(text, option)]),
+# из которого надо выбрать. Повод жалобы обязан СОВПАДАТЬ с реальным нарушением:
+# селектор берёт ТОЛЬКО опцию, которую назвал оператор, либо явное «Другое», но
+# НИКОГДА не подменяет её на более тяжёлую категорию (насилие / порнография /
+# насилие над детьми), даже если такая опция в списке есть. Подмена на тяжёлую —
+# это и была жалоба владельца: «причина должна точно соответствовать нарушению».
+#
+# Подсказки по тексту опции держим в ОДНОМ месте; два движка (массовая жалоба и
+# Strike) зовут один селектор, а не свои копии. Ключи — поводы обоих движков;
+# `porn` и `pornography` — один и тот же повод под разными именами. Намеренно без
+# пересечений между категориями: у childabuse НЕТ общего «abuse» с violence —
+# иначе спам-жалоба цеплялась бы за «Child abuse».
+_OTHER_HINTS: tuple[str, ...] = ("other", "другое", "else", "иное", "прочее")
+_OPTION_HINTS: dict[str, tuple[str, ...]] = {
+    "spam": ("spam", "спам", "unwanted", "advertis", "реклам", "unsolicited",
+             "flood"),
+    "violence": ("violence", "violent", "насил", "жесток", "harm", "hurt",
+                 "threat", "угроз"),
+    "porn": ("porn", "sexual", "adult", "порно", "сексу", "18+", "explicit",
+             "nudity", "обнаж"),
+    "childabuse": ("child", "minor", "children", "дет", "несовершен", "csam",
+                   "underage"),
+    "copyright": ("copyright", "автор", "dmca", "intellectual"),
+    "drugs": ("drug", "нарко", "substance", "наркотик", "narcotic"),
+    "personal": ("personal", "private", "личн", "privacy", "персональн",
+                 "данн"),
+    "fake": ("fake", "scam", "fraud", "фейк", "мошен", "impersonat", "phish",
+             "обман"),
+    "other": _OTHER_HINTS,
+    "weapons": ("weapon", "оружи", "arms", "firearm", "explosive"),
+    "terrorism": ("terror", "extremi", "террор", "экстрем", "incit"),
+    "geo": ("geo", "irrelevant", "геогр", "not relevant"),
+}
+# `pornography` — то же, что `porn` (v2 зовёт повод этим именем).
+_OPTION_HINTS["pornography"] = _OPTION_HINTS["porn"]
+
+
+def _option_bytes(opt: Any) -> bytes | None:
+    val = getattr(opt, "option", None)
+    return val if val is not None else None
+
+
+# Самая тяжёлая категория защищена: её опцию («Насилие над детьми» / CSAM) может
+# выбрать ТОЛЬКО жалоба childabuse. Иначе повод с общим словом («Child SEXUAL
+# abuse» ловится порно-подсказкой «sexual») молча уходил бы под детским поводом —
+# максимально тяжёлым обвинением. Это и есть подмена на тяжёлую причину.
+_PROTECTED_CATEGORIES: dict[str, tuple[str, ...]] = {
+    "childabuse": _OPTION_HINTS["childabuse"],
+}
+
+
+def _protected_mismatch(text: str, reason_key: str) -> bool:
+    """Текст опции принадлежит защищённой категории, а повод — другой."""
+    for cat, cat_hints in _PROTECTED_CATEGORIES.items():
+        if reason_key != cat and any(h in text for h in cat_hints):
+            return True
+    return False
+
+
+def select_report_option(options: list, reason_key: str) -> bytes | None:
+    """Вернуть `option`-байты опции, ТОЧНО соответствующей реальному поводу.
+
+    Порядок: (1) опция, чей текст совпал с поводом оператора; (2) если своей нет —
+    явная опция «Другое/Other»; (3) иначе None — жалоба НЕ отправляется под чужой
+    (тем более более тяжёлой) причиной. Никакого «берём первую попавшуюся» и
+    никакого перебора всех опций подряд: это и есть подмена причины. Опцию самой
+    тяжёлой категории (детский контент) выбирает только профильный повод.
+    """
+    reason_key = (reason_key or "").strip().lower()
+    hints = _OPTION_HINTS.get(reason_key, ())
+    if hints:
+        for opt in options:
+            text = (getattr(opt, "text", "") or "").lower()
+            if _protected_mismatch(text, reason_key):
+                continue
+            if any(h in text for h in hints):
+                val = _option_bytes(opt)
+                if val is not None:
+                    return val
+    # Честный общий повод, если точного нет среди предложенных вариантов.
+    if reason_key != "other":
+        for opt in options:
+            text = (getattr(opt, "text", "") or "").lower()
+            if _protected_mismatch(text, reason_key):
+                continue
+            if any(h in text for h in _OTHER_HINTS):
+                val = _option_bytes(opt)
+                if val is not None:
+                    return val
+    return None
+
+
+async def submit_message_report(
+    client: Any,
+    request_cls: Any,
+    peer: Any,
+    msg_ids: list[int],
+    reason_key: str,
+    comment: str = "",
+    *,
+    timeout: float = _RESOLVE_TIMEOUT,
+    pre_sleep: Any = None,
+) -> bool:
+    """Отправить жалобу на сообщения через опционный поток `messages.report`.
+
+    Строго по реальному поводу: первый вызов с пустой опцией получает список
+    вариантов, на каждом шаге выбора берём ТОЛЬКО совпадающий с нарушением (или
+    честное «Другое») и идём по нему вглубь — БЕЗ перебора всех вариантов подряд,
+    которым жалоба уходила под той причиной, что примет Telegram, а не под той,
+    что есть на самом деле. Нет честной опции → возвращаем False (жалоба не
+    отправлена), а не подменяем причину.
+
+    Тип ответа различаем по полям (`options` / `option`), а НЕ через isinstance:
+    под заглушкой telethon из conftest телетоновские типы — не классы.
+    FloodWaitError пробрасывается наверх — его обрабатывает вызывающий.
+    """
+    async def _step(option: bytes, depth: int) -> bool:
+        if depth > 5:
+            return False
+        result = await asyncio.wait_for(
+            client(request_cls(
+                peer=peer, id=msg_ids, option=option,
+                message=comment if depth > 0 else "")),
+            timeout=timeout)
+        # ReportResultChooseOption несёт .options → выбрать совпадающий повод.
+        opts = getattr(result, "options", None)
+        if opts is not None:
+            chosen = select_report_option(list(opts), reason_key)
+            if chosen is None:
+                return False
+            if pre_sleep is not None:
+                await pre_sleep()
+            return await _step(chosen, depth + 1)
+        # ReportResultAddComment несёт .option → дослать с комментарием.
+        add_option = getattr(result, "option", None)
+        if add_option is not None:
+            final = await asyncio.wait_for(
+                client(request_cls(
+                    peer=peer, id=msg_ids, option=add_option, message=comment)),
+                timeout=timeout)
+            return (getattr(final, "options", None) is None
+                    and getattr(final, "option", None) is None)
+        # ReportResultReported (без полей) → жалоба принята.
+        return True
+
+    return await _step(b"", 0)

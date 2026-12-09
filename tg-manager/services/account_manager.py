@@ -1363,35 +1363,6 @@ def format_telegram_join_ref_display(value: str) -> str:
     return f"@{ref_value}"
 
 
-def _select_report_option_for_reason(options: list, reason: str) -> bytes | None:
-    """Pick the best report option Telegram offered for the requested reason."""
-    hints = {
-        "spam": ("spam", "unwanted", "advertising", "unsolicited", "спам", "реклам"),
-        "violence": ("violence", "violent", "harm", "abuse", "насил", "жест"),
-        "pornography": ("porn", "sexual", "adult", "explicit", "nudity", "порно"),
-        "childabuse": ("child", "minor", "children", "underage", "csam", "дет"),
-        "copyright": ("copyright", "dmca", "intellectual", "автор"),
-        "drugs": ("drug", "substance", "narcotic", "нарко"),
-        "personal": ("personal", "private", "privacy", "личн", "данн"),
-        "fake": ("fake", "scam", "fraud", "impersonat", "мошен", "фейк"),
-        "other": ("other", "else", "другое", "иное"),
-        "weapons": ("weapon", "arms", "firearm", "explosive", "оружи"),
-        "terrorism": ("terror", "extremi", "incit", "террор", "экстрем"),
-        "fraud": ("fraud", "scam", "financial", "мошен", "финанс"),
-        "escort": ("escort", "prostit", "sexual", "услуг", "сексуальн"),
-        "geo": ("geo", "irrelevant", "geography", "геогр"),
-    }.get(reason, ())
-    for opt in options:
-        text = (getattr(opt, "text", "") or "").lower()
-        if any(hint in text for hint in hints):
-            value = getattr(opt, "option", None)
-            if value is not None:
-                return value
-    if options:
-        return getattr(options[0], "option", None)
-    return None
-
-
 async def _submit_message_report(
     client: Any,
     request_cls: Any,
@@ -1401,67 +1372,22 @@ async def _submit_message_report(
     reason: str,
     stage: str,
 ) -> bool:
-    """Submit a message report using Telegram's option-based flow."""
-    from telethon.tl.types import (
-        ReportResultAddComment,
-        ReportResultChooseOption,
-        ReportResultReported,
-    )
+    """Жалоба на сообщения через опционный поток, строго по реальному поводу.
 
-    async def _traverse(option: bytes, depth: int) -> bool:
-        if depth > 5:
-            return False
-        try:
-            result = await asyncio.wait_for(
-                client(
-                    request_cls(
-                        peer=peer_obj,
-                        id=msg_ids,
-                        option=option,
-                        message=comment if depth > 0 else "",
-                    )
-                ),
-                timeout=_OP_TIMEOUT,
-            )
-        except Exception as exc:
-            log.warning("%s: %s", stage, exc)
-            return False
-        if isinstance(result, ReportResultReported):
-            return True
-        if isinstance(result, ReportResultAddComment):
-            try:
-                final = await asyncio.wait_for(
-                    client(
-                        request_cls(
-                            peer=peer_obj,
-                            id=msg_ids,
-                            option=result.option,
-                            message=comment,
-                        )
-                    ),
-                    timeout=_OP_TIMEOUT,
-                )
-                return isinstance(final, ReportResultReported)
-            except Exception as exc:
-                log.warning("%s: %s", stage, exc)
-                return False
-        if isinstance(result, ReportResultChooseOption):
-            options = result.options or []
-            preferred = _select_report_option_for_reason(options, reason)
-            ordered: list[bytes] = []
-            if preferred is not None:
-                ordered.append(preferred)
-            for opt in options:
-                value = getattr(opt, "option", None)
-                if value is not None and value != preferred:
-                    ordered.append(value)
-            for value in ordered:
-                await asyncio.sleep(random.uniform(0.25, 0.75))
-                if await _traverse(value, depth + 1):
-                    return True
+    Делегирует в общий честный поток (services.report_target.submit_message_report):
+    на каждом шаге выбора берётся только совпадающая с нарушением опция (или
+    честное «Другое»), без перебора всех вариантов подряд — тот перебор отправлял
+    жалобу под той причиной, что примет Telegram, а не под реальной.
+    """
+    from services.report_target import submit_message_report
+    try:
+        return await submit_message_report(
+            client, request_cls, peer_obj, msg_ids, reason, comment,
+            timeout=_OP_TIMEOUT,
+            pre_sleep=lambda: asyncio.sleep(random.uniform(0.25, 0.75)))
+    except Exception as exc:
+        log.warning("%s: %s", stage, exc)
         return False
-
-    return await _traverse(b"", 0)
 
 
 # ── Отпечатки клиента: СТАРЕЮЩИЙ АКТИВ, требует регулярной актуализации ───────
@@ -8680,17 +8606,6 @@ async def report_peer_deep(
             reason_map[_key] = getattr(_tlt, _type_name)()
         except Exception:
             log_exc_swallow(log, "Сбой в report_peer_deep")
-    # Escalation: primary → all applicable secondary reasons
-    _escalation: dict[str, list[str]] = {
-        "childabuse": ["pornography", "violence", "drugs", "spam", "other"],
-        "drugs": ["childabuse", "violence", "spam", "other"],
-        "violence": ["childabuse", "spam", "drugs", "fake", "other"],
-        "pornography": ["childabuse", "spam", "other", "violence"],
-        "spam": ["other", "violence", "personal", "fake"],
-        "other": ["spam", "violence", "pornography", "drugs"],
-        "copyright": ["spam", "other"],
-    }
-
     _report_bots: dict[str, str] = {
         "childabuse": "stopCA",
         "drugs": "stopCA",
@@ -8700,12 +8615,11 @@ async def report_peer_deep(
         "pornography": "notoscam",
     }
 
+    # Повод — СТРОГО по реальному нарушению. Прежняя «эскалация» добавляла к
+    # поводу более тяжёлые причины (порнография → ещё и насилие над детьми) —
+    # подмена на тяжёлую, ровно то, на что жаловался владелец. Повод ровно один.
     tg_reason = reason_map.get(reason, InputReportReasonOther())
-    # Build ordered reason cycle: primary first, then all secondary
     all_reasons_cycle = [tg_reason]
-    for sec_key in _escalation.get(reason, []):
-        if sec_key in reason_map:
-            all_reasons_cycle.append(reason_map[sec_key])
 
     result = {
         "peer_reported": False,
@@ -9061,10 +8975,10 @@ async def report_peer_deep_v2(  # noqa: C901
         ChannelParticipantsAdmins,
         ReactionEmoji,
         InputMessagesFilterPinned,
-        ReportResultAddComment,
-        ReportResultChooseOption,
-        ReportResultReported,
     )
+    # Опционный поток жалобы на сообщения (строго по реальному поводу) — общий с
+    # массовой жалобой, живёт в services.report_target.
+    from services.report_target import submit_message_report
 
     _RPP = None
     try:
@@ -9124,21 +9038,6 @@ async def report_peer_deep_v2(  # noqa: C901
         except Exception as e:
             log.debug("rpv2: reason_map import %s: %s", _tn, e)
 
-    _escalation: dict[str, list[str]] = {
-        "childabuse": ["pornography", "violence", "drugs", "spam", "other"],
-        "csam": ["pornography", "violence", "drugs", "spam", "other"],
-        "drugs": ["childabuse", "violence", "spam", "other"],
-        "violence": ["childabuse", "spam", "drugs", "fake", "other"],
-        "terrorism": ["childabuse", "violence", "spam", "drugs", "other"],
-        "pornography": ["childabuse", "spam", "other", "violence"],
-        "escort": ["pornography", "childabuse", "spam", "other"],
-        "spam": ["other", "violence", "personal", "fake"],
-        "other": ["spam", "violence", "pornography", "drugs"],
-        "copyright": ["spam", "other"],
-        "fraud": ["spam", "other", "fake", "violence"],
-        "weapons": ["violence", "spam", "other"],
-        "darknet": ["spam", "other", "drugs"],
-    }
     # Несколько ботов-получателей доказательств — по типу нарушения.
     # Пересылка в несколько независимых инстанций усиливает сигнал.
     _fwd_bots_multi: dict[str, list[str]] = {
@@ -9153,10 +9052,13 @@ async def report_peer_deep_v2(  # noqa: C901
         "other": ["notoscam"],
     }
 
+    # Повод жалобы — СТРОГО по реальному нарушению, выбранному оператором.
+    # Раньше здесь была «эскалация»: к поводу добавлялась пачка более тяжёлых
+    # причин (порнография → ещё и насилие над детьми, спам → насилие), и жалоба
+    # уходила под обвинением тяжелее реального. Это и была жалоба владельца —
+    # причина обязана совпадать с нарушением, без подмены на тяжёлую.
     tg_reason = _rm.get(reason, InputReportReasonOther())
-    all_reasons: list = [tg_reason] + [
-        _rm[k] for k in _escalation.get(reason, []) if k in _rm
-    ]
+    all_reasons: list = [tg_reason]
     _raw_pool: list[str] = msg_messages or ([message] if message else [])
     msg_pool: list[str] = [t for t in _raw_pool if t.strip()] or [
         "Report: inappropriate content"
@@ -9210,155 +9112,29 @@ async def report_peer_deep_v2(  # noqa: C901
     async def _timed(coro, timeout: float = 15.0):
         return await asyncio.wait_for(coro, timeout=timeout)
 
-    def _select_report_option(options: list) -> bytes | None:
-        """Pick best-matching option by reason. Returns bytes option value or None."""
-        hints = {
-            "spam": (
-                "spam",
-                "спам",
-                "unwanted",
-                "advertising",
-                "реклам",
-                "unsolicited",
-            ),
-            "violence": (
-                "violence",
-                "violent",
-                "насил",
-                "жест",
-                "жестокост",
-                "harm",
-                "abuse",
-                "hurt",
-            ),
-            "pornography": (
-                "porn",
-                "sexual",
-                "adult",
-                "порно",
-                "сексу",
-                "18+",
-                "explicit",
-                "nudity",
-            ),
-            "childabuse": (
-                "child",
-                "minor",
-                "children",
-                "дет",
-                "несовершен",
-                "csam",
-                "underage",
-                "abuse",
-            ),
-            "copyright": ("copyright", "автор", "dmca", "intellectual", "авторск"),
-            "drugs": (
-                "drug",
-                "нарко",
-                "substance",
-                "наркотик",
-                "нарк",
-                "illegal substance",
-                "narcotic",
-            ),
-            "personal": ("personal", "private", "личн", "privacy", "данн"),
-            "fake": (
-                "fake",
-                "scam",
-                "fraud",
-                "фейк",
-                "мошен",
-                "impersonat",
-                "phishing",
-            ),
-            "other": ("other", "другое", "else", "иное", "прочее"),
-            "weapons": ("weapon", "оружи", "arms", "firearm", "explosive"),
-            "terrorism": ("terror", "extremi", "террор", "экстрем", "incit"),
-            "fraud": ("fraud", "scam", "мошен", "financial", "финанс"),
-            "escort": ("escort", "prostit", "услуг", "сексуальн"),
-            "geo": ("geo", "irrelevant", "geography", "геогр", "not relevant"),
-        }.get(reason, ())
-        opt_texts = [f"'{(getattr(o, 'text', '') or '')}'" for o in options]
-        log.debug("rpv2 option_select reason=%s available=%s", reason, opt_texts)
-        for opt in options:
-            text = (getattr(opt, "text", "") or "").lower()
-            if any(hint in text for hint in hints):
-                val = getattr(opt, "option", None)
-                if val is not None:
-                    return val
-        # Fallback: первый доступный вариант
-        if options:
-            val = getattr(options[0], "option", None)
-            if val is not None:
-                return val
-        log.warning("rpv2 option_select: no option bytes in %s", opt_texts)
-        return None
-
     async def _report_message_ids(
         peer_obj, msg_ids: list[int], comment: str, stage: str
     ) -> bool:
-        """BFS через все доступные опции жалобы. Пробует ВСЕ пути до ReportResultReported.
-        В отличие от линейного перебора — не сдаётся при первом несовпадении.
+        """Жалоба на сообщения через опционный поток, СТРОГО по реальному поводу.
+
+        Раньше здесь был обход-BFS, перебиравший ВСЕ варианты до первого
+        принятого, — то есть жалоба уходила под той причиной, что примет
+        Telegram, а не под реальной (подмена на более тяжёлую). Теперь на каждом
+        шаге выбора берётся только совпадающий с нарушением повод (или честное
+        «Другое»), общий опционный поток — в services.report_target. Нет честной
+        опции → жалоба не отправляется.
         """
-
-        async def _traverse(opt_bytes: bytes, depth: int) -> bool:
-            if depth > 5:
-                return False
-            try:
-                result = await _timed(
-                    client(
-                        MsgReportRequest(
-                            peer=peer_obj,
-                            id=msg_ids,
-                            option=opt_bytes,
-                            message=comment if depth > 0 else "",
-                        )
-                    ),
-                    20.0,
-                )
-            except Exception as e:
-                err = str(e)
-                _record_error(stage, e)
-                if "FLOOD_WAIT" in err.upper():
-                    await asyncio.sleep(_flood(err))
-                return False
-            if isinstance(result, ReportResultReported):
-                return True
-            if isinstance(result, ReportResultAddComment):
-                try:
-                    final = await _timed(
-                        client(
-                            MsgReportRequest(
-                                peer=peer_obj,
-                                id=msg_ids,
-                                option=result.option,
-                                message=comment,
-                            )
-                        ),
-                        15.0,
-                    )
-                    return isinstance(final, ReportResultReported)
-                except Exception as e:
-                    _record_error(stage, e)
-                    return False
-            if isinstance(result, ReportResultChooseOption):
-                opts = result.options or []
-                # Сначала пробуем лучшее совпадение, затем остальные по порядку
-                best_bytes = _select_report_option(opts)
-                ordered: list[bytes] = []
-                if best_bytes is not None:
-                    ordered.append(best_bytes)
-                for o in opts:
-                    v = getattr(o, "option", None)
-                    if v is not None and v != best_bytes:
-                        ordered.append(v)
-                for opt_val in ordered:
-                    await asyncio.sleep(random.uniform(0.4, 1.0))
-                    if await _traverse(opt_val, depth + 1):
-                        return True
+        try:
+            return await submit_message_report(
+                client, MsgReportRequest, peer_obj, msg_ids, reason, comment,
+                timeout=20.0,
+                pre_sleep=lambda: asyncio.sleep(random.uniform(0.4, 1.0)))
+        except Exception as e:
+            err = str(e)
+            _record_error(stage, e)
+            if "FLOOD_WAIT" in err.upper():
+                await asyncio.sleep(_flood(err))
             return False
-
-        return await _traverse(b"", 0)
 
     client = _make_client(session_string, _acc)
     # Потолок на КАЖДЫЙ запрос: см. _Timeboxed. Одной строкой вместо

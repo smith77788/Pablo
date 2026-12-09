@@ -234,7 +234,7 @@ def guard(d: dict, now: datetime) -> dict:
                         "вызывают реакцию Telegram.",
                "consequences": "Операция встанет после текущего действия; продолжить "
                                "можно после проверки причин."}
-    elif lc == "running" and floods >= 3:
+    elif lc == "running" and floods >= 3 and not d.get("journal_unavailable"):
         rec = {"action": "reduce", "label": "Повторить с правками",
                "text": f"Telegram ставил паузы {floods} раз за эту операцию.",
                "basis": "Частые паузы значат, что темп выше, чем терпит Telegram.",
@@ -275,6 +275,14 @@ def _farm_tend_outcome(result: object) -> list[str]:
                        ("lost", "Ресурсов отмечено потерянными")):
         if result[key]:
             lines.append(f"{label}: {result[key]}.")
+    selection = result.get("selection")
+    if (not result["posts"] and not result["bot_posts"] and isinstance(selection, dict)
+            and all(type(selection.get(k)) is int and 0 <= selection[k] <= 2**31 - 1
+                    for k in ("channel_group", "bot"))):
+        selected = selection["channel_group"] + selection["bot"]
+        lines.append(
+            f"В выборке к публикации или проверке бота: {selected}."
+            if selected else "В выборку на этот запуск не попали ресурсы для публикаций или проверок ботов.")
     return lines
 
 
@@ -296,7 +304,8 @@ def outcome(d: dict, *, executor_result: object = None) -> dict | None:
     else:
         if d.get("op_type") == "farm_tend" and lc == "done":
             lines.extend(_farm_tend_outcome(executor_result))
-        lines.append("Журнала по целям нет — итог только со слов исполнителя.")
+        lines.append("Журнал по целям временно недоступен." if d.get("journal_unavailable") else
+                     "Журнала по целям нет — итог только со слов исполнителя.")
     if lc == "stopped":
         lines.append("Остановлена владельцем; исполнитель подтвердил остановку.")
     nxt = None
@@ -313,6 +322,8 @@ def outcome(d: dict, *, executor_result: object = None) -> dict | None:
 
 def params_policy(d: dict) -> str:
     lc = str(d.get("lifecycle") or "")
+    if d.get("journal_unavailable") and lc in TERMINAL + ("waiting", "paused"):
+        return "Журнал временно недоступен. Обновите карточку перед решением о повторе."
     if lc in TERMINAL:
         return ("Операция завершена — её параметры не меняются. «Повторить с правками» "
                 "создаст новую операцию с новым предпросмотром.")

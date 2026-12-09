@@ -16524,9 +16524,10 @@ function _chNamesRender(state) {
   status.className = 'hint';
   status.setAttribute('role', 'status');
   status.tabIndex = -1;
+  status.dataset.historyAction = oldFocused || 'page';
   status.textContent = pending ? 'Загружается история названий…' : error
     ? 'Не удалось обновить историю. ' + error
-    : rows.length ? '' : 'Переименований пока нет.';
+    : rows.length ? 'Записей загружено: ' + rows.length + '.' : 'Переименований пока нет.';
   box.append(status);
   const more = state.total != null && state.offset < state.total;
   if (more || error) {
@@ -16543,8 +16544,8 @@ function _chNamesRender(state) {
     const btn = box.querySelector(`[data-history-action="revert-${i}"]`);
     if (btn) btn.onclick = () => revertChName(state, row, btn);
   });
-  if (oldFocused && state.isVisible()) {
-    const nextFocus = [...box.querySelectorAll('[data-history-action]')].find(
+  if (oldFocused && state.isVisible() && box.closest('details')?.open) {
+    const nextFocus = [...box.querySelectorAll('button[data-history-action]')].find(
       btn => btn.dataset.historyAction === oldFocused && !btn.disabled);
     (nextFocus || status).focus({preventScroll:true});
   }
@@ -18212,7 +18213,7 @@ async function openOpDetail(opId) {
           ? `<button type="button" class="btn btn-p" onclick="openNetworkBuilder(${project})" style="width:100%">Открыть проект</button>`
           : ''}
         </div>`;
-    } else if (['done','partial','failed'].includes(o.status) || (o.status === 'cancelled' && o.lifecycle === 'stopped')) {
+    } else if (!o.journal_unavailable && (['done','partial','failed'].includes(o.status) || (o.status === 'cancelled' && o.lifecycle === 'stopped'))) {
       html += `<div style="padding:8px 16px 0"><button class="btn btn-s" onclick="openOpClone(${Number(o.id)})" style="width:100%">✏️ Повторить с правками</button></div>`;
     }
     if (o.cleanup_available) {
@@ -18261,7 +18262,7 @@ async function openOpDetail(opId) {
     if (typeof opDetTabsHtml === 'function') {
       if (!ex) ex = '<div class="field-note" style="padding:12px 16px">Аккаунты этой операции не назначались по одному — исполнителей подбирал флот.</div>';
       pr = (pr || '<div class="field-note" style="padding:12px 16px">Параметров для показа нет.</div>') + opDetParamsPolicyHtml(o)
-        + (!['waiting','paused'].includes(String(o.lifecycle||'')) ? '' : `<div style="padding:8px 16px 0"><button class="btn btn-s" onclick="openOpClone(${Number(o.id)})" style="width:100%">✏️ Повторить с правками</button></div>`);
+        + (o.journal_unavailable || !['waiting','paused'].includes(String(o.lifecycle||'')) ? '' : `<div style="padding:8px 16px 0"><button class="btn btn-s" onclick="openOpClone(${Number(o.id)})" style="width:100%">✏️ Повторить с правками</button></div>`);
       // Телефон: одна колонка, управление закреплено снизу. Широкий экран:
       // список операций слева, операция справа (opDetSideMount).
       txt('opdetBody', '<div class="odk-split"><aside class="odk-side" id="opdetSide" aria-label="Операции"></aside><div class="odk-layout">'
@@ -18648,7 +18649,7 @@ async function pollOpResult(opId, label, onDone){
 // Инвайт закрывался `done` на 203 целях из 380, и повторить его было нечем:
 // кнопка показывалась только для failed. Зеркалит services/operation_retry.py.
 function opCanRetry(o) {
-  if (o.project_review_required) return false;
+  if (o.project_review_required || o.journal_unavailable) return false;
   const st = String(o.status||'').toLowerCase();
   if (['pending','running','paused','scheduled'].includes(st)) return false;
   if (o.lifecycle === 'stopping') return false;
