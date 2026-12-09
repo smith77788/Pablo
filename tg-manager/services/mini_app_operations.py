@@ -489,20 +489,23 @@ def setup_routes(app: web.Application, pool) -> None:
             f"{op_status.sql_error_reason('q.')} AS error_msg, "
             "q.created_at, q.started_at, q.finished_at, q.scheduled_for, "
             "COALESCE(q.result->>'summary', q.result->>'reason') AS summary, "
-            f"q.result AS _result, q.params AS _params, {_err_cnt}"
+            "q.result AS _result, q.params AS _params"
         )
         _owned = " WHERE q.id=$1 AND q.owner_id=$2"
         try:
             # The card's core state and target evidence must describe the same
             # instant. A worker may commit the stop while this read is on its way.
             row = await pool.fetchrow(
-                "SELECT " + _detail_cols + ", " + _JOURNAL_COLS
+                "SELECT " + _detail_cols + ", " + _err_cnt + ", " + _JOURNAL_COLS
                 + " FROM operation_queue q" + _JOURNAL_JOINS + _owned, op_id, uid)
         except Exception as exc:
             log.warning("operation_status: detail evidence read unavailable (%s)", type(exc).__name__)
             try:
+                # Keep this read independent of operation_log, including the
+                # retry count. NULL represents missing evidence, not zero.
                 row = await pool.fetchrow(
-                    "SELECT " + _detail_cols + " FROM operation_queue q" + _owned, op_id, uid)
+                    "SELECT " + _detail_cols + ", NULL::bigint AS err_cnt"
+                    + " FROM operation_queue q" + _owned, op_id, uid)
             except Exception as queue_exc:
                 log.warning("operation_status: queue read unavailable (%s)", type(queue_exc).__name__)
                 return _err("Статус операции временно недоступен. Попробуйте ещё раз.", 503)
@@ -541,6 +544,8 @@ def setup_routes(app: web.Application, pool) -> None:
                     else _json_qa.loads(_prm_raw or "{}"))
             d["quick_actions"] = _qa.suggest(
                 d.get("op_type"), d.get("status"), _res, op_id=op_id, params=_prm)
+            if not has_evidence:
+                d["quick_actions"] = [a for a in d["quick_actions"] if a["fn"] != "retryOp"]
             if _qa.project_review_required(_res):
                 d["project_review_required"] = True
                 from services.network_builder import project_pilot_enabled
@@ -653,7 +658,7 @@ def setup_routes(app: web.Application, pool) -> None:
             d["accounts_impact"] = []
         # Тот же флаг, что в списке: поддержан ли точечный повтор по упавшим
         # целям. Реестр типов — в движке, экран его не угадывает.
-        d["retry_targets_ok"] = _obus.supports_retry_failed(str(d.get("op_type") or ""))
+        d["retry_targets_ok"] = has_evidence and _obus.supports_retry_failed(str(d.get("op_type") or ""))
         _apply_operation_journal(d, _journal, op_id)
         if (d.get("op_type") == "global_presence_channel"
                 and d.get("lifecycle") == "stopped"):
@@ -684,7 +689,7 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             d["executors"] = await _op_executors(
                 uid, _prm_raw, d.get("stopped_account_ids") or [],
-                d.get("accounts_impact") or [], op_id)
+                d.get("accounts_impact") or [], op_id if has_evidence else None)
         except Exception as _e:
             log.debug("operation_status executors op=%s: %s", op_id, _e)
             d["executors"] = []
