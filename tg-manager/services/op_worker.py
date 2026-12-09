@@ -1468,7 +1468,7 @@ def _scheduled_fail_key(op_type, summary) -> str:
 
     # Цифры убираем: «осталось 41» и «осталось 40» — та же проблема.
     norm = re.sub(r"\d+", "#", " ".join(str(summary or "").split()))
-    return f"sched_fail:{op_type}:" + hashlib.sha1(norm.encode()).hexdigest()[:16]
+    return f"sched_fail:{op_type}:" + hashlib.sha256(norm.encode()).hexdigest()[:16]
 
 
 async def _scheduled_report_wanted(pool, owner_id, op_type, params, result, final_status, summary) -> bool:

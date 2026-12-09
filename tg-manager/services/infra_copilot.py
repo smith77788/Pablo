@@ -1329,7 +1329,7 @@ def _critical_alert_key(insights: list[CopilotInsight]) -> str:
     parts = sorted(
         f"{i.category}|" + re.sub(r"\d+", "#", " ".join(str(i.title).split()))
         for i in insights)
-    return "copilot_critical:" + hashlib.sha1("\n".join(parts).encode()).hexdigest()[:16]
+    return "copilot_critical:" + hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
 
 
 def _format_critical_alert(insights: list[CopilotInsight]) -> str:
