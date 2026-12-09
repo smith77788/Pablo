@@ -5819,6 +5819,47 @@ async def _watchdog_protective_failures(
             seen[name] = total
 
 
+async def _nap_with_pickup(pool: asyncpg.Pool, bot: Bot, seconds: float,
+                           role: str, claims: "asyncio.Lock | None" = None) -> None:
+    """Сон поллера между кругами, который прерывает новая операция.
+
+    Раньше здесь был голый `asyncio.sleep(_POLL_INTERVAL)`, и операция,
+    поставленная владельцем, ждала его целиком: от «Запустить» до старта в
+    среднем ~4 с, до 10 с (services/op_submit_wake.py). Теперь `submit` будит
+    сон, и делается ТОТ ЖЕ разбор очереди, что на круге, — без сторожей и
+    обслуживания, чтобы их ритм по счётчику кругов не менялся. Потом сон
+    продолжается до конца интервала.
+
+    Разбор только под арендой исполнителя (её проверяет и диспетчер подсказок
+    фабрики): будильник не даёт права брать очередь. `claims` — замок, которым
+    круг уже сериализует захваты подсказок; разбор по будильнику встаёт в ту
+    же очередь, а не идёт параллельно с ними.
+    """
+    from services import op_submit_wake as _wake
+
+    deadline = time.monotonic() + max(0.0, seconds)
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return
+        if not await _wake.nap(left):
+            return
+        if _shutting_down:
+            return
+        try:
+            if claims is None:
+                if await _rguard.acquire_executor_lease(pool, _WORKER_ID, role):
+                    await _process_pending(pool, bot)
+            else:
+                async with claims:
+                    if await _rguard.acquire_executor_lease(pool, _WORKER_ID, role):
+                        await _process_pending(pool, bot)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.exception("op_worker: разбор очереди по будильнику упал: %s", e)
+
+
 async def run(pool: asyncpg.Pool, bot: Bot) -> None:
     """Запускается как asyncio.create_task(op_worker.run(pool, bot)) в main.py.
 
@@ -6022,12 +6063,18 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
         except Exception as e:
             log.exception("op_worker watchdog cycle error: %s", e)
         if not factory_wake.immediate:
-            await asyncio.sleep(_POLL_INTERVAL)
+            await _nap_with_pickup(pool, bot, _POLL_INTERVAL, _role)
             continue
         # Wait independently, serialize claims (both read the same in-process
         # capacity), and retain the ordinary scan deadline if nothing wakes us.
         deadline = time.monotonic() + _POLL_INTERVAL
         claims = asyncio.Lock()
+
+        async def dispatch_submit_wake():
+            # Новая операция владельца — сразу, а не через остаток интервала
+            # (см. _nap_with_pickup). Тот же замок, что у подсказок ниже.
+            await _nap_with_pickup(
+                pool, bot, deadline - time.monotonic(), _role, claims)
 
         async def dispatch_factory_hint():
             hints = await factory_wake.take(_POLL_INTERVAL)
@@ -6054,10 +6101,14 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
                 await asyncio.gather(
                     _maintenance_step("factory_dispatch_hint", dispatch_factory_hint),
                     _maintenance_step("owner_health_dispatch_hint", dispatch_owner_health_hint),
+                    _maintenance_step("submit_wake", dispatch_submit_wake),
                 )
         else:
-            await _maintenance_step("factory_dispatch_hint", dispatch_factory_hint)
-        await asyncio.sleep(max(0, deadline - time.monotonic()))
+            await asyncio.gather(
+                _maintenance_step("factory_dispatch_hint", dispatch_factory_hint),
+                _maintenance_step("submit_wake", dispatch_submit_wake),
+            )
+        await _nap_with_pickup(pool, bot, deadline - time.monotonic(), _role, claims)
 
 
 async def _follower_round(

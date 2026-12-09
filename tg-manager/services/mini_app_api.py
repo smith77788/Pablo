@@ -12950,12 +12950,20 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             key = (int(st.st_mtime), int(st.st_size))
             from services import miniapp_minify as _mm
             if _MINIAPP_GZ.get("key") != key or not _MINIAPP_GZ.get("html"):
-                try:
+                def _read_and_minify() -> str:
                     with open(_index_path, "rb") as _f:
                         _raw = _f.read().decode("utf-8")
                     # Без комментариев и отступов: −25% сжатого размера на
                     # холодном старте (services/miniapp_minify.py).
-                    _html = _mm.safe(_mm.minify_html, _raw, "index.html")
+                    return _mm.safe(_mm.minify_html, _raw, "index.html")
+                try:
+                    # В ПОТОКЕ: минификация 2 МБ страницы — ~0,4 с чистого
+                    # CPU, и на цикле событий она останавливала весь процесс
+                    # (бот, операции, другие ответы) при первом открытии
+                    # после каждой выкладки. Тест:
+                    # tests/test_first_open_after_deploy_does_not_freeze.py.
+                    import asyncio as _aio_mini  # блок исполняют и стенды без asyncio
+                    _html = await _aio_mini.to_thread(_read_and_minify)
                 except OSError:
                     return web.FileResponse(_index_path)
                 _MINIAPP_GZ.clear()
@@ -12994,7 +13002,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             _bodies = _MINIAPP_GZ.setdefault("bodies", {})
             if etag not in _bodies:
                 import gzip as _gzip
-                _bodies[etag] = _gzip.compress(
+                import asyncio as _aio_gz
+                _bodies[etag] = await _aio_gz.to_thread(
+                    _gzip.compress,
                     _ma.stamp_versions(_page_html, versions).encode("utf-8"), 6)
                 while len(_bodies) > 4:
                     del _bodies[next(iter(_bodies))]
@@ -13068,11 +13078,17 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             if not hit or hit[0] != key:
                 import gzip as _gzip
                 from services import miniapp_minify as _mm
-                with open(full, "rb") as _f:
-                    _src = _f.read().decode("utf-8")
                 _fn = _mm.strip_js if full.endswith(".js") else _mm.strip_css
-                hit = (key, _gzip.compress(
-                    _mm.safe(_fn, _src, os.path.basename(full)).encode("utf-8"), 6))
+
+                def _minify_and_gzip() -> bytes:
+                    with open(full, "rb") as _f:
+                        _src = _f.read().decode("utf-8")
+                    return _gzip.compress(
+                        _mm.safe(_fn, _src, os.path.basename(full)).encode("utf-8"), 6)
+                # В потоке, как и страница: девяносто скриптов экранов при
+                # первом открытии после выкладки — ещё ~0,4 с CPU подряд.
+                import asyncio as _aio_asset
+                hit = (key, await _aio_asset.to_thread(_minify_and_gzip))
                 _ASSET_GZ[full] = hit
             if _accepts_br:
                 import gzip as _gz_br

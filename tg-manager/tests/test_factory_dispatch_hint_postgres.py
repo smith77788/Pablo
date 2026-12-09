@@ -38,8 +38,14 @@ def test_confirmed_private_factory_starts_through_the_real_loop(monkeypatch, use
     monkeypatch.setattr(worker, "circuit_breaker_status", AsyncMock(return_value={}))
     monkeypatch.setattr(worker._infra_mem, "is_account_quarantined", AsyncMock(return_value=False))
     monkeypatch.setattr(worker, "_shutting_down", False)
+    # Быстрых дорог к старту две: подсказка фабрики и общий будильник
+    # исполнителя на постановку (services/op_submit_wake.py). Каждый прогон
+    # оставляет РОВНО одну, иначе зелёный результат не говорит, какая сработала.
     if not use_hint:
         monkeypatch.setattr(factory_dispatch_hint, "offer", lambda *a: None)
+    else:
+        from services import op_submit_wake
+        monkeypatch.setattr(op_submit_wake, "poke", lambda: None)
 
     def no_client(*a, **k):
         raise AssertionError("No Telegram client may be created")
@@ -92,7 +98,11 @@ def test_confirmed_private_factory_starts_through_the_real_loop(monkeypatch, use
                     (op,) = ids
                     delay = await asyncio.wait_for(boundary, worker._POLL_INTERVAL+4) - t0
                     print(f"group={is_group} hint={use_hint} signed submit to synthetic Telegram boundary: {delay:.3f} s")
-                    assert delay < 2 if use_hint else delay >= worker._POLL_INTERVAL - 1
+                    # Раньше без подсказки операция ждала круг поллера
+                    # (delay >= _POLL_INTERVAL - 1). Теперь её будит общий
+                    # будильник на постановку: тот же обычный разбор очереди
+                    # со всеми его проверками, только сразу.
+                    assert delay < 2
                     tasks = [t for t in worker._active_op_tasks if t.get_name()==f"op:{op}"]
                     if tasks:
                         await asyncio.wait_for(asyncio.gather(*tasks),5)
