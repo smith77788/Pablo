@@ -7,8 +7,8 @@ let _edEpoch = 0, _edEdits = 0;
 // Канал, чьи правила открыты (виртуальный администратор канала); null — общие.
 let _edChannel = null;
 
-function _edPath() {
-  return '/api/miniapp/editorial/policy' + (_edChannel ? '?channel=' + encodeURIComponent(_edChannel) : '');
+function _edPath(path = '/api/miniapp/editorial/policy') {
+  return path + (_edChannel ? '?channel=' + encodeURIComponent(_edChannel) : '');
 }
 
 function _edScreen() {
@@ -33,51 +33,56 @@ function _edActive(view) {
   return view === _edEpoch && STACK.at(-1) === 's-editorial';
 }
 
-async function openEditorialRules(channelId) {
+async function openEditorialRules(channelId, draft = '') {
   _edChannel = channelId ? String(channelId) : null;
   const view = ++_edEpoch;
   _edScreen();
   push('s-editorial');
   const body = document.getElementById('s-editorial-body');
-  body.oninput = () => ++_edEdits;
+  body.oninput = () => {
+    ++_edEdits;
+    document.getElementById('edTryOut').textContent = '';
+  };
   document.querySelector('#s-editorial .hdr-title').textContent = _edChannel ? 'Правила · '+_edChannel : 'Общие правила';
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     const d = await api(_edPath());
-    if (_edActive(view)) body.innerHTML = _edRender(d.policy || {});
+    if (_edActive(view)) {
+      body.innerHTML = _edRender(d.policy || {});
+      document.getElementById('edTry').value = draft;
+    }
   } catch (e) {
     if (_edActive(view)) body.innerHTML = errHtml(errRu(e), 'openEditorialRules(_edChannel)');
   }
 }
 
 function _edRender(p) {
-  const dup = Math.round((Number(p.dup_threshold) || 0.6) * 100);
-  const dupOpts = [40, 50, 60, 70, 80, 90].map(function (x) {
-    return '<option value="' + x + '"' + (x === dup ? ' selected' : '') + '>' + x + '%' +
-      (x === 60 ? ' (по умолчанию)' : '') + '</option>';
+  const dup = Math.round((Number(p.dup_threshold) || 0.6) * 1000) / 10;
+  const dupOpts = Array.from(new Set([30, 40, 50, 60, 70, 80, 90, 100, dup])).sort((a,b)=>a-b).map(function (x) {
+    return '<option value="' + x + '"' + (x === dup ? ' selected' : '') + '>' + x + '%</option>';
   }).join('');
   const maxChars = p.max_chars < 4096 ? p.max_chars : '';
+  const pillars = (p.pillars || []).map(x => x.name + ': ' + x.weight).join('\n');
   const mode = ['manual', 'semi', 'autonomous'].indexOf(p.autonomy_mode) >= 0 ? p.autonomy_mode : 'manual';
   const modeOpt = function (val, label) {
     return '<option value="' + val + '"' + (val === mode ? ' selected' : '') + '>' + label + '</option>';
   };
-  return '' +
-    _edChannelActions(p) +
+  return _edChannelActions(p) +
     '<div class="sec">Режим администратора</div>' +
     '<div class="lst" style="padding:14px">' +
       '<div class="field"><label for="edMode">Что редактор делает с браком</label>' +
         '<select id="edMode">' +
           modeOpt('manual', 'Только советует — не блокирует') +
-          modeOpt('semi', 'Блокирует явный брак (запрещённые слова и начала)') +
-          modeOpt('autonomous', 'Полный контроль — блокирует любой брак и повтор') +
+          modeOpt('semi', 'Блокирует запрещённые слова и начала') +
+          modeOpt('autonomous', 'Блокирует любые нарушения и повторы') +
         '</select>' +
         '<div class="field-note">Причины остановки видны в итоге операции.</div></div>' +
     '</div>' +
     '<div class="sec">Повторы</div>' +
     '<div class="lst" style="padding:14px">' +
-      '<div class="field"><label for="edDup">Считать повтором, если текст совпадает на</label>' +
+      '<div class="field"><label for="edDup">Порог совпадения текста</label>' +
         '<select id="edDup">' + dupOpts + '</select>' +
-        '<div class="field-note">Чем ниже порог, тем строже проверка.</div></div>' +
+        '<div class="field-note">Ниже порог — строже проверка.</div></div>' +
     '</div>' +
     '<div class="sec">Голос канала</div>' +
     '<div class="lst" style="padding:14px">' +
@@ -102,21 +107,21 @@ function _edRender(p) {
     '</div>' +
     '<div class="sec">Рубрики канала</div>' +
     '<div class="lst" style="padding:14px">' +
-      '<div class="field"><label for="edPillars">Одна рубрика на строку, доля через двоеточие</label>' +
+      '<div class="field"><label for="edPillars">Рубрика и её вес</label>' +
         '<textarea id="edPillars" rows="4" oninput="edPillarsPreview()" placeholder="Новости: 3&#10;Полезное: 2&#10;Реклама: 1">' +
-          esc((p.pillars || []).map(function (x) { return x.name + ': ' + x.weight; }).join('\n')) +
+          esc(pillars) +
         '</textarea>' +
-        '<div class="field-note">До 12 рубрик, вес 1–10. Например: «Новости: 3» втрое чаще рубрики с весом 1.</div>' +
+        '<div class="field-note">По одной на строку: «Новости: 3». До 12 рубрик, вес 1–10.</div>' +
         '<div id="edPillarsPrev" style="font-size:12px;line-height:1.5;margin-top:6px">' +
-          _edPillarsHtml((p.pillars || []).map(function (x) { return x.name + ': ' + x.weight; }).join('\n')) + '</div></div>' +
+          _edPillarsHtml(pillars) + '</div></div>' +
       '<div class="field-err" id="edErr" role="alert"></div>' +
       '<button class="btn btn-p" id="edSaveBtn" onclick="saveEditorialRules()" style="width:100%;min-height:44px">Сохранить правила</button>' +
     '</div>' +
-    '<div class="sec">Проверка по сохранённым общим правилам</div>' +
+    '<div class="sec">Проверка по правилам в форме</div>' +
     '<div class="lst" style="padding:14px">' +
-      '<div class="field"><textarea id="edTry" rows="4" maxlength="4096" placeholder="Вставьте пост — редактор скажет, что бы он поправил"></textarea></div>' +
-      '<button class="btn btn-s" id="edTryBtn" onclick="tryEditorialReview()" style="width:100%">✍️ Проверить</button>' +
-      '<div id="edTryOut" style="margin-top:10px;font-size:13px;line-height:1.5"></div>' +
+      '<div class="field"><textarea id="edTry" rows="4" maxlength="4096" aria-label="Текст поста" placeholder="Текст поста"></textarea></div>' +
+      '<button class="btn btn-s" id="edTryBtn" onclick="tryEditorialReview()" style="width:100%;min-height:44px">Проверить</button>' +
+      '<div id="edTryOut" role="status" style="font-size:13px;line-height:1.5"></div>' +
     '</div>';
 }
 
@@ -180,7 +185,10 @@ async function edCopyGeneral() {
     if (!g.configured) { toast('Общие правила ещё не заданы'); return; }
     // Форма — это правила канала; помечаем как «свои», чтобы кнопка
     // сменилась на возврат к общим только после сохранения.
-    document.getElementById('s-editorial-body').innerHTML = _edRender(Object.assign({}, g, {configured: false}));
+    const text = document.getElementById('edTry').value;
+    ++_edEdits;
+    document.getElementById('s-editorial-body').innerHTML = _edRender({...g, configured: false});
+    document.getElementById('edTry').value = text;
     toast('📋 Общие правила в форме — поправьте и сохраните');
   } catch (e) {
     if (_edActive(view)) toast('⚠️ ' + errRu(e));
@@ -196,7 +204,7 @@ async function edResetToGeneral() {
   ++_edEdits;
   try {
     await api(path, {method: 'DELETE'});
-    if (_edActive(view)) openEditorialRules(_edChannel);
+    if (_edActive(view)) openEditorialRules(_edChannel, document.getElementById('edTry').value);
   } catch (e) {
     if (_edActive(view)) toast('⚠️ ' + errRu(e));
   } finally {
@@ -209,15 +217,9 @@ function _edWords(id) {
     .split(/[,\n]/).map(function (s) { return s.trim(); }).filter(Boolean);
 }
 
-async function saveEditorialRules() {
-  const view = _edEpoch;
-  const errEl = document.getElementById('edErr');
-  const btn = document.getElementById('edSaveBtn');
-  if (!btn || btn.disabled) return;
-  const edit = ++_edEdits;
-  errEl.style.display = 'none';
+function _edPolicy() {
   const v = function (id) { const x = document.getElementById(id).value.trim(); return x === '' ? null : x; };
-  const payload = {
+  return {
     dup_threshold: Number(document.getElementById('edDup').value) / 100,
     max_emoji: v('edEmoji'),
     max_cta: v('edCta'),
@@ -225,10 +227,18 @@ async function saveEditorialRules() {
     max_chars: v('edMax'),
     forbidden_words: _edWords('edWords'),
     banned_openings: _edWords('edOpenings'),
-    pillars: document.getElementById('edPillars').value || '',
   };
-  var modeEl = document.getElementById('edMode');
-  if (modeEl) payload.autonomy_mode = modeEl.value;
+}
+
+async function saveEditorialRules() {
+  const view = _edEpoch;
+  const errEl = document.getElementById('edErr');
+  const btn = document.getElementById('edSaveBtn');
+  if (!btn || btn.disabled) return;
+  const edit = ++_edEdits;
+  errEl.style.display = 'none';
+  const payload = {..._edPolicy(), autonomy_mode: document.getElementById('edMode').value,
+    pillars: document.getElementById('edPillars').value};
   btn.disabled = true; btn.textContent = '⏳ Сохраняю…';
   try {
     const d = await api(_edPath(), { method: 'PUT', body: JSON.stringify(payload) });
@@ -250,27 +260,31 @@ async function saveEditorialRules() {
 }
 
 // Совет редактора в виде HTML-блока ('' — замечаний нет).
-function editorialAdviceHtml(r) {
+function editorialAdviceHtml(r, preview) {
   if (!r || !r.needs_review || !(r.reasons || []).length) return '';
   return '<div style="padding:10px 12px;border-radius:10px;background:rgba(251,146,60,.10);line-height:1.5">' +
     '<b>✍️ Редактор советует проверить:</b><br>' +
     r.reasons.map(function (x) { return '• ' + esc(x); }).join('<br>') +
-    '<br><span style="opacity:.7">Это подсказка — публиковать можно как есть.</span></div>';
+    (preview ? '' : '<br><span style="opacity:.7">Это подсказка — публиковать можно как есть.</span>') + '</div>';
 }
 
 async function tryEditorialReview() {
-  const text = (document.getElementById('edTry').value || '').trim();
+  const draft = document.getElementById('edTry');
   const out = document.getElementById('edTryOut');
-  if (!text) { out.innerHTML = '<span style="color:var(--hint)">Вставьте текст поста</span>'; return; }
+  const text = draft.value.trim();
+  if (!text) { draft.focus(); return; }
   const btn = document.getElementById('edTryBtn');
+  const view = _edEpoch, edit = _edEdits;
+  const current = () => _edActive(view) && edit === _edEdits;
   btn.disabled = true;
-  out.innerHTML = '<span style="color:var(--hint)">Проверяю…</span>';
+  out.textContent = 'Проверяю…';
   try {
-    const r = await api('/api/miniapp/editorial/review', { method: 'POST', body: JSON.stringify({ text: text }) });
-    out.innerHTML = editorialAdviceHtml(r) ||
-      '<span style="color:var(--green)">✅ Замечаний нет: не похоже на недавние посты и правила соблюдены.</span>';
+    const r = await api(_edPath('/api/miniapp/editorial/review'), {
+      method: 'POST', body: JSON.stringify({text, policy: _edPolicy()}),
+    });
+    if (current()) out.innerHTML = editorialAdviceHtml(r, true) || 'Замечаний нет';
   } catch (e) {
-    out.innerHTML = errHtml(errRu(e, 'Не удалось проверить'), 'tryEditorialReview()');
+    if (current()) out.innerHTML = errHtml(errRu(e, 'Не удалось проверить'), 'tryEditorialReview()');
   } finally {
     btn.disabled = false;
   }

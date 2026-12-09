@@ -65,7 +65,8 @@ def test_card_code_is_explicit_temporary_and_race_safe():
     html = (root/'mini_app/index.html').read_text()
     detail = html[html.index('function buildAccDetail('):]
     button = 'onclick="requestAccountLoginCode(${a.id})"'
-    assert button in detail[:detail.index('<details class="acc-actions"')]
+    special = detail.index("UI.resourceFold('Особые действия'")
+    assert button in detail[special:detail.index("UI.resourceFold(", special + 1)]
     assert button not in html[:html.index('function buildAccDetail(')]
     assert "if(id==='mo-account-code') clearAccountLoginCode();" in html
     script = r'''
@@ -76,10 +77,16 @@ const ctx={document:{getElementById:id=>els[id]},showModal:()=>{},clearTimeout:(
 vm.createContext(ctx);
 const html=fs.readFileSync(process.argv[2],'utf8');
 ctx.esc=x=>String(x??'');ctx.accReasonHuman=()=>'';ctx.accClearanceHtml=()=>'';
+vm.runInContext(fs.readFileSync(process.argv[3],'utf8'),ctx);
 vm.runInContext(html.slice(html.indexOf('function buildAccDetail('),html.indexOf('// ── Channels',html.indexOf('function buildAccDetail('))),ctx);
 const card=ctx.buildAccDetail({account:{id:7,is_active:true}});
 assert(card.includes('onclick="requestAccountLoginCode(7)"'));
-assert(card.indexOf('requestAccountLoginCode(7)')<card.indexOf('<details class="acc-actions"'));
+const codeButton=card.indexOf('requestAccountLoginCode(7)');
+const foldStart=card.lastIndexOf('<details',codeButton);
+const foldEnd=card.indexOf('</details>',codeButton);
+const fold=card.slice(foldStart,foldEnd);
+assert(foldStart>=0 && foldEnd>codeButton && fold.includes('Особые действия'));
+assert(!fold.split('>')[0].includes(' open'));
 vm.runInContext('const _API_INFLIGHT=new Map();'+html.slice(html.indexOf('async function api('),html.indexOf('async function _apiRaw(')),ctx);
 vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),ctx);
 (async()=>{
@@ -94,7 +101,7 @@ requests.shift().resolve({code:'54321'});await pending;assert.equal(els.accountC
 requests.shift().resolve({code:'67890'});await reopened;assert.equal(els.accountCodeValue.value,'67890');
 })().catch(e=>{console.error(e);process.exitCode=1});
 '''
-    result = subprocess.run(['node','-e',script,str(root/'mini_app/screens/account_code.js'),str(root/'mini_app/index.html')], capture_output=True,text=True,check=False)
+    result = subprocess.run(['node','-e',script,str(root/'mini_app/screens/account_code.js'),str(root/'mini_app/index.html'),str(root/'mini_app/screens/ui_kit.js')], capture_output=True,text=True,check=False)
     assert result.returncode == 0, result.stderr
 
 

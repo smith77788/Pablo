@@ -63,11 +63,190 @@ async function reauthAccount(id) {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
-// Кэшируем только НЕОТФИЛЬТРОВАННУЮ первую страницу: показать из кэша срез
-// («спамблок», поиск по номеру) значило бы показать не то, что выбрано сейчас.
+// Bind every reply (including pagination) to the exact filter, sort and
+// session that produced it. A late reply may never replace another slice.
+let _accListState = null;
+
 function _accUnfiltered() {
   return !ACC_SEARCH && (!ACC_FILTER || ACC_FILTER === 'all') && !ACC_STAGE_FILTER
     && !ACC_POOL_FILTER && !ACC_GEO_FILTER && !ACC_TAG_FILTER;
+}
+
+function _accListCurrent(state) {
+  return state && _accListState === state && state.session === TK && state.query === _accQuery(0);
+}
+
+function _accListSelectionReset() {
+  ACC_SEL.clear();
+  ACC_SEL_ALL_FILTERED = false;
+  if (ACC_SEL_MODE) updateAccSelBar();
+}
+
+function _accListStatus(message, retry = null) {
+  const list = document.getElementById('accList');
+  if (!list) return;
+  let note = document.getElementById('accListStatus');
+  if (!message) { note?.remove(); return; }
+  if (!note) {
+    note = document.createElement('div');
+    note.id = 'accListStatus';
+    note.className = 'hint';
+    note.setAttribute('role','status');
+    note.style.cssText = 'padding:8px 16px;overflow-wrap:anywhere';
+    list.before(note);
+  }
+  note.textContent = message;
+  if (retry) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-s';
+    button.style.cssText = 'margin-top:7px;min-height:44px';
+    button.textContent = 'Повторить обновление';
+    button.onclick = retry;
+    note.append(document.createElement('br'),button);
+  }
+}
+
+function _accListPager(state, error = '') {
+  const box = document.getElementById('accLoadMore');
+  if (!box) return;
+  box.replaceChildren();
+  if (!state.ready || !ACC_HAS_MORE) return;
+  if (ACC_LOADING || error) {
+    const note = document.createElement('p');
+    note.className = 'hint';
+    note.setAttribute('role','status');
+    note.textContent = ACC_LOADING ? 'Загружаем следующую страницу…' : error;
+    box.append(note);
+  }
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn btn-s';
+  button.style.cssText = 'width:100%;min-height:44px;white-space:normal';
+  button.disabled = ACC_LOADING;
+  const count = ACC_FILTERED_TOTAL == null ? String(CUR_ACCS.length) : CUR_ACCS.length + ' из ' + ACC_FILTERED_TOTAL;
+  button.textContent = error ? 'Повторить загрузку страницы' : 'Загрузить ещё · показано ' + count;
+  button.onclick = () => loadMoreAccounts();
+  box.append(button);
+}
+
+function _accListUnique(rows, known = []) {
+  const seen = new Set(known.map(account=>String(account.id)));
+  return rows.filter(account=>{
+    const id = account?.id == null ? '' : String(account.id);
+    if (!/^\d+$/.test(id) || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
+function _accListMetadata(page) {
+  ACC_HAS_MORE = page?.has_more === true;
+  ACC_FILTERED_TOTAL = Number.isSafeInteger(page?.filtered_total) && page.filtered_total >= 0
+    ? page.filtered_total : null;
+}
+
+function _accListCacheKey() {
+  // No shared cache on browser sign-in where the Telegram owner is unknown.
+  const owner = String(tg?.initDataUnsafe?.user?.id || '');
+  return /^\d+$/.test(owner) ? 'infragram_cache_accounts:' + owner : null;
+}
+
+async function _accLoadFirst() {
+  const last = _accListState;
+  const query = _accQuery(0), session = TK;
+  const same = last?.session === session && last.query === query;
+  const keep = same && last.ready;
+  const state = {query,session,ready:keep,pending:true,firstFailed:false};
+  _accListState = state;
+  ACC_LOADING = false;
+  _accListSelectionReset();
+  if (!keep) {
+    CUR_ACCS = [];
+    ACC_OFFSET = 0;
+    _accListMetadata(null);
+  }
+  const input = document.getElementById('accSearch');
+  if (input && !input.dataset.accSliceGuard) {
+    input.dataset.accSliceGuard = '1';
+    input.addEventListener('input',()=>{
+      // onAccSearch changes the query before its debounce runs. Retire the
+      // old pager and selection in that interval as well.
+      if (!_accListCurrent(_accListState)) {
+        _accListState = null;
+        CUR_ACCS = [];
+        ACC_OFFSET = 0;
+        ACC_LOADING = false;
+        _accListMetadata(null);
+        _accListSelectionReset();
+        document.getElementById('accList')?.replaceChildren();
+        document.getElementById('accLoadMore')?.replaceChildren();
+        if (typeof uxStale === 'function') uxStale('accList',false);
+        _accListStatus('Готовим новый срез…');
+      }
+    });
+  }
+  const cacheKey = _accUnfiltered() ? _accListCacheKey() : null;
+  if (!keep) {
+    const cached = cacheKey ? getCached(cacheKey) : null;
+    if (cached?.query === query && cached.accounts?.length) {
+      CUR_ACCS = _accListUnique(cached.accounts);
+      state.ready = CUR_ACCS.length > 0;
+      updateAccKpi(CUR_ACCS,cached.stats);
+      renderAccounts(CUR_ACCS);
+      if (typeof uxStale === 'function') uxStale('accList', true);
+    } else {
+      _accToolsShown(true);
+      const list = document.getElementById('accList');
+      if (list) list.replaceChildren();
+    }
+  } else {
+    renderAccounts(CUR_ACCS);
+  }
+  document.getElementById('accLoadMore')?.replaceChildren();
+  _accListStatus(state.ready ? 'Обновляем список. Пока показаны предыдущие данные.' : 'Загружаем выбранный список…');
+  try {
+    const ad = await api(query);
+    if (!_accListCurrent(state)) return;
+    if (!Array.isArray(ad?.accounts) || (!ad.accounts.length && ad.page?.has_more === true)) {
+      throw new Error('Получена неполная страница');
+    }
+    catalogResourceMenus.account = ad.resource_menu === true;
+    CUR_ACCS = _accListUnique(ad.accounts);
+    ACC_OFFSET = ad.accounts.length;
+    _accListMetadata(ad.page);
+    state.ready = true;
+    const count = ad.stats?.total ?? (_accUnfiltered() ? ACC_FILTERED_TOTAL : null);
+    if (count != null) {
+      const label = count + ' ' + plural(count,'аккаунт','аккаунта','аккаунтов');
+      const el = document.getElementById('acc-cnt');
+      if (el) el.textContent = label;
+      txt('m-acc-cnt',label);
+    }
+    updateAccKpi(CUR_ACCS,ad.stats);
+    // Empty aggregation must not silently clear the currently applied stage.
+    if (!ACC_STAGE_FILTER || Object.values(ad.stats?.by_stage || {}).some(Boolean)) renderStageChips(ad.stats?.by_stage);
+    renderAccounts(CUR_ACCS);
+    _accListStatus('');
+    _accListPager(state);
+    if (cacheKey) setCache(cacheKey,{query,accounts:CUR_ACCS.slice(0,60),stats:ad.stats});
+  } catch(e) {
+    if (!_accListCurrent(state)) return;
+    state.firstFailed = true;
+    const reason = errRu(e,'Не удалось загрузить список');
+    _accListStatus(state.ready
+      ? 'Не удалось обновить список. Показаны предыдущие данные: ' + reason
+      : 'Список недоступен: ' + reason, reloadAccounts);
+    // Only rows from the exact same filter remain. Do not extend an
+    // unverified snapshot or turn it into an all-filtered operation.
+    _accListMetadata(null);
+  } finally {
+    if (_accListCurrent(state)) {
+      if (typeof uxStale === 'function') uxStale('accList',false);
+      state.pending = false;
+      if (ACC_SEL_MODE) updateAccSelBar();
+    }
+  }
 }
 
 // Вход владельца в Infragram относится ко всему приложению, не к строке флота.
@@ -100,46 +279,7 @@ async function loadAccounts() {
   fleetToolsInit('accounts');
   loadAccTags();
   fsLoadCareful();
-  // Экран открывается последними данными, а не спиннером: ответ по сотне
-  // аккаунтов со статистикой идёт секунды, и всё это время список был пуст.
-  // Кэш называет себя полоской «показаны последние данные» (ux_kit.uxStale).
-  if (_accUnfiltered() && !CUR_ACCS.length) {
-    const c = getCached('infragram_cache_accounts');
-    if (c && (c.accounts || []).length) {
-      CUR_ACCS = c.accounts;
-      ACC_OFFSET = CUR_ACCS.length;
-      updateAccKpi(CUR_ACCS, c.stats);
-      renderAccounts(CUR_ACCS);
-      if (typeof uxStale === 'function') uxStale('accList', true);
-    }
-  }
-  // Accounts and channels load independently — one failure doesn't break the other
-  api(_accQuery(0)).then(ad => {
-    catalogResourceMenus.account = ad.resource_menu === true;
-    CUR_ACCS = ad.accounts||[];
-    ACC_HAS_MORE = !!(ad.page && ad.page.has_more);
-    if (ad.page && ad.page.filtered_total!=null) ACC_FILTERED_TOTAL = ad.page.filtered_total;
-    ACC_OFFSET = CUR_ACCS.length;
-    // Истинное число из серверной агрегации (страница ограничена LIMIT)
-    const cnt = (ad.stats && ad.stats.total!=null) ? ad.stats.total : CUR_ACCS.length;
-    document.getElementById('acc-cnt').textContent = cnt ? cnt+' '+plural(cnt, 'аккаунт', 'аккаунта', 'аккаунтов') : '';
-    txt('m-acc-cnt', cnt+' '+plural(cnt, 'аккаунт', 'аккаунта', 'аккаунтов'));
-    updateAccKpi(CUR_ACCS, ad.stats);
-    renderStageChips(ad.stats && ad.stats.by_stage);
-    renderAccounts(CUR_ACCS);
-    renderLoadMore(ad.page);
-    if (typeof uxStale === 'function') uxStale('accList', false);
-    if (_accUnfiltered()) {
-      setCache('infragram_cache_accounts',
-               {accounts: CUR_ACCS.slice(0, 60), stats: ad.stats});
-    }
-  }).catch(e => {
-    if (typeof uxStale === 'function') uxStale('accList', false);
-    // Кэш уже на экране — затирать его ошибкой нельзя: показанные строки
-    // честнее пустоты, а про обрыв скажет полоска «нет сети».
-    if (CUR_ACCS.length) { toast('⚠️ ' + errRu(e, 'Не удалось обновить список')); return; }
-    document.getElementById('accList').innerHTML=errHtml(errRu(e),'loadAccounts()');
-  });
+  const list = _accLoadFirst();
   loadAccSurvival();
   // Превью на вкладке аккаунтов показывает ТРИ канала. Раньше оно тянуло срез в
   // 500 строк и затирало им CUR_CHANNELS — тот самый список, который экран
@@ -161,58 +301,49 @@ async function loadAccounts() {
   }).catch(() => {
     txt('chPreview', '');
   });
+  await list;
 }
 
-// Перезагрузить срез с сервера (offset=0). Серверная фильтрация — срез считается
-// по ВСЕЙ таблице, не по загруженным 100.
+// Перезагрузить срез с сервера (offset=0), не смешивая старый фильтр с новым.
 async function reloadAccounts() {
   loadAccOwnerSessions();
-  try {
-    const ad = await api(_accQuery(0));
-    catalogResourceMenus.account = ad.resource_menu === true;
-    CUR_ACCS = ad.accounts||[];
-    ACC_HAS_MORE = !!(ad.page && ad.page.has_more);
-    if (ad.page && ad.page.filtered_total!=null) ACC_FILTERED_TOTAL = ad.page.filtered_total;
-    ACC_OFFSET = CUR_ACCS.length;
-    updateAccKpi(CUR_ACCS, ad.stats);
-    renderStageChips(ad.stats && ad.stats.by_stage);
-    renderAccounts(CUR_ACCS);
-    renderLoadMore(ad.page);
-    if (ACC_SEL_MODE) updateAccSelBar();
-  } catch(e) {
-    document.getElementById('accList').innerHTML=errHtml(errRu(e),'reloadAccounts()');
-  }
+  await _accLoadFirst();
 }
 
 async function loadMoreAccounts() {
-  if (ACC_LOADING || !ACC_HAS_MORE) return;
+  const state = _accListState;
+  if (!_accListCurrent(state) || !state.ready || state.pending || state.firstFailed || ACC_LOADING || !ACC_HAS_MORE) return;
+  const offset = ACC_OFFSET, request = _accQuery(offset);
   ACC_LOADING = true;
-  const box=document.getElementById('accLoadMore');
-  if(box) box.innerHTML='<div class="spin-wrap" style="padding:8px"><div class="spin"></div></div>';
+  _accListPager(state);
+  let error = '';
   try {
-    const ad = await api(_accQuery(ACC_OFFSET));
-    const more = ad.accounts||[];
+    const ad = await api(request);
+    if (!_accListCurrent(state) || offset !== ACC_OFFSET) return;
+    if (!Array.isArray(ad?.accounts) || (!ad.accounts.length && ad.page?.has_more === true)) {
+      throw new Error('Получена неполная страница');
+    }
+    const more = _accListUnique(ad.accounts,CUR_ACCS);
     const hadRows = CUR_ACCS.length > 0;
     CUR_ACCS = CUR_ACCS.concat(more);
-    ACC_HAS_MORE = !!(ad.page && ad.page.has_more);
-    if (ad.page && ad.page.filtered_total!=null) ACC_FILTERED_TOTAL = ad.page.filtered_total;
-    ACC_OFFSET += more.length;
-    // Новая страница дописывается в конец, а не перерисовывает весь список:
-    // стоимость подгрузки — 100 строк, а не все загруженные.
+    _accListMetadata(ad.page);
+    // Офсет относится к сырым строкам сервера, не к числу после дедупликации.
+    ACC_OFFSET += ad.accounts.length;
     const listEl = document.getElementById('accList');
     if (hadRows && more.length && listEl && !fleetIsWide() && listEl.querySelector('.acc-row')) {
       listEl.insertAdjacentHTML('beforeend', more.map(accRowHtml).join(''));
-    } else {
+    } else if (!hadRows || more.length) {
       renderAccounts(CUR_ACCS);
     }
-    renderLoadMore(ad.page);
-  } catch(e){
-    toast('⚠️ '+errRu(e,'Ошибка'));
-    // Не оставляем застрявшую крутилку — возвращаем кнопку для повтора (сценарий
-    // «загрузить ещё» доходит до результата: успех или явная возможность повторить).
-    if(box) box.innerHTML='<button class="btn btn-s" onclick="loadMoreAccounts()" style="width:100%;font-size:13px;padding:10px">↺ Повторить загрузку</button>';
+  } catch(e) {
+    if (_accListCurrent(state)) error = errRu(e,'Не удалось загрузить следующую страницу');
+  } finally {
+    if (_accListCurrent(state)) {
+      ACC_LOADING = false;
+      _accListPager(state,error);
+      if (ACC_SEL_MODE) updateAccSelBar();
+    }
   }
-  finally { ACC_LOADING=false; }
 }
 
 function _accToolsShown(on) {
@@ -323,6 +454,14 @@ function accRowHtml(a) {
     const theftNote = (a.foreign_sessions > 0)
       ? `<div class="acc-phone" style="color:var(--red);cursor:pointer" onclick="event.stopPropagation();openAccSessions(${a.id})" role="button" tabindex="0">🚨 Чужих сеансов: ${Number(a.foreign_sessions)} — разобрать ›</div>`
       : '';
+    // Остаток дневного бюджета действий. Список говорил «лимит исчерпан», но
+    // не говорил, сколько осталось у остальных — и человек не мог понять,
+    // хватит ли флота на задуманную операцию, пока она не остановится на
+    // середине. null — лимит выключен либо остаток не посчитался вовсе, и
+    // тогда молчим: ноль здесь значил бы «больше ничего нельзя». А честный
+    // ноль показываем оранжевым: это то же решение, что примет исполнитель.
+    const budgetNote = (a.budget_left == null) ? '' :
+      `<div class="acc-phone" style="color:var(--${a.budget_left ? 'hint' : 'orange'})">Сегодня ещё ${num(a.budget_left)}${a.budget_limit ? ' из ' + num(a.budget_limit) : ''} ${plural(a.budget_left, 'действие', 'действия', 'действий')}</div>`;
     const sel = ACC_SEL.has(a.id);
     const onclick = ACC_SEL_MODE ? `toggleAccSel(${a.id},event)` : `openAccount(${a.id})`;
     const checkbox = ACC_SEL_MODE ? `<div class="acc-check ${sel?'on':''}">${sel?'✓':''}</div>` : '';
@@ -342,6 +481,7 @@ function accRowHtml(a) {
         ${theftNote}
         ${proxyNote}
         ${pulseNote}
+        ${budgetNote}
         <div class="acc-trust"><div class="acc-trust-fill" style="width:${trust}%;background:${trustColor}"></div></div>
         ${ACC_SEL_MODE ? '' : _fixBtn(a.fix)}
       </div>
@@ -351,6 +491,7 @@ function accRowHtml(a) {
 }
 
 function accSelAll() {
+  if (!_accListCurrent(_accListState) || _accListState.pending || _accListState.firstFailed) return;
   ACC_SEL_ALL_FILTERED = false;
   _accFiltered().forEach(a=>ACC_SEL.add(a.id));
   renderAccounts(_accFiltered());
@@ -366,6 +507,10 @@ function accSelClear() {
 
 // Выбрать ВЕСЬ срез под фильтром (серверно, снимает 100-лимит выделения)
 function accSelWholeFilter() {
+  if (!_accListCurrent(_accListState) || _accListState.pending || _accListState.firstFailed || !(ACC_FILTERED_TOTAL > 0)) {
+    toast('Сначала загрузите текущий список, чтобы выбрать весь срез');
+    return;
+  }
   ACC_SEL_ALL_FILTERED = !ACC_SEL_ALL_FILTERED;
   updateAccSelBar();
 }
@@ -419,22 +564,43 @@ async function exportAccountsJson() {
 }
 
 // ── Account Detail ─────────────────────────────────────
+let _accCardSequence = 0;
 async function openAccount(accId) {
-  const resourceMenu = prepareResourceCardMenu('acd-resource-menu', 'account', accId);
-  const a = CUR_ACCS.find(x=>x.id==accId);
-  const name = a?(a.first_name||(a.username?'@'+a.username:a.phone||'Аккаунт #'+accId)):'Аккаунт';
-  txt('acd-name', name);
+  const seq = ++_accCardSequence, session = _editorAuth();
+  const visible = () => seq === _accCardSequence &&
+    document.getElementById('s-accdetail')?.classList.contains('show');
+  const active = () => visible() && session === _editorAuth();
+  const id = typeof accId === 'string' && /^[1-9]\d{0,9}$/.test(accId) ? Number(accId) : accId;
+  const valid = Number.isInteger(id) && id > 0 && id <= 2147483647;
+  const resourceMenu = prepareResourceCardMenu('acd-resource-menu', 'account', id);
+  window._accDetail = null;
+  const a = valid && CUR_ACCS.find(x=>x.id==id);
+  const name = a?(a.first_name||(a.username?'@'+a.username:a.phone||'Аккаунт #'+id)):'Аккаунт';
+  txt('acd-name', esc(name));
   txt('acd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-accdetail');
+  if (!valid) {
+    txt('acd-body', invalidResourceNotice('Не удалось определить аккаунт. Откройте карточку из списка.'));
+    return;
+  }
   try {
-    const d = await api('/api/miniapp/account/'+accId);
-    window._accDetail = d.account || {};
-    resourceMenu(d.account);
+    const d = await api('/api/miniapp/account/'+id, {editorScope:session});
+    if (!visible()) return;
+    if (!active()) throw new Error('Сеанс изменился');
+    if (d?.account?.id !== id) throw new Error('Ответ не совпал с выбранным аккаунтом.');
     txt('acd-body', buildAccDetail(d)
         + '<div id="acdBanRisk" style="padding:0 16px 10px"></div>');
-    loadAccBanRisk(accId);
+    window._accDetail = d.account;
+    resourceMenu(d.account);
+    loadAccBanRisk(id, active, session);
   } catch(e) {
-    txt('acd-body', errHtml(errRu(e), retryCall('openAccount', accId)));
+    if (!visible()) return;
+    if (!active()) {
+      txt('acd-name', 'Аккаунт');
+      txt('acd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+      return;
+    }
+    txt('acd-body', errHtml(errRu(e), retryCall('openAccount', id)));
   }
 }
 
@@ -442,24 +608,26 @@ async function openAccount(accId) {
 // тревогу в Telegram при «критично», но спросить балл по своей воле было
 // негде: владелец узнавал о риске только из тревоги — поздно и только про
 // критичные.
-async function loadAccBanRisk(accId) {
+async function loadAccBanRisk(accId, isCurrent, session) {
   const el = document.getElementById('acdBanRisk');
   if (!el) return;
   el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Считаю риск бана…</div>';
   let d;
   try {
-    d = await api('/api/miniapp/account/' + accId + '/ban_risk');
+    d = await api('/api/miniapp/account/' + accId + '/ban_risk', {editorScope:session});
   } catch (e) {
+    if (!el.isConnected || !isCurrent()) return;
     el.innerHTML = '<div style="font-size:12px;color:var(--hint)">'
       + esc(errRu(e, 'Риск бана не посчитался')) + '</div>';
     return;
   }
-  if (d.failed) {
+  if (!el.isConnected || !isCurrent()) return;
+  if (d.failed || typeof d.risk_score !== 'number' || !Number.isFinite(d.risk_score)) {
     // Ноль баллов читается как «всё спокойно» — а посчитать не вышло.
     el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Риск бана посчитать не вышло — это не «риск низкий».</div>';
     return;
   }
-  const sc = d.risk_score || 0;
+  const sc = d.risk_score;
   const col = sc >= 70 ? 'var(--red)' : sc >= 50 ? 'var(--orange)'
             : sc >= 25 ? 'var(--yellow,#eab308)' : 'var(--green)';
   el.innerHTML = '<div class="card" style="padding:10px 12px">'
@@ -479,15 +647,25 @@ async function loadAccBanRisk(accId) {
 // считает чужим любой сеанс, кроме нашего, — но часто «чужой» это сам владелец
 // с телефона или второго устройства. Здесь можно пометить сеанс своим («это я»)
 // или закрыть конкретный, а не только «все сразу».
+let _accSessionEpoch=0;
+function openAccountSessions(accId) {
+  return openAccSessions(accId);
+}
+
 async function openAccSessions(accId) {
-  ACC_SESS_ID = Number(accId) || 0;
+  if (!['number','string'].includes(typeof accId) || (typeof accId === 'number' && !Number.isSafeInteger(accId))) return;
+  const id=String(accId);
+  if (!/^[1-9][0-9]{0,18}$/.test(id) || (id.length === 19 && id > '9223372036854775807')) return;
+  ACC_SESS_ID = id;
+  const epoch=++_accSessionEpoch, token=TK;
+  const stillCurrent=()=>epoch===_accSessionEpoch && token===TK && STACK.at(-1)==='s-accsessions';
   push('s-accsessions');
   txt('accsess-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/account/'+ACC_SESS_ID+'/sessions');
-    txt('accsess-body', buildAccSessions(d));
+    const d = await api('/api/miniapp/account/'+id+'/sessions');
+    if (stillCurrent()) txt('accsess-body', buildAccSessions(d));
   } catch(e) {
-    txt('accsess-body', errHtml(errRu(e, 'Не удалось получить сеансы'), retryCall('openAccSessions', ACC_SESS_ID)));
+    if (stillCurrent()) txt('accsess-body', errHtml(errRu(e, 'Не удалось получить сеансы'), retryCall('openAccSessions', id)));
   }
 }
 
@@ -906,4 +1084,20 @@ async function fsSetCamo(cb) {
   if (ok) toast(want ? '🎭 Маскировка включена: засвеченные аккаунты — в конец'
                      : 'Маскировка выключена');
   cb.disabled = false;
+}
+
+// Один тап: снять кулдаун и риск-карантин со ВСЕХ остывающих аккаунтов.
+// Раньше в мини-аппе это делалось по одному (кнопка «Сбросить» в строке
+// аккаунта), и на флоте с тридцатью остывающими владелец уходил нажимать
+// кнопку в бота, где массовый сброс был. Счёт берём с сервера — ровно тот
+// набор, который он и сбросит (`services/account_reset.cooled_account_ids`).
+async function resetAllCooled() {
+  if (!await askConfirm('⚡ Снять кулдаун и риск-карантин со всех остывающих аккаунтов?\n\nПосле этого они снова попадут в выбор аккаунтов для операций. Остывание назначено защитой от флуда — снимайте, когда знаете, что причина ушла.')) return;
+  try {
+    const r = await api('/api/miniapp/accounts/reset_cooled', {method:'POST'});
+    // Текст — серверный: он один знает, сколько строк реально обновилось и
+    // сколько было остывающих. Своя подпись здесь врала бы на расхождении.
+    toast(r.message || ('⚡ Сброшено: ' + (r.reset||0)));
+    loadAccounts();
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Сброс не удался')); }
 }

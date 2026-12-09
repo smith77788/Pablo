@@ -3592,84 +3592,36 @@ async def _adm_set_error_report_status(
 async def notify_new_platform_user(
     bot, pool: asyncpg.Pool, user_id: int, username: str | None, first_name: str
 ) -> None:
-    """Call this when a new user starts the management bot for the first time."""
-    raw = os.getenv("ADMIN_IDS", "")
-    admin_ids = {int(x.strip()) for x in raw.split(",") if x.strip().isdigit()}
-    # Также уведомляем сессионных админов (вход через ADMIN_SECRET без ADMIN_IDS),
-    # иначе владелец без заданного ADMIN_IDS не получает уведомлений вообще.
-    admin_ids |= set(_session_admins)
-    if not _NOTIFY_NEW_USERS and not admin_ids:
-        log.info(
-            "new_platform_user: уведомления ВЫКЛ (toggle), пропуск user_id=%s", user_id
-        )
+    """Send a generic signup alert only to explicitly configured permanent admins.
+
+    Keep the caller's legacy signature, but do not read or disclose signup
+    metadata. Temporary admin access does not subscribe a recipient.
+    """
+    if not _NOTIFY_NEW_USERS:
         return
-    if not admin_ids:
-        # Fallback: если ADMIN_IDS пуст и нет сессионных админов — пытаемся
-        # найти любого пользователя с ролью owner в БД.
-        try:
-            fallback = await pool.fetchval(
-                "SELECT user_id FROM platform_users WHERE current_plan IS NOT NULL "
-                "ORDER BY COALESCE(registered_at, first_seen) ASC LIMIT 1"
-            )
-            if fallback:
-                admin_ids = {int(fallback)}
-                log.info(
-                    "new_platform_user: ADMIN_IDS пуст — fallback на первого пользователя user_id=%s",
-                    fallback,
-                )
-        except Exception as e:
-            log.warning("new_platform_user: fallback query error: %s", e)
-    if not admin_ids:
-        log.warning(
-            "new_platform_user: нет получателей (ADMIN_IDS пуст и нет сессионных админов) — "
-            "уведомление о user_id=%s не отправлено. Задайте ADMIN_IDS в окружении.",
-            user_id,
-        )
+
+    recipients: set[int] = set()
+    for raw in os.getenv("ADMIN_IDS", "").split(","):
+        value = raw.strip()
+        if not (1 <= len(value) <= 16 and value.isascii() and value.isdecimal()):
+            continue
+        admin_id = int(value)
+        if 0 < admin_id < 2**52:
+            recipients.add(admin_id)
+
+    if not recipients:
+        log.debug("new_platform_user: no permanent admin recipients configured")
         return
-    log.info(
-        "new_platform_user: отправка уведомления админам=%s о новом user_id=%s",
-        sorted(admin_ids),
-        user_id,
-    )
-    sent = 0
-    try:
-        total = await pool.fetchval("SELECT COUNT(*) FROM platform_users") or 0
-    except Exception as e:
-        log.warning('handler error in notify_new_platform_user: %s', e)
+
+    failures = 0
+    for admin_id in sorted(recipients):
         try:
-            total = (
-                await pool.fetchval("SELECT COUNT(DISTINCT added_by) FROM managed_bots")
-                or 0
-            )
-        except Exception as e:
-            log.warning('handler error in notify_new_platform_user: %s', e)
-            total = 0
-    # Имя пишет сам новый пользователь: «<a href=…>» в нём становилась ссылкой
-    # в чате админа, а «<» ломал уведомление.
-    label = _html.escape(f"@{username}" if username else (first_name or ""))
-    for admin_id in admin_ids:
-        try:
-            await bot.send_message(
-                admin_id,
-                f"🆕 <b>Новый пользователь!</b>\n\n"
-                f"ID: <code>{user_id}</code>\n"
-                f"Имя: {label}\n"
-                f"Всего пользователей: <b>{total}</b>",
-                parse_mode="HTML",
-            )
-            sent += 1
+            await bot.send_message(admin_id, "🆕 Новая регистрация в Infragram.")
         except Exception:
-            log_exc_swallow(
-                log,
-                "Не удалось отправить уведомление о новом пользователе админу",
-                user_id=admin_id,
-            )
-    log.info(
-        "new_platform_user: уведомление доставлено %d/%d админам (user_id=%s)",
-        sent,
-        len(admin_ids),
-        user_id,
-    )
+            # Telegram exceptions may contain request contents and chat IDs.
+            failures += 1
+    if failures:
+        log.warning("new_platform_user: alert failed for %d recipient(s)", failures)
 
 
 # ── Activity Logs Admin Screen ────────────────────────────────────────────────

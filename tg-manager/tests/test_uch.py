@@ -74,6 +74,9 @@ class FakePool:
     def acquire(self):
         return _AcquireContext(self)
 
+    def transaction(self):
+        return _AcquireContext(self)
+
     async def release(self, conn):
         pass
 

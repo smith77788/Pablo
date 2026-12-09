@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from pathlib import Path
 
 import pytest
 
@@ -17,7 +18,9 @@ OWNER = 990821
 
 
 def test_row_opens_the_channel():
-    assert 'onclick="openChannel(${Number(r.channel_id)})"' in miniapp_source()
+    asset = Path(__file__).resolve().parents[1] / 'mini_app' / 'channel_factory_draft.js'
+    assert 'recentChannels(rows' in miniapp_source()
+    assert 'onclick="openChannel(${Number(r.channel_id)})"' in asset.read_text(encoding='utf-8')
 
 
 @pytest.mark.skipif(not DSN, reason="нужна INFRAGRAM_TEST_DSN")
@@ -60,7 +63,6 @@ def test_recent_returns_channel_id():
 
 
 def test_bot_factory_recent_row_opens_the_bot():
-    from pathlib import Path
     js = (Path(__file__).resolve().parent.parent / "mini_app" / "screens" / "bot_factory.js").read_text(
         encoding="utf-8")
     assert 'onclick="openBot(${Number(b.bot_id)})"' in js

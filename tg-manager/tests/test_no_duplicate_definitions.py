@@ -26,22 +26,42 @@ import ast
 import re
 from collections import Counter
 from pathlib import Path
-from tests.miniapp_source import api_source
+from tests.miniapp_source import api_files, api_source
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_no_duplicate_api_handlers():
-    """В create_app() все хендлеры — вложенные функции одной области видимости;
-    два `async def name(request...)` с одним именем = затенение (мёртвый код +
-    молчаливая смена поведения роута)."""
-    src = api_source()
-    names = re.findall(r"^\s{4}async def ([a-z_][\w]*)\(request", src, re.MULTILINE)
-    dups = {n: c for n, c in Counter(names).items() if c > 1}
+    """Два `async def name(request...)` в ОДНОМ модуле = затенение.
+
+    Затенение — вопрос области видимости, а не слоя. Пока слой был одним
+    файлом, «одно имя дважды» и «одна область видимости» совпадали, и
+    проверка честно читала склейку всего слоя. После выноса ручек в
+    `services/mini_app_*.py` совпадение кончилось: `mini_app_crm_inbound.get`
+    и `mini_app_operation_timing.get` — разные функции в разных замыканиях,
+    друг друга они не видят вовсе, а измеритель объявлял их дублем и краснел
+    на здоровом коде. Считаем ПО ФАЙЛАМ.
+    """
+    dups = {}
+    for path in api_files():
+        names = re.findall(r"^\s{4}async def ([a-z_][\w]*)\(request",
+                           path.read_text(encoding="utf-8"), re.MULTILINE)
+        for name, count in Counter(names).items():
+            if count > 1:
+                dups[f"{path.name}:{name}"] = count
     assert not dups, (
-        "Дубли хендлеров в mini_app_api.py (затеняют друг друга, роут биндится на "
-        f"последний): {dups}. Оставьте одну версию."
+        "Дубли хендлеров в одном модуле (затеняют друг друга, роут биндится "
+        f"на последний): {dups}. Оставьте одну версию."
     )
+
+
+def test_the_duplicate_rule_still_sees_a_real_shadow():
+    """Пробник: измеритель, не видящий заведомого дубля, сломан сам."""
+    probe = ("    async def thing(request):\n        pass\n"
+             "    async def thing(request):\n        pass\n")
+    names = re.findall(r"^\s{4}async def ([a-z_][\w]*)\(request", probe, re.MULTILINE)
+    assert [n for n, c in Counter(names).items() if c > 1] == ["thing"], (
+        "правило выше не нашло бы затенение даже в заведомом примере")
 
 
 def test_no_duplicate_registered_routes():

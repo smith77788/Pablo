@@ -389,6 +389,8 @@ async def cb_lead_cancel(cb: CallbackQuery, state: FSMContext) -> None:
 
 _INVITE_KEY = re.compile(r"[bc][1-9][0-9]{0,18}")
 _PUBLIC_TG_LINK = re.compile(r"https://t[.]me/([A-Za-z][A-Za-z0-9_]{3,31})")
+_INVITE_PAGE_SIZE = 12
+_INVITE_PAGE_KEY = re.compile(r"([bc])([0-9]{1,4})")
 _DB_UNAVAILABLE = "⚠️ Не удалось загрузить список. Попробуйте ещё раз."
 
 
@@ -418,7 +420,7 @@ def _invite_menu_is_private(cb: CallbackQuery) -> bool:
 
 
 async def _invite_picker(cb: CallbackQuery, lead_id: int, bot: Bot, pool, *,
-                         prefix: str, replace: bool = False) -> None:
+                         prefix: str, replace: bool = False, page: int = 0) -> None:
     lead = await _lead_or_refuse(cb, pool, lead_id)
     if not lead:
         return
@@ -428,9 +430,10 @@ async def _invite_picker(cb: CallbackQuery, lead_id: int, bot: Bot, pool, *,
             # Query each destination type separately. A full channel list must
             # not crowd all bots out of the second menu (or vice versa).
             destinations = await pool.fetch(
-                "SELECT DISTINCT ON (lower(username)) id, title, username FROM managed_channels "
-                "WHERE owner_id=$1 AND COALESCE(username,'')<>'' "
-                "ORDER BY lower(username), id DESC LIMIT 12", owner)
+                "SELECT DISTINCT ON (lower(ltrim(username,'@'))) id, title, username FROM managed_channels "
+                "WHERE owner_id=$1 AND username ~ '^@?[A-Za-z][A-Za-z0-9_]{3,31}$' "
+                "ORDER BY lower(ltrim(username,'@')), id DESC LIMIT $2 OFFSET $3",
+                owner, _INVITE_PAGE_SIZE + 1, page * _INVITE_PAGE_SIZE)
             resources = [
                 {"key": f"c{row['id']}", "title": row["title"],
                  "url": f"https://t.me/{row['username'].lstrip('@')}"}
@@ -438,10 +441,12 @@ async def _invite_picker(cb: CallbackQuery, lead_id: int, bot: Bot, pool, *,
             ]
         else:
             destinations = await pool.fetch(
-                "SELECT DISTINCT ON (lower(username)) bot_id, first_name, username FROM managed_bots "
-                "WHERE added_by=$1 AND is_active AND bot_id<>$2 AND COALESCE(username,'')<>'' "
-                "ORDER BY lower(username), added_at DESC LIMIT 12",
-                owner, int(lead.get("source_bot_id") or 0))
+                "SELECT DISTINCT ON (lower(ltrim(username,'@'))) bot_id, first_name, username FROM managed_bots "
+                "WHERE added_by=$1 AND is_active AND bot_id<>$2 "
+                "AND username ~ '^@?[A-Za-z][A-Za-z0-9_]{3,31}$' "
+                "ORDER BY lower(ltrim(username,'@')), added_at DESC, bot_id DESC LIMIT $3 OFFSET $4",
+                owner, int(lead.get("source_bot_id") or 0), _INVITE_PAGE_SIZE + 1,
+                page * _INVITE_PAGE_SIZE)
             resources = [
                 {"key": f"b{row['bot_id']}", "title": row["first_name"],
                  "url": f"https://t.me/{row['username'].lstrip('@')}"}
@@ -452,17 +457,29 @@ async def _invite_picker(cb: CallbackQuery, lead_id: int, bot: Bot, pool, *,
         await cb.answer(_DB_UNAVAILABLE, show_alert=True)
         return
     rows = _manual_invite_rows(resources, prefix)
-    if not rows:
+    if not rows and not page:
         await cb.answer(
             "Нет доступной публичной ссылки. Проверьте @username и что ресурс добавлен в ваш аккаунт.",
             show_alert=True,
         )
         return
     kb = InlineKeyboardBuilder()
-    for key, text in rows:
+    for key, text in rows[:_INVITE_PAGE_SIZE]:
         kb.button(text=text, callback_data=LeadCb(action="iv", lead=lead_id, arg=key))
     kb.adjust(1)
-    prompt = "🔗 Выберите ресурс, чтобы скопировать публичную ссылку. Бот никому её не отправит."
+    nav = []
+    if page:
+        nav.append(InlineKeyboardButton(text="← Предыдущие", callback_data=LeadCb(
+            action="ivpage", lead=lead_id, arg=f"{prefix}{page-1}").pack()))
+    if len(rows) > _INVITE_PAGE_SIZE and page < 9999:
+        nav.append(InlineKeyboardButton(text="Следующие →", callback_data=LeadCb(
+            action="ivpage", lead=lead_id, arg=f"{prefix}{page+1}").pack()))
+    if nav:
+        kb.row(*nav)
+    prompt = ("🔗 Выберите ресурс, чтобы скопировать публичную ссылку. Бот никому её не отправит."
+              if rows else "На этой странице больше нет ресурсов. Вернитесь к предыдущим.")
+    if nav:
+        prompt += f"\nСтраница {page+1}."
     if replace and _invite_menu_is_private(cb):
         try:
             await cb.message.edit_text(prompt, reply_markup=kb.as_markup())
@@ -531,6 +548,17 @@ async def cb_lead_invite_back(cb: CallbackQuery, callback_data: LeadCb, bot: Bot
         await cb.answer("Кнопка устарела. Откройте меню ссылки заново.", show_alert=True)
         return
     await _invite_picker(cb, callback_data.lead, bot, pool, prefix=prefix, replace=True)
+
+
+@router.callback_query(LeadCb.filter(F.action == "ivpage"))
+async def cb_lead_invite_page(cb: CallbackQuery, callback_data: LeadCb, bot: Bot,
+                              pool: asyncpg.Pool) -> None:
+    match = _INVITE_PAGE_KEY.fullmatch(callback_data.arg)
+    if not match or not _invite_menu_is_private(cb):
+        await cb.answer("Откройте актуальный список ресурсов в личке с ботом.", show_alert=True)
+        return
+    await _invite_picker(cb, callback_data.lead, bot, pool,
+                         prefix=match[1], replace=True, page=int(match[2]))
 
 
 @router.callback_query(LeadCb.filter(F.action == "ivs"))

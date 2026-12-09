@@ -28,3 +28,25 @@ def test_studio_keeps_complete_forms_for_all_choices_and_can_cancel():
     for width in (320, 390, 1280):
         assert str(width) in run.stdout
     assert run.stdout.count("0 записей") == 3
+
+
+@pytest.mark.skipif(not shutil.which("node") or not os.getenv("CHROME_BIN"), reason="нужен Chromium")
+def test_channel_drafts_survive_type_switches_without_reusing_launch_approval():
+    run = subprocess.run(
+        ["node", "deploy/scripts/check_channel_factory_drafts.mjs"],
+        cwd=ROOT, text=True, capture_output=True, timeout=100, check=False,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert run.stdout.count("8 полей восстановлены") == 3
+    assert run.stdout.count("0 записей") == 3
+
+
+@pytest.mark.skipif(not shutil.which("node") or not os.getenv("CHROME_BIN"), reason="нужен Chromium")
+def test_compact_factory_forms_validate_mobile_drafts_without_writing():
+    run = subprocess.run(
+        ["node", "deploy/scripts/check_compact_factory_forms_dom.mjs"],
+        cwd=ROOT, text=True, capture_output=True, timeout=80, check=False,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "390×844 touch Chromium" in run.stdout
+    assert "no production requests" in run.stdout

@@ -50,7 +50,9 @@ let ACC_LOADING = false, ACC_SEL = new Set(), ACC_SEL_MODE = true;
 function fleetIsWide(){ return false; }
 function fleetRangePick(){ return false; }
 function renderAccounts(list){ RENDERS++; }
-function renderLoadMore(){}
+function _accListPager(){}
+const TK = 'fixture-session';
+let _accListState = {session: TK, query: _accQuery(0), ready: true};
 function updateAccSelBar(){ SELBAR++; }
 function _accFiltered(){ return CUR_ACCS; }
 function _accQuery(o){ return '/q?offset=' + o; }
@@ -63,7 +65,7 @@ function page(from, n){ return Array.from({length:n}, (_, i) => ({id: from + i})
 
 def _run(body: str) -> dict:
     F = js_functions()
-    src = "\n".join(F[n] for n in ("loadMoreAccounts", "toggleAccSel"))
+    src = "\n".join(F[n] for n in ("_accListCurrent", "_accListUnique", "_accListMetadata", "loadMoreAccounts", "toggleAccSel"))
     script = _PRELUDE + src + "\n(async () => {\n" + body + "\n})().catch(e => { console.error(e); process.exit(2); });"
     out = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30, check=False)
     assert out.returncode == 0, out.stderr

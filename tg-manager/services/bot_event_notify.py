@@ -23,8 +23,8 @@
 окончании окна (таймер), а не «когда придёт кто-то ещё». Защита от накрутки
 (не больше одного сообщения в минуту на источник) при этом сохраняется.
 
-Куда уходит: в каналы-приёмники владельца (services/bot_notify_routes.py —
-отдельный канал на каждую сеть проектов) и в личку, если её не выключили.
+Куда уходит: в каналы-приёмники только обезличенная сводка. Карточка,
+контакты и действия остаются в личке владельца, если её не выключили.
 """
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ import itertools
 import logging
 import time
 from typing import Any, Awaitable, Callable
+from uuid import UUID
 
 from services import bot_notify_routes as _routes
 from services import lead_desk as _leads
@@ -172,6 +173,13 @@ def _who(user: dict | None, fallback_id: Any = None) -> str:
     return f"id{uid}" if uid else "без имени"
 
 
+def _native_human_id(user: dict | None) -> int | None:
+    if not isinstance(user, dict) or user.get("is_bot") is not False:
+        return None
+    uid = user.get("id")
+    return uid if type(uid) is int and 0 < uid < 2**63 else None
+
+
 def start_event(user: dict | None, chat_id: int, *, new: bool,
                 invited: bool = False) -> dict:
     """Событие /start. `ident` — идентификация для карточки и кнопок.
@@ -181,7 +189,9 @@ def start_event(user: dict | None, chat_id: int, *, new: bool,
     """
     ident = _leads.ident_from_user(user) or _leads.ident_from_user({"id": chat_id})
     kind = "invited" if invited else ("new" if new else "back")
-    return {"kind": kind, "who": _who(user, chat_id), "ident": ident}
+    peer = _native_human_id(user)
+    return {"kind": kind, "who": _who(user, chat_id), "ident": ident,
+            "crm_native_peer": peer if type(chat_id) is int and peer == chat_id else None}
 
 
 def _card(e: dict) -> str:
@@ -231,6 +241,7 @@ def join_event(cjr: dict) -> dict:
         "user_id": int(user.get("id") or 0),
         "who": _who(user),
         "ident": _leads.ident_from_user(user),
+        "crm_native_peer": _native_human_id(user),
         "bio": html.escape((cjr.get("bio") or "").strip()[:120]),
         "link": html.escape((link.get("name") or "").strip()[:40]),
     }
@@ -264,7 +275,7 @@ def member_join_event(update: dict) -> dict | None:
     if user_id <= 0 or not chat_id or date <= 0 or user.get("is_bot"):
         return None
     return {"user_id": user_id, "who": _who(user), "date": date,
-            "ident": _leads.ident_from_user(user)}
+            "ident": _leads.ident_from_user(user), "crm_native_peer": _native_human_id(user)}
 
 
 def member_join_note(chat: dict, events: list[dict], via_bot: str = "") -> str:
@@ -480,6 +491,91 @@ def _safe_lead_buttons(lead_id: int | None, batch: list[dict] | None = None, **k
         return None
 
 
+_CRM_LINK_TIMEOUT_SEC = 0.5
+_EXACT_CRM_CONTACT = """
+SELECT c.id
+FROM user_leads l JOIN unified_contacts c
+  ON c.id=l.contact_id AND c.owner_id=l.owner_id AND c.telegram_user_id=l.tg_user_id
+WHERE l.owner_id=$1 AND l.id=$2 AND l.tg_user_id=$3 AND l.source_kind=$4
+  AND l.source_bot_id=$5 AND l.source_chat_id=$6
+  AND ($5=0 OR EXISTS (
+       SELECT 1 FROM managed_bots b
+       WHERE b.bot_id=$5 AND b.added_by=l.owner_id AND b.is_active IS TRUE
+  ))
+  AND (
+    ($4='start' AND $5>0 AND $6=0)
+    OR ($4 IN ('join','join_request') AND $6<0 AND (
+       EXISTS (SELECT 1 FROM guard_chats g
+               WHERE g.owner_id=l.owner_id AND g.chat_id=$6 AND g.is_active IS TRUE)
+       OR EXISTS (
+           SELECT 1 FROM managed_channels m JOIN tg_accounts a
+             ON a.id=m.acc_id AND a.owner_id=m.owner_id AND a.is_active IS TRUE
+           WHERE m.owner_id=l.owner_id AND m.tg_blocked_at IS NULL
+             AND (m.is_admin IS TRUE OR m.is_creator IS TRUE)
+             AND (m.channel_id=$6 OR (m.channel_id=$7
+                      AND m.type IN ('channel','supergroup','megagroup')))
+       )
+    ))
+)
+"""
+
+
+async def _private_crm_contact_link(
+    pool, owner_id: int, lead_id: int | None, batch: list[dict],
+    *, kind: str, bot_id: int, chat_id: int = 0, chat_type: str = "",
+) -> dict | None:
+    """Existing exact CRM contact only; never creates or matches a contact by name."""
+    if type(lead_id) is not int or not 0 < lead_id < 2**63 or len(batch) != 1:
+        return None
+    peer = batch[0].get("crm_native_peer")
+    if type(peer) is not int or not 0 < peer < 2**63:
+        return None
+    if kind != "start" and (chat_type not in {"group", "supergroup", "channel"} or chat_id >= 0):
+        return None
+    # A bare MTProto ID can match only the Telegram channel/supergroup namespace.
+    bare_id = None
+    if chat_type in {"supergroup", "channel"}:
+        variants = channel_id_variants(chat_id)
+        if len(variants) == 2:
+            bare_id = variants[1]
+    try:
+        value = await asyncio.wait_for(
+            pool.fetchval(
+                _EXACT_CRM_CONTACT, owner_id, lead_id, peer, kind, bot_id, chat_id, bare_id,
+            ),
+            _CRM_LINK_TIMEOUT_SEC,
+        )
+        if value is not None:
+            return {"fn": "openContactDetail", "arg": str(UUID(str(value)))}
+    except Exception:
+        log.debug("bot_event_notify: exact CRM contact unavailable")
+    return None
+
+
+def _private_crm_markup(markup, link: dict | None):
+    """Append a private-only navigation button without mutating routed markup."""
+    if link is None:
+        return markup
+    try:
+        from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+
+        from bot.handlers.botmother_menu import _valid_mini_app_url
+        from config import MINI_APP_URL
+
+        url = _valid_mini_app_url(MINI_APP_URL.split("#", 1)[0])
+        if url:
+            rows = list(getattr(markup, "inline_keyboard", ()) or ())
+            return InlineKeyboardMarkup(inline_keyboard=[*rows, [
+                InlineKeyboardButton(
+                    text="📇 Открыть карточку клиента",
+                    web_app=WebAppInfo(url=f"{url}#obj:contacts.{link['arg']}"),
+                ),
+            ]])
+    except Exception:
+        log.debug("bot_event_notify: private CRM navigation unavailable")
+    return markup
+
+
 def join_error_ru(desc: str) -> str:
     """Отказ Telegram на одобрение/отклонение — по-русски."""
     d = (desc or "").upper()
@@ -510,9 +606,14 @@ async def notify_join_request(pool, main_bot, owner_id: int, *, bot_id: int,
     key = f"jr:{owner_id}:{chat_id}"
 
     async def _send(batch: list[dict]) -> None:
-        markup = None
         lead_id = await _enrich(pool, owner_id, batch, kind="join_request", bot_id=bot_id,
                                 chat_id=chat_id, title=chat.get("title") or "")
+        # A channel can have readers outside the CRM workspace. Its payload
+        # must depend only on the event type and count, not the private card.
+        if await _routes.deliver(pool, main_bot, owner_id, bot_id=bot_id,
+                                 event="join_request", count=len(batch)):
+            return
+        markup = None
         if len(batch) == 1 and batch[0].get("user_id"):
             markup = _safe_lead_buttons(
                 lead_id, batch, bot_write=bool(bot_id),
@@ -523,12 +624,13 @@ async def notify_join_request(pool, main_bot, owner_id: int, *, bot_id: int,
                 except Exception:
                     log.debug("join buttons", exc_info=True)
         text = join_note(chat, batch, via_bot)
-        if await _routes.deliver(pool, main_bot, owner_id, bot_id=bot_id,
-                                 event="join_request", text=text, reply_markup=markup):
-            return
+        link = await _private_crm_contact_link(
+            pool, owner_id, lead_id, batch, kind="join_request", bot_id=bot_id,
+            chat_id=chat_id, chat_type=chat.get("type") or "",
+        )
         await db.notify_if_enabled(
             pool, main_bot, owner_id, "new_user", text,
-            reply_markup=markup, dedup_key=dedup_key(key))
+            reply_markup=_private_crm_markup(markup, link), dedup_key=dedup_key(key), link=link)
 
     submit(key, join_event(cjr), _send)
 
@@ -545,14 +647,18 @@ async def notify_start(pool, main_bot, owner_id: int, *, bot_id: int,
     async def _send(batch: list[dict]) -> None:
         lead_id = await _enrich(pool, owner_id, batch, kind="start", bot_id=bot_id,
                                 title="@" + str(bot_name).lstrip("@") if bot_name else "")
+        new = sum(1 for event in batch if event.get("kind") in ("new", "invited"))
+        if await _routes.deliver(pool, main_bot, owner_id, bot_id=bot_id, event="start",
+                                 count=len(batch), new=new):
+            return
         markup = _safe_lead_buttons(lead_id, batch, bot_write=bool(bot_id))
         text = start_note(bot_name, batch)
-        if await _routes.deliver(pool, main_bot, owner_id, bot_id=bot_id,
-                                 event="start", text=text, reply_markup=markup):
-            return
+        link = await _private_crm_contact_link(
+            pool, owner_id, lead_id, batch, kind="start", bot_id=bot_id,
+        )
         await db.notify_if_enabled(
-            pool, main_bot, owner_id, "new_user", text, reply_markup=markup,
-            dedup_key=dedup_key(key))
+            pool, main_bot, owner_id, "new_user", text, reply_markup=_private_crm_markup(markup, link),
+            dedup_key=dedup_key(key), link=link)
 
     submit(key, event, _send)
 
@@ -582,14 +688,18 @@ async def notify_member_join(pool, main_bot, owner_id: int, *, bot_id: int,
             lead_id = await _enrich(pool, owner_id, unique, kind="join", bot_id=bot_id,
                                     chat_id=int(chat.get("id") or 0),
                                     title=chat.get("title") or "")
+            if await _routes.deliver(pool, main_bot, owner_id, bot_id=bot_id, event="join", count=len(unique)):
+                return
             markup = _safe_lead_buttons(lead_id, unique, bot_write=False,
                                         in_chat=bool(chat.get("id")))
             text = member_join_note(chat, unique, via_bot)
-            if await _routes.deliver(pool, main_bot, owner_id, bot_id=bot_id,
-                                     event="join", text=text, reply_markup=markup):
-                return
-            await db.notify_if_enabled(pool, main_bot, owner_id, "new_user", text,
-                                       reply_markup=markup, dedup_key=dedup_key(key))
+            link = await _private_crm_contact_link(
+                pool, owner_id, lead_id, unique, kind="join", bot_id=bot_id,
+                chat_id=int(chat["id"]), chat_type=chat.get("type") or "",
+            )
+            await db.notify_if_enabled(
+                pool, main_bot, owner_id, "new_user", text,
+                reply_markup=_private_crm_markup(markup, link), dedup_key=dedup_key(key), link=link)
         except Exception:
             for fingerprint in claimed:
                 await db.notify_dedup_forget(pool, owner_id, fingerprint)

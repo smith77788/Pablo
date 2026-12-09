@@ -266,7 +266,7 @@ def test_report_is_russian_and_escapes_telegram_text():
 
 def test_the_sweep_runs_the_guard_on_the_same_connection(monkeypatch):
     """Обход флота: крючок на живом соединении, запись фактов, один отчёт."""
-    from services import op_worker
+    from services import op_worker, session_monitor_verdict
     from database import db
 
     sent = []
@@ -275,7 +275,10 @@ def test_the_sweep_runs_the_guard_on_the_same_connection(monkeypatch):
         sent.append((owner, text))
         return True
 
-    async def _true(*a, **k):
+    async def _claim(pool, owner_id, account_id, *, revision, proxy_url, relay_url):
+        assert isinstance(pool, _P)
+        assert owner_id == 7 and account_id in (1, 2)
+        assert (revision, proxy_url, relay_url) == (0, None, None)
         return True
 
     async def _none(*a, **k):
@@ -298,13 +301,25 @@ def test_the_sweep_runs_the_guard_on_the_same_connection(monkeypatch):
     class _P:
         async def fetch(self, *a):
             return [{"id": i, "owner_id": 7, "session_str": "s" * 20, "acc_status": "active",
+                     "health_state_revision": 0, "proxy_url": None, "cf_relay_url": None,
                      "session_conflict_at": None, "foreign_session_hashes": None,
                      "username": f"a{i}", "twofa_saved": False} for i in (1, 2)]
 
         async def execute(self, *a):
             return "UPDATE 1"
 
-    monkeypatch.setattr(op_worker, "try_claim_account", _true)
+    async def _current(pool, acc, *, worker_id):
+        assert isinstance(pool, _P) and worker_id == op_worker._WORKER_ID
+        assert acc["owner_id"] == 7 and acc["id"] in (1, 2)
+        return True
+
+    async def _settle(pool, acc, *, worker_id, result):
+        assert await _current(pool, acc, worker_id=worker_id)
+        return session_monitor_verdict.classify(acc, result)
+
+    monkeypatch.setattr(session_monitor_verdict, "is_current", _current)
+    monkeypatch.setattr(session_monitor_verdict, "settle", _settle)
+    monkeypatch.setattr(op_worker, "try_claim_session_monitor", _claim)
     monkeypatch.setattr(op_worker, "release_accounts", _none)
     monkeypatch.setattr(am, "check_account_status_full", _check)
     monkeypatch.setattr(ash, "get_shield_config", _cfg_for)

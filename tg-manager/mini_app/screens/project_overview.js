@@ -1,4 +1,4 @@
-let homeProjectsRequest = 0;
+let homeProjectsRequest = 0, homeProjectsSession;
 
 function projectOverviewButton(label, action) {
   const button = document.createElement('button');
@@ -15,7 +15,7 @@ function renderHomeProjects(section, data) {
   const title = document.createElement('h2');
   title.className = 'sec';
   title.textContent = 'Проекты';
-  heading.append(title, projectOverviewButton('Все проекты · ' + data.total, () => openNetworkBuilder()));
+  heading.append(title, projectOverviewButton('Все проекты · ' + data.total, openNetworkBuilder));
   section.replaceChildren(heading);
   const list = document.createElement('div');
   list.className = 'lst';
@@ -39,8 +39,7 @@ function renderHomeProjects(section, data) {
     row.style.padding = '10px 12px';
     row.style.borderBottom = '1px solid var(--sep)';
     const open = projectOverviewButton(project.name, () => openNetworkBuilder(project.id));
-    open.style.maxWidth = '100%';
-    open.style.overflowWrap = 'anywhere';
+    open.style.cssText = 'max-width:100%;overflow-wrap:anywhere';
     const stats = document.createElement('div');
     stats.className = 'hint';
     const counts = ['Узлов: ' + project.node_count];
@@ -64,30 +63,29 @@ async function loadHomeProjects() {
   if (!section) return;
   const request = ++homeProjectsRequest;
   const session = TK;
-  const cached = loadHomeProjects.session === session;
   const status = document.createElement('p');
   status.className = 'hint';
   status.style.cssText = 'margin:0 16px;color:var(--text)';
   status.setAttribute('role', 'status');
   status.textContent = 'Загружаем проекты…';
-  if (!cached) {
+  if (homeProjectsSession !== session) {
     section.hidden = true;
     section.replaceChildren();
+    homeProjectsSession = session;
   }
   section.querySelector('[role=status]')?.remove();
   section.prepend(status);
   try {
     const data = await api('/api/miniapp/networks/project_overview');
     if (request !== homeProjectsRequest) return;
-    if (session !== TK) throw new Error();
-    if (data.enabled) {
-      section.hidden = false;
-      renderHomeProjects(section, data);
-      loadHomeProjects.session = session;
-    } else {
+    if (session !== TK || data.enabled === false) {
       section.hidden = true;
       section.replaceChildren();
+      return;
     }
+    if (!data.enabled || !Array.isArray(data.projects)) throw new Error();
+    renderHomeProjects(section, data);
+    section.hidden = false;
   } catch (e) {
     if (request !== homeProjectsRequest) return;
     if (session !== TK || [401, 403, 404].includes(e?.status)) {
@@ -95,7 +93,9 @@ async function loadHomeProjects() {
       section.replaceChildren();
       return;
     }
-    status.textContent = status.nextSibling ? 'Проекты не обновились.' : 'Не удалось загрузить проекты.';
-    status.append(' ', projectOverviewButton('Повторить', loadHomeProjects));
+    section.hidden = false;
+    status.textContent = status.nextSibling ? 'Проекты не обновились.' : 'Проекты не загрузились.';
+    status.append(document.createElement('br'), projectOverviewButton('Повторить', loadHomeProjects));
+    if (!status.nextSibling) status.append(' ', projectOverviewButton('Все проекты', openNetworkBuilder));
   }
 }

@@ -131,6 +131,97 @@ async def audit(pool, entity_type: str, entity_id: int | None, action: str,
         log.warning("mp audit failed %s/%s %s: %s", entity_type, entity_id, action, e)
 
 
+# Подписи событий журнала ПО-РУССКИ. Экран показывал бы `action` — машинное
+# слово («update_profile», «catalog_sync»), то же, что печатать имя столбца
+# вместо названия поля. Список один: журнал читают и провайдер, и владелец
+# платформы.
+AUDIT_ACTIONS_RU: dict[str, str] = {
+    "register": "📝 Заявка отправлена",
+    "update_profile": "✏️ Профиль изменён",
+    "pending": "⏳ Заявка на проверке",
+    "verified": "✅ Проверен",
+    "rejected": "🚫 Отклонён",
+    "suspended": "⛔ Приостановлен",
+    "issue": "🔑 Ключ API выдан",
+    "revoke": "🔒 Ключ API отозван",
+    "create": "➕ Услуга добавлена",
+    "update": "✏️ Услуга изменена",
+    "activate": "▶️ Услуга включена",
+    "deactivate": "⏸ Услуга выключена",
+    "catalog_sync": "🔄 Каталог обновлён",
+}
+AUDIT_ENTITIES_RU: dict[str, str] = {
+    "provider": "Провайдер",
+    "service": "Услуга",
+    "api_key": "Ключ API",
+    "order": "Заказ",
+}
+
+
+async def audit_trail(pool, provider_id: int, *, limit: int = 50,
+                      offset: int = 0) -> list[dict]:
+    """История событий провайдера — для экрана. Строки готовы к показу.
+
+    РАЗРЫВ, который это закрывает. `audit()` пишет в `mp_audit_log` с
+    schema_v203: кто подал заявку, кто проверил или отклонил и почему, когда
+    выдали и отозвали ключ API, когда включили услугу. Не читал эту таблицу
+    НИКТО — ни бот, ни мини-апп. То есть провайдер видел только текущий
+    статус («отклонён») и не мог узнать ни когда это случилось, ни по какой
+    причине, хотя причина лежала в `meta.reason` с самого начала.
+
+    СКОУП. У `mp_audit_log` своего owner_id нет, и записи о СВОИХ услугах и
+    ключах лежат под их собственными id (entity_type='service'/'api_key'), а
+    не под id провайдера. Поэтому выборка идёт по трём условиям, и
+    принадлежность каждого id проверяется подзапросом к таблице этой
+    сущности: без этого по id чужой услуги в журнал попадали бы чужие
+    события.
+    """
+    rows = await pool.fetch(
+        """SELECT entity_type, entity_id, action, actor_id, meta, created_at
+             FROM mp_audit_log
+            WHERE (entity_type='provider' AND entity_id=$1)
+               OR (entity_type='service' AND entity_id IN (
+                     SELECT id FROM mp_services WHERE provider_id=$1))
+               OR (entity_type='api_key' AND entity_id IN (
+                     SELECT id FROM mp_provider_api_keys WHERE provider_id=$1))
+            ORDER BY created_at DESC, id DESC
+            LIMIT $2 OFFSET $3""",
+        int(provider_id), max(1, min(int(limit or 50), 200)), max(0, int(offset or 0)))
+    out = []
+    for r in rows:
+        meta = r["meta"]
+        if isinstance(meta, str):
+            # jsonb приходит СТРОКОЙ: перебор строки дал бы по символу.
+            import json as _json
+            try:
+                meta = _json.loads(meta)
+            except (ValueError, TypeError):
+                meta = {}
+        out.append({
+            "entity_type": r["entity_type"],
+            "entity_label": AUDIT_ENTITIES_RU.get(r["entity_type"], "Запись"),
+            "entity_id": r["entity_id"],
+            "action": r["action"],
+            "action_label": AUDIT_ACTIONS_RU.get(r["action"], "⚪ Событие"),
+            # Причина отказа лежала в meta с самого начала и не показывалась.
+            "reason": (meta or {}).get("reason") or "",
+            "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+        })
+    return out
+
+
+async def audit_trail_count(pool, provider_id: int) -> int:
+    """Итог журнала: иначе экран назвал бы итогом свою страницу."""
+    return int(await pool.fetchval(
+        """SELECT COUNT(*) FROM mp_audit_log
+            WHERE (entity_type='provider' AND entity_id=$1)
+               OR (entity_type='service' AND entity_id IN (
+                     SELECT id FROM mp_services WHERE provider_id=$1))
+               OR (entity_type='api_key' AND entity_id IN (
+                     SELECT id FROM mp_provider_api_keys WHERE provider_id=$1))""",
+        int(provider_id)) or 0)
+
+
 # ── Провайдеры ───────────────────────────────────────────────────────────────────
 async def _unique_slug(pool, base: str) -> str:
     slug = base

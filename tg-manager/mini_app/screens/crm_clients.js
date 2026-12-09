@@ -32,12 +32,12 @@ async function openCrmClient(id) {
   txt('crmClientBody','<div class="spin-wrap" role="status" aria-label="Загрузка"><div class="spin"></div></div>');
   try {
     const d = await api('/api/miniapp/uch/contacts/'+id+'?view=crm-card');
-    if (epoch !== crmClientEpoch || !crmClientIsVisible()) return;
+    if (epoch !== crmClientEpoch) return;
     if (!d.contact) throw new Error('Карточка клиента не получена');
     crmClient = {id, contact:d.contact, saving:false};
     renderCrmClient();
   } catch (e) {
-    if (epoch === crmClientEpoch && crmClientIsVisible()) {
+    if (epoch === crmClientEpoch) {
       txt('crmClientBody', errHtml(errRu(e), retryCall('openCrmClient', id)));
     }
   }
@@ -89,13 +89,15 @@ function editCrmClient() {
 async function saveCrmClient(event) {
   event.preventDefault();
   const state = crmClient;
-  if (!state || state.saving) return;
+  if (!state || state.saving || !crmClientIsVisible()) return;
   const status = document.getElementById('crmClientStatus');
   const save = document.getElementById('crmClientSaveBtn');
   const cancel = document.getElementById('crmClientCancelBtn');
+  if (!status || !save || !cancel) return;
+  const inputs = CRM_CLIENT_FIELDS.map(([key]) => [key, document.getElementById('crm-client-'+key)]);
   const changes = {};
-  for (const [key] of CRM_CLIENT_FIELDS) {
-    const val = document.getElementById('crm-client-'+key).value.trim();
+  for (const [key, input] of inputs) {
+    const val = input.value.trim();
     if (val === crmClientField(state.contact,key).trim()) continue;
     if (['phones','emails','tags'].includes(key)) {
       changes[key] = [...new Set(val.split(',').map(v=>v.trim()).filter(Boolean))];
@@ -106,6 +108,7 @@ async function saveCrmClient(event) {
   if (!Object.keys(changes).length) { renderCrmClient(); return; }
   state.saving = true;
   save.disabled = cancel.disabled = true;
+  inputs.forEach(([,input]) => input.readOnly = true);
   status.textContent = 'Сохраняю…';
   try {
     const body = {...changes};
@@ -114,10 +117,10 @@ async function saveCrmClient(event) {
     if (state === crmClient) {
       state.contact = {...state.contact, ...changes,
         ...(Object.prototype.hasOwnProperty.call(saved, 'updated_at') ? {updated_at:saved.updated_at} : {})};
-      if (crmClientIsVisible()) {
-        renderCrmClient();
-        document.getElementById('crmClientStatus').textContent = 'Изменения сохранены';
-      }
+      // Same card and same edit: Back should show the saved state rather
+      // than the old form even if the reply arrives while it is hidden.
+      renderCrmClient();
+      document.getElementById('crmClientStatus').textContent = 'Изменения сохранены';
     }
     loadCRM(false, true);
   } catch (e) {
@@ -130,21 +133,25 @@ async function saveCrmClient(event) {
   } finally {
     state.saving = false;
     save.disabled = cancel.disabled = false;
+    inputs.forEach(([,input]) => input.readOnly = false);
   }
 }
 
 async function reviewCrmClient() {
   const state = crmClient;
-  if (!state || state.saving) return;
+  if (!state || state.saving || !crmClientIsVisible()) return;
   const status = document.getElementById('crmClientStatus');
   const buttons = ['crmClientReviewBtn','crmClientSaveBtn','crmClientCancelBtn']
     .map(id => document.getElementById(id));
+  if (!status || buttons.some(btn => !btn)) return;
   const original = state.contact;
-  const draft = CRM_CLIENT_FIELDS.map(([key,label])=>({
-    key,label,value:document.getElementById('crm-client-'+key).value,
+  const fields = CRM_CLIENT_FIELDS.map(([key,label]) => [key,label,document.getElementById('crm-client-'+key)]);
+  const draft = fields.map(([key,label,input])=>({
+    key,label,value:input.value,
   })).filter(row=>row.value.trim()!==crmClientField(original,row.key).trim());
   state.saving = true;
   buttons.forEach(btn=>btn.disabled=true);
+  fields.forEach(([, , input]) => input.readOnly = true);
   try {
     const data = await api('/api/miniapp/uch/contacts/'+state.id+'?view=crm-card', {cache:'no-store'});
     if (crmClient!==state || !crmClientIsVisible()) return;
@@ -163,13 +170,14 @@ async function reviewCrmClient() {
   } finally {
     state.saving = false;
     buttons.forEach(btn=>btn.disabled=false);
+    fields.forEach(([, , input]) => input.readOnly = false);
   }
 }
 
 async function deleteCrmClient(button) {
   const state = crmClient;
   if (!state || state.saving || !await confirmDelete('Удалить клиента из CRM и Контактов', button)) return;
-  if (state !== crmClient || !crmClientIsVisible()) return;
+  if (state !== crmClient || state.saving || !crmClientIsVisible()) return;
   state.saving = true;
   button.disabled = true;
   try {

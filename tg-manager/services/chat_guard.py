@@ -246,11 +246,42 @@ async def is_guarded(pool: asyncpg.Pool, chat_id: int) -> dict[str, Any] | None:
     return None
 
 
-async def list_chats(pool: asyncpg.Pool, owner_id: int) -> list[dict[str, Any]]:
-    """Все чаты под охраной данного оператора (для приватного меню)."""
-    rows = await pool.fetch(
-        "SELECT id, owner_id, chat_id, title, username, is_active, settings "
-        "FROM guard_chats WHERE owner_id=$1 ORDER BY updated_at DESC", owner_id)
+async def count_chats(pool: asyncpg.Pool, owner_id: int) -> int:
+    """Сколько всего чатов под охраной — итог для подписи «показаны N из M»."""
+    return int(await pool.fetchval(
+        "SELECT COUNT(*) FROM guard_chats WHERE owner_id=$1", owner_id) or 0)
+
+
+async def list_chats(pool: asyncpg.Pool, owner_id: int,
+                     limit: int | None = None,
+                     offset: int = 0) -> list[dict[str, Any]]:
+    """Чаты под охраной — страницей, если страница запрошена.
+
+    Две правки против прежнего «забрать всё и порезать в памяти».
+
+    Первая: сортировка ПОЛНАЯ. `ORDER BY updated_at DESC` сама по себе
+    неоднозначна — настройки нескольких чатов правятся в одну секунду, и у
+    равных значений порядок между запросами не определён, то есть на границе
+    страницы чат либо пропадает, либо показывается дважды. Добивка идёт по
+    `chat_id`: он уникален в пределах владельца (schema_v168, UNIQUE
+    (owner_id, chat_id)).
+
+    Вторая: обрезка в БАЗЕ. Срез в памяти означает, что владелец с тысячей
+    охраняемых чатов на каждое открытие экрана тянет из базы тысячу строк с
+    jsonb-настройками, чтобы показать пятьдесят.
+
+    `limit=None` оставлен для вызывающих, которым нужен весь список (меню
+    бота), чтобы перенос не менял их поведение.
+    """
+    sql = ("SELECT id, owner_id, chat_id, title, username, is_active, settings "
+           "FROM guard_chats WHERE owner_id=$1 "
+           "ORDER BY updated_at DESC, chat_id")
+    args: list[Any] = [owner_id]
+    if limit is not None:
+        args.append(max(1, min(int(limit), 500)))
+        args.append(max(0, int(offset or 0)))
+        sql += f" LIMIT ${len(args) - 1} OFFSET ${len(args)}"
+    rows = await pool.fetch(sql, *args)
     out = []
     for r in rows:
         d = dict(r)
@@ -302,6 +333,44 @@ async def get_warnings(pool: asyncpg.Pool, chat_id: int, user_id: int) -> int:
     return int(await pool.fetchval(
         "SELECT warns FROM guard_warnings WHERE chat_id=$1 AND user_id=$2",
         chat_id, user_id) or 0)
+
+
+async def cleanup_warning_snapshot(pool: asyncpg.Pool, chat_id: int) -> list[dict[str, Any]]:
+    """Recent explicit moderation evidence, never inferred profile attributes."""
+    rows = await pool.fetch(
+        """SELECT user_id, warns FROM guard_warnings
+           WHERE chat_id=$1 AND warns >= 2
+             AND updated_at >= now() - interval '30 days'
+           ORDER BY warns DESC, updated_at DESC, user_id
+           LIMIT 6""", chat_id,
+    )
+    return [dict(row) for row in rows]
+
+
+async def list_warnings(pool: asyncpg.Pool, chat_id: int,
+                        limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+    """Все предупреждённые в чате — страницей, самые злостные сверху.
+
+    `cleanup_warning_snapshot` отдаёт шесть строк с двумя и более варнами для
+    своей задачи (доказательство модерации), а полного списка не было ни у
+    кого: снять варн можно было только командой `/unwarn` в ответ на сообщение
+    человека, то есть найдя это сообщение в чате. Кому их вообще выдали,
+    владелец посмотреть не мог.
+    """
+    rows = await pool.fetch(
+        """SELECT user_id, warns, updated_at FROM guard_warnings
+           WHERE chat_id=$1 AND warns > 0
+           ORDER BY warns DESC, updated_at DESC, chat_id, user_id
+           LIMIT $2 OFFSET $3""",
+        chat_id, max(1, min(int(limit or 50), 500)), max(0, int(offset or 0)))
+    return [dict(r) for r in rows]
+
+
+async def count_warnings(pool: asyncpg.Pool, chat_id: int) -> int:
+    """Сколько человек в чате с непогашенными предупреждениями."""
+    return int(await pool.fetchval(
+        "SELECT COUNT(*) FROM guard_warnings WHERE chat_id=$1 AND warns > 0",
+        chat_id) or 0)
 
 
 async def reset_warnings(pool: asyncpg.Pool, chat_id: int, user_id: int) -> None:

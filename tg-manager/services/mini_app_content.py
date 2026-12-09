@@ -704,6 +704,12 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        limit = _list_limit(request, 300, 500)
+        offset = _list_offset(request)
+        # Поиск по парку ботов: список отсортирован по числу фактов, то есть
+        # нужный бот у владельца с парком в сотню оказывается где угодно, а
+        # искать его было нечем. Ищем по тому, что видно в строке: имя и @ник.
+        q = validate_string(request.query.get("q"), max_len=64) or ""
         try:
             # Счётчики — подзапросами, а не двумя LEFT JOIN подряд: соединение
             # переписки и фактов давало произведение строк, и «Фактов» на
@@ -724,17 +730,34 @@ def setup_routes(app: web.Application, pool) -> None:
                 FROM managed_bots mb
                 LEFT JOIN memory_settings ms ON ms.bot_id = mb.bot_id
                 WHERE mb.added_by = $1 AND mb.deleted_at IS NULL
+                  AND ($4 = '' OR mb.first_name ILIKE '%' || $4 || '%'
+                               OR mb.username ILIKE '%' || $4 || '%')
                 ORDER BY fact_count DESC, conv_users DESC, mb.bot_id
-                LIMIT 300
+                LIMIT $2 OFFSET $3
                 """,
-                uid,
+                uid, limit, offset, q,
             )
             out = []
             for r in rows:
                 d = dict(r)
                 d["last_at"] = d["last_at"].isoformat() if d.get("last_at") else None
                 out.append(d)
-            return _json_resp(out)
+            # Итог — ПОД ТЕМ ЖЕ условием, что и список: иначе «найдено 2»
+            # стояло бы над двумя строками рядом со «всего 140».
+            total = await _safe_count(
+                pool,
+                "SELECT COUNT(*) FROM managed_bots "
+                "WHERE added_by=$1 AND deleted_at IS NULL "
+                "AND ($2 = '' OR first_name ILIKE '%' || $2 || '%' "
+                "             OR username ILIKE '%' || $2 || '%')", uid, q)
+            total = max(int(total or 0), offset + len(out))
+            # Раньше ручка отдавала голый МАССИВ и обрезала его на 300 без
+            # слова об остальных: у владельца с большим парком ботов память
+            # части ботов на экране не существовала, а узнать об этом было
+            # нечем — у массива нет места для итога. Конверт добавлен вместе с
+            # экраном (общий контракт меняется в одном коммите с потребителем).
+            return _json_resp({"bots": out, "total": total, "q": q,
+                               "page": _page_meta(offset, limit, len(out), total)})
         except Exception:
             log.exception("semantic_memory_overview uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)

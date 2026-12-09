@@ -12,8 +12,8 @@ account.getAuthorizations задолго до того, как наша сесс
 
 * счётчик и отпечатки чужих сеансов ложатся в аккаунт (v340) — их видят
   карточка и дашборд;
-* о НОВОМ сеансе владелец узнаёт сразу, с устройством, приложением, страной и
-  датой входа, и с тем, что делать. Уже показанные сеансы тревогу не
+* о НОВОМ сеансе владелец узнаёт сразу; подробности открываются в защищённой
+  карточке сеансов нужного аккаунта. Уже показанные сеансы тревогу не
   повторяют — иначе владелец через сутки перестанет её читать.
 
 Закрыть чужие сеансы — существующая операция оформления «Закрыть чужие
@@ -82,27 +82,38 @@ def describe_session(s: dict) -> str:
     return f"{out}, вход {_when(int(s.get('created') or 0))}"
 
 
-def build_alert(label: str, new: list[dict], total: int) -> str:
-    lines = [
+def build_alert(account_id: int, new_count: int, total: int) -> str:
+    """Alert preview contains no device details, location or account profile."""
+    return "\n".join([
         "🚨 <b>В аккаунт вошли с другого устройства</b>",
         "",
-        f"Аккаунт: <b>{html.escape(label)}</b>",
-        f"Новых чужих сеансов: <b>{len(new)}</b> (всего чужих: {total})",
+        f"Аккаунт: <b>#{account_id}</b>",
+        f"Новых чужих сеансов: <b>{new_count}</b> (всего чужих: {total})",
         "",
-    ]
-    for s in new[:_MAX_LISTED]:
-        lines.append("• " + html.escape(describe_session(s)))
-    if len(new) > _MAX_LISTED:
-        lines.append(f"• …и ещё {len(new) - _MAX_LISTED}")
-    lines += [
-        "",
-        "Если это не вы — закройте чужие сеансы: <b>Аккаунты → Профили → "
-        "«Очистка и сеансы»</b>, и поставьте пароль 2FA. Иначе тот, кто "
-        "вошёл, может выкинуть сеанс Infragram и забрать аккаунт.",
-        "<i>Telegram разрешает закрывать чужие сеансы только из сеанса старше "
-        "суток.</i>",
-    ]
-    return "\n".join(lines)
+        "Проверьте список сеансов аккаунта в Infragram. "
+        "Если кнопка недоступна, найдите аккаунт по его номеру в разделе «Аккаунты».",
+    ])
+
+
+def _account_sessions_button(account_id: int):
+    """Private bot Web App navigation only; never an action on a session."""
+    from urllib.parse import urlsplit, urlunsplit
+
+    try:
+        from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+        from bot.handlers.botmother_menu import _valid_mini_app_url
+        from config import MINI_APP_URL
+
+        url = urlsplit(_valid_mini_app_url(MINI_APP_URL))
+        if (url.scheme != "https" or not url.hostname or url.username is not None
+                or url.password is not None or url.query):
+            return None
+        target = urlunsplit(url._replace(fragment=f"account_sessions:{account_id}"))
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Проверить сеансы", web_app=WebAppInfo(url=target)),
+        ]])
+    except Exception:
+        return None
 
 
 async def record(pool, acc: dict, foreign: list[dict] | None, bot=None, *,
@@ -124,9 +135,9 @@ async def record(pool, acc: dict, foreign: list[dict] | None, bot=None, *,
     """
     if foreign is None:
         return {"skipped": True}
-    try:
-        acc_id = int(acc["id"])
-    except (KeyError, TypeError, ValueError):
+    acc_id, owner = acc.get("id"), acc.get("owner_id")
+    if (type(acc_id) is not int or not 0 < acc_id < 2**53
+            or type(owner) is not int or not 0 < owner < 2**52):
         return {"skipped": True}
     # Доверенные («это я») — не чужие: ни в счётчик, ни в тревогу, ни в
     # автозащиту. Снимаем их до всего остального.
@@ -142,31 +153,33 @@ async def record(pool, acc: dict, foreign: list[dict] | None, bot=None, *,
         except (TypeError, ValueError, OverflowError, OSError):
             own_at = None
     try:
-        await pool.execute(
+        updated = await pool.execute(
             "UPDATE tg_accounts SET foreign_sessions=$1, foreign_session_hashes=$2, "
             "sessions_checked_at=now(), twofa_on=COALESCE($4, twofa_on), "
-            "own_session_at=COALESCE($5, own_session_at) WHERE id=$3",
-            len(foreign), hashes, acc_id, twofa_on, own_at)
+            "own_session_at=COALESCE($5, own_session_at) WHERE id=$3 AND owner_id=$6",
+            len(foreign), hashes, acc_id, twofa_on, own_at, owner)
     except Exception as exc:
         # Без записи отпечатков тревога повторилась бы на каждом проходе —
         # не шлём её, пока запись не пройдёт.
         log.warning("session_watch: запись acc=%d не прошла: %s", acc_id, exc)
         return {"foreign": len(foreign), "new": len(new), "written": False}
-    if new and bot is not None and acc.get("owner_id"):
-        label = (f"@{acc['username']}" if acc.get("username")
-                 else (acc.get("first_name") or acc.get("phone") or f"#{acc_id}"))
+    if updated != "UPDATE 1":
+        return {"foreign": len(foreign), "new": len(new), "written": False}
+    if new and bot is not None:
         try:
             from database import db
             sig = hash(tuple(sorted(int(s["hash"]) for s in new))) & 0xFFFFFFFF
             key = f"foreign_sess:{acc_id}:{sig:x}"
-            if await db.notify_dedup_ok(pool, int(acc["owner_id"]), key, 7 * 86400):
+            if await db.notify_dedup_ok(pool, owner, key, 7 * 86400):
                 delivered = await db.notify_if_enabled(
-                    pool, bot, int(acc["owner_id"]), "restriction",
-                    build_alert(str(label), new, len(foreign)), dedup_key=key)
+                    pool, bot, owner, "restriction",
+                    build_alert(acc_id, len(new), len(foreign)),
+                    reply_markup=_account_sessions_button(acc_id), dedup_key=key,
+                    link={"fn": "openAccountSessions", "arg": acc_id})
                 if delivered is False:
-                    await db.notify_dedup_forget(pool, int(acc["owner_id"]), key)
+                    await db.notify_dedup_forget(pool, owner, key)
         except Exception as exc:
-            log.warning("session_watch: тревога acc=%d не ушла: %s", acc_id, exc)
+            log.warning("session_watch: не удалось отправить тревогу (%s)", type(exc).__name__)
     return {"foreign": len(foreign), "new": len(new), "written": True}
 
 
@@ -485,27 +498,58 @@ def build_lost_alert(label: str, status: str, foreign: int, twofa_saved: bool) -
     return "\n".join(lines)
 
 
-async def notify_lost(pool, acc: dict, status: str, bot=None) -> None:
-    """Сообщить владельцу, что аккаунт выпал (fail-soft, раз в сутки на аккаунт)."""
-    if bot is None or not acc.get("owner_id"):
+# Both checks bind the notice to the verdict and to the authorization
+# that actually failed, including when the owner did not change.
+_CURRENT_LOST = """
+    FROM tg_accounts a
+    WHERE a.id=$1 AND a.owner_id=$2 AND a.health_state_revision=$3
+      AND a.acc_status=$4 AND a.is_active IS TRUE
+"""
+_RESERVE_LOST_NOTICE = """
+    INSERT INTO notification_dedup(user_id, dedup_key, last_sent)
+    SELECT a.owner_id, $5, clock_timestamp()
+""" + _CURRENT_LOST + """
+    ON CONFLICT (user_id, dedup_key) DO UPDATE SET last_sent=EXCLUDED.last_sent
+    WHERE notification_dedup.last_sent < EXCLUDED.last_sent - interval '1 day'
+    RETURNING last_sent
+"""
+_IS_LOST_CURRENT = "SELECT EXISTS (SELECT 1 " + _CURRENT_LOST + ")"
+
+
+async def notify_lost(pool, acc: dict, status: str, bot=None, *, confirmed_revision: int) -> None:
+    """Сообщить владельцу о подтверждённой потере аккаунта, раз в сутки."""
+    if (bot is None or not acc.get("owner_id")
+            or type(confirmed_revision) is not int or not 0 <= confirmed_revision < 2**63):
         return
     try:
         from database import db
-        owner = int(acc["owner_id"])
-        key = f"sess_expired:{int(acc['id'])}"
-        if not await db.notify_dedup_ok(pool, owner, key, 86400):
+        account_id, owner = int(acc["id"]), int(acc["owner_id"])
+        key = f"sess_expired:{account_id}"
+        scope = (account_id, owner, confirmed_revision, status)
+        stamp = await pool.fetchval(_RESERVE_LOST_NOTICE, *scope, key, timeout=0.5)
+        if stamp is None:
             return
         label = (f"@{acc['username']}" if acc.get("username")
-                 else (acc.get("first_name") or acc.get("phone") or f"#{acc['id']}"))
+                 else (acc.get("first_name") or acc.get("phone") or f"#{account_id}"))
         foreign = len(acc.get("foreign_session_hashes") or [])
-        delivered = await db.notify_if_enabled(
-            pool, bot, owner, "restriction",
-            build_lost_alert(str(label), status, foreign, bool(acc.get("twofa_saved"))),
-            dedup_key=key)
-        if delivered is False:
-            await db.notify_dedup_forget(pool, owner, key)
+        message = build_lost_alert(str(label), status, foreign, bool(acc.get("twofa_saved")))
+        try:
+            current = await pool.fetchval(_IS_LOST_CURRENT, *scope, timeout=0.5)
+        except Exception:
+            current = False
+        if current is True:
+            delivered = await db.notify_if_enabled(
+                pool, bot, owner, "restriction", message, dedup_key=key)
+            if delivered is not False:
+                return
+        # A newer claim would have a different timestamp. Don't remove it
+        # when this delivery was not admitted or was explicitly declined.
+        await pool.execute(
+            "DELETE FROM notification_dedup WHERE user_id=$1 AND dedup_key=$2 AND last_sent=$3",
+            owner, key, stamp, timeout=0.5,
+        )
     except Exception as exc:
-        log.warning("session_watch.notify_lost acc=%s: %s", acc.get("id"), exc)
+        log.warning("session_watch.notify_lost acc=%s: %s", acc.get("id"), type(exc).__name__)
 
 
 # ── Запасной ключ: поднять аккаунт, чей основной сеанс умер ──────────────────

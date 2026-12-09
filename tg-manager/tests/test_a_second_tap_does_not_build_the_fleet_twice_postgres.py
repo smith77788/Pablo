@@ -231,17 +231,47 @@ def test_the_mini_app_plan_waiting_for_launch_is_reused(pool):
     assert _counts(pool, first) == 1, "цели записались по второму разу"
 
 
-def test_every_plan_creator_goes_through_the_door():
-    """Мерка по смыслу: ищем ЛЮБОЕ создание плана в обход двери.
+# Сериализация одновременных нажатий внутри одной транзакции. Любая из
+# этих двух — настоящий замок: `pg_advisory_xact_lock` держится до конца
+# транзакции, `lock_geo_inventory` — обёртка над ним же для склада гео.
+_SERIALIZERS = ("pg_advisory_xact_lock", "lock_geo_inventory(")
+# Поиск СВОЕГО ЖЕ плана с тем же содержимым до вставки. `list_waves(` —
+# такой же поиск, только по партиям задания.
+_PRIOR_LOOKUPS = ("FROM global_presence_plans", "list_waves(")
 
-    Их было четыре пути, и у трёх дыра была одна и та же. Прямая вставка или
-    вызов `create_global_presence_plan` где угодно, кроме самой двери, вернёт
-    дыру целиком, а снаружи это выглядит как «флот создал всё дважды».
+
+def _own_door(func_src: str, call_index: int) -> bool:
+    """Держит ли сама функция замок и поиск своего плана ДО вставки.
+
+    Законных форм двери две, и обе обязаны быть внутри ОДНОЙ транзакции:
+
+    1. `find_or_create_global_presence_plan` — общая дверь в `database/db.py`.
+    2. Своя дверь той же силы в самой функции: транзакционный замок по
+       личности нажатия ПЛЮС поиск своего же плана с тем же отпечатком,
+       возвращающий его вместо второй вставки.
+
+    Вторая форма появилась не из удобства: у гео-путей личность нажатия —
+    это ещё и занятые слоты существующих каналов и партии задания, то есть
+    замок им нужен шире плана. Запрещать её значило бы требовать второй
+    замок рядом с первым.
+
+    Судим по тексту ДО места вставки: замок после вставки не защищает
+    ничего, а поиск после — тем более.
     """
+    before = func_src[:call_index]
+    if not any(mark in before for mark in _SERIALIZERS):
+        return False
+    if not any(mark in before for mark in _PRIOR_LOOKUPS):
+        return False
+    # Поиск обязан ВОЗВРАЩАТЬ найденное, а не просто случиться.
+    return "return" in before
+
+
+def _direct_creators() -> list[str]:
+    """Пути, создающие план без двери — ни общей, ни своей."""
     bad = []
     # По всему коду, а не по списку файлов: рукописный список не знает о пути,
     # который заведут завтра, — а дыра возвращается именно так.
-    scanned = 0
     for sub in ("services", "bot", "database"):
         for path in sorted((ROOT / sub).rglob("*.py")):
             if "__pycache__" in path.parts:
@@ -249,14 +279,83 @@ def test_every_plan_creator_goes_through_the_door():
             rel = path.relative_to(ROOT).as_posix()
             if rel == "database/db.py":
                 continue  # сама дверь
-            scanned += 1
             src = path.read_text(encoding="utf-8")
-            if re.search(r"(?<!or_)create_global_presence_plan\(", src):
-                bad.append(f"{rel}: зовёт create_global_presence_plan напрямую")
             if re.search(r"INSERT\s+INTO\s+global_presence_plans", src, re.I):
                 bad.append(f"{rel}: вставляет план своим SQL")
-    assert scanned > 100, f"обойдено всего {scanned} файлов — обход сломан"
-    assert not bad, "; ".join(bad)
+            if not re.search(r"(?<!or_)create_global_presence_plan\(", src):
+                continue
+            try:
+                tree = ast.parse(src)
+            except SyntaxError:                       # pragma: no cover
+                bad.append(f"{rel}: не разобрался — проверьте руками")
+                continue
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                body = ast.get_source_segment(src, node) or ""
+                m = re.search(r"(?<!or_)create_global_presence_plan\(", body)
+                if not m:
+                    continue
+                if not _own_door(body, m.start()):
+                    bad.append(f"{rel}:{node.name}: создаёт план без двери")
+    return bad
+
+
+def _files_scanned() -> int:
+    return sum(1 for sub in ("services", "bot", "database")
+               for p in (ROOT / sub).rglob("*.py")
+               if "__pycache__" not in p.parts)
+
+
+def test_every_plan_creator_goes_through_the_door():
+    """Мерка по смыслу: ищем ЛЮБОЕ создание плана в обход двери.
+
+    Их было четыре пути, и у трёх дыра была одна и та же. Прямая вставка или
+    вызов `create_global_presence_plan` без замка и поиска своего плана
+    вернёт дыру целиком, а снаружи это выглядит как «флот создал всё дважды».
+    """
+    assert _files_scanned() > 100, (
+        f"обойдено всего {_files_scanned()} файлов — обход сломан")
+    assert not _direct_creators(), "; ".join(_direct_creators())
+
+
+def test_the_door_rule_still_sees_a_bare_creator():
+    """Пробник: вставка без замка и без поиска обязана краснеть.
+
+    Правило стало шире (своя дверь той же силы разрешена), и ровно здесь
+    проверяется, что оно не стало формальным.
+    """
+    bare = ("async def make(pool, owner):\n"
+            "    plan = await create_global_presence_plan(pool, owner, 'channel')\n"
+            "    return plan\n")
+    i = bare.index("create_global_presence_plan(")
+    assert not _own_door(bare, i), "голая вставка признана защищённой"
+
+    locked_only = ("async def make(pool, owner):\n"
+                   "    await conn.execute('SELECT pg_advisory_xact_lock($1)', key)\n"
+                   "    plan = await create_global_presence_plan(pool, owner, 'channel')\n"
+                   "    return plan\n")
+    i = locked_only.index("create_global_presence_plan(")
+    assert not _own_door(locked_only, i), (
+        "замок без поиска своего плана признан дверью: одновременные нажатия "
+        "выстроятся в очередь и вставят по плану каждое")
+
+    lookup_after = ("async def make(pool, owner):\n"
+                    "    await conn.execute('SELECT pg_advisory_xact_lock($1)', key)\n"
+                    "    plan = await create_global_presence_plan(pool, owner, 'channel')\n"
+                    "    prior = await conn.fetchval('SELECT id FROM global_presence_plans')\n"
+                    "    if prior: return prior\n")
+    i = lookup_after.index("create_global_presence_plan(")
+    assert not _own_door(lookup_after, i), "поиск ПОСЛЕ вставки признан дверью"
+
+    whole = ("async def make(pool, owner):\n"
+             "    await conn.execute('SELECT pg_advisory_xact_lock($1)', key)\n"
+             "    prior = await conn.fetchval('SELECT id FROM global_presence_plans')\n"
+             "    if prior is not None:\n"
+             "        return int(prior), True\n"
+             "    plan = await create_global_presence_plan(pool, owner, 'channel')\n")
+    i = whole.index("create_global_presence_plan(")
+    assert _own_door(whole, i), "своя полноценная дверь не распознана"
 
 
 def test_a_repeat_tap_does_not_create_a_second_ecosystem():

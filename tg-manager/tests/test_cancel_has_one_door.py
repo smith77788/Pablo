@@ -61,11 +61,13 @@ class _Pool:
     async def fetchrow(self, query, *args):
         if "operation_log" in query:
             return {"ok_n": self.ok_n, "failed_n": self.failed_n}
+        if "SELECT params" in query:
+            return None
         if not self.found:
             return None
         self.executed.append((query, args))
         return {"was_status": self.was, "op_type": "mass_invite",
-                "params": json.dumps({"account_ids": [3]})}
+                "params": json.dumps({"account_ids": [3]}), "finished_at": None}
 
     async def fetch(self, query, *args):
         return []

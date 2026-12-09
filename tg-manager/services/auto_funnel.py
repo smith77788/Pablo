@@ -219,60 +219,80 @@ async def _process_run(pool: asyncpg.Pool, http: aiohttp.ClientSession, run) -> 
     )
 
 
-async def launch_funnel(
+# Срезы запуска воронки и их русские подписи — НА СЕРВЕРЕ. Экран бота
+# печатал ключи (`new_7d`), а владелец по-английски не читает; и собери
+# подписи экран мини-аппа у себя, два экрана продукта называли бы один срез
+# по-разному.
+LAUNCH_SEGMENTS: dict[str, str] = {
+    "all": "Все подписчики бота",
+    "new_7d": "Пришли за последние 7 дней",
+    "new_30d": "Пришли за последние 30 дней",
+    "inactive_30d": "Не заходили больше 30 дней",
+}
+
+_SEGMENT_WHERE = {
+    "all": "",
+    "new_7d": " AND first_seen >= NOW() - INTERVAL '7 days'",
+    "new_30d": " AND first_seen >= NOW() - INTERVAL '30 days'",
+    "inactive_30d": " AND last_seen < NOW() - INTERVAL '30 days'",
+}
+
+
+async def launch_funnel_report(
     pool: asyncpg.Pool,
     funnel_id: int,
     owner_id: int,
     segment: str,
-) -> int:
-    """Enqueue runs for all matching users in the segment. Returns count of new runs."""
+) -> dict:
+    """Поставить воронку всем из среза и честно сказать, ЧТО получилось.
+
+    Прежний `launch_funnel` отдавал одно число, и ноль у него означал пять
+    разных вещей: нет такой воронки, в ней нет ни одного шага, срез назван
+    неизвестно, в срезе никого, и — самое частое — все из среза в воронке уже
+    стоят. Экран бота печатал на всё это «Запущено: 0», то есть владелец
+    видел отказ там, где воронка работала как надо, и наоборот.
+
+    Повторный запуск безопасен: `ON CONFLICT (funnel_id, user_id) DO NOTHING`
+    — человек, уже идущий по воронке, второй раз в неё не попадает и шаг
+    заново не получает. Поэтому счётчик `started` считает ровно НОВЫХ, а
+    `already` — тех, кто шёл и так.
+    """
+    if segment not in _SEGMENT_WHERE:
+        return {"ok": False, "reason": "unknown_segment", "started": 0,
+                "matched": 0, "already": 0,
+                "message": "Неизвестный срез подписчиков"}
     funnel = await pool.fetchrow(
         "SELECT * FROM auto_funnels WHERE id=$1 AND owner_id=$2",
         funnel_id, owner_id,
     )
     if not funnel:
-        return 0
+        return {"ok": False, "reason": "no_funnel", "started": 0, "matched": 0,
+                "already": 0, "message": "Воронка не найдена"}
 
-    # Get first step to know initial delay
     first_step = await pool.fetchrow(
         "SELECT * FROM auto_funnel_steps WHERE funnel_id=$1 ORDER BY step_num LIMIT 1",
         funnel_id,
     )
     if not first_step:
-        return 0
+        return {"ok": False, "reason": "no_steps", "started": 0, "matched": 0,
+                "already": 0,
+                "message": "В воронке нет ни одного шага — добавьте первый шаг"}
 
     from datetime import timedelta
 
-    first_send_at = datetime.now(timezone.utc) + timedelta(hours=first_step["delay_hours"])
+    first_send_at = datetime.now(timezone.utc) + timedelta(
+        hours=first_step["delay_hours"])
 
-    # Segment query
-    if segment == "all":
-        users = await pool.fetch(
-            "SELECT user_id FROM bot_users WHERE bot_id=$1 AND is_active=TRUE AND is_blocked=FALSE AND suspect=FALSE",
-            funnel["bot_id"],
-        )
-    elif segment == "new_7d":
-        users = await pool.fetch(
-            "SELECT user_id FROM bot_users WHERE bot_id=$1 AND is_active=TRUE AND is_blocked=FALSE AND suspect=FALSE AND first_seen >= NOW() - INTERVAL '7 days'",
-            funnel["bot_id"],
-        )
-    elif segment == "new_30d":
-        users = await pool.fetch(
-            "SELECT user_id FROM bot_users WHERE bot_id=$1 AND is_active=TRUE AND is_blocked=FALSE AND suspect=FALSE AND first_seen >= NOW() - INTERVAL '30 days'",
-            funnel["bot_id"],
-        )
-    elif segment == "inactive_30d":
-        users = await pool.fetch(
-            "SELECT user_id FROM bot_users WHERE bot_id=$1 AND is_active=TRUE AND is_blocked=FALSE AND suspect=FALSE AND last_seen < NOW() - INTERVAL '30 days'",
-            funnel["bot_id"],
-        )
-    else:
-        return 0
-
+    users = await pool.fetch(
+        "SELECT user_id FROM bot_users WHERE bot_id=$1 AND is_active=TRUE "
+        "AND is_blocked=FALSE AND suspect=FALSE" + _SEGMENT_WHERE[segment],
+        funnel["bot_id"],
+    )
     if not users:
-        return 0
+        return {"ok": True, "reason": "empty_segment", "started": 0,
+                "matched": 0, "already": 0,
+                "message": "В этом срезе нет ни одного подписчика"}
 
-    # Bulk upsert runs (ignore existing to avoid re-sending)
     count = 0
     for u in users:
         result = await pool.execute(
@@ -287,4 +307,29 @@ async def launch_funnel(
         if "INSERT 0 1" in result:
             count += 1
 
-    return count
+    matched = len(users)
+    already = matched - count
+    if not count:
+        return {"ok": True, "reason": "all_already", "started": 0,
+                "matched": matched, "already": already,
+                "message": (f"Все {matched} из среза уже идут по этой воронке "
+                            "— никого не добавил")}
+    return {"ok": True, "reason": "ok", "started": count, "matched": matched,
+            "already": already,
+            "message": (f"Поставил в воронку {count} из {matched}"
+                        + (f", остальные {already} уже шли" if already else ""))}
+
+
+async def launch_funnel(
+    pool: asyncpg.Pool,
+    funnel_id: int,
+    owner_id: int,
+    segment: str,
+) -> int:
+    """Сколько НОВЫХ людей встало в воронку — обёртка над полным отчётом.
+
+    Своего запроса здесь нет: две реализации запуска одной воронки разошлись
+    бы на первом же новом срезе.
+    """
+    rep = await launch_funnel_report(pool, funnel_id, owner_id, segment)
+    return int(rep.get("started") or 0)

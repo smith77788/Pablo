@@ -830,7 +830,9 @@ _QUARANTINE_WHERE = (
 )
 
 
-async def quarantined_accounts(pool, account_ids, *, days: int = QUARANTINE_DAYS) -> set[int]:
+async def quarantined_accounts(
+    pool, account_ids, *, days: int = QUARANTINE_DAYS, strict: bool = False,
+) -> set[int]:
     """Кто из `account_ids` под карантином — ОДНИМ запросом.
 
     ЗАЧЕМ ПАКЕТНЫЙ ВХОД. Гейт стоит перед КАЖДОЙ массовой операцией и на экране
@@ -845,8 +847,9 @@ async def quarantined_accounts(pool, account_ids, *, days: int = QUARANTINE_DAYS
     упираться в таймаут — и гейт отвечает «все чисты» ровно на том флоте, где
     он нужнее всего. То есть предохранитель отключал себя под нагрузкой, молча.
 
-    Fail-open сохранён и здесь: ошибка → пустое множество (никого не держим).
-    Anti-detection ядро не должно вставать из-за отсутствия данных пульса.
+    Справочное чтение по умолчанию совместимо со старым контрактом: при сбое
+    возвращает пустое множество. Для допуска к действию `strict=True` поднимает
+    ошибку после повтора, чтобы не выдавать отсутствие данных за разрешение.
 
     НО СНАЧАЛА ПОВТОР, И НЕ ШЁПОТОМ. Fail-open означает, что одно неудачное
     чтение отвечает «все чисты» — и продукт берёт в работу аккаунт с
@@ -880,6 +883,8 @@ async def quarantined_accounts(pool, account_ids, *, days: int = QUARANTINE_DAYS
             if _attempt == 1:
                 await asyncio.sleep(_QUARANTINE_READ_RETRY_DELAY_S)
     if err is not None:
+        if strict:
+            raise RuntimeError("Карантин аккаунтов не удалось проверить") from err
         log.error(
             "infra_memory: карантин НЕ ПРОВЕРЕН для %d аккаунт(ов) (%s) — гейт "
             "ответил «все чисты», и в работу может уйти аккаунт с "

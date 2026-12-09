@@ -143,7 +143,7 @@ export function presentFactoryStudio({initial, trigger, close, ordinary, geo}) {
   const adapt = entries => Object.fromEntries(Object.entries(entries).map(([type, open]) => [
     type, async ({current}) => {
       if (!current()) return;
-      await open();
+      await open({current});
       if (current()) dismiss();
     },
   ]));

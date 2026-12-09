@@ -64,4 +64,7 @@ def test_ui_sends_preset_cities():
         picker = f.read()
     for fn in ("gpLoadPresetCities", "gpToggleAllCities", "gpUpdateCityCount"):
         assert fn in picker
-    assert "payload.preset_cities = chosen" in ui
+    with open(os.path.join(ROOT, "mini_app/factory_confirm.js"), encoding="utf-8") as f:
+        guard = f.read()
+    assert "cities:()=>gpSelectedCitySlugs()" in ui
+    assert "payload.preset_cities = chosen" in guard

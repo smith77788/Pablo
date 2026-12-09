@@ -41,8 +41,8 @@ def test_a_broken_counter_is_a_zero_and_not_a_broken_answer():
     out = asyncio.new_event_loop().run_until_complete(
         mini_app_badges.collect(_Pool(), 991001))
     assert out == {"notifications": 7, "accounts": 7, "broadcasts": 0,
-                   "operations": 7, "op": None}, (
-        "упавшая текущая операция — пустая плашка, а не упавший ответ")
+                   "operations": 7, "op": None, "op_unavailable": True}, (
+        "на сбое поле op остаётся для старых клиентов, но статус недоступен")
 
 
 def test_every_counter_takes_the_owner_in_the_query():
@@ -132,7 +132,7 @@ function num(v) { return String(v); }
 function _opEta() { return '≈ ещё 7 мин'; }
 let opened = null;
 function openOpDetail(id) { opened = id; }
-let _opBarId = null, _opBarTimer = null;
+let _opBarId = null, _opBarData = null, _opBarTimer = null;
 const OP_BAR_FAST = 20000;
 """
     src = stand + re.search(r"\nfunction renderOpLiveBar\([\s\S]*?\n}\n", bar_js).group(0) + r"""
@@ -145,8 +145,8 @@ console.log(JSON.stringify({shown, afterTap, left: body.length}));
 """
     out = json.loads(subprocess.check_output(["node", "-e", src], text=True))
     assert "Инвайт в чат" in out["shown"] and "43" in out["shown"]
-    assert "43%" in out["shown"], "процент обязан быть виден без счёта в уме"
-    assert "≈ ещё 7 мин" in out["shown"], "остаток времени считает тот же код, что и экран"
+    assert "43 из 100" in out["shown"] and ">43%" not in out["shown"]
+    assert "Время завершения неизвестно" in out["shown"] and "≈ ещё 7 мин" not in out["shown"]
     assert out["afterTap"] == 77, "нажатие обязано вести в саму операцию"
     assert out["left"] == 0, "операция кончилась — плашка обязана уйти"
 
@@ -156,3 +156,33 @@ def test_the_live_bar_is_fed_by_the_badges_answer():
     assert "renderOpLiveBar(d.op)" in tb, "плашка просит числа отдельным запросом"
     assert '<script src="screens/op_live_bar.js"></script>' in HTML
     assert ".op-live{" in HTML
+
+@pytest.mark.skipif(not shutil.which("node"), reason="нужен node")
+@pytest.mark.parametrize("fixture", ["op_live_bar_test.cjs", "op_live_badges_sync_test.cjs"])
+def test_operation_panel_behaviour(fixture):
+    subprocess.run(["node", str(ROOT / "tests" / "js" / fixture)], check=True)
+
+
+def test_operation_count_failure_is_marked_and_a_successful_zero_is_not():
+    from services import mini_app_badges
+
+    class Pool:
+        def __init__(self, unavailable):
+            self.unavailable = unavailable
+
+        async def fetchval(self, sql, uid):
+            assert uid == 991001
+            if self.unavailable and "operation_queue" in sql:
+                raise ConnectionError("counter unavailable")
+            return 0
+
+        async def fetchrow(self, sql, uid):
+            assert uid == 991001
+            return None
+
+    failure = asyncio.run(mini_app_badges.collect(Pool(True), 991001))
+    success = asyncio.run(mini_app_badges.collect(Pool(False), 991001))
+    assert failure["operations"] == success["operations"] == 0
+    assert failure["operations_unavailable"] is True
+    assert "operations_unavailable" not in success
+    assert success["op"] is None and "op_unavailable" not in success

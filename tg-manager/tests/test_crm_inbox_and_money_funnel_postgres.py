@@ -65,6 +65,7 @@ class _Strict:
 
 async def _cleanup(p):
     await p.execute("DELETE FROM inbox_messages WHERE owner_id=$1", OWNER)
+    await p.execute("DELETE FROM tg_accounts WHERE id=$1 AND owner_id=$2", ACC, OWNER)
     await p.execute("DELETE FROM campaign_spend WHERE owner_id=$1", OWNER)
     await p.execute("DELETE FROM dm_campaigns WHERE owner_id=$1", OWNER)
     await p.execute("DELETE FROM bot_sales_orders WHERE owner_id=$1", OWNER)
@@ -100,6 +101,9 @@ def pool():
         await p.execute(
             "INSERT INTO managed_bots(token, bot_id, username, is_active, added_by) "
             "VALUES($1,$2,'crm_funnel_bot',TRUE,$3)", f"1234:crm-{BOT_ID}", BOT_ID, OWNER)
+        await p.execute(
+            "INSERT INTO tg_accounts(id, owner_id, phone, session_str, is_active, listener_enabled, acc_status) "
+            "VALUES($1,$2,'fixture-fleet-ingress','no-session',TRUE,TRUE,'active')", ACC, OWNER)
         cid = await p.fetchval(
             "INSERT INTO dm_campaigns(owner_id, name, text_template, status) "
             "VALUES($1,'Осенняя','Привет','done') RETURNING id", OWNER)
@@ -140,7 +144,7 @@ def pool():
 
 
 def test_inbox_reads_all_sources_without_query_errors(pool, monkeypatch):
-    monkeypatch.setattr("services.token_vault.encrypt_token", lambda t: "ENC:" + t)
+    monkeypatch.setattr("services.token_vault.encrypt_plaintext_token", lambda t: "ENC:" + t)
     monkeypatch.setattr("services.token_vault.decrypt_token", lambda t: t[4:])
     from services import unified_inbox as ui
 

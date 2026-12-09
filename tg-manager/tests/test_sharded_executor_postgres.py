@@ -270,3 +270,78 @@ def test_concurrent_claims_keep_the_per_owner_limit(pool, started, monkeypatch):
     assert n == op_worker._MAX_PARALLEL_PER_OWNER, (
         f"одновременные отборы взяли {n} операций одного владельца при лимите "
         f"{op_worker._MAX_PARALLEL_PER_OWNER}")
+
+
+@pytest.mark.parametrize(("during_prep", "expected_status", "executes"), [
+    ("owner_cancel", "cancelled", False),
+    ("owner_pause", "paused", False),
+    ("approval", "waiting_approval", False),
+    ("reschedule", "pending", False),
+    ("claim_moved", "running", False),
+    ("new_attempt", "running", False),
+    ("removed", None, False),
+    ("unchanged", "running", True),
+])
+def test_dispatch_rechecks_the_exact_attempt_after_preparation(
+    pool, monkeypatch, during_prep, expected_status, executes,
+):
+    from unittest.mock import AsyncMock
+    from database import db
+    from services import account_manager, flood_engine, op_worker
+
+    async def scenario():
+        op_id = await _op(pool, status="pending")
+        await pool.execute("UPDATE operation_queue SET op_type='contacts_sync' WHERE id=$1", op_id)
+        events = {
+            "owner_cancel": "UPDATE operation_queue SET status='cancelled' WHERE id=$1",
+            "owner_pause": "UPDATE operation_queue SET pause_requested=TRUE WHERE id=$1",
+            "approval": "UPDATE operation_queue SET requires_approval=TRUE WHERE id=$1",
+            "reschedule": "UPDATE operation_queue SET scheduled_for=now()+interval '1 hour' WHERE id=$1",
+            "claim_moved": "UPDATE operation_queue SET claimed_by='fixture-another-worker' WHERE id=$1",
+            "new_attempt": "UPDATE operation_queue SET started_at=started_at+interval '1 second' WHERE id=$1",
+            "removed": "DELETE FROM operation_queue WHERE id=$1",
+        }
+        prepared = asyncio.Event()
+        resume = asyncio.Event()
+        calls = []
+
+        async def prepare(*args, **kwargs):
+            prepared.set()
+            await resume.wait()
+
+        async def execute(_pool, _bot, oid, owner, _params):
+            calls.append((oid, owner))
+            # Synthetic executor: no account or Telegram call; don't finish the queue row.
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(db, "notify_if_enabled", prepare)
+        monkeypatch.setattr(db, "get_proxy_policy", AsyncMock(return_value="strict"))
+        monkeypatch.setattr(db, "get_ipv6_subnet_or_raise", AsyncMock(return_value=None))
+        monkeypatch.setattr(account_manager, "prime_account_transport", AsyncMock())
+        monkeypatch.setattr(flood_engine, "hydrate_states", AsyncMock())
+        monkeypatch.setattr(op_worker, "circuit_breaker_status", AsyncMock(return_value={}))
+        monkeypatch.setattr(op_worker, "handler_for", lambda _: execute)
+        await op_worker._process_pending(pool, None)
+        try:
+            await asyncio.wait_for(prepared.wait(), 3)
+            if during_prep in events:
+                await pool.execute(events[during_prep], op_id)
+        finally:
+            tasks = [t for t in op_worker._active_op_tasks if t.get_name() == f"op:{op_id}"]
+            resume.set()
+            assert len(tasks) == 1
+            await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 3)
+        current = await _row(pool, op_id)
+        if os.getenv("OP_DISPATCH_BASELINE") == "1":
+            assert calls == [(op_id, OWNER)]
+            print(f"{during_prep}: прежний исполнитель был вызван")
+            return
+        assert calls == ([(op_id, OWNER)] if executes else [])
+        assert (current["status"] if current else None) == expected_status
+        if during_prep in ("owner_pause", "approval", "reschedule"):
+            assert current["claimed_by"] is None
+        if during_prep == "claim_moved":
+            assert current["claimed_by"] == "fixture-another-worker"
+        assert op_id not in op_worker._active_op_ids
+
+    _run(scenario())

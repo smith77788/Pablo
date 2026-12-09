@@ -131,7 +131,7 @@ try {
   await pageRoot.getByRole('button',{name:'Проблемы парка'}).click();
   await page.locator('#workCenterFleetStatus').getByText(/Срез/).waitFor();
   assert.deepEqual(fleetQueries,['1']);
-  await page.locator('#workCenterFleet summary').click();
+  await page.locator('#workCenterFleet > summary').click();
   const receiptPanel=page.locator('#workCenterReceipts');
   await receiptPanel.locator('summary').click();
   await receiptPanel.getByRole('button',{name:'Повторить'}).waitFor();

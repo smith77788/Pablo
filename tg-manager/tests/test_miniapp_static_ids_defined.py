@@ -46,6 +46,19 @@ def test_every_getElementById_target_is_defined_somewhere():
             r"""\b(?:const|let)\s+(\w+)\s*=\s*["']([\w-]+)["']""", definitions):
         if re.search(r"\.id\s*=\s*" + re.escape(variable) + r"\s*[;\n]", definitions):
             defined.add(value)
+    # Четвёртый способ — id, СОБРАННЫЙ из уже существующего:
+    # `inp.id = anchorId + '__q'` в accPickerSearchBox, где anchorId — id
+    # контейнера на странице. Такой элемент создаётся при открытии пикера, и
+    # обращение к нему написано с оглядкой на отсутствие (`query?.value`), но
+    # измеритель видел только литерал и объявлял `gpAccountsList__q`
+    # несуществующим — то есть краснел на здоровом коде.
+    # Суффикс объявляют переменной (`const inpId = anchorId + '__q'`) и
+    # только потом присваивают (`inp.id = inpId`), поэтому идём по цепочке.
+    for variable, suffix in re.findall(
+            r"""\b(?:const|let)\s+(\w+)\s*=\s*\w+\s*\+\s*["'](__[\w-]+)["']""",
+            definitions):
+        if re.search(r"\.id\s*=\s*" + re.escape(variable) + r"\s*[;\n]", definitions):
+            defined |= {base + suffix for base in set(defined)}
     # Обращения только по строковому литералу (динамический id по переменной — не наш кейс).
     refs = set(re.findall(r"""getElementById\(\s*["']([\w-]+)["']\s*\)""", src))
     missing = sorted(refs - defined)

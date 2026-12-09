@@ -95,7 +95,8 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать админские маршруты мини-аппа."""
     from services.mini_app_api import (
         _INTERNAL_ERROR, _admin_broadcast_core, _err, _get_uid, _is_admin,
-        _json_resp, _list_limit, bad_body_response, log,
+        _json_resp, _list_limit, _list_offset, _page_meta, _safe_count,
+        _safe_fetch, bad_body_response, log,
     )
 
 
@@ -121,13 +122,33 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid or not _is_admin(uid):
             return _err("Раздел только для владельца платформы", 403)
+        # Сто последних — это не «все пользователи платформы», а страница.
+        # Поиск тоже на сервере: искать по загруженной сотне значит не находить
+        # ровно тех, кого в ней нет.
+        limit = _list_limit(request, 100, 500)
+        offset = _list_offset(request)
+        q = (request.query.get("q") or "").strip()[:64]
         try:
             rows = await pool.fetch(
                 """SELECT user_id, username, first_name, current_plan, plan_expires_at,
                           registered_at AS created_at, last_seen AS last_active_at
-                   FROM platform_users ORDER BY registered_at DESC LIMIT 100""")
-            return _json_resp({"users": [
-                {**dict(r), "plan_ru": _plan_ru(r["current_plan"])} for r in rows]})
+                   FROM platform_users
+                    WHERE ($3 = '' OR username ILIKE '%' || $3 || '%'
+                                   OR first_name ILIKE '%' || $3 || '%'
+                                   OR user_id::text = $3)
+                    ORDER BY registered_at DESC, user_id
+                    LIMIT $1 OFFSET $2""", limit, offset, q)
+            total = await _safe_count(
+                pool,
+                "SELECT COUNT(*) FROM platform_users "
+                " WHERE ($1 = '' OR username ILIKE '%' || $1 || '%'"
+                "                OR first_name ILIKE '%' || $1 || '%'"
+                "                OR user_id::text = $1)", q)
+            return _json_resp({
+                "users": [{**dict(r), "plan_ru": _plan_ru(r["current_plan"])}
+                          for r in rows],
+                "total": total, "q": q,
+                "page": _page_meta(offset, limit, len(rows), total)})
         except Exception:
             log.exception("admin_users uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -449,21 +470,57 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid or not _is_admin(uid):
             return _err("Раздел только для владельца платформы", 403)
-        try:
-            rows = await pool.fetch(
-                """SELECT ol.op_id, ol.step_num, ol.target, ol.status, ol.message, ol.created_at,
-                          oq.owner_id, oq.op_type, oq.label
-                   FROM operation_log ol
-                   JOIN operation_queue oq ON oq.id = ol.op_id
-                   WHERE ol.created_at > NOW() - INTERVAL '24 hours'
-                   ORDER BY ol.created_at DESC LIMIT 100""")
-            return _json_resp({"audit": [
+        # Окно — то же, что у сводки по типам (1/7/30 дней). Раньше лента
+        # всегда брала сутки и подписывалась «за сутки», а переключатель окна
+        # менял только сводку выше: владелец платформы переключал на 30 дней,
+        # видел сводку за месяц и ленту за сутки с подписью «за сутки» — две
+        # разные правды на одном экране. Число из адреса в SQL не подставляем,
+        # проверяем по списку до запроса.
+        days_raw = (request.query.get("days") or "1").strip()
+        if days_raw not in _OPS_STATS_DAYS:
+            return _err("Окно журнала бывает 1, 7 или 30 дней", 400)
+        days = int(days_raw)
+        # Фильтр по типу считает СЕРВЕР. Раньше экран отбирал тип среди
+        # загруженных ста строк и писал «3 из 100»: срез среза, по которому
+        # нельзя судить ни о чём. У владельца платформы строк журнала за сутки
+        # бывают тысячи.
+        op_type = (request.query.get("op_type") or "").strip()
+        if op_type and not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", op_type):
+            return _err("Неизвестный тип операции", 400)
+        limit = _list_limit(request, 100, 200)
+        offset = _list_offset(request)
+        where = "ol.created_at > NOW() - make_interval(days => $1)"
+        args: list = [days]
+        if op_type:
+            args.append(op_type)
+            where += f" AND oq.op_type = ${len(args)}"
+        rows = await _safe_fetch(pool,
+            f"""SELECT ol.op_id, ol.step_num, ol.target, ol.status, ol.message, ol.created_at,
+                       oq.owner_id, oq.op_type, oq.label
+                  FROM operation_log ol
+                  JOIN operation_queue oq ON oq.id = ol.op_id
+                 WHERE {where}
+                 ORDER BY ol.created_at DESC, ol.id DESC
+                 LIMIT ${len(args) + 1} OFFSET ${len(args) + 2}""",
+            *args, limit, offset)
+        if rows is None:
+            log.warning("admin_audit: журнал недоступен uid=%d", uid)
+            return _err("Журнал платформы временно недоступен", 503)
+        total = await _safe_count(pool,
+            f"""SELECT COUNT(*) FROM operation_log ol
+                  JOIN operation_queue oq ON oq.id = ol.op_id
+                 WHERE {where}""", *args)
+        total = max(int(total or 0), offset + len(rows))
+        return _json_resp({
+            "audit": [
                 {**dict(r), "created_at": r["created_at"].isoformat() if r["created_at"] else None}
                 for r in rows
-            ]})
-        except Exception:
-            log.exception("admin_audit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            ],
+            "days": days,
+            "op_type": op_type or None,
+            "total": total,
+            "page": _page_meta(offset, limit, len(rows), total),
+        })
 
     async def admin_ops_stats(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -705,7 +762,51 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/admin/report/{report_id}/status", admin_report_status)
     app.router.add_get("/api/miniapp/admin/actions", admin_actions)
     app.router.add_get("/api/miniapp/admin/users", admin_users)
+    async def admin_llm_quota(request: web.Request) -> web.Response:
+        """Квота ИИ: сколько запросов ушло и что сейчас стоит на паузе.
+
+        РАЗРЫВ. `services/llm_gate` держит ОБЩУЮ память о лимитах провайдеров:
+        ответ 429 ставит модель (или весь провайдер на суточной квоте) на
+        паузу до момента сброса, паузы лежат в `llm_cooldowns` и переживают
+        рестарт, а `llm_usage` считает запросы, успехи и упоры в лимит по
+        провайдерам и дням. У движка для этого даже написаны две готовые
+        двери — `usage_today()` с docstring «(для экрана)» и
+        `active_pauses()`, — и их не звал НИКТО: ни бот, ни мини-апп. То есть
+        когда квота кончалась, ИИ замолкал молча: виртуальный администратор
+        не писал посты, ИИ-менеджер не отвечал, а причину нельзя было узнать
+        нигде, кроме логов.
+
+        ПОЧЕМУ ТОЛЬКО ВЛАДЕЛЬЦУ ПЛАТФОРМЫ. У `llm_usage` ключ (day, provider)
+        — владельца в нём нет вовсе, потому что квота провайдера общая на всю
+        установку. Отдавать такие числа любому пользователю мини-аппа значило
+        бы показывать ему состояние чужой инфраструктуры.
+        """
+        uid = _get_uid(request)
+        if not uid or not _is_admin(uid):
+            return _err("Раздел только для владельца платформы", 403)
+        try:
+            from services import llm_gate as _lg
+            usage = await _lg.usage_today()
+            pauses = await _lg.active_pauses()
+        except Exception:
+            log.exception("admin_llm_quota uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        calls = sum(int(r.get("calls") or 0) for r in usage)
+        limited = sum(int(r.get("limited") or 0) for r in usage)
+        # Доля упоров в лимит — по ВСЕМ провайдерам за сутки, а не по
+        # показанной строке: это та цифра, по которой видно, что квоты уже
+        # не хватает, и считать её по одной строке значило бы её занижать.
+        return _json_resp({
+            "usage": [dict(r) for r in usage],
+            "pauses": pauses,
+            "calls_today": calls,
+            "limited_today": limited,
+            "limited_share": round(limited / calls, 3) if calls else 0.0,
+            "paused_now": len(pauses),
+        })
+
     app.router.add_get("/api/miniapp/admin/stats", admin_stats)
+    app.router.add_get("/api/miniapp/admin/llm_quota", admin_llm_quota)
     app.router.add_get("/api/miniapp/admin/user/{user_id}", admin_user_detail)
     app.router.add_get("/api/miniapp/admin/user/{user_id}/assets", admin_user_assets)
     app.router.add_post("/api/miniapp/admin/broadcast", admin_broadcast)

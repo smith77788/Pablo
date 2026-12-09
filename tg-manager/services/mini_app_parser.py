@@ -41,7 +41,7 @@ def setup_routes(app: web.Application, pool) -> None:
         _list_offset, _owner_ru, _page_meta, _safe_count, _safe_fetch,
         _safe_fetchrow, log,
     )
-    from services.security import validate_integer
+    from services.security import validate_integer, validate_string
 
 
     async def topology_overview(request: web.Request) -> web.Response:
@@ -687,6 +687,93 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Не удалось удалить аудиторию прогона", 500)
         return _json_resp({"ok": True, "removed": int(removed or 0)})
 
+    async def parser_runs_combine(request: web.Request) -> web.Response:
+        """Собрать новую базу аудитории из существующих: объединить / вычесть / дедуп.
+
+        Умение было написано и подключено к ОДНОМУ входу — экрану разбора в
+        боте (`bot/handlers/audience_parser.py`). В мини-аппе базы было видно
+        («Запуски»), в рассылку и инвайт они уходили, а СОБРАТЬ из них новую
+        было нечем: «эта группа минус те, кому уже писали» владелец мог
+        получить только уйдя в бота. Тот же класс, что ручка без кнопки.
+
+        Операции недеструктивны: каждая создаёт НОВУЮ производную базу, а
+        исходные не трогает, поэтому отмена — просто удаление новой базы
+        (кнопка «Убрать аудиторию» рядом). Telegram и аккаунты не участвуют —
+        это чистые SQL-операции над множествами, значит ни канарейки, ни
+        FloodWait здесь не нужно.
+
+        Скоуп держит сам движок (`audience_ops._owned_run_ids`): чужой run_id
+        отфильтровывается ДО запроса, а не проверяется в обработчике. Свои
+        проверки формы здесь — чтобы мусор в теле был 400 с русским текстом, а
+        не пятисоткой.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверное тело запроса", 400)
+        op = str(body.get("op") or "").strip()
+        if op not in ("merge", "exclude", "dedup"):
+            return _err("Неизвестная операция с базами", 400)
+
+        def _ids(raw) -> list[int]:
+            out: list[int] = []
+            for v in (raw if isinstance(raw, list) else []):
+                n = validate_integer(v, min_val=1, max_val=2 ** 31 - 1)
+                if n and n not in out:
+                    out.append(int(n))
+                if len(out) >= 50:
+                    break
+            return out
+
+        label = validate_string(body.get("label") or "", max_len=200) or None
+        from services import audience_ops
+        try:
+            if op == "merge":
+                runs = _ids(body.get("run_ids"))
+                if len(runs) < 2:
+                    return _err("Для объединения выберите минимум две базы", 400)
+                res = await audience_ops.merge_runs(pool, uid, runs, label=label)
+            elif op == "exclude":
+                base = validate_integer(body.get("base_run_id"), min_val=1,
+                                        max_val=2 ** 31 - 1)
+                minus = _ids(body.get("minus_run_ids"))
+                if not base:
+                    return _err("Укажите основную базу", 400)
+                if not minus:
+                    return _err("Выберите хотя бы одну базу для вычитания", 400)
+                if base in minus:
+                    # Вычесть базу из самой себя — это пустой результат, и
+                    # отдавать его как «готово, 0 человек» значит выдать
+                    # опечатку за работу.
+                    return _err("Основная база не может быть в вычитаемых", 400)
+                res = await audience_ops.exclude_runs(
+                    pool, uid, int(base), minus, label=label)
+            else:
+                run_id = validate_integer(body.get("run_id"), min_val=1,
+                                          max_val=2 ** 31 - 1)
+                if not run_id:
+                    return _err("Укажите базу", 400)
+                res = await audience_ops.dedup_run(
+                    pool, uid, int(run_id), label=label)
+        except audience_ops.AudienceOpError as exc:
+            # Движок уже говорит по-русски («не выбрано ни одной корректной
+            # минус-базы») — это ответ владельцу, а не внутренняя ошибка.
+            return _err(str(exc) or "Операция с базами не выполнена", 400)
+        except Exception:
+            log.exception("parser_runs_combine uid=%d op=%s", uid, op)
+            return _err("Не удалось собрать базу — попробуйте позже", 500)
+        count = int(res.get("count") or 0)
+        what = {"merge": "Объединение", "exclude": "Вычитание",
+                "dedup": "Снятие дублей"}[op]
+        return _json_resp({
+            "ok": True, "run_id": res.get("run_id"), "count": count,
+            "message": (f"{what}: новая база на {count} человек"
+                        if count else
+                        f"{what}: в новой базе никого — пересечение забрало всех")})
+
     async def submit_parse_job(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -874,6 +961,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/parser/audience", parsed_audience)
     app.router.add_get("/api/miniapp/parser/audience/export", parsed_audience_export)
     app.router.add_post("/api/miniapp/parser/submit", submit_parse_job)
+    app.router.add_post("/api/miniapp/parser/runs/combine", parser_runs_combine)
     app.router.add_post("/api/miniapp/parser/audience/delete", parsed_audience_delete)
     app.router.add_get("/api/miniapp/mesh/tasks", mesh_tasks)
     app.router.add_post("/api/miniapp/mesh/task", mesh_task_create)

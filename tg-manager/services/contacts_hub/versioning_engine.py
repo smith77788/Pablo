@@ -1,4 +1,5 @@
 from __future__ import annotations
+import hashlib
 import json
 import logging
 from typing import Optional
@@ -111,25 +112,31 @@ def summary_of(fields) -> Optional[str]:
     return ', '.join(FIELD_LABELS.get(f, f) for f in fields)
 
 
+async def _insert_version(conn, contact_id: str, owner_id: int, snapshot: dict,
+                          changed_fields, changed_by: str, change_summary) -> int:
+    """Allocate the next number while holding the contact row lock."""
+    number = await conn.fetchval(
+        'SELECT COALESCE(MAX(version_num), 0) FROM contact_versions WHERE contact_id=$1',
+        contact_id)
+    return await conn.fetchval(
+        """INSERT INTO contact_versions (contact_id, owner_id, version_num, snapshot,
+            changed_fields, changed_by, change_summary)
+           VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id""",
+        contact_id, owner_id, number + 1, json.dumps(snapshot),
+        changed_fields or [], changed_by, change_summary)
+
+
 async def create_version(pool, contact_id: str, owner_id: int, snapshot: dict,
                          changed_fields: list = None, changed_by: str = 'sync',
                          change_summary: str = None) -> int:
-    conn = await pool.acquire()
-    try:
-        async with conn.transaction():
-            row = await conn.fetchval(
-                'SELECT COALESCE(MAX(version_num), 0) FROM contact_versions WHERE contact_id=$1',
-                contact_id)
-            version_num = row + 1
-            version_id = await conn.fetchval(
-                '''INSERT INTO contact_versions (contact_id, owner_id, version_num, snapshot,
-                    changed_fields, changed_by, change_summary)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id''',
-                contact_id, owner_id, version_num, json.dumps(snapshot),
-                changed_fields or [], changed_by, change_summary)
-    finally:
-        await pool.release(conn)
-    return version_id
+    async with pool.acquire() as conn, conn.transaction():
+        contact = await conn.fetchval(
+            'SELECT 1 FROM unified_contacts WHERE id=$1 AND owner_id=$2 FOR UPDATE',
+            contact_id, owner_id)
+        if not contact:
+            raise ValueError("Контакт не найден")
+        return await _insert_version(conn, contact_id, owner_id, snapshot,
+                                     changed_fields, changed_by, change_summary)
 
 
 async def get_versions(pool, contact_id: str, owner_id: int, limit: int = 50) -> list:
@@ -152,80 +159,69 @@ async def get_version_detail(pool, version_id: int, owner_id: int) -> Optional[d
     return d
 
 
+class RollbackPreviewChanged(Exception):
+    """Current fields differ from the last preview confirmed by the owner."""
+
+
+async def _rollback_basis(conn, contact_id: str, owner_id: int, version_num: int, *, lock=False):
+    sql = """SELECT c.*, v.id AS restore_version_id, v.snapshot
+               FROM unified_contacts c JOIN contact_versions v
+                 ON v.contact_id=c.id AND v.owner_id=c.owner_id
+              WHERE c.id=$1 AND c.owner_id=$2 AND v.version_num=$3"""
+    if lock:
+        sql += " FOR UPDATE OF c"
+    return await conn.fetchrow(sql, contact_id, owner_id, version_num)
+
+
+def _rollback_revision(row, before: dict) -> str:
+    basis = [row.get("restore_version_id"), row.get("updated_at"), before]
+    encoded = json.dumps(basis, sort_keys=True, default=str, separators=(",", ":")).encode()
+    return '"' + hashlib.sha256(encoded).hexdigest() + '"'
+
+
 async def rollback_preview(pool, contact_id: str, owner_id: int,
                            version_num: int) -> Optional[dict]:
-    """Что именно изменит откат к версии N — против ТЕКУЩЕЙ карточки.
-
-    `get_version_diff` отвечает на другой вопрос: что изменилось В ТОТ момент
-    (версия N против N-1). Перед необратимой перезаписью владельцу нужен не
-    этот ответ, а «что я сейчас потеряю»: экран спрашивал «Откатить к версии
-    3?» и больше ничего, то есть предлагал подписать не глядя.
-
-    Возвращает None, если такой версии нет. Пустой `changes` — законный
-    ответ: откат к версии, совпадающей с текущим состоянием, не изменит
-    ничего, и сказать это честнее, чем молча переписать строку.
-    """
-    ver = await pool.fetchrow(
-        'SELECT snapshot FROM contact_versions '
-        'WHERE contact_id=$1 AND owner_id=$2 AND version_num=$3',
-        contact_id, owner_id, version_num)
-    if not ver:
+    """Preview the exact fields that this restore will change."""
+    row = await _rollback_basis(pool, contact_id, owner_id, version_num)
+    if not row:
         return None
-    snapshot = ver['snapshot']
+    snapshot = row['snapshot']
     if isinstance(snapshot, str):
         snapshot = json.loads(snapshot)
-    current = await pool.fetchrow(
-        'SELECT * FROM unified_contacts WHERE id=$1 AND owner_id=$2',
-        contact_id, owner_id)
-    now = snapshot_of(dict(current)) if current else {}
-    changes = []
-    # Сравниваем ровно теми же правилами, что и правка карточки: иначе jsonb,
-    # пришедший из базы строкой, выглядел бы изменением против того же списка.
-    for field in RESTORABLE_FIELDS:
-        if field not in snapshot:
-            continue
-        if _norm(field, snapshot[field]) == _norm(field, now.get(field)):
-            continue
-        changes.append({
-            'field': field,
-            'label': FIELD_LABELS.get(field, field),
-            'from': now.get(field),
-            'to': snapshot[field],
-        })
-    return {'version_num': version_num, 'changes': changes, 'total': len(changes)}
+    before = snapshot_of(dict(row))
+    changes = [{
+        'field': field, 'label': FIELD_LABELS.get(field, field),
+        'from': before.get(field), 'to': snapshot[field],
+    } for field in changed_against(before, snapshot)]
+    return {'version_num': version_num, 'changes': changes, 'total': len(changes),
+            'rollback_revision': _rollback_revision(row, before)}
 
 
-async def rollback_to_version(pool, contact_id: str, owner_id: int, version_num: int) -> bool:
-    ver = await pool.fetchrow(
-        'SELECT snapshot FROM contact_versions WHERE contact_id=$1 AND owner_id=$2 AND version_num=$3',
-        contact_id, owner_id, version_num)
-    if not ver:
-        return False
-    snapshot = ver['snapshot']
-    if isinstance(snapshot, str):
-        snapshot = json.loads(snapshot)
-    # Снимок ТЕКУЩЕГО состояния — до перезаписи. Версия, которую откат
-    # оставлял после себя, несла то состояние, К КОТОРОМУ откатились, то есть
-    # дубль выбранной версии: состояние ДО отката не сохранялось нигде, и сам
-    # откат отменить было нельзя — ошибочное нажатие «Откат» стирало карточку
-    # без возврата.
-    current = await pool.fetchrow(
-        'SELECT * FROM unified_contacts WHERE id=$1 AND owner_id=$2',
-        contact_id, owner_id)
-    before = snapshot_of(dict(current)) if current else {}
-    updatable = list(RESTORABLE_FIELDS)
-    sets = []
-    params = []
-    idx = 1
-    for field in updatable:
-        if field in snapshot:
+async def rollback_to_version(pool, contact_id: str, owner_id: int, version_num: int, *,
+                              expected_revision: str | None = None) -> bool:
+    """Restore and save the replaced state together, or change neither."""
+    async with pool.acquire() as conn, conn.transaction():
+        row = await _rollback_basis(conn, contact_id, owner_id, version_num, lock=True)
+        if not row:
+            return False
+        snapshot = row['snapshot']
+        if isinstance(snapshot, str):
+            snapshot = json.loads(snapshot)
+        before = snapshot_of(dict(row))
+        if expected_revision is not None and _rollback_revision(row, before) != expected_revision:
+            raise RollbackPreviewChanged()
+        changed = changed_against(before, snapshot)
+        if not changed:
+            return True
+        sets, params = [], []
+        for field in RESTORABLE_FIELDS:
+            if field not in changed:
+                continue
             val = snapshot[field]
+            idx = len(params) + 1
             if field == 'birthday':
-                # В снимке дата лежит ISO-строкой (json.dumps не умеет date),
-                # а колонка — DATE без каста: строка уронила бы весь откат.
                 val = coerce_date(val)
-                sets.append(f'{field} = ${idx}')
-            elif field in ('phones', 'emails', 'websites', 'addresses', 'custom_fields'):
+            if field in _JSONB:
                 sets.append(f'{field} = ${idx}::jsonb')
                 if not isinstance(val, str):
                     val = json.dumps(val)
@@ -234,19 +230,14 @@ async def rollback_to_version(pool, contact_id: str, owner_id: int, version_num:
             else:
                 sets.append(f'{field} = ${idx}')
             params.append(val)
-            idx += 1
-    if not sets:
-        return False
-    sets.append('updated_at = NOW()')
-    params.extend([contact_id, owner_id])
-    await pool.execute(
-        f'UPDATE unified_contacts SET {", ".join(sets)} WHERE id=${idx} AND owner_id=${idx+1}',
-        *params)
-    await create_version(pool, contact_id, owner_id, before,
-                         changed_fields=sorted(before),
-                         changed_by='rollback',
-                         change_summary=f'Откат к v{version_num}')
-    return True
+        idx = len(params) + 1
+        sets.append("updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 microsecond')")
+        await conn.execute(
+            f'UPDATE unified_contacts SET {", ".join(sets)} WHERE id=${idx} AND owner_id=${idx+1}',
+            *params, contact_id, owner_id)
+        await _insert_version(conn, contact_id, owner_id, before, changed,
+                              'rollback', f'Откат к v{version_num}')
+        return True
 
 
 async def get_contact_snapshot(pool, contact_id: str) -> dict:

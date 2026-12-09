@@ -114,6 +114,10 @@ class ChannelAdminError(Exception):
     """Ошибка, понятная владельцу (текст по-русски)."""
 
 
+class PublishSafetyBlocked(ChannelAdminError):
+    """Допуск не подтверждён до постановки; черновик можно открыть повторно."""
+
+
 class AiBusy(ChannelAdminError):
     """Все модели ИИ на паузе по лимиту запросов. Это не сбой канала: работа
     переносится на retry_at, владельца не тревожим и fail_streak не растёт."""
@@ -1744,27 +1748,25 @@ async def _rules(pool, owner_id: int, channel_id: int) -> cb.BrandRules:
 
 
 async def channel_account(pool, owner_id: int, channel_id: int) -> Optional[dict]:
-    """Здоровый аккаунт владельца, который управляет каналом (или None)."""
+    """Подтверждённый допуск к работе с каналом; непроверенные не используются."""
+    from services import flood_engine, va_control
+
+    eligible = await va_control.eligible_accounts(pool, owner_id, channel_id)
+    if not eligible:
+        return None
     rows = await pool.fetch(
-        "SELECT a.id, a.session_str, a.device_model, a.system_version, a.app_version, "
+        "SELECT a.id, a.owner_id, a.session_str, a.device_model, a.system_version, a.app_version, "
         "a.lang_code, a.system_lang_code, a.cf_relay_url, a.proxy_id, p.proxy_url, "
         "mc.access_hash, mc.username "
         "FROM managed_channels mc "
-        "JOIN tg_accounts a ON a.id=mc.acc_id AND a.is_active=TRUE AND a.session_str IS NOT NULL "
+        "JOIN tg_accounts a ON a.id=mc.acc_id AND a.owner_id=mc.owner_id "
+        "AND a.is_active=TRUE AND a.session_str IS NOT NULL "
         "LEFT JOIN user_proxies p ON p.id=a.proxy_id AND p.is_active=TRUE "
-        "WHERE mc.owner_id=$1 AND mc.channel_id=$2 ORDER BY a.id",
-        int(owner_id), int(channel_id),
+        "WHERE mc.owner_id=$1 AND mc.channel_id=$2 AND a.id=ANY($3::bigint[]) "
+        "AND (a.cooldown_until IS NULL OR a.cooldown_until <= now()) ORDER BY a.id",
+        int(owner_id), int(channel_id), eligible,
     )
-    if not rows:
-        return None
-    try:
-        from services import infra_memory
-        for r in rows:
-            if not await infra_memory.is_account_quarantined(pool, r["id"]):
-                return dict(r)
-    except Exception:
-        log.debug("channel_admin: проверка карантина не удалась", exc_info=True)
-    return dict(rows[0])
+    return next((dict(r) for r in rows if not flood_engine.is_account_cooling(r["id"])), None)
 
 
 async def snapshot(pool, owner_id: int, channel_id: int, *, msg_ids: Optional[list[int]] = None,
@@ -2441,19 +2443,22 @@ async def publish(pool, owner_id: int, channel_id: int, text: str, pillar: str, 
         raise ChannelAdminError("После чистки текст поста оказался пустым")
 
     acc_ids = await va_control.eligible_accounts(pool, owner_id, channel_id)
+    if not acc_ids:
+        raise PublishSafetyBlocked(
+            "Нет доступного аккаунта для публикации: действует пауза, есть ограничения "
+            "или не удалось проверить допуск. Попробуйте позже."
+        )
+
     # Пост ведёт в основной канал владельца — ставим в него свою ссылку-
     # приглашение, чтобы считать вступления с этого поста (services/va_links).
     # Любой сбой здесь не мешает публикации: уходит исходный текст.
     link_id = None
-    if acc_ids:
-        try:
-            from services import va_links
-            text, link_id = await va_links.prepare(pool, owner_id, channel_id, text, pillar)
-        except Exception:
-            log.warning("publish: ссылка поста для учёта переходов не создана", exc_info=True)
+    try:
+        from services import va_links
+        text, link_id = await va_links.prepare(pool, owner_id, channel_id, text, pillar)
+    except Exception:
+        log.warning("publish: ссылка поста для учёта переходов не создана", exc_info=True)
 
-    if not acc_ids:
-        raise ChannelAdminError("Нет доступного аккаунта для публикации: проверьте активность, ограничения и карантин")
     ch = await channel_row(pool, owner_id, channel_id) or {}
     if not ch:
         await _drop_link(pool, link_id)
@@ -2642,6 +2647,15 @@ async def publish_draft(pool, owner_id: int, draft_id: int, body: Any = None) ->
     try:
         op_id = await publish(pool, owner_id, d["channel_id"], text, d["pillar"] or "",
                               media_id=d.get("media_id"), select_media=False)
+    except PublishSafetyBlocked:
+        # Проверка остановила публикацию до внешних действий и до очереди.
+        # Не теряем одобренный черновик: повтор возможен после снятия паузы.
+        await pool.execute(
+            "UPDATE va_admin_drafts SET status='pending', decided_at=NULL "
+            "WHERE id=$1 AND owner_id=$2 AND status='published' AND op_id IS NULL",
+            d["id"], owner_id,
+        )
+        raise
     except Exception:
         await pool.execute("UPDATE va_admin_drafts SET status='failed' WHERE id=$1", d["id"])
         raise

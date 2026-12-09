@@ -74,7 +74,8 @@ def setup_routes(app: web.Application, pool) -> None:
                  UNION ALL
                  SELECT chat_id, chat_title AS title, NULL::text AS username
                  FROM bot_notify_routes WHERE owner_id=$1
-               ) AS destinations GROUP BY chat_id ORDER BY title LIMIT 200""", uid)
+               ) AS destinations GROUP BY chat_id ORDER BY title, chat_id
+               LIMIT 1000""", uid)
         return [{"chat_id": int(r["chat_id"]),
                  "title": r.get("title") or (("@" + r["username"]) if r.get("username") else str(r["chat_id"]))}
                 for r in rows]
@@ -82,7 +83,7 @@ def setup_routes(app: web.Application, pool) -> None:
     async def _bots(uid: int) -> list[dict]:
         rows = await _safe_fetch(pool,
             "SELECT bot_id, username, first_name FROM managed_bots "
-            "WHERE added_by=$1 AND is_active ORDER BY bot_id LIMIT 500", uid)
+            "WHERE added_by=$1 AND is_active ORDER BY bot_id LIMIT 1000", uid)
         return [{"bot_id": int(r["bot_id"]),
                  "title": ("@" + r["username"]) if r.get("username") else (r.get("first_name") or str(r["bot_id"]))}
                 for r in rows]

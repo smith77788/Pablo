@@ -390,10 +390,37 @@ def setup_routes(app: web.Application, pool) -> None:
             acc = await _safe_fetchrow(pool,
                 "SELECT id, phone, first_name, username FROM tg_accounts WHERE id=$1 AND owner_id=$2",
                 ch["acc_id"], uid)
-        recent_ops = await _safe_fetch(pool,
-            """SELECT op_type, label, status, done_items, total_items, created_at
-               FROM operation_queue WHERE owner_id=$1
-               ORDER BY created_at DESC, id DESC LIMIT 8""", uid)
+        # Card preview, not the workspace-wide operations list. Use only typed
+        # targets written by the corresponding producer. Titles, usernames and
+        # operation_log.target do not prove a link; some "channel_ids" are row IDs.
+        try:
+            recent_ops = [dict(row) for row in await pool.fetch(
+                """WITH recent AS MATERIALIZED (
+                       SELECT id, op_type, label, status, done_items, total_items,
+                              created_at, params
+                       FROM operation_queue WHERE owner_id=$1
+                       ORDER BY created_at DESC, id DESC LIMIT 512
+                   )
+                   SELECT id, op_type, label, status, done_items, total_items, created_at
+                   FROM recent
+                   WHERE CASE
+                       WHEN op_type IN ('mass_publish', 'bulk_seo_apply', 'check_owned_restrictions')
+                           THEN params->'channel_ids' @> jsonb_build_array($2::bigint)
+                       WHEN op_type='bulk_chan_exec'
+                           THEN params->'channel_acc_pairs'
+                                @> jsonb_build_array(jsonb_build_object('channel_id', $2::bigint))
+                       WHEN op_type='promote_all_admins'
+                           THEN params->'channel_id'=to_jsonb($2::bigint)
+                       WHEN op_type='pin_last_post'
+                           THEN params->'channel_ref' IN (to_jsonb($2::bigint), to_jsonb($2::bigint::text))
+                       WHEN op_type='bulk_create_channels'
+                           THEN params->'replaces_channel_id'=to_jsonb($2::bigint)
+                       ELSE FALSE
+                   END
+                   ORDER BY created_at DESC, id DESC LIMIT 8""", uid, ch_id)]
+        except Exception as exc:
+            log.warning("channel_detail: resource journal unavailable error_type=%s", type(exc).__name__)
+            recent_ops = None
         # ── Статистика роста участников (снимок за день + дельты) ─────────────
         mc = int(ch.get("member_count") or 0)
         if mc > 0:
@@ -849,12 +876,18 @@ def setup_routes(app: web.Application, pool) -> None:
 
         try:
             body = await request.json()
+        except (ValueError, TypeError):
+            return _err("Не удалось прочитать настройки плана. Откройте форму и повторите.", 400)
+
+        try:
             raw = body.get("channel_ids") if isinstance(body, dict) else None
             if not isinstance(raw, list) or not 1 <= len(raw) <= 50:
                 return _err("Выберите от 1 до 50 каналов", 400)
             if any(not isinstance(i, str) or not re.fullmatch(r"-?[0-9]{1,19}", i) for i in raw):
                 return _err("Неверный идентификатор канала", 400)
             ids = [int(i) for i in raw]
+            if any(i == 0 or not -(2**63) <= i < 2**63 for i in ids):
+                return _err("Неверный идентификатор канала", 400)
             result = await plans.new_plan(pool, uid, ids, body.get("value"))
         except (ValueError, TypeError):
             return _err("Проверьте идентификаторы и описание (до 255 знаков)", 400)
@@ -874,8 +907,12 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import channel_description_intents as plans
 
         try:
-            key = UUID(request.match_info["plan_id"])
             body = await request.json()
+        except (ValueError, TypeError):
+            return _err("Не удалось прочитать этап плана. Откройте форму и повторите.", 400)
+
+        try:
+            key = UUID(request.match_info["plan_id"])
             stage = body.get("stage") if isinstance(body, dict) else None
             if stage not in ("canary", "remaining"):
                 return _err("Укажите пробный канал или оставшуюся группу", 400)
@@ -1083,10 +1120,14 @@ def setup_routes(app: web.Application, pool) -> None:
         channel_id = tg_id(raw_id) if raw_id is not None else None
         if raw_id is not None and (channel_id is None or len(request.query.getall("channel_id")) != 1):
             return _err("Неверный идентификатор канала", 400)
+        lim = _list_limit(request, 200, 500)
+        off = _list_offset(request)
         try:
-            from database.db import list_removed_channels
+            from database.db import count_removed_channels, list_removed_channels
 
-            rows = await list_removed_channels(pool, uid, channel_id=channel_id)
+            rows = await list_removed_channels(
+                pool, uid, limit=lim, channel_id=channel_id, offset=off)
+            total = await count_removed_channels(pool, uid, channel_id=channel_id)
         except Exception:
             log.exception("channels_removed uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -1094,7 +1135,7 @@ def setup_routes(app: web.Application, pool) -> None:
         # точную строку, поскольку JavaScript округляет большие Telegram ID.
         return _json_resp({"channels": [
             {**row, "channel_id_text": str(row["channel_id"])} for row in rows
-        ], "total": len(rows)})
+        ], **_page_meta(off, lim, len(rows), total)})
 
     async def channel_restore(request: web.Request) -> web.Response:
         """Вернуть удалённый канал/чат в систему."""
@@ -1220,6 +1261,32 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("channels_bulk_delete uid=%d n=%d", uid, len(ch_ids))
             return _err(_INTERNAL_ERROR, 500)
 
+    async def _channel_slots_left(uid: int) -> int | None:
+        """Сколько каналов владелец ещё может завести по своему тарифу.
+
+        РАЗРЫВ. Лимит каналов тарифа (`get_channel_limit`) проверялся в трёх
+        местах — при импорте чужих каналов, в боте и в мёртвой одиночной
+        ручке `channel_factory/submit`, — и НИ РАЗУ на живом пути создания:
+        «Фабрика каналов» ставит `bulk_create_channels` и у него гейта не
+        было ни в ручке, ни в исполнителе. То есть платный лимит нельзя было
+        превысить одним каналом и можно было превысить сразу сотней.
+
+        Владелец платформы не ограничен (`get_channel_limit` отдаёт
+        UNLIMITED, счёт — 0), так что гейт его не касается.
+
+        Возвращаем None, если посчитать не удалось: закрывать создание из-за
+        сбоя подсчёта нельзя — это fail-open по смыслу, лимит тарифа не
+        защитный предохранитель, а условие продажи.
+        """
+        try:
+            from bot.utils.subscription import get_channel_limit, get_effective_channel_count
+            limit = await get_channel_limit(pool, uid)
+            used = await get_effective_channel_count(pool, uid)
+            return max(0, int(limit) - int(used))
+        except Exception:
+            log.warning("channel slots uid=%d: посчитать лимит не удалось", uid)
+            return None
+
     async def channels_bulk_create(request: web.Request) -> web.Response:
         """Массовое создание каналов аккаунтом (паритет с ботом).
 
@@ -1239,6 +1306,21 @@ def setup_routes(app: web.Application, pool) -> None:
         # исполнитель уходит в multi-путь (_exec_bulk_create_channels_multi). ──
         if not isinstance(data, dict):
             return _err("Не удалось разобрать запрос", 400)
+
+        from services.factory_launch_receipts import (
+            FactoryReceiptConflict, factory_receipt_response, find_factory_receipt, inspect_factory_launch,
+        )
+
+        try:
+            launch, receipt, read_only = await inspect_factory_launch(pool, uid, "bulk_create_channels", data)
+        except FactoryReceiptConflict as exc:
+            return _err(str(exc), 409)
+        except ValueError as exc:
+            return _err(str(exc), 400)
+        if receipt is not None:
+            return _json_resp(factory_receipt_response(receipt))
+        if read_only:
+            return _err("Подтверждение пока не найдено", 404)
         exact = data.get("username_exact") is True
         if exact and (not isinstance(data.get("account_ids"), list) or not 1 <= len(data["account_ids"]) <= 200
                       or validate_integer(data.get("channel_count", 1), min_val=1, max_val=20) is None):
@@ -1291,6 +1373,13 @@ def setup_routes(app: web.Application, pool) -> None:
                     ordered_names = build_factory_name_plan(title, username_template, total)
                 except ValueError as exc:
                     return _err(str(exc), 400)
+            if not is_group:
+                _left = await _channel_slots_left(uid)
+                if _left is not None and total > _left:
+                    return _err(
+                        f"По тарифу осталось мест под каналы: {_left}, "
+                        f"а в задании {total}. Уменьшите количество или "
+                        f"оформите подписку.", 403)
             strict_usernames = None
             if exact:
                 from services.strict_username_format import UsernameFormatError, exact_username_plan
@@ -1324,10 +1413,16 @@ def setup_routes(app: web.Application, pool) -> None:
                         "is_group": is_group,
                     },
                     total_items=total,
+                    factory_launch=launch,
                     label=f"Массовое создание {'групп' if is_group else 'каналов'}: "
                           f"{total} шт. на {len(owned)} акк.",
                 )
+                if not op_id and launch:
+                    row = await find_factory_receipt(pool, uid, "bulk_create_channels", launch.key)
+                    return _json_resp(factory_receipt_response(row))
                 return _json_resp({"ok": True, "op_id": op_id, "operation_id": str(op_id), "count": total})
+            except FactoryReceiptConflict as exc:
+                return _err(str(exc), 409)
             except PermissionError as exc:
                 return _err(str(exc) or "Требуется подписка", 403)
             except Exception:
@@ -1354,6 +1449,11 @@ def setup_routes(app: web.Application, pool) -> None:
         if not acc["is_active"] or not acc["session_str"]:
             return _err("Аккаунт неактивен или без сессии — выберите другой", 400)
 
+        _left = await _channel_slots_left(uid)
+        if _left is not None and count > _left:
+            return _err(
+                f"По тарифу осталось мест под каналы: {_left}, а в задании "
+                f"{count}. Уменьшите количество или оформите подписку.", 403)
         try:
             from services import operation_bus
             op_id = await operation_bus.submit(
@@ -1366,9 +1466,15 @@ def setup_routes(app: web.Application, pool) -> None:
                     "acc_id": int(acc_id),
                 },
                 total_items=count,
+                factory_launch=launch,
                 label=f"Создание каналов: {count} шт. через аккаунт #{acc_id}",
             )
+            if not op_id and launch:
+                row = await find_factory_receipt(pool, uid, "bulk_create_channels", launch.key)
+                return _json_resp(factory_receipt_response(row))
             return _json_resp({"ok": True, "op_id": op_id, "operation_id": str(op_id), "count": count})
+        except FactoryReceiptConflict as exc:
+            return _err(str(exc), 409)
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
         except Exception:

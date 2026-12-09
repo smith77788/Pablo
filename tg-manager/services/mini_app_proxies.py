@@ -127,6 +127,54 @@ def setup_routes(app: web.Application, pool) -> None:
         # сессии через выбранный прокси при импорте: экран брал URL из этого
         # ответа и отправлял его назад на сервер. Теперь сервер берёт адрес из
         # своего хранилища по proxy_id (см. services/session_importer.py).
+        stability: dict[int, dict] = {}
+        # Устойчивость прокси за неделю, прямо в строке списка. История
+        # проверок есть и своя дверь у неё есть (🕘 pxHistory), но в списке
+        # видно только нынешнее «жив/мёртв»: прокси, отваливающийся каждый
+        # день на час, и надёжный выглядели одинаково, пока не ткнёшь в
+        # каждый по очереди. А простой прокси — это простаивающие аккаунты,
+        # целые сами по себе.
+        #
+        # Журнал проверок ОДИН — `proxy_quality_log`, тот же, что читает
+        # экран истории, советчик и детектор аномалий. Второго источника
+        # правды здесь не появляется: `proxy_health_log` рядом с ним писался
+        # и не читался никем, и эта запись удалена (см. bot/handlers/
+        # proxy_manager.py и tests/test_proxy_checks_have_one_journal.py).
+        #
+        # Своего owner_id у журнала нет, поэтому скоуп держит ПРИСОЕДИНЕНИЕ к
+        # user_proxies внутри запроса — так же, как в proxy_history.
+        # Считаем по показанной странице; fail-soft: отсутствие истории
+        # значит «не знаю», и строка остаётся как была. Ноль проверок — тоже
+        # «не знаю», а не «всё хорошо».
+        if rows:
+            try:
+                hist = await pool.fetch(
+                    """SELECT q.proxy_id,
+                              COUNT(*) AS checks,
+                              COUNT(*) FILTER (WHERE NOT q.success) AS fails,
+                              MAX(q.latency_ms) AS worst_ms
+                         FROM proxy_quality_log q
+                         JOIN user_proxies up ON up.id = q.proxy_id
+                        WHERE up.owner_id = $1 AND q.proxy_id = ANY($2::bigint[])
+                          AND q.checked_at > NOW() - INTERVAL '7 days'
+                        GROUP BY q.proxy_id""",
+                    uid, [r["id"] for r in rows])
+                for h in hist:
+                    checks = int(h["checks"] or 0)
+                    if not checks:
+                        continue
+                    fails = int(h["fails"] or 0)
+                    stability[h["proxy_id"]] = {
+                        "checks": checks,
+                        "fails": fails,
+                        # Доля успешных — целым процентом: «97,3%» здесь
+                        # точность, которой нет.
+                        "uptime": round(100 * (checks - fails) / checks),
+                        "worst_ms": int(h["worst_ms"] or 0) or None,
+                    }
+            except Exception:
+                log.debug("proxies: история проверок uid=%s", uid, exc_info=True)
+
         from services.proxy_hygiene import mask_proxy_url
         from services.token_vault import decrypt_token
 
@@ -135,6 +183,9 @@ def setup_routes(app: web.Application, pool) -> None:
             d = dict(r)
             if d.get("proxy_url"):
                 d["proxy_url"] = mask_proxy_url(decrypt_token(d["proxy_url"]))
+            st = stability.get(d["id"])
+            if st:
+                d["stability"] = st
             out.append(d)
         # Счётчики — по ВСЕМУ парку, а не по странице: иначе плитки на экране
         # пула утверждали бы то, чего не проверяли.

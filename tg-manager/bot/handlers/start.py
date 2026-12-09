@@ -271,6 +271,15 @@ async def cb_onboarding_change(call: CallbackQuery, pool: asyncpg.Pool) -> None:
 
 @router.message(CommandStart())
 async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
+    from services.inline_catalog import BY_START, SHARE_START_PARAMS, is_preview_start, is_workspace_start
+
+    args = (message.text or "").split(maxsplit=1)
+    start_param = args[1].strip() if len(args) > 1 else ""
+    # Share cards are public, but opening their workflows is a private bot action.
+    if (start_param in SHARE_START_PARAMS or is_preview_start(start_param)
+            or is_workspace_start(start_param)) and message.chat.type != "private":
+        return
+
     uid = message.from_user.id
     admin = is_platform_admin(uid)
 
@@ -301,14 +310,19 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
 
     async def _register() -> None:
         try:
-            await db.register_or_update_user(
-                pool,
-                uid,
-                message.from_user.username,
-                message.from_user.first_name or "",
+            created = await db.register_or_update_user(
+                pool, uid, message.from_user.username, message.from_user.first_name or "",
             )
         except Exception:
             log_exc_swallow(log, "Не удалось зарегистрировать или обновить пользователя")
+            return
+        if created is True:
+            try:
+                await notify_new_platform_user(
+                    message.bot, pool, uid, message.from_user.username, message.from_user.first_name or "",
+                )
+            except Exception:
+                log_exc_swallow(log, "Не удалось оповестить о новой регистрации")
 
     # Новичку регистрация нужна ДО всего остального (реферал, онбординг).
     # Вернувшемуся владельцу она — просто отметка last_seen: идёт одной пачкой
@@ -321,15 +335,7 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
         register_task = _spawn_bg(_register(), name="start_register")
 
     try:
-        if is_new:
-            await notify_new_platform_user(
-                message.bot,
-                pool,
-                uid,
-                message.from_user.username,
-                message.from_user.first_name or "",
-            )
-        elif existing and (existing.get("last_seen") or existing.get("last_active")):
+        if existing and (existing.get("last_seen") or existing.get("last_active")):
             # Record reentry if user was absent 7+ days
             last = existing.get("last_seen") or existing.get("last_active")
             if last.tzinfo is None:
@@ -341,9 +347,41 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
     except Exception:
         log_exc_swallow(log, "Не удалось обработать вход пользователя")
 
-    # Handle deep link params from /start
-    args = message.text.split(maxsplit=1)
-    start_param = args[1].strip() if len(args) > 1 else ""
+    if is_workspace_start(start_param):
+        from bot.handlers.inline_workspace import open_workspace
+        await open_workspace(message, start_param, pool)
+        return
+
+    if is_preview_start(start_param):
+        from bot.handlers.share_cards import open_card_preview
+        await open_card_preview(message, start_param)
+        return
+
+    # These public share-card links only open a UI; they never initiate payment.
+    if start_param == "share_app":
+        await cmd_app(message)
+        return
+    if start_param == "share_plans":
+        from bot.handlers.subscription import cmd_subscription
+        await cmd_subscription(message, pool)
+        return
+
+    if start_param == "share_ops":
+        await cmd_app(message, prefer_workcenter=True)
+        return
+    if start_param == "share_guard":
+        from aiogram.utils.keyboard import InlineKeyboardBuilder
+        from bot.callbacks import GuardCb
+        kb = InlineKeyboardBuilder()
+        kb.button(text="🛡 Открыть настройки модерации", callback_data=GuardCb(action="menu"))
+        await message.answer("Выберите свой чат в меню модерации. Эта кнопка ничего не удаляет.",
+                             reply_markup=kb.as_markup())
+        return
+
+    card = BY_START.get(start_param)
+    if card and card.route:
+        await _open_shared_app_section(message, card)
+        return
 
     # pay_<plan> → redirect to subscription screen
     if start_param.startswith("pay_"):
@@ -573,50 +611,22 @@ async def cmd_stats(message: Message, pool: asyncpg.Pool) -> None:
 
     uid = message.from_user.id
 
-    # Accounts
+    # Аккаунты и очередь — те же числа, что на главной приложения
+    # (services/owner_counts.py). Раньше «Активных» здесь было `is_active`,
+    # то есть вместе с забаненными и отозванными, «ошибок за 24ч» считались
+    # по времени создания, а операции на паузе и отложенные не считались вовсе.
+    from services import owner_counts as _oc
     try:
-        acc_total = await pool.fetchval(
-            "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active=TRUE", uid
-        ) or 0
+        fleet = await _oc.accounts(pool, uid)
     except Exception:
-        acc_total = 0
-
+        fleet = {k: 0 for k in _oc.ACCOUNT_KEYS}
     try:
-        acc_banned = await pool.fetchval(
-            "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND acc_status IN ('banned','spamblock','deactivated')", uid
-        ) or 0
-    except Exception:
-        acc_banned = 0
-
-    try:
-        acc_cooldown = await pool.fetchval(
-            "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND cooldown_until > NOW()", uid
-        ) or 0
-    except Exception:
-        acc_cooldown = 0
-
-    # Operations stats
-    try:
-        op_stats = await pool.fetchrow(
-            """SELECT
-                   COUNT(*) FILTER (WHERE status='running')  AS running,
-                   COUNT(*) FILTER (WHERE status='pending')  AS pending,
-                   COUNT(*) FILTER (WHERE status='done'
-                       AND finished_at > NOW() - INTERVAL '24h') AS done_24h,
-                   -- 'partial' — «работа была, но не доведена»: отдельный
-                   -- терминальный исход (см. services/op_status). Без своего
-                   -- числа такая операция не попадала НИ в «завершено», НИ в
-                   -- «ошибок».
-                   COUNT(*) FILTER (WHERE status='partial'
-                       AND finished_at > NOW() - INTERVAL '24h') AS partial_24h,
-                   COUNT(*) FILTER (WHERE status='failed'
-                       AND created_at > NOW() - INTERVAL '24h')  AS failed_24h,
-                   COUNT(*) AS total
-               FROM operation_queue WHERE owner_id=$1""",
-            uid,
-        )
+        op_stats = await _oc.operations(pool, uid)
     except Exception:
         op_stats = None
+    acc_total = fleet["ready"]
+    acc_banned = fleet["restricted"] + fleet["lost"] + fleet["session_expired"]
+    acc_cooldown = fleet["cooldown"]
 
     # Recent errors from operation_audit
     try:
@@ -641,11 +651,11 @@ async def cmd_stats(message: Message, pool: asyncpg.Pool) -> None:
         floods_24h = 0
 
     running = int(op_stats["running"] or 0) if op_stats else 0
-    pending = int(op_stats["pending"] or 0) if op_stats else 0
+    pending = int(op_stats["queued"] or 0) if op_stats else 0
+    paused_ops = int(op_stats["paused"] or 0) if op_stats else 0
     done_24h = int(op_stats["done_24h"] or 0) if op_stats else 0
     partial_24h = int(op_stats["partial_24h"] or 0) if op_stats else 0
     failed_24h = int(op_stats["failed_24h"] or 0) if op_stats else 0
-    total_ops = int(op_stats["total"] or 0) if op_stats else 0
 
     # Pressure score
     try:
@@ -661,20 +671,21 @@ async def cmd_stats(message: Message, pool: asyncpg.Pool) -> None:
     text = (
         "📊 <b>Статистика Infragram OS</b>\n\n"
         f"📱 <b>Аккаунты:</b>\n"
-        f"   Активных: <b>{acc_total}</b>"
-        + (f"  |  Забанено/спам: <b>{acc_banned}</b>" if acc_banned else "")
+        f"   Готовы к работе: <b>{acc_total}</b> из {fleet['total']}"
+        + (f"  |  Ограничены/потеряны: <b>{acc_banned}</b>" if acc_banned else "")
         + (f"  |  Кулдаун: <b>{acc_cooldown}</b>" if acc_cooldown else "")
         + "\n\n"
         f"⚙️ <b>Операции:</b>\n"
-        f"   🔄 Активных: <b>{running}</b>  ⏳ Ожидают: <b>{pending}</b>\n"
+        f"   🔄 Выполняются: <b>{running}</b>  ⏳ Ожидают: <b>{pending}</b>"
+        + (f"  ⏸ На паузе: <b>{paused_ops}</b>" if paused_ops else "") + "\n"
         f"   ✅ Завершено (24ч): <b>{done_24h}</b>  ❌ Ошибок (24ч): <b>{failed_24h}</b>\n"
         # Строка только при ненулевом числе — см. тот же приём в /ops.
         + (f"   ⚠️ Частично (24ч): <b>{partial_24h}</b> — работа была, но не доведена\n"
            if partial_24h else "")
-        + f"   Всего в очереди: <b>{total_ops}</b>\n\n"
+        + "\n"
         f"🛡 <b>Здоровье:</b>\n"
         f"   ⚡ Flood-событий (24ч): <b>{floods_24h}</b>\n"
-        f"   📋 Ошибок операций (24ч): <b>{errors_24h}</b>\n"
+        f"   📋 Неудачных действий аккаунтов (24ч): <b>{errors_24h}</b>\n"
         + (f"   {pressure_line}\n" if pressure_line else "")
     )
 
@@ -844,8 +855,27 @@ def _app_entry_url(value: str) -> str:
         return ""
 
 
+async def _open_shared_app_section(message: Message, card) -> None:
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+    from config import MINI_APP_URL
+
+    url = _app_entry_url(MINI_APP_URL)
+    if not url:
+        await cmd_app(message)
+        return
+    from services.channel_editorial import POSTS
+
+    editorial = POSTS.get(card.key)
+    button = InlineKeyboardButton(text=editorial.cta if editorial else card.main_label,
+                                  web_app=WebAppInfo(url=f"{url}#{card.route}"),
+                                  style="primary" if editorial else None)
+    await message.answer(f"<b>{html.escape(card.title)}</b>\n\n{html.escape(card.summary)}",
+                         parse_mode="HTML",
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]))
+
+
 @router.message(Command("app"))
-async def cmd_app(message: Message) -> None:
+async def cmd_app(message: Message, prefer_workcenter: bool = False) -> None:
     """Открыть Infragram Mini App."""
     from config import MINI_APP_URL as _MINI_APP_URL
     from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -877,14 +907,16 @@ async def cmd_app(message: Message) -> None:
         return
 
     kb = InlineKeyboardBuilder()
+    if prefer_workcenter:
+        kb.button(text="🎛 Рабочий центр", web_app=WebAppInfo(url=f"{url}#workcenter"))
     kb.button(text="🌐 Открыть приложение", web_app=WebAppInfo(url=url))
-    kb.button(text="🎛 Рабочий центр", web_app=WebAppInfo(url=f"{url}#workcenter"))
+    if not prefer_workcenter:
+        kb.button(text="🎛 Рабочий центр", web_app=WebAppInfo(url=f"{url}#workcenter"))
     kb.adjust(1)
     await message.answer(
         "📱 <b>Infragram Mini App</b>\n\n"
-        "Откройте приложение кнопкой ниже. Если Telegram X не поддерживает "
-        "мини-приложения, отправьте /browser для входа в браузере. Вход подтверждается "
-        "одноразовым кодом из этого бота.",
+        "Откройте приложение кнопкой ниже внутри Telegram. Для входа "
+        "из отдельного браузера отправьте /browser: там понадобится одноразовый код.",
         parse_mode="HTML",
         reply_markup=kb.as_markup(),
     )

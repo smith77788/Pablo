@@ -76,10 +76,11 @@ console.log(JSON.stringify({
 
 def test_the_outcome_of_an_operation_carries_its_door():
     worker = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
-    assert '{"fn": "openOpDetail", "arg": int(op_id)}' in worker, (
-        "итог операции не ведёт в саму операцию")
-    assert worker.count('link={"fn": "openOpDetail", "arg": op_id}') >= 2, (
-        "уведомления о ходе операции тоже обязаны вести в неё")
+    from services.op_worker import _operation_notice_link
+
+    assert _operation_notice_link(412) == {"fn": "openOpDetail", "arg": 412}
+    assert _operation_notice_link(9007199254740993) == {"fn": "openOpDetail", "arg": "9007199254740993"}
+    assert worker.count("link=_operation_notice_link(op_id)") >= 3
     # Все пути судьбы операции знают свой op_id, иначе дверь была бы пустой.
     assert worker.count("op_id=op_id,") >= 6
 
@@ -89,3 +90,21 @@ def test_the_frontend_door_allowlist_matches_the_server():
 
     literal = re.search(r"const NF_DOORS = new Set\(\[(.*?)\]\)", JS, re.S).group(1)
     assert set(re.findall(r"'([A-Za-z]+)'", literal)) == LINK_FNS
+
+
+@pytest.mark.parametrize(("pref", "dedup", "expected"), [
+    ("restriction", "foreign_sess:9007199254740993:ff", ("openAccountSessions", "9007199254740993")),
+    ("op_complete", "start:412", ("openOpDetail", "412")),
+    ("op_complete", "fail:412", ("openOpDetail", "412")),
+    ("advice", "vault_stale", ("openVaultConnect", "vault_connect")),
+    ("reports", "channel_admin_daily", ("openVaAdmin", "va")),
+    ("new_user", "start:690000003:82", ("openBot", "690000003")),
+    ("op_complete", "recurring-stop:412", ("openOpDetail", "412")),
+    ("advice", "foreign_sess:7:ff", None),
+    ("restriction", "foreign_sess:7:ff:bad", None),
+    ("restriction", "foreign_sess:9223372036854775808:ff", None),
+    ("restriction", "@fixture guessed identity", None),
+])
+def test_old_alert_only_uses_a_known_structured_source(pref, dedup, expected):
+    from services.mini_app_notifications import _stored_link
+    assert _stored_link(None, pref, dedup) == (dict(zip(("fn", "arg"), expected)) if expected else None)

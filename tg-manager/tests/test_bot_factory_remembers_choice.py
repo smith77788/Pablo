@@ -59,7 +59,7 @@ def test_bots_word_is_declined():
 
 def test_wiring():
     assert "if (!refresh) _bfRestorePrefs();" in BF
-    assert "_bfSavePrefs({ count: cnt, name_mode: bfNameMode });" in BF
+    assert re.search(r'_bfSavePrefs\(\{\s*count:\s*cnt,\s*name_mode:\s*bfNameMode\s*\}\);', BF)
     assert "if (typeof _bfSavePrefs === 'function') _bfSavePrefs();" in _fn(INDEX, "bfSetMode")
 
 

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -18,19 +19,30 @@ class _Pool:
         self.calls = []
         self.plan = None
 
+    @asynccontextmanager
+    async def acquire(self):
+        yield self
+
+    @asynccontextmanager
+    async def transaction(self, **options):
+        yield
+
     async def fetch(self, query, *args):
         self.calls.append((query, args))
         return [{"id": 7}]
 
     async def fetchrow(self, query, *args):
         self.calls.append((query, args))
+        if "AS active_id" in query:
+            assert args == (OWNER, 93)
+            return {"active_id": 204, "required": True, "active_name": "Отдел"}
         if "global_presence_plans" in query:
             return self.plan
         if "FROM operation_queue" in query:
             return None
         if "AS eligible" in query:
             return {"eligible": 2, "installed": 1, "enabled": 1}
-        return {"done": 2, "with_avatar": 0, "with_username": 1, "applicable": 2}
+        return {"total": 2, "done": 2, "with_avatar": 0, "with_username": 1, "applicable": 2}
 
     async def fetchval(self, query, *args):
         self.calls.append((query, args))
@@ -142,6 +154,8 @@ def test_detail_reports_actual_va_coverage():
     assert response.status == 200
     assert _data(response)["virtual_admin_coverage"] == {
         "eligible": 2, "installed": 1, "enabled": 1}
+    assert _data(response)["ecosystem_destination"] == "204"
+    assert _data(response)["ecosystem_unavailable"] is False
 
 
 def test_keyword_order_preview_is_the_same_plan_the_worker_reads():

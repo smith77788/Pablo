@@ -33,6 +33,8 @@ class _Pool:
 
     async def fetch(self, sql, *a):
         self.queries.append((" ".join(sql.split()), a))
+        if "health_owner_scope" in sql:
+            return [{"id": None, "foreign_account_count": self._foreign}]
         return []
 
     async def fetchval(self, sql, *a):
@@ -74,10 +76,9 @@ def test_чужие_id_без_признака_отсекаются_по_вла�
 def test_платформенный_срез_админа_не_сломан():
     pool = _run({"account_ids": [7, 8, 9], "cross_owner": True}, owner_id=111)
     sql, _ = _запрос_аккаунтов(pool)
-    assert "a.owner_id=" not in sql, (
-        "с признаком cross_owner фильтр по владельцу вернул бы 0 строк — "
-        "именно так операция падала «0/N»"
-    )
+    assert "a.owner_id=$2 OR $3::boolean OR EXISTS" in sql
+    assert "platform_admin_sessions" in sql
+    assert "s.expires_at > statement_timestamp()" in sql
 
 
 def test_без_списка_берутся_только_свои():

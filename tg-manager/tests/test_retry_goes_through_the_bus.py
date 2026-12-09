@@ -70,6 +70,9 @@ class _Pool:
         rows = self._filtered(query)
         return dict(rows[0]) if rows else None
 
+    async def fetchval(self, query, *args):
+        return 0 if "journal_pruned" in query else None
+
     async def execute(self, query, *args):
         self.writes.append(query)
         return "UPDATE 1"
@@ -305,7 +308,7 @@ def test_cancelled_operation_can_be_restarted(monkeypatch, submitted):
     """
     monkeypatch.setattr(operation_bus, "retry_targets_meta", lambda op_type: None)
     res = asyncio.run(operation_bus.resubmit_one(
-        _Pool([_row(20, op_status.CANCELLED)]), 555, 20))
+        _Pool([dict(_row(20, op_status.CANCELLED), stop_confirmed=True)]), 555, 20))
     assert res["ok"], f"отменённую операцию не дали запустить заново: {res}"
 
 
@@ -456,3 +459,54 @@ def test_every_bulk_retry_surface_tells_the_truth_about_the_plan():
             "дал повторить, скажут, что упавших операций нет")
         assert "тариф" in body, (
             f"{rel}:{name} не называет причину отказа владельцу")
+
+
+@pytest.mark.parametrize(
+    ("broken_check", "message"),
+    [
+        ("retry_chain", "историю повторов"),
+        ("journal", "сохранность журнала"),
+        ("active_retry", "запущен ли уже повтор"),
+    ],
+)
+@pytest.mark.parametrize("targeted", [False, True])
+def test_retry_never_creates_work_when_its_evidence_cannot_be_read(
+    monkeypatch, submitted, broken_check, message, targeted,
+):
+    class UnreliablePool(_Pool):
+        async def fetchrow(self, query, *args):
+            if broken_check == "retry_chain" and " AS src" in query:
+                raise ConnectionError("temporary read failure")
+            return await super().fetchrow(query, *args)
+
+        async def fetchval(self, query, *args):
+            if ((broken_check == "journal" and "journal_pruned" in query)
+                    or (broken_check == "active_retry" and "status = ANY" in query)):
+                raise ConnectionError("temporary read failure")
+            return await super().fetchval(query, *args)
+
+    monkeypatch.setattr(operation_bus, "_CHAIN_READ_RETRY_DELAY_S", 0)
+    pool = UnreliablePool([_row(45, status=op_status.PARTIAL, op_type="bulk_seo_apply")])
+    retry = operation_bus.submit_retry_failed if targeted else operation_bus.resubmit_one
+    result = asyncio.run(retry(pool, 555, 45))
+    assert result["ok"] is False and result["code"] == 409
+    assert message in result["reason"] and "не создана" in result["reason"]
+    assert not submitted
+
+
+@pytest.mark.parametrize("pruned", [True, False])
+def test_targeted_retry_respects_pruned_journal_or_live_retry(submitted, pruned):
+    class BlockedPool(_Pool):
+        async def fetchval(self, query, *args):
+            if "journal_pruned" in query:
+                return int(pruned)
+            return 46
+
+    pool = BlockedPool([_row(45, status=op_status.PARTIAL, op_type="bulk_seo_apply")])
+    result = asyncio.run(operation_bus.submit_retry_failed(pool, 555, 45))
+    assert result["ok"] is False and result["code"] == 409
+    if pruned:
+        assert "уже убран" in result["reason"]
+    else:
+        assert result["live_op_id"] == 46
+    assert not submitted

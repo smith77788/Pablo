@@ -36,8 +36,11 @@ class _FakePool:
         self.op_row = op_row
         self.submitted = []
 
+    async def fetchval(self, query, *args):
+        return 0 if "journal_pruned" in query else None
+
     async def fetch(self, query, *args):
-        return self.rows
+        return self.rows if "operation_log" in query else []
 
     async def fetchrow(self, query, *args):
         return self.op_row
@@ -252,6 +255,9 @@ _EXECUTORS = {
     "bulk_post_chans": "_exec_bulk_post_chans",
     # Клонирование: target = ссылка на канал-приёмник из target_refs.
     "content_clone": "_exec_content_clone",
+    # Массовая правка каналов: target = str(channel_id) и в успехе, и в
+    # ошибке, а список целей — пары «канал + аккаунт» (режим match_key).
+    "bulk_chan_exec": "_exec_bulk_chan_exec",
 }
 
 
@@ -307,14 +313,23 @@ def test_executor_writes_error_rows_for_declared_ops():
     Без записей status='error' повтор всегда будет пустым, а кнопка —
     обещанием, которое нечем выполнить.
     """
+    # Запись может идти и через ОБЩУЮ дверь (`_journal_error`): тогда сам
+    # INSERT лежит в ней, а не в исполнителе. Измеритель, знающий одну форму
+    # вызова, объявил бы исправный исполнитель глухим — проверяем дверь.
+    door = _executor_src("_journal_error") or ""
+    door_writes_errors = (
+        "INSERT INTO operation_log" in door and re.search(r"""['"]error['"]""", door))
     for op_type, fn in _EXECUTORS.items():
         src = _executor_src(fn)
-        assert "INSERT INTO operation_log" in src, f"{op_type}: нет записи в operation_log"
+        via_door = "_journal_error(" in src and door_writes_errors
+        assert via_door or "INSERT INTO operation_log" in src, (
+            f"{op_type}: нет записи в operation_log")
         # Статус пишется либо литералом в SQL ('error'), либо выражением в
-        # параметре ("ok" if ok else "error") — исполнители используют оба
-        # способа. Проверка на один вид кавычек давала ложную находку: у
-        # bulk_post_chans журнал ошибок есть, а тест уверял, что его нет.
-        assert re.search(r"""['"]error['"]""", src), (
+        # параметре ("ok" if ok else "error"), либо общей дверью — исполнители
+        # используют все три способа. Проверка на один вид кавычек давала
+        # ложную находку: у bulk_post_chans журнал ошибок есть, а тест уверял,
+        # что его нет.
+        assert via_door or re.search(r"""['"]error['"]""", src), (
             f"{op_type}: не пишет ошибки по целям")
 
 

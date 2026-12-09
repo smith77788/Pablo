@@ -45,7 +45,9 @@ def test_marks_events_and_the_shield_screen_read_back():
                                 {"kind": al.KIND_LOGIN_ATTEMPT, "at": NOW - 60, "msg_id": 41}],
                      "seen_id": 41, "declined": False, "mismatch": True,
                      "email_fp": "abc", "twofa_on": True, "pw_read": True}
-            assert await al.record(pool, acc, found, bot=None) == 2
+            revision = await pool.fetchval(
+                "SELECT health_state_revision FROM tg_accounts WHERE id=$1", acc_id)
+            assert await al.record(pool, acc, found, confirmed_revision=revision) == 2
             row = await pool.fetchrow(
                 "SELECT service_seen_msg_id, twofa_reset_until, twofa_mismatch_at, "
                 "recovery_email_fp FROM tg_accounts WHERE id=$1", acc_id)
@@ -54,7 +56,7 @@ def test_marks_events_and_the_shield_screen_read_back():
             assert row["twofa_mismatch_at"] is not None and row["recovery_email_fp"] == "abc"
 
             # Проход без пароля (не прочитался): отметки не стираются.
-            await al.record(pool, acc, {"events": [], "seen_id": None}, bot=None)
+            await al.record(pool, acc, {"events": [], "seen_id": None}, confirmed_revision=revision)
             row = await pool.fetchrow(
                 "SELECT service_seen_msg_id, twofa_reset_until, twofa_mismatch_at "
                 "FROM tg_accounts WHERE id=$1", acc_id)

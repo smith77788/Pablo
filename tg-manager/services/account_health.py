@@ -26,6 +26,7 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from dataclasses import dataclass, field
@@ -223,7 +224,23 @@ def update_after_failure(
     health.last_updated = time.monotonic()
 
 
-async def load_from_db(pool: asyncpg.Pool, owner_id: int) -> int:
+@dataclass(frozen=True)
+class _HealthSnapshot:
+    owner_id: int
+    revision: int
+    source_trust: float | None
+    health_score: float
+    load_score: float
+    flood_events_7d: int
+    success_ops: int
+    fail_ops: int
+    warmup_state: str
+    suitability_json: str
+
+
+async def load_from_db(
+    pool: asyncpg.Pool, owner_id: int, *, snapshot_cohort: dict[int, _HealthSnapshot] | None = None,
+) -> int:
     """Загружает статистику здоровья всех аккаунтов из БД.
 
     Объединяет данные из tg_accounts, account_flood_log, operation_audit
@@ -231,26 +248,38 @@ async def load_from_db(pool: asyncpg.Pool, owner_id: int) -> int:
     Аккаунты с активным планом разогрева отображаются как 'warming',
     а не 'raw'/'ready' (что было неверно без проверки warmup_plans).
     """
+    # Independent aggregates avoid multiplying each account's audit rows by
+    # its flood history merely to de-duplicate both primary keys afterward.
+    revision_column = "a.health_state_revision," if snapshot_cohort is not None else ""
     rows = await pool.fetch(
-        """SELECT
+        f"""SELECT
                a.id,
+               {revision_column}
                a.trust_score,
                COALESCE(a.flood_count_7d, 0) AS flood_count_7d,
                COALESCE(a.acc_status, 'active') AS acc_status,
                EXTRACT(DAY FROM NOW() - a.added_at)::int AS days_active,
-               COUNT(DISTINCT fl.id) FILTER (WHERE fl.created_at > NOW() - INTERVAL '7d') AS floods_7d,
-               COUNT(DISTINCT oa.id) FILTER (WHERE oa.result='success') AS ops_ok,
-               COUNT(DISTINCT oa.id) FILTER (WHERE oa.result!='success' AND oa.result IS NOT NULL) AS ops_fail,
+               floods.floods_7d,
+               ops.ops_ok,
+               ops.ops_fail,
                EXISTS(
                    SELECT 1 FROM account_warmup_plans wp
                    WHERE wp.account_id = a.id AND wp.status = 'active'
                ) AS has_active_warmup
            FROM tg_accounts a
-           LEFT JOIN account_flood_log fl ON fl.account_id = a.id
-           LEFT JOIN operation_audit oa ON oa.account_id = a.id
+           CROSS JOIN LATERAL (
+               SELECT COUNT(*) AS floods_7d
+               FROM account_flood_log fl
+               WHERE fl.account_id = a.id AND fl.created_at > NOW() - INTERVAL '7d'
+           ) floods
+           CROSS JOIN LATERAL (
+               SELECT COUNT(*) FILTER (WHERE oa.result='success') AS ops_ok,
+                      COUNT(*) FILTER (WHERE oa.result!='success' AND oa.result IS NOT NULL) AS ops_fail
+               FROM operation_audit oa
+               WHERE oa.account_id = a.id
+           ) ops
            WHERE a.owner_id = $1
-             AND a.is_active = TRUE
-           GROUP BY a.id, a.trust_score, a.flood_count_7d, a.acc_status, a.added_at""",
+             AND a.is_active = TRUE""",
         owner_id,
     )
 
@@ -293,6 +322,14 @@ async def load_from_db(pool: asyncpg.Pool, owner_id: int) -> int:
             health.suitability["dm"] = False
             health.suitability["invite"] = False
 
+        if snapshot_cohort is not None:
+            # Freeze values before another task may update the process cache.
+            snapshot_cohort[int(acc_id)] = _HealthSnapshot(
+                int(owner_id), int(row["health_state_revision"]), row["trust_score"],
+                round(score, 2), round(health.load_score, 2), int(health.flood_events_7d),
+                int(health.success_ops), int(health.fail_ops), warmup.value,
+                json.dumps(health.suitability, ensure_ascii=False),
+            )
         loaded += 1
 
     log.info("account_health: loaded %d accounts for owner=%d", loaded, owner_id)
@@ -376,8 +413,10 @@ def get_health_summary(account_ids: list[int]) -> list[dict]:
 
 async def _persist_health_snapshots(
     pool: asyncpg.Pool, owner_id: int | None = None,
+    *, snapshot_cohort: dict[int, _HealthSnapshot] | None = None,
+    require_confirmation: bool = False,
 ) -> int:
-    """Сохраняет текущие health_score из in-memory кеша в account_health_history.
+    """Сохраняет наблюдения здоровья в account_health_history.
 
     ОДНИМ запросом, а не строкой на аккаунт. Раньше здесь был `pool.execute`
     на каждый аккаунт кеша: флот в 6000 аккаунтов — 6000 отдельных захватов
@@ -390,13 +429,21 @@ async def _persist_health_snapshots(
     него и переписывала снимки ВСЕГО флота платформы: кеш общий на процесс.
     Десять проверок подряд — десять копий истории всех аккаунтов всех
     клиентов (на стенде 96 тыс. строк за минуту вместо ~2 тыс.).
-    """
-    if not _health_cache:
-        return 0
 
-    import json as _json
+    Плановая и ручная проверки передают неизменяемые наблюдения этого
+    цикла, не содержимое кеша на момент записи. Старый вызов без cohort
+    по-прежнему поддерживается. При require_confirmation с явно переданным
+    cohort ошибка записи пробрасывается: ноль подходящих строк и отсутствие
+    подтверждения от БД для ручной проверки означают разное.
+    """
+    if snapshot_cohort is not None:
+        return await _persist_observed_health_snapshots(
+            pool, owner_id, snapshot_cohort, require_confirmation=require_confirmation,
+        )
 
     items = list(_health_cache.items())
+    if not items:
+        return 0
     acc_ids = [int(acc_id) for acc_id, _ in items]
     # owner_id и trust_score — одним запросом, и там же отбор по владельцу:
     # кеш про владельца не знает, база знает.
@@ -422,14 +469,14 @@ async def _persist_health_snapshots(
             max(0.0, min(info[1], 9.9999)),
             int(health.flood_events_7d or 0), int(health.success_ops or 0),
             int(health.fail_ops or 0), health.warmup_state.value,
-            _json.dumps(health.suitability, ensure_ascii=False),
+            json.dumps(health.suitability, ensure_ascii=False),
         )
         for i, v in enumerate(row):
             cols[i].append(v)
     if not cols[0]:
         return 0
     try:
-        await pool.execute(
+        inserted = await pool.execute(
             """INSERT INTO account_health_history
                    (account_id, owner_id, health_score, load_score, trust_score,
                     flood_events_7d, success_ops, fail_ops, warmup_state, suitability)
@@ -447,7 +494,48 @@ async def _persist_health_snapshots(
             accounts=len(cols[0]),
         )
         return 0
-    return len(cols[0])
+    return int(inserted.rsplit(" ", 1)[-1])
+
+
+async def _persist_observed_health_snapshots(
+    pool: asyncpg.Pool, owner_id: int | None, cohort: dict[int, _HealthSnapshot],
+    *, require_confirmation: bool = False,
+) -> int:
+    rows = [
+        (aid, h.owner_id, h.health_score, h.load_score,
+         max(0.0, min(float(h.source_trust or 0), 9.9999)),
+         h.flood_events_7d, h.success_ops, h.fail_ops, h.warmup_state,
+         h.suitability_json, h.revision, h.source_trust)
+        for aid, h in cohort.items() if owner_id is None or owner_id == h.owner_id
+    ]
+    if not rows:
+        return 0
+    try:
+        # Keep eligibility and insertion in one statement. Lease churn alone
+        # does not invalidate evidence, but an identity/status revision does.
+        inserted = await pool.execute(
+            """INSERT INTO account_health_history
+                   (account_id, owner_id, health_score, load_score, trust_score,
+                    flood_events_7d, success_ops, fail_ops, warmup_state, suitability)
+               SELECT a, o, h, l, t, f, s, x, w, j::jsonb
+                 FROM unnest($1::int[], $2::bigint[], $3::numeric[], $4::numeric[],
+                             $5::numeric[], $6::int[], $7::int[], $8::int[],
+                             $9::text[], $10::text[], $11::bigint[], $12::double precision[])
+                      AS u(a, o, h, l, t, f, s, x, w, j, rev, source_trust)
+                WHERE EXISTS (
+                    SELECT 1 FROM tg_accounts live
+                    WHERE live.id = u.a AND live.owner_id = u.o AND live.is_active IS TRUE
+                      AND live.health_state_revision = u.rev
+                      AND live.trust_score IS NOT DISTINCT FROM u.source_trust
+                )""",
+            *zip(*rows),
+        )
+    except Exception:
+        if require_confirmation:
+            raise
+        log_exc_swallow(log, "Сбой записи наблюдений здоровья", accounts=len(rows))
+        return 0
+    return int(inserted.rsplit(" ", 1)[-1])
 
 
 async def _cleanup_old_health_history(pool: asyncpg.Pool) -> int:
@@ -564,15 +652,13 @@ async def _spambot_check_one(pool: asyncpg.Pool, acc, check_account_status_full)
     # status_full открывает ЖИВУЮ сессию. Снимок is_account_in_use оставлял
     # окно гонки — операция захватывала аккаунт между проверкой и коннектом →
     # одна сессия с двух IP = AUTH_KEY_DUPLICATED (особенно свежий флот).
-    _opw = None
-    _leased = True
     try:
-        from services import op_worker as _opw_mod
-        _opw = _opw_mod
+        from services import op_worker as _opw
         _leased = await _opw.try_claim_account(int(acc["id"]))
     except Exception:
-        _opw = None
-        _leased = True
+        log.warning("account_health: проверка ограничений отложена: захват аккаунта не подтверждён (acc=%s)",
+                    acc["id"], exc_info=True)
+        return
     if not _leased:
         return
     try:
@@ -582,11 +668,17 @@ async def _spambot_check_one(pool: asyncpg.Pool, acc, check_account_status_full)
             ),
             timeout=30.0,
         )
-        status = result.get("status", "active")
+        status = result.get("status") or "unknown"
         auth_error = result.get("auth_error", False)
 
         # Не обновляем acc_status для no_session — аккаунт просто не импортирован
         if result.get("no_session"):
+            return
+
+        if status == "unknown" or (status == "active" and result.get("restriction_checked") is False):
+            # Проверка не завершилась: не отмечаем её сегодняшней и не
+            # затираем подтверждённые ограничения результатом о живой сессии.
+            await _retry_spambot_later(pool, acc["id"])
             return
 
         # Только подтверждённые статусы пишем в БД — session_expired без auth_error игнорируем
@@ -667,17 +759,12 @@ async def run_health_check_loop(pool: asyncpg.Pool, interval_s: int = 3600) -> N
             owners = await pool.fetch(
                 "SELECT DISTINCT owner_id FROM tg_accounts WHERE is_active=TRUE"
             )
-            total_loaded = 0
+            snapshot_cohort: dict[int, _HealthSnapshot] = {}
             for row in owners:
-                total_loaded += await load_from_db(pool, row["owner_id"])
+                await load_from_db(pool, row["owner_id"], snapshot_cohort=snapshot_cohort)
 
-            # Сохраняем снапшоты health_score в БД для трендов.
-            # Вызываем безусловно: _persist_health_snapshots сама проверяет
-            # наличие данных в кеше, поэтому пустой вызов безопасен.
-            # Ранее условие total_loaded > 0 не давало записывать снапшоты
-            # для аккаунтов, обновлённых только через in-memory (record_flood
-            # и update_after_success/failure) без полной перезагрузки из БД.
-            written = await _persist_health_snapshots(pool)
+            # Missing inputs must not refresh the plot with old process cache.
+            written = await _persist_health_snapshots(pool, snapshot_cohort=snapshot_cohort)
             if written:
                 log.debug("account_health: persisted %d snapshots", written)
 

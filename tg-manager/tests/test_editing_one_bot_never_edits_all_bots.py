@@ -70,9 +70,28 @@ def test_single_bot_modal_has_its_own_ids():
     assert 'onclick="submitBotProfile()"' in block
     assert "submitBotProfileEdit" not in block
     js = _read(os.path.join(ROOT, "mini_app", "screens", "bot_detail.js"))
+    # Id окна уехал в константу `_botProfileModal`, и буквальный
+    # `showModal('mo-bot-profile-one')` в коде больше не встречается. Идём за
+    # константой: иначе сторож краснеет от выноса имени, а не от того, что
+    # окно одного бота открывается не своё.
+    assert "const _botProfileModal = 'mo-bot-profile-one';" in js, (
+        "константа окна профиля одного бота переименована или потеряна — "
+        "сверьте id разметки с тем, что открывает экран")
     fn = js[js.index("function openBotProfile("):js.index("async function openBotSubs(")]
-    assert "showModal('mo-bot-profile-one')" in fn
-    assert "'bpDesc'" not in fn and "'bpoDesc'" in fn
+    assert "showModal(_botProfileModal)" in fn, (
+        "окно профиля одного бота открывается не своё")
+    # Поля окна уехали в таблицу `_botProfileFields`. Проверяем ЕЁ: окно
+    # одного бота обязано трогать только свои поля (`bpo…`), иначе правка
+    # одного бота пишется в форму массовой правки (`bp…`) — ровно та беда,
+    # из-за которой этот файл и появился.
+    table = js[js.index("const _botProfileFields = ["):]
+    table = table[:table.index("];") + 2]
+    assert "'bpoDesc'" in table and "'bpoName'" in table, (
+        "окно одного бота не знает своих полей")
+    for shared in ("'bpDesc'", "'bpName'", "'bpShort'"):
+        assert shared not in table, (
+            f"окно одного бота тянется в поле массовой правки {shared}: "
+            "getElementById отдаёт ПЕРВЫЙ элемент, и правка уходит не туда")
 
 
 # ── сервер: пустой выбор — не «все боты» ──────────────────────────────────────

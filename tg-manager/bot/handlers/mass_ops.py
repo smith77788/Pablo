@@ -915,6 +915,11 @@ async def cb_retry_all_failed(
                 "Эти операции недоступны на вашем тарифе — повтор не поставлен.",
                 show_alert=True)
             return
+        if res.get("receipt_source_busy") or res.get("receipt_pending"):
+            message = (operation_bus.DEAD_LETTER_SOURCE_BUSY_MESSAGE if res.get("receipt_source_busy")
+                       else operation_bus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE)
+            await callback.answer(message, show_alert=True)
+            return
         await callback.answer("Нет неудачных операций для повторного запуска.", show_alert=True)
         return
     await callback.answer(

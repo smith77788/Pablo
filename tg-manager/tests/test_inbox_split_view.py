@@ -34,8 +34,9 @@ def test_pane_and_screen_paths():
     assert 'id="s-inbox-pane"' in src and "ib-split" in src
     # Решение по ширине — в момент клика, а не при загрузке.
     assert "function _ibSplit()" in src and "classList.contains('wide')" in src
-    # Широкий экран сразу показывает первый разговор, а не пустую половину.
-    assert "if (_ibSplit()) openInboxThread(0);" in src
+    # Широкий экран восстанавливает прежний разговор либо открывает первый видимый.
+    assert "row.style.display !== 'none'" in src
+    assert "if (target) openInboxThread(Number(target.dataset.i));" in src
     # Поля переписки ищутся внутри её места, не по всему документу.
     for fid in ("ibAiOut", "ibReplyText"):
         assert f"document.getElementById('{fid}')" not in src, fid
@@ -56,7 +57,7 @@ def test_css_for_split_and_rows():
 _PROBE = r"""
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[2], 'utf8');
-function mk(id){ return {id, innerHTML:'', value:'', textContent:'', querySelector(sel){ return this.kids[sel.slice(1)] || null; }, kids:{}}; }
+function mk(id){ return {id, innerHTML:'', value:'', textContent:'', live:true, getClientRects(){return [{}];}, closest(s){ return this.live && s === '.screen.show' ? this : null; }, querySelector(sel){ return this.kids[sel.slice(1)] || null; }, kids:{}}; }
 const pane = mk('s-inbox-pane-body'); const screen = mk('s-inboxthread-body');
 pane.kids.ibReplyText = {value:'из колонки'}; screen.kids.ibReplyText = {value:'с экрана'};
 const docEls = {ibReplyText: screen.kids.ibReplyText};
@@ -67,7 +68,8 @@ eval(src + '\n;globalThis._ibEl=_ibEl;globalThis._ibSplit=_ibSplit;globalThis.se
 const out = {};
 setHost(pane); out.inPane = _ibEl('ibReplyText').value;
 setHost(screen); out.inScreen = _ibEl('ibReplyText').value;
-setHost(null); out.noHost = _ibEl('ibReplyText').value;
+screen.live = false; out.hidden = _ibEl('ibReplyText');
+setHost(null); out.noHost = _ibEl('ibReplyText');
 out.splitWide = _ibSplit(); wide = false; out.splitNarrow = _ibSplit();
 console.log(JSON.stringify(out));
 """
@@ -82,5 +84,5 @@ def test_fields_are_scoped_to_their_host(tmp_path):
     r = subprocess.run([node, str(probe), JS], capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     d = json.loads(r.stdout.strip().splitlines()[-1])
-    assert d == {"inPane": "из колонки", "inScreen": "с экрана", "noHost": "с экрана",
+    assert d == {"inPane": "из колонки", "inScreen": "с экрана", "hidden": None, "noHost": None,
                  "splitWide": True, "splitNarrow": False}

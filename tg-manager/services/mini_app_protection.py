@@ -105,7 +105,7 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты жалоб, фиксации нарушений и флуд-меток."""
     from services.mini_app_api import (
         _BAD_BODY, _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit,
-        _list_offset, _safe_count,
+        _list_offset, _page_meta, _safe_count,
         _safe_fetch, _safe_fetchrow, log,
         alive_accounts,
         bad_body_response,
@@ -156,12 +156,17 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        limit = _list_limit(request, 50, 200)
+        offset = _list_offset(request)
         rows = await _safe_fetch(pool,
             """SELECT op_type, signature, action, reason, until, auto, created_at
                  FROM immunity_policy
                 WHERE owner_id=$1 AND until > now()
                 ORDER BY until DESC, id DESC
-                LIMIT 50""", uid) or []
+                LIMIT $2 OFFSET $3""", uid, limit, offset) or []
+        paused_total = await _safe_count(pool,
+            "SELECT COUNT(*) FROM immunity_policy "
+            "WHERE owner_id=$1 AND until > now()", uid)
         sigs = await _safe_fetch(pool,
             """SELECT signature, deaths_1h, deaths_24h, exposures_24h,
                       death_rate, threat_level, updated_at
@@ -184,7 +189,9 @@ def setup_routes(app: web.Application, pool) -> None:
                             _obus.OP_REGISTRY.get(r["op_type"], {}).get("description")
                             if r["op_type"] else "Все типы операций")}
                        for r in rows],
-            "paused_total": len(rows),
+            "paused_total": max(int(paused_total or 0), offset + len(rows)),
+            "paused_page": _page_meta(offset, limit, len(rows),
+                                      max(int(paused_total or 0), offset + len(rows))),
             "signatures": [{**dict(r),
                             "threat_label": _THREAT_RU.get(r["threat_level"],
                                                            "⚪ Неизвестно")}
@@ -462,9 +469,14 @@ def setup_routes(app: web.Application, pool) -> None:
                     f"SELECT COUNT(*) FROM strike_history {_where}",
                     uid, like, state) or 0
             targets = []
+            targets_total = 0
+            targets_sum = None
             if group:
                 # Свод по цели: сколько раз били, сколько жалоб ушло, что с
                 # целью по последней проверке.
+                # Свод по целям обрывался сотней целей без слова об остальных:
+                # у владельца с длинной историей «🗂 По целям» показывал сотню
+                # как все цели, по которым он когда-либо работал.
                 targets = await _safe_fetch(pool,
                     """SELECT target, COUNT(*) AS runs,
                               SUM(COALESCE(peer_reported,0) + COALESCE(msgs_reported,0)
@@ -475,7 +487,30 @@ def setup_routes(app: web.Application, pool) -> None:
                               (ARRAY_AGG(reason ORDER BY created_at DESC))[1] AS last_reason
                        FROM strike_history
                        WHERE owner_id=$1 AND ($2::text IS NULL OR target ILIKE $2)
-                       GROUP BY target ORDER BY MAX(created_at) DESC LIMIT 100""",
+                       GROUP BY target ORDER BY MAX(created_at) DESC, target
+                       LIMIT $3 OFFSET $4""",
+                    uid, like, lim, off)
+                targets_total = await _safe_count(pool,
+                    "SELECT COUNT(DISTINCT target) FROM strike_history"
+                    " WHERE owner_id=$1 AND ($2::text IS NULL OR target ILIKE $2)",
+                    uid, like)
+                # Плитки свода считаются по ВСЕМ целям, а не по загруженной
+                # странице: сумма по странице — это число, которое меняется от
+                # нажатия «показать ещё», то есть не ответ на вопрос «сколько
+                # целей я снял».
+                targets_sum = await _safe_fetchrow(pool,
+                    """SELECT COUNT(*) AS targets,
+                              COALESCE(SUM(runs), 0) AS runs,
+                              COUNT(*) FILTER (WHERE last_down IS TRUE) AS down,
+                              COUNT(*) FILTER (WHERE last_down IS FALSE) AS up
+                         FROM (
+                           SELECT target, COUNT(*) AS runs,
+                                  (ARRAY_AGG(verified_down ORDER BY created_at DESC))[1]
+                                    AS last_down
+                             FROM strike_history
+                            WHERE owner_id=$1 AND ($2::text IS NULL OR target ILIKE $2)
+                            GROUP BY target
+                         ) AS per_target""",
                     uid, like)
         except Exception:
             log.exception("strike_history uid=%d", uid)
@@ -543,6 +578,15 @@ def setup_routes(app: web.Application, pool) -> None:
                                     else "unknown"),
                 "last_reason": t["last_reason"],
             } for t in (targets or [])],
+            "targets_total": int(targets_total),
+            "targets_summary": ({
+                "targets": int(targets_sum["targets"] or 0),
+                "runs": int(targets_sum["runs"] or 0),
+                "down": int(targets_sum["down"] or 0),
+                "up": int(targets_sum["up"] or 0),
+            } if targets_sum else None),
+            "targets_page": {"offset": off, "limit": lim,
+                             "has_more": off + len(targets or []) < int(targets_total)},
         })
 
     async def strike_status(request: web.Request) -> web.Response:

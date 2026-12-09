@@ -147,8 +147,9 @@ def test_rollback_keeps_what_it_overwrote():
     # версия: проверка на «в вызове где-то упомянуто before» зеленела бы и от
     # соседнего `changed_fields=sorted(before)`.
     import re
-    j = body.index("create_version(")
+    j = body.index("_insert_version(")
     seg = body[j:j + 300]
-    assert re.search(r"create_version\(\s*pool,\s*contact_id,\s*owner_id,\s*before\b", seg), (
-        "версия после отката снова несёт дубль выбранной, а не то, что затёрли")
+    assert re.search(r"_insert_version\(\s*conn,\s*contact_id,\s*owner_id,\s*before\b", seg), (
+        "версия должна сохранять состояние до отката на том же соединении")
+    assert "conn.transaction()" in body and "await conn.execute(" in body
     assert "Откат к v" in seg, "подпись версии не по-русски — её читает владелец"

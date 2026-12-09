@@ -8,7 +8,7 @@
 
 Что проверяется на живой базе:
 
-  * `recovery_engine._dead_letter_op` — закрытие зависшей операции, исчерпавшей
+  * `recovery_engine._queue_recovery` — закрытие зависшей операции, исчерпавшей
     повторы: статус параметром, `RETURNING` с `EXTRACT(EPOCH …)`, `result`
     jsonb-ом, снятые часы ожидания флота;
   * `operation_bus.closed_targets_count` — `op_id = ANY($1::bigint[])` плюс
@@ -108,12 +108,12 @@ async def _journal(pool, op_id, n_ok, *, prefix="u", status="ok", start=0):
 def test_dead_letter_closes_with_an_honest_status(pool):
     from services import recovery_engine
 
-    op_id = _run(_op(pool))
+    op_id = _run(_op(pool, age_min=600))
     _run(_journal(pool, op_id, 203))
 
-    closed = _run(recovery_engine._dead_letter_op(pool, OWNER, op_id, 420, 3, 3))
-    assert closed, "строка не закрыта"
-    status, msg = closed
+    actions = _run(recovery_engine._queue_recovery(pool, None, OWNER))
+    assert len(actions) == 1 and actions[0].action == "fail", "строка не закрыта"
+    status, msg = (actions[0].outcome[k] for k in ("new_status", "error_msg"))
 
     row = _run(pool.fetchrow(
         "SELECT status, error_msg, last_error, acct_wait_since, "
@@ -132,7 +132,7 @@ def test_dead_letter_does_not_touch_a_row_someone_else_closed(pool):
     from services import recovery_engine
 
     op_id = _run(_op(pool, status="cancelled"))
-    assert _run(recovery_engine._dead_letter_op(pool, OWNER, op_id, 60, 3, 3)) is None
+    assert _run(recovery_engine._queue_recovery(pool, None, OWNER)) == []
     assert _run(pool.fetchval(
         "SELECT status FROM operation_queue WHERE id=$1", op_id)) == "cancelled"
 
@@ -220,3 +220,309 @@ def test_escalation_sees_unfinished_operations(pool):
     actions = _run(recovery_engine._operation_recovery(pool, None, OWNER))
     assert [a.target_id for a in actions] == [op_id], (
         "недоведённая операция, исчерпавшая повторы, не эскалирована")
+
+
+@pytest.mark.parametrize("pruned", [False, True])
+def test_targeted_retry_does_not_queue_work_when_family_is_blocked(pool, pruned):
+    from services import operation_bus
+
+    original = _run(_op(pool, status="partial", op_type="bulk_seo_apply"))
+    _run(_journal(pool, original, 1, status="error"))
+    if pruned:
+        _run(pool.execute(
+            "UPDATE operation_queue SET journal_pruned=TRUE WHERE id=$1", original))
+        reason = "уже убран"
+        expected_children = 0
+    else:
+        _run(_op(pool, status="pending", op_type="bulk_seo_apply",
+                 params={"retry_of_op": original}))
+        reason = "уже идёт"
+        expected_children = 1
+    response = _run(operation_bus.submit_retry_failed(pool, OWNER, original))
+    assert response["ok"] is False and response["code"] == 409
+    assert reason in response["reason"]
+    assert _run(pool.fetchval(
+        "SELECT count(*) FROM operation_queue WHERE owner_id=$1 "
+        "AND params->>'retry_of_op'=$2", OWNER, str(original))) == expected_children
+
+
+@pytest.mark.parametrize("retry", [1, 3], ids=["resume", "exhausted"])
+@pytest.mark.parametrize("change", [
+    "started_at=now()",
+    "claimed_by='synthetic-other-worker'",
+    "retry_count=retry_count+1",
+    "max_retries=max_retries+1",
+    "done_items=done_items+1",
+    "pause_requested=true",
+    "status='cancelled'",
+])
+def test_queue_recovery_cannot_apply_a_stale_decision(pool, monkeypatch, retry, change):
+    from services import op_worker, recovery_engine
+
+    op_id = _run(_op(pool, retry=retry, age_min=600))
+    _run(_journal(pool, op_id, 1))
+    announced = []
+    events = []
+
+    async def announce(*args, **kwargs):
+        announced.append(args)
+
+    async def log_event(*args, **kwargs):
+        events.append(args)
+
+    class ChangeAfterScan:
+        expected = None
+
+        async def fetch(self, query, *args):
+            rows = await pool.fetch(query, *args)
+            if "AS stuck_minutes" not in query:
+                return rows
+            assert [row["id"] for row in rows] == [op_id]
+            self.expected = await pool.fetchrow(
+                f"UPDATE operation_queue SET {change} WHERE id=$1 RETURNING *", op_id)
+            return rows
+
+        def __getattr__(self, attr):
+            return getattr(pool, attr)
+
+    monkeypatch.setattr(op_worker, "_announce_op_outcome", announce)
+    monkeypatch.setattr(recovery_engine, "_log_recovery_event", log_event)
+    wrapped = ChangeAfterScan()
+    actions = _run(recovery_engine._queue_recovery(wrapped, None, OWNER))
+    assert wrapped.expected is not None, "the scan must see the stale candidate"
+    row = _run(pool.fetchrow("SELECT * FROM operation_queue WHERE id=$1", op_id))
+    assert dict(row) == dict(wrapped.expected), "recovery changed the new state"
+    assert actions == [] and announced == [] and events == []
+
+
+def test_legacy_null_retry_budget_counter_is_incremented_once(pool):
+    from services import recovery_engine
+
+    op_id = _run(_op(pool, retry=None, age_min=600))
+    actions = _run(recovery_engine._queue_recovery(pool, None, OWNER))
+    assert len(actions) == 1 and actions[0].action == "resume"
+    row = _run(pool.fetchrow(
+        "SELECT status, retry_count, scheduled_for > now() AS deferred, "
+        "started_at, acct_wait_since FROM operation_queue WHERE id=$1", op_id))
+    assert dict(row) == {"status": "pending", "retry_count": 1, "deferred": True,
+                         "started_at": None, "acct_wait_since": None}
+    assert _run(recovery_engine._queue_recovery(pool, None, OWNER)) == []
+
+
+@pytest.mark.parametrize("retry", [1, 3], ids=["resume", "exhausted"])
+def test_two_recovery_ticks_only_commit_one_decision(pool, monkeypatch, retry):
+    from services import op_worker, recovery_engine
+
+    op_id = _run(_op(pool, retry=retry, age_min=600))
+    _run(_journal(pool, op_id, 1))
+    announcements = []
+    events = []
+
+    async def announce(*args, **kwargs):
+        announcements.append(args)
+
+    async def event(_pool, action):
+        events.append(action)
+
+    class BothObserved:
+        arrived = 0
+        ready = None
+
+        def __init__(self):
+            self.ready = asyncio.Event()
+
+        async def fetch(self, query, *args):
+            rows = await pool.fetch(query, *args)
+            if "AS stuck_minutes" in query:
+                assert [row["id"] for row in rows] == [op_id]
+                self.arrived += 1
+                if self.arrived == 2:
+                    self.ready.set()
+                await asyncio.wait_for(self.ready.wait(), 3)
+            return rows
+
+        def __getattr__(self, attr):
+            return getattr(pool, attr)
+
+    async def run_both():
+        wrapped = BothObserved()
+        return await asyncio.wait_for(asyncio.gather(*(
+            recovery_engine._queue_recovery(wrapped, None, OWNER) for _ in range(2)
+        )), 5)
+
+    monkeypatch.setattr(op_worker, "_announce_op_outcome", announce)
+    monkeypatch.setattr(recovery_engine, "_log_recovery_event", event)
+    results = _run(run_both())
+    assert sorted(map(len, results)) == [0, 1] and len(events) == 1
+    row = _run(pool.fetchrow("SELECT status, retry_count FROM operation_queue WHERE id=$1", op_id))
+    assert dict(row) == ({"status": "partial", "retry_count": 3} if retry == 3
+                         else {"status": "pending", "retry_count": 2})
+    assert len(announcements) == int(retry == 3)
+
+
+def _finish_for_review(pool, op_id, *, age=5):
+    _run(pool.execute(
+        "UPDATE operation_queue SET finished_at=now()-make_interval(mins=>$2), "
+        "error_msg='test-sensitive-detail', last_error='test-sensitive-detail' "
+        "WHERE id=$1", op_id, age))
+
+
+def test_unfinished_recovery_is_a_durable_observation_not_a_notification(pool):
+    from services import recovery_engine
+
+    op_id = _run(_op(pool, status="partial"))
+    _finish_for_review(pool, op_id)
+    before = _run(pool.fetchrow("SELECT q.*, xmin::text AS version FROM operation_queue q WHERE id=$1", op_id))
+    actions = _run(recovery_engine._operation_recovery(pool, None, OWNER))
+    after = _run(pool.fetchrow("SELECT q.*, xmin::text AS version FROM operation_queue q WHERE id=$1", op_id))
+    assert dict(after) == dict(before), "a report must not mutate the original queue row"
+    assert [(a.target_id, a.action, a.status, a.outcome) for a in actions] == [
+        (op_id, "report_unfinished", "observed", {"notification": "not_sent", "restored": False})
+    ]
+    rows = _run(recovery_engine.get_recent_recovery_events(pool, OWNER))
+    stored = next(r for r in rows if r["target_id"] == op_id)
+    assert stored["action"] == "report_unfinished" and stored["status"] == "observed"
+    assert "test-sensitive-detail" not in str(stored)
+    assert _run(recovery_engine.get_recent_recovery_events(pool, OWNER + 1)) == []
+    assert _run(recovery_engine._operation_recovery(pool, None, OWNER)) == []
+
+
+def test_unfinished_observations_page_past_already_reported_and_exclude_ineligible(pool):
+    from services import recovery_engine
+
+    ids = [_run(_op(pool, status="partial" if i % 2 else "failed")) for i in range(6)]
+    for i, op_id in enumerate(ids):
+        _finish_for_review(pool, op_id, age=2+i)
+    for status in ("done", "cancelled", "pending"):
+        invalid = _run(_op(pool, status=status))
+        _finish_for_review(pool, invalid)
+    not_exhausted = _run(_op(pool, status="failed", retry=2))
+    _finish_for_review(pool, not_exhausted)
+    expired = _run(_op(pool, status="failed"))
+    _finish_for_review(pool, expired, age=70)
+    future = _run(_op(pool, status="failed"))
+    _finish_for_review(pool, future, age=-5)
+    pending_receipt = _run(_op(pool, status="failed"))
+    _finish_for_review(pool, pending_receipt)
+    _run(pool.execute(
+        "UPDATE operation_queue SET dead_letter_receipt_due_at=now() WHERE id=$1",
+        pending_receipt))
+    assert [a.target_id for a in _run(recovery_engine._operation_recovery(pool,None,OWNER))] == ids[:5]
+    assert [a.target_id for a in _run(recovery_engine._operation_recovery(pool,None,OWNER))] == ids[5:]
+    assert _run(recovery_engine._operation_recovery(pool,None,OWNER)) == []
+
+
+def test_parallel_unfinished_review_has_one_durable_observation(pool):
+    from services import recovery_engine
+
+    op_id = _run(_op(pool, status="failed"))
+    _finish_for_review(pool, op_id)
+
+    async def run_both():
+        return await asyncio.gather(*(
+            recovery_engine._operation_recovery(pool, None, OWNER) for _ in range(2)
+        ))
+
+    actions = _run(run_both())
+    assert sorted(map(len, actions)) == [0, 1]
+    events = _run(pool.fetch(
+        "SELECT id FROM recovery_events WHERE owner_id=$1 AND target_id=$2 AND action='report_unfinished'",
+        OWNER, op_id))
+    assert len(events) == 1
+
+
+def test_contended_terminal_operation_is_observed_only_when_stable(pool):
+    from services import recovery_engine
+
+    op_id = _run(_op(pool, status="partial"))
+    _finish_for_review(pool, op_id)
+
+    async def race():
+        async with pool.acquire() as c, c.transaction():
+            await c.fetchval("SELECT id FROM operation_queue WHERE id=$1 FOR UPDATE", op_id)
+            assert await asyncio.wait_for(recovery_engine._operation_recovery(pool, None, OWNER), 2) == []
+            await c.execute("UPDATE operation_queue SET status='done' WHERE id=$1", op_id)
+        assert await recovery_engine._operation_recovery(pool, None, OWNER) == []
+        assert await pool.fetchval("SELECT count(*) FROM recovery_events WHERE target_id=$1", op_id) == 0
+
+    _run(race())
+
+
+def test_rejected_report_does_not_claim_success_and_retries_on_next_tick(pool):
+    from services import recovery_engine
+
+    op_id = _run(_op(pool, status="partial"))
+    _finish_for_review(pool, op_id)
+    name = "test_operation_observation_write_reject"
+    _run(pool.execute(
+        f"ALTER TABLE recovery_events ADD CONSTRAINT {name} "
+        "CHECK (action <> 'report_unfinished') NOT VALID"))
+    try:
+        assert _run(recovery_engine._operation_recovery(pool, None, OWNER)) == []
+        manual = _run(recovery_engine._operation_recovery(pool, None, OWNER, report_trigger="manual"))
+        assert [(a.action, a.target_id, a.status) for a in manual] == [
+            ("report_unavailable", None, "failed")
+        ]
+        assert _run(pool.fetchval(
+            "SELECT count(*) FROM recovery_events WHERE owner_id=$1 AND target_id=$2",
+            OWNER, op_id)) == 0
+        assert _run(pool.fetchval("SELECT notified_at FROM operation_queue WHERE id=$1", op_id)) is None
+    finally:
+        _run(pool.execute(f"ALTER TABLE recovery_events DROP CONSTRAINT {name}"))
+    actions = _run(recovery_engine._operation_recovery(pool, None, OWNER, report_trigger="manual"))
+    assert [a.target_id for a in actions] == [op_id]
+    assert _run(pool.fetchval(
+        "SELECT trigger FROM recovery_events WHERE owner_id=$1 AND target_id=$2",
+        OWNER, op_id)) == "manual"
+
+
+def test_lost_commit_ack_never_duplicates_observation(pool):
+    from contextlib import asynccontextmanager
+
+    from services import recovery_engine
+
+    op_id = _run(_op(pool, status="failed"))
+    _finish_for_review(pool, op_id)
+
+    class LostAcknowledgement:
+        @asynccontextmanager
+        async def acquire(self):
+            async with pool.acquire() as connection:
+                class Transaction:
+                    def __getattr__(self, name):
+                        return getattr(connection, name)
+
+                    @asynccontextmanager
+                    async def transaction(self, **options):
+                        async with connection.transaction(**options):
+                            yield
+                        raise ConnectionError("synthetic lost commit acknowledgement")
+                yield Transaction()
+
+    assert _run(recovery_engine._operation_recovery(LostAcknowledgement(), None, OWNER)) == []
+    assert _run(recovery_engine._operation_recovery(pool, None, OWNER)) == []
+    assert _run(pool.fetchval(
+        "SELECT count(*) FROM recovery_events WHERE owner_id=$1 AND target_id=$2 AND status='observed'",
+        OWNER, op_id)) == 1
+
+
+def test_observation_owner_partition_and_new_terminal_attempt(pool):
+    from services import recovery_engine
+
+    original = _run(_op(pool, status="failed"))
+    foreign = _run(_op(pool, status="partial"))
+    other = OWNER + 101
+    _finish_for_review(pool, original)
+    _finish_for_review(pool, foreign)
+    _run(pool.execute("UPDATE operation_queue SET owner_id=$2 WHERE id=$1", foreign, other))
+    try:
+        assert [r.target_id for r in _run(recovery_engine._operation_recovery(pool, None, OWNER))] == [original]
+        assert [r.target_id for r in _run(recovery_engine._operation_recovery(pool, None, other))] == [foreign]
+        _run(pool.execute(
+            "UPDATE operation_queue SET started_at=started_at + interval '10 seconds', "
+            "retry_count=retry_count+1 WHERE id=$1", original))
+        assert [r.target_id for r in _run(recovery_engine._operation_recovery(pool, None, OWNER))] == [original]
+        assert _run(recovery_engine._operation_recovery(pool, None, OWNER)) == []
+    finally:
+        _run(pool.execute("DELETE FROM recovery_events WHERE owner_id=$1 AND target_id=$2", other, foreign))
+        _run(pool.execute("DELETE FROM operation_queue WHERE owner_id=$1 AND id=$2", other, foreign))

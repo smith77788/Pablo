@@ -33,7 +33,9 @@ def test_maybe_requeue_resets_done_items():
 
 def test_check_executor_resets_done_on_start():
     src = inspect.getsource(op_worker._exec_check_accounts_health)
-    assert "total_items=$1, done_items=0" in src, "исполнитель должен обнулять done_items при старте"
+    assert "_HEALTH_PROBE_ADMISSION" in src
+    sql = " ".join(op_worker._HEALTH_PROBE_ADMISSION.split())
+    assert "SET total_items=(SELECT count(*) FROM eligible), done_items=0" in sql
 
 
 def test_stale_running_requeue_resets_done_items():

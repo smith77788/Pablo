@@ -7,6 +7,7 @@ existing project screen. This route never searches Telegram.
 from __future__ import annotations
 
 import logging
+import re
 
 from aiohttp import web
 
@@ -15,6 +16,27 @@ log = logging.getLogger(__name__)
 _PER_GROUP = 6
 _MAX_PER_GROUP = 25
 _MAX_Q = 100
+_HANDLE = r"[a-z][a-z0-9_]{0,31}"
+_PUBLIC_URL = re.compile(r"(?:(?:https?://)?(?:t[.]me|telegram[.]me)/)", re.I | re.ASCII)
+_PUBLIC_PATH = re.compile(rf"(?:s/)?({_HANDLE})(?:/[0-9]+(?:/[0-9]+)?)?/?", re.I | re.ASCII)
+_RESERVED_LINKS = frozenset("""
+    addemoji addlist addstickers addstyle addtheme auction auth boost call confirmphone
+    contact giftcode invoice joinchat login m nft proxy setlanguage share socks web a k z
+    c bg iv premium_multigift stars_topup story us
+""".split())
+
+
+def resource_address(q: str) -> tuple[bool, str]:
+    """Interpret only known public addresses; never fetch or redirect to the URL."""
+    m = _PUBLIC_URL.match(q)
+    if m:
+        path = re.split(r"[?#]", q[m.end():], maxsplit=1)[0]
+        match = _PUBLIC_PATH.fullmatch(path)
+        name = match[1].lower() if match else ""
+        return True, "" if name in _RESERVED_LINKS else name
+    if re.fullmatch(rf"@{_HANDLE}", q, re.I | re.ASCII):
+        return True, q[1:].lower()
+    return False, ""
 
 
 def like(q: str) -> str:
@@ -63,14 +85,14 @@ _GROUPS: tuple[tuple[str, str, str, str, str], ...] = (
          ORDER BY added_at DESC NULLS LAST, bot_id DESC LIMIT $3
     """, "openBot"),
     ("channels", "Каналы и чаты", "📡", """
-        SELECT id AS arg,
+        SELECT channel_id::text AS arg,
                COALESCE(NULLIF(title,''), NULLIF('@'||username,'@'),
                         'Канал #'||id) AS title,
                COALESCE(NULLIF('@'||username,'@'), '') AS subtitle
           FROM managed_channels
-         WHERE owner_id = $1
+         WHERE owner_id = $1 AND channel_id IS NOT NULL
            AND (title ILIKE $2 ESCAPE '\\' OR username ILIKE $2 ESCAPE '\\')
-         ORDER BY COALESCE(members_count,0) DESC LIMIT $3
+         ORDER BY COALESCE(members_count,0) DESC, id DESC LIMIT $3
     """, "openChannel"),
     ("contacts", "Контакты", "📇", """
         SELECT id::text AS arg,
@@ -105,18 +127,48 @@ _GROUPS: tuple[tuple[str, str, str, str, str], ...] = (
     """, "openOpDetail"),
 )
 
+# Compare the address, not similar-looking titles. The card routes accept
+# BIGINT IDs, so send strings to avoid rounding when the browser opens them.
+_EXACT = {
+    "accounts": """
+        SELECT id::text AS arg, COALESCE(NULLIF(first_name,''), '@'||username) AS title,
+               '@'||username AS subtitle
+        FROM tg_accounts WHERE owner_id=$1 AND lower(username)=$2
+        ORDER BY id DESC LIMIT $3
+    """,
+    "bots": """
+        SELECT bot_id::text AS arg, COALESCE(NULLIF(first_name,''), '@'||$2::text) AS title,
+               '@'||$2::text AS subtitle
+        FROM managed_bots WHERE added_by=$1 AND deleted_at IS NULL
+          AND (lower(username)=$2 OR (extra_username_verified AND lower(extra_username)=$2))
+        ORDER BY bot_id DESC LIMIT $3
+    """,
+    "channels": """
+        SELECT channel_id::text AS arg, COALESCE(NULLIF(title,''), '@'||username) AS title,
+               '@'||username AS subtitle
+        FROM managed_channels WHERE owner_id=$1 AND channel_id IS NOT NULL AND lower(username)=$2
+        ORDER BY channel_id DESC LIMIT $3
+    """,
+}
+
 
 async def search_all(pool, uid: int, q: str, per_group: int = _PER_GROUP) -> dict:
     """Находки группами. Упавшая группа — пустая группа, а не упавший поиск."""
+    direct, handle = resource_address(q)
+    q = ("@" + handle if handle else "") if direct else q[:_MAX_Q]
     pattern = like(q)
     groups: list[dict] = []
     failed: list[str] = []
     found = 0
     capped = False
     for key, label, icon, sql, fn in _GROUPS:
+        if direct and (not handle or key not in _EXACT):
+            continue
         try:
-            args = (uid, pattern, per_group + 1)
-            if key == "projects":
+            args = (uid, handle if direct else pattern, per_group + 1)
+            if direct:
+                sql = _EXACT[key]
+            elif key == "projects":
                 args += (q,)
             rows = await pool.fetch(sql, *args)
         except Exception as exc:
@@ -137,6 +189,7 @@ async def search_all(pool, uid: int, q: str, per_group: int = _PER_GROUP) -> dic
         if items:
             groups.append({"key": key, "label": label, "icon": icon, "items": items})
     return {"q": q, "groups": groups, "found": found, "failed": failed,
+            "direct": direct,
             "per_group": per_group,
             # Кнопка нужна только если действительно осталась хотя бы одна запись.
             "capped": capped}
@@ -149,7 +202,7 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
-        q = (request.query.get("q") or "").strip()[:_MAX_Q]
+        q = (request.query.get("q") or "").strip()[:2048]
         if len(q) < 2:
             return _err("Введите хотя бы два символа")
         # «Показать ещё» просит ту же выдачу шире, а не вторую страницу: групп
@@ -159,6 +212,8 @@ def setup_routes(app: web.Application, pool) -> None:
             per = max(_PER_GROUP, min(_MAX_PER_GROUP, int(request.query.get("per") or 0)))
         except (TypeError, ValueError):
             per = _PER_GROUP
-        return _json_resp(await search_all(pool, uid, q, per))
+        response = _json_resp(await search_all(pool, uid, q, per))
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
 
     app.router.add_get("/api/miniapp/search/everything", search_everything)

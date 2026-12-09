@@ -8,6 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
+
+import pytest
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from services import vault_watchdog as w
 
@@ -21,7 +25,7 @@ class _FakeBot:
         self.sent = []
 
     async def send_message(self, chat_id, text, **kw):
-        self.sent.append((chat_id, text))
+        self.sent.append((chat_id, text, kw))
 
 
 class _FakePool:
@@ -47,12 +51,20 @@ def _row(**kw):
     return base
 
 
-def test_stale_and_not_notified_sends_once():
+def test_stale_and_not_notified_sends_once(monkeypatch):
+    import config
+
+    monkeypatch.setattr(config, "MINI_APP_URL", "https://fixture.example/miniapp")
     pool = _FakePool([_row(last_at=_ago(7))])
     bot = _FakeBot()
     sent = _run(w._check_once(pool, bot))
     assert sent == 1
-    assert bot.sent[0][0] == 99                       # в личный чат владельца
+    assert bot.sent[0][0] == 1  # Feed/settings and main bot use owner, not Business peer chat.
+    assert "связь может работать" in bot.sent[0][1]
+    assert bot.sent[0][2]["reply_markup"] is not None
+    feed_args = next(args for sql, args in pool.execs if "INSERT INTO notification_feed" in sql)
+    assert feed_args[0] == 1
+    assert json.loads(feed_args[4]) == {"fn": "openVaultConnect", "arg": "vault_connect"}
     # метка проставлена
     assert any("stale_notified_at=now()" in e[0] for e in pool.execs)
 
@@ -85,3 +97,22 @@ def test_old_connection_no_messages_notified():
     bot = _FakeBot()
     sent = _run(w._check_once(pool, bot))
     assert sent == 1
+
+
+@pytest.mark.skipif(InlineKeyboardBuilder.__name__ == "_Any", reason="requires real aiogram markup")
+def test_connect_buttons_use_existing_mini_app_and_bot_help(monkeypatch):
+    import config
+
+    from bot.callbacks import VaultCb
+    from services import vault_nudge
+
+    monkeypatch.setattr(config, "MINI_APP_URL", "https://fixture.example/miniapp")
+    buttons = [item for row in vault_nudge._markup().inline_keyboard for item in row]
+    assert buttons[0].web_app.url == "https://fixture.example/miniapp/#vault_connect"
+    assert buttons[1].callback_data == VaultCb(a="how").pack()
+
+    monkeypatch.setattr(config, "MINI_APP_URL", "")
+    buttons = [item for row in vault_nudge._markup().inline_keyboard for item in row]
+    assert [(item.web_app, item.callback_data) for item in buttons] == [
+        (None, VaultCb(a="how").pack()),
+    ]

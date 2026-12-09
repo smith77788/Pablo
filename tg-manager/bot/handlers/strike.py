@@ -1324,11 +1324,14 @@ async def _show_email_list(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
     )
     kb.row(
         InlineKeyboardButton(
-            text="🔐 Gmail OAuth",
+            # «OAuth» — слово не из русского языка и не из речи владельца:
+            # кнопка обязана говорить, ЧТО она делает, а не как это
+            # называется у провайдера.
+            text="🔐 Вход через Gmail",
             callback_data=StrikeCb(action="email_oauth_google").pack(),
         ),
         InlineKeyboardButton(
-            text="🔐 Outlook OAuth",
+            text="🔐 Вход через Outlook",
             callback_data=StrikeCb(action="email_oauth_microsoft").pack(),
         ),
     )
@@ -1417,7 +1420,8 @@ async def cb_email_oauth(
         return
     if not await require_feature(pool, callback.from_user.id, "email_oauth"):
         await callback.answer(
-            "OAuth почты доступен по подписке.", show_alert=True
+            "Вход в почту через Google или Microsoft открывает подписка.",
+            show_alert=True
         )
         return
 
@@ -1428,7 +1432,7 @@ async def cb_email_oauth(
     if not email_oauth.is_provider_configured(provider_name):
         missing = ", ".join(email_oauth.missing_provider_settings(provider_name))
         await callback.answer(
-            f"{provider.label} OAuth не настроен. Нужно задать: {missing}",
+            f"Вход через {provider.label} не настроен. Нужно задать: {missing}",
             show_alert=True,
         )
         return
@@ -1436,13 +1440,13 @@ async def cb_email_oauth(
     url = email_oauth.build_auth_url(callback.from_user.id, provider_name)
     kb = InlineKeyboardBuilder()
     kb.button(text=f"🔐 Подключить {provider.label}", url=url)
-    kb.button(text="◀️ Email аккаунты", callback_data=StrikeCb(action="emails"))
+    kb.button(text="◀️ Ящики почты", callback_data=StrikeCb(action="emails"))
     kb.adjust(1)
     await safe_answer(callback)
     await callback.message.edit_text(
-        f"🔐 <b>{provider.label} OAuth</b>\n\n"
-        "Нажмите кнопку ниже, войдите в почту и разрешите доступ для отправки SMTP. "
-        "После успешной авторизации аккаунт появится в списке email.",
+        f"🔐 <b>Вход через {provider.label}</b>\n\n"
+        "Нажмите кнопку ниже, войдите в почту и разрешите отправку писем. "
+        "После входа ящик появится в списке почты.",
         parse_mode="HTML",
         reply_markup=kb.as_markup(),
     )

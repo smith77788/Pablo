@@ -107,14 +107,27 @@ _PROFILE_ACTIONS: dict[str, list[tuple[str, int]]] = {
     ],
 }
 
-_PROFILE_LABELS = {
-    "reader": "📖 Reader — чтение и просмотр (низкий риск)",
-    "commenter": "💬 Commenter — акцент на комментарии",
-    "reactor": "❤️ Reactor — акцент на реакции",
-    "mixed": "🔀 Mixed — все типы действий",
+# Подписи профиля — ОДИН список на бота и мини-апп. Здесь лежала английская
+# копия («Reader», «Commenter»), которую не звал никто, а бот держал рядом
+# свою русскую (`_RACT_PROFILE_LABELS`). Владелец английского не читает, и
+# две копии одного списка значат, что на новом профиле два интерфейса скажут
+# разное — поэтому список публичный и один.
+PROFILE_LABELS = {
+    "reader": "📖 Читатель — чтение и просмотр (низкий риск)",
+    "commenter": "💬 Комментатор — акцент на комментарии",
+    "reactor": "❤️ Реагирующий — акцент на реакции",
+    "mixed": "🔀 Смешанный — все типы действий",
 }
 
-_ACTION_LABELS = {
+# Статусы сессии (schema_v70): active | paused | completed | cancelled.
+STATUS_LABELS = {
+    "active": "🟢 Работает",
+    "paused": "⏸ Пауза",
+    "completed": "✅ Завершена",
+    "cancelled": "🚫 Отменена",
+}
+
+ACTION_LABELS = {
     "read_resource": "📖 Читал ресурс",
     "mark_read": "✅ Отметил прочитанным",
     "view_profile": "👁 Просматривал инфо",
@@ -380,7 +393,9 @@ async def run_resource_activity_session(pool: asyncpg.Pool, session: dict) -> di
         try:
             from services import op_worker as _opw_mod
             _opw = _opw_mod
-            _act_leased = await _opw.try_claim_account(int(acc_id))
+            # Аккаунт ждёт рабочая операция — фоновое оживление уступает.
+            _act_leased = (not _opw.account_wanted_by_operation(int(acc_id))
+                           and await _opw.try_claim_account(int(acc_id)))
         except Exception:
             _opw = None
             _act_leased = True  # op_worker недоступен — best-effort
@@ -507,7 +522,11 @@ async def run_resource_activity_session(pool: asyncpg.Pool, session: dict) -> di
                     pause = base_delay * flood_multiplier
                     if (i + 1) % 4 == 0:
                         pause = max(pause * 2, 60.0)
-                    await asyncio.sleep(pause + random.uniform(-5, 15))
+                    from services.account_warmer import _pause_or_yield
+                    if await _pause_or_yield(acc_id, pause + random.uniform(-5, 15)):
+                        log.info("activity_session acc=%d нужен операции — уступаем сессию",
+                                 acc_id)
+                        break
 
         except Exception as exc:
             etype = type(exc).__name__
@@ -538,9 +557,19 @@ async def run_resource_activity_session(pool: asyncpg.Pool, session: dict) -> di
     completed = new_day >= target_d
     new_status = "completed" if completed else "active"
 
+    # Статус НЕ затирается безусловной записью в конце прогона. Один день
+    # активности — это часы: пауза между действиями 20–60 секунд, действий у
+    # каждого аккаунта до восьми, аккаунтов несколько. Владелец, нажавший
+    # «Пауза» посреди прогона (из бота или из мини-аппа), получал назад
+    # 'active', и на следующем витке фонового цикла его собственные каналы
+    # опять обходили аккаунтами — то есть кнопка паузы не работала вовсе.
+    # Прогресс (день, время) пишется как раньше: прогресс — не статус.
     await pool.execute(
         """UPDATE resource_activity_sessions
-           SET current_day=$1, last_run_at=NOW(), status=$2
+           SET current_day=$1,
+               last_run_at=NOW(),
+               status=CASE WHEN status IN ('paused','cancelled','stopped')
+                           THEN status ELSE $2 END
            WHERE id=$3""",
         new_day,
         new_status,

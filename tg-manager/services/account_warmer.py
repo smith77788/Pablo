@@ -1963,6 +1963,69 @@ async def _get_warmup_resources(pool: asyncpg.Pool, owner_id: int) -> dict:
         return {"bots": [], "channels": []}
 
 
+def _wanted_by_operation(account_id: int) -> bool:
+    """Ждёт ли этот аккаунт рабочая операция (op_worker оставил спрос).
+
+    Прогрев — самая уступчивая работа флота: он держит сессию весь дневной
+    прогон, и большая часть этого времени — паузы между действиями. Операция,
+    которой нужен этот аккаунт, раньше получала «Все аккаунты заняты другой
+    операцией» и через 20 минут падала, хотя флот «только грелся».
+    """
+    try:
+        from services import op_worker as _opw
+
+        return _opw.account_wanted_by_operation(int(account_id))
+    except Exception:
+        return False
+
+
+_YIELD_POLL_S = 0.25
+
+
+async def _pause_or_yield(account_id: int, seconds: float) -> bool:
+    """Пауза между действиями прогрева, которую прерывает спрос операции.
+
+    True — аккаунт ждёт операция: прогон надо закончить и отпустить сессию.
+    Укорачивается только пауза между действиями прогрева; флуд-паузы
+    Telegram сюда не ходят.
+    """
+    deadline = time.monotonic() + max(0.0, float(seconds))
+    while True:
+        if _wanted_by_operation(account_id):
+            return True
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return False
+        await asyncio.sleep(min(_YIELD_POLL_S, left))
+
+
+async def _act_or_yield(account_id: int, coro):
+    """Выполнить действие прогрева, но оборвать его, если аккаунт ждёт операция.
+
+    Возвращает (результат, False) либо (None, True) — уступили. Действие идёт
+    секунды (имитация чтения, набора), и владелец требует, чтобы прогрев
+    отдавал аккаунт операции МОМЕНТАЛЬНО, а не по окончании шага. Отмена
+    запроса прогрева безопасна: сессия закрывается в finally прогона ДО
+    снятия захвата, то есть второго подключения к тому же auth-key нет.
+    """
+    task = asyncio.ensure_future(coro)
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=_YIELD_POLL_S)
+            if done:
+                return task.result(), False
+            if _wanted_by_operation(account_id):
+                task.cancel()
+                try:
+                    await task
+                except BaseException:  # noqa: BLE001 — отменённое действие гасим целиком
+                    pass
+                return None, True
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+
+
 async def _note_skip(pool: asyncpg.Pool, plan_id: int, reason: str) -> None:
     """Запомнить, ПОЧЕМУ день прогрева пропущен.
 
@@ -2247,6 +2310,18 @@ async def _run_daily_warmup_impl(
             except (TypeError, ValueError, AttributeError):
                 pass
 
+    # Only yield before the exclusive claim: never interrupt an open session
+    # or mark a deferred run successful. The normal next daily tick can retry.
+    from services import foreground_session_priority
+
+    priority_hold = await foreground_session_priority.daily_yield_reason(
+        pool, owner_id, account_id)
+    if not priority_hold and _wanted_by_operation(account_id):
+        priority_hold = foreground_session_priority.FOREGROUND
+    if priority_hold:
+        await _note_skip(pool, plan_id, priority_hold)
+        return _skip_result
+
     # Claim the account so op_worker/parallel warmup won't touch the same session.
     # Атомарный захват (check-and-set под одним локом) вместо проверки-затем-пометки:
     # закрывает TOCTOU-окно, где op_worker захватывал аккаунт между is_account_in_use
@@ -2255,13 +2330,14 @@ async def _run_daily_warmup_impl(
     try:
         from services import op_worker as _opw
 
-        _leased = await _opw.try_claim_account(account_id)
+        _leased = await _opw.try_claim_daily_background(owner_id, account_id)
     except Exception:
-        log_exc_swallow(log, "warmup: try_claim_account failed")
-        _leased = True  # op_worker недоступен — best-effort как раньше
+        log_exc_swallow(log, "warmup: daily background lease not confirmed")
+        await _note_skip(pool, plan_id, "Не удалось подтвердить эксклюзивный доступ к сессии")
+        return _skip_result
     if not _leased:
-        log.info("warmup: acc=%d занят операцией/циклом — пропуск прогрева", account_id)
-        await _note_skip(pool, plan_id, "busy")
+        log.info("warmup: acc=%d — эксклюзивный доступ не подтверждён", account_id)
+        await _note_skip(pool, plan_id, "Не удалось подтвердить эксклюзивный доступ к сессии")
         return _skip_result
 
     # Счётчики — ДО try: пост-try код (warmup_level/обновление плана) читает их,
@@ -2396,7 +2472,7 @@ async def _run_daily_warmup_impl(
             t0_action = time.monotonic()
 
             try:
-                success, target = await perform_action(
+                _act, _gave_way = await _act_or_yield(account_id, perform_action(
                     action,
                     client,
                     target=target,
@@ -2404,7 +2480,13 @@ async def _run_daily_warmup_impl(
                     own_bots=own_bots,
                     account_id=account_id,
                     found=_found,
-                )
+                ))
+                if _gave_way:
+                    log.info(
+                        "warmup: acc=%d нужен операции — прогрев оборвал шаг %d из %d "
+                        "и уступает сессию", account_id, i + 1, total_steps)
+                    break
+                success, target = _act
             except asyncio.TimeoutError:
                 error = "timeout"
                 success = False
@@ -2489,7 +2571,13 @@ async def _run_daily_warmup_impl(
                         action,
                         account_id,
                     )
-                    await asyncio.sleep(fw_secs + random.uniform(5, 15))
+                    # Флуд-паузу прогрева тоже прерывает спрос операции:
+                    # прогону она нужна, чтобы продолжить греть, а операция
+                    # уважает флуд аккаунта своими гейтами.
+                    if await _pause_or_yield(account_id, fw_secs + random.uniform(5, 15)):
+                        await _log_warmup_action(
+                            pool, account_id, action, target, success, error)
+                        break
 
             await _log_warmup_action(pool, account_id, action, target, success, error)
             _action_dur = time.monotonic() - t0_action
@@ -2566,7 +2654,11 @@ async def _run_daily_warmup_impl(
                 else:
                     # Minimum 30s between actions to avoid Telegram automation detection
                     base_pause = random.uniform(30, 90)
-                await asyncio.sleep(base_pause)
+                if await _pause_or_yield(account_id, base_pause):
+                    log.info(
+                        "warmup: acc=%d нужен операции — прогрев уступает сессию "
+                        "на шаге %d из %d", account_id, i + 1, total_steps)
+                    break
 
     except Exception as e:
         etype = type(e).__name__
@@ -2877,6 +2969,10 @@ async def _run_warmup_session_impl(
             # Атомарный захват (check-and-set) — устраняет TOCTOU между проверкой
             # занятости и пометкой: op_worker больше не может вклиниться и открыть
             # операцию на той же сессии во время прогрева (AUTH_KEY_DUPLICATED).
+            if _wanted_by_operation(acc_id):
+                log.info(
+                    "warmup_session: acc=%d ждёт операция — прогрев уступает", acc_id)
+                continue
             _claimed = await _opw.try_claim_account(acc_id)
             if not _claimed:
                 log.info(
@@ -3057,7 +3153,8 @@ async def _run_warmup_session_impl(
                     _human_delay = random.uniform(3.0, 12.0)
                 else:
                     _human_delay = random.uniform(1.0, 4.0)
-                await asyncio.sleep(_human_delay)
+                if await _pause_or_yield(acc_id, _human_delay):
+                    break
 
                 try:
                     # Одна таблица действий на оба пути прогрева. Раньше здесь
@@ -3066,7 +3163,7 @@ async def _run_warmup_session_impl(
                     # dm_bot, story_view, check_notifications) сюда не доехала,
                     # а ветка `else` засчитывала их как ВЫПОЛНЕННЫЕ. Отчёт
                     # показывал прогрев, которого не было.
-                    success, target = await perform_action(
+                    _act, _gave_way = await _act_or_yield(acc_id, perform_action(
                         action,
                         client,
                         target=target,
@@ -3074,7 +3171,13 @@ async def _run_warmup_session_impl(
                         own_bots=_own_bots,
                         account_id=acc_id,
                         found=_found,
-                    )
+                    ))
+                    if _gave_way:
+                        log.info(
+                            "warmup_session %s: acc=%d нужен операции — шаг оборван, "
+                            "сессия уступлена", session_id, acc_id)
+                        break
+                    success, target = _act
 
                     dur_s = time.monotonic() - t0
                     try:
@@ -3140,7 +3243,9 @@ async def _run_warmup_session_impl(
                             _fw,
                             acc_id,
                         )
-                        await asyncio.sleep(_fw + random.uniform(5, 15))
+                        if await _pause_or_yield(acc_id, _fw + random.uniform(5, 15)):
+                            total_fail += 1
+                            break
 
                 if success:
                     total_ok += 1
@@ -3180,9 +3285,14 @@ async def _run_warmup_session_impl(
                 # Human-like delay between actions: 30-120s (was 8-25s).
                 # Sub-30s inter-action intervals are a Telegram automation signal.
                 if (i + 1) % 5 == 0 and random.random() < 0.15:
-                    await asyncio.sleep(random.uniform(300, 1800))
+                    _gap = random.uniform(300, 1800)
                 else:
-                    await asyncio.sleep(random.uniform(30, 120))
+                    _gap = random.uniform(30, 120)
+                if await _pause_or_yield(acc_id, _gap):
+                    log.info(
+                        "warmup_session %s: acc=%d нужен операции — прогрев "
+                        "уступает сессию", session_id, acc_id)
+                    break
 
         except Exception as exc:
             log.warning("warmup_session acc=%d: %s", acc_id, exc)

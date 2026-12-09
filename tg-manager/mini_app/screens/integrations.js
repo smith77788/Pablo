@@ -62,6 +62,9 @@ function _igRender(d) {
   h += '<div class="sec">ИИ-агенты</div>' + _igBox(
     '<div>Подключите совместимый ИИ-клиент через MCP с ключом только для чтения.</div>' +
     '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="openAgentBridge()">Настроить подключение ИИ-агента</button>');
+  h += '<div class="sec">Голос и озвучка</div>' + _igBox(
+    '<div>Озвучивайте тексты и черновики через свой сервер Mimvox. Результат можно прослушать и скачать.</div>' +
+    '<button class="btn btn-s" style="width:100%;min-height:44px;margin-top:8px" onclick="openMimvox()">🎙 Открыть озвучку Mimvox</button>');
   const keys = (d.keys || []).filter(k => k.is_active);
   h += '<div class="sec">🔑 Публичный API</div>';
   h += _igBox(

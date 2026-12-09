@@ -152,7 +152,7 @@ const banner = {classList:{add(){}}, style:{}};
 const document = {getElementById: () => banner};
 const window = {};
 const txt = (id, value) => { elements[id] = value; };
-const push = () => {};
+const push = screen => { STACK[0] = screen; };
 const esc = value => String(value).replace(/</g, '&lt;');
 const num = String;
 const stb = () => ['red', 'Ошибка'];
@@ -165,7 +165,11 @@ const clearTimeout = () => {};
 const setTimeout = () => {};
 let OPLOG_ID, OPLOG_FILTER, OPLOG_Q, OPLOG_ROWS, _opDoneTimer;
 const OP_LIFE_BADGE = {}, OPDET_NO_ACCOUNTS = [], STACK = [], _opLogNum = String;
-let OPDET_T = null, OPDET_OK_AT = 0;
+const OPLOG_READ_INITIAL = new WeakMap();
+let OPDET_T = null, OPDET_OK_AT = 0, OPDET_RUN = 0, OPDET_STOP = null, OPDET_REPORT;
+let OPLOG_T, OPLOG_ACC, OPLOG_ACC_NAME, OPLOG_TOTAL, OPLOG_COUNTS, OPLOG_LOADING, OPLOG_REV = 0;
+const TK = 'synthetic';
+const errRu = error => String(error), retryCall = () => '', errHtml = String;
 let openedProject;
 const openNetworkBuilder = id => { openedProject = id; };
 let result = {id: 13, op_type: 'mass_publish', status: 'failed', project_review_required: true,
@@ -197,14 +201,13 @@ const api = async path => path === '/log' ? {logs: []} : result;
   assert.match(banner.innerHTML, /retryOp/);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
-    # _opEtaSpan/_opEta/_opDuration — оценка «сколько ещё ждать» в карточке
-    # операции. Берём НАСТОЯЩИЕ функции, а не заглушки: заглушка здесь
-    # означала бы, что стенд перестаёт видеть, что карточка их зовёт.
     source = "\n".join(js_function(name) for name in (
-        "opCanRetry", "_opDuration", "_opEta", "_opEtaSpan", "openOpDetail",
+        "opCanRetry", "_opDuration", "openOpDetail",
         "showOpComplete", "_opLifeBadge", "_opIsLive", "_opClock", "_opNowLine",
         "_opDetLiveHtml", "_opDetControlsHtml", "_opDetExecutorsHtml",
-        "_opDetWatch", "_opLastEventHtml"))
+        "_opDetWatch", "_opLastEventHtml", "_opDetailCurrent", "_opSnapshotStamp",
+        "_opJournalRetained",
+        "_opSnapshotTiming", "_opDetTime", "_opQueueScope", "_opDetActiveWait", "_opGeoCountersAllowed"))
     subprocess.run([node, "-"], input=source + "\n" + script, text=True, check=True)
 
 

@@ -9,9 +9,12 @@ _exec_check_accounts_health должен разложить их в отдель
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 from services import op_worker
+
+CLAIMED_AT = datetime(2026, 12, 6, tzinfo=UTC)
 
 
 class _FakePool:
@@ -21,8 +24,17 @@ class _FakePool:
     async def fetch(self, query, *a):
         return self._accounts
 
-    async def execute(self, query, *a):
+    async def execute(self, query, *a, **kw):
         return "UPDATE 1"
+
+    async def fetchrow(self, query, *a, **kw):
+        if query == op_worker._HEALTH_PROBE_CURRENT:
+            return {"status": "running", "current_attempt": True, "current_account": True}
+        if query == op_worker._HEALTH_PROBE_ADMISSION:
+            return {"attempt_intact": True, "eligible_ids": a[4]}
+        assert "health_state_revision" in query
+        assert kw["timeout"] > 0
+        return {"attempt_intact": True, "account_intact": True, "reactivated": False}
 
     async def fetchval(self, query, *a):
         return 0
@@ -33,7 +45,7 @@ def _run(coro):
 
 
 def _acc(i):
-    return {"id": i, "session_str": "s", "first_name": f"A{i}",
+    return {"id": i, "owner_id": 99, "health_state_revision": 7, "session_str": "s", "first_name": f"A{i}",
             "phone": "+1", "username": "u", "proxy_url": None}
 
 
@@ -52,7 +64,7 @@ def test_temp_and_perm_spamblock_counted_separately():
          patch("asyncio.sleep", new=AsyncMock()):
         res = _run(op_worker._exec_check_accounts_health(
             _FakePool([_acc(1), _acc(2), _acc(3), _acc(4)]),
-            None, 5, 99, {"check_spambot": True}))
+            None, 5, 99, {"check_spambot": True}, claimed_at=CLAIMED_AT))
 
     assert res["status"] == "done"
     assert res["spamblock_temp"] == 1
@@ -72,7 +84,7 @@ def test_spamblock_without_kind_defaults_to_perm_count():
          patch.object(op_worker, "_is_cancelled", AsyncMock(return_value=False)), \
          patch("asyncio.sleep", new=AsyncMock()):
         res = _run(op_worker._exec_check_accounts_health(
-            _FakePool([_acc(1)]), None, 5, 99, {"check_spambot": True}))
+            _FakePool([_acc(1)]), None, 5, 99, {"check_spambot": True}, claimed_at=CLAIMED_AT))
 
     assert res["spamblock_temp"] == 0
     assert res["spamblock_perm"] == 1

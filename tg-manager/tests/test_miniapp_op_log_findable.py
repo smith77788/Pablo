@@ -90,16 +90,10 @@ def test_status_filter_is_not_injectable():
     статус сверяется со списком известных и подставляется ПАРАМЕТРОМ, а не
     вклеивается в текст запроса.
     """
-    import re as _re
     body = _py_fn(_api_src(), "operation_log")
-    assert 'if status not in (' in body, "статус не сверяется со списком известных"
-    assert _re.search(r"lower\(status\)=\$(?:\d+|\{[^}]+\})", body), (
-        "статус подставляется не параметром")
-    # и уходит в fetch отдельным аргументом, а не внутри строки
-    assert _re.search(r"\*?_?q?a?,?\s*status,\s*limit,\s*offset", body) or ", status," in body, (
-        "статус не передан аргументом запроса")
-    assert 'lower(status)=\'' not in body and 'lower(status)="' not in body, (
-        "статус вклеен в текст SQL")
+    assert "status not in known" in body, "статус не сверяется со списком известных"
+    assert "{comparison}(${len(args)}::text[])" in body, "статус подставляется не параметром"
+    assert "*args," in body and "'{status}'" not in body
 
 
 def test_header_names_the_whole_log_not_the_page():

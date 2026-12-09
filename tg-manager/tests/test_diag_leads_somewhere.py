@@ -108,3 +108,31 @@ def test_failed_live_check_offers_a_way_out():
 def test_error_state_has_retry():
     f = _fn("runDiag")
     assert "errHtml(errRu(e), 'runDiag()')" in f, "ошибка диагностики — тупик"
+
+
+def test_a_check_that_did_not_answer_says_why():
+    """«Не ответили: 2 (Здоровье флота, Предохранитель)» — но ПОЧЕМУ?
+
+    Экран состояния системы существует ровно для того, чтобы объяснять
+    сбой, и именно причину он гасил: `catch (_) { data = null; }` на каждой
+    проверке. Владелец видел, сколько проверок не ответило, и не мог узнать,
+    это отказ базы, истёкший сеанс или просто сеть, то есть не мог решить
+    ничего.
+
+    Теперь причина каждой упавшей проверки запоминается русской фразой
+    (`errRu`), а сводка печатает различные причины, не больше двух.
+    """
+    load = js_function("_dgLoad")
+    assert "run.reasons.push(errRu(" in load, (
+        "причина упавшей проверки снова гасится в catch — экран снова не "
+        "объясняет сбой, который он существует объяснять")
+    assert "reasons: []" in load, "набор причин не заводится у прогона"
+    verdict = js_function("_dgVerdict")
+    assert "_dgWhy(reasons)" in verdict and "' · Причина: '" in verdict, (
+        "сводка не печатает причину")
+    why = js_function("_dgWhy")
+    assert "new Set(" in why, "одинаковые причины повторятся в строке"
+    assert ".slice(0, 2)" in why, "в одну строку больше двух причин не влезает"
+    render = js_function("_dgRender")
+    assert "reasons" in render.split("{", 2)[1][:120], (
+        "рендер не прокидывает причины в сводку — она получит undefined")

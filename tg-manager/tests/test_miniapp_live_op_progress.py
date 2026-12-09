@@ -9,7 +9,7 @@
 
 Обновляем ТОЧЕЧНО, а не перерисовкой списка: под пальцем уехала бы прокрутка, а
 открытые строки схлопывались бы на каждом событии. Поэтому у каждой строки есть
-якорь `data-op-cnt` / `data-op-bar` / `data-op-pct` с id операции, и `liveOpRows`
+якорь счётчика или полоски с id операции, и `liveOpRows`
 правит только найденные.
 
 Проверено в браузере: строка списка переехала с «12/340» на «205/340», полоска с
@@ -70,7 +70,7 @@ def test_every_screen_with_progress_has_an_anchor():
     )
     assert 'data-op-cnt="${r.id}"' in src, "якорь счётчика пропал из массовых операций"
     assert src.count("data-op-bar=") >= 2, "якорь полоски пропал"
-    assert "data-op-pct=" in src, "якорь процента пропал из карточки операции"
+    assert "data-op-pct=" not in _body("openOpDetail"), "карточка не должна обещать процент исходного плана"
 
 
 def test_updater_finds_anchors_by_operation_id():
@@ -87,7 +87,7 @@ def test_updater_clamps_the_numbers():
     """Сервер присылал «34 из 17» у старых операций — в списке это уже зажато."""
     body = _body("liveOpRows")
     assert "Math.min(Number(op.done) || 0, total)" in body, "done не зажат по total"
-    assert "Math.max(0, Math.min(100," in body, "процент не зажат в 0..100"
+    assert "Math.max(0, Math.min(99," in body, "полоса не должна показывать завершение активной операции"
 
 
 def test_finished_operation_updates_the_open_screen():

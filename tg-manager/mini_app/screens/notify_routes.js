@@ -6,6 +6,7 @@
 // Сервер: /api/miniapp/notify_routes (services/mini_app_notify_routes.py).
 
 let _nrData = null;
+const _nrTests = new Set();
 let _nrSeq = 0, _nrBusy = false, _nrWait, _nrEdit = null;   // маршрут в редакторе (копия), null — список
 
 function _nrModal(inner) {
@@ -36,6 +37,7 @@ async function _nrLoad() {
   const seq = ++_nrSeq;
   try {
     await _nrWait?.catch(() => {});
+    if (!_nrCurrent(seq)) return;
     const d = await api('/api/miniapp/notify_routes');
     if (!_nrCurrent(seq)) return;
     _nrData = d;
@@ -49,7 +51,7 @@ async function _nrLoad() {
   }
 }
 
-function _nrCurrent(seq) { return seq === _nrSeq && document.getElementById('nrMbg').classList.contains('show'); }
+function _nrCurrent(seq) { return seq === _nrSeq && !!document.getElementById('nrMbg')?.classList.contains('show'); }
 
 async function _nrWrite(path, method, body) {
   try { return await (_nrWait = api('/api/miniapp/notify_routes' + path, {method, body})); }
@@ -89,7 +91,35 @@ function _nrRenderList() {
   _nrModal(`<div class="modal-title">📡 Каналы уведомлений</div>
     ${routes.length ? `<div class="lst">${rows}</div>` : '<p class="li-sub">Маршрутов пока нет.</p>'}
     <button class="btn btn-p" style="width:100%;margin-top:10px" onclick="nrouteOpen(0)">Новый маршрут</button>
+    <button class="btn btn-s" style="width:100%;min-height:44px;margin-top:8px" onclick="_nrCrmAlerts()">Входящие CRM в личке бота</button>
     ${_nrHowTo()}`);
+}
+
+async function _nrCrmAlerts(enabled = null) {
+  const seq = ++_nrSeq;
+  const heading = '<div class="modal-title">Входящие CRM в личке бота</div>';
+  const back = '<button class="btn btn-s" style="min-height:44px" onclick="_nrLoad()">Назад к каналам</button>';
+  _nrModal(heading + '<p role="status">Проверяем настройку…</p>' + back);
+  try {
+    const d = await api('/api/miniapp/crm/inbound_notifications', enabled === null ? {} :
+      {method:'POST', body:JSON.stringify({enabled})});
+    if (!_nrCurrent(seq)) return;
+    if (d?.ok !== true || typeof d.enabled !== 'boolean' || typeof d.effective !== 'boolean' ||
+        !['batched','digest'].includes(d.delivery_mode)) throw Error();
+    const state = d.effective ? 'Включены' : d.enabled ?
+      'Отключена общая настройка «Лиды и заявки»' : 'Выключены';
+    _nrModal(heading +
+      '<p role="status">'+state+'</p>' +
+      '<p class="li-sub">Только новые входящие подключённых аккаунтов флота, которые уже сохраняются в CRM. Бот присылает счётчик без имён и текста, только в вашу личку. Telegram Business и старые сообщения не входят.</p>' +
+      '<p class="li-sub">'+(d.delivery_mode==='digest' ? 'Доставка по расписанию сводки.' : 'Входящие группируются; не чаще одного сообщения за пять минут.')+
+      (d.quiet_enabled ? ' Учитываются тихие часы.' : '')+'</p>' +
+      '<button class="btn btn-p" style="min-height:44px" onclick="_nrCrmAlerts('+(!d.enabled)+')">'+
+      (d.enabled ? 'Выключить уведомления' : 'Включить уведомления')+'</button> '+back);
+  } catch (_) {
+    if (!_nrCurrent(seq)) return;
+    _nrModal(heading + '<p role="status">Настройку не удалось подтвердить. Проверьте её ещё раз.</p>' +
+      '<button class="btn btn-s" style="min-height:44px" onclick="_nrCrmAlerts()">Проверить</button> '+back);
+  }
 }
 
 function nrouteOpen(id) {
@@ -135,7 +165,7 @@ function _nrRenderEdit() {
     <div role="status" id="nrErr" style="color:var(--red);font-size:13px;min-height:16px"></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
       <button class="btn btn-p" style="flex:1 1 100%" onclick="nrouteSave()">Сохранить</button>
-      ${r.id ? `<button class="btn btn-s" style="flex:1" onclick="nrouteTest(${Number(r.id)}, this)">Проверить сохранённый</button>
+      ${r.id ? `<button class="btn btn-s" id="nrTestButton" style="flex:1" ${_nrTests.has(Number(r.id)) ? 'disabled' : ''} onclick="nrouteTest(${Number(r.id)}, this)">Проверить сохранённый</button>
       <button class="btn btn-d" style="flex:1" onclick="nrouteDelete(${Number(r.id)})">🗑 Удалить</button>` : ''}
       <button class="btn btn-s" style="flex:1 1 100%" onclick="nrouteList()">← К списку</button>
     </div></fieldset>`);
@@ -209,15 +239,38 @@ async function nrouteSave() {
 }
 
 async function nrouteTest(id, btn) {
-  if (_nrBusy) return;
-  const err = document.getElementById('nrErr');
-  btn.disabled = true;
+  const rid = Number(id), edit = _nrEdit, seq = _nrSeq;
+  if (_nrBusy || !Number.isSafeInteger(rid) || rid <= 0 || Number(edit?.id) !== rid ||
+      !_nrCurrent(seq) || _nrTests.has(rid)) return;
+  const current = () => edit === _nrEdit && _nrCurrent(seq);
+  const status = text => {
+    const err = current() ? document.getElementById('nrErr') : null;
+    if (err) err.textContent = text;
+  };
+  const uncertain = 'Не удалось подтвердить доставку. Проверьте канал перед повтором.';
+  _nrTests.add(rid);
+  if (btn) btn.disabled = true;
+  status('');
   try {
-    await api('/api/miniapp/notify_routes/' + Number(id) + '/test', {method: 'POST', body: '{}'});
-    toast('🔔 Тестовое сообщение отправлено в канал');
+    const result = await api('/api/miniapp/notify_routes/' + rid + '/test', {
+      method: 'POST', body: '{}',
+    });
+    if (!current()) return;
+    if (result?.ok === true) toast('🔔 Тестовое сообщение отправлено в канал');
+    else status(uncertain);
   } catch (e) {
-    err.textContent = errRu(e, 'Канал не принял сообщение');
-  } finally { if (btn) btn.disabled = false; }
+    // Only these responses establish rejection before/during the send. A
+    // transport timeout or a failed acknowledgement might follow delivery.
+    const refused = [400, 401, 403, 404].includes(e?.status);
+    status(refused ? errRu(e, 'Канал не принял сообщение') : uncertain);
+  } finally {
+    _nrTests.delete(rid);
+    if (btn) btn.disabled = false;
+    if (_nrCurrent(_nrSeq) && Number(_nrEdit?.id) === rid) {
+      const active = document.getElementById('nrTestButton');
+      if (active) active.disabled = false;
+    }
+  }
 }
 
 async function nrouteDelete(id) {

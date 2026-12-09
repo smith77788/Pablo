@@ -651,23 +651,7 @@ async def cb_main(
             from services import infra_pressure as _ip
 
             row, pdata = await asyncio.gather(
-                pool.fetchrow(
-                    """SELECT
-                        (SELECT COUNT(*) FROM operation_audit
-                         WHERE owner_id=$1 AND occurred_at >= CURRENT_DATE)
-                        + (SELECT COUNT(*) FROM operation_queue
-                           WHERE owner_id=$1 AND created_at >= CURRENT_DATE
-                             AND status IN ('pending','running')) AS today_ops,
-                        (SELECT COUNT(*) FROM operation_queue
-                         WHERE owner_id=$1 AND status IN ('pending','running')) AS running_ops,
-                        COUNT(DISTINCT ta.id) FILTER (WHERE ta.is_active = TRUE) AS active_accs,
-                        COUNT(DISTINCT ta.id) FILTER (WHERE ta.cooldown_until > now()) AS in_cooldown,
-                        COUNT(DISTINCT re.id) FILTER (WHERE re.created_at > now() - INTERVAL '24h') AS new_alerts
-                    FROM (SELECT 1) x
-                    LEFT JOIN tg_accounts ta ON ta.owner_id=$1
-                    LEFT JOIN restriction_events re ON re.owner_id=$1""",
-                    user_id,
-                ),
+                pool.fetchrow(_main_stats_sql(), user_id),
                 _ip.compute_pressure(pool, user_id),
                 return_exceptions=True,
             )
@@ -691,7 +675,7 @@ async def cb_main(
                 cooldown_str = f" · ⏳ {in_cooldown} на паузе" if in_cooldown else ""
                 status_line = (
                     f"\n\n<i>📈 Сегодня: {today_ops} {plural(today_ops, 'операция', 'операции', 'операций')}"
-                    f" · {active_accs} {plural(active_accs, 'аккаунт', 'аккаунта', 'аккаунтов')}"
+                    f" · {active_accs} {plural(active_accs, 'аккаунт готов', 'аккаунта готовы', 'аккаунтов готовы')}"
                     f"{pressure_str}{cooldown_str}{alert_str}</i>"
                 )
                 try:
@@ -791,6 +775,28 @@ async def cb_section(
     await _edit(callback, text, _section_kb(sec.key, plan, live_buttons))
 
 
+def _main_stats_sql() -> str:
+    """Строка статистики главного меню — одним запросом ($1 = owner_id).
+
+    Аккаунты и очередь — те же числа, что на главной приложения
+    (services/owner_counts): подзапросы — ровно тексты общего счётчика.
+    Раньше «N аккаунтов» здесь было `is_active` — вместе с забаненными и
+    отозванными, а «сегодня операций» складывало ДЕЙСТВИЯ аккаунтов
+    (operation_audit) с ОПЕРАЦИЯМИ очереди.
+    """
+    from services import owner_counts as _oc
+
+    return f"""SELECT
+        (SELECT COUNT(*) FROM operation_queue
+          WHERE owner_id=$1 AND created_at >= CURRENT_DATE) AS today_ops,
+        o.running + o.pending AS running_ops,
+        f.ready AS active_accs,
+        f.cooldown AS in_cooldown,
+        (SELECT COUNT(*) FROM restriction_events
+          WHERE owner_id=$1 AND created_at > now() - INTERVAL '24h') AS new_alerts
+    FROM ({_oc.accounts_sql()}) f, ({_oc.operations_sql()}) o"""
+
+
 _SECTION_LIVE_WAIT = 1.5
 
 
@@ -803,15 +809,18 @@ async def _section_live(pool: asyncpg.Pool, uid: int, key: str) -> tuple[str, li
     ровно туда, где это чинится. Пустой флот — кнопка «добавить» первой.
     """
     if key == "accounts":
-        row = await pool.fetchrow(
-            """SELECT COUNT(*) AS total,
-                      COUNT(*) FILTER (WHERE cooldown_until > now()) AS paused,
-                      COUNT(*) FILTER (WHERE acc_status IN
-                          ('banned','spamblock','deactivated','restricted')) AS limited,
-                      COUNT(*) FILTER (WHERE acc_status = 'session_expired') AS expired
-               FROM tg_accounts WHERE owner_id=$1""",
-            uid,
-        )
+        # Те же числа, что на главной приложения (services/owner_counts).
+        # Раньше «с ограничениями» считались по своему списку статусов, где
+        # был несуществующий `restricted` и не было `frozen` и `deleted`.
+        from services import owner_counts as _oc
+
+        fleet = await _oc.accounts(pool, uid)
+        row = {
+            "total": fleet["total"],
+            "paused": fleet["cooldown"],
+            "limited": fleet["restricted"] + fleet["lost"],
+            "expired": fleet["session_expired"],
+        }
         total = int(row["total"] or 0) if row else 0
         if not total:
             return (
@@ -834,9 +843,13 @@ async def _section_live(pool: asyncpg.Pool, uid: int, key: str) -> tuple[str, li
             buttons.append((f"⚠️ С ограничениями: {limited}", HealthCb(action="menu")))
         return "\n\n<i>Сейчас: " + " · ".join(parts) + "</i>", buttons
     if key == "channels":
+        from services.mini_app_api import _BOTS_VISIBLE_SQL, _CHANNELS_VISIBLE_SQL
+
         row = await pool.fetchrow(
-            """SELECT (SELECT COUNT(*) FROM managed_bots WHERE added_by=$1) AS bots,
-                      (SELECT COUNT(*) FROM managed_channels WHERE owner_id=$1) AS chans""",
+            # Видимость — та же, что у списков приложения: без удалённых
+            # ботов, со своими, экосистемными и из рабочих пространств.
+            f"""SELECT (SELECT COUNT(*) FROM managed_bots mb WHERE {_BOTS_VISIBLE_SQL}) AS bots,
+                      (SELECT COUNT(*) FROM managed_channels WHERE {_CHANNELS_VISIBLE_SQL}) AS chans""",
             uid,
         )
         bots = int(row["bots"] or 0) if row else 0
@@ -1275,6 +1288,11 @@ async def cb_ops_retry_all_failed(
             await callback.answer(
                 "Эти операции недоступны на вашем тарифе — повтор не поставлен.",
                 show_alert=True)
+            return
+        if res.get("receipt_source_busy") or res.get("receipt_pending"):
+            message = (_obus.DEAD_LETTER_SOURCE_BUSY_MESSAGE if res.get("receipt_source_busy")
+                       else _obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE)
+            await callback.answer(message, show_alert=True)
             return
         await callback.answer("Нет неудачных операций для повторного запуска.", show_alert=True)
         return
@@ -2487,6 +2505,12 @@ def _analyze_error(error_msg: str) -> dict:
     msg = (error_msg or "").lower()
     result = {"cause": "", "recommendation": ""}
 
+    if "все аккаунты заняты другой операцией" in msg:
+        return {
+            "cause": "Исполнитель не получил свободный аккаунт",
+            "recommendation": "Не создавайте копию операции. Проверьте активные операции и журнал.",
+        }
+
     # Flood / rate limit
     if "flood" in msg or "flood_wait" in msg or "too many" in msg:
         result["cause"] = "Превышен лимит запросов Telegram (FloodWait)"
@@ -2753,7 +2777,7 @@ async def cb_op_detail(
             # случаев (services/op_status.sql_error_reason).
             f"{_ost_reason.sql_error_reason()} AS error_msg, "
             "total_items, done_items, created_at, started_at, finished_at, "
-            "retry_count, max_retries "
+            "retry_count, max_retries, scheduled_for "
             "FROM operation_queue WHERE id=$1 AND owner_id=$2",
             op_id,
             user_id,
@@ -2784,58 +2808,58 @@ async def cb_op_detail(
         op["finished_at"].strftime("%d.%m.%Y %H:%M") if op["finished_at"] else "—"
     )
 
-    # Elapsed time
+    # The first launch and the current claim are different clocks: requeues
+    # replace started_at, but never reset created_at.
     import datetime as _dt_top
 
-    elapsed_str = ""
-    if op["started_at"]:
-        end = op["finished_at"] or _dt_top.datetime.now(_dt_top.timezone.utc)
-        elapsed_s = int((end - op["started_at"]).total_seconds())
-        if elapsed_s < 60:
-            elapsed_str = f"{elapsed_s}с"
-        elif elapsed_s < 3600:
-            elapsed_str = f"{elapsed_s // 60}м {elapsed_s % 60}с"
-        else:
-            elapsed_str = f"{elapsed_s // 3600}ч {(elapsed_s % 3600) // 60}м"
+    now = _dt_top.datetime.now(_dt_top.timezone.utc)
 
-    _status_label = op["status"]
+    def elapsed_since(start, end):
+        secs = max(0, int((end - start).total_seconds()))
+        hours, rem = divmod(secs, 3600)
+        mins, secs = divmod(rem, 60)
+        return f"{hours} ч {mins} мин" if hours else f"{mins} мин {secs} с" if mins else f"{secs} с"
+
+    total_elapsed = elapsed_since(op["created_at"], op["finished_at"] or now)
+    attempt_elapsed = (elapsed_since(op["started_at"], now)
+                       if op["status"] == _ost.RUNNING and op["started_at"] else "")
+    _status_label = _ost.label(op["status"])
     if _is_dead_letter:
-        _status_label = f"failed (все {_retry_count}/{_max_retries} попыток исчерпаны)"
+        _status_label = f"завершилась с ошибкой (все {_retry_count}/{_max_retries} попыток исчерпаны)"
     elif op["status"] == "failed" and _retry_count > 0:
-        _status_label = f"failed (попытка {_retry_count}/{_max_retries})"
+        _status_label = f"завершилась с ошибкой (попытка {_retry_count}/{_max_retries})"
 
     lines = [
         f"<b>📋 Операция #{op_id}</b>\n",
         f"Тип: <code>{html.escape(op['op_type'])}</code>",
-        f"Статус: {emoji} {_status_label}"
-        + (f" · ⏱ {elapsed_str}" if elapsed_str else ""),
-        f"Создана: <code>{dt_created}</code>",
-        f"Завершена: <code>{dt_finished}</code>",
+        f"Статус: {emoji} {_status_label}",
+        f"Создана: <code>{dt_created} UTC</code>",
+        f"Завершена: <code>{dt_finished + ' UTC' if op['finished_at'] else dt_finished}</code>",
+        f"С постановки (с ожиданием): <b>{total_elapsed}</b>",
     ]
+    if attempt_elapsed:
+        lines.append(f"Текущая попытка: {attempt_elapsed}")
     if op["total_items"]:
         total = op["total_items"]
         done = op["done_items"] or 0
-        pct = round(100 * done / total) if total else 0
-        bar = _format_progress_bar(done, total)
-        progress_line = f"Прогресс: [{bar}] {done}/{total} ({pct}%)"
-        # ETA for running operations
-        if op["status"] == "running" and op["started_at"] and done > 0:
-            import datetime as _dt
+        if op["op_type"] == "global_presence_channel":
+            lines.append(f"Учтено целей: {done}/{total}. Счётчик может включать прошлые попытки.")
+        else:
+            pct = round(100 * done / total) if total else 0
+            bar = _format_progress_bar(done, total)
+            lines.append(f"Обработано целей: [{bar}] {done}/{total} ({pct}%)")
 
-            elapsed = (
-                _dt.datetime.now(_dt.timezone.utc) - op["started_at"]
-            ).total_seconds()
-            remaining = total - done
-            eta_s = int(elapsed / done * remaining)
-            if eta_s < 3600:
-                eta_str = f"{eta_s // 60}м {eta_s % 60}с"
-            else:
-                eta_str = f"{eta_s // 3600}ч {(eta_s % 3600) // 60}м"
-            progress_line += f" · ETA: {eta_str}"
-        lines.append(progress_line)
+    queued = op["status"] in {_ost.PENDING, _ost.SCHEDULED}
+    scheduled = op["scheduled_for"]
+    if queued and scheduled and scheduled > _dt_top.datetime.now(_dt_top.timezone.utc):
+        lines.append(f"Следующая проверка: не раньше {scheduled:%d.%m.%Y %H:%M} UTC")
 
     if op["error_msg"]:
-        if _is_dead_letter:
+        if queued:
+            lines.append(
+                f"\n⏳ <b>Причина ожидания:</b>\n<code>{html.escape(op['error_msg'][:300])}</code>"
+            )
+        elif _is_dead_letter:
             lines.append(
                 f"\n☠️ <b>Постоянная ошибка ({_retry_count}/{_max_retries} попыток):</b>\n"
                 f"<code>{html.escape(op['error_msg'][:400])}</code>"
@@ -2909,8 +2933,9 @@ async def cb_op_detail(
     try:
         steps = await pool.fetch(
             "SELECT step_num, target, status, message FROM operation_log "
-            "WHERE op_id=$1 ORDER BY step_num DESC LIMIT 5",
-            op_id,
+            "WHERE op_id=$1 AND EXISTS (SELECT 1 FROM operation_queue "
+            "WHERE id=$1 AND owner_id=$2) ORDER BY step_num DESC LIMIT 5",
+            op_id, user_id,
         )
     except Exception:
         steps = []
@@ -2918,7 +2943,11 @@ async def cb_op_detail(
         lines.append("\n<b>Последние шаги:</b>")
         for s in reversed(steps):
             st_emoji = "✅" if s["status"] == "ok" else "❌"
-            tgt = html.escape((s["target"] or "")[:30])
+            raw_target = s["target"] or ""
+            # Geo stores "city → title"; a 30-character silent prefix can
+            # collapse distinct titles into the same visible label.
+            target_limit = 96
+            tgt = html.escape(raw_target[:target_limit] + ("…" if len(raw_target) > target_limit else ""))
             msg = html.escape((s["message"] or "")[:50])
             lines.append(
                 f"  {st_emoji} #{s['step_num']} {tgt}" + (f" — {msg}" if msg else "")
@@ -2934,11 +2963,12 @@ async def cb_op_detail(
             text=btn_label,
             callback_data=BmCb(action="op_retry", op_id=op_id),
         )
-    if op["status"] == "running":
+    if op["status"] in {_ost.RUNNING, _ost.PENDING, _ost.SCHEDULED}:
         kb.button(
             text="🔄 Обновить прогресс",
             callback_data=BmCb(action="op_detail", op_id=op_id),
         )
+    if op["status"] == "running":
         kb.button(
             text="🛑 Отменить операцию",
             callback_data=BmCb(action="op_cancel", op_id=op_id),

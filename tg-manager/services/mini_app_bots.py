@@ -213,6 +213,8 @@ def setup_routes(app: web.Application, pool) -> None:
         # на чтение. Заодно убираем метку уведомления — она внутренняя.
         bot = {k: v for k, v in dict(bot).items()
                if k not in ("token", "dead_notified_at")}
+        # Same exact decimal ID as in the list; JSON numbers can round in JS.
+        bot["bot_id_text"] = str(bot["bot_id"])
         try:
             from services import bot_health as _bh
 
@@ -457,6 +459,10 @@ def setup_routes(app: web.Application, pool) -> None:
         # кто эти «#vip 48», посмотреть было нельзя. Срез по тегу открывает тот
         # же список подписчиков, только суженный, — и дальше работает карточка.
         tag = (request.query.get("tag") or "").strip()[:64]
+        # Потолок — параметром: страница в пятьдесят человек была зашита в
+        # запрос, и «показать ещё» у бота с тысячами подписчиков означало
+        # двадцать нажатий.
+        limit = _list_limit(request, 50, 500)
         # Срез — условием в ОДНОМ запросе, а не вторым запросом с JOIN: во-первых
         # тег может стоять на человеке дважды и строка бы удвоилась, во-вторых
         # ручку с двумя выборками на один ключ перестаёт разбирать сторож
@@ -474,13 +480,15 @@ def setup_routes(app: web.Application, pool) -> None:
                                           WHERE ut.bot_id=bu.bot_id
                                             AND ut.user_id=bu.user_id AND ut.tag=$2))
                ORDER BY bu.last_seen DESC NULLS LAST, bu.user_id
-               LIMIT 50 OFFSET $3""", bot_id, tag, offset)
+               LIMIT $4 OFFSET $3""", bot_id, tag, offset, limit)
         total = await _safe_count(pool,
             "SELECT COUNT(*) FROM bot_users bu WHERE bu.bot_id=$1 "
             "AND ($2 = '' OR EXISTS (SELECT 1 FROM user_tags ut "
             "WHERE ut.bot_id=bu.bot_id AND ut.user_id=bu.user_id AND ut.tag=$2))",
             bot_id, tag)
-        return _json_resp({"subscribers": rows, "total": total, "offset": offset, "tag": tag})
+        return _json_resp({"subscribers": rows, "total": total, "offset": offset,
+                           "tag": tag,
+                           "page": _page_meta(offset, limit, len(rows or []), total)})
 
     async def bot_deeplinks(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -715,11 +723,18 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(_INTERNAL_ERROR, 500)
         if not row:
             return _err("Не найдено", 404)
+        from services import bot_api
         try:
-            from services import bot_api
-            import aiohttp as _ahttp
-            async with _ahttp.ClientSession() as sess:
-                cmds = await bot_api.get_my_commands(sess, row["token"])
+            async with aiohttp.ClientSession() as sess:
+                cmds = await bot_api.get_my_commands(sess, row["token"], strict=True)
+        except bot_api.BotCommandsUnavailable:
+            # След в логе обязателен и здесь. Отказ был «мягким» — владельцу
+            # 502 и «повторите», — поэтому повторяющийся отказ Telegram по
+            # этому боту не видел НИКТО: ни владелец (он думает, что не
+            # повезло), ни тот, кто смотрит логи. warning, не exception:
+            # исключение здесь ожидаемое, стек ничего не добавит.
+            log.warning("bot_commands telegram unavailable uid=%d bot=%d", uid, bot_id)
+            return _err("Не удалось получить команды из Telegram. Повторите попытку.", 503)
         except Exception:
             log.exception("bot_commands get_my_commands uid=%d bot=%d", uid, bot_id)
             return _err(_INTERNAL_ERROR, 500)
@@ -1076,9 +1091,15 @@ def setup_routes(app: web.Application, pool) -> None:
             async with _ahttp.ClientSession() as sess:
                 from services import bot_api as _bapi
                 info = await _bapi.get_webhook_info(sess, row["token"])
+            if not isinstance(info, dict) or not isinstance(info.get("url"), str):
+                return _err("Telegram не подтвердил статус вебхука", 503)
+            pending = info.get("pending_update_count")
+            if type(pending) is not int or pending < 0:
+                return _err("Telegram не подтвердил очередь обновлений", 503)
             return _json_resp({
-                "url": info.get("url", "") or "",
-                "pending_update_count": info.get("pending_update_count", 0),
+                "url": info["url"],
+                "pending_update_count": pending,
+                "last_error_date": info.get("last_error_date"),
                 "last_error_message": info.get("last_error_message", ""),
                 "max_connections": info.get("max_connections", 0),
                 "allowed_updates": info.get("allowed_updates", []),
@@ -1110,7 +1131,9 @@ def setup_routes(app: web.Application, pool) -> None:
             async with _ahttp.ClientSession() as sess:
                 from services import bot_api as _bapi
                 result = await _bapi.delete_webhook(sess, row["token"])
-            return _json_resp({"ok": result.get("ok", False)})
+            if not isinstance(result, dict) or result.get("ok") is not True or result.get("result") is not True:
+                return _err("Telegram не подтвердил отключение вебхука", 503)
+            return _json_resp({"ok": True})
         except Exception:
             log.exception("bot_webhook_delete uid=%d bot=%d", uid, bot_id)
             return _err(_INTERNAL_ERROR, 500)
@@ -1173,36 +1196,39 @@ def setup_routes(app: web.Application, pool) -> None:
                            "pending": int(pending)})
 
     async def bots_enable_b2b(request: web.Request) -> web.Response:
-        """Массово включить режим bot-to-bot у управляемых ботов (@BotFather).
+        """Queue explicit owner-scoped bots for the official Bot API settings method."""
+        from services import bot_b2b_settings_job
 
-        Нужно для сети ботов (Bot Mesh): без включённого режима боты не получают
-        апдейты друг от друга. Включает только аккаунт-владелец бота — операция
-        группирует ботов по владельцу сама. Первый прогон — канарейкой (limit).
-        """
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
         try:
             body = await request.json()
-        except Exception:
-            body = {}
+        except (ValueError, TypeError):
+            return _err("Не удалось разобрать запрос", 400)
+        if not isinstance(body, dict) or set(body) - {"limit", "only_disabled"}:
+            return _err("Неверные параметры операции", 400)
+        limit = body.get("limit", 50)
+        only_disabled = body.get("only_disabled", True)
+        if type(limit) is not int or not 1 <= limit <= bot_b2b_settings_job.CAP or type(only_disabled) is not bool:
+            return _err("Неверные параметры операции", 400)
         try:
-            limit = max(1, min(200, int(body.get("limit") or 50)))
-        except (TypeError, ValueError):
-            limit = 50
-        only_disabled = bool(body.get("only_disabled", True))
-        cond = "AND COALESCE(b2b_enabled, FALSE)=FALSE" if only_disabled else ""
-        pending = await _safe_count(pool,
-            f"SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 AND is_active=TRUE "
-            f"AND username IS NOT NULL AND acc_id IS NOT NULL {cond}", uid)
-        if not pending:
-            return _err("Нечего включать: у ботов либо уже включён режим, либо нет "
-                        "аккаунта-владельца (тогда только вручную в @BotFather)", 409)
+            bot_ids, pending = await bot_b2b_settings_job.plan(
+                pool, uid, limit=limit, only_disabled=only_disabled,
+            )
+        except Exception as exc:
+            # Отказ без строки в логе — поломка, о которой не узнает никто:
+            # владелец видит «временно недоступен», а причина нигде не осталась.
+            log.warning("bots_b2b_settings: plan unavailable uid=%s error_type=%s",
+                        uid, type(exc).__name__)
+            return _err("Список подключённых ботов временно недоступен", 503)
+        if not bot_ids:
+            return _err("Нет подключённых ботов, которым нужно включить этот режим", 409)
         try:
             op_id = await _obus.submit(
-                pool, uid, "enable_bot_to_bot",
-                {"limit": limit, "only_disabled": only_disabled},
-                total_items=min(int(pending), limit),
+                pool, uid, "enable_bot_settings_b2b",
+                {"settings_bot_ids": bot_ids},
+                total_items=len(bot_ids),
                 label="Включение bot-to-bot")
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
@@ -1213,14 +1239,25 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        lim = _list_limit(request, 200, 500)
+        off = _list_offset(request)
         rows = await _safe_fetch(pool,
             """SELECT d.username, d.acc_id, d.linked_bot_id, d.last_seen,
                       a.first_name, a.phone
                  FROM discovered_bots d
                  LEFT JOIN tg_accounts a ON a.id = d.acc_id
                 WHERE d.owner_id=$1
-                ORDER BY (d.linked_bot_id IS NULL) DESC, d.username
-                LIMIT 500""", uid)
+                ORDER BY (d.linked_bot_id IS NULL) DESC, d.username, d.id
+                LIMIT $2 OFFSET $3""", uid, lim, off)
+        # Плитки «Найдено / Подключено / Осталось» считались по ЗАГРУЖЕННОЙ
+        # странице: `total` равнялся длине куска, то есть пятистам при любом
+        # числе найденных ботов, а «Осталось» выходило нулём ровно тогда, когда
+        # неподключённые не влезли. Счёт — в базе, по всей выборке.
+        _tally = await _safe_fetchrow(pool,
+            "SELECT COUNT(*) AS n, COUNT(linked_bot_id) AS linked"
+            " FROM discovered_bots WHERE owner_id=$1", uid)
+        total_n = int((_tally or {}).get("n") or 0)
+        connected_n = int((_tally or {}).get("linked") or 0)
         out = []
         for r in (rows or []):
             d = dict(r)
@@ -1230,8 +1267,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 f"#{d['acc_id']}" if d.get("acc_id") else "")
             out.append(d)
         return _json_resp({"ok": True, "bots": out,
-                           "total": len(out),
-                           "connected": sum(1 for x in out if x["connected"])})
+                           "connected": connected_n,
+                           **_page_meta(off, lim, len(out), total_n)})
 
     async def set_bot_swarm_api(request: web.Request) -> web.Response:
         """Включить или выключить бота в «Рое».
@@ -2201,3 +2238,215 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/bots/enable_b2b", bots_enable_b2b)
     app.router.add_get("/api/miniapp/bot/{bot_id}/webhook", bot_webhook_info)
     app.router.add_delete("/api/miniapp/bot/{bot_id}/webhook", bot_webhook_delete)
+
+    # ── Охрана чатов ────────────────────────────────────────────────────────
+    # Модуль `services/chat_guard` (чистка системного шума, приветствие,
+    # антиспам, капча, антифлуд, стоп-слова, ночной режим, ограничение
+    # новичков, предупреждения) был подключён к ОДНОМУ входу — панели /guard
+    # в боте. В мини-аппе его не было вовсе: ни экрана, ни ручки. То есть
+    # настроить охрану своей группы владелец мог только из переписки с ботом,
+    # а посмотреть, кому выданы предупреждения, не мог нигде.
+    #
+    # ОТДЕЛЬНО про скоуп: `chat_guard.get_chat/set_setting/toggle_setting`
+    # принимают chat_id БЕЗ владельца — они писались под бота, где чат уже
+    # опознан апдейтом. Здесь chat_id приходит из адреса, то есть его
+    # перебирают, поэтому владелец проверяется калиткой с РАННИМ ВОЗВРАТОМ
+    # (`_own_guard_chat`) до любого вызова движка.
+    _GUARD_BOOL = (
+        "clean_service", "clean_join", "clean_leave", "clean_other",
+        "antispam_links", "antispam_forward", "captcha", "antiflood",
+        "night_mode", "newbie_restrict",
+    )
+    # Числовые настройки и их разумные границы: сервер не должен принимать
+    # «мьют на 10^9 минут» и «порог флуда 0», потому что это не настройка, а
+    # выключенная защита с виду включённой.
+    _GUARD_INT = {
+        "welcome_ttl": (0, 3600), "max_warns": (1, 20),
+        "mute_minutes": (1, 10080), "captcha_timeout": (10, 3600),
+        "flood_count": (2, 100), "flood_window": (2, 600),
+        "night_from": (0, 23), "night_to": (0, 23), "night_tz": (-12, 14),
+        "newbie_minutes": (1, 1440),
+    }
+    _GUARD_CHOICE = {
+        "warn_action": ("mute", "ban", "kick"),
+        "captcha_action": ("kick", "ban"),
+        "flood_action": ("mute", "warn", "delete"),
+        "stopwords_action": ("delete", "warn", "mute"),
+    }
+
+    async def _own_guard_chat(chat_id: int, uid: int):
+        """Калитка: чат под охраной И принадлежит этому владельцу, иначе None."""
+        return await _safe_fetchrow(
+            pool,
+            "SELECT chat_id, title, username, is_active, settings FROM guard_chats "
+            "WHERE chat_id=$1 AND owner_id=$2",
+            chat_id, uid)
+
+    async def guard_chats(request: web.Request) -> web.Response:
+        """Чаты под охраной: состояние, ключевые настройки и число варнов."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import chat_guard
+        limit = _list_limit(request, 50, 500)
+        offset = _list_offset(request)
+        try:
+            # Страница берётся из БАЗЫ, а не срезом по всему списку: срез в
+            # памяти тянул тысячу строк с jsonb-настройками, чтобы показать
+            # пятьдесят, и вдобавок ехал по неоднозначной сортировке.
+            page = await chat_guard.list_chats(pool, uid, limit=limit,
+                                               offset=offset)
+            total = await chat_guard.count_chats(pool, uid)
+        except Exception:
+            log.exception("guard_chats uid=%d", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        out = []
+        for r in page:
+            st = r.get("settings") or {}
+            try:
+                warns = await chat_guard.count_warnings(pool, int(r["chat_id"]))
+            except Exception:
+                # Счётчик — украшение строки, а не её смысл: его сбой не должен
+                # прятать от владельца сам чат.
+                warns = 0
+            out.append({
+                "chat_id": r["chat_id"], "title": r.get("title") or "",
+                "username": r.get("username") or "",
+                "is_active": bool(r.get("is_active")),
+                "warned": warns,
+                "settings": st,
+            })
+        return _json_resp({"chats": out, "total": total,
+                           "page": _page_meta(offset, limit, len(out), total),
+                           "defaults": chat_guard.DEFAULT_SETTINGS})
+
+    async def guard_chat_setting(request: web.Request) -> web.Response:
+        """Изменить одну настройку охраны чата (или инвертировать тумблер)."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        chat_id = tg_id(request.match_info.get("chat_id"))
+        if not chat_id:
+            return _err("Неверный идентификатор чата", 400)
+        if not await _own_guard_chat(chat_id, uid):
+            return _err("Этот чат не под вашей охраной", 404)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверное тело запроса", 400)
+        key = str(body.get("key") or "").strip()
+        from services import chat_guard
+        if key not in chat_guard.DEFAULT_SETTINGS:
+            return _err("Неизвестная настройка охраны", 400)
+        try:
+            if key in _GUARD_BOOL and "value" not in body:
+                settings = await chat_guard.toggle_setting(pool, chat_id, key)
+            else:
+                raw = body.get("value")
+                if key in _GUARD_BOOL:
+                    value = bool(raw)
+                elif key in _GUARD_INT:
+                    lo, hi = _GUARD_INT[key]
+                    num = validate_integer(raw, min_val=lo, max_val=hi)
+                    if num is None:
+                        return _err(f"Значение вне допустимого: от {lo} до {hi}", 400)
+                    value = int(num)
+                elif key in _GUARD_CHOICE:
+                    value = str(raw or "").strip()
+                    if value not in _GUARD_CHOICE[key]:
+                        return _err("Такого действия нет", 400)
+                elif key == "stopwords":
+                    # Список слов: по строке на слово или массивом. Пустые и
+                    # дубли отбрасываются, регистр снимается — движок ищет в
+                    # нижнем регистре, и «СПАМ» иначе не сработал бы никогда.
+                    src = raw if isinstance(raw, list) else str(raw or "").splitlines()
+                    seen, value = set(), []
+                    for w in src:
+                        w = (validate_string(w, max_len=64) or "").lower().strip()
+                        if w and w not in seen:
+                            seen.add(w)
+                            value.append(w)
+                        if len(value) >= 200:
+                            break
+                elif key == "welcome_text":
+                    value = validate_string(raw, max_len=1000) if raw else None
+                else:
+                    return _err("Эту настройку пока нельзя менять из приложения", 400)
+                settings = await chat_guard.set_setting(pool, chat_id, key, value)
+        except ValueError as exc:
+            return _err(str(exc) or "Настройка не принята", 400)
+        except Exception:
+            log.exception("guard_chat_setting uid=%d chat=%s key=%s", uid, chat_id, key)
+            return _err("Не удалось сохранить настройку", 500)
+        return _json_resp({"ok": True, "settings": settings,
+                           "message": "Настройка охраны сохранена"})
+
+    async def guard_warnings(request: web.Request) -> web.Response:
+        """Кому в чате выданы предупреждения — страницей и с честным итогом."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        chat_id = tg_id(request.match_info.get("chat_id"))
+        if not chat_id:
+            return _err("Неверный идентификатор чата", 400)
+        if not await _own_guard_chat(chat_id, uid):
+            return _err("Этот чат не под вашей охраной", 404)
+        from services import chat_guard
+        limit = _list_limit(request, 50, 500)
+        offset = _list_offset(request)
+        try:
+            rows = await chat_guard.list_warnings(pool, chat_id, limit, offset)
+            total = await chat_guard.count_warnings(pool, chat_id)
+        except Exception:
+            log.exception("guard_warnings uid=%d chat=%s", uid, chat_id)
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({
+            "warnings": [
+                {"user_id": r["user_id"], "warns": int(r["warns"] or 0),
+                 "updated_at": (r["updated_at"].isoformat()
+                                if r.get("updated_at") else None)}
+                for r in rows
+            ],
+            "total": total,
+            "page": _page_meta(offset, limit, len(rows), total)})
+
+    async def guard_warnings_reset(request: web.Request) -> web.Response:
+        """Снять предупреждения с одного участника чата.
+
+        В боте это делалось командой `/unwarn` в ОТВЕТ на сообщение человека,
+        то есть сначала надо было найти это сообщение в чате. Отсюда — по id
+        из списка.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        chat_id = tg_id(request.match_info.get("chat_id"))
+        if not chat_id:
+            return _err("Неверный идентификатор чата", 400)
+        if not await _own_guard_chat(chat_id, uid):
+            return _err("Этот чат не под вашей охраной", 404)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверное тело запроса", 400)
+        user_id = tg_id(body.get("user_id"))
+        if not user_id:
+            return _err("Укажите участника", 400)
+        from services import chat_guard
+        try:
+            had = await chat_guard.get_warnings(pool, chat_id, user_id)
+            if not had:
+                return _err("У этого участника предупреждений нет", 404)
+            await chat_guard.reset_warnings(pool, chat_id, user_id)
+        except Exception:
+            log.exception("guard_warnings_reset uid=%d chat=%s user=%s",
+                          uid, chat_id, user_id)
+            return _err("Не удалось снять предупреждения", 500)
+        return _json_resp({"ok": True, "cleared": int(had),
+                           "message": f"Снято предупреждений: {int(had)}"})
+
+    app.router.add_get("/api/miniapp/guard/chats", guard_chats)
+    app.router.add_post("/api/miniapp/guard/chat/{chat_id}/setting", guard_chat_setting)
+    app.router.add_get("/api/miniapp/guard/chat/{chat_id}/warnings", guard_warnings)
+    app.router.add_post("/api/miniapp/guard/chat/{chat_id}/warnings/reset",
+                        guard_warnings_reset)

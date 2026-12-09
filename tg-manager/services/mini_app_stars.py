@@ -287,11 +287,17 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         try:
+            limit = _list_limit(request, 100, 500)
+            offset = _list_offset(request)
             rows = await _safe_fetch(pool,
                 "SELECT id, name, username, is_main_admin FROM gift_recipients "
-                "WHERE owner_id=$1 ORDER BY is_main_admin DESC, name LIMIT 100",
-                uid)
-            return _json_resp({"recipients": [dict(r) for r in (rows or [])]})
+                "WHERE owner_id=$1 ORDER BY is_main_admin DESC, name, id "
+                "LIMIT $2 OFFSET $3", uid, limit, offset)
+            total = await _safe_count(
+                pool, "SELECT COUNT(*) FROM gift_recipients WHERE owner_id=$1", uid)
+            return _json_resp({"recipients": [dict(r) for r in (rows or [])],
+                               "total": total,
+                               "page": _page_meta(offset, limit, len(rows or []), total)})
         except Exception:
             log.exception("gift_recipients uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)

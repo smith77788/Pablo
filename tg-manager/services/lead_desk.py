@@ -433,6 +433,35 @@ REMIND_OPTIONS = {"1h": (1, "через час"), "3h": (3, "через 3 час
                   "7d": (168, "через неделю")}
 
 
+def _crm_reminder_markup(base_url: str, contact_id: str, markup=None):
+    """Add an exact CRM destination; the link is not an authorization token."""
+    from urllib.parse import unquote_plus, urlsplit, urlunsplit
+    from uuid import UUID
+
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+    from bot.handlers.botmother_menu import _valid_mini_app_url
+
+    try:
+        cid = str(UUID(contact_id))
+        source = urlsplit(base_url.strip())
+        if (cid != contact_id.lower() or source.scheme != "https" or not source.hostname
+                or source.username is not None or source.password is not None):
+            return markup
+        normalized = _valid_mini_app_url(urlunsplit(source._replace(query="", fragment="")))
+        if not normalized:
+            return markup
+        parts = urlsplit(normalized)
+        query = [pair for pair in source.query.split("&")
+                 if pair and unquote_plus(pair.partition("=")[0]) != "crm_contact"]
+        query.append(f"crm_contact={cid}")
+        url = urlunsplit(parts._replace(query="&".join(query), fragment=f"crm_contact:{cid}"))
+        button = InlineKeyboardButton(text="💼 Открыть CRM-карточку", web_app=WebAppInfo(url=url))
+        rows = markup.inline_keyboard if markup is not None else []
+        return InlineKeyboardMarkup(inline_keyboard=[[button], *rows])
+    except (AttributeError, TypeError, ValueError):
+        return markup
+
+
 async def schedule_reminder(pool, owner_id: int, lead: dict, key: str,
                             reply_markup=None) -> dict:
     """Напоминание связаться: срок в CRM + сообщение владельцу в срок.
@@ -443,6 +472,7 @@ async def schedule_reminder(pool, owner_id: int, lead: dict, key: str,
     """
     from datetime import datetime, timedelta, timezone
 
+    from config import MINI_APP_URL
     from services import notify_outbox
     from services.contacts_hub import crm_engine
 
@@ -456,7 +486,7 @@ async def schedule_reminder(pool, owner_id: int, lead: dict, key: str,
         pool, int(owner_id), "lead_reminder",
         f"⏰ <b>Напоминание</b>: связаться с {who} "
         f"(<code>{int(lead['tg_user_id'])}</code>)",
-        reply_markup, delay_s=hours * 3600)
+        _crm_reminder_markup(MINI_APP_URL, res["contact_id"], reply_markup), delay_s=hours * 3600)
     return {"due": due, "label": label, "queued": queued}
 
 

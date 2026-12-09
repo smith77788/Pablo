@@ -16,7 +16,9 @@ try {
     const page = await browser.newPage({viewport:{width, height:844}, serviceWorkers:'block'});
     const errors = [];
     page.setDefaultTimeout(7000);
-    page.on('pageerror', error => errors.push(error.message));
+    page.on('pageerror', error => {
+      if (!error.message.includes('Service worker is disabled because the context is sandboxed')) errors.push(error.message);
+    });
 
     let preview, pendingPreview, submissions=0, submitted=null;
     const expected = ['Brand_01','Brand_02'];
@@ -34,9 +36,10 @@ try {
         if(p.endsWith('/channels/bulk_create') && req.method()==='POST'){
           submissions++;
           submitted=req.postDataJSON();
-          return route.fulfill({json:{ok:true,count:2,op_id:null}});
+          return route.fulfill({json:{ok:true,count:2,operation_id:98}});
         }
         if(p==='/api/miniapp/auth')return route.fulfill({json:{token:'stub-a',user_id:1}});
+        if(p==='/api/miniapp/accounts')return route.fulfill({json:{accounts:[{id:7,first_name:'Fixture',is_active:true,has_session:true}]}});
         return route.fulfill({json:{ok:true}});
       }
       const name=p.replace(/^\/miniapp\//,'')||'index.html';
@@ -59,12 +62,11 @@ try {
     }, theme);
 
 
-    await page.goto('http://inventory.test/miniapp/');
+    await page.goto('https://inventory.test/miniapp/');
     await page.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
-    await page.evaluate(()=>{
-      push('s-chanfactory');
-      document.getElementById('cfAccts').innerHTML='<input class="ca-acc-cb" value="7" type="checkbox" checked>';
-    });
+    await page.evaluate(()=>openChannelFactory(false));
+    await page.locator('#cfAccts input[value="7"]').check();
+    await page.waitForFunction(()=>!!document.getElementById('cfReceipt').factoryReceipt);
     const username=page.locator('#cfUname');
     await page.locator('#cfTitle').fill('Синтетическая сеть');
     await page.locator('#cfCount').fill('2');
@@ -88,16 +90,17 @@ try {
 
     await page.locator('#s-chanfactory button[onclick="submitChannelFactory()"]').first().click();
     await page.waitForFunction(()=>!!window.fixtureConfirm);
-    await page.evaluate(()=>window.fixtureConfirm(false));
+    await page.evaluate(()=>{const cb=window.fixtureConfirm;window.fixtureConfirm=null;cb(false);});
     assert.equal(submissions,0);
     await page.locator('#s-chanfactory button[onclick="submitChannelFactory()"]').first().click();
     await page.waitForFunction(()=>!!window.fixtureConfirm);
     const submittedRequest=page.waitForResponse(r=>r.url().endsWith('/channels/bulk_create')&&r.request().method()==='POST');
-    await page.evaluate(()=>window.fixtureConfirm(true));
+    await page.evaluate(()=>{const cb=window.fixtureConfirm;window.fixtureConfirm=null;cb(true);});
     await submittedRequest;
     assert.equal(submitted.username_exact,true);
     assert.equal(submitted.username_template,'Brand_{{INDEX:02}}');
     assert.equal(submissions,1);
+    await page.waitForFunction(()=>document.getElementById('cfTitle').value==='');
     assert.deepEqual(errors,[]);
     console.log(width,theme,{exact:true,samples:expected.length,writesBeforeApproval:0});
     await page.close();

@@ -28,7 +28,9 @@
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
 import json
+import re
 from typing import Any
 
 from aiohttp import web
@@ -105,6 +107,31 @@ def _iso(v: Any) -> str | None:
     return v.isoformat() if isinstance(v, (_dt.datetime, _dt.date)) else None
 
 
+_STALE_EDIT = "Расписание изменилось в другом окне. Скопируйте свои правки и откройте пункт заново."
+
+
+def _edit_revision(kind: str, row) -> str:
+    if kind == "broadcast":
+        fields = [row["bot_id"], _iso(row["execute_at"]), row.get("repeat_interval_min"),
+                  row.get("message_text")]
+    else:
+        fields = [_iso(row.get("scheduled_for")), _params(row.get("params")).get("repeat_interval_min"),
+                  row["op_type"]]
+    snapshot = json.dumps([kind, row["id"], row["status"], fields], sort_keys=True,
+                          separators=(",", ":")).encode()
+    return '"' + hashlib.sha256(snapshot).hexdigest() + '"'
+
+
+def _edit_match(request) -> str | None:
+    matches = request.headers.getall("If-Match", [])
+    if not matches:
+        # Published clients that predate edit revisions remain compatible.
+        return None
+    if len(matches) != 1 or not re.fullmatch(r'"[0-9a-f]{64}"', matches[0]):
+        raise PlanError("Не удалось подтвердить версию. Откройте пункт заново.")
+    return matches[0]
+
+
 def _bot_name(row) -> str:
     u = (row.get("username") or "").strip()
     if u:
@@ -133,6 +160,7 @@ def broadcast_item(row) -> dict:
         "repeat_min": int(row.get("repeat_interval_min") or 0),
         "status": status,
         "editable": status == "pending",
+        "edit_revision": _edit_revision("broadcast", row) if status == "pending" else None,
         "cancellable": status == "pending",
         "result": res,
     }
@@ -162,6 +190,7 @@ def operation_item(row, *, now: _dt.datetime | None = None) -> dict:
         "status": status,
         # Править можно только то, что ещё не взято в работу и ждёт своего времени.
         "editable": waiting,
+        "edit_revision": _edit_revision("operation", row) if waiting else None,
         "cancellable": status in ("pending", "scheduled", "paused"),
         "result": {
             "done": int(row.get("done_items") or 0),
@@ -365,6 +394,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             sid = _id(request, "sch_id")
+            expected = _edit_match(request)
             data = await _plan_body(request)
             when = parse_when(data.get("run_at"))
             repeat = parse_repeat(data.get("repeat_min"))
@@ -378,21 +408,25 @@ def setup_routes(app: web.Application, pool) -> None:
         except PlanError as e:
             return _err(str(e), 400)
         try:
-            # Условие status='pending' — та же граница, по которой планировщик
-            # занимает строку (pending → processing): занятую правка не тронет.
-            row = await pool.fetchrow(
-                """UPDATE scheduled_broadcasts
-                      SET execute_at = $3, repeat_interval_min = $4,
-                          message_text = COALESCE($5, message_text)
-                    WHERE id = $1 AND created_by = $2 AND status = 'pending'
-                RETURNING id""", sid, uid, when, repeat, text)
-            if not row:
-                cur = await pool.fetchval(
-                    "SELECT status FROM scheduled_broadcasts WHERE id=$1 AND created_by=$2",
+            async with pool.acquire() as conn, conn.transaction():
+                # Use the same current bot ownership as the calendar. Lock
+                # both rows so a removal or scheduler claim cannot interleave.
+                current = await conn.fetchrow(
+                    """SELECT sb.id,sb.bot_id,sb.execute_at,sb.status,sb.repeat_interval_min,sb.message_text
+                         FROM scheduled_broadcasts sb JOIN managed_bots mb
+                           ON mb.bot_id=sb.bot_id AND mb.added_by=$2 AND mb.deleted_at IS NULL
+                        WHERE sb.id=$1 AND sb.created_by=$2 FOR UPDATE OF sb FOR SHARE OF mb""",
                     sid, uid)
-                if cur is None:
+                if current is None:
                     return _err("Рассылка не найдена", 404)
-                return _err("Рассылка уже отправляется или завершена — менять поздно", 409)
+                if current["status"] != "pending":
+                    return _err("Рассылка уже отправляется или завершена — менять поздно", 409)
+                if expected is not None and expected != _edit_revision("broadcast", current):
+                    return _err(_STALE_EDIT, 412)
+                await conn.execute(
+                    """UPDATE scheduled_broadcasts
+                          SET execute_at=$3,repeat_interval_min=$4,message_text=COALESCE($5,message_text)
+                        WHERE id=$1 AND created_by=$2 AND status='pending'""", sid, uid, when, repeat, text)
             return _json_resp({"ok": True, "id": sid, "run_at": when.isoformat(),
                                "repeat_min": repeat})
         except Exception:
@@ -408,32 +442,32 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             op_id = _id(request, "op_id")
+            expected = _edit_match(request)
             data = await _plan_body(request)
             when = parse_when(data.get("run_at"))
             repeat = parse_repeat(data.get("repeat_min"))
         except PlanError as e:
             return _err(str(e), 400)
         try:
-            op_type = await pool.fetchval(
-                "SELECT op_type FROM operation_queue WHERE id=$1 AND owner_id=$2", op_id, uid)
-            if op_type is None:
-                return _err("Операция не найдена", 404)
-            if repeat and op_type not in _recurring_ok():
-                return _err("Эту операцию нельзя повторять по расписанию", 400)
-            # Только ждущая своего времени: занятую исполнителем (running) или
-            # уже подошедшую (scheduled_for в прошлом — поллер вот-вот возьмёт)
-            # не трогаем, чтобы не сдвинуть работу из-под исполнителя.
-            row = await pool.fetchrow(
-                """UPDATE operation_queue
-                      SET scheduled_for = $3,
-                          params = jsonb_set(COALESCE(params, '{}'::jsonb),
-                                             '{repeat_interval_min}', to_jsonb($4::int))
-                    WHERE id = $1 AND owner_id = $2
-                      AND status IN ('pending', 'scheduled')
-                      AND scheduled_for > now()
-                RETURNING id""", op_id, uid, when, repeat)
-            if not row:
-                return _err("Операция уже выполняется или завершена — переносить поздно", 409)
+            async with pool.acquire() as conn, conn.transaction():
+                current = await conn.fetchrow(
+                    """SELECT id,op_type,status,scheduled_for,params FROM operation_queue
+                        WHERE id=$1 AND owner_id=$2 FOR UPDATE""", op_id, uid)
+                if current is None:
+                    return _err("Операция не найдена", 404)
+                if repeat and current["op_type"] not in _recurring_ok():
+                    return _err("Эту операцию нельзя повторять по расписанию", 400)
+                if expected is not None and expected != _edit_revision("operation", current):
+                    return _err(_STALE_EDIT, 412)
+                row = await conn.fetchrow(
+                    """UPDATE operation_queue
+                          SET scheduled_for=$3, params=jsonb_set(COALESCE(params,'{}'::jsonb),
+                                                    '{repeat_interval_min}', to_jsonb($4::int))
+                        WHERE id=$1 AND owner_id=$2 AND status IN ('pending','scheduled')
+                          AND scheduled_for>clock_timestamp()
+                    RETURNING id""", op_id, uid, when, repeat)
+                if not row:
+                    return _err("Операция уже выполняется или завершена — переносить поздно", 409)
             return _json_resp({"ok": True, "id": op_id, "run_at": when.isoformat(),
                                "repeat_min": repeat})
         except Exception:
@@ -563,7 +597,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     pool, uid, src["op_type"], params,
                     total_items=int(src["total_items"] or 0),
                     scheduled_for=when, label=label)
-            except _obus.ProjectPublishReviewRequired as exc:
+            except _obus.DeadLetterSourceBusy as exc:
+                return _err(str(exc), 503)
+            except (_obus.ProjectPublishReviewRequired, _obus.DeadLetterReceiptPending) as exc:
                 return _err(str(exc), 409)
             except PermissionError as exc:
                 return _err(str(exc) or "Требуется подписка", 403)

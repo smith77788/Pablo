@@ -18,9 +18,12 @@ Telegram ограничивает. Здесь стережём:
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 from services import op_worker
+
+CLAIMED_AT = datetime(2026, 12, 6, tzinfo=UTC)
 
 
 class _Pool:
@@ -31,17 +34,28 @@ class _Pool:
     async def fetch(self, q, *a):
         return self._accounts
 
-    async def execute(self, q, *a):
-        if "operation_log" in q:
-            self.journal.append(a)
+    async def execute(self, q, *a, **kw):
         return "UPDATE 1"
+
+    async def fetchrow(self, query, *a, **kw):
+        if query == op_worker._HEALTH_PROBE_ADMISSION:
+            return {"attempt_intact": True, "eligible_ids": a[4]}
+        if query == op_worker._HEALTH_PROBE_CURRENT:
+            stopped = await self.cancelled(self, a[0])
+            return {"status": "cancelled" if stopped else "running", "current_attempt": not stopped,
+                    "current_account": not stopped}
+        assert "health_state_revision" in query
+        assert kw["timeout"] > 0
+        assert "INSERT INTO operation_log" in query
+        self.journal.append(a[14:18])
+        return {"attempt_intact": True, "account_intact": True, "reactivated": False}
 
     async def fetchval(self, q, *a):
         return 0
 
 
 def _acc(i, proxy):
-    return {"id": i, "session_str": "s", "first_name": f"A{i}", "phone": "+1",
+    return {"id": i, "owner_id": 99, "health_state_revision": 7, "session_str": "s", "first_name": f"A{i}", "phone": "+1",
             "username": "u", "proxy_url": proxy}
 
 
@@ -71,13 +85,13 @@ def _run(accounts, tracker, cancelled=None, env=None):
     if cancelled is None:
         cancelled = AsyncMock(return_value=False)
     pool = _Pool(accounts)
+    pool.cancelled = cancelled
     with patch("services.account_manager.check_account_status_full", tracker), \
          patch("services.account_manager.should_persist_account_status",
                lambda *a, **k: False), \
-         patch.object(op_worker, "_is_cancelled", cancelled), \
          patch.dict("os.environ", env or {}):
         res = asyncio.run(op_worker._exec_check_accounts_health(
-            pool, None, 5, 99, {"check_spambot": True}))
+            pool, None, 5, 99, {"check_spambot": True}, claimed_at=CLAIMED_AT))
     return res, pool
 
 
@@ -90,7 +104,7 @@ def test_different_proxies_run_together_same_ip_never_does():
     assert t.max_total > 1, "проверка по-прежнему идёт строго по одному"
     assert all(v == 1 for v in t.max_per_ip.values()), (
         f"на одном IP одновременно шло несколько проверок: {t.max_per_ip}")
-    assert sorted(a[1] for a in pool.journal) == list(range(1, 16)), (
+    assert sorted(a[0] for a in pool.journal) == list(range(1, 16)), (
         "журнал операции потерял запись или номер аккаунта")
 
 

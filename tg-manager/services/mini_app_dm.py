@@ -251,6 +251,12 @@ def setup_routes(app: web.Application, pool) -> None:
         # пятидесяти не попадал в ответ вовсе. То есть ровно тот аккаунт, ради
         # которого разбивку и открывают, был единственным, которого она не
         # показывала. Комментарий обещал обратное — проверять надо запрос.
+        # Потолки — параметрами, а не константой в запросе: на флоте в сотню
+        # аккаунтов и кампании на тысячи целей разбивка и лента обрезались
+        # молча, и экран показывал часть как целое.
+        acc_limit = _list_limit(request, 50, 500)
+        recent_limit = _list_limit(request, 100, 1000, key="recent_limit")
+        recent_offset = _list_offset(request, key="recent_offset")
         acc_total = await _safe_count(
             pool,
             "SELECT COUNT(DISTINCT account_id) FROM dm_campaign_log WHERE campaign_id=$1",
@@ -267,8 +273,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 WHERE l.campaign_id=$1
              GROUP BY l.account_id, a.first_name, a.phone
              ORDER BY failed DESC, sent DESC, l.account_id
-                LIMIT 50""",
-            campaign_id,
+                LIMIT $2""",
+            campaign_id, acc_limit,
         )
         # Частые причины недоставки — сразу подсказывают, что чинить.
         top_errors = await _safe_fetch(
@@ -295,9 +301,13 @@ def setup_routes(app: web.Application, pool) -> None:
                                 WHERE owner_id=$2 AND tg_user_id=l.tg_user_id
                                 LIMIT 1) p ON TRUE
                 WHERE l.campaign_id=$1
-             ORDER BY l.sent_at DESC
-                LIMIT 100""",
-            campaign_id, uid,
+             ORDER BY l.sent_at DESC NULLS LAST, l.id DESC
+                LIMIT $3 OFFSET $4""",
+            campaign_id, uid, recent_limit, recent_offset,
+        )
+        recent_total = await _safe_count(
+            pool, "SELECT COUNT(*) FROM dm_campaign_log WHERE campaign_id=$1",
+            campaign_id,
         )
         for r in recent:
             if r.get("sent_at") is not None:
@@ -311,8 +321,15 @@ def setup_routes(app: web.Application, pool) -> None:
             # страницу за весь флот.
             "accounts_total": acc_total,
             "accounts_shown": len(by_account),
+            "accounts_page": _page_meta(0, acc_limit, len(by_account), acc_total),
             "top_errors": top_errors,
             "recent": recent,
+            # Лента получателей тоже обрезана, и раньше об этом не говорил
+            # никто: сто последних из кампании на три тысячи читались как вся
+            # кампания.
+            "recent_total": recent_total,
+            "recent_page": _page_meta(
+                recent_offset, recent_limit, len(recent or []), recent_total),
         })
 
     async def dm_campaign_log_list(request: web.Request) -> web.Response:

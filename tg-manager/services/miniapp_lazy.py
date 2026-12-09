@@ -597,6 +597,10 @@ _LOADER_SRC = r"""(function () {
       if (!qs.call(root, '[data-lz]')) return;
     }
     if (sel == null) { matAll('*'); return; }
+    // The startup theme reads this exact head selector. A generic "name"
+    // token also matches form fields, needlessly hydrating every deferred
+    // screen. If the deferred token index contains "meta", stay conservative.
+    if (!TOK.meta && sel === 'meta[name="theme-color"]') return;
     var w = String(sel).match(/[A-Za-z_][\w-]*/g) || [];
     for (var i = 0; i < w.length; i++) {
       if (TOK[w[i]]) { matAll(String(sel)); return; }

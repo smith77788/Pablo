@@ -28,7 +28,7 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты прогрева на приложении мини-аппа."""
     from services.mini_app_api import (
         _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
-        _obus, _owner_ru, _page_meta, _safe_fetch, _safe_fetchrow,
+        _obus, _owner_ru, _page_meta, _safe_count, _safe_fetch, _safe_fetchrow,
         _warmup_bulk_core, alive_accounts, bad_body_response, log,
     )
     from services import account_status as _acc_status
@@ -151,13 +151,18 @@ def setup_routes(app: web.Application, pool) -> None:
             plan = await _safe_fetchrow(pool, _SQL.format(cols=_BASE), plan_id, uid)
         if not plan:
             return _err("План не найден", 404)
+        lim = _list_limit(request, 60, 200)
+        off = _list_offset(request)
         rows = await _safe_fetch(
             pool,
             """SELECT action_type, target, success, error, performed_at
                  FROM account_warmup_log
                 WHERE account_id=$1
-                ORDER BY performed_at DESC
-                LIMIT 60""",
+                ORDER BY performed_at DESC, id DESC
+                LIMIT $2 OFFSET $3""",
+            plan["account_id"], lim, off)
+        log_total = await _safe_count(
+            pool, "SELECT COUNT(*) FROM account_warmup_log WHERE account_id=$1",
             plan["account_id"])
         # Сводка за неделю — по ней сразу видно, идёт работа или только ошибки.
         agg = await _safe_fetchrow(
@@ -205,6 +210,7 @@ def setup_routes(app: web.Application, pool) -> None:
                  "at": r["performed_at"].isoformat() if r["performed_at"] else None}
                 for r in rows
             ],
+            **_page_meta(off, lim, len(rows or []), log_total),
         })
 
     async def warmup_create_plan(request: web.Request) -> web.Response:
@@ -757,6 +763,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 GROUP BY l.account_id, a.username, a.first_name, a.phone
                 ORDER BY sent DESC, missed DESC""", sid, uid) or []
 
+        _lim = _list_limit(request, 60, 200)
+        _off = _list_offset(request)
         rows = await _safe_fetch(pool,
             """SELECT l.id, l.account_id, l.kind, l.status, l.reason, l.text,
                       l.reply_to, l.repeats, l.created_at,
@@ -764,7 +772,11 @@ def setup_routes(app: web.Application, pool) -> None:
                  FROM chat_warmup_log l
                  LEFT JOIN tg_accounts a ON a.id = l.account_id
                 WHERE l.session_id=$1 AND l.owner_id=$2
-                ORDER BY l.created_at DESC, l.id DESC LIMIT 60""", sid, uid) or []
+                ORDER BY l.created_at DESC, l.id DESC LIMIT $3 OFFSET $4""",
+            sid, uid, _lim, _off) or []
+        _log_total = await _safe_count(pool,
+            "SELECT COUNT(*) FROM chat_warmup_log WHERE session_id=$1 AND owner_id=$2",
+            sid, uid)
 
         def _iso(v):
             try:
@@ -822,6 +834,7 @@ def setup_routes(app: web.Application, pool) -> None:
                  "repeats": int(r["repeats"] or 1), "at": _iso(r["created_at"])}
                 for r in rows
             ],
+            **_page_meta(_off, _lim, len(rows), _log_total),
         })
 
     async def chatwarmup_accounts(request: web.Request) -> web.Response:
@@ -836,12 +849,46 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
-        rows = await _safe_fetch(pool,
-            "SELECT id, phone, first_name, username FROM tg_accounts "
+        # Потолок был жёстким (200) и молчал: у владельца с флотом больше
+        # двухсот сто аккаунтов в выборе не существовало вовсе, а подпись под
+        # списком писала «свободны N из 200» — долю от куска, выданную за долю
+        # от флота. Порядок (доверие, затем давность) сохранён, так что первая
+        # страница — те же аккаунты, что и раньше.
+        limit = _list_limit(request, 200, 500)
+        offset = _list_offset(request)
+        # Запрос — ОДНИМ литералом (условие живости подставляется f-строкой из
+        # services.account_status, пользовательского в нём нет): сторож
+        # листания выводит форму запроса из текста, а собранную плюсами строку
+        # он не читает — и молча не проверяет её вовсе.
+        # Добивка по id обязательна: порядок внутри равного доверия и равной
+        # даты Postgres не обещает, то есть страницы повторяли бы и теряли
+        # аккаунты.
+        # Поиск по флоту. Страницы по двести — это всё ещё двести чипов, в
+        # которых нужный аккаунт ищут глазами; у владельца с флотом в сотни
+        # «вот тот, с которого я вступал» не находился никак. Ищем по тому,
+        # что человек и видит в чипе: имя, @ник, телефон. Пустой запрос —
+        # прежнее поведение.
+        q = validate_string(request.query.get("q"), max_len=64) or ""
+        rows = await _safe_fetch(pool, f"""
+            SELECT id, phone, first_name, username FROM tg_accounts
+             WHERE owner_id=$1 AND is_active AND session_str IS NOT NULL
+               AND {_acc_status.sql_not_dead()}
+               AND ($4 = '' OR first_name ILIKE '%' || $4 || '%'
+                            OR username ILIKE '%' || $4 || '%'
+                            OR phone ILIKE '%' || $4 || '%')
+             ORDER BY trust_score DESC NULLS LAST, added_at, id
+             LIMIT $2 OFFSET $3""", uid, limit, offset, q)
+        rows = rows or []
+        # Итог считается ПОД ТЕМ ЖЕ запросом: иначе «найдено 3 из 412»
+        # отвечало бы на другой вопрос, чем список под ним.
+        total = await _safe_count(pool,
+            "SELECT COUNT(*) FROM tg_accounts "
             "WHERE owner_id=$1 AND is_active AND session_str IS NOT NULL "
             "AND " + _acc_status.sql_not_dead() + " "
-            "ORDER BY trust_score DESC NULLS LAST, added_at LIMIT 200", uid)
-        rows = rows or []
+            "AND ($2 = '' OR first_name ILIKE '%' || $2 || '%' "
+            "             OR username ILIKE '%' || $2 || '%' "
+            "             OR phone ILIKE '%' || $2 || '%')", uid, q)
+        total = max(int(total or 0), offset + len(rows))
         from services import chat_warmup
         avail = await chat_warmup.fleet_availability(
             pool, [int(r["id"]) for r in rows], owner_id=uid)
@@ -859,7 +906,10 @@ def setup_routes(app: web.Application, pool) -> None:
             })
         return _json_resp({"ok": True, "accounts": accs,
                            "free": sum(1 for a in accs if not a["busy"]),
-                           "cap": _CW_FLEET_CAP})
+                           "cap": _CW_FLEET_CAP,
+                           "total": total,
+                           "q": q,
+                           "page": _page_meta(offset, limit, len(accs), total)})
 
     app.router.add_get("/api/miniapp/warmup", warmup_overview)
     app.router.add_post("/api/miniapp/warmup", warmup_create_plan)

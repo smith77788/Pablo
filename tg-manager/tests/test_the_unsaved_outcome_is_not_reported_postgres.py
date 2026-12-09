@@ -222,3 +222,33 @@ def test_a_cancellation_survives_a_blip(pool, monkeypatch):
         "блип БД потерял отмену: владелец нажал «Остановить», а операция "
         "осталась в работе")
     assert len(announced) == 1, f"отчёт об отмене ушёл {len(announced)} раз(а)"
+
+def test_a_broken_keyboard_still_delivers_the_saved_result(pool, monkeypatch):
+    """An optional callback failure cannot suppress the owner's report or link."""
+    from unittest.mock import AsyncMock
+
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    from services import op_worker
+
+    announced, _metrics = _stand(
+        monkeypatch, {"status": "done", "ok": 3, "failed": 0, "summary": "Готово: 3"})
+    op_id = _seed(pool)
+    row = {"id": op_id, "owner_id": OWNER, "op_type": "contacts_sync", "params": "{}"}
+    notify = AsyncMock(return_value=True)
+    monkeypatch.setattr(op_worker.db, "notify_if_enabled", notify)
+
+    def broken_button(*args, **kwargs):
+        raise ValueError("callback_data is too long")
+
+    monkeypatch.setattr(InlineKeyboardBuilder, "button", broken_button)
+    _run(op_worker._run_op_task(pool, None, row))
+
+    assert _run(pool.fetchval(
+        "SELECT status FROM operation_queue WHERE id=$1", op_id)) == "done"
+    assert len(announced) == 1
+    reports = [call for call in notify.await_args_list
+               if call.kwargs.get("dedup_key") == f"done:{op_id}"]
+    assert len(reports) == 1
+    assert "Готово: 3" in reports[0].args[4]
+    assert reports[0].kwargs["reply_markup"] is None
+    assert reports[0].kwargs["link"] == {"fn": "openOpDetail", "arg": op_id}

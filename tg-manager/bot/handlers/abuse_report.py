@@ -15,12 +15,13 @@ from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, LinkPreviewOptions, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-from services import abuse_report, report_channels
+from services import abuse_report, report_channels, report_draft
 
 log = logging.getLogger(__name__)
 from bot.utils.op_helpers import terminal_kb  # noqa: E402
+from bot.utils.owner_error import owner_error  # noqa: E402
 
 router = Router()
 
@@ -38,6 +39,12 @@ class AbuseFSM(StatesGroup):
 def _cancel_kb():
     kb = InlineKeyboardBuilder()
     kb.button(text="❌ Отмена", callback_data="ar:cancel")
+    return kb.as_markup()
+
+
+def _draft_cancel_kb():
+    kb = InlineKeyboardBuilder()
+    kb.button(text="❌ Отмена", callback_data="rd:cancel")
     return kb.as_markup()
 
 
@@ -61,6 +68,83 @@ _INTRO = (
 )
 
 
+class ReportDraftFSM(StatesGroup):
+    category = State()
+    post = State()
+    context = State()
+
+
+@router.message(Command("report_draft"), F.chat.type == "private")
+async def cmd_report_draft(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    kb = InlineKeyboardBuilder()
+    for category in abuse_report.categories_public():
+        kb.button(text=category["label"], callback_data=f"rd:cat:{category['key']}")
+    kb.adjust(1)
+    prompt = await message.answer(
+        "Черновик жалобы на одно публичное сообщение. Почта не нужна, "
+        "бот ничего не отправляет. Выберите категорию. Отмена: /cancel.",
+        reply_markup=kb.as_markup(),
+    )
+    await state.set_data({"prompt_id": prompt.message_id})
+    await state.set_state(ReportDraftFSM.category)
+
+
+@router.callback_query(ReportDraftFSM.category, F.message.chat.type == "private",
+                       F.data.startswith("rd:cat:"))
+async def cb_draft_category(callback: CallbackQuery, state: FSMContext) -> None:
+    category = callback.data.rsplit(":", 1)[-1]
+    data = await state.get_data()
+    if (not isinstance(callback.message, Message) or category not in abuse_report.CATEGORIES
+            or callback.message.message_id != data.get("prompt_id")):
+        await callback.answer("Откройте свежий черновик: /report_draft.", show_alert=True)
+        return
+    await callback.message.edit_text(
+        "Пришлите одну ссылку на конкретное публичное сообщение (t.me/имя/123). "
+        "Контент, файлы и скриншоты не присылайте.",
+        reply_markup=_draft_cancel_kb(),
+    )
+    await state.update_data(category=category)
+    await state.set_state(ReportDraftFSM.post)
+    await callback.answer()
+
+
+@router.callback_query(F.message.chat.type == "private", F.data.startswith("rd:cat:"))
+async def cb_draft_expired(callback: CallbackQuery) -> None:
+    await callback.answer("Черновик закрыт. Новый: /report_draft.", show_alert=True)
+
+
+@router.message(ReportDraftFSM.post, F.chat.type == "private", ~F.text.startswith("/"))
+async def st_draft_post(message: Message, state: FSMContext) -> None:
+    try:
+        post = report_draft.public_post_link(message.text or "")
+    except ValueError as exc:
+        await message.answer(owner_error(exc), reply_markup=_draft_cancel_kb())
+        return
+    await state.update_data(post=post)
+    await state.set_state(ReportDraftFSM.context)
+    await message.answer("Кратко опишите, что вы лично заметили и почему просите проверить пост. "
+                         "Не присылайте персональные данные, файлы или другие ссылки.",
+                         reply_markup=_draft_cancel_kb())
+
+
+@router.message(ReportDraftFSM.context, F.chat.type == "private", ~F.text.startswith("/"))
+async def st_draft_context(message: Message, state: FSMContext) -> None:
+    data = await state.get_data()
+    try:
+        draft = report_draft.preview(data.get("category", ""), data.get("post", ""), message.text or "")
+    except ValueError as exc:
+        await message.answer(owner_error(exc), reply_markup=_draft_cancel_kb())
+        return
+    kb = InlineKeyboardBuilder()
+    kb.button(text="Как подать жалобу в Telegram", url=report_channels.FAQ)
+    await message.answer(
+        draft, parse_mode=None, reply_markup=kb.as_markup(),
+        link_preview_options=LinkPreviewOptions(is_disabled=True),
+    )
+    await state.clear()
+
+
 @router.message(Command("report_abuse"))
 async def cmd_report_abuse(message: Message, state: FSMContext, pool: asyncpg.Pool) -> None:
     await state.clear()
@@ -75,7 +159,7 @@ async def cmd_report_abuse(message: Message, state: FSMContext, pool: asyncpg.Po
             '📧 Жалоба уходит письмом в официальный abuse-адрес Telegram с вашего '
             'почтового ящика — так ответ Telegram придёт вам. Подключите ящик '
             '(Gmail, Яндекс, Mail.ru и др.: адрес и пароль приложения) и вернитесь '
-            'к /report_abuse.',
+            'к /report_abuse. Для черновика без почты и отправки: /report_draft.',
             reply_markup=kb.as_markup())
         return
     await state.set_state(AbuseFSM.mailbox)
@@ -84,7 +168,10 @@ async def cmd_report_abuse(message: Message, state: FSMContext, pool: asyncpg.Po
         kb.button(text=row['email'], callback_data=f"ar:mail:{row['id']}")
     kb.button(text='❌ Отмена', callback_data='ar:cancel')
     kb.adjust(1)
-    await message.answer('Выберите свой ящик для одного обращения:', reply_markup=kb.as_markup())
+    await message.answer(
+        'Выберите свой ящик для одного обращения. Только черновик без отправки: /report_draft.',
+        reply_markup=kb.as_markup(),
+    )
 
 
 @router.callback_query(F.data.startswith('ar:mail:'), AbuseFSM.mailbox)
@@ -102,6 +189,17 @@ async def cb_mailbox(callback: CallbackQuery, state: FSMContext, pool: asyncpg.P
     await state.update_data(mailbox_id=row['id'], mailbox_email=row['email'])
     await state.set_state(AbuseFSM.category)
     await callback.message.edit_text(_INTRO, parse_mode='HTML', reply_markup=_cat_kb())
+    await callback.answer()
+
+
+@router.callback_query(F.data == "rd:cancel")
+async def cb_draft_cancel(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    text = "Отменено. Наберите /report_draft, чтобы начать заново."
+    try:
+        await callback.message.edit_text(text, reply_markup=terminal_kb())
+    except Exception:
+        await callback.message.answer(text, reply_markup=terminal_kb())
     await callback.answer()
 
 

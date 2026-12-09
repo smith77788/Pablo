@@ -1555,11 +1555,13 @@ def setup_routes(app: web.Application, pool) -> None:
             vnum = int(request.match_info['version_num'])
         except (KeyError, ValueError):
             return _err("Неверный номер версии", 400)
+        from services.contacts_hub.versioning_engine import RollbackPreviewChanged, rollback_to_version
         try:
-            from services.contacts_hub.versioning_engine import rollback_to_version
-            ok = await rollback_to_version(pool, cid, uid, vnum)
+            ok = await rollback_to_version(pool, cid, uid, vnum, expected_revision=request.headers.get("If-Match"))
             if not ok: return _err("Версия не найдена", 404)
             return _json_resp({'ok': True})
+        except RollbackPreviewChanged:
+            return _err("Карточку уже изменили. Нажмите «Откат» заново, чтобы проверить новые изменения.", 412)
         except Exception:
             log.exception("uch_rollback")
             return _err(_INTERNAL_ERROR, 500)

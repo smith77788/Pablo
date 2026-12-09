@@ -258,7 +258,19 @@ async function botSelWholeFilter() {
   botSelAll();
 }
 async function chSelWholeFilter() {
-  await _fxLoadAll(() => CUR_CHANNELS.length, () => CH_TOTAL, loadMoreChannels);
+  const generation = CH_GENERATION, scope = CH_LOADED_SCOPE;
+  if (!scope || !CH_SEL_MODE || !_chCurrent(generation, scope)) return;
+  const selection = ++CH_SELECTION_REV;
+  const active = () => CH_SEL_MODE && CH_SELECTION_REV === selection &&
+    _chCurrent(generation, scope) && document.getElementById('s-channels')?.classList.contains('show');
+  // Do not bulk-select a partial slice or change selection after a newer click.
+  await _fxLoadAll(() => CUR_CHANNELS.length, () => active() ? CH_TOTAL : 0,
+    () => { if (active()) return loadMoreChannels(); });
+  if (!active()) return;
+  if (CH_PAGING_INCOMPLETE || CH_OFFSET < CH_TOTAL || CUR_CHANNELS.length < CH_TOTAL || CH_TOTAL > FLEET_MASS_CAP) {
+    toast('Весь срез не выбран. Догрузите список или уточните фильтр.');
+    return;
+  }
   chSelAll();
 }
 async function ppSelWholeFilter() {
@@ -398,4 +410,38 @@ function accTableHtml(list) {
       + (menu ? '<td>' + resourceMenuButton() + '</td>' : '') + '</tr>';
   }).join('');
   return `<div class="fx-table-wrap"><table class="fx-table"><thead>${head}</thead><tbody>${rows}</tbody></table></div>`;
+}
+
+// Пол аккаунта (персона под анти-детект) и перегенерация device-fingerprint.
+// Оба умения (`services/account_bulk_attrs`) были в панели БОТА и больше
+// нигде: действия локальные, без Telegram, а из приложения их не было.
+async function runAccGender() {
+  const selection = _massSel();
+  const n = _massSelCount();
+  if (!n) { toast('❗ Выберите хотя бы один аккаунт'); return; }
+  const g = await askChoice('Пол для ' + n + ' аккаунтов',
+    [{label: '♂ Мужской', value: 'm'}, {label: '♀ Женский', value: 'f'}]);
+  if (!g) return;
+  try {
+    const r = await api('/api/miniapp/accounts/mass', {method: 'POST',
+      body: JSON.stringify({op: 'set_gender', value: g, ...selection})});
+    toast('Пол проставлен: ' + num(r.count || 0)
+      + (r.capped ? ' · не вошло сверх ' + num(FLEET_MASS_CAP) + ': ' + num(r.capped) : ''));
+    toggleAccSelMode();
+    reloadAccounts();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Ошибка')); }
+}
+async function runAccRegenVersions() {
+  const selection = _massSel();
+  const n = _massSelCount();
+  if (!n) { toast('❗ Выберите хотя бы один аккаунт'); return; }
+  if (!await askConfirm('Перегенерировать отпечаток устройства у ' + n + ' аккаунтов?\n\nКаждому выдаётся свой: одинаковая сигнатура у пачки — это и есть признак фермы. Telegram при этом не трогается, меняются только локальные поля.')) return;
+  try {
+    const r = await api('/api/miniapp/accounts/mass', {method: 'POST',
+      body: JSON.stringify({op: 'regen_versions', ...selection})});
+    toast('Отпечаток обновлён: ' + num(r.count || 0)
+      + (r.capped ? ' · не вошло сверх ' + num(FLEET_MASS_CAP) + ': ' + num(r.capped) : ''));
+    toggleAccSelMode();
+    reloadAccounts();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Ошибка')); }
 }

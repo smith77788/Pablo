@@ -190,38 +190,58 @@ class _Pool:
         return "UPDATE 1"
 
 
-def test_alert_goes_out_once_with_a_button(monkeypatch):
-    from database import db
-    sent, keys = [], set()
+class _AlarmPool(_Pool):
+    def __init__(self):
+        super().__init__()
+        self.revision = 18
+        self.delivery_keys = set()
 
-    async def _ok(pool, owner, key, cooldown):
-        if key in keys:
-            return False
-        keys.add(key)
+    async def fetchrow(self, sql, *args, timeout=None):
+        assert sql == al._RECORD_OWNED_ALARM
+        assert args[:2] == (5, 7) and args[8] == self.revision
+        self.executed.append((sql, args))
+        return {"health_state_revision": self.revision, "event_count": len(json.loads(args[7]))}
+
+    async def fetchval(self, sql, *args, timeout=None):
+        if sql == al._RESERVE_OWNED_ALERT:
+            assert args[:3] == (5, 7, self.revision)
+            key = args[3]
+            if key in self.delivery_keys:
+                return None
+            self.delivery_keys.add(key)
+            return object()
+        if "FROM owner_safeword" in sql:
+            assert args == (7,)
+            return None
+        assert "FROM tg_accounts" in sql and args == (5, 7, self.revision)
         return True
 
+
+def test_alert_goes_out_once_with_a_button(monkeypatch):
+    from database import db
+    sent = []
+
     async def _notify(pool, bot, owner, pref, text, reply_markup=None, *, dedup_key=None):
+        assert (owner, pref, dedup_key) == (7, "restriction", f"accsec:5:{al.KIND_RESET_REQUESTED}:{NOW}")
         sent.append((text, reply_markup))
         return True
 
-    monkeypatch.setattr(db, "notify_dedup_ok", _ok)
     monkeypatch.setattr(db, "notify_if_enabled", _notify)
     found = {"events": [{"kind": al.KIND_RESET_REQUESTED, "until": NOW}],
              "seen_id": 41, "declined": False, "twofa_on": True, "pw_read": True}
     acc = {"id": 5, "owner_id": 7, "username": "acc5"}
-    pool = _Pool()
-    asyncio.run(al.record(pool, acc, found, bot=object()))
-    asyncio.run(al.record(pool, acc, found, bot=object()))
+    pool = _AlarmPool()
+    assert asyncio.run(al.record(pool, acc, found, bot=object(), confirmed_revision=pool.revision)) == 1
+    assert asyncio.run(al.record(pool, acc, found, bot=object(), confirmed_revision=pool.revision)) == 1
     assert len(sent) == 1, "одна и та же тревога пришла дважды"
     text, kb = sent[0]
     assert "сбрасывает пароль" in text
     datas = [b.callback_data for row in kb.inline_keyboard for b in row]
     assert any(d.startswith("asec:decline:5") for d in datas)
     # Отметка «разобрано» и журнал.
-    upd = [a for s, a in pool.executed if "service_seen_msg_id" in s][0]
+    upd = pool.executed[0][1]
     assert upd[2] == 41 and upd[3] is not None
-    ev = [a for s, a in pool.executed if "account_security_events" in s][0]
-    assert ev[2] == al.KIND_RESET_REQUESTED and json.loads(ev[3])["until"] == NOW
+    assert json.loads(upd[7]) == [{"kind": al.KIND_RESET_REQUESTED, "detail": {"until": NOW}}]
 
 
 def test_declined_reset_is_logged_as_declined(monkeypatch):
@@ -230,16 +250,15 @@ def test_declined_reset_is_logged_as_declined(monkeypatch):
     async def _ok(*a, **k):
         return True
 
-    monkeypatch.setattr(db, "notify_dedup_ok", _ok)
     monkeypatch.setattr(db, "notify_if_enabled", _ok)
-    pool = _Pool()
-    asyncio.run(al.record(pool, {"id": 5, "owner_id": 7},
-                          {"events": [{"kind": al.KIND_RESET_REQUESTED, "until": NOW}],
-                           "declined": True, "pw_read": True}, bot=object()))
-    upd = [a for s, a in pool.executed if "service_seen_msg_id" in s][0]
+    pool = _AlarmPool()
+    assert asyncio.run(al.record(pool, {"id": 5, "owner_id": 7},
+                                 {"events": [{"kind": al.KIND_RESET_REQUESTED, "until": NOW}],
+                                  "declined": True, "pw_read": True}, bot=object(),
+                                 confirmed_revision=pool.revision)) == 1
+    upd = pool.executed[0][1]
     assert upd[3] is None, "отменённый сброс не должен висеть на карточке"
-    ev = [a for s, a in pool.executed if "account_security_events" in s][0]
-    assert ev[2] == al.KIND_RESET_DECLINED
+    assert json.loads(upd[7]) == [{"kind": al.KIND_RESET_DECLINED, "detail": {"until": NOW}}]
 
 
 def test_close_foreign_keeps_mine_and_the_reserve(monkeypatch):

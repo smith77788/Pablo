@@ -133,7 +133,8 @@ try {
   await page.goto(`http://127.0.0.1:${server.address().port}/miniapp/`);
   await page.locator('#s-home').getByRole('button',{name:'Рабочий центр',exact:true}).click();
   const center=page.locator('#s-work-center');
-  await center.locator('#workCenterFleet summary').click();
+  await center.locator('#workCenterFleet > summary').click();
+  await center.locator("#workCenterParkTools > summary").click();
   const entry=center.getByRole('button',{name:/План.*описан/i});
   await entry.click();
   const panel=page.getByRole('dialog',{name:'План изменений описаний каналов'});

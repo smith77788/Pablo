@@ -166,8 +166,8 @@ _AUTH_DUP_BACKOFF = (5.0,)
 # независимо от подсистемы и от наличия account_id. Потокобезопасен (threading.Lock),
 # т.к. подключения идут из разных event-loop (бот и aiohttp-веб).
 _session_inuse_lock = threading.Lock()
-# session_key -> (момент захвата, слабая ссылка на держащего клиента | None)
-_session_inuse: dict[str, tuple[float, "weakref.ref | None"]] = {}
+# session_key -> обычный временный захват или точный держатель read-only проверки.
+_session_inuse: dict[str, tuple[float, weakref.ReferenceType | None] | _HealthTransportHold] = {}
 # Если release потерялся (краш таски/утечка) — авто-освобождение, чтобы сессия не
 # залипла навсегда.
 #
@@ -193,6 +193,18 @@ _SESSION_INUSE_BLIND_STALE_S = 3600.0
 # Сколько операция ждёт освобождения сессии другим коннектом, прежде чем сдаться
 # (транзиентный скип, НЕ смерть). Диагностика/валидация ждут 0 — падают сразу.
 _SESSION_ACQUIRE_WAIT_S = 25.0
+# Only exact reads keep a process-local fence through uncertain transport
+# cleanup. This is not a Telegram logout or a cross-replica lease.
+_HEALTH_CLOSE_WAIT_S = 10.0
+_HEALTH_CLOSE_RETRY_BACKOFF_S = 10.0
+
+
+class _HealthTransportHold:
+    def __init__(self) -> None:
+        self.loop = asyncio.get_running_loop()
+        self.client: Any = None
+        self.cleanup: asyncio.Task | None = None
+        self.retry_at = 0.0
 
 
 class SessionBusyError(ConnectionError):
@@ -273,25 +285,32 @@ def _wrap_client_flood_floor(client, account_id):
 
     async def _call(sender, request, *a, **k):
         names = _request_names(request)
-        _refused = _gate.refusal(aid, request)
-        if _refused is not None:
-            log.info("acc=%s: %s не отправлен — аккаунт под ограничением (%s)",
-                     aid, ",".join(names)[:80], _refused.status)
-            raise _refused
-        left = max((_fe.floor_remaining(aid, n) for n in names), default=0.0)
-        if left > _fe.FLOOR_WAIT_INLINE_S:
-            from telethon.errors import FloodWaitError
-            _fe.note_floor_refused()
-            log.info("acc=%s: %s не отправлен — Telegram просил подождать ещё %.0f с",
-                     aid, ",".join(names)[:80], left)
-            secs = int(left) + 1
-            try:
-                err = FloodWaitError(request=request, capture=secs)
-            except TypeError:  # другая сигнатура — пауза всё равно та же
-                err = FloodWaitError(f"A wait of {secs} seconds is required")
-            err.seconds = secs
-            raise err
-        if left > 0:
+        # Suspension can invalidate both decisions: another call may extend
+        # the Telegram floor or the monitor may mark the account restricted.
+        # Recheck before sending, without increasing the inline wait budget.
+        inline_budget = _fe.FLOOR_WAIT_INLINE_S
+        while True:
+            _refused = _gate.refusal(aid, request)
+            if _refused is not None:
+                log.info("acc=%s: %s не отправлен — аккаунт под ограничением (%s)",
+                         aid, ",".join(names)[:80], _refused.status)
+                raise _refused
+            left = max((_fe.floor_remaining(aid, n) for n in names), default=0.0)
+            if left > inline_budget:
+                from telethon.errors import FloodWaitError
+                _fe.note_floor_refused()
+                log.info("acc=%s: %s не отправлен — Telegram просил подождать ещё %.0f с",
+                         aid, ",".join(names)[:80], left)
+                secs = int(left) + 1
+                try:
+                    err = FloodWaitError(request=request, capture=secs)
+                except TypeError:  # другая сигнатура — пауза всё равно та же
+                    err = FloodWaitError(f"A wait of {secs} seconds is required")
+                err.seconds = secs
+                raise err
+            if left <= 0:
+                break
+            inline_budget -= left
             await asyncio.sleep(left)
         try:
             _res = await _orig_call(sender, request, *a, **k)
@@ -401,12 +420,14 @@ def _client_is_connected(client) -> bool:
         return True
 
 
-def _try_acquire_session(key: str) -> bool:
+def _try_acquire_session(key: str, health_hold: _HealthTransportHold | None = None) -> bool:
     if not key:
         return True
     now = time.time()
     with _session_inuse_lock:
         held = _session_inuse.get(key)
+        if isinstance(held, _HealthTransportHold):
+            return False
         if held is not None:
             ts, ref = held
             holder = None
@@ -422,7 +443,7 @@ def _try_acquire_session(key: str) -> bool:
                      else _SESSION_INUSE_BLIND_STALE_S)
             if (now - ts) < limit:
                 return False
-        _session_inuse[key] = (now, None)
+        _session_inuse[key] = (now, None) if health_hold is None else health_hold
         return True
 
 
@@ -440,7 +461,7 @@ def _note_session_holder(key: str, client) -> None:
         return  # объект без слабых ссылок — запись остаётся «слепой»
     with _session_inuse_lock:
         held = _session_inuse.get(key)
-        if held is None:
+        if held is None or isinstance(held, _HealthTransportHold):
             return
         _session_inuse[key] = (held[0], ref)
 
@@ -458,7 +479,7 @@ def _release_session(key: str, client=None) -> None:
         return
     with _session_inuse_lock:
         held = _session_inuse.get(key)
-        if held is None:
+        if held is None or isinstance(held, _HealthTransportHold):
             return
         if client is not None:
             ref = held[1]
@@ -471,6 +492,46 @@ def _release_session(key: str, client=None) -> None:
             if owner is not None and owner is not client:
                 return  # записью владеет уже другой коннект
         _session_inuse.pop(key, None)
+
+
+def _release_health_transport(key: str, hold: _HealthTransportHold) -> None:
+    # A legacy release/reaper cannot drop this holder. A stale callback also
+    # cannot touch a successor; release requires the exact same holder.
+    with _session_inuse_lock:
+        if _session_inuse.get(key) is not hold:
+            return
+        _session_inuse.pop(key, None)
+    hold.client = None
+
+
+async def _confirm_health_transport_closed(key: str, hold: _HealthTransportHold) -> None:
+    try:
+        result = hold.client.disconnect()
+        if inspect.isawaitable(result):
+            await result
+        if _client_is_connected(hold.client):
+            hold.retry_at = hold.loop.time() + _HEALTH_CLOSE_RETRY_BACKOFF_S
+            return
+    except asyncio.CancelledError:
+        hold.retry_at = hold.loop.time() + _HEALTH_CLOSE_RETRY_BACKOFF_S
+        raise
+    except Exception as exc:
+        hold.retry_at = hold.loop.time() + _HEALTH_CLOSE_RETRY_BACKOFF_S
+        log.warning("health transport: disconnect unconfirmed (%s)", type(exc).__name__)
+        return
+    _release_health_transport(key, hold)
+
+
+def _retry_health_transport_close(key: str) -> bool:
+    """Retry only our previous teardown, on its original event loop, never connect."""
+    with _session_inuse_lock:
+        hold = _session_inuse.get(key)
+    if not isinstance(hold, _HealthTransportHold) or hold.cleanup is None:
+        return False
+    if (hold.loop is asyncio.get_running_loop() and hold.cleanup.done()
+            and hold.loop.time() >= hold.retry_at and hold.client is not None):
+        hold.cleanup = hold.loop.create_task(_confirm_health_transport_closed(key, hold))
+    return True
 
 
 def _bind_session_release(client, key: str) -> None:
@@ -4812,20 +4873,28 @@ async def check_account_status_full(
             "no_session": True,
         }
     # Мьютекс сессии: если аккаунт СЕЙЧАС занят операцией/прогревом — НЕ открываем
-    # вторую сессию (это и есть AUTH_KEY_DUPLICATED). Занят = заведомо жив, поэтому
-    # честно докладываем 'active' без второго коннекта. budget=0: проверка не ждёт.
+    # второе подключение (риск AUTH_KEY_DUPLICATED). Значение active сохранено
+    # для совместимости, но session_busy означает, что наблюдения НЕ было.
     _skey = _session_key(session_string, _acc)
-    if not _try_acquire_session(_skey):
+    readonly = not check_spambot and not check_sessions and on_alive is None
+    health_hold = _HealthTransportHold() if readonly else None
+    if not _try_acquire_session(_skey, health_hold):
+        cleanup_pending = readonly and _retry_health_transport_close(_skey)
         return {
             "status": "active",
-            "reason": "Аккаунт сейчас занят операцией (сессия жива) — проверка отложена.",
+            "reason": ("Отключение предыдущего клиента не подтверждено — проверка отложена."
+                       if cleanup_pending else "Сессия используется — проверка отложена."),
             "display_name": "",
             "session_busy": True,
             # Проверки не было вовсе — см. should_persist_account_status.
             "restriction_checked": False,
         }
-    client = _make_client(session_string, _acc, _mutex_managed=True)  # мьютекс держим сами (выше)
+    client = None
     try:
+        # Construction can fail before a client exists; still release our reservation.
+        client = _make_client(session_string, _acc, _mutex_managed=True)
+        if health_hold is not None:
+            health_hold.client = client
         await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
         # Записываем держателя: по нему мьютекс и понимает, что сессия занята.
         # Без этого запись остаётся «слепой» и на аварии, съевшей release,
@@ -4972,15 +5041,13 @@ async def check_account_status_full(
                         "profile": profile,
                     }
         except asyncio.TimeoutError:
-            log_exc_swallow(
-                log,
-                "Таймаут при проверке статуса через @SpamBot — считаем аккаунт активным",
-            )
+            log_exc_swallow(log, "Таймаут при проверке ограничений через @SpamBot")
         except Exception:
-            log_exc_swallow(log, "Сбой в check_account_status_full")
+            log_exc_swallow(log, "Сбой проверки ограничений через @SpamBot")
         return {
-            "status": "active",
-            "reason": "Аккаунт активен",
+            "status": "unknown",
+            "restriction_checked": False,
+            "reason": "Сессия отвечает, но ограничения Telegram не удалось проверить.",
             "display_name": display_name,
             "profile": profile,
         }
@@ -5072,8 +5139,9 @@ async def check_account_status_full(
             }
         log.exception("check_account_status_full error: %s", e)
         return {
-            "status": "active",
-            "reason": f"Нет данных: {err[:120]}",
+            "status": "unknown",
+            "restriction_checked": False,
+            "reason": "Связь с Telegram не подтверждена, состояние ограничений неизвестно.",
             "display_name": "",
         }
     finally:
@@ -5081,12 +5149,22 @@ async def check_account_status_full(
         # оставалась онлайн с IP проверки, а затем операция коннектила ту же сессию
         # с другого IP → AUTH_KEY_DUPLICATED (безвозвратно). Теперь всегда рвём
         # коннект и освобождаем мьютекс сессии.
-        try:
-            if client is not None and client.is_connected():
-                await safe_disconnect(client)
-        except Exception:
-            log_exc_swallow(log, "check_account_status_full: disconnect")
-        _release_session(_skey, client)
+        if health_hold is not None:
+            if client is None:
+                _release_health_transport(_skey, health_hold)
+            else:
+                # asyncio.wait does not cancel its child on timeout or parent
+                # cancellation; only confirmed teardown can drop the fence.
+                cleanup = asyncio.create_task(_confirm_health_transport_closed(_skey, health_hold))
+                health_hold.cleanup = cleanup
+                await asyncio.wait({cleanup}, timeout=_HEALTH_CLOSE_WAIT_S)
+        else:
+            try:
+                if client is not None and client.is_connected():
+                    await safe_disconnect(client)
+            except Exception:
+                log_exc_swallow(log, "check_account_status_full: disconnect")
+            _release_session(_skey, client)
 
 
 # ── Session Health Monitor (мониторинг сессий) ──────────────────────────────
@@ -5120,12 +5198,13 @@ async def _check_all_sessions(pool: "asyncpg.Pool", bot=None) -> None:
     # с двух адресов — это AUTH_KEY_DUPLICATED, то есть проверка здоровья сама
     # создаёт ту поломку, которую ищет.
     from database.db import telethon_accounts_query as _tq
+    from services import session_monitor_verdict as _monitor_verdict
 
     accounts = await pool.fetch(
         _tq(
             """a.is_active = TRUE AND a.session_str IS NOT NULL
                AND COALESCE(a.in_operation, FALSE) = FALSE""",
-            extra_cols=("a.session_conflict_at, a.foreign_session_hashes, "
+            extra_cols=("a.health_state_revision, a.session_conflict_at, a.foreign_session_hashes, "
                         "a.trusted_session_hashes, a.username, "
                         "(a.twofa_enc IS NOT NULL) AS twofa_saved, a.reserve_auth_hash, "
                         "(a.reserve_session_enc IS NOT NULL) AS has_reserve, "
@@ -5139,6 +5218,10 @@ async def _check_all_sessions(pool: "asyncpg.Pool", bot=None) -> None:
     
     checked = 0
     failed = 0
+    busy = 0
+    unadmitted = 0
+    stale = 0
+    unobserved = 0
     # Автозащита (session_watch.guard): политика владельца читается раз за
     # проход, отчёт уходит одним сообщением на владельца в конце.
     _guard_cfg: dict = {}
@@ -5147,46 +5230,51 @@ async def _check_all_sessions(pool: "asyncpg.Pool", bot=None) -> None:
     for acc in accounts:
         if not acc["session_str"]:
             continue
-        # Атомарный захват у арбитра op_worker ПЕРЕД коннектом: check_account_
-        # status_full открывает ЖИВУЮ сессию. Снимок is_account_in_use оставлял
-        # окно гонки — операция захватывала аккаунт между проверкой и коннектом →
-        # одна сессия с двух IP = AUTH_KEY_DUPLICATED (особенно свежий флот).
-        _opw = None
-        _leased = True
+        _owner = acc["owner_id"]
+        # Read ancillary settings first, so they cannot stall a granted turn
+        # while the account identity or selected route is being replaced.
+        if _owner and _owner not in _guard_cfg:
+            try:
+                from services import account_shield as _shield
+                _guard_cfg[_owner] = await _shield.get_shield_config(pool, _owner)
+            except Exception as exc:
+                log.debug("session_health: shield policy unavailable owner=%s (%s)",
+                          _owner, type(exc).__name__)
+                _guard_cfg[_owner] = None
+        _cfg = _guard_cfg.get(_owner)
+        # Only a confirmed grant against the current owned DB snapshot can
+        # open this client's transport. Never fall back to a process-local claim.
         try:
-            from services import op_worker as _opw_mod
-            _opw = _opw_mod
-            _leased = await _opw.try_claim_account(int(acc["id"]))
-        except Exception:
-            _opw = None
-            _leased = True
+            from services import op_worker as _opw
+            _leased = await _opw.try_claim_session_monitor(
+                pool, _owner, acc["id"], revision=acc["health_state_revision"],
+                proxy_url=acc["proxy_url"], relay_url=acc["cf_relay_url"],
+            )
+        except Exception as exc:
+            log.warning("session_health: admission unconfirmed (%s)", type(exc).__name__)
+            _leased = False
         if not _leased:
+            unadmitted += 1
             continue
         try:
             from services import session_watch as _sw
-            _owner = int(acc["owner_id"]) if acc.get("owner_id") else 0
-            if _owner and _owner not in _guard_cfg:
-                try:
-                    from services import account_shield as _shield
-                    _guard_cfg[_owner] = await _shield.get_shield_config(pool, _owner)
-                except Exception as exc:
-                    log.debug("session_health: политика щита owner=%s: %s", _owner, exc)
-                    _guard_cfg[_owner] = None
-            _cfg = _guard_cfg.get(_owner)
             _guarded: dict = {}
 
             _alarm_found: dict = {}
 
             async def _on_alive(client, profile, _acc=dict(acc), _cfg=_cfg, _out=_guarded,
                                 _alarm_out=_alarm_found):
+                if not await _monitor_verdict.is_current(pool, _acc, worker_id=_opw._WORKER_ID):
+                    return
                 # Сигналы атаки — ДО того, как из списка уберут наш запасной
                 # сеанс: время его входа гасит «чужой» код, которым он вошёл.
                 from services import account_alarm as _alarm
                 _alarm_out.update(await _alarm.inspect(
                     client, _acc, profile, _cfg, list(profile.get("authorizations") or [])))
                 _sw.drop_own_reserve(profile, _acc)
-                if _cfg is not None and (_cfg.guard_sessions or _cfg.guard_twofa
-                                         or _cfg.guard_reserve):
+                if (_cfg is not None and (_cfg.guard_sessions or _cfg.guard_twofa
+                                          or _cfg.guard_reserve)
+                        and await _monitor_verdict.is_current(pool, _acc, worker_id=_opw._WORKER_ID)):
                     _out.update(await _sw.guard(pool, client, _acc, profile, _cfg,
                                                 _guard_budget))
 
@@ -5194,7 +5282,21 @@ async def _check_all_sessions(pool: "asyncpg.Pool", bot=None) -> None:
                 acc["session_str"], _acc=dict(acc), check_spambot=False,
                 check_sessions=True, on_alive=_on_alive,
             )
-            new_status = result["status"]
+            if result.get("session_busy") is True:
+                # A local reservation is not evidence about Telegram. Leave the
+                # previous verdict and conflict marker intact for a real probe.
+                busy += 1
+                continue
+            settled = await _monitor_verdict.settle(
+                pool, acc, worker_id=_opw._WORKER_ID, result=result,
+            )
+            if settled is None:
+                stale += 1
+                continue
+            if not settled.observed:
+                unobserved += 1
+                continue
+            new_status = settled.status
             # Чужие сеансы — тем же соединением (services/session_watch).
             _prof = result.get("profile") or {}
             _auths = _prof.get("authorizations")
@@ -5203,75 +5305,20 @@ async def _check_all_sessions(pool: "asyncpg.Pool", bot=None) -> None:
                                  unsettled=_guarded.get("unsettled"),
                                  twofa_on=_prof.get("twofa_on"),
                                  own_created=int(_prof.get("own_session_created") or 0))
-            if _alarm_found:
+            if _alarm_found and settled.confirmed_revision is not None:
                 from services import account_alarm as _alarm
-                await _alarm.record(pool, dict(acc), _alarm_found, bot=bot)
+                await _alarm.record(pool, dict(acc), _alarm_found, bot=bot,
+                                    confirmed_revision=settled.confirmed_revision)
             if _guarded.get("closed") or _guarded.get("twofa") or _guarded.get("reserve"):
                 _guard_rows.setdefault(_owner, []).append((_sw.acc_label(dict(acc)), _guarded))
-            old_status = acc["acc_status"] or "active"
-
-            # ── РАЗОВЫЙ конфликт сессии не паркует аккаунт ───────────────────
-            # AUTH_KEY_DUPLICATED значит «этот же ключ прямо сейчас используется
-            # с другого IP». Причина бывает внешняя и мимолётная: сессия ещё
-            # открыта на телефоне владельца, у прежнего хозяина, в соседней
-            # панели. Ставить за это cooldown с первого раза нельзя: один проход
-            # монитора так пометил ВЕСЬ свежий флот из 39 аккаунтов, а cooldown
-            # исключает аккаунт из прогрева и иммунитета. Первый конфликт
-            # запоминаем, статус не трогаем; парковка — только если он
-            # повторился, то есть устойчив.
-            if result.get("session_conflict"):
-                _seen_before = acc.get("session_conflict_at") is not None
-                await pool.execute(
-                    "UPDATE tg_accounts SET session_conflict_at = NOW() WHERE id=$1",
-                    acc["id"])
-                if not _seen_before:
-                    log.warning(
-                        "session_health: acc=%d конфликт сессии замечен ВПЕРВЫЕ — "
-                        "статус не меняем, проверим на следующем проходе", acc["id"])
-                    checked += 1
-                    continue
-                log.warning(
-                    "session_health: acc=%d конфликт сессии ПОВТОРЯЕТСЯ — "
-                    "ставим cooldown", acc["id"])
-            elif acc.get("session_conflict_at") is not None:
-                # Проверка прошла чисто — снимаем отметку, счёт начинается заново.
-                await pool.execute(
-                    "UPDATE tg_accounts SET session_conflict_at = NULL WHERE id=$1",
-                    acc["id"])
-
-            # Монитор ходит БЕЗ @SpamBot: его «активен» значит «сессия жива», и
-            # ограничение он не видит. Замороженный аккаунт get_me проходит, и
-            # раньше раз в шесть часов его (и спам-блок) молча переписывало в
-            # 'active' — то есть возвращало в работу. Снимать ограничение может
-            # только проверка, которая его видит.
-            from services.account_status import RESTRICTED_STATUSES as _RESTRICTED
-            if (new_status == "active"
-                    and result.get("restriction_checked") is False
-                    and str(old_status).lower() in _RESTRICTED):
-                new_status = old_status
-
-            # Update status if changed
-            if new_status != old_status:
-                # set_status обогащает событие причиной; status_reason на самой
-                # записи аккаунта обновляем отдельно — это разные поля и разные
-                # потребители (карточка аккаунта против разбора потерь).
-                from services import account_status as _acc_status
-
-                await _acc_status.set_status(
-                    pool,
-                    acc["id"],
-                    new_status,
-                    reason=str(result.get("reason", ""))[:200] or None,
-                    source="session_health",
-                )
-                await pool.execute(
-                    "UPDATE tg_accounts SET status_reason=$1 WHERE id=$2",
-                    result.get("reason", ""), acc["id"],
-                )
+            if settled.conflict == "first":
+                log.warning("session_health: acc=%d первый конфликт, статус сохранён", acc["id"])
+            elif settled.conflict == "repeated":
+                log.warning("session_health: acc=%d повторный конфликт сессии", acc["id"])
+            if settled.changed:
                 log.info(
-                    "session_health: acc=%d phone=%s status %s→%s: %s",
-                    acc["id"], acc.get("phone"), old_status, new_status,
-                    result.get("reason", "")[:80],
+                    "session_health: acc=%d status %s→%s",
+                    acc["id"], settled.old_status, new_status,
                 )
                 # Обход флота раз в 6 часов находит умершие сессии первым, а
                 # владельцу о них сообщал только частый монитор — по пять
@@ -5279,10 +5326,12 @@ async def _check_all_sessions(pool: "asyncpg.Pool", bot=None) -> None:
                 # тот же, что у монитора: одно сообщение, а не два.
                 # С запасным ключом сессия поднимется сама (session_watch.
                 # run_reserve_keeper) — «аккаунт выпал» тогда было бы ложной тревогой.
-                if (new_status in ("session_expired", "banned", "deactivated")
+                if (settled.confirmed_revision is not None
+                        and new_status in ("session_expired", "banned", "deactivated")
                         and not (new_status == "session_expired" and acc.get("has_reserve"))):
                     from services import session_watch as _sw
-                    await _sw.notify_lost(pool, dict(acc), new_status, bot=bot)
+                    await _sw.notify_lost(pool, dict(acc), new_status, bot=bot,
+                                          confirmed_revision=settled.confirmed_revision)
             checked += 1
         except Exception as e:
             failed += 1
@@ -5298,7 +5347,9 @@ async def _check_all_sessions(pool: "asyncpg.Pool", bot=None) -> None:
         from services import session_watch as _sw
         for _owner, _rows in _guard_rows.items():
             await _sw.send_guard_report(pool, bot, _owner, _rows)
-    log.info("session_health_monitor: checked=%d failed=%d total=%d", checked, failed, len(accounts))
+    log.info("session_health_monitor: checked=%d failed=%d busy=%d total=%d "
+             "unadmitted=%d stale=%d unobserved=%d",
+             checked, failed, busy, len(accounts), unadmitted, stale, unobserved)
 
 
 async def get_channel_members_count(

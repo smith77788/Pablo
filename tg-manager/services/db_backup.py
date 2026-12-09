@@ -33,10 +33,12 @@ import io
 import json
 import logging
 import os
+import re
 import tarfile
 import time
 from datetime import datetime, timezone
 from typing import Awaitable, Callable, Optional
+from uuid import uuid4
 
 log = logging.getLogger(__name__)
 
@@ -166,25 +168,85 @@ def decrypt_archive(blob: bytes) -> bytes:
 
 
 # ── Снятие дампа ───────────────────────────────────────────────────────────────
+def _public_ident(name: str) -> str:
+    return 'public."' + name.replace('"', '""') + '"'
+
+
 async def _list_tables(conn, exclude: set[str]) -> list[str]:
     rows = await conn.fetch(
         "SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename")
     return [r["tablename"] for r in rows if r["tablename"] not in exclude]
 
 
-async def _dump_sequences(conn) -> dict[str, int]:
-    rows = await conn.fetch(
-        "SELECT sequence_name FROM information_schema.sequences WHERE sequence_schema='public'")
-    out: dict[str, int] = {}
-    for r in rows:
-        name = r["sequence_name"]
+async def _log_sequence_read_preflight(conn) -> None:
+    """Report aggregate read ACLs on the same connection that takes the backup.
+
+    Diagnostic only: a missing privilege or a failed check must not alter
+    archive creation. A savepoint contains PostgreSQL statement failures.
+    """
+    try:
+        async with conn.transaction():
+            row = await conn.fetchrow("""
+                SELECT count(*) AS total,
+                       count(*) FILTER (
+                           WHERE NOT pg_catalog.has_schema_privilege(n.oid, 'USAGE')
+                              OR NOT pg_catalog.has_sequence_privilege(c.oid, 'SELECT')
+                       ) AS unavailable
+                  FROM pg_catalog.pg_namespace n
+                  JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid
+                 WHERE n.nspname = 'public' AND c.relkind = 'S'
+            """, timeout=3.0)
+    except Exception as exc:
+        log.warning("backup sequence read preflight failed: error_type=%s", type(exc).__name__)
+        return
+    log.info("backup sequence read preflight: total=%d unavailable=%d", row["total"], row["unavailable"])
+
+
+def _backup_sqlstate(error: Exception) -> str | None:
+    state = getattr(error, "sqlstate", None)
+    return state if isinstance(state, str) and re.fullmatch(r"[0-9A-Z]{5}", state) else None
+
+
+class _SequenceDumpError(RuntimeError):
+    """No sequence names, values or driver details may reach logs or chat."""
+
+    def __init__(self, message: str, sqlstate: str | None = None):
+        super().__init__(message)
+        self.sqlstate = sqlstate
+
+
+async def _dump_sequences(conn) -> tuple[dict[str, int], dict[str, bool]]:
+    # information_schema hides sequences when the backup role has no grants.
+    # Omitting one would make a syntactically valid archive lose its ID state.
+    try:
+        rows = await conn.fetch("""
+            SELECT c.relname AS sequence_name
+            FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public' AND c.relkind = 'S'
+            ORDER BY c.relname
+        """)
+    except Exception as exc:
+        raise _SequenceDumpError("не удалось прочитать каталог последовательностей",
+                                 _backup_sqlstate(exc)) from None
+    values: dict[str, int] = {}
+    called: dict[str, bool] = {}
+    for row in rows:
         try:
-            val = await conn.fetchval(f'SELECT last_value FROM "{name}"')
-            if val is not None:
-                out[name] = int(val)
-        except Exception:
-            log.debug("db_backup: секвенция %s недоступна", name)
-    return out
+            name = row["sequence_name"]
+            state = await conn.fetchrow(f"SELECT last_value, is_called FROM {_public_ident(name)}")
+            value = state["last_value"] if state is not None else None
+            flag = state["is_called"] if state is not None else None
+        except Exception as exc:
+            code = _backup_sqlstate(exc)
+            reason = ("недостаточно прав SELECT для чтения последовательности (42501)"
+                      if code == "42501" else "не удалось прочитать состояние последовательности")
+            raise _SequenceDumpError(reason, code) from None
+        if type(value) is not int or type(flag) is not bool:
+            raise _SequenceDumpError("полное состояние последовательности недоступно")
+        values[name] = value
+        called[name] = flag
+    return values, called
 
 
 async def create_archive(pool, *, exclude: Optional[set[str]] = None) -> bytes:
@@ -209,16 +271,17 @@ async def create_archive(pool, *, exclude: Optional[set[str]] = None) -> bytes:
         # дампами разных таблиц дают несогласованный архив (child ссылается на
         # parent, которого нет в его дампе). При restore FK-триггеры выключены
         # (session_replication_role=replica), поэтому такой мусор зальётся МОЛЧА.
-        # Так же обеспечивает консистентность pg_dump.
+        # Это согласованный снимок строк таблиц; счётчики не подчиняются MVCC.
         async with conn.transaction(isolation="repeatable_read"):
             tables = await _list_tables(conn, exclude)
-            manifest["sequences"] = await _dump_sequences(conn)
+            await _log_sequence_read_preflight(conn)
+            manifest["sequences"], manifest["sequence_is_called"] = await _dump_sequences(conn)
             with tarfile.open(fileobj=buf, mode="w:gz") as tar:
                 for tbl in tables:
                     data = io.BytesIO()
                     # COPY на стороне сервера — версионно-независимо и потоково.
                     status = await conn.copy_from_query(
-                        f"SELECT * FROM {_public_table(tbl)}", output=data, format="csv", header=True)
+                        f"SELECT * FROM {_public_ident(tbl)}", output=data, format="csv", header=True)
                     raw = data.getvalue()
                     manifest["tables"].append(tbl)
                     # PostgreSQL already counts records, including multiline CSV fields.
@@ -243,17 +306,24 @@ def split_parts(data: bytes, part_size: int = _PART_LIMIT) -> list[bytes]:
 
 
 # ── Отправка в Telegram ────────────────────────────────────────────────────────
-async def send_backup(bot, chat_id: int, archive: bytes, *, caption_note: str = "") -> int:
+def _backup_document(payload: bytes) -> tuple[str, str]:
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    ext = "tar.gz.enc" if is_encrypted_archive(payload) else "tar.gz"
+    # Manual and scheduled backups may share a clock second; a unique name
+    # keeps S3 PUTs and Telegram multipart filenames from colliding.
+    return ts, f"infragram_backup_{ts}_{uuid4().hex}.{ext}"
+
+
+async def send_backup(bot, chat_id: int, archive: bytes, *, caption_note: str = "",
+                      backup_document: tuple[str, str] | None = None) -> int:
     """Отправить архив (с нарезкой на части) документами в чат. Возвращает число частей."""
     from aiogram.types import BufferedInputFile
 
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    ts, filename = backup_document or _backup_document(archive)
     parts = split_parts(archive, _PART_LIMIT)
     total = len(parts)
     for idx, part in enumerate(parts, 1):
-        ext = "tar.gz.enc" if is_encrypted_archive(archive) else "tar.gz"
-        name = f"infragram_backup_{ts}.{ext}" if total == 1 \
-            else f"infragram_backup_{ts}.{ext}.part{idx:03d}of{total:03d}"
+        name = filename if total == 1 else f"{filename}.part{idx:03d}of{total:03d}"
         cap = None
         if idx == 1:
             size_mb = len(archive) / (1024 * 1024)
@@ -320,11 +390,15 @@ def parse_archive(archive: bytes) -> tuple[dict, dict[str, bytes]]:
             or any(not isinstance(name, str) for name in listed)
             or len(listed) != len(set(listed)) or set(listed) != set(tables)):
         raise ValueError("таблицы в архиве не совпадают с непустым списком манифеста")
+    if "sequence_is_called" in manifest:
+        called = manifest["sequence_is_called"]
+        sequences = manifest.get("sequences")
+        if (not isinstance(called, dict) or not isinstance(sequences, dict)
+                or set(called) != set(sequences)
+                or any(type(flag) is not bool for flag in called.values())
+                or any(type(val) is not int for val in sequences.values())):
+            raise ValueError("неверное состояние последовательностей в манифесте")
     return manifest, tables
-
-
-def _public_table(name: str) -> str:
-    return 'public."' + name.replace('"', '""') + '"'
 
 
 def _csv_columns(raw: bytes) -> list[str]:
@@ -361,6 +435,17 @@ async def _restore_shape(conn, columns: dict[str, list[str]]) -> tuple[list[str]
     return missing, different
 
 
+def _archive_sequence_values(manifest: dict) -> dict[str, int]:
+    """Both restore paths accept the same bigint counters, including legacy v1."""
+    sequences = manifest.get("sequences", {})
+    if not isinstance(sequences, dict) or any(
+        not name or "\x00" in name or type(value) is not int or not -(2**63) <= value < 2**63
+        for name, value in sequences.items()
+    ):
+        raise ValueError("неверное состояние последовательностей в манифесте")
+    return sequences
+
+
 async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dict:
     """Восстановить данные из архива. ВНИМАНИЕ: перезаписывает таблицы из дампа.
 
@@ -368,23 +453,37 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
     заливаются при выключенных FK-триггерах (session_replication_role=replica),
     затем поправляются секвенции. Возвращает отчёт {restored, skipped, rows}.
     При truncate=True каскад очищает и зависимые таблицы, в том числе
-    исключённые из дампа журналы. Использовать только для подготовленной базы.
+    исключённые из дампа журналы. Только для подготовленной базы без активных
+    писателей. Роль восстановления должна владеть последовательностями или
+    иметь полномочия их владельца. Любая ошибка восстановления счётчика
+    откатывает транзакцию вместе с таблицами.
     """
     manifest, tables = parse_archive(archive)
     columns = _archive_columns(tables)
+    sequences = _archive_sequence_values(manifest)
+    called = manifest.get("sequence_is_called", {})
     report = {"restored": [], "skipped": [], "rows": 0}
     async with pool.acquire() as conn:
         async with conn.transaction():
+            # PostgreSQL truncates overlong identifiers even when quoted.
+            if sequences and await conn.fetchval("""
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_catalog.unnest($1::text[]) AS manifest(name)
+                    WHERE pg_catalog.octet_length(name)
+                          > pg_catalog.current_setting('max_identifier_length')::int
+                )
+            """, list(sequences)):
+                raise ValueError("слишком длинное имя последовательности в манифесте")
             missing, different = await _restore_shape(conn, columns)
             if different:
                 raise ValueError("состав столбцов отличается: " + ", ".join(different))
             report["skipped"] = missing
             present = [t for t in tables if t not in missing]
-            await conn.execute("SET session_replication_role = replica")
+            await conn.execute("SET LOCAL session_replication_role = replica")
             # Один TRUNCATE сохраняет согласованность целевого набора.
             # CASCADE нужен для исключённых из штатных архивов журналов с FK.
             if truncate and present:
-                targets = ", ".join(_public_table(t) for t in present)
+                targets = ", ".join(_public_ident(t) for t in present)
                 await conn.execute(f"TRUNCATE TABLE {targets} CASCADE")
             for tbl in present:
                 status = await conn.copy_to_table(
@@ -392,18 +491,14 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
                     columns=columns[tbl], format="csv", header=True)
                 report["restored"].append(tbl)
                 report["rows"] += int(status.removeprefix("COPY "))
-            # Секвенции — после заливки данных.
-            for name, val in (manifest.get("sequences") or {}).items():
-                # Точка сохранения: восстановление идёт одной транзакцией, и
-                # одна отсутствующая секвенция без неё ломала всю транзакцию —
-                # откатывалось восстановление ВСЕХ таблиц.
-                try:
-                    async with conn.transaction():
-                        await conn.execute(
-                            'SELECT setval($1, $2, true)', name, int(val))
-                except Exception:
-                    log.debug("restore: секвенция %s не выставлена", name)
-            await conn.execute("SET session_replication_role = default")
+            for name, value in sorted(sequences.items()):
+                ident = _public_ident(name)
+                # RESTART rewrites the sequence into transaction-owned storage.
+                # Set the exact called flag there; nextval would advance the
+                # stored value with CACHE > 1, and plain setval cannot roll back.
+                await conn.execute(f"ALTER SEQUENCE {ident} RESTART WITH {value}")
+                if called.get(name, True):  # Legacy v1 archives assume called.
+                    await conn.execute("SELECT setval($1, $2, true)", ident, value)
     return report
 
 
@@ -420,7 +515,7 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
 #     обратно и разбирается. Дешево, ловит порчу архива и ключа.
 #   * restore_drill — раз в DB_RESTORE_DRILL_EVERY бэкапов (по умолчанию 28,
 #     около недели при шаге 6 ч) архив по-настоящему заливается COPY во
-#     временную схему той же базы, и число строк сверяется с CSV. Всё внутри
+#     временные таблицы текущего сеанса, и число строк сверяется с CSV. Всё внутри
 #     транзакции, которая откатывается: следов в базе не остаётся, отдельная
 #     база и права CREATE DATABASE не нужны.
 
@@ -435,21 +530,60 @@ def verify_payload(payload: bytes, archive: bytes) -> dict:
     return {"tables": len(tables)}
 
 
+_COPY_CSV_MARKERS = re.compile(br'["]|\r\n|[\r\n]')
+
+
 def _csv_rows(raw: bytes) -> int:
-    """Число строк данных в CSV (с учётом переводов строк внутри кавычек)."""
-    reader = csv.reader(io.StringIO(raw.decode("utf-8")))
-    return max(0, sum(1 for _ in reader) - 1)
+    """Count COPY CSV records after PostgreSQL has already validated the data.
+
+    A quote pair cancels out (including doubled literal quotes). Skip record
+    separators inside a quoted field and count CRLF as one delimiter. Counting
+    markers, rather than materializing fields, has no Python CSV cell-size
+    ceiling and avoids a second decoded copy of a potentially large table.
+    """
+    quoted = False
+    records = 0
+    boundary = 0
+    for marker in _COPY_CSV_MARKERS.finditer(raw):
+        if raw[marker.start()] == 34:  # CSV double quote
+            quoted = not quoted
+        elif not quoted:
+            records += 1
+            boundary = marker.end()
+    if quoted:
+        raise ValueError("незакрытая кавычка в CSV")
+    return max(0, records + (boundary < len(raw)) - 1)
+
+
+async def _drill_sequence_checks(conn, sequences: dict[str, int]) -> dict:
+    """Check saved counters against target metadata only; never touch current state."""
+    rows = await conn.fetch("""
+        SELECT c.relname::text AS name, s.seqmin, s.seqmax
+          FROM pg_catalog.pg_namespace n
+          JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid
+          JOIN pg_catalog.pg_sequence s ON s.seqrelid = c.oid
+         WHERE n.nspname = 'public' AND c.relkind = 'S'
+           AND c.relname::text COLLATE pg_catalog."C" = ANY($1::text[])
+    """, list(sequences)) if sequences else []
+    bounds = {r["name"]: (r["seqmin"], r["seqmax"]) for r in rows}
+    missing = sorted(sequences.keys() - bounds.keys())
+    out_of_range = sorted(name for name, (lo, hi) in bounds.items()
+                          if not lo <= sequences[name] <= hi)
+    return {"recorded": len(sequences), "checked": len(bounds) - len(out_of_range),
+            "missing": missing, "out_of_range": out_of_range}
 
 
 async def restore_drill(pool, archive: bytes) -> dict:
-    """Учение: залить архив во временную схему и сверить строки. Без следов.
+    """Учение: сверить строки во временных таблицах и границы сохранённых счётчиков.
 
-    Возвращает {ok, tables, rows, mismatched: [...], skipped: [...]}.
+    Метаданные не доказывают полноту архива или полномочия для записи в public.
+    Изменения временных таблиц откатываются.
     """
-    _manifest, tables = parse_archive(archive)
+    manifest, tables = parse_archive(archive)
     columns = _archive_columns(tables)
+    sequences = _archive_sequence_values(manifest)
     report = {"ok": False, "tables": 0, "rows": 0, "mismatched": [], "skipped": []}
-    schema = "restore_drill_tmp"
+    schema = "pg_temp"
     async with pool.acquire() as conn:
         tr = conn.transaction()
         await tr.start()
@@ -458,13 +592,12 @@ async def restore_drill(pool, archive: bytes) -> dict:
             report["skipped"] = missing
             report["mismatched"] = [f"{t}: состав столбцов отличается" for t in different]
             rejected = set(missing) | set(different)
-            await conn.execute(f'CREATE SCHEMA "{schema}"')
             for tbl, raw in tables.items():
                 if tbl in rejected:
                     continue
                 quoted = '"' + tbl.replace('"', '""') + '"'
                 await conn.execute(
-                    f'CREATE TABLE "{schema}".{quoted} (LIKE {_public_table(tbl)} INCLUDING DEFAULTS)')
+                    f'CREATE TEMP TABLE {quoted} (LIKE {_public_ident(tbl)}) ON COMMIT DROP')
                 await conn.copy_to_table(tbl, schema_name=schema, source=io.BytesIO(raw),
                                          columns=columns[tbl], format="csv", header=True)
                 got = await conn.fetchval(f'SELECT count(*) FROM "{schema}".{quoted}')
@@ -473,7 +606,9 @@ async def restore_drill(pool, archive: bytes) -> dict:
                 report["rows"] += int(got)
                 if int(got) != want:
                     report["mismatched"].append(f"{tbl}: {got} из {want}")
-            report["ok"] = bool(report["tables"]) and not (report["mismatched"] or report["skipped"])
+            counters = report["sequence_checks"] = await _drill_sequence_checks(conn, sequences)
+            report["ok"] = bool(report["tables"]) and not (
+                report["mismatched"] or report["skipped"] or counters["missing"] or counters["out_of_range"])
         finally:
             await tr.rollback()
     return report
@@ -580,9 +715,20 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
         return {"ok": False, "error": "нет назначения: задайте DB_BACKUP_CHAT_ID или ADMIN_IDS"}
     try:
         archive = await create_archive(pool)
-    except Exception as e:
-        log.warning("db_backup: снятие дампа упало: %s", e, exc_info=True)
-        return {"ok": False, "error": f"дамп: {e}"}
+    except _SequenceDumpError as exc:
+        log.warning("db_backup: проверка счётчиков не прошла (SQLSTATE=%s)", exc.sqlstate or "нет")
+        return {"ok": False, "error": f"дамп: {exc}"}
+    except Exception as exc:  # noqa: BLE001 - archive construction is a failure boundary
+        # PostgreSQL diagnostics can contain relation names and field data.
+        # The reason and SQLSTATE are useful without the text or traceback.
+        state = _backup_sqlstate(exc)
+        log.warning("db_backup: снятие дампа упало (тип=%s, SQLSTATE=%s)",
+                    type(exc).__name__, state or "нет")
+        message = ("недостаточно прав чтения для резервной копии"
+                   if state == "42501" else "не удалось сформировать резервную копию")
+        if state:
+            message += f" ({state})"
+        return {"ok": False, "error": f"дамп: {message}"}
     payload = archive
     if _encrypt_enabled():
         try:
@@ -613,26 +759,35 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
             try:
                 rep = await restore_drill(pool, archive)
                 result["drill"] = rep
+                counters = rep["sequence_checks"]
                 if rep["ok"]:
                     note = (note + "\n" if note else "") + (
-                        f"🧪 Учение восстановления: {rep['tables']} таблиц, "
-                        f"{rep['rows']} строк — ок")
+                        f"🧪 Учение восстановления: {rep['tables']} таблиц, {rep['rows']} строк — ок. "
+                        f"Проверены границы счётчиков из архива: {counters['checked']}.")
                 else:
                     mismatched = len(rep["mismatched"])
                     skipped = len(rep["skipped"])
+                    missing = len(counters["missing"])
+                    out_of_range = len(counters["out_of_range"])
                     log.error("db_backup: учение восстановления не пройдено: расхождения=%d, "
-                              "отсутствуют в целевой схеме=%d", mismatched, skipped)
+                              "отсутствуют таблицы=%d, отсутствуют счётчики=%d, вне границ=%d",
+                              mismatched, skipped, missing, out_of_range)
                     note = (note + "\n" if note else "") + (
-                        f"⚠️ Учение восстановления не пройдено: расхождения: {mismatched}, "
-                        f"нет в целевой схеме: {skipped}")
+                        f"⚠️ Учение не пройдено. Таблицы: расхождения {mismatched}, отсутствуют {skipped}. "
+                        f"Счётчики: отсутствуют {missing}, вне границ {out_of_range}.")
             except Exception as e:
-                log.error("db_backup: учение восстановления упало: %s", e, exc_info=True)
-                result["drill"] = {"ok": False, "error": str(e)}
+                # PostgreSQL COPY errors can include a literal field value or a
+                # complete source row. Keep the SQLSTATE, not the raw exception.
+                state = _backup_sqlstate(e)
+                log.error("db_backup: учение восстановления упало (тип=%s, SQLSTATE=%s)",
+                          type(e).__name__, state or "нет")
+                result["drill"] = {"ok": False, "error": "учение восстановления упало"}
+                if state:
+                    result["drill"]["sqlstate"] = state
                 note = (note + "\n" if note else "") + "⚠️ Учение восстановления упало"
+    backup_document = _backup_document(payload)
     try:
-        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        ext = "tar.gz.enc" if is_encrypted_archive(payload) else "tar.gz"
-        key = await upload_to_s3(payload, f"infragram_backup_{ts}.{ext}")
+        key = await upload_to_s3(payload, backup_document[1])
         if key:
             result["s3"] = key
             note = (note + "\n" if note else "") + "☁️ Копия в S3"
@@ -641,7 +796,8 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
         log.error("db_backup: загрузка в S3 упала: %s", e, exc_info=True)
         result["s3_error"] = str(e)
     try:
-        parts = await send_backup(bot, chat_id, payload, caption_note=note)
+        parts = await send_backup(bot, chat_id, payload, caption_note=note,
+                                  backup_document=backup_document)
     except Exception as e:
         log.warning("db_backup: отправка упала: %s", e, exc_info=True)
         return {**result, "ok": bool(result.get("s3")), "error": f"отправка: {e}"}

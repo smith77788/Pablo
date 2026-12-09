@@ -28,16 +28,17 @@ from tests.miniapp_routes import registered_routes
 
 
 class _Pool:
-    """Отдаёт версию и текущую карточку, различая их по самому запросу."""
+    """Предпросмотр читает версию и карточку одним соединённым запросом."""
 
     def __init__(self, snapshot, current):
         self._snapshot = snapshot
         self._current = current
 
     async def fetchrow(self, sql, *params):
-        if 'contact_versions' in sql:
-            return {'snapshot': self._snapshot} if self._snapshot is not None else None
-        return self._current
+        assert 'contact_versions' in sql and 'unified_contacts' in sql
+        if self._snapshot is None or self._current is None:
+            return None
+        return {**self._current, 'snapshot': self._snapshot, 'restore_version_id': 3}
 
 
 CURRENT = {
@@ -83,25 +84,21 @@ def test_a_missing_version_is_not_an_empty_diff():
 
 def test_the_screen_asks_the_server_before_asking_the_owner():
     body = js_function('rollbackVersion')
-    i = body.index("'/api/miniapp/uch/contacts/'")
-    assert body.index('askConfirm') > i, "вопрос задаётся раньше, чем известно, что изменится"
-    # Вопрос перечисляет поля и значения, а не только номер версии.
-    assert 'c.label' in body, "подтверждение снова не называет поля"
-    assert 'verVal(c.from)' in body and 'verVal(c.to)' in body, (
-        "подтверждение не показывает, что на что меняется")
-    assert "plural(" in body and "num(" in body, "«изменит 2 поле» — так не говорят"
+    i = body.index('await api(path)')
+    assert body.index('reviewContactRestore') > i
+    dialog = js_function('reviewContactRestore')
+    assert 'esc(c.label)' in dialog
+    assert 'esc(value(c.from))' in dialog and 'esc(value(c.to))' in dialog
+    assert 'plural(count' in dialog and 'num(count)' in dialog
 
 
 def test_refusal_and_an_empty_diff_both_stop_the_request():
     body = js_function('rollbackVersion')
-    import re
-    assert re.search(r"if\s*\(\s*!\s*await askConfirm\(", body), (
-        "«Отмена» не останавливает перезапись")
-    # Совпадение с текущей карточкой — выход до запроса, а не «успешный» откат.
-    assert 'if (!ch.length)' in body, (
-        'при совпадении версии с карточкой откат уходит молча')
+    assert 'if (!await reviewContactRestore(' in body
+    assert 'if (!ch.length)' in body
     i = body.index('if (!ch.length)')
-    j = body.index("{method:'POST'}")
+    j = body.index("method:'POST'")
+    assert "'If-Match':prev.rollback_revision" in body[j:]
     assert i < j and 'return' in body[i:i + 200], (
         "при совпадении версии с карточкой запрос всё равно уходит")
 
@@ -116,7 +113,8 @@ def test_the_preview_and_the_rollback_share_one_path():
 def test_the_preview_compares_with_the_card_not_with_the_previous_version():
     """`get_version_diff` отвечает на другой вопрос и для этого не годится."""
     body = py_function('services/contacts_hub/versioning_engine.py', 'rollback_preview')
-    assert 'unified_contacts' in body, (
-        "предпросмотр смотрит только в историю — он не знает, что в карточке сейчас")
-    assert '_norm(' in body, (
-        "сравнение без приведения: jsonb из базы — строка, и «изменится» будет всё")
+    basis = py_function('services/contacts_hub/versioning_engine.py', '_rollback_basis')
+    delta = py_function('services/contacts_hub/versioning_engine.py', 'changed_against')
+    assert '_rollback_basis' in body and 'unified_contacts' in basis
+    assert 'changed_against' in body and '_norm(' in delta
+    assert _preview(OLD)['rollback_revision'] != _preview(OLD, {**CURRENT, 'notes': 'новое'})['rollback_revision']

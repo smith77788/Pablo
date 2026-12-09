@@ -188,7 +188,7 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Не удалось подтвердить владельца", 401)
-        query = request.query.get("q", "").strip().removeprefix("@")
+        query = (request.query.get("q") or "").strip().removeprefix("@")
         if len(query) > 120:
             return _err("Запрос поиска слишком длинный")
         try:

@@ -312,7 +312,13 @@ async function loadChAutoposts(chId, boxId) {
     // не существовала, а остановить невидимое нельзя. Просим просторную
     // страницу и называем итог.
     d = await api('/api/miniapp/channels/autoposts?limit=200' + (chId ? '&channel_id=' + encodeURIComponent(chId) : ''));
-  } catch (_) { box.innerHTML = ''; return; }
+  } catch (e) {
+    // Пустое место читалось как «автопостинг не настроен» — а это ровно та
+    // мысль, из-за которой владелец настроил бы цепочку второй раз.
+    box.innerHTML = errHtml(errRu(e, 'Автопостинг канала не загрузился'),
+                            retryCall('loadChAutoposts', chId ? Number(chId) : null, boxId));
+    return;
+  }
   const rows = d.autoposts || [];
   const total = (d && d.total != null) ? Number(d.total) : rows.length;
   const head = `<div class="sec" style="margin-top:8px">Автопостинг${chId ? ' канала' : ''}${total ? ' · ' + num(total) : ''}</div>`

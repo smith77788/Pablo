@@ -40,6 +40,12 @@ class _Pool:
     async def fetch(self, query, *args):
         return []
 
+    async def fetchval(self, query, *args):
+        # Сторож убранного журнала (`journal_pruned`) фейлится ЗАКРЫТО: пул без
+        # этого метода давал отказ «не удалось проверить сохранность журнала»,
+        # и красным был стенд, а не продукт.
+        return 0
+
     async def execute(self, query, *args):
         self.writes.append(query)
         return "UPDATE 1"
@@ -111,7 +117,17 @@ def test_final_message_offers_a_way_out_of_partial():
         "у недоведённой операции с нулём упавших целей снова нет кнопки "
         "продолжения")
     i = body.index("elif _final_status == op_status.PARTIAL:")
-    branch = body[i:body.index("kb.button(\n                text=\"📋 Детали операции\"", i)]
+    # Границу ветки берём по ОТСТУПУ, а не по тексту соседней кнопки: та
+    # переезжала, и измеритель падал на `substring not found`, то есть
+    # перестал проверять то, ради чего написан.
+    _indent = len(body[:i].split("\n")[-1])
+    _lines = body[i:].split("\n")
+    _end = len(_lines)
+    for _n, _line in enumerate(_lines[1:], 1):
+        if _line.strip() and len(_line) - len(_line.lstrip()) <= _indent:
+            _end = _n
+            break
+    branch = "\n".join(_lines[:_end])
     assert 'action="retry_op"' in branch, (
         "кнопка продолжения не ведёт в повтор операции")
     assert "Продолжить" in branch, "кнопка не говорит владельцу, что она делает"

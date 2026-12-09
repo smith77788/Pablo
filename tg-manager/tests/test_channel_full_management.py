@@ -493,8 +493,12 @@ def test_ui_wires_new_actions():
     for call in ("openChDestructive('delete'", "openChDestructive('clear'",
                  "openChAutopost(", "runChLeave(", "guarded(bulkDeleteChannels)"):
         assert call in selected, call
-    i = HTML.index("function buildChDetail")
-    card = HTML[i:i + 6000]
+    # Карточка берётся ЦЕЛИКОМ (js_function), а не окном в 6000 символов:
+    # окно перестало доставать до конца функции, как только в карточку
+    # добавили кнопку «Открыть в Telegram», и тест покраснел на живом коде.
+    # Детектор, теряющий заведомо здоровый пример, сломан сам.
+    card = js_function("buildChDetail")
+    assert card, "карточка канала не найдена — измеритель смотрит в пустоту"
     assert "Удалить в Telegram" in card and "openChAutopost([" in card
     assert "Убрать из системы" in card
     assert "chdAutoposts" in card

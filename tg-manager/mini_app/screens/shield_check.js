@@ -79,8 +79,11 @@ async function loadDeadEntities() {
     const [details, manage] = box.querySelectorAll('button');
     details.onclick = () => openOpDetail(String(result.op_id));
     if (manage) manage.onclick = () => openOperationCleanup(String(result.op_id));
-  } catch (_) {
-    box.innerHTML = '';
+  } catch (e) {
+    // Пустота читалась как «проверок не было»; результат проверки на
+    // недоступные ресурсы — то, из-за чего экран и открывают.
+    box.innerHTML = errHtml(errRu(e, 'Результат последней проверки не загрузился'),
+                            retryCall('loadDeadEntities'));
   }
 }
 

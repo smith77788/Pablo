@@ -23,23 +23,24 @@ const AL_VERDICTS = [
   ['skipped', '⏭ Пропущено'],
 ];
 
-let alSeq=0, alTimer, alTeamSeq=0;
-function alShown() { return document.getElementById('s-actionlog').classList.contains('show'); }
+let alSeq=0, alTimer, alTeamSeq=0, alPageSession, alFilterSession;
+function alShown() { return !!document.getElementById('s-actionlog')?.classList.contains('show'); }
 function openActionLog() {
   push('s-actionlog');
   loadActionLog();
   loadActionLogTeam();
 }
 async function loadActionLog(more=false) {
-  clearTimeout(alTimer);
+  if(_alSyncFilterSession()) more=false;
   if(more && (AL_LOADING || !AL_PAGE?.has_more)) return;
+  if(more && alPageSession!==TK) return loadActionLog(false);
+  clearTimeout(alTimer);
   const seq=++alSeq, session=TK, offset=more?AL_OFFSET:0;
   const current=()=>seq===alSeq && session===TK && alShown();
   AL_LOADING=true;
   txt('alMore','Загрузка…');
   if(!more) {
-    AL_ROWS=[]; AL_OFFSET=0; AL_PAGE=null;
-    txt('alList','');
+    _alClearRows();
     _alFilters();
   }
   try {
@@ -47,17 +48,51 @@ async function loadActionLog(more=false) {
     p.set('limit', AL_LIMIT); p.set('offset', offset);
     const d=await api('/api/miniapp/audit?'+p);
     if(!current()) return;
-    const rows=listOf(d,'entries');
+    if(!_alValidPage(d,offset)) throw new Error('invalid audit page');
+    const rows=d.entries;
     AL_OFFSET=offset+rows.length;
     AL_PAGE=d.page;
-    const seen=new Set(AL_ROWS.map(r=>r.entry_id));
-    AL_ROWS.push(...rows.filter(r=>r.entry_id==null || !seen.has(r.entry_id)));
+    alPageSession=session;
+    const seen=new Set(AL_ROWS.map(r=>String(r.entry_id)));
+    for(const row of rows) {
+      const id=String(row.entry_id);
+      if(seen.has(id)) continue;
+      seen.add(id);
+      AL_ROWS.push(row);
+    }
     _alRender();
   } catch(e) {
-    if(current()) txt('alMore',errHtml(errRu(e),retryCall('loadActionLog',more)));
+    if(current()) txt('alMore',errHtml(
+      errRu(e, more ? 'Не удалось загрузить следующую страницу. Уже загруженные строки сохранены.' :
+        'Не удалось подтвердить данные журнала. Повторите загрузку.'),
+      retryCall('loadActionLog',more)));
   } finally {
     if(seq===alSeq) AL_LOADING=false;
   }
+}
+function _alClearRows() {
+  AL_ROWS=[]; AL_OFFSET=0; AL_PAGE=null; alPageSession=undefined;
+  txt('alList','');
+}
+function _alSyncFilterSession() {
+  const changed=alFilterSession!==undefined&&alFilterSession!==TK;
+  alFilterSession=TK;
+  if(changed) {
+    AL_VERDICT=AL_QUERY='';
+    const input=document.getElementById('alSearch');
+    if(input) input.value='';
+    _alClearRows();
+  }
+  return changed;
+}
+function _alValidPage(d, offset) {
+  const p=d?.page, rows=d?.entries;
+  return Array.isArray(rows)&&!!p&&p.offset===offset&&p.limit===AL_LIMIT&&p.shown===rows.length&&
+    rows.length<=AL_LIMIT&&rows.every(r=>r&&/^[1-9][0-9]*$/.test(String(r.entry_id)))&&
+    typeof p.has_more==='boolean'&&
+    (p.total==null||(Number.isSafeInteger(p.total)&&p.total>=0&&(!rows.length||offset+rows.length<=p.total)&&
+      p.has_more===(offset+rows.length<p.total)))&&
+    (!p.has_more||rows.length>0);
 }
 async function loadActionLogTeam() {
   const seq=++alTeamSeq, session=TK;
@@ -70,7 +105,7 @@ async function loadActionLogTeam() {
     _alRenderTeam();
   } catch(e) {
     if(seq===alTeamSeq && session===TK && alShown())
-      txt('alTeam',errHtml('Не удалось загрузить команду','loadActionLogTeam()'));
+      txt('alTeam',errHtml(errRu(e,'Не удалось загрузить команду'),'loadActionLogTeam()'));
   }
 }
 function alMore() { loadActionLog(true); }
@@ -84,12 +119,20 @@ function _alFilters() {
     btn.setAttribute('aria-pressed',on);
   }
 }
-function alSetVerdict(v) { AL_VERDICT=v; loadActionLog(); }
+function alSetVerdict(v) {
+  if (!AL_VERDICTS.some(([key])=>v===key)) return;
+  _alSyncFilterSession();
+  AL_VERDICT=v;
+  loadActionLog();
+}
 function alSearch(q) {
+  _alSyncFilterSession();
   AL_QUERY=q.trim().slice(0,120);
   ++alSeq;
   clearTimeout(alTimer);
-  txt('alList',''); txt('alMore','');
+  _alClearRows();
+  AL_LOADING=false;
+  txt('alMore','Поиск…');
   alTimer=setTimeout(()=>loadActionLog(),250);
 }
 function alResetFilters() {
@@ -138,6 +181,12 @@ function _alRender() {
 
 function _alMoreHtml() {
   const shown = AL_ROWS.length;
+  if (AL_PAGE && !AL_PAGE.has_more && AL_PAGE.total!=null && AL_PAGE.total!==shown) {
+    // При вставках/удалениях между страницами OFFSET может дать повтор или
+    // пропуск. Конец страницы подтверждён, полнота списка — нет.
+    return `<div class="ui-more-note">Показано ${num(shown)} уникальных строк. Журнал изменился при просмотре.</div>
+      <button type="button" class="ui-more-btn" onclick="loadActionLog()">Обновить список</button>`;
+  }
   return UI.more({
     shown: shown,
     total: AL_PAGE ? AL_PAGE.total : null,

@@ -39,6 +39,13 @@ const UI = (() => {
     const l = link ? `<span class="ui-link" onclick="${call(link.fn, ...(link.args || []))}">${uiEsc(link.label)}</span>` : '';
     return `<div class="ui-block"><div class="ui-block-hdr"><div class="ui-block-title">${uiEsc(title)}</div>${l}</div>${bodyHtml}</div>`;
   }
+  function resourceFold(title, hint, bodyHtml, expanded = false) {
+    return `<details class="ui-resource-fold"${expanded ? ' open' : ''}>
+      <summary><span class="ui-resource-title">${uiEsc(title)}</span>
+        <span class="ui-resource-hint">${uiEsc(hint)}</span></summary>
+      <div class="ui-resource-body">${bodyHtml}</div>
+    </details>`;
+  }
   function group(title, bodyHtml, link) {
     const l = link ? `<span class="ui-link" onclick="${call(link.fn, ...(link.args || []))}">${uiEsc(link.label)}</span>` : '';
     return `<div class="ui-group"><div class="ui-group-hdr"><div class="ui-group-title">${uiEsc(title)}</div>${l}</div><div class="ui-group-body">${bodyHtml}</div></div>`;
@@ -113,6 +120,6 @@ const UI = (() => {
   function skeleton(n) { return `<div class="ui-stats">${'<div class="ui-skel"></div>'.repeat(n || 4)}</div>`; }
   // Внутренние имена с префиксом ui*: function esc/num уже объявлены в
   // index.html, и одноимённые объявления ловит test_miniapp_no_dup_functions.
-  return { esc: uiEsc, call, num: uiNum, block, group, stat, stats, alert, button, sectionTile, sections, ok,
+  return { resourceFold, esc: uiEsc, call, num: uiNum, block, group, stat, stats, alert, button, sectionTile, sections, ok,
            empty: uiEmpty, skeleton, segmented, more };
 })();

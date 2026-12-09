@@ -75,7 +75,7 @@ def test_operation_status_returns_timestamps():
         "operation_status должен возвращать created_at/finished_at для деталей операции"
     )
     # ISO-конвертация для фронта (new Date(...) не парсит datetime без isoformat)
-    assert "isoformat" in body, "timestamps должны конвертироваться в ISO"
+    assert "_operation_iso(d)" in body and "stamp.isoformat()" in src, "timestamps должны конвертироваться в ISO"
 
 
 def test_open_op_detail_fetches_by_id():
@@ -143,3 +143,187 @@ def test_single_item_callers_wire_poll_op_result():
         assert "pollOpResult(" in body, (
             f"{fn} должна вызывать pollOpResult для показа реального итога операции"
         )
+
+
+def test_operation_status_distinguishes_unavailable_from_not_found(monkeypatch):
+    import asyncio
+
+    import asyncpg
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from services import mini_app_operations
+    from datetime import UTC, datetime, timedelta
+
+    class FixturePool:
+        fail_lookup = False
+        journal_absent = False
+        lookups = []
+
+        async def fetchrow(self, sql, *args):
+            assert "FROM operation_queue q" in sql
+            assert sql.endswith(" WHERE q.id=$1 AND q.owner_id=$2")
+            assert len(args) == 2
+            primary = "breakdown.counts" in sql
+            assert primary == ("latest.id AS event_id" in sql)
+            self.lookups.append(("primary" if primary else "fallback", args))
+            if self.fail_lookup:
+                raise asyncpg.PostgresConnectionError("SYNTHETIC_PRIVATE_DB_DETAIL")
+            if primary and self.journal_absent:
+                raise asyncpg.PostgresConnectionError("synthetic journal failure")
+            if args == (88, 19):
+                row = {"id": 88, "op_type": "fixture", "status": "pending"}
+            elif args[0] in (90, 91, 92) and args[1] == 19:
+                start = datetime(2026, 1, 1, tzinfo=UTC)
+                status = "done" if args[0] == 92 else "cancelled"
+                life = {90: "stopping", 91: "stopped", 92: "done"}[args[0]]
+                row = {"id": args[0], "op_type": "fixture", "status": status,
+                       "lifecycle": life, "started_at": start,
+                       "finished_at": start + timedelta(seconds=30)}
+            else:
+                return None
+            if primary:
+                row.update(counts=None, event_target=None, event_status=None,
+                           message=None, age_s=None, event_id=None)
+            return row
+
+        async def fetch(self, *args):
+            return []
+
+    def fixture_uid(request):
+        return int(request.headers.get("X-Fixture-UID", 0))
+
+    monkeypatch.setattr(mini_app_api, "_get_uid", fixture_uid)
+    pool = FixturePool()
+
+    async def scenario():
+        app = web.Application()
+        mini_app_operations.setup_routes(app, pool)
+        async with TestClient(TestServer(app)) as client:
+            async def get(op_id, uid=None):
+                headers = {} if uid is None else {"X-Fixture-UID": str(uid)}
+                async with client.get(f"/api/miniapp/operation/{op_id}", headers=headers) as res:
+                    return res.status, await res.json()
+
+            assert (await get(88))[0] == 401 and pool.lookups == []
+            foreign = await get(88, 20)
+            missing = await get(89, 19)
+            assert foreign == missing and missing[0] == 404
+
+            pool.fail_lookup = True
+            status, body = await get(88, 19)
+            assert status == 503, (status, body)
+            assert "SYNTHETIC_PRIVATE_DB_DETAIL" not in str(body)
+
+            pool.fail_lookup = False
+            status, body = await get(88, 19)
+            assert status == 200 and body["operation_id"] == "88"
+            assert body["status"] == "pending"
+            assert pool.lookups == [
+                ("primary", (88, 20)), ("primary", (89, 19)),
+                ("primary", (88, 19)), ("fallback", (88, 19)),
+                ("primary", (88, 19)),
+            ]
+            assert "journal_unavailable" not in body and body["targets"]["seen"] == 0
+            pool.journal_absent = True
+            status, no_journal = await get(88, 19)
+            assert status == 200 and no_journal["status"] == "pending"
+            assert no_journal["journal_unavailable"] and no_journal["targets"] is None
+            assert "synthetic journal failure" not in str(no_journal)
+            assert pool.lookups[-2:] == [("primary", (88, 19)), ("fallback", (88, 19))]
+            pool.journal_absent = False
+            for op_id, life in ((90, "stopping"), (91, "stopped")):
+                status, body = await get(op_id, 19)
+                assert status == 200 and body["lifecycle"] == life
+                assert body["finished_at"] == "2026-01-01T00:00:30+00:00"
+                assert "duration_s" not in body, (op_id, body)
+            status, body = await get(92, 19)
+            assert status == 200 and body["duration_s"] == 30
+
+    asyncio.run(scenario())
+
+
+def test_latest_diagnostic_masks_credentials_before_clipping(monkeypatch):
+    import asyncio
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from services import mini_app_operations
+
+    owner = 42
+    op_id = 101
+    ordinary = "Ожидание закончилось; проверка продолжена."
+    private_value = "synthetic-password-should-not-leave-diagnostic"
+    prefix = "x" * 178
+    diagnostic = prefix + " socks5://fixture:" + private_value + "@example.invalid"
+
+    class FixturePool:
+        message = ordinary
+
+        def __init__(self):
+            self.lookups = []
+
+        async def fetchrow(self, sql, *args):
+            assert "FROM operation_queue q" in sql
+            assert sql.endswith(" WHERE q.id=$1 AND q.owner_id=$2")
+            assert "breakdown.counts" in sql and "latest.id AS event_id" in sql
+            assert len(args) == 2
+            self.lookups.append(args)
+            if args != (op_id, owner):
+                return None
+            return {
+                "id": op_id,
+                "op_type": "fixture",
+                "status": "failed",
+                "lifecycle": "failed",
+                "summary": "Проверка не завершилась",
+                "counts": None,
+                "event_target": "#demo",
+                "event_status": "error",
+                "message": self.message,
+                "age_s": 4,
+                "event_id": 12,
+            }
+
+        async def fetch(self, *args):
+            return []
+
+    monkeypatch.setattr(mini_app_api, "_get_uid",
+                        lambda request: int(request.headers.get("X-Fixture-UID", 0)))
+    pool = FixturePool()
+
+    async def scenario():
+        app = web.Application()
+        mini_app_operations.setup_routes(app, pool)
+        async with TestClient(TestServer(app)) as client:
+            async def get(uid):
+                return await client.get(f"/api/miniapp/operation/{op_id}",
+                                        headers={"X-Fixture-UID": str(uid)})
+
+            response = await get(owner)
+            assert response.status == 200
+            body = await response.json()
+            expected = {"target": "#demo", "message": ordinary, "status": "error", "age_s": 4}
+            assert body["last_event"] == expected
+            assert not {"counts", "event_target", "event_status", "message", "age_s", "event_id"} & body.keys()
+
+            pool.message = diagnostic
+            response = await get(owner)
+            assert response.status == 200
+            body = await response.json()
+            expected["message"] = (prefix + " socks5://fixture:***@example.invalid")[:200]
+            assert body["last_event"] == expected
+            assert private_value[:9] not in await response.text()
+            assert pool.message == diagnostic
+            assert (body["status"], body["summary"]) == ("failed", "Проверка не завершилась")
+
+            pool.message = "socks5://fixture:" + private_value * 300 + "@example.invalid"
+            response = await get(owner)
+            assert response.status == 200
+            assert "слишком длинная" in (await response.json())["last_event"]["message"]
+            assert private_value[:9] not in await response.text()
+            assert (await get(owner + 1)).status == 404
+            assert pool.lookups == [(op_id, owner)] * 3 + [(op_id, owner + 1)]
+
+    asyncio.run(scenario())

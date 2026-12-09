@@ -269,3 +269,52 @@ def test_polling_does_not_tear_down_our_own_webhook_on_conflict(pool, tg):
         assert not [c for c in calls if c["method"] == "deleteWebhook"], (
             "опрос, начатый до перевода на вебхук, снял наш же вебхук")
     _run(go())
+
+
+def test_owned_webhook_diagnostics_distinguish_no_webhook_and_telegram_errors(pool, tg, monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from services import mini_app_api
+    from services.mini_app_auth import make_token
+
+    token = "1:synthetic-webhook-diagnostics"
+    for key in ("BOT_TOKEN", "MANAGER_BOT_TOKEN"):
+        monkeypatch.setenv(key, token)
+    calls, answers = tg
+
+    async def go():
+        path = f"/api/miniapp/bot/{BOT_ID}/webhook"
+        auth = {"Authorization": "Bearer " + make_token(OWNER, token)}
+        foreign = {"Authorization": "Bearer " + make_token(OWNER + 1, token)}
+        app = web.Application()
+        mini_app_api.setup_routes(app, pool)
+        async with TestClient(TestServer(app)) as client:
+            assert (await client.get(path)).status == 401
+            assert (await client.get(path, headers=foreign)).status == 404
+            assert (await client.delete(path, headers=foreign)).status == 404
+            assert not calls
+            for bad in ({"ok": False}, {"ok": True, "result": {"url": ""}},
+                        {"ok": True, "result": {"url": "", "pending_update_count": -1}}):
+                answers["getWebhookInfo"] = bad
+                assert (await client.get(path, headers=auth)).status == 502
+
+            answers["getWebhookInfo"] = {"ok": True, "result": {"url": "", "pending_update_count": 0}}
+            none = await client.get(path, headers=auth)
+            assert none.status == 200
+            assert (await none.json())["url"] == ""
+            answers["getWebhookInfo"] = {"ok": True, "result": {
+                "url": "https://synthetic.example/private", "pending_update_count": 4,
+                "last_error_date": 1765000000}}
+            current = await (await client.get(path, headers=auth)).json()
+            assert current["pending_update_count"] == 4 and current["last_error_date"] == 1765000000
+            assert not current.get("token")
+
+            answers["deleteWebhook"] = {"ok": False, "description": "unknown result"}
+            assert (await client.delete(path, headers=auth)).status == 502
+            answers["deleteWebhook"] = {"ok": True, "result": True}
+            assert (await (await client.delete(path, headers=auth)).json()) == {"ok": True}
+            deletes = [c for c in calls if c["method"] == "deleteWebhook"]
+            assert deletes == [{"method": "deleteWebhook", "token": TOKEN}] * 2
+
+    _run(go())

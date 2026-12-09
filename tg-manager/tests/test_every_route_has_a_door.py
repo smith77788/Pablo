@@ -60,24 +60,17 @@ _KNOWN_DOORLESS = frozenset({
     # вместо живого — так в этом продукте уже уходили данные при слиянии
     # контактов. Сторож на их отсутствие —
     # tests/test_the_poorer_duplicate_does_not_come_back.py.
-    # Заявка на канал из «фабрики каналов»: экран фабрики заводит каналы сам,
-    # через операцию, а эта ручка — заявка на модерацию, которой в продукте
-    # нет ни одного шага. Решение «строить или удалить» за владельцем.
-    "/api/miniapp/channel_factory/submit",
     # Пометить облачный тариф оплаченным: платёж подтверждает сервер, с экрана
     # такой переключатель был бы бесплатным «включить платное».
     "/api/miniapp/cloud/set-paid",
-    # Журнал действий команды — у владельца платформы, не у владельца кабинета.
-    "/api/miniapp/team/audit",
     # Отдельный список пульса удалён по запросу владельца: состояние и причина
     # уже приходят в accounts.verdict и показаны в единственном списке.
     # API оставлен для совместимости с ранее загруженной мини-апп; возвращать
     # вторую кнопку/второй список ради него не нужно.
     "/api/miniapp/fleet/pulse",
-    # Снять отдельные аккаунты с идущей операции (operation_bus.stop_accounts,
-    # 01.12.2026). Кнопку ставит экран одной операции (вкладка «Исполнители»),
-    # который собирается отдельным кругом поверх op_status.lifecycle_state;
-    # ручка приехала раньше экрана, чтобы он звал готовую дверь.
+    # 06.12.2026: запись про stop_accounts убрана — вкладка «Исполнители» на
+    # экране одной операции собрана, кнопка «Снять отмеченные с операции»
+    # зовёт эту ручку. Протухшую запись держит сторож ниже.
 })
 
 # Хвост пути, который фронт собирает из переменной: дверь есть, литерала с
@@ -94,10 +87,9 @@ _ASSEMBLED_TAILS = frozenset({
 
 
 def _front_source() -> str:
-    return "\n".join(
-        [(ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")]
-        + [p.read_text(encoding="utf-8")
-           for p in sorted((ROOT / "mini_app" / "screens").glob("*.js"))])
+    app = ROOT / "mini_app"
+    scripts = sorted([*app.glob("*.js"), *(app / "screens").glob("*.js")])
+    return "\n".join(p.read_text(encoding="utf-8") for p in [app / "index.html", *scripts])
 
 
 def _miniapp_paths() -> list[str]:
@@ -151,6 +143,20 @@ def test_the_measure_sees_a_door_and_its_absence():
     sample = sorted(_KNOWN_DOORLESS)[0]
     assert sample in _doorless(), (
         f"{sample} из описи мерка дверью не считает — разбор сломан")
+
+
+def test_the_known_doorless_list_has_no_stale_entries():
+    """Опись — долг, а не вечный список исключений.
+
+    Путь, которому дверь уже сделали, из описи обязан уйти: иначе она растёт
+    только вверх, и однажды под её прикрытием окажется ручка, у которой двери
+    нет. Проверено 06.12.2026 на `stop_accounts`: дверь появилась кругом
+    раньше, запись осталась.
+    """
+    stale = sorted(p for p in _KNOWN_DOORLESS if p not in _doorless())
+    assert not stale, (
+        "у этих путей дверь уже есть — уберите их из описи: "
+        + ", ".join(stale))
 
 
 def test_a_guessed_path_is_not_a_door():

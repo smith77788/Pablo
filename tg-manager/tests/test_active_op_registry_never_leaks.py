@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+from datetime import datetime, timezone
 import pathlib
 
 import pytest
@@ -93,6 +94,7 @@ def worker(monkeypatch):
 def _row(op_id: int = 4242) -> dict:
     return {
         "id": op_id,
+        "dispatch_claimed_at": datetime(2026, 12, 6, tzinfo=timezone.utc),
         "owner_id": 555,
         "op_type": "bulk_join",
         "params": "{}",

@@ -270,6 +270,7 @@ ACTION_RU: dict[str, str] = {
     "gp_create_bot": "Создан бот",
     "gp_create_group": "Создана группа",
     "gp_create_channel": "Создан канал",
+    "geo_ecosystem_members_restore": "Восстановлены связи Гео-сети",
     "peer_flood": "Спам-ограничение Telegram",
     "account_add": "Добавлен аккаунт",
     "account_delete": "Удалён аккаунт",

@@ -631,18 +631,16 @@ async def cb_check_all(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
                     )
                 except Exception:
                     log_exc_swallow(log, f"Не удалось обновить прокси id={row['id']}")
-            # Log to proxy_health_log
-            try:
-                await conn.execute(
-                    """INSERT INTO proxy_health_log(proxy_id, owner_id, is_reachable, latency_ms)
-                       VALUES($1,$2,$3,$4)""",
-                    row["id"],
-                    user_id,
-                    alive,
-                    latency_ms,
-                )
-            except Exception:
-                log_exc_swallow(log, "Не удалось сохранить запись в proxy_health_log")
+            # Журнал проверок ОДИН — `proxy_quality_log` (строка ниже).
+            # Рядом стояла вторая запись, в `proxy_health_log`, и её не читал
+            # НИКТО: ни экран истории прокси (он читает quality_log), ни
+            # советчик инфраструктуры, ни детектор аномалий, ни сводка в
+            # списке прокси. Две записи об одной проверке — это второй
+            # источник правды, который однажды выберут вместо первого: у
+            # health_log больше колонок (owner_id, dc_id, error), и он
+            # выглядит лучше, хотя dc_id и error в него не писались НИ РАЗУ,
+            # а проверка шла только из этого одного места. Запись удалена;
+            # сторож — tests/test_proxy_checks_have_one_journal.py.
             # Log to proxy_quality_log (Proxy Intelligence)
             try:
                 error_msg = None if alive else "Недоступен"

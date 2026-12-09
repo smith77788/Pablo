@@ -252,6 +252,10 @@ REVIVE_AFTER_RESTART = (
     "Процесс операций перезапустился, пока операция шла — она возвращена в "
     "очередь и запустится заново."
 )
+# Все варианты причины «флот занят» у исполнителей: «Все аккаунты заняты
+# другой операцией…», «Аккаунт занят другой операцией…», «…свой аккаунт: N —
+# он занят другой операцией…». Шаблон для SQL LIKE.
+FLEET_WAIT_LIKE = "%занят% другой операцией%"
 REQUEUE_ON_SHUTDOWN = (
     "Сервис перезапускался — операция продолжится автоматически с места "
     "остановки (уже сделанное не повторится)"
@@ -292,7 +296,18 @@ def sql_error_reason(alias: str = "") -> str:
     пока операция ещё 'pending' и реально ждёт, — её и ради неё писали.
 
     После завершения известные сообщения о возврате в очередь при рестарте
-    больше не описывают состояние операции. Остальные причины сохраняются.
+    больше не описывают состояние операции. У отменённой операции причина
+    ожидания тоже уже не является причиной остановки; оставляем только
+    явно записанную терминальную причину и причину из результата.
+
+    Так же и причина ожидания флота («Все аккаунты заняты другой операцией»).
+    Её пишет каждый возврат в очередь, и никто не стирает, когда операция
+    потом получает аккаунты и работает. Операция #987 (06.12.2026) дождалась
+    аккаунтов, создала канал, была отменена — и экран показывал «Ошибка: Все
+    аккаунты заняты другой операцией» под итогом «Отменено. Создано: 1».
+    Если ожидание и правда кончилось провалом, причину несёт `error_msg`
+    (его пишет `op_worker._finish_fleet_starved_op`), поэтому здесь она не
+    теряется.
 
     `alias` — префикс таблицы вместе с точкой, например "oq.".
     """
@@ -300,8 +315,9 @@ def sql_error_reason(alias: str = "") -> str:
     return (
         f"CASE WHEN {a}status = 'running' THEN NULL ELSE "
         f"COALESCE(NULLIF({a}error_msg, ''), "
-        f"NULLIF(CASE WHEN {a}status IN {sql_terminal_list()} "
-        f"AND {a}last_error IN ('{REVIVE_AFTER_RESTART}', '{REQUEUE_ON_SHUTDOWN}') "
+        f"NULLIF(CASE WHEN {a}status = 'cancelled' OR ({a}status IN {sql_terminal_list()} "
+        f"AND ({a}last_error IN ('{REVIVE_AFTER_RESTART}', '{REQUEUE_ON_SHUTDOWN}') "
+        f"OR {a}last_error LIKE '{FLEET_WAIT_LIKE}')) "
         f"THEN NULL ELSE {a}last_error END, ''), "
         f"{a}result->>'reason') END"
     )
@@ -456,6 +472,7 @@ TARGET_STATES: tuple[tuple[str, str], ...] = (
     ("failed", "Ошибка"),
     ("needs_check", "Нужна сверка"),
     ("skipped", "Пропущены"),
+    ("stop_pending", "Остановка не подтверждена"),
     ("cancelled", "Отменены до выполнения"),
     ("other", "Другой исход"),
     ("unlogged", "Обработаны без записи по цели"),
@@ -480,14 +497,15 @@ _LOG_TO_TARGET: dict[str, str] = {
 # Пояснения в журнале, а не исход цели: в счётчики целей не идут.
 _LOG_NOT_OUTCOME = frozenset({"info"})
 
-def target_breakdown(latest_counts, total_items, status, done_items=0) -> dict:
+def target_breakdown(latest_counts, total_items, status, done_items=0, *, lifecycle=None) -> dict:
     """Непересекающиеся счётчики целей операции.
 
     `latest_counts` — {статус последнего события цели: число целей} (одна цель
     — одно последнее событие). `total_items` — сколько целей допущено к
     выполнению. `status` — статус операции: от него зависит, чем считать цели
-    без итога. `done_items` — сколько целей исполнитель сам назвал
-    обработанными: у части операций журнал пишет не каждую цель, и без этой
+    без итога. `lifecycle` отличает запрос остановки от её подтверждения.
+    `done_items` — сколько целей исполнитель назвал обработанными: у части
+    операций журнал пишет не каждую цель, и без этой
     поправки обработанные, но не записанные цели выглядели бы «не
     обработанными». Возвращает {"total", "seen", "states": [{key,label,n,filter}]};
     в `states` только ненулевые состояния, в порядке TARGET_STATES.
@@ -522,7 +540,7 @@ def target_breakdown(latest_counts, total_items, status, done_items=0) -> dict:
         if in_flight:
             n["waiting"] += rest
         elif st == CANCELLED:
-            n["cancelled"] += rest
+            n["stop_pending" if lifecycle == "stopping" else "cancelled"] += rest
         else:
             n["untouched"] += rest
     states = [

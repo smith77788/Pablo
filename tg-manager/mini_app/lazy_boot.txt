@@ -5,7 +5,6 @@
 #bcastMbg
 #chPostMbg
 #cmpMbg
-#mo-wf-step
 #netbcMbg
 #s-masspub
 #tplMbg
@@ -50,3 +49,5 @@ renderSummary
 setCache
 updatePlan
 urlTicket
+uxForgetLocal
+_editorProof

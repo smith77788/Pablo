@@ -345,12 +345,17 @@ def test_polling_is_restarted_not_fatal():
     import ast as _ast
 
     src = _main_src()
+    tree = _ast.parse(src)
     loop = next(
-        (n for n in _ast.walk(_ast.parse(src))
+        (n for n in _ast.walk(tree)
          if isinstance(n, _ast.While) and any(
-             isinstance(c, _ast.Call) and isinstance(c.func, _ast.Attribute)
-             and c.func.attr == "start_polling" for c in _ast.walk(n))),
+             isinstance(c, _ast.Call) and isinstance(c.func, _ast.Name)
+             and c.func.id == "run_exclusive_polling" for c in _ast.walk(n))),
         None)
+    callback = next(n for n in _ast.walk(tree)
+                    if isinstance(n, _ast.AsyncFunctionDef) and n.name == "_poll_owned_replica")
+    assert "await dp.start_polling(" in (_ast.get_source_segment(src, callback) or "")
+    assert "run_exclusive_polling(pool, bot.id, _poll_owned_replica, dp.stop_polling)" in src
     assert loop is not None, (
         "start_polling снова голый: ошибка сети завершит процесс вместе с "
         "HTTP-сервером")

@@ -15,6 +15,7 @@ import asyncpg
 import glob
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -321,6 +322,30 @@ async def apply_schema_lock_timeout(conn) -> None:
         log.warning("не удалось задать lock_timeout: %s", exc)
 
 
+async def verify_dead_letter_receipt_guard(conn) -> None:
+    """Do not accept traffic with only part of the retry admission guard installed."""
+    ready = await conn.fetchval("""
+        SELECT EXISTS (
+            SELECT 1 FROM pg_attribute
+            WHERE attrelid=to_regclass('public.operation_queue')
+              AND attname='dead_letter_receipt_due_at'
+              AND atttypid='timestamp with time zone'::regtype AND NOT attisdropped
+        ) AND to_regprocedure(
+            'public._lock_dead_letter_receipt_source(integer,bigint,text)'
+        ) IS NOT NULL AND EXISTS (
+            SELECT 1 FROM pg_trigger
+            WHERE tgrelid=to_regclass('public.operation_queue')
+              AND tgname='trg_guard_operation_dead_letter_receipt'
+              AND tgfoid=to_regprocedure('public._guard_operation_dead_letter_receipt()')
+              AND tgtype=7 AND tgenabled IN ('O','A') AND NOT tgisinternal
+        )
+    """)
+    if ready is not True:
+        raise SchemaMigrationError(
+            "Очередь не готова: отсутствует защита повторов schema_v426_dead_letter_receipt.sql"
+        )
+
+
 async def create_pool() -> asyncpg.Pool:
     """Create asyncpg connection pool and apply all schema migrations.
 
@@ -369,6 +394,7 @@ async def create_pool() -> asyncpg.Pool:
                         "в asyncpg нет Pool._acquire")
     except Exception:
         log_exc_swallow(log, "pool_metrics: замер ожидания пула")
+    receipt_guard_error = None
     async with pool.acquire() as conn:
         # ── ПОТОЛОК ОЖИДАНИЯ БЛОКИРОВКИ ──────────────────────────────────────
         # Без него DDL миграции ждёт блокировку БЕСКОНЕЧНО, и это кладёт продукт
@@ -572,7 +598,20 @@ async def create_pool() -> asyncpg.Pool:
             raise SchemaMigrationError(
                 f"SCHEMA_STRICT: миграции с ошибками: {', '.join(failed_files[:30])}")
 
-        await verify_vault_key(conn, strict=_strict)
+        # Unlike optional historical migrations, this one is an admission
+        # prerequisite for the running code. Verify the actual DB objects, not
+        # just a recorded 'ok' or the global SCHEMA_STRICT setting.
+        try:
+            await verify_dead_letter_receipt_guard(conn)
+        except Exception as exc:
+            receipt_guard_error = exc
+        else:
+            await verify_vault_key(conn, strict=_strict)
+    if receipt_guard_error is not None:
+        # Pool creation is retried during bootstrap; do not leak connections
+        # from rejected schemas into the next startup attempt.
+        pool.terminate()
+        raise receipt_guard_error
     return pool
 
 
@@ -4967,8 +5006,14 @@ def removed_channel_restore_reason(has_binding: bool) -> str:
 
 
 async def list_removed_channels(pool: asyncpg.Pool, owner_id: int, limit: int = 500,
-                                *, channel_id: int | None = None) -> list[dict]:
-    """Удалённые владельцем и пропавшие в Telegram каналы — для экрана."""
+                                *, channel_id: int | None = None,
+                                offset: int = 0) -> list[dict]:
+    """Удалённые владельцем и пропавшие в Telegram каналы — для экрана.
+
+    `offset` нужен потому, что экран печатал «total» равным длине выдачи:
+    пятьсот строк выглядели как пятьсот из пятисот при любом числе удалённых,
+    а «Вернуть» для остальных просто не существовало.
+    """
     rows = await pool.fetch(
         f"""SELECT channel_id, reason, detail, title, username, type, removed_at,
                   r.acc_id IS NOT NULL AS has_binding,
@@ -4976,8 +5021,8 @@ async def list_removed_channels(pool: asyncpg.Pool, owner_id: int, limit: int = 
              FROM removed_channels r
             WHERE owner_id=$1 AND ($3::bigint IS NULL OR channel_id=$3)
             ORDER BY removed_at DESC, channel_id
-            LIMIT $2""",
-        owner_id, int(limit), channel_id,
+            LIMIT $2 OFFSET $4""",
+        owner_id, int(limit), channel_id, max(0, int(offset)),
     )
     result = []
     for row in rows or []:
@@ -4987,6 +5032,15 @@ async def list_removed_channels(pool: asyncpg.Pool, owner_id: int, limit: int = 
             item["restore_reason"] = removed_channel_restore_reason(has_binding)
         result.append(item)
     return result
+
+
+async def count_removed_channels(pool: asyncpg.Pool, owner_id: int,
+                                 *, channel_id: int | None = None) -> int:
+    """Сколько удалённых/пропавших ресурсов всего — для честного «из N»."""
+    return int(await pool.fetchval(
+        "SELECT COUNT(*) FROM removed_channels"
+        " WHERE owner_id=$1 AND ($2::bigint IS NULL OR channel_id=$2)",
+        owner_id, channel_id) or 0)
 
 
 async def forget_removed_channels(pool: asyncpg.Pool, owner_id: int, channel_ids: list) -> None:
@@ -5589,6 +5643,15 @@ _NOTIFY_PERMANENT_MARKS = (
 )
 
 
+def _notify_retry_after(exc: Exception) -> float:
+    """Validate a Telegram retry interval before passing it to sleep or SQL."""
+    try:
+        delay = float(getattr(exc, "retry_after", 0) or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return delay if math.isfinite(delay) and delay > 0 else 0.0
+
+
 def _notify_failure_is_permanent(exc: Exception) -> bool:
     """Повторять такую доставку бессмысленно — причина не во временном сбое."""
     text = str(exc).lower()
@@ -5811,6 +5874,8 @@ async def notify_if_enabled(
     dedup_key: str | None = None,
     link: dict | None = None,
     live_key: str | None = None,
+    defer_operation_start: bool = False,
+    miniapp_feed_only: bool = False,
 ) -> bool:
     """Send a notification to user only if the given preference flag is True.
 
@@ -5840,15 +5905,19 @@ async def notify_if_enabled(
     «70%», «75%» шестью сообщениями и шестью строками ленты на одну
     операцию. Кулдаун к живым обновлениям не применяется: правка сообщения
     не может засыпать чат — частоту задаёт сам монитор.
+
+    `miniapp_feed_only` сохраняет событие только в ленте по тем же настройкам
+    и правилам анти-повтора. Оно не попадает ни в Telegram, ни в сводку
+    тихих часов или очередь доставки; запись в ленту остаётся best effort.
     """
     key = (user_id, pref, dedup_key)
     _outbox_delay = 0.0
+    now = time.monotonic()
     try:
         # Rate-limit check (in-memory, process-scoped)
         _cleanup_notify_cooldown()
-        now = time.monotonic()
-        last_sent = _notify_cooldown.get(key, 0.0)
-        if not live_key and now - last_sent < _NOTIFY_COOLDOWN_SECONDS:
+        last_sent = _notify_cooldown.get(key)
+        if not live_key and last_sent is not None and now - last_sent < _NOTIFY_COOLDOWN_SECONDS:
             return True
         # Слот занимаем ДО отправки — иначе два события одного типа, пришедшие
         # одновременно, оба прошли бы проверку. Но при неудаче слот возвращаем
@@ -5874,6 +5943,8 @@ async def notify_if_enabled(
         # дубли. Запись fail-soft: лента не может стоить уведомления.
         _live_row = await _feed_record(pool, user_id, pref, text, dedup_key, link,
                                        live_key=live_key)
+        if miniapp_feed_only:
+            return True
         # Тихие часы (services/quiet_hours.py): несрочное ночью — в сводку,
         # она придёт одним сообщением, когда окно закончится. Сбой очереди —
         # отправка как обычно: потерять отчёт хуже, чем разбудить.
@@ -5885,6 +5956,18 @@ async def notify_if_enabled(
                 return True
             if await _qh.hold(pool, user_id, pref, text):
                 return True
+        if defer_operation_start:
+            # Recording the notice should not wait on Telegram before an
+            # owned channel creation starts. Quiet hours and preferences
+            # above still apply, and the outbox is durable across restarts.
+            from services import notify_outbox
+
+            if bot is None:
+                return True  # The Mini App feed already has the notification.
+            queued = await notify_outbox.enqueue(pool, user_id, "op_started", text, reply_markup)
+            if not queued:
+                _notify_cooldown.pop(key, None)
+            return queued
         _last_exc: "Exception | None" = None
         if bot is None:
             # Отправлять нечем — и повтор этого не изменит. Раньше `None.
@@ -5925,7 +6008,7 @@ async def notify_if_enabled(
                         if len(_plain) > _TG_MESSAGE_LIMIT:
                             _plain = _plain[:_TG_MESSAGE_LIMIT - 1].rstrip() + "…"
                         await bot.send_message(
-                            user_id, _plain, reply_markup=reply_markup)
+                            user_id, _plain, parse_mode=None, reply_markup=reply_markup)
                         return True
                     except Exception as exc2:
                         # Простой текст тоже не ушёл — дальше по общей логике.
@@ -5933,20 +6016,13 @@ async def notify_if_enabled(
                 _last_exc = exc
                 if _notify_failure_is_permanent(exc) or _notify_failure_is_content_error(exc):
                     break
-                if _attempt >= len(_NOTIFY_RETRY_DELAYS):
+                # Даже последняя попытка может вернуть срок Telegram.
+                # Передаём его в outbox до проверки бюджета попыток.
+                _outbox_delay = _notify_retry_after(exc)
+                if (_outbox_delay > _NOTIFY_INLINE_WAIT_MAX_S
+                        or _attempt >= len(_NOTIFY_RETRY_DELAYS)):
                     break
-                # Telegram сам говорит, сколько ждать — уважаем его цифру.
-                _wait = getattr(exc, "retry_after", None)
-                try:
-                    _wait = float(_wait) if _wait else _NOTIFY_RETRY_DELAYS[_attempt]
-                except (TypeError, ValueError):
-                    _wait = _NOTIFY_RETRY_DELAYS[_attempt]
-                if _wait > _NOTIFY_INLINE_WAIT_MAX_S:
-                    # Ждать здесь дольше нельзя (вызывающий — исполнитель
-                    # операции), а повтор раньше срока Telegram отобьёт снова.
-                    # Отдаём очереди с ЕГО сроком (ниже, в except).
-                    _outbox_delay = _wait
-                    break
+                _wait = _outbox_delay or _NOTIFY_RETRY_DELAYS[_attempt]
                 log.warning(
                     "notify_if_enabled: попытка %d не удалась user=%s pref=%s "
                     "(%s), повтор через %.0fс",
@@ -5954,10 +6030,16 @@ async def notify_if_enabled(
                 await asyncio.sleep(min(_wait, 30.0))
         raise _last_exc if _last_exc else RuntimeError("доставка не удалась")
     except Exception as exc:
-        # Слот освобождаем: причина сбоя могла быть временной, и следующий
-        # обоснованный повод сообщить владельцу не должен молча пропасть из-за
-        # нашей же защиты от спама.
-        _notify_cooldown.pop(key, None)
+        if miniapp_feed_only:
+            # Даже непредвиденный сбой ленты не превращает событие в личное
+            # сообщение через аварийную очередь доставки.
+            if _notify_cooldown.get(key) == now:
+                _notify_cooldown.pop(key, None)
+            log.debug("notify_if_enabled: feed-only path failed user=%s pref=%s",
+                      user_id, pref, exc_info=True)
+            return False
+        # Пока outbox подтверждает приём, слот остаётся занятым: параллельная
+        # копия того же события не должна отправляться или вставляться снова.
         # Доставка уведомлений — критичный путь. Уведомление об итоге операции
         # вообще единственный отчёт о работе, сделанной аккаунтами владельца,
         # поэтому недоставку видно не только в логе, но и в метриках.
@@ -5994,6 +6076,10 @@ async def notify_if_enabled(
                     return True
             except Exception:
                 log_exc_swallow(log, "notify_if_enabled: очередь доставки")
+        if _worth_retrying and _notify_cooldown.get(key) == now:
+            # Запись outbox не состоялась. Не держим блок на повторе и не
+            # снимаем слот, который могла занять более свежая попытка.
+            _notify_cooldown.pop(key, None)
         try:
             from services import metrics as _m
 
@@ -6035,6 +6121,7 @@ async def create_global_presence_plan(
     avatar_style: str | None = None,
     plan_seed: int | None = None,
     status: str = "queued",
+    ecosystem_id: int | None = None,
 ) -> int:
     """Create a plan and return its id.
 
@@ -6050,10 +6137,10 @@ async def create_global_presence_plan(
                (owner_id, asset_type, name_pattern, username_pattern,
                 geo_selection, account_selection, template_id, status,
                 project_name, roles, levels, name_pool, username_pool,
-                about_pool, avatar_style, plan_seed)
+                about_pool, avatar_style, plan_seed, ecosystem_id)
            VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$16,
                    $8,$9::jsonb,$10::jsonb,$11::jsonb,$12::jsonb,
-                   $13::jsonb,$14,$15)
+                   $13::jsonb,$14,$15,$17)
            RETURNING id""",
         owner_id,
         asset_type,
@@ -6074,6 +6161,7 @@ async def create_global_presence_plan(
         # запуска принимает pending/failed), бот — сразу в 'queued'. Раньше
         # мини-апп из-за этого вставлял план своим SQL в обход общей функции.
         str(status or "queued"),
+        ecosystem_id,
     )
 
 
@@ -6154,6 +6242,10 @@ def gp_plan_fingerprint(targets: list[dict]) -> list[str]:
     )
 
 
+class GlobalPresenceEcosystemUnavailable(LookupError):
+    """The confirmed destination is not available to the owner."""
+
+
 async def find_or_create_global_presence_plan(
     pool: asyncpg.Pool,
     owner_id: int,
@@ -6166,6 +6258,8 @@ async def find_or_create_global_presence_plan(
     *,
     targets: list[dict],
     window_sec: int = GP_PLAN_MERGE_WINDOW_SEC,
+    ecosystem_id: int | None = None,
+    scope_ecosystem: bool = False,
     **plan_kw,
 ) -> tuple[int, bool]:
     """Создать план присутствия с целями — или вернуть свой же, только что
@@ -6201,6 +6295,9 @@ async def find_or_create_global_presence_plan(
     аллокатор username, экосистема), и владелец видит ответ позже. Намеренный
     второй план с тем же содержимым позже окна по-прежнему создаётся.
     """
+    # An explicit Mini App destination is part of the saved plan, not a
+    # best-effort action after committing it. Other callers keep their own flow.
+    scope_ecosystem = scope_ecosystem or ecosystem_id is not None
     fp = gp_plan_fingerprint(targets)
     acct_json = json.dumps(account_selection or {}, ensure_ascii=False)
     geo_json = json.dumps(geo_selection or {}, ensure_ascii=False)
@@ -6210,11 +6307,17 @@ async def find_or_create_global_presence_plan(
         json.dumps(account_selection or {}, ensure_ascii=False, sort_keys=True),
         json.dumps(geo_selection or {}, ensure_ascii=False, sort_keys=True),
         *fp,
+        *(["ecosystem", str(ecosystem_id)] if ecosystem_id is not None else []),
     ))
     async with pool.acquire() as conn:
         async with conn.transaction():
             await conn.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", identity)
+            if ecosystem_id is not None and not await conn.fetchval(
+                "SELECT id FROM ecosystems WHERE id=$1 AND owner_id=$2 AND status='active' FOR SHARE",
+                ecosystem_id, owner_id,
+            ):
+                raise GlobalPresenceEcosystemUnavailable("Экосистема не найдена")
             twin = await conn.fetchval(
                 """SELECT p.id FROM global_presence_plans p
                     WHERE p.owner_id = $1 AND p.asset_type = $2
@@ -6227,6 +6330,15 @@ async def find_or_create_global_presence_plan(
                       -- него два плана, различающиеся ОДНИМ описанием, слились
                       -- бы, и второе описание пропало бы молча.
                       AND p.geo_selection = $9::jsonb
+                      AND (NOT $10::boolean OR (
+                          (p.ecosystem_id IS NULL OR p.ecosystem_id=$11) AND NOT EXISTS (
+                              SELECT 1 FROM ecosystem_global_presence e
+                               WHERE e.plan_id=p.id AND e.ecosystem_id IS DISTINCT FROM $11::bigint
+                          ) AND ($11::bigint IS NULL OR EXISTS (
+                              SELECT 1 FROM ecosystem_global_presence e
+                               WHERE e.ecosystem_id=$11 AND e.plan_id=p.id
+                          ))
+                      ))
                       AND p.status IN ('draft', 'pending', 'queued', 'running')
                       AND p.created_at > now() - make_interval(secs => $7)
                       -- ORDER BY повторяет само выражение: ordinal (`ORDER
@@ -6247,7 +6359,7 @@ async def find_or_create_global_presence_plan(
                     ORDER BY p.id DESC LIMIT 1""",
                 int(owner_id), str(asset_type), str(name_pattern),
                 username_pattern, template_id, acct_json,
-                float(window_sec), fp, geo_json,
+                float(window_sec), fp, geo_json, scope_ecosystem, ecosystem_id,
             )
             if twin is not None:
                 log.warning(
@@ -6265,9 +6377,14 @@ async def find_or_create_global_presence_plan(
                 return int(twin), True
             plan_id = await create_global_presence_plan(
                 conn, owner_id, asset_type, name_pattern, username_pattern,
-                geo_selection, account_selection, template_id, **plan_kw,
+                geo_selection, account_selection, template_id, ecosystem_id=ecosystem_id, **plan_kw,
             )
             await create_global_presence_targets(conn, plan_id, targets)
+            if ecosystem_id is not None:
+                await conn.execute(
+                    "INSERT INTO ecosystem_global_presence (ecosystem_id, plan_id) VALUES ($1,$2)",
+                    ecosystem_id, plan_id,
+                )
     return int(plan_id), False
 
 
@@ -6801,33 +6918,37 @@ async def count_operation_errors(pool: asyncpg.Pool, op_id: int) -> int:
 
 async def register_or_update_user(
     pool: asyncpg.Pool, user_id: int, username: str = None, first_name: str = None
-) -> None:
-    """Регистрировать нового или обновить существующего пользователя."""
+) -> bool:
+    """Return True only for the caller that actually creates the platform user.
+
+    The unique constraint elects the winner across concurrent /start handlers;
+    a separate profile read is not evidence of a new registration.
+    """
+    args = (user_id, username, first_name)
     try:
-        await pool.execute(
+        inserted = await pool.fetchval(
             """INSERT INTO platform_users (user_id, username, first_name, last_seen, trial_started_at)
                VALUES ($1, $2, $3, now(), now())
-               ON CONFLICT (user_id) DO UPDATE
-               SET username = COALESCE($2, platform_users.username),
-                   first_name = COALESCE($3, platform_users.first_name),
-                   last_seen = now()""",
-            user_id,
-            username,
-            first_name,
-        )
-    except asyncpg.UndefinedColumnError:
-        # Совместимость: старая схема v14 использует last_active
+               ON CONFLICT (user_id) DO NOTHING RETURNING TRUE""", *args)
+        if inserted:
+            return True
         await pool.execute(
+            """UPDATE platform_users
+                  SET username=COALESCE($2, username), first_name=COALESCE($3, first_name), last_seen=now()
+                WHERE user_id=$1""", *args)
+    except asyncpg.UndefinedColumnError:
+        # The pre-v39 schema used last_active instead.
+        inserted = await pool.fetchval(
             """INSERT INTO platform_users (user_id, username, first_name, last_active)
                VALUES ($1, $2, $3, now())
-               ON CONFLICT (user_id) DO UPDATE
-               SET username = COALESCE($2, platform_users.username),
-                   first_name = COALESCE($3, platform_users.first_name),
-                   last_active = now()""",
-            user_id,
-            username,
-            first_name,
-        )
+               ON CONFLICT (user_id) DO NOTHING RETURNING TRUE""", *args)
+        if inserted:
+            return True
+        await pool.execute(
+            """UPDATE platform_users
+                  SET username=COALESCE($2, username), first_name=COALESCE($3, first_name), last_active=now()
+                WHERE user_id=$1""", *args)
+    return False
 
 
 async def get_all_platform_users(

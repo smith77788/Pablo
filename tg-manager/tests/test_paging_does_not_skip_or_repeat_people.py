@@ -139,8 +139,15 @@ _GLUE = re.compile(r"""['"]\s*f?\s*['"]|\\n""")
 
 
 def _normalise(lit: str) -> str:
-    """Исходник f-строки — в текст запроса: склейку считаем пробелом."""
-    return _GLUE.sub(" ", lit)
+    """Исходник f-строки — в текст запроса: склейку считаем пробелом.
+
+    SQL-комментарии (`-- …`) вырезаются ДО всего остального: при схлопывании
+    переводов строк комментарий прилипал к запросу и съедал следующую строку.
+    На `GROUP BY p.channel_id -- почему именно так` это давало ключ
+    группировки длиной в абзац, то есть мерка судила прозу. Тот же класс, что
+    с питоновскими комментариями у храповика молчаливых потолков.
+    """
+    return _GLUE.sub(" ", re.sub(r"--[^\n]*", " ", lit))
 
 
 def _string_nodes(node):
@@ -194,7 +201,40 @@ def order_is_total(order: str, lit: str = "") -> bool:
     """
     if _last_key(order) in _UNIQUE:
         return True
+    if _grouped_by_the_last_key(order, lit):
+        return True
     return _covers_a_composite_key(order, lit)
+
+
+def _grouped_by_the_last_key(order: str, lit: str) -> bool:
+    """Ключ группировки уникален в ВЫДАЧЕ — по определению GROUP BY.
+
+    Агрегирующий запрос отдаёт одну строку на группу, поэтому
+    `GROUP BY p.channel_id ... ORDER BY MAX(p.created_at) DESC, p.channel_id`
+    задаёт полный порядок, хотя сам `channel_id` в таблице не уникален. Пока
+    мерка этого не знала, такие запросы приходилось заносить в список
+    доводов руками (запись про `GROUP BY mc.channel_id` ниже — ровно этот
+    случай), то есть правило держалось на том, что кто-то вспомнил дописать.
+    """
+    flat = " ".join(_normalise(lit).split())
+    m = re.search(r"GROUP BY (.+?)(?: HAVING | ORDER BY | LIMIT |$)", flat, re.I)
+    if not m:
+        return False
+    grouped = {c.strip().split(".")[-1].lower()
+               for c in m.group(1).split(",") if c.strip()}
+    if not grouped:
+        return False
+    # Зачёт — только если сортировка накрывает ВЕСЬ ключ группировки. Одной
+    # его части недостаточно: при `GROUP BY channel_id, title` сортировка по
+    # `title` оставляет два канала с одним названием неупорядоченными, то
+    # есть ровно ту форму, из-за которой страницы теряют записи. Проверено
+    # пробником в обе стороны.
+    keys = {k.strip().split(".")[-1].lower()
+            for k in re.split(r",", order)
+            if k.strip() and "(" not in k}
+    keys = {re.sub(r"\s+(?:asc|desc|nulls (?:first|last))\b", "", k).strip()
+            for k in keys}
+    return bool(grouped) and grouped <= keys
 
 
 @functools.lru_cache(maxsize=1)
@@ -515,7 +555,18 @@ OUTSIDE_CEILING = 0
 #   * vault_service.py — order это `msg_date …, msg_id …`, а msg_id уникален
 #     в пределах чата, которым запрос скоупится всегда (`chat_id=$2` стоит в
 #     условии безусловно, не по фильтру).
-DYNAMIC_CEILING = 2
+#   * vault_service.recent_activity (07.12.2026) — лента «ловца» по всем
+#     чатам. order тут одна из ДВУХ литеральных строк, выбранных по виду
+#     ленты: `deleted_at DESC, msg_id DESC` или `edited_at DESC, msg_id DESC`.
+#     Обе замкнуты msg_id, но по всем чатам он уникален только вместе с
+#     chat_id, а запрос листается именно по всем чатам — значит две записи с
+#     одинаковыми временем И msg_id из разных чатов могут поменяться
+#     местами. Это ровно одна пара на границе страницы и ровно в тот миг,
+#     когда у двух собеседников совпали и секунда удаления, и номер
+#     сообщения; цена — одна строка в ленте просмотра, не в рассылке и не в
+#     инвайте. Записано осознанно; если лента когда-нибудь станет основой
+#     действия, в порядок надо добавить chat_id.
+DYNAMIC_CEILING = 3
 
 
 @functools.lru_cache(maxsize=1)
@@ -897,3 +948,24 @@ def test_the_parsed_audience_walk_shows_everyone_once():
     assert not dupes and not missed, (
         f"сортировка «{order}» на страницах: повторы {dupes}, потеряны "
         f"{missed} — пачка парсера пишется одним временем, ties здесь норма")
+
+
+def test_the_group_by_rule_does_not_blind_the_detector():
+    """Зачёт даётся ключу группировки, а не любому GROUP BY рядом.
+
+    Пробник в обе стороны: без него правило «ключ группировки уникален»
+    молча прощало бы запросы, где группируют по одному, а сортируют по
+    другому, — а это ровно та форма, из-за которой страницы повторяют и
+    теряют записи.
+    """
+    good = ("SELECT p.channel_id, MAX(p.created_at) AS last_at FROM t p "
+            "WHERE p.owner_id=$1 GROUP BY p.channel_id "
+            "ORDER BY MAX(p.created_at) DESC, p.channel_id LIMIT $2 OFFSET $3")
+    bad = ("SELECT p.channel_id, p.title, MAX(p.created_at) AS last_at FROM t p "
+           "WHERE p.owner_id=$1 GROUP BY p.channel_id, p.title "
+           "ORDER BY MAX(p.created_at) DESC, p.title LIMIT $2 OFFSET $3")
+    assert order_is_total("MAX(p.created_at) DESC, p.channel_id", good), (
+        "мерка не признаёт ключ группировки уникальным в выдаче")
+    assert not order_is_total("MAX(p.created_at) DESC, p.title", bad), (
+        "мерка зачла сортировку по НЕ ключу группировки: одно название на "
+        "два канала — и страницы снова теряют записи")

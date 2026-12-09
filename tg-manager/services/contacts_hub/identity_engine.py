@@ -61,14 +61,20 @@ async def build_identity_graph(pool, owner_id: int, contact_id: str) -> dict:
                 'type': 'website', 'value': w,
                 'is_primary': False, 'confidence': 1.0, 'source': 'manual'})
 
+    # A source edge has no owner column. Establish ownership through both
+    # endpoints; an orphan or wrongly linked account is not provenance.
     sources = await pool.fetch(
-        'SELECT cs.*, ta.first_name as acc_name, ta.phone as acc_phone FROM contact_sources cs LEFT JOIN tg_accounts ta ON ta.id = cs.account_id WHERE cs.contact_id=$1',
-        contact_id)
+        '''SELECT DISTINCT cs.account_id
+           FROM contact_sources cs
+           JOIN unified_contacts uc ON uc.id = cs.contact_id AND uc.owner_id = $2
+           JOIN tg_accounts ta ON ta.id = cs.account_id AND ta.owner_id = uc.owner_id
+           WHERE cs.contact_id = $1
+           ORDER BY cs.account_id''',
+        contact_id, owner_id)
     for s in sources:
         identities.append({
             'type': 'tg_account', 'value': f"Account #{s['account_id']}",
-            'is_primary': False, 'confidence': 1.0, 'source': 'sync',
-            'metadata': {'account_name': s.get('acc_name'), 'local_name': s.get('local_name')}})
+            'is_primary': False, 'confidence': 1.0, 'source': 'sync'})
 
     await pool.execute(
         'DELETE FROM contact_identity_graph WHERE owner_id=$1 AND contact_id=$2', owner_id, contact_id)

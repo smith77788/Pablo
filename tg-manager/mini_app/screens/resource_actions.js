@@ -183,6 +183,8 @@ function openSelectedResourceActions(type, trigger) {
         ['Изменить профиль', guarded(openMassProfile)], ['Изменить статус', guarded(openMassStage)],
         ['Поставить тег', guarded(() => runAccTag('add_tag'))],
         ['Снять тег', guarded(() => runAccTag('remove_tag'))], ['Добавить в пул', guarded(runAccPool)],
+        ['Проставить пол', guarded(runAccGender)],
+        ['Перегенерировать отпечаток устройства', guarded(runAccRegenVersions)],
       ]],
       ['Подключение и удаление', [
         ['Снять прокси', guarded(() => runAccMass('detach_proxy'))],

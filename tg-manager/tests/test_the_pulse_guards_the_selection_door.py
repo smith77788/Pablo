@@ -9,8 +9,8 @@
 через `select_account_rotated`, то есть через эту же дверь. Защита, которую надо
 не забыть позвать, — это не защита, а соглашение.
 
-Отдельно проверяем правило «в карантине ВСЕ — работаем всеми»: оно скопировано у
-`_filter_quarantined_accounts` дословно, и разъехаться эти два места не должны.
+Когда здоровых аккаунтов не осталось или карантин не удалось проверить,
+действие не получает исполнителя. Загрузка пула по-прежнему не является действием.
 """
 from __future__ import annotations
 
@@ -80,20 +80,17 @@ async def test_a_clean_fleet_passes_whole():
     assert _ids(rows) == [1, 2, 3]
 
 
-async def test_a_wholly_quarantined_fleet_still_works():
-    """Правило взято у _filter_quarantined_accounts: обнулить операцию хуже."""
+async def test_a_wholly_quarantined_fleet_is_not_admitted():
     pool = _Pool([1, 2], quarantined=[1, 2])
     rows = await rsel.select_all_active(pool, 1, min_trust_score=0.0)
-    assert _ids(rows) == [1, 2], (
-        "дверь обнулила операцию на полностью карантинном флоте — у двадцати "
-        "восьми уже закрытых исполнителей это молча сменило бы поведение"
-    )
+    assert rows == []
 
 
-async def test_the_gate_fails_open():
+async def test_the_gate_blocks_when_pulse_is_unavailable():
     pool = _Pool([1, 2], quarantined=[1], quar_boom=True)
     rows = await rsel.select_all_active(pool, 1, min_trust_score=0.0)
-    assert _ids(rows) == [1, 2], "сбой пульса не должен останавливать ядро"
+    assert rows == []
+    assert pool.quar_calls == 2
 
 
 async def test_loading_a_pool_may_see_quarantined_accounts():
@@ -103,6 +100,12 @@ async def test_loading_a_pool_may_see_quarantined_accounts():
         pool, 1, min_trust_score=0.0, respect_quarantine=False)
     assert _ids(rows) == [1, 2]
     assert pool.quar_calls == 0, "при выключенном гейте лишний запрос не нужен"
+
+
+async def test_account_does_not_escape_an_unpersisted_cooldown(monkeypatch):
+    monkeypatch.setattr(rsel.flood_engine, "is_account_cooling", lambda i: i == 2)
+    pool = _Pool([1, 2], quarantined=[1])
+    assert await rsel.select_all_active(pool, 1, min_trust_score=0.0) == []
 
 
 async def test_the_rotated_pick_inherits_the_gate():

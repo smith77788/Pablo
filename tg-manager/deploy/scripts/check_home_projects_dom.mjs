@@ -20,7 +20,7 @@ try {
     const label='Внутренний проект '+ 'длинное-название-'.repeat(8);
     const primary={enabled:true,total:1,issue_days:7,projects:[
       {id:42,name:label,node_count:5,unavailable:1,in_flight:0,failed:1,issue_id:'901'}]};
-    let next=200, gate, delay=false, requests=0;
+    let next=500, gate, delay=false, requests=0;
     await page.route('**/*',async route=>{
       const url=new URL(route.request().url());
       if (url.hostname!=='projects.test') return route.abort();
@@ -33,6 +33,10 @@ try {
           if (next!==200) return route.fulfill({status:next,json:{error:'fixture'}});
           return route.fulfill({json:primary});
         }
+        if (url.pathname==='/api/miniapp/networks')
+          return route.fulfill({json:{networks:[primary.projects[0]]}});
+        if (url.pathname==='/api/miniapp/networks/42')
+          return route.fulfill({json:{id:42,nodes:[],edges:[],topology_history:[]}});
         if (url.pathname==='/api/miniapp/operations') return route.fulfill({json:{operations:[],total:0}});
         return route.fulfill({json:{ok:true}});
       }
@@ -56,26 +60,46 @@ try {
     }, theme);
 
 
-
-
     await page.goto('http://projects.test/miniapp/');
     const home=page.locator('#homeProjects');
     const card=home.getByRole('button',{name:label,exact:true});
+    const retry=home.getByRole('button',{name:'Повторить',exact:true});
+    await home.getByText(/Проекты не загрузились|Не удалось загрузить проекты/).waitFor({state:'attached'});
+    const before=!!process.env.PROJECT_COLD_BASELINE;
+    assert.equal(await retry.isVisible(), !before);
+    if (before) {
+      if (process.env.PROJECT_SHOTS) await page.screenshot({path:path.join(process.env.PROJECT_SHOTS,'cold-before-'+width+'.png')});
+      console.log(`BEFORE ${width} ${theme}: first failed response has no visible retry or project list link`);
+      await page.close();
+      continue;
+    }
+    assert.equal(await card.count(),0);
+    const all=home.getByRole('button',{name:'Все проекты',exact:true});
+    await all.focus();
+    const listRequest=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/miniapp/networks');
+    await page.keyboard.press('Enter');
+    await listRequest;
+    await page.locator('#s-network-builder.show').waitFor();
+    const project=page.locator('#netBuilderList').getByText(label,{exact:true});
+    await project.waitFor();
+    const detail=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/miniapp/networks/42');
+    await project.click();
+    await detail;
+    await page.locator('#netTopologyHistory:not([hidden])').waitFor();
+    await page.evaluate(()=>back());
+    if (process.env.PROJECT_SHOTS) await home.screenshot({path:path.join(process.env.PROJECT_SHOTS,'cold-after-'+width+'.png')});
+    assert.ok(await home.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    next=200;
+    await retry.focus();
+    await page.keyboard.press('Enter');
     await card.waitFor();
     if (process.env.PROJECT_SHOTS) await home.screenshot({path:path.join(process.env.PROJECT_SHOTS,'loaded-'+width+'.png')});
     assert.ok(await home.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     next=500;
     await page.evaluate(()=>loadHomeProjects());
-    const retry=home.getByRole('button',{name:'Повторить',exact:true});
     await retry.waitFor();
-    const before=!!process.env.PROJECT_BASELINE;
-    assert.equal(await card.count(),before ? 0 : 1);
-    if (process.env.PROJECT_SHOTS) await home.screenshot({path:path.join(process.env.PROJECT_SHOTS,(before?'before-':'after-')+width+'.png')});
-    if (before) {
-      console.log(`BEFORE ${width} ${theme}: cached project and its actions disappear on failed refresh`);
-      await page.close();
-      continue;
-    }
+    assert.equal(await card.count(),1);
+    if (process.env.PROJECT_SHOTS) await home.screenshot({path:path.join(process.env.PROJECT_SHOTS,'warm-after-'+width+'.png')});
     await home.getByRole('status').getByText(/не обновились/).waitFor();
     const old=await card.elementHandle();
     next=200;
@@ -117,7 +141,7 @@ try {
     assert.equal(await home.locator('button').count(),0);
     assert.equal(await home.isVisible(),false);
     assert.deepEqual(errors,[]);
-    console.log(`AFTER ${width} ${theme}: stale cards remain usable on 500, keyboard retry, correct project journal, denied data cleared`);
+    console.log(`AFTER ${width} ${theme}: first failure → exact project via backup list or retry; stale cards, journal and access checks`);
     await page.close();
   }
 } finally {

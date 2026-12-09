@@ -3,16 +3,17 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import re
 from pathlib import Path
+from random import Random
 from time import perf_counter
 from urllib.parse import urlsplit
 
 import asyncpg
 from aiohttp import FormData, web
 from aiohttp.test_utils import TestClient, TestServer
-
 from check_crm_read_path import ROOT, percentile, postgres
 
 PNG = bytes.fromhex(
@@ -28,25 +29,41 @@ BATCH = range(12)
 async def run(dsn: str, baseline: bool) -> None:
     os.environ.update(PYTHON_DOTENV_DISABLED="1", DATABASE_URL=dsn, BOT_TOKEN=TOKEN,
                       MANAGER_BOT_TOKEN=TOKEN, TG_API_ID="1", TG_API_HASH="fixture")
-    from services import media_uploads as mu, mini_app_media
+    from services import media_uploads as mu
+    from services import mini_app_media
     from services.mini_app_auth import make_token
 
     async with asyncpg.create_pool(dsn, min_size=3, max_size=8) as pool:
         await pool.execute((ROOT / "schema_v296_media_uploads.sql").read_text())
+        retry_schema = ROOT / "schema_v413_media_retry_fingerprint.sql"
+        if retry_schema.exists():
+            await pool.execute(retry_schema.read_text())
         await pool.execute("""
             INSERT INTO media_uploads (token, owner_id, mime, size_bytes, data, created_at)
             SELECT lpad(i::text,32,'0'), $1, 'image/png', octet_length($2::bytea),
                    $2, now() - interval '8 days' + make_interval(secs => i)
             FROM generate_series(1,4096) i
         """, OTHER, PNG)
-        app = web.Application()
+        committed = []
+
+        @web.middleware
+        async def lose_reply(request, handler):
+            response = await handler(request)
+            if request.headers.get("X-Lose-Fixture-Reply") and response.status == 200:
+                committed.append(json.loads(response.text)["url"])
+                return web.json_response({"error": "fixture gateway disconnected"}, status=502)
+            return response
+
+        app = web.Application(middlewares=[lose_reply])
         mini_app_media.setup_routes(app, pool)
 
         async with TestClient(TestServer(app)) as client:
-            async def upload(owner, data=PNG):
+            async def upload(owner, data=PNG, lose_reply=False):
                 fields = FormData()
                 fields.add_field("file", data, filename="photo.png", content_type="image/png")
                 headers = {"Authorization": "Bearer " + make_token(owner, TOKEN)} if owner else {}
+                if lose_reply:
+                    headers["X-Lose-Fixture-Reply"] = "1"
                 t0 = perf_counter()
                 async with client.post("/api/miniapp/media/upload", headers=headers, data=fields) as response:
                     return response.status, await response.json(), (perf_counter()-t0)*1000
@@ -56,18 +73,17 @@ async def run(dsn: str, baseline: bool) -> None:
                     assert response.status == status, (response.status, await response.read())
                     return await response.read(), response.headers.copy()
 
-            async with pool.acquire() as holder:
-                async with holder.transaction():
-                    await holder.fetchval("SELECT token FROM media_uploads WHERE token=$1 FOR UPDATE", LOCKED)
-                    pending = [asyncio.create_task(upload(8300+i)) for i in BATCH]
-                    done, _ = await asyncio.wait(pending, timeout=2)
-                    # If fixed, the batch completed while the lock was still held.
-                    assert len(done) == (0 if baseline else len(BATCH)), len(done)
-                    if not baseline:
-                        assert await holder.fetchval("SELECT count(*) FROM media_uploads WHERE owner_id=$1",
-                                                     OTHER) == 4096-len(BATCH)*mu._CLEANUP_BATCH
-                        # Expired even though a physical row is still present and locked.
-                        await retrieve("/media/u/" + LOCKED, status=404)
+            async with pool.acquire() as holder, holder.transaction():
+                await holder.fetchval("SELECT token FROM media_uploads WHERE token=$1 FOR UPDATE", LOCKED)
+                pending = [asyncio.create_task(upload(8300+i)) for i in BATCH]
+                done, _ = await asyncio.wait(pending, timeout=2)
+                # If fixed, the batch completed while the lock was still held.
+                assert len(done) == (0 if baseline else len(BATCH)), len(done)
+                if not baseline:
+                    assert await holder.fetchval("SELECT count(*) FROM media_uploads WHERE owner_id=$1",
+                                                 OTHER) == 4096-len(BATCH)*mu._CLEANUP_BATCH
+                    # Expired even though a physical row is still present and locked.
+                    await retrieve("/media/u/" + LOCKED, status=404)
             results = await asyncio.wait_for(asyncio.gather(*pending), timeout=10)
             assert all(status == 200 and obj["size"] == len(PNG) for status,obj,_ in results)
             link = urlsplit(results[0][1]["url"]).path
@@ -98,25 +114,45 @@ async def run(dsn: str, baseline: bool) -> None:
                   f"cache TTL with 12s left={cache_time}s")
 
             if not baseline:
+                blob = PNG + Random(42).randbytes(2 * 1024 * 1024)
+                first_status, discarded, _ = await upload(8870, blob, lose_reply=True)
+                assert first_status == 502 and "url" not in discarded and len(committed) == 1
+                token = urlsplit(committed[0]).path.split("/")[-1]
+                created = await pool.fetchval("SELECT created_at FROM media_uploads WHERE token=$1", token)
+                retries = await asyncio.gather(*(upload(8870, blob) for _ in BATCH))
+                assert all(status == 200 for status, _, _ in retries)
+                urls = {obj["url"] for _, obj, _ in retries} | {committed[0]}
+                rows, used_bytes = await pool.fetchrow(
+                    "SELECT count(*), sum(size_bytes) FROM media_uploads WHERE owner_id=8870")
+                fixed = retry_schema.exists()
+                assert len(urls) == rows == (1 if fixed else 1 + len(BATCH))
+                assert used_bytes == len(blob) * rows
+                assert await pool.fetchval("SELECT created_at FROM media_uploads WHERE token=$1", token) == created
+                data, _ = await retrieve(urlsplit(retries[0][1]["url"]).path)
+                assert data == blob
+                status, other, _ = await upload(8871, blob)
+                assert status == 200 and other["url"] not in urls
+                print(f"12 repeated visible uploads: links={len(urls)}, stored_bytes={used_bytes}, "
+                      f"retry p95={percentile([r[2] for r in retries], .95):.2f} ms")
                 assert (await upload(None))[0] == 401
                 assert (await upload(8999,b"not a photo"))[0] == 400
                 # Count and byte quotas remain exact with concurrent uploads.
                 mu.OWNER_MAX_FILES = 2
-                count = await asyncio.gather(*(upload(8900) for _ in range(12)))
+                count = await asyncio.gather(*(upload(8900, PNG + bytes([i])) for i in BATCH))
                 assert sorted(r[0] for r in count) == [200]*2 + [400]*10
                 mu.OWNER_QUOTA_BYTES = len(PNG)
-                async with pool.acquire() as holder:
-                    async with holder.transaction():
-                        # A locked expired object of this same owner cannot fill its quota.
-                        # Its row was unlinked by later batches, so use an isolated old fixture.
-                        await pool.execute("""
-                            INSERT INTO media_uploads VALUES ($1,$2,'image/png',$3,$4,
-                                                             now()-interval '9 days')
-                        ""","2"*32,8901,len(PNG),PNG)
-                        await holder.fetchval("SELECT token FROM media_uploads WHERE token=$1 FOR UPDATE","2"*32)
-                        status, obj, _ = await asyncio.wait_for(upload(8901),timeout=2)
-                        assert status == 200 and obj["size"] == len(PNG)
-                        assert (await upload(8901))[0] == 400
+                async with pool.acquire() as holder, holder.transaction():
+                    # A locked expired object of this same owner cannot fill its quota.
+                    # Its row was unlinked by later batches, so use an isolated old fixture.
+                    await pool.execute("""
+                        INSERT INTO media_uploads (token,owner_id,mime,size_bytes,data,created_at)
+                        VALUES ($1,$2,'image/png',$3,$4,
+                                                         now()-interval '9 days')
+                    ""","2"*32,8901,len(PNG),PNG)
+                    await holder.fetchval("SELECT token FROM media_uploads WHERE token=$1 FOR UPDATE","2"*32)
+                    status, obj, _ = await asyncio.wait_for(upload(8901),timeout=2)
+                    assert status == 200 and obj["size"] == len(PNG)
+                    assert (await upload(8901, PNG + b"x"))[0] == 400
                 assert (await upload(8902))[0] == 200
                 print("Owner quotas hold, expired rows do not count, and unauthenticated upload is denied")
 

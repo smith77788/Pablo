@@ -12,7 +12,7 @@ try {
   execFileSync(process.env.PYTHON || 'python3', ['-c',
     'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[2], sys.argv[1])', output, process.env.OP_VIEW_SOURCE || "mini_app"]);
   browser = await (await chromiumOf()).launch(LAUNCH);
-  for (const [width, theme] of [[320,'dark'],[390,'light'],[1280,'dark']]) {
+  for (const [width, theme] of [320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]))) {
     const page = await browser.newPage({viewport:{width, height:844}, serviceWorkers:'block'});
     const errors = [];
     page.setDefaultTimeout(7000);
@@ -21,6 +21,7 @@ try {
     const base=process.env.OP_VIEW_BASE === '1';
     let mode='', reads22=0, writes=0;
     const exact='9007199254741007';
+    const longReason='Ограничение операции; '+ 'Україна'.repeat(36)+'\n<sample>не разметка</sample>';
     let resumeFilter, gotFilter;
     const filterOnWire=new Promise(r=>{gotFilter=r});
     const blockedFilter=new Promise(r=>{resumeFilter=r});
@@ -43,7 +44,16 @@ try {
           const id=Number(m[1]);
           if(m[2]){
             if(id===11){gotSlow();await delayed;}
-            if(mode==='fail')return route.fulfill({status:422,json:{error:'Журнал недоступен'}});
+            if(mode==='fail')return route.fulfill({status:503,json:{error:'Журнал недоступен'}});
+            if(mode==='expired')return route.fulfill({json:{logs:[],total:0,journal_pruned:true}});
+            if(mode==='new-empty')return route.fulfill({json:{logs:[],total:0,journal_pruned:false}});
+            if(mode==='counts'){
+              const filter=url.searchParams.get('status'), counts={ok:1,error:3,info:1,skipped:2,unknown:1};
+              const logs=[{target:'Точное событие',status:'info'},{target:'Новая ошибка',status:'error',message:longReason},
+                {target:'Ошибка из старого журнала',status:'FAILED',message:'Вторая причина'},{target:'Старая запись об ошибке',status:'fail'}];
+              const matching=filter==='error'?logs.slice(1):filter==='info'?logs.slice(0,1):logs;
+              return route.fulfill({json:{logs:matching,total:8,counts}});
+            }
             const q=url.searchParams.get('q');
             if(q==='старый'){gotFilter();await blockedFilter;}
             return route.fulfill({json:{logs:[{id,target:q||('Событие '+id),status:'ok',
@@ -70,6 +80,10 @@ try {
         HapticFeedback:{impactOccurred:noop,notificationOccurred:noop}, BackButton:{show:noop, hide:noop, onClick:fn=>{ window.fixtureTelegramBack=fn; }}};
       Object.defineProperty(window, 'Telegram', {get:() => ({WebApp:wa}), set:noop});
       localStorage.setItem('infragram_session_token','stub');
+      Object.defineProperty(navigator,'clipboard',{configurable:true,get:()=>({writeText:async text=>{
+        if(window.rejectCopy) throw new Error('permission');
+        window.copiedReason=text;
+      }})});
     }, theme);
 
 
@@ -110,6 +124,81 @@ try {
       await review.getByRole('button',{name:'Повторить загрузку журнала',exact:true}).click();
       await review.getByText('новый',{exact:true}).waitFor();
       assert.equal(reads22,2,'повтор журнала не грузит заново карточку');
+      await field.fill('');
+      await field.blur();
+      await review.getByText('Событие 22',{exact:true}).waitFor();
+      mode='counts';
+      await page.evaluate(()=>openOpDetail(22));
+      const chips=review.locator('#oplogChips');
+      await chips.getByRole('button',{name:'Событие 1',exact:false}).click();
+      await review.getByText('Точное событие',{exact:true}).waitFor();
+      assert.equal(await review.getByText('Новая ошибка',{exact:true}).count(),0);
+      assert.match(await review.locator('#oplogSec').textContent(),/1 из 1/);
+      await chips.getByRole('button',{name:'Ошибка 3',exact:false}).click();
+      await review.getByText('Ошибка из старого журнала',{exact:true}).waitFor();
+      assert.match(await review.locator('#oplogSec').textContent(),/3 из 3/);
+      const errorRow=review.getByText('Новая ошибка',{exact:true});
+      let navTaps;
+      if (process.env.REVIEW_BEFORE) {
+        await errorRow.click();
+        await page.getByText('Новая ошибка',{exact:true}).last().waitFor();
+        assert.equal(await page.getByRole('button',{name:'Следующая',exact:true}).count(),0);
+        if(process.env.OP_VIEW_SHOTS) await page.screenshot({path:path.join(process.env.OP_VIEW_SHOTS,'journal-'+width+'-'+theme+'.png')});
+        await page.getByRole('button',{name:'Закрыть',exact:true}).last().click();
+        await review.getByText('Ошибка из старого журнала',{exact:true}).click();
+        await page.getByText('Вторая причина',{exact:true}).waitFor();
+        await page.getByRole('button',{name:'Закрыть',exact:true}).last().click();
+        await review.getByText('Старая запись об ошибке',{exact:true}).click();
+        navTaps=5;
+        await page.getByRole('button',{name:'Закрыть',exact:true}).last().click();
+      } else {
+        const row=review.getByRole('button',{name:/^Новая ошибка/});
+        const dialog=page.getByRole('dialog');
+        await row.focus();
+        await page.keyboard.press('Enter');
+        await dialog.getByRole('heading',{name:'Новая ошибка',exact:true}).waitFor();
+        assert.equal(await dialog.getByRole('button',{name:'Предыдущая'}).isDisabled(),true);
+        assert.equal(await dialog.getByRole('button',{name:'Следующая'}).evaluate(e=>e.getBoundingClientRect().height>=44),true);
+        assert.ok(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth+1));
+        assert.equal(await dialog.locator('sample').count(),0,'reason stays literal');
+        if(process.env.OP_VIEW_SHOTS) await page.screenshot({path:path.join(process.env.OP_VIEW_SHOTS,'journal-'+width+'-'+theme+'.png')});
+        await dialog.getByRole('button',{name:'Скопировать причину'}).click();
+        await dialog.getByText('Причина скопирована',{exact:true}).waitFor();
+        assert.equal(await page.evaluate(()=>window.copiedReason),longReason);
+        await page.evaluate(()=>{window.rejectCopy=true;});
+        await dialog.getByRole('button',{name:'Скопировать причину'}).click();
+        await dialog.getByText('Автокопирование недоступно.',{exact:false}).waitFor();
+        assert.equal(await page.evaluate(()=>window.getSelection().toString()),longReason);
+        await dialog.getByRole('button',{name:'Следующая'}).click();
+        await dialog.getByText('Вторая причина',{exact:true}).waitFor();
+        assert.match(await dialog.textContent(),/2 из 3 загруженных/);
+        await dialog.getByRole('button',{name:'Следующая'}).click();
+        await dialog.getByRole('heading',{name:'Старая запись об ошибке'}).waitFor();
+        navTaps=3;
+        assert.equal(await dialog.getByRole('button',{name:'Следующая'}).isDisabled(),true);
+        assert.equal(await dialog.getByRole('button',{name:'Скопировать причину'}).isDisabled(),true);
+        await dialog.getByRole('button',{name:'Предыдущая'}).click();
+        await dialog.getByText('Вторая причина',{exact:true}).waitFor();
+        await page.keyboard.press('Escape');
+        await dialog.waitFor({state:'detached'});
+        assert.equal(await row.evaluate(e=>e===document.activeElement),true);
+        // If the underlying operation changes, the preview must not remain over it.
+        await row.click();
+        await dialog.getByRole('heading',{name:'Новая ошибка',exact:true}).waitFor();
+        await page.evaluate(id=>openOpDetail(id),exact);
+        await dialog.waitFor({state:'detached'});
+        await page.evaluate(()=>openOpDetail(22));
+        await review.getByText('Новая ошибка',{exact:true}).waitFor();
+      }
+      console.log(width,theme,{navTaps});
+      await chips.getByRole('button',{name:'Все 8',exact:true}).click();
+      await chips.getByRole('button',{name:'Все 8',exact:true}).waitFor();
+      mode='expired';
+      await page.evaluate(()=>openOpDetail(22));
+      await review.getByText('Срок хранения журнала истёк.',{exact:true}).waitFor();
+      mode='new-empty';
+      await page.evaluate(()=>openOpDetail(22));
+      await review.getByText('В журнале пока нет записей.',{exact:true}).waitFor();
       const shots=process.env.OP_VIEW_SHOTS;
       if(shots)await page.screenshot({path:path.join(shots,'ops-'+width+'.png')});
       assert.ok(await review.evaluate(e=>e.scrollWidth<=e.clientWidth+1));

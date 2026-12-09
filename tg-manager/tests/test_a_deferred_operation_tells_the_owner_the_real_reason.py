@@ -110,7 +110,7 @@ def test_the_measurer_tells_the_cases_apart():
 def test_the_reason_actually_reaches_the_deferring_call():
     """Ключ должен быть тем самым, который читает путь откладывания."""
     src = OW.read_text(encoding="utf-8")
-    assert 'reason=str(result.get("reason") or "")' in src, (
+    assert 'reason=(str(result.get("reason") or "").strip()' in src, (
         "путь откладывания больше не читает ключ reason — проверка выше "
         "закрепляет ключ, которого никто не слушает"
     )

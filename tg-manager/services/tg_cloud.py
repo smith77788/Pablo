@@ -231,17 +231,26 @@ async def count_files(pool, owner_id: int) -> int:
         "SELECT COUNT(*) FROM tg_cloud_files WHERE owner_id=$1", owner_id) or 0)
 
 
-async def manifest_page(pool, owner_id: int, *, limit: int, offset: int):
+async def manifest_page(pool, owner_id: int, *, limit: int, offset: int, name_query: str = ""):
     """Page and total from the same snapshot, including out-of-range pages."""
+    # The default C collation folds ASCII only. Preserve Russian/Ukrainian
+    # case-insensitive search even on servers without an ICU/libc locale.
+    upper = "АБВГҐДЕЁЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
+    lower = upper.lower()
+    suffix = (
+        f" AND strpos(translate(lower(name), '{upper}', '{lower}'), "
+        f"translate(lower($4), '{upper}', '{lower}')) > 0"
+    ) if name_query else ""
+    params = (owner_id, limit, offset, name_query) if name_query else (owner_id, limit, offset)
     rows = await pool.fetch(
-        """SELECT t.total, p.* FROM
-             (SELECT count(*) AS total FROM tg_cloud_files WHERE owner_id=$1) t
+        f"""SELECT t.total, p.* FROM
+             (SELECT count(*) AS total FROM tg_cloud_files WHERE owner_id=$1{suffix}) t
            LEFT JOIN (
              SELECT id, name, size_bytes, chunk_count, sha256, status, created_at
-             FROM tg_cloud_files WHERE owner_id=$1
+             FROM tg_cloud_files WHERE owner_id=$1{suffix}
              ORDER BY id DESC LIMIT $2 OFFSET $3
            ) p ON true ORDER BY p.id DESC""",
-        owner_id, limit, offset)
+        *params)
     total = int(rows[0]["total"])
     return [{k: v for k, v in row.items() if k != "total"}
             for row in rows if row["id"] is not None], total

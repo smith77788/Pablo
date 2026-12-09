@@ -13,6 +13,7 @@ from __future__ import annotations
 import pytest
 
 import asyncio
+import json
 import os
 import sys
 
@@ -31,8 +32,20 @@ def _fresh_notify_slots():
     _db._notify_cooldown.clear()
 
 class _Pool:
-    def __init__(self):
+    def __init__(self, settings=None):
         self.stamps = []  # (owner_id, sql-фрагмент времени)
+        self.settings = settings
+        self.feed = []
+        self.held = []
+
+    async def fetchrow(self, sql, *a):
+        if "notification_settings" in sql:
+            assert a == (42,)
+            return self.settings
+
+    async def fetchval(self, sql, *a):
+        if "notification_held" in sql:
+            return 0
 
     async def fetch(self, sql, *a):
         if "DISTINCT owner_id" in sql:
@@ -42,6 +55,10 @@ class _Pool:
         return []
 
     async def execute(self, sql, *a):
+        if "INSERT INTO notification_feed" in sql:
+            self.feed.append(a)
+        if "INSERT INTO notification_held" in sql:
+            self.held.append(a)
         if "SET last_report_at=" in sql:
             frag = sql.split("SET last_report_at=", 1)[1].split(" ", 1)[0]
             # хвост запроса содержит время; берём кусок до WHERE
@@ -59,7 +76,7 @@ class _Bot:
             # Временный сбой сети. Отказ «бот заблокирован» общий слой
             # уведомлений считает окончательным и не повторяет каждый час.
             raise TimeoutError("network timeout")
-        self.sent.append((owner_id, text))
+        self.sent.append((owner_id, text, kw))
 
 
 def _report_stub():
@@ -132,3 +149,42 @@ def test_no_channels_stamps_to_avoid_per_minute_scan(monkeypatch):
     sent = asyncio.run(runner._daily_reports(pool, bot))
     assert sent == 0
     assert pool.stamps and pool.stamps[-1][1] == "now()"
+
+
+def test_quiet_digest_does_not_send_now_but_keeps_same_owner_feed_action(monkeypatch):
+    monkeypatch.setattr(runner.ca, "channel_report", _report_stub())
+    monkeypatch.setattr(runner.ca, "format_daily_report", _fmt_stub)
+    pool, bot = _Pool(settings={"reports": True, "digest_only": True}), _Bot()
+    assert asyncio.run(runner._daily_reports(pool, bot)) == 1
+    assert not bot.sent
+    assert pool.held == [(42, "reports", "отчёт")]
+    assert pool.feed[0][:4] == (42, "reports", "отчёт", "channel_admin_daily")
+    assert json.loads(pool.feed[0][4]) == {"fn": "openVaAdmin", "arg": "va"}
+
+
+def test_disabled_reports_do_not_emit_feed_or_restart_delivery(monkeypatch):
+    monkeypatch.setattr(runner.ca, "channel_report", _report_stub())
+    monkeypatch.setattr(runner.ca, "format_daily_report", _fmt_stub)
+    pool, bot = _Pool(settings={"reports": False}), _Bot()
+    asyncio.run(runner._daily_reports(pool, bot))
+    assert not bot.sent and not pool.held and not pool.feed
+    assert pool.stamps == [(42, "now()")]
+
+
+def test_direct_report_uses_exact_va_button_only_for_configured_app(monkeypatch):
+    import config
+    from aiogram.types import InlineKeyboardMarkup
+
+    if InlineKeyboardMarkup.__name__ == "_Any":
+        pytest.skip("requires real aiogram markup")
+    monkeypatch.setattr(runner.ca, "channel_report", _report_stub())
+    monkeypatch.setattr(runner.ca, "format_daily_report", _fmt_stub)
+    monkeypatch.setattr(config, "MINI_APP_URL", "https://fixture.example/miniapp/#unrelated")
+    pool, bot = _Pool(), _Bot()
+    assert asyncio.run(runner._daily_reports(pool, bot)) == 1
+    owner, _, options = bot.sent[0]
+    assert owner == 42
+    button = options["reply_markup"].inline_keyboard[0][0]
+    assert button.web_app.url == "https://fixture.example/miniapp/#va"
+    monkeypatch.setattr(config, "MINI_APP_URL", "http://fixture.example/miniapp/")
+    assert runner._daily_report_markup() is None

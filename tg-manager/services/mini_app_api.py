@@ -37,6 +37,7 @@ from services import mini_app_channels
 from services import mini_app_notify_routes
 from services import mini_app_monitor
 from services import mini_app_keywords
+from services import mini_app_resource_activity
 from services import mini_app_planner
 from services import mini_app_operations
 from services import mini_app_dashboard
@@ -49,6 +50,7 @@ from services import mini_app_cloud
 from services import mini_app_media
 from services import mini_app_mp
 from services import mini_app_integrations
+from services import mini_app_mimvox
 from services import mini_app_networks
 from services import mini_app_fleet
 from services import mini_app_rankings
@@ -923,6 +925,25 @@ def _json_resp(data: Any, status: int = 200) -> web.Response:
 # Подробности уходят в лог, наружу — одна русская фраза.
 _INTERNAL_ERROR = "Внутренняя ошибка сервера. Повторите позже."
 
+# Три метода определения даты регистрации дают три РАЗНЫХ по надёжности
+# ответа (`services/registration_checker`), и показать их одинаково — значит
+# соврать: «14 марта 2021» по первому сообщению канала и то же число по
+# интерполяции ID ±186 дн. — не одно утверждение. Экран печатал `method`
+# сырым, то есть владелец читал машинное «id_interpolation» по-английски и
+# принимал оценку за точную дату. Список один на мини-апп и на бота.
+_REG_METHOD_RU = {
+    "first_message": "✅ Точно: по первому сообщению",
+    "oldest_photo": "📷 Не раньше: по самой старой аватарке",
+    "id_interpolation": "📊 Оценка: по Telegram ID",
+    "after_verified": "🕐 Не раньше: ID выше проверенного якоря",
+}
+# Методы, которые дают НИЖНЮЮ ГРАНИЦУ, а не дату: «появился не раньше».
+_REG_LOWER_BOUND = frozenset(("oldest_photo", "after_verified"))
+_REG_TYPE_RU = {
+    "user": "Пользователь", "bot": "Бот", "channel": "Канал",
+    "supergroup": "Супергруппа", "group": "Группа",
+}
+
 # Нечитаемое тело запроса — вина клиента, и отвечать на неё надо 400.
 #
 # Тело читают около 250 изменяющих ручек, и ни одна не разбирает ошибку
@@ -1174,11 +1195,14 @@ def make_request_timeout_middleware(timeout: float):
             return await handler(request)
         if (request.content_type or "").startswith("multipart/"):
             return await handler(request)
+        # Холодная модель озвучки имеет собственный потолок 180 с. Оставляем
+        # внешний ограничитель, но даём клиенту завершить его обработку ошибки.
+        budget = max(timeout, 185.0) if path == "/api/miniapp/mimvox/speech" and request.method == "POST" else timeout
         try:
-            return await asyncio.wait_for(handler(request), timeout=timeout)
+            return await asyncio.wait_for(handler(request), timeout=budget)
         except asyncio.TimeoutError:
             log.warning("API: %s %s прерван по потолку %.0f с",
-                        request.method, path, timeout)
+                        request.method, path, budget)
             return _err(
                 "Запрос выполнялся слишком долго и был прерван. "
                 "Повторите попытку позже.", 504)
@@ -1897,14 +1921,20 @@ def _page_meta(offset: int, limit: int, shown: int, total=None) -> dict:
     return out
 
 
-def _list_limit(request: web.Request, default: int, maximum: int) -> int:
+def _list_limit(request: web.Request, default: int, maximum: int,
+                key: str = "limit") -> int:
     """Потолок списка: по умолчанию короткий, по просьбе экрана — больший.
 
     Экран сначала берёт первую страницу, а когда владелец нажимает «Показать
     ещё», просит тот же список с большим потолком. Без этого списки молча
     обрывались: тридцать из восьмидесяти выглядели как «всё, что есть».
+
+    `key` — имя параметра в адресе. Он нужен там, где ОДНА ручка отдаёт два
+    независимых списка (карточка кампании ЛС: разбивка по аккаунтам и лента
+    получателей): с общим `limit` нажатие «показать ещё» у одного списка
+    раздувало бы и второй, а страницы разъезжались бы.
     """
-    raw = request.rel_url.query.get("limit")
+    raw = request.rel_url.query.get(key)
     if raw is None:
         return default
     return min(validate_integer(raw, min_val=1, max_val=maximum) or default, maximum)
@@ -2033,13 +2063,17 @@ def _self_hosts(request: web.Request) -> set[str]:
     return hosts
 
 
-def _list_offset(request: web.Request, maximum: int = 10_000_000) -> int:
+def _list_offset(request: web.Request, maximum: int = 10_000_000,
+                 key: str = "offset") -> int:
     """Сдвиг страницы. Мусор и отрицательное — ноль, а не ошибка запроса.
 
     `OFFSET -5` Postgres не принимает, и запрос падает пятисоткой: экран
     показывает «внутренняя ошибка сервера» там, где достаточно начать с начала.
+
+    `key` — имя параметра в адресе, для ручки с двумя независимыми списками
+    (см. `_list_limit`).
     """
-    raw = request.rel_url.query.get("offset")
+    raw = request.rel_url.query.get(key)
     if raw is None:
         return 0
     return validate_integer(raw, min_val=0, max_val=maximum) or 0
@@ -2410,10 +2444,17 @@ async def _warmup_bulk_core(
 
 async def _check_all_proxies_core(pool: asyncpg.Pool, uid: int) -> dict:
     """Проверить все прокси владельца (ограниченная конкурентность)."""
+    # «Проверить все прокси» проверяла двести и отвечала «проверено 200»: у
+    # владельца с большим пулом прокси за двухсотой не проверялась никогда, а
+    # экран читался как «все живые проверены». Потолок остаётся (это живые
+    # коннекты), но теперь отдаём и общее число, чтобы экран назвал остаток.
     rows = await _safe_fetch(pool,
-        "SELECT id, proxy_url FROM user_proxies WHERE owner_id=$1 LIMIT 200", uid)
+        "SELECT id, proxy_url FROM user_proxies WHERE owner_id=$1"
+        " ORDER BY id LIMIT 500", uid)
+    total = await _safe_count(pool,
+        "SELECT COUNT(*) FROM user_proxies WHERE owner_id=$1", uid) or 0
     if not rows:
-        return {"ok": True, "checked": 0, "alive": 0}
+        return {"ok": True, "checked": 0, "alive": 0, "total": int(total)}
     from services.proxy_selector import probe_proxy
     sem = asyncio.Semaphore(10)
     verdicts: dict[int, bool] = {}
@@ -2435,7 +2476,8 @@ async def _check_all_proxies_core(pool: asyncpg.Pool, uid: int) -> dict:
         # проверенное не пропало, если запрос прервали на середине.
         await _persist_proxy_verdicts(pool, uid, verdicts)
     alive = sum(1 for x in results if x is True)
-    return {"ok": True, "checked": len(rows), "alive": alive}
+    return {"ok": True, "checked": len(rows), "alive": alive,
+            "total": int(total or len(rows))}
 
 
 # Окно, внутри которого повторное нажатие «Отправить» с ТЕМ ЖЕ текстом — это
@@ -2536,7 +2578,7 @@ async def _retry_sources(
     """
     if not op_ids:
         return {}
-    rows = await _safe_fetch(pool,
+    rows = await pool.fetch(
         "SELECT id, op_type, params, label, total_items FROM operation_queue "
         "WHERE id = ANY($1::bigint[]) AND owner_id=$2", op_ids, uid)
     return {int(r["id"]): r for r in (rows or [])}
@@ -2613,6 +2655,11 @@ async def _apply_next_action(pool: asyncpg.Pool, uid: int, action_id: str) -> di
 
     if action_id == "review_failed_ops":
         r = await _retry_failed_ops_core(pool, uid)
+        if not r.get("retried"):
+            if r.get("receipt_source_busy"):
+                raise _obus.DeadLetterSourceBusy()
+            if r.get("receipt_pending"):
+                raise _obus.DeadLetterReceiptPending()
         msg = f"Перезапущено операций: {r.get('retried', 0)}"
         if r.get("skipped"):
             msg += f" (массовых публикаций пропущено: {r['skipped']} — повторите точечно из карточки)"
@@ -4498,7 +4545,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
 
     async def bot_factory_create(request: web.Request) -> web.Response:
-        """Создание ботов со всеми настройками из Mini App."""
+        """Register one existing bot, then report optional settings separately."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
@@ -4506,37 +4553,51 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             data = await request.json()
         except Exception:
             return _err("Не удалось разобрать запрос", 400)
+        if not isinstance(data, dict):
+            return _err("Не удалось разобрать запрос", 400)
         token = validate_string(data.get("token"), max_len=200)
         name_template = validate_string(data.get("name"), max_len=128)
-        uname_template = validate_string(data.get("username"), max_len=32)
         description = validate_string(data.get("description"), max_len=512)
         short_desc = validate_string(data.get("short_description"), max_len=120)
-        # ВАЖНО: этот путь регистрирует ОДИН уже существующий токен и применяет
-        # оформление через Bot API — BotFather здесь не участвует. Поэтому
-        # account_id («аккаунт для BotFather») и count принимать нельзя: раньше
-        # они читались и молча игнорировались, а count ещё и возвращался в ответе,
-        # создавая иллюзию, что количество учтено. Массовое создание НОВЫХ ботов
-        # через BotFather — отдельная операция op_type="bot_factory" (в боте).
+        # Existing-bot registration accepts no factory count and never creates
+        # new Telegram bots. Ecosystem ownership is a prerequisite, not a
+        # validation error to return after the registry has already changed.
         ecosystem_id = data.get("ecosystem_id")
         if not token:
             return _err("Укажите токен бота", 400)
         if not name_template:
-            return _err("имя бота обязательно", 400)
+            return _err("Имя бота обязательно", 400)
         if not validate_bot_token(token):
             return _err("Неверный формат токена", 400)
         try:
+            if ecosystem_id is not None:
+                if isinstance(ecosystem_id, str) and re.fullmatch(r"[1-9][0-9]{0,18}", ecosystem_id):
+                    ecosystem_id = int(ecosystem_id)
+                if type(ecosystem_id) is not int or not 0 < ecosystem_id < 2**63:
+                    return _err("Неверный номер экосистемы", 400)
+                if not await _ecosystem_is_mine(pool, ecosystem_id, uid):
+                    return _err("Экосистема не найдена", 404)
+
             import aiohttp as _aio
+
             async with _aio.ClientSession() as _http:
                 async with _http.get(
                     f"https://api.telegram.org/bot{token}/getMe",
                     timeout=_aio.ClientTimeout(total=10),
                 ) as _resp:
                     me = await _resp.json()
-            if not me.get("ok"):
-                return _err(f"Telegram отказал: {me.get('description', 'неверный токен')}", 400)
-            bot_info = me["result"]
-            bot_id = bot_info["id"]
+            if not isinstance(me, dict) or me.get("ok") is not True:
+                return _err("Telegram не подтвердил токен бота", 400)
+            bot_info = me.get("result")
+            bot_id = bot_info.get("id") if isinstance(bot_info, dict) else None
+            if type(bot_id) is not int or not 0 < bot_id < 2**63:
+                # 502 фронт затирает общим «Сервис временно недоступен», то
+                # есть владелец не видит, что ответил именно Telegram. 503 со
+                # своей русской причиной мини-апп печатает как есть.
+                return _err("Telegram не подтвердил номер бота", 503)
+
             from database import db as _db
+
             already_owned = await _safe_count(pool,
                 "SELECT COUNT(*) FROM managed_bots WHERE bot_id=$1 AND added_by=$2", bot_id, uid)
             if not already_owned:
@@ -4544,21 +4605,61 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 _lim = await get_bot_limit(pool, uid)
                 if await get_effective_bot_count(pool, uid) >= _lim:
                     return _err(f"Достигнут лимит ботов ({_lim})", 403)
+        except Exception as exc:
+            log.warning("bot_factory_create validation uid=%d error=%s", uid, type(exc).__name__)
+            return _err(_INTERNAL_ERROR, 500)
+
+        async def own_active_binding() -> bool:
+            return bool(await pool.fetchval(
+                """SELECT EXISTS (
+                       SELECT 1 FROM managed_bots WHERE bot_id=$1 AND added_by=$2 AND is_active=TRUE
+                   )""",
+                bot_id, uid,
+            ))
+
+        applied, warnings = [], []
+
+        def confirmed():
+            return _json_resp({
+                "ok": True, "bot_id": bot_id,
+                "username": bot_info.get("username", ""),
+                "first_name": bot_info.get("first_name", ""),
+                "applied_settings": applied, "settings_warnings": warnings,
+            })
+
+        try:
             result = await _db.add_bot(pool, token, bot_id, bot_info.get("username", ""), bot_info.get("first_name", ""), uid)
             if result == "taken":
                 return _err("Этот бот уже добавлен другим пользователем", 409)
             if result is False:
+                if not await own_active_binding():
+                    return _err("Подключение не подтверждено. Проверьте состояние бота в списке.", 409)
                 return _json_resp({"ok": True, "already_exists": True, "bot_id": bot_id})
+        except Exception as exc:
+            # add_bot can commit the row and then fail in referral bookkeeping.
+            # Trust a fresh owner-scoped read, not this exception alone.
+            log.warning("bot_factory_create registry uid=%d error=%s", uid, type(exc).__name__)
+            try:
+                if await own_active_binding():
+                    warnings.append("Бот есть в вашем списке. Оформление и привязка не проверялись.")
+                    return confirmed()
+            except Exception as check_exc:
+                log.warning("bot_factory_create registry check uid=%d error=%s", uid, type(check_exc).__name__)
+            return _err("Не удалось подтвердить подключение бота. Проверьте список перед повтором.", 500)
+
+        # Keep optional work outside the registry step: the user already owns
+        # the registered bot even if a later settings call fails.
+        try:
             from services import bot_api
-            applied, warnings = [], []
+
             fields = (
-                ("name", "setMyName", name_template),
-                ("description", "setMyDescription", description),
-                ("short_description", "setMyShortDescription", short_desc),
+                ("name", "setMyName", name_template, "Имя"),
+                ("description", "setMyDescription", description, "Описание"),
+                ("short_description", "setMyShortDescription", short_desc, "Краткое описание"),
             )
             async with _aio.ClientSession() as _http:
                 limited = False
-                for key, method, value in fields:
+                for key, method, value, label in fields:
                     if not value:
                         continue
                     if limited:
@@ -4568,45 +4669,47 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                         response = await bot_api._call(_http, token, method, **{key: value})
                     except (_aio.ClientError, OSError, TimeoutError, ValueError):
                         response = {}
+                    if not isinstance(response, dict):
+                        response = {}
                     if response.get("ok") is True:
                         applied.append(key)
                     else:
                         limited = str(response.get("error_code")) == "429"
-                        label = {"name":"Имя", "description":"Описание", "short_description":"Краткое описание"}[key]
                         warnings.append(f"{label} не подтверждено Telegram")
-            # Привязка к экосистеме. Номер приходит из тела запроса, то есть
-            # целиком со стороны клиента, а экосистема — структура доступа:
-            # всё, что в ней лежит, видно её владельцу (_BOTS_VISIBLE_SQL).
-            # Без проверки владения посторонний дописывал бота в ЧУЖУЮ
-            # экосистему, и тот появлялся в списке ботов её владельца. Это тот
-            # же гейт, что в ecosystem_brain.add_member, только для другой
-            # таблицы — там он есть, здесь его не было.
-            if ecosystem_id:
-                try:
-                    if not await _ecosystem_is_mine(pool, ecosystem_id, uid):
-                        from database.db import record_manual_action
+        except Exception as exc:
+            warnings.append("Не удалось подтвердить оформление бота в Telegram.")
+            log.warning("bot_factory_create profile uid=%d error=%s", uid, type(exc).__name__)
 
-                        await record_manual_action(
-                            pool, uid, "ecosystem_foreign_link_refused",
-                            target=f"eco:{ecosystem_id} bot:{bot_id}",
-                            result="refused")
-                        return _err("Экосистема не найдена", 404)
-                    await pool.execute(
-                        "INSERT INTO ecosystem_bots (ecosystem_id, bot_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-                        int(ecosystem_id), bot_id,
-                    )
+        if ecosystem_id is not None:
+            try:
+                # The link table has no foreign keys: lock both identities
+                # while establishing the binding, and recheck both owners in
+                # the very statement that inserts it. No blocking remote I/O
+                # is performed while those locks are held.
+                linked = await pool.fetchval(
+                    """WITH owned AS MATERIALIZED (
+                           SELECT e.id AS ecosystem_id, b.bot_id
+                             FROM ecosystems e CROSS JOIN managed_bots b
+                            WHERE e.id=$1 AND b.bot_id=$2
+                              AND e.owner_id=$3 AND b.added_by=$3 AND b.is_active=TRUE
+                            FOR SHARE OF e, b
+                       ), inserted AS (
+                           INSERT INTO ecosystem_bots (ecosystem_id, bot_id)
+                           SELECT ecosystem_id, bot_id FROM owned
+                           ON CONFLICT (ecosystem_id, bot_id) DO NOTHING
+                           RETURNING ecosystem_id
+                       )
+                       SELECT EXISTS (SELECT 1 FROM owned)""",
+                    ecosystem_id, bot_id, uid,
+                )
+                if linked:
                     applied.append("ecosystem")
-                except Exception as e:
-                    log.warning("bot_factory_create ecosystem link: %s", e)
-            return _json_resp({
-                "ok": True, "bot_id": bot_id,
-                "username": bot_info.get("username", ""),
-                "first_name": bot_info.get("first_name", ""),
-                "applied_settings": applied, "settings_warnings": warnings,
-            })
-        except Exception:
-            log.error("bot_factory_create failed uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+                else:
+                    warnings.append("Бот не привязан: экосистема или доступ к боту изменились.")
+            except Exception as exc:
+                warnings.append("Не удалось подтвердить привязку бота к экосистеме.")
+                log.warning("bot_factory_create ecosystem uid=%d error=%s", uid, type(exc).__name__)
+        return confirmed()
 
     async def bot_factory_create_new(request: web.Request) -> web.Response:
         """Реальное создание НОВЫХ ботов через @BotFather (паритет с ботом).
@@ -4627,6 +4730,21 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
         if not isinstance(data, dict):
             return _err("Не удалось разобрать запрос", 400)
+
+        from services.factory_launch_receipts import (
+            FactoryReceiptConflict, factory_receipt_response, find_factory_receipt, inspect_factory_launch,
+        )
+
+        try:
+            launch, receipt, read_only = await inspect_factory_launch(pool, uid, "bot_factory", data)
+        except FactoryReceiptConflict as exc:
+            return _err(str(exc), 409)
+        except ValueError as exc:
+            return _err(str(exc), 400)
+        if receipt is not None:
+            return _json_resp(factory_receipt_response(receipt))
+        if read_only:
+            return _err("Подтверждение пока не найдено", 404)
         suffix = data.get("bot_username_suffix") or "bot"
         if suffix not in ("bot", "_bot"):
             return _err("Выберите окончание bot или _bot", 400)
@@ -4695,9 +4813,15 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                         **({"profile": profile} if profile else {}),
                     },
                     total_items=total,
+                    factory_launch=launch,
                     label=f"Фабрика ботов: {total} шт. на {len(owned)} акк.",
                 )
+                if not op_id and launch:
+                    row = await find_factory_receipt(pool, uid, "bot_factory", launch.key)
+                    return _json_resp(factory_receipt_response(row))
                 return _json_resp({"ok": True, "op_id": op_id, "operation_id": str(op_id), "count": total})
+            except FactoryReceiptConflict as exc:
+                return _err(str(exc), 409)
             except PermissionError as exc:
                 return _err(str(exc) or "Требуется подписка", 403)
             except Exception:
@@ -4747,9 +4871,15 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     **({"profile": profile} if profile else {}),
                 },
                 total_items=count,
+                factory_launch=launch,
                 label=f"Фабрика ботов: {count} шт. через аккаунт #{acc_id}",
             )
+            if not op_id and launch:
+                row = await find_factory_receipt(pool, uid, "bot_factory", launch.key)
+                return _json_resp(factory_receipt_response(row))
             return _json_resp({"ok": True, "op_id": op_id, "operation_id": str(op_id), "count": count})
+        except FactoryReceiptConflict as exc:
+            return _err(str(exc), 409)
         except PermissionError as exc:
             # operation_bus.PlanRequiredError наследует PermissionError:
             # отказ по тарифу отдаём честным 403, а не сырым 500.
@@ -6241,9 +6371,20 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 bot_u = await _resolve_bot_username()
                 if bot_u:
                     ref_link = f"https://t.me/{bot_u}?start={code}"
+            # Начисления ДНЯМИ подписки — вторая, отдельная награда программы
+            # (`referral_commissions`: доля от оплаченного срока приглашённого
+            # с КАЖДОЙ оплаты). Экран показывал только денежную комиссию
+            # амбассадора, а дни владелец видел ровно один раз — во всплывшем
+            # уведомлении «+N дн. подписки» — и больше нигде. Итог по ним
+            # считает та же дверь, что печатает бот (`/referral`).
+            from services import referral_commission as _rc
+            bonus_n, bonus_days = await _rc.totals(pool, uid)
             return _json_resp({
                 "ref_code": code,
                 "ref_link": ref_link,
+                "bonus_count": bonus_n,
+                "bonus_days": bonus_days,
+                "bonus_pct": _rc.commission_pct(),
                 "tier": amb_row["tier_key"] if amb_row else "basic",
                 "tier_name": amb_row["tier_name"] if amb_row else "Базовый",
                 "commission_rate": float(amb_row["commission_rate"] or 0) if amb_row else 0,
@@ -7004,13 +7145,37 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # ── Reg Checker (Registration Date) ───────────────────────────────────────
 
     async def reg_check_history(request: web.Request) -> web.Response:
+        """История проверок даты регистрации — с НАЗВАННОЙ точностью.
+
+        Движок (`services/registration_checker`) отвечает тремя методами
+        разной надёжности: точная дата канала по первому сообщению
+        (`first_message`, погрешность ноль), нижняя граница юзера по самой
+        старой аватарке (`oldest_photo`), оценка по Telegram ID с честной
+        погрешностью в днях (`id_interpolation`) и отдельно `after_verified`
+        — ID выше последнего проверенного якоря, где экстраполяция ЗАПРЕЩЕНА
+        и движок отдаёт только нижнюю границу.
+
+        Экран печатал `method` СЫРЫМ: владелец читал «id_interpolation» —
+        машинное слово по-английски, — и видел оценку с погрешностью в
+        полгода ровно так же, как точную дату. По этой дате решают, покупать
+        ли канал и верить ли незнакомому аккаунту, то есть одинаковый вид у
+        разных по надёжности ответов — это ложь о деньгах, а не неудобство.
+
+        Поэтому подпись метода, слово «не раньше» и границы диапазона
+        считаются ЗДЕСЬ, одним списком (`_REG_METHOD_RU`): собери их экран у
+        себя, и на новом методе экран с ботом сказали бы разное. Богатые
+        колонки (`confidence_lo/hi`, флаги, участники, DC) в кэше лежали с
+        schema_v93/v94 и в мини-апп не отдавались вовсе.
+        """
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
         try:
             rows = await pool.fetch(
                 """SELECT entity_id, entity_type, entity_name, username,
-                          reg_date, method, checked_at
+                          reg_date, method, checked_at, participants_count,
+                          verified, scam, fake, premium,
+                          confidence_lo, confidence_hi, confidence_score, dc_id
                    FROM reg_check_cache WHERE checked_by=$1
                    ORDER BY checked_at DESC, entity_id DESC, entity_type
                    LIMIT $2 OFFSET $3""",
@@ -7018,14 +7183,30 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             )
             total = await _safe_count(pool,
                 "SELECT COUNT(*) FROM reg_check_cache WHERE checked_by=$1", uid)
-            return _json_resp({"total": total, "checks": [
-                {
-                    **dict(r),
-                    "reg_date": r["reg_date"].isoformat() if r["reg_date"] else None,
-                    "checked_at": r["checked_at"].isoformat() if r["checked_at"] else None,
-                }
-                for r in rows
-            ]})
+            checks = []
+            for r in rows:
+                d = dict(r)
+                d["reg_date"] = (
+                    r["reg_date"].isoformat() if r["reg_date"] else None)
+                d["checked_at"] = (
+                    r["checked_at"].isoformat() if r["checked_at"] else None)
+                for key in ("confidence_lo", "confidence_hi"):
+                    d[key] = d[key].isoformat() if d.get(key) else None
+                d["method_label"] = _REG_METHOD_RU.get(
+                    d.get("method"), "⚪ Метод неизвестен")
+                d["type_label"] = _REG_TYPE_RU.get(d.get("entity_type"), "Объект")
+                # «Не раньше» — это ДРУГОЕ утверждение, чем «тогда-то».
+                d["lower_bound_only"] = d.get("method") in _REG_LOWER_BOUND
+                # confidence_score — NUMERIC, asyncpg отдаёт Decimal, а
+                # сериализатор ответа превратил бы его в СТРОКУ "0.85":
+                # экран не смог бы ни сравнить его, ни умножить.
+                if d.get("confidence_score") is not None:
+                    try:
+                        d["confidence_score"] = float(d["confidence_score"])
+                    except (TypeError, ValueError):
+                        d["confidence_score"] = None
+                checks.append(d)
+            return _json_resp({"total": total, "checks": checks})
         except Exception:
             log.exception("reg_check_history uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -7097,15 +7278,25 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         try:
+            lim = _list_limit(request, 50, 200)
+            off = _list_offset(request)
             rows = await pool.fetch(
                 """SELECT id, name, status, sent_count, fail_count, total_targets,
                           text_template, target_type, params, created_at
                    FROM dm_campaigns WHERE owner_id=$1
-                   ORDER BY created_at DESC LIMIT 50""",
-                uid,
+                   ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3""",
+                uid, lim, off,
             )
             total = await _safe_count(pool,
                 "SELECT COUNT(*) FROM dm_campaigns WHERE owner_id=$1", uid)
+            # Плитки «Запущено» и «Завершено» экран считал по ЗАГРУЖЕННОЙ
+            # странице, то есть по последним пятидесяти кампаниям: у владельца
+            # с длинной историей они показывали не «сколько идёт», а «сколько
+            # идёт среди пятидесяти свежих». Счёт — по всей выборке, в базе.
+            _by_status = await _safe_fetch(pool,
+                "SELECT status, COUNT(*) AS n FROM dm_campaigns WHERE owner_id=$1"
+                " GROUP BY status", uid) or []
+            status_counts = {str(r["status"]): int(r["n"] or 0) for r in _by_status}
             # Срок считаем на сервере тем же движком, что задаёт паузы между
             # отправками: раньше на экране было только «0/5000 отправлено», и
             # пользователь не знал, что это недели, а не часы.
@@ -7131,7 +7322,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 d["eta_seconds"] = _eta(d.get("target_type"), d["pace"], _remaining)
                 d["created_at"] = r["created_at"].isoformat() if r["created_at"] else None
                 out.append(d)
-            return _json_resp({"campaigns": out, "total": int(total or 0)})
+            return _json_resp({"campaigns": out, "total": int(total or 0),
+                               "status_counts": status_counts,
+                               **_page_meta(off, lim, len(rows), total)})
         except Exception:
             log.exception("dm_campaigns_list uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -8062,18 +8255,29 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                    FROM tg_accounts WHERE owner_id=$1""",
                 uid)
             # Кого щит держит прямо сейчас — с кнопкой «Вернуть».
+            # Потолок был жёстким (50) и молчал, а это список, в котором у
+            # КАЖДОЙ строки своя кнопка «Вернуть»: аккаунт за потолком не
+            # просто не виден — его нельзя вернуть в работу, и выглядит это
+            # как «щит никого больше не держит». Щит останавливает аккаунты
+            # пачками, так что пятьдесят — обычное дело, а не предел.
+            _held_where = (
+                "a.owner_id=$1 "
+                "AND ((a.is_active = FALSE AND a.shield_paused_until > NOW()) "
+                "  OR (a.is_active = TRUE AND a.cooldown_until > NOW() "
+                "      AND a.status_reason LIKE 'Охлаждение на %'))")
+            held_limit = _list_limit(request, 50, 500)
             held = await pool.fetch(
                 """SELECT a.id, a.first_name, a.username, a.phone, a.is_active,
                           a.shield_paused_until, a.cooldown_until, a.status_reason
                    FROM tg_accounts a
-                   WHERE a.owner_id=$1
-                     AND ((a.is_active = FALSE AND a.shield_paused_until > NOW())
-                       OR (a.is_active = TRUE AND a.cooldown_until > NOW()
-                           AND a.status_reason LIKE 'Охлаждение на %'))
+                   WHERE """ + _held_where + """
                    ORDER BY COALESCE(a.shield_paused_until, a.cooldown_until) DESC
-                   LIMIT 50""",
-                uid,
+                   LIMIT $2""",
+                uid, held_limit,
             )
+            held_total = await _safe_count(
+                pool, "SELECT COUNT(*) FROM tg_accounts a WHERE " + _held_where, uid)
+            held_total = max(int(held_total or 0), len(held))
             # account_id — чтобы строка истории открывала карточку аккаунта.
             history = await pool.fetch(
                 """SELECT a.id AS account_id, sa.action, sa.risk_score,
@@ -8145,6 +8349,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 }
                 for r in held
             ],
+            "held_total": held_total,
             "exempt": [{"account_id": r["id"], "name": _nm(r)} for r in exempt],
             "security_events": sec_events,
             "attention": [
@@ -8172,6 +8377,58 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             "pin_suggested": await _owner_guard.pin_suggested(pool, uid),
             "safeword_suggested": await _owner_safeword.suggested(pool, uid),
         })
+
+    async def ad_intel_market(request: web.Request) -> web.Response:
+        """Рынок рекламы ПО НИШЕ: сколько стоит, у кого покупать, кто покупает.
+
+        РАЗРЫВ. `ad_intelligence.get_market_report` отвечает на вопрос, с
+        которого начинается закупка: сколько в этой нише стоит размещение в
+        среднем, какие каналы в ней лучшие по качеству и кто в ней вообще
+        покупает рекламу за последний месяц. Дверь к отчёту была ОДНА, в боте
+        (`bot/handlers/ad_intelligence_hub.py`). Экран разведки в мини-аппе
+        показывал СПИСКИ — каналы, рекламодатели, объявления, — то есть
+        строки по одному, и ни одной цифры по нише: «дорого или нормально»
+        владелец не мог сказать, не пролистав список глазами.
+
+        Отчёт считает ДВИЖОК, а не этот обработчик: средняя цена и топ по
+        нише — его запросы, и второй их источник расходился бы с ботом на
+        первом же изменении формулы.
+
+        Ниши берём из своих же строк: предложить нишу, которой у владельца
+        нет ни в одном канале, значит обещать пустой отчёт.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        niche = validate_string(request.query.get("niche"), 60, required=False) or ""
+        try:
+            from services import ad_intelligence as _ai
+            report = await _ai.get_market_report(pool, uid, niche)
+            # Чипы ниш обрывались на тридцатой МОЛЧА: у владельца с широкой
+            # разведкой ниша просто отсутствовала в фильтре, и отчёта по ней
+            # он получить не мог — при том, что каналы этой ниши в разведке
+            # есть. Потолок остаётся (чипов больше тридцати — это стена), но
+            # теперь он назван, и остальные ниши ищутся вводом.
+            niche_limit = _list_limit(request, 30, 200)
+            niches = await pool.fetch(
+                """SELECT n AS niche, COUNT(*) AS channels
+                     FROM ad_placements, unnest(niches) AS n
+                    WHERE owner_id=$1
+                    GROUP BY n
+                    ORDER BY COUNT(*) DESC, n
+                    LIMIT $2""", uid, niche_limit)
+            report["niches"] = [
+                {"niche": r["niche"], "channels": int(r["channels"] or 0)}
+                for r in niches]
+            niches_total = await _safe_count(
+                pool,
+                "SELECT COUNT(DISTINCT n) FROM ad_placements, unnest(niches) AS n "
+                "WHERE owner_id=$1", uid)
+            report.update({"niches_total": max(int(niches_total or 0), len(niches))})
+            return _json_resp(report)
+        except Exception:
+            log.exception("ad_intel_market uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
 
     async def ad_intel_overview(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -9448,6 +9705,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             cid = int(raw)
         except ValueError:
             return None
+        if not -(2**63) <= cid < 2**63:
+            return None
         from services import channel_admin as _ca
         return str(cid) if await _ca.channel_row(pool, uid, cid) else None
 
@@ -9459,8 +9718,18 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         key = await _editorial_key(request, uid)
         if key is None:
             return _err("Канал не найден среди ваших каналов", 404)
-        brain = await _cbs.get_profile(pool, uid, key)
-        return _json_resp({"ok": True, "policy": _cbs.to_public(brain),
+        try:
+            brain = await _cbs.get_profile(pool, uid, key, strict=True)
+            inherited = brain is None and key != _cbs.OWNER_DEFAULT_KEY
+            if inherited:
+                brain = await _cbs.get_profile(pool, uid, _cbs.OWNER_DEFAULT_KEY, strict=True)
+        except Exception:
+            log.exception("editorial_policy_get uid=%s", uid)
+            return _err("Правила пока недоступны", 503)
+        policy = _cbs.to_public(brain)
+        if inherited:
+            policy["configured"] = False
+        return _json_resp({"ok": True, "policy": policy,
                            "next_pillar": await _editorial_next_pillar(uid, brain)})
 
     async def _editorial_next_pillar(uid: int, brain) -> str | None:
@@ -9547,11 +9816,30 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             body = await request.json()
         except Exception:
             return _err("Не удалось разобрать запрос")
+        if not isinstance(body, dict):
+            return _err("Ожидался объект с текстом")
         text = validate_string(body.get("text"), max_len=4096)
         if not text:
             return _err("Нужен текст")
         from services import editorial_review as _er
-        verdict = await _er.review_draft(pool, uid, text)
+        if "policy" not in body:
+            verdict = await _er.review_draft(pool, uid, text)
+            return _json_resp({"ok": True, **_er.verdict_to_public(verdict)})
+        from services import channel_brain_store as _cbs
+        policy, errors = _cbs.validate_policy(body["policy"])
+        if errors:
+            return _err("; ".join(errors[:5]), 400)
+        try:
+            key = await _editorial_key(request, uid)
+            if key is None:
+                return _err("Канал не найден среди ваших каналов", 404)
+            verdict = await _er.review_draft(
+                pool, uid, text, preview_policy=policy,
+                channel_key=None if key == _cbs.OWNER_DEFAULT_KEY else key,
+            )
+        except Exception:
+            log.exception("editorial_preview uid=%s", uid)
+            return _err("Проверка временно недоступна", 503)
         return _json_resp({"ok": True, **_er.verdict_to_public(verdict)})
 
     # ── Виртуальный администратор канала (свой на каждый канал) ─────────────
@@ -9692,6 +9980,13 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             settings["notif_leads"] = bool(_ns.get("leads", True))
             settings["notif_reports"] = bool(_ns.get("reports", True))
             settings["notif_advice"] = bool(_ns.get("advice", True))
+            # Флуд и деплой — отдельные преференции, которых мини-апп не
+            # показывал. Флуд был ПРИВЯЗАН к «ограничениям»: один тумблер
+            # писал обе колонки, то есть выключить шум «аккаунт поймал
+            # FloodWait», оставив сообщения о спам-блоке, было неоткуда, а
+            # сохранение настроек ЗАТИРАЛО значение, выставленное из бота.
+            settings["notif_flood"] = bool(_ns.get("flood_warning", True))
+            settings["notif_deploy"] = bool(_ns.get("deploy", True))
         except Exception as _e:
             log.debug("user_settings_get notif overlay uid=%d: %s", uid, _e)
         # Тихие часы (services/quiet_hours.py) — тоже из notification_settings.
@@ -9746,22 +10041,34 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 _nu = bool(data.get("notif_new_user", True))
                 _pos = bool(data.get("notif_position", True))
                 _has_extra = "notif_new_user" in data or "notif_position" in data
+                # Флуд — СВОЯ преференция, а не копия «ограничений». Пока
+                # запись шла как `flood_warning=$3`, у обеих колонок было
+                # одно значение: выключить шум «аккаунт поймал FloodWait»,
+                # оставив сообщения о спам-блоке, было неоткуда, а каждое
+                # сохранение настроек затирало то, что владелец выставил из
+                # бота. Прислал фронт — пишем присланное; не прислал (старый
+                # клиент) — оставляем как было, а не равняем на соседа.
+                _flood = bool(data.get("notif_flood", _notif_err))
+                _has_flood = "notif_flood" in data
                 if _has_extra:
                     await pool.execute(
                         "INSERT INTO notification_settings(user_id, op_complete, restriction, "
                         "flood_warning, new_user, position_change) "
-                        "VALUES($1,$2,$3,$3,$4,$5) "
+                        "VALUES($1,$2,$3,$6,$4,$5) "
                         "ON CONFLICT(user_id) DO UPDATE SET op_complete=$2, restriction=$3, "
-                        "flood_warning=$3, new_user=$4, position_change=$5, updated_at=now()",
-                        uid, _op, _notif_err, _nu, _pos,
+                        "flood_warning=CASE WHEN $7 THEN $6 "
+                        "ELSE notification_settings.flood_warning END, "
+                        "new_user=$4, position_change=$5, updated_at=now()",
+                        uid, _op, _notif_err, _nu, _pos, _flood, _has_flood,
                     )
                 else:
                     await pool.execute(
                         "INSERT INTO notification_settings(user_id, op_complete, restriction, flood_warning) "
-                        "VALUES($1,$2,$3,$3) "
+                        "VALUES($1,$2,$3,$4) "
                         "ON CONFLICT(user_id) DO UPDATE SET op_complete=$2, restriction=$3, "
-                        "flood_warning=$3, updated_at=now()",
-                        uid, _op, _notif_err,
+                        "flood_warning=CASE WHEN $5 THEN $4 "
+                        "ELSE notification_settings.flood_warning END, updated_at=now()",
+                        uid, _op, _notif_err, _flood, _has_flood,
                     )
             except Exception as _ne:
                 log.warning("settings→notification_settings sync failed uid=%d: %s", uid, _ne)
@@ -9771,11 +10078,15 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     # Строка уже есть: её только что записала ветка выше.
                     await pool.execute(
                         "UPDATE notification_settings SET leads=$2, reports=$3, advice=$4, "
-                        "digest_only=$5, updated_at=now() WHERE user_id=$1",
+                        "digest_only=$5, "
+                        "deploy=CASE WHEN $7 THEN $6 ELSE notification_settings.deploy END, "
+                        "updated_at=now() WHERE user_id=$1",
                         uid, bool(data.get("notif_leads", True)),
                         bool(data.get("notif_reports", True)),
                         bool(data.get("notif_advice", True)),
-                        bool(data.get("digest_only", False)))
+                        bool(data.get("digest_only", False)),
+                        bool(data.get("notif_deploy", True)),
+                        "notif_deploy" in data)
                 except Exception as _le:
                     log.warning("settings→notification levels sync failed uid=%d: %s", uid, _le)
             # Тихие часы — только если фронт их прислал (старый клиент не знает
@@ -10227,45 +10538,20 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
     # ── Channel Factory ───────────────────────────────────────────────────────
 
-    async def channel_factory_submit(request: web.Request) -> web.Response:
-        uid = _get_uid(request)
-        if not uid:
-            return _err("Unauthorized", 401)
-        try:
-            body = await request.json()
-        except Exception:
-            return _err("Неверное тело запроса", 400)
-        title = (body.get("title") or "").strip()
-        about = (body.get("about") or "").strip()
-        account_id = body.get("account_id")
-        if not title:
-            return _err("Нужен заголовок")
-        if not account_id:
-            return _err("Нужен идентификатор аккаунта")
-        try:
-            acc = await pool.fetchrow(
-                "SELECT id FROM tg_accounts WHERE id=$1 AND owner_id=$2 AND is_active=TRUE",
-                int(account_id), uid,
-            )
-            if not acc:
-                return _err("Аккаунт не найден или неактивен", 404)
-            from bot.utils.subscription import get_channel_limit, get_effective_channel_count
-            _lim = await get_channel_limit(pool, uid)
-            if await get_effective_channel_count(pool, uid) >= _lim:
-                return _err(f"Достигнут лимит каналов ({_lim}) для вашего тарифа. Оформите подписку для снятия ограничений.", 403)
-            op_id = await _obus.submit(
-                pool, uid, "create_channel",
-                {"title": title, "about": about, "account_id": account_id},
-                total_items=1, label=f"Создать канал: {title}")
-            return _json_resp({"ok": True, "op_id": op_id})
-        except PermissionError as exc:
-            # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
-            # честный 403 с причиной вместо сырого 500 с внутренним текстом.
-            return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
-            log.exception("channel_factory_submit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
-
+    # `/api/miniapp/channel_factory/submit` удалён 06.12.2026. Он ставил
+    # операцию `create_channel` на ОДИН канал и к нему не вело ни одной
+    # двери: экран «Фабрика каналов» заводит каналы пачкой через
+    # `/api/miniapp/channels/bulk_create` (`bulk_create_channels`), то есть
+    # эта ручка была беднее живого пути рядом и ждала, пока её выберут
+    # вместо него.
+    #
+    # Но одно умение у неё было, и только у неё: ПРОВЕРКА ЛИМИТА КАНАЛОВ
+    # ТАРИФА (`get_channel_limit` + `get_effective_channel_count`). На живом
+    # пути гейта не было ни в ручке, ни в исполнителе — платный лимит нельзя
+    # было превысить одним каналом и можно было превысить сразу сотней.
+    # Умение перенесено в `services/mini_app_channels._channel_slots_left` и
+    # стоит в ОБЕИХ ветках массового создания, считая всю пачку. Порядок тот
+    # же, что у «Быстрого поста»: сначала перенести умение, потом удалять.
     async def channel_factory_recent(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -10765,13 +11051,12 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             except Exception:
                 return []
 
-        async def fetch_op_progress() -> list:
-            """Fetch running operations with progress for real-time updates."""
+        async def fetch_op_progress() -> list[dict[str, Any]] | None:
+            """Distinguish a verified empty queue from an unavailable snapshot."""
             try:
                 rows = await pool.fetch(
-                    f"""SELECT id, op_type, COALESCE(label, op_type) AS label,
-                              total_items, done_items, status,
-                              {op_status.sql_error_reason()} AS error_msg
+                    """SELECT id, op_type, COALESCE(label, op_type) AS label,
+                              total_items, done_items, status
                        FROM operation_queue WHERE owner_id=$1 AND status='running'
                        ORDER BY created_at DESC""",
                     uid)
@@ -10791,7 +11076,20 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     })
                 return result
             except Exception:
-                return []
+                log.debug("miniapp/events operation progress read failed", exc_info=True)
+                return None
+
+        async def push_op_progress(progress: list[dict[str, Any]] | None) -> None:
+            # Older tabs still understand every op_progress as a full snapshot.
+            # A separate event lets them keep the last data instead of clearing it.
+            # Invalidate the other event's cache on transition so the first
+            # successful refresh is delivered even when the counts did not move.
+            if progress is None:
+                _last_sent.pop("op_progress", None)
+                await push("op_progress_unavailable", {}, only_if_changed=True)
+            else:
+                _last_sent.pop("op_progress_unavailable", None)
+                await push("op_progress", {"items": progress}, only_if_changed=True)
 
         # Завершённые операции, о которых уже сказали. Раньше набор ЦЕЛИКОМ
         # очищался на 500 записях — а запрос ниже возвращает всё, что
@@ -10800,6 +11098,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         # Теперь вытесняем по одной, самые давние.
         _seen_completed: set[int] = set()
         _seen_order: deque[int] = deque()
+
+        from services.mini_app_sse_completion import BATCH_LIMIT, actions_for, load_batch
 
         async def fetch_completed_ops() -> list:
             # `partial` — терминальный исход недоведённой работы (op_status.py), и
@@ -10810,34 +11110,20 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # исходе уже верна: `ok = status === 'done'`, то есть ⚠️ и «Повторить».
             try:
                 rows = await pool.fetch(
-                    """SELECT id, op_type, COALESCE(label, op_type) AS label,
-                              total_items, done_items, status, error_msg,
+                    f"""SELECT id, op_type, COALESCE(label, op_type) AS label,
+                              total_items, done_items, status, error_msg, finished_at,
                               COALESCE(result->>'summary', result->>'reason') AS summary,
                               (result->>'project_publish_scope_refused' IS NOT NULL
                                OR result->>'recurring_stop_reason' IS NOT NULL) AS project_review_required
                        FROM operation_queue WHERE owner_id=$1
-                         AND status IN ('done','partial','failed')
+                         AND (status IN ('done','partial','failed')
+                              OR (status = 'cancelled' AND result IS NOT NULL
+                                  AND result <> 'null'::jsonb))
                          AND finished_at > now() - make_interval(mins => 30)
-                       ORDER BY finished_at DESC LIMIT 20""",
+                       ORDER BY finished_at DESC LIMIT {BATCH_LIMIT}""",
                     uid)
                 return [dict(r) for r in rows]
             except Exception:
-                return []
-
-        async def completed_quick_actions(op: dict) -> list:
-            """Быстрые действия по итогу — только для НОВОГО итога, не каждый такт."""
-            try:
-                from services import op_chain as _oc, op_quick_actions as _qa
-
-                row = await pool.fetchrow(
-                    "SELECT params, result FROM operation_queue WHERE id=$1 AND owner_id=$2",
-                    op["id"], uid)
-                if not row:
-                    return []
-                return _qa.suggest(op["op_type"], op["status"], _oc.as_dict(row["result"]),
-                                   op_id=op["id"], params=_oc.as_dict(row["params"]))
-            except Exception:
-                log.debug("miniapp/events: быстрые действия op=%s недоступны", op.get("id"))
                 return []
 
         # Живой поток статистики совпадает по скоупу с дашбордом/экраном
@@ -10847,7 +11133,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             data = await _stats(pool, uid, _adm)
             await push("stats", data)
             await push("activity", {"items": await fetch_activity()})
-            await push("op_progress", {"items": await fetch_op_progress()})
+            await push_op_progress(await fetch_op_progress())
             while True:
                 await asyncio.sleep(SSE_TICK_SECONDS)
                 # Токен сверяется НЕ только на входе. Поток живёт столько, сколько
@@ -10879,29 +11165,33 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 completed = await fetch_completed_ops()
                 await push("stats", data, only_if_changed=True)
                 await push("activity", {"items": activity}, only_if_changed=True)
-                await push("op_progress", {"items": progress}, only_if_changed=True)
-                for op in completed:
+                await push_op_progress(progress)
+                unseen = [op for op in completed if op["id"] not in _seen_completed]
+                action_context = await load_batch(pool, uid, [op for op in unseen if op["status"] != "cancelled"])
+                for op in unseen:
                     op_id = op["id"]
-                    if op_id not in _seen_completed:
-                        _seen_completed.add(op_id)
-                        _seen_order.append(op_id)
-                        await push("op_complete", {
-                            "id": op_id,
-                            "op_type": op["op_type"],
-                            "label": op["label"],
-                            "status": op["status"],
-                            "total": op["total_items"],
-                            "done": op["done_items"],
-                            "error_msg": op.get("error_msg"),
-                            # Итог операции — тот же текст, что уходит в бот.
-                            # Без него мини-апп мог сказать только «завершилась»,
-                            # но не «что получилось».
-                            "summary": op.get("summary"),
-                            # Следующий шаг прямо на плашке итога — в т.ч.
-                            # связка с другим модулем (services/op_chain).
-                            "project_review_required": bool(op.get("project_review_required")),
-                            "quick_actions": await completed_quick_actions(op),
-                        })
+                    _seen_completed.add(op_id)
+                    _seen_order.append(op_id)
+                    await push("op_complete", {
+                        "id": op_id,
+                        "op_type": op["op_type"],
+                        "label": op["label"],
+                        "status": op["status"],
+                        "total": op["total_items"],
+                        "done": op["done_items"],
+                        "error_msg": op.get("error_msg"),
+                        # Итог операции — тот же текст, что уходит в бот.
+                        # Без него мини-апп мог сказать только «завершилась»,
+                        # но не «что получилось».
+                        "summary": op.get("summary"),
+                        # Следующий шаг прямо на плашке итога — в т.ч.
+                        # связка с другим модулем (services/op_chain).
+                        "project_review_required": bool(op.get("project_review_required")),
+                        # Cancellation's finished_at is the request time, not the stop.
+                        **({"lifecycle": "stopped"} if op["status"] == "cancelled" else {}),
+                        "quick_actions": ([] if op["status"] == "cancelled"
+                                          else await actions_for(pool, uid, op, action_context)),
+                    })
                 while len(_seen_order) > 500:
                     _seen_completed.discard(_seen_order.popleft())
                 await response.write(b": keepalive\n\n")
@@ -11043,9 +11333,24 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_invite.setup_routes(app, pool)
     mini_app_channels.setup_routes(app, pool)
     mini_app_notify_routes.setup_routes(app, pool)
+    from services import mini_app_crm_inbound
+    crm_alert_get, crm_alert_post = mini_app_crm_inbound.make_handlers(pool)
+    # Путь ЛИТЕРАЛОМ в одной строке (как и у mini_app_operation_timing):
+    # сторожа слоя читают исходник регуляркой `add_get("…"`, и с константой
+    # ручка невидима слепку маршрутов и сторожу «у ручки нет двери», а живой
+    # вызов с фронта читается как мёртвый — именно так и краснел
+    # test_frontend_routes_wired на этой паре.
+    app.router.add_get("/api/miniapp/crm/inbound_notifications",
+                       crm_alert_get, allow_head=False)
+    app.router.add_post("/api/miniapp/crm/inbound_notifications", crm_alert_post)
     # Лента уведомлений владельца (services/mini_app_notifications.py).
     from services import mini_app_notifications
     mini_app_notifications.setup_routes(app, pool)
+
+    # Живые числа на плитках каталога «Все функции»
+    # (services/mini_app_catalog.py).
+    from services import mini_app_catalog
+    mini_app_catalog.setup_routes(app, pool)
     # Значки на вкладках таббара (services/mini_app_badges.py).
     from services import mini_app_badges
     mini_app_badges.setup_routes(app, pool)
@@ -11053,9 +11358,16 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     from services import mini_app_global_search
     mini_app_global_search.setup_routes(app, pool)
     mini_app_operations.setup_routes(app, pool)
+    from services import geo_plan_counters
+    geo_plan_counters.setup_operation_route(app, pool)
+    from services import mini_app_operation_timing
+    mini_app_operation_timing.setup_routes(app, pool)
     mini_app_dashboard.setup_routes(app, pool)
     mini_app_dm.setup_routes(app, pool)
     mini_app_warmup.setup_routes(app, pool)
+    # Ферма отлёжки ресурсов (services/mini_app_farm.py).
+    from services import mini_app_farm
+    mini_app_farm.setup_routes(app, pool)
     mini_app_accounts.setup_routes(app, pool)
     mini_app_links.setup_routes(app, pool)
     mini_app_deals_board.setup_routes(app, pool)
@@ -11089,6 +11401,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_networks.setup_routes(app, pool)
     mini_app_mp.setup_routes(app, pool)
     mini_app_integrations.setup_routes(app, pool)
+    mini_app_mimvox.setup_routes(app, pool)
     mini_app_cf.setup_routes(app, pool)
     mini_app_content.setup_routes(app, pool)
     mini_app_clone_adapt.setup_routes(app, pool)
@@ -11098,6 +11411,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_va.setup_routes(app, pool)
     mini_app_monitor.setup_routes(app, pool)
     mini_app_keywords.setup_routes(app, pool)
+    mini_app_resource_activity.setup_routes(app, pool)
     mini_app_planner.setup_routes(app, pool)
     # Analytics
     # Subscription
@@ -11135,6 +11449,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.router.add_get("/api/miniapp/ad_intel/advertisers", ad_intel_advertisers)
     app.router.add_get("/api/miniapp/ad_intel/advertiser/{username}", ad_intel_advertiser_detail)
     app.router.add_get("/api/miniapp/ad_intel/ads", ad_intel_ads)
+    app.router.add_get("/api/miniapp/ad_intel/market", ad_intel_market)
     # Network / Cluster
     # Relay (Inbox)
     app.router.add_get("/api/miniapp/relay/session/{session_id}/messages", relay_session_messages)
@@ -11342,7 +11657,6 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.router.add_get("/api/miniapp/mass_ops", mass_ops_overview)
     # Ecosystems
     # Channel Factory
-    app.router.add_post("/api/miniapp/channel_factory/submit", channel_factory_submit)
     app.router.add_get("/api/miniapp/channel_factory/recent", channel_factory_recent)
     # Physics Hub
     app.router.add_get("/api/miniapp/physics", physics_overview)
@@ -11439,6 +11753,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             except Exception:  # учёт реакции не должен ломать применение
                 log.debug("next_actions feedback applied", exc_info=True)
             return _json_resp(result)
+        except _obus.DeadLetterSourceBusy as exc:
+            return _err(str(exc), 503)
+        except _obus.DeadLetterReceiptPending as exc:
+            return _err(str(exc), 409)
         except PermissionError as exc:
             # Нет подписки или предохранитель Ban Weather — честный отказ с
             # причиной, а не «не удалось».
@@ -11990,24 +12308,16 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
 
 
-    async def team_audit(request: web.Request) -> web.Response:
-        uid = _get_uid(request)
-        if not uid or not _is_admin(uid): return _err("Раздел только для владельца платформы", 403)
-        try:
-            rows = await pool.fetch(
-                """SELECT ol.op_id, ol.target, ol.status, ol.message, ol.created_at,
-                          oq.owner_id, oq.op_type, oq.label
-                   FROM operation_log ol
-                   JOIN operation_queue oq ON oq.id = ol.op_id
-                   WHERE ol.created_at > NOW() - INTERVAL '7 days'
-                   ORDER BY ol.created_at DESC LIMIT 200"""
-            )
-            return _json_resp({"entries": [dict(r) for r in rows]})
-        except Exception:
-            log.exception("team_audit")
-            return _err(_INTERNAL_ERROR, 500)
-
-    app.router.add_get("/api/miniapp/team/audit", team_audit)
+    # `/api/miniapp/team/audit` удалён 06.12.2026. Он был СЛОВО В СЛОВО
+    # дубль `/api/miniapp/admin/audit` (тот же join operation_log с
+    # operation_queue, та же проверка `_is_admin`, та же выдача) и отличался
+    # ровно двумя вещами: окном в 7 дней вместо суток и потолком 200 вместо
+    # 100. К нему не вело НИ ОДНОЙ двери — он полтора года ждал, пока его
+    # выберут вместо живого, а выбирают такие по имени и подписи, не по тому,
+    # кого уже зовут. Единственное его умение — окно шире суток — перенесено
+    # в живую ручку параметром `days` (1/7/30), вместе со страницами, честным
+    # итогом и серверным фильтром по типу. Тот же порядок, что у «Быстрого
+    # поста»: сначала перенести умение, потом удалять.
     # `/api/miniapp/my_activity` удалён 29.11.2026. Он отдавал последние
     # 50 строк журнала операций без смещения и без итога, то есть выдавал
     # страницу за весь журнал, и к нему не вело ни одной двери: экран

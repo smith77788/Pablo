@@ -20,6 +20,8 @@ from typing import Any, Optional
 
 import asyncpg
 
+from services.factory_launch_receipts import FactoryLaunch, find_factory_receipt, lock_factory_launch
+
 log = logging.getLogger(__name__)
 
 def _dedup_status_sql() -> str:
@@ -308,6 +310,12 @@ async def enforce_gates(pool, owner_id: int, op_type: str) -> None:
 #     {"param": "<поле params со списком целей>",
 #      "prefix": "<префикс в operation_log.target, если есть>",
 #      "kind": "int" | "str"}
+#     "match_key": "<ключ>" — список целей состоит не из идентификаторов, а из
+#         ОБЪЕКТОВ (пара «канал + аккаунт»). Тогда повтор не собирает список
+#         заново, а ОТБИРАЕТ из исходного те элементы, у которых по этому ключу
+#         стоит упавшая цель: иначе повтор потерял бы остальные поля пары
+#         (какой аккаунт правит канал, заголовок) и ушёл бы в отказ «неверный
+#         формат».
 #     "per_account": True — цель отрабатывает КАЖДЫЙ аккаунт операции, то есть
 #         одна и та же цель попадает в лог несколько раз, по разу на аккаунт.
 #         Тогда успех одного аккаунта НЕ закрывает цель: у остальных работа
@@ -394,6 +402,30 @@ OP_REGISTRY: dict[str, dict] = {
         "min_plan": "pro",
         "max_retries": 2,
         "icon": "↩️",
+    },
+    # ── Ферма отлёжки (services/resource_farm*) ──────────────────────────────
+    # Прогон каждой из трёх укладывается в бюджет исполнителя (≤ 50 минут),
+    # дальше работу подхватывает следующий прогон от фонового цикла фермы.
+    "farm_create": {
+        "description": "Ферма: создание каналов, групп и ботов",
+        "min_plan": "pro",
+        "max_retries": 2,
+        "icon": "🌾",
+        "timeout_sec": 2 * 3600,
+    },
+    "farm_tend": {
+        "description": "Ферма: отлёжка (публикации и активность)",
+        "min_plan": "pro",
+        "max_retries": 1,
+        "icon": "🌾",
+        "timeout_sec": 2 * 3600,
+    },
+    "farm_transfer": {
+        "description": "Ферма: передача владельца по заказу",
+        "min_plan": "pro",
+        "max_retries": 2,
+        "icon": "🎁",
+        "timeout_sec": 2 * 3600,
     },
     "bulk_create_channels": {
         "description": "Массовое создание каналов",
@@ -553,6 +585,10 @@ OP_REGISTRY: dict[str, dict] = {
         "min_plan": "starter",
         "max_retries": 1,
         "icon": "✏️",
+        # Журнал пишет channel_id упавшего канала, а список целей — это пары
+        # «канал + аккаунт»: повтор отбирает из исходных пар упавшие.
+        "retry_targets": {"param": "channel_acc_pairs", "kind": "int",
+                          "match_key": "channel_id"},
     },
     "bulk_post_chans": {
         "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
@@ -617,6 +653,12 @@ OP_REGISTRY: dict[str, dict] = {
         "description": "Включение режима bot-to-bot у сети ботов (@BotFather)",
         "min_plan": "starter",
         "max_retries": 1,
+        "icon": "🕸",
+    },
+    "enable_bot_settings_b2b": {
+        "description": "Включение bot-to-bot через официальный Bot API",
+        "min_plan": "starter",
+        "max_retries": 0,
         "icon": "🕸",
     },
     "reclassify_channels": {
@@ -1041,6 +1083,26 @@ CATALOG_PUBLICATION_TYPES = frozenset({"mass_publish", "quick_post", "bulk_post_
 CATALOG_PUBLISH_REVIEW_MESSAGE = "Заново откройте публикацию и подтвердите актуальный список каналов."
 
 
+DEAD_LETTER_RECEIPT_PENDING_MESSAGE = (
+    "Операция остановлена, но её итог ещё не сохранён. Дождитесь результата."
+)
+
+
+class DeadLetterReceiptPending(RuntimeError):
+    def __init__(self) -> None:
+        super().__init__(DEAD_LETTER_RECEIPT_PENDING_MESSAGE)
+
+
+DEAD_LETTER_SOURCE_BUSY_MESSAGE = (
+    "Не удалось подтвердить источник повтора. Повтор не запущен; попробуйте позже."
+)
+
+
+class DeadLetterSourceBusy(RuntimeError):
+    def __init__(self) -> None:
+        super().__init__(DEAD_LETTER_SOURCE_BUSY_MESSAGE)
+
+
 class ProjectPublishReviewRequired(PermissionError):
     def __init__(self, message: str = PROJECT_PUBLISH_REVIEW_MESSAGE) -> None:
         super().__init__(message)
@@ -1173,6 +1235,19 @@ async def check_catalog_publish_derivation(
     return cutoff
 
 
+def is_ordinary_quick_owner_health(params: dict[str, Any]) -> bool:
+    """Recognize the exact quick own-health shape, not an authorization verdict."""
+    ids = params.get("account_ids")
+    return (
+        params.keys() <= {"account_ids", "check_spambot", "cross_owner"}
+        and params.get("cross_owner", False) is False
+        and params.get("check_spambot") is False
+        and type(ids) is list
+        and 1 <= len(ids) <= 32
+        and all(type(acc_id) is int and 0 < acc_id < 2**63 for acc_id in ids)
+    )
+
+
 async def submit(
     pool: asyncpg.Pool,
     owner_id: int,
@@ -1187,6 +1262,9 @@ async def submit(
     bypass_plan_check: bool = False,
     dedup_window_sec: int | None = None,
     replay_presence_creation: bool = False,
+    factory_launch: "FactoryLaunch | None" = None,
+    geo_series_step: tuple[str, int] | None = None,
+    receipt_source_op_id: int | None = None,
 ) -> int:
     """Поставить операцию в очередь. Возвращает op_id.
 
@@ -1227,6 +1305,32 @@ async def submit(
             f"operation_bus: unknown op_type={op_type!r}. Register in OP_REGISTRY first."
         )
 
+    # A user already waiting for stored evidence should not consume a quota
+    # unit just to learn that their next submission cannot be admitted. The
+    # database guard remains authoritative if the state changes after this read.
+    lineage = []
+    if receipt_source_op_id is not None:
+        if type(receipt_source_op_id) is not int or not 0 < receipt_source_op_id <= 2147483647:
+            raise ValueError("invalid receipt source identifier")
+        lineage.append(receipt_source_op_id)
+    for key in ("retry_of_op", "cloned_from_op"):
+        value = params.get(key)
+        text = str(value) if isinstance(value, (int, str)) else ""
+        if (text and len(text) <= 10 and text[0] != "0"
+                and text.isascii() and text.isdecimal() and int(text) <= 2147483647):
+            lineage.append(int(text))
+    if lineage and await pool.fetchval(
+        """SELECT EXISTS (
+             SELECT 1 FROM operation_queue WHERE owner_id=$1 AND id=ANY($2::int[])
+               AND status='failed' AND result IS NULL AND dead_letter_receipt_due_at IS NOT NULL
+           )""", owner_id, lineage,
+    ):
+        raise DeadLetterReceiptPending()
+
+    if factory_launch:
+        if op_type not in ("bulk_create_channels", "bot_factory"):
+            raise ValueError("factory receipt on unsupported operation")
+
     publication_source = None
     publication_copy = False
     if op_type in CATALOG_PUBLICATION_TYPES:
@@ -1253,19 +1357,33 @@ async def submit(
     # объявленный min_plan становится авторитетным — free-юзер не поставит
     # платную операцию, даже если какой-то хендлер забыл проверку.
     _by_quota = False
+    factory_plan_error = None
     if not bypass_plan_check:
-        _by_quota = await _enforce_min_plan(pool, owner_id, op_type, meta,
-                                            consume_quota=True)
+        if factory_launch:
+            try:
+                await _enforce_min_plan(pool, owner_id, op_type, meta)
+            except PlanRequiredError as exc:
+                # A simultaneous replay must not fail because the original
+                # request used the last free unit. Charge only after the
+                # receipt lookup, in the same transaction as the insert.
+                factory_plan_error = exc
+        else:
+            _by_quota = await _enforce_min_plan(pool, owner_id, op_type, meta,
+                                               consume_quota=geo_series_step is None)
 
-    # Предохранитель Ban Weather: если этот тип операции прямо сейчас массово
-    # убивает аккаунты владельца — не ставим новые, пока волна не спадёт.
-    # Замыкает петлю «исход → причина → защита»: без этого детектор вспышек
-    # оставался бы просто дашбордом. Fail-open внутри.
+    factory_immunity_error = None
     try:
         await _enforce_immunity(pool, owner_id, op_type)
+    except ImmunityBlockedError as exc:
+        if factory_launch:
+            factory_immunity_error = exc
+        else:
+            if _by_quota:
+                from services import free_quota
+                await free_quota.refund(pool, owner_id)
+            raise
     except Exception:
         if _by_quota:
-            # Операция не встала — единица квоты бесплатного тарифа не сгорает.
             from services import free_quota
             await free_quota.refund(pool, owner_id)
         raise
@@ -1281,6 +1399,15 @@ async def submit(
     # Свои для типа ключи вне личности (`dedup_ignore_keys` в OP_REGISTRY):
     # id записи, которую вызывающий заводит ДО постановки, у каждого тапа свой.
     _excluded = _DEDUP_EXCLUDED_KEYS + tuple(meta.get("dedup_ignore_keys") or ())
+    if op_type == "bulk_create_channels":
+        from services.factory_roster import PRIVATE_ROSTER_VERSION_KEY, is_private_roster_candidate
+
+        # Existing journal step numbers used selector order. Opt in only on
+        # new paid private confirmations; never reinterpret an in-flight plan.
+        _excluded += (PRIVATE_ROSTER_VERSION_KEY,)
+        if (factory_launch and not bypass_plan_check and factory_plan_error is None
+                and is_private_roster_candidate(params)):
+            params = {**params, PRIVATE_ROSTER_VERSION_KEY: True}
     _outside_identity = {k: params[k] for k in _excluded
                          if k in params}
     stored_params, sensitive_params_fp = seal_operation_params(
@@ -1290,6 +1417,20 @@ async def submit(
     dedup_params_json = json.dumps(
         _dedup_identity_params(stored_params, _excluded), ensure_ascii=False)
     sched = _coerce_scheduled_for(scheduled_for)
+    ordinary_owner_health = (
+        op_type == "check_accounts_health"
+        and not bypass_plan_check
+        and scheduled_for is None
+        and template_id is None
+        and max_retries is None
+        and factory_launch is None
+        and geo_series_step is None
+        and not replay_presence_creation
+        and is_ordinary_quick_owner_health(stored_params)
+        and type(total_items) is int
+        and total_items == len(stored_params["account_ids"])
+    )
+    owner_health_committed = False
 
     # Идемпотентность постановки. Двойной тап кнопки или retry клиента после
     # таймаута НЕ должны плодить дубль-операцию: 82 вызова submit() идут через
@@ -1303,6 +1444,17 @@ async def submit(
         reused = False
         async with pool.acquire() as conn:
             async with conn.transaction():
+                factory_replay = False
+                if factory_launch:
+                    await lock_factory_launch(conn, owner_id, factory_launch.key)
+                    receipt = await find_factory_receipt(
+                        conn, owner_id, op_type, factory_launch.key, factory_launch.digest,
+                    )
+                    if receipt:
+                        op_id, reused = receipt["op_id"] or 0, True
+                        factory_replay = True
+                    elif factory_immunity_error:
+                        raise factory_immunity_error
                 if op_type == "instagram_sync":
                     from services.instagram_sync import find_submitted_sync
                     sync_op = await find_submitted_sync(conn, owner_id, params)
@@ -1336,6 +1488,16 @@ async def submit(
                         receipt = await get_presence_creation_operation(conn, owner_id, params["plan_id"])
                         if receipt:
                             op_id, reused = int(receipt["id"]), True
+                        else:
+                            from services.geo_destination import lock_geo_launch_destination
+
+                            await lock_geo_launch_destination(conn, owner_id, params["plan_id"],
+                                                              params.get("confirmed_destination"))
+                geo_series_family = None
+                if not reused and op_type == "global_presence_channel" and params.get("plan_id"):
+                    from services.geo_channel_rollout import guard_wave_launch
+
+                    geo_series_family = await guard_wave_launch(conn, owner_id, params["plan_id"], geo_series_step)
                 if op_type == "deploy_network" and params.get("instance_id") is not None:
                     await conn.execute(
                         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
@@ -1410,6 +1572,24 @@ async def submit(
                         op_id = int(existing)
                         reused = True
                 if not reused:
+                    # Some legacy retry surfaces deliberately insert no lineage
+                    # into params. Honor their explicit source without changing
+                    # dedup keys, worker target logic or journal inheritance.
+                    if receipt_source_op_id is not None:
+                        source_pending = await conn.fetchval(
+                            "SELECT _lock_dead_letter_receipt_source($1,$2,$3)",
+                            receipt_source_op_id, owner_id, op_type,
+                        )
+                        if source_pending is None:
+                            raise ValueError("receipt source is no longer available")
+                        if source_pending:
+                            raise DeadLetterReceiptPending()
+                    if factory_plan_error:
+                        from services import free_quota as _factory_quota
+                        if not await _factory_quota.consume(conn, owner_id, op_type):
+                            if _factory_quota.covers(op_type):
+                                raise PlanRequiredError(op_type, factory_plan_error.required_plan, quota_spent=True)
+                            raise factory_plan_error
                     row = await conn.fetchrow(
                         """INSERT INTO operation_queue
                                (owner_id, op_type, status, params,
@@ -1419,17 +1599,44 @@ async def submit(
                                    $4, 0,
                                    $5::timestamptz, $6, $7, $8, NOW())
                            RETURNING id""",
-                        owner_id, op_type, params_json, total_items, sched,
+                        owner_id, op_type,
+                        (json.dumps({**stored_params, "geo_series_private": True}, ensure_ascii=False)
+                         if geo_series_family else params_json), total_items, sched,
                         template_id, retries, op_label,
                     )
                     op_id = int(row["id"])
+                    if geo_series_family:
+                        from services.geo_channel_series import record_claim
+
+                        await record_claim(conn, owner_id, geo_series_family, op_id)
+                if factory_launch and not factory_replay:
+                    await conn.execute(
+                        """INSERT INTO factory_launch_receipts
+                           (owner_id, request_id, op_type, payload_sha256, op_id, resource_count)
+                           VALUES($1, $2, $3, $4, $5, $6)""",
+                        owner_id, factory_launch.key, op_type, factory_launch.digest, op_id, total_items,
+                    )
                 if op_type == "instagram_sync":
                     from services.instagram_sync import record_submitted_sync
                     await record_submitted_sync(conn, owner_id, params, op_id)
-    except Exception:
+            if ordinary_owner_health and not reused:
+                try:
+                    # asyncpg's inner transaction could be a savepoint if a
+                    # wrapped pool supplied a connection already in a transaction.
+                    owner_health_committed = conn.is_in_transaction() is False
+                except Exception:
+                    # An unconfirmed commit can still be handled by the regular poll.
+                    pass
+    except Exception as exc:
         if _by_quota:
             from services import free_quota
             await free_quota.refund(pool, owner_id)
+        if (isinstance(exc, asyncpg.CheckViolationError) and
+                exc.constraint_name == "operation_queue_dead_letter_receipt_ready"):
+            raise DeadLetterReceiptPending() from exc
+        if (isinstance(exc, asyncpg.LockNotAvailableError) and
+                exc.constraint_name == "operation_queue_dead_letter_source_busy"):
+            raise DeadLetterSourceBusy() from exc
         raise
     if reused and _by_quota:
         # Двойной тап: операция уже стоит, вторую единицу квоты не берём.
@@ -1456,6 +1663,15 @@ async def submit(
             pass
         return op_id
 
+    if (factory_launch and not bypass_plan_check and factory_plan_error is None
+            and sched is None and op_type == "bulk_create_channels"):
+        try:
+            from services.factory_dispatch_hint import offer
+
+            offer(pool, op_type, stored_params, op_id, total_items)
+        except Exception:
+            # It is already committed; the next regular scan still sees it.
+            log.debug("operation_bus: optional Factory hint unavailable", exc_info=True)
     log.info(
         "operation_bus: submitted op_id=%d op_type=%s owner=%d total_items=%d",
         op_id,
@@ -1474,6 +1690,17 @@ async def submit(
                           "label": op_label, "total_items": total_items})
     except Exception:
         pass
+
+    # Avoid racing the submit-side lifecycle event with the idle worker.
+    if owner_health_committed:
+        try:
+            from services.owner_health_hint import offer
+
+            offer(op_id, pool=pool)
+        except Exception:
+            # It is already committed; the next regular scan still sees it.
+            log.debug("operation_bus: optional owner-health hint unavailable", exc_info=True)
+
     return op_id
 
 
@@ -1529,7 +1756,7 @@ async def cancel(
              FROM before b
             WHERE q.id = b.id
               AND b.status = ANY($3::text[])
-        RETURNING b.status AS was_status, q.op_type, q.params""",
+        RETURNING b.status AS was_status, q.op_type, q.params, q.finished_at""",
         op_id,
         owner_id,
         [str(x) for x in allow],
@@ -1546,17 +1773,14 @@ async def cancel(
     # (SIGTERM на деплое) — и в обоих случаях ближайший деплой отправлял
     # ОТМЕНЁННУЮ рассылку живым людям.
     await stop_linked_broadcasts(pool, row["params"])
-    # ОЖИДАЮЩУЮ операцию закрываем до конца здесь же. Запущенную закроет
-    # op_worker._finish_cancelled_op: он увидит 'cancelled' и допишет result,
-    # метрику, событие и подпись. А ожидающую воркер не подхватит НИКОГДА —
-    # значит, без этой ветки она навсегда остаётся с result=NULL, без исхода на
-    # графике, без подписи в аудит-трейле и без события `op_done`. Пара к
-    # `op_queued` из submit() обещает полный жизненный цикл в памяти организма,
-    # и ровно на отменённой из очереди операции цикл не замыкался.
+    # Итог запущенной операции пишет сам воркер, а ожидающей — эта дверь.
+    # Если журнал временно недоступен, статус всё равно сохранён: сторож
+    # сможет дописать итог, когда получит подтверждённые счётчики.
     if str(row["was_status"]) == "running":
         return True
     await _close_cancelled_pending(pool, op_id, owner_id,
-                                   str(row["op_type"] or "unknown"), row["params"])
+                                   str(row["op_type"] or "unknown"), row["params"],
+                                   finished_at=row["finished_at"])
     return True
 
 
@@ -1723,6 +1947,7 @@ async def stop_linked_broadcasts(pool: asyncpg.Pool, params) -> int:
 
 async def _close_cancelled_pending(
     pool: asyncpg.Pool, op_id: int, owner_id: int, op_type: str, params,
+    *, finished_at: datetime,
 ) -> None:
     """Дописать итог отменённой ОЖИДАЮЩЕЙ операции. Никогда не бросает.
 
@@ -1730,6 +1955,8 @@ async def _close_cancelled_pending(
     Операция возвращается в очередь после флуд-паузы, рестарта воркера и
     занятого флота, поэтому на момент отмены у неё могут быть взятые цели — и
     для владельца именно их число отвечает на вопрос «продолжать ли с нуля».
+    При недоступном журнале не сохраняем мнимые нули; сторож сможет
+    восстановить итог отдельно от уже принятой отмены.
     """
     try:
         from services import op_status
@@ -1742,17 +1969,24 @@ async def _close_cancelled_pending(
                 params = None
         if not isinstance(params, dict):
             params = {}
-        ok_n, failed_n = await _ow._journal_counters(pool, op_id)
-        summary = (f"🚫 Отменена из очереди, успело {ok_n}"
-                   if ok_n else "🚫 Отменена до запуска")
+        ok_n, failed_n = await _ow._journal_counters(pool, op_id, recovery_owner_id=owner_id)
+        if ok_n:
+            summary = f"🚫 Отменена из очереди, успело {ok_n}"
+        elif failed_n:
+            summary = "🚫 Отменена из очереди. В журнале нет подтверждённых успехов"
+        else:
+            summary = "🚫 Отменена из очереди. В журнале нет подтверждённых результатов"
         result = {"status": op_status.CANCELLED, "ok": ok_n, "failed": failed_n,
                   "total": ok_n + failed_n, "summary": summary,
                   "duration_s": 0.0, "op_type": op_type}
-        await pool.execute(
+        written = await pool.execute(
             "UPDATE operation_queue SET result=$2::jsonb, acct_wait_since=NULL "
-            "WHERE id=$1 AND status='cancelled'",
-            op_id, json.dumps(result, ensure_ascii=False),
+            "WHERE id=$1 AND status='cancelled' AND owner_id=$3 "
+            "AND finished_at=$4 AND result IS NULL",
+            op_id, json.dumps(result, ensure_ascii=False), owner_id, finished_at,
         )
+        if written != "UPDATE 1":
+            return
         await _ow._announce_op_outcome(
             pool, op_id, owner_id, op_type, params, op_status.CANCELLED,
             ok_n, failed_n, summary)
@@ -1941,12 +2175,10 @@ async def retry_family_ids(
 
     Что делать, если и повтор не прошёл, зависит от читателя:
 
-      • `strict=False` (по умолчанию) — работаем по тому, что успели собрать,
-        то есть как раньше. Так читают отказ в повторе по убранному журналу и
-        список целей для точечного повтора: неполная семья там означает
-        «лишний раз разрешили» или «короче список», но не дубль действия;
-      • `strict=True` — `RetryChainUnreadable`. Так читают КЛЮЧИ
-        ИДЕМПОТЕНТНОСТИ (`op_worker.journal_op_ids`): сами двери давно
+      • `strict=False` (по умолчанию) — возвращаем часть, которую прочитали.
+      • `strict=True` — `RetryChainUnreadable`. Так читают предварительный
+        запрет повтора и КЛЮЧИ ИДЕМПОТЕНТНОСТИ (`op_worker.journal_op_ids`):
+        сами двери давно
         fail-closed (`_journal_fetch` бросает, не прочитав журнал), но список
         id, по которому они читают, собирался здесь fail-open — и неполная
         семья давала дверям ПУСТОЙ журнал без всякой ошибки. Для повтора
@@ -2203,6 +2435,26 @@ def drops_recurrence(params: dict | None) -> bool:
         return False
 
 
+def _retry_subset(original, failed, match_key: str) -> list:
+    """Отобрать из исходного списка целей-ОБЪЕКТОВ те, что упали.
+
+    Повтор массовой правки каналов обязан сохранить пару «канал + аккаунт»:
+    канал правит конкретный аккаунт (он в нём админ), и список из одних
+    channel_id исполнитель отбил бы как неверный формат. Порядок исходного
+    списка сохраняется — он и есть порядок работы.
+    """
+    if not isinstance(original, list):
+        return []
+    want = {str(t) for t in failed}
+    out = []
+    for item in original:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get(match_key)) in want:
+            out.append(item)
+    return out
+
+
 async def submit_retry_failed(
     pool: asyncpg.Pool, owner_id: int, src_op_id: int
 ) -> dict:
@@ -2213,7 +2465,12 @@ async def submit_retry_failed(
     «повтор не поддержан для этого типа» — разные ответы для пользователя.
     """
     row = await pool.fetchrow(
-        "SELECT owner_id, op_type, params FROM operation_queue WHERE id=$1", src_op_id
+        "SELECT owner_id, op_type, params, status, "
+        "       (result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
+        "       (dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
+        "       (result->>'project_publish_scope_refused' IS NOT NULL "
+        "        OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required "
+        "FROM operation_queue WHERE id=$1", src_op_id
     )
     if not row or row["owner_id"] != owner_id:
         return {"ok": False, "op_id": None, "count": 0, "reason": "Операция не найдена"}
@@ -2225,6 +2482,10 @@ async def submit_retry_failed(
             "ok": False, "op_id": None, "count": 0,
             "reason": "Для этого типа операции точечный повтор не поддержан",
         }
+
+    blocked = await retry_blocker(pool, src_op_id, row)
+    if blocked:
+        return {"ok": False, "op_id": None, "count": 0, "code": 409, **blocked}
 
     try:
         params = row["params"] if isinstance(row["params"], dict) else json.loads(row["params"] or "{}")
@@ -2238,6 +2499,14 @@ async def submit_retry_failed(
     # Поле целей заменяется, остальные параметры (текст, задержки, аккаунты)
     # переносятся как есть — повтор обязан повторять ту же операцию.
     new_params = params_for_retry(src_op_id, params)
+    if meta.get("match_key"):
+        failed = _retry_subset(params.get(meta["param"]), failed, meta["match_key"])
+        if not failed:
+            # Журнал назвал упавшие цели, но в параметрах операции их уже нет
+            # (список целей перезаписан повтором целиком). Честный отказ лучше
+            # повтора по пустому списку, который отчитался бы об успехе.
+            return {"ok": False, "op_id": None, "count": 0,
+                    "reason": "Упавшие цели не найдены в параметрах операции"}
     new_params[meta["param"]] = failed
     for alt in meta.get("alt_params") or ():
         # Исполнитель может читать альтернативное имя поля первым: если оставить
@@ -2248,8 +2517,10 @@ async def submit_retry_failed(
         op_id = await submit(pool, owner_id, op_type, new_params, total_items=len(failed))
     except PlanRequiredError:
         raise
-    except ProjectPublishReviewRequired as exc:
+    except (ProjectPublishReviewRequired, DeadLetterReceiptPending) as exc:
         return {"ok": False, "op_id": None, "count": 0, "code": 409, "reason": str(exc)}
+    except DeadLetterSourceBusy as exc:
+        return {"ok": False, "op_id": None, "count": 0, "code": 503, "reason": str(exc)}
     except Exception as exc:
         log.error("operation_bus: повтор op=%s не поставлен: %s", src_op_id, exc)
         return {"ok": False, "op_id": None, "count": len(failed), "reason": "Не удалось поставить операцию"}
@@ -2302,6 +2573,16 @@ async def _retry_total_items(pool: asyncpg.Pool, op_id: int, src_total) -> int:
     return max(0, total - done) if done else total
 
 
+async def has_pending_dead_letter_receipt(pool, owner_id: int, hours: int) -> bool:
+    return bool(await pool.fetchval(
+        """SELECT EXISTS (
+            SELECT 1 FROM operation_queue WHERE owner_id=$1 AND status='failed'
+              AND dead_letter_receipt_due_at IS NOT NULL AND result IS NULL
+              AND created_at > now() - ($2 * INTERVAL '1 hour')
+        )""", owner_id, hours,
+    ))
+
+
 async def resubmit_unfinished(
     pool: asyncpg.Pool, owner_id: int, hours: int = 24, limit: int = 100
 ) -> dict:
@@ -2330,6 +2611,7 @@ async def resubmit_unfinished(
         f"""SELECT id, op_type, params, label, total_items FROM operation_queue
            WHERE owner_id=$1 AND status IN {_ost.sql_unfinished_list()}
              AND created_at > NOW() - ($2 * INTERVAL '1 hour')
+             AND (dead_letter_receipt_due_at IS NULL OR result IS NOT NULL)
              -- Операции с убранным журналом целей не предлагаем вообще:
              -- повтор по ним сделал бы всю работу заново (см. resubmit_one).
              -- Окно здесь в часах, так что в норме таких тут и не бывает;
@@ -2348,6 +2630,7 @@ async def resubmit_unfinished(
            ORDER BY created_at DESC LIMIT {int(limit)}""",
         owner_id, hours)
     retried, skipped, dropped, plan_blocked = 0, 0, 0, 0
+    pending = busy = False
     for r in (rows or []):
         if r["op_type"] == "mass_publish":
             skipped += 1
@@ -2366,14 +2649,19 @@ async def resubmit_unfinished(
         # (иначе один тап по «повторить» заводит ВТОРУЮ цепочку автопостинга с
         # тем же интервалом — каналы получают посты вдвое чаще, а для флота это
         # прямой путь в бан).
-        if drops_recurrence(params):
-            dropped += 1
+        had_schedule = drops_recurrence(params)
         try:
             _left = await _retry_total_items(pool, int(r["id"]), r["total_items"])
             await submit(pool, owner_id, r["op_type"],
                          params_for_retry(int(r["id"]), params),
                          total_items=_left, label=r["label"])
             retried += 1
+            if had_schedule:
+                dropped += 1
+        except DeadLetterReceiptPending:
+            pending = True
+        except DeadLetterSourceBusy:
+            busy = True
         except PlanRequiredError:
             # Отдельно от skipped: «нечего повторять» и «тариф не пускает» — это
             # разные ответы. Поверхность, которая их смешивала, говорила «нет
@@ -2382,8 +2670,21 @@ async def resubmit_unfinished(
             skipped += 1
         except Exception as exc:
             log.debug("resubmit_unfinished op_type=%s: %s", r["op_type"], exc)
+    if not retried and not pending and not busy:
+        pending = await has_pending_dead_letter_receipt(pool, owner_id, hours)
     return {"ok": True, "retried": retried, "skipped": skipped,
-            "recurrence_dropped": dropped, "plan_blocked": plan_blocked}
+            "recurrence_dropped": dropped, "plan_blocked": plan_blocked,
+            "receipt_pending": pending, "receipt_source_busy": busy}
+
+
+def retry_stop_blocker(operation) -> str | None:
+    """A cancel request is not proof that the previous attempt stopped."""
+    evidence = dict(operation)
+    if evidence.get("status") == "failed" and evidence.get("receipt_pending") is True:
+        return DEAD_LETTER_RECEIPT_PENDING_MESSAGE
+    if evidence.get("status") == "cancelled" and evidence.get("stop_confirmed") is not True:
+        return "Остановка ещё не подтверждена. Дождитесь результата перед повтором."
+    return None
 
 
 async def retry_blocker(pool: asyncpg.Pool, op_id: int, operation) -> dict | None:
@@ -2394,7 +2695,11 @@ async def retry_blocker(pool: asyncpg.Pool, op_id: int, operation) -> dict | Non
     жила только в `resubmit_one`, мини-апп повторял операцию с убранным
     журналом целиком заново. Возвращает {"reason": str, ...}.
     """
-    if dict(operation).get("review_required"):
+    evidence = dict(operation)
+    stop = retry_stop_blocker(evidence)
+    if stop:
+        return {"reason": stop}
+    if evidence.get("review_required"):
         return {"reason": PROJECT_PUBLISH_REVIEW_MESSAGE}
     if operation["op_type"] == "deploy_network":
         params = operation["params"]
@@ -2413,17 +2718,24 @@ async def retry_blocker(pool: asyncpg.Pool, op_id: int, operation) -> dict | Non
     # ПРЕДКА — если убран он, молчаливый дубль даёт ровно тот же результат.
     # То же решение, что у рассылок: `broadcasts.delivery_log_pruned` плюс
     # отказ в «отправить недоставленным».
-    family = await retry_family_ids(pool, op_id)
+    try:
+        family = await retry_family_ids(pool, op_id, strict=True)
+    except RetryChainUnreadable:
+        return {"reason": (
+            "Не удалось проверить историю повторов. Новая операция не создана; "
+            "попробуйте позже.")}
     try:
         _pruned = await pool.fetchval(
             "SELECT COUNT(*) FROM operation_queue "
             " WHERE id = ANY($1::bigint[]) AND journal_pruned",
             family)
     except Exception:
-        # Fail-open, как и остальные чтения тут: не прочитали отметку — ведём
-        # себя как раньше. Иначе сбой БД запрещал бы повтор всему продукту.
+        # Непрочитанный журнал не равен доступному: повтор вслепую может
+        # заново выполнить уже сделанную работу.
         log.warning("resubmit_one: не прочитана отметка journal_pruned op=%s", op_id)
-        _pruned = 0
+        return {"reason": (
+            "Не удалось проверить сохранность журнала операции. "
+            "Новая операция не создана; попробуйте позже.")}
     if int(_pruned or 0):
         return {
             "reason": (
@@ -2450,7 +2762,9 @@ async def retry_blocker(pool: asyncpg.Pool, op_id: int, operation) -> dict | Non
             family, op_id, sorted(_ost_live.IN_FLIGHT))
     except Exception:
         log.warning("resubmit_one: не прочитаны живые повторы op=%s", op_id)
-        _live = None
+        return {"reason": (
+            "Не удалось проверить, запущен ли уже повтор. "
+            "Новая операция не создана; попробуйте позже.")}
     if _live:
         return {"live_op_id": int(_live),
                 "reason": (f"Повтор этой операции уже идёт (операция #{int(_live)}). "
@@ -2491,6 +2805,8 @@ async def resubmit_one(pool: asyncpg.Pool, owner_id: int, op_id: int) -> dict:
 
     row = await pool.fetchrow(
         "SELECT owner_id, op_type, params, label, status, total_items, done_items, "
+        "       (result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
+        "       (dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
         "       (result->>'project_publish_scope_refused' IS NOT NULL "
         "        OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required, "
         "       (SELECT COUNT(*) FROM operation_log ol "
@@ -2539,8 +2855,10 @@ async def resubmit_one(pool: asyncpg.Pool, owner_id: int, op_id: int) -> dict:
         try:
             return await submit(pool, owner_id, op_type, new_params,
                                 total_items=total_items, label=label), None
-        except ProjectPublishReviewRequired as exc:
+        except (ProjectPublishReviewRequired, DeadLetterReceiptPending) as exc:
             return None, {"code": 409, "reason": str(exc)}
+        except DeadLetterSourceBusy as exc:
+            return None, {"code": 503, "reason": str(exc)}
         except ValueError:
             # Тип переименован или убран из реестра. Копирование строки очереди
             # раньше воскрешало такую операцию, и она навсегда зависала
@@ -2581,7 +2899,7 @@ async def resubmit_one(pool: asyncpg.Pool, owner_id: int, op_id: int) -> dict:
             res.setdefault("note", _note)
             res.setdefault("kind", "targets")
             return res
-        if res.get("code") == 409:
+        if res.get("code") in (409, 503):
             return res
 
     # Размер повтора — остаток, а не потолок предка: иначе повтор, доделавший

@@ -73,10 +73,10 @@ let browser;
 try {
   execFileSync(process.env.PYTHON||'python3',['-c',
     'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[1],sys.argv[2])',
-    path.join(root,'mini_app'),dir],{cwd:root});
+    process.env.REGISTRY_SOURCE || path.join(root,'mini_app'),dir],{cwd:root});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   browser=await (await chromiumOf()).launch(LAUNCH);
-  for (const [width,theme] of [[320,'dark'],[390,'light'],[1280,'light']]) {
+  for (const [width,theme] of [320,390,1280].flatMap(w=>['dark','light'].map(t=>[w,t]))) {
     requests=[]; nextStatus=200; views=[{id:21,name:'Каналы администраторов',params:{kind:'channel',role:'admin',attention:'0'}}];
     const page=await browser.newPage({viewport:{width,height:844},isMobile:width<500});
     page.setDefaultTimeout(10000);
@@ -107,15 +107,30 @@ try {
     const panel=page.locator('#workCenterFleet');
     const list=panel.locator('.fleet-registry-results');
     const status=panel.locator('#workCenterFleetStatus');
-    await panel.locator('summary').click();
+    await panel.locator(':scope > summary').click();
     await list.getByRole('heading',{name:all[0].title,exact:true}).waitFor();
     assert.equal(await list.locator('img').count(),0);
     assert.equal(await list.locator('li').count(),50);
     const first = list.locator('li').first();
     assert.equal(await first.getByRole('link').count(),0);
+    const layout = await panel.evaluate(p=>{
+      const summary=p.querySelector(':scope > summary');
+      const row=p.querySelector('.fleet-registry-results > li');
+      return {beforeFirst:Math.round(row.getBoundingClientRect().top-summary.getBoundingClientRect().bottom),
+        row:Math.round(row.getBoundingClientRect().height)};
+    });
+    console.log(`Geometry ${width} ${theme}: first row after ${layout.beforeFirst}px, row height ${layout.row}px`);
+    if (process.env.REGISTRY_GEOMETRY_ONLY) { await page.close(); continue; }
+    assert.equal(await panel.getByLabel('Сохранённый вид').isVisible(),false);
+    assert.equal(await first.locator('code').isVisible(),false);
+    await panel.locator('#workCenterParkTools > summary').click();
+    assert.equal(await panel.getByRole('button',{name:'Удалить вид'}).isVisible(),false);
     await panel.getByLabel('Сохранённый вид').selectOption('21');
     await list.getByRole('heading',{name:'Канал 4',exact:true}).waitFor();
     assert.equal(await panel.getByLabel('Роль в реестре').inputValue(),'admin');
+    const info = list.locator('li').filter({has:page.getByRole('heading',{name:'Канал 4',exact:true})}).locator('summary');
+    await info.focus();
+    await info.press('Enter');
     assert.equal(await list.getByRole('button',{name:'Экосистема «Тест»'}).count(),1);
     assert.equal(await list.getByRole('button',{name:'Плохая связь'}).count(),0);
     assert.match(await panel.locator('#workCenterFleetCoverage').textContent(), /неизвестная роль 0/);
@@ -129,6 +144,7 @@ try {
     await panel.getByRole('searchbox').fill('');
     await panel.getByLabel('Тип ресурса').selectOption('all');
     await panel.getByLabel('Роль в реестре').selectOption('admin');
+    await info.click();
     await list.getByText('Роль в реестре: администратор.',{exact:false}).waitFor();
     await list.getByText('Права на изменение настроек не проверены.',{exact:false}).waitFor();
     assert.equal(await list.getByRole('link',{name:'Открыть в Telegram'}).getAttribute('href'),'https://t.me/test_3');
@@ -153,8 +169,8 @@ try {
     await panel.getByLabel('Тип ресурса').selectOption('channel');
     await list.getByRole('heading',{name:all[0].title,exact:true}).waitFor();
     await panel.getByLabel('Требуют внимания').check();
-    await list.getByText('Привязанный аккаунт отсутствует в реестре',{exact:false}).waitFor();
-    await list.getByText('Привязанный аккаунт отключён в Infragram',{exact:false}).waitFor();
+    await list.getByText('Канал · Нет аккаунта',{exact:false}).waitFor();
+    await list.getByText('Канал · Аккаунт отключён',{exact:false}).waitFor();
     assert.equal(await list.locator('li').count(),2);
     assert.deepEqual(requests.at(-1),{q:'',kind:'channel',attention:'1',offset:'0',role:'all',method:'GET'});
 
@@ -169,7 +185,7 @@ try {
     await page.getByRole('button',{name:'Тест пространства'}).waitFor({state:'visible'});
     nextStatus=200;
     await panel.getByRole('button',{name:'Повторить'}).click();
-    await list.getByText('Привязанный аккаунт отсутствует в реестре',{exact:false}).waitFor();
+    await list.getByText('Канал · Нет аккаунта',{exact:false}).waitFor();
     await panel.getByLabel('Требуют внимания').uncheck();
     await panel.getByLabel('Тип ресурса').selectOption('all');
     const q=panel.getByRole('searchbox');
