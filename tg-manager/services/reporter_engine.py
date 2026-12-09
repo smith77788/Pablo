@@ -109,6 +109,7 @@ async def _connect(client) -> None:
 from services.report_target import (  # noqa: E402
     ReportTargetUnresolvable,
     resolve_report_target,
+    submit_message_report,
 )
 
 
@@ -191,7 +192,16 @@ async def report_message(
     reason_key: str,
     message_text: str = "",
 ) -> dict[str, Any]:
-    """Пожаловаться на конкретные сообщения в канале/группе (ReportRequest)."""
+    """Пожаловаться на конкретные сообщения в канале/группе.
+
+    Telegram сменил `messages.report`: причина больше не передаётся объектом
+    (`reason:ReportReason`), метод принимает `option:bytes` и отвечает
+    `ReportResult` — список поводов присылает сам сервер, из него надо выбрать.
+    Старый вызов с `reason=…` на текущем слое падал TypeError ещё до отправки,
+    то есть жалоба на сообщения не уходила вообще. Выбор повода — строго по
+    реальному нарушению (`reason_key`), без подмены на более тяжёлую причину;
+    общий опционный поток живёт в services.report_target.
+    """
     from telethon.tl.functions.messages import ReportRequest
 
     from services.account_manager import _make_client
@@ -200,15 +210,24 @@ async def report_message(
     try:
         await _connect(client)
         peer = await _resolve_peer(client, channel_ref)
-        reason = _get_reason(reason_key)
-        await _report_call(
-            client, ReportRequest(peer=peer, id=msg_ids, reason=reason, message=message_text[:512]))
+        ok = await submit_message_report(
+            client, ReportRequest, peer, msg_ids, reason_key,
+            message_text[:512], timeout=_ACTION_TIMEOUT)
+        if not ok:
+            return {"ok": False,
+                    "error": "Telegram не предложил повод, совпадающий с "
+                             "нарушением — жалоба не отправлена",
+                    "retryable": False}
         return {"ok": True, "error": None}
     except FloodWaitError as fw:
         secs = int(getattr(fw, "seconds", 0) or 0)
         log.debug("report_message channel=%s flood_wait=%ss", channel_ref, secs)
         return {"ok": False, "error": f"Telegram попросил подождать {secs}с",
                 "flood_wait": secs, "retryable": True}
+    except ReportTargetUnresolvable as exc:
+        log.debug("report_message channel=%s unresolvable: %s", channel_ref,
+                  exc.user_message)
+        return {"ok": False, "error": exc.user_message, "retryable": exc.retryable}
     except Exception as exc:
         err = str(exc)[:150]
         log.debug("report_message channel=%s error: %s", channel_ref, err)

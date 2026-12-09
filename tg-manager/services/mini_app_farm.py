@@ -9,7 +9,9 @@
 from __future__ import annotations
 
 from aiohttp import web
+from asyncpg import UndefinedTableError
 
+from services import farm_catalogue
 from services import resource_farm as rf
 
 
@@ -86,11 +88,45 @@ def setup_routes(app: web.Application, pool) -> None:
                                        offset=_int(q.get("offset")), **_filters(q))
         return _json_resp({"ok": True, **data})
 
+    async def farm_catalogue_list(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            data = await farm_catalogue.list_bookmarks(
+                pool, uid, kind=request.query.get("kind", ""), search=request.query.get("q", ""))
+        except UndefinedTableError:
+            return _err("Раздел Фермы в каталоге пока недоступен", 503)
+        response = _json_resp({"ok": True, **data})
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    async def farm_catalogue_set(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        data, error = await _body(request)
+        if error is not None:
+            return error
+        ids = farm_catalogue.parse_selection(data.get("ids"))
+        pinned = data.get("pinned")
+        if ids is None or type(pinned) is not bool or set(data) != {"ids", "pinned"}:
+            return _err("Выберите от 1 до 50 ресурсов Фермы", 400)
+        try:
+            count = await farm_catalogue.set_bookmarks(pool, uid, ids, pinned=pinned)
+        except UndefinedTableError:
+            return _err("Раздел Фермы в каталоге пока недоступен", 503)
+        if count is None:
+            return _err("Не все ресурсы доступны для добавления. Обновите выборку: ничего не добавлено.", 409)
+        return _json_resp({"ok": True, "changed": count})
+
     async def farm_export(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
-        return _json_resp({"ok": True, "csv": await rf.export_csv(pool, uid, **_filters(request.query))})
+        response = _json_resp({"ok": True, "csv": await rf.export_csv(pool, uid, **_filters(request.query))})
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
 
     async def farm_profiles(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -213,6 +249,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/farm/meta", farm_meta)
     app.router.add_get("/api/miniapp/farm/summary", farm_summary)
     app.router.add_get("/api/miniapp/farm/resources", farm_resources)
+    app.router.add_get("/api/miniapp/farm/catalogue", farm_catalogue_list)
+    app.router.add_put("/api/miniapp/farm/catalogue", farm_catalogue_set)
     app.router.add_get("/api/miniapp/farm/export", farm_export)
     app.router.add_get("/api/miniapp/farm/profiles", farm_profiles)
     app.router.add_post("/api/miniapp/farm/profiles", farm_profile_save)

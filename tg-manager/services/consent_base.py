@@ -319,3 +319,33 @@ async def reconcile(pool, owner_id: int, target_kind: str = "group") -> dict:
         "opted_out": len(split["opted_out"]),
         "fleet": fleet_forecast(len(split["via_fleet"]), caps, target_kind),
     }
+
+
+async def import_from_bot(pool, owner_id: int, bot_id: int) -> dict:
+    """Подписчики бота владельца → база согласий.
+
+    Для бота, у которого вход возможен только через принятие правил
+    (бот-авторизатор): каждый его подписчик это согласие дал. Источник —
+    «правила бота @имя», дата — первый вход в бота. Заблокировавшие бота и
+    помеченные подозрительными не берутся. → {saved, bot}."""
+    bot = await pool.fetchrow(
+        "SELECT username FROM managed_bots WHERE bot_id=$1 AND added_by=$2",
+        int(bot_id), int(owner_id))
+    if not bot:
+        raise ValueError("Бот не найден среди ваших подключённых ботов")
+    source = "правила бота @" + str(bot["username"] or bot_id)
+    batch_id = uuid.uuid4().hex[:12]
+    status = await pool.execute(
+        "INSERT INTO consent_contacts(owner_id, target, source, consented_at, batch_id) "
+        "SELECT $1, bu.user_id::text, $3, bu.first_seen, $4 FROM bot_users bu "
+        "WHERE bu.bot_id=$2 AND bu.is_active=TRUE "
+        "AND COALESCE(bu.is_blocked, FALSE)=FALSE AND COALESCE(bu.suspect, FALSE)=FALSE "
+        "ON CONFLICT (owner_id, target) DO UPDATE SET source=EXCLUDED.source, "
+        "consented_at=COALESCE(consent_contacts.consented_at, EXCLUDED.consented_at), "
+        "batch_id=EXCLUDED.batch_id, imported_at=now()",
+        int(owner_id), int(bot_id), source, batch_id)
+    try:
+        saved = int(str(status).rsplit(" ", 1)[-1])
+    except (TypeError, ValueError):
+        saved = 0
+    return {"saved": saved, "bot": bot["username"] or str(bot_id), "batch_id": batch_id}

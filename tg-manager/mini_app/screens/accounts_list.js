@@ -110,15 +110,22 @@ function _accListStatus(message, retry = null) {
 function _accListPager(state, error = '') {
   const box = document.getElementById('accLoadMore');
   if (!box) return;
+  const keepFocus = box.contains(document.activeElement);
+  const note = (message, focus) => {
+    const el = document.createElement('p');
+    el.className = 'hint';
+    el.setAttribute('role','status');
+    el.textContent = message;
+    box.append(el);
+    if(focus){el.tabIndex = -1;el.focus({preventScroll:true});}
+  };
   box.replaceChildren();
-  if (!state.ready || !ACC_HAS_MORE) return;
-  if (ACC_LOADING || error) {
-    const note = document.createElement('p');
-    note.className = 'hint';
-    note.setAttribute('role','status');
-    note.textContent = ACC_LOADING ? 'Загружаем следующую страницу…' : error;
-    box.append(note);
+  if (!state.ready) return;
+  if (!ACC_HAS_MORE) {
+    if (keepFocus) note('Все аккаунты по фильтру загружены.',true);
+    return;
   }
+  if (ACC_LOADING || error) note(ACC_LOADING ? 'Загружаем следующую страницу…' : error,keepFocus&&ACC_LOADING);
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'btn btn-s';
@@ -128,6 +135,7 @@ function _accListPager(state, error = '') {
   button.textContent = error ? 'Повторить загрузку страницы' : 'Загрузить ещё · показано ' + count;
   button.onclick = () => loadMoreAccounts();
   box.append(button);
+  if (keepFocus&&!ACC_LOADING) button.focus({preventScroll:true});
 }
 
 function _accListUnique(rows, known = []) {

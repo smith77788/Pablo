@@ -20,6 +20,8 @@ import re
 
 from aiohttp import web
 
+from services.op_publication_receipt import GEO_CHANNEL_OPERATIONS, publication_evidence
+
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты очереди операций на приложении мини-аппа."""
@@ -487,20 +489,23 @@ def setup_routes(app: web.Application, pool) -> None:
             f"{op_status.sql_error_reason('q.')} AS error_msg, "
             "q.created_at, q.started_at, q.finished_at, q.scheduled_for, "
             "COALESCE(q.result->>'summary', q.result->>'reason') AS summary, "
-            f"q.result AS _result, q.params AS _params, {_err_cnt}"
+            "q.result AS _result, q.params AS _params"
         )
         _owned = " WHERE q.id=$1 AND q.owner_id=$2"
         try:
             # The card's core state and target evidence must describe the same
             # instant. A worker may commit the stop while this read is on its way.
             row = await pool.fetchrow(
-                "SELECT " + _detail_cols + ", " + _JOURNAL_COLS
+                "SELECT " + _detail_cols + ", " + _err_cnt + ", " + _JOURNAL_COLS
                 + " FROM operation_queue q" + _JOURNAL_JOINS + _owned, op_id, uid)
         except Exception as exc:
             log.warning("operation_status: detail evidence read unavailable (%s)", type(exc).__name__)
             try:
+                # Keep this read independent of operation_log, including the
+                # retry count. NULL represents missing evidence, not zero.
                 row = await pool.fetchrow(
-                    "SELECT " + _detail_cols + " FROM operation_queue q" + _owned, op_id, uid)
+                    "SELECT " + _detail_cols + ", NULL::bigint AS err_cnt"
+                    + " FROM operation_queue q" + _owned, op_id, uid)
             except Exception as queue_exc:
                 log.warning("operation_status: queue read unavailable (%s)", type(queue_exc).__name__)
                 return _err("Статус операции временно недоступен. Попробуйте ещё раз.", 503)
@@ -539,6 +544,8 @@ def setup_routes(app: web.Application, pool) -> None:
                     else _json_qa.loads(_prm_raw or "{}"))
             d["quick_actions"] = _qa.suggest(
                 d.get("op_type"), d.get("status"), _res, op_id=op_id, params=_prm)
+            if not has_evidence:
+                d["quick_actions"] = [a for a in d["quick_actions"] if a["fn"] != "retryOp"]
             if _qa.project_review_required(_res):
                 d["project_review_required"] = True
                 from services.network_builder import project_pilot_enabled
@@ -651,7 +658,7 @@ def setup_routes(app: web.Application, pool) -> None:
             d["accounts_impact"] = []
         # Тот же флаг, что в списке: поддержан ли точечный повтор по упавшим
         # целям. Реестр типов — в движке, экран его не угадывает.
-        d["retry_targets_ok"] = _obus.supports_retry_failed(str(d.get("op_type") or ""))
+        d["retry_targets_ok"] = has_evidence and _obus.supports_retry_failed(str(d.get("op_type") or ""))
         _apply_operation_journal(d, _journal, op_id)
         if (d.get("op_type") == "global_presence_channel"
                 and d.get("lifecycle") == "stopped"):
@@ -682,10 +689,23 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             d["executors"] = await _op_executors(
                 uid, _prm_raw, d.get("stopped_account_ids") or [],
-                d.get("accounts_impact") or [], op_id)
+                d.get("accounts_impact") or [], op_id if has_evidence else None)
         except Exception as _e:
             log.debug("operation_status executors op=%s: %s", op_id, _e)
             d["executors"] = []
+        # Экран операции (ТЗ владельца): шапка, допуск исполнителей,
+        # подтверждение остановки с целями и последствиями, история событий,
+        # «Факты системы» отдельно от рекомендации, итог «Что получилось?».
+        # Чистые функции services/op_screen.py — по уже собранному ответу.
+        try:
+            import json as _json_sc
+            from services import op_screen as _osc
+            _psc = (_prm_raw if isinstance(_prm_raw, dict)
+                    else _json_sc.loads(_prm_raw or "{}"))
+            d["screen"] = _osc.extras(d, _psc if isinstance(_psc, dict) else {}, executor_result=_res)
+        except Exception as _e:
+            log.debug("operation_status screen op=%s: %s", op_id, _e)
+            d["screen"] = None
         return _json_resp(d)
 
     async def _op_executors(uid, params_raw, stopped_ids, impact,
@@ -822,7 +842,7 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             entry = await pool.fetchrow(
                 f"""WITH owned AS MATERIALIZED (
-                        SELECT id, journal_pruned FROM operation_queue WHERE id=$1 AND owner_id=$2
+                        SELECT id, journal_pruned, op_type FROM operation_queue WHERE id=$1 AND owner_id=$2
                     ), matching AS NOT MATERIALIZED (
                         SELECT id, step_num, status FROM operation_log
                         WHERE op_id=(SELECT id FROM owned){narrowed}
@@ -847,7 +867,7 @@ def setup_routes(app: web.Application, pool) -> None:
                         UNION
                         SELECT target_key FROM page WHERE target_key BETWEEN 1 AND 2147483647
                     )
-                    SELECT owned.journal_pruned, tally.counts,
+                    SELECT owned.journal_pruned, owned.op_type, tally.counts,
                         (SELECT json_agg(page ORDER BY step_num,id) FROM page) AS logs,
                         (SELECT json_agg(a) FROM (
                             SELECT a.id,a.first_name,a.username,a.phone FROM tg_accounts a
@@ -898,6 +918,9 @@ def setup_routes(app: web.Application, pool) -> None:
             row["target"] = labels.get(target_id) or row["target"]
             acc_id = row["acc_id"]
             row["acc_name"] = (labels.get(acc_id) or f"#{acc_id}") if acc_id is not None else None
+            receipt = publication_evidence(entry.get("op_type"), row["status"], row["message"])
+            if receipt:
+                row["publication"] = receipt
         total = sum(counts.values())
         shown_total = counts.get(status, 0) if status else total
         return _json_resp({
@@ -1612,11 +1635,24 @@ def setup_routes(app: web.Application, pool) -> None:
         st_ru = {"ok": "Успешно", "error": "Ошибка", "failed": "Ошибка", "fail": "Ошибка",
                  "skip": "Пропущено", "skipped": "Пропущено", "started": "Запрос подготовлен"}
         header = ["Шаг", "Цель", "Статус", "Причина / сообщение", "Время"]
-        data = [[r["step_num"], r["target"] or "", st_ru.get((r["status"] or "").lower(),
-                 r["status"] or ""), r["message"] or "", str(r["created_at"] or "")]
-                for r in rows[:cap]]
+        geo = owns.get("op_type") in GEO_CHANNEL_OPERATIONS
+        if geo:
+            header += ["ID созданного ресурса", "ID цели плана", "Публичный адрес"]
+        data = []
+        for row in rows[:cap]:
+            status, message = row["status"] or "", row["message"] or ""
+            receipt = publication_evidence(owns.get("op_type"), status, message)
+            status_label = st_ru.get(status.lower(), status)
+            if receipt:
+                status_label = ("Создание записано" if receipt["channel_id"] else "Запись без чека создания")
+            cells = [row["step_num"], row["target"] or "", status_label,
+                     message, str(row["created_at"] or "")]
+            if geo:
+                cells += [receipt[key] or "" for key in ("channel_id", "target_id", "label")] if receipt else ["", "", ""]
+            data.append(cells)
         if len(rows) > cap:
-            data.append(["", "", "", f"Журнал длиннее {cap} строк — в файл вошли первые {cap}.", ""])
+            data.append(["", "", "", f"Журнал длиннее {cap} строк — в файл вошли первые {cap}.", ""]
+                        + (["", "", ""] if geo else []))
         name = f"operation_{op_id}_{'errors' if only_errors else 'log'}.csv"
         return _csv_resp(name, header, data)
 

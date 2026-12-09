@@ -12,133 +12,141 @@ let FARM_LIST = [];
 let FARM_TOTAL = 0;
 let FARM_ORDER_OPEN = 0;
 let FARM_PROFILE_EDIT = null;
+let FARM_READ = 0, FARM_SCOPE = null, FARM_MORE = false;
+let FARM_SUM = null;
+let FARM_PIN_SCOPE = null;
 
-const FARM_INP = 'width:100%;box-sizing:border-box;background:var(--bg3);border:1px solid var(--border-input);' +
-  'border-radius:8px;padding:8px;font-size:13px;color:var(--text);outline:none';
+const FARM_LABEL = {warming:'Отлёживается',ready:'Готово',reserved:'В заказах',transferring:'Передаётся',
+    transferred:'Передано',confirmed:'Подтверждено',failed:'Ошибка'};
 const FARM_STATUS_ICO = { warming: '🌱', ready: '✅', reserved: '📦', transferring: '🔄',
   transferred: '📤', confirmed: '🤝', failed: '⚠️', creating: '⏳' };
+const FARM_KINDS = {channel:'Канал',group:'Группа',bot:'Бот'};
 const FARM_KIND_ICO = { channel: '📡', group: '👥', bot: '🤖' };
 
 function _farmScreen() {
-  let el = document.getElementById('s-farm');
-  if (el) return el;
-  el = document.createElement('div');
-  el.className = 'screen';
-  el.id = 's-farm';
-  el.innerHTML =
-    '<div class="hdr">' +
-      '<div class="hdr-burger" onclick="back()">‹</div>' +
-      '<div class="hdr-title">🌾 Ферма отлёжки</div>' +
-      '<div class="hdr-burger" onclick="farmRender()" title="Обновить">⟳</div>' +
-    '</div>' +
-    '<div class="sb"><div id="farm-tabs" style="padding:6px 0"></div>' +
-    '<div id="farm-body" class="sb-pass" style="padding:6px 0"></div></div>';
-  document.body.appendChild(el);
-  return el;
+  const body=_mountClassicScreen('s-farm','🌾 Ферма отлёжки',()=>farmRender(),{burger:true}).querySelector('#s-farm-body');
+  if(body){
+    body.id='farm-body';
+    body.insertAdjacentHTML('beforebegin','<div id="farm-tabs" style="padding:6px 0"></div>');
+  }
 }
 
-async function openResourceFarm(tab) {
-  if (tab) FARM_TAB = tab;
+function _farmCurrent(read, scope) {
+  return read === FARM_READ && STACK.at(-1) === 's-farm' && scope === _editorAuth() && scope.token && scope.proof===_deviceProof;
+}
+
+function openResourceFarm(tab) {
+  FARM_TAB = ['create','orders','content'].includes(tab) ? tab : 'res';
   _farmScreen();
   push('s-farm');
-  if (!FARM_META) {
-    try { FARM_META = await api('/api/miniapp/farm/meta'); } catch (e) { FARM_META = null; }
-  }
-  farmRender();
+  return farmRender();
 }
 
-function farmTab(t) { FARM_TAB = t; farmRender(); }
+function farmTab(t) { FARM_TAB = t; return farmRender(); }
 
 async function farmRender() {
-  const tabs = document.getElementById('farm-tabs');
-  if (tabs) {
-    tabs.innerHTML = UI.segmented([
-      { value: 'res', label: 'Ресурсы' }, { value: 'create', label: 'Создание' },
-      { value: 'orders', label: 'Выдача' }, { value: 'content', label: 'Контент' },
-    ], FARM_TAB, 'farmTab');
+  const scope = _editorAuth(), read = ++FARM_READ, tab = FARM_TAB;
+  FARM_MORE = false;
+  if (scope !== FARM_SCOPE) {
+    FARM_SCOPE = scope;
+    FARM_META = FARM_SUM = FARM_PROFILE_EDIT = null;
+    FARM_LIST = []; FARM_TOTAL = FARM_ORDER_OPEN = 0;
+    FARM_FILTER = {kind:'',status:'',min_age:0,sort:'created_desc',q:''};
   }
-  const body = document.getElementById('farm-body');
-  if (!body) return;
+  const tabs = document.getElementById('farm-tabs'), body = document.getElementById('farm-body');
+  if (!body)return;
+  if(!_farmCurrent(read,scope)) {
+    body.textContent='Заново откройте Mini App.';return;
+  }
+  if (tabs) tabs.innerHTML = UI.segmented([
+    { value: 'res', label: 'Ресурсы' }, { value: 'create', label: 'Создание' },
+    { value: 'orders', label: 'Выдача' }, { value: 'content', label: 'Контент' },
+  ], tab, 'farmTab');
   body.innerHTML = UI.skeleton(4);
   try {
-    if (FARM_TAB === 'res') body.innerHTML = await _farmResources(false);
-    else if (FARM_TAB === 'create') body.innerHTML = await _farmCreate();
-    else if (FARM_TAB === 'orders') body.innerHTML = FARM_ORDER_OPEN ? await _farmOrderDetail(FARM_ORDER_OPEN) : await _farmOrders();
-    else body.innerHTML = await _farmContent();
+    if (tab === 'res') {
+      FARM_SUM = null;
+      api('/api/miniapp/farm/summary',{editorScope:scope}).catch(()=>false).then(sum=>{
+        if (_farmCurrent(read,scope)) { FARM_SUM=sum; txt('farm-summary',_farmOverview()); }
+      });
+      const list = await _farmResourcePage(0);
+      if (!_farmCurrent(read,scope)) return;
+      FARM_LIST = list.items;
+      FARM_TOTAL = list.total;
+      body.innerHTML = _farmResources();
+      return;
+    }
+    if (!FARM_META) {
+      const meta = await api('/api/miniapp/farm/meta',{editorScope:scope});
+      if (!_farmCurrent(read,scope)) return;
+      FARM_META = meta;
+    }
+    const html = tab === 'create' ? await _farmCreate() :
+      tab === 'orders' ? await (FARM_ORDER_OPEN ? _farmOrderDetail(FARM_ORDER_OPEN) : _farmOrders()) :
+      await _farmContent();
+    if (_farmCurrent(read,scope)) body.innerHTML = html;
   } catch (e) {
-    body.innerHTML = errHtml(errRu(e, 'Ферма не загрузилась'), 'farmRender()');
+    if (_farmCurrent(read,scope)) body.innerHTML = errHtml(errRu(e, 'Ферма не загрузилась'), 'farmRender()');
   }
 }
 
 // ── Ресурсы ──────────────────────────────────────────────────────────────────
 
 function _farmQuery(offset) {
-  const f = FARM_FILTER;
-  const p = new URLSearchParams();
-  if (f.kind) p.set('kind', f.kind);
-  if (f.status) p.set('status', f.status);
-  if (f.min_age) p.set('min_age', String(f.min_age));
-  if (f.q) p.set('q', f.q);
-  p.set('sort', f.sort || 'created_desc');
-  p.set('limit', '100');
-  p.set('offset', String(offset || 0));
+  const p=new URLSearchParams({limit:100,offset:offset||0});
+  for(const [key,value] of Object.entries(FARM_FILTER)) if(value) p.set(key,value);
   return p.toString();
 }
 
-async function _farmResources(append) {
-  const [sum, list] = await Promise.all([
-    api('/api/miniapp/farm/summary'),
-    api('/api/miniapp/farm/resources?' + _farmQuery(append ? FARM_LIST.length : 0)),
-  ]);
-  FARM_LIST = append ? FARM_LIST.concat(list.items || []) : (list.items || []);
-  FARM_TOTAL = list.total || 0;
-  const t = sum.totals || {};
-  let h = UI.stats([
-    { ico: '🌱', label: 'Отлёживается', value: UI.num(t.warming || 0), fn: 'farmSetStatus', args: ['warming'] },
-    { ico: '✅', label: 'Готово', value: UI.num(t.ready || 0), fn: 'farmSetStatus', args: ['ready'] },
-    { ico: '📦', label: 'В заказах', value: UI.num((t.reserved || 0) + (t.transferring || 0)), fn: 'farmSetStatus', args: ['reserved'] },
-    { ico: '📤', label: 'Передано', value: UI.num((t.transferred || 0) + (t.confirmed || 0)), fn: 'farmSetStatus', args: ['transferred'] },
-  ]);
-  const ra = sum.ready_age || {};
-  const kinds = (FARM_META && FARM_META.kinds) || { channel: 'Канал', group: 'Группа', bot: 'Бот' };
-  const ageLine = Object.keys(kinds).map(k => kinds[k] + 'ы: готово от месяца ' + UI.num((ra[k] || {}).m1 || 0) +
-    ', от года ' + UI.num((ra[k] || {}).y1 || 0)).join(' · ');
-  h += '<div style="font-size:12px;color:var(--hint);margin:6px 2px 10px">' + UI.esc(ageLine) + '</div>';
-  h += _farmFilters();
-  if (!FARM_LIST.length) {
-    h += UI.empty(FARM_FILTER.kind || FARM_FILTER.status || FARM_FILTER.min_age || FARM_FILTER.q
-      ? 'В этом срезе ресурсов нет' : 'Ферма пуста — создайте первые ресурсы на вкладке «Создание»');
-    return h;
-  }
-  h += FARM_LIST.map(_farmRow).join('');
-  h += UI.more({ shown: FARM_LIST.length, total: FARM_TOTAL, fn: 'farmMore' });
-  return h;
+async function _farmResourcePage(offset) {
+  const list = await api('/api/miniapp/farm/resources?' + _farmQuery(offset),{editorScope:FARM_SCOPE});
+  if (!Array.isArray(list.items) || !Number.isSafeInteger(list.total) || list.total < 0 || list.offset !== offset)
+    throw Error('Список не подтверждён');
+  return list;
 }
 
+function _farmOverview() {
+  if (!FARM_SUM) return '<div role="status" class="field-note">' +
+    (FARM_SUM === false ? 'Сводка недоступна.' : 'Загрузка сводки…') + '</div>';
+  const h = UI.stats(Object.entries(FARM_LABEL).map(([k,label])=>({
+    ico:FARM_STATUS_ICO[k],label,value:UI.num(FARM_SUM.totals?.[k]||0),fn:'farmSetStatus',args:[k],
+  })));
+  const ra = FARM_SUM.ready_age || {};
+  const ageLine=Object.entries(FARM_KINDS).map(([k,label])=>label+': готово от месяца '+UI.num(ra[k]?.m1||0)+
+    ', от года '+UI.num(ra[k]?.y1||0)).join(' · ');
+  return h + '<div style="font-size:12px;color:var(--hint);margin:6px 2px 10px">' + UI.esc(ageLine) + '</div>';
+}
+
+function _farmResources() {
+  const h = '<div id="farm-summary">' + _farmOverview() + '</div>' + _farmFilters();
+  if (!FARM_LIST.length) return h + UI.empty(FARM_FILTER.kind || FARM_FILTER.status || FARM_FILTER.min_age || FARM_FILTER.q
+    ? 'Нет подходящих ресурсов' : 'Ферма пуста. Откройте «Создание».');
+  return h + '<button class="btn btn-s" type="button" onclick="farmAddPicked()">Сохранить в «Каналы и чаты»</button>' +
+    FARM_LIST.map(_farmRow).join('') + _farmPager();
+}
+
+const _farmPager=()=>UI.more({shown:FARM_LIST.length,total:FARM_TOTAL,fn:'farmMore'});
+
 function _farmFilters() {
-  const st = (FARM_META && FARM_META.statuses) || {};
-  const kinds = (FARM_META && FARM_META.kinds) || {};
-  const sel = (id, opts, val, all) => '<select id="' + id + '" onchange="farmApplyFilter()" style="' + FARM_INP + ';flex:1 1 30%">' +
-    '<option value="">' + UI.esc(all) + '</option>' +
-    Object.keys(opts).filter(k => k !== 'creating').map(k => '<option value="' + UI.esc(k) + '"' + (k === val ? ' selected' : '') + '>' + UI.esc(opts[k]) + '</option>').join('') +
+  const sel = (id, opts, val, all) => '<select id="' + id + '" onchange="farmApplyFilter()" class="inp" style="flex:1 1 30%">' +
+    (all ? '<option value="">' + UI.esc(all) + '</option>' : '') +
+    Object.keys(opts).map(k => '<option value="' + UI.esc(k) + '"' + (k === val ? ' selected' : '') + '>' + UI.esc(opts[k]) + '</option>').join('') +
     '</select>';
   const sorts = { created_desc: 'Сначала новые', created_asc: 'Сначала старые', readiness_desc: 'По готовности',
     last_post_desc: 'По последнему посту', status: 'По статусу' };
   return '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">' +
-    sel('farm-f-kind', kinds, FARM_FILTER.kind, 'Все типы') +
-    sel('farm-f-status', st, FARM_FILTER.status, 'Все статусы') +
-    '<select id="farm-f-sort" onchange="farmApplyFilter()" style="' + FARM_INP + ';flex:1 1 30%">' +
-      Object.keys(sorts).map(k => '<option value="' + k + '"' + (k === FARM_FILTER.sort ? ' selected' : '') + '>' + sorts[k] + '</option>').join('') +
-    '</select>' +
-    '<input id="farm-f-age" type="number" min="0" placeholder="Возраст от, дн." value="' + (FARM_FILTER.min_age || '') + '" onchange="farmApplyFilter()" style="' + FARM_INP + ';flex:1 1 40%">' +
-    '<input id="farm-f-q" type="search" placeholder="Название, @ник, получатель" value="' + UI.esc(FARM_FILTER.q) + '" onchange="farmApplyFilter()" style="' + FARM_INP + ';flex:1 1 55%">' +
-    '</div><div style="display:flex;gap:6px;margin-bottom:10px">' +
+    sel('farm-f-kind', FARM_KINDS, FARM_FILTER.kind, 'Все типы') +
+    sel('farm-f-status', FARM_LABEL, FARM_FILTER.status, 'Все статусы') +
+    sel('farm-f-sort', sorts, FARM_FILTER.sort) +
+    '<input id="farm-f-age" type="number" min="0" placeholder="Возраст от, дн." value="' + (FARM_FILTER.min_age || '') + '" onchange="farmApplyFilter()" class="inp" style="flex:1 1 40%">' +
+    '<input id="farm-f-q" type="search" placeholder="Название, @ник, кому" value="' + UI.esc(FARM_FILTER.q) + '" onchange="farmApplyFilter()" class="inp" style="flex:1 1 55%">' +
+    '</div><div style="display:flex;margin-bottom:10px">' +
     UI.button('⬇️ Выгрузить CSV', 'farmExport') + '</div>';
 }
 
 function _farmRow(r) {
   const link = r.username ? '@' + r.username : (r.bot_username ? '@' + r.bot_username : '');
-  const bar = '<div style="height:4px;border-radius:2px;background:var(--bg3);margin-top:4px"><div style="height:4px;border-radius:2px;width:' +
+  const bar = '<div class="prog"><div class="prog-fill" style="width:' +
     Math.max(0, Math.min(100, r.readiness || 0)) + '%;background:' + (r.status === 'ready' ? 'var(--green)' : 'var(--accent)') + '"></div></div>';
   const meta = [
     (FARM_STATUS_ICO[r.status] || '') + ' ' + (r.status_label || r.status),
@@ -147,7 +155,11 @@ function _farmRow(r) {
     r.members ? 'флот в ресурсе ' + UI.num(r.members) : '',
     r.recipient ? '→ @' + r.recipient : '',
   ].filter(Boolean).join(' · ');
-  return '<div class="row" style="align-items:flex-start">' +
+  const publicLink = _farmPublicLink(r.username || r.bot_username) || 'Публичный адрес не записан.';
+  const id = r.resource_id_text;
+  const choice = _farmValidId(id) && ['channel','group'].includes(r.kind) && ['warming','ready'].includes(r.status)
+    ? '<label><input type="checkbox" name="farm-pick" value="'+id+'"> Выбрать для каталога</label>' : '';
+  return '<details class="farm-resource"><summary class="row" style="align-items:flex-start">'  +
     '<div class="row-ico">' + (FARM_KIND_ICO[r.kind] || '•') + '</div>' +
     '<div class="row-body"><div class="row-name">' + UI.esc(r.title || ('#' + r.id)) + (link ? ' <span style="color:var(--hint)">' + UI.esc(link) + '</span>' : '') + '</div>' +
     '<div class="row-val">' + UI.esc(meta) + '</div>' +
@@ -155,36 +167,133 @@ function _farmRow(r) {
       (r.creator_phone ? ' · аккаунт ' + UI.esc(r.creator_username ? '@' + r.creator_username : r.creator_phone) : '') +
       ' · готовность ' + UI.num(r.readiness) + '%</div>' + bar +
     (r.last_error && r.status !== 'confirmed' ? '<div class="row-val" style="color:var(--yellow)">⚠️ ' + UI.esc(r.last_error) + '</div>' : '') +
-    '</div></div>';
+    '</div></summary><div class="field-note">' + publicLink + '</div>' + choice + '</details>';
 }
 
 function farmSetStatus(st) { FARM_FILTER.status = st; FARM_TAB = 'res'; farmRender(); }
 
 function farmApplyFilter() {
-  FARM_FILTER = {
-    kind: (document.getElementById('farm-f-kind') || {}).value || '',
-    status: (document.getElementById('farm-f-status') || {}).value || '',
-    sort: (document.getElementById('farm-f-sort') || {}).value || 'created_desc',
-    min_age: parseInt((document.getElementById('farm-f-age') || {}).value || '0', 10) || 0,
-    q: ((document.getElementById('farm-f-q') || {}).value || '').trim(),
-  };
+  const v=key=>document.getElementById('farm-f-'+key)?.value||'';
+  FARM_FILTER = {kind:v('kind'),status:v('status'),sort:v('sort')||'created_desc',
+    min_age:parseInt(v('age'),10)||0,q:v('q').trim()};
   farmRender();
 }
 
 async function farmMore() {
-  const body = document.getElementById('farm-body');
-  try { body.innerHTML = await _farmResources(true); } catch (e) { toast(errRu(e, 'Не загрузилось')); }
+  const pager=document.querySelector('#farm-body>.ui-more'), read=FARM_READ, scope=FARM_SCOPE;
+  if (!pager || FARM_MORE || !_farmCurrent(read,scope)) return;
+  FARM_MORE = true;
+  try {
+    const list = await _farmResourcePage(FARM_LIST.length);
+    if (!_farmCurrent(read,scope)) return;
+    const rows=FARM_LIST.concat(list.items);
+    const ids=rows.map(r=>r.resource_id_text||(Number.isSafeInteger(r.id)&&String(r.id)));
+    if (!list.items.length||ids.includes(false)||new Set(ids).size!==ids.length) return toast('Обновите Ферму.');
+    const last=pager.contains(document.activeElement)&&pager.previousElementSibling;
+    pager.insertAdjacentHTML('beforebegin',list.items.map(_farmRow).join(''));
+    FARM_LIST=rows; FARM_TOTAL=list.total;
+    pager.outerHTML=_farmPager();
+    last?.nextElementSibling?.firstElementChild?.focus();
+  } catch (e) {
+    if (_farmCurrent(read,scope)) toast(errRu(e, 'Не загрузилось'));
+  } finally {
+    if (_farmCurrent(read,scope)) FARM_MORE = false;
+  }
+}
+
+function _farmValidId(id) { return typeof id==='string' && /^[1-9][0-9]{0,18}$/.test(id); }
+function _farmPublicLink(name) {
+  return /^[A-Za-z0-9_]{4,32}$/.test(name || '') ?
+    '<a href="https://t.me/'+name+'" target="_blank" rel="noopener noreferrer">Открыть в Telegram</a>' : '';
+}
+function _farmPicked() {
+  return [...document.querySelectorAll('#farm-body [name=farm-pick]:checked')].map(el=>el.value);
+}
+function farmScopeChanged(scope) {
+  if (FARM_SCOPE && FARM_SCOPE!==scope) {
+    txt('farm-body','Обновите Ферму.');
+    FARM_LIST=[]; FARM_META=FARM_SUM=null;
+  }
+  if (FARM_PIN_SCOPE && FARM_PIN_SCOPE!==scope) {
+    const box=document.getElementById('chFarmPins');
+    if(box){box.hidden=true;box.replaceChildren();}
+    FARM_PIN_SCOPE=null;
+  }
+}
+for(const event of ['focus','pageshow','storage']) window.addEventListener(event,()=>{if(FARM_SCOPE||FARM_PIN_SCOPE)_editorAuth();});
+async function _farmPin(ids,pinned,scope,active) {
+  if (!active() || !await askConfirm(pinned?'Сохранить ссылки в «Каналы и чаты»?':'Убрать ссылку из каталога?') || !active()) return;
+  try {
+    const r=await api('/api/miniapp/farm/catalogue',{method:'PUT',editorScope:scope,editorActive:active,
+      body:JSON.stringify({ids,pinned})});
+    if (active() && r.ok===true) {
+      if (pinned) { toast(r.changed?'Добавлено в каталог: '+r.changed:'Уже в каталоге'); farmRender(); }
+      else reloadChannels();
+    }
+  } catch(e) { if (active()) toast(errRu(e,'Проверьте, сохранились ли ссылки.')); }
+}
+function farmAddPicked() {
+  const read=FARM_READ, scope=FARM_SCOPE, ids=_farmPicked();
+  if(!ids.length || ids.length>50) { toast('Выберите 1–50 ресурсов'); return; }
+  return _farmPin(ids,true,scope,()=>_farmCurrent(read,scope)&&ids.join()===_farmPicked().join());
+}
+async function farmCatalogueLoad(generation,query,filter,search) {
+  const box=document.getElementById('chFarmPins'), scope=_editorAuth();
+  if (!box || ['mine','foreign'].includes(filter) || !scope.token || scope.proof!==_deviceProof)return;
+  const current=()=>_chCurrent(generation,query)&&scope===_editorAuth();
+  let retry;
+  async function load(){
+    const rev=STACK_REV, active=()=>rev===STACK_REV&&STACK.at(-1)==='s-channels'&&current();
+    if(!active()) return;
+    try {
+      const d=await api('/api/miniapp/farm/catalogue?'+new URLSearchParams({q:search,kind:filter}),{editorScope:scope,editorActive:active});
+      if(!active()) return;
+      if(!Array.isArray(d.items)||d.items.some(r=>!_farmValidId(r?.id))) throw Error();
+      const focus=document.activeElement===retry;
+      const rows=d.items.map(r=>'<div class="row">'+UI.esc(r.title||'Канал')+
+        ' · '+_farmPublicLink(r.username)+' <button class="btn btn-s" data-pin="'+r.id+
+        '" onclick="farmRemoveBookmark(this)">Убрать</button></div>').join('');
+      FARM_PIN_SCOPE=scope;
+      box.hidden=!rows;
+      box.innerHTML=rows?UI.block('Из Фермы','<p>Только ссылки.</p>'+rows+
+        (d.more?'<p>До 100; уточните поиск.</p>':'')):'';
+      if(focus)(box.querySelector('a,button')||document.getElementById('chSearch'))?.focus();
+    }catch(_){
+      if(!active()||retry) return;
+      FARM_PIN_SCOPE=scope;
+      box.innerHTML='<p role="status">Ссылки Фермы не загрузились.</p><button class="btn btn-s">Повторить</button>';
+      box.hidden=false;
+      retry=box.querySelector('button');
+      retry.onclick=async()=>{
+        if(!current()||!retry.isConnected||retry.hasAttribute('aria-disabled'))return;
+        retry.setAttribute('aria-disabled','true');
+        try{await load();}finally{retry.removeAttribute('aria-disabled');}
+      };
+    }
+  }
+  await load();
+}
+function farmRemoveBookmark(button) {
+  const scope=FARM_PIN_SCOPE, id=button.dataset.pin;
+  if (!_farmValidId(id)) return;
+  return _farmPin([id],false,scope,()=>STACK.at(-1)==='s-channels'&&scope===_editorAuth()&&
+    document.getElementById('chFarmPins')?.contains(button));
 }
 
 async function farmExport() {
+  const read=FARM_READ, scope=FARM_SCOPE, rev=STACK_REV;
+  const active=()=>rev===STACK_REV&&_farmCurrent(read,scope);
+  if(!active()) return;
   try {
-    const d = await api('/api/miniapp/farm/export?' + _farmQuery(0));
-    const blob = new Blob(['﻿' + (d.csv || '')], { type: 'text/csv;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'ферма-ресурсы.csv';
+    const d=await api('/api/miniapp/farm/export?'+_farmQuery(0),{cache:'no-store',editorScope:scope,editorActive:active});
+    if(!active()) return;
+    if(typeof d?.csv!=='string') throw Error();
+    const a=document.createElement('a');
+    const url=URL.createObjectURL(new Blob(['﻿'+d.csv],{type:'text/csv;charset=utf-8'}));
+    a.href=url; a.download='ферма-ресурсы.csv';
     document.body.appendChild(a); a.click(); a.remove();
-  } catch (e) { toast(errRu(e, 'Выгрузка не удалась')); }
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  } catch(e) { if(active()) toast(errRu(e,'Выгрузка не удалась')); }
 }
 
 // ── Создание ─────────────────────────────────────────────────────────────────
@@ -194,26 +303,23 @@ async function _farmCreate() {
   const accs = (FARM_META && FARM_META.accounts) || [];
   const prem = accs.filter(a => a.is_premium).length;
   let h = UI.block('Новое задание',
-    '<div style="font-size:12px;color:var(--hint);margin-bottom:8px">Ресурсы создаются по кругу: по одному с каждого аккаунта. ' +
-    'Аккаунт на паузе Telegram (FloodWait, «подождите» от BotFather) пропускается до её конца — работает следующий. ' +
-    'Ботов: до 20 на Premium-аккаунт, до 10 без Premium.</div>' +
+    '<div style="font-size:12px;color:var(--hint);margin-bottom:8px">Один ресурс на аккаунт за круг. Паузы Telegram и BotFather соблюдаются. Ботов: до 20 с Premium, иначе 10.</div>' +
     '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
-    '<select id="farm-c-kind" style="' + FARM_INP + ';flex:1 1 45%"><option value="channel">📡 Каналы</option><option value="group">👥 Группы</option><option value="bot">🤖 Боты</option></select>' +
-    '<input id="farm-c-count" type="number" min="1" max="5000" placeholder="Сколько создать" style="' + FARM_INP + ';flex:1 1 45%">' +
-    '<input id="farm-c-cap" type="number" min="1" max="200" value="25" title="Предел в сутки на аккаунт" style="' + FARM_INP + ';flex:1 1 45%">' +
-    '<input id="farm-c-par" type="number" min="1" max="50" value="3" title="Аккаунтов одновременно" style="' + FARM_INP + ';flex:1 1 45%">' +
-    '<div style="font-size:11px;color:var(--hint);flex:1 1 100%">Выше: предел созданий в сутки на один аккаунт · сколько аккаунтов работают одновременно</div>' +
-    '<input id="farm-c-base" placeholder="Тема или основа названий (ИИ придумает уникальные)" style="' + FARM_INP + ';flex:1 1 100%">' +
-    '<select id="farm-c-prof" style="' + FARM_INP + ';flex:1 1 100%"><option value="">Без профиля контента (средний пресет)</option>' +
+    '<select id="farm-c-kind" class="inp" style="flex:1 1 45%"><option value="channel">📡 Каналы</option><option value="group">👥 Группы</option><option value="bot">🤖 Боты</option></select>' +
+    '<input id="farm-c-count" type="number" min="1" max="5000" placeholder="Сколько создать" class="inp" style="flex:1 1 45%">' +
+    '<input id="farm-c-cap" type="number" min="1" max="200" value="25" title="Предел в сутки на аккаунт" class="inp" style="flex:1 1 45%">' +
+    '<input id="farm-c-par" type="number" min="1" max="50" value="3" title="Аккаунтов одновременно" class="inp" style="flex:1 1 45%">' +
+    '<div style="font-size:11px;color:var(--hint);flex:1 1 100%">Лимит в сутки · параллельно</div>' +
+    '<input id="farm-c-base" placeholder="Основа уникальных названий (ИИ)" class="inp" style="flex:1 1 100%">' +
+    '<select id="farm-c-prof" class="inp" style="flex:1 1 100%"><option value="">Без профиля (средний пресет)</option>' +
       (profs.items || []).map(p => '<option value="' + p.id + '">' + UI.esc(p.name) + '</option>').join('') + '</select>' +
     '</div>' +
     '<div style="margin:8px 0;font-size:13px">' +
       '<label style="display:block;padding:4px 0"><input type="checkbox" id="farm-c-ava" checked> Аватар</label>' +
-      '<label style="display:block;padding:4px 0"><input type="checkbox" id="farm-c-pub"> Публичный @username (у владельца лимит публичных)</label>' +
+      '<label style="display:block;padding:4px 0"><input type="checkbox" id="farm-c-pub"> Публичный @username (лимит владельца)</label>' +
       '<label style="display:block;padding:4px 0"><input type="checkbox" id="farm-c-disc"> Группа обсуждения к каналу</label>' +
     '</div>' +
-    '<div style="font-size:12px;color:var(--hint);margin-bottom:6px">Аккаунты: все живые (' + UI.num(accs.length) + ', Premium ' + UI.num(prem) + '). ' +
-      'Чтобы взять только часть — отметьте ниже.</div>' +
+    '<div style="font-size:12px;color:var(--hint);margin-bottom:6px">Аккаунты: ' + UI.num(accs.length) + ' (Premium: ' + UI.num(prem) + '). Без выбора — все.</div>' +
     '<div style="max-height:180px;overflow:auto;margin-bottom:8px">' +
       accs.map(a => '<label style="display:block;font-size:12px;padding:3px 0"><input type="checkbox" class="farm-c-acc" value="' + a.id + '"> ' +
         UI.esc(a.username ? '@' + a.username : (a.phone || ('#' + a.id))) + (a.is_premium ? ' ⭐' : '') + (a.twofa_saved ? ' 🔐' : '') + '</label>').join('') +
@@ -266,18 +372,16 @@ async function _farmOrders() {
   const d = await api('/api/miniapp/farm/orders');
   const paces = (FARM_META && FARM_META.paces) || { careful: 'Бережный', normal: 'Обычный', fast: 'Быстрый' };
   let h = UI.block('Новый заказ на выдачу',
-    '<div style="font-size:12px;color:var(--hint);margin-bottom:8px">Система подберёт готовые ресурсы нужного возраста, ' +
-    'поделит поровну между получателями и передаст владельца сама, вводя пароль 2FA. Передачи разносятся во времени ' +
-    'по отправителю, получателю и всему флоту. Первые 3 — пробные: если не прошли, заказ встанет на паузу с причиной.</div>' +
+    '<div style="font-size:12px;color:var(--hint);margin-bottom:8px">Готовые ресурсы нужного возраста делятся поровну. Передача с 2FA учитывает паузы отправителя, получателя и флота. Первые 3 — пробные. Все не прошли — пауза с причиной.</div>' +
     '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
-    '<select id="farm-o-kind" style="' + FARM_INP + ';flex:1 1 45%"><option value="channel">📡 Каналы</option><option value="group">👥 Группы</option><option value="bot">🤖 Боты</option></select>' +
-    '<input id="farm-o-qty" type="number" min="1" placeholder="Сколько нужно" style="' + FARM_INP + ';flex:1 1 45%">' +
-    '<input id="farm-o-age" type="number" min="21" value="21" title="Возраст от, дней" style="' + FARM_INP + ';flex:1 1 45%">' +
-    '<select id="farm-o-pace" style="' + FARM_INP + ';flex:1 1 45%">' + Object.keys(paces).map(k => '<option value="' + k + '">Темп: ' + UI.esc(paces[k]) + '</option>').join('') + '</select>' +
-    '<div style="font-size:11px;color:var(--hint);flex:1 1 100%">Возраст от, дней: 30 — от месяца, 365 — от года (не меньше 21)</div>' +
-    '<textarea id="farm-o-rcp" rows="4" placeholder="Получатели: @ники или ссылки t.me, по одному в строке" style="' + FARM_INP + ';flex:1 1 100%"></textarea>' +
-    '<input id="farm-o-cap" type="number" min="1" value="450" title="Не больше на одного получателя" style="' + FARM_INP + ';flex:1 1 45%">' +
-    '<label style="flex:1 1 45%;font-size:12px;padding:8px 0"><input type="checkbox" id="farm-o-fill" checked> Дособирать по мере созревания</label>' +
+    '<select id="farm-o-kind" class="inp" style="flex:1 1 45%"><option value="channel">📡 Каналы</option><option value="group">👥 Группы</option><option value="bot">🤖 Боты</option></select>' +
+    '<input id="farm-o-qty" type="number" min="1" placeholder="Сколько нужно" class="inp" style="flex:1 1 45%">' +
+    '<input id="farm-o-age" type="number" min="21" value="21" title="Возраст от, дней" class="inp" style="flex:1 1 45%">' +
+    '<select id="farm-o-pace" class="inp" style="flex:1 1 45%">' + Object.keys(paces).map(k => '<option value="' + k + '">Темп: ' + UI.esc(paces[k]) + '</option>').join('') + '</select>' +
+    '<div style="font-size:11px;color:var(--hint);flex:1 1 100%">Возраст от 21 дня: 30 — месяц, 365 — год</div>' +
+    '<textarea id="farm-o-rcp" rows="4" placeholder="@ники или t.me, по одному в строке" class="inp" style="flex:1 1 100%"></textarea>' +
+    '<input id="farm-o-cap" type="number" min="1" value="450" title="Лимит на получателя" class="inp" style="flex:1 1 45%">' +
+    '<label style="flex:1 1 45%;font-size:12px;padding:8px 0"><input type="checkbox" id="farm-o-fill" checked> Дособирать по готовности</label>' +
     '</div>' + UI.button('📦 Создать заказ', 'farmCreateOrder'));
   const items = d.items || [];
   h += UI.block('Заказы', items.length ? items.map(o =>
@@ -302,7 +406,7 @@ async function farmCreateOrder() {
   try {
     const r = await api('/api/miniapp/farm/orders', { method: 'POST', body: JSON.stringify(body) });
     toast('Заказ создан: подобрано ' + (r.reserved || 0) + ' из ' + body.quantity +
-      (r.bad && r.bad.length ? '. Не распознано получателей: ' + r.bad.length : ''));
+      (r.bad && r.bad.length ? '. Неверных получателей: ' + r.bad.length : ''));
     FARM_ORDER_OPEN = r.order && r.order.id || 0;
     farmRender();
   } catch (e) { toast(errRu(e, 'Заказ не создан')); }
@@ -380,16 +484,16 @@ async function _farmContent() {
   const act = (FARM_META && FARM_META.activity) || {};
   const p = FARM_PROFILE_EDIT || { name: '', preset: 'medium', topic: '', ai_prompt: '', ai_share: 50, activity: 'normal', templates: [] };
   const opt = (o, val) => Object.keys(o).map(k => '<option value="' + k + '"' + (k === val ? ' selected' : '') + '>' + UI.esc(o[k]) + '</option>').join('');
-  let h = UI.block(p.id ? 'Профиль #' + p.id : 'Новый профиль контента',
+  let h = UI.block(p.id ? 'Профиль #' + p.id : 'Новый профиль',
     '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
-    '<input id="farm-p-name" placeholder="Название профиля" value="' + UI.esc(p.name) + '" style="' + FARM_INP + ';flex:1 1 100%">' +
-    '<select id="farm-p-preset" style="' + FARM_INP + ';flex:1 1 45%">' + opt(Object.fromEntries(Object.entries(presets).map(([k, v]) => [k, 'Пресет: ' + v])), p.preset) + '</select>' +
-    '<select id="farm-p-act" style="' + FARM_INP + ';flex:1 1 45%">' + opt(Object.fromEntries(Object.entries(act).map(([k, v]) => [k, 'Живость: ' + v])), p.activity) + '</select>' +
-    '<input id="farm-p-topic" placeholder="Тема (о чём ресурсы)" value="' + UI.esc(p.topic) + '" style="' + FARM_INP + ';flex:1 1 100%">' +
-    '<textarea id="farm-p-prompt" rows="2" placeholder="Пожелания к ИИ: тон, формат, рубрики" style="' + FARM_INP + ';flex:1 1 100%">' + UI.esc(p.ai_prompt) + '</textarea>' +
+    '<input id="farm-p-name" placeholder="Название профиля" value="' + UI.esc(p.name) + '" class="inp" style="flex:1 1 100%">' +
+    '<select id="farm-p-preset" class="inp" style="flex:1 1 45%">' + opt(Object.fromEntries(Object.entries(presets).map(([k, v]) => [k, 'Пресет: ' + v])), p.preset) + '</select>' +
+    '<select id="farm-p-act" class="inp" style="flex:1 1 45%">' + opt(Object.fromEntries(Object.entries(act).map(([k, v]) => [k, 'Живость: ' + v])), p.activity) + '</select>' +
+    '<input id="farm-p-topic" placeholder="Тема ресурсов" value="' + UI.esc(p.topic) + '" class="inp" style="flex:1 1 100%">' +
+    '<textarea id="farm-p-prompt" rows="2" placeholder="Тон, формат, рубрики" class="inp" style="flex:1 1 100%">' + UI.esc(p.ai_prompt) + '</textarea>' +
     '<label style="flex:1 1 100%;font-size:12px">Доля постов от ИИ: <b id="farm-p-share-v">' + (p.ai_share) + '%</b>' +
       '<input id="farm-p-share" type="range" min="0" max="100" step="10" value="' + p.ai_share + '" oninput="document.getElementById(\'farm-p-share-v\').textContent=this.value+\'%\'" style="width:100%"></label>' +
-    '<textarea id="farm-p-tpl" rows="6" placeholder="Заготовки постов, разделяйте пустой строкой с тремя дефисами (---). Можно {вариант1|вариант2}." style="' + FARM_INP + ';flex:1 1 100%">' +
+    '<textarea id="farm-p-tpl" rows="6" placeholder="Заготовки через строку ---; варианты {а|б}." class="inp" style="flex:1 1 100%">' +
       UI.esc((p.templates || []).join('\n---\n')) + '</textarea>' +
     '</div>' + UI.button('💾 Сохранить профиль', 'farmSaveProfile') + (p.id ? UI.button('Новый', 'farmNewProfile') : ''));
   h += UI.block('Профили', (d.items || []).length ? d.items.map(x =>

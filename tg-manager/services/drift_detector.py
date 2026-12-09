@@ -26,7 +26,17 @@ _INTERVAL = 4 * 3600  # 4 часа, когда обновлять больше �
 # позавчерашние числа. При 167 каналах и прежних 10 за круг полный обход
 # занимал бы под трое суток, и владелец никогда не видел актуальных данных.
 _INTERVAL_BACKLOG = 15 * 60
-_BATCH_SIZE = 40  # каналов за одну сессию аккаунта (GetFullChannel — чтение)
+# Каналов за одну сессию аккаунта (GetFullChannel — чтение). Было 40 при общем
+# потолке круга в 200 строк: у владельца с сотнями каналов полный обход
+# растягивался на сутки, и блокировка канала Telegram становилась видна через
+# столько же. Теперь круг берёт ВСЕ каналы, у которых подошёл срок, а аккаунт
+# читает за подключение до 200 своих — темп внутри пачки прежний (_PAUSE_BETWEEN),
+# FloodWait обрывает пачку, остаток добирает следующий круг через 15 минут.
+_BATCH_SIZE = 200
+# Сколько аккаунтов сверяют свои каналы одновременно. Каждый — своя сессия и
+# свои каналы, общего ресурса у них нет; последовательный обход сотни аккаунтов
+# по паре минут на каждый и был той самой «проверкой на сутки».
+_PARALLEL_ACCOUNTS = 4
 # Пауза между запросами к Telegram. Теперь её выдерживает сама
 # account_manager.get_channels_full_info — сверка ходит пачкой, а не по одному
 # каналу на подключение; здесь константа остаётся её настройкой.
@@ -329,8 +339,7 @@ async def _check_all(pool: asyncpg.Pool, bot) -> bool:
            FROM managed_channels mc
            WHERE mc.last_drift_check IS NULL
               OR mc.last_drift_check < now() - INTERVAL '3 hours'
-           ORDER BY mc.owner_id, mc.acc_id
-           LIMIT 200"""
+           ORDER BY mc.owner_id, mc.acc_id"""
     )
     if not rows:
         log.debug("drift_detector: nothing to check")
@@ -354,7 +363,14 @@ async def _check_all(pool: asyncpg.Pool, bot) -> bool:
         key = (r["owner_id"], r["acc_id"])
         groups.setdefault(key, []).append(r)
 
-    for (owner_id, acc_id), channels in groups.items():
+    sem = asyncio.Semaphore(_PARALLEL_ACCOUNTS)
+
+    async def _one(owner_id, acc_id, channels) -> None:
+        async with sem:
+            await _check_group(owner_id, acc_id, channels)
+
+    async def _check_group(owner_id, acc_id, channels) -> None:
+        nonlocal backlog
         # owner_id в условии — не придирка: acc_id берётся из managed_channels, и
         # если он когда-нибудь разойдётся с владельцем канала (перенос канала,
         # правка строки руками, баг в заведении), цикл подключился бы ЧУЖОЙ
@@ -389,7 +405,7 @@ async def _check_all(pool: asyncpg.Pool, bot) -> bool:
                     "drift_detector: у владельца %s нет живых сессий — %d каналов "
                     "отложены до следующего круга", owner_id, len(channels),
                 )
-                continue
+                return
             log.info(
                 "drift_detector: аккаунт %s недоступен — %d каналов владельца %s "
                 "обновляем аккаунтом %s", acc_id, len(channels), owner_id, acc["id"],
@@ -415,9 +431,11 @@ async def _check_all(pool: asyncpg.Pool, bot) -> bool:
         _use_acc_id = int(acc_dict["id"])
         from services import op_worker
         if not await op_worker.try_claim_account(_use_acc_id):
-            # Аккаунт сейчас занят операцией. Отметку НЕ ставим: канал не
+            # Аккаунт сейчас занят операцией (или запасной аккаунт уже сверяет
+            # другую пачку этого владельца). Отметку НЕ ставим: канал не
             # осмотрен, пусть его возьмёт следующий круг.
-            continue
+            backlog = True
+            return
 
         # Отметки осмотра собираем и пишем ОДНИМ запросом на пачку (ниже, в
         # finally): по строке это был отдельный round-trip на каждый канал —
@@ -428,6 +446,7 @@ async def _check_all(pool: asyncpg.Pool, bot) -> bool:
         _gone: list = []
         _blocked: list = []     # (строка канала, причина) — закрыт Telegram
         _clear: list = []       # ответил без блокировки — снять отметку, если была
+        _partial: dict = {}     # {channel_id: причина} — ограничен на отдельных платформах
         try:
             # Карточки всей пачки — за ОДНО подключение и с одним обходом
             # диалогов. Раньше здесь был get_full_channel_info на каждый канал:
@@ -488,6 +507,10 @@ async def _check_all(pool: asyncpg.Pool, bot) -> bool:
                     _blocked.append((ch, _v["reason"]))
                 else:
                     _clear.append(ch)
+                    if _v["partial"]:
+                        # Ограничен только на части платформ (например, iOS):
+                        # из работы не убираем, но владелец это видит.
+                        _partial[int(ch["channel_id"])] = _v["reason"]
 
                 new_title = (info.get("title") or "").strip()
                 new_username = (info.get("username") or "").strip()
@@ -631,6 +654,10 @@ async def _check_all(pool: asyncpg.Pool, bot) -> bool:
                     newly_blocked.setdefault(owner_id, []).append((ch, reason))
                     log.warning("drift_detector: канал %s владельца %s заблокирован "
                                 "Telegram (%s)", ch["channel_id"], owner_id, reason)
+            await tg_block_watch.sync_partial(
+                pool, owner_id, _partial,
+                [int(c["channel_id"]) for c in _clear
+                 if int(c["channel_id"]) not in _partial])
             for ch in _clear:
                 if ch.get("tg_blocked_at") and await tg_block_watch.clear_channel_blocked(
                         pool, owner_id, int(ch["channel_id"])):
@@ -642,9 +669,14 @@ async def _check_all(pool: asyncpg.Pool, bot) -> bool:
             # «родном» аккаунте это запасной — acc_id указывал бы на чужую).
             await op_worker.release_accounts([_use_acc_id])
 
-    await _announce_blocks(pool, bot, newly_blocked, unblocked, touched_owners)
+    results = await asyncio.gather(
+        *(_one(o, a, chs) for (o, a), chs in groups.items()), return_exceptions=True)
+    for res in results:
+        if isinstance(res, asyncio.CancelledError):
+            raise res
+        if isinstance(res, BaseException):
+            log.error("drift_detector: пачка аккаунта упала: %r", res)
+            backlog = True
 
-    # Выборка упёрлась в потолок — значит за ней стоит ещё очередь.
-    if len(rows) >= 200:
-        backlog = True
+    await _announce_blocks(pool, bot, newly_blocked, unblocked, touched_owners)
     return backlog

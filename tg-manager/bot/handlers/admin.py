@@ -1601,17 +1601,18 @@ async def _adm_section_ai(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
 
 
 async def _adm_ai_status(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
-    """Live ping each configured AI provider and report latency/status."""
-    import time as _time
-    from services.ai_providers import configured_providers
+    """Живая проверка каждого провайдера ИИ, Claude первым. Общая дверь —
+    ai_providers.ping_providers: своя копия пинга здесь считала «работает»
+    любой ответ ниже 500 (отвергнутый ключ тоже) и не проверяла Claude."""
+    from services.ai_providers import ping_providers
 
     await callback.message.edit_text(
         "🧠 <b>Проверяю AI провайдеры...</b>\n\n⏳ Тестирую соединение с каждым...",
         parse_mode="HTML",
     )
 
-    providers = configured_providers()
-    if not providers:
+    results = await ping_providers()
+    if not results:
         await callback.message.edit_text(
             "🧠 <b>Статус AI</b>\n\n❌ Нет настроенных провайдеров.\n\n"
             "Добавьте API ключи через 🔑 Переменные AI.",
@@ -1620,46 +1621,15 @@ async def _adm_ai_status(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
         )
         return
 
-    async def _ping_one(provider) -> tuple[str, bool, int]:
-        t0 = _time.monotonic()
-        try:
-            payload = {
-                "model": provider.models[0],
-                "messages": [{"role": "user", "content": "1+1=?"}],
-                "max_tokens": 5,
-            }
-            headers = {
-                "Authorization": f"Bearer {provider.api_key}",
-                "Content-Type": "application/json",
-            }
-
-            async with aiohttp.ClientSession() as sess:
-                async with sess.post(
-                    f"{provider.base_url}/chat/completions",
-                    json=payload,
-                    headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=8),
-                ) as resp:
-                    ok = resp.status < 500
-                    ms = int((_time.monotonic() - t0) * 1000)
-                    return provider.name, ok, ms
-        except Exception as e:
-            log.warning('handler error in _adm_ai_status: %s', e)
-            ms = int((_time.monotonic() - t0) * 1000)
-            return provider.name, False, ms
-
-    results = await asyncio.gather(
-        *[_ping_one(p) for p in providers], return_exceptions=True
-    )
-
     lines = ["🧠 <b>Статус AI провайдеров (live)</b>", ""]
     for r in results:
-        if isinstance(r, BaseException):
-            lines.append(f"❓ Неизвестная ошибка: {r}")
-            continue
-        name, ok, ms = r
-        icon = "✅" if ok else "❌"
-        lines.append(f"{icon} <b>{name}</b> · {ms} мс")
+        models = ", ".join(m for m in (r.get("models") or [r.get("model")]) if m)
+        tail = f" · {_html.escape(models)}" if models else ""
+        if r.get("ok"):
+            lines.append(f"✅ <b>{_html.escape(r['name'])}</b> · {r['ms']} мс{tail}")
+        else:
+            why = _html.escape(r.get("reason") or "сбой")
+            lines.append(f"❌ <b>{_html.escape(r['name'])}</b> · {why}{tail}")
 
     lines.extend(["", "<i>Обновлено сейчас</i>"])
     kb = InlineKeyboardBuilder()

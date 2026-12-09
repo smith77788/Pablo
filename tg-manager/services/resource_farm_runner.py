@@ -51,6 +51,11 @@ async def _recent_op(pool, owner_id: int, op_type: str, seconds: float) -> bool:
 
 
 async def _submit(pool, owner_id: int, op_type: str, params: dict, label: str) -> int | None:
+    # Все операции этого цикла ставит сам цикл, а не владелец, поэтому в params
+    # у них "scheduled": True. По этому флагу исполнитель не шлёт «принята
+    # исполнителем» и пустой отчёт «завершена… постов: 0» каждые 15 минут
+    # (жалоба: «бешеный спам одинаковыми уведомлениями»). Об итоге владелец
+    # узнаёт, только когда исполнитель вернул notify_owner или операция упала.
     from services import operation_bus
     try:
         return await operation_bus.submit(pool, owner_id, op_type, params, label=label)
@@ -71,7 +76,7 @@ async def run_once(pool, bot=None) -> dict:
     for j in await pool.fetch("SELECT id, owner_id FROM farm_create_jobs WHERE status='active'"):
         try:
             if not await _live_op(pool, j["owner_id"], "farm_create", "job_id", j["id"]):
-                if await _submit(pool, j["owner_id"], "farm_create", {"job_id": int(j["id"])},
+                if await _submit(pool, j["owner_id"], "farm_create", {"job_id": int(j["id"]), "scheduled": True},
                                  f"Ферма: создание (задание #{j['id']})"):
                     stats["create"] += 1
         except Exception:
@@ -87,7 +92,8 @@ async def run_once(pool, bot=None) -> dict:
         try:
             if await _live_op(pool, oid, "farm_tend") or await _recent_op(pool, oid, "farm_tend", _TEND_EVERY_S):
                 continue
-            if await _submit(pool, oid, "farm_tend", {"tick": datetime.now(timezone.utc).strftime("%Y%m%d%H%M")},
+            if await _submit(pool, oid, "farm_tend", {"tick": datetime.now(timezone.utc).strftime("%Y%m%d%H%M"),
+                                                       "scheduled": True},
                              "Ферма: отлёжка"):
                 stats["tend"] += 1
         except Exception:
@@ -106,7 +112,7 @@ async def run_once(pool, bot=None) -> dict:
                        OR (i.status='confirmed' AND NOT r.creator_left AND r.kind <> 'bot'))
                     LIMIT 1""", ordid)
             if due and not await _live_op(pool, oid, "farm_transfer", "order_id", ordid):
-                if await _submit(pool, oid, "farm_transfer", {"order_id": ordid},
+                if await _submit(pool, oid, "farm_transfer", {"order_id": ordid, "scheduled": True},
                                  f"Ферма: выдача (заказ #{ordid})"):
                     stats["transfer"] += 1
             elif not due:

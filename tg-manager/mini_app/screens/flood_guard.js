@@ -12,28 +12,10 @@ const FG_MODES = [
   ['block', '⛔️ Блок', 'То же + подозрительным не даём ничего: ни автоответа, ни воронки, ни ИИ-менеджера.'],
 ];
 
-function _fgScreen(id, title) {
-  let el = document.getElementById(id);
-  if (el) return el;
-  el = document.createElement('div');
-  el.className = 'screen';
-  el.id = id;
-  el.innerHTML =
-    '<div class="hdr">' +
-      '<div class="hdr-burger" onclick="back()">‹</div>' +
-      '<div class="hdr-title">' + esc(title) + '</div>' +
-      '<div class="hdr-burger" onclick="openFloodGuard(' + '_fgBotId' + ')" title="Обновить">⟳</div>' +
-    '</div>' +
-    '<div class="sb"><div id="' + id + '-body" class="sb-pass" style="padding:6px 0">' +
-      '<div class="spin-wrap"><div class="spin"></div></div>' +
-    '</div></div>';
-  document.body.appendChild(el);
-  return el;
-}
 
 async function openFloodGuard(botId) {
   _fgBotId = botId;
-  _fgScreen('s-floodguard', '🛡 Защита от накрутки');
+  _mountClassicScreen('s-floodguard','🛡 Защита от накрутки',()=>openFloodGuard(_fgBotId),{burger:true});
   push('s-floodguard');
   const body = document.getElementById('s-floodguard-body');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';

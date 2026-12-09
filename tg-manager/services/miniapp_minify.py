@@ -34,6 +34,13 @@ _WORD = re.compile(r"[A-Za-z_$][\w$]*$")
 def strip_js(src: str) -> str:
     out: list[str] = []
     i, n = 0, len(src)
+    # Hashbang is opaque, including executable/options and its line ending.
+    if src.startswith("#!"):
+        end = re.search(r"[\r\n\u2028\u2029]", src)
+        if end is None:
+            return src
+        i = end.end() + int(src.startswith("\r\n", end.start()))
+        out.append(src[:i])
     # Стек контекстов: "code" или "tpl"; у code — глубина фигурных скобок,
     # чтобы понять, где кончается ${...} внутри шаблонной строки.
     stack: list[list] = [["code", 0]]
@@ -61,21 +68,26 @@ def strip_js(src: str) -> str:
             i += 1; continue
         at_line_start = False
         if c == "\n":
-            # An explicit semicolon already separates statements. Preserve
-            # line breaks at ASI boundaries and before HTML-style comments.
+            # Only an explicit semicolon or a continuation delimiter can
+            # discard a newline. Keep ASI boundaries and legacy HTML comments,
+            # including trailing delimiters that are actually inside a comment.
             following = i + 1
             while following < n and src[following] in " \t":
                 following += 1
-            keep_break = src.startswith(("}", "-->", "<!--"), following)
-            # A literal opening brace already separates the following word
-            # or number. Leave punctuation, strings and non-ASCII whitespace
-            # alone, notably Annex B's line-start HTML-style comments.
+            keep_break = src.startswith(("-->", "<!--"), following)
             head = src[following:following + 1]
-            after_open = last == "{" and out and out[-1] == "{" and head.isascii() and head.isalnum()
-            if out and not out[-1].endswith("\n") and (
-                keep_break or (not after_open and not out[-1].endswith(";"))
-            ):
-                emit("\n")
+            if out and not out[-1].endswith("\n"):
+                continuation = (last in ("{", "(", "[", ",", "=", ":")
+                                and out[-1] == last
+                                and (head.isascii() and head.isalnum() or head in ("_", "$")))
+                can_join = continuation or out[-1] == ";"
+                if can_join and not keep_break:
+                    end = src.find("\n", following)
+                    before = src[src.rfind("\n", 0, i) + 1:i]
+                    after = src[following:end if end >= 0 else n]
+                    keep_break = any(mark in before or mark in after for mark in ("<!--", "-->"))
+                if keep_break or not can_join:
+                    emit("\n")
             i += 1; at_line_start = True; continue
         if c in " \t":
             # These separators cannot join valid JS operator tokens. Preserve all line

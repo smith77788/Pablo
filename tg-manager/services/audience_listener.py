@@ -92,6 +92,14 @@ async def _on_incoming_message(pool, bot, owner_id: int, event,
                     getattr(event.message, "date", None))
             except Exception:
                 log_exc_swallow(log, f"audience_listener: запись в инбокс owner={owner_id} упала")
+            try:
+                # Ответ человека виртуальному менеджеру — владельцу карточкой
+                # с текстом и «Ответить», лид двигается по CRM (lead_desk).
+                from services import lead_desk
+
+                await lead_desk.on_manager_inbound(pool, bot, owner_id, acc_id, peer, text)
+            except Exception:
+                log_exc_swallow(log, f"audience_listener: ответ менеджеру owner={owner_id}")
 
         from services import intent_sensor
 
@@ -178,6 +186,23 @@ async def _stop_one(acc_id: int) -> None:
     except Exception:
         log_exc_swallow(log, f"audience_listener: release acc={acc_id} упал")
     log.info("audience_listener: acc=%d отключён", acc_id)
+
+
+def client_for(acc_id: int) -> Any | None:
+    """Живой клиент аккаунта, который слушает ЭТОТ процесс, иначе None.
+
+    Аккаунт под слушателем арендован у арбитра: операция его не получит, а
+    второе подключение той же сессии — AUTH_KEY_DUPLICATED. Поэтому разовое
+    действие от его имени (ответ менеджера, профиль человека) идёт через
+    этот же клиент.
+    """
+    client = _listening.get(int(acc_id))
+    if client is None:
+        return None
+    try:
+        return client if client.is_connected() else None
+    except Exception:
+        return None
 
 
 async def desired_accounts(pool) -> set[int]:
