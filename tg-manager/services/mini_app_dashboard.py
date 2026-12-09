@@ -19,6 +19,23 @@ import asyncio
 from aiohttp import web
 
 
+def _clip_words(text, limit: int = 90) -> str:
+    """Обрезать длинный текст ПО СЛОВУ, а не посреди него.
+
+    Причина сбоя операции — это дамп внутреннего статуса, и жёсткий срез
+    `[:90]` рвал его на «…нет сессии («: владелец видел оборванную скобку
+    вместо причины. Схлопываем пробелы, режем по границе слова и ставим «…»;
+    болтающуюся открытую скобку/знак в конце убираем.
+    """
+    s = " ".join(str(text or "").split())
+    if len(s) <= limit:
+        return s
+    cut = s[:limit]
+    head = cut.rsplit(" ", 1)[0] if " " in cut else cut
+    head = head.rstrip(" ([{«\"'-—·,:;")
+    return (head or cut.rstrip()) + "…"
+
+
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты дашборда на приложении мини-аппа."""
     from services import account_status as _acc_status
@@ -338,8 +355,10 @@ async def attention_items(pool, uid: int) -> dict:
                 first = rows[0]
                 add("ops_failed", "high",
                     f"Операций упало за неделю: {n}",
-                    (first["label"] or first["op_type"] or "операция")
-                    + (f" — {str(first['last_error'])[:90]}" if first["last_error"] else ""),
+                    _clip_words(
+                        (first["label"] or first["op_type"] or "операция")
+                        + (f" — {first['last_error']}" if first["last_error"] else ""),
+                        140),
                     n,
                     {"label": "↻ Повторить последнюю",
                      "endpoint": f"/api/miniapp/operation/{int(first['id'])}/retry",

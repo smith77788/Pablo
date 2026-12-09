@@ -1646,13 +1646,6 @@ textarea.ff-control{resize:vertical}
       <button type="button" class="qa-tile" onclick="openChannels()"><span class="qa-tile-ico" aria-hidden="true">📡</span><span class="qa-tile-lbl">Каналы</span></button>
       <button type="button" class="qa-tile" onclick="openOps()"><span class="qa-tile-ico" aria-hidden="true">⚙️</span><span class="qa-tile-lbl">Операции</span></button>
     </div>
-    <div class="work-center-entry home-work-center">
-      <button class="btn btn-s" type="button" onclick="openWorkCenter()">
-        <span>Рабочий центр</span>
-        <small>Задачи и рабочие пространства</small>
-        <span aria-hidden="true">›</span>
-      </button>
-    </div>
     <!-- Operation Progress -->
     <div id="opProgressNotice" role="status" hidden style="margin:10px 16px;color:var(--hint);font-size:13px"></div>
     <div id="opProgress" style="display:none;margin:10px 16px;background:var(--bg);border-radius:14px;padding:12px 16px;border:1px solid var(--sep)">
@@ -1667,7 +1660,7 @@ textarea.ff-control{resize:vertical}
     <!-- Часто используемые (персонально, по реальным кликам) -->
     <div id="freqWrap" style="display:none">
       <div class="sec-row" style="margin-top:4px">
-        <div class="sec">⭐ Часто используемые</div>
+        <div class="sec">🕘 Часто используемые</div>
         <span class="sec-btn" onclick="clearFrequent()">🗑 Очистить</span>
       </div>
       <div class="freq-row" id="freqList"></div>
@@ -13989,17 +13982,39 @@ function replayAction(onclick) {
   try { window[fn].apply(window, args); }
   catch(e) { try { toast('⚠️ Не удалось открыть раздел'); } catch(_){} }
 }
+// Раздел уже показан на главной ВЫШЕ (плитки «Быстрые действия» и
+// «Закреплённое») — значит в «Часто используемых» он дубль: владелец видел
+// «Гео-сеть» дважды, а «Операции» — и плиткой, и в частых. Собираем строки
+// вызова уже показанных плиток и выкидываем их из частых. Нормализуем, чтобы
+// `openOps()` и `openOps();` считались одним.
+function _freqNorm(onclick) {
+  return String(onclick || '').trim().replace(/;+\s*$/, '');
+}
+function _freqAlreadyShown() {
+  const shown = new Set();
+  try {
+    document.querySelectorAll(
+      '#s-home .home-primary [onclick], #homePinned [onclick]'
+    ).forEach(el => {
+      const oc = _freqNorm(el.getAttribute('onclick'));
+      if (oc) shown.add(oc);
+    });
+  } catch (_) {}
+  return shown;
+}
 function renderFrequent() {
   const wrap = document.getElementById('freqWrap');
   const list = document.getElementById('freqList');
   if (!wrap || !list) return;
   const m = _freqLoad();
+  const shown = _freqAlreadyShown();
   const items = Object.entries(m)
     .map(([onclick, e]) => ({ onclick, ...e }))
     .filter(x => x.count >= 2)                       // нужен реальный сигнал
+    .filter(x => !shown.has(_freqNorm(x.onclick)))   // не дублировать плитки выше
     .sort((a, b) => (b.count - a.count) || ((b.last||0) - (a.last||0)))
-    .slice(0, 8);
-  if (items.length < 3) { wrap.style.display = 'none'; list.innerHTML = ''; return; }
+    .slice(0, 4);                                    // одна строка на телефоне
+  if (items.length < 2) { wrap.style.display = 'none'; list.innerHTML = ''; return; }
   wrap.style.display = 'block';
   // Сохранённая строка вызова почти всегда содержит СВОИ апострофы
   // (`openAccountChat(5,'123')`), а атрибут обёрнут в апострофы — разметка
