@@ -64,7 +64,15 @@ async function loadMoreBots() {
   if (sort!==_botListSort) return;
   BOT_LOADING = true;
   const box = document.getElementById('botLoadMore');
-  if (box) box.innerHTML = '<div class="spin-wrap" style="padding:8px"><div class="spin"></div></div>';
+  const hadFocus = box?.contains(document.activeElement);
+  if (box) box.innerHTML = '<p role="status" tabindex="-1" class="lst-more-note">Загружаем ещё…</p>';
+  const status = box?.firstElementChild;
+  if (hadFocus) status?.focus({preventScroll:true});
+  const restore = () => {
+    if (status && status === document.activeElement) return () =>
+      (box.querySelector('button') || document.getElementById('bots-title'))?.focus();
+    return () => {};
+  };
   try {
     const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=' + BOT_OFFSET + sort);
     if (gen!==_botListGen) return;
@@ -81,13 +89,17 @@ async function loadMoreBots() {
     const cntEl = document.getElementById('bots-cnt');
     if (cntEl) cntEl.textContent = _botsCountLabel(BOT_TOTAL);
     renderBotFilterChips();
+    const focus = restore();
     renderBots();
+    focus();
     if (BOT_SEL_MODE) updateBotSelBar();
   } catch(e) {
     if (gen!==_botListGen) return;
     toast('⚠️ '+(errRu(e,'Ошибка')));
     // Не оставляем застрявшую крутилку: у сценария всегда есть видимый выход.
+    const focus = restore();
     if (box) box.innerHTML = '<button class="btn btn-s" onclick="loadMoreBots()" style="width:100%;font-size:13px;padding:10px">↺ Повторить загрузку</button>';
+    focus();
   } finally { if (gen===_botListGen) BOT_LOADING = false; }
 }
 

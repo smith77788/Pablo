@@ -94,6 +94,7 @@ try {
     const visibleBeforeLog = !!(await page.locator('#opdetBody #opdetBadge').count());
     await page.evaluate(()=>openOpDetail(22));
     const review = page.locator('#opdetBody');
+    const showTargets=()=>page.getByRole('tab',{name:/^Цели/}).click();
     await review.getByText('Контроль 22',{exact:true}).waitFor();
     releaseSlow();
     await page.evaluate(()=>window.pendingCheck);
@@ -103,6 +104,7 @@ try {
     assert.equal(stale,base);
     assert.equal(await page.locator('#opdetTitle').textContent(),'Контроль 22 · #22');
     if(!base){
+      await showTargets();
       await review.getByText('Событие 22',{exact:true}).click();
       await page.getByText('Полная запись 22',{exact:true}).last().waitFor();
       await page.getByRole('button',{name:'Закрыть',exact:true}).last().click();
@@ -118,7 +120,9 @@ try {
       mode='fail';
       await page.evaluate(()=>openOpDetail(22));
       await review.getByText('Журнал недоступен',{exact:true}).waitFor();
+      await page.getByRole('tab',{name:'Обзор',exact:true}).click();
       await review.getByText('Контроль 22',{exact:true}).waitFor();
+      await showTargets();
       assert.equal(reads22,2);
       mode='';
       await review.getByRole('button',{name:'Повторить загрузку журнала',exact:true}).click();
@@ -188,6 +192,7 @@ try {
         await page.evaluate(id=>openOpDetail(id),exact);
         await dialog.waitFor({state:'detached'});
         await page.evaluate(()=>openOpDetail(22));
+        await showTargets();
         await review.getByText('Новая ошибка',{exact:true}).waitFor();
       }
       console.log(width,theme,{navTaps});
@@ -203,6 +208,7 @@ try {
       if(shots)await page.screenshot({path:path.join(shots,'ops-'+width+'.png')});
       assert.ok(await review.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
       await page.evaluate(id=>openOpDetail(id),exact);
+      await showTargets();
       await review.getByText('Точный адрес',{exact:true}).waitFor();
       assert.equal(await page.locator('#opdetTitle').textContent(),'Точный журнал · #'+exact);
     }
