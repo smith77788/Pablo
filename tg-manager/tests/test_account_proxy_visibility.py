@@ -50,8 +50,9 @@ def test_card_shows_proxy_ip_row():
     body = m.group(1)
     assert "d.transport" in body, "карточка должна читать transport"
     assert "Прокси / IP" in body, "должна быть строка «Прокси / IP»"
-    # тап по строке ведёт в смену прокси с текущим id
-    assert "openAccProxy(${a.id}, ${tp.proxy_id" in body
+    # Сохранённое назначение берём из аккаунта, не из fallback транспорта.
+    assert "openAccProxy(${a.id}, ${a.proxy_id" in body
+    assert "openAccProxy(${a.id}, ${tp.proxy_id" not in body
 
 
 def test_proxy_modal_preselects_current():
