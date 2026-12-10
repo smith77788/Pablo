@@ -2064,7 +2064,7 @@ textarea.ff-control{resize:vertical}
   <div class="hdr">
     <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
     <div class="hdr-title">💬 Диалоги</div>
-    <div class="hdr-meta"><span class="icon-btn" role="button" tabindex="0" onclick="openAccountContacts(ACC_CONSOLE_ID)" title="Контакты аккаунта" aria-label="Контакты аккаунта">📇</span></div>
+    <div class="hdr-meta"><span class="icon-btn" role="button" tabindex="0" onclick="openAccountContactsFromDialogs()" title="Контакты аккаунта" aria-label="Контакты аккаунта">📇</span></div>
   </div>
   <div class="sub-sb"><div class="lst" id="adlgList"><div class="spin-wrap"><div class="spin"></div></div></div></div>
 </div>
@@ -12386,12 +12386,16 @@ function back() {
   closeAllModals();
   if (!STACK.length) return;
   const id = STACK.pop();
+  if (id === 's-accchat') ACC_CHAT_TARGET = null;
+  else if (id === 's-accdialogs') ACC_DIALOG_ORIGIN = null;
+  else if (id === 's-acccontacts') ACC_CONTACT_ORIGIN = null;
   if (typeof uxRememberScroll === 'function') uxRememberScroll(id);
   document.getElementById(id)?.classList.remove('show');
   // Возвращаем предыдущий экран стека, либо экран текущей вкладки.
   const prev = STACK.length ? STACK[STACK.length - 1] : ('s-' + CUR);
   const pel = document.getElementById(prev);
   if (pel) pel.classList.add('show');
+  if (prev === 's-accchat' || prev === 's-accdialogs' || prev === 's-acccontacts') resumeAccountConsole(prev);
   if (prev === 's-globalpresence' && gpRefresh) openGlobalPresence(false,true);
   if (prev === 's-gpdetail' && gpRefresh && _GPD_ARGS) openGpDetail(..._GPD_ARGS);
   // …и ровно туда, где человек его оставил (screens/ux_kit.js).
@@ -15383,16 +15387,17 @@ let ACC_CONTACTS = [];
 let ACC_CONT_SEL = null;     // Set выбранных user_id (режим множественного выбора) или null
 
 async function openAccountDialogs(accId) {
-  const origin = {accId:String(accId), scope:_editorAuth()};
+  const origin = {accId:String(accId), sourceId:accId, scope:_editorAuth()};
   ACC_DIALOG_ORIGIN = origin;
   const active = () => ACC_DIALOG_ORIGIN === origin && accountConsoleOriginActive(origin,'s-accdialogs');
+  const settle = () => recordCoveredAccountRead(origin,'s-accdialogs',ACC_DIALOG_ORIGIN === origin);
   ACC_CONSOLE_ID = accId;
   ACC_DIALOGS = {}; ACC_DIALOG_HASH = {}; ACC_DIALOG_KIND = {}; ACC_DIALOG_USER = {};
   push('s-accdialogs');
   txt('adlgList', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
     const d = await api('/api/miniapp/account/'+accId+'/dialogs', {editorScope:origin.scope, editorActive:active});
-    if (!active()) return;
+    if (!active()) { settle(); return; }
     const list = d.dialogs || [];
     ACC_DIALOGS = {}; ACC_DIALOG_HASH = {};
     list.forEach(dg => {
@@ -15412,12 +15417,47 @@ async function openAccountDialogs(accId) {
         <div class="li-right">${unread}<span class="chev">›</span></div>
       </div>`;
     }).join(''));
-  } catch(e) { if (active()) txt('adlgList', errHtml(errRu(e),'openAccountDialogs('+accId+')')); }
+  } catch(e) { if (active()) txt('adlgList', errHtml(errRu(e),'openAccountDialogs('+accId+')')); else settle(); }
 }
 
 function accountConsoleOriginActive(origin, screen) {
   return !!origin && !!TK && _editorAuth() === origin.scope
     && document.getElementById(screen)?.classList.contains('show');
+}
+function recordCoveredAccountRead(origin, screen, current) {
+  if (!current) return;
+  if (document.getElementById(screen)?.classList.contains('show')) {
+    if (!accountConsoleOriginActive(origin, screen)) resetAccountConsoleOrigin(screen, origin);
+  } else if (STACK.includes(screen)) {
+    // Store no response from a covered view. Only record that its read ended.
+    origin.loadOnBack = true;
+  }
+}
+function resetAccountConsoleOrigin(screen, origin) {
+  if (screen === 's-accchat') {
+    dropAccountChatOnScopeChange(origin);
+  } else if (screen === 's-accdialogs' && origin === ACC_DIALOG_ORIGIN) {
+    ACC_DIALOG_ORIGIN = null;
+    ACC_DIALOGS = {}; ACC_DIALOG_HASH = {}; ACC_DIALOG_KIND = {}; ACC_DIALOG_USER = {};
+    txt('adlgList', errHtml('Сеанс изменился. Откройте диалоги заново.', null));
+  } else if (screen === 's-acccontacts' && origin === ACC_CONTACT_ORIGIN) {
+    ACC_CONTACT_ORIGIN = null; ACC_CONTACTS = []; ACC_CONT_SEL = null;
+    const bulk = document.getElementById('accContBulk'); if (bulk) bulk.style.display = 'none';
+    const search = document.getElementById('accContSearch'); if (search) search.value = '';
+    txt('accContList', errHtml('Сеанс изменился. Откройте контакты заново.', null));
+  }
+}
+function resumeAccountConsole(screen) {
+  const origin = screen === 's-accchat' ? ACC_CHAT_TARGET
+    : screen === 's-accdialogs' ? ACC_DIALOG_ORIGIN : ACC_CONTACT_ORIGIN;
+  if (!origin) return;
+  if (!accountConsoleOriginActive(origin,screen)) { resetAccountConsoleOrigin(screen, origin); return; }
+  ACC_CONSOLE_ID = origin.sourceId;
+  if (!origin.loadOnBack) return; // A read that is still pending gets to finish.
+  origin.loadOnBack = false;
+  if (screen === 's-accchat') reloadAccountChat();
+  else if (screen === 's-accdialogs') openAccountDialogs(origin.sourceId);
+  else openAccountContacts(origin.sourceId);
 }
 function accountChatActive(target) {
   return ACC_CHAT_TARGET === target && accountConsoleOriginActive(target,'s-accchat');
@@ -15427,11 +15467,17 @@ function accountChatPath(target) {
 }
 function dropAccountChatOnScopeChange(target) {
   if (ACC_CHAT_TARGET !== target || !target || _editorAuth() === target.scope) return;
-  ACC_CHAT_TARGET = null;
+  ACC_CHAT_TARGET = null; ACC_CHAT_USER = '';
+  const warm = document.getElementById('achat-warm'); if (warm) warm.style.display = 'none';
   const inp = document.getElementById('achatInput');
   if (inp) { inp.value = ''; inp.disabled = true; }
   txt('achat-title', 'Чат');
   txt('achatBody', errHtml('Сеанс изменился. Откройте чат заново.', null));
+}
+
+function openAccountContactsFromDialogs() {
+  const origin = ACC_DIALOG_ORIGIN;
+  if (accountConsoleOriginActive(origin,'s-accdialogs')) return openAccountContacts(origin.sourceId);
 }
 
 function openAccountDialogFromList(accId, peer) {
@@ -15444,7 +15490,7 @@ function openAccountDialogFromList(accId, peer) {
 async function openAccountChat(accId, peer, name, accessHash) {
   const key = String(accId), scope = _editorAuth(), previous = ACC_CHAT_TARGET;
   const usableDialogs = ACC_DIALOG_ORIGIN?.accId === key && ACC_DIALOG_ORIGIN.scope === scope;
-  const target = {accId:key, peer:String(peer), scope,
+  const target = {accId:key, sourceId:accId, peer:String(peer), scope,
     hash:(accessHash != null && accessHash !== '') ? accessHash
       : (usableDialogs ? ACC_DIALOG_HASH[peer] ?? null : null),
     history:0, sending:false};
@@ -15471,11 +15517,12 @@ async function reloadAccountChat() {
   if (!body || !accountChatActive(target)) { dropAccountChatOnScopeChange(target); return; }
   const seq = ++target.history;
   const active = () => accountChatActive(target) && seq === target.history;
+  const settle = () => recordCoveredAccountRead(target,'s-accchat',ACC_CHAT_TARGET === target && seq === target.history);
   const hashQuery = target.hash != null && target.hash !== '' ? '?access_hash='+encodeURIComponent(target.hash) : '';
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     const d = await api(accountChatPath(target)+'/history'+hashQuery,{editorScope:target.scope,editorActive:active});
-    if (!active()) { dropAccountChatOnScopeChange(target); return; }
+    if (!active()) { settle(); return; }
     if (d.peer_name) txt('achat-title', esc(d.peer_name));
     const msgs = d.messages || [];
     if (!msgs.length) { body.innerHTML = '<div class="empty-inline" style="padding:30px 12px">Нет сообщений — напишите первым</div>'; return; }
@@ -15492,7 +15539,7 @@ async function reloadAccountChat() {
     body.scrollTop = body.scrollHeight;
   } catch(e) {
     if (active()) body.innerHTML = errHtml(errRu(e),'reloadAccountChat()');
-    else dropAccountChatOnScopeChange(target);
+    else settle();
   }
 }
 
@@ -15600,9 +15647,10 @@ async function openAccountChannels(accId) {
 
 
 async function openAccountContacts(accId) {
-  const origin = {accId:String(accId), scope:_editorAuth()};
+  const origin = {accId:String(accId), sourceId:accId, scope:_editorAuth()};
   ACC_CONTACT_ORIGIN = origin;
   const active = () => ACC_CONTACT_ORIGIN === origin && accountConsoleOriginActive(origin,'s-acccontacts');
+  const settle = () => recordCoveredAccountRead(origin,'s-acccontacts',ACC_CONTACT_ORIGIN === origin);
   ACC_CONSOLE_ID = accId;
   ACC_CONTACTS = [];
   ACC_CONT_SEL = null;  // выходим из режима выбора при каждом открытии
@@ -15612,10 +15660,10 @@ async function openAccountContacts(accId) {
   const bulk = document.getElementById('accContBulk'); if (bulk) bulk.style.display = 'none';
   try {
     const d = await api('/api/miniapp/account/'+accId+'/contacts',{editorScope:origin.scope,editorActive:active});
-    if (!active()) return;
+    if (!active()) { settle(); return; }
     ACC_CONTACTS = d.contacts || [];
     renderAccountContacts(ACC_CONTACTS);
-  } catch(e) { if (active()) txt('accContList', errHtml(errRu(e),'openAccountContacts('+accId+')')); }
+  } catch(e) { if (active()) txt('accContList', errHtml(errRu(e),'openAccountContacts('+accId+')')); else settle(); }
 }
 
 function renderAccountContacts(list) {
@@ -15640,6 +15688,7 @@ function renderAccountContacts(list) {
 }
 
 function filterAccountContacts() {
+  if (!accountConsoleOriginActive(ACC_CONTACT_ORIGIN,'s-acccontacts')) return;
   const q = (document.getElementById('accContSearch').value || '').toLowerCase();
   renderAccountContacts(ACC_CONTACTS.filter(c =>
     (c.name||'').toLowerCase().includes(q) || (c.username||'').toLowerCase().includes(q)));

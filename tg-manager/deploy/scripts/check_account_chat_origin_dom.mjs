@@ -31,7 +31,7 @@ async function fixture(t,width) {
     if(route.endsWith('/telegram-web-app.js'))return r.fulfill({contentType:'application/javascript',body:''});
     if(u.hostname!=='fixture.invalid')return r.abort();
     if(route==='/api/miniapp/auth'){auth.push(req.method());return r.fulfill({json:{token:'offline-owner'}});}
-    if(/^\/api\/miniapp\/account\/\d+\/dialog\/\d+\/history$/.test(route)){
+    if(/^\/api\/miniapp\/account\/\d+\/(dialog\/\d+\/history|dialogs|contacts)$/.test(route)){
       assert.equal(req.method(),'GET');
       await new Promise(resolve=>history.push({route,reply:async(json,status=200)=>{
         await r.fulfill({status,json});resolve();
@@ -201,4 +201,68 @@ for(const width of [320,390])test(`${width}px late text 401 cannot reauthenticat
   assert.deepEqual(writes,['/api/miniapp/account/10/dialog/200/send']);
   await p.getByText('Сеанс изменился. Откройте чат заново.',{exact:true}).waitFor();
   assert.equal(await p.locator('#achatInput').inputValue(),'');
+});
+
+const consoleSurfaces=[
+  {name:'chat',expected:'/api/miniapp/account/11/dialog/109/history',rendered:'Возврат в чат',
+    respond:{messages:[{text:'Возврат в чат'}]},root:'#s-accchat'},
+  {name:'dialogs',expected:'/api/miniapp/account/11/dialogs',rendered:'Точный диалог',
+    respond:{dialogs:[{id:'109',name:'Точный диалог'}]},root:'#s-accdialogs'},
+  {name:'contacts',expected:'/api/miniapp/account/11/contacts',rendered:'Точный контакт',
+    respond:{contacts:[{id:109,name:'Точный контакт'}]},root:'#s-acccontacts'}
+];
+for(const width of [320,390]){
+  for(const {name,expected,respond,root,rendered} of consoleSurfaces){
+    test(`${width}px resumes exact ${name} once after Back when the read settled covered`,async t=>{
+      const {p,take,auth,writes,history}=await fixture(t,width);
+      await p.evaluate(name=>{window.initialConsole=name==='chat'?openAccountChat(11,'109','Текущий чат'):
+        name==='dialogs'?openAccountDialogs(11):openAccountContacts(11);},name);
+      const first=await take(), before=auth.length;
+      await p.evaluate(()=>push('s-bots'));
+      await first.reply({},401);
+      await p.evaluate(()=>window.initialConsole);
+      assert.equal(auth.length,before);
+      assert.deepEqual(history,[]);
+      await p.evaluate(()=>back());
+      const newRead=await take();
+      assert.equal(newRead.route,expected);
+      await newRead.reply(respond);
+      await p.locator(root).getByText(rendered,{exact:true}).waitFor();
+      assert.equal(auth.length,before);
+      assert.deepEqual(writes,[]);
+      assert.deepEqual(history,[]);
+    });
+
+    test(`${width}px Back clears cached ${name} after scope changes and does not fetch`,async t=>{
+      const {p,take,auth,writes,history}=await fixture(t,width);
+      await p.evaluate(name=>{window.initialConsole=name==='chat'?openAccountChat(11,'109','Текущий чат'):
+        name==='dialogs'?openAccountDialogs(11):openAccountContacts(11);},name);
+      await (await take()).reply(respond);
+      await p.evaluate(()=>window.initialConsole);
+      const view=p.locator(root), before=auth.length;
+      await view.getByText(rendered,{exact:true}).waitFor();
+      await p.evaluate(()=>{push('s-bots');TK='other-session-fixture';back();});
+      assert.equal(await view.getByText(rendered,{exact:true}).count(),0);
+      await view.getByText(/Сеанс изменился/).waitFor();
+      if(name==='dialogs')await view.getByRole('button',{name:'Контакты аккаунта'}).click();
+      if(name==='contacts')await view.locator('#accContSearch').fill('Старый источник');
+      await view.getByText(/Сеанс изменился/).waitFor();
+      assert.deepEqual(history,[]);
+      assert.deepEqual(writes,[]);
+      assert.equal(auth.length,before);
+    });
+  }
+}
+
+for(const width of [320,390])test(`${width}px Back before a covered console read settles keeps the original request only`,async t=>{
+  const {p,take,writes,auth,history}=await fixture(t,width);
+  await p.evaluate(()=>{window.initialConsole=openAccountChat(11,'109','Текущий чат');});
+  const original=await take(), before=auth.length;
+  await p.evaluate(()=>{push('s-bots');back();});
+  await original.reply({messages:[{text:'Исходный запрос'}]});
+  await p.evaluate(()=>window.initialConsole);
+  await p.getByText('Исходный запрос',{exact:true}).waitFor();
+  assert.deepEqual(history,[]);
+  assert.deepEqual(writes,[]);
+  assert.equal(auth.length,before);
 });
