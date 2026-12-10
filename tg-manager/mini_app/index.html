@@ -10843,6 +10843,7 @@ function _editorAuth() {
   if(_editorScope?.token!==TK || _editorScope?.proof!==proof) {
     _editorScope={token:TK,proof,pending:new Map()};
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
+    if(typeof channelSettingsScopeChanged==='function') channelSettingsScopeChanged(_editorScope);
   }
   return _editorScope;
 }
@@ -11974,6 +11975,7 @@ function closeAllModals() {
   document.getElementById('gpEcoPicker')?.dismiss();
   document.getElementById('contactReview')?.close();
   closeModal('mo-factory-studio');
+  if (document.getElementById('csMbg')?.classList.contains('show')) closeModal('csMbg');
   document.querySelectorAll('.mbg.show').forEach(el => el.classList.remove('show'));
 }
 
@@ -16389,6 +16391,10 @@ async function openChannel(chId) {
     const html = buildChDetail(d);
     if (returned.title) txt('chd-name', esc(returned.title));
     txt('chd-body', html);
+    const settingsEntry = document.querySelector('#chd-body [data-ch-settings]');
+    if (settingsEntry) settingsEntry.onclick = () => {
+      if (settingsEntry.isConnected && active()) openChSettings(expected);
+    };
     resourceMenu(returned);
     loadChAutoposts(expected, 'chdAutoposts');  // screens/channel_manage.js
     bindChNames(expected, matches, active);
@@ -16574,7 +16580,7 @@ function buildChDetail(d) {
 
     ${numericActions ? `<div class="ui-resource-actions" role="group" aria-label="Действия">
       ${c.tg_block ? '' : `<button class="btn btn-p" onclick="openChPostModal(${c.channel_id})">📝 Опубликовать</button>`}
-      ${c.role==='member' ? '' : `<button class="btn btn-s" onclick="openChSettings('${escJs(String(c.channel_id))}')">⚙️ Настройки</button>`}
+      ${c.role==='member' ? '' : `<button class="btn btn-s" type="button" data-ch-settings>⚙️ Настройки</button>`}
     </div>
     ${UI.resourceFold('Публикации и оформление', '', `
       <div class="ui-resource-grid">
@@ -39993,6 +39999,7 @@ function showModal(id) {
 }
 function closeModal(id) {
   if(id==='mo-account-code') clearAccountLoginCode();
+  if(id==='csMbg') clearChannelSettings();
   const el=document.getElementById(id);
   if(id==='mo-factory-studio' && el) {
     el.disposeFactoryStudio?.();
