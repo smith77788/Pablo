@@ -19060,18 +19060,11 @@ async def _exec_check_accounts_health(
     _cross_owner = bool(params.get("cross_owner"))
     permanent_admin = False
     if account_ids and _cross_owner:
-        # Проверка ПРАВ, а не список получателей — и берётся она общей дверью
-        # `is_platform_admin`, а не переменной окружения ADMIN_IDS. Разница
-        # настоящая: в том узком списке нет вошедших в админку по секрету, а
-        # мини-апп таких людей админами считает — то есть владелец, которому
-        # дверь уже разрешила платформенный срез, здесь получал бы
-        # `permanent_admin=False` и зависел от того, успела ли его сессия лечь
-        # в `platform_admin_sessions`. Плюс чтение того списка в этом файле
-        # стережёт ратчет: оповещения о защите не должны резолвить получателей
-        # своим узким списком (tests/test_a_protective_alert_reaches_someone.py).
-        from bot.utils.subscription import is_platform_admin
+        # Cache-backed admin hints cannot grant a lasting exemption. Every
+        # temporary grant must still be current in selection, probe and save.
+        from bot.utils.subscription import is_permanent_platform_admin
 
-        permanent_admin = is_platform_admin(owner_id)
+        permanent_admin = is_permanent_platform_admin(owner_id)
         _where = """WHERE a.id = ANY($1::bigint[])
                      AND (a.owner_id=$2 OR $3::boolean OR EXISTS (
                          SELECT 1 FROM platform_admin_sessions s
@@ -19232,10 +19225,11 @@ async def _exec_check_accounts_health(
     attempt_ended = False
     admission_unavailable = False
     probed = 0
+    confirmed_probe_journal_entries = 0
 
     async def _check_one(idx: int, acc: dict, current_account: bool) -> None:
         nonlocal errors, deactivated, reactivated, unchanged, superseded, save_unavailable
-        nonlocal spamblock_temp, spamblock_perm, attempt_ended, probed
+        nonlocal spamblock_temp, spamblock_perm, attempt_ended, probed, confirmed_probe_journal_entries
         if not current_account:
             # No connection was made. Advance the settled-step counter and
             # record an explicit skip, but never persist a verdict for it.
@@ -19320,6 +19314,11 @@ async def _exec_check_accounts_health(
             _count_key = "save_unavailable"
             save_unavailable += 1
         else:
+            # A current write confirms the probe's journal entry, not that a
+            # profile changed or that the account was healthy. A busy skip is
+            # not a probe, and a missing acknowledgement is not confirmation.
+            if written.outcome == "current" and not busy:
+                confirmed_probe_journal_entries += 1
             reactivated += written.reactivated
             deactivated += mode == "auth"
             unchanged += mode == "observe" or (mode == "weak" and not written.reactivated)
@@ -19382,9 +19381,17 @@ async def _exec_check_accounts_health(
                 "reason": "Попытка проверки перестала быть текущей"}
 
     if admission_unavailable:
+        reason = "Не удалось подтвердить допуск; новые подключения остановлены"
+        summary = (
+            f"⚠️ {reason}.\n"
+            f"Подтверждено записей с результатом проверки: {confirmed_probe_journal_entries}."
+        )
+        if save_unavailable:
+            summary += f"\nПодтверждение сохранения не получено: {save_unavailable}."
         return {"status": "partial", "checked": probed, "superseded": superseded,
                 "save_unavailable": save_unavailable, "status_counts": status_counts,
-                "reason": "Не удалось подтвердить допуск; новые подключения остановлены"}
+                "confirmed_probe_journal_entries": confirmed_probe_journal_entries,
+                "reason": reason, "summary": summary}
 
     # Вся раскладка — ОДНОЙ строкой и в порядке важности, а не по алфавиту
     # кодов. Плашка исхода показывает первые строки итога; при раскладке
