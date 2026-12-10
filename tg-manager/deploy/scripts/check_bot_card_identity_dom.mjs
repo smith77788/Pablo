@@ -32,7 +32,7 @@ async function fixture(t,width) {
   const p=await browser.newPage({viewport:{width,height:820},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   t.after(()=>p.close());
   p.setDefaultTimeout(5500);
-  const requests=[], writes=[];
+  const requests=[], writes=[], received=[], writeErrors=new Map();
   const next=async()=>{
     for(let i=0;i<150&&!requests.length;i++)await new Promise(r=>setTimeout(r,10));
     assert.ok(requests.length,'Expected a bot detail GET');
@@ -50,7 +50,12 @@ async function fixture(t,width) {
       return;
     }
     if(route.startsWith('/api/')){
-      if(req.method()!=='GET'&&!['/api/miniapp/url_ticket','/api/miniapp/organism/pending_open'].includes(route))writes.push(route);
+      if(req.method()!=='GET'&&!['/api/miniapp/url_ticket','/api/miniapp/organism/pending_open'].includes(route)){
+        writes.push(route);
+        received.push([req.method(),route,req.postData()]);
+        const error=writeErrors.get(route);
+        if(error){ writeErrors.delete(route); return r.fulfill(error); }
+      }
       return r.fulfill({json:{ok:true,items:[],rows:[],stats:{},bots:[]}});
     }
     const f=path.resolve(temp,route.replace(/^\/miniapp\//,'')||'index.html');
@@ -60,15 +65,16 @@ async function fixture(t,width) {
   await p.addInitScript(width=>{
     if(window.top!==window.self)return;
     window.__lzNoIdle=true;
+    window.botConfirmations=[];
     const noop=()=>{};
     const wa={initData:'test',initDataUnsafe:{user:{id:1}},colorScheme:width===320?'dark':'light',themeParams:{},
-      platform:'android',version:'8.0',ready:noop,expand:noop,onEvent:noop,offEvent:noop,HapticFeedback:{impactOccurred:noop},
+      platform:'android',version:'8.0',showConfirm:(message,answer)=>botConfirmations.push({message,answer}),ready:noop,expand:noop,onEvent:noop,offEvent:noop,HapticFeedback:{impactOccurred:noop},
       BackButton:{show:noop,hide:noop,onClick:noop}};
     Object.defineProperty(window,'Telegram',{get:()=>({WebApp:wa}),set:noop});
   },width);
   await p.goto('https://identity.test/miniapp/');
   await p.waitForFunction(()=>window.loadSummary?.request>0&&!window.loadSummary.pending);
-  return {p,next,requests,writes};
+  return {p,next,requests,writes,received,writeErrors};
 }
 
 for(const width of [320,390]){
@@ -131,5 +137,107 @@ for(const width of [320,390]){
     }
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
     assert.deepEqual(writes,[]);
+  });
+}
+
+for(const width of [320,390]){
+  test(`${width}px: native bot confirmation cannot outlive its origin`,async t=>{
+    const {p,next,writes,received}=await fixture(t,width);
+    const open=async(id,name)=>{
+      await p.evaluate(id=>{window.botPending=openBot(id);},id);
+      const request=await next();
+      assert.equal(request.path,'/api/miniapp/bot/'+id);
+      const d=details(id,name,String(id));
+      d.bot.is_owned=true;
+      await request.reply(d);
+      await p.evaluate(()=>window.botPending);
+      await body(p).getByText(name,{exact:true}).first().waitFor();
+    };
+    const waitConfirm=()=>p.waitForFunction(()=>botConfirmations.length>0);
+    const accept=()=>p.evaluate(async()=>{botConfirmations.shift().answer(true); await new Promise(r=>setTimeout(r,30));});
+    await open(45,'Первый бот');
+    await body(p).locator('summary').filter({hasText:'Управление ботом'}).tap();
+    await body(p).getByRole('button',{name:'Удалить бота'}).tap();
+    await waitConfirm();
+    assert.match(await p.evaluate(()=>botConfirmations[0].message),/Первый бот/);
+    await open(46,'Второй бот');
+    await accept();
+    assert.deepEqual(writes,[]);
+    await body(p).getByText('Второй бот',{exact:true}).first().waitFor();
+
+    await menu(p).tap();
+    await p.locator('#resourceActionsSearch').fill('Поставить на паузу');
+    await p.getByRole('button',{name:'Поставить на паузу',exact:true}).tap();
+    await waitConfirm();
+    await p.evaluate(()=>{TK='different-owner';});
+    await accept();
+    assert.deepEqual(writes,[]);
+
+    await open(47,'Третий бот');
+    await menu(p).tap();
+    await p.locator('#resourceActionsSearch').fill('Поставить на паузу');
+    await p.getByRole('button',{name:'Поставить на паузу',exact:true}).tap();
+    await waitConfirm();
+    await p.evaluate(()=>botConfirmations.shift().answer(false));
+    assert.deepEqual(writes,[]);
+    await menu(p).tap();
+    await p.locator('#resourceActionsSearch').fill('Поставить на паузу');
+    await p.getByRole('button',{name:'Поставить на паузу',exact:true}).tap();
+    await waitConfirm();
+    await accept();
+    const refresh=await next();
+    assert.equal(refresh.path,'/api/miniapp/bot/47');
+    assert.deepEqual(received,[['PUT','/api/miniapp/bot/47/toggle',JSON.stringify({active:false})]]);
+    const paused=details(47,'Третий бот','47');
+    paused.bot.is_active=false;
+    paused.bot.is_owned=true;
+    await refresh.reply(paused);
+    await body(p).getByRole('button',{name:/Вернуть в работу/}).first().waitFor();
+
+    await body(p).locator('summary').filter({hasText:'Управление ботом'}).tap();
+    const remove=body(p).getByRole('button',{name:'Удалить бота'});
+    await remove.evaluate(btn=>{btn.click(); btn.click();});
+    await waitConfirm();
+    assert.equal(await p.evaluate(()=>botConfirmations.length),1);
+    await accept();
+    await p.waitForFunction(()=>!document.getElementById('s-botdetail').classList.contains('show'));
+    assert.deepEqual(received,[['PUT','/api/miniapp/bot/47/toggle',JSON.stringify({active:false})],
+      ['DELETE','/api/miniapp/bot/47',null]]);
+  });
+}
+
+for(const width of [320,390]){
+  test(`${width}px: an obsolete bot action cannot retry after PIN or reauth`,async t=>{
+    const {p,next,received,writeErrors}=await fixture(t,width);
+    const open=async id=>{
+      await p.evaluate(id=>{window.botPending=openBot(id);},id);
+      const request=await next();
+      assert.equal(request.path,'/api/miniapp/bot/'+id);
+      const item=details(id,'Бот '+id,String(id));
+      item.bot.is_owned=true;
+      await request.reply(item);
+      await p.evaluate(()=>window.botPending);
+      await body(p).getByText('Бот '+id,{exact:true}).first().waitFor();
+    };
+    for(const [id,status,mechanism] of [[91,403,'pin'],[92,401,'reauth']]){
+      await open(id);
+      await body(p).locator('summary').filter({hasText:'Управление ботом'}).tap();
+      await p.evaluate(mechanism=>{
+        window.botOwnerGate=null;
+        const wait=()=>new Promise(resolve=>{window.botOwnerGate=resolve;});
+        if(mechanism==='pin') askOwnerPin=wait;
+        else _reAuth=wait;
+      },mechanism);
+      const path='/api/miniapp/bot/'+id;
+      writeErrors.set(path,{status,json:status===403?{need_pin:true}:{error:'expired'}});
+      await body(p).getByRole('button',{name:'Удалить бота'}).tap();
+      await p.waitForFunction(()=>botConfirmations.length===1);
+      await p.evaluate(()=>botConfirmations.shift().answer(true));
+      await p.waitForFunction(()=>typeof window.botOwnerGate==='function');
+      await open(id+10);
+      await p.evaluate(async()=>{botOwnerGate(true); await new Promise(r=>setTimeout(r,40));});
+      assert.deepEqual(received.filter(r=>r[1]===path),[['DELETE',path,null]]);
+      await body(p).getByText('Бот '+(id+10),{exact:true}).first().waitFor();
+    }
   });
 }
