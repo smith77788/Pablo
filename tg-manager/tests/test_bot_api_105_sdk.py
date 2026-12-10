@@ -36,8 +36,11 @@ def test_vault_has_working_bot_screen_without_mini_app(monkeypatch):
     monkeypatch.setattr(handler.vault, 'active_connection_for_owner', AsyncMock(return_value={'can_reply': True}))
     render = AsyncMock(return_value=('Список диалогов', SimpleNamespace(inline_keyboard=[])))
     monkeypatch.setattr(handler, 'render_dialog_list', render)
-    message = SimpleNamespace(answer=AsyncMock(), bot=SimpleNamespace(get_me=AsyncMock(
-        return_value=SimpleNamespace(username='demo_bot'))))
+    message = SimpleNamespace(
+        answer=AsyncMock(), from_user=SimpleNamespace(id=42),
+        chat=SimpleNamespace(type='private', id=42), date=1,
+        bot=SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(username='demo_bot'))),
+    )
     pool = object()
     asyncio.run(handler.send_vault_screen(message, pool, 42))
     buttons = message.answer.await_args_list[0].kwargs['reply_markup'].inline_keyboard

@@ -234,6 +234,50 @@ if _ROOT not in sys.path:
 
 
 import pytest
+import pytest_asyncio
+
+
+@pytest_asyncio.fixture
+async def migrated_test_dsn(monkeypatch):
+    """Opt in when assertions require the production migration ledger."""
+    from urllib.parse import urlsplit, urlunsplit
+    from uuid import uuid4
+
+    import asyncpg
+
+    raw = os.getenv("INFRAGRAM_TEST_DSN")
+    if not raw:
+        pytest.skip("requires disposable PostgreSQL")
+    endpoint = urlsplit(raw)
+    if (endpoint.scheme not in {"postgres", "postgresql"}
+            or endpoint.hostname not in {"127.0.0.1", "::1", "localhost"}
+            or endpoint.query or endpoint.fragment or endpoint.path in {"", "/"}):
+        pytest.fail("migration fixture requires an explicit local, query-free PostgreSQL DSN")
+
+    from database import db
+
+    # Create a database we uniquely own. Never apply migrations to, or
+    # drop, the DSN's existing database; it is only the admin connection.
+    name = "test_migration_" + uuid4().hex
+    isolated = urlunsplit(endpoint._replace(path="/" + name))
+    admin = await asyncpg.connect(raw)
+    try:
+        await admin.execute(f"CREATE DATABASE {name} TEMPLATE template0")
+        try:
+            with monkeypatch.context() as settings:
+                settings.setattr(db, "DATABASE_URL", isolated)
+                pool = await db.create_pool()
+            try:
+                async with pool.acquire() as conn:
+                    assert await conn.fetchval("SELECT current_database()") == name
+            finally:
+                await pool.close()
+            yield isolated
+        finally:
+            # No FORCE: unclosed connections should fail the fixture visibly.
+            await admin.execute(f"DROP DATABASE {name}")
+    finally:
+        await admin.close()
 
 
 @pytest.fixture(scope="session", autouse=True)

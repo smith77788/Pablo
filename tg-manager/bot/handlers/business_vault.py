@@ -25,6 +25,19 @@ log = logging.getLogger(__name__)
 router = Router(name="business_vault")
 
 
+def _is_own_private_destination(message, owner_id: int | None) -> bool:
+    """Private Vault content may be read/rendered only in the owner's bot DM."""
+    chat = getattr(message, "chat", None)
+    return (
+        owner_id is not None
+        and getattr(chat, "type", None) == "private"
+        and getattr(chat, "id", None) == owner_id
+        and getattr(message, "business_connection_id", None) is None
+        # Telegram's InaccessibleMessage has date=0; it cannot be a reply target.
+        and getattr(message, "date", None) != 0
+    )
+
+
 @router.message(Command("vault"))
 async def cmd_vault(message: Message, pool: asyncpg.Pool) -> None:
     """Экран «Хранилище»: статус подключения, инструкция и кнопка открытия архива."""
@@ -35,7 +48,9 @@ async def cmd_vault(message: Message, pool: asyncpg.Pool) -> None:
 async def send_vault_screen(message: Message, pool: asyncpg.Pool, uid) -> None:
     """Тот же экран для /vault и для кнопки «Подключить Хранилище» из /start
     (VaultCb a=how): ``message`` — куда отвечать, ``uid`` — чьё хранилище."""
-    conn = await vault.active_connection_for_owner(pool, uid) if uid else None
+    if not _is_own_private_destination(message, uid):
+        return
+    conn = await vault.active_connection_for_owner(pool, uid)
 
     from aiogram.utils.keyboard import InlineKeyboardBuilder
     kb = InlineKeyboardBuilder()
@@ -167,18 +182,31 @@ async def on_business_connection(event: BusinessConnection, bot: Bot,
         log.debug("vault: не удалось отправить уведомление о подключении owner=%s", owner_id)
 
 
-async def _owner_for(pool: asyncpg.Pool, conn_id: str | None) -> int | None:
+async def _enabled_event_owner(pool: asyncpg.Pool, conn_id: str | None) -> int | None:
     if not conn_id:
         return None
-    conn = await vault.get_connection(pool, conn_id)
-    return conn["owner_id"] if conn else None
+    try:
+        conn = await vault.get_connection(pool, conn_id)
+    except Exception as exc:
+        log.debug("vault: business grant unreadable (%s)", type(exc).__name__)
+        return None
+    if not conn or conn.get("is_enabled") is not True:
+        return None
+    owner_id = conn.get("owner_id")
+    return owner_id if type(owner_id) is int and owner_id > 0 else None
+
+
+def _is_private_business_chat(update) -> bool:
+    return getattr(getattr(update, "chat", None), "type", None) == "private"
 
 
 @router.business_message()
 async def on_business_message(message: Message, bot: Bot, pool: asyncpg.Pool) -> None:
     """Новое сообщение в бизнес-чате пользователя — архивируем + сенсор намерений."""
+    if not _is_private_business_chat(message):
+        return
     conn_id = getattr(message, "business_connection_id", None)
-    owner_id = await _owner_for(pool, conn_id)
+    owner_id = await _enabled_event_owner(pool, conn_id)
     if owner_id is None:
         log.debug("vault: business_message без известного подключения %s", conn_id)
         return
@@ -186,10 +214,11 @@ async def on_business_message(message: Message, bot: Bot, pool: asyncpg.Pool) ->
         await vault.archive_message(pool, message, owner_id, conn_id)
     except Exception:
         log.exception("vault: archive_message failed owner=%s", owner_id)
-    # Сенсор намерений: только ВХОДЯЩИЕ (что написал собеседник). Fail-open —
-    # сбой сенсора не должен ломать архивацию.
+    # Архивирующий вызов мог ожидать БД. Не передаём текст дальше,
+    # если за это время именно это подключение отозвали или оно сменило владельца.
     try:
-        if vault.direction_of(message, owner_id) == "in":
+        if (vault.direction_of(message, owner_id) == "in"
+                and await _enabled_event_owner(pool, conn_id) == owner_id):
             from services import intent_sensor
             await intent_sensor.scan_incoming(
                 pool, bot, owner_id, vault.peer_of(message), vault.text_of(message))
@@ -202,8 +231,10 @@ async def on_edited_business_message(message: Message, bot: Bot,
                                      pool: asyncpg.Pool) -> None:
     """Правка сообщения — сохраняем и старую, и новую версию; «ловец» шлёт
     было→стало (только для входящих правок собеседника)."""
+    if not _is_private_business_chat(message):
+        return
     conn_id = getattr(message, "business_connection_id", None)
-    owner_id = await _owner_for(pool, conn_id)
+    owner_id = await _enabled_event_owner(pool, conn_id)
     if owner_id is None:
         return
     try:
@@ -215,7 +246,7 @@ async def on_edited_business_message(message: Message, bot: Bot,
         return
     try:
         prefs = await vault.get_notify_prefs(pool, owner_id)
-        if not prefs["notify_edited"]:
+        if not prefs["notify_edited"] or await _enabled_event_owner(pool, conn_id) != owner_id:
             return
         who = _esc(info.get("peer_name") or "Собеседник")
         await bot.send_message(
@@ -233,7 +264,10 @@ async def on_deleted_business_messages(event: BusinessMessagesDeleted, bot: Bot,
                                        pool: asyncpg.Pool) -> None:
     """Удаление у пользователя — помечаем в архиве, контент СОХРАНЯЕМ; «ловец»
     шлёт, что именно удалил собеседник."""
-    owner_id = await _owner_for(pool, getattr(event, "business_connection_id", None))
+    if not _is_private_business_chat(event):
+        return
+    conn_id = getattr(event, "business_connection_id", None)
+    owner_id = await _enabled_event_owner(pool, conn_id)
     if owner_id is None:
         return
     chat_id = getattr(getattr(event, "chat", None), "id", None)
@@ -252,7 +286,7 @@ async def on_deleted_business_messages(event: BusinessMessagesDeleted, bot: Bot,
         return  # удалены только исходящие самого пользователя — не сигнал
     try:
         prefs = await vault.get_notify_prefs(pool, owner_id)
-        if not prefs["notify_deleted"]:
+        if not prefs["notify_deleted"] or await _enabled_event_owner(pool, conn_id) != owner_id:
             return
         who = _esc((incoming[0].get("peer_name")) or "Собеседник")
         lines = [f"🗑 <b>{who}</b> удалил сообщений: {len(incoming)}"]
@@ -489,8 +523,8 @@ _TOGGLES = {"done": ("handled", "handled"), "buy": ("purchased", "purchased"),
 async def on_vault_cb(cq: CallbackQuery, callback_data: VaultCb, pool: asyncpg.Pool,
                       state: FSMContext) -> None:
     uid = cq.from_user.id if cq.from_user else None
-    if not uid:
-        await cq.answer()
+    if not _is_own_private_destination(cq.message, uid):
+        await cq.answer("Откройте Хранилище в личном чате с ботом.", show_alert=True)
         return
     from services import vault_dialogs as vd
     a, c, f, p = callback_data.a, callback_data.c, callback_data.f, callback_data.p
@@ -547,10 +581,12 @@ async def on_vault_cb(cq: CallbackQuery, callback_data: VaultCb, pool: asyncpg.P
 async def on_vault_reply_text(message: Message, bot: Bot, pool: asyncpg.Pool,
                               state: FSMContext) -> None:
     uid = message.from_user.id if message.from_user else None
+    if not _is_own_private_destination(message, uid):
+        return
     data = await state.get_data()
     chat_id = data.get("vault_chat")
     await state.clear()
-    if not uid or not chat_id:
+    if not chat_id:
         return
     res = await vault.send_reply(pool, bot, uid, int(chat_id), message.text or "")
     if not res.get("ok"):
