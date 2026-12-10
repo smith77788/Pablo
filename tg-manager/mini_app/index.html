@@ -11116,7 +11116,17 @@ async function openSSE() {
     if (hLive) hLive.style.display = connected ? 'flex' : 'none';
     if (sseVal) sseVal.textContent = text;
   };
+  const markProgressUnavailable = () => {
+    if (gen !== _sseGen) return;
+    const notice = document.getElementById('opProgressNotice');
+    if (!notice) return;
+    notice.textContent = _hadOpProgress
+      ? 'Прогресс не обновляется. Показаны последние известные данные.'
+      : 'Прогресс операций пока недоступен. Проверим снова автоматически.';
+    notice.hidden = false;
+  };
   paintConnection(false, '🟡 Подключение…');
+  if (_hadOpProgress) markProgressUnavailable();
   const reconnect = delay => {
     if (gen !== _sseGen || _sseTimer !== null) return;
     const timer = setTimeout(() => {
@@ -11128,7 +11138,7 @@ async function openSSE() {
   // путь (см. urlTicket). Не дали пропуск — пробуем позже, как при обрыве.
   let ticket;
   try { ticket = await urlTicket('/api/miniapp/events'); }
-  catch(_) { reconnect(15000); return; }
+  catch(_) { markProgressUnavailable(); reconnect(15000); return; }
   if (gen !== _sseGen) return;
   const stream = new EventSource('/api/miniapp/events?ticket='+encodeURIComponent(ticket));
   SSE = stream;
@@ -11137,6 +11147,7 @@ async function openSSE() {
     SSE = null;
     try { stream.close(); } catch (_) {}
     paintConnection(false, '🟡 Переподключение…');
+    markProgressUnavailable();
   };
   stream.addEventListener('stats', e => {
     if (!isCurrent()) return;
@@ -11148,21 +11159,24 @@ async function openSSE() {
   });
   stream.addEventListener('op_progress_unavailable', () => {
     if (!isCurrent()) return;
-    const notice = document.getElementById('opProgressNotice');
-    if (notice) {
-      notice.textContent = _hadOpProgress
-        ? 'Прогресс не обновляется. Показаны последние известные данные.'
-        : 'Прогресс операций пока недоступен. Проверим снова автоматически.';
-      notice.hidden = false;
-    }
+    markProgressUnavailable();
   });
   stream.addEventListener('op_progress', e => {
     if (!isCurrent()) return;
     try {
       const items = JSON.parse(e.data)?.items;
-      if (!Array.isArray(items)) return;
-      const notice = document.getElementById('opProgressNotice');
-      if (notice) notice.hidden = true;
+      // Reject the whole unverifiable snapshot rather than painting partial or
+      // phantom rows as current. Zero total is legitimate before counting.
+      const ids = new Set();
+      const count = n => Number.isSafeInteger(n) && n >= 0;
+      if (!Array.isArray(items) || !items.every(op => {
+        if (!op || !Number.isSafeInteger(op.id) || op.id <= 0 || ids.has(op.id)
+            || !count(op.total) || !count(op.done) || !count(op.pct)
+            || (op.label != null && typeof op.label !== 'string')
+            || (op.op_type != null && typeof op.op_type !== 'string')) return false;
+        ids.add(op.id);
+        return true;
+      })) { markProgressUnavailable(); return; }
       renderOpProgress(items);
       // Панель живого прогресса живёт только на Главной. Списки операций и
       // карточка операции показывали те же числа, но замирали на момент
@@ -11171,7 +11185,9 @@ async function openSSE() {
       // идёт запущенный инвайт, видел неподвижное «0/340» и уходил обновлять
       // экран руками.
       liveOpRows(items);
-    } catch(_) {}
+      const notice = document.getElementById('opProgressNotice');
+      if (notice) notice.hidden = true;
+    } catch(_) { markProgressUnavailable(); }
   });
   // Бэкенд слал op_complete с самого начала, а подписчика не было: событие
   // считалось, сериализовалось, уходило по проводу — и выбрасывалось. Для
