@@ -165,6 +165,28 @@ for(const width of [320,390]){
     assert.deepEqual(writes,[]);
     await body(p).getByText('Второй бот',{exact:true}).first().waitFor();
 
+    await body(p).locator('summary').filter({hasText:'Управление ботом'}).tap();
+    const secondRemove=body(p).getByRole('button',{name:'Удалить бота'});
+    await secondRemove.tap();
+    await waitConfirm();
+    // Redraw the same card without switching objects. The original trigger
+    // is gone even though text, role, and ID at its position remain the same.
+    await secondRemove.evaluate(btn=>btn.replaceWith(btn.cloneNode(true)));
+    await accept();
+    assert.deepEqual(writes,[]);
+
+    await secondRemove.tap();
+    await waitConfirm();
+    // Simulate visibility loss and restoration in the same observer tick,
+    // preserving the original element and exact loaded identity.
+    await secondRemove.evaluate(btn=>{
+      const screen=btn.closest('.screen');
+      screen.classList.remove('show');
+      screen.classList.add('show');
+    });
+    await accept();
+    assert.deepEqual(writes,[]);
+
     await menu(p).tap();
     await p.locator('#resourceActionsSearch').fill('Поставить на паузу');
     await p.getByRole('button',{name:'Поставить на паузу',exact:true}).tap();
