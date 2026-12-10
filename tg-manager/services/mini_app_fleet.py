@@ -25,7 +25,7 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты флота на приложении мини-аппа."""
     from services.mini_app_api import (
         _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
-        _page_meta, _safe_fetch, log,
+        _page_meta, log,
     )
     from services.security import validate_string
 
@@ -59,15 +59,22 @@ def setup_routes(app: web.Application, pool) -> None:
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    def fleet_snapshot_unavailable() -> web.Response:
+        response = _err("Не удалось проверить состояние флота. Повторите запрос.", 503)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     async def fleet_diagnose(request: web.Request) -> web.Response:
         """Диагностика «почему флот не исполняет»: воронка отбора аккаунтов +
         конфиг + залипшие операции + последние реальные ошибки."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        from services import fleet_doctor
         try:
-            from services import fleet_doctor
             return _json_resp(await fleet_doctor.diagnose(pool, uid))
+        except fleet_doctor.FleetSnapshotUnavailable:
+            return fleet_snapshot_unavailable()
         except Exception:
             log.exception("fleet_diagnose uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -87,17 +94,21 @@ def setup_routes(app: web.Application, pool) -> None:
         if step not in fleet_doctor.FUNNEL_STEPS:
             return _err("Неизвестный шаг воронки", 400)
         limit = _list_limit(request, 100, 300)
-        rows = await _safe_fetch(
-            pool,
-            "SELECT id, phone, first_name, username, is_active, "
-            "(session_str IS NOT NULL AND session_str <> '') AS has_session, "
-            "COALESCE(acc_status,'active') AS acc_status, "
-            "(cooldown_until IS NOT NULL AND cooldown_until > NOW()) AS cd_active, "
-            "trust_score "
-            "FROM tg_accounts WHERE owner_id=$1 ORDER BY id",
-            uid,
-        )
-        blocked = fleet_doctor.step_blockers(fleet_doctor.snapshot_with_local_cooldown(rows), step)
+        try:
+            rows = await pool.fetch(
+                "SELECT id, phone, first_name, username, is_active, "
+                f"{fleet_doctor.HAS_SESSION_SQL} AS has_session, "
+                "COALESCE(acc_status,'active') AS acc_status, "
+                "(cooldown_until IS NOT NULL AND cooldown_until > NOW()) AS cd_active, "
+                "trust_score "
+                "FROM tg_accounts WHERE owner_id=$1 ORDER BY id",
+                uid,
+            )
+            blocked = fleet_doctor.step_blockers(fleet_doctor.snapshot_with_local_cooldown(rows), step)
+        except Exception as exc:
+            log.warning("fleet_diagnose_blocked snapshot unavailable owner=%s (%s)",
+                        uid, type(exc).__name__)
+            return fleet_snapshot_unavailable()
         items = [{
             "id": b.get("id"),
             "label": (b.get("first_name") or (("@" + b["username"]) if b.get("username") else None)

@@ -30,6 +30,13 @@ _DEAD_RU = dict(_acc_status.RU_LABEL)
 _TRUST_JOIN = 0.35
 _TRUST_INVITE = 0.50
 
+# Match the executor's definition of a present session without reading tokens.
+HAS_SESSION_SQL = "(session_str IS NOT NULL AND BTRIM(session_str, CHR(9)||CHR(10)||CHR(13)||' ') <> '')"
+
+
+class FleetSnapshotUnavailable(RuntimeError):
+    """Owner-scoped diagnostic snapshot could not be established."""
+
 
 def snapshot_with_local_cooldown(rows) -> list[dict]:
     """Same-process temporary pause signals, without any new admission decision.
@@ -237,7 +244,7 @@ async def _transport_summary(pool, owner_id: int) -> dict:
 
 async def diagnose(pool, owner_id: int) -> dict:
     """Полная диагностика: воронка + конфиг + залипшие op + последние ошибки."""
-    out = {"funnel": compute_funnel([]), "verdict": {}, "config": {},
+    out = {"config": {},
            "stuck": {}, "recent_errors": []}
     # Конфиг Telethon: без TG_API_ID/HASH не подключится НИ один аккаунт.
     try:
@@ -249,7 +256,7 @@ async def diagnose(pool, owner_id: int) -> dict:
     try:
         rows = await pool.fetch(
             "SELECT id, is_active, "
-            "(session_str IS NOT NULL AND session_str <> '') AS has_session, "
+            f"{HAS_SESSION_SQL} AS has_session, "
             "COALESCE(acc_status,'active') AS acc_status, "
             "(cooldown_until IS NOT NULL AND cooldown_until > NOW()) AS cd_active, "
             "trust_score, COALESCE(in_operation, FALSE) AS in_operation "
@@ -258,8 +265,9 @@ async def diagnose(pool, owner_id: int) -> dict:
         out["funnel"] = f
         out["verdict"] = verdict(f)
     except Exception as e:
-        log.warning("fleet_doctor.diagnose funnel failed owner=%s: %s", owner_id, e)
-        out["verdict"] = {"key": "error", "ok": False, "text": "Не удалось собрать диагностику."}
+        log.warning("fleet_doctor diagnostic snapshot unavailable owner=%s (%s)",
+                    owner_id, type(e).__name__)
+        raise FleetSnapshotUnavailable from e
 
     # Залипшие состояния, мешающие исполнению.
     try:
