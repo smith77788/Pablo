@@ -252,3 +252,161 @@ def test_a_broken_keyboard_still_delivers_the_saved_result(pool, monkeypatch):
     assert "Готово: 3" in reports[0].args[4]
     assert reports[0].kwargs["reply_markup"] is None
     assert reports[0].kwargs["link"] == {"fn": "openOpDetail", "arg": op_id}
+
+
+@pytest.mark.parametrize("fail_times", [1, 2])
+def test_runtime_conclusion_and_queue_ack_are_distinct(pool, monkeypatch, caplog, fail_times):
+    import logging
+
+    from services import op_worker
+    caplog.set_level(logging.INFO, logger=op_worker.log.name)
+    announced, _ = _stand(monkeypatch, {"status":"done","ok":3,"failed":0,
+                                       "summary":"private-synthetic-summary"})
+    op_id = _seed(pool)
+    flaky = _FlakyPool(pool, fail_times)
+    row = {"id":op_id,"owner_id":OWNER,"op_type":"contacts_sync","params":"{}"}
+    _run(op_worker._run_op_task(flaky, None, row))
+    computed = next((i for i,x in enumerate(caplog.messages)
+                     if "phase=result_computed" in x and f"op_id={op_id} " in x), None)
+    assert computed is not None
+    assert "private-synthetic-summary" not in caplog.messages[computed]
+    expected = "terminal_write_confirmed" if fail_times==1 else "terminal_write_unconfirmed"
+    witnessed = [i for i,x in enumerate(caplog.messages) if expected in x and f"op={op_id}" in x]
+    assert len(witnessed)==1 and witnessed[0]>computed
+    state = _run(pool.fetchval("SELECT status FROM operation_queue WHERE id=$1", op_id))
+    assert state==("done" if fail_times==1 else "running")
+    assert len(announced)==(1 if fail_times==1 else 0)
+
+
+@pytest.mark.parametrize("phase", ["after-ack", "after-ack-status-outage", "closed-elsewhere", "before-close"])
+def test_report_error_cannot_disable_an_account_after_a_saved_outcome(
+    pool, monkeypatch, caplog, phase,
+):
+    from urllib.parse import urlsplit
+    from unittest.mock import AsyncMock
+
+    from services import infra_memory, op_worker
+
+    assert urlsplit(DSN).hostname in {"127.0.0.1", "::1", "localhost"}
+    _, metrics = _stand(monkeypatch, {"status": "done", "ok": 3, "failed": 0})
+    account_id = 91039751
+    op_id = _seed(pool)
+    marker = "synthetic-private-report-detail"
+    error = RuntimeError("SESSION_REVOKED: " + marker)
+    retry = AsyncMock(return_value=True)
+    failed = False
+    async def broken_report(*args, **kwargs):
+        nonlocal failed
+        failed = True
+        raise error
+
+    announce = AsyncMock(side_effect=broken_report)
+    memory = []
+    monkeypatch.setattr(op_worker, "_maybe_requeue", retry)
+    monkeypatch.setattr(op_worker, "_announce_op_outcome", announce)
+    monkeypatch.setattr(infra_memory, "record_account_op", lambda *a, **kw: memory.append(kw))
+
+    class StatusReader:
+        reads = 0
+
+        async def fetchrow(self, query, *args, **kwargs):
+            if failed and query == "SELECT status FROM operation_queue WHERE id=$1":
+                self.reads += 1
+                if phase == "after-ack-status-outage":
+                    raise ConnectionError("synthetic status read unavailable")
+            return await pool.fetchrow(query, *args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(pool, name)
+
+    reader = StatusReader()
+    if phase in {"before-close", "closed-elsewhere"}:
+        async def fail_before_own_close(*args):
+            nonlocal failed
+            if phase == "closed-elsewhere":
+                await pool.execute(
+                    "UPDATE operation_queue SET status='cancelled', finished_at=now() WHERE id=$1",
+                    op_id,
+                )
+            failed = True
+            raise error
+        monkeypatch.setattr(op_worker, "handler_for", lambda _: fail_before_own_close)
+
+    row = {"id": op_id, "owner_id": OWNER, "op_type": "contacts_sync",
+           "params": {"account_ids": [account_id]}}
+    _run(pool.execute(
+        "INSERT INTO tg_accounts(id,owner_id,is_active,acc_status) VALUES($1,$2,TRUE,'active')",
+        account_id, OWNER,
+    ))
+    try:
+        _run(op_worker._run_op_task(reader, None, row))
+        state = _run(pool.fetchrow(
+            "SELECT is_active,acc_status,status_reason FROM tg_accounts WHERE id=$1", account_id))
+        saved = _run(pool.fetchval("SELECT status FROM operation_queue WHERE id=$1", op_id))
+        if phase == "before-close":
+            assert (state["is_active"], state["acc_status"], saved) == (True, "active", "running")
+            assert state["status_reason"] is None
+            retry.assert_awaited_once()
+            assert reader.reads == 1
+            assert not any(name == "infragram_op_report_after_close_total" for name, _ in metrics)
+        else:
+            expected = "cancelled" if phase == "closed-elsewhere" else "done"
+            assert (state["is_active"], state["acc_status"], saved) == (True, "active", expected)
+            assert state["status_reason"] is None
+            assert reader.reads == (1 if phase == "closed-elsewhere" else 0)
+            assert [m for m in metrics if m[0] == "infragram_op_report_after_close_total"] == [
+                ("infragram_op_report_after_close_total", 1.0)]
+            assert marker not in caplog.text
+            assert not any(item.get("success") is False for item in memory)
+            retry.assert_not_awaited()
+    finally:
+        _run(pool.execute("DELETE FROM tg_accounts WHERE id=$1", account_id))
+
+
+@pytest.mark.parametrize("mode", ["owned", "transferred", "foreign", "mixed", "same-owner-batch", "collision"])
+def test_outer_session_failure_never_infers_failed_account_from_selection(pool, monkeypatch, caplog, mode):
+    from urllib.parse import urlsplit
+    from unittest.mock import AsyncMock
+
+    from services import infra_memory, op_worker
+
+    assert urlsplit(DSN).hostname in {"127.0.0.1", "::1", "localhost"}
+    _stand(monkeypatch, {"status": "done", "ok": 1, "failed": 0})
+    own_id, foreign_id = 9601101, 9601102
+    foreign_owner = OWNER + 1
+    op_id = _seed(pool)
+    detail = "synthetic-private-session-detail"
+
+    async def fail(*_):
+        if mode == "transferred":
+            await pool.execute("UPDATE tg_accounts SET owner_id=$1 WHERE id=$2", foreign_owner, own_id)
+        kind = "AUTH_KEY_DUPLICATED" if mode == "collision" else "SESSION_REVOKED"
+        raise RuntimeError(kind + ": " + detail)
+
+    monkeypatch.setattr(op_worker, "handler_for", lambda _: fail)
+    monkeypatch.setattr(op_worker, "_maybe_requeue", AsyncMock(return_value=True))
+    monkeypatch.setattr(infra_memory, "record_account_op", lambda *a, **k: None)
+    _run(pool.execute(
+        """INSERT INTO tg_accounts(id, owner_id, is_active, acc_status)
+           VALUES($1,$3,TRUE,'active'),($2,$4,TRUE,'active')""",
+        own_id, foreign_id, OWNER, OWNER if mode == "same-owner-batch" else foreign_owner,
+    ))
+    try:
+        ids = [own_id, foreign_id] if mode in {"mixed", "same-owner-batch"} else [
+            foreign_id if mode == "foreign" else own_id,
+        ]
+        row = {"id": op_id, "owner_id": OWNER, "op_type": "contacts_sync",
+               "params": {"account_ids": ids}}
+        _run(op_worker._run_op_task(pool, None, row))
+        accounts = _run(pool.fetch(
+            "SELECT owner_id, is_active, acc_status, status_reason FROM tg_accounts "
+            "WHERE id=ANY($1::bigint[]) ORDER BY id", [own_id, foreign_id]))
+        second_owner = OWNER if mode == "same-owner-batch" else foreign_owner
+        assert tuple(accounts[1]) == (second_owner, True, "active", None)
+        expected_owner = foreign_owner if mode == "transferred" else OWNER
+        assert tuple(accounts[0]) == (expected_owner, True, "active", None)
+        if mode != "collision":
+            assert "session_failure_unattributed" in caplog.text
+            assert detail not in caplog.text
+    finally:
+        _run(pool.execute("DELETE FROM tg_accounts WHERE id=ANY($1::bigint[])", [own_id, foreign_id]))

@@ -25,6 +25,8 @@ import ast
 import os
 import re
 
+from services.op_status import IN_FLIGHT
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = "services/op_worker.py"
 
@@ -52,6 +54,89 @@ def _functions(src: str) -> list[tuple[str, str]]:
     return out
 
 
+def _plain_bindings(fn, name):
+    """Collect simple local assignments; unknown binding shapes prove nothing."""
+    nodes = list(ast.walk(fn))
+    if any(
+        (n is not fn and isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)))
+        or isinstance(n, (ast.Match, ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal))
+        or isinstance(n, ast.arg) and n.arg == name
+        or isinstance(n, ast.ExceptHandler) and n.name == name
+        for n in nodes
+    ):
+        return []
+    assignments = [n for n in nodes if isinstance(n, ast.Assign) and len(n.targets) == 1
+                   and isinstance(n.targets[0], ast.Name) and n.targets[0].id == name]
+    bound = {id(n.targets[0]) for n in assignments}
+    assigned = {id(n) for n in nodes if isinstance(n, ast.Name) and n.id == name
+                and isinstance(n.ctx, (ast.Store, ast.Del))}
+    return [n.value for n in assignments] if bound == assigned else []
+
+
+def _proven_wait_assignment(body: str, param: int) -> bool:
+    """Exempt a bound SQL parameter only when every possible local value is in flight.
+
+    Restrict the proof to one visible update, plain literals and an exact
+    positional binding. All other SQL/AST shapes retain the original check.
+    """
+    if body.count("UPDATE operation_queue") != 1 or param < 1:
+        return False
+    try:
+        fn = ast.parse(body).body[0]
+    except (SyntaxError, IndexError):
+        return False
+    if not isinstance(fn, (ast.AsyncFunctionDef, ast.FunctionDef)):
+        return False
+    calls = [
+        n for n in ast.walk(fn) if isinstance(n, ast.Call) and n.args
+        and isinstance(n.func, ast.Attribute) and n.func.attr == "execute"
+        and "UPDATE operation_queue" in ast.unparse(n.args[0])
+    ]
+    if len(calls) != 1:
+        return False
+    query, *args = calls[0].args
+    if isinstance(query, ast.Constant) and isinstance(query.value, str):
+        sql = query.value
+    elif isinstance(query, ast.JoinedStr):
+        parts = []
+        for part in query.values:
+            if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                parts.append(part.value)
+            elif (isinstance(part, ast.FormattedValue) and isinstance(part.value, ast.Name)
+                  and part.conversion == -1 and part.format_spec is None):
+                values = _plain_bindings(fn, part.value.id)
+                if len(values) != 1 or not isinstance(values[0], ast.Constant) or not isinstance(values[0].value, str):
+                    return False
+                parts.append(values[0].value)
+            else:
+                return False
+        sql = "".join(parts)
+    else:
+        return False
+    set_part = re.split(r"\bWHERE\b", sql, maxsplit=1, flags=re.I)[0]
+    if re.findall(r"\bstatus\s*=\s*\$(\d+)\b", set_part) != [str(param)]:
+        return False
+    expanded = []
+    for arg in args:
+        if isinstance(arg, ast.Starred):
+            if not isinstance(arg.value, ast.Name):
+                return False
+            values = _plain_bindings(fn, arg.value.id)
+            if (len(values) != 1 or not isinstance(values[0], ast.Tuple)
+                    or any(isinstance(v, ast.Starred) for v in values[0].elts)):
+                return False
+            expanded.extend(values[0].elts)
+        else:
+            expanded.append(arg)
+    if len(expanded) < param or not isinstance(expanded[param - 1], ast.Name):
+        return False
+    values = _plain_bindings(fn, expanded[param - 1].id)
+    return bool(values) and all(
+        isinstance(v, ast.Constant) and isinstance(v.value, str) and v.value in IN_FLIGHT
+        for v in values
+    )
+
+
 def _writes_terminal_status(body: str) -> bool:
     """Пишет ли функция в operation_queue терминальный статус.
 
@@ -70,7 +155,8 @@ def _writes_terminal_status(body: str) -> bool:
             continue
         if re.search(r"status\s*=\s*'(%s)'" % "|".join(_TERMINAL), set_part):
             return True
-        if re.search(r"status\s*=\s*\$\d", set_part):
+        dynamic = re.search(r"status\s*=\s*\$(\d+)", set_part)
+        if dynamic and not _proven_wait_assignment(body, int(dynamic.group(1))):
             return True
     return False
 
@@ -92,6 +178,20 @@ def test_every_terminal_close_announces_its_outcome():
         "её не будет ни на графике исходов, ни в памяти организма, ни в "
         "подписанном аудит-трейле:\n  " + "\n  ".join(silent)
     )
+
+
+def test_dynamic_status_exception_checks_values_and_bound_argument():
+    bodies = dict(_functions(_read(SRC)))
+    for name in ("_admit_claimed_dispatch", "_project_effect_gate"):
+        source = bodies[name]
+        assert not _writes_terminal_status(source), name
+        for value in ("done", "partial", "cancelled", "failed"):
+            altered = source.replace('"paused"', repr(value), 1)
+            assert altered != source and _writes_terminal_status(altered), (name, value)
+        indirect = source.replace('"waiting_approval"', 'read_status()', 1)
+        assert _writes_terminal_status(indirect), name
+    swapped = bodies["_project_effect_gate"].replace("op_id,status,timeout", "status,op_id,timeout", 1)
+    assert _writes_terminal_status(swapped)
 
 
 def test_the_detector_actually_finds_the_closers():
