@@ -2743,24 +2743,33 @@ def account_wanted_by_operation(acc_id: int) -> bool:
 
 
 
-async def _confirm_waited_account_lease(pool, op_id, ids):
-    """A batch leaving capacity wait cannot acquire after durable cancellation."""
+async def _confirm_waited_account_lease(pool, op_id, ids, *, joining=()):
+    """Revalidate owner intent before the already-waiting attempt reserves a session."""
+    attempt = _current_dispatch_attempt.get()
+    if op_id is None or (attempt is not None and attempt[0] != op_id):
+        return None
+    condition = ""
+    args = (op_id,)
+    if attempt is not None:
+        condition = " AND owner_id=$2 AND claimed_by=$3 AND started_at=$4"
+        args = attempt
     async with pool.acquire() as conn, conn.transaction():
-        # The owner cancel path locks the same operation row. No leases are
-        # acquired if it cancelled first; no Telegram work runs in this txn.
-        attempt = _current_dispatch_attempt.get()
-        if attempt is not None and attempt[0] == op_id:
-            runnable = await conn.fetchval(
-                "SELECT id FROM operation_queue WHERE id=$1 AND status='running' "
-                "AND owner_id=$2 AND claimed_by=$3 AND started_at=$4 FOR SHARE",
-                *attempt,
-            )
-        else:
-            runnable = await conn.fetchval(
-                "SELECT id FROM operation_queue WHERE id=$1 AND status='running' FOR SHARE",
-                op_id,
-            )
-        if runnable is None:
+        # Owner writes serialize on this row. Keep the lock through the lease
+        # transaction, but never do Telegram work while the row is locked.
+        row = await conn.fetchrow(
+            "SELECT params->'stopped_account_ids' AS stopped FROM operation_queue "
+            "WHERE id=$1 AND status='running' " + condition
+            + " AND pause_requested IS NOT TRUE AND requires_approval IS NOT TRUE"
+            " AND (scheduled_for IS NULL OR scheduled_for <= now())"
+            " AND COALESCE(params->>'restart_pass','false')='false' FOR SHARE",
+            *args,
+        )
+        if row is None:
+            return None
+        stopped = set(_as_id_list(row["stopped"]))
+        # Stop-all writes the IDs before the separate whole-operation cancel.
+        # A deferred share join has no DB account UPDATE, but is still admission.
+        if stopped.intersection(ids) or stopped.intersection(joining):
             return None
         return await _db_claim(ids, confirmation_pool=conn)
 
@@ -2819,7 +2828,7 @@ async def _claim_with_provisional(
                     budget = max(budget, len(local))
                 if pending + len(local) <= budget:
                     request = (
-                        _confirm_waited_account_lease(pool, fence_op_id, local) if waited
+                        _confirm_waited_account_lease(pool, fence_op_id, local, joining=joinable) if waited
                         else _db_claim(local, confirmation_pool=pool)
                     )
                     ticket = _DailyProvisionalLease(
