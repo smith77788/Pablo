@@ -66,6 +66,11 @@ def test_confirmed_private_factory_starts_through_the_real_loop(monkeypatch, use
             assert title == "F-A"
             assert megagroup is is_group
             assert not boundary.done(), "same confirmed operation reached transport twice"
+            lease = await pool.fetchrow(
+                "SELECT in_operation,op_lease_owner,op_lease_until>now() FROM tg_accounts WHERE id=$1",
+                account,
+            )
+            assert lease is not None and tuple(lease) == (True, worker._WORKER_ID, True)
             boundary.set_result(perf_counter())
             return {"channel_id": 701000 + owner - 68120001, "title": title, "access_hash": 1,
                     "type": "supergroup" if megagroup else "channel"}
@@ -82,6 +87,11 @@ def test_confirmed_private_factory_starts_through_the_real_loop(monkeypatch, use
             app = web.Application()
             mini_app_api.setup_routes(app,pool)
             async with TestClient(TestServer(app)) as client:
+                # Match production startup: claim and release use this pool.
+                # Without it a failed release leaves a process-local quarantine
+                # that outlives this fixture and can fence a later monitor test.
+                previous_pool = worker._db_pool
+                worker.init_op_worker_pool(pool)
                 loop_task = asyncio.create_task(worker.run(pool,None))
                 try:
                     await asyncio.wait_for(first_scan.wait(),4)
@@ -108,10 +118,19 @@ def test_confirmed_private_factory_starts_through_the_real_loop(monkeypatch, use
                         await asyncio.wait_for(asyncio.gather(*tasks),5)
                     assert (await pool.fetchval("SELECT status FROM operation_queue WHERE id=$1",op))=="done"
                     assert (await pool.fetchval("SELECT count(*) FROM operation_queue WHERE owner_id=$1",owner))==1
+                    released = await pool.fetchrow(
+                        "SELECT in_operation,op_lease_owner,op_lease_until FROM tg_accounts WHERE id=$1",
+                        account,
+                    )
+                    assert released is not None and tuple(released) == (False, None, None)
+                    assert account not in worker._daily_uncertain_releases
                 finally:
                     loop_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await loop_task
+                    try:
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await loop_task
+                    finally:
+                        worker.init_op_worker_pool(previous_pool)
     asyncio.run(run())
 
 
