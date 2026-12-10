@@ -648,10 +648,29 @@ async def send_reply(pool, bot, owner_id: int, chat_id: int, text: str) -> dict:
     text = (text or "").strip()
     if not text:
         return {"ok": False, "error": "Пустое сообщение"}
-    conn = await active_connection_for_owner(pool, owner_id)
-    if not conn:
-        return {"ok": False, "error": "Нет активного бизнес-подключения — переподключите бота."}
-    if not conn.get("can_reply"):
+    # The vault dialog is keyed by owner+peer, not by the most recently
+    # updated connection. Only an exact inbound observation on one live
+    # connection can select a sending identity. Telegram still enforces
+    # current peer-level permission at delivery; never retry on another link.
+    if type(chat_id) is not int or not 0 < chat_id <= 2**63 - 1:
+        return {"ok": False, "error": "Не удалось подтвердить личный диалог для ответа."}
+    links = await pool.fetch(
+        """SELECT c.connection_id, c.can_reply
+           FROM business_connections c
+           WHERE c.owner_id=$1 AND c.is_enabled=TRUE
+             AND EXISTS (
+                 SELECT 1 FROM vault_messages m
+                 WHERE m.owner_id=c.owner_id AND m.chat_id=$2
+                   AND m.connection_id=c.connection_id
+                   AND m.direction='in' AND m.peer_user_id=$2
+             )
+           ORDER BY c.connection_id LIMIT 2""",
+        owner_id, chat_id,
+    )
+    if len(links) != 1:
+        return {"ok": False, "error": "Не удалось однозначно связать диалог с действующим бизнес-подключением."}
+    conn = links[0]
+    if conn["can_reply"] is not True:
         return {"ok": False, "error": "У бота нет права отвечать. Включите его в настройках бизнес-аккаунта."}
     try:
         sent = await bot.send_message(chat_id, text[:4096],
