@@ -7,22 +7,20 @@ handler replaced so no Telegram session or other external action is possible.
 from __future__ import annotations
 
 import asyncio
-import os
 from urllib.parse import urlsplit
 
 import asyncpg
 import pytest
 
-DSN = os.getenv("INFRAGRAM_TEST_DSN")
-pytestmark = pytest.mark.skipif(not DSN, reason="requires disposable PostgreSQL")
+pytestmark = pytest.mark.asyncio
 _QUICK = '{"account_ids":[12],"check_spambot":false}'
 
 
-async def _exercise(monkeypatch, scenario):
+async def _exercise(monkeypatch, scenario, dsn):
     from services import op_worker as worker
     from services import shared_sessions
 
-    assert urlsplit(DSN).hostname in {"127.0.0.1", "localhost", "::1"}
+    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
 
     async def no_refresh(_pool):
         return None
@@ -43,9 +41,11 @@ async def _exercise(monkeypatch, scenario):
 
     monkeypatch.setattr(worker, "_run_op_task_guarded", observe)
 
-    async with asyncpg.create_pool(DSN, min_size=2, max_size=4) as pool:
+    async with asyncpg.create_pool(dsn, min_size=2, max_size=4) as pool:
         owner = 68121300
-        await pool.execute("DELETE FROM executor_lease")
+        # A normal claim can select operations from any owner.
+        assert await pool.fetchval("SELECT count(*) FROM operation_queue") == 0
+        assert await pool.fetchval("SELECT count(*) FROM executor_lease") == 0
         try:
 
             async def seed(
@@ -82,7 +82,7 @@ async def _exercise(monkeypatch, scenario):
             )
 
 
-def test_health_hint_waits_for_strict_fifo_but_normal_claim_still_batches(monkeypatch):
+async def test_health_hint_waits_for_strict_fifo_but_normal_claim_still_batches(monkeypatch, migrated_test_dsn):
     async def scenario(pool, seed, claim, leased, called, _worker, owner):
         # Even with four slots, the hint cannot pass older ordinary work.
         older = await seed("bulk_create_channels", uid=owner + 1)
@@ -114,10 +114,10 @@ def test_health_hint_waits_for_strict_fifo_but_normal_claim_still_batches(monkey
         assert set(called) == {older, first, later}
         assert len(called) == 3, "a lost hint still uses the standard batch poll"
 
-    asyncio.run(_exercise(monkeypatch, scenario))
+    await _exercise(monkeypatch, scenario, migrated_test_dsn)
 
 
-def test_health_hint_only_claims_exact_matching_head_once(monkeypatch):
+async def test_health_hint_only_claims_exact_matching_head_once(monkeypatch, migrated_test_dsn):
     async def scenario(pool, seed, claim, leased, called, _worker, owner):
         first = await seed(
             params='{"account_ids":[12],"check_spambot":false,"cross_owner":false}'
@@ -142,10 +142,10 @@ def test_health_hint_only_claims_exact_matching_head_once(monkeypatch):
         await claim(health_hint_ids=(later,))
         assert called == [first, later]
 
-    asyncio.run(_exercise(monkeypatch, scenario))
+    await _exercise(monkeypatch, scenario, migrated_test_dsn)
 
 
-def test_health_hint_keeps_durable_normal_gates_and_rejects_admin_shape(monkeypatch):
+async def test_health_hint_keeps_durable_normal_gates_and_rejects_admin_shape(monkeypatch, migrated_test_dsn):
     async def scenario(pool, seed, claim, leased, called, worker, owner):
         first = await seed()
         await leased()
@@ -225,13 +225,16 @@ def test_health_hint_keeps_durable_normal_gates_and_rejects_admin_shape(monkeypa
         await claim(health_hint_ids=(first,))
         assert called == [first]
 
-    asyncio.run(_exercise(monkeypatch, scenario))
+    await _exercise(monkeypatch, scenario, migrated_test_dsn)
 
 
 @pytest.mark.parametrize(
     "use_hint", [False, True], ids=["periodic-fallback", "idle-hint"]
 )
-def test_quick_owner_health_submit_to_durable_receipt(monkeypatch, use_hint):
+async def test_quick_owner_health_submit_to_durable_receipt(
+    monkeypatch, use_hint, migrated_test_dsn,
+):
+    dsn = migrated_test_dsn
     from contextlib import contextmanager, suppress
     from time import perf_counter
 
@@ -241,14 +244,16 @@ def test_quick_owner_health_submit_to_durable_receipt(monkeypatch, use_hint):
     from services import (
         account_health,
         account_manager,
+        bg_tasks,
         mini_app_api,
+        op_circuit_breaker,
         operation_bus,
         owner_health_hint,
     )
     from services import op_worker as worker
     from services.mini_app_auth import make_token
 
-    assert urlsplit(DSN).hostname in {"127.0.0.1", "localhost", "::1"}
+    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
     secret = "1:private-owner-health-http-fixture"
     for key in ("BOT_TOKEN", "MANAGER_BOT_TOKEN"):
         monkeypatch.setenv(key, secret)
@@ -268,6 +273,7 @@ def test_quick_owner_health_submit_to_durable_receipt(monkeypatch, use_hint):
     monkeypatch.setattr(worker, "_active_op_tasks", set())
     monkeypatch.setattr(worker, "_op_started_mono", {})
     monkeypatch.setattr(account_health, "_health_cache", {})
+    monkeypatch.setattr(bg_tasks, "_bg_tasks", set())
     monkeypatch.setattr(account_manager, "_OWNER_PROXY_POLICY", {})
     monkeypatch.setattr(account_manager, "_OWNER_IPV6_SUBNET", {})
     monkeypatch.setattr(account_manager, "_ACC_TRANSPORT", {})
@@ -308,11 +314,9 @@ def test_quick_owner_health_submit_to_durable_receipt(monkeypatch, use_hint):
 
         monkeypatch.setattr(owner_health_hint, "listen", observe_idle)
         owner = 68121311 + use_hint
-        async with asyncpg.create_pool(DSN, min_size=2, max_size=8) as pool:
-            await pool.execute(
-                "ALTER TABLE platform_users ADD COLUMN IF NOT EXISTS settings_json TEXT"
-            )
-            await pool.execute("DELETE FROM executor_lease")
+        async with asyncpg.create_pool(dsn, min_size=2, max_size=8) as pool:
+            assert await pool.fetchval("SELECT count(*) FROM operation_queue") == 0
+            assert await pool.fetchval("SELECT count(*) FROM executor_lease") == 0
             await pool.execute("INSERT INTO platform_users(user_id) VALUES($1)", owner)
             account = await pool.fetchval(
                 "INSERT INTO tg_accounts(owner_id,phone,session_str,is_active,acc_status) "
@@ -322,10 +326,13 @@ def test_quick_owner_health_submit_to_durable_receipt(monkeypatch, use_hint):
             )
             app = web.Application()
             mini_app_api.setup_routes(app, pool)
+            previous_pool = worker._db_pool
+            previous_circuit_pool = op_circuit_breaker._db_pool
             worker.init_op_worker_pool(pool)
-            loop_task = asyncio.create_task(worker.run(pool, None))
+            loop_task = None
             try:
                 async with TestClient(TestServer(app)) as client:
+                    loop_task = asyncio.create_task(worker.run(pool, None))
                     await asyncio.wait_for(waiting.wait(), 4)
                     # The signed HTTP submit follows an empty regular scan.
                     t0 = perf_counter()
@@ -367,28 +374,25 @@ def test_quick_owner_health_submit_to_durable_receipt(monkeypatch, use_hint):
                 # будильник на постановку — тот же обычный разбор, только сразу.
                 assert elapsed < worker._POLL_INTERVAL - 2
             finally:
-                loop_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await loop_task
-                await asyncio.gather(
-                    *list(worker._active_op_tasks), return_exceptions=True
-                )
-                await pool.execute(
-                    "DELETE FROM operation_queue WHERE owner_id=$1", owner
-                )
-                await pool.execute("DELETE FROM tg_accounts WHERE id=$1", account)
-                await pool.execute("DELETE FROM platform_users WHERE user_id=$1", owner)
-                await pool.execute(
-                    "DELETE FROM executor_lease WHERE worker_id=$1", worker._WORKER_ID
-                )
-                worker.init_op_worker_pool(None)
+                try:
+                    if loop_task is not None:
+                        loop_task.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await loop_task
+                    await asyncio.gather(
+                        *list(worker._active_op_tasks), return_exceptions=True
+                    )
+                    await bg_tasks.drain(timeout=2)
+                finally:
+                    worker.init_op_worker_pool(previous_pool)
+                    op_circuit_breaker.set_pool(previous_circuit_pool)
 
-    asyncio.run(run())
+    await run()
 
 
 @pytest.mark.parametrize("blocked_on", ["table", "pool"])
-def test_health_hint_yields_to_regular_scan_when_database_is_busy(
-    monkeypatch, blocked_on
+async def test_health_hint_yields_to_regular_scan_when_database_is_busy(
+    monkeypatch, blocked_on, migrated_test_dsn
 ):
     from contextlib import AsyncExitStack
     from time import perf_counter
@@ -424,10 +428,10 @@ def test_health_hint_yields_to_regular_scan_when_database_is_busy(
         await claim()
         assert called == [op], "the next normal scan still starts the queued check"
 
-    asyncio.run(_exercise(monkeypatch, scenario))
+    await _exercise(monkeypatch, scenario, migrated_test_dsn)
 
 
-def test_health_hint_launches_confirmed_claim_despite_pool_release_error(monkeypatch):
+async def test_health_hint_launches_confirmed_claim_despite_pool_release_error(monkeypatch, migrated_test_dsn):
     from contextlib import asynccontextmanager
 
     async def scenario(pool, seed, claim, leased, called, worker, _owner):
@@ -469,14 +473,14 @@ def test_health_hint_launches_confirmed_claim_despite_pool_release_error(monkeyp
         await claim(health_hint_ids=(op,))
         assert called == [op]
 
-    asyncio.run(_exercise(monkeypatch, scenario))
+    await _exercise(monkeypatch, scenario, migrated_test_dsn)
 
 
 @pytest.mark.parametrize(
     "scenario_name", ["committed", "paused", "approval", "new_attempt", "rolled_back"]
 )
-def test_health_hint_reconciles_only_its_exact_unconfirmed_attempt(
-    monkeypatch, scenario_name
+async def test_health_hint_reconciles_only_its_exact_unconfirmed_attempt(
+    monkeypatch, scenario_name, migrated_test_dsn
 ):
     from contextlib import asynccontextmanager
 
@@ -612,4 +616,4 @@ def test_health_hint_reconciles_only_its_exact_unconfirmed_attempt(
         await claim()
         assert called == [op], "only a subsequent normal scan can launch exactly once"
 
-    asyncio.run(_exercise(monkeypatch, scenario))
+    await _exercise(monkeypatch, scenario, migrated_test_dsn)

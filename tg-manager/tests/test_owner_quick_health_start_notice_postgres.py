@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from contextlib import contextmanager, suppress
 from time import perf_counter
 from types import SimpleNamespace
@@ -12,28 +11,30 @@ from urllib.parse import urlsplit
 import asyncpg
 import pytest
 
-DSN = os.getenv("INFRAGRAM_TEST_DSN")
-pytestmark = pytest.mark.skipif(not DSN, reason="requires disposable PostgreSQL")
 
-
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "full", [False, True], ids=["quick-feed-only", "full-retains-start-dm"]
 )
-def test_signed_health_start_notice_does_not_delay_quick_result(monkeypatch, full):
+async def test_signed_health_start_notice_does_not_delay_quick_result(
+    monkeypatch, full, migrated_test_dsn,
+):
     from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer
     from bot.callbacks import BmCb
     from services import (
         account_health,
         account_manager,
+        bg_tasks,
         mini_app_api,
+        op_circuit_breaker,
         operation_bus,
         owner_health_hint,
     )
     from services import op_worker as worker
     from services.mini_app_auth import make_token
 
-    assert urlsplit(DSN).hostname in {"127.0.0.1", "localhost", "::1"}
+    assert urlsplit(migrated_test_dsn).hostname in {"127.0.0.1", "localhost", "::1"}
     secret = "1:private-owner-health-notice-fixture"
     for key in ("BOT_TOKEN", "MANAGER_BOT_TOKEN"):
         monkeypatch.setenv(key, secret)
@@ -43,6 +44,7 @@ def test_signed_health_start_notice_does_not_delay_quick_result(monkeypatch, ful
     monkeypatch.setattr(worker, "_shutting_down", False)
     monkeypatch.setattr(worker, "_active_op_ids", set())
     monkeypatch.setattr(worker, "_active_op_tasks", set())
+    monkeypatch.setattr(bg_tasks, "_bg_tasks", set())
     monkeypatch.setattr(worker, "_op_started_mono", {})
     monkeypatch.setattr(account_health, "_health_cache", {})
     monkeypatch.setattr(account_manager, "_OWNER_PROXY_POLICY", {})
@@ -95,11 +97,11 @@ def test_signed_health_start_notice_does_not_delay_quick_result(monkeypatch, ful
                 yield wake
 
         monkeypatch.setattr(owner_health_hint, "listen", observe_idle)
-        async with asyncpg.create_pool(DSN, min_size=2, max_size=8) as pool:
-            await pool.execute(
-                "ALTER TABLE platform_users ADD COLUMN IF NOT EXISTS settings_json TEXT"
-            )
-            await pool.execute("DELETE FROM executor_lease")
+        # This executor claims the global queue across owners. Other cases may
+        # intentionally leave pending test work in the shared suite database.
+        async with asyncpg.create_pool(migrated_test_dsn, min_size=2, max_size=8) as pool:
+            assert await pool.fetchval("SELECT count(*) FROM operation_queue") == 0
+            assert await pool.fetchval("SELECT count(*) FROM executor_lease") == 0
             await pool.execute("INSERT INTO platform_users(user_id) VALUES($1)", owner)
             account = await pool.fetchval(
                 "INSERT INTO tg_accounts(owner_id,phone,session_str,is_active,acc_status) "
@@ -109,10 +111,12 @@ def test_signed_health_start_notice_does_not_delay_quick_result(monkeypatch, ful
             )
             app = web.Application()
             mini_app_api.setup_routes(app, pool)
+            previous_pool, previous_circuit_pool = worker._db_pool, op_circuit_breaker._db_pool
             worker.init_op_worker_pool(pool)
-            loop_task = asyncio.create_task(worker.run(pool, FakeBot()))
+            loop_task = None
             try:
                 async with TestClient(TestServer(app)) as client:
+                    loop_task = asyncio.create_task(worker.run(pool, FakeBot()))
                     await asyncio.wait_for(waiting.wait(), 4)
                     headers = {"Authorization": "Bearer " + make_token(owner, secret)}
                     posted_at = perf_counter()
@@ -205,26 +209,17 @@ def test_signed_health_start_notice_does_not_delay_quick_result(monkeypatch, ful
                 else:
                     assert elapsed < start_notice_delay
             finally:
-                loop_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await loop_task
-                await asyncio.gather(
-                    *list(worker._active_op_tasks), return_exceptions=True
-                )
-                await pool.execute(
-                    "DELETE FROM notification_outbox WHERE user_id=$1", owner
-                )
-                await pool.execute(
-                    "DELETE FROM notification_feed WHERE owner_id=$1", owner
-                )
-                await pool.execute(
-                    "DELETE FROM operation_queue WHERE owner_id=$1", owner
-                )
-                await pool.execute("DELETE FROM tg_accounts WHERE id=$1", account)
-                await pool.execute("DELETE FROM platform_users WHERE user_id=$1", owner)
-                await pool.execute(
-                    "DELETE FROM executor_lease WHERE worker_id=$1", worker._WORKER_ID
-                )
-                worker.init_op_worker_pool(None)
+                try:
+                    if loop_task is not None:
+                        loop_task.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await loop_task
+                    await asyncio.gather(
+                        *list(worker._active_op_tasks), return_exceptions=True
+                    )
+                    await bg_tasks.drain(timeout=2)
+                finally:
+                    worker.init_op_worker_pool(previous_pool)
+                    op_circuit_breaker.set_pool(previous_circuit_pool)
 
-    asyncio.run(run())
+    await run()
