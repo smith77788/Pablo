@@ -8,6 +8,7 @@ on:
   pull_request:
     paths:
       - "tg-manager/**"
+      - ".github/workflows/tests.yml"
 
 # Отмена устаревших прогонов — только для pull request.
 #
@@ -26,7 +27,9 @@ concurrency:
 
 jobs:
   pytest:
-    runs-on: ubuntu-latest
+    # Keep the runner on an OS supported by the pinned Playwright below.
+    # ubuntu-latest moved to 26.04, where Playwright 1.57 rejects Chromium.
+    runs-on: ubuntu-24.04
     # НАБОР ИДЁТ ЧЕТЫРЬМЯ ЧАСТЯМИ ПАРАЛЛЕЛЬНО (с 01.11.2026). Одним прогоном он
     # занимал 18–24 минуты и рос; части делятся по файлам с учётом веса
     # (tests/sharding.py, веса — tests/shard_weights.json), у каждой свой
