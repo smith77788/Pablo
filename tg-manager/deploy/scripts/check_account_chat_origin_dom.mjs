@@ -266,3 +266,35 @@ for(const width of [320,390])test(`${width}px Back before a covered console read
   assert.deepEqual(writes,[]);
   assert.equal(auth.length,before);
 });
+
+for (const width of [320,390]) for (const status of [400,503]){
+  test(`${width}px active multipart upload: HTTP ${status} error remains safe and does not replay`,async t=>{
+    const {p,take,writes,hold,takeWrite,history}=await fixture(t,width);
+    await p.evaluate(()=>{window.currentChat=openAccountChat(10,'200','Допустимый чат');});
+    await (await take()).reply({messages:[]});
+    await p.evaluate(()=>window.currentChat);
+    const field=p.locator('#achatInput');
+    await field.fill('Черновик остаётся при отказе');
+    const pick=p.waitForEvent('filechooser');
+    await p.locator('#s-accchat').locator('button[title^="Прикрепить файл"]').click();
+    hold();
+    await (await pick).setFiles({name:'fixture.txt',mimeType:'text/plain',buffer:Buffer.from('synthetic')});
+    const write=await takeWrite();
+    const detail=status===503?'Синтетическая техническая строка оператора':'Файл превышает лимит';
+    await write.reply(status,{detail});
+    await field.evaluate(el=>new Promise(resolve=>{
+      if(!el.disabled)return resolve();
+      const observer=new MutationObserver(()=>{if(!el.disabled){observer.disconnect();resolve();}});
+      observer.observe(el,{attributes:true,attributeFilter:['disabled']});
+    }));
+    assert.deepEqual(writes,['/api/miniapp/account/10/dialog/200/send_file']);
+    assert.deepEqual(history,[]);
+    assert.equal(await field.inputValue(),'Черновик остаётся при отказе');
+    if(status===503){
+      assert.equal(await p.getByText(detail,{exact:false}).count(),0,'5xx diagnostic text must stay out of the UI');
+      await p.getByText('Не удалось подтвердить отправку. Проверьте чат перед повтором.',{exact:false}).waitFor({timeout:1500});
+    }else{
+      await p.getByText(detail,{exact:false}).waitFor({timeout:1500});
+    }
+  });
+}

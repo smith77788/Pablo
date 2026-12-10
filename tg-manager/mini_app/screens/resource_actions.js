@@ -269,8 +269,11 @@ function showResourceActions(title, actions, trigger) {
     .filter(([, items]) => items.length);
   if (!dialog || dialog.open || !(actions.primary.length || groups.length)) return;
   dialog.botCatalogueOrigin = Boolean(trigger?.closest?.('#s-bots'));
-  dialog.channelCardOrigin = trigger?.id === 'chd-resource-menu';
-  const channelScope = dialog.channelCardOrigin ? _editorAuth() : null;
+  const cardOrigin = trigger?.id === 'chd-resource-menu' ? 'channel'
+    : trigger?.id === 'acd-resource-menu' ? 'account'
+    : trigger?.id === 'bd-resource-menu' ? 'bot' : null;
+  dialog.cardOrigin = cardOrigin;
+  const cardScope = cardOrigin ? _editorAuth() : null;
   document.getElementById('resourceActionsTitle').textContent = title;
   let restoreFocus = true;
   const more = document.getElementById('resourceActionsMore');
@@ -290,8 +293,8 @@ function showResourceActions(title, actions, trigger) {
     button.textContent = label;
     button.addEventListener('click', () => {
       if (!dialog.open || !button.isConnected) return;
-      if (channelScope !== null && _editorAuth() !== channelScope) {
-        withdrawChannelCardMenu();
+      if (cardScope !== null && _editorAuth() !== cardScope) {
+        _withdrawCardResourceActions(cardOrigin);
         return;
       }
       restoreFocus = false;
@@ -341,13 +344,32 @@ function withdrawBotCatalogueMenu() {
 }
 
 function withdrawChannelCardMenu() {
-  _withdrawResourceActions('channelCardOrigin');
+  _withdrawCardResourceActions('channel');
+}
+
+function withdrawAccountCardMenu() {
+  _withdrawCardResourceActions('account');
+}
+
+function withdrawBotCardMenu() {
+  _withdrawCardResourceActions('bot');
+}
+
+function _withdrawCardResourceActions(origin) {
+  const dialog = document.getElementById('resourceActions');
+  if (dialog?.cardOrigin !== origin) return;
+  dialog.cardOrigin = null;
+  _clearResourceActions(dialog);
 }
 
 function _withdrawResourceActions(origin) {
   const dialog = document.getElementById('resourceActions');
   if (dialog?.[origin] !== true) return;
   dialog[origin] = false;
+  _clearResourceActions(dialog);
+}
+
+function _clearResourceActions(dialog) {
   if (dialog.open) dialog.close();
   for (const id of ['resourceActionsTitle','resourceActionsPrimary','resourceActionsSecondary']) {
     document.getElementById(id)?.replaceChildren();

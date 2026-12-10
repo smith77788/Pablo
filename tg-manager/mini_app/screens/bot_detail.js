@@ -9,7 +9,35 @@
 // ПОСЛЕ основного блока, поэтому объявления глобальных переменных экрана
 // остаются в index.html.
 
-let _botCardSequence = 0;
+let _botCardSequence = 0, _botCardSession = null, _botCardResume = null;
+function _retireBotCard() {
+  ++_botCardSequence;
+  _botCardSession = _botCardResume = null;
+  CUR_BOT = null;
+  withdrawBotCardMenu();
+  prepareResourceCardMenu('bd-resource-menu', 'bot', null);
+  txt('bd-name', 'Бот');
+  txt('bd-body', '');
+}
+function _clearBotCardAfterSessionChange() {
+  _retireBotCard();
+  txt('bd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+}
+function _resumeBotCard() {
+  if (_botCardSession === null) {
+    const target = _cardBackTarget('s-botdetail');
+    if (target) openBot(target.id);
+    else _clearBotCardAfterSessionChange();
+    return;
+  }
+  if (_botCardSession !== _editorAuth()) {
+    _clearBotCardAfterSessionChange();
+    return;
+  }
+  const resume = _botCardResume;
+  _botCardResume = null;
+  resume?.();
+}
 const _botScreenReads = new Map();
 function _botStartRead(screen, botId) {
   const read = {botId, token: TK};
@@ -23,25 +51,36 @@ function _botShowsRead(screen, read) {
   return _botOwnsRead(screen, read) && document.getElementById(screen)?.classList.contains('show');
 }
 async function openBot(botId) {
+  _botCardResume = null;
   const seq = ++_botCardSequence, session = _editorAuth();
+  _botCardSession = session;
   const visible = () => seq === _botCardSequence && document.getElementById('s-botdetail')?.classList.contains('show');
   const active = () => visible() && session === _editorAuth();
+  const deferWhileCovered = () => {
+    if (visible()) return false;
+    if (seq === _botCardSequence && STACK.includes('s-botdetail')) {
+      _botCardResume = () => { if (active()) openBot(botId); };
+    }
+    return true;
+  };
   const expected = typeof botId === 'string' ? botId : Number.isSafeInteger(botId) ? String(botId) : '';
   const valid = /^[1-9]\d{0,18}$/.test(expected) && (expected.length < 19 || expected <= '9223372036854775807');
-  const resourceMenu = prepareResourceCardMenu('bd-resource-menu', 'bot', expected);
-  const b = valid && BOTS.find(x => catalogResourceId(x, 'bot') === expected);
-  const name = b?(b.username?'@'+b.username:(b.first_name||'Бот #'+expected)):'Бот';
-  CUR_BOT = valid ? {id:botId, name} : null;
-  txt('bd-name', esc(name));
+  withdrawBotCardMenu();
+  const resourceMenu = prepareResourceCardMenu('bd-resource-menu', 'bot', expected, active);
+  CUR_BOT = valid ? {id:botId, name:'Бот'} : null;
+  // The catalogue is not authoritative for this read. Don't display its
+  // cached private title before the exact detail has been verified.
+  txt('bd-name', 'Бот');
   txt('bd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-botdetail');
+  _rememberCardBackTarget('s-botdetail', valid ? expected : null, session);
   if (!valid) {
     txt('bd-body', invalidResourceNotice('Не удалось определить точный ID бота. Откройте карточку из списка.'));
     return;
   }
   try {
-    const d = await api('/api/miniapp/bot/'+expected, {editorScope:session});
-    if (!visible()) return;
+    const d = await api('/api/miniapp/bot/'+expected, {editorScope:session, editorActive:active});
+    if (deferWhileCovered()) return;
     if (!active()) throw new Error('Сеанс изменился');
     if (String(CUR_BOT?.id) !== expected) return;
     const actual = d?.bot;
@@ -50,6 +89,9 @@ async function openBot(botId) {
         || ('bot_id_text' in actual ? actual.bot_id_text : Number.isSafeInteger(id) && String(id)) !== expected) {
       throw new Error('Ответ не совпал с выбранным ботом.');
     }
+    const name = actual.username ? '@'+actual.username : (actual.first_name || 'Бот #'+expected);
+    CUR_BOT.name = name;
+    txt('bd-name', esc(name));
     // Existing action handlers use numeric IDs. Never offer them for an
     // identity they cannot represent faithfully.
     if (!Number.isSafeInteger(id)) {
@@ -64,14 +106,8 @@ async function openBot(botId) {
     resourceMenu(actual);
     modernizeIcons(document.getElementById('s-botdetail'));
   } catch(e) {
-    if (!visible()) return;
-    if (!active()) {
-      CUR_BOT = null;
-      txt('bd-name', 'Бот');
-      // Do not retry an old resource automatically after authorization changed.
-      txt('bd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
-      return;
-    }
+    if (deferWhileCovered()) return;
+    if (!active()) { _clearBotCardAfterSessionChange(); return; }
     txt('bd-body', errHtml(errRu(e), retryCall('openBot', botId)));
   }
 }

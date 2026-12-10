@@ -11970,6 +11970,19 @@ function filterMore(q) {
 
 // ── Navigation ─────────────────────────────────────────
 const TAB_SCREENS = ['s-home','s-bots','s-accounts','s-broadcasts','s-more'];
+// Detail DOM is a singleton, but the same card kind can appear twice in a
+// non-adjacent stack. Keep only the exact origin for each slot, never its DOM.
+const _cardBackTargets = new Map();
+function _rememberCardBackTarget(screen, id, session) {
+  if (STACK.at(-1) !== screen) return;
+  if (id === null) _cardBackTargets.delete(STACK.length - 1);
+  else _cardBackTargets.set(STACK.length - 1, {screen,id,session});
+}
+function _cardBackTarget(screen) {
+  const target = _cardBackTargets.get(STACK.length - 1);
+  return target?.screen === screen && target.session === _editorAuth() ? target : null;
+}
+
 
 function closeAllModals() {
   document.getElementById('gpEcoPicker')?.dismiss();
@@ -11982,7 +11995,10 @@ function goTab(tab) {
   closeAllModals();
   try { tg.BackButton?.hide(); } catch(_) {}
   if (STACK.length) {
+    if (STACK.includes('s-accdetail') && typeof _retireAccountCard === 'function') _retireAccountCard();
+    if (STACK.includes('s-botdetail') && typeof _retireBotCard === 'function') _retireBotCard();
     STACK=[];
+    _cardBackTargets.clear();
     document.querySelectorAll('.screen').forEach(s=>{
       if (!TAB_SCREENS.includes(s.id)) s.classList.remove('show');
     });
@@ -12357,6 +12373,7 @@ function push(sid) {
     document.querySelectorAll('.screen.show').forEach(s => uxRememberScroll(s.id));
   }
   document.querySelectorAll('.screen.show').forEach(s=>s.classList.remove('show'));
+  _cardBackTargets.delete(STACK.length);
   STACK.push(sid);
   STACK_REV++;
   const el = document.getElementById(sid);
@@ -12387,7 +12404,10 @@ function back() {
   closeAllModals();
   if (!STACK.length) return;
   const id = STACK.pop();
+  _cardBackTargets.delete(STACK.length);
   if (id === 's-chdetail') _retireChannelCard();
+  if (id === 's-accdetail') _retireAccountCard();
+  if (id === 's-botdetail') _retireBotCard();
   if (id === 's-accchat') ACC_CHAT_TARGET = null;
   else if (id === 's-accdialogs') ACC_DIALOG_ORIGIN = null;
   else if (id === 's-acccontacts') ACC_CONTACT_ORIGIN = null;
@@ -12399,6 +12419,8 @@ function back() {
   if (prev === 's-bots' && typeof observeBotCatalogueSession === 'function') observeBotCatalogueSession();
   if (pel) pel.classList.add('show');
   if (prev === 's-chdetail') _resumeCoveredChannel();
+  if (prev === 's-accdetail') _resumeAccountCard();
+  if (prev === 's-botdetail') _resumeBotCard();
   if (prev === 's-accchat' || prev === 's-accdialogs' || prev === 's-acccontacts') resumeAccountConsole(prev);
   if (prev === 's-globalpresence' && gpRefresh) openGlobalPresence(false,true);
   if (prev === 's-gpdetail' && gpRefresh && _GPD_ARGS) openGpDetail(..._GPD_ARGS);
@@ -15607,8 +15629,10 @@ async function submitAccountChat(target, suffix, body, draft, errorText) {
     await reloadAccountChat();
   } catch(e) {
     if (active()) {
-      const message = !Number.isInteger(e?.status)
-        ? 'Не удалось подтвердить отправку. Проверьте чат перед повтором.'
+      const status = e?.status;
+      const uncertain = 'Не удалось подтвердить отправку. Проверьте чат перед повтором.';
+      const message = !Number.isInteger(status) || status >= 500
+        ? _errText(e, null, uncertain)
         : errRu(e,errorText);
       toast('⚠️ '+message);
     } else dropAccountChatOnScopeChange(target);

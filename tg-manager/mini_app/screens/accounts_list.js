@@ -589,42 +589,77 @@ async function exportAccountsJson() {
 }
 
 // ── Account Detail ─────────────────────────────────────
-let _accCardSequence = 0;
+let _accCardOrigin = null;
+function _retireAccountCard() {
+  _accCardOrigin = null;
+  window._accDetail = null;
+  withdrawAccountCardMenu();
+  prepareResourceCardMenu('acd-resource-menu', 'account', null);
+  txt('acd-name', 'Аккаунт');
+  txt('acd-body', '');
+}
+function _clearAccountCardAfterSessionChange() {
+  _retireAccountCard();
+  txt('acd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+}
+function _resumeAccountCard() {
+  const origin = _accCardOrigin;
+  if (!origin) {
+    const target = _cardBackTarget('s-accdetail');
+    if (target) openAccount(target.id);
+    else _clearAccountCardAfterSessionChange();
+    return;
+  }
+  if (origin.session !== _editorAuth()) { _clearAccountCardAfterSessionChange(); return; }
+  const resume = origin.resume || origin.resumeRisk;
+  origin.resume = origin.resumeRisk = null;
+  resume?.();
+}
 async function openAccount(accId) {
-  const seq = ++_accCardSequence, session = _editorAuth();
-  const visible = () => seq === _accCardSequence &&
+  const session = _editorAuth();
+  const origin = _accCardOrigin = {session, resume:null, resumeRisk:null};
+  const visible = () => _accCardOrigin === origin &&
     document.getElementById('s-accdetail')?.classList.contains('show');
   const active = () => visible() && session === _editorAuth();
   const id = typeof accId === 'string' && /^[1-9]\d{0,9}$/.test(accId) ? Number(accId) : accId;
   const valid = Number.isInteger(id) && id > 0 && id <= 2147483647;
-  const resourceMenu = prepareResourceCardMenu('acd-resource-menu', 'account', id);
+  const deferWhileCovered = () => {
+    if (visible()) return false;
+    if (_accCardOrigin === origin && STACK.includes('s-accdetail')) {
+      origin.resume = () => openAccount(id);
+    }
+    return true;
+  };
+  withdrawAccountCardMenu();
+  const resourceMenu = prepareResourceCardMenu('acd-resource-menu', 'account', id, active);
   window._accDetail = null;
-  const a = valid && CUR_ACCS.find(x=>x.id==id);
-  const name = a?(a.first_name||(a.username?'@'+a.username:a.phone||'Аккаунт #'+id)):'Аккаунт';
-  txt('acd-name', esc(name));
+  // A cached list label is not proof that this card belongs to this session.
+  txt('acd-name', 'Аккаунт');
   txt('acd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-accdetail');
+  _rememberCardBackTarget('s-accdetail', valid ? id : null, session);
   if (!valid) {
     txt('acd-body', invalidResourceNotice('Не удалось определить аккаунт. Откройте карточку из списка.'));
     return;
   }
+  const readRisk = () => loadAccBanRisk(id, active, session, () => {
+    if (_accCardOrigin === origin && STACK.includes('s-accdetail')) origin.resumeRisk = readRisk;
+  });
   try {
-    const d = await api('/api/miniapp/account/'+id, {editorScope:session});
-    if (!visible()) return;
+    const d = await api('/api/miniapp/account/'+id, {editorScope:session, editorActive:active});
+    if (deferWhileCovered()) return;
     if (!active()) throw new Error('Сеанс изменился');
     if (d?.account?.id !== id) throw new Error('Ответ не совпал с выбранным аккаунтом.');
+    const a = d.account;
+    txt('acd-name', esc(a.first_name || (a.username ? '@' + a.username : a.phone || 'Аккаунт')));
     txt('acd-body', buildAccDetail(d)
         + '<div id="acdBanRisk" style="padding:0 16px 10px"></div>');
-    window._accDetail = d.account;
-    resourceMenu(d.account);
-    loadAccBanRisk(id, active, session);
+    window._accDetail = a;
+    resourceMenu(a);
+    readRisk();
   } catch(e) {
-    if (!visible()) return;
-    if (!active()) {
-      txt('acd-name', 'Аккаунт');
-      txt('acd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
-      return;
-    }
+    if (deferWhileCovered()) return;
+    if (!active()) { _clearAccountCardAfterSessionChange(); return; }
     txt('acd-body', errHtml(errRu(e), retryCall('openAccount', id)));
   }
 }
@@ -633,20 +668,26 @@ async function openAccount(accId) {
 // тревогу в Telegram при «критично», но спросить балл по своей воле было
 // негде: владелец узнавал о риске только из тревоги — поздно и только про
 // критичные.
-async function loadAccBanRisk(accId, isCurrent, session) {
+async function loadAccBanRisk(accId, isCurrent, session, onCovered) {
   const el = document.getElementById('acdBanRisk');
   if (!el) return;
   el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Считаю риск бана…</div>';
+  const canRender = () => {
+    if (!el.isConnected) return false;
+    if (isCurrent()) return true;
+    onCovered?.();
+    return false;
+  };
   let d;
   try {
-    d = await api('/api/miniapp/account/' + accId + '/ban_risk', {editorScope:session});
+    d = await api('/api/miniapp/account/' + accId + '/ban_risk', {editorScope:session, editorActive:isCurrent});
   } catch (e) {
-    if (!el.isConnected || !isCurrent()) return;
+    if (!canRender()) return;
     el.innerHTML = '<div style="font-size:12px;color:var(--hint)">'
       + esc(errRu(e, 'Риск бана не посчитался')) + '</div>';
     return;
   }
-  if (!el.isConnected || !isCurrent()) return;
+  if (!canRender()) return;
   if (d.failed || typeof d.risk_score !== 'number' || !Number.isFinite(d.risk_score)) {
     // Ноль баллов читается как «всё спокойно» — а посчитать не вышло.
     el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Риск бана посчитать не вышло — это не «риск низкий».</div>';
