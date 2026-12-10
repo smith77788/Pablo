@@ -137,19 +137,25 @@ async def test_backup_keeps_both_copies_and_warns_on_counter_rehearsal(monkeypat
 @pytest.mark.asyncio
 async def test_catalog_only_drill_does_not_require_sequence_select_or_ownership():
     import asyncpg
-    from tests.test_backup_drill_s3_and_owner_data import _db
+    from tests.test_backup_drill_s3_and_owner_data import _create_test_login, _db
 
-    db = "drill_seq_role"
+    from uuid import uuid4
+
+    suffix = uuid4().hex
+    db, role = "fixture_bk_db_" + suffix, "fixture_bk_login_" + suffix
     pool = await _fresh(db)
+    role_created = False
     try:
-        await pool.execute("""
-            CREATE ROLE drill_metadata_fixture LOGIN;
+        password = await _create_test_login(pool, role)
+        role_created = True
+        await pool.execute(f"""
             CREATE TABLE public.drill_notes(id int, body text);
             CREATE SEQUENCE public.drill_owner_only;
-            GRANT SELECT ON public.drill_notes TO drill_metadata_fixture;
+            GRANT SELECT ON public.drill_notes TO {role};
         """)
-        role_pool = await asyncpg.create_pool(_db(db), user="drill_metadata_fixture", min_size=1, max_size=1)
+        role_pool = await asyncpg.create_pool(_db(db), user=role, password=password, min_size=1, max_size=1)
         try:
+            assert await role_pool.fetchval("SELECT current_user") == role
             assert not await role_pool.fetchval("SELECT has_sequence_privilege('public.drill_owner_only', 'SELECT')")
             assert not await role_pool.fetchval("SELECT has_sequence_privilege('public.drill_owner_only', 'UPDATE')")
             report = await bk.restore_drill(role_pool, archive({"drill_owner_only": 5}))
@@ -160,8 +166,9 @@ async def test_catalog_only_drill_does_not_require_sequence_select_or_ownership(
     finally:
         await pool.close()
         await _drop(db)
-        admin = await asyncpg.connect(os.environ["INFRAGRAM_TEST_DSN"])
-        try:
-            await admin.execute("DROP ROLE IF EXISTS drill_metadata_fixture")
-        finally:
-            await admin.close()
+        if role_created:
+            admin = await asyncpg.connect(os.environ["INFRAGRAM_TEST_DSN"])
+            try:
+                await admin.execute(f"DROP ROLE {role}")
+            finally:
+                await admin.close()
