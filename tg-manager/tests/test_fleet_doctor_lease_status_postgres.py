@@ -1,0 +1,109 @@
+"""Read the Fleet Doctor's database lease metric without claiming a session."""
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+import os
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import asyncpg
+import pytest
+
+from services import fleet_doctor
+
+DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.skipif(urlsplit(DSN).hostname != "127.0.0.1", reason="requires disposable loopback PostgreSQL"),
+]
+
+
+@asynccontextmanager
+async def _fixture():
+    name = "test_migration_fleet_lease_" + uuid4().hex
+    admin = await asyncpg.connect(DSN)
+    try:
+        await admin.execute(f"CREATE DATABASE {name}")
+        conn = await asyncpg.connect(DSN, database=name)
+        try:
+            await conn.execute("""
+                CREATE TABLE tg_accounts (
+                    id integer PRIMARY KEY, owner_id bigint NOT NULL, is_active boolean,
+                    session_str text, acc_status text, cooldown_until timestamptz,
+                    trust_score double precision, in_operation boolean,
+                    op_lease_until timestamptz, op_lease_owner text,
+                    proxy_id int, cf_relay_url text
+                );
+                CREATE TABLE operation_queue (
+                    id integer PRIMARY KEY, owner_id bigint, status text, op_type text,
+                    label text, error_msg text, last_error text, finished_at timestamptz, result jsonb
+                );
+            """)
+            async with conn.transaction():
+                yield conn
+        finally:
+            await conn.close()
+    finally:
+        try:
+            await admin.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+        finally:
+            await admin.close()
+
+
+@pytest.mark.parametrize("flag, expiration, expected_busy, expected_stale", [
+    (True, "NOW() - interval '1 second'", 0, 1),
+    (True, "NULL", 0, 1),
+    (False, "NOW() + interval '1 second'", 1, 0),
+    (False, "NOW()", 1, 0),
+    (True, "NOW() + interval '1 second'", 1, 0),
+    (False, "NULL", 0, 0),
+])
+async def test_fleet_doctor_reports_database_lease_and_not_raw_flag(
+    flag, expiration, expected_busy, expected_stale,
+):
+    async with _fixture() as conn:
+        # NOW remains the same in this DB transaction: equality is intentional.
+        await conn.execute(f"""
+            INSERT INTO tg_accounts VALUES
+                (1,111,TRUE,'synthetic','active',NOW()+interval '4 hours',
+                 0.84,$1,{expiration},'worker-a',NULL,NULL),
+                (2,222,TRUE,'synthetic','active',NULL,
+                 0.9,TRUE,NOW()+interval '1 second','worker-b',NULL,NULL)
+        """, flag)
+        before = await conn.fetch("SELECT * FROM tg_accounts ORDER BY id")
+        report = (await fleet_doctor.diagnose(conn, 111))["funnel"]
+        assert report["total"] == 1
+        assert report["in_operation"] == expected_busy
+        assert report.get("stale_operation_flags", 0) == expected_stale
+        assert report["not_cooldown"] == 0  # lease metric never makes a paused account eligible
+        assert (await conn.fetch("SELECT * FROM tg_accounts ORDER BY id")) == before
+
+
+async def test_signed_fleet_diagnostics_counts_only_requesting_owners_durable_lease(monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from services import mini_app_api, mini_app_fleet
+    from services.mini_app_auth import make_token
+
+    secret = "local-diagnostic-fixture"
+    monkeypatch.setattr(mini_app_api, "_bot_token", lambda: secret)
+    async with _fixture() as conn:
+        await conn.execute("""
+            INSERT INTO tg_accounts VALUES
+                (1,111,TRUE,'synthetic','active',NULL,0.84,TRUE,NULL,NULL,NULL,NULL),
+                (2,222,TRUE,'synthetic','active',NULL,0.9,FALSE,NOW(),'worker-b',NULL,NULL)
+        """)
+        app = web.Application()
+        mini_app_fleet.setup_routes(app, conn)
+        async with TestClient(TestServer(app)) as client:
+            url = "/api/miniapp/fleet/diagnose"
+            async with client.get(url) as r:
+                assert r.status == 401
+            for owner, expected_busy, expected_stale in ((111, 0, 1), (222, 1, 0)):
+                async with client.get(url, headers={
+                    "Authorization": "Bearer " + make_token(owner, secret)
+                }) as r:
+                    assert r.status == 200
+                    f = (await r.json())["funnel"]
+                    assert (f["total"], f["in_operation"]) == (1, expected_busy)
+                    assert f.get("stale_operation_flags", 0) == expected_stale
