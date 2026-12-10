@@ -745,18 +745,25 @@ def setup_routes(app: web.Application, pool) -> None:
         if op_id:
             # Скоуп владельца — в самом запросе; служебные цели (промоут,
             # ссылка в ЛС) не считаются, как и везде в счётчиках целей.
+            # One conclusive result per (executor, target). Keep the raw
+            # history separately; a later retry/started event is not an outcome.
+            # Use the journal id to break same-transaction timestamp ties.
             _rows = await _safe_fetch(pool,
-                "SELECT ol.acc_id,"
-                " COUNT(DISTINCT ol.target) FILTER (WHERE lower(ol.status)='ok') AS ok,"
-                " COUNT(DISTINCT ol.target) FILTER (WHERE lower(ol.status)"
-                "   IN ('error','fail','failed')) AS err,"
-                " (array_agg(ol.message ORDER BY ol.id DESC) FILTER (WHERE lower(ol.status)"
-                "   IN ('error','fail','failed')))[1] AS last_err"
+                "WITH latest AS ("
+                " SELECT DISTINCT ON (ol.acc_id, ol.target) ol.acc_id, ol.id,"
+                "   lower(ol.status) IN ('ok','success','sent','done') AS succeeded"
                 " FROM operation_log ol"
                 " WHERE ol.op_id=$1 AND ol.acc_id IS NOT NULL"
+                " AND lower(ol.status) IN ('ok','success','sent','done','error','fail','failed')"
                 " AND EXISTS (SELECT 1 FROM operation_queue q WHERE q.id=$1 AND q.owner_id=$2)"
                 + _obus.REAL_TARGET_SQL.replace("target", "ol.target") +
-                " GROUP BY ol.acc_id", op_id, uid)
+                " ORDER BY ol.acc_id, ol.target, ol.id DESC"
+                "), totals AS ("
+                " SELECT acc_id, COUNT(*) FILTER (WHERE succeeded) AS ok,"
+                "   COUNT(*) FILTER (WHERE NOT succeeded) AS err,"
+                "   MAX(id) FILTER (WHERE NOT succeeded) AS recent_error FROM latest GROUP BY acc_id"
+                ") SELECT totals.acc_id, totals.ok, totals.err, err.message AS last_err"
+                " FROM totals LEFT JOIN operation_log err ON err.id=totals.recent_error", op_id, uid)
             for _r in (_rows or []):
                 outcome[int(_r["acc_id"])] = {
                     "ok": int(_r["ok"] or 0), "err": int(_r["err"] or 0),
