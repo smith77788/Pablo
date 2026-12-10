@@ -27,7 +27,7 @@ from services import op_worker
 
 
 @pytest.fixture(autouse=True)
-def _reset_account_claims():
+def _reset_account_claims(monkeypatch):
     """_exec_mass_invite теперь клеймит аккаунты (_claim_available_accounts). В
     проде claim освобождается в finally _run_op_task, но тут мы зовём исполнитель
     НАПРЯМУЮ — авто-release не срабатывает, и claim протекает в глобальный
@@ -35,6 +35,15 @@ def _reset_account_claims():
     Сбрасываем состояние вокруг каждого теста."""
     op_worker._accounts_in_use.clear()
     op_worker._operation_account_locks.clear()
+
+    async def release_synthetic(ids):
+        # This stand has no durable lease store or external client. A local
+        # fixture release is confirmed only for its own synthetic IDs.
+        assert op_worker._db_pool is None
+        assert set(ids) <= {row["id"] for row in ACCOUNTS}
+        return True
+
+    monkeypatch.setattr(op_worker, "_db_release", release_synthetic)
     yield
     op_worker._accounts_in_use.clear()
     op_worker._operation_account_locks.clear()

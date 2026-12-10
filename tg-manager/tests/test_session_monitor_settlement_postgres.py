@@ -1,33 +1,11 @@
 """Late monitor observations cannot overwrite a replacement Telegram session."""
 from __future__ import annotations
 
-import os
 from datetime import timedelta
 from unittest.mock import AsyncMock
-from urllib.parse import urlsplit
 
 import asyncpg
 import pytest
-
-
-async def _sweep_only(pool, aid: int) -> list[int]:
-    """Сузить проход монитора до одного аккаунта — и вернуть, кого спрятали.
-
-    `_check_all_sessions` берёт ВСЕ активные аккаунты базы, а тест утверждает
-    «проверен ровно мой». В одиночку он зелёный, в наборе красный: соседние
-    файлы оставляют свои аккаунты, и проход честно проверяет и их (на этой базе
-    их набралось 65). Тот же класс, что чужие pending-строки в тестах очереди:
-    фикстура обязана убирать чужое, а не надеяться на пустую базу.
-
-    Прячем ровно тем признаком, которым монитор пропускает занятые аккаунты
-    (`in_operation`), и возвращаем список, чтобы снять признак в finally.
-    """
-    rows = await pool.fetch(
-        "UPDATE tg_accounts SET in_operation=TRUE"
-        " WHERE id <> $1 AND is_active = TRUE AND session_str IS NOT NULL"
-        "   AND COALESCE(in_operation, FALSE) = FALSE RETURNING id", aid,
-    )
-    return [int(r["id"]) for r in rows]
 
 
 @pytest.mark.asyncio
@@ -52,17 +30,14 @@ async def _sweep_only(pool, aid: int) -> list[int]:
         ("event_write_failed", "session_expired"),
     ],
 )
-async def test_periodic_monitor_settles_only_its_current_observation(monkeypatch, change, status):
-    dsn = os.getenv("INFRAGRAM_TEST_DSN")
-    if not dsn:
-        pytest.skip("disposable PostgreSQL required")
-    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
-
+async def test_periodic_monitor_settles_only_its_current_observation(monkeypatch, change, status, migrated_test_dsn):
     from services import account_alarm, account_shield, session_watch
     from services import account_manager as am
     from services import op_worker as worker
     from services import session_monitor_verdict
 
+    # Each sweep sees only the one synthetic account and never toggles
+    # other fixtures' rows. IDs are also disjoint from shared low sequences.
     owner = 9718491
     session = "synthetic-session-monitor-settlement"
     watch_record = AsyncMock()
@@ -76,17 +51,17 @@ async def test_periodic_monitor_settles_only_its_current_observation(monkeypatch
     def no_real_client(*_args, **_kwargs):
         pytest.fail("settlement test must not construct a Telegram client")
 
-    async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
+    async with asyncpg.create_pool(migrated_test_dsn, min_size=1, max_size=4) as pool:
         proxy_id = await pool.fetchval(
             "INSERT INTO user_proxies(owner_id,proxy_url,is_active) "
             "VALUES($1,'socks5://192.0.2.10:3128',TRUE) RETURNING id", owner,
         )
         aid = await pool.fetchval(
-            "INSERT INTO tg_accounts(owner_id,phone,session_str,is_active,acc_status,"
+            "INSERT INTO tg_accounts(id,owner_id,phone,session_str,is_active,acc_status,"
             "status_reason,session_conflict_at,proxy_id,cf_relay_url) "
-            "VALUES($1,'fixture-monitor-settlement',$2,TRUE,'active','previous evidence',"
-            "now()-interval '1 hour',$3,'https://fixture-settlement.invalid') RETURNING id",
-            owner, session, proxy_id,
+            "VALUES($1,$2,'fixture-monitor-settlement',$3,TRUE,'active','previous evidence',"
+            "now()-interval '1 hour',$4,'https://fixture-settlement.invalid') RETURNING id",
+            2_050_000_902, owner, session, proxy_id,
         )
 
         if change == "no_prior_conflict":
@@ -174,7 +149,6 @@ async def test_periodic_monitor_settles_only_its_current_observation(monkeypatch
 
             monkeypatch.setattr(asyncpg.Connection, "execute", fail_enrichment)
         worker.init_op_worker_pool(pool)
-        hidden = await _sweep_only(pool, aid)
         try:
             await am._check_all_sessions(pool)
             assert probes == [(session, aid)]
@@ -224,9 +198,6 @@ async def test_periodic_monitor_settles_only_its_current_observation(monkeypatch
                 )
         finally:
             worker.init_op_worker_pool(previous_pool)
-            if hidden:
-                await pool.execute(
-                    "UPDATE tg_accounts SET in_operation=FALSE WHERE id = ANY($1::bigint[])", hidden)
             await pool.execute("DELETE FROM account_status_events WHERE acc_id=$1", aid)
             await pool.execute("DELETE FROM tg_accounts WHERE id=$1", aid)
             await pool.execute("DELETE FROM user_proxies WHERE id=$1", proxy_id)
@@ -234,12 +205,7 @@ async def test_periodic_monitor_settles_only_its_current_observation(monkeypatch
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["unchanged", "status_changes", "new_auth_after_verdict", "new_auth_after_noop"])
-async def test_periodic_alarm_uses_the_exact_confirmed_observation(monkeypatch, case):
-    dsn = os.getenv("INFRAGRAM_TEST_DSN")
-    if not dsn:
-        pytest.skip("disposable PostgreSQL required")
-    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
-
+async def test_periodic_alarm_uses_the_exact_confirmed_observation(monkeypatch, case, migrated_test_dsn):
     from database import db
     from services import account_alarm, account_shield, owner_safeword, session_watch
     from services import account_manager as am
@@ -257,12 +223,12 @@ async def test_periodic_alarm_uses_the_exact_confirmed_observation(monkeypatch, 
         "events": [{"kind": account_alarm.KIND_WEB_LOGIN, "msg_id": marker}],
     }))
 
-    async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
+    async with asyncpg.create_pool(migrated_test_dsn, min_size=1, max_size=4) as pool:
         fixture = await pool.fetchrow(
-            """INSERT INTO tg_accounts(owner_id,phone,session_str,is_active,acc_status)
-               VALUES($1,'fixture-monitor-alarm-proof','synthetic-original',TRUE,$2)
+            """INSERT INTO tg_accounts(id,owner_id,phone,session_str,is_active,acc_status)
+               VALUES($1,$2,'fixture-monitor-alarm-proof','synthetic-original',TRUE,$3)
                RETURNING id,health_state_revision""",
-            owner, "cooldown" if status_changes else "active",
+            2_050_000_903, owner, "cooldown" if status_changes else "active",
         )
         aid, initial_revision = fixture["id"], fixture["health_state_revision"]
 
@@ -323,12 +289,7 @@ async def test_periodic_alarm_uses_the_exact_confirmed_observation(monkeypatch, 
     "current", "reauthed", "recovered", "inactive", "new_owner",
     "reauthed_at_reservation", "newer_reservation", "provider_declined",
 ])
-async def test_periodic_lost_notice_requires_current_failed_authorization(monkeypatch, case):
-    dsn = os.getenv("INFRAGRAM_TEST_DSN")
-    if not dsn:
-        pytest.skip("disposable PostgreSQL required")
-    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
-
+async def test_periodic_lost_notice_requires_current_failed_authorization(monkeypatch, case, migrated_test_dsn):
     from database import db
     from services import account_manager as am
     from services import account_shield, session_monitor_verdict as verdict, session_watch
@@ -349,11 +310,11 @@ async def test_periodic_lost_notice_requires_current_failed_authorization(monkey
     monkeypatch.setattr(am, "check_account_status_full", simulated_probe)
     monkeypatch.setattr(am, "_make_client", no_real_client)
 
-    async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
+    async with asyncpg.create_pool(migrated_test_dsn, min_size=1, max_size=4) as pool:
         aid = await pool.fetchval(
-            """INSERT INTO tg_accounts(owner_id,phone,session_str,is_active,acc_status)
-               VALUES($1,'fixture-lost-notice','synthetic-lost-notice',TRUE,'active') RETURNING id""",
-            owner,
+            """INSERT INTO tg_accounts(id,owner_id,phone,session_str,is_active,acc_status)
+               VALUES($1,$2,'fixture-lost-notice','synthetic-lost-notice',TRUE,'active') RETURNING id""",
+            2_050_000_904, owner,
         )
         original_settle = verdict.settle
         mutations = {

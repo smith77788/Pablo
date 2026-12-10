@@ -13,7 +13,7 @@ import pytest
     [
         "owned", "missing_pool", "other_pool", "admission_error", "new_owner",
         "new_session", "inactive", "new_proxy_url", "new_relay",
-        "same_worker_lease", "other_worker_lease",
+        "same_worker_lease", "other_worker_lease", "unconfirmed_local_release",
     ],
 )
 async def test_periodic_monitor_probes_only_current_confirmed_account(monkeypatch, case, migrated_test_dsn):
@@ -52,12 +52,16 @@ async def test_periodic_monitor_probes_only_current_confirmed_account(monkeypatc
             "INSERT INTO user_proxies(owner_id,proxy_url,is_active) "
             "VALUES($1,$2,TRUE) RETURNING id", owner, proxy_url,
         )
+        # Isolation must cover process-local account IDs too. A fresh DB
+        # starts at ID 1, which can still be in fail-closed quarantine from
+        # an earlier fixture's unacknowledged release. Never clear that set
+        # just to make this otherwise unrelated monitor pass.
         aid = await pool.fetchval(
-            "INSERT INTO tg_accounts(owner_id,phone,session_str,is_active,acc_status,"
+            "INSERT INTO tg_accounts(id,owner_id,phone,session_str,is_active,acc_status,"
             "status_reason,session_conflict_at,proxy_id,cf_relay_url) "
-            "VALUES($1,'fixture-monitor-authority',$2,TRUE,'active','previous observation',"
-            "now()-interval '1 hour',$3,$4) RETURNING id",
-            owner, session, proxy_id, relay,
+            "VALUES($1,$2,'fixture-monitor-authority',$3,TRUE,'active','previous observation',"
+            "now()-interval '1 hour',$4,$5) RETURNING id",
+            2_050_000_901, owner, session, proxy_id, relay,
         )
 
         async def current():
@@ -156,6 +160,20 @@ async def test_periodic_monitor_probes_only_current_confirmed_account(monkeypatc
                 monkeypatch.setattr(worker, "try_claim_session_monitor", fail_claim)
         before = await current()
         try:
+            if case == "unconfirmed_local_release":
+                # Make this account's own release uncertain via the real
+                # release state machine. Copy only for this scenario so it
+                # cannot leave test state behind or clear another quarantine.
+                monkeypatch.setattr(worker, "_daily_uncertain_releases",
+                                    worker._daily_uncertain_releases.copy())
+                with monkeypatch.context() as release:
+                    async def no_release_ack(ids):
+                        assert ids == [aid]
+                        return False
+
+                    release.setattr(worker, "_db_release", no_release_ack)
+                    await worker.release_accounts([aid])
+                assert aid in worker._daily_uncertain_releases
             await am._check_all_sessions(pool)
             assert scan_count == 1
             after = await current()
@@ -172,6 +190,8 @@ async def test_periodic_monitor_probes_only_current_confirmed_account(monkeypatc
             else:
                 assert probes == [], "unconfirmed or stale account reached Telegram probe"
                 assert after["session_conflict_at"] == before["session_conflict_at"]
+                if case == "unconfirmed_local_release":
+                    assert aid in worker._daily_uncertain_releases, "monitor must not lift an unconfirmed release"
             if expected_holder is not None:
                 assert after["in_operation"] and after["op_lease_owner"] == expected_holder and after["live"]
             else:
