@@ -288,3 +288,29 @@ def test_old_security_alert_reaches_exact_owner_action_and_category():
         assert "abcd" not in str(found)
 
     _run(body)
+
+
+@live
+def test_exact_bigint_feed_id_marks_only_that_notification():
+    async def body(client, pool):
+        smaller = 2**53 + 4096
+        exact = smaller + 1
+        await pool.executemany(
+            'INSERT INTO notification_feed(id,owner_id,pref,text) VALUES($1,$2,$3,$4)',
+            [(smaller, OWNER, 'notify_ops', 'synthetic nearby'),
+             (exact, OWNER, 'notify_ops', 'synthetic selected')])
+        response = await client.get('/api/miniapp/notifications')
+        assert response.status == 200
+        feed = await response.json()
+        assert {row['id_text'] for row in feed['items']} == {str(smaller), str(exact)}
+        assert feed['unread'] == 2
+
+        response = await client.post('/api/miniapp/notifications/read',
+                                     json={'ids': [str(exact)]})
+        assert response.status == 200
+        assert (await response.json())['unread'] == 1
+        response = await client.get('/api/miniapp/notifications?unread=1')
+        assert response.status == 200
+        assert [row['id_text'] for row in (await response.json())['items']] == [str(smaller)]
+
+    _run(body)
