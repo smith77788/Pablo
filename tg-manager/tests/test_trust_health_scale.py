@@ -28,7 +28,7 @@ def test_display_endpoints_scale_trust_to_percent():
     # список/деталь/экспорт аккаунтов отдают trust как проценты 0..100
     assert src.count("{_TRUST_PERCENT_SQL} AS trust_score") == 5
     assert "THEN ROUND(trust_score * 100) END" in src
-    assert "trust_score BETWEEN 0.0 AND 1.0" in src
+    assert "AND {trust_score_valid_sql()}" in src
     # старый баг: сырой 0..1 отдавался как процент (дефолт 100 при 0..1-данных)
     assert "COALESCE(trust_score, 100) AS trust_score" not in src
 

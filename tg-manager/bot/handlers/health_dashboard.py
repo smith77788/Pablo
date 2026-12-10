@@ -912,22 +912,27 @@ async def cb_flood_log(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
 
 @router.callback_query(HealthCb.filter(F.action == "trust_trend"))
 async def cb_trust_trend(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
+    from services.trust_score_view import trust_score_valid_sql
+
     await safe_answer(callback)
     user_id = callback.from_user.id
 
     try:
         rows = await pool.fetch(
-            """
+            f"""
             SELECT ta.phone, ta.first_name, ta.username,
                    ROUND(AVG(h.trust_score)::numeric, 2) AS avg_7d,
                    ROUND(MIN(h.trust_score)::numeric, 2) AS min_7d,
-                   ta.trust_score AS current_score
+                   CASE WHEN ta.session_str IS NOT NULL AND ta.session_str <> ''
+                             AND {trust_score_valid_sql("ta")}
+                        THEN ta.trust_score END AS current_score
             FROM account_trust_history h
             JOIN tg_accounts ta ON ta.id = h.account_id AND ta.owner_id = h.owner_id
             WHERE ta.owner_id=$1
               AND h.recorded_at > now() - INTERVAL '7 days'
+              AND h.trust_score BETWEEN 0.0 AND 1.0
             GROUP BY ta.id, ta.phone, ta.first_name, ta.username, ta.trust_score
-            ORDER BY ta.trust_score DESC
+            ORDER BY current_score DESC NULLS LAST
             """,
             user_id,
         )
@@ -944,9 +949,15 @@ async def cb_trust_trend(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
     else:
         for r in rows:
             name = r["username"] or r["first_name"] or r["phone"] or "—"
-            cur = float(r["current_score"] or 0)
-            avg = float(r["avg_7d"] or 0)
-            mn = float(r["min_7d"] or 0)
+            avg = float(r["avg_7d"])
+            mn = float(r["min_7d"])
+            if r["current_score"] is None:
+                lines.append(
+                    f"• <b>{html.escape(name[:20])}</b>\n"
+                    f"   Нет текущей оценки · <i>avg {avg:.2f}  min {mn:.2f}</i>"
+                )
+                continue
+            cur = float(r["current_score"])
             trend = "↗️" if cur >= avg else ("↘️" if cur < avg * 0.9 else "→")
             # 10-segment bar scaled 0.0-1.0
             filled = min(10, round(cur * 10))

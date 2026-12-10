@@ -32,6 +32,8 @@ import re
 
 from aiohttp import web
 
+from services.trust_score_view import trust_score_valid_sql
+
 
 # Потолок «применить ко всему срезу». Было 5000 — меньше, чем флот у крупных
 # владельцев; сверх потолка операция честно сообщает, сколько не вошло (поле
@@ -44,8 +46,8 @@ UNPOOLED = "__none__"
 
 # Presentation only. Neither this projection nor an absent number changes
 # account selection, restrictions, cooldowns or the stored score.
-_TRUST_PERCENT_SQL = """CASE WHEN session_str IS NOT NULL AND session_str <> ''
-                              AND trust_score BETWEEN 0.0 AND 1.0
+_TRUST_PERCENT_SQL = f"""CASE WHEN session_str IS NOT NULL AND session_str <> ''
+                              AND {trust_score_valid_sql()}
                          THEN ROUND(trust_score * 100) END"""
 
 

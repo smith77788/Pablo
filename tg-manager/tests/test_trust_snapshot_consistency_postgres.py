@@ -25,6 +25,8 @@ def local_test_dsn():
         ("session_expired", .90, .30),
         ("frozen", .95, .30),
         ("banned", .05, 0.0),
+        ("  FROZEN ", .95, .30),
+        (" BANNED ", .95, 0.0),
     ],
 )
 async def test_trust_snapshot_matches_the_persisted_verdict(local_test_dsn, status, initial, expected):
@@ -183,3 +185,75 @@ async def test_accounts_list_detail_and_csv_do_not_invent_trust_without_session(
                 assert float(exported[ids[2]]) == 0
         finally:
             await pool.execute("DELETE FROM tg_accounts WHERE id=ANY($1::bigint[]) AND owner_id=$2", ids, owner)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late_status", ["frozen", "banned", "cooldown"])
+async def test_transition_before_history_does_not_record_a_stale_high_score(local_test_dsn, late_status):
+    from services import trust_engine
+
+    owner = 87991030
+    async with asyncpg.create_pool(local_test_dsn, min_size=1, max_size=2) as pool:
+        account = await pool.fetchval(
+            '''
+            INSERT INTO tg_accounts(owner_id,phone,session_str,is_active,acc_status,trust_score)
+            VALUES($1,'fixture-late-trust','fixture-auth',TRUE,'active',.75) RETURNING id
+            ''',
+            owner,
+        )
+
+        class AfterCorrections:
+            def __getattr__(self, name):
+                return getattr(pool, name)
+
+            async def execute(self, query, *args):
+                result = await pool.execute(query, *args)
+                if "SET trust_score = 0.0" in query:
+                    if late_status == "cooldown":
+                        await pool.execute(
+                            "UPDATE tg_accounts SET cooldown_until=NOW()+interval '30 minutes' WHERE id=$1",
+                            account,
+                        )
+                    else:
+                        await pool.execute(
+                            "UPDATE tg_accounts SET acc_status=$2 WHERE id=$1", account, late_status,
+                        )
+                return result
+
+        try:
+            await trust_engine._recalculate_scores(AfterCorrections())
+            assert await pool.fetchval(
+                "SELECT count(*) FROM account_trust_history WHERE account_id=$1", account,
+            ) == 0
+        finally:
+            await pool.execute("DELETE FROM tg_accounts WHERE id=$1 AND owner_id=$2", account, owner)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("current_state", ["no_session", "frozen", "invalid"])
+async def test_trend_does_not_invent_current_score_or_delta(local_test_dsn, monkeypatch, current_state):
+    from bot.handlers import health_dashboard
+
+    owner = 87991042
+    async with asyncpg.create_pool(local_test_dsn, min_size=1, max_size=2) as pool:
+        account = await pool.fetchval(
+            """INSERT INTO tg_accounts(owner_id,phone,first_name,session_str,is_active,acc_status,trust_score)
+               VALUES($1,'fixture-unavailable-trust','Проверочный аккаунт',$2,TRUE,$3,$4) RETURNING id""",
+            owner, '' if current_state == 'no_session' else 'fixture-auth',
+            'frozen' if current_state == 'frozen' else 'active',
+            float("nan") if current_state == 'invalid' else .75,
+        )
+        answer, edit = AsyncMock(), AsyncMock()
+        monkeypatch.setattr(health_dashboard, "safe_answer", answer)
+        monkeypatch.setattr(health_dashboard, "safe_edit", edit)
+        try:
+            await pool.executemany(
+                "INSERT INTO account_trust_history(account_id, owner_id, trust_score) VALUES($1,$2,$3)",
+                [(account, owner, .80), (account, owner, 9.90)],
+            )
+            await health_dashboard.cb_trust_trend(SimpleNamespace(from_user=SimpleNamespace(id=owner)), pool)
+            message = edit.await_args.args[1]
+            assert "Нет текущей оценки" in message and "avg 0.80" in message
+            assert "Δ" not in message and "█" not in message
+        finally:
+            await pool.execute("DELETE FROM tg_accounts WHERE id=$1 AND owner_id=$2", account, owner)

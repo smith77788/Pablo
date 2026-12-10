@@ -23,6 +23,9 @@ import asyncpg
 from services.account_manager import effective_account_status
 from services.logger import log_exc_swallow
 from services import account_status as _acc_status
+from services.trust_score_view import (
+    COOLDOWN_MAX, RESTRICTED_MAX, trust_score_state_sql, trust_score_valid_sql,
+)
 
 log = logging.getLogger(__name__)
 
@@ -67,7 +70,7 @@ async def _recalculate_scores(pool: asyncpg.Pool) -> None:
         score = max(0.1, min(1.0, 1.0 + age_bonus - penalty))
         # In cooldown → cap score at 0.2
         if row["cooldown_until"]:
-            score = min(score, 0.2)
+            score = min(score, COOLDOWN_MAX)
         scored.append((
             row["id"], row["owner_id"], score,
             row["flood_count_7d"], row["cooldown_until"], row["trust_score"],
@@ -88,7 +91,7 @@ async def _recalculate_scores(pool: asyncpg.Pool) -> None:
                  AND a.cooldown_until IS NOT DISTINCT FROM v.cooldown
                  AND a.trust_score IS NOT DISTINCT FROM v.previous_score
                  AND a.health_state_revision IS NOT DISTINCT FROM v.revision
-                 AND NOT (LOWER(BTRIM(COALESCE(a.acc_status, 'active'))) IN ("""
+                 AND NOT (""" + trust_score_state_sql("a") + """ IN ("""
             + _acc_status.sql_status_list(_acc_status.DEAD_STATUSES)
             + """))
                  AND a.trust_score IS DISTINCT FROM v.score""",
@@ -104,20 +107,20 @@ async def _recalculate_scores(pool: asyncpg.Pool) -> None:
         # продукт выбирает «самых надёжных», и слагаемым в среднем доверии
         # флота, которое владелец читает как состояние дела.
         await pool.execute(
-            """UPDATE tg_accounts
-               SET trust_score = LEAST(COALESCE(trust_score, 1.0), 0.3)
+            f"""UPDATE tg_accounts
+               SET trust_score = LEAST(COALESCE(trust_score, 1.0), {RESTRICTED_MAX})
                WHERE is_active = TRUE
-                 AND acc_status IN ("""
+                 AND {trust_score_state_sql("")} IN ("""
             + _acc_status.sql_status_list(
                 _acc_status.RESTRICTED_STATUSES | _acc_status.SESSION_STATUSES)
-            + """)
-                 AND COALESCE(trust_score, 1.0) > 0.3"""
+            + f""")
+                 AND COALESCE(trust_score, 1.0) > {RESTRICTED_MAX}"""
         )
         await pool.execute(
-            """UPDATE tg_accounts
+            f"""UPDATE tg_accounts
                SET trust_score = 0.0
                WHERE is_active = TRUE
-                 AND acc_status IN ("""
+                 AND {trust_score_state_sql("")} IN ("""
             + _acc_status.sql_status_list(_acc_status.LOST_STATUSES)
             + """)
                  AND trust_score IS DISTINCT FROM 0.0"""
@@ -131,14 +134,14 @@ async def _recalculate_scores(pool: asyncpg.Pool) -> None:
     if rows:
         try:
             await pool.execute(
-                """INSERT INTO account_trust_history(account_id, owner_id, trust_score)
+                f"""INSERT INTO account_trust_history(account_id, owner_id, trust_score)
                    SELECT a.id, a.owner_id, a.trust_score
                    FROM tg_accounts a
                    JOIN unnest($1::bigint[], $2::bigint[]) AS observed(id, owner_id)
                      ON observed.id = a.id AND observed.owner_id = a.owner_id
-                   WHERE a.is_active AND a.trust_score IS NOT NULL
+                   WHERE a.is_active AND {trust_score_valid_sql("a")}
                      AND ((a.session_str IS NOT NULL AND a.session_str <> '')
-                          OR a.acc_status IN ("""
+                          OR {trust_score_state_sql("a")} IN ("""
                 + _acc_status.sql_status_list(_acc_status.DEAD_STATUSES)
                 + """))""",
                 [row["id"] for row in rows],
