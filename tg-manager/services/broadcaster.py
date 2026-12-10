@@ -1221,13 +1221,15 @@ async def resend_undelivered(pool: asyncpg.Pool, owner_id: int, bc_id: int) -> d
             return None
 
     src = await _sfrow(
-        "SELECT id, bot_id, message_text, created_by, "
+        "SELECT id, bot_id, message_text, created_by, status_note, "
         "       COALESCE(delivery_log_pruned, FALSE) AS delivery_log_pruned "
         "  FROM broadcasts WHERE id=$1",
         bc_id,
     )
     if not src or int(src.get("created_by") or 0) != owner_id:
         return {"ok": False, "error": "Рассылка не найдена", "code": 404}
+    if op_status.needs_restore_review(src.get("status_note")):
+        return {"ok": False, "error": op_status.RESTORE_REVIEW_MESSAGE, "code": 409}
     # Журнал доставки этой рассылки вычищен уборкой (старше срока хранения).
     # Недоставленные считаются как «кого нет в журнале», поэтому без журнала
     # повторная отправка ушла бы ВСЕМ подписчикам заново — то есть живым людям

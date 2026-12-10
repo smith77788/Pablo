@@ -20,6 +20,7 @@ from typing import Any, Optional
 
 import asyncpg
 
+from services import op_status
 from services.factory_launch_receipts import FactoryLaunch, find_factory_receipt, lock_factory_launch
 
 log = logging.getLogger(__name__)
@@ -1327,6 +1328,14 @@ async def submit(
     ):
         raise DeadLetterReceiptPending()
 
+    if lineage and await pool.fetchval(
+        """SELECT EXISTS (
+             SELECT 1 FROM operation_queue WHERE owner_id=$1 AND id=ANY($2::int[])
+               AND starts_with(COALESCE(error_msg, ''), $3::text)
+           )""", owner_id, lineage, op_status.RESTORE_REVIEW_MESSAGE,
+    ):
+        raise ProjectPublishReviewRequired(op_status.RESTORE_REVIEW_MESSAGE)
+
     if factory_launch:
         if op_type not in ("bulk_create_channels", "bot_factory"):
             raise ValueError("factory receipt on unsupported operation")
@@ -2477,7 +2486,7 @@ async def submit_retry_failed(
     «повтор не поддержан для этого типа» — разные ответы для пользователя.
     """
     row = await pool.fetchrow(
-        "SELECT owner_id, op_type, params, status, "
+        "SELECT owner_id, op_type, params, status, error_msg, "
         "       (result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
         "       (dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
         "       (result->>'project_publish_scope_refused' IS NOT NULL "
@@ -2624,6 +2633,7 @@ async def resubmit_unfinished(
            WHERE owner_id=$1 AND status IN {_ost.sql_unfinished_list()}
              AND created_at > NOW() - ($2 * INTERVAL '1 hour')
              AND (dead_letter_receipt_due_at IS NULL OR result IS NOT NULL)
+             AND NOT starts_with(COALESCE(error_msg, ''), $3::text)
              -- Операции с убранным журналом целей не предлагаем вообще:
              -- повтор по ним сделал бы всю работу заново (см. resubmit_one).
              -- Окно здесь в часах, так что в норме таких тут и не бывает;
@@ -2640,7 +2650,7 @@ async def resubmit_unfinished(
                   WHERE c.owner_id = $1
                     AND c.params->>'retry_of_op' = operation_queue.id::text)
            ORDER BY created_at DESC LIMIT {int(limit)}""",
-        owner_id, hours)
+        owner_id, hours, _ost.RESTORE_REVIEW_MESSAGE)
     retried, skipped, dropped, plan_blocked = 0, 0, 0, 0
     pending = busy = False
     for r in (rows or []):
@@ -2692,6 +2702,8 @@ async def resubmit_unfinished(
 def retry_stop_blocker(operation) -> str | None:
     """A cancel request is not proof that the previous attempt stopped."""
     evidence = dict(operation)
+    if op_status.needs_restore_review(evidence.get("error_msg")):
+        return op_status.RESTORE_REVIEW_MESSAGE
     if evidence.get("status") == "failed" and evidence.get("receipt_pending") is True:
         return DEAD_LETTER_RECEIPT_PENDING_MESSAGE
     if evidence.get("status") == "cancelled" and evidence.get("stop_confirmed") is not True:
@@ -2816,7 +2828,7 @@ async def resubmit_one(pool: asyncpg.Pool, owner_id: int, op_id: int) -> dict:
     from services import operation_retry as _oretry
 
     row = await pool.fetchrow(
-        "SELECT owner_id, op_type, params, label, status, total_items, done_items, "
+        "SELECT owner_id, op_type, params, label, status, total_items, done_items, error_msg, "
         "       (result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
         "       (dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
         "       (result->>'project_publish_scope_refused' IS NOT NULL "
