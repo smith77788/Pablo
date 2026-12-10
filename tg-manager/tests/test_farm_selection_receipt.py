@@ -1,5 +1,6 @@
 """Bounded reporting only: all pools and Telegram interactions are synthetic."""
 import asyncio
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
 import pytest
@@ -9,7 +10,7 @@ from services import op_screen, resource_farm_ops as ops
 
 @pytest.mark.parametrize(("due", "expected"), [
     ([], "В выборку на этот запуск не попали ресурсы для публикаций или проверок ботов."),
-    ([{"id": 9, "creator_acc_id": 7, "backup_acc_id": None}],
+    ([{"id": 9, "creator_acc_id": 7, "backup_acc_id": None, "next_post_at": None, "tg_id": 101, "kind": "channel"}],
      "В выборке к публикации или проверке бота: 1."),
 ])
 def test_worker_records_existing_selection_without_another_read_or_rpc(monkeypatch, due, expected):
@@ -27,17 +28,19 @@ def test_worker_records_existing_selection_without_another_read_or_rpc(monkeypat
             return []
 
         async def execute(self, sql, *args):
-            assert "next_post_at" in sql and "last_error" in sql and args == (9,)
+            assert "next_post_at" in sql and "last_error" in sql
+            assert args == (88, 5, "fixture-worker", claim, 9, 7, None, 101, "channel")
             self.steps.append("existing_defer")
 
     pool = Pool()
+    claim = datetime(2026, 12, 10, tzinfo=timezone.utc)
     def deny(*args, **kwargs):
         pytest.fail("new Telegram effect or post attempt")
     monkeypatch.setattr(ops, "_accounts", AsyncMock(return_value=[]))
     monkeypatch.setattr(ops, "_maintain", AsyncMock())
     monkeypatch.setattr(ops, "_post_one", deny)
     monkeypatch.setattr(ops.tg, "bot_alive", deny)
-    result = asyncio.run(ops.exec_tend(pool, None, 88, 5, {}))
+    result = asyncio.run(ops.exec_tend(pool, None, 88, 5, {}, dispatch_claim=("fixture-worker", claim)))
     assert result["status"] == "done" and result["ok"] == 0
     assert pool.steps == (["channels", "existing_defer", "bots"] if due else ["channels", "bots"])
     assert result["selection"] == {"channel_group": len(due), "bot": 0}

@@ -7202,11 +7202,12 @@ async def _dispatch_farm_create(pool, bot, op_id, owner_id, params) -> dict:
     return await exec_create(pool, bot, op_id, owner_id, params)
 
 
-async def _dispatch_farm_tend(pool, bot, op_id, owner_id, params) -> dict:
+async def _dispatch_farm_tend(pool, bot, op_id, owner_id, params, *, claimed_at=None) -> dict:
     """Отлёжка фермы: слот поста занимается до отправки (farm_post_log)."""
     from services.resource_farm_ops import exec_tend
 
-    return await exec_tend(pool, bot, op_id, owner_id, params)
+    return await exec_tend(pool, bot, op_id, owner_id, params,
+                           dispatch_claim=(_WORKER_ID, claimed_at))
 
 
 async def _dispatch_farm_transfer(pool, bot, op_id, owner_id, params) -> dict:
@@ -8156,7 +8157,11 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 from services import operation_bus as _obus_t
 
                 _timeout_s = _obus_t.timeout_for(op_type, _OP_TIMEOUT_DEFAULT_S)
-                execution = {"claimed_at": outcome_claimed_at} if outcome_claimed_at is not None else {}
+                # Farm uses the claim only for its local ineligible-creator defer.
+                # Keep outcome/recovery semantics and dynamic handler kwargs unchanged.
+                runner_claimed_at = (row.get("dispatch_claimed_at")
+                                     if _handler is _dispatch_farm_tend else outcome_claimed_at)
+                execution = {"claimed_at": runner_claimed_at} if runner_claimed_at is not None else {}
                 try:
                     result = await _run_with_stall_guard(
                         pool,
