@@ -11996,6 +11996,7 @@ function goTab(tab) {
   try { tg.BackButton?.hide(); } catch(_) {}
   if (STACK.length) {
     if (STACK.includes('s-accdetail') && typeof _retireAccountCard === 'function') _retireAccountCard();
+    if (STACK.includes('s-accsessions')) _retireAccountSessions();
     if (STACK.includes('s-botdetail') && typeof _retireBotCard === 'function') _retireBotCard();
     STACK=[];
     _cardBackTargets.clear();
@@ -12407,6 +12408,7 @@ function back() {
   _cardBackTargets.delete(STACK.length);
   if (id === 's-chdetail') _retireChannelCard();
   if (id === 's-accdetail') _retireAccountCard();
+  if (id === 's-accsessions') _retireAccountSessions();
   if (id === 's-botdetail') _retireBotCard();
   if (id === 's-accchat') ACC_CHAT_TARGET = null;
   else if (id === 's-accdialogs') ACC_DIALOG_ORIGIN = null;
@@ -12420,6 +12422,7 @@ function back() {
   if (pel) pel.classList.add('show');
   if (prev === 's-chdetail') _resumeCoveredChannel();
   if (prev === 's-accdetail') _resumeAccountCard();
+  if (prev === 's-accsessions') _resumeAccountSessions();
   if (prev === 's-botdetail') _resumeBotCard();
   if (prev === 's-accchat' || prev === 's-accdialogs' || prev === 's-acccontacts') resumeAccountConsole(prev);
   if (prev === 's-globalpresence' && gpRefresh) openGlobalPresence(false,true);

@@ -713,7 +713,31 @@ async function loadAccBanRisk(accId, isCurrent, session, onCovered) {
 // считает чужим любой сеанс, кроме нашего, — но часто «чужой» это сам владелец
 // с телефона или второго устройства. Здесь можно пометить сеанс своим («это я»)
 // или закрыть конкретный, а не только «все сразу».
-let _accSessionEpoch=0;
+let _accSessionsOrigin = null;
+function _retireAccountSessions() {
+  _accSessionsOrigin = null;
+  ACC_SESS_ID = 0;
+  txt('accsess-body', '');
+}
+function _clearAccountSessionsAfterChange() {
+  _retireAccountSessions();
+  txt('accsess-body', errHtml('Сеанс изменился. Откройте устройства аккаунта заново.', null));
+}
+function _resumeAccountSessions() {
+  const origin = _accSessionsOrigin;
+  if (!origin) {
+    const target = _cardBackTarget('s-accsessions');
+    if (target) openAccSessions(target.id);
+    else _clearAccountSessionsAfterChange();
+    return;
+  }
+  if (origin.scope !== _editorAuth()) { _clearAccountSessionsAfterChange(); return; }
+  if (origin.resume) openAccSessions(origin.id);
+}
+function _accSessionsActive(origin) {
+  return !!origin && _accSessionsOrigin === origin && STACK.at(-1) === 's-accsessions' &&
+    origin.scope === _editorAuth() && document.getElementById('s-accsessions')?.classList.contains('show');
+}
 function openAccountSessions(accId) {
   return openAccSessions(accId);
 }
@@ -722,16 +746,28 @@ async function openAccSessions(accId) {
   if (!['number','string'].includes(typeof accId) || (typeof accId === 'number' && !Number.isSafeInteger(accId))) return;
   const id=String(accId);
   if (!/^[1-9][0-9]{0,18}$/.test(id) || (id.length === 19 && id > '9223372036854775807')) return;
+  const scope=_editorAuth(), origin=_accSessionsOrigin={id,scope,ready:false,resume:false};
   ACC_SESS_ID = id;
-  const epoch=++_accSessionEpoch, token=TK;
-  const stillCurrent=()=>epoch===_accSessionEpoch && token===TK && STACK.at(-1)==='s-accsessions';
+  const active=()=>_accSessionsActive(origin);
   push('s-accsessions');
+  _rememberCardBackTarget('s-accsessions',id,scope);
   txt('accsess-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  const deferWhileCovered=()=>{
+    if (_accSessionsOrigin!==origin) return true;
+    if (STACK.at(-1)==='s-accsessions') return false;
+    if (STACK.includes('s-accsessions')) origin.resume=true;
+    return true;
+  };
   try {
-    const d = await api('/api/miniapp/account/'+id+'/sessions');
-    if (stillCurrent()) txt('accsess-body', buildAccSessions(d));
+    const d=await api('/api/miniapp/account/'+id+'/sessions',{editorScope:scope,editorActive:active});
+    if (deferWhileCovered()) return;
+    if (!active()) throw new Error('Сеанс изменился');
+    txt('accsess-body',buildAccSessions(d));
+    origin.ready=true;
   } catch(e) {
-    if (stillCurrent()) txt('accsess-body', errHtml(errRu(e, 'Не удалось получить сеансы'), retryCall('openAccSessions', id)));
+    if (deferWhileCovered()) return;
+    if (!active()) { _clearAccountSessionsAfterChange(); return; }
+    txt('accsess-body',errHtml(errRu(e,'Не удалось получить сеансы'),retryCall('openAccSessions',id)));
   }
 }
 
@@ -779,35 +815,45 @@ function buildAccSessions(d) {
   }).join('');
   const closeAll = canClose ? `
     <div class="actions" style="padding:10px 14px 4px">
-      <button class="btn btn-o" onclick="accSessCloseAll()" style="width:100%">🛡 Завершить все чужие сеансы</button>
+      <button class="btn btn-o" onclick="accSessCloseAll(this)" style="width:100%">🛡 Завершить все чужие сеансы</button>
     </div>` : '';
   return head + freshNote + `<div class="lst" style="margin:6px 14px 0">${rows}</div>` + closeAll;
 }
 
-async function accSessClose(h, btn) {
-  if (!await askConfirm('Завершить этот сеанс? Устройство выйдет из аккаунта.')) return;
-  if (btn) btn.disabled = true;
+async function _submitAccSessionAction(suffix, body, btn, success, failure, confirmMessage) {
+  const origin=_accSessionsOrigin;
+  const active=()=>_accSessionsActive(origin) && origin.ready && btn?.isConnected &&
+    document.getElementById('accsess-body')?.contains(btn);
+  if (!active() || btn.disabled) return;
+  if (confirmMessage && !await askConfirm(confirmMessage)) return;
+  if (!active() || btn.disabled) return;
+  btn.disabled=true;
   try {
-    await api('/api/miniapp/account/'+ACC_SESS_ID+'/session/close', {method:'POST', body:JSON.stringify({hash:String(h)})});
-    tg.HapticFeedback?.notificationOccurred('success');
-    toast('🚪 Сеанс завершён');
-    openAccSessions(ACC_SESS_ID);
+    await api('/api/miniapp/account/'+origin.id+suffix,{
+      method:'POST',body,editorScope:origin.scope,editorActive:active,
+    });
+    if (!active()) return;
+    tg.HapticFeedback?.notificationOccurred?.('success');
+    toast(success);
+    openAccSessions(origin.id);
   } catch(e) {
-    if (btn) btn.disabled = false;
-    toast('⚠️ '+errRu(e, 'Не удалось завершить сеанс'));
+    if (!active()) return;
+    btn.disabled=false;
+    toast('⚠️ '+errRu(e,failure));
+  } finally {
+    if (_accSessionsOrigin===origin) {
+      if (origin.scope!==_editorAuth()) _clearAccountSessionsAfterChange();
+      else if (STACK.at(-1)!=='s-accsessions' && STACK.includes('s-accsessions')) origin.resume=true;
+    }
   }
 }
-
+async function accSessClose(h, btn) {
+  return _submitAccSessionAction('/session/close',JSON.stringify({hash:String(h)}),btn,
+    '🚪 Сеанс завершён','Не удалось завершить сеанс','Завершить этот сеанс? Устройство выйдет из аккаунта.');
+}
 async function accSessTrust(h, on, btn) {
-  if (btn) btn.disabled = true;
-  try {
-    await api('/api/miniapp/account/'+ACC_SESS_ID+'/session/trust', {method:'POST', body:JSON.stringify({hash:String(h), trust:!!on})});
-    toast(on ? '✅ Помечено «это я»' : '↩️ Пометка снята');
-    openAccSessions(ACC_SESS_ID);
-  } catch(e) {
-    if (btn) btn.disabled = false;
-    toast('⚠️ '+errRu(e, 'Не удалось изменить пометку'));
-  }
+  return _submitAccSessionAction('/session/trust',JSON.stringify({hash:String(h),trust:!!on}),btn,
+    on?'✅ Помечено «это я»':'↩️ Пометка снята','Не удалось изменить пометку');
 }
 
 // Защитные действия по аккаунту — те же, что кнопки под тревогой в боте
@@ -841,16 +887,10 @@ async function accSecAction(accId, action, btn) {
 // та же, что на экране «Профили → Очистка и сеансы». Доверенные она не трогает:
 // Telegram закрывает все, кроме текущего, а помеченные своими после прохода
 // дозора снова не считаются чужими.
-async function accSessCloseAll() {
-  if (!await askConfirm('Завершить все чужие сеансы этого аккаунта? Сеансы, помеченные «это я», и наш запасной ключ останутся.')) return;
-  try {
-    await api('/api/miniapp/account/'+ACC_SESS_ID+'/security/close_foreign', {method:'POST', body:'{}'});
-    tg.HapticFeedback?.notificationOccurred('success');
-    toast('🛡 Чужие сеансы закрыты');
-    openAccSessions(ACC_SESS_ID);
-  } catch(e) {
-    toast('⚠️ '+errRu(e, 'Не удалось закрыть сеансы'));
-  }
+async function accSessCloseAll(btn) {
+  return _submitAccSessionAction('/security/close_foreign','{}',btn,
+    '🛡 Чужие сеансы закрыты','Не удалось закрыть сеансы',
+    'Завершить все чужие сеансы этого аккаунта? Сеансы, помеченные «это я», и наш запасной ключ останутся.');
 }
 
 // Машинная причина проблемы (status_reason от op_worker) → человекочитаемо + путь

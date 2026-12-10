@@ -65,9 +65,15 @@ async def _recalculate_scores(pool: asyncpg.Pool) -> None:
         )
         penalty = _FLOOD_PENALTY * (row["flood_count_7d"] or 0)
         score = max(0.1, min(1.0, 1.0 + age_bonus - penalty))
-        # In cooldown → cap score at 0.2
-        if row["cooldown_until"]:
-            score = min(score, 0.2)
+        # Наличие кулдауна НЕ занижает доверие. Кулдаун — это «аккаунт сейчас
+        # отдыхает», а не «аккаунту нельзя доверять»: его ставит и предохранитель
+        # темпа на БЕЗОПАСНОЙ операции (`flood_engine.apply_cooldown`, flood=False),
+        # и короткий FloodWait на минуту. Раньше любой кулдаун ронял балл до 0.2
+        # (ниже критического порога ротации 0.3 и порога риска пульса 0.4), из-за
+        # чего безопасная пауза читалась как баноопасный сигнал, пульс светил
+        # «Под риском», а авто-ротация ставила 24–72ч кулдаун здоровому аккаунту —
+        # флот уходил в постоянную паузу. Настоящий флуд и так понижает доверие
+        # через flood_count_7d (penalty выше); второй раз его считать не нужно.
         history_batch.append((row["id"], row["owner_id"], score))
 
     # Одна запись на весь флот вместо UPDATE на аккаунт, и только там, где
@@ -90,13 +96,21 @@ async def _recalculate_scores(pool: asyncpg.Pool) -> None:
         # в верху рейтинга доверия — то есть первым кандидатом везде, где
         # продукт выбирает «самых надёжных», и слагаемым в среднем доверии
         # флота, которое владелец читает как состояние дела.
+        #
+        # ТОЛЬКО баноопасные ограничения (`RESTRICTED_STATUSES` = spamblock,
+        # frozen). `session_expired` сюда НЕ входит: это восстановимое состояние
+        # (нужна переподключка сессии), а не риск бана. Более того, при живой
+        # строке сессии эффективный статус отдаёт его как `active`
+        # (`account_status.effective_account_status`) — такой аккаунт рабочий, и
+        # занижать ему доверие до 0.3 значило держать безопасный аккаунт под
+        # авто-ротацией (24ч кулдаун) бесконечно. Безвозвратно потерянные
+        # (`LOST_STATUSES`) обнуляются ниже.
         await pool.execute(
             """UPDATE tg_accounts
                SET trust_score = LEAST(COALESCE(trust_score, 1.0), 0.3)
                WHERE is_active = TRUE
                  AND acc_status IN ("""
-            + _acc_status.sql_status_list(
-                _acc_status.RESTRICTED_STATUSES | _acc_status.SESSION_STATUSES)
+            + _acc_status.sql_status_list(_acc_status.RESTRICTED_STATUSES)
             + """)
                  AND COALESCE(trust_score, 1.0) > 0.3"""
         )
