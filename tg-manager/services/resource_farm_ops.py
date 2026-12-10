@@ -558,7 +558,40 @@ async def _post_one(pool, owner_id: int, acc: dict, res: dict, profile, rng) -> 
     return f"flood:{flood}" if flood else "fail"
 
 
-async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
+_TEND_DEFER_INELIGIBLE = """
+    WITH admitted AS MATERIALIZED (
+        SELECT q.id
+          FROM operation_queue q
+         WHERE q.id=$1 AND q.owner_id=$2 AND q.op_type='farm_tend'
+           AND q.status='running' AND q.claimed_by=$3 AND q.started_at=$4
+           AND q.pause_requested IS NOT TRUE AND q.requires_approval IS NOT TRUE
+           AND (q.scheduled_for IS NULL OR q.scheduled_for<=statement_timestamp())
+         FOR SHARE SKIP LOCKED
+    )
+    UPDATE farm_resources r
+       SET next_post_at=now()+interval '2 hours',
+           last_error='Аккаунт-создатель недоступен, резервного админа нет'
+     WHERE r.id=$5 AND r.owner_id=$2 AND r.kind IN ('channel','group')
+       AND r.status IN ('warming','ready','reserved') AND r.tg_id IS NOT NULL
+       AND r.creator_acc_id IS NOT DISTINCT FROM $6::bigint
+       AND COALESCE(r.backup_acc_id,0)=0
+       AND r.next_post_at IS NOT DISTINCT FROM $7::timestamptz
+       AND r.tg_id IS NOT DISTINCT FROM $8::bigint AND r.kind=$9
+       AND EXISTS (SELECT 1 FROM admitted)
+"""
+
+
+async def _tend_defer_ineligible(pool, op_id: int, owner_id: int, resource: dict, dispatch_claim) -> None:
+    """Defer only the exact admitted local slot, without waiting on owner controls."""
+    if dispatch_claim is None or dispatch_claim[1] is None:
+        return
+    worker, claimed_at = dispatch_claim
+    await pool.execute(_TEND_DEFER_INELIGIBLE, op_id, owner_id, worker, claimed_at,
+                       resource["id"], resource["creator_acc_id"], resource["next_post_at"],
+                       resource["tg_id"], resource["kind"])
+
+
+async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict, *, dispatch_claim=None) -> dict:
     from services.op_worker import (
         _is_cancelled, _note_flood_penalty, cancellable_pause, release_accounts, try_claim_account)
     rng = random.Random()
@@ -597,10 +630,7 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
                 if b:
                     by_backup.setdefault(int(b), []).append(r)
                 else:
-                    await pool.execute(
-                        "UPDATE farm_resources SET next_post_at=now()+interval '2 hours', "
-                        "last_error='Аккаунт-создатель недоступен, резервного админа нет' WHERE id=$1",
-                        r["id"])
+                    await _tend_defer_ineligible(pool, op_id, owner_id, r, dispatch_claim)
             return
         async with sem:
             if not await try_claim_account(acc_id):
