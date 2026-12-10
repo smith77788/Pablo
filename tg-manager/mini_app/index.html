@@ -3705,8 +3705,8 @@ textarea.ff-control{resize:vertical}
       <div id="gpNewFlow" hidden>
       <p id="gpCreateSummary" role="status" aria-live="polite" class="field-note"></p>
       <div style="display:flex;gap:10px;align-items:flex-end">
-        <div style="flex:1">
-          <label style="font-size:13px;color:var(--hint);display:block;margin-bottom:4px">Тип актива *</label>
+        <div style="flex:1;min-width:0">
+          <label for="gpAssetType" style="font-size:13px;color:var(--hint);display:block;margin-bottom:4px">Тип актива *</label>
           <select id="gpAssetType" class="inp" onchange="document.getElementById('gpBotSuffixChoice').hidden=this.value!=='bot';gpUpdateCityCount()">
             <option value="channel">📡 Канал</option>
             <option value="group">👥 Группа</option>
@@ -3716,7 +3716,7 @@ textarea.ff-control{resize:vertical}
           </select>
         </div>
         <div style="flex:0 0 96px">
-          <label for="gpPerCity" style="font-size:13px;color:var(--hint);display:block;margin-bottom:4px">На город</label>
+          <label for="gpPerCity" style="font-size:13px;color:var(--hint);display:block;margin-bottom:4px">Ресурсов на город</label>
           <input type="number" id="gpPerCity" class="inp" min="1" max="50" value="1" oninput="gpUpdateCityCount()">
         </div>
       </div>
@@ -12394,6 +12394,7 @@ function back() {
   if (pel) pel.classList.add('show');
   if (prev === 's-globalpresence' && gpRefresh) openGlobalPresence(false,true);
   if (prev === 's-gpdetail' && gpRefresh && _GPD_ARGS) openGpDetail(..._GPD_ARGS);
+  if (prev==='s-farm' && typeof _farmResume==='function') _farmResume();
   // …и ровно туда, где человек его оставил (screens/ux_kit.js).
   if (typeof uxRestoreScroll === 'function') uxRestoreScroll(prev);
   if (typeof uxSyncTopButton === 'function') uxSyncTopButton(pel);

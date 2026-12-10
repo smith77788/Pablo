@@ -49,6 +49,7 @@ try{
     await page.getByRole('button',{name:'Свои каналы',exact:true}).click();
     assert.equal(await page.locator('#gpAssetType').isVisible(),false);
     assert.equal(await page.locator('#gpAccountsList').isVisible(),false);
+    await page.getByRole('button',{name:'К подбору каналов',exact:true}).click();
     await page.getByRole('button',{name:'Подобрать каналы',exact:true}).click();
     await page.getByRole('checkbox',{name:'Fixture channel · @fixture_owned'}).check();
     if (process.env.SCREENSHOT_DIR) await page.locator('.gep').screenshot({path:path.join(process.env.SCREENSHOT_DIR,`geo-${width}-choose.png`)});

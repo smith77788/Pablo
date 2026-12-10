@@ -12,8 +12,8 @@ let FARM_LIST = [];
 let FARM_TOTAL = 0;
 let FARM_ORDER_OPEN = 0;
 let FARM_PROFILE_EDIT = null;
-let FARM_READ = 0, FARM_SCOPE = null, FARM_MORE = false;
-let FARM_SUM = null;
+let FARM_READ = 0, FARM_SCOPE = null, FARM_MORE = null;
+let FARM_SUM = null, FARM_FIRST = false;
 let FARM_PIN_SCOPE = null;
 
 const FARM_LABEL = {warming:'Отлёживается',ready:'Готово',reserved:'В заказах',transferring:'Передаётся',
@@ -44,9 +44,34 @@ function openResourceFarm(tab) {
 
 function farmTab(t) { FARM_TAB = t; return farmRender(); }
 
+function _farmView(read,scope) {
+  const rev=STACK_REV;
+  return ()=>rev===STACK_REV && _farmCurrent(read,scope);
+}
+
+function _farmSummary(scope,active) {
+  api('/api/miniapp/farm/summary',{editorScope:scope,editorActive:active}).catch(()=>false).then(sum=>{
+    if(active()) { FARM_SUM=sum; txt('farm-summary',_farmOverview()); }
+  });
+}
+
+function _farmResume() {
+  const scope=FARM_SCOPE, read=FARM_READ;
+  if(!_farmCurrent(read,scope)) {
+    const body=document.getElementById('farm-body');
+    if(body) body.textContent='Заново откройте Mini App.';
+    return;
+  }
+  if(FARM_FIRST) return farmRender();
+  if(FARM_TAB!=='res') return;
+  if(FARM_SUM===null && document.getElementById('farm-summary')) _farmSummary(scope,_farmView(read,scope));
+}
+
 async function farmRender() {
   const scope = _editorAuth(), read = ++FARM_READ, tab = FARM_TAB;
-  FARM_MORE = false;
+  const active=_farmView(read,scope);
+  const visible=tab==='res'||tab==='create'?active:()=>_farmCurrent(read,scope);
+  FARM_MORE = null; FARM_FIRST=false;
   if (scope !== FARM_SCOPE) {
     FARM_SCOPE = scope;
     FARM_META = FARM_SUM = FARM_PROFILE_EDIT = null;
@@ -63,30 +88,37 @@ async function farmRender() {
     { value: 'orders', label: 'Выдача' }, { value: 'content', label: 'Контент' },
   ], tab, 'farmTab');
   body.innerHTML = UI.skeleton(4);
+  FARM_FIRST=tab==='create';
   try {
     if (tab === 'res') {
-      FARM_SUM = null;
-      api('/api/miniapp/farm/summary',{editorScope:scope}).catch(()=>false).then(sum=>{
-        if (_farmCurrent(read,scope)) { FARM_SUM=sum; txt('farm-summary',_farmOverview()); }
-      });
-      const list = await _farmResourcePage(0);
-      if (!_farmCurrent(read,scope)) return;
+      FARM_SUM = null; FARM_FIRST=true;
+      _farmSummary(scope,active);
+      const list = await _farmResourcePage(0,active);
+      if (!active()) return;
+      FARM_FIRST=false;
       FARM_LIST = list.items;
       FARM_TOTAL = list.total;
       body.innerHTML = _farmResources();
       return;
     }
     if (!FARM_META) {
-      const meta = await api('/api/miniapp/farm/meta',{editorScope:scope});
-      if (!_farmCurrent(read,scope)) return;
+      const meta = await api('/api/miniapp/farm/meta',{editorScope:scope,
+        editorActive:tab==='create'?active:undefined});
+      if (!visible()) return;
       FARM_META = meta;
     }
-    const html = tab === 'create' ? await _farmCreate() :
+    const html = tab === 'create' ? await _farmCreate(scope,active) :
       tab === 'orders' ? await (FARM_ORDER_OPEN ? _farmOrderDetail(FARM_ORDER_OPEN) : _farmOrders()) :
       await _farmContent();
-    if (_farmCurrent(read,scope)) body.innerHTML = html;
+    if (visible()) {
+      FARM_FIRST=false;
+      body.innerHTML = html;
+    }
   } catch (e) {
-    if (_farmCurrent(read,scope)) body.innerHTML = errHtml(errRu(e, 'Ферма не загрузилась'), 'farmRender()');
+    if (visible()) {
+      FARM_FIRST=false;
+      body.innerHTML = errHtml(errRu(e, 'Ферма не загрузилась'), 'farmRender()');
+    }
   }
 }
 
@@ -98,8 +130,8 @@ function _farmQuery(offset) {
   return p.toString();
 }
 
-async function _farmResourcePage(offset) {
-  const list = await api('/api/miniapp/farm/resources?' + _farmQuery(offset),{editorScope:FARM_SCOPE});
+async function _farmResourcePage(offset, editorActive) {
+  const list = await api('/api/miniapp/farm/resources?' + _farmQuery(offset),{editorScope:FARM_SCOPE,editorActive});
   if (!Array.isArray(list.items) || !Number.isSafeInteger(list.total) || list.total < 0 || list.offset !== offset)
     throw Error('Список не подтверждён');
   return list;
@@ -181,11 +213,13 @@ function farmApplyFilter() {
 
 async function farmMore() {
   const pager=document.querySelector('#farm-body>.ui-more'), read=FARM_READ, scope=FARM_SCOPE;
-  if (!pager || FARM_MORE || !_farmCurrent(read,scope)) return;
-  FARM_MORE = true;
+  const rev=STACK_REV;
+  if (!pager || FARM_MORE?.rev===rev || !_farmCurrent(read,scope)) return;
+  const flight=FARM_MORE={rev};
+  const active=()=>FARM_MORE===flight && STACK_REV===rev && _farmCurrent(read,scope);
   try {
-    const list = await _farmResourcePage(FARM_LIST.length);
-    if (!_farmCurrent(read,scope)) return;
+    const list = await _farmResourcePage(FARM_LIST.length,active);
+    if (!active()) return;
     const rows=FARM_LIST.concat(list.items);
     const ids=rows.map(r=>r.resource_id_text||(Number.isSafeInteger(r.id)&&String(r.id)));
     if (!list.items.length||ids.includes(false)||new Set(ids).size!==ids.length) return toast('Обновите Ферму.');
@@ -195,9 +229,9 @@ async function farmMore() {
     pager.outerHTML=_farmPager();
     last?.nextElementSibling?.firstElementChild?.focus();
   } catch (e) {
-    if (_farmCurrent(read,scope)) toast(errRu(e, 'Не загрузилось'));
+    if (active()) toast(errRu(e, 'Не загрузилось'));
   } finally {
-    if (_farmCurrent(read,scope)) FARM_MORE = false;
+    if (FARM_MORE===flight) FARM_MORE = null;
   }
 }
 
@@ -298,8 +332,9 @@ async function farmExport() {
 
 // ── Создание ─────────────────────────────────────────────────────────────────
 
-async function _farmCreate() {
-  const [jobs, profs] = await Promise.all([api('/api/miniapp/farm/jobs'), api('/api/miniapp/farm/profiles')]);
+async function _farmCreate(editorScope,editorActive) {
+  const opts={editorScope,editorActive};
+  const [jobs, profs] = await Promise.all([api('/api/miniapp/farm/jobs',opts), api('/api/miniapp/farm/profiles',opts)]);
   const accs = (FARM_META && FARM_META.accounts) || [];
   const prem = accs.filter(a => a.is_premium).length;
   let h = UI.block('Новое задание',
