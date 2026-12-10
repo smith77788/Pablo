@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import re
 
 import pytest
@@ -38,8 +39,29 @@ class _FakePool:
     def __init__(self, running, held_by_others: set[int] | None = None):
         self._running = running
         self._held = set(held_by_others or ())
+        self._running_ids = set()
+        self._in_transaction = False
+        self.waited_checks: list[int] = []
+
+    @asynccontextmanager
+    async def acquire(self):
+        yield self
+
+    @asynccontextmanager
+    async def transaction(self):
+        assert not self._in_transaction
+        self._in_transaction = True
+        try:
+            yield
+        finally:
+            self._in_transaction = False
 
     async def fetchval(self, q, *a):
+        if "FOR SHARE" in q:
+            assert self._in_transaction and "status='running'" in q
+            op_id = a[0]
+            self.waited_checks.append(op_id)
+            return op_id if op_id in self._running_ids else None
         return self._running
 
     async def fetch(self, q, *a):
@@ -176,7 +198,8 @@ def test_long_running_op_without_accounts_does_not_halve_the_fleet():
     assert len(got) == 10
 
 
-def test_account_held_by_background_loop_is_waited_for_not_dropped(monkeypatch):
+@pytest.mark.parametrize("running_after_wait", [True, False])
+def test_account_held_by_background_loop_is_waited_for_not_dropped(monkeypatch, running_after_wait):
     """Аккаунт, который в момент старта держал призрак/прогрев (секунды), раньше
     выпадал из прогона насовсем. Теперь его ждут и берут."""
     _reset()
@@ -184,6 +207,8 @@ def test_account_held_by_background_loop_is_waited_for_not_dropped(monkeypatch):
     monkeypatch.setattr(ow, "_BG_HOLD_WAIT_S", 5.0)
     monkeypatch.setattr(ow, "_BG_HOLD_POLL_S", 0.05)
     ow._accounts_in_use.add(3)          # фоновый цикл держит аккаунт 3
+    if running_after_wait:
+        ow._db_pool._running_ids.add(101)
 
     async def _run():
         async def _bg_done():
@@ -195,8 +220,9 @@ def test_account_held_by_background_loop_is_waited_for_not_dropped(monkeypatch):
         return got
 
     got = asyncio.run(_run())
-    assert sorted(a["id"] for a in got) == [1, 2, 3, 4]
-    assert 3 in ow._operation_account_locks.get(101, set())
+    assert ow._db_pool.waited_checks == [101]
+    assert sorted(a["id"] for a in got) == ([1, 2, 3, 4] if running_after_wait else [1, 2, 4])
+    assert (3 in ow._operation_account_locks.get(101, set())) is running_after_wait
 
 
 def test_account_held_by_another_operation_is_not_waited_for(monkeypatch):

@@ -12,6 +12,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from services.mini_app_auth import make_token
+from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401 (pytest fixture)
 
 DSN = os.getenv("INFRAGRAM_TEST_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="требуется PostgreSQL")
@@ -19,7 +20,8 @@ OWNER = 8760913
 BASE = "/api/miniapp/global_presence"
 
 
-def test_create_twenty_thousand_then_launch_a_single_wave(monkeypatch):
+@pytest.mark.asyncio
+async def test_create_twenty_thousand_then_launch_a_single_wave(monkeypatch, migrated_local_dsn):
     from services import mini_app_presence, operation_bus
 
     monkeypatch.setattr(operation_bus, "_enforce_min_plan", AsyncMock(return_value=False))
@@ -29,7 +31,7 @@ def test_create_twenty_thousand_then_launch_a_single_wave(monkeypatch):
     monkeypatch.setenv("BOT_TOKEN", secret)
 
     async def scenario():
-        async with asyncpg.create_pool(DSN, min_size=2, max_size=10) as pool:
+        async with asyncpg.create_pool(migrated_local_dsn, min_size=2, max_size=10) as pool:
             account = await pool.fetchval(
                 "INSERT INTO tg_accounts(owner_id,phone,session_str) VALUES($1,'fixture:rollout','fixture') RETURNING id",
                 OWNER)
@@ -85,11 +87,20 @@ def test_create_twenty_thousand_then_launch_a_single_wave(monkeypatch):
                 async with client.get(f"{BASE}/{last}", headers=auth(OWNER+1)) as r:
                     assert r.status == 404
 
-                async def launch(plan_id):
-                    async with client.post(f"{BASE}/{plan_id}/launch", headers=auth(OWNER),
-                                           json={"confirmed_destination": str(ecosystem)}) as r:
+                async def launch(plan_id, *, confirm_titles=True):
+                    data = {"confirmed_destination": str(ecosystem)}
+                    if confirm_titles:
+                        async with client.get(f"{BASE}/{plan_id}", headers=auth(OWNER)) as r:
+                            payload = await r.json()
+                            assert r.status == 200
+                            data["confirmed_title_review"] = payload["title_review"]["revision"]
+                            assert data["confirmed_title_review"]
+                    async with client.post(f"{BASE}/{plan_id}/launch", headers=auth(OWNER), json=data) as r:
                         return r.status, await r.json()
 
+                refusal, detail = await launch(first, confirm_titles=False)
+                assert refusal == 409 and detail["code"] == "title_review_required"
+                assert await pool.fetchval("SELECT count(*) FROM operation_queue WHERE owner_id=$1", OWNER) == 0
                 a, b = await asyncio.gather(launch(first), launch(second))
                 assert sorted((a[0], b[0])) == [200, 409], (a, b)
                 chosen, other = (first, second) if a[0] == 200 else (second, first)
@@ -118,10 +129,11 @@ def test_create_twenty_thousand_then_launch_a_single_wave(monkeypatch):
                 assert (await save(26, name_pattern="Different campaign {{CITY_NAME}}"))[0] == 500
                 assert await pool.fetchval("SELECT count(*) FROM global_presence_plans WHERE owner_id=$1", OWNER) == 400
 
-    asyncio.run(scenario())
+    await scenario()
 
 
-def test_owned_channel_job_does_not_wait_on_start_notification(monkeypatch):
+@pytest.mark.asyncio
+async def test_owned_channel_job_does_not_wait_on_start_notification(monkeypatch, migrated_local_dsn):
     from services import account_manager, flood_engine, op_worker, quiet_hours
     from database import db
 
@@ -134,9 +146,9 @@ def test_owned_channel_job_does_not_wait_on_start_notification(monkeypatch):
     monkeypatch.setattr(op_worker, "_shutting_down", False)
 
     async def scenario():
-        async with asyncpg.create_pool(DSN, min_size=2, max_size=6) as pool:
-            # Only the disposable queue is consumed; stand-in executor has no external calls.
-            await pool.execute("DELETE FROM operation_queue WHERE status='pending'")
+        async with asyncpg.create_pool(migrated_local_dsn, min_size=2, max_size=6) as pool:
+            # Only inspect the queue in this test's own freshly migrated database.
+            assert await pool.fetchval("SELECT count(*) FROM operation_queue") == 0
             op_id = await pool.fetchval(
                 """INSERT INTO operation_queue(owner_id,op_type,status,params,total_items)
                    VALUES($1,'global_presence_channel','pending','{"plan_id":44}',50) RETURNING id""", OWNER)
@@ -169,10 +181,11 @@ def test_owned_channel_job_does_not_wait_on_start_notification(monkeypatch):
                     "SELECT count(*) FROM notification_outbox WHERE user_id=$1 AND pref='op_started'", OWNER
                 ) == 1
 
-    asyncio.run(scenario())
+    await scenario()
 
 
-def test_no_second_creation_if_a_staged_wave_lost_the_response(monkeypatch):
+@pytest.mark.asyncio
+async def test_no_second_creation_if_a_staged_wave_lost_the_response(monkeypatch, migrated_local_dsn):
     from services import account_manager, op_worker, resource_selector, session_simulator
     from database import db
 
@@ -193,7 +206,7 @@ def test_no_second_creation_if_a_staged_wave_lost_the_response(monkeypatch):
     monkeypatch.setattr(account_manager, "create_channel", synthetic_create)
 
     async def scenario():
-        async with asyncpg.create_pool(DSN, min_size=2, max_size=6) as pool:
+        async with asyncpg.create_pool(migrated_local_dsn, min_size=2, max_size=6) as pool:
             account = await pool.fetchval(
                 "INSERT INTO tg_accounts(owner_id,phone,session_str) VALUES($1,'fixture:staged-lost','fixture') RETURNING id",
                 OWNER)
@@ -221,4 +234,4 @@ def test_no_second_creation_if_a_staged_wave_lost_the_response(monkeypatch):
                 "SELECT status,retryable FROM global_presence_targets WHERE plan_id=$1 ORDER BY id", plan)
             assert [tuple(r.values()) for r in states] == [("failed", False), ("pending", True)]
 
-    asyncio.run(scenario())
+    await scenario()
