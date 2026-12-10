@@ -97,7 +97,7 @@ def setup_routes(app: web.Application, pool) -> None:
             "FROM tg_accounts WHERE owner_id=$1 ORDER BY id",
             uid,
         )
-        blocked = fleet_doctor.step_blockers([dict(r) for r in rows], step)
+        blocked = fleet_doctor.step_blockers(fleet_doctor.snapshot_with_local_cooldown(rows), step)
         items = [{
             "id": b.get("id"),
             "label": (b.get("first_name") or (("@" + b["username"]) if b.get("username") else None)
