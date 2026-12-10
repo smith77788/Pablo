@@ -265,7 +265,7 @@ function showResourceActions(title, actions, trigger) {
   const groups = [['Инструменты', actions.secondary], ...(actions.groups || [])]
     .filter(([, items]) => items.length);
   if (!dialog || dialog.open || !(actions.primary.length || groups.length)) return;
-  dialog.toggleAttribute('data-bot-catalogue-origin', Boolean(trigger?.closest?.('#s-bots')));
+  dialog.botCatalogueOrigin = Boolean(trigger?.closest?.('#s-bots'));
   document.getElementById('resourceActionsTitle').textContent = title;
   let restoreFocus = true;
   const more = document.getElementById('resourceActionsMore');
@@ -328,8 +328,8 @@ function showResourceActions(title, actions, trigger) {
 
 function withdrawBotCatalogueMenu() {
   const dialog = document.getElementById('resourceActions');
-  if (!dialog?.hasAttribute('data-bot-catalogue-origin')) return;
-  dialog.removeAttribute('data-bot-catalogue-origin');
+  if (dialog?.botCatalogueOrigin !== true) return;
+  dialog.botCatalogueOrigin = false;
   if (dialog.open) dialog.close();
   for (const id of ['resourceActionsTitle','resourceActionsPrimary','resourceActionsSecondary']) {
     document.getElementById(id)?.replaceChildren();
