@@ -29,17 +29,20 @@ export function renderQueueCounters({all, done, running, pending, paused, failed
 }
 
 export function renderQueueNotifications({
-  unread, kinds, pref, unreadOnly, rows, hasMore, expanded, txt, esc, empty, num, ago, dayLabel, read, setKind, toggleUnread, resetFilters, reload, loadMore,
+  unread, kinds, pref, unreadOnly, rows, hasMore, expanded, txt, esc, empty, num, ago, dayLabel, read, setKind, toggleUnread, resetFilters, reload, loadMore, isCurrent=()=>true,
 }) {
   compactQueueStyles();
   const focus = document.activeElement?.id;
+  const listen=(id,run,event='click')=>document.getElementById(id)?.addEventListener(event,e=>{
+    if (isCurrent()) run(e);
+  });
   txt('nfChips', `<select class="inp" id="nfCategory" aria-label="Категория уведомлений">
     <option value="">Все категории</option>${kinds.map(k =>
       `<option value="${esc(k.key)}"${pref===k.key?' selected':''}>${esc(k.label)}</option>`).join('')}</select>
     <button class="btn btn-s" id="nfUnread" aria-label="Только непрочитанные" aria-pressed="${unreadOnly}">Новые${unread ? ' · '+num(unread) : ''}</button><button class="btn btn-s" id="nfRefresh" aria-label="Обновить уведомления">↻</button>`);
-  document.getElementById('nfRefresh')?.addEventListener('click', reload);
-  document.getElementById('nfCategory')?.addEventListener('change', e => setKind(e.currentTarget.value));
-  document.getElementById('nfUnread')?.addEventListener('click', toggleUnread);
+  listen('nfRefresh',reload);
+  listen('nfCategory',e=>setKind(e.currentTarget.value),'change');
+  listen('nfUnread',toggleUnread);
   const act = document.getElementById('nfReadAll');
   if (act) act.style.display = unread ? '' : 'none';
 
@@ -52,7 +55,7 @@ export function renderQueueNotifications({
         '<button class="btn btn-s" id="nfReset">Сбросить отбор</button>'
       : empty('🔔', 'Уведомлений пока нет',
               'Здесь появятся события Infragram'));
-    document.getElementById('nfReset')?.addEventListener('click', resetFilters);
+    listen('nfReset',resetFilters);
     txt('nfMore', '');
     if (focus?.startsWith('nf')) document.getElementById(focus)?.focus({preventScroll:true});
     return;
@@ -78,9 +81,10 @@ export function renderQueueNotifications({
   document.querySelectorAll('#nfList details').forEach(el => {
     const id = el.id.slice(3);
     el.querySelector('summary').addEventListener('click', () => {
-      if (!el.open) read(id);
+      if (el.isConnected && isCurrent() && !el.open) read(id);
     });
     el.querySelector('[data-nf-open]')?.addEventListener('click', () => {
+      if (!el.isConnected || !isCurrent()) return;
       const link = rows.find(x => x.id === id)?.link;
       const door = notificationDoor(link);
       if (door) { read(id); door(link.arg); }
@@ -89,6 +93,6 @@ export function renderQueueNotifications({
   txt('nfMore', hasMore
     ? `<button class="btn btn-s" id="nfMoreButton" style="width:100%">Загрузить ещё</button>`
     : '');
-  document.getElementById('nfMoreButton')?.addEventListener('click', loadMore);
+  listen('nfMoreButton',loadMore);
   if (focus?.startsWith('nf')) document.getElementById(focus)?.focus({preventScroll:true});
 }
