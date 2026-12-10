@@ -28,6 +28,10 @@ from __future__ import annotations
 import os
 import pathlib
 import re
+import shutil
+import subprocess
+
+import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -123,8 +127,19 @@ def test_a_failed_score_is_not_shown_as_calm():
 
 
 def test_the_card_loads_with_the_account():
-    head = SCREEN[SCREEN.index("async function openAccount("):][:900]
-    assert "loadAccBanRisk(accId)" in head, (
+    head = SCREEN.split("async function openAccount(", 1)[1].split("\nasync function ", 1)[0]
+    assert "loadAccBanRisk(id, active, session)" in head, (
         "риск бана не грузится в карточке аккаунта"
     )
     assert 'id="acdBanRisk"' in SCREEN, "карточке риска негде показаться"
+
+def test_account_risk_and_editing_in_the_mobile_lazy_build():
+    if not shutil.which("node") or not os.getenv("CHROME_BIN"):
+        pytest.skip("нужен локальный Chromium")
+    result = subprocess.run(
+        ["node", "deploy/scripts/check_account_editor_route_dom.mjs"],
+        cwd=ROOT,
+        env={**os.environ, "PYTHON": sys.executable},
+        capture_output=True, text=True, timeout=100, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
