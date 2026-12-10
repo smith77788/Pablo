@@ -91,15 +91,22 @@ def test_targeted_recovery_keeps_exact_id_and_discards_late_list():
 const assert = require('node:assert/strict');
 const box = {};
 const pending = [];
+let RMCH_ROWS = [], RMCH_TOTAL = 0;
 const document = {getElementById: () => box};
 const showModal = () => {};
 const empty = (...parts) => parts.join(' ');
-const esc = String;
+const esc = String, escJs = String;
+const listOf = (payload, key) => payload[key];
+const totalOf = (payload, rows) => payload.total ?? rows.length;
+const moreBtn = () => '';
 const api = path => new Promise(resolve => pending.push({path, resolve}));
 (async () => {
   const first = openRemovedChannels();
   const second = openRemovedChannels('9007199254740993');
-  assert.equal(pending[1].path, '/api/miniapp/channels/removed?channel_id=9007199254740993');
+  const request = new URL(pending[1].path, 'https://fixture.invalid');
+  assert.equal(request.pathname, '/api/miniapp/channels/removed');
+  assert.equal([...request.searchParams].length, 3);
+  assert.deepEqual(Object.fromEntries(request.searchParams), {limit:'200',offset:'0',channel_id:'9007199254740993'});
   pending[1].resolve({channels:[{channel_id_text:'9007199254740993', title:'Цель'}]});
   await second;
   assert.match(box.innerHTML, /data-restore-channel="9007199254740993"/);
