@@ -17524,6 +17524,22 @@ function opsGo(status) {
   document.getElementById('opsTitle').textContent = '⚙️ Операции';
   OPS_SEARCH = ''; OPS_FILTER = status || null;
   const i = document.getElementById('opsSearch'); if (i) i.value = '';
+  if (status === 'active') {
+    // В значок входят все ожидающие и выполняемые задачи владельца,
+    // независимо от фильтра, выбранного при прошлом посещении журнала.
+    clearTimeout(_opsSearchT);
+    _opsSearchT = null;
+    OPS_TYPE = ''; OPS_DAYS = ''; OPS_ERRORS_ONLY = false;
+    const type = document.getElementById('opsType'); if (type) type.value = '';
+    const days = document.getElementById('opsDays'); if (days) days.value = '';
+    _opsErrBtnState();
+    OPS_LAST_COUNTS = null;
+    OPS_SEL_MODE = false;
+    OPS_SEL.clear();
+    const select = document.getElementById('opsSelBtn'); if (select) select.textContent = '☑️ Выбрать';
+    _renderOpsSelBar();
+    txt('opsKpi', '');
+  }
   const want = status ? ("filterOps('" + status + "'") : 'filterOps(null';
   document.querySelectorAll('#ops-seg .seg-opt').forEach(o => {
     o.classList.toggle('on', (o.getAttribute('onclick') || '').indexOf(want) === 0);
