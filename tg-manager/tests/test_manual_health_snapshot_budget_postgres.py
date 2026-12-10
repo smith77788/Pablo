@@ -1,8 +1,6 @@
 """A locked analytics snapshot must not delay the confirmed health result."""
 import asyncio
 import json
-import os
-from urllib.parse import urlsplit
 
 import asyncpg
 import pytest
@@ -10,11 +8,10 @@ import pytest
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("blocked", [None, "read", "write", "ack_loss", "combined_budget"])
-async def test_health_result_settles_during_real_snapshot_lock(monkeypatch, blocked):
-    dsn = os.getenv("INFRAGRAM_TEST_DSN")
-    if not dsn:
-        pytest.skip("disposable PostgreSQL required")
-    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+async def test_health_result_settles_during_real_snapshot_lock(monkeypatch, blocked, migrated_test_dsn):
+    # A real worker claims the oldest eligible job across owners. Keep a
+    # private queue so unrelated fixtures cannot take this test's only slot.
+    dsn = migrated_test_dsn
 
     from database import db
     from services import account_health, account_manager, op_worker
@@ -45,6 +42,8 @@ async def test_health_result_settles_during_real_snapshot_lock(monkeypatch, bloc
     monkeypatch.setattr(op_worker, "_MANUAL_HEALTH_SNAPSHOT_BUDGET_S", budget, raising=False)
 
     async with asyncpg.create_pool(dsn, min_size=1, max_size=5) as pool:
+        # Mini App startup applies this inline migration after the SQL ledger.
+        await pool.execute("ALTER TABLE platform_users ADD COLUMN IF NOT EXISTS settings_json TEXT")
 
         class Meter:
             def __getattr__(self, key):
@@ -85,6 +84,7 @@ async def test_health_result_settles_during_real_snapshot_lock(monkeypatch, bloc
 
         accounts = []
         op = task = tx = None
+        previous_pool = op_worker._db_pool
         op_worker.init_op_worker_pool(pool)
 
         async def account(name, uid, active):
@@ -119,7 +119,9 @@ async def test_health_result_settles_during_real_snapshot_lock(monkeypatch, bloc
                     "LOCK TABLE account_health_history IN SHARE MODE",
                 )
             await op_worker._process_pending(Meter(), None, slot_cap=1)
-            task, = [t for t in op_worker._active_op_tasks if t.get_name() == f"op:{op}"]
+            matching_tasks = [t for t in op_worker._active_op_tasks if t.get_name() == f"op:{op}"]
+            assert len(matching_tasks) == 1, "the worker did not claim the test operation exactly once"
+            task = matching_tasks[0]
             if blocked in {"read", "write"}:
                 await asyncio.wait_for(snapshot_entered.wait(), 2)
                 done, _pending = await asyncio.wait({task}, timeout=2)
@@ -180,4 +182,4 @@ async def test_health_result_settles_during_real_snapshot_lock(monkeypatch, bloc
                 await pool.execute("DELETE FROM operation_queue WHERE id=$1", op)
             await pool.execute("DELETE FROM account_health_history WHERE account_id=ANY($1::int[])", accounts)
             await pool.execute("DELETE FROM tg_accounts WHERE id=ANY($1::int[])", accounts)
-            op_worker.init_op_worker_pool(None)
+            op_worker.init_op_worker_pool(previous_pool)

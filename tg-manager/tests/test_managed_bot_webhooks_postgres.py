@@ -275,7 +275,7 @@ def test_owned_webhook_diagnostics_distinguish_no_webhook_and_telegram_errors(po
     from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer
 
-    from services import mini_app_api
+    from services import mini_app_bots
     from services.mini_app_auth import make_token
 
     token = "1:synthetic-webhook-diagnostics"
@@ -288,7 +288,7 @@ def test_owned_webhook_diagnostics_distinguish_no_webhook_and_telegram_errors(po
         auth = {"Authorization": "Bearer " + make_token(OWNER, token)}
         foreign = {"Authorization": "Bearer " + make_token(OWNER + 1, token)}
         app = web.Application()
-        mini_app_api.setup_routes(app, pool)
+        mini_app_bots.setup_routes(app, pool)
         async with TestClient(TestServer(app)) as client:
             assert (await client.get(path)).status == 401
             assert (await client.get(path, headers=foreign)).status == 404
@@ -297,7 +297,11 @@ def test_owned_webhook_diagnostics_distinguish_no_webhook_and_telegram_errors(po
             for bad in ({"ok": False}, {"ok": True, "result": {"url": ""}},
                         {"ok": True, "result": {"url": "", "pending_update_count": -1}}):
                 answers["getWebhookInfo"] = bad
-                assert (await client.get(path, headers=auth)).status == 502
+                unavailable = await client.get(path, headers=auth)
+                assert unavailable.status == 503
+                payload = await unavailable.json()
+                assert "Telegram не подтвердил" in payload["error"]
+                assert "url" not in payload and "pending_update_count" not in payload
 
             answers["getWebhookInfo"] = {"ok": True, "result": {"url": "", "pending_update_count": 0}}
             none = await client.get(path, headers=auth)
@@ -311,7 +315,9 @@ def test_owned_webhook_diagnostics_distinguish_no_webhook_and_telegram_errors(po
             assert not current.get("token")
 
             answers["deleteWebhook"] = {"ok": False, "description": "unknown result"}
-            assert (await client.delete(path, headers=auth)).status == 502
+            unconfirmed = await client.delete(path, headers=auth)
+            assert unconfirmed.status == 503
+            assert "не подтвердил" in (await unconfirmed.json())["error"]
             answers["deleteWebhook"] = {"ok": True, "result": True}
             assert (await (await client.delete(path, headers=auth)).json()) == {"ok": True}
             deletes = [c for c in calls if c["method"] == "deleteWebhook"]

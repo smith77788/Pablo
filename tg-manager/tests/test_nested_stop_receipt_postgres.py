@@ -4,7 +4,6 @@ import os
 
 import asyncpg
 import pytest
-
 from services import op_worker as worker
 
 DSN = os.getenv("INFRAGRAM_TEST_DSN")
@@ -51,6 +50,7 @@ def test_nested_stop_persists_receipt_before_marking_the_handler_done(monkeypatc
                 outer.cancel()
             await asyncio.wait_for(cleaning.wait(), 1)
             if natural:
+                assert outer not in worker._op_awaiting_child_cleanup
                 # A first real ownership stop must replace the natural TimeoutError
                 # before an upstream timeout handler can reset the successor.
                 assert await worker._fence_lost_ops(conn) == [731]
@@ -70,10 +70,12 @@ def test_nested_stop_persists_receipt_before_marking_the_handler_done(monkeypatc
             assert not inner.done(), "a second cancel interrupted the only cleanup"
             assert inner.cancelling() == 1
             assert not outer.done(), "the wrapper abandoned its original cleanup wait"
+            assert outer in worker._op_awaiting_child_cleanup
             assert await conn.fetchval("SELECT count(*) FROM stop_receipt") == 0
             allow_write.set()
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(outer, 1)
+            assert outer not in worker._op_awaiting_child_cleanup
             assert await conn.fetchval("SELECT count(*) FROM stop_receipt") == 1
         finally:
             allow_write.set()

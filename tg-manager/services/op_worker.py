@@ -18992,18 +18992,12 @@ async def _exec_check_accounts_health(
     _cross_owner = bool(params.get("cross_owner"))
     permanent_admin = False
     if account_ids and _cross_owner:
-        # Проверка ПРАВ, а не список получателей — и берётся она общей дверью
-        # `is_platform_admin`, а не переменной окружения ADMIN_IDS. Разница
-        # настоящая: в том узком списке нет вошедших в админку по секрету, а
-        # мини-апп таких людей админами считает — то есть владелец, которому
-        # дверь уже разрешила платформенный срез, здесь получал бы
-        # `permanent_admin=False` и зависел от того, успела ли его сессия лечь
-        # в `platform_admin_sessions`. Плюс чтение того списка в этом файле
-        # стережёт ратчет: оповещения о защите не должны резолвить получателей
-        # своим узким списком (tests/test_a_protective_alert_reaches_someone.py).
-        from bot.utils.subscription import is_platform_admin
+        # Only configured admins may bypass the expiring database grant.
+        # A temporary grant is checked at selection, probe admission, and
+        # verdict write; cached subscription/admin access must not override it.
+        from bot.handlers.admin import _is_permanent_admin
 
-        permanent_admin = is_platform_admin(owner_id)
+        permanent_admin = _is_permanent_admin(owner_id)
         _where = """WHERE a.id = ANY($1::bigint[])
                      AND (a.owner_id=$2 OR $3::boolean OR EXISTS (
                          SELECT 1 FROM platform_admin_sessions s
@@ -19105,10 +19099,18 @@ async def _exec_check_accounts_health(
         )
     except Exception as exc:
         log.warning("check_accounts_health: cannot confirm probe admission (%s)", type(exc).__name__)
-        return {"status": "partial", "reason": "Не удалось подтвердить условия проверки аккаунтов"}
+        return {
+            "status": "partial", "checked": 0,
+            "reason": "Не удалось подтвердить условия проверки аккаунтов",
+            "summary": "Не удалось подтвердить допуск к проверке аккаунтов. Начато проверок: 0.",
+        }
     if not opened["attempt_intact"]:
         await _verdict_store.settle_deferred_intent(pool, op_id, owner_id, _WORKER_ID, claimed_at)
-        return {"status": "partial", "reason": "Попытка проверки не подтверждена"}
+        return {
+            "status": "partial", "checked": 0,
+            "reason": "Попытка проверки не подтверждена",
+            "summary": "Попытка проверки не подтверждена. Начато проверок: 0.",
+        }
 
     admitted = set(opened["eligible_ids"])
     n_rejected = len(accounts) - len(admitted)
@@ -19311,12 +19313,15 @@ async def _exec_check_accounts_health(
     if attempt_ended:
         await _verdict_store.settle_deferred_intent(pool, op_id, owner_id, _WORKER_ID, claimed_at)
         return {"status": "partial", "checked": probed,
-                "reason": "Попытка проверки перестала быть текущей"}
+                "reason": "Попытка проверки перестала быть текущей",
+                "summary": f"Попытка проверки перестала быть текущей. Начато проверок: {probed}."}
 
     if admission_unavailable:
         return {"status": "partial", "checked": probed, "superseded": superseded,
                 "save_unavailable": save_unavailable, "status_counts": status_counts,
-                "reason": "Не удалось подтвердить допуск; новые подключения остановлены"}
+                "reason": "Не удалось подтвердить допуск; новые подключения остановлены",
+                "summary": ("Не удалось подтвердить допуск к следующим проверкам. "
+                            f"Новые подключения остановлены. Начато проверок: {probed}.")}
 
     # Вся раскладка — ОДНОЙ строкой и в порядке важности, а не по алфавиту
     # кодов. Плашка исхода показывает первые строки итога; при раскладке

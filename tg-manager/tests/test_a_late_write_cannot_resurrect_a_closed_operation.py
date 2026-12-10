@@ -26,6 +26,7 @@ SKIP LOCKED` плюс перепроверка `status = 'pending'` под за�
 from __future__ import annotations
 
 import ast
+from collections import Counter
 import functools
 import os
 import re
@@ -87,7 +88,32 @@ def _var_sql() -> dict[str, str]:
     return out
 
 
-def _sql_with_markers(node: ast.Call) -> str:
+def _module_literal_sql(tree: ast.Module) -> dict[str, str]:
+    """Resolve only unambiguous, same-file, module-level string literals."""
+    bound = Counter()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            bound[node.id] += 1
+        elif isinstance(node, ast.arg):
+            bound[node.arg] += 1
+        elif isinstance(node, ast.alias):
+            bound[node.asname or node.name.split(".")[0]] += 1
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
+                               ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+            bound[node.name] += 1
+        elif isinstance(node, ast.MatchMapping):
+            bound[node.rest] += 1
+    return {
+        stmt.targets[0].id: stmt.value.value
+        for stmt in tree.body
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+        and isinstance(stmt.targets[0], ast.Name) and stmt.targets[0].id.isupper()
+        and bound[stmt.targets[0].id] == 1
+        and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str)
+    }
+
+
+def _sql_with_markers(node: ast.Call, *, variables=None) -> str:
     """SQL вызова; готовые фрагменты-условия заменяются маркером.
 
     Условие бывает собрано не литералом, а вызовом `op_status.sql_*_list()` —
@@ -95,8 +121,17 @@ def _sql_with_markers(node: ast.Call) -> str:
     бы находкой самый аккуратный код. SQL, вынесенный в переменную, резолвится
     через `_var_sql()` — иначе `_safe_fetch(pool, _claim_sql)` выглядит бессловесным.
     """
+    if variables is None:
+        variables = _var_sql()
     txt = ""
     for a in node.args:
+        # A bound query value is not an SQL fragment. Require the module
+        # string to be composed with the actual UPDATE in this argument.
+        has_queue_sql = isinstance(a, (ast.BinOp, ast.JoinedStr)) and any(
+            isinstance(part, ast.Constant) and isinstance(part.value, str)
+            and _UPDATES_THE_QUEUE.search(part.value)
+            for part in ast.walk(a)
+        )
         for sub in ast.walk(a):
             if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
                 txt += " " + sub.value
@@ -104,22 +139,27 @@ def _sql_with_markers(node: ast.Call) -> str:
                 name = ast.unparse(sub.func)
                 if name.endswith(("sql_terminal_list", "sql_in_flight_list")):
                     txt += " __STATUS_GUARD__ "
-            elif isinstance(sub, ast.Name) and sub.id in _var_sql():
-                txt += " " + _var_sql()[sub.id]
+            elif isinstance(sub, ast.Name) and sub.id in variables:
+                if has_queue_sql or not sub.id.isupper():
+                    txt += " " + variables[sub.id]
     return re.sub(r"\s+", " ", txt)
 
 
-def fate_writes(src: str) -> list[tuple[int, str, bool]]:
+def fate_writes(src: str, *, is_worker: bool = False) -> list[tuple[int, str, bool]]:
     """Записи, ставящие операции нетерминальный статус: (строка, SQL, есть ли условие)."""
     tree = ast.parse(src)
+    variables = _module_literal_sql(tree)
+    if is_worker:
+        variables.update(_var_sql())
     out = []
     for n in ast.walk(tree):
         if not isinstance(n, ast.Call):
             continue
-        sql = _sql_with_markers(n)
+        sql = _sql_with_markers(n, variables=variables)
         if not _sets_non_terminal(sql):
             continue
-        where = sql.split("WHERE", 1)[1] if "WHERE" in sql.upper() else ""
+        parts = re.split(r"\bWHERE\b", sql, maxsplit=1, flags=re.I)
+        where = parts[1] if len(parts) == 2 else ""
         guarded = ("__STATUS_GUARD__" in sql
                    or re.search(r"status\s*(=|IN|NOT\s+IN)", where, re.I) is not None)
         out.append((n.lineno, sql[:70], bool(guarded)))
@@ -127,7 +167,7 @@ def fate_writes(src: str) -> list[tuple[int, str, bool]]:
 
 
 def test_every_fate_write_checks_the_current_status():
-    naked = [(l, s) for l, s, g in fate_writes(_src()) if not g]
+    naked = [(l, s) for l, s, g in fate_writes(_src(), is_worker=True) if not g]
     assert not naked, (
         f"запись возвращает операцию в очередь, не глядя на её статус: {naked}. "
         "Владелец успеет нажать «Отмена» между решением и записью, и такая "
@@ -138,7 +178,7 @@ def test_every_fate_write_checks_the_current_status():
 
 def test_the_census_finds_the_writes_at_all():
     """Перепись, не нашедшая ни одной записи, зелена и бесполезна."""
-    found = fate_writes(_src())
+    found = fate_writes(_src(), is_worker=True)
     assert len(found) >= 8, (
         f"путей возврата в очередь найдено {len(found)} — разбор сломан")
 
@@ -238,7 +278,7 @@ def _fate_writes_everywhere():
         if "operation_queue" not in src:
             continue
         try:
-            found = fate_writes(src)
+            found = fate_writes(src, is_worker=(path == SRC))
         except SyntaxError:
             continue
         rel = os.path.relpath(path, ROOT)
@@ -282,3 +322,20 @@ def test_the_census_bites_when_status_is_not_the_first_column():
         "запись со статусом НЕ первой колонкой не найдена — порядок колонок "
         "прячет от переписи самый опасный вид записи")
     assert not found[0][2], "...и она должна считаться записью без условия"
+
+
+
+def test_the_census_reads_same_module_sql_fragments():
+    source = '''
+OBSERVED = "id=$1 AND status='running'"
+async def f(pool, op_id):
+    await pool.execute("UPDATE operation_queue SET status='pending' where " + OBSERVED, op_id)
+'''
+    assert [guarded for _, _, guarded in fate_writes(source)] == [True]
+    assert [guarded for _, _, guarded in fate_writes(
+        source.replace("AND status='running'", "AND owner_id=$2"))] == [False]
+    assert [guarded for _, _, guarded in fate_writes(
+        source.replace("pool, op_id):", "pool, op_id, OBSERVED):"))] == [False]
+    assert [guarded for _, _, guarded in fate_writes(
+        source.replace('where " + OBSERVED, op_id', 'where id=$1", OBSERVED, op_id')
+    )] == [False]

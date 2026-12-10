@@ -95,6 +95,13 @@ console.log(JSON.stringify({ checked: pairs.length, bad }));
 
 
 def _typescript() -> str | None:
+    configured = os.environ.get("INFRAGRAM_TEST_TYPESCRIPT")
+    if configured is not None:
+        # An explicit CI dependency may not silently fall back or skip.
+        assert shutil.which("node") and os.path.isabs(configured) and os.path.isdir(configured), (
+            "INFRAGRAM_TEST_TYPESCRIPT must be an absolute path to the installed compiler"
+        )
+        return configured
     if not shutil.which("node") or not shutil.which("npm"):
         return None
     try:

@@ -98,18 +98,21 @@ def test_postgres_keeps_the_worst_account_in_the_first_fifty():
                            tg_user_id, status, error_msg)
                        VALUES($1, 2000, $2, 'blocked', 'заблокировали')""",
                     cid, uid)
-            rows = await conn.fetch(sql, cid)
-            return [(r["account_id"], r["sent"], r["failed"]) for r in rows]
+            # The handler forwards the selected account page size as $2.
+            pages = {}
+            for limit in (1, 50, 60):
+                rows = await conn.fetch(sql, cid, limit)
+                pages[limit] = [(r["account_id"], r["sent"], r["failed"]) for r in rows]
+            return pages
         finally:
             if cid is not None:
                 await conn.execute("DELETE FROM dm_campaign_log WHERE campaign_id=$1", cid)
                 await conn.execute("DELETE FROM dm_campaigns WHERE id=$1", cid)
             await conn.close()
 
-    rows = asyncio.run(run())
-    assert len(rows) == 50, f"потолок разбивки изменился: {len(rows)}"
-    ids = [r[0] for r in rows]
-    assert 2000 in ids, (
-        "сбойный аккаунт не попал в разбивку — владелец не узнает, что чинить")
-    assert ids[0] == 2000, f"сбойный аккаунт не первый: {ids[:3]}"
-    assert rows[0][1] == 0 and rows[0][2] == 100, rows[0]
+    pages = asyncio.run(run())
+    for limit, rows in pages.items():
+        assert len(rows) == limit
+        assert rows[0] == (2000, 0, 100), f"сбойный аккаунт не первый: {rows[:3]}"
+        assert [r[0] for r in rows[1:]] == list(range(1000, 1000 + limit - 1))
+    assert pages[1] == pages[50][:1] and pages[50] == pages[60][:50]

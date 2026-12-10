@@ -8,6 +8,7 @@ on:
   pull_request:
     paths:
       - "tg-manager/**"
+      - ".github/workflows/tests.yml"
 
 # Отмена устаревших прогонов — только для pull request.
 #
@@ -26,7 +27,8 @@ concurrency:
 
 jobs:
   pytest:
-    runs-on: ubuntu-latest
+    # Playwright 1.57 cannot install browser dependencies on Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     # НАБОР ИДЁТ ЧЕТЫРЬМЯ ЧАСТЯМИ ПАРАЛЛЕЛЬНО (с 01.11.2026). Одним прогоном он
     # занимал 18–24 минуты и рос; части делятся по файлам с учётом веса
     # (tests/sharding.py, веса — tests/shard_weights.json), у каждой свой
@@ -218,6 +220,17 @@ jobs:
           printf 'PLAYWRIGHT_BROWSERS_PATH=%s\nPLAYWRIGHT_JS=%s\nCHROME_BIN=%s\n' \
             "$PLAYWRIGHT_BROWSERS_PATH" "$PLAYWRIGHT_JS" "$CHROME_BIN" >> "$GITHUB_ENV"
 
+      - name: Install pinned TypeScript for Mini App syntax checks
+        id: typescript
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          typescript_tools="$RUNNER_TEMP/infragram-typescript"
+          compiler="$typescript_tools/node_modules/typescript"
+          printf 'INFRAGRAM_TEST_TYPESCRIPT=%s\n' "$compiler" >> "$GITHUB_ENV"
+          npm install --prefix "$typescript_tools" --no-save --no-package-lock --ignore-scripts typescript@5.9.3
+          node -e 'const ts = require(process.argv[1]); if (ts.version !== "5.9.3" || typeof ts.createSourceFile !== "function") process.exit(1)' "$compiler"
+
       - name: Run tests
         # Схему по базе раскатывают сами тесты (все schema*.sql по возрастанию
         # версии) — отдельного шага миграций не нужно.
@@ -250,6 +263,12 @@ jobs:
             exit 1
           fi
           echo "Браузер на месте: $CHROME_BIN"
+
+      - name: Проверить установку TypeScript
+        if: always() && steps.typescript.outcome != 'success'
+        run: |
+          echo "::error::TypeScript для проверки синтаксиса Mini App не установлен или не прошёл проверку версии."
+          exit 1
 
       - name: Отчёт о времени (для весов частей)
         if: always()

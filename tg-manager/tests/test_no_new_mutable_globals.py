@@ -310,6 +310,11 @@ PROCESS_LOCAL: dict[str, str] = {
     "services/shared_sessions.py:_db_read_at": "момент последнего чтения режима",
     "services/shared_sessions.py:_forced": (
         "переключатель флага для тестов; в проде флаг читается из окружения"),
+    "services/op_worker.py:_op_awaiting_child_cleanup": (
+        "Содержит только asyncio.Task этого цикла, уже получившие остановку "
+        "и ожидающие завершения дочерней задачи; запись снимается в finally. "
+        "Не выдаёт аренду и не подтверждает итог: владение и восстановление "
+        "попытки определяются по PostgreSQL."),
     "services/op_worker.py:_db_pool": "пул asyncpg привязан к циклу событий",
     "services/op_worker.py:_shutting_down": (
         "ЭТОТ процесс получил SIGTERM и сворачивается (op_worker.shutdown). "

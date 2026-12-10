@@ -176,27 +176,91 @@ def test_long_running_op_without_accounts_does_not_halve_the_fleet():
     assert len(got) == 10
 
 
-def test_account_held_by_background_loop_is_waited_for_not_dropped(monkeypatch):
-    """Аккаунт, который в момент старта держал призрак/прогрев (секунды), раньше
-    выпадал из прогона насовсем. Теперь его ждут и берут."""
-    _reset()
-    ow._db_pool = _FakePool(running=1)
-    monkeypatch.setattr(ow, "_BG_HOLD_WAIT_S", 5.0)
-    monkeypatch.setattr(ow, "_BG_HOLD_POLL_S", 0.05)
-    ow._accounts_in_use.add(3)          # фоновый цикл держит аккаунт 3
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attempt_state", ["running", "cancelled", "replaced"])
+async def test_account_held_by_background_loop_is_waited_for_not_dropped(
+    monkeypatch, migrated_test_dsn, attempt_state,
+):
+    """A partial grant gains a late account only for the same live attempt."""
+    import asyncpg
 
-    async def _run():
-        async def _bg_done():
-            await asyncio.sleep(0.2)
-            await ow.release_accounts([3])
-        t = asyncio.create_task(_bg_done())
-        got = await ow._claim_available_accounts(101, _accts(4), owner_id=7)
-        await t
-        return got
+    owner = 9718893
+    aids = list(range(9718893, 9718897))
+    late = aids[2]
+    monkeypatch.setattr(ow, "_BG_HOLD_WAIT_S", 3.0)
+    monkeypatch.setattr(ow, "_BG_HOLD_POLL_S", 0.01)
+    waiting = asyncio.Event()
+    note_demand = ow._note_op_demand
 
-    got = asyncio.run(_run())
-    assert sorted(a["id"] for a in got) == [1, 2, 3, 4]
-    assert 3 in ow._operation_account_locks.get(101, set())
+    def note(ids):
+        seen = list(ids)
+        note_demand(seen)
+        if late in seen:
+            waiting.set()
+
+    monkeypatch.setattr(ow, "_note_op_demand", note)
+    async with asyncpg.create_pool(migrated_test_dsn, min_size=1, max_size=4) as pool:
+        await pool.execute("""
+            INSERT INTO tg_accounts(id, owner_id, phone, session_str, is_active)
+            SELECT id, $2, 'fixture-fair-share-' || id, 'synthetic', TRUE
+            FROM unnest($1::int[]) AS fixture(id)
+        """, aids, owner)
+        dispatch = await pool.fetchrow("""
+            INSERT INTO operation_queue(owner_id, op_type, status, params, started_at, claimed_by)
+            VALUES ($1, 'check_accounts_health', 'running', '{}', now(), $2)
+            RETURNING id, started_at
+        """, owner, ow._WORKER_ID)
+        op_id = dispatch["id"]
+        previous_pool = ow._db_pool
+        ow.init_op_worker_pool(pool)
+        task = None
+
+        async def claim():
+            fence = ow._current_dispatch_attempt.set(
+                (op_id, owner, ow._WORKER_ID, dispatch["started_at"]),
+            )
+            try:
+                return await ow._claim_available_accounts(op_id, [{"id": aid} for aid in aids], owner)
+            finally:
+                ow._current_dispatch_attempt.reset(fence)
+
+        async def db_grants():
+            return {row["id"] for row in await pool.fetch("""
+                SELECT id FROM tg_accounts WHERE id=ANY($1::int[])
+                    AND in_operation IS TRUE AND op_lease_owner=$2
+                    AND op_lease_until > statement_timestamp()
+            """, aids, ow._WORKER_ID)}
+
+        try:
+            assert await ow.try_claim_account(late), "fixture background holder never acquired"
+            task = asyncio.create_task(claim())
+            await asyncio.wait_for(waiting.wait(), 2)
+            assert not task.done()
+            ready = set(aids) - {late}
+            assert ow._operation_account_locks.get(op_id) == ready
+            assert await db_grants() == set(aids), "the background grant still belongs to its holder"
+            if attempt_state == "cancelled":
+                await pool.execute("UPDATE operation_queue SET status='cancelled' WHERE id=$1", op_id)
+            elif attempt_state == "replaced":
+                await pool.execute(
+                    "UPDATE operation_queue SET started_at=started_at+interval '1 second' WHERE id=$1", op_id,
+                )
+            await ow.release_accounts([late])
+            expected = set(aids) if attempt_state == "running" else ready
+            got = await asyncio.wait_for(task, 2)
+            assert [row["id"] for row in got] == [aid for aid in aids if aid in expected]
+            assert ow._operation_account_locks.get(op_id) == expected
+            assert await db_grants() == expected
+        finally:
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            await ow.release_operation_accounts(op_id)
+            await ow.release_accounts([late])
+            ow._op_account_demand.pop(late, None)
+            ow._claim_ledger.pop(op_id, None)
+            ow.init_op_worker_pool(previous_pool)
+        assert not await db_grants(), "the test left a durable lease behind"
 
 
 def test_account_held_by_another_operation_is_not_waited_for(monkeypatch):

@@ -1,8 +1,6 @@
 """Regression for fleet-health transport bootstrap through the actual queue worker."""
 import asyncio
 import json
-import os
-from urllib.parse import urlsplit
 
 import asyncpg
 import pytest
@@ -10,11 +8,10 @@ import pytest
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["healthy", "settings_unavailable", "malformed", "map_unavailable", "platform"])
-async def test_manual_health_uses_confirmed_owner_transport(monkeypatch, case):
-    dsn = os.getenv("INFRAGRAM_TEST_DSN")
-    if not dsn:
-        pytest.skip("disposable PostgreSQL required")
-    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+async def test_manual_health_uses_confirmed_owner_transport(monkeypatch, case, migrated_test_dsn):
+    # The worker claims the real queue head, so unrelated tests must not
+    # occupy the single slot that belongs to this test's isolated queue.
+    dsn = migrated_test_dsn
 
     from database import db
     from services import account_health, account_manager, op_worker

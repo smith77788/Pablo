@@ -1078,7 +1078,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный идентификатор бота", 400)
         try:
             row = await pool.fetchrow(
-                "SELECT token, username, first_name FROM managed_bots WHERE bot_id=$1 AND added_by=$2 AND deleted_at IS NULL AND is_active",
+                "SELECT id, token FROM managed_bots WHERE bot_id=$1 AND added_by=$2 AND deleted_at IS NULL AND is_active",
                 bot_id, uid,
             )
         except Exception:
@@ -1091,11 +1091,30 @@ def setup_routes(app: web.Application, pool) -> None:
             async with _ahttp.ClientSession() as sess:
                 from services import bot_api as _bapi
                 info = await _bapi.get_webhook_info(sess, row["token"])
+            if _get_uid(request) != uid:
+                return _err("Сеанс завершён", 401)
             if not isinstance(info, dict) or not isinstance(info.get("url"), str):
                 return _err("Telegram не подтвердил статус вебхука", 503)
             pending = info.get("pending_update_count")
             if type(pending) is not int or pending < 0:
                 return _err("Telegram не подтвердил очередь обновлений", 503)
+            # Telegram may have responded after a pause, token change or
+            # reconnect. Render only diagnostics from the current owned row.
+            try:
+                current = await pool.fetchrow(
+                    """SELECT username FROM managed_bots
+                       WHERE id=$1 AND bot_id=$2 AND added_by=$3 AND token=$4
+                         AND deleted_at IS NULL AND is_active""",
+                    row["id"], bot_id, uid, row["token"], timeout=3,
+                )
+            except Exception as exc:
+                log.warning("bot_webhook_info: current configuration read failed (%s)",
+                            type(exc).__name__)
+                return _err("Не удалось подтвердить текущие настройки бота", 503)
+            if _get_uid(request) != uid:
+                return _err("Сеанс завершён", 401)
+            if current is None:
+                return _err("Бот не найден", 404)
             return _json_resp({
                 "url": info["url"],
                 "pending_update_count": pending,
@@ -1103,7 +1122,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 "last_error_message": info.get("last_error_message", ""),
                 "max_connections": info.get("max_connections", 0),
                 "allowed_updates": info.get("allowed_updates", []),
-                "bot_username": row["username"],
+                "bot_username": current["username"],
             })
         except Exception:
             log.exception("bot_webhook_info uid=%d bot=%d", uid, bot_id)

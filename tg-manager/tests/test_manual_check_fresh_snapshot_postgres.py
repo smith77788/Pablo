@@ -1,8 +1,6 @@
 """Manual health checks persist only the requesting owner's fresh active cohort."""
 import asyncio
 import json
-import os
-from urllib.parse import urlsplit
 
 import asyncpg
 import pytest
@@ -10,11 +8,10 @@ import pytest
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["former_active", "empty", "transferred", "disabled_at_write", "admin"])
-async def test_manual_check_snapshots_only_fresh_owner_accounts(monkeypatch, case):
-    dsn = os.getenv("INFRAGRAM_TEST_DSN")
-    if not dsn:
-        pytest.skip("local disposable PostgreSQL required")
-    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+async def test_manual_check_snapshots_only_fresh_owner_accounts(monkeypatch, case, migrated_test_dsn):
+    # A global dequeue may select any older eligible job on the shard's DB.
+    # Its own test DB keeps the real scheduler and owner-snapshot assertions.
+    dsn = migrated_test_dsn
     from database import db
     from services import account_health as health, account_manager, op_worker
 
@@ -41,6 +38,8 @@ async def test_manual_check_snapshots_only_fresh_owner_accounts(monkeypatch, cas
     load = health.load_from_db
 
     async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
+        # Normally applied by Mini App startup, not db.create_pool's migration ledger.
+        await pool.execute("ALTER TABLE platform_users ADD COLUMN IF NOT EXISTS settings_json TEXT")
         op_worker.init_op_worker_pool(pool)
 
         async def account(tid, phone):
