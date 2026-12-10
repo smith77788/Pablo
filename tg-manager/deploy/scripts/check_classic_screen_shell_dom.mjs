@@ -78,6 +78,7 @@ for(const width of [320,390])test(width+'px: screens retain loading, refresh, er
   await p.goto('https://fixture.invalid/miniapp/');
   await p.waitForFunction(()=>window.loadSummary?.request>0&&!window.loadSummary.pending);
   for(const [id,fn,arg,expected,title] of entries){
+    const parentStack=await p.evaluate(()=>STACK.slice());
     await p.evaluate(([fn,arg])=>{void window[fn](arg);},[fn,arg]);
     const first=await next();assert.equal(first.route,expected);
     const screen=p.locator('#'+id), body=screen.locator('#'+id+'-body');
@@ -119,8 +120,19 @@ for(const width of [320,390])test(width+'px: screens retain loading, refresh, er
       await view.waitFor({state:'hidden'});await screen.waitFor();
     }
     assert.equal(await screen.locator('.hdr > :is(.back,.hdr-burger)').first().getAttribute('onclick'),'back()');
-    await p.evaluate(()=>window.fixtureBack());
+    const browserBack=screen.locator('.hdr > .hdr-burger[onclick="back()"]');
+    if(await browserBack.count()){
+      const backButton=screen.locator('.hdr').getByRole('button',{name:'Назад',exact:true});
+      assert.equal(await backButton.count(),1,'Visible Back must be named on '+id);
+      await backButton.focus();
+      assert.ok(await backButton.evaluate(el=>el===document.activeElement));
+      await p.keyboard.press(width===320?'Enter':'Space');
+    }else{
+      assert.equal(await screen.locator('.hdr > .back').isVisible(),false);
+      await p.evaluate(()=>window.fixtureBack());
+    }
     await screen.waitFor({state:'hidden'});
+    assert.deepEqual(await p.evaluate(()=>STACK.slice()),parentStack);
   }
   assert.equal(readMarkers.length,2);
   assert.deepEqual(writes,[]);
