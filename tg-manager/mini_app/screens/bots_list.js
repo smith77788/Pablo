@@ -16,9 +16,59 @@ function _botsCountLabel(n) {
 }
 
 let _botListGen = 0, _botListBusy = false, _botListSort = null;
+let _botListScope = null, _botListError = '';
+
+function _withdrawBotCatalogue(message) {
+  ++_botListGen;
+  _botListBusy = BOT_LOADING = false;
+  _botListSort = null;
+  _botListError = message;
+  BOTS = [];
+  BOT_TOTAL = BOT_OFFSET = 0;
+  BOT_SEL.clear();
+  BOT_CHECK = {};
+  BOT_SEL_MODE = false;
+  catalogResourceMenus.bot = false;
+  const count = document.getElementById('bots-cnt');
+  if (count) count.textContent = '';
+  const select = document.getElementById('botSelToggle');
+  if (select) select.textContent = '☑️ Выбрать';
+  const bar = document.getElementById('botSelBar');
+  if (bar) { bar.style.display = 'none'; syncSelBarGap('botSelBar'); }
+  renderBotFilterChips();
+  renderBots();
+  if (typeof withdrawBotCatalogueMenu === 'function') withdrawBotCatalogueMenu();
+}
+
+function botCatalogueSessionChanged(scope) {
+  if (_botListScope && _botListScope !== scope) {
+    _botListScope = scope;
+    _withdrawBotCatalogue('Сеанс изменился. Обновите список ботов.');
+  }
+}
+
+function observeBotCatalogueSession() {
+  if (_botListScope) _editorAuth();
+}
+window.addEventListener('focus', observeBotCatalogueSession);
+window.addEventListener('pageshow', observeBotCatalogueSession);
+window.addEventListener('storage', event => {
+  if (event.key === DEVICE_TOKEN_KEY || event.key === null) observeBotCatalogueSession();
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) observeBotCatalogueSession();
+});
+
+function _botCatalogueDenied(error) {
+  return error?.status === 401 || error?.status === 403 || error?.paywall === true;
+}
+
 
 async function loadBots() {
+  const scope=_editorAuth();
+  _botListScope=scope;
   const gen=++_botListGen, sort=fleetSortQS('bots');
+  const current=()=>_editorAuth()===scope && gen===_botListGen && TK!==false;
   _botListBusy=true; BOT_LOADING=false;
   fleetToolsInit('bots');
   if (!document.getElementById('botCatalogGo')) {
@@ -29,9 +79,10 @@ async function loadBots() {
   // a bot list persisted by a different application launch.
   try { localStorage.removeItem('infragram_cache_bots'); } catch (_) {}
   try {
-    const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=0' + sort);
-    if (gen!==_botListGen) return;
-    _botListSort=sort;
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=0' + sort,
+      {editorScope:scope, editorActive:current});
+    if (!current()) return;
+    _botListSort=sort; _botListError='';
     catalogResourceMenus.bot = d.resource_menu === true;
     BOTS = d.bots||[];
     BOT_OFFSET = BOTS.length;
@@ -42,15 +93,19 @@ async function loadBots() {
     renderBots();
     if (typeof uxStale === 'function') uxStale('botList', false);
   } catch(e) {
-    if (gen!==_botListGen) return;
+    if (!current()) return;
+    if (_botCatalogueDenied(e)) {
+      _withdrawBotCatalogue(errRu(e, 'Доступ к списку ботов закрыт'));
+      return;
+    }
     if (typeof uxStale === 'function') uxStale('botList', false);
     if (BOTS.length) {
       renderBotLoadMore(_botsFiltered().length);
       if (_botListSort===fleetSortQS('bots')) toast('⚠️ ' + errRu(e, 'Не удалось обновить список'));
       return;
     }
-    const wrap = document.getElementById('botList');
-    if (wrap) { wrap.className=''; wrap.innerHTML = errHtml(errRu(e),'loadBots()'); }
+    _botListError=errRu(e);
+    renderBots();
   } finally { if (gen===_botListGen) _botListBusy=false; }
 }
 
@@ -59,8 +114,10 @@ async function loadBots() {
 // строки заново, и всё это с потолком 5000, за которым боты были недостижимы.
 // Выбор хранится по bot_id, догрузка его не рвёт.
 async function loadMoreBots() {
-  if (_botListBusy || BOT_LOADING || BOTS.length >= BOT_TOTAL) return;
+  const scope=_editorAuth();
+  if (_botListScope!==scope || _botListBusy || BOT_LOADING || BOTS.length >= BOT_TOTAL) return;
   const gen=_botListGen, sort=fleetSortQS('bots');
+  const current=()=>_editorAuth()===scope && gen===_botListGen && TK!==false;
   if (sort!==_botListSort) return;
   BOT_LOADING = true;
   const box = document.getElementById('botLoadMore');
@@ -74,8 +131,9 @@ async function loadMoreBots() {
     return () => {};
   };
   try {
-    const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=' + BOT_OFFSET + sort);
-    if (gen!==_botListGen) return;
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=' + BOT_OFFSET + sort,
+      {editorScope:scope, editorActive:current});
+    if (!current()) return;
     const more = d.bots||[];
     // Пустая страница (ботов удалили между запросами) — дальше идти некуда,
     // иначе кнопка «загрузить ещё» осталась бы вечной.
@@ -94,7 +152,13 @@ async function loadMoreBots() {
     focus();
     if (BOT_SEL_MODE) updateBotSelBar();
   } catch(e) {
-    if (gen!==_botListGen) return;
+    if (!current()) return;
+    if (_botCatalogueDenied(e)) {
+      const focusWasInPager = box?.contains(document.activeElement);
+      _withdrawBotCatalogue(errRu(e, 'Доступ к списку ботов закрыт'));
+      if (focusWasInPager) document.querySelector('#botList .err-retry')?.focus();
+      return;
+    }
     toast('⚠️ '+(errRu(e,'Ошибка')));
     // Не оставляем застрявшую крутилку: у сценария всегда есть видимый выход.
     const focus = restore();
@@ -315,6 +379,9 @@ function renderBots() {
   // единственной кнопкой пустого экрана.
   const _tools = document.getElementById('botTools');
   if (_tools) _tools.style.display = BOTS.length ? '' : 'none';
+  if (_botListError) {
+    wrap.className=''; wrap.innerHTML=errHtml(_botListError,'loadBots()'); renderBotLoadMore(0); return;
+  }
   if (!BOTS.length) { wrap.className=''; wrap.innerHTML = empty('🤖','Подключите первого бота','Вставьте токен от @BotFather — и бот сразу начнёт принимать подписчиков, отвечать клиентам и делать рассылки. Нет бота? Создайте его в «Фабрике ботов» или найдите уже созданные с ваших аккаунтов',{label:'🔑 Подключить по токену',fn:'openBotAddModal()'}) + '<div style="display:flex;gap:8px;justify-content:center;margin-top:10px"><button class="btn btn-s" style="font-size:13px;padding:9px 14px" onclick="openBotFactory()">🏭 Фабрика ботов</button><button class="btn btn-s" style="font-size:13px;padding:9px 14px" onclick="scanFleetBots()">🔍 Найти на флоте</button></div>'; renderBotLoadMore(0); return; }
   const _list = _botsFiltered();
   // Пустой результат поиска ≠ «ботов нет»: разные причины, разный выход.

@@ -21,7 +21,7 @@ async function fixture(t,width) {
   const p=await browser.newPage({viewport:{width,height:830},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
-  const writes=[];
+  const writes=[], auth=[];
   const requests=[], secondary=[];
   const next = async () => {
     for(let i=0; i<200 && !requests.length; i++) await new Promise(r=>setTimeout(r,10));
@@ -32,7 +32,7 @@ async function fixture(t,width) {
     const req=r.request(),u=new URL(req.url()),route=u.pathname;
     if(route.endsWith('/telegram-web-app.js')) return r.fulfill({contentType:'application/javascript',body:''});
     if(u.hostname!=='fixture.invalid') return r.abort();
-    if(route==='/api/miniapp/auth') return r.fulfill({json:{token:'offline-owner'}});
+    if(route==='/api/miniapp/auth'){auth.push(req.method());return r.fulfill({json:{token:'offline-owner'}}); }
     if(route==='/api/miniapp/channels') {
       assert.equal(req.method(),'GET');
       await new Promise(resolve=>requests.push({u,reply:async (channels,total=channels.length,status=200)=>{
@@ -71,7 +71,7 @@ async function fixture(t,width) {
   await p.goto('https://fixture.invalid/miniapp/');
   await p.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
   await p.waitForFunction(()=>window.loadSummary?.request>0&&!window.loadSummary.pending);
-  return {p,writes,next,requests,secondary};
+  return {p,writes,next,requests,secondary,auth};
 }
 
 const row=(id,title,type='channel',exact=String(id))=>({channel_id:id,channel_id_text:exact,title,type,role:'owner'});
@@ -284,6 +284,43 @@ for (const width of [320,390]) {
     assert.ok(await menu(p).isVisible());
     assert.equal(await detail(p).locator('.profile-name').textContent(),'Текущая группа');
     assert.equal(await body(p).getByText(errorText,{exact:true}).count(),0);
+    assert.deepEqual(writes,[]);
+  });
+}
+
+for (const width of [320,390]) {
+  test(`${width}px: replaced channel read never renews or replays its late 401`, async t => {
+    const {p,next,auth,requests,writes}=await fixture(t,width);
+    await p.evaluate(()=>{window.previousChannel=openChannel('44');});
+    const old=await next();
+    await p.evaluate(()=>{window.currentChannel=openChannel('45');});
+    const fresh=await next();
+    await fresh.reply({channel:row(45,'Текущий канал')});
+    await p.evaluate(()=>window.currentChannel);
+    const starting=auth.length;
+    await old.reply({},401);
+    await p.evaluate(()=>Promise.race([window.previousChannel,new Promise(r=>setTimeout(r,1200))]));
+    try {
+      assert.equal(auth.length,starting,'replaced card must not start reauthentication');
+      assert.deepEqual(requests,[]);
+      assert.ok(await body(p).getByText('Текущий канал',{exact:true}).isVisible());
+      assert.deepEqual(writes,[]);
+    } finally {
+      await Promise.all(requests.splice(0).map(r=>r.reply({channel:row(44,'Старый канал')})));
+    }
+  });
+
+  test(`${width}px: current visible channel keeps recovery after its 401`, async t => {
+    const {p,next,auth,writes}=await fixture(t,width);
+    await p.evaluate(()=>{window.currentChannel=openChannel('45');});
+    const fresh=await next(), starting=auth.length;
+    await fresh.reply({},401);
+    const retry=await next();
+    assert.equal(retry.u.pathname,'/api/miniapp/channel/45');
+    await retry.reply({channel:row(45,'Восстановленный канал')});
+    await p.evaluate(()=>window.currentChannel);
+    assert.equal(auth.length,starting+1);
+    assert.ok(await body(p).getByText('Восстановленный канал',{exact:true}).isVisible());
     assert.deepEqual(writes,[]);
   });
 }

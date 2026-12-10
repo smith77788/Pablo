@@ -265,6 +265,7 @@ function showResourceActions(title, actions, trigger) {
   const groups = [['Инструменты', actions.secondary], ...(actions.groups || [])]
     .filter(([, items]) => items.length);
   if (!dialog || dialog.open || !(actions.primary.length || groups.length)) return;
+  dialog.toggleAttribute('data-bot-catalogue-origin', Boolean(trigger?.closest?.('#s-bots')));
   document.getElementById('resourceActionsTitle').textContent = title;
   let restoreFocus = true;
   const more = document.getElementById('resourceActionsMore');
@@ -323,6 +324,18 @@ function showResourceActions(title, actions, trigger) {
     if (restoreFocus && trigger?.isConnected) trigger.focus();
   }, {once: true});
   dialog.showModal();
+}
+
+function withdrawBotCatalogueMenu() {
+  const dialog = document.getElementById('resourceActions');
+  if (!dialog?.hasAttribute('data-bot-catalogue-origin')) return;
+  dialog.removeAttribute('data-bot-catalogue-origin');
+  if (dialog.open) dialog.close();
+  for (const id of ['resourceActionsTitle','resourceActionsPrimary','resourceActionsSecondary']) {
+    document.getElementById(id)?.replaceChildren();
+  }
+  const search = document.getElementById('resourceActionsSearch');
+  if (search) { search.value = ''; search.oninput = null; }
 }
 
 const resourceActionRowHandlers = new WeakMap();

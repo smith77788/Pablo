@@ -10843,6 +10843,7 @@ function _editorAuth() {
   if(_editorScope?.token!==TK || _editorScope?.proof!==proof) {
     _editorScope={token:TK,proof,pending:new Map()};
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
+    if(typeof botCatalogueSessionChanged==='function') botCatalogueSessionChanged(_editorScope);
   }
   return _editorScope;
 }
@@ -12391,6 +12392,7 @@ function back() {
   // Возвращаем предыдущий экран стека, либо экран текущей вкладки.
   const prev = STACK.length ? STACK[STACK.length - 1] : ('s-' + CUR);
   const pel = document.getElementById(prev);
+  if (prev === 's-bots' && typeof observeBotCatalogueSession === 'function') observeBotCatalogueSession();
   if (pel) pel.classList.add('show');
   if (prev === 's-globalpresence' && gpRefresh) openGlobalPresence(false,true);
   if (prev === 's-gpdetail' && gpRefresh && _GPD_ARGS) openGpDetail(..._GPD_ARGS);
@@ -16375,7 +16377,7 @@ async function openChannel(chId) {
     return;
   }
   try {
-    const d = await api('/api/miniapp/channel/'+expected, {editorScope:session});
+    const d = await api('/api/miniapp/channel/'+expected, {editorScope:session, editorActive:matches});
     if (!visible()) return;
     if (!matches()) throw new Error('Сеанс изменился');
 
