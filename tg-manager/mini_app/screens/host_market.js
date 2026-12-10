@@ -13,7 +13,7 @@
 'use strict';
 
 let HM_STATUS = null, HM_MARKET = [], HM_MINE = null, HM_KIND = '',
-    HM_LOADING = false, HM_PAGE = null, HM_OFFSET = 0;
+    HM_PAGE = null, HM_OFFSET = 0, HM_REQUEST = null, HM_SCOPE = null, HM_PAGE_ERROR = '', HM_CHIPS = null;
 const HM_LIMIT = 30;
 
 const HM_KIND_RU = { proxy: '🛡 Прокси', server: '🖥 Сервер',
@@ -39,35 +39,101 @@ async function openHostMarket() {
   await loadHostMarket();
 }
 
+function _hmOnScreen(request) {
+  return HM_REQUEST === request && request.stack === STACK_REV &&
+    document.getElementById('s-hostmarket')?.classList.contains('show');
+}
+
+function _hmCurrent(request) {
+  return _hmOnScreen(request) && request.scope === _editorAuth();
+}
+
+function _hmForgetMarket() {
+  HM_STATUS = HM_MINE = HM_PAGE = HM_SCOPE = null;
+  HM_MARKET = [];
+  HM_OFFSET = 0;
+  HM_PAGE_ERROR = '';
+}
+
+function _hmMarketPage(payload, offset) {
+  const page = payload?.page, rows = payload?.offerings;
+  if (!Array.isArray(rows) || rows.length > HM_LIMIT || page?.offset !== offset ||
+      page?.shown !== rows.length || typeof page?.has_more !== 'boolean' ||
+      (page.has_more && rows.length === 0) ||
+      rows.some(row => !row || typeof row !== 'object' || !/^[1-9]\d*$/.test(String(row.id)))) {
+    throw new Error('Сервер не вернул страницу предложений');
+  }
+  return {page, rows};
+}
+
 async function loadHostMarket(more) {
-  if (HM_LOADING) return;
-  HM_LOADING = true;
+  if (!document.getElementById('s-hostmarket')?.classList.contains('show')) return;
+  const scope = _editorAuth(), previousStatus = HM_CHIPS?.scope === scope ? HM_CHIPS.status : null;
+  if (more && (HM_REQUEST?.busy || HM_SCOPE !== scope || !HM_PAGE?.has_more)) return;
+  const request = {scope, stack: STACK_REV, kind: HM_KIND, offset: more ? HM_OFFSET : 0, busy: true};
+  HM_REQUEST = request;
+  if (!more) {
+    _hmForgetMarket();
+    txt('hmBody', (previousStatus?.has_access ? _hmChips(previousStatus) : '') +
+      '<div class="spin-wrap" role="status" aria-label="Загружаем предложения"><div class="spin"></div></div>');
+  }
+  const options = {editorScope: scope, editorActive: () => _hmCurrent(request)};
   try {
-    if (!more) { HM_OFFSET = 0; HM_MARKET = []; }
-    HM_STATUS = await api('/api/miniapp/host_server/status');
-    // Витрину и свои записи спрашиваем только при доступе: без него сервер
-    // всё равно откажет, а владельцу нужна одна кнопка «Подключить», а не
-    // три ошибки подряд.
-    if (HM_STATUS.has_access) {
-      const p = new URLSearchParams();
-      p.set('limit', HM_LIMIT);
-      p.set('offset', HM_OFFSET);
-      if (HM_KIND) p.set('kind', HM_KIND);
-      const [market, mine] = await Promise.all([
-        api('/api/miniapp/host_server/market?' + p.toString()),
-        api('/api/miniapp/host_server/my'),
-      ]);
-      const offers = listOf(market, 'offerings');
-      HM_MARKET = HM_MARKET.concat(offers);
-      HM_OFFSET = HM_MARKET.length;
-      HM_PAGE = market.page || null;
-      HM_MINE = mine || {};
+    const status = await api('/api/miniapp/host_server/status', options);
+    if (!_hmCurrent(request)) return;
+    if (typeof status?.has_access !== 'boolean') throw new Error('Статус доступа неизвестен');
+    if (!status.has_access) {
+      _hmForgetMarket();
+      HM_CHIPS = null;
+      HM_STATUS = status;
+      _hmRender();
+      return;
     }
+    const p = new URLSearchParams({limit: String(HM_LIMIT), offset: String(request.offset)});
+    if (request.kind) p.set('kind', request.kind);
+    const [market, mine] = await Promise.all([
+      api('/api/miniapp/host_server/market?' + p, options),
+      more ? Promise.resolve(HM_MINE) : api('/api/miniapp/host_server/my', options),
+    ]);
+    if (!_hmCurrent(request)) return;
+    const {page, rows} = _hmMarketPage(market, request.offset);
+    const seen = new Set(HM_MARKET.map(row => String(row.id)));
+    const additions = rows.filter(row => {
+      const id = String(row.id);
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+    HM_STATUS = status;
+    HM_MINE = mine || {};
+    HM_MARKET = HM_MARKET.concat(additions);
+    HM_OFFSET = request.offset + rows.length;
+    HM_PAGE = page;
+    HM_SCOPE = scope;
+    HM_CHIPS = {scope, status};
+    HM_PAGE_ERROR = '';
     _hmRender();
   } catch (e) {
-    txt('hmBody', errHtml(errRu(e, 'Не удалось загрузить маркетплейс'),
-                          retryCall('loadHostMarket')));
-  } finally { HM_LOADING = false; }
+    if (!_hmCurrent(request)) return;
+    if ([401,403].includes(e.status)) {
+      _hmForgetMarket();
+      HM_CHIPS = null;
+      txt('hmBody', errHtml('Витрина больше недоступна', retryCall('loadHostMarket')));
+    } else if (more) {
+      HM_PAGE_ERROR = 'Не удалось догрузить предложения. Попробуйте снова.';
+      _hmRender();
+    } else {
+      txt('hmBody', errHtml(errRu(e, 'Не удалось загрузить маркетплейс'),
+                           retryCall('loadHostMarket')));
+    }
+  } finally {
+    request.busy = false;
+    if (_hmOnScreen(request) && request.scope !== _editorAuth()) {
+      _hmForgetMarket();
+      HM_CHIPS = null;
+      txt('hmBody', errHtml('Сеанс изменился. Обновите витрину.', retryCall('loadHostMarket')));
+    }
+  }
 }
 
 function hmSetKind(kind) {
@@ -212,8 +278,8 @@ function _hmLocked(st) {
 function _hmChips(st) {
   const kinds = Array.isArray(st.kinds) ? st.kinds : Object.keys(HM_KIND_RU);
   return `<div class="lf-chips" role="group" aria-label="Отбор по виду">` +
-    kinds.map(k => `<span class="chip${HM_KIND === k ? ' on' : ''}" role="button" tabindex="0" ` +
-      `onclick="hmSetKind('${escJs(k)}')">${esc(hmKindRu(k))}</span>`).join('') + `</div>`;
+    kinds.map(k => `<button type="button" class="chip${HM_KIND === k ? ' on' : ''}" aria-pressed="${HM_KIND === k}" ` +
+      `onclick="hmSetKind('${escJs(k)}')">${esc(hmKindRu(k))}</button>`).join('') + `</div>`;
 }
 
 function _hmOfferRow(o, mine) {
@@ -243,14 +309,18 @@ function _hmMarket() {
       HM_KIND ? 'В этом виде предложений нет. Снимите отбор или выставите своё.'
               : 'Чужих предложений ещё нет. Вы можете выставить своё — его увидят остальные.');
   }
-  const total = HM_PAGE && HM_PAGE.total != null ? HM_PAGE.total : null;
-  return `<div class="sec">🛒 Витрина — ${num(total === null ? HM_MARKET.length : total)}</div>` +
+  const shown = HM_MARKET.length;
+  const total = HM_PAGE?.total;
+  const hasMore = HM_PAGE?.has_more === true;
+  const pager = hasMore
+    ? UI.more({shown, total: total > shown ? total : null, maybeMore: true, fn: 'hmMore'})
+    : total === shown
+      ? UI.more({shown, total, allLabel: 'Показаны все предложения'})
+      : '<div class="ui-more-note">Показано предложений: ' + num(shown) + '</div>';
+  return `<div class="sec">🛒 Витрина — ${num(total ?? shown)}</div>` +
     '<div class="lst">' + HM_MARKET.map(o => _hmOfferRow(o, false)).join('') + '</div>' +
-    '<div style="margin:10px 16px">' + UI.more({
-      shown: HM_MARKET.length, total: total,
-      maybeMore: !!(HM_PAGE && HM_PAGE.has_more), fn: 'hmMore()',
-      allLabel: 'Показаны все предложения',
-    }) + '</div>';
+    '<div style="margin:10px 16px">' + pager + (HM_PAGE_ERROR ?
+      '<div role="status" class="li-sub">' + esc(HM_PAGE_ERROR) + '</div>' : '') + '</div>';
 }
 
 function _hmRentalRow(r, asProvider) {
