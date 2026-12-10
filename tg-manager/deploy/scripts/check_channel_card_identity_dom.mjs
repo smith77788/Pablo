@@ -324,3 +324,31 @@ for (const width of [320,390]) {
     assert.deepEqual(writes,[]);
   });
 }
+
+for (const width of [320,390]) {
+  test(`${width}px: leaving channel detail stops renewal even without opening another channel`, async t => {
+    const {p,next,auth,requests,writes}=await fixture(t,width);
+    await p.evaluate(()=>{window.leftChannel=openChannel('44');});
+    const old=await next(), starting=auth.length;
+    await p.evaluate(()=>back());
+    assert.ok(await detail(p).isHidden());
+    await old.reply({},401);
+    await p.evaluate(()=>Promise.race([window.leftChannel,new Promise(r=>setTimeout(r,1200))]));
+    try {
+      assert.equal(auth.length,starting,'hidden card must not renew authentication');
+      assert.deepEqual(requests,[]);
+      assert.ok(await detail(p).isHidden());
+      assert.deepEqual(writes,[]);
+    } finally {
+      await Promise.all(requests.splice(0).map(r=>r.reply({channel:row(44,'Скрытый канал')})));
+    }
+    // An explicit return to the same ID is a new read.
+    await p.evaluate(()=>{window.reopenedChannel=openChannel('44');});
+    const current=await next();
+    assert.equal(current.u.pathname,'/api/miniapp/channel/44');
+    await current.reply({channel:row(44,'Снова открытый канал')});
+    await p.evaluate(()=>window.reopenedChannel);
+    assert.ok(await body(p).getByText('Снова открытый канал',{exact:true}).isVisible());
+    assert.deepEqual(writes,[]);
+  });
+}
