@@ -18240,7 +18240,7 @@ async function openOpDetail(opId) {
       let logs;
       try {
         logs = await api(_opLogQuery(0));
-        if (!Array.isArray(logs?.logs)) throw new Error();
+        _checkOpLogPacket(logs, 0);
       } catch (err) {
         if (!retained()) return;
         panel.innerHTML = errHtml(errRu(err, 'Не удалось загрузить журнал операции'), '');
@@ -18338,12 +18338,40 @@ function _opLogQuery(offset) {
 // restricted») — второй способ найти нужные строки. Счётчики и срезы сервер
 // пересчитывает по той же выборке, поэтому шапка и чипы не расходятся со
 // списком.
+function _checkOpLogPacket(packet, offset) {
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  const badRows = !Array.isArray(packet?.logs) || packet.logs.some(row =>
+    !row || typeof row !== 'object' || Array.isArray(row) ||
+    (row.message != null && typeof row.message !== 'string'));
+  const total = packet?.total, counts = packet?.counts, page = packet?.page;
+  const badCounts = counts != null && (typeof counts !== 'object' || Array.isArray(counts) ||
+    Object.entries(counts).some(([status,n]) => !Object.hasOwn(OPLOG_ST_RU,status) || !count(n)));
+  if (badRows || (total != null && (!count(total) || total < packet.logs.length)) || badCounts ||
+    (page != null && (page.offset !== offset || typeof page.has_more !== 'boolean'))) {
+    throw new Error('Не удалось подтвердить данные журнала');
+  }
+}
+function _opLogPendingSlice(el) {
+  OPLOG_ROWS = []; OPLOG_LOADING = true;
+  txt('oplogMore','');
+  const chips = document.getElementById('oplogChips');
+  if (chips) { chips.hidden = true; chips.style.display = 'none'; }
+  const sec = document.getElementById('oplogSec');
+  if (sec) sec.textContent = '📋 Журнал · ждём данные нового среза';
+  if (el) el.innerHTML = '<div class="spin-wrap" role="status" aria-label="Загружаем журнал"><div class="spin"></div></div>';
+}
 function onOpLogSearch(v) {
-  ++OPLOG_REV;
-  OPLOG_LOADING = false;
-  OPLOG_Q = (v || '').trim();
-  if (OPLOG_T) clearTimeout(OPLOG_T);
-  OPLOG_T = setTimeout(() => filterOpLog(OPLOG_FILTER), 350);
+  const run = OPDET_RUN, panel = document.getElementById('opdetJournal');
+  if (!_opJournalRetained(run, panel)) return;
+  const next = (v || '').trim();
+  if (OPLOG_Q === next) return;
+  const rev = ++OPLOG_REV;
+  OPLOG_Q = next;
+  clearTimeout(OPLOG_T);
+  _opLogPendingSlice(document.getElementById('oplogList'));
+  OPLOG_T = setTimeout(() => {
+    if (_opJournalRetained(run, panel) && rev === OPLOG_REV) filterOpLog(OPLOG_FILTER);
+  }, 350);
 }
 function _opLogShownTotal() {
   if (!OPLOG_FILTER) return OPLOG_TOTAL;
@@ -18412,6 +18440,7 @@ async function openOpLogRow(i) {
 function renderOpLogChips() {
   const box = document.getElementById('oplogChips');
   if (!box) return;
+  box.hidden = false;
   const c = OPLOG_COUNTS || {};
   const bad = Object.keys(c).filter(k => k !== 'ok');
   // OPLOG_TOTAL приходит с сервера уже с учётом поиска — чип «Все» и список
@@ -18447,6 +18476,7 @@ function filterOpLogAcc(id, name) {
 async function filterOpLog(status) {
   const run = OPDET_RUN, panel = document.getElementById('opdetJournal');
   if (!_opJournalRetained(run, panel)) return;
+  clearTimeout(OPLOG_T);
   OPLOG_FILTER = status || '';
   const el = document.getElementById('oplogList');
   // Target/executor shortcuts exist before the journal's first page.
@@ -18454,25 +18484,26 @@ async function filterOpLog(status) {
   if (!el) return OPLOG_READ_INITIAL.get(panel)?.();
   const rev = ++OPLOG_REV;
   const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
-  OPLOG_LOADING = true;
-  OPLOG_ROWS = [];
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  _opLogPendingSlice(el);
   try {
     const d = await api(_opLogQuery(0));
     if (!retained()) return;
-    OPLOG_ROWS = d.logs || [];
-    if (d.total != null) OPLOG_TOTAL = d.total;
-    if (d.counts) OPLOG_COUNTS = d.counts;
+    _checkOpLogPacket(d, 0);
+    OPLOG_ROWS = d.logs;
+    OPLOG_TOTAL = d.total ?? OPLOG_ROWS.length;
+    OPLOG_COUNTS = d.counts || {};
+    renderOpLog();
   } catch(e) {
-    if (retained() && el) el.innerHTML = errHtml(errRu(e), `filterOpLog('${OPLOG_FILTER}')`);
-    return;
+    if (retained()) {
+      txt('oplogSec','📋 Журнал · срез не подтверждён');
+      el.innerHTML = errHtml(errRu(e, 'Не удалось загрузить журнал'), 'filterOpLog(OPLOG_FILTER)');
+    }
   } finally {
     if (retained()) OPLOG_LOADING = false;
   }
-  renderOpLog();
 }
 async function loadMoreOpLog() {
-  if (OPLOG_LOADING) return;
+  if (OPLOG_LOADING || !OPLOG_ROWS.length || OPLOG_ROWS.length >= _opLogShownTotal()) return;
   const run = OPDET_RUN, rev = OPLOG_REV;
   const panel = document.getElementById('opdetJournal');
   const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
@@ -18481,19 +18512,20 @@ async function loadMoreOpLog() {
   const box = document.getElementById('oplogMore');
   if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api(_opLogQuery(OPLOG_ROWS.length));
+    const offset = OPLOG_ROWS.length;
+    const d = await api(_opLogQuery(offset));
     if (!retained()) return;
-    (d.logs||[]).forEach(r => OPLOG_ROWS.push(r));
+    _checkOpLogPacket(d, offset);
+    d.logs.forEach(r => OPLOG_ROWS.push(r));
     if (d.total != null) OPLOG_TOTAL = d.total;
     if (d.counts) OPLOG_COUNTS = d.counts;
+    renderOpLog();
   } catch(e) {
     if (!retained()) return;
-    txt('oplogMore','');
-    if (_opDetailCurrent(run)) toast('⚠️ '+errRu(e,'Не удалось догрузить лог'));
+    txt('oplogMore', '<div class="field-note" role="status">Не удалось загрузить страницу. Уже показанные записи сохранены.</div>'
+      + '<button class="btn btn-s" onclick="loadMoreOpLog()">Повторить загрузку страницы</button>');
   } finally {
-    if (retained()) {
-      OPLOG_LOADING = false; renderOpLog();
-    }
+    if (retained()) OPLOG_LOADING = false;
   }
 }
 
