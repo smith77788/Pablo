@@ -1,9 +1,6 @@
 """Periodic session monitor must prove current authority before opening a client."""
 from __future__ import annotations
 
-import os
-from urllib.parse import urlsplit
-
 import asyncpg
 import pytest
 
@@ -17,11 +14,10 @@ import pytest
         "same_worker_lease", "other_worker_lease",
     ],
 )
-async def test_periodic_monitor_probes_only_current_confirmed_account(monkeypatch, case):
-    dsn = os.getenv("INFRAGRAM_TEST_DSN")
-    if not dsn:
-        pytest.skip("disposable PostgreSQL required")
-    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+async def test_periodic_monitor_probes_only_current_confirmed_account(monkeypatch, case, migrated_test_dsn):
+    # The production monitor scans the whole fleet. Keep the fixture fleet in
+    # its own database, not the shard DB populated by unrelated tests.
+    dsn = migrated_test_dsn
 
     from services import account_manager as am
     from services import account_shield
