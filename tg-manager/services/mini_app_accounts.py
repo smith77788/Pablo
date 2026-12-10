@@ -32,6 +32,8 @@ import re
 
 from aiohttp import web
 
+from services.trust_score_view import trust_score_valid_sql
+
 
 # Потолок «применить ко всему срезу». Было 5000 — меньше, чем флот у крупных
 # владельцев; сверх потолка операция честно сообщает, сколько не вошло (поле
@@ -41,6 +43,13 @@ MASS_CAP = 20000
 
 # Значение среза «пул», означающее «аккаунты без пула».
 UNPOOLED = "__none__"
+
+# Presentation only. Neither this projection nor an absent number changes
+# account selection, restrictions, cooldowns or the stored score.
+_TRUST_PERCENT_SQL = f"""CASE WHEN session_str IS NOT NULL AND session_str <> ''
+                              AND {trust_score_valid_sql()}
+                         THEN ROUND(trust_score * 100) END"""
+
 
 
 def setup_routes(app: web.Application, pool) -> None:
@@ -207,7 +216,7 @@ def setup_routes(app: web.Application, pool) -> None:
             f"""SELECT id, phone, first_name, username, is_active, last_used, added_at,
                       -- trust_score хранится 0..1 → отдаём как проценты 0..100
                       -- (фронт рендерит как «${{trust}}%»). Без *100 всё было ~1%.
-                      ROUND(COALESCE(trust_score, 1.0) * 100) AS trust_score,
+                      {_TRUST_PERCENT_SQL} AS trust_score,
                       COALESCE(acc_status, 'ok') AS acc_status,
                       cooldown_until, cluster, stage, pool,
                       -- Чужие сеансы аккаунта (дозор угона, services/session_watch).
@@ -215,7 +224,7 @@ def setup_routes(app: web.Application, pool) -> None:
                       -- Без сессии аккаунт не берёт ни одна операция (условие
                       -- двери выбора). Строке это тоже нужно: иначе экран
                       -- показывает «Активен» там, где работать нечем.
-                      (session_str IS NOT NULL) AS has_session,
+                      (session_str IS NOT NULL AND session_str <> '') AS has_session,
                       -- Живость прокси СКАЛЯРНЫМ подзапросом, а не JOIN: у
                       -- tg_accounts и user_proxies совпадают id/owner_id/
                       -- is_active, и после JOIN условия из _accounts_where
@@ -414,18 +423,18 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный идентификатор аккаунта", 400)
         if admin:
             acc = await _safe_fetchrow(pool,
-                """SELECT id, phone, first_name, username, tg_user_id,
+                f"""SELECT id, phone, first_name, username, tg_user_id,
                           is_active, added_at, last_used,
-                          ROUND(COALESCE(trust_score, 1.0) * 100) AS trust_score,
+                          {_TRUST_PERCENT_SQL} AS trust_score,
                           COALESCE(acc_status, 'ok') AS acc_status,
                           status_reason, cooldown_until, cluster, stage, proxy_id,
                           COALESCE(foreign_sessions, 0) AS foreign_sessions, pool
                    FROM tg_accounts WHERE id=$1""", acc_id)
         else:
             acc = await _safe_fetchrow(pool,
-                """SELECT id, phone, first_name, username, tg_user_id,
+                f"""SELECT id, phone, first_name, username, tg_user_id,
                           is_active, added_at, last_used,
-                          ROUND(COALESCE(trust_score, 1.0) * 100) AS trust_score,
+                          {_TRUST_PERCENT_SQL} AS trust_score,
                           COALESCE(acc_status, 'ok') AS acc_status,
                           status_reason, cooldown_until, cluster, stage, proxy_id,
                           COALESCE(foreign_sessions, 0) AS foreign_sessions, pool
@@ -600,18 +609,18 @@ def setup_routes(app: web.Application, pool) -> None:
         admin = _wants_platform_scope(request, uid)
         if admin:
             rows = await _safe_fetch(pool,
-                """SELECT id, phone, first_name, username, tg_user_id,
+                f"""SELECT id, phone, first_name, username, tg_user_id,
                           is_active, added_at, last_used,
-                          ROUND(COALESCE(trust_score, 1.0) * 100) AS trust_score,
+                          {_TRUST_PERCENT_SQL} AS trust_score,
                           COALESCE(acc_status, 'ok') AS acc_status,
                           cooldown_until
                    FROM tg_accounts
                    ORDER BY is_active DESC, last_used DESC NULLS LAST""")
         else:
             rows = await _safe_fetch(pool,
-                """SELECT id, phone, first_name, username, tg_user_id,
+                f"""SELECT id, phone, first_name, username, tg_user_id,
                           is_active, added_at, last_used,
-                          ROUND(COALESCE(trust_score, 1.0) * 100) AS trust_score,
+                          {_TRUST_PERCENT_SQL} AS trust_score,
                           COALESCE(acc_status, 'ok') AS acc_status,
                           cooldown_until
                    FROM tg_accounts WHERE owner_id=$1

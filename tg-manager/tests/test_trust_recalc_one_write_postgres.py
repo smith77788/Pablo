@@ -65,6 +65,9 @@ def test_scores_written_in_one_query_and_correct():
             await pool.close()
 
     writes, got = _run(_go())
-    per_account = [q for q in writes if "unnest" not in q and "acc_status IN" not in q]
-    assert not per_account, f"запрос на аккаунт: {per_account[:1]}"
+    assert len(writes) == 3, writes
+    assert sum("unnest(" in q for q in writes) == 1
+    caps = [q for q in writes if "unnest(" not in q]
+    assert all("acc_status" in q and " IN (" in q for q in caps)
+    assert all("WHERE id" not in q for q in caps)
     assert got[0] == pytest.approx(1.0) and got[0] > got[1] > got[2], got

@@ -23,6 +23,9 @@ import asyncpg
 from services.account_manager import effective_account_status
 from services.logger import log_exc_swallow
 from services import account_status as _acc_status
+from services.trust_score_view import (
+    COOLDOWN_MAX, RESTRICTED_MAX, trust_neutral_pause_sql, trust_score_state_sql, trust_score_valid_sql,
+)
 
 log = logging.getLogger(__name__)
 
@@ -42,44 +45,66 @@ _ROTATE_INTERVAL_CYCLES = 12  # every 12 cycles (6 hours)
 
 async def _recalculate_scores(pool: asyncpg.Pool) -> None:
     """Recalculate trust_score for all active accounts and persist history snapshot."""
-    rows = await pool.fetch("""
+    rows = await pool.fetch(f"""
         SELECT id, owner_id,
                EXTRACT(EPOCH FROM (NOW() - added_at))/86400 AS age_days,
                flood_count_7d,
-               cooldown_until,
+               cooldown_until, trust_score, health_state_revision,
+               {trust_neutral_pause_sql("")} AS trust_neutral_pause,
                COALESCE(acc_status, 'active') AS acc_status,
                (session_str IS NOT NULL AND session_str <> '') AS has_session
         FROM tg_accounts
         WHERE is_active = true
     """)
-    history_batch = []
+    scored = []
     for row in rows:
-        if _acc_status.is_effectively_dead(effective_account_status(
+        if not row["has_session"] or _acc_status.is_effectively_dead(effective_account_status(
             row.get("acc_status"),
             has_session=bool(row.get("has_session")),
             is_active=True,
         )):
             continue
+        neutral_pause = row["trust_neutral_pause"]
+        flood_count = row["flood_count_7d"] or 0
+        previous = row["trust_score"]
         age_bonus = min(
             _AGE_BONUS_CAP, float(row["age_days"] or 0) * _AGE_BONUS_PER_DAY
         )
-        penalty = _FLOOD_PENALTY * (row["flood_count_7d"] or 0)
-        score = max(0.1, min(1.0, 1.0 + age_bonus - penalty))
-        # In cooldown → cap score at 0.2
-        if row["cooldown_until"]:
-            score = min(score, 0.2)
-        history_batch.append((row["id"], row["owner_id"], score))
+        score = max(0.1, min(1.0, 1.0 + age_bonus - _FLOOD_PENALTY * flood_count))
+        if neutral_pause:
+            # The wait neither punishes nor recovers trust; independent
+            # confirmed flood evidence still applies during the wait.
+            if flood_count <= 0 or previous is None or not 0 <= previous <= 1:
+                continue
+            score = min(score, previous)
+        elif row["cooldown_until"]:
+            score = min(score, COOLDOWN_MAX)
+        scored.append((
+            row["id"], row["owner_id"], score,
+            row["flood_count_7d"], row["cooldown_until"], row["trust_score"],
+            row["health_state_revision"], neutral_pause,
+        ))
 
-    # Одна запись на весь флот вместо UPDATE на аккаунт, и только там, где
-    # число изменилось: trust_score входит в индекс, поэтому каждая «пустая»
-    # перезапись — новая версия строки и новые записи индекса.
-    if history_batch:
+    # One batch, but never overwrite a verdict after a new restriction,
+    # a transfer, or a concurrent update of the input signals.
+    if scored:
         await pool.execute(
             """UPDATE tg_accounts a SET trust_score = v.score
-               FROM unnest($1::int[], $2::float8[]) AS v(id, score)
-               WHERE a.id = v.id AND a.trust_score IS DISTINCT FROM v.score""",
-            [h[0] for h in history_batch],
-            [h[2] for h in history_batch],
+               FROM unnest($1::bigint[], $2::bigint[], $3::float8[],
+                           $4::int[], $5::timestamptz[], $6::float8[], $7::bigint[], $8::bool[])
+                    AS v(id, owner_id, score, floods, cooldown, previous_score, revision, neutral_pause)
+               WHERE a.id = v.id AND a.owner_id = v.owner_id AND a.is_active
+                 AND a.session_str IS NOT NULL AND a.session_str <> ''
+                 AND a.flood_count_7d IS NOT DISTINCT FROM v.floods
+                 AND a.cooldown_until IS NOT DISTINCT FROM v.cooldown
+                 AND a.trust_score IS NOT DISTINCT FROM v.previous_score
+                 AND a.health_state_revision IS NOT DISTINCT FROM v.revision
+                 AND """ + trust_neutral_pause_sql("a") + """ = v.neutral_pause
+                 AND NOT (""" + trust_score_state_sql("a") + """ IN ("""
+            + _acc_status.sql_status_list(_acc_status.DEAD_STATUSES)
+            + """))
+                 AND a.trust_score IS DISTINCT FROM v.score""",
+            *map(list, zip(*scored)),
         )
 
     # Корректируем trust для ограниченных аккаунтов, которые могли быть пересчитаны ранее
@@ -91,34 +116,45 @@ async def _recalculate_scores(pool: asyncpg.Pool) -> None:
         # продукт выбирает «самых надёжных», и слагаемым в среднем доверии
         # флота, которое владелец читает как состояние дела.
         await pool.execute(
-            """UPDATE tg_accounts
-               SET trust_score = LEAST(COALESCE(trust_score, 1.0), 0.3)
+            f"""UPDATE tg_accounts
+               SET trust_score = LEAST(COALESCE(trust_score, 1.0), {RESTRICTED_MAX})
                WHERE is_active = TRUE
-                 AND acc_status IN ("""
+                 AND {trust_score_state_sql("")} IN ("""
             + _acc_status.sql_status_list(
                 _acc_status.RESTRICTED_STATUSES | _acc_status.SESSION_STATUSES)
-            + """)
-                 AND COALESCE(trust_score, 1.0) > 0.3"""
+            + f""")
+                 AND COALESCE(trust_score, 1.0) > {RESTRICTED_MAX}"""
         )
         await pool.execute(
-            """UPDATE tg_accounts
+            f"""UPDATE tg_accounts
                SET trust_score = 0.0
                WHERE is_active = TRUE
-                 AND acc_status IN ("""
+                 AND {trust_score_state_sql("")} IN ("""
             + _acc_status.sql_status_list(_acc_status.LOST_STATUSES)
             + """)
-                 AND COALESCE(trust_score, 1.0) > 0.1"""
+                 AND trust_score IS DISTINCT FROM 0.0"""
         )
     except Exception as exc:
         log.debug("trust_engine: restricted account correction skipped: %s", exc)
+        return
 
-    # Write one history snapshot per recalculation cycle (every 30 min)
-    if history_batch:
+    # Read back the stored value after the caps. The calculated score may
+    # have been stale or skipped. Bind the recorded owner at write time.
+    if rows:
         try:
-            await pool.executemany(
-                "INSERT INTO account_trust_history(account_id, owner_id, trust_score) "
-                "VALUES($1, $2, $3)",
-                history_batch,
+            await pool.execute(
+                f"""INSERT INTO account_trust_history(account_id, owner_id, trust_score)
+                   SELECT a.id, a.owner_id, a.trust_score
+                   FROM tg_accounts a
+                   JOIN unnest($1::bigint[], $2::bigint[]) AS observed(id, owner_id)
+                     ON observed.id = a.id AND observed.owner_id = a.owner_id
+                   WHERE a.is_active AND {trust_score_valid_sql("a")}
+                     AND ((a.session_str IS NOT NULL AND a.session_str <> '')
+                          OR {trust_score_state_sql("a")} IN ("""
+                + _acc_status.sql_status_list(_acc_status.DEAD_STATUSES)
+                + """))""",
+                [row["id"] for row in rows],
+                [row["owner_id"] for row in rows],
             )
         except Exception as exc:
             log.debug("trust_history insert skipped: %s", exc)

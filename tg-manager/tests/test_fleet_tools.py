@@ -236,14 +236,46 @@ def test_every_account_sort_returns_the_whole_set_once(app, pool):
             assert sorted(seen) == sorted(ids), (key, d, seen)
 
 
-def test_problem_accounts_first_and_worst_trust_first(app, pool):
+def test_problem_accounts_first(app, pool):
     _accounts(pool)
     _, js = _call(app, "GET", "/api/miniapp/accounts?sort=status")
     order = [a["acc_status"] for a in js["accounts"]]
     assert set(order[:2]) == {"banned", "session_expired"}, order
-    _, js = _call(app, "GET", "/api/miniapp/accounts?sort=trust&dir=asc")
-    trust = [a["trust_score"] for a in js["accounts"]]
-    assert trust == sorted(trust)
+
+
+@pytest.mark.parametrize("direction", ["asc", "desc"])
+def test_trust_sort_ranks_returned_scores_then_unknown_stably(app, pool, direction):
+    async def seed():
+        async def account(label, score, *, session="s", status="ok", owner=OWNER):
+            return await pool.fetchval(
+                """INSERT INTO tg_accounts(owner_id, phone, session_str, is_active,
+                                           acc_status, trust_score)
+                   VALUES($1,$2,$3,TRUE,$4,$5) RETURNING id""",
+                owner, label, session, status, score,
+            )
+        missing = await account("trust-sort-missing", .05, session="")
+        low = await account("trust-sort-zero", 0)
+        high = await account("trust-sort-high", .90)
+        stale = await account("trust-sort-stale-cap", .70, status="frozen")
+        tied_first = await account("trust-sort-tied-first", .504)
+        tied_next = await account("trust-sort-tied-next", .501)
+        missing_score = await account("trust-sort-no-score", float("nan"))
+        transferred = await account("trust-sort-transferred", .30)
+        await pool.execute("UPDATE tg_accounts SET owner_id=$2 WHERE id=$1", transferred, OWNER+1)
+        return low, high, tied_first, tied_next, (missing, stale, missing_score)
+
+    low, high, tied_first, tied_next, unknown = _run(seed())
+    known_rows = [(low, 0), (tied_first, 50), (tied_next, 50), (high, 90)]
+    if direction == "desc":
+        known_rows = [(high, 90), (tied_first, 50), (tied_next, 50), (low, 0)]
+    observed = []
+    for offset in (0, 2, 4, 6):
+        status, data = _call(app, "GET",
+            f"/api/miniapp/accounts?sort=trust&dir={direction}&limit=2&offset={offset}")
+        assert status == 200
+        observed.extend((a["id"], a["trust_score"]) for a in data["accounts"])
+    assert observed == known_rows + [(account_id, None) for account_id in unknown]
+
 
 
 def test_tags_filter_and_mass_ops_with_the_whole_slice(app, pool, monkeypatch):

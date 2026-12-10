@@ -50,7 +50,9 @@ BASELINE: dict[str, int] = {
     "services/intelligence_engine.py": 2,
     "services/invite_preflight.py": 4,
     "services/keyword_watcher.py": 1,
-    "services/mini_app_accounts.py": 5,
+    # The four percent projections moved to a non-session SQL expression;
+    # the scanner used to mistake their multiplication operator for SELECT *.
+    "services/mini_app_accounts.py": 1,
     "services/mini_app_api.py": 4,
     "services/mini_app_channels.py": 1,
     "services/mini_app_dashboard.py": 2,

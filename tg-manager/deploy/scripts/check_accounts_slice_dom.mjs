@@ -50,7 +50,11 @@ try {
         if(q==='средний')return route.fulfill({json:list([account(31,'Первая строка'),account(32,'Вторая строка')],6,true)});
         if(q==='пусто')return route.fulfill({json:list([])});
         if(q==='сбой')return route.fulfill({status:500,json:{error:'offline'}});
-        return route.fulfill({json:list([account(1,'Начальный аккаунт')],4,true)});
+        return route.fulfill({json:list([account(1,'Начальный аккаунт'),
+          {...account(2,'Не оценён'),trust_score:null}, {...account(3,'Нулевой траст'),trust_score:0}],4,true)});
+      }
+      if(p==='/api/miniapp/account/2'){
+        return route.fulfill({json:{account:{...account(2,'Не оценён'),trust_score:null},recent_ops:[]}});
       }
       if(p.startsWith('/api/'))return route.fulfill({json:{ok:true,items:[],total:0}});
       const file=path.resolve(output,p.replace(/^\/miniapp\//,'')||'index.html');
@@ -77,6 +81,19 @@ try {
     const pager=page.locator('#accLoadMore');
     const input=page.locator('#accSearch');
     await rows.getByText('Начальный аккаунт',{exact:true}).waitFor();
+    if(!baseline){
+      const unknown=rows.locator('[data-acc-id="2"]');
+      await unknown.getByText('Нет оценки доверия',{exact:true}).waitFor();
+      assert.equal(await unknown.locator('.acc-trust-fill').count(),0);
+      const zero=rows.locator('[data-acc-id="3"]');
+      await zero.getByText('0%',{exact:true}).waitFor();
+      assert.equal(await zero.locator('.acc-trust-fill').evaluate(el=>el.style.width),'0%');
+      await unknown.getByText('Не оценён',{exact:true}).click();
+      const details=page.locator('#s-accdetail summary').filter({hasText:'Данные и возможности'});
+      await details.click();
+      await page.locator('#s-accdetail').getByText('Нет оценки',{exact:true}).waitFor();
+      await page.evaluate(()=>{back();});
+    }
     await input.fill('старый');
     if(!baseline)assert.equal(await rows.getByText('Начальный аккаунт',{exact:true}).count(),0);
     await old.requested;
