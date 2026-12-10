@@ -19105,10 +19105,18 @@ async def _exec_check_accounts_health(
         )
     except Exception as exc:
         log.warning("check_accounts_health: cannot confirm probe admission (%s)", type(exc).__name__)
-        return {"status": "partial", "reason": "Не удалось подтвердить условия проверки аккаунтов"}
+        return {
+            "status": "partial", "checked": 0,
+            "reason": "Не удалось подтвердить условия проверки аккаунтов",
+            "summary": "Не удалось подтвердить допуск к проверке аккаунтов. Начато проверок: 0.",
+        }
     if not opened["attempt_intact"]:
         await _verdict_store.settle_deferred_intent(pool, op_id, owner_id, _WORKER_ID, claimed_at)
-        return {"status": "partial", "reason": "Попытка проверки не подтверждена"}
+        return {
+            "status": "partial", "checked": 0,
+            "reason": "Попытка проверки не подтверждена",
+            "summary": "Попытка проверки не подтверждена. Начато проверок: 0.",
+        }
 
     admitted = set(opened["eligible_ids"])
     n_rejected = len(accounts) - len(admitted)
@@ -19311,12 +19319,15 @@ async def _exec_check_accounts_health(
     if attempt_ended:
         await _verdict_store.settle_deferred_intent(pool, op_id, owner_id, _WORKER_ID, claimed_at)
         return {"status": "partial", "checked": probed,
-                "reason": "Попытка проверки перестала быть текущей"}
+                "reason": "Попытка проверки перестала быть текущей",
+                "summary": f"Попытка проверки перестала быть текущей. Начато проверок: {probed}."}
 
     if admission_unavailable:
         return {"status": "partial", "checked": probed, "superseded": superseded,
                 "save_unavailable": save_unavailable, "status_counts": status_counts,
-                "reason": "Не удалось подтвердить допуск; новые подключения остановлены"}
+                "reason": "Не удалось подтвердить допуск; новые подключения остановлены",
+                "summary": ("Не удалось подтвердить допуск к следующим проверкам. "
+                            f"Новые подключения остановлены. Начато проверок: {probed}.")}
 
     # Вся раскладка — ОДНОЙ строкой и в порядке важности, а не по алфавиту
     # кодов. Плашка исхода показывает первые строки итога; при раскладке
