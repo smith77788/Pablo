@@ -203,8 +203,9 @@ def test_account_channels_scoped_by_account():
     assert '"/api/miniapp/account/{acc_id}/channels"' in API, "нет маршрута каналов аккаунта"
     m = re.search(r"async def account_channels\(", API)
     assert m
-    body = API[m.start(): m.start() + 1200]
+    body = API[m.start():API.index("async def account_bots(", m.end())]
     assert "WHERE owner_id=$1 AND acc_id=$2" in body, "каналы не скоупятся по аккаунту"
+    assert "WHERE a.owner_id=$1 AND a.id=$2" in body, "не подтверждён владелец аккаунта"
     # Экран достижим и ведёт в карточку канала для управления.
     assert re.search(r"push\('s-accchannels'\)", HTML), "к экрану каналов аккаунта нет входа"
     m2 = re.search(r"function openAccountChannels\(", HTML)
