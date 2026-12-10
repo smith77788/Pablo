@@ -31,8 +31,8 @@ async def _snapshot(conn, oid):
 
 
 @pytest.mark.asyncio
-async def test_migrated_queue_stamps_only_the_actual_cancelled_result(local_connect):
-    conn = await local_connect()
+async def test_migrated_queue_stamps_only_the_actual_cancelled_result(migrated_test_dsn):
+    conn = await asyncpg.connect(migrated_test_dsn)
     outer = conn.transaction()
     await outer.start()
     try:
