@@ -17,11 +17,10 @@ import pytest
                                  "approval", "successor", "admin", "db_save_down", "db_log_down", "db_lost_ack",
                                  "pre_admission_move", "pre_admission_replace", "pre_admission_lease",
                                  "pre_admission_stopped", "pre_admission_shared_move"])
-async def test_actual_health_worker_persists_only_current_verdict(monkeypatch, case):
-    dsn = os.getenv("INFRAGRAM_TEST_DSN")
-    if not dsn:
-        pytest.skip("local disposable PostgreSQL required")
-    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+async def test_actual_health_worker_persists_only_current_verdict(monkeypatch, case, migrated_test_dsn):
+    # The worker claims the real queue head, so unrelated tests must not
+    # occupy the single slot that belongs to this test's isolated queue.
+    dsn = migrated_test_dsn
     from database import db
     from services import account_health, account_health_verdict, account_manager as am, op_worker as worker, operation_bus
 
@@ -39,6 +38,8 @@ async def test_actual_health_worker_persists_only_current_verdict(monkeypatch, c
 
     monkeypatch.setattr(am, "_make_client", forbidden)
     async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
+        # Mini App startup installs this inline migration outside db.create_pool.
+        await pool.execute("ALTER TABLE platform_users ADD COLUMN IF NOT EXISTS settings_json TEXT")
         worker.init_op_worker_pool(pool)
         own, requester = 9717233, 9717233
         if case == "admin":

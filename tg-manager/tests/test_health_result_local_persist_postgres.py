@@ -5,18 +5,16 @@ import json
 import os
 from pathlib import Path
 from statistics import median
-from urllib.parse import urlsplit
 
 import asyncpg
 import pytest
 
 
 @pytest.mark.asyncio
-async def test_account_health_saved_outcomes_without_redundant_read(monkeypatch):
-    dsn = os.getenv("INFRAGRAM_TEST_DSN")
-    if not dsn:
-        pytest.skip("requires disposable PostgreSQL")
-    assert urlsplit(dsn).hostname in {"127.0.0.1", "::1", "localhost"}
+async def test_account_health_saved_outcomes_without_redundant_read(monkeypatch, migrated_test_dsn):
+    # The worker claims the real queue head, so unrelated tests must not
+    # occupy the single slot that belongs to this test's isolated queue.
+    dsn = migrated_test_dsn
     from database import db
     from services import account_manager as am, op_worker as worker
 
