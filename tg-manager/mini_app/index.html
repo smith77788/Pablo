@@ -15675,6 +15675,11 @@ function accClearanceHtml(c) {
   </div>`;
 }
 
+function accountTrustPercent(account) {
+  const n = account?.trust_score;
+  return Number.isFinite(n) && n >= 0 && n <= 100 ? Math.round(n) : null;
+}
+
 function buildAccDetail(d) {
   const a = d.account||{};
   const caps = d.capabilities||{};
@@ -15686,7 +15691,7 @@ function buildAccDetail(d) {
   const avatarColors = ['pava-blue','pava-green','pava-orange','pava-purple','pava-teal'];
   const avatarCls = avatarColors[(a.id||0) % avatarColors.length];
 
-  const trust = a.trust_score!=null?Math.round(a.trust_score):100;
+  const trust = accountTrustPercent(a);
   const trustColor = trust>=80?'var(--green)':trust>=50?'var(--orange)':'var(--red)';
   const cd = a.cooldown_until && new Date(a.cooldown_until) > new Date();
 
@@ -15941,8 +15946,10 @@ function buildAccDetail(d) {
       <div class="row"><div class="row-ico" style="background:rgba(20,184,166,.16)">🛡</div>
         <div class="row-body">
           <div class="row-name">Уровень доверия</div>
-          <div class="row-val" style="color:${trustColor};font-weight:600">${trust}%</div>
-          <div class="trust-bar"><div class="trust-fill" style="width:${trust}%;background:${trustColor}"></div></div>
+          ${trust === null
+            ? '<div class="row-val">Нет оценки</div>'
+            : `<div class="row-val" style="color:${trustColor};font-weight:600">${trust}%</div>
+               <div class="trust-bar"><div class="trust-fill" style="width:${trust}%;background:${trustColor}"></div></div>`}
         </div>
       </div>
       ${a.added_at?`<div class="row"><div class="row-ico" style="background:rgba(113,113,122,.16)">📅</div><div class="row-body"><div class="row-name">Добавлен</div><div class="row-val">${new Date(a.added_at).toLocaleDateString('ru-RU')}</div></div></div>`:''}

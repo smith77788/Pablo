@@ -923,7 +923,7 @@ async def cb_trust_trend(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
                    ROUND(MIN(h.trust_score)::numeric, 2) AS min_7d,
                    ta.trust_score AS current_score
             FROM account_trust_history h
-            JOIN tg_accounts ta ON ta.id = h.account_id
+            JOIN tg_accounts ta ON ta.id = h.account_id AND ta.owner_id = h.owner_id
             WHERE ta.owner_id=$1
               AND h.recorded_at > now() - INTERVAL '7 days'
             GROUP BY ta.id, ta.phone, ta.first_name, ta.username, ta.trust_score

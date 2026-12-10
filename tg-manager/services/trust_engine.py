@@ -46,15 +46,15 @@ async def _recalculate_scores(pool: asyncpg.Pool) -> None:
         SELECT id, owner_id,
                EXTRACT(EPOCH FROM (NOW() - added_at))/86400 AS age_days,
                flood_count_7d,
-               cooldown_until,
+               cooldown_until, trust_score, health_state_revision,
                COALESCE(acc_status, 'active') AS acc_status,
                (session_str IS NOT NULL AND session_str <> '') AS has_session
         FROM tg_accounts
         WHERE is_active = true
     """)
-    history_batch = []
+    scored = []
     for row in rows:
-        if _acc_status.is_effectively_dead(effective_account_status(
+        if not row["has_session"] or _acc_status.is_effectively_dead(effective_account_status(
             row.get("acc_status"),
             has_session=bool(row.get("has_session")),
             is_active=True,
@@ -68,18 +68,31 @@ async def _recalculate_scores(pool: asyncpg.Pool) -> None:
         # In cooldown → cap score at 0.2
         if row["cooldown_until"]:
             score = min(score, 0.2)
-        history_batch.append((row["id"], row["owner_id"], score))
+        scored.append((
+            row["id"], row["owner_id"], score,
+            row["flood_count_7d"], row["cooldown_until"], row["trust_score"],
+            row["health_state_revision"],
+        ))
 
-    # Одна запись на весь флот вместо UPDATE на аккаунт, и только там, где
-    # число изменилось: trust_score входит в индекс, поэтому каждая «пустая»
-    # перезапись — новая версия строки и новые записи индекса.
-    if history_batch:
+    # One batch, but never overwrite a verdict after a new restriction,
+    # a transfer, or a concurrent update of the input signals.
+    if scored:
         await pool.execute(
             """UPDATE tg_accounts a SET trust_score = v.score
-               FROM unnest($1::int[], $2::float8[]) AS v(id, score)
-               WHERE a.id = v.id AND a.trust_score IS DISTINCT FROM v.score""",
-            [h[0] for h in history_batch],
-            [h[2] for h in history_batch],
+               FROM unnest($1::bigint[], $2::bigint[], $3::float8[],
+                           $4::int[], $5::timestamptz[], $6::float8[], $7::bigint[])
+                    AS v(id, owner_id, score, floods, cooldown, previous_score, revision)
+               WHERE a.id = v.id AND a.owner_id = v.owner_id AND a.is_active
+                 AND a.session_str IS NOT NULL AND a.session_str <> ''
+                 AND a.flood_count_7d IS NOT DISTINCT FROM v.floods
+                 AND a.cooldown_until IS NOT DISTINCT FROM v.cooldown
+                 AND a.trust_score IS NOT DISTINCT FROM v.previous_score
+                 AND a.health_state_revision IS NOT DISTINCT FROM v.revision
+                 AND NOT (LOWER(BTRIM(COALESCE(a.acc_status, 'active'))) IN ("""
+            + _acc_status.sql_status_list(_acc_status.DEAD_STATUSES)
+            + """))
+                 AND a.trust_score IS DISTINCT FROM v.score""",
+            *map(list, zip(*scored)),
         )
 
     # Корректируем trust для ограниченных аккаунтов, которые могли быть пересчитаны ранее
@@ -107,18 +120,29 @@ async def _recalculate_scores(pool: asyncpg.Pool) -> None:
                  AND acc_status IN ("""
             + _acc_status.sql_status_list(_acc_status.LOST_STATUSES)
             + """)
-                 AND COALESCE(trust_score, 1.0) > 0.1"""
+                 AND trust_score IS DISTINCT FROM 0.0"""
         )
     except Exception as exc:
         log.debug("trust_engine: restricted account correction skipped: %s", exc)
+        return
 
-    # Write one history snapshot per recalculation cycle (every 30 min)
-    if history_batch:
+    # Read back the stored value after the caps. The calculated score may
+    # have been stale or skipped. Bind the recorded owner at write time.
+    if rows:
         try:
-            await pool.executemany(
-                "INSERT INTO account_trust_history(account_id, owner_id, trust_score) "
-                "VALUES($1, $2, $3)",
-                history_batch,
+            await pool.execute(
+                """INSERT INTO account_trust_history(account_id, owner_id, trust_score)
+                   SELECT a.id, a.owner_id, a.trust_score
+                   FROM tg_accounts a
+                   JOIN unnest($1::bigint[], $2::bigint[]) AS observed(id, owner_id)
+                     ON observed.id = a.id AND observed.owner_id = a.owner_id
+                   WHERE a.is_active AND a.trust_score IS NOT NULL
+                     AND ((a.session_str IS NOT NULL AND a.session_str <> '')
+                          OR a.acc_status IN ("""
+                + _acc_status.sql_status_list(_acc_status.DEAD_STATUSES)
+                + """))""",
+                [row["id"] for row in rows],
+                [row["owner_id"] for row in rows],
             )
         except Exception as exc:
             log.debug("trust_history insert skipped: %s", exc)
