@@ -6,6 +6,8 @@ import { execFileSync } from 'node:child_process';
 import { LAUNCH, chromiumOf } from './_chrome.mjs';
 
 const baseline = process.argv.includes('--baseline');
+const badgeScope = process.argv.includes('--badge-scope');
+const badgeWidth = Number(process.argv.find(x=>x.startsWith('--badge-width='))?.split('=')[1]);
 const output = fs.mkdtempSync(path.join(os.tmpdir(), 'compact-queue-'));
 let browser;
 const body = ('Подробный текст: подтверждённые шаги и результаты. ').repeat(20) + 'Последняя строка.';
@@ -14,10 +16,14 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir("mini_app",sys.argv[1])', output]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   for (const [width, color] of [[320,'dark'],[390,'light'],[1280,'dark']]) {
+    if (badgeScope && badgeWidth && width!==badgeWidth) continue;
     const page = await browser.newPage({viewport:{width,height:844},serviceWorkers:'block'});
     page.setDefaultTimeout(6000);
-    const errors = [], reads = [], filters = [];
-    let unread = true;
+    const errors = [], reads = [], filters = [], opQueries = [], writes = [];
+    let unread = true, deferOld = false, releaseOld, oldReply, oldStarted;
+    const oldGate=new Promise(resolve=>releaseOld=resolve);
+    const oldDone=new Promise(resolve=>oldReply=resolve);
+    const oldRequest=new Promise(resolve=>oldStarted=resolve);
     page.on('pageerror', e => {
       // The lazy offscreen sandbox cannot read serviceWorker in this fixture.
       if (!e.message.startsWith("Failed to read the 'serviceWorker' property from 'Navigator': Service worker is disabled because the context is sandboxed")) errors.push(e.message);
@@ -41,7 +47,32 @@ try {
           {id:8,icon:'🔔',kind:'Событие',created_at:new Date(Date.now()-86400000).toISOString(),title:'Предыдущее событие',body:'Краткий итог.'},
         ]}});
       }
-      if(p==='/api/miniapp/operations')return route.fulfill({json:{total:0,operations:[],counts:{done:19311,running:2,pending:7,paused:3,failed:15},types:[]}});
+      if(p==='/api/miniapp/badges' && badgeScope)return route.fulfill({json:{operations:2}});
+      if(p==='/api/miniapp/operations'){
+        if (badgeScope) {
+          opQueries.push(Object.fromEntries(u.searchParams));
+          if (deferOld && u.searchParams.has('has_errors')) {
+            deferOld=false;
+            oldStarted();
+            await oldGate;
+            await route.fulfill({json:{operations:[{id:99,op_type:'channel_factory',label:'Запоздалая строка',status:'failed'}],
+              total:1,counts:{failed:1},types:[]}});
+            oldReply();
+            return;
+          }
+          const exact=u.searchParams.get('status')==='active' &&
+            ['project_id','q','op_type','days','has_errors'].every(k=>!u.searchParams.has(k));
+          const operations=exact ? [
+            {id:11,op_type:'channel_factory',label:'Идёт создание',status:'running'},
+            {id:12,op_type:'channel_factory',label:'Ждёт создания',status:'pending'},
+          ] : u.searchParams.has('status') ? [] :
+            [{id:11,op_type:'channel_factory',label:'Старая строка',status:'running'}];
+          return route.fulfill({json:{total:operations.length,operations,counts:{done:5,running:1,pending:1},
+            types:[{op_type:'channel_factory',n:1}]}});
+        }
+        return route.fulfill({json:{total:0,operations:[],counts:{done:19311,running:2,pending:7,paused:3,failed:15},types:[]}});
+      }
+      if(badgeScope && r.method()!=='GET' && /^\/api\/miniapp\/operations?(?:\/|$)/.test(p))writes.push(p);
       if(p==='/api/miniapp/auth')return route.fulfill({json:{token:'synthetic',user_id:1}});
       if(p.startsWith('/api/')) return route.fulfill({json:{ok:true}});
       const name=p.replace(/^\/miniapp\//,'')||'index.html';
@@ -61,6 +92,49 @@ try {
     },color);
     await page.goto('https://queue.test/miniapp/');
     await page.evaluate(()=>openOps());
+    if (badgeScope) {
+      await page.locator('#opsList').getByText('Старая строка').waitFor();
+      await page.locator('#opsType').selectOption('channel_factory');
+      await page.locator('#opsDays').selectOption('1');
+      await page.locator('#opsErrBtn').click();
+      await page.locator('#opsList').getByText('Старая строка').waitFor();
+      await page.locator('#opsSelBtn').click();
+      await page.locator('#op-row-11').click();
+      await page.locator('#opsSelBar').getByText('Выбрано: 1').waitFor();
+      deferOld=true;
+      await page.evaluate(()=>{ void loadOps(); });
+      await oldRequest;
+      await page.evaluate(()=>goTab('more'));
+      const jump=page.locator('#badgeSrc-more').getByText('Открыть операции',{exact:true});
+      await jump.waitFor();
+      const seen=opQueries.length;
+      // Queue an old search on the currently hidden operations view, then invoke
+      // the visible badge in that same tick, before its debounce can fire.
+      await jump.evaluate(btn=>{
+        const input=document.getElementById('opsSearch');
+        input.value='предыдущий фильтр';
+        input.dispatchEvent(new Event('input',{bubbles:true}));
+        btn.click();
+      });
+      await page.waitForFunction(()=>!document.querySelector('#opsList .spin-wrap'));
+      assert.deepEqual(opQueries.slice(seen),[{status:'active',limit:'30',offset:'0'}]);
+      await page.locator('#opsList').getByText('Идёт создание').waitFor();
+      await page.locator('#opsList').getByText('Ждёт создания').waitFor();
+      releaseOld();
+      await oldDone;
+      await page.waitForTimeout(420); // crosses precisely the old search debounce.
+      assert.equal(await page.locator('#op-row-99').count(),0);
+      assert.deepEqual(opQueries.slice(seen),[{status:'active',limit:'30',offset:'0'}]);
+      for(const id of ['opsType','opsDays','opsSearch'])assert.equal(await page.locator('#'+id).inputValue(),'');
+      assert.equal(await page.locator('#opsErrBtn').getAttribute('aria-pressed'),'false');
+      assert.equal(await page.locator('#opsSelBar').textContent(),'');
+      assert.match(await page.locator('#opsSelBtn').textContent(),/Выбрать/);
+      assert.deepEqual(writes,[]);
+      assert.deepEqual(errors,[]);
+      console.log(JSON.stringify({width,scenario:'badge-scope'}));
+      await page.close();
+      continue;
+    }
     await page.waitForFunction(()=>document.getElementById('opsKpi').children.length===6);
     if (!baseline) await page.waitForFunction(()=>!!document.getElementById('compactQueueStyles')?.sheet);
     const ops = await page.locator('#opsKpi').evaluate(el=>({
