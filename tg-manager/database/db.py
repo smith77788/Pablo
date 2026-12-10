@@ -346,6 +346,33 @@ async def verify_dead_letter_receipt_guard(conn) -> None:
         )
 
 
+async def verify_trust_pause_schema(conn) -> None:
+    """Do not start fleet readers/writers without v433's complete pause provenance."""
+    ready = await conn.fetchval("""
+        SELECT EXISTS (
+            SELECT 1 FROM pg_attribute
+            WHERE attrelid=to_regclass('public.tg_accounts')
+              AND attname='trust_neutral_pause_at'
+              AND atttypid='timestamp with time zone'::regtype
+              AND attnum > 0 AND NOT attisdropped
+        ) AND EXISTS (
+            SELECT 1 FROM pg_trigger t
+            JOIN pg_attribute a ON a.attrelid=t.tgrelid
+                 AND a.attname='cooldown_until' AND a.attnum > 0 AND NOT a.attisdropped
+            WHERE t.tgrelid=to_regclass('public.tg_accounts')
+              AND t.tgname='tg_accounts_clear_trust_neutral_pause'
+              AND t.tgfoid=to_regprocedure('public.tg_accounts_clear_trust_neutral_pause()')
+              AND t.tgtype=19 AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal
+              AND t.tgattr::text=a.attnum::text AND t.tgqual IS NULL
+              AND t.tgconstraint=0
+        )
+    """)
+    if ready is not True:
+        raise SchemaMigrationError(
+            "Флот не готов: не установлена защита пауз schema_v433_trust_neutral_pause.sql"
+        )
+
+
 async def create_pool() -> asyncpg.Pool:
     """Create asyncpg connection pool and apply all schema migrations.
 
@@ -394,7 +421,7 @@ async def create_pool() -> asyncpg.Pool:
                         "в asyncpg нет Pool._acquire")
     except Exception:
         log_exc_swallow(log, "pool_metrics: замер ожидания пула")
-    receipt_guard_error = None
+    schema_guard_error = None
     async with pool.acquire() as conn:
         # ── ПОТОЛОК ОЖИДАНИЯ БЛОКИРОВКИ ──────────────────────────────────────
         # Без него DDL миграции ждёт блокировку БЕСКОНЕЧНО, и это кладёт продукт
@@ -603,15 +630,16 @@ async def create_pool() -> asyncpg.Pool:
         # just a recorded 'ok' or the global SCHEMA_STRICT setting.
         try:
             await verify_dead_letter_receipt_guard(conn)
+            await verify_trust_pause_schema(conn)
         except Exception as exc:
-            receipt_guard_error = exc
+            schema_guard_error = exc
         else:
             await verify_vault_key(conn, strict=_strict)
-    if receipt_guard_error is not None:
+    if schema_guard_error is not None:
         # Pool creation is retried during bootstrap; do not leak connections
         # from rejected schemas into the next startup attempt.
         pool.terminate()
-        raise receipt_guard_error
+        raise schema_guard_error
     return pool
 
 

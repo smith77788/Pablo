@@ -11,6 +11,7 @@ from tests.test_trust_snapshot_consistency_postgres import local_test_dsn  # noq
     ("unverified_prior_pause", .20), ("old_writer_same_deadline", .20),
     ("tagged_local_pace", .84), ("confirmed_floor_after_rest", .20),
     ("changed_display_reason", .84), ("new_flood_evidence_no_pause_write", .20),
+    ("already_confirmed_flood_before_rest", .70),
 ])
 async def test_trust_and_availability_are_independent(local_test_dsn, kind, expected):
     from services import flood_engine, pace_guard, trust_engine
@@ -37,7 +38,16 @@ async def test_trust_and_availability_are_independent(local_test_dsn, kind, expe
                 pace_guard.clear_self_imposed(aid)
             elif kind in {"rest", "platform_after_rest", "unverified_prior_pause",
                           "old_writer_same_deadline", "confirmed_floor_after_rest",
-                          "changed_display_reason", "new_flood_evidence_no_pause_write"}:
+                          "changed_display_reason", "new_flood_evidence_no_pause_write",
+                          "already_confirmed_flood_before_rest"}:
+                if kind == "already_confirmed_flood_before_rest":
+                    for _ in range(2):
+                        assert await flood_engine.apply_cooldown(
+                            pool, aid, 60, bump_flood_count=True, owner_id=owner,
+                        )
+                    await pool.execute(
+                        "UPDATE tg_accounts SET cooldown_until=NOW()-interval '1 second' WHERE id=$1", aid,
+                    )
                 assert await flood_engine.apply_post_action_cooldown(pool, aid, 600, "profile")
                 if kind == "platform_after_rest":
                     await flood_engine.apply_cooldown(pool, aid, 60, bump_flood_count=True, owner_id=owner)
@@ -60,7 +70,8 @@ async def test_trust_and_availability_are_independent(local_test_dsn, kind, expe
 
             before = await pool.fetchrow("SELECT cooldown_until, flood_count_7d FROM tg_accounts WHERE id=$1", aid)
             assert before["cooldown_until"] is not None
-            assert before["flood_count_7d"] == int(kind in {"platform", "platform_after_rest"})
+            assert before["flood_count_7d"] == (2 if kind == "already_confirmed_flood_before_rest" else
+                                                int(kind in {"platform", "platform_after_rest"}))
             await trust_engine._recalculate_scores(pool)
             after = await pool.fetchrow("SELECT cooldown_until,trust_score FROM tg_accounts WHERE id=$1", aid)
             assert after["cooldown_until"] == before["cooldown_until"]

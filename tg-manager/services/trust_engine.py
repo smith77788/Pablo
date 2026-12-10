@@ -64,22 +64,25 @@ async def _recalculate_scores(pool: asyncpg.Pool) -> None:
             is_active=True,
         )):
             continue
-        # A protective wait is an eligibility signal, not a reason to change
-        # the existing trust grade. A prior measure is never raised here.
-        if row["trust_neutral_pause"]:
-            continue
+        neutral_pause = row["trust_neutral_pause"]
+        flood_count = row["flood_count_7d"] or 0
+        previous = row["trust_score"]
         age_bonus = min(
             _AGE_BONUS_CAP, float(row["age_days"] or 0) * _AGE_BONUS_PER_DAY
         )
-        penalty = _FLOOD_PENALTY * (row["flood_count_7d"] or 0)
-        score = max(0.1, min(1.0, 1.0 + age_bonus - penalty))
-        # In cooldown → cap score at 0.2
-        if row["cooldown_until"]:
+        score = max(0.1, min(1.0, 1.0 + age_bonus - _FLOOD_PENALTY * flood_count))
+        if neutral_pause:
+            # The wait neither punishes nor recovers trust; independent
+            # confirmed flood evidence still applies during the wait.
+            if flood_count <= 0 or previous is None or not 0 <= previous <= 1:
+                continue
+            score = min(score, previous)
+        elif row["cooldown_until"]:
             score = min(score, COOLDOWN_MAX)
         scored.append((
             row["id"], row["owner_id"], score,
             row["flood_count_7d"], row["cooldown_until"], row["trust_score"],
-            row["health_state_revision"],
+            row["health_state_revision"], neutral_pause,
         ))
 
     # One batch, but never overwrite a verdict after a new restriction,
@@ -88,15 +91,15 @@ async def _recalculate_scores(pool: asyncpg.Pool) -> None:
         await pool.execute(
             """UPDATE tg_accounts a SET trust_score = v.score
                FROM unnest($1::bigint[], $2::bigint[], $3::float8[],
-                           $4::int[], $5::timestamptz[], $6::float8[], $7::bigint[])
-                    AS v(id, owner_id, score, floods, cooldown, previous_score, revision)
+                           $4::int[], $5::timestamptz[], $6::float8[], $7::bigint[], $8::bool[])
+                    AS v(id, owner_id, score, floods, cooldown, previous_score, revision, neutral_pause)
                WHERE a.id = v.id AND a.owner_id = v.owner_id AND a.is_active
                  AND a.session_str IS NOT NULL AND a.session_str <> ''
                  AND a.flood_count_7d IS NOT DISTINCT FROM v.floods
                  AND a.cooldown_until IS NOT DISTINCT FROM v.cooldown
                  AND a.trust_score IS NOT DISTINCT FROM v.previous_score
                  AND a.health_state_revision IS NOT DISTINCT FROM v.revision
-                 AND NOT """ + trust_neutral_pause_sql("a") + """
+                 AND """ + trust_neutral_pause_sql("a") + """ = v.neutral_pause
                  AND NOT (""" + trust_score_state_sql("a") + """ IN ("""
             + _acc_status.sql_status_list(_acc_status.DEAD_STATUSES)
             + """))

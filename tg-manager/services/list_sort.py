@@ -23,7 +23,9 @@ SORTS: dict[str, dict[str, tuple[str, str, str]]] = {
             "WHEN cooldown_until IS NOT NULL AND cooldown_until > now() THEN 2 "
             "WHEN NOT is_active THEN 3 ELSE 4 END",
             "ASC", "Сначала проблемные"),
-        "trust": ("COALESCE(trust_score, 1.0)", "ASC", "Траст-скор"),
+        # Bare output alias: order the same rounded, nullable score the
+        # account list exposes, not the underlying unverified column.
+        "trust": ("trust_score", "ASC", "Траст-скор"),
         "added": ("added_at", "DESC", "Дата добавления"),
         "last_used": ("last_used", "DESC", "Последняя работа"),
         "phone": ("phone", "ASC", "Телефон"),
