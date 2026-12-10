@@ -17,13 +17,17 @@
 Таймаут считается временной ошибкой, поэтому операция уходит в обычный повтор с
 backoff и, исчерпав max_retries, честно падает в failed.
 
-op_worker импортирует telethon и в тестовой среде не поднимается — связку
-проверяем по исходнику, как и соседние тесты очереди.
+Воспроизводим вызов реального воркера с синтетическим обработчиком и
+подменёнными внешними портами; Telegram и очередь продакшена недоступны.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import re
+from unittest.mock import AsyncMock
+
+import pytest
 
 from services.operation_bus import OP_REGISTRY, timeout_for
 
@@ -81,30 +85,71 @@ def test_every_declared_override_is_sane():
 
 # ── Связка с воркером ────────────────────────────────────────────────────────
 
-def test_handler_call_is_bounded():
-    """Вызов исполнителя обязан идти под ограничителем — и под тем же самым.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owned", [False, True], ids=["dynamic-handler", "owned-executor"])
+async def test_handler_call_is_bounded(monkeypatch, owned):
+    """The real worker cancels a stalled handler, releases the slot and passes its fence."""
+    from datetime import datetime, timezone
+    from services import account_manager, flood_engine, op_worker as worker
 
-    Ограничителей теперь два: потолок времени («не слишком ли долго») и сторож
-    застоя («двигается ли вообще», по done_items). Оба живут в
-    `_run_with_stall_guard`, поэтому здесь проверяем, что вызов обёрнут именно
-    в него, а сам потолок — в следующей проверке.
-    """
-    ow = _read("services/op_worker.py")
-    body = _fn(ow, "_run_op_task")
-    call = body[body.index("_handler = handler_for(op_type)"):]
-    assert "_handler(pool, bot, op_id, owner_id, params)" in call
-    guard = call.index("_run_with_stall_guard(")
-    handler = call.index("_handler(pool, bot, op_id, owner_id, params)", guard)
-    assert handler - guard < 200, "ограничитель должен оборачивать именно вызов исполнителя"
+    owner, op_id = 4211, 4221
+    claim = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    seen, events = [], []
+    pool, bot = object(), object()
+    sem = asyncio.Semaphore(1)
 
-    # Потолок внутри сторожа — настоящий, а не декоративный.
-    inner = _fn(ow, "_run_with_stall_guard")
-    assert "asyncio.wait_for(" in inner, "у прогона исполнителя нет потолка времени"
-    assert "raise asyncio.TimeoutError" in inner, (
-        "сторож не прерывает прогон: зависшая операция снова будет держать "
-        "слот и арендованные аккаунты"
-    )
-    assert "task.cancel()" in inner, "прерванный исполнитель не отменяется"
+    async def handler(run_pool, run_bot, run_op, run_owner, params, **kwargs):
+        seen.append((run_pool, run_bot, run_op, run_owner, params, kwargs))
+        try:
+            await asyncio.Event().wait()
+        finally:
+            events.append("child-cancelled")
+
+    async def release(released):
+        assert released == op_id
+        events.append("released")
+
+    retry = AsyncMock(return_value=True)
+    for name, mock in {
+        "_get_owner_semaphore": AsyncMock(return_value=sem),
+        "circuit_breaker_status": AsyncMock(return_value={}),
+        "_admit_claimed_dispatch": AsyncMock(return_value=True),
+        "_notify_operation_accepted": AsyncMock(),
+        "_failed_after_the_op_was_closed": AsyncMock(return_value=False),
+        "_deactivate_dead_session": AsyncMock(),
+        "_safe_fetchrow": AsyncMock(return_value={"done_items": 0}),
+        "_safe_fetch": AsyncMock(return_value=[]),
+        "_maybe_requeue": retry,
+        "release_operation_accounts": release,
+    }.items():
+        monkeypatch.setattr(worker, name, mock)
+    monkeypatch.setattr(worker, "_active_op_ids", {op_id})
+    monkeypatch.setattr(worker, "_active_lock", asyncio.Lock())
+    monkeypatch.setattr(worker, "_declared_pause_until", {})
+    monkeypatch.setattr(worker, "_QUIET_PROGRESS_OPS", {"fixture"})
+    monkeypatch.setattr(worker, "_OP_STALL_POLL_S", 0.005)
+    monkeypatch.setattr(account_manager, "set_owner_proxy_policy", lambda *_: None)
+    monkeypatch.setattr(account_manager, "set_owner_ipv6_subnet", lambda *_: None)
+    monkeypatch.setattr(account_manager, "prime_account_transport", AsyncMock())
+    monkeypatch.setattr(worker.db, "get_proxy_policy", AsyncMock(return_value="strict"))
+    monkeypatch.setattr(worker.db, "get_ipv6_subnet_or_raise", AsyncMock(return_value=None))
+    monkeypatch.setattr(flood_engine, "hydrate_states", AsyncMock())
+    monkeypatch.setattr(worker, "handler_for", lambda _: handler)
+    if owned:
+        monkeypatch.setattr(worker, "_exec_reclassify_channels", handler)
+    monkeypatch.setitem(OP_REGISTRY, "fixture", {"timeout_sec": 1})
+
+    await asyncio.wait_for(worker._run_op_task(pool, bot, {
+        "owner_id": owner, "id": op_id, "op_type": "fixture",
+        "params": {}, "dispatch_claimed_at": claim,
+    }), timeout=3)
+
+    assert seen == [(pool, bot, op_id, owner, {}, {"claimed_at": claim} if owned else {})]
+    assert events == ["child-cancelled", "released"]
+    assert op_id not in worker._active_op_ids and not sem.locked()
+    retry.assert_awaited_once()
+    assert isinstance(retry.await_args.args[2], TimeoutError)
+    assert retry.await_args.kwargs["dispatch_claimed_at"] == claim
 
 
 def test_timeout_is_configurable_and_bounded():

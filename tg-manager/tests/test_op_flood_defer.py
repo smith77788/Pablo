@@ -25,6 +25,7 @@ op_worker импортирует telethon и в тестовой среде не
 """
 from __future__ import annotations
 
+import ast
 import os
 import re
 
@@ -134,24 +135,42 @@ def test_defer_explains_itself_to_the_owner():
 
 
 def test_worker_honours_defer_seconds():
-    body = _fn(_read("services/op_worker.py"), "_run_op_task")
-    seg = body[body.index('if result.get("status") == "requeue":'):]
-    seg = seg[:seg.index("return") + 20]
-    assert '_defer_s = result.get("defer_s")' in seg
-    assert "_defer_op_for_flood(" in seg
-    assert "_requeue_op_no_accounts(" in seg, (
-        "возврат без defer_s обязан идти прежним путём"
-    )
-    # Проверяем СМЫСЛ, а не буквальный текст вызова: обоим путям теперь
-    # передаются bot и owner_id (иначе провал «флот занят» и пауза на 48 часов
-    # уходили владельцу в тишину), и сверка по литералу ломалась бы на каждом
-    # таком дополнении.
-    _fleet_call = seg[seg.index("_requeue_op_no_accounts("):]
-    _fleet_call = _fleet_call[:_fleet_call.index(")") + 1]
-    assert "defer_s" not in _fleet_call, (
-        "дефициту флота назначили внешнюю отсрочку — это путь флуд-паузы, "
-        "а не ожидания аккаунтов"
-    )
+    worker = next(node for node in ast.parse(_read("services/op_worker.py")).body
+                  if isinstance(node, ast.AsyncFunctionDef) and node.name == "_run_op_task")
+
+    def matches(node, source):
+        return ast.dump(node) == ast.dump(ast.parse(source, mode="eval").body)
+
+    def guarded_requeue(node):
+        if not isinstance(node, ast.If):
+            return False
+        terms = node.test.values if isinstance(node.test, ast.BoolOp) and isinstance(node.test.op, ast.And) else []
+        return any(matches(term, 'result.get("status") == "requeue"') for term in terms)
+
+    (outer,) = [node for node in ast.walk(worker) if guarded_requeue(node)]
+    assert any(matches(term, 'project_state != "cancelled"') for term in outer.test.values)
+    (assign,) = [node for node in outer.body if isinstance(node, ast.Assign)
+                 and any(isinstance(target, ast.Name) and target.id == "_defer_s" for target in node.targets)]
+    assert matches(assign.value, 'result.get("defer_s")')
+    (dispatch,) = [node for node in outer.body if isinstance(node, ast.If)
+                   and matches(node.test, "_defer_s")]
+    assert outer.body.index(assign) < outer.body.index(dispatch)
+    assert isinstance(outer.body[-1], ast.Return) and outer.body[-1].value is None
+
+    def awaited_call(branch, name):
+        (stmt,) = branch
+        assert isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Await)
+        call = stmt.value.value
+        assert isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == name
+        assert [ast.unparse(arg) for arg in call.args[:2]] == ["pool", "op_id"]
+        kwargs = {kw.arg: kw.value for kw in call.keywords if kw.arg}
+        assert matches(kwargs["bot"], "bot") and matches(kwargs["owner_id"], "owner_id")
+        return call
+
+    deferred = awaited_call(dispatch.body, "_defer_op_for_flood")
+    assert matches(deferred.args[2], "int(_defer_s)")
+    no_accounts = awaited_call(dispatch.orelse, "_requeue_op_no_accounts")
+    assert not any(isinstance(item, ast.Name) and item.id == "_defer_s" for item in ast.walk(no_accounts))
 
 
 # ── mass_publish ─────────────────────────────────────────────────────────────
