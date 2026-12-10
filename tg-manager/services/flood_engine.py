@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from services import account_status as _acc_status
+from services.trust_score_view import mark_trust_neutral_pause_sql
 
 import asyncpg
 from services.logger import log_exc_swallow
@@ -1032,7 +1033,17 @@ async def note_flood(pool, account_id, exc: BaseException,
     try:
         secs = flood_seconds(exc) or 0
         if secs > 0 and account_id:
-            await record_flood(pool, int(account_id), int(secs), action_type)
+            if getattr(exc, "infragram_pace_guard", False) is True:
+                from services import pace_guard as _pg
+                reason = _pace_self_imposed(account_id) or "локальный лимит"
+                state = get_account_state(int(account_id))
+                state.cooldown_until = max(state.cooldown_until, time.monotonic() + secs)
+                await apply_cooldown(
+                    pool, int(account_id), secs, reason=_pg.refusal_text(reason, secs),
+                    flood=False, _protective=True,
+                )
+            else:
+                await record_flood(pool, int(account_id), int(secs), action_type)
         return secs
     except Exception:
         log.warning("пауза Telegram не записана в пульс здоровья", exc_info=True)
@@ -1177,6 +1188,8 @@ async def apply_cooldown(
     set_status: bool = True,
     flood: bool = True,
     owner_id: Optional[int] = None,
+    _protective: bool = False,
+    _confirmed_platform: bool = False,
 ) -> bool:
     """Поставить аккаунту паузу в базе. Единственная дверь для этой записи.
 
@@ -1200,12 +1213,15 @@ async def apply_cooldown(
     как того требует общее правило про скоуп (аккаунт чужого владельца трогать
     нельзя даже паузой).
     """
-    if bump_flood_count or flood:
+    if not _confirmed_platform and (bump_flood_count or flood):
         _own = _pace_self_imposed(account_id)
         if _own:
             # См. record_flood: это пауза предохранителя, а не флуд Telegram.
             from services import pace_guard as _pg
             bump_flood_count, flood = False, False
+            # This legacy per-account hint isn't request-bound; preserve
+            # its pacing behavior but never certify it as Trust-neutral.
+            _protective = False
             reason = _pg.refusal_text(_own, seconds)
     if pool is None:
         return True
@@ -1217,6 +1233,8 @@ async def apply_cooldown(
                            COALESCE(cooldown_until, NOW()),
                            NOW() + ($1 * INTERVAL '1 second')
                        ),
+                       trust_neutral_pause_at = CASE WHEN $8::bool THEN """
+                       + mark_trust_neutral_pause_sql() + """ ELSE NULL END,
                        last_flood_at = CASE WHEN $6::bool THEN NOW() ELSE last_flood_at END,
                        flood_count_7d = COALESCE(flood_count_7d, 0) + $3::int,
                        acc_status = CASE
@@ -1236,6 +1254,7 @@ async def apply_cooldown(
                 float(seconds), int(account_id), 1 if bump_flood_count else 0,
                 bool(set_status), (reason or None), bool(flood),
                 (int(owner_id) if owner_id is not None else None),
+                bool(_protective and not _confirmed_platform and not flood and not bump_flood_count),
             )
             return True
         except asyncio.CancelledError:
@@ -1301,6 +1320,7 @@ async def apply_post_action_cooldown(
                            COALESCE(cooldown_until, NOW()),
                            NOW() + ($1 * INTERVAL '1 second')
                        ),
+                       trust_neutral_pause_at = """ + mark_trust_neutral_pause_sql() + """,
                        acc_status = CASE
                            -- См. выше: терминальный статус паузой не затираем.
                            WHEN COALESCE(acc_status, 'active')

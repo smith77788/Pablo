@@ -214,7 +214,7 @@ async def flush_flood_floor(pool) -> int:
     for i, (aid, left) in enumerate(items):
         try:
             ok = await flood_engine.apply_cooldown(
-                pool, aid, left, reason="пауза Telegram (замечена на входе)")
+                pool, aid, left, reason="пауза Telegram (замечена на входе)", _confirmed_platform=True)
         except asyncio.CancelledError:
             flood_engine.requeue_floor_unsaved(items[i:])
             raise
@@ -278,7 +278,7 @@ async def flush_peer_floods(pool) -> int:
             # Без reason: причину статуса выше (или более раннюю, у уже
             # помеченного аккаунта) пауза затирать не должна.
             if await flood_engine.apply_cooldown(
-                    pool, aid, account_gate.PEER_FLOOD_COOLDOWN_S):
+                    pool, aid, account_gate.PEER_FLOOD_COOLDOWN_S, _confirmed_platform=True):
                 done += 1
             else:
                 account_gate.requeue_peer_floods([(aid, name)])

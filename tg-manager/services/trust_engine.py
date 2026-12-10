@@ -24,7 +24,7 @@ from services.account_manager import effective_account_status
 from services.logger import log_exc_swallow
 from services import account_status as _acc_status
 from services.trust_score_view import (
-    COOLDOWN_MAX, RESTRICTED_MAX, trust_score_state_sql, trust_score_valid_sql,
+    COOLDOWN_MAX, RESTRICTED_MAX, trust_neutral_pause_sql, trust_score_state_sql, trust_score_valid_sql,
 )
 
 log = logging.getLogger(__name__)
@@ -45,11 +45,12 @@ _ROTATE_INTERVAL_CYCLES = 12  # every 12 cycles (6 hours)
 
 async def _recalculate_scores(pool: asyncpg.Pool) -> None:
     """Recalculate trust_score for all active accounts and persist history snapshot."""
-    rows = await pool.fetch("""
+    rows = await pool.fetch(f"""
         SELECT id, owner_id,
                EXTRACT(EPOCH FROM (NOW() - added_at))/86400 AS age_days,
                flood_count_7d,
                cooldown_until, trust_score, health_state_revision,
+               {trust_neutral_pause_sql("")} AS trust_neutral_pause,
                COALESCE(acc_status, 'active') AS acc_status,
                (session_str IS NOT NULL AND session_str <> '') AS has_session
         FROM tg_accounts
@@ -62,6 +63,10 @@ async def _recalculate_scores(pool: asyncpg.Pool) -> None:
             has_session=bool(row.get("has_session")),
             is_active=True,
         )):
+            continue
+        # A protective wait is an eligibility signal, not a reason to change
+        # the existing trust grade. A prior measure is never raised here.
+        if row["trust_neutral_pause"]:
             continue
         age_bonus = min(
             _AGE_BONUS_CAP, float(row["age_days"] or 0) * _AGE_BONUS_PER_DAY
@@ -91,6 +96,7 @@ async def _recalculate_scores(pool: asyncpg.Pool) -> None:
                  AND a.cooldown_until IS NOT DISTINCT FROM v.cooldown
                  AND a.trust_score IS NOT DISTINCT FROM v.previous_score
                  AND a.health_state_revision IS NOT DISTINCT FROM v.revision
+                 AND NOT """ + trust_neutral_pause_sql("a") + """
                  AND NOT (""" + trust_score_state_sql("a") + """ IN ("""
             + _acc_status.sql_status_list(_acc_status.DEAD_STATUSES)
             + """))
