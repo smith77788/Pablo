@@ -34,6 +34,9 @@ class _Pool:
     async def fetchrow(self, query, *args):
         return self.row
 
+    async def fetch(self, query, *args):
+        return []
+
     async def execute(self, query, *args):
         return "UPDATE 1"
 
@@ -52,19 +55,25 @@ def sent(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_fleet_timeout_failure_reaches_the_owner(sent):
+@pytest.mark.parametrize(("reason", "expected"), [
+    ("Флот занят другой операцией", "Флот занят другой операцией"),
+    ("", "причину ожидания не удалось подтвердить"),
+])
+async def test_fleet_timeout_failure_reaches_the_owner(sent, reason, expected):
     from services import op_worker
 
     pool = _Pool(
         waiting_since=dt.datetime.now(dt.timezone.utc)
         - dt.timedelta(minutes=op_worker._ACCT_WAIT_MAX_MIN + 5)
     )
-    await op_worker._requeue_op_no_accounts(pool, 7, bot=_Bot(), owner_id=555)
+    await op_worker._requeue_op_no_accounts(pool, 7, bot=_Bot(), owner_id=555, reason=reason)
 
     assert sent, "операция владельца умерла молча — он видел «ожидает», потом ничего"
     owner, text = sent[0]
     assert owner == 555
-    assert "#7" in text and "занят" in text
+    assert "#7" in text and expected in text
+    if not reason:
+        assert "занят" not in text
 
 
 @pytest.mark.asyncio

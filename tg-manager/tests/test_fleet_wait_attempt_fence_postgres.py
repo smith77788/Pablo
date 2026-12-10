@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 import asyncpg
 import pytest
 
-from services import op_worker as worker
+from services import op_owner_controls, op_worker as worker
 
 
 @pytest.fixture
@@ -90,6 +90,77 @@ async def test_wait_write_applies_only_to_current_dispatch(monkeypatch, local_ds
                 assert json.loads(actual["result"])["ok"] == 1
                 announced.assert_awaited_once()
                 notified.assert_awaited_once()
+        finally:
+            worker._current_dispatch_attempt.reset(token)
+            await pool.execute("DELETE FROM operation_queue WHERE id=$1", op_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("elapsed", [False, True])
+@pytest.mark.parametrize("event", ["paused_before_read", "late_pause", "changed_mind"])
+async def test_same_attempt_applies_accepted_pause_without_losing_progress(
+    monkeypatch, local_dsn, elapsed, event,
+):
+    owner = 882000000000000 + uuid.uuid4().int % 10000000000000
+    age = worker._ACCT_WAIT_MAX_MIN + 10 if elapsed else 1
+    async with asyncpg.create_pool(local_dsn, min_size=1, max_size=4) as pool:
+        initial = await pool.fetchrow(
+            """INSERT INTO operation_queue(owner_id,op_type,status,params,done_items,total_items,
+                                             result,acct_wait_since,claimed_by,started_at,
+                                             error_msg,last_error,scheduled_for)
+               VALUES($1,'check_accounts_health','running','{}',3,5,'{"prior":true}',
+                      now()-make_interval(mins=>$2),$3,clock_timestamp(),
+                      'previous error','previous wait',now()-interval '5 minutes')
+               RETURNING *""", owner, age, worker._WORKER_ID)
+        op_id = initial["id"]
+        await pool.execute("""INSERT INTO operation_log(op_id,step_num,target,status)
+                              VALUES($1,1,'synthetic-1','ok')""", op_id)
+        real_read = worker._safe_fetchrow
+        changed = False
+
+        async def owner_pauses():
+            async with pool.acquire() as other:
+                ok, _ = await op_owner_controls.pause(other, op_id, owner)
+                assert ok
+                if event == "changed_mind":
+                    ok, _ = await op_owner_controls.resume(other, op_id, owner)
+                    assert ok
+
+        async def read_with_pause(_pool, sql, *args, **kwargs):
+            nonlocal changed
+            row = await real_read(_pool, sql, *args, **kwargs)
+            boundary = "[fleet_starved op=" if elapsed else "[requeue_no_acc op="
+            if event != "paused_before_read" and not changed and boundary in kwargs.get("log_ctx", ""):
+                changed = True
+                await owner_pauses()
+            return row
+
+        if event == "paused_before_read":
+            await owner_pauses()
+        announced, notified = AsyncMock(), AsyncMock()
+        monkeypatch.setattr(worker, "_safe_fetchrow", read_with_pause)
+        monkeypatch.setattr(worker, "_announce_op_outcome", announced)
+        monkeypatch.setattr(worker, "_notify_owner_about_op", notified)
+        token = worker._current_dispatch_attempt.set((op_id, owner, worker._WORKER_ID, initial["started_at"]))
+        try:
+            await worker._requeue_op_no_accounts(pool, op_id, owner_id=owner, reason="Synthetic wait")
+            actual = await pool.fetchrow("SELECT * FROM operation_queue WHERE id=$1", op_id)
+            if event != "paused_before_read":
+                assert changed
+            if event == "changed_mind":
+                assert actual["status"] == ("partial" if elapsed else "pending")
+                assert announced.await_count == int(elapsed)
+                assert notified.await_count == int(elapsed)
+            else:
+                assert actual["status"] == "paused"
+                assert actual["pause_requested"] is False
+                assert actual["started_at"] is actual["claimed_by"] is actual["acct_wait_since"] is None
+                for field in ("done_items", "total_items", "result", "scheduled_for",
+                              "last_error", "error_msg", "finished_at"):
+                    assert actual[field] == initial[field]
+                assert await pool.fetchval("SELECT COUNT(*) FROM operation_log WHERE op_id=$1", op_id) == 1
+                announced.assert_not_awaited()
+                notified.assert_not_awaited()
         finally:
             worker._current_dispatch_attempt.reset(token)
             await pool.execute("DELETE FROM operation_queue WHERE id=$1", op_id)
