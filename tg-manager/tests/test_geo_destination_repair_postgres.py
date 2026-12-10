@@ -15,7 +15,7 @@ OWNER, OTHER = 82639001, 82639002
 pytestmark = pytest.mark.skipif(not DSN, reason="нужен PostgreSQL")
 
 
-def test_repair_preserves_targets_and_is_serialized_with_first_launch(monkeypatch):
+def test_repair_preserves_targets_and_is_serialized_with_first_launch(monkeypatch, migrated_test_dsn):
     from services import mini_app_api, operation_bus
 
     secret = "123456:synthetic-geo-repair"
@@ -24,7 +24,7 @@ def test_repair_preserves_targets_and_is_serialized_with_first_launch(monkeypatc
     monkeypatch.setattr(operation_bus, "_enforce_immunity", AsyncMock())
 
     async def scenario():
-        async with asyncpg.create_pool(DSN, min_size=3, max_size=12) as pool:
+        async with asyncpg.create_pool(migrated_test_dsn, min_size=3, max_size=12) as pool:
             async def eco(name, owner=OWNER, state="active"):
                 return await pool.fetchval(
                     "INSERT INTO ecosystems(owner_id,name,status) VALUES($1,$2,$3) RETURNING id",
@@ -103,7 +103,7 @@ def test_repair_preserves_targets_and_is_serialized_with_first_launch(monkeypatc
     asyncio.run(scenario())
 
 
-def test_geo_destination_search_reaches_old_exact_id_and_never_returns_foreign_or_archived(monkeypatch):
+def test_geo_destination_search_reaches_old_exact_id_and_never_returns_foreign_or_archived(monkeypatch, migrated_test_dsn):
     from time import perf_counter
     from statistics import median
     from services import mini_app_api
@@ -114,7 +114,7 @@ def test_geo_destination_search_reaches_old_exact_id_and_never_returns_foreign_o
     exact_id = 9007199254741099
 
     async def scenario():
-        async with asyncpg.create_pool(DSN, min_size=2, max_size=5) as pool:
+        async with asyncpg.create_pool(migrated_test_dsn, min_size=2, max_size=5) as pool:
             await pool.execute(
                 """INSERT INTO ecosystems (owner_id,name,status,region,updated_at)
                    SELECT $1,'План '||i::text,'active','Центр',now() - i*interval '1 minute'

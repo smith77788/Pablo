@@ -20,8 +20,8 @@ async def _connect():
 
 
 @pytest.mark.asyncio
-async def test_full_schema_revision_updates_and_preserves_status_trigger():
-    conn = await _connect()
+async def test_full_schema_revision_updates_and_preserves_status_trigger(migrated_test_dsn):
+    conn = await asyncpg.connect(migrated_test_dsn)
     outer = conn.transaction()
     await outer.start()
     try:
