@@ -352,3 +352,54 @@ for (const width of [320,390]) {
     assert.deepEqual(writes,[]);
   });
 }
+
+for (const width of [320,390]) {
+  test(`${width}px: covered channel settles offline then Back reloads exact card`, async t => {
+    const {p,next,auth,writes,requests}=await fixture(t,width);
+    await p.evaluate(()=>{window.coveredChannel=openChannel('44');});
+    const first=await next(), starting=auth.length;
+    await p.evaluate(()=>push('s-bots'));
+    assert.ok(await detail(p).isHidden());
+    await first.reply({},401);
+    await p.evaluate(()=>window.coveredChannel);
+    assert.equal(auth.length,starting);
+    assert.deepEqual(requests,[]);
+    await p.evaluate(()=>back());
+    const resume=await next();
+    assert.equal(resume.u.pathname,'/api/miniapp/channel/44');
+    await resume.reply({channel:row(44,'Карточка после возврата')});
+    await body(p).getByText('Карточка после возврата',{exact:true}).waitFor();
+    assert.equal(auth.length,starting);
+    assert.deepEqual(writes,[]);
+  });
+}
+
+for (const width of [320,390]) {
+  test(`${width}px: covered channel is not replayed after owner scope changes`, async t => {
+    const {p,next,auth,writes,requests}=await fixture(t,width);
+    await p.evaluate(()=>{window.coveredChannel=openChannel('44');});
+    const first=await next(), starting=auth.length;
+    await p.evaluate(()=>{ push('s-bots'); TK='new-synthetic-owner'; });
+    await first.reply({channel:row(44,'Ответ старого сеанса')});
+    await p.evaluate(()=>window.coveredChannel);
+    await p.evaluate(()=>back());
+    await body(p).getByText(/Сеанс изменился/).waitFor();
+    assert.equal(await body(p).getByText('Ответ старого сеанса',{exact:true}).count(),0);
+    assert.deepEqual(requests,[]);
+    assert.equal(auth.length,starting);
+    assert.deepEqual(writes,[]);
+  });
+
+  test(`${width}px: Back before the covered read settles keeps that pending read only`, async t => {
+    const {p,next,auth,writes,requests}=await fixture(t,width);
+    await p.evaluate(()=>{window.coveredChannel=openChannel('44');});
+    const first=await next(), starting=auth.length;
+    await p.evaluate(()=>{ push('s-bots'); back(); });
+    await first.reply({channel:row(44,'Первоначальный запрос')});
+    await p.evaluate(()=>window.coveredChannel);
+    await body(p).getByText('Первоначальный запрос',{exact:true}).waitFor();
+    assert.deepEqual(requests,[]);
+    assert.equal(auth.length,starting);
+    assert.deepEqual(writes,[]);
+  });
+}

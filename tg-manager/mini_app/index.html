@@ -12387,6 +12387,7 @@ function back() {
   closeAllModals();
   if (!STACK.length) return;
   const id = STACK.pop();
+  if (id === 's-chdetail') _chCardResume = null;
   if (typeof uxRememberScroll === 'function') uxRememberScroll(id);
   document.getElementById(id)?.classList.remove('show');
   // Возвращаем предыдущий экран стека, либо экран текущей вкладки.
@@ -12394,6 +12395,7 @@ function back() {
   const pel = document.getElementById(prev);
   if (prev === 's-bots' && typeof observeBotCatalogueSession === 'function') observeBotCatalogueSession();
   if (pel) pel.classList.add('show');
+  if (prev === 's-chdetail') _resumeCoveredChannel();
   if (prev === 's-globalpresence' && gpRefresh) openGlobalPresence(false,true);
   if (prev === 's-gpdetail' && gpRefresh && _GPD_ARGS) openGpDetail(..._GPD_ARGS);
   // …и ровно туда, где человек его оставил (screens/ux_kit.js).
@@ -16353,12 +16355,35 @@ async function runChMass(op) {
   } catch(e){ toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
-let _chCardSeq = 0;
+let _chCardSeq = 0, _chCardResume = null;
+function _resumeCoveredChannel() {
+  const resume = _chCardResume;
+  _chCardResume = null;
+  resume?.();
+}
 async function openChannel(chId) {
+  _chCardResume = null;
   const seq = ++_chCardSeq, session = _editorAuth();
   const matches = () => seq === _chCardSeq && session === _editorAuth();
   const visible = () => seq === _chCardSeq && document.getElementById('s-chdetail')?.classList.contains('show');
   const active = () => visible() && matches();
+  const sessionChanged = () => {
+    txt('chd-name', 'Канал');
+    txt('chd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+  };
+  const deferWhileCovered = () => {
+    if (visible()) return false;
+    // A popped/replaced card isn't a destination. A covered one can be
+    // revisited; never renew credentials or render its response while hidden.
+    if (seq === _chCardSeq && STACK.includes('s-chdetail')) {
+      _chCardResume = () => {
+        if (!visible()) return;
+        if (matches()) openChannel(chId);
+        else sessionChanged();
+      };
+    }
+    return true;
+  };
   const expected = typeof chId === 'string' ? chId
     : Number.isSafeInteger(chId) ? String(chId) : '';
   // Compare decimal text to the PostgreSQL bigint endpoints without rounding.
@@ -16378,7 +16403,7 @@ async function openChannel(chId) {
   }
   try {
     const d = await api('/api/miniapp/channel/'+expected, {editorScope:session, editorActive:active});
-    if (!visible()) return;
+    if (deferWhileCovered()) return;
     if (!matches()) throw new Error('Сеанс изменился');
 
     // Не смешиваем данные другой карточки с действиями по запрошенному ID.
@@ -16395,13 +16420,8 @@ async function openChannel(chId) {
     loadChAutoposts(expected, 'chdAutoposts');  // screens/channel_manage.js
     bindChNames(expected, matches, active);
   } catch(e) {
-    if (!visible()) return;
-    if (!matches()) {
-      txt('chd-name', 'Канал');
-      // Do not retry an old resource automatically after authorization changed.
-      txt('chd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
-      return;
-    }
+    if (deferWhileCovered()) return;
+    if (!matches()) { sessionChanged(); return; }
     txt('chd-body', errHtml(errRu(e), retryCall('openChannel', chId)));
   }
 }
