@@ -26,7 +26,8 @@ concurrency:
 
 jobs:
   pytest:
-    runs-on: ubuntu-latest
+    # Playwright 1.57 supports Ubuntu 24.04; ubuntu-latest moved to 26.04.
+    runs-on: ubuntu-24.04
     # НАБОР ИДЁТ ЧЕТЫРЬМЯ ЧАСТЯМИ ПАРАЛЛЕЛЬНО (с 01.11.2026). Одним прогоном он
     # занимал 18–24 минуты и рос; части делятся по файлам с учётом веса
     # (tests/sharding.py, веса — tests/shard_weights.json), у каждой свой
