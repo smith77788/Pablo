@@ -12,6 +12,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime as _HealthClaimStamp
+from dataclasses import dataclass
 
 import aiohttp
 import asyncpg
@@ -1029,8 +1030,19 @@ async def _take_daily_lease(pool, owner_id: int, account_id: int) -> bool | None
     )
 
 
+@dataclass(frozen=True)
+class _MonitorLeaseReceipt:
+    pool: object
+    account_id: int
+    owner_id: int
+    worker_id: str
+    expires_at: _HealthClaimStamp
+    row_version: str
+
+
 async def _take_session_monitor_lease(pool, owner_id, account_id, revision, proxy_url, relay_url):
-    return await _take_confirmed_background_lease(
+    worker_id = _WORKER_ID
+    grant = await _take_confirmed_background_lease(
         pool,
         """UPDATE tg_accounts a
               SET in_operation=TRUE, op_lease_owner=$3,
@@ -1042,19 +1054,27 @@ async def _take_session_monitor_lease(pool, owner_id, account_id, revision, prox
                     WHERE p.id=a.proxy_id AND p.is_active IS TRUE)
                     IS NOT DISTINCT FROM $6::text
               AND (a.op_lease_until IS NULL OR a.op_lease_until<now())
-        RETURNING a.id""",
-        account_id, owner_id, _WORKER_ID, float(_LEASE_TTL_S), revision, proxy_url, relay_url,
-        purpose="Health monitor",
+        RETURNING a.op_lease_until, a.xmin::text AS lease_row_version""",
+        account_id, owner_id, worker_id, float(_LEASE_TTL_S), revision, proxy_url, relay_url,
+        purpose="Health monitor", return_receipt=True,
+    )
+    if grant is None or grant is False:
+        return grant
+    return _MonitorLeaseReceipt(
+        pool, account_id, owner_id, worker_id, grant["op_lease_until"], grant["lease_row_version"],
     )
 
 
-async def _take_confirmed_background_lease(pool, sql, *args, purpose: str) -> bool | None:
+async def _take_confirmed_background_lease(pool, sql, *args, purpose: str, return_receipt: bool = False):
     confirmed = None
     try:
         async with pool.acquire(timeout=0.5) as conn:
             async with conn.transaction():
-                granted = await conn.fetchval(sql, *args, timeout=0.5)
-            confirmed = granted is not None
+                if return_receipt:
+                    granted = await conn.fetchrow(sql, *args, timeout=0.5)
+                else:
+                    granted = await conn.fetchval(sql, *args, timeout=0.5)
+            confirmed = granted if return_receipt and granted is not None else granted is not None
     except Exception as exc:
         # Confirmed COMMIT remains known even when pool release/reset failed.
         log.warning("%s session reservation not normally acknowledged (%s)",
@@ -1115,7 +1135,7 @@ async def _claim_confirmed_background_lease(pool, owner_id: int, account_id: int
             _daily_provisional_leases.pop(account_id)
             if not granted:
                 _accounts_in_use.discard(account_id)
-            return granted
+            return bool(granted)
     except asyncio.CancelledError:
         ticket.abandoned = True
         raise
@@ -1125,8 +1145,38 @@ async def _claim_confirmed_background_lease(pool, owner_id: int, account_id: int
         return False
 
 
+async def _release_confirmed_unused_monitor_leases(pool, unused: dict[int, _MonitorLeaseReceipt]) -> set[int]:
+    """Release only the exact committed row version that never opened transport."""
+    if not unused:
+        return set()
+    ids = list(unused)
+    receipts = list(unused.values())
+    try:
+        async with pool.acquire(timeout=0.2) as conn:
+            rows = await conn.fetch(
+                """WITH locked AS MATERIALIZED (
+                       SELECT a.id FROM tg_accounts a
+                         JOIN unnest($1::bigint[], $2::bigint[], $3::text[],
+                                     $4::timestamptz[], $5::text[]) r(id, owner_id, worker_id, expires_at, version)
+                           ON a.id=r.id AND a.owner_id=r.owner_id AND a.op_lease_owner=r.worker_id
+                          AND a.op_lease_until=r.expires_at AND a.xmin::text=r.version
+                        FOR UPDATE OF a SKIP LOCKED
+                   )
+                   UPDATE tg_accounts a
+                      SET in_operation=FALSE, op_lease_until=NULL, op_lease_owner=NULL
+                     FROM locked WHERE a.id=locked.id
+                    RETURNING a.id""",
+                ids, [r.owner_id for r in receipts], [r.worker_id for r in receipts],
+                [r.expires_at for r in receipts], [r.row_version for r in receipts], timeout=0.2,
+            )
+        return {int(row["id"]) for row in rows}
+    except Exception as exc:
+        log.debug("Unused health reservation release not confirmed (%s)", type(exc).__name__)
+        return set()
+
+
 async def _reap_daily_provisionals(pool) -> None:
-    """Drop exact abandoned markers without releasing or shortening DB leases."""
+    """Reap abandoned tickets; release only exact, confirmed unused health leases."""
     async with _accounts_lock:
         resolved = {
             aid: ticket for aid, ticket in _daily_provisional_leases.items()
@@ -1137,6 +1187,7 @@ async def _reap_daily_provisionals(pool) -> None:
         return
     clear = set()
     inspect = []
+    unused = {}
     for aid, ticket in resolved.items():
         try:
             outcome = ticket.task.result()
@@ -1146,6 +1197,12 @@ async def _reap_daily_provisionals(pool) -> None:
             clear.add(aid)
         else:
             inspect.append(aid)
+            if (isinstance(outcome, _MonitorLeaseReceipt) and outcome.pool is pool
+                    and outcome.account_id == aid and outcome.worker_id == _WORKER_ID):
+                unused[aid] = outcome
+    released = await _release_confirmed_unused_monitor_leases(pool, unused)
+    clear.update(released)
+    inspect = [aid for aid in inspect if aid not in released]
     if inspect:
         try:
             # Lock visible rows before interpreting the lease; a busy row
