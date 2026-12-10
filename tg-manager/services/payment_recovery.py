@@ -46,6 +46,41 @@ class Payment:
     ref: str             # invoice_id / transaction id (для отчёта/дедупа)
 
 
+def _provider_ref(value: object) -> str:
+    if type(value) is int:
+        return str(value) if value > 0 else ""
+    if isinstance(value, str) and value and value == value.strip() and value != "?":
+        return value
+    return ""
+
+
+def _confirmed_receipts(payments: list[Payment]) -> tuple[list[Payment], int, int]:
+    """Deduplicate replay within a provider; never choose between conflicting records.
+
+    A missing or conflicting receipt would leave these owners with an incomplete
+    timeline. Hold their recovery for review instead of picking a plan/expiry
+    from the remaining receipts. No assumptions about refunds or reversals.
+    """
+    seen: dict[tuple[str, str], Payment] = {}
+    review: set[int] = set()
+    duplicates = 0
+    for payment in payments:
+        ref = _provider_ref(payment.ref)
+        if not ref or payment.source not in {"cryptopay", "stars"}:
+            review.add(payment.user_id)
+            continue
+        key = (payment.source, ref)
+        previous = seen.get(key)
+        if previous is None:
+            seen[key] = payment
+        elif previous == payment:
+            duplicates += 1
+        else:
+            review.update((previous.user_id, payment.user_id))
+    usable = [payment for payment in seen.values() if payment.user_id not in review]
+    return usable, duplicates, len(review)
+
+
 def parse_payload(payload: str) -> Optional[tuple[int, str, int]]:
     """Разобрать payload платежа 'user_id:plan:months'. None если формат чужой."""
     if not payload or ":" not in payload:
@@ -135,7 +170,7 @@ async def fetch_cryptopay(http, token: str) -> list[Payment]:
                 except Exception:
                     paid_at = datetime.now(timezone.utc)
                 out.append(Payment(uid, plan, months, _as_utc(paid_at),
-                                    "cryptopay", str(inv.get("invoice_id", "?"))))
+                                    "cryptopay", _provider_ref(inv.get("invoice_id"))))
             if len(items) < 1000:
                 break
             offset += len(items)
@@ -165,7 +200,7 @@ async def fetch_stars(bot) -> list[Payment]:
                 uid, plan, months = parsed
                 date = getattr(t, "date", None) or datetime.now(timezone.utc)
                 out.append(Payment(uid, plan, months, _as_utc(date),
-                                   "stars", str(getattr(t, "id", "?"))))
+                                   "stars", _provider_ref(getattr(t, "id", None))))
             if len(txs) < 100:
                 break
             offset += len(txs)
@@ -202,7 +237,8 @@ async def reconcile(pool, bot, http, *, dry_run: bool = True) -> dict:
     for p in payments:
         by_source[p.source] = by_source.get(p.source, 0) + 1
 
-    expiries = compute_expiries(payments)
+    receipts, duplicates, review_count = _confirmed_receipts(payments)
+    expiries = compute_expiries(receipts)
     existing = set()
     if expiries:
         async with pool.acquire() as conn:
@@ -213,6 +249,8 @@ async def reconcile(pool, bot, http, *, dry_run: bool = True) -> dict:
     report = {
         "found": len(payments),
         "by_source": by_source,
+        "receipt_duplicates": duplicates,
+        "receipt_review": review_count,
         "users": len(expiries),
         "active": len(expiries),
         "applied": 0,

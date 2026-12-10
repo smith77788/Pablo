@@ -568,9 +568,13 @@ async def cmd_reconcile_payments(message: Message, pool: asyncpg.Pool, bot) -> N
         return
     lines = [
         f"{'♻️ Применено' if apply else '🔎 Сухой прогон'}",
-        f"Найдено платежей: <b>{rep['found']}</b> ({rep.get('by_source', {})})",
+        f"Получено строк истории: <b>{rep['found']}</b> ({rep.get('by_source', {})})",
         f"Платящих с действующей подпиской: <b>{rep['active']}</b>",
     ]
+    if rep.get("receipt_duplicates"):
+        lines.append(f"Повторных записей не учтено: <b>{rep['receipt_duplicates']}</b>")
+    if rep.get("receipt_review"):
+        lines.append(f"На ручную проверку из-за квитанций: <b>{rep['receipt_review']}</b>")
     if apply:
         lines.append(f"Восстановлено отсутствующих подписок: <b>{rep['applied']}</b>")
         if rep["failed"]:

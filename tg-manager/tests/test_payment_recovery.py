@@ -216,7 +216,7 @@ def test_reconcile_dry_run_writes_nothing(monkeypatch):
 
 def test_reconcile_apply_writes_subscriptions(monkeypatch):
     monkeypatch.setattr(pr, "fetch_cryptopay",
-                        lambda http, token: _acoro([_p(1, "pro", 12, 10), _p(2, "vip", 6, 5)]))
+                        lambda http, token: _acoro([_p(1, "pro", 12, 10, ref="first"), _p(2, "vip", 6, 5, ref="second")]))
     monkeypatch.setattr(pr, "fetch_stars", lambda bot: _acoro([]))
     pool = _FakePool()
     rep = _run(pr.reconcile(pool, object(), object(), dry_run=False))
