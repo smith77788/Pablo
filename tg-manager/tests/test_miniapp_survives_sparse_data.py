@@ -54,16 +54,19 @@ pytestmark = pytest.mark.skipif(
     reason="нет node, Chromium или Playwright — проверка требует настоящего браузера")
 
 
-@pytest.fixture(scope="module")
-def report() -> dict:
+@pytest.fixture(scope="module", params=(320, 390))
+def report(request) -> dict:
     res = subprocess.run(["node", str(SCRIPT)], cwd=ROOT, capture_output=True,
-                         text=True, timeout=300)
+                         text=True, timeout=300,
+                         env={**os.environ, "INFRAGRAM_SPARSE_WIDTH": str(request.param)})
     assert res.returncode == 0, res.stderr[-1500:]
     return json.loads(res.stdout)
 
 
 def test_the_probe_really_opened_the_screens(report):
     """Страховка измерителя: ничего не вызвав, он всегда «зелёный»."""
+    assert report["factoryModuleServed"], "модуль подтверждения не загружался"
+    assert "1234" in report["registration"], "строка истории не отрисовалась"
     assert report["screens"] > 100, f"экранов найдено {report['screens']}"
     assert report["called"]["tried"] > 150, (
         f"загрузчиков вызвано {report['called']['tried']} — проверка измеряет не то")
