@@ -4,8 +4,25 @@
 //
 // Сервер: /api/miniapp/leads (services/mini_app_leads.py).
 
-let _ldData = null, _ldDataScope = null;
-let _ldSeq = 0, _ldBusy = false;
+let _ldView;
+
+function closeLeadDesk() {
+  if (!_ldView) return;
+  _ldView = null;
+  document.getElementById('ldMbg')?.replaceChildren();
+}
+
+function leadDeskScopeChanged(scope) {
+  if (_ldView && _ldView.scope !== scope) closeModal('ldMbg');
+}
+function _ldCheckScope() { if (_ldView) _editorAuth(); }
+for (const event of ['focus','pageshow','storage']) window.addEventListener(event,_ldCheckScope);
+document.addEventListener('visibilitychange',_ldCheckScope);
+
+function _ldActive(view) {
+  return view && view === _ldView && view.scope === _editorAuth()
+    && document.getElementById('ldMbg')?.classList.contains('show');
+}
 
 function _ldModal(inner) {
   let el = document.getElementById('ldMbg');
@@ -22,24 +39,30 @@ function _ldModal(inner) {
 }
 
 async function openLeadDesk() {
-  _ldData = null;
-  _ldDataScope = null;
+  const scope = _editorAuth();
+  if (!scope?.token) return;
+  const view = _ldView = {scope, seq:0, data:null, busy:false};
   _ldModal('<div class="modal-title">👥 Новые пользователи</div><div class="spin-wrap"><div class="spin"></div></div>');
   showModal('ldMbg');
-  await _ldLoad();
+  await _ldLoad(view);
 }
 
-async function _ldLoad() {
-  const seq = ++_ldSeq, editorScope = _editorAuth();
+async function _ldLoad(view = _ldView) {
+  if (!_ldActive(view)) return;
+  const seq = ++view.seq, editorScope = view.scope;
+  const editorActive = () => _ldActive(view) && seq === view.seq;
   try {
-    const d = await api('/api/miniapp/leads', {editorScope});
-    if (seq !== _ldSeq) return;
-    if (editorScope !== _editorAuth()) throw new Error('Сеанс изменился. Повторите загрузку.');
-    _ldData = d;
-    _ldDataScope = editorScope;
-    _ldRender();
+    const d = await api('/api/miniapp/leads', {editorScope, editorActive});
+    if (!editorActive()) return;
+    const title = document.getElementById('ldTplTitle')?.value;
+    const body = document.getElementById('ldTplBody')?.value;
+    view.data = d;
+    _ldRender(d);
+    if (title != null) document.getElementById('ldTplTitle').value = title;
+    if (body != null) document.getElementById('ldTplBody').value = body;
   } catch (e) {
-    if (seq !== _ldSeq) return;
+    if (!editorActive()) return;
+    if (view.data) { toast(errRu(e, 'Не удалось обновить список')); return; }
     _ldModal('<div class="modal-title">👥 Новые пользователи</div>' +
       `<div style="color:var(--red);font-size:14px;padding:8px 0">${esc(errRu(e, 'Не удалось загрузить'))}</div>` +
       '<button class="btn btn-s" style="width:100%" onclick="_ldLoad()">Повторить</button>');
@@ -51,8 +74,7 @@ function _ldWhen(iso) {
   catch (_) { return ''; }
 }
 
-function _ldRender() {
-  const d = _ldData || {};
+function _ldRender(d) {
   const st = d.stats || {};
   const m = d.manager;
   const mgr = m
@@ -86,38 +108,42 @@ function _ldRender() {
 }
 
 async function _ldAddTpl() {
-  if (_ldBusy) return;
-  const body = (document.getElementById('ldTplBody')?.value || '').trim();
-  const title = (document.getElementById('ldTplTitle')?.value || '').trim();
+  const view = _ldView;
+  if (!_ldActive(view) || !view.data || view.busy) return;
+  const input = document.getElementById('ldTplBody'), titleInput = document.getElementById('ldTplTitle');
+  const originalBody = input?.value || '', originalTitle = titleInput?.value || '';
+  const body = originalBody.trim(), title = originalTitle.trim();
   if (!body) { toast('Напишите текст шаблона'); return; }
-  _ldBusy = true;
+  const editorScope = view.scope, editorActive = () => _ldActive(view) && input.isConnected;
+  view.busy = true;
   try {
-    await api('/api/miniapp/leads/templates', {method: 'POST', body: JSON.stringify({title, body})});
+    await api('/api/miniapp/leads/templates', {method:'POST', body:JSON.stringify({title, body}), editorScope, editorActive});
+    if (!editorActive()) return;
+    if (input.value === originalBody && titleInput.value === originalTitle) {
+      input.value = ''; titleInput.value = '';
+    }
     toast('Шаблон добавлен');
-    await _ldLoad();
+    await _ldLoad(view);
   } catch (e) {
-    toast(errRu(e, 'Не удалось сохранить шаблон'));
-  } finally { _ldBusy = false; }
+    if (editorActive()) toast(errRu(e, 'Не удалось сохранить шаблон'));
+  } finally { view.busy = false; }
 }
 
 async function _ldDelTpl(id, button) {
-  if (_ldBusy || !Number.isSafeInteger(id) || id <= 0) return;
-  const editorScope = _editorAuth();
-  const data = _ldData;
-  const modal = document.getElementById('ldMbg');
-  const editorActive = () => Boolean(editorScope.token && editorScope === _editorAuth() &&
-    editorScope === _ldDataScope && data === _ldData &&
-    modal?.classList.contains('show') && button?.isConnected &&
-    modal.contains(button) && button.dataset.templateId === String(id));
+  const view = _ldView;
+  if (!_ldActive(view) || !view.data || view.busy || !Number.isSafeInteger(id) || id <= 0) return;
+  const editorScope = view.scope, data = view.data;
+  const editorActive = () => _ldActive(view) && data === view.data &&
+    button?.isConnected && button.closest('#ldMbg') && button.dataset.templateId === String(id);
   if (!editorActive()) return;
-  _ldBusy = true;
+  view.busy = true;
   try {
     if (!await confirmDelete('Удалить шаблон', button) || !editorActive()) return;
-    await api('/api/miniapp/leads/templates/' + id, {method: 'DELETE', editorScope, editorActive});
+    await api('/api/miniapp/leads/templates/' + id, {method:'DELETE', editorScope, editorActive});
     if (!editorActive()) return;
     toast('Шаблон удалён');
-    await _ldLoad();
+    await _ldLoad(view);
   } catch (e) {
     if (editorActive()) toast(errRu(e, 'Не удалось удалить шаблон'));
-  } finally { _ldBusy = false; }
+  } finally { view.busy = false; }
 }
