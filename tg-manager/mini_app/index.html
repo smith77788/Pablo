@@ -11974,7 +11974,10 @@ function closeAllModals() {
   document.getElementById('gpEcoPicker')?.dismiss();
   document.getElementById('contactReview')?.close();
   closeModal('mo-factory-studio');
-  document.querySelectorAll('.mbg.show').forEach(el => el.classList.remove('show'));
+  document.querySelectorAll('.mbg.show').forEach(el => {
+    if (typeof el.dismissChoiceOnNavigation === 'function') el.dismissChoiceOnNavigation();
+    else el.classList.remove('show');
+  });
 }
 
 function goTab(tab) {
@@ -12383,6 +12386,8 @@ function back() {
   if (resourceMenu?.open) { resourceMenu.close(); return; }
   const descriptionPlan = document.getElementById('channelDescriptionPlanDialog');
   if (descriptionPlan?.open) { descriptionPlan.close(); return; }
+  const choice = document.querySelector('.mbg.show[data-dismiss-choice-on-back]');
+  if (choice) { choice.dismissChoiceOnNavigation?.(); return; }
   closeAllModals();
   if (!STACK.length) return;
   const id = STACK.pop();
@@ -36174,25 +36179,37 @@ async function submitGroupAnnounce() {
 // Импорт каналов/групп со всех активных аккаунтов (операции channel_import_all /
 // group_import_all — те же, что в боте). Неразрушающая: только обнаруживает уже
 // существующие ресурсы и заводит их в БД, поэтому подтверждения не просим.
-async function importAllResources(kind) {
+async function importAllResources(kind, editorActive) {
   const isCh = kind === 'channels';
   const url = isCh ? '/api/miniapp/channels/import_all'
                    : '/api/miniapp/groups/import_all';
   try {
-    const r = await api(url, {method:'POST'});
+    const r = await api(url, {method:'POST', editorActive});
     toast(`📥 Импорт ${isCh?'каналов':'групп'} запущен · ${r.accounts} акк. · операция #${r.op_id}`);
     if (r.op_id) pollOpResult(r.op_id, isCh ? 'Импорт каналов' : 'Импорт групп');
-  } catch(e) { toast('⚠️ ' + errRu(e,'Ошибка')); }
+  } catch(e) {
+    if (!editorActive || editorActive()) toast('⚠️ ' + errRu(e,'Ошибка'));
+  }
 }
 
-// Переопределить «мою инфраструктуру»: сессии проверяют роль аккаунта в каждом
-// канале, чужие (только участник) удаляются из списка. Операция reclassify_channels.
+function _channelCatalogOrigin() {
+  const token = TK, nav = STACK_REV, generation = CH_GENERATION, query = _chQuery(0);
+  return () => Boolean(token) && TK === token && nav === STACK_REV && STACK.at(-1) === 's-channels' &&
+    _chCurrent(generation, query);
+}
+
+let CH_IMPORT_CHOOSING = false;
 async function chooseChannelCatalogImport() {
-  const v = await askChoice('Импорт в каталог', [
-    {value:'channels', label:'📥 Каналы', sub:'Где ваш аккаунт владелец или администратор'},
-    {value:'groups', label:'💬 Группы', sub:'Где состоят ваши подключённые аккаунты'},
-  ]);
-  if (v === 'channels' || v === 'groups') await importAllResources(v);
+  const current = _channelCatalogOrigin();
+  if (CH_IMPORT_CHOOSING || !current()) return;
+  CH_IMPORT_CHOOSING = true;
+  try {
+    const v = await askChoice('Импорт в каталог', [
+      {value:'channels', label:'📥 Каналы', sub:'Где ваш аккаунт владелец или администратор'},
+      {value:'groups', label:'💬 Группы', sub:'Где состоят ваши подключённые аккаунты'},
+    ], {dismissOnNavigation:true});
+    if (current() && (v === 'channels' || v === 'groups')) await importAllResources(v,current);
+  } finally { CH_IMPORT_CHOOSING = false; }
 }
 
 async function chMoreActions() {
@@ -36217,10 +36234,16 @@ async function reclassifyChannels() {
 // когда канал переименовали/сменили ссылку не через Infragram: сам по себе список
 // обновляется фоновым обходом раз в несколько часов.
 async function refreshChannelsMeta() {
+  const current = _channelCatalogOrigin();
+  if (!current()) return;
   try {
     const r = await api('/api/miniapp/channels/reclassify', {method:'POST', body:JSON.stringify({prune:false})});
     toast(`🔄 Обновление запущено · ${r.accounts} акк. · операция #${r.op_id}`);
-    if (r.op_id) pollOpResult(r.op_id, 'Обновление списка каналов', ()=>openChannels());
+    if (r.op_id) pollOpResult(r.op_id, 'Обновление списка каналов', ()=>{
+      // Не возвращаем пользователя со страницы, куда он уже ушёл, и
+      // не сбрасываем новый срез или сделанный им выбор.
+      if (current() && !CH_SEL_MODE) void reloadChannels();
+    });
   } catch(e) { toast('⚠️ ' + errRu(e,'Ошибка')); }
 }
 
@@ -39959,7 +39982,7 @@ function askPrompt(title, opts) {
 // Выбор одного варианта из списка. Родного диалога с вариантами у Telegram
 // нет, а подставлять номер в askPrompt — заставлять владельца считать строки.
 // options: [{value, label, sub}]. Возвращает value или null.
-function askChoice(title, options) {
+function askChoice(title, options, lifecycle) {
   options = options || [];
   return new Promise(res => {
     const bg = document.createElement('div');
@@ -39976,7 +39999,16 @@ function askChoice(title, options) {
       + '<div style="max-height:52vh;overflow-y:auto;margin-top:8px">' + rows + '</div>'
       + '<button class="btn btn-d" id="_acc" style="width:100%;margin-top:8px">Отмена</button></div>';
     document.body.appendChild(bg);
-    const done = v => { try { document.body.removeChild(bg); } catch(_) {} res(v); };
+    let completed = false;
+    const done = v => {
+      if (completed) return;
+      completed = true;
+      bg.remove(); res(v);
+    };
+    if (lifecycle?.dismissOnNavigation) {
+      bg.setAttribute('data-dismiss-choice-on-back','');
+      bg.dismissChoiceOnNavigation = () => done(null);
+    }
     bg.querySelectorAll('._acr').forEach(b => {
       b.onclick = () => done(options[Number(b.dataset.i)].value);
     });
