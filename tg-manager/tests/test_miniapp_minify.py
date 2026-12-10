@@ -95,6 +95,14 @@ console.log(JSON.stringify({ checked: pairs.length, bad }));
 
 
 def _typescript() -> str | None:
+    pinned = os.environ.get("INFRAGRAM_TEST_TYPESCRIPT")
+    if pinned:
+        assert shutil.which("node"), "TypeScript AST checks require Node.js"
+        assert os.path.isabs(pinned) and os.path.isfile(os.path.join(pinned, "package.json")), (
+            "INFRAGRAM_TEST_TYPESCRIPT must point to an installed TypeScript package"
+        )
+        return pinned
+    assert os.environ.get("GITHUB_ACTIONS") != "true", "CI must install the pinned TypeScript package"
     if not shutil.which("node") or not shutil.which("npm"):
         return None
     try:

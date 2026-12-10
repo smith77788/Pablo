@@ -192,6 +192,15 @@ jobs:
             -c "ALTER SYSTEM SET log_min_error_statement = 'panic'" \
             -c "SELECT pg_reload_conf()" || true
 
+      - name: Install TypeScript for Mini App AST checks
+        run: |
+          set -euo pipefail
+          ts_tools="$RUNNER_TEMP/infragram-typescript"
+          npm install --prefix "$ts_tools" --no-save --no-package-lock --ignore-scripts typescript@5.9.3
+          ts="$ts_tools/node_modules/typescript"
+          node -e 'if (require(process.argv[1]).version !== "5.9.3") process.exit(1)' "$ts"
+          printf 'INFRAGRAM_TEST_TYPESCRIPT=%s\n' "$ts" >> "$GITHUB_ENV"
+
       - name: Install browser for Mini App checks
         # Tests in multiple shards use a real DOM. A runner's preinstalled
         # Chrome does not include the Playwright Node package.
