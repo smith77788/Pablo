@@ -108,6 +108,17 @@ def _seed(pool, op_type="contacts_sync") -> int:
     return int(op_id)
 
 
+def _seed_accounts(pool, *accounts: tuple[int, int]) -> None:
+    # Keep the fixture valid with the real NOT NULL columns and owner/phone
+    # uniqueness. Neither value represents a real phone or Telegram session.
+    _run(pool.executemany(
+        "INSERT INTO tg_accounts(id,owner_id,phone,session_str,is_active,acc_status) "
+        "VALUES($1,$2,$3,'synthetic-close-outcome',TRUE,'active')",
+        [(account_id, owner_id, f"synthetic-close-outcome-{account_id}")
+         for account_id, owner_id in accounts],
+    ))
+
+
 def _stand(monkeypatch, result: dict):
     """Исполнитель отработал успешно; доклад владельцу — под наблюдением."""
     from services import op_worker
@@ -334,10 +345,7 @@ def test_report_error_cannot_disable_an_account_after_a_saved_outcome(
 
     row = {"id": op_id, "owner_id": OWNER, "op_type": "contacts_sync",
            "params": {"account_ids": [account_id]}}
-    _run(pool.execute(
-        "INSERT INTO tg_accounts(id,owner_id,is_active,acc_status) VALUES($1,$2,TRUE,'active')",
-        account_id, OWNER,
-    ))
+    _seed_accounts(pool, (account_id, OWNER))
     try:
         _run(op_worker._run_op_task(reader, None, row))
         state = _run(pool.fetchrow(
@@ -386,11 +394,8 @@ def test_outer_session_failure_never_infers_failed_account_from_selection(pool, 
     monkeypatch.setattr(op_worker, "handler_for", lambda _: fail)
     monkeypatch.setattr(op_worker, "_maybe_requeue", AsyncMock(return_value=True))
     monkeypatch.setattr(infra_memory, "record_account_op", lambda *a, **k: None)
-    _run(pool.execute(
-        """INSERT INTO tg_accounts(id, owner_id, is_active, acc_status)
-           VALUES($1,$3,TRUE,'active'),($2,$4,TRUE,'active')""",
-        own_id, foreign_id, OWNER, OWNER if mode == "same-owner-batch" else foreign_owner,
-    ))
+    second_owner = OWNER if mode == "same-owner-batch" else foreign_owner
+    _seed_accounts(pool, (own_id, OWNER), (foreign_id, second_owner))
     try:
         ids = [own_id, foreign_id] if mode in {"mixed", "same-owner-batch"} else [
             foreign_id if mode == "foreign" else own_id,
@@ -401,7 +406,6 @@ def test_outer_session_failure_never_infers_failed_account_from_selection(pool, 
         accounts = _run(pool.fetch(
             "SELECT owner_id, is_active, acc_status, status_reason FROM tg_accounts "
             "WHERE id=ANY($1::bigint[]) ORDER BY id", [own_id, foreign_id]))
-        second_owner = OWNER if mode == "same-owner-batch" else foreign_owner
         assert tuple(accounts[1]) == (second_owner, True, "active", None)
         expected_owner = foreign_owner if mode == "transferred" else OWNER
         assert tuple(accounts[0]) == (expected_owner, True, "active", None)
