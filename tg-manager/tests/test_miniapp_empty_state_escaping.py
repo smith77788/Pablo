@@ -51,8 +51,28 @@ def test_empty_escapes_action_label():
 
 
 def test_err_html_still_escapes():
-    """Паритет с соседним хелпером — он и был образцом."""
-    assert "${esc(msg)}" in _fn_source("errHtml")
+    """Проверяем итоговую разметку, включая общий helper и ветки повтора."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("нет node")
+    sources = "\n".join(_fn_source(name) for name in ("esc", "errorBlockHtml", "errHtml"))
+    payload = '<img src=x onerror=alert(1)>&"'
+    script = sources + "\nconst STACK = [];\n" + f"const msg = {json.dumps(payload)};\n" + """
+const out = [errHtml(msg), errHtml(msg, 'reloadView()')];
+STACK.push({});
+out.push(errHtml(msg));
+console.log(JSON.stringify(out));
+"""
+    result = subprocess.run([node, "--input-type=module", "-e", script],
+                            capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr[:800]
+    rendered = json.loads(result.stdout)
+    assert len(rendered) == 3
+    for markup in rendered:
+        assert '<img' not in markup
+        assert '&lt;img src=x onerror=alert(1)&gt;&amp;&quot;' in markup
+        assert '<button' in markup
+
 
 
 def _empty_call_args(src: str) -> list[str]:
