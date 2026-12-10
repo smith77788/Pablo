@@ -9,7 +9,16 @@
 """
 from __future__ import annotations
 
-from tests.miniapp_source import api_function, js_function, miniapp_source
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tests.miniapp_source import api_function, js_function
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_accounts_list_returns_bots_owned():
@@ -23,12 +32,14 @@ def test_picker_explains_and_disables_useless_accounts():
     assert "disabled" in body
 
 
-def test_bot_factory_asks_for_the_limit():
-    src = miniapp_source()
-    assert "_renderContactAccPicker('bfAccts', [], {botLimit: true})" in src
 
-
-def test_select_all_skips_disabled_accounts():
-    for fn in ("bfAccAll",):
-        assert "!cb.disabled" in js_function(fn)
-    assert "#cfAccts .ca-acc-cb').forEach(cb => { cb.checked = !!on && !cb.disabled; })" in miniapp_source()
+@pytest.mark.skipif(not shutil.which("node") or not os.getenv("CHROME_BIN"), reason="нужен Chromium")
+@pytest.mark.parametrize("kind", ["bot", "channel"])
+def test_factory_selects_only_eligible_accounts_in_the_mobile_form(kind):
+    run = subprocess.run(
+        ["node", "deploy/scripts/check_factory_account_selection_dom.mjs", kind],
+        cwd=ROOT, text=True, capture_output=True, timeout=70, check=False,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    for width in (320, 390):
+        assert f"{width}px {kind}: выбраны только доступные · 0 записей" in run.stdout
