@@ -101,8 +101,6 @@ async function _ldDelTpl(id) {
   if (_ldBusy) return;
   _ldBusy = true;
   try {
-    const template = (_ldData?.templates || []).find(t => Number(t.id) === Number(id));
-    if (!await askConfirm('Удалить шаблон «' + (template?.title || '#' + id) + '»?')) return;
     await api('/api/miniapp/leads/templates/' + Number(id), {method: 'DELETE'});
     toast('Шаблон удалён');
     await _ldLoad();
