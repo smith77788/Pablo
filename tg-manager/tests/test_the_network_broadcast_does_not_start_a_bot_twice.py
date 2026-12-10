@@ -123,7 +123,7 @@ def stand(monkeypatch):
     async def _abandon(pool, broadcast_id):
         abandoned.append(int(broadcast_id))
 
-    async def _await_nb(pool, op_id, bc_ids, total_users):
+    async def _await_nb(pool, op_id, owner_id, bc_ids, total_users):
         return {"status": "done", "ok": total_users, "summary": "стенд: дождались"}
 
     async def _not_cancelled(pool, op_id):

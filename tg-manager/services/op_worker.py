@@ -15698,61 +15698,13 @@ async def _exec_strike(
 _NB_BOT_START_DELAY_S = 2.0
 
 
-async def _stop_broadcasts(pool: asyncpg.Pool, broadcast_ids) -> None:
-    """Остановить рассылки НАСОВСЕМ: и задачу в процессе, и строку в БД.
-
-    `broadcaster.cancel()` снимает только asyncio-задачу ЭТОГО процесса.
-    Терминальный статус в БД пишет сама задача (`broadcaster.run` ловит и
-    CancelledError, чтобы его записать), но ровно в двух случаях она его не
-    запишет:
-
-      • задача ещё спит в разбеге `start_delay` — он стоит ДО защищённого
-        блока, так что отмена там уносит задачу без записи. Для сетевой
-        рассылки разбег растёт с номером бота (`order * 2s`), так что окно
-        открыто первые десятки секунд после запуска — ровно когда владелец и
-        жмёт «стоп»;
-      • задачи вообще нет в `_running` — процесс успел перезапуститься
-        (рабочая ветка едет в прод на каждом пуше), а список запущенных
-        рассылок операция читает из `params`, которые рестарт переживают.
-
-    В обоих случаях строка остаётся в ('pending','running'), а
-    `get_interrupted_broadcasts` поднимает на следующем старте процесса ровно
-    эти статусы: остановленная владельцем рассылка продолжает уходить ЖИВЫМ
-    ЛЮДЯМ после деплоя, и отменённая операция при этом честно закрыта как
-    «остановлена».
-
-    Одиночная рассылка (`_await_broadcast`) метку в БД ставила с самого начала,
-    сетевая — нет: четыре ветки сегментов звали только `broadcaster.cancel`.
-    Поэтому дверь одна на все пути остановки.
-
-    Счётчики `sent_count/failed_count` не трогаем: их ведёт сама рассылка, а у
-    останавливающего на руках только id. Условие по статусу — чтобы не
-    переписать исход, который задача уже успела записать.
-    """
-    from services import broadcaster
-
-    ids = [int(x) for x in (broadcast_ids or [])]
-    if not ids:
-        return
-    for _bc in ids:
-        try:
-            broadcaster.cancel(_bc)
-        except Exception:
-            log_exc_swallow(log, f"stop_broadcast cancel bc={_bc}")
-    await _retrying_execute(
-        pool,
-        "UPDATE broadcasts SET status='cancelled', finished_at=NOW() "
-        "WHERE id = ANY($1::bigint[]) AND status IN ('pending','running')",
-        ids,
-        log_ctx=f"[stop_broadcasts bc={ids[:5]}]",
-        where="stop_broadcasts",
-        metric="infragram_broadcast_stop_write_failures_total",
-        lost="остановленная рассылка может продолжиться после перезапуска",
-    )
+async def _stop_broadcasts(pool: asyncpg.Pool, op_id: int, owner_id: int) -> None:
+    """Use the same durable owner and operation link as the owner stop."""
+    await _obus_reg.stop_linked_broadcasts(pool, op_id, owner_id)
 
 
 async def _await_network_broadcasts(
-    pool: asyncpg.Pool, op_id: int, broadcast_ids: list, total_users: int,
+    pool: asyncpg.Pool, op_id: int, owner_id: int, broadcast_ids: list, total_users: int,
 ) -> dict:
     """Сопроводить рассылки сетевого залпа до конца, отражая их ход в операции.
 
@@ -15818,7 +15770,7 @@ async def _await_network_broadcasts(
                 }
 
         if await _is_cancelled(pool, op_id):
-            await _stop_broadcasts(pool, ids)
+            await _stop_broadcasts(pool, op_id, owner_id)
             return {
                 "status": "cancelled",
                 "ok": sent, "sent": sent, "failed": failed, "total": total,
@@ -16086,7 +16038,7 @@ async def _exec_network_broadcast(
     if segment in ("all_each", "selected_bots", "cluster"):
         for b in bots:
             if await _is_cancelled(pool, op_id):
-                await _stop_broadcasts(pool, launched_bc_ids)
+                await _stop_broadcasts(pool, op_id, owner_id)
                 return {
                     "status": "cancelled",
                     "ok": total_started,
@@ -16124,7 +16076,7 @@ async def _exec_network_broadcast(
             token_map[u["bot_id"]] = u["token"]
         for bid, ids in by_bot.items():
             if await _is_cancelled(pool, op_id):
-                await _stop_broadcasts(pool, launched_bc_ids)
+                await _stop_broadcasts(pool, op_id, owner_id)
                 return {
                     "status": "cancelled",
                     "ok": total_started,
@@ -16147,7 +16099,7 @@ async def _exec_network_broadcast(
         days_to = None if segment == "lost_all" else 30
         for b in bots:
             if await _is_cancelled(pool, op_id):
-                await _stop_broadcasts(pool, launched_bc_ids)
+                await _stop_broadcasts(pool, op_id, owner_id)
                 return {
                     "status": "cancelled",
                     "ok": total_started,
@@ -16171,7 +16123,7 @@ async def _exec_network_broadcast(
     elif segment == "lang":
         for b in bots:
             if await _is_cancelled(pool, op_id):
-                await _stop_broadcasts(pool, launched_bc_ids)
+                await _stop_broadcasts(pool, op_id, owner_id)
                 return {
                     "status": "cancelled",
                     "ok": total_started,
@@ -16245,7 +16197,7 @@ async def _exec_network_broadcast(
     # Запуск задач — не исход. Операция сопровождает залп до конца: иначе она
     # закрывалась «готово, получателей 40 000» до первого отправленного
     # сообщения, остановить её было уже нельзя, а обрыв проходил как успех.
-    res = await _await_network_broadcasts(pool, op_id, launched_bc_ids, total_users)
+    res = await _await_network_broadcasts(pool, op_id, owner_id, launched_bc_ids, total_users)
     res["bots_started"] = total_started
     res["summary"] = (
         f"{res.get('summary') or ''}\n"
@@ -30060,7 +30012,7 @@ _BROADCAST_FINAL = ("done", "partial", "failed", "blocked", "cancelled")
 
 
 async def _await_broadcast(
-    pool: asyncpg.Pool, op_id: int, bot_id: int, broadcast_id: int, total: int,
+    pool: asyncpg.Pool, op_id: int, owner_id: int, bot_id: int, broadcast_id: int, total: int,
     token: str, text: str, user_ids: list, buttons, silent: bool,
 ) -> dict:
     """Сопроводить рассылку до конца, отражая её ход в операции.
@@ -30106,7 +30058,7 @@ async def _await_broadcast(
         )
 
         if await _is_cancelled(pool, op_id):
-            await _stop_broadcasts(pool, [broadcast_id])
+            await _stop_broadcasts(pool, op_id, owner_id)
             return {
                 "status": "cancelled",
                 "broadcast_id": broadcast_id,
@@ -30454,7 +30406,7 @@ async def _exec_run_broadcast(
         broadcaster.start(pool, None, broadcast_id, bot_row["token"], int(bot_id),
                           text, None, user_ids, buttons, silent=silent)
 
-    return await _await_broadcast(pool, op_id, int(bot_id), broadcast_id, total,
+    return await _await_broadcast(pool, op_id, owner_id, int(bot_id), broadcast_id, total,
                                   bot_row["token"], text, user_ids, buttons, silent)
 
 

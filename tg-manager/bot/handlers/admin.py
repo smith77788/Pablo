@@ -2862,9 +2862,11 @@ async def handle_admin_message(
                 await pool.fetchval(
                     # partial/cancelled — те же терминальные статусы (op_status.py);
                     # без них их строки не вычищались никогда.
-                    "WITH d AS (DELETE FROM operation_queue "
-                    "WHERE status IN ('done','partial','failed','cancelled') "
-                    "AND finished_at < now() - INTERVAL '7 days' RETURNING 1) SELECT COUNT(*) FROM d"
+                    "WITH d AS (DELETE FROM operation_queue oq "
+                    "WHERE oq.status IN ('done','partial','failed','cancelled') "
+                    "AND oq.finished_at < now() - INTERVAL '7 days'"
+                    + db.BROADCAST_STOP_SOURCE_RETENTION_SQL
+                    + " RETURNING 1) SELECT COUNT(*) FROM d"
                 )
                 or 0
             )
