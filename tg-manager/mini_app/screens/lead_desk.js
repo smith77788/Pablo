@@ -4,7 +4,7 @@
 //
 // Сервер: /api/miniapp/leads (services/mini_app_leads.py).
 
-let _ldData = null;
+let _ldData = null, _ldDataScope = null;
 let _ldSeq = 0, _ldBusy = false;
 
 function _ldModal(inner) {
@@ -23,17 +23,20 @@ function _ldModal(inner) {
 
 async function openLeadDesk() {
   _ldData = null;
+  _ldDataScope = null;
   _ldModal('<div class="modal-title">👥 Новые пользователи</div><div class="spin-wrap"><div class="spin"></div></div>');
   showModal('ldMbg');
   await _ldLoad();
 }
 
 async function _ldLoad() {
-  const seq = ++_ldSeq;
+  const seq = ++_ldSeq, editorScope = _editorAuth();
   try {
-    const d = await api('/api/miniapp/leads');
+    const d = await api('/api/miniapp/leads', {editorScope});
     if (seq !== _ldSeq) return;
+    if (editorScope !== _editorAuth()) throw new Error('Сеанс изменился. Повторите загрузку.');
     _ldData = d;
+    _ldDataScope = editorScope;
     _ldRender();
   } catch (e) {
     if (seq !== _ldSeq) return;
@@ -64,10 +67,10 @@ function _ldRender() {
       <div style="font-size:14px">${esc(who)} <span style="color:var(--hint);font-size:12px">${esc(_ldWhen(l.last_at))}</span></div>
       <div class="li-sub" style="white-space:normal">${esc(tail)}</div></div>`;
   }).join('') || '<div class="li-sub" style="padding:8px 0">Пока никого. Новые люди появятся здесь после первого уведомления.</div>';
-  const tpls = (d.templates || []).map(t => `<div style="padding:8px 0;border-top:1px solid var(--sep);display:flex;gap:8px;align-items:flex-start">
-      <div style="flex:1;min-width:0"><div style="font-size:14px">${esc(t.title)}${t.custom ? '' : ' <span style="color:var(--hint);font-size:12px">встроенный</span>'}</div>
+  const tpls = (d.templates || []).map(t => `<div class="row" style="padding:8px 0;border-top:1px solid var(--sep);display:flex;gap:8px;align-items:flex-start">
+      <div style="flex:1;min-width:0"><div class="row-name" style="font-size:14px">${esc(t.title)}${t.custom ? '' : ' <span style="color:var(--hint);font-size:12px">встроенный</span>'}</div>
       <div class="li-sub" style="white-space:pre-wrap">${esc(t.body)}</div></div>
-      ${t.custom ? `<button class="btn btn-s" onclick="_ldDelTpl(${Number(t.id)})" aria-label="Удалить шаблон">🗑</button>` : ''}</div>`).join('');
+      ${t.custom ? `<button class="btn btn-s" data-template-id="${Number(t.id)}" onclick="_ldDelTpl(${Number(t.id)},this)" aria-label="Удалить шаблон">🗑</button>` : ''}</div>`).join('');
   _ldModal(`<div class="modal-title">👥 Новые пользователи</div>
     <p class="li-sub" style="white-space:normal">${mgr}</p>
     <p class="li-sub" style="white-space:normal">${stats}</p>
@@ -97,14 +100,24 @@ async function _ldAddTpl() {
   } finally { _ldBusy = false; }
 }
 
-async function _ldDelTpl(id) {
-  if (_ldBusy) return;
+async function _ldDelTpl(id, button) {
+  if (_ldBusy || !Number.isSafeInteger(id) || id <= 0) return;
+  const editorScope = _editorAuth();
+  const data = _ldData;
+  const modal = document.getElementById('ldMbg');
+  const editorActive = () => Boolean(editorScope.token && editorScope === _editorAuth() &&
+    editorScope === _ldDataScope && data === _ldData &&
+    modal?.classList.contains('show') && button?.isConnected &&
+    modal.contains(button) && button.dataset.templateId === String(id));
+  if (!editorActive()) return;
   _ldBusy = true;
   try {
-    await api('/api/miniapp/leads/templates/' + Number(id), {method: 'DELETE'});
+    if (!await confirmDelete('Удалить шаблон', button) || !editorActive()) return;
+    await api('/api/miniapp/leads/templates/' + id, {method: 'DELETE', editorScope, editorActive});
+    if (!editorActive()) return;
     toast('Шаблон удалён');
     await _ldLoad();
   } catch (e) {
-    toast(errRu(e, 'Не удалось удалить шаблон'));
+    if (editorActive()) toast(errRu(e, 'Не удалось удалить шаблон'));
   } finally { _ldBusy = false; }
 }
