@@ -2080,7 +2080,7 @@ textarea.ff-control{resize:vertical}
     <div id="achatBody" style="flex:1;overflow-y:auto;padding:8px 12px"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div style="display:flex;gap:8px;padding:8px 12px;border-top:1px solid var(--sep);background:var(--bg);align-items:center">
       <input id="achatFile" type="file" style="display:none" onchange="sendAccountFile(this)">
-      <button class="btn btn-s" style="padding:10px 12px;flex:0 0 auto" onclick="document.getElementById('achatFile').click()" title="Прикрепить файл (фото/документ)">📎</button>
+      <button class="btn btn-s" style="padding:10px 12px;flex:0 0 auto" onclick="pickAccountChatFile()" title="Прикрепить файл (фото/документ)">📎</button>
       <input id="achatInput" type="text" placeholder="Сообщение…" class="input-flex" onkeydown="if(event.key==='Enter')sendAccountChat()">
       <button class="btn btn-p" style="padding:10px 16px;flex:0 0 auto" onclick="sendAccountChat()" aria-label="Отправить">➤</button>
     </div>
@@ -15372,9 +15372,8 @@ function openMassProfile() {
 // увидеть историю, ответить. Тексты/имена — внешние данные, всегда через esc().
 let ACC_CONSOLE_ID = null;   // аккаунт, чью консоль сейчас смотрим
 let ACC_SESS_ID = 0;         // аккаунт, чьи сеансы (устройства) сейчас открыты
-let ACC_CHAT_PEER = null;    // id/@username открытого собеседника
-let ACC_CHAT_NAME = '';
-let ACC_CHAT_HASH = null;    // access_hash открытого собеседника (для резолва без общего чата)
+let ACC_CHAT_TARGET = null; // exact account, peer and auth scope of this composer
+let ACC_DIALOG_ORIGIN = null, ACC_CONTACT_ORIGIN = null;
 let ACC_DIALOGS = {};        // peer id → имя (чтобы не тащить имя через onclick)
 let ACC_DIALOG_HASH = {};    // peer id → access_hash
 let ACC_DIALOG_KIND = {};    // peer id → kind (user/bot/group/channel)
@@ -15384,11 +15383,16 @@ let ACC_CONTACTS = [];
 let ACC_CONT_SEL = null;     // Set выбранных user_id (режим множественного выбора) или null
 
 async function openAccountDialogs(accId) {
+  const origin = {accId:String(accId), scope:_editorAuth()};
+  ACC_DIALOG_ORIGIN = origin;
+  const active = () => ACC_DIALOG_ORIGIN === origin && accountConsoleOriginActive(origin,'s-accdialogs');
   ACC_CONSOLE_ID = accId;
+  ACC_DIALOGS = {}; ACC_DIALOG_HASH = {}; ACC_DIALOG_KIND = {}; ACC_DIALOG_USER = {};
   push('s-accdialogs');
   txt('adlgList', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/account/'+accId+'/dialogs');
+    const d = await api('/api/miniapp/account/'+accId+'/dialogs', {editorScope:origin.scope, editorActive:active});
+    if (!active()) return;
     const list = d.dialogs || [];
     ACC_DIALOGS = {}; ACC_DIALOG_HASH = {};
     list.forEach(dg => {
@@ -15401,44 +15405,78 @@ async function openAccountDialogs(accId) {
       const last = dg.last_media ? esc(dg.last_media) : esc(dg.last_text || '');
       const pref = dg.last_out ? '<span style="opacity:.55">Вы: </span>' : '';
       const unread = dg.unread > 0 ? `<span class="badge b-bl">${dg.unread}</span>` : '';
-      return `<div class="li tap" onclick="openAccountChat(${accId},'${dg.id}')">
+      return `<div class="li tap" onclick="openAccountDialogFromList(${accId},'${dg.id}')">
         <div class="row-ico" style="background:var(--bg-blue-16)">${ico}</div>
         <div class="li-body"><div class="li-name">${esc(dg.name)}${dg.pinned?' 📌':''}</div>
           <div class="li-sub">${pref}${last}</div></div>
         <div class="li-right">${unread}<span class="chev">›</span></div>
       </div>`;
     }).join(''));
-  } catch(e) { txt('adlgList', errHtml(errRu(e),'openAccountDialogs('+accId+')')); }
+  } catch(e) { if (active()) txt('adlgList', errHtml(errRu(e),'openAccountDialogs('+accId+')')); }
+}
+
+function accountConsoleOriginActive(origin, screen) {
+  return !!origin && !!TK && _editorAuth() === origin.scope
+    && document.getElementById(screen)?.classList.contains('show');
+}
+function accountChatActive(target) {
+  return ACC_CHAT_TARGET === target && accountConsoleOriginActive(target,'s-accchat');
+}
+function accountChatPath(target) {
+  return '/api/miniapp/account/'+encodeURIComponent(target.accId)+'/dialog/'+encodeURIComponent(target.peer);
+}
+function dropAccountChatOnScopeChange(target) {
+  if (ACC_CHAT_TARGET !== target || !target || _editorAuth() === target.scope) return;
+  ACC_CHAT_TARGET = null;
+  const inp = document.getElementById('achatInput');
+  if (inp) { inp.value = ''; inp.disabled = true; }
+  txt('achat-title', 'Чат');
+  txt('achatBody', errHtml('Сеанс изменился. Откройте чат заново.', null));
+}
+
+function openAccountDialogFromList(accId, peer) {
+  const origin = ACC_DIALOG_ORIGIN;
+  if (!accountConsoleOriginActive(origin,'s-accdialogs') || origin.accId !== String(accId)
+      || !Object.hasOwn(ACC_DIALOGS, peer)) return;
+  return openAccountChat(origin.accId, peer);
 }
 
 async function openAccountChat(accId, peer, name, accessHash) {
+  const key = String(accId), scope = _editorAuth(), previous = ACC_CHAT_TARGET;
+  const usableDialogs = ACC_DIALOG_ORIGIN?.accId === key && ACC_DIALOG_ORIGIN.scope === scope;
+  const target = {accId:key, peer:String(peer), scope,
+    hash:(accessHash != null && accessHash !== '') ? accessHash
+      : (usableDialogs ? ACC_DIALOG_HASH[peer] ?? null : null),
+    history:0, sending:false};
+  ACC_CHAT_TARGET = target;
   ACC_CONSOLE_ID = accId;
-  ACC_CHAT_PEER = String(peer);
-  ACC_CHAT_NAME = name || ACC_DIALOGS[peer] || 'Чат';
-  // access_hash: явный (из контакта) → из карты диалогов → нет. Позволяет открыть
-  // и написать собеседнику даже без общей переписки (резолв по InputPeerUser).
-  ACC_CHAT_HASH = (accessHash != null && accessHash !== '') ? accessHash
-                  : (ACC_DIALOG_HASH[peer] != null ? ACC_DIALOG_HASH[peer] : null);
-  txt('achat-title', esc(ACC_CHAT_NAME));
-  // Разогрев предлагаем только там, где он возможен: группа или канал, а не
-  // личка и не бот. Кнопку прячем, а не показываем мёртвой.
-  ACC_CHAT_USER = ACC_DIALOG_USER[peer] || '';
+  const inp = document.getElementById('achatInput');
+  if (inp) {
+    if (previous?.accId !== target.accId || previous.peer !== target.peer
+        || previous.hash !== target.hash || previous.scope !== target.scope) inp.value = '';
+    inp.disabled = false;
+  }
+  txt('achat-title', esc(name || (usableDialogs ? ACC_DIALOGS[peer] : '') || 'Чат'));
+  // Keep the existing display rule, never borrow a peer from another account.
+  ACC_CHAT_USER = usableDialogs ? ACC_DIALOG_USER[peer] || '' : '';
   const _warmBtn = document.getElementById('achat-warm');
-  const _kind = ACC_DIALOG_KIND[peer] || '';
+  const _kind = usableDialogs ? ACC_DIALOG_KIND[peer] || '' : '';
   if (_warmBtn) _warmBtn.style.display = (_kind === 'group' || _kind === 'channel') ? '' : 'none';
   push('s-accchat');
   await reloadAccountChat();
 }
 
-function _chatQ() { return (ACC_CHAT_HASH != null && ACC_CHAT_HASH !== '') ? ('?access_hash=' + encodeURIComponent(ACC_CHAT_HASH)) : ''; }
-
 async function reloadAccountChat() {
-  const body = document.getElementById('achatBody');
-  if (!body || ACC_CHAT_PEER == null) return;
+  const body = document.getElementById('achatBody'), target = ACC_CHAT_TARGET;
+  if (!body || !accountChatActive(target)) { dropAccountChatOnScopeChange(target); return; }
+  const seq = ++target.history;
+  const active = () => accountChatActive(target) && seq === target.history;
+  const hashQuery = target.hash != null && target.hash !== '' ? '?access_hash='+encodeURIComponent(target.hash) : '';
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/account/'+ACC_CONSOLE_ID+'/dialog/'+encodeURIComponent(ACC_CHAT_PEER)+'/history'+_chatQ());
-    if (d.peer_name) { ACC_CHAT_NAME = d.peer_name; txt('achat-title', esc(d.peer_name)); }
+    const d = await api(accountChatPath(target)+'/history'+hashQuery,{editorScope:target.scope,editorActive:active});
+    if (!active()) { dropAccountChatOnScopeChange(target); return; }
+    if (d.peer_name) txt('achat-title', esc(d.peer_name));
     const msgs = d.messages || [];
     if (!msgs.length) { body.innerHTML = '<div class="empty-inline" style="padding:30px 12px">Нет сообщений — напишите первым</div>'; return; }
     body.innerHTML = msgs.map(m => {
@@ -15452,49 +15490,81 @@ async function reloadAccountChat() {
         </div></div>`;
     }).join('');
     body.scrollTop = body.scrollHeight;
-  } catch(e) { body.innerHTML = errHtml(errRu(e),'reloadAccountChat()'); }
+  } catch(e) {
+    if (active()) body.innerHTML = errHtml(errRu(e),'reloadAccountChat()');
+    else dropAccountChatOnScopeChange(target);
+  }
 }
 
 async function sendAccountChat() {
-  const inp = document.getElementById('achatInput');
-  if (!inp) return;
+  const inp = document.getElementById('achatInput'), target = ACC_CHAT_TARGET;
+  if (!inp || !accountChatActive(target)) { dropAccountChatOnScopeChange(target); return; }
   const text = inp.value.trim();
-  if (!text) return;
-  inp.disabled = true;
-  try {
-    const b = {text};
-    if (ACC_CHAT_HASH != null && ACC_CHAT_HASH !== '') b.access_hash = String(ACC_CHAT_HASH);
-    await api('/api/miniapp/account/'+ACC_CONSOLE_ID+'/dialog/'+encodeURIComponent(ACC_CHAT_PEER)+'/send',
-      {method:'POST', body: JSON.stringify(b)});
-    inp.value = '';
-    await reloadAccountChat();
-  } catch(e) { toast('⚠️ '+errRu(e,'Не отправлено')); }
-  finally { inp.disabled = false; inp.focus(); }
+  if (!text || target.sending) return;
+  const b = {text};
+  if (target.hash != null && target.hash !== '') b.access_hash = String(target.hash);
+  await submitAccountChat(target, '/send', JSON.stringify(b), inp.value, 'Не отправлено');
 }
 
-// Отправка файла: multipart (api() форсит JSON, поэтому свой fetch с Bearer, как
-// у импорта сессий). Текст из поля ввода уходит подписью к файлу.
+function pickAccountChatFile() {
+  const target = ACC_CHAT_TARGET, oldInput = document.getElementById('achatFile');
+  if (!oldInput || !accountChatActive(target)) { dropAccountChatOnScopeChange(target); return; }
+  if (target.sending) return;
+  // Each native picker owns a distinct input. An old onchange cannot
+  // consume the intent or caption of a replacement picker.
+  const input = oldInput.cloneNode(false);
+  input.chatPick = {target, caption:document.getElementById('achatInput')?.value || ''};
+  oldInput.replaceWith(input);
+  input.click();
+}
+
 async function sendAccountFile(input) {
-  const f = input.files && input.files[0];
-  if (!f) return;
-  input.value = '';  // позволить повторно выбрать тот же файл
+  const pick = input.chatPick;
+  input.chatPick = null;
+  const f = input.files?.[0];
+  input.value = '';
+  if (!f || !pick || input !== document.getElementById('achatFile')
+      || !accountChatActive(pick.target) || pick.target.sending) {
+    dropAccountChatOnScopeChange(pick?.target);
+    return;
+  }
   if (f.size > 20*1024*1024) { toast('⚠️ Файл больше 20 МБ'); return; }
-  toast('📎 Отправляю файл…');
   const fd = new FormData();
   fd.append('file', f, f.name);
-  const capEl = document.getElementById('achatInput');
-  const cap = (capEl.value || '').trim();
-  if (cap) fd.append('caption', cap);
-  if (ACC_CHAT_HASH != null && ACC_CHAT_HASH !== '') fd.append('access_hash', String(ACC_CHAT_HASH));
-  const path = '/api/miniapp/account/'+ACC_CONSOLE_ID+'/dialog/'+encodeURIComponent(ACC_CHAT_PEER)+'/send_file';
+  const caption = pick.caption.trim();
+  if (caption) fd.append('caption', caption);
+  const hash = pick.target.hash;
+  if (hash != null && hash !== '') fd.append('access_hash', String(hash));
+  await submitAccountChat(pick.target, '/send_file', fd, pick.caption, 'Файл не отправлен');
+}
+
+async function submitAccountChat(target, suffix, body, draft, errorText) {
+  const inp = document.getElementById('achatInput');
+  const active = () => accountChatActive(target);
+  if (!inp || !active() || target.sending) return;
+  target.sending = true;
+  inp.disabled = true;
   try {
-    let r = await fetch(path, {method:'POST', headers:{'Authorization':'Bearer '+TK}, body:fd});
-    if (r.status === 401) { await _reAuth(); r = await fetch(path, {method:'POST', headers:{'Authorization':'Bearer '+TK}, body:fd}); }
-    const j = await r.json().catch(()=>({}));
-    if (!r.ok || j.ok === false) throw new Error(_errText(r, j, 'Файл не отправлен'));
-    capEl.value = '';
+    const result = await api(accountChatPath(target)+suffix,{
+      method:'POST', body, editorScope:target.scope, editorActive:active,
+      // Upload itself can take a while; server processing starts afterwards.
+      ...(suffix === '/send_file' ? {timeoutMs:600000} : {})
+    });
+    if (!active()) { dropAccountChatOnScopeChange(target); return; }
+    if (result?.ok === false) throw new Error(errorText);
+    if (inp.value === draft) inp.value = '';
     await reloadAccountChat();
-  } catch(e) { toast('⚠️ '+errRu(e,'Файл не отправлен')); }
+  } catch(e) {
+    if (active()) {
+      const message = !Number.isInteger(e?.status)
+        ? 'Не удалось подтвердить отправку. Проверьте чат перед повтором.'
+        : errRu(e,errorText);
+      toast('⚠️ '+message);
+    } else dropAccountChatOnScopeChange(target);
+  } finally {
+    target.sending = false;
+    if (active()) { inp.disabled = false; inp.focus(); }
+  }
 }
 
 // Каналы/чаты, привязанные к ЭТОМУ аккаунту (managed_channels.acc_id), а не весь
@@ -15530,17 +15600,22 @@ async function openAccountChannels(accId) {
 
 
 async function openAccountContacts(accId) {
+  const origin = {accId:String(accId), scope:_editorAuth()};
+  ACC_CONTACT_ORIGIN = origin;
+  const active = () => ACC_CONTACT_ORIGIN === origin && accountConsoleOriginActive(origin,'s-acccontacts');
   ACC_CONSOLE_ID = accId;
+  ACC_CONTACTS = [];
   ACC_CONT_SEL = null;  // выходим из режима выбора при каждом открытии
   push('s-acccontacts');
   txt('accContList', '<div class="spin-wrap"><div class="spin"></div></div>');
   const s = document.getElementById('accContSearch'); if (s) s.value = '';
   const bulk = document.getElementById('accContBulk'); if (bulk) bulk.style.display = 'none';
   try {
-    const d = await api('/api/miniapp/account/'+accId+'/contacts');
+    const d = await api('/api/miniapp/account/'+accId+'/contacts',{editorScope:origin.scope,editorActive:active});
+    if (!active()) return;
     ACC_CONTACTS = d.contacts || [];
     renderAccountContacts(ACC_CONTACTS);
-  } catch(e) { txt('accContList', errHtml(errRu(e),'openAccountContacts('+accId+')')); }
+  } catch(e) { if (active()) txt('accContList', errHtml(errRu(e),'openAccountContacts('+accId+')')); }
 }
 
 function renderAccountContacts(list) {
@@ -15573,11 +15648,12 @@ function filterAccountContacts() {
 // Открыть чат с контактом. Есть @username → резолв по нему; иначе по id+access_hash
 // (InputPeerUser) — так пишем и тем, с кем ещё не было общей переписки.
 function writeContact(id) {
+  const origin = ACC_CONTACT_ORIGIN;
+  if (!accountConsoleOriginActive(origin,'s-acccontacts')) return;
   const c = ACC_CONTACTS.find(x => String(x.id) === String(id));
   if (!c) return;
   const peer = c.username ? ('@'+c.username) : String(c.id);
-  ACC_DIALOGS[peer] = c.name;
-  openAccountChat(ACC_CONSOLE_ID, peer, c.name, c.username ? null : c.access_hash);
+  openAccountChat(origin.accId, peer, c.name, c.username ? null : c.access_hash);
 }
 
 function toggleAccContSelect() {
