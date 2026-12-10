@@ -210,7 +210,11 @@ jobs:
         run: |
           set -euo pipefail
           browser_tools="$RUNNER_TEMP/infragram-browser"
-          npm install --prefix "$browser_tools" --no-save --no-package-lock --ignore-scripts playwright@1.57.0
+          npm install --prefix "$browser_tools" --no-save --no-package-lock --ignore-scripts playwright@1.57.0 typescript@5.9.3
+          # AST checks must not depend on a possibly broken global npm install.
+          ast_parser="$browser_tools/node_modules/typescript/lib/typescript.js"
+          node -e 'const ts = require(process.argv[1]); if (ts.version !== "5.9.3" || typeof ts.createSourceFile !== "function") process.exit(1)' "$ast_parser"
+          printf 'INFRAGRAM_TEST_TYPESCRIPT=%s\n' "$ast_parser" >> "$GITHUB_ENV"
           export PLAYWRIGHT_BROWSERS_PATH="$browser_tools/browsers"
           "$browser_tools/node_modules/.bin/playwright" install --with-deps chromium
           export PLAYWRIGHT_JS="$browser_tools/node_modules/playwright/index.mjs"

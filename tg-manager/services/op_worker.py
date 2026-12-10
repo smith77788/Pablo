@@ -19166,10 +19166,14 @@ async def _exec_check_accounts_health(
         )
     except Exception as exc:
         log.warning("check_accounts_health: cannot confirm probe admission (%s)", type(exc).__name__)
-        return {"status": "partial", "reason": "Не удалось подтвердить условия проверки аккаунтов"}
+        reason = "Не удалось подтвердить условия проверки аккаунтов"
+        return {"status": "partial", "checked": 0, "reason": reason,
+                "summary": f"{reason}. Попыток проверки: 0."}
     if not opened["attempt_intact"]:
         await _verdict_store.settle_deferred_intent(pool, op_id, owner_id, _WORKER_ID, claimed_at)
-        return {"status": "partial", "reason": "Попытка проверки не подтверждена"}
+        reason = "Попытка проверки не подтверждена"
+        return {"status": "partial", "checked": 0, "reason": reason,
+                "summary": f"{reason}. Попыток проверки: 0."}
 
     admitted = set(opened["eligible_ids"])
     n_rejected = len(accounts) - len(admitted)

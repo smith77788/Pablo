@@ -13,6 +13,7 @@ import pytest
     "none", "owner", "session", "stop_number", "stop_string", "lease",
     "proxy_disabled", "admin_revoked", "admin_expired", "admin_inflight_revoked",
     "admin_cached_only", "admin_durable", "admin_permanent",
+    "initial_admission_outage", "initial_admission_unconfirmed",
     "read_outage", "read_outage_after_lost_ack",
 ])
 async def test_health_revalidates_each_account_after_previous_probe(monkeypatch, change):
@@ -60,6 +61,11 @@ async def test_health_revalidates_each_account_after_previous_probe(monkeypatch,
                 return getattr(pool, key)
 
             async def fetchrow(self, sql, *args, **kwargs):
+                if sql == op_worker._HEALTH_PROBE_ADMISSION:
+                    if change == "initial_admission_outage":
+                        raise OSError("fixture admission unavailable: internal detail")
+                    if change == "initial_admission_unconfirmed":
+                        return {"attempt_intact": False}
                 if sql == getattr(op_worker, "_HEALTH_PROBE_CURRENT", None):
                     self.reads += 1
                     if self.reads == 2 and outage:
@@ -172,6 +178,19 @@ async def test_health_revalidates_each_account_after_previous_probe(monkeypatch,
             journal = await pool.fetch(
                 "SELECT status,message FROM operation_log WHERE op_id=$1 ORDER BY step_num", op_id,
             )
+            if change.startswith("initial_admission_"):
+                reason = (
+                    "Не удалось подтвердить условия проверки аккаунтов"
+                    if change == "initial_admission_outage"
+                    else "Попытка проверки не подтверждена"
+                )
+                assert receipt["status"] == result["status"] == "partial"
+                assert calls == [] and not journal and witness.reads == witness.writes == 0
+                assert receipt["done_items"] == result["checked"] == 0
+                assert all(r["acc_status"] == "fixture_old_verdict" for r in local.values())
+                assert result["reason"] == reason
+                assert result["summary"] == f"{reason}. Попыток проверки: 0."
+                return
             if change == "admin_cached_only":
                 assert calls == []
                 assert receipt["status"] == "failed" and receipt["done_items"] == 0
