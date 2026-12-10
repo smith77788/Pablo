@@ -1,6 +1,8 @@
 """Periodic session monitor must prove current authority before opening a client."""
 from __future__ import annotations
 
+import asyncio
+
 import asyncpg
 import pytest
 
@@ -102,6 +104,52 @@ async def test_periodic_monitor_probes_only_current_confirmed_account(monkeypatc
         monkeypatch.setattr(am, "_make_client", no_real_client)
         monkeypatch.setattr(am, "check_account_status_full", simulated_probe)
         monkeypatch.setattr(account_shield, "get_shield_config", no_guard)
+        admission = {}
+        if case == "owned":
+            original_claim = worker.try_claim_session_monitor
+            original_take = worker._take_session_monitor_lease
+
+            async def observe_take(*args, **kwargs):
+                grant = await original_take(*args, **kwargs)
+                admission["db"] = {True: "granted", False: "denied", None: "unconfirmed"}[grant]
+                return grant
+
+            async def observe_claim(passed_pool, passed_owner, passed_id, **kwargs):
+                loop = asyncio.get_running_loop()
+
+                def other_loop(lock):
+                    bound = getattr(lock, "_loop", None)
+                    return bound is not None and bound is not loop
+
+                # Report only gate names and booleans in CI, never the values
+                # of owner, account, credentials, network route or the DSN.
+                admission.update(
+                    pool_matches=passed_pool is worker._db_pool,
+                    identity_matches=passed_owner == owner and passed_id == aid,
+                    shutdown=worker._shutting_down,
+                    local_held=aid in worker._accounts_in_use,
+                    provisional=aid in worker._daily_provisional_leases,
+                    releasing=aid in worker._daily_releases_in_flight,
+                    unknown_release=aid in worker._daily_uncertain_releases,
+                    overflow=worker._daily_uncertain_release_overflow,
+                    full=sum(t.exclusive_pool is None for t in worker._daily_provisional_leases.values())
+                        >= worker._MAX_DAILY_PROVISIONALS,
+                    account_lock=worker._accounts_lock.locked(),
+                    snapshot_lock=worker._daily_lease_snapshot_gate.locked(),
+                    other_loop_account_lock=other_loop(worker._accounts_lock),
+                    other_loop_snapshot_lock=other_loop(worker._daily_lease_snapshot_gate),
+                    db="not reached",
+                )
+                try:
+                    result = await original_claim(passed_pool, passed_owner, passed_id, **kwargs)
+                except Exception as exc:
+                    admission["error_type"] = type(exc).__name__
+                    raise
+                admission["confirmed"] = result
+                return result
+
+            monkeypatch.setattr(worker, "_take_session_monitor_lease", observe_take)
+            monkeypatch.setattr(worker, "try_claim_session_monitor", observe_claim)
         if case == "admission_error":
             monkeypatch.setattr(worker, "try_claim_account", fail_claim)
             if hasattr(worker, "try_claim_session_monitor"):
@@ -114,6 +162,8 @@ async def test_periodic_monitor_probes_only_current_confirmed_account(monkeypatc
             assert after["acc_status"] == before["acc_status"]
             assert after["status_reason"] == before["status_reason"]
             if case == "owned":
+                assert len(probes) == 1, f"contact stub reached {len(probes)} times; admission gates: {admission}"
+                assert admission.get("db") == "granted" and admission.get("confirmed") is True
                 (used_session, account, grant), = probes
                 assert used_session == session and account["id"] == aid and account["owner_id"] == owner
                 assert account["proxy_url"] == proxy_url and account["cf_relay_url"] == relay

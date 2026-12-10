@@ -52,19 +52,42 @@ def sent(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_fleet_timeout_failure_reaches_the_owner(sent):
+@pytest.mark.parametrize("reason", ["Все аккаунты заняты <проверка>", ""])
+async def test_fleet_timeout_failure_reaches_the_owner(sent, migrated_test_dsn, reason):
+    import asyncpg
+    from html import escape
+
     from services import op_worker
 
-    pool = _Pool(
-        waiting_since=dt.datetime.now(dt.timezone.utc)
-        - dt.timedelta(minutes=op_worker._ACCT_WAIT_MAX_MIN + 5)
-    )
-    await op_worker._requeue_op_no_accounts(pool, 7, bot=_Bot(), owner_id=555)
-
-    assert sent, "операция владельца умерла молча — он видел «ожидает», потом ничего"
-    owner, text = sent[0]
-    assert owner == 555
-    assert "#7" in text and "занят" in text
+    owner = 555
+    expected = reason or "причину ожидания не удалось подтвердить"
+    minutes = op_worker._ACCT_WAIT_MAX_MIN + 5
+    async with asyncpg.create_pool(migrated_test_dsn, min_size=1, max_size=3) as pool:
+        op_id = await pool.fetchval("""
+            INSERT INTO operation_queue(owner_id, op_type, status, params,
+                                        total_items, done_items, acct_wait_since)
+            VALUES ($1, 'check_accounts_health', 'running', '{}',
+                    1, 0, now()-make_interval(mins => $2))
+            RETURNING id
+        """, owner, minutes)
+        await op_worker._requeue_op_no_accounts(pool, op_id, bot=_Bot(), owner_id=owner, reason=reason)
+        row = await pool.fetchrow("""
+            SELECT status, error_msg, result->>'summary' AS summary, acct_wait_since, finished_at
+            FROM operation_queue WHERE id=$1
+        """, op_id)
+        assert row["status"] == "failed" and row["finished_at"] is not None
+        assert row["acct_wait_since"] is None
+        assert expected in row["error_msg"] and expected in row["summary"]
+        # A late terminal retry must neither replace the saved evidence nor notify twice.
+        await op_worker._finish_fleet_starved_op(pool, op_id, owner, waited_min=minutes, bot=_Bot(),
+                                               current_reason="другая причина")
+        assert await pool.fetchval("SELECT error_msg FROM operation_queue WHERE id=$1", op_id) == row["error_msg"]
+    assert len(sent) == 1, "операция должна сообщить владельцу об исходе ровно один раз"
+    recipient, message = sent[0]
+    assert recipient == owner and f"#{op_id}" in message and f"{minutes} мин" in message
+    assert escape(expected) in message
+    if not reason:
+        assert "занят" not in message
 
 
 @pytest.mark.asyncio
