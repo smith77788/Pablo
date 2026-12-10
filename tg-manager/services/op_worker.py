@@ -1572,6 +1572,23 @@ _PRIVATE_FACTORY_RUNNING_ADMISSION = (
 )
 
 
+def _fleet_wait_dispatch_scope(op_id: int, owner_id: int | None) -> tuple | None:
+    """Empty is the legacy no-dispatch path; None denies a mismatched context."""
+    attempt = _current_dispatch_attempt.get()
+    if attempt is None:
+        return ()
+    if attempt[0] != op_id or (owner_id is not None and attempt[1] != owner_id):
+        return None
+    return attempt[1:]
+
+
+def _fleet_wait_scope_sql(first: int) -> str:
+    return (
+        f" AND owner_id=${first} AND claimed_by=${first + 1} AND started_at=${first + 2}"
+        " AND status='running'"
+    )
+
+
 async def _requeue_op_no_accounts(
     pool: "asyncpg.Pool", op_id: int, defer_s: int = 90,
     bot=None, owner_id: int | None = None, reason: str = "",
@@ -1610,22 +1627,27 @@ async def _requeue_op_no_accounts(
     чтобы смотреть на настоящую помеху.
     """
     import datetime as __dt
+    attempt_scope = _fleet_wait_dispatch_scope(op_id, owner_id)
+    if attempt_scope is None:
+        return
     factory_scope = ()
     if factory_unconfirmed:
         if not owner_id or factory_claimed_at is None:
             return
         factory_scope = (owner_id, _WORKER_ID, factory_claimed_at)
+        if attempt_scope and factory_scope != attempt_scope:
+            return
+    read_scope = factory_scope or attempt_scope
     row = await _safe_fetchrow(
         pool, ("SELECT acct_wait_since, pause_requested, requires_approval FROM operation_queue WHERE id=$1"
-               if factory_scope else "SELECT acct_wait_since FROM operation_queue WHERE id=$1") + (
-            " AND owner_id=$2 AND claimed_by=$3 AND started_at=$4 AND status='running'"
-            + _PRIVATE_FACTORY_RUNNING_ADMISSION if factory_scope else ""),
-        op_id, *factory_scope, log_ctx=f"[requeue_no_acc op={op_id}]")
-    if factory_scope and row is None:
-        return  # Can't confirm this attempt is still the one authorized to wait.
-    # Колонки может ещё не быть (деплой опередил миграцию) — тогда row=None и
-    # операция просто продолжает ждать. Ждать дольше положенного безопаснее, чем
-    # провалить работу владельца из-за отставшей миграции.
+               if factory_scope else "SELECT acct_wait_since FROM operation_queue WHERE id=$1")
+        + (_fleet_wait_scope_sql(2) if read_scope else "")
+        + (_PRIVATE_FACTORY_RUNNING_ADMISSION if factory_scope else ""),
+        op_id, *read_scope, log_ctx=f"[requeue_no_acc op={op_id}]")
+    if read_scope and row is None:
+        return  # Don't park or finalize without a confirmed attempt.
+    # Только старый вызов без dispatch-контекста допускает отсутствие записи
+    # отсчёта здесь. Точная попытка без подтверждения выше не меняет строку.
     waiting_since = row["acct_wait_since"] if row else None
     owner_interrupted = bool(factory_scope and row and (row["pause_requested"] or row["requires_approval"]))
     if waiting_since is not None and not owner_interrupted:
@@ -1669,9 +1691,13 @@ async def _requeue_op_no_accounts(
             wake = lease_wake(pool)
     # Bind the optional wake to the deadline written by this exact attempt.
     # A later SELECT could acquire the owner's new schedule.
-    owned = (owner_id, _WORKER_ID, factory_claimed_at) if wake else factory_scope
-    fence = (" AND owner_id=$4 AND status='running' AND claimed_by=$5 "
-             "AND started_at=$6") if owned else ""
+    owned = read_scope
+    if wake:
+        wake_scope = (owner_id, _WORKER_ID, factory_claimed_at)
+        if owned and owned != wake_scope:
+            return
+        owned = wake_scope
+    fence = _fleet_wait_scope_sql(4) if owned else ""
     if factory_scope:
         fence += _PRIVATE_FACTORY_RUNNING_ADMISSION
     if wake:
@@ -2340,15 +2366,18 @@ async def _finish_fleet_starved_op(
     Счётчики берём из журнала целей, а не из `done_items`: он переживает
     возвраты в очередь, а `done_items` на каждом из них обнуляется.
     """
+    attempt_scope = _fleet_wait_dispatch_scope(op_id, owner_id)
+    if attempt_scope is None:
+        return
     row = await _safe_fetchrow(
         pool,
         "SELECT op_type, params, done_items, total_items, last_error "
-        "FROM operation_queue WHERE id=$1",
-        op_id, log_ctx=f"[fleet_starved op={op_id}]")
-    # Строку разбираем через dict и .get: не прочитали её или не доехала
-    # колонка — операция всё равно обязана закрыться. Исключение здесь оставило
-    # бы её в 'running' до сторожа, то есть ценой диагностики стал бы час
-    # фантомного слота параллельности.
+        "FROM operation_queue WHERE id=$1" + (_fleet_wait_scope_sql(2) if attempt_scope else ""),
+        op_id, *attempt_scope, log_ctx=f"[fleet_starved op={op_id}]")
+    if attempt_scope and row is None:
+        return
+    # У вызовов без dispatch-контекста оставлен прежний резервный итог.
+    # Подтверждённая попытка, наоборот, не закрывает операцию по пустому чтению.
     try:
         info = dict(row) if row else {}
     except (TypeError, ValueError):
@@ -2389,16 +2418,15 @@ async def _finish_fleet_starved_op(
         {"status": status, "ok": ok_n, "failed": failed_n,
          "reason": reason, "summary": summary},
         op_type, 0.0)
-    # Ноль строк = операция уже терминальна, и почти всегда это отмена
-    # владельцем, пока она стояла в очереди. Отмену не переписываем и о провале
-    # не докладываем: иначе владелец получает «❌» на то, что сам остановил.
-    # Разбор исходов записи — в общей двери.
+    # Ноль строк: отмена, другой терминальный исход или новая попытка.
+    # Не докладываем о провале, которого этот проход не сохранил.
+    finish_fence = _fleet_wait_scope_sql(5) if attempt_scope else ""
     if not await _op_closed_by_us(
         pool, op_id,
         "UPDATE operation_queue SET status=$3, finished_at=now(), error_msg=$2, "
         "result=$4::jsonb, acct_wait_since=NULL WHERE id=$1"
-        f" AND status NOT IN {op_status.sql_terminal_list()}",
-        op_id, reason, status, json.dumps(result, ensure_ascii=False),
+        f" AND status NOT IN {op_status.sql_terminal_list()}{finish_fence}",
+        op_id, reason, status, json.dumps(result, ensure_ascii=False), *attempt_scope,
         log_ctx=f"[fleet_starved_fail op={op_id}]",
         final_status=status,
     ):
