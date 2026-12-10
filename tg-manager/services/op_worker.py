@@ -2059,8 +2059,27 @@ async def _single_account_parked(
     return None
 
 
+def _journal_counts_sql(ids_arg: str, owner_arg: str | None = None) -> str:
+    """Target count for internal SQL callers; arguments are static bind slots."""
+    owner_scope = (
+        f" AND op_id IN (SELECT id FROM operation_queue WHERE owner_id={owner_arg} "
+        f"AND id = ANY({ids_arg}::bigint[])) " if owner_arg else ""
+    )
+    return (
+        "SELECT count(*) FILTER (WHERE ok) AS ok_n, "
+        "       count(*) FILTER (WHERE NOT ok) AS failed_n "
+        "  FROM (SELECT target, bool_or(status='ok') AS ok "
+        "          FROM operation_log "
+        f"         WHERE op_id = ANY({ids_arg}::bigint[]) AND target IS NOT NULL "
+        + _obus_reg.REAL_TARGET_SQL + owner_scope +
+        "           AND status IN ('ok', 'error') "
+        "         GROUP BY target) t"
+    )
+
+
 async def _journal_counters(
     pool: "asyncpg.Pool", op_id: int, *, recovery_owner_id: int | None = None,
+    journal_ids: list[int] | None = None,
 ) -> "tuple[int, int]":
     """Сколько ЦЕЛЕЙ закрыто успехом и сколько ошибкой — по журналу операции.
 
@@ -2083,22 +2102,12 @@ async def _journal_counters(
     проверяем принадлежность строк журнала владельцу.
     """
     strict = recovery_owner_id is not None
-    owner_scope = (
-        " AND op_id IN (SELECT id FROM operation_queue WHERE owner_id=$2 "
-        "AND id = ANY($1::bigint[])) " if strict else ""
-    )
     try:
         row = await _retrying_fetchrow(
             pool,
-            "SELECT count(*) FILTER (WHERE ok) AS ok_n, "
-            "       count(*) FILTER (WHERE NOT ok) AS failed_n "
-            "  FROM (SELECT target, bool_or(status='ok') AS ok "
-            "          FROM operation_log "
-            "         WHERE op_id = ANY($1::bigint[]) AND target IS NOT NULL "
-            + _obus_reg.REAL_TARGET_SQL + owner_scope +
-            "           AND status IN ('ok', 'error') "
-            "         GROUP BY target) t",
-            await _obus_reg.retry_family_ids(pool, op_id, strict=strict),
+            _journal_counts_sql("$1", "$2" if strict else None),
+            (journal_ids if journal_ids is not None
+             else await _obus_reg.retry_family_ids(pool, op_id, strict=strict)),
             *((recovery_owner_id,) if strict else ()),
             log_ctx=f"[journal_counters op={op_id}]")
     except Exception:
