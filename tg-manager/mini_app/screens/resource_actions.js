@@ -123,13 +123,14 @@ function openCatalogResourceActions(item, type, id, trigger, fromCard = false) {
     }
   } else if (kind === 'bot') {
     if (item.is_owned === true) {
+      const origin = botActionOrigin(id, trigger);
       if (item.is_active === true) management.push(['Изменить профиль', () => openBotProfile(id)]);
       management.push(['Заметка', () => openBotNote(id)]);
       if (typeof item.is_active === 'boolean') {
         management.push([item.is_active ? 'Поставить на паузу' : 'Вернуть в работу',
-          () => botPowerConfirm(id, label, item.is_active)]);
+          () => botPowerConfirm(id, label, item.is_active, trigger, origin)]);
       }
-      removal.push(['Убрать бота из Infragram', () => botDeleteConfirm(id, label), {danger: true}]);
+      removal.push(['Убрать бота из Infragram', () => botDeleteConfirm(id, label, trigger, origin), {danger: true}]);
     }
   } else if (fromCard) {
     // Подтверждения и обновление карточки остаются в штатных обработчиках.

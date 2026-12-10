@@ -31,7 +31,7 @@ async function openBot(botId) {
   const resourceMenu = prepareResourceCardMenu('bd-resource-menu', 'bot', expected);
   const b = valid && BOTS.find(x => catalogResourceId(x, 'bot') === expected);
   const name = b?(b.username?'@'+b.username:(b.first_name||'Бот #'+expected)):'Бот';
-  CUR_BOT = valid ? {id:botId, name} : null;
+  CUR_BOT = valid ? {id:botId, name, scope:session} : null;
   txt('bd-name', esc(name));
   txt('bd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-botdetail');
@@ -59,8 +59,9 @@ async function openBot(botId) {
         <p>Подписчики: ${num(d.total_subscribers||0)}</p></div>`);
       return;
     }
-    txt('bd-body', buildBotDetail(d));
+    CUR_BOT.name = actual.username ? '@'+actual.username : (actual.first_name || 'Бот #'+expected);
     CUR_BOT.d = d;
+    txt('bd-body', buildBotDetail(d));
     resourceMenu(actual);
     modernizeIcons(document.getElementById('s-botdetail'));
   } catch(e) {
@@ -81,28 +82,75 @@ async function openBot(botId) {
 // Удаление (🗑) убирает бота из системы: из всех списков и из работы.
 // Раньше «убрать» и «выключить» писали один флаг, поэтому удалить бота было
 // нельзя вовсе — он всегда оставался в списке с кнопкой «Вернуть в работу».
-async function botPowerConfirm(botId, name, isActive) {
-  if (isActive) {
-    if (!await askConfirm(`Поставить бота ${name} на паузу?\n\nОн перестанет забирать обновления и не будет браться в работу. Подписчики, воронки и история сохранятся — вернуть можно здесь же кнопкой «Вернуть в работу».`)) return;
-  }
+const _botActionPending = new Set();
+
+function botActionOrigin(botId, trigger) {
+  const id = String(botId);
+  const screen = trigger?.closest('.screen');
+  const scope = _editorAuth(), revision = STACK_REV;
+  const here = STACK.at(-1) || 's-' + CUR;
+  const card = screen?.id === 's-botdetail' ? CUR_BOT : null;
+  const data = card?.d;
+  const active = () => Boolean(trigger?.isConnected && screen?.id === here &&
+    screen.classList.contains('show') && STACK_REV === revision && (STACK.at(-1) || 's-' + CUR) === here &&
+    _editorAuth() === scope && TK !== false &&
+    (here !== 's-botdetail' || (CUR_BOT === card && card?.scope === scope && card?.d === data && String(data?.bot?.bot_id) === id)));
+  if (!/^[1-9]\d{0,18}$/.test(id) || (id.length === 19 && id > '9223372036854775807') || !active()) return null;
+  return {id, screen, scope, active};
+}
+
+function _startBotAction(botId, origin) {
+  const id = String(botId);
+  if (origin?.id !== id || !origin.active() || _botActionPending.has(id)) return null;
+  _botActionPending.add(id);
+  let departed = false;
+  const changes = records => {
+    if (records.length && (!origin.screen.classList.contains('show') ||
+      records.some(row => !(row.oldValue || '').split(/\s+/).includes('show')))) departed = true;
+  };
+  const observer = new MutationObserver(changes);
+  observer.observe(origin.screen, {attributes:true, attributeFilter:['class'], attributeOldValue:true});
+  const active = () => {
+    changes(observer.takeRecords());
+    return !departed && origin.active();
+  };
+  return {scope:origin.scope, active, finish:() => {observer.disconnect(); _botActionPending.delete(id);}};
+}
+
+async function botPowerConfirm(botId, name, isActive, trigger, origin = botActionOrigin(botId, trigger)) {
+  const action = _startBotAction(botId, origin);
+  if (!action) return;
   try {
-    await api('/api/miniapp/bot/'+botId+'/toggle', {method:'PUT', body:JSON.stringify({active:!isActive})});
+    if (isActive) {
+      if (!await askConfirm(`Поставить бота ${name} на паузу?\n\nОн перестанет забирать обновления и не будет браться в работу. Подписчики, воронки и история сохранятся — вернуть можно здесь же кнопкой «Вернуть в работу».`)) return;
+    }
+    if (!action.active()) return;
+    await api('/api/miniapp/bot/'+botId+'/toggle', {method:'PUT', body:JSON.stringify({active:!isActive}),
+      editorScope:action.scope, editorActive:action.active});
+    if (!action.active()) return;
     toast(isActive ? '⏸ Бот на паузе — данные сохранены' : '🟢 Бот вернулся в работу');
     loadBots();
     if (document.getElementById('s-botdetail')?.classList.contains('show') &&
         String(CUR_BOT?.id) === String(botId)) openBot(botId);
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+  } catch(e) {
+    if (action.active()) toast('⚠️ '+errRu(e,'Ошибка'));
+  } finally {action.finish();}
 }
 
-async function botDeleteConfirm(botId, name) {
-  if (!await askConfirm(`Удалить бота ${name} из системы?\n\nОн пропадёт из всех списков и больше не будет браться в работу. Подписчики и история сохраняются в базе: чтобы вернуть бота, добавьте тот же токен заново.`)) return;
+async function botDeleteConfirm(botId, name, trigger, origin = botActionOrigin(botId, trigger)) {
+  const action = _startBotAction(botId, origin);
+  if (!action) return;
   try {
-    await api('/api/miniapp/bot/'+botId, {method:'DELETE'});
+    if (!await askConfirm(`Удалить бота ${name} из системы?\n\nОн пропадёт из всех списков и больше не будет браться в работу. Подписчики и история сохраняются в базе: чтобы вернуть бота, добавьте тот же токен заново.`) || !action.active()) return;
+    await api('/api/miniapp/bot/'+botId, {method:'DELETE', editorScope:action.scope, editorActive:action.active});
+    if (!action.active()) return;
     toast('🗑 Бот удалён из системы');
     if (document.getElementById('s-botdetail')?.classList.contains('show') &&
         String(CUR_BOT?.id) === String(botId)) back();
     loadBots();
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+  } catch(e) {
+    if (action.active()) toast('⚠️ '+errRu(e,'Ошибка'));
+  } finally {action.finish();}
 }
 
 function buildBotDetail(d) {
@@ -204,7 +252,7 @@ function buildBotDetail(d) {
     <div class="ui-resource-actions" role="group" aria-label="Основные действия бота">
       ${b.is_active
         ? `<button type="button" class="btn btn-p" onclick="openRelay(${bid},'${bnJs}')">💬 Входящие</button>`
-        : `<button type="button" class="btn btn-p" onclick="botPowerConfirm(${bid},'${bnJs}',false)">▶ Вернуть в работу</button>`}
+        : `<button type="button" class="btn btn-p" onclick="botPowerConfirm(${bid},'${bnJs}',false,this)">▶ Вернуть в работу</button>`}
       <button type="button" class="btn btn-s" onclick="openBotStats(${bid},'${bnJs}')">📊 Статистика</button>
       ${b.is_owned === true && b.is_active === true ? `
         <button type="button" class="btn btn-s" onclick="openBotProfile(${bid})">🎨 Профиль бота</button>
@@ -223,8 +271,8 @@ function buildBotDetail(d) {
     ${UI.resourceFold('Управление ботом', 'Пауза и удаление из системы', `
       <div class="ui-resource-grid">
         ${!b.is_active?`<button type="button" class="btn btn-s" onclick="openRelay(${bid},'${bnJs}')">💬 История входящих</button>`:''}
-        ${b.is_active?`<button type="button" class="btn btn-s" onclick="botPowerConfirm(${bid},'${bnJs}',true)">⏸ На паузу</button>`:''}
-        <button type="button" class="btn btn-d" onclick="botDeleteConfirm(${bid},'${bnJs}')" aria-label="Удалить бота">🗑 Удалить из системы</button>
+        ${b.is_active?`<button type="button" class="btn btn-s" onclick="botPowerConfirm(${bid},'${bnJs}',true,this)">⏸ На паузу</button>`:''}
+        <button type="button" class="btn btn-d" onclick="botDeleteConfirm(${bid},'${bnJs}',this)" aria-label="Удалить бота">🗑 Удалить из системы</button>
       </div>`)}
     <div style="height:16px"></div>`;
 }
