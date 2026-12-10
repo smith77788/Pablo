@@ -10,6 +10,7 @@ import io
 import json
 import os
 import re
+import secrets
 import zipfile
 from datetime import datetime
 
@@ -102,6 +103,17 @@ async def _fresh(name):
     finally:
         await admin.close()
     return await asyncpg.create_pool(_db(name), min_size=1, max_size=2)
+
+
+async def _create_test_login(pool, role: str) -> str:
+    """Create an unprivileged, disposable login under both trust and SCRAM."""
+    password = secrets.token_hex(24)
+    statement = await pool.fetchval(
+        "SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', $1::text, $2::text)",
+        role, password,
+    )
+    await pool.execute(statement)
+    return password
 
 
 async def _drop(name):

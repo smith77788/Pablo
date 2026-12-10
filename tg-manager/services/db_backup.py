@@ -46,6 +46,9 @@ log = logging.getLogger(__name__)
 _INTERVAL_SEC = int(os.getenv("DB_BACKUP_INTERVAL_SEC", str(6 * 3600)))  # каждые 6ч
 _PART_LIMIT = 49 * 1024 * 1024   # 49 МБ — под лимит Telegram Bot API (50 МБ)
 _ARCHIVE_VERSION = 1
+# Although named logs, these are the durable inputs to the fleet/day budgets.
+# A drill can identify omitted inputs, not prove completeness of present rows.
+_FLEET_BUDGET_LEDGERS = frozenset({"operation_audit", "dm_campaign_log"})
 # Отправка файла в Telegram: щедрый таймаут (загрузка до 49 МБ) + повторы, чтобы
 # сетевой блип не ронял бэкап (инцидент «Request timeout error» при /backup).
 _SEND_TIMEOUT_S = 300
@@ -583,6 +586,9 @@ async def restore_drill(pool, archive: bytes) -> dict:
     columns = _archive_columns(tables)
     sequences = _archive_sequence_values(manifest)
     report = {"ok": False, "tables": 0, "rows": 0, "mismatched": [], "skipped": []}
+    absent_ledgers = sorted(_FLEET_BUDGET_LEDGERS.difference(tables)) if "tg_accounts" in tables else []
+    if "tg_accounts" in tables:
+        report["missing_fleet_budget_ledgers"] = absent_ledgers
     schema = "pg_temp"
     async with pool.acquire() as conn:
         tr = conn.transaction()
@@ -608,7 +614,8 @@ async def restore_drill(pool, archive: bytes) -> dict:
                     report["mismatched"].append(f"{tbl}: {got} из {want}")
             counters = report["sequence_checks"] = await _drill_sequence_checks(conn, sequences)
             report["ok"] = bool(report["tables"]) and not (
-                report["mismatched"] or report["skipped"] or counters["missing"] or counters["out_of_range"])
+                report["mismatched"] or report["skipped"] or counters["missing"] or counters["out_of_range"]
+                or absent_ledgers)
         finally:
             await tr.rollback()
     return report
@@ -767,14 +774,19 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
                 else:
                     mismatched = len(rep["mismatched"])
                     skipped = len(rep["skipped"])
+                    missing_budgets = len(rep.get("missing_fleet_budget_ledgers", ()))
                     missing = len(counters["missing"])
                     out_of_range = len(counters["out_of_range"])
                     log.error("db_backup: учение восстановления не пройдено: расхождения=%d, "
-                              "отсутствуют таблицы=%d, отсутствуют счётчики=%d, вне границ=%d",
-                              mismatched, skipped, missing, out_of_range)
+                              "отсутствуют таблицы=%d, отсутствуют счётчики=%d, вне границ=%d, "
+                              "отсутствуют журналы лимитов флота=%d",
+                              mismatched, skipped, missing, out_of_range, missing_budgets)
                     note = (note + "\n" if note else "") + (
                         f"⚠️ Учение не пройдено. Таблицы: расхождения {mismatched}, отсутствуют {skipped}. "
                         f"Счётчики: отсутствуют {missing}, вне границ {out_of_range}.")
+                    if missing_budgets:
+                        note += ("\n⚠️ Резервная копия не содержит все журналы дневных лимитов флота. "
+                                 "Не запускайте операции после восстановления до проверки лимитов.")
             except Exception as e:
                 # PostgreSQL COPY errors can include a literal field value or a
                 # complete source row. Keep the SQLSTATE, not the raw exception.
