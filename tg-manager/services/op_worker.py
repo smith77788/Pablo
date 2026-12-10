@@ -19087,7 +19087,10 @@ async def _exec_check_accounts_health(
     # которые в этот момент ведут другую операцию или прогрев — две сессии
     # на одном auth-key дают AUTH_KEY_DUPLICATED и убивают сессию.
     # Освобождение — централизованно в finally _run_op_task по op_id.
+    candidate_accounts = len(accounts)
     accounts = await _claim_available_accounts(op_id, accounts, owner_id)
+    not_claimed = candidate_accounts - len(accounts)
+    lease_receipt = {"candidate_accounts": candidate_accounts, "not_claimed": not_claimed}
     if not accounts:
         return {"status": "requeue",
                 "summary": "⏳ Все аккаунты заняты другими операциями — попробуйте позже"}
@@ -19119,7 +19122,8 @@ async def _exec_check_accounts_health(
     reactivated = 0
     errors = 0
     # Несостоявшиеся проверки не меняют состояние плиток.
-    unchanged = superseded = n_rejected
+    superseded = n_rejected
+    unchanged = n_rejected + not_claimed
     save_unavailable = 0
     # Разбивка спам-блока на временный/вечный (из spambot-ответа), чтобы
     # результат проверки показывал их раздельно — как отдельные счётчики/папки
@@ -19301,22 +19305,26 @@ async def _exec_check_accounts_health(
                 ready.append(lane)
 
     await asyncio.gather(*(_lane_worker() for _ in range(parallel)))
+    omitted_note = (f"\n⏸ Не допущены к проверке: {not_claimed} из {candidate_accounts} — не получили аренду в этой попытке."
+                    if not_claimed else "")
     if cancelled:
         return {
             "status": "cancelled",
             "checked": probed,
-            "summary": f"Отменено. Проверено: {probed}/{n}",
+            "summary": f"Отменено. Проверено: {probed}/{n}" + omitted_note,
+            **lease_receipt,
         }
 
     if attempt_ended:
         await _verdict_store.settle_deferred_intent(pool, op_id, owner_id, _WORKER_ID, claimed_at)
         return {"status": "partial", "checked": probed,
-                "reason": "Попытка проверки перестала быть текущей"}
+                "reason": "Попытка проверки перестала быть текущей", **lease_receipt}
 
     if admission_unavailable:
         return {"status": "partial", "checked": probed, "superseded": superseded,
                 "save_unavailable": save_unavailable, "status_counts": status_counts,
-                "reason": "Не удалось подтвердить допуск; новые подключения остановлены"}
+                "reason": "Не удалось подтвердить допуск; новые подключения остановлены",
+                **lease_receipt}
 
     # Вся раскладка — ОДНОЙ строкой и в порядке важности, а не по алфавиту
     # кодов. Плашка исхода показывает первые строки итога; при раскладке
@@ -19341,7 +19349,7 @@ async def _exec_check_accounts_health(
     deact_note = f"\n🔒 Деактивировано: {deactivated}" if deactivated else ""
     react_note = f"\n🔄 Восстановлено: {reactivated}" if reactivated else ""
     summary = (f"🔍 Проверено {probed} аккаунтов\n" + " · ".join(parts)
-               + unchanged_note + deact_note + react_note)
+               + omitted_note + unchanged_note + deact_note + react_note)
 
     # Preserve the whole current active owner cohort: its history is used
     # for fleet-wide charts, even when this check selected only one account.
@@ -19367,7 +19375,9 @@ async def _exec_check_accounts_health(
             summary += "\nℹ️ Обновление истории здоровья не подтверждено."
 
     return {
-        "status": "partial" if superseded or save_unavailable or status_counts.get("session_busy") else "done",
+        "status": ("partial" if not_claimed or superseded or save_unavailable
+                   or status_counts.get("session_busy") else "done"),
+        **lease_receipt,
         "checked": probed,
         "superseded": superseded,
         "save_unavailable": save_unavailable,
