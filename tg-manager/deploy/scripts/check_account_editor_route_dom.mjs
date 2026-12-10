@@ -16,12 +16,22 @@ try {
     const page = await browser.newPage({ viewport: { width, height: 844 }, serviceWorkers: 'block' });
     page.setDefaultTimeout(5000);
     const errors = [], posts = [], reads = [];
+    const riskResponse = new Map();
+    const riskDelays = new Map();
     page.on('pageerror', error => errors.push(error.message));
     const account = id => ({ id, first_name: 'Account ' + id, account_notes: 'Note ' + id, cluster: 'original', stage: 'ready' });
     await page.route('**/*', async route => {
       const req = route.request(), url = new URL(req.url()), name = url.pathname;
       if (url.hostname !== 'account-editor.test') return route.abort();
       if (name.endsWith('/telegram-web-app.js')) return route.fulfill({ contentType: 'application/javascript', body: '' });
+      const riskMatch = name.match(/^\/api\/miniapp\/account\/(11|22)\/ban_risk$/);
+      if (riskMatch) {
+        const [, id] = riskMatch;
+        const delay = riskDelays.get(id);
+        if (delay) { delay.start(); await delay.done; }
+        const data = riskResponse.get(id);
+        return route.fulfill({ contentType:'application/json', body:JSON.stringify(data===undefined?{failed:true}:data) });
+      }
       const match = name.match(/^\/api\/miniapp\/account\/(11|22)(?:\/(note|meta))?$/);
       if (match) {
         const [, id, action] = match;
@@ -43,6 +53,8 @@ try {
       return route.fulfill({ path: file, contentType: { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css' }[path.extname(file)] });
     });
     await page.addInitScript(colorScheme => {
+      // Only initialize the intercepted top-level Mini App, not sandboxed previews.
+      if (window.top !== window.self || window.origin !== 'http://account-editor.test') return;
       const noop = () => {};
       window.__lzNoIdle = true;
       const wa = { initData: 'fixture-data', initDataUnsafe: { user: { id: 1, first_name: 'Test' } },
@@ -85,6 +97,34 @@ try {
       await page.evaluate(i => window.fixtureSaves[i], i);
     };
 
+    const risk = page.locator('#acdBanRisk');
+    const noScore = 'Риск бана посчитать не вышло — это не «риск низкий».';
+    for(const value of [
+      null,
+      {account_id:22,risk_score:101,failed:false,risk_label:'Старая оценка',reasons:[]},
+      {account_id:11,risk_score:44,failed:false,risk_label:'Не тот аккаунт',reasons:[]},
+      {account_id:22,risk_score:44,failed:false,risk_label:'Оценка',reasons:'не список'},
+    ]){
+      riskResponse.set('22',value);
+      await card(22);
+      await risk.getByText(noScore,{exact:true}).waitFor({timeout:1800});
+    }
+    const currentRisk={account_id:22,risk_score:27,failed:false,risk_label:'Умеренный',reasons:['Локальная причина']};
+    const oldRisk={account_id:11,risk_score:99,failed:false,risk_label:'Устаревший',reasons:[]};
+    let startOld,finishOld;
+    const started=new Promise(r=>{startOld=r;});
+    riskDelays.set('11',{start:startOld,done:new Promise(r=>{finishOld=r;})});
+    riskResponse.set('11',oldRisk);riskResponse.set('22',currentRisk);
+    await card(11);await started;
+    await card(22);
+    await risk.getByText('Умеренный · 27/100').waitFor();
+    const oldReply=page.waitForResponse(r=>r.url().endsWith('/11/ban_risk'));
+    finishOld();await oldReply;await page.evaluate(()=>new Promise(requestAnimationFrame));
+    riskDelays.delete('11');
+    assert.match(await risk.innerText(),/Умеренный · 27\/100/);
+    assert.doesNotMatch(await risk.innerText(),/Устаревший|99\/100/);
+    assert.deepEqual(posts,[]);
+    assert.deepEqual(errors,[]);
     let write=0;
     if(!process.env.EDITOR_ERRORS_TEST){
       await card(22);

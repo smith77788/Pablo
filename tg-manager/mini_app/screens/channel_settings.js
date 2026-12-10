@@ -79,9 +79,15 @@ function _csSetPane(state, modal, pane) {
   }
 }
 
+function _csValidUsername(value) {
+  return typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(value);
+}
+
 function _csRender(state, message = '', failed = false, focusKey = '') {
   if (!_csCurrent(state)) return;
   const d = state.data, s = d.settings, g = s.is_group;
+  const publicUsername = _csValidUsername(s.username) ? s.username : '';
+  const noPublicAddress = s.username == null || s.username === '';
   const what = g ? 'группы' : 'канала';
   const stats = [['Участники',s.members],['Администраторы',s.admins],['В чёрном списке',s.banned],
     ...(s.requests_pending ? [['Заявки',s.requests_pending]] : [])];
@@ -135,8 +141,8 @@ function _csRender(state, message = '', failed = false, focusKey = '') {
           </label>
           <button type="button" class="btn btn-s" data-cs-control="save-address" aria-label="Сохранить адрес">Сохранить</button>
         </div>
-        <div class="cs-hint">${s.username ? `Публичный: <button type="button" class="cs-open-public" data-cs-public>t.me/${esc(s.username)} ↗</button>`
-          : 'Частный: доступ по приглашению'}</div>
+        <div class="cs-hint">${publicUsername ? `Публичный: <button type="button" class="cs-open-public" data-cs-public>t.me/${esc(publicUsername)} ↗</button>`
+          : noPublicAddress ? 'Частный: доступ по приглашению' : 'Публичный адрес не подтверждён'}</div>
         ${_csToggle('noforwards','Запретить копирование',s.noforwards)}
         ${_csSelect('reactions','Реакции',s.reactions || 'all',
           [['all','Все'],['none','Выключены'],...(s.reactions === 'some' ? [['some','Выборочно (в Telegram)']] : [])])}
@@ -174,7 +180,9 @@ function _csRender(state, message = '', failed = false, focusKey = '') {
     };
   }
   const publicLink = modal.querySelector('[data-cs-public]');
-  if (publicLink) publicLink.onclick = () => { if (_csCurrent(state)) openTgUser(s.username); };
+  if (publicLink) publicLink.onclick = () => {
+    if (publicLink.isConnected && _csCurrent(state)) openTgUser(publicUsername);
+  };
   modal.querySelector('#csUsername').oninput = event => { state.draft = event.target.value; };
   modal.querySelector('[data-cs-control="save-address"]').onclick = event => csSaveUsername(event.currentTarget, state);
   if (focusKey) {
@@ -236,7 +244,7 @@ async function csSaveUsername(btn, state = _csActive) {
   const raw = (state.draft ?? state.data.settings.username ?? '').trim();
   const link = raw.match(/^(?:https?:\/\/)?t\.me\/([A-Za-z][A-Za-z0-9_]{3,31})\/?$/i);
   const v = link ? link[1] : raw.replace(/^@/,'');
-  if (raw && !/^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(v)) {
+  if (raw && !_csValidUsername(v)) {
     _csStatus('Адрес начинается с латинской буквы, 4–32 символа: буквы, цифры и «_».',true);
     document.getElementById('csUsername')?.focus();
     return;

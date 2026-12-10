@@ -1,20 +1,16 @@
-"""Настройки канала: адрес t.me/username стал ссылкой «открыть в Telegram».
-Раньше в блоке «Тип канала» публичный адрес показывался простым текстом —
-посмотреть сам канал в Telegram можно было, только переписав имя руками. Теперь
-это кликабельная ссылка, зовущая общий помощник openTgUser(username): внутри
-Telegram через openTelegramLink, вне — новым окном или копией.
-"""
-import re
+"""The channel modal keeps the public address out of an inline JS attribute."""
+
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CS = (ROOT / "mini_app/screens/channel_settings.js").read_text(encoding="utf-8")
 
 
-def test_public_address_is_a_telegram_link():
-    # имя экранируется для JS-обработчика, зовётся общий помощник
-    assert "openTgUser(" in CS
-    assert "escJs(s.username)" in CS
-    # ссылка строится только для публичного канала (есть username)
-    assert "s.username ?" in CS
-    assert "t.me/" in CS
+def test_public_address_uses_a_separate_dom_handler():
+    # Runtime behaviour (current card, invalid and private addresses, no writes)
+    # lives in test_channel_settings_dom.py. Keep the DOM/text boundary explicit.
+    markup = CS.split("data-cs-public>", 1)[0].rsplit("<button", 1)[-1]
+    assert "type=\"button\"" in markup
+    assert "onclick" not in markup
+    assert "t.me/${esc(publicUsername)}" in CS
+    assert "openTgUser(publicUsername)" in CS

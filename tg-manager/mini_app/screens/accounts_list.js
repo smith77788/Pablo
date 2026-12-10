@@ -647,7 +647,10 @@ async function loadAccBanRisk(accId, isCurrent, session) {
     return;
   }
   if (!el.isConnected || !isCurrent()) return;
-  if (d.failed || typeof d.risk_score !== 'number' || !Number.isFinite(d.risk_score)) {
+  if (!d || d.failed !== false || d.account_id !== accId ||
+      !Number.isInteger(d.risk_score) || d.risk_score < 0 || d.risk_score > 100 ||
+      typeof d.risk_label !== 'string' || !d.risk_label.trim() ||
+      !Array.isArray(d.reasons) || !d.reasons.every(reason => typeof reason === 'string')) {
     // Ноль баллов читается как «всё спокойно» — а посчитать не вышло.
     el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Риск бана посчитать не вышло — это не «риск низкий».</div>';
     return;
@@ -658,10 +661,10 @@ async function loadAccBanRisk(accId, isCurrent, session) {
   el.innerHTML = '<div class="card" style="padding:10px 12px">'
     + '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">'
     + '<div style="font-weight:600;font-size:13px">⚠️ Риск бана за сутки</div>'
-    + '<div style="font-size:13px;color:' + col + '">' + esc(d.risk_label || '') + ' · '
+    + '<div style="font-size:13px;color:' + col + '">' + esc(d.risk_label) + ' · '
     + num(sc) + '/100</div></div>'
-    + ((d.reasons || []).length
-        ? (d.reasons || []).map(r => '<div style="font-size:12px;color:var(--hint);margin-top:3px">• '
+    + (d.reasons.length
+        ? d.reasons.map(r => '<div style="font-size:12px;color:var(--hint);margin-top:3px">• '
             + esc(r) + '</div>').join('')
         : '<div style="font-size:12px;color:var(--hint);margin-top:3px">Поводов за сутки не нашлось.</div>')
     + '</div>';
