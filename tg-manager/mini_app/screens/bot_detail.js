@@ -257,28 +257,57 @@ async function openBotFunnels(botId, botName) {
 // токену вручную, к аккаунту не привязаны и сюда не попадают — только в общий
 // раздел. Выбор → карточка бота (openBot) с управлением.
 async function openAccountBots(accId) {
-  ACC_CONSOLE_ID = accId;
+  const screen = 's-accbots', id = typeof accId === 'string' && /^[1-9]\d{0,9}$/.test(accId) ? Number(accId) : accId;
+  const valid = Number.isInteger(id) && id > 0 && id <= 2147483647;
+  const read = _botStartRead(screen, id), session = _editorAuth();
+  ACC_CONSOLE_ID = valid ? id : null;
+  const visible = () => _botScreenReads.get(screen) === read && ACC_CONSOLE_ID === id &&
+    document.getElementById(screen)?.classList.contains('show');
+  const active = () => visible() && _botOwnsRead(screen, read) && session === _editorAuth();
   push('s-accbots');
   txt('accbotList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!valid) {
+    txt('accbotList', invalidResourceNotice('Не удалось определить аккаунт. Откройте карточку из списка.'));
+    return;
+  }
   try {
-    const d = await api('/api/miniapp/account/'+accId+'/bots');
-    const list = d.bots || [];
-    if (!list.length) {
+    const d = await api('/api/miniapp/account/'+id+'/bots', {editorScope:session, editorActive:active});
+    if (!visible()) return;
+    if (!active()) throw new Error('Сеанс изменился');
+    const list = d?.bots;
+    if (!Array.isArray(list) || !Number.isSafeInteger(d.total) || d.total < list.length) {
+      throw new Error('Не удалось подтвердить список ботов.');
+    }
+    // Older servers do not send the account ID. The scoped URL still
+    // applies; require a match whenever the identity field is present.
+    if ('account_id' in d && d.account_id !== id) throw new Error('Ответ не совпал с выбранным аккаунтом.');
+    const ids = new Set();
+    const rows = list.map(b => {
+      const exact = b && catalogResourceId(b, 'bot');
+      if (!/^[1-9]\d{0,18}$/.test(exact || '') || (exact.length === 19 && exact > '9223372036854775807')
+          || !Number.isInteger(b.bot_id) || Number(exact) !== b.bot_id || ids.has(exact)) {
+        throw new Error('Не удалось подтвердить список ботов.');
+      }
+      ids.add(exact);
+      const title = b.first_name || (b.username ? '@'+b.username : 'Бот #'+exact);
+      const sub = [b.username?'@'+esc(b.username):'', b.is_active?'🟢 активен':'⚪ выключен'].filter(Boolean).join(' · ');
+      return `<button type="button" class="li tap" aria-label="${esc(title)}" style="width:100%;text-align:left" onclick="openBot('${exact}')">
+        <span class="row-ico" style="background:var(--bg-green-16)">🤖</span>
+        <span class="li-body"><span class="li-name">${esc(title)}</span><span class="li-sub">${sub}</span></span>
+        <span class="li-right"><span class="chev">›</span></span></button>`;
+    });
+    if (!list.length && !d.total && d.account_id === id) {
       txt('accbotList', empty('🤖','У аккаунта нет ботов',
         'Боты, созданные через этот аккаунт в фабрике, появятся здесь. Добавленные по токену вручную — в общем разделе «Боты».'));
       return;
     }
-    txt('accbotList', list.map(b => {
-      const name = esc(b.first_name || (b.username ? '@'+b.username : 'Бот #'+b.bot_id));
-      const sub = [b.username?'@'+esc(b.username):'', b.is_active?'🟢 активен':'⚪ выключен'].filter(Boolean).join(' · ');
-      return `<div class="li tap" onclick="openBot(${b.bot_id})">
-        <div class="row-ico" style="background:var(--bg-green-16)">🤖</div>
-        <div class="li-body"><div class="li-name">${name}</div><div class="li-sub">${sub}</div></div>
-        <div class="li-right"><span class="chev">›</span></div></div>`;
-    // Потолок выборки — 500; если ботов больше, список обрывается молча —
-    // сервер присылает честный total, и строка ниже сообщает об остатке.
-    }).join('') + anCap(list.length, d.total, 'бот', 'бота', 'ботов'));
-  } catch(e) { txt('accbotList', errHtml(errRu(e),'openAccountBots('+accId+')')); }
+    if (!list.length) throw new Error('Не удалось подтвердить список ботов.');
+    txt('accbotList', rows.join('') + anCap(list.length, d.total, 'бот', 'бота', 'ботов'));
+  } catch(e) {
+    if (!visible()) return;
+    txt('accbotList', active() ? errHtml(errRu(e), retryCall('openAccountBots', id))
+      : invalidResourceNotice('Сеанс изменился. Откройте карточку заново из списка.'));
+  }
 }
 
 function openBcastForBot(botId, botName, recipCount) {

@@ -1866,19 +1866,33 @@ def setup_routes(app: web.Application, pool) -> None:
             acc_id = int(request.match_info["acc_id"])
         except (KeyError, ValueError):
             return _err("Неверный идентификатор аккаунта", 400)
-        rows = await _safe_fetch(pool,
-            "SELECT bot_id, username, first_name, is_active FROM managed_bots "
-            "WHERE added_by=$1 AND acc_id=$2 AND deleted_at IS NULL "
-            "ORDER BY added_at DESC, bot_id LIMIT 500",
-            uid, acc_id)
-        # См. выше: при потолке в 500 длина страницы — не итог.
-        total = await _safe_count(pool,
-            "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 AND acc_id=$2 "
-            "AND deleted_at IS NULL",
-            uid, acc_id)
-        return _json_resp({"bots": rows, "total": total,
-                           "page": {"limit": 500, "shown": len(rows or []),
-                                    "has_more": len(rows or []) < total}})
+        if not 0 < acc_id <= 2_147_483_647:
+            return _err("Неверный идентификатор аккаунта", 400)
+        try:
+            # Keep the exact bot identity and count from the same snapshot.
+            rows = await pool.fetch(
+                "SELECT b.bot_id, b.bot_id_text, b.username, b.first_name, b.is_active, b.total_count "
+                "FROM tg_accounts a LEFT JOIN LATERAL ("
+                "  SELECT bot_id, bot_id::text AS bot_id_text, username, first_name, is_active, "
+                "         added_at, COUNT(*) OVER() AS total_count "
+                "  FROM managed_bots WHERE added_by=$1 AND acc_id=$2 AND deleted_at IS NULL "
+                "    AND acc_id=a.id ORDER BY added_at DESC, bot_id LIMIT 500"
+                ") b ON TRUE WHERE a.id=$2 AND a.owner_id=$1 "
+                "ORDER BY b.added_at DESC, b.bot_id",
+                uid, acc_id,
+            )
+        except Exception as exc:
+            log.warning("account_bots: не удалось прочитать список (%s)", type(exc).__name__)
+            return _err("Список ботов недоступен. Попробуйте ещё раз.", 503)
+        if not rows:
+            return _err("Аккаунт недоступен. Откройте его из своего списка.", 404)
+        # The left join emits a NULL bot row for a verified empty account.
+        total = rows[0]["total_count"] or 0
+        bots = [{k: row[k] for k in ("bot_id", "bot_id_text", "username", "first_name", "is_active")}
+                for row in rows if row["bot_id"] is not None]
+        return _json_resp({"account_id": acc_id, "bots": bots, "total": total,
+                           "page": {"limit": 500, "shown": len(bots),
+                                    "has_more": len(bots) < total}})
 
     async def account_spamblock_appeal(request: web.Request) -> web.Response:
         """Снятие спамблока: запрос в @SpamBot с проходом по кнопкам аппеляции.

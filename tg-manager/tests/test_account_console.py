@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from tests.miniapp_source import api_source, miniapp_source
+from tests.miniapp_source import api_source, js_function, miniapp_source
 
 ROOT = Path(__file__).resolve().parents[1]
 API = api_source()
@@ -218,12 +218,11 @@ def test_account_bots_scoped_by_account():
     assert '"/api/miniapp/account/{acc_id}/bots"' in API, "нет маршрута ботов аккаунта"
     m = re.search(r"async def account_bots\(", API)
     assert m
-    body = API[m.start(): m.start() + 1200]
+    body = API[m.start(): API.index("async def account_spamblock_appeal(", m.end())]
     assert "WHERE added_by=$1 AND acc_id=$2" in body, "боты не скоупятся по аккаунту"
+    assert "a.id=$2 AND a.owner_id=$1" in body, "не подтверждено владение аккаунтом"
     assert re.search(r"push\('s-accbots'\)", HTML), "к экрану ботов аккаунта нет входа"
-    m2 = re.search(r"function openAccountBots\(", HTML)
-    assert m2 and "openBot(" in HTML[m2.start(): m2.start() + 1400], \
-        "из списка нельзя открыть карточку бота"
+    assert "openBot(" in js_function("openAccountBots"), "из списка нельзя открыть карточку бота"
 
 
 def test_bot_factory_records_creating_account():
