@@ -403,3 +403,35 @@ for (const width of [320,390]) {
     assert.deepEqual(writes,[]);
   });
 }
+
+for (const width of [320,390]) {
+  test(`${width}px: already-rendered channel survives same-session Back but not a scope change`, async t => {
+    const {p,next,auth,writes,requests}=await fixture(t,width);
+    await p.evaluate(()=>{window.renderedChannel=openChannel('44');});
+    await (await next()).reply({channel:row(44,'Частная тестовая карточка')});
+    await p.evaluate(()=>window.renderedChannel);
+    await body(p).getByText('Частная тестовая карточка',{exact:true}).waitFor();
+    assert.ok(await menu(p).isVisible());
+    const actions=p.locator('#resourceActions');
+    await menu(p).click();
+    assert.match(await actions.locator('h2').textContent(),/Частная тестовая карточка/);
+    const oldButton=await actions.locator('#resourceActionsPrimary button, #resourceActionsSecondary button').first().elementHandle();
+    await p.evaluate(()=>back()); // close the dialog, not the card
+    const before=auth.length;
+    await p.evaluate(()=>{push('s-bots');back();});
+    assert.ok(await body(p).getByText('Частная тестовая карточка',{exact:true}).isVisible());
+    assert.ok(await menu(p).isVisible());
+    await p.evaluate(()=>{push('s-accdialogs');TK='new-synthetic-owner';back();});
+    await flush(p);
+    assert.doesNotMatch(await detail(p).textContent(),/Частная тестовая карточка/);
+    assert.match(await body(p).textContent(),/Сеанс изменился/);
+    assert.ok(await menu(p).isHidden());
+    await menu(p).evaluate(el=>el.click());
+    assert.equal(await p.locator('#resourceActions[open]').count(),0);
+    assert.doesNotMatch(await actions.textContent(),/Частная тестовая карточка/);
+    assert.equal(await oldButton.evaluate(button=>button.isConnected),false);
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[]);
+    assert.equal(auth.length,before);
+  });
+}

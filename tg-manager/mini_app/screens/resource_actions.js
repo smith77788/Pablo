@@ -226,7 +226,7 @@ function bindCatalogResourceActions(root, type, items) {
   });
 }
 
-function prepareResourceCardMenu(buttonId, type, id) {
+function prepareResourceCardMenu(buttonId, type, id, isCurrent) {
   const button = document.getElementById(buttonId);
   if (!button) return () => {};
   button.hidden = true;
@@ -235,7 +235,10 @@ function prepareResourceCardMenu(buttonId, type, id) {
   button.resourceMenuRequest = request;
   return item => {
     if (!item || button.resourceMenuRequest !== request || !/^-?[1-9]\d*$/.test(String(id))) return;
-    button.onclick = () => openCatalogResourceActions(item, type, String(id), button, true);
+    button.onclick = () => {
+      if (button.resourceMenuRequest !== request || button.hidden || (isCurrent && !isCurrent())) return;
+      openCatalogResourceActions(item, type, String(id), button, true);
+    };
     button.hidden = false;
   };
 }
@@ -266,6 +269,8 @@ function showResourceActions(title, actions, trigger) {
     .filter(([, items]) => items.length);
   if (!dialog || dialog.open || !(actions.primary.length || groups.length)) return;
   dialog.botCatalogueOrigin = Boolean(trigger?.closest?.('#s-bots'));
+  dialog.channelCardOrigin = trigger?.id === 'chd-resource-menu';
+  const channelScope = dialog.channelCardOrigin ? _editorAuth() : null;
   document.getElementById('resourceActionsTitle').textContent = title;
   let restoreFocus = true;
   const more = document.getElementById('resourceActionsMore');
@@ -284,6 +289,11 @@ function showResourceActions(title, actions, trigger) {
     button.classList.toggle('resource-action-danger', options?.danger === true);
     button.textContent = label;
     button.addEventListener('click', () => {
+      if (!dialog.open || !button.isConnected) return;
+      if (channelScope !== null && _editorAuth() !== channelScope) {
+        withdrawChannelCardMenu();
+        return;
+      }
       restoreFocus = false;
       dialog.close();
       if (trigger?.isConnected) trigger.focus();
@@ -327,9 +337,17 @@ function showResourceActions(title, actions, trigger) {
 }
 
 function withdrawBotCatalogueMenu() {
+  _withdrawResourceActions('botCatalogueOrigin');
+}
+
+function withdrawChannelCardMenu() {
+  _withdrawResourceActions('channelCardOrigin');
+}
+
+function _withdrawResourceActions(origin) {
   const dialog = document.getElementById('resourceActions');
-  if (dialog?.botCatalogueOrigin !== true) return;
-  dialog.botCatalogueOrigin = false;
+  if (dialog?.[origin] !== true) return;
+  dialog[origin] = false;
   if (dialog.open) dialog.close();
   for (const id of ['resourceActionsTitle','resourceActionsPrimary','resourceActionsSecondary']) {
     document.getElementById(id)?.replaceChildren();
