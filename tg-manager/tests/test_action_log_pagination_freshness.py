@@ -11,11 +11,12 @@ SCREEN = ROOT / "mini_app/screens/action_log.js"
 _HARNESS = r"""
 const assert=require('node:assert/strict'), vm=require('node:vm'), fs=require('node:fs');
 const writes={}, requests=[], timers=new Map();
-let count=0;
+let count=0, shown=true, scope;
 const ctx=vm.createContext({
   TK:'synthetic', URLSearchParams,
+  _editorAuth:()=>{if(scope?.token!==ctx.TK)scope={token:ctx.TK};return scope;},
   document:{getElementById:id=>({children:[{dataset:{v:''},classList:{toggle(){}},setAttribute(){}}],
-    classList:{contains(){return true;}}})},
+    classList:{contains(){return shown;}}})},
   txt:(id,html)=>{writes[id]=html;},
   api:url=>new Promise((resolve,reject)=>requests.push({url,resolve,reject})),
   listOf:(d,k)=>d[k]||[], esc:String,num:x=>x,opRu:x=>x,ago:()=>'',nfDayLabel:()=>'',
@@ -37,7 +38,7 @@ async function begin(){
  case 'debounce': {
    await begin();
    ctx.alSearch('новый фильтр');
-   ctx.alMore();
+   ctx.loadMoreActionLog();
    assert.equal(requests.length,1);
    assert.equal(writes.alList,'');
    const cb=timers.values().next().value;
@@ -48,6 +49,16 @@ async function begin(){
    requests[1].resolve(pg([e(2,'подтверждённая строка')],0,1));await flush();
    assert.match(writes.alList,/подтверждённая строка/);
    assert.doesNotMatch(writes.alList,/прошлая строка/);
+   break;
+ }
+ case 'hidden': {
+   await begin();
+   ctx.alSearch('скрытый поиск');
+   shown=false;
+   const cb=timers.values().next().value;
+   cb();
+   await flush();
+   assert.equal(requests.length,1);
    break;
  }
  case 'session': {
@@ -81,6 +92,39 @@ async function begin(){
    assert.doesNotMatch(writes.alList,/За неделю нет совпадений/);
    break;
  }
+ case 'session-settled': {
+   await begin();
+   const pending=ctx.loadActionLog(true);
+   ctx.TK='other-synthetic-session';
+   requests[1].resolve(pg([e(2,'чужой момент времени')],1,2));await pending;
+   assert.equal(writes.alList,'');
+   assert.equal(writes.alTeam,'');
+   assert.match(writes.alMore,/Сеанс изменился/);
+   assert.doesNotMatch(writes.alMore,/Повторить/);
+   break;
+ }
+ case 'team-session-settled': {
+   await begin();
+   const pending=ctx.loadActionLogTeam();
+   ctx.TK='other-synthetic-session';
+   requests[1].resolve({members:[],total:0});await pending;
+   assert.equal(writes.alList,'');
+   assert.equal(writes.alTeam,'');
+   assert.match(writes.alMore,/Сеанс изменился/);
+   break;
+ }
+ case 'denied': {
+   await begin();
+   const pending=ctx.loadActionLog(true);
+   requests[1].reject(Object.assign(new Error('fixture decline'),{status:403}));await pending;
+   assert.match(writes.alMore,/Нет доступа/);
+   assert.doesNotMatch(writes.alMore,/строки сохранены|fixture decline/);
+   assert.equal(writes.alList,'');
+   const retry=ctx.loadActionLog(false);
+   assert.match(requests[2].url,/offset=0/);
+   requests[2].resolve(pg([],0,0));await retry;
+   break;
+ }
  case 'retry': {
    await begin();
    const pending=ctx.loadActionLog(true);
@@ -99,7 +143,7 @@ async function begin(){
 """
 
 
-@pytest.mark.parametrize("scenario", ["debounce", "session", "duplicates", "malformed", "retry"])
+@pytest.mark.parametrize("scenario", ["debounce", "hidden", "session", "duplicates", "malformed", "retry", "denied", "session-settled", "team-session-settled"])
 def test_action_log_loads_only_current_verified_page(scenario):
     if not shutil.which("node"):
         pytest.skip("нужен Node")
