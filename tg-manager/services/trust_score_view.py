@@ -19,6 +19,11 @@ def trust_neutral_pause_sql(alias: str) -> str:
     p = f"{alias}." if alias else ""
     return f"""(
         {p}trust_neutral_pause_at IS NOT NULL
+        AND EXISTS (
+            SELECT 1 FROM public.trust_protective_pause_gate gate
+            WHERE gate.id=1 AND gate.enabled_since IS NOT NULL
+              AND {p}trust_neutral_pause_at >= gate.enabled_since
+        )
         AND ({p}last_flood_at IS NULL OR {p}last_flood_at < {p}trust_neutral_pause_at)
         AND {p}cooldown_until IS NOT NULL
     )"""

@@ -35,7 +35,7 @@ async def test_pool_rejects_incomplete_trust_pause_schema(local_test_dsn, monkey
             await conn.execute(f"DROP TRIGGER {trigger} ON tg_accounts")
             await conn.execute(
                 f"CREATE TRIGGER {trigger} BEFORE UPDATE OF status_reason ON tg_accounts "
-                f"FOR EACH ROW EXECUTE FUNCTION {trigger}()",
+                "FOR EACH ROW EXECUTE FUNCTION tg_accounts_fence_trust_neutral_pause()",
             )
         else:
             await conn.execute("ALTER TABLE tg_accounts RENAME COLUMN trust_neutral_pause_at TO fixture_pause_renamed")
@@ -53,7 +53,7 @@ async def test_pool_rejects_incomplete_trust_pause_schema(local_test_dsn, monkey
             await conn.execute(f"DROP TRIGGER {trigger} ON tg_accounts")
             await conn.execute(
                 f"CREATE TRIGGER {trigger} BEFORE UPDATE OF cooldown_until ON tg_accounts "
-                f"FOR EACH ROW EXECUTE FUNCTION {trigger}()",
+                "FOR EACH ROW EXECUTE FUNCTION tg_accounts_fence_trust_neutral_pause()",
             )
         elif changed:
             await conn.execute("ALTER TABLE tg_accounts RENAME COLUMN fixture_pause_renamed TO trust_neutral_pause_at")

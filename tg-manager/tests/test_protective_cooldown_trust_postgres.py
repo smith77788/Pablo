@@ -1,7 +1,24 @@
 """Protective pauses block readiness, not account trust. Real platform signals still count."""
 import pytest
 import asyncpg
+import pytest_asyncio
 from tests.test_trust_snapshot_consistency_postgres import local_test_dsn  # noqa: F401
+
+
+@pytest_asyncio.fixture
+async def future_phase_b_only(local_test_dsn):
+    """Model activation in the disposable DB; phase A cannot activate it."""
+    conn = await asyncpg.connect(local_test_dsn)
+    try:
+        await conn.execute("""ALTER TABLE public.trust_protective_pause_gate
+            DROP CONSTRAINT trust_protective_pause_gate_phase_a_off;
+            UPDATE public.trust_protective_pause_gate SET enabled_since=clock_timestamp() WHERE id=1""")
+        yield
+    finally:
+        await conn.execute("""UPDATE public.trust_protective_pause_gate SET enabled_since=NULL WHERE id=1;
+            ALTER TABLE public.trust_protective_pause_gate ADD CONSTRAINT
+            trust_protective_pause_gate_phase_a_off CHECK (enabled_since IS NULL)""")
+        await conn.close()
 
 
 @pytest.mark.asyncio
@@ -13,7 +30,7 @@ from tests.test_trust_snapshot_consistency_postgres import local_test_dsn  # noq
     ("changed_display_reason", .84), ("new_flood_evidence_no_pause_write", .20),
     ("already_confirmed_flood_before_rest", .70),
 ])
-async def test_trust_and_availability_are_independent(local_test_dsn, kind, expected):
+async def test_trust_and_availability_are_independent(local_test_dsn, future_phase_b_only, kind, expected):
     from services import flood_engine, pace_guard, trust_engine
     from database.db import get_trusted_accounts
 

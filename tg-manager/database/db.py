@@ -361,7 +361,7 @@ async def verify_trust_pause_schema(conn) -> None:
                  AND a.attname='cooldown_until' AND a.attnum > 0 AND NOT a.attisdropped
             WHERE t.tgrelid=to_regclass('public.tg_accounts')
               AND t.tgname='tg_accounts_clear_trust_neutral_pause'
-              AND t.tgfoid=to_regprocedure('public.tg_accounts_clear_trust_neutral_pause()')
+              AND t.tgfoid=to_regprocedure('public.tg_accounts_fence_trust_neutral_pause()')
               AND t.tgtype=19 AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal
               AND t.tgattr::text=a.attnum::text AND t.tgqual IS NULL
               AND t.tgconstraint=0
@@ -369,8 +369,21 @@ async def verify_trust_pause_schema(conn) -> None:
     """)
     if ready is not True:
         raise SchemaMigrationError(
-            "Флот не готов: не установлена защита пауз schema_v433_trust_neutral_pause.sql"
+            "Флот не готов: не установлена защита пауз schema_v433 и schema_v434"
         )
+    has_off_constraint = await conn.fetchval("""
+        SELECT EXISTS (
+            SELECT 1 FROM pg_constraint c
+            WHERE c.conrelid=to_regclass('public.trust_protective_pause_gate')
+              AND c.conname='trust_protective_pause_gate_phase_a_off'
+              AND c.contype='c' AND c.convalidated
+              AND pg_get_expr(c.conbin,c.conrelid)='(enabled_since IS NULL)'
+        )
+    """)
+    if not has_off_constraint or not await conn.fetchval(
+            "SELECT EXISTS(SELECT 1 FROM public.trust_protective_pause_gate "
+            "WHERE id=1 AND enabled_since IS NULL)"):
+        raise SchemaMigrationError("Флот не готов: не подтверждён отключённый режим schema_v434_trust_pause_bridge.sql")
 
 
 async def create_pool() -> asyncpg.Pool:
