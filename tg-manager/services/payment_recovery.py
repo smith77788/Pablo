@@ -178,17 +178,19 @@ async def fetch_stars(bot) -> list[Payment]:
 _RESTORE_SUB = """
     INSERT INTO subscriptions(user_id, plan, expires_at, is_active, started_at)
     VALUES($1, $2, $3, true, now())
-    ON CONFLICT(user_id) DO UPDATE
-    SET plan       = EXCLUDED.plan,
-        is_active  = true,
-        expires_at = GREATEST(subscriptions.expires_at, EXCLUDED.expires_at)
+    ON CONFLICT(user_id) DO NOTHING
+    RETURNING plan, expires_at
 """
+
 
 
 async def reconcile(pool, bot, http, *, dry_run: bool = True) -> dict:
     """Собрать платежи, посчитать сроки и (если не dry-run) восстановить подписки.
 
-    Возвращает отчёт: {found, users, active, applied, by_source, sample, dry_run}.
+    Восстанавливает только отсутствующие строки. Существующая подписка, даже
+    неактивная, может отражать актуальную оплату или решение об отзыве доступа,
+    которого нет в частичной истории провайдеров.
+
     По умолчанию dry_run=True — НИЧЕГО не пишет, только считает.
     """
     token = os.getenv("CRYPTOPAY_TOKEN", "")
@@ -201,12 +203,22 @@ async def reconcile(pool, bot, http, *, dry_run: bool = True) -> dict:
         by_source[p.source] = by_source.get(p.source, 0) + 1
 
     expiries = compute_expiries(payments)
+    existing = set()
+    if expiries:
+        async with pool.acquire() as conn:
+            existing = {row["user_id"] for row in await conn.fetch(
+                "SELECT user_id FROM subscriptions WHERE user_id=ANY($1::bigint[])",
+                list(expiries),
+            )}
     report = {
         "found": len(payments),
         "by_source": by_source,
         "users": len(expiries),
         "active": len(expiries),
         "applied": 0,
+        "eligible": len(expiries) - len(existing),
+        "preserved": len(existing),
+        "failed": 0,
         "dry_run": dry_run,
         "sample": [],
     }
@@ -216,24 +228,34 @@ async def reconcile(pool, bot, http, *, dry_run: bool = True) -> dict:
             "user_id": uid, "plan": s["plan"],
             "expires_at": s["expires_at"].isoformat(),
             "payments": s["payments"],
+            "existing": uid in existing,
         })
 
     if dry_run:
         return report
 
     applied = 0
-    async with pool.acquire() as conn:
-        for uid, s in expiries.items():
-            try:
-                await conn.execute(_RESTORE_SUB, uid, s["plan"], s["expires_at"])
-                # platform_users — только если строка уже есть (не плодим полупустые);
-                # новый пользователь получит строку при первом заходе, подписка уже в силе.
-                await conn.execute(
-                    "UPDATE platform_users SET current_plan=$2, plan_expires_at=$3 "
-                    "WHERE user_id=$1", uid, s["plan"], s["expires_at"])
-                applied += 1
-            except Exception:
-                log.warning("reconcile: не удалось восстановить user=%s", uid, exc_info=True)
+    if expiries:
+        async with pool.acquire() as conn:
+            for uid, s in expiries.items():
+                if uid in existing:
+                    continue
+                try:
+                    async with conn.transaction():
+                        row = await conn.fetchrow(_RESTORE_SUB, uid, s["plan"], s["expires_at"])
+                        if row is None:
+                            # The real payment path may have created a row
+                            # after our read. Never overwrite it or its mirror.
+                            report["preserved"] += 1
+                            continue
+                        await conn.execute(
+                            "UPDATE platform_users SET current_plan=$2, plan_expires_at=$3 "
+                            "WHERE user_id=$1", uid, row["plan"], row["expires_at"],
+                        )
+                    applied += 1
+                except Exception:
+                    report["failed"] += 1
+                    log.warning("reconcile: не удалось восстановить user=%s", uid, exc_info=True)
     report["applied"] = applied
     log.info("payment_recovery: восстановлено подписок %d из %d платящих",
              applied, len(expiries))

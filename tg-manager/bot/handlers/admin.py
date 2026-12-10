@@ -559,9 +559,15 @@ async def cmd_reconcile_payments(message: Message, pool: asyncpg.Pool, bot) -> N
         f"Платящих с действующей подпиской: <b>{rep['active']}</b>",
     ]
     if apply:
-        lines.append(f"Восстановлено подписок: <b>{rep['applied']}</b>")
+        lines.append(f"Восстановлено отсутствующих подписок: <b>{rep['applied']}</b>")
+        if rep["failed"]:
+            lines.append(f"Не удалось восстановить: <b>{rep['failed']}</b>")
     else:
+        lines.append(f"Можно восстановить отсутствующих записей: <b>{rep['eligible']}</b>")
         lines.append("Для записи: <code>/reconcile_payments apply</code>")
+    lines.append(f"Существующих записей не изменено: <b>{rep['preserved']}</b>")
+    if rep.get("sample"):
+        lines.append("Расчёт по истории провайдеров, не текущий тариф:")
     for s in rep.get("sample", [])[:10]:
         lines.append(f"• <code>{s['user_id']}</code> {s['plan']} до "
                      f"{s['expires_at'][:10]} ({s['payments']} плат.)")

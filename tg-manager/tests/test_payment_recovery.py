@@ -185,6 +185,19 @@ class _FakePool:
 class _Conn:
     def __init__(self, pool):
         self.pool = pool
+    def transaction(self):
+        class _Tx:
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+        return _Tx()
+    async def fetch(self, sql, *args):
+        assert sql.startswith("SELECT user_id FROM subscriptions")
+        return []
+    async def fetchrow(self, sql, *args):
+        self.pool.execs.append((sql, args))
+        return {"plan": args[1], "expires_at": args[2]}
     async def execute(self, sql, *args):
         self.pool.execs.append((sql, args))
         return "OK"
