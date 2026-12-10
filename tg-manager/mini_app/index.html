@@ -4237,14 +4237,14 @@ textarea.ff-control{resize:vertical}
     <div id="botSettingsIdentity" style="overflow-wrap:anywhere"></div>
     <div class="field-note">Неизменённые поля сохранятся. Telegram может не сообщать текущее значение некоторых настроек.</div>
     <div id="botSettingsInviteBlock" style="display:none">
-    <a id="botSettingsInvite" class="btn btn-o" target="_blank" rel="noopener noreferrer" style="display:block;margin-top:8px">Пригласить людей к боту</a>
+    <a id="botSettingsInvite" onclick="return botSettingsInviteCurrent()" class="btn btn-o" target="_blank" rel="noopener noreferrer" style="display:block;margin-top:8px">Пригласить людей к боту</a>
     <div class="field-note">Приглашение доступно владельцу бота в Telegram: до 10 человек за один раз.</div>
     <button class="btn btn-s" onclick="copyBotInvite()">Скопировать ссылку приглашения</button>
     </div>
     <div id="botSettingsFields"></div>
     <div id="botSettingsStatus" role="status" aria-live="polite" style="margin:8px 0"></div>
     <div class="actions" style="display:flex;gap:8px;flex-wrap:wrap">
-      <button class="btn btn-s" onclick="openBotSettings(BOT_SETTINGS.id)">Обновить</button>
+      <button class="btn btn-s" onclick="refreshBotSettings()">Обновить</button>
       <button class="btn btn-p" id="botSettingsSave" onclick="saveBotSettings()">Применить изменения</button>
     </div>
   </div>
@@ -10843,6 +10843,7 @@ function _editorAuth() {
   if(_editorScope?.token!==TK || _editorScope?.proof!==proof) {
     _editorScope={token:TK,proof,pending:new Map()};
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
+    if(typeof botSettingsScopeChanged==='function') botSettingsScopeChanged(_editorScope);
   }
   return _editorScope;
 }
@@ -11974,6 +11975,7 @@ function closeAllModals() {
   document.getElementById('gpEcoPicker')?.dismiss();
   document.getElementById('contactReview')?.close();
   closeModal('mo-factory-studio');
+  if(document.getElementById('mo-bot-settings')?.classList.contains('show')) closeModal('mo-bot-settings');
   document.querySelectorAll('.mbg.show').forEach(el => el.classList.remove('show'));
 }
 
@@ -39993,6 +39995,7 @@ function showModal(id) {
 }
 function closeModal(id) {
   if(id==='mo-account-code') clearAccountLoginCode();
+  if(id==='mo-bot-settings') clearBotSettings();
   const el=document.getElementById(id);
   if(id==='mo-factory-studio' && el) {
     el.disposeFactoryStudio?.();

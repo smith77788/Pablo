@@ -8,9 +8,10 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_settings_ui_preserves_unknown_and_unchanged_values():
     script = r'''
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
-const elements=new Map();const element=id=>{if(!elements.has(id))elements.set(id,{textContent:'',innerHTML:'',disabled:false,style:{},focus(){},classList:{contains(){return true}}});return elements.get(id)};
+const elements=new Map();const element=id=>{if(!elements.has(id))elements.set(id,{textContent:'',innerHTML:'',disabled:false,style:{},focus(){},removeAttribute(){},classList:{contains(){return true}}});return elements.get(id)};
 let pending=[],posts=[],confirmations=[],toasts=[];
-const ctx={document:{getElementById:element},showModal:()=>{},toast:x=>toasts.push(x),copyText:()=>{},errRu:(e,f)=>e.message||f,esc:x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),askConfirm:async text=>{confirmations.push(text);return true},api:(url,opts)=>{if(opts){posts.push({url,body:JSON.parse(opts.body)});return Promise.resolve({ok:true})}return new Promise((resolve,reject)=>pending.push({resolve,reject,url}))}};
+const scope={token:'fixture'};
+const ctx={window:{addEventListener(){}},document:{getElementById:element,addEventListener(){}},_editorAuth:()=>scope,showModal:()=>{},toast:x=>toasts.push(x),copyText:()=>{},errRu:(e,f)=>e.message||f,esc:x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),askConfirm:async text=>{confirmations.push(text);return true},api:(url,opts)=>{if(opts?.method==='POST'){posts.push({url,body:JSON.parse(opts.body)});return Promise.resolve({ok:true})}return new Promise((resolve,reject)=>pending.push({resolve,reject,url}))}};
 vm.createContext(ctx);vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),ctx);
 const run=x=>vm.runInContext(x,ctx);
 const data={bot:{first_name:'<bad>',active_usernames:['mybot','aliasbot']},invite_link:'https://t.me/botinvite/mybot',settings:{can_join_groups:null,inline_query_placeholder:'old',callback_query_mode:null},fields:[{key:'can_join_groups',label:'Группы',type:'boolean'},{key:'inline_query_placeholder',label:'Подсказка',type:'string'},{key:'callback_query_mode',label:'Нажатия',type:'enum',choices:['default','auto','inline']},{key:'inline_feedback_share_denominator',label:'Результаты',type:'integer',choices:[0,1,10]}]};
@@ -46,6 +47,29 @@ assert(element('botSettingsStatus').textContent.includes('недоступно')
 def test_bot_profile_has_settings_entry_and_script():
     detail = (ROOT/'mini_app/screens/bot_detail.js').read_text()
     html = (ROOT/'mini_app/index.html').read_text()
-    assert 'openBotSettings(${Number(bid)})' in detail
+    assert 'openBotCardSettings(${Number(bid)})' in detail
     assert 'screens/bot_settings.js' in html
     assert 'id="mo-bot-settings"' in html
+
+
+def test_bot_settings_modal_scopes_reads_confirmation_and_invite_in_lazy_mobile_ui():
+    import os
+    import shutil
+    import sys
+
+    import pytest
+
+    if not shutil.which("node") or not all(
+        Path(os.getenv(key, "")).is_file() for key in ("PLAYWRIGHT_JS", "CHROME_BIN")
+    ):
+        pytest.skip("requires Node.js, PLAYWRIGHT_JS and CHROME_BIN")
+    env = {**os.environ, "PYTHON": sys.executable}
+    for key in ("BOT_SETTINGS_SCOPE_ONLY", "SET_BASELINE", "SET_SCREENSHOTS"):
+        env.pop(key, None)
+    result = subprocess.run(
+        ["node", "deploy/scripts/check_bot_settings_save_dom.mjs"],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=100, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    for width in (320, 390):
+        assert f"OK {width} " in result.stdout
