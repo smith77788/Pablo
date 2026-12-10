@@ -17,12 +17,19 @@ before(async()=>{
   browser=await (await chromiumOf()).launch(LAUNCH);
 });
 after(async()=>{await browser?.close();if(temp) fs.rmSync(temp,{recursive:true,force:true});});
-async function fixture(t,width) {
+async function fixture(t,width,shortcuts=false) {
   const p=await browser.newPage({viewport:{width,height:830},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
   const writes=[];
   const requests=[];
+  const statusReads=[];
+  let metaId=70;
+  async function nextStatus(){
+    for(let i=0;i<220&&!statusReads.length;i++)await new Promise(r=>setTimeout(r,10));
+    assert.ok(statusReads.length,'Expected status request');
+    return statusReads.shift();
+  }
   const next = async () => {
     for(let i=0; i<200 && !requests.length; i++) await new Promise(r=>setTimeout(r,10));
     assert.ok(requests.length,'Expected a catalogue request');
@@ -41,6 +48,18 @@ async function fixture(t,width) {
       }}));
       return;
     }
+    if(shortcuts&&route==='/api/miniapp/channels/reclassify'){
+      assert.equal(req.method(),'POST');assert.deepEqual(req.postDataJSON(),{prune:false});
+      writes.push(route);return r.fulfill({json:{accounts:1,op_id:++metaId}});
+    }
+    if(shortcuts&&/^\/api\/miniapp\/operation\/7[1-9]$/.test(route)){
+      const id=route.split('/').at(-1);
+      await new Promise(resolve=>statusReads.push({reply:async (state='done')=>{
+        await r.fulfill({json:{id:Number(id),operation_id:id,status:state,lifecycle:state,summary:'Проверка завершена'}});
+        resolve();
+      }}));
+      return;
+    }
     if(route.startsWith('/api/')) {
       if(req.method()!=='GET' && !['/api/miniapp/url_ticket','/api/miniapp/organism/pending_open'].includes(route)) writes.push(route);
       return r.fulfill({json:{ok:true,rows:[],items:[],stats:{},accounts:[],bots:[],channels:[],sessions:[]}});
@@ -52,17 +71,22 @@ async function fixture(t,width) {
   await p.addInitScript(width=>{
     if(window.top!==window.self) return;
     window.__lzNoIdle=true;
+    if (width < 0) {
+      const timer=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>timer(fn,ms===2500?20:ms,...args);
+    }
+    width=Math.abs(width);
     const noop=()=>{};
     const wa={initData:'fixture',initDataUnsafe:{user:{id:1}},colorScheme:width===320?'dark':'light',themeParams:{},
       platform:'android',version:'8.0',ready:noop,expand:noop,onEvent:noop,offEvent:noop,
       setHeaderColor:noop,setBackgroundColor:noop,HapticFeedback:{impactOccurred:noop},
       BackButton:{show:noop,hide:noop,onClick:noop}};
     Object.defineProperty(window,'Telegram',{get:()=>({WebApp:wa}),set:noop});
-  },width);
+  },shortcuts?-width:width);
   await p.goto('https://fixture.invalid/miniapp/');
   await p.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
   await p.waitForFunction(()=>window.loadSummary?.request>0&&!window.loadSummary.pending);
-  return {p,writes,next,requests};
+  return {p,writes,next,requests,nextStatus};
 }
 
 const row=(id,title,type='channel')=>({channel_id:id,title,type,role:'owner'});
@@ -164,4 +188,102 @@ test('failed or unexpectedly empty pages do not silently select part of a slice'
   await p.locator('#chLoadMore button').waitFor({state:'detached'});
   assert.equal(await p.locator('#chSelCount').textContent(),'Выбрано: 0');
   assert.deepEqual(await names(p),['First channel']);
+});
+
+for(const width of [320,390]) test(width+'px catalogue refresh keeps the current screen and import requires a fresh choice', {timeout:18000}, async t=>{
+  const {p,next,writes,requests,nextStatus}=await fixture(t,width,true);
+  await p.evaluate(()=>{openChannels();});
+  await (await next()).reply([row(-111,'Initial catalogue')]);
+  const panel=p.getByRole('group',{name:'Управление каталогом каналов'});
+  const imp=panel.getByRole('button',{name:'Импорт каналов и групп',exact:true});
+  const refresh=panel.getByRole('button',{name:'Обновить данные',exact:true});
+  for(const name of ['Импорт каналов и групп','Обновить данные','План описаний','Удалённые и недоступные']){
+    const btn=panel.getByRole('button',{name,exact:true});
+    assert.equal(await btn.isVisible(),true);
+    assert.ok((await btn.boundingBox()).height>=43.5);
+  }
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  const shortcutRows=await panel.locator('button').evaluateAll(items=>
+    new Set(items.map(e=>Math.round(e.getBoundingClientRect().top))).size);
+  assert.ok(shortcutRows<=2,'direct shortcuts occupy at most two compact rows');
+  await imp.tap();
+  const chooser=p.getByRole('dialog',{name:'Импорт в каталог',exact:true});
+  assert.equal(await chooser.getByRole('button').count(),3);
+  assert.deepEqual(writes,[]);
+  await chooser.getByRole('button',{name:'Отмена',exact:true}).tap();
+  await imp.tap();
+  await p.evaluate(()=>back());
+  assert.equal(await p.locator('#s-channels.show').isVisible(),true);
+  assert.equal(await chooser.count(),0);
+  await imp.tap();
+  await chooser.getByRole('button',{name:'Отмена',exact:true}).tap();
+  assert.deepEqual(writes,[]);
+  await refresh.tap();
+  const pending=await nextStatus();
+  assert.deepEqual(writes,['/api/miniapp/channels/reclassify']);
+  await p.evaluate(()=>{openOps();});
+  await p.locator('#s-ops.show').waitFor();
+  await pending.reply('partial');await flush(p);
+  assert.equal(await p.locator('#s-ops.show').isVisible(),true);
+  assert.equal(requests.length,0);
+
+  await p.evaluate(()=>{openChannels();});
+  await (await next()).reply([row(-112,'Catalogue after explicit return')]);
+  await imp.tap();
+  const stale=await chooser.getByRole('button',{name:/Группы/}).elementHandle();
+  await p.evaluate(()=>{openOps();});
+  assert.equal(await chooser.count(),0);
+  // Return without resolving the stale UI; a new choice must open and an old
+  // saved handler must remain inert even back on the original screen.
+  await p.evaluate(()=>back());
+  await imp.tap();
+  await stale.evaluate(button=>button.click());
+  assert.equal(await chooser.count(),1);
+  await chooser.getByRole('button',{name:'Отмена',exact:true}).tap();
+  await flush(p);
+  assert.deepEqual(writes,['/api/miniapp/channels/reclassify']);
+
+  await p.evaluate(()=>{openChannels();});
+  await (await next()).reply([row(-113,'Current catalogue')]);
+  await imp.tap();
+  const oldChoice=await chooser.getByRole('button',{name:/Группы/}).elementHandle();
+  await p.evaluate(()=>{ TK='different-offline-session'; });
+  await oldChoice.evaluate(button=>button.click());
+  await flush(p);
+  assert.deepEqual(writes,['/api/miniapp/channels/reclassify']);
+  await p.evaluate(()=>document.querySelector('#channelCatalogShortcuts button').click());
+  await p.evaluate(()=>document.querySelector('#channelCatalogShortcuts button').click());
+  assert.equal(await chooser.count(),1);
+  const importSent=p.waitForResponse(r=>r.url().endsWith('/channels/import_all'));
+  await chooser.getByRole('button',{name:/Каналы/}).tap();
+  await importSent;
+  assert.deepEqual(writes,['/api/miniapp/channels/reclassify','/api/miniapp/channels/import_all']);
+  await refresh.tap();
+  const allowed=await nextStatus();
+  const stack=await p.evaluate(()=>STACK.slice());
+  await allowed.reply();
+  await (await next()).reply([row(-114,'Reloaded current catalogue')]);
+  await p.getByText('Reloaded current catalogue',{exact:true}).waitFor();
+  assert.deepEqual(await p.evaluate(()=>STACK.slice()),stack);
+  await refresh.tap();
+  const obsolete=await nextStatus();
+  await p.locator('#chFilterChips').getByRole('button',{name:'Группы 4',exact:true}).tap();
+  const groups=await next();
+  assert.equal(groups.u.searchParams.get('kind'),'group');
+  await groups.reply([row(-115,'Selected groups only','supergroup')]);
+  await p.getByText('Selected groups only',{exact:true}).waitFor();
+  await obsolete.reply('partial');await flush(p);
+  assert.equal(requests.length,0);
+  assert.equal(await p.locator('#chFilterChips [aria-pressed=true]').textContent(),'Группы 4');
+  assert.deepEqual(await names(p),['Selected groups only']);
+
+  await refresh.tap();
+  const beforeSelection=await nextStatus();
+  await p.locator('#chSelToggle').tap();
+  await p.evaluate(()=>toggleChSel(-115));
+  assert.equal(await p.locator('#chSelCount').textContent(),'Выбрано: 1');
+  await beforeSelection.reply();await flush(p);
+  assert.equal(requests.length,0);
+  assert.equal(await p.locator('#chSelCount').textContent(),'Выбрано: 1');
+  assert.equal(writes.filter(x=>x.endsWith('/groups/import_all')).length,0);
 });
