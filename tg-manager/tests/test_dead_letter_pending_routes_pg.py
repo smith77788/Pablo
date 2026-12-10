@@ -265,12 +265,11 @@ async def test_startup_guard_rejects_disabled_admission_trigger():
 
 
 @pytest.mark.asyncio
-async def test_create_pool_does_not_accept_recorded_but_incomplete_schema(monkeypatch):
-    dsn = os.environ.get("INFRAGRAM_TEST_DSN", "")
-    if not dsn or urlsplit(dsn).hostname != "127.0.0.1":
-        pytest.skip("requires disposable loopback PostgreSQL")
+async def test_create_pool_does_not_accept_recorded_but_incomplete_schema(monkeypatch, migrated_test_dsn):
     from database import db
 
+    dsn = migrated_test_dsn
+    monkeypatch.setattr(db, "DATABASE_URL", dsn)
     monkeypatch.delenv("SCHEMA_STRICT", raising=False)
     created = []
     original = asyncpg.create_pool

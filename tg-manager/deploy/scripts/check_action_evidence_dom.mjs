@@ -19,7 +19,7 @@ try {
     page.on('pageerror', error => errors.push(error.message));
 
     const baseline=!!process.env.AL_BASELINE, calls=[];
-    let release, teamReads=0;
+    let release, teamReads=0, refusePage=false, renewThenDeny=false, renewPageRequests=0, authReads=0;
     const all=Array.from({length:602},(_,i)=>({
       entry_id:i+1,op_id:11,created_at:'2026-12-04T12:00:00Z',
       target:'Ресурс '+(i+1),status:i===600?'error':i===601?'failed':'done',
@@ -30,11 +30,18 @@ try {
       if (url.hostname!=='audit.test') return route.abort();
       if (url.pathname.endsWith('/telegram-web-app.js')) return route.fulfill({contentType:'application/javascript',body:''});
       if (url.pathname.startsWith('/api/')) {
-        if(url.pathname==='/api/miniapp/auth') return route.fulfill({json:{token:'stub-a',user_id:1}});
+        if(url.pathname==='/api/miniapp/auth') return route.fulfill({json:{token:++authReads===1?'stub-a':'stub-b',user_id:1}});
         if(url.pathname==='/api/miniapp/audit') {
           assert.equal(req.method(),'GET');
           const q=url.searchParams.get('q')||'',v=url.searchParams.get('verdict')||'',offset=+(url.searchParams.get('offset')||0);
           calls.push({q,v,offset});
+          if(q==='неполный ответ') return route.fulfill({json:{entries:[]}});
+          if(renewThenDeny && offset===50){
+            const refreshed=++renewPageRequests===2;
+            assert.equal(req.headers().authorization,refreshed?'Bearer stub-b':'Bearer stub-a');
+            return route.fulfill({status:refreshed?403:401,json:{error:'Нет доступа'}});
+          }
+          if(refusePage && offset===50) return route.fulfill({status:422,json:{error:'Техническая пометка источника'}});
           if(q==='старый') await new Promise(r=>release=r);
           const data=q==='старый'?[{...all[0],target:'Старая строка'}]:all.filter(r=>
             (!q||(r.target+' '+r.message).includes(q)) && (!v||(v==='failed'&&['failed','error'].includes(r.status))));
@@ -98,6 +105,39 @@ try {
     assert.equal(await list.getByText('Старая строка',{exact:true}).count(),0);
     assert.equal(await list.getByText('Причина %_',{exact:true}).count(),2);
     assert.deepEqual(calls.at(-1),{q:'%_',v:'failed',offset:0});
+    await q.fill('неполный ответ');
+    const paging=view.locator('#alMore');
+    await paging.getByText('Не удалось подтвердить данные журнала. Повторите загрузку.',{exact:true}).waitFor();
+    assert.equal(await list.getByText('За неделю нет совпадений',{exact:true}).count(),0);
+    await page.evaluate(()=>alResetFilters());
+    await list.getByText('Ресурс 1',{exact:true}).waitFor();
+    refusePage=true;
+    await paging.getByRole('button',{name:'Загрузить ещё'}).click();
+    await paging.getByText('Не удалось загрузить следующую страницу. Уже загруженные строки сохранены.',{exact:true}).waitFor().catch(async failure=>{
+      throw new Error(JSON.stringify({paging:await paging.innerText(),calls:calls.slice(-5),errors}),{cause:failure});
+    });
+    assert.equal(await list.getByText('Ресурс 1',{exact:true}).count(),1);
+    assert.equal(await paging.getByText('Техническая пометка источника',{exact:true}).count(),0);
+    assert.equal(calls.at(-1).offset,50);
+    refusePage=false;
+    await paging.getByRole('button',{name:/Повторить/}).click();
+    await list.getByText('Ресурс 51',{exact:true}).waitFor();
+    assert.equal(calls.at(-1).offset,50);
+    const beforeHide=calls.length;
+    await page.evaluate(()=>{alSearch('скрытый поиск');back();});
+    await page.waitForTimeout(400);
+    assert.equal(calls.length,beforeHide,'a hidden action log must not start a scheduled search');
+    await page.evaluate(()=>openActionLog());
+    await list.getByText('За неделю нет совпадений',{exact:true}).waitFor();
+    assert.deepEqual(calls.at(-1),{q:'скрытый поиск',v:'',offset:0});
+    await page.evaluate(()=>alResetFilters());
+    await list.getByText('Ресурс 1',{exact:true}).waitFor();
+    renewThenDeny=true;
+    await paging.getByRole('button',{name:'Загрузить ещё'}).click();
+    await paging.getByText('Нет доступа к журналу. Откройте его заново.',{exact:true}).waitFor();
+    assert.equal(await list.locator('.li').count(),0);
+    assert.equal(renewPageRequests,2);
+    assert.equal(authReads,2);
     assert.equal(await view.evaluate(el=>el.scrollWidth>el.clientWidth+1),false);
     assert.deepEqual(errors,[]);
     console.log(width,theme,{findings:2,stale:false,teamReads});

@@ -302,8 +302,28 @@ async def test_fatal_error_is_not_requeued():
 
 # ── Поведение: плановая остановка ───────────────────────────────────────────
 
+@pytest.fixture
+def retiring_worker(monkeypatch, request):
+    """A test shutdown must not retire the suite's shared worker identity."""
+    from services import op_worker, replica_guard
+
+    worker_id = f"fixture-shutdown-{request.node.name}"
+    assert worker_id not in replica_guard._local_lease_windows
+    monkeypatch.setattr(op_worker, "_WORKER_ID", worker_id)
+    monkeypatch.setattr(op_worker, "_shutting_down", False)
+    monkeypatch.setattr(op_worker, "_db_pool", op_worker._db_pool)
+    monkeypatch.setattr(op_worker, "_active_op_ids", set())
+    monkeypatch.setattr(op_worker, "_active_op_tasks", set())
+    monkeypatch.setattr(op_worker, "_accounts_in_use", set())
+    try:
+        yield worker_id
+    finally:
+        # Only the synthetic process is retired; never reset another worker.
+        replica_guard._local_lease_windows.pop(worker_id, None)
+
+
 @pytest.mark.asyncio
-async def test_shutdown_requeues_own_ops_without_spending_revive_budget():
+async def test_shutdown_requeues_own_ops_without_spending_revive_budget(retiring_worker):
     from services import op_worker
 
     pool = _Pool(execute_val="UPDATE 2")
@@ -332,7 +352,7 @@ async def test_shutdown_requeues_own_ops_without_spending_revive_budget():
 
 
 @pytest.mark.asyncio
-async def test_shutdown_releases_leases_instead_of_waiting_for_ttl():
+async def test_shutdown_releases_leases_instead_of_waiting_for_ttl(retiring_worker):
     from services import op_worker
 
     pool = _Pool(execute_val="UPDATE 1")
@@ -357,13 +377,15 @@ async def test_shutdown_releases_leases_instead_of_waiting_for_ttl():
 
 
 @pytest.mark.asyncio
-async def test_shutdown_stops_the_poller_from_taking_new_work():
+async def test_shutdown_stops_the_poller_from_taking_new_work(retiring_worker):
     from services import op_worker
 
     pool = _Pool(execute_val="UPDATE 0")
     await op_worker.shutdown(pool, grace_s=0)
     try:
         assert op_worker._shutting_down is True
+        window = op_worker._rguard._local_lease_windows[retiring_worker]
+        assert window.closing and window.retired
         pool.queries.clear()
         await op_worker._process_pending(pool, object())
         assert not pool.queries, (

@@ -358,7 +358,7 @@ async def _maintenance_step(name: str, step) -> None:
 
 async def _op_closed_by_us(
     pool: asyncpg.Pool, op_id: int, query: str, *args, log_ctx: str = "",
-    final_status: str = "",
+    final_status: str = "", returning_status: bool = False,
 ) -> bool:
     """Записать ТЕРМИНАЛЬНЫЙ статус операции. True — закрыли мы, докладывать можно.
 
@@ -387,7 +387,7 @@ async def _op_closed_by_us(
     res = await _retrying_execute(
         pool, query, *args, log_ctx=log_ctx, where="op_close",
         metric="infragram_op_close_write_failures_total",
-        lost="исход операции не сохранён",
+        lost="исход операции не сохранён", returning=returning_status,
     )
     flat = str(res or "").strip()
     if flat == "ERROR":
@@ -397,6 +397,9 @@ async def _op_closed_by_us(
             op_id, final_status or "?",
         )
         return False
+    if returning_status:
+        # The guarded fleet decision can settle a pause instead of finalizing.
+        return res is not None and not isinstance(res, str) and res["status"] == final_status
     if flat.endswith(" 0"):
         stored = await _safe_fetchrow(
             pool, "SELECT status FROM operation_queue WHERE id=$1", op_id,
@@ -1572,6 +1575,23 @@ _PRIVATE_FACTORY_RUNNING_ADMISSION = (
 )
 
 
+def _fleet_wait_dispatch_scope(op_id: int, owner_id: int | None) -> tuple | None:
+    """Empty is the legacy no-dispatch path; None denies a mismatched context."""
+    attempt = _current_dispatch_attempt.get()
+    if attempt is None:
+        return ()
+    if attempt[0] != op_id or (owner_id is not None and attempt[1] != owner_id):
+        return None
+    return attempt[1:]
+
+
+def _fleet_wait_scope_sql(first: int) -> str:
+    return (
+        f" AND owner_id=${first} AND claimed_by=${first + 1} AND started_at=${first + 2}"
+        " AND status='running'"
+    )
+
+
 async def _requeue_op_no_accounts(
     pool: "asyncpg.Pool", op_id: int, defer_s: int = 90,
     bot=None, owner_id: int | None = None, reason: str = "",
@@ -1610,22 +1630,27 @@ async def _requeue_op_no_accounts(
     чтобы смотреть на настоящую помеху.
     """
     import datetime as __dt
+    attempt_scope = _fleet_wait_dispatch_scope(op_id, owner_id)
+    if attempt_scope is None:
+        return
     factory_scope = ()
     if factory_unconfirmed:
         if not owner_id or factory_claimed_at is None:
             return
         factory_scope = (owner_id, _WORKER_ID, factory_claimed_at)
+        if attempt_scope and factory_scope != attempt_scope:
+            return
+    read_scope = factory_scope or attempt_scope
     row = await _safe_fetchrow(
         pool, ("SELECT acct_wait_since, pause_requested, requires_approval FROM operation_queue WHERE id=$1"
-               if factory_scope else "SELECT acct_wait_since FROM operation_queue WHERE id=$1") + (
-            " AND owner_id=$2 AND claimed_by=$3 AND started_at=$4 AND status='running'"
-            + _PRIVATE_FACTORY_RUNNING_ADMISSION if factory_scope else ""),
-        op_id, *factory_scope, log_ctx=f"[requeue_no_acc op={op_id}]")
-    if factory_scope and row is None:
-        return  # Can't confirm this attempt is still the one authorized to wait.
-    # Колонки может ещё не быть (деплой опередил миграцию) — тогда row=None и
-    # операция просто продолжает ждать. Ждать дольше положенного безопаснее, чем
-    # провалить работу владельца из-за отставшей миграции.
+               if factory_scope else "SELECT acct_wait_since FROM operation_queue WHERE id=$1")
+        + (_fleet_wait_scope_sql(2) if read_scope else "")
+        + (_PRIVATE_FACTORY_RUNNING_ADMISSION if factory_scope else ""),
+        op_id, *read_scope, log_ctx=f"[requeue_no_acc op={op_id}]")
+    if read_scope and row is None:
+        return  # Don't park or finalize without a confirmed attempt.
+    # Только старый вызов без dispatch-контекста допускает отсутствие записи
+    # отсчёта здесь. Точная попытка без подтверждения выше не меняет строку.
     waiting_since = row["acct_wait_since"] if row else None
     owner_interrupted = bool(factory_scope and row and (row["pause_requested"] or row["requires_approval"]))
     if waiting_since is not None and not owner_interrupted:
@@ -1669,13 +1694,19 @@ async def _requeue_op_no_accounts(
             wake = lease_wake(pool)
     # Bind the optional wake to the deadline written by this exact attempt.
     # A later SELECT could acquire the owner's new schedule.
-    owned = (owner_id, _WORKER_ID, factory_claimed_at) if wake else factory_scope
-    fence = (" AND owner_id=$4 AND status='running' AND claimed_by=$5 "
-             "AND started_at=$6") if owned else ""
+    owned = read_scope
+    if wake:
+        wake_scope = (owner_id, _WORKER_ID, factory_claimed_at)
+        if owned and owned != wake_scope:
+            return
+        owned = wake_scope
+    fence = _fleet_wait_scope_sql(4) if owned else ""
     if factory_scope:
         fence += _PRIVATE_FACTORY_RUNNING_ADMISSION
+    guarded_pause = bool(attempt_scope and not factory_scope)
     if wake:
-        fence += " RETURNING scheduled_for"
+        fence += " RETURNING scheduled_for,status" if guarded_pause else " RETURNING scheduled_for"
+    error = "COALESCE(NULLIF($3, ''), last_error)"
     # A confirmed private Factory did not execute on unreadable admission.
     # Preserve its durable prefix and use ordinary cadence, not a hint.
     if factory_scope:
@@ -1685,6 +1716,19 @@ async def _requeue_op_no_accounts(
         progress_sql = ""
         clock = f"CASE WHEN {owner_gate} THEN NULL ELSE COALESCE(acct_wait_since, now()) END"
         next_run = f"CASE WHEN {owner_gate} THEN scheduled_for ELSE now() + make_interval(secs => $2) END"
+    elif guarded_pause:
+        # Decision is serialized with the owner's pause/resume on this row.
+        # Acknowledging a pause here must not discard work or revive the job.
+        state = "CASE WHEN pause_requested THEN 'paused' ELSE 'pending' END"
+        progress_sql = (
+            "done_items=CASE WHEN pause_requested OR op_type='global_presence_channel' "
+            "THEN done_items ELSE 0 END, "
+            "claimed_by=CASE WHEN pause_requested THEN NULL ELSE claimed_by END, "
+            "pause_requested=FALSE, "
+        )
+        clock = "CASE WHEN pause_requested THEN NULL ELSE COALESCE(acct_wait_since, now()) END"
+        next_run = "CASE WHEN pause_requested THEN scheduled_for ELSE now() + make_interval(secs => $2) END"
+        error = f"CASE WHEN pause_requested THEN last_error ELSE {error} END"
     else:
         state = "'pending'"
         progress_sql = "done_items=CASE WHEN op_type='global_presence_channel' THEN done_items ELSE 0 END, "
@@ -1693,10 +1737,10 @@ async def _requeue_op_no_accounts(
     saved = await _retrying_execute(
         pool,
         (f"UPDATE operation_queue SET status={state}, started_at=NULL, "
-         if factory_scope else "UPDATE operation_queue SET status='pending', started_at=NULL, ")
+         if factory_scope or guarded_pause else "UPDATE operation_queue SET status='pending', started_at=NULL, ")
         + f"{progress_sql}acct_wait_since = {clock}, "
         # Последняя причина нужна владельцу, если очередь так и не стартует.
-        "last_error = COALESCE(NULLIF($3, ''), last_error), "
+        f"last_error = {error}, "
         f"scheduled_for = {next_run} WHERE id=$1"
         f" AND status NOT IN {op_status.sql_terminal_list()}" + fence,
         op_id, float(defer_s), str(reason or "")[:300], *owned,
@@ -1705,7 +1749,8 @@ async def _requeue_op_no_accounts(
         where="requeue_no_accounts",
         lost="возврат в очередь по занятому флоту потерян — операция осталась в 'running'",
     )
-    if wake and saved and not isinstance(saved, str):
+    if (wake and saved and not isinstance(saved, str)
+            and (not guarded_pause or saved["status"] == "pending")):
         try:
             await wake.remember(op_id, owner_id, saved["scheduled_for"], factory_wait)
         except Exception as exc:
@@ -2340,15 +2385,18 @@ async def _finish_fleet_starved_op(
     Счётчики берём из журнала целей, а не из `done_items`: он переживает
     возвраты в очередь, а `done_items` на каждом из них обнуляется.
     """
+    attempt_scope = _fleet_wait_dispatch_scope(op_id, owner_id)
+    if attempt_scope is None:
+        return
     row = await _safe_fetchrow(
         pool,
         "SELECT op_type, params, done_items, total_items, last_error "
-        "FROM operation_queue WHERE id=$1",
-        op_id, log_ctx=f"[fleet_starved op={op_id}]")
-    # Строку разбираем через dict и .get: не прочитали её или не доехала
-    # колонка — операция всё равно обязана закрыться. Исключение здесь оставило
-    # бы её в 'running' до сторожа, то есть ценой диагностики стал бы час
-    # фантомного слота параллельности.
+        "FROM operation_queue WHERE id=$1" + (_fleet_wait_scope_sql(2) if attempt_scope else ""),
+        op_id, *attempt_scope, log_ctx=f"[fleet_starved op={op_id}]")
+    if attempt_scope and row is None:
+        return
+    # У вызовов без dispatch-контекста оставлен прежний резервный итог.
+    # Подтверждённая попытка, наоборот, не закрывает операцию по пустому чтению.
     try:
         info = dict(row) if row else {}
     except (TypeError, ValueError):
@@ -2389,18 +2437,29 @@ async def _finish_fleet_starved_op(
         {"status": status, "ok": ok_n, "failed": failed_n,
          "reason": reason, "summary": summary},
         op_type, 0.0)
-    # Ноль строк = операция уже терминальна, и почти всегда это отмена
-    # владельцем, пока она стояла в очереди. Отмену не переписываем и о провале
-    # не докладываем: иначе владелец получает «❌» на то, что сам остановил.
-    # Разбор исходов записи — в общей двери.
+    # Ноль строк: отмена, другой терминальный исход или новая попытка.
+    # Не докладываем о провале, которого этот проход не сохранил.
+    finish_fence = _fleet_wait_scope_sql(5) if attempt_scope else ""
+    if attempt_scope:
+        terminal_set = (
+            "status=CASE WHEN pause_requested THEN 'paused' ELSE $3 END, "
+            "finished_at=CASE WHEN pause_requested THEN finished_at ELSE now() END, "
+            "error_msg=CASE WHEN pause_requested THEN error_msg ELSE $2 END, "
+            "result=CASE WHEN pause_requested THEN result ELSE $4::jsonb END, "
+            "started_at=CASE WHEN pause_requested THEN NULL ELSE started_at END, "
+            "claimed_by=CASE WHEN pause_requested THEN NULL ELSE claimed_by END, "
+            "pause_requested=FALSE, acct_wait_since=NULL"
+        )
+    else:
+        terminal_set = "status=$3, finished_at=now(), error_msg=$2, result=$4::jsonb, acct_wait_since=NULL"
+    returning = " RETURNING status" if attempt_scope else ""
     if not await _op_closed_by_us(
         pool, op_id,
-        "UPDATE operation_queue SET status=$3, finished_at=now(), error_msg=$2, "
-        "result=$4::jsonb, acct_wait_since=NULL WHERE id=$1"
-        f" AND status NOT IN {op_status.sql_terminal_list()}",
-        op_id, reason, status, json.dumps(result, ensure_ascii=False),
+        f"UPDATE operation_queue SET {terminal_set} WHERE id=$1"
+        f" AND status NOT IN {op_status.sql_terminal_list()}{finish_fence}" + returning,
+        op_id, reason, status, json.dumps(result, ensure_ascii=False), *attempt_scope,
         log_ctx=f"[fleet_starved_fail op={op_id}]",
-        final_status=status,
+        final_status=status, returning_status=bool(attempt_scope),
     ):
         return
     log.warning(
@@ -2743,24 +2802,33 @@ def account_wanted_by_operation(acc_id: int) -> bool:
 
 
 
-async def _confirm_waited_account_lease(pool, op_id, ids):
-    """A batch leaving capacity wait cannot acquire after durable cancellation."""
+async def _confirm_waited_account_lease(pool, op_id, ids, *, joining=()):
+    """Revalidate owner intent before the already-waiting attempt reserves a session."""
+    attempt = _current_dispatch_attempt.get()
+    if op_id is None or (attempt is not None and attempt[0] != op_id):
+        return None
+    condition = ""
+    args = (op_id,)
+    if attempt is not None:
+        condition = " AND owner_id=$2 AND claimed_by=$3 AND started_at=$4"
+        args = attempt
     async with pool.acquire() as conn, conn.transaction():
-        # The owner cancel path locks the same operation row. No leases are
-        # acquired if it cancelled first; no Telegram work runs in this txn.
-        attempt = _current_dispatch_attempt.get()
-        if attempt is not None and attempt[0] == op_id:
-            runnable = await conn.fetchval(
-                "SELECT id FROM operation_queue WHERE id=$1 AND status='running' "
-                "AND owner_id=$2 AND claimed_by=$3 AND started_at=$4 FOR SHARE",
-                *attempt,
-            )
-        else:
-            runnable = await conn.fetchval(
-                "SELECT id FROM operation_queue WHERE id=$1 AND status='running' FOR SHARE",
-                op_id,
-            )
-        if runnable is None:
+        # Owner writes serialize on this row. Keep the lock through the lease
+        # transaction, but never do Telegram work while the row is locked.
+        row = await conn.fetchrow(
+            "SELECT params->'stopped_account_ids' AS stopped FROM operation_queue "
+            "WHERE id=$1 AND status='running' " + condition
+            + " AND pause_requested IS NOT TRUE AND requires_approval IS NOT TRUE"
+            " AND (scheduled_for IS NULL OR scheduled_for <= now())"
+            " AND COALESCE(params->>'restart_pass','false')='false' FOR SHARE",
+            *args,
+        )
+        if row is None:
+            return None
+        stopped = set(_as_id_list(row["stopped"]))
+        # Stop-all writes the IDs before the separate whole-operation cancel.
+        # A deferred share join has no DB account UPDATE, but is still admission.
+        if stopped.intersection(ids) or stopped.intersection(joining):
             return None
         return await _db_claim(ids, confirmation_pool=conn)
 
@@ -2819,7 +2887,7 @@ async def _claim_with_provisional(
                     budget = max(budget, len(local))
                 if pending + len(local) <= budget:
                     request = (
-                        _confirm_waited_account_lease(pool, fence_op_id, local) if waited
+                        _confirm_waited_account_lease(pool, fence_op_id, local, joining=joinable) if waited
                         else _db_claim(local, confirmation_pool=pool)
                     )
                     ticket = _DailyProvisionalLease(
@@ -18992,18 +19060,11 @@ async def _exec_check_accounts_health(
     _cross_owner = bool(params.get("cross_owner"))
     permanent_admin = False
     if account_ids and _cross_owner:
-        # Проверка ПРАВ, а не список получателей — и берётся она общей дверью
-        # `is_platform_admin`, а не переменной окружения ADMIN_IDS. Разница
-        # настоящая: в том узком списке нет вошедших в админку по секрету, а
-        # мини-апп таких людей админами считает — то есть владелец, которому
-        # дверь уже разрешила платформенный срез, здесь получал бы
-        # `permanent_admin=False` и зависел от того, успела ли его сессия лечь
-        # в `platform_admin_sessions`. Плюс чтение того списка в этом файле
-        # стережёт ратчет: оповещения о защите не должны резолвить получателей
-        # своим узким списком (tests/test_a_protective_alert_reaches_someone.py).
-        from bot.utils.subscription import is_platform_admin
+        # Cache-backed admin hints cannot grant a lasting exemption. Every
+        # temporary grant must still be current in selection, probe and save.
+        from bot.utils.subscription import is_permanent_platform_admin
 
-        permanent_admin = is_platform_admin(owner_id)
+        permanent_admin = is_permanent_platform_admin(owner_id)
         _where = """WHERE a.id = ANY($1::bigint[])
                      AND (a.owner_id=$2 OR $3::boolean OR EXISTS (
                          SELECT 1 FROM platform_admin_sessions s
@@ -19105,10 +19166,14 @@ async def _exec_check_accounts_health(
         )
     except Exception as exc:
         log.warning("check_accounts_health: cannot confirm probe admission (%s)", type(exc).__name__)
-        return {"status": "partial", "reason": "Не удалось подтвердить условия проверки аккаунтов"}
+        reason = "Не удалось подтвердить условия проверки аккаунтов"
+        return {"status": "partial", "checked": 0, "reason": reason,
+                "summary": f"{reason}. Попыток проверки: 0."}
     if not opened["attempt_intact"]:
         await _verdict_store.settle_deferred_intent(pool, op_id, owner_id, _WORKER_ID, claimed_at)
-        return {"status": "partial", "reason": "Попытка проверки не подтверждена"}
+        reason = "Попытка проверки не подтверждена"
+        return {"status": "partial", "checked": 0, "reason": reason,
+                "summary": f"{reason}. Попыток проверки: 0."}
 
     admitted = set(opened["eligible_ids"])
     n_rejected = len(accounts) - len(admitted)
@@ -19164,10 +19229,11 @@ async def _exec_check_accounts_health(
     attempt_ended = False
     admission_unavailable = False
     probed = 0
+    confirmed_probe_journal_entries = 0
 
     async def _check_one(idx: int, acc: dict, current_account: bool) -> None:
         nonlocal errors, deactivated, reactivated, unchanged, superseded, save_unavailable
-        nonlocal spamblock_temp, spamblock_perm, attempt_ended, probed
+        nonlocal spamblock_temp, spamblock_perm, attempt_ended, probed, confirmed_probe_journal_entries
         if not current_account:
             # No connection was made. Advance the settled-step counter and
             # record an explicit skip, but never persist a verdict for it.
@@ -19252,6 +19318,11 @@ async def _exec_check_accounts_health(
             _count_key = "save_unavailable"
             save_unavailable += 1
         else:
+            # A current write confirms the probe's journal entry, not that a
+            # profile changed or that the account was healthy. A busy skip is
+            # not a probe, and a missing acknowledgement is not confirmation.
+            if written.outcome == "current" and not busy:
+                confirmed_probe_journal_entries += 1
             reactivated += written.reactivated
             deactivated += mode == "auth"
             unchanged += mode == "observe" or (mode == "weak" and not written.reactivated)
@@ -19314,9 +19385,17 @@ async def _exec_check_accounts_health(
                 "reason": "Попытка проверки перестала быть текущей"}
 
     if admission_unavailable:
+        reason = "Не удалось подтвердить допуск; новые подключения остановлены"
+        summary = (
+            f"⚠️ {reason}.\n"
+            f"Подтверждено записей с результатом проверки: {confirmed_probe_journal_entries}."
+        )
+        if save_unavailable:
+            summary += f"\nПодтверждение сохранения не получено: {save_unavailable}."
         return {"status": "partial", "checked": probed, "superseded": superseded,
                 "save_unavailable": save_unavailable, "status_counts": status_counts,
-                "reason": "Не удалось подтвердить допуск; новые подключения остановлены"}
+                "confirmed_probe_journal_entries": confirmed_probe_journal_entries,
+                "reason": reason, "summary": summary}
 
     # Вся раскладка — ОДНОЙ строкой и в порядке важности, а не по алфавиту
     # кодов. Плашка исхода показывает первые строки итога; при раскладке

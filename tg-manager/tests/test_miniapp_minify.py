@@ -95,6 +95,14 @@ console.log(JSON.stringify({ checked: pairs.length, bad }));
 
 
 def _typescript() -> str | None:
+    configured = os.environ.get("INFRAGRAM_TEST_TYPESCRIPT")
+    if configured is not None:
+        # In CI a configured but missing parser is a failure, never a skip.
+        assert shutil.which("node"), "node not available for the configured TypeScript parser"
+        assert os.path.isabs(configured) and os.path.isfile(configured), (
+            "INFRAGRAM_TEST_TYPESCRIPT must point to an absolute parser file"
+        )
+        return configured
     if not shutil.which("node") or not shutil.which("npm"):
         return None
     try:

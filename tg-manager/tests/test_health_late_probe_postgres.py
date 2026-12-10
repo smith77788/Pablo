@@ -11,13 +11,20 @@ import pytest
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", [
     "none", "owner", "session", "stop_number", "stop_string", "lease",
-    "proxy_disabled", "admin_revoked", "read_outage",
+    "proxy_disabled", "admin_revoked", "admin_expired", "admin_inflight_revoked",
+    "admin_cached_only", "admin_durable", "admin_permanent",
+    "initial_admission_outage", "initial_admission_unconfirmed",
+    "read_outage", "read_outage_after_lost_ack",
 ])
 async def test_health_revalidates_each_account_after_previous_probe(monkeypatch, change):
     dsn = os.getenv("INFRAGRAM_TEST_DSN")
     if not dsn:
         pytest.skip("local disposable PostgreSQL required")
     assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+
+    outage = change.startswith("read_outage")
+    admin_case = change.startswith("admin_")
+    fully_allowed = change in ("none", "admin_durable", "admin_permanent")
 
     from database import db
     from services import (
@@ -45,7 +52,7 @@ async def test_health_revalidates_each_account_after_previous_probe(monkeypatch,
         ids = []
         calls = []
         op_id = proxy = None
-        requester = owner + 2 if change == "admin_revoked" else owner
+        requester = owner + 2 if admin_case else owner
 
         class Witness:
             reads = writes = 0
@@ -54,9 +61,14 @@ async def test_health_revalidates_each_account_after_previous_probe(monkeypatch,
                 return getattr(pool, key)
 
             async def fetchrow(self, sql, *args, **kwargs):
+                if sql == op_worker._HEALTH_PROBE_ADMISSION:
+                    if change == "initial_admission_outage":
+                        raise OSError("fixture admission unavailable: internal detail")
+                    if change == "initial_admission_unconfirmed":
+                        return {"attempt_intact": False}
                 if sql == getattr(op_worker, "_HEALTH_PROBE_CURRENT", None):
                     self.reads += 1
-                    if self.reads == 2 and change == "read_outage":
+                    if self.reads == 2 and outage:
                         raise OSError("fixture health admission unavailable")
                 row = await pool.fetchrow(sql, *args, **kwargs)
                 if sql == account_health_verdict._SAVE:
@@ -64,9 +76,18 @@ async def test_health_revalidates_each_account_after_previous_probe(monkeypatch,
                     if self.writes == 1:
                         # First verdict is already persisted. The second
                         # probe must not use the old grant/proxy snapshot.
+                        if change == "read_outage_after_lost_ack":
+                            # The statement completed, but the worker cannot prove
+                            # that it received confirmation for this operation.
+                            raise OSError("synthetic lost save acknowledgement")
                         if change == "admin_revoked":
                             await pool.execute(
                                 "DELETE FROM platform_admin_sessions WHERE user_id=$1", requester,
+                            )
+                        elif change == "admin_expired":
+                            await pool.execute(
+                                "UPDATE platform_admin_sessions SET expires_at=now()-interval '1 second' "
+                                "WHERE user_id=$1", requester,
                             )
                         elif change == "proxy_disabled":
                             await pool.execute("UPDATE user_proxies SET is_active=FALSE WHERE id=$1", proxy)
@@ -85,7 +106,9 @@ async def test_health_revalidates_each_account_after_previous_probe(monkeypatch,
                 # in the batch but has not
                 # begun. Do not assume any ordering from the DB selection.
                 later, = set(ids) - {account}
-                if change == "owner":
+                if change == "admin_inflight_revoked":
+                    await pool.execute("DELETE FROM platform_admin_sessions WHERE user_id=$1", requester)
+                elif change == "owner":
                     await pool.execute("UPDATE tg_accounts SET owner_id=$2 WHERE id=$1", later, owner + 1)
                 elif change == "session":
                     await pool.execute("UPDATE tg_accounts SET session_str='synthetic-replaced' WHERE id=$1", later)
@@ -108,18 +131,20 @@ async def test_health_revalidates_each_account_after_previous_probe(monkeypatch,
         op_worker.init_op_worker_pool(pool)
         try:
             params = {"account_ids": ids, "check_spambot": False}
-            if change == "admin_revoked":
-                monkeypatch.setenv("ADMIN_IDS", "")
-                # Stale in-memory admin membership must not override revocation.
+            if admin_case:
+                monkeypatch.setenv("ADMIN_IDS", str(requester) if change == "admin_permanent" else "")
+                # A cached session and an explicit configured role are not equivalent.
                 from bot.handlers import admin
 
-                monkeypatch.setattr(admin, "_session_admins", {requester})
+                cached = change not in ("admin_durable", "admin_permanent")
+                monkeypatch.setattr(admin, "_session_admins", {requester} if cached else set())
                 params["cross_owner"] = True
-                await pool.execute(
-                    "INSERT INTO platform_admin_sessions(user_id,granted_at,expires_at) "
-                    "VALUES($1,now(),now()+interval '1 day')",
-                    requester,
-                )
+                if change not in ("admin_cached_only", "admin_permanent"):
+                    await pool.execute(
+                        "INSERT INTO platform_admin_sessions(user_id,granted_at,expires_at) "
+                        "VALUES($1,now(),now()+interval '1 day')",
+                        requester,
+                    )
             if change == "proxy_disabled":
                 proxy = await pool.fetchval(
                     "INSERT INTO user_proxies(owner_id,proxy_url,is_active) "
@@ -153,16 +178,43 @@ async def test_health_revalidates_each_account_after_previous_probe(monkeypatch,
             journal = await pool.fetch(
                 "SELECT status,message FROM operation_log WHERE op_id=$1 ORDER BY step_num", op_id,
             )
+            if change.startswith("initial_admission_"):
+                reason = (
+                    "Не удалось подтвердить условия проверки аккаунтов"
+                    if change == "initial_admission_outage"
+                    else "Попытка проверки не подтверждена"
+                )
+                assert receipt["status"] == result["status"] == "partial"
+                assert calls == [] and not journal and witness.reads == witness.writes == 0
+                assert receipt["done_items"] == result["checked"] == 0
+                assert all(r["acc_status"] == "fixture_old_verdict" for r in local.values())
+                assert result["reason"] == reason
+                assert result["summary"] == f"{reason}. Попыток проверки: 0."
+                return
+            if change == "admin_cached_only":
+                assert calls == []
+                assert receipt["status"] == "failed" and receipt["done_items"] == 0
+                assert not journal
+                assert all(r["acc_status"] == "fixture_old_verdict" for r in local.values())
+                return
+            if change == "admin_inflight_revoked":
+                assert len(calls) == 1
+                assert tuple(receipt)[:3] == ("partial", 2, 2)
+                assert all(r["acc_status"] == "fixture_old_verdict" for r in local.values())
+                assert all(r["is_premium"] is not True and r["has_photo"] is not True for r in local.values())
+                assert [r["status"] for r in journal] == ["skipped", "skipped"]
+                assert result["status_counts"] == {"superseded": 2}
+                return
             first, *remaining = calls
             later, = set(ids) - {first}
             assert local[first]["acc_status"] == "active" and local[first]["is_premium"] is True
-            if change != "none":
+            if not fully_allowed:
                 assert remaining == [], "second probe consumed its invalid/stopped admission"
             assert tuple(receipt)[:3] == (
-                ("done" if change == "none" else "partial"), 2, 1 if change == "read_outage" else 2,
+                ("done" if fully_allowed else "partial"), 2, 1 if outage else 2,
             )
             assert journal[0]["status"] == "ok"
-            if change == "none":
+            if fully_allowed:
                 assert remaining == [later]
                 assert result["checked"] == 2 and result["superseded"] == 0
                 assert result["status_counts"] == {"active": 2}
@@ -176,10 +228,22 @@ async def test_health_revalidates_each_account_after_previous_probe(monkeypatch,
                 assert local[later]["owner_id"] == owner + (change == "owner")
                 if change == "session":
                     assert local[later]["session_str"] == "synthetic-replaced"
-                if change == "read_outage":
+                if outage:
                     assert witness.reads == 2
                     assert result["superseded"] == 0
-                    assert len(journal) == 1
+                    assert len(journal) == witness.writes == 1
+                    lost = change == "read_outage_after_lost_ack"
+                    assert "новые подключения остановлены" in result["summary"]
+                    assert "0 успешно" not in result["summary"]
+                    assert result["confirmed_probe_journal_entries"] == int(not lost)
+                    assert result["save_unavailable"] == int(lost)
+                    assert result["status_counts"] == ({"save_unavailable": 1} if lost else {"active": 1})
+                    assert f"Подтверждено записей с результатом проверки: {int(not lost)}" in result["summary"]
+                    if lost:
+                        assert "Подтверждение сохранения не получено: 1" in result["summary"]
+                    else:
+                        assert "Подтверждение сохранения не получено" not in result["summary"]
+                    assert receipt["status"] == "partial"
                     return
                 assert result["superseded"] == 1
                 assert result["status_counts"] == {"active": 1, "superseded": 1}
@@ -192,6 +256,6 @@ async def test_health_revalidates_each_account_after_previous_probe(monkeypatch,
             await pool.execute("DELETE FROM tg_accounts WHERE id=ANY($1::int[])", ids)
             if proxy is not None:
                 await pool.execute("DELETE FROM user_proxies WHERE id=$1", proxy)
-            if change == "admin_revoked":
+            if admin_case:
                 await pool.execute("DELETE FROM platform_admin_sessions WHERE user_id=$1", requester)
             op_worker.init_op_worker_pool(None)

@@ -31,12 +31,16 @@ function openActionLog() {
   loadActionLogTeam();
 }
 async function loadActionLog(more=false) {
+  // A debounced search may fire after Back; don't query or reset a hidden view.
+  if(!alShown()) return;
   if(_alSyncFilterSession()) more=false;
   if(more && (AL_LOADING || !AL_PAGE?.has_more)) return;
-  if(more && alPageSession!==TK) return loadActionLog(false);
+  if(more && alPageSession!==_editorAuth()) return loadActionLog(false);
   clearTimeout(alTimer);
-  const seq=++alSeq, session=TK, offset=more?AL_OFFSET:0;
-  const current=()=>seq===alSeq && session===TK && alShown();
+  const seq=++alSeq, session=_editorAuth(), offset=more?AL_OFFSET:0;
+  const visible=()=>seq===alSeq && alShown();
+  const current=()=>visible() && session===_editorAuth() && TK!==false;
+  const sessionChanged=()=>{ if(visible()) _alInvalidateSession(); };
   AL_LOADING=true;
   txt('alMore','Загрузка…');
   if(!more) {
@@ -46,8 +50,8 @@ async function loadActionLog(more=false) {
   try {
     const p=new URLSearchParams({q:AL_QUERY,verdict:AL_VERDICT});
     p.set('limit', AL_LIMIT); p.set('offset', offset);
-    const d=await api('/api/miniapp/audit?'+p);
-    if(!current()) return;
+    const d=await api('/api/miniapp/audit?'+p,{editorScope:session,editorActive:visible});
+    if(!current()) { sessionChanged(); return; }
     if(!_alValidPage(d,offset)) throw new Error('invalid audit page');
     const rows=d.entries;
     AL_OFFSET=offset+rows.length;
@@ -62,10 +66,13 @@ async function loadActionLog(more=false) {
     }
     _alRender();
   } catch(e) {
-    if(current()) txt('alMore',errHtml(
-      errRu(e, more ? 'Не удалось загрузить следующую страницу. Уже загруженные строки сохранены.' :
-        'Не удалось подтвердить данные журнала. Повторите загрузку.'),
-      retryCall('loadActionLog',more)));
+    if(!current()) { sessionChanged(); return; }
+    const denied=e?.status===401 || e?.status===403;
+    if(denied) _alClearRows();
+    const message=denied?'Нет доступа к журналу. Откройте его заново.':
+      more?'Не удалось загрузить следующую страницу. Уже загруженные строки сохранены.':
+      'Не удалось подтвердить данные журнала. Повторите загрузку.';
+    txt('alMore',errHtml(message,retryCall('loadActionLog',more&&!denied)));
   } finally {
     if(seq===alSeq) AL_LOADING=false;
   }
@@ -74,15 +81,28 @@ function _alClearRows() {
   AL_ROWS=[]; AL_OFFSET=0; AL_PAGE=null; alPageSession=undefined;
   txt('alList','');
 }
+function _alResetSessionData() {
+  AL_VERDICT=AL_QUERY='';
+  const input=document.getElementById('alSearch');
+  if(input) input.value='';
+  _alClearRows();
+  ++alTeamSeq;
+  AL_MEMBERS=AL_MEMBERS_TOTAL=null;
+  txt('alTeam','');
+}
+function _alInvalidateSession() {
+  ++alSeq;
+  clearTimeout(alTimer);
+  AL_LOADING=false;
+  alFilterSession=_editorAuth();
+  _alResetSessionData();
+  txt('alMore',errHtml('Сеанс изменился. Откройте журнал заново.','back()'));
+}
 function _alSyncFilterSession() {
-  const changed=alFilterSession!==undefined&&alFilterSession!==TK;
-  alFilterSession=TK;
-  if(changed) {
-    AL_VERDICT=AL_QUERY='';
-    const input=document.getElementById('alSearch');
-    if(input) input.value='';
-    _alClearRows();
-  }
+  const session=_editorAuth();
+  const changed=alFilterSession!==undefined&&alFilterSession!==session;
+  alFilterSession=session;
+  if(changed) _alResetSessionData();
   return changed;
 }
 function _alValidPage(d, offset) {
@@ -95,20 +115,22 @@ function _alValidPage(d, offset) {
     (!p.has_more||rows.length>0);
 }
 async function loadActionLogTeam() {
-  const seq=++alTeamSeq, session=TK;
+  const seq=++alTeamSeq, session=_editorAuth();
+  const visible=()=>seq===alTeamSeq && alShown();
+  const current=()=>visible() && session===_editorAuth() && TK!==false;
   txt('alTeam','');
   try {
-    const d=await api('/api/miniapp/team/members?limit=200');
-    if(seq!==alTeamSeq || session!==TK || !alShown()) return;
+    const d=await api('/api/miniapp/team/members?limit=200',{editorScope:session,editorActive:visible});
+    if(!current()) { if(visible()) _alInvalidateSession(); return; }
     AL_MEMBERS=listOf(d,'members');
     AL_MEMBERS_TOTAL=d.total ?? AL_MEMBERS.length;
     _alRenderTeam();
   } catch(e) {
-    if(seq===alTeamSeq && session===TK && alShown())
-      txt('alTeam',errHtml(errRu(e,'Не удалось загрузить команду'),'loadActionLogTeam()'));
+    if(!current()) { if(visible()) _alInvalidateSession(); return; }
+    txt('alTeam',errHtml(errRu(e,'Не удалось загрузить команду'),'loadActionLogTeam()'));
   }
 }
-function alMore() { loadActionLog(true); }
+function loadMoreActionLog() { loadActionLog(true); }
 function _alFilters() {
   const box=document.getElementById('alChips');
   if(!box.children.length) box.innerHTML=AL_VERDICTS.map(([k,label])=>
@@ -191,7 +213,7 @@ function _alMoreHtml() {
     shown: shown,
     total: AL_PAGE ? AL_PAGE.total : null,
     maybeMore: !!(AL_PAGE && AL_PAGE.has_more),
-    fn: 'alMore()',
+    fn: 'loadMoreActionLog',
     allLabel: 'Совпадений за неделю',
   });
 }
