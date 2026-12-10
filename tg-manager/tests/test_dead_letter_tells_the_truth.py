@@ -53,10 +53,10 @@ class _StuckPool:
         return []
 
     async def fetchrow(self, query, *args):
-        if "operation_log" in query:
-            return {"ok_n": self.ok_n, "failed_n": self.failed_n}
         if query.strip().upper().startswith("UPDATE"):
             return await self._update(query, args)
+        if "operation_log" in query:
+            return {"ok_n": self.ok_n, "failed_n": self.failed_n}
         if "FROM operation_queue" in query:
             return dict(self.row)
         return None
@@ -172,7 +172,7 @@ def test_dead_letter_respects_a_row_closed_by_someone_else(monkeypatch):
     pool = _StuckPool()
 
     async def _taken(query, *args):
-        if "operation_log" in query:
+        if not query.strip().upper().startswith("UPDATE") and "operation_log" in query:
             return {"ok_n": 203, "failed_n": 12}
         return None          # UPDATE ... WHERE status='running' не нашёл строки
 

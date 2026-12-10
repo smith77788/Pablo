@@ -468,106 +468,83 @@ def _queue_observation_args(op, owner_id: int) -> tuple:
 
 
 async def _dead_letter_op(pool, observation: tuple, stuck_min: int,
-                          retry: int, max_ret: int) -> tuple[str, str] | None:
-    """Закрывает зависшую операцию, исчерпавшую повторы, — ЧЕСТНЫМ исходом.
-
-    Это четвёртый путь закрытия операции в продукте (после двух сторожей
-    op_worker и голодания флота), и он единственный писал 'failed' вслепую:
-    операция взяла 203 цели из 380, зависла — владелец всё равно читал
-    «не запустилась». Исход решают счётчики журнала, а не место закрытия.
-
-    Тем же вслепую терялись метрика, событие шины и журнал соответствия: этот
-    путь не ходил через единственную дверь `_announce_op_outcome`, поэтому
-    операция исчезала из статистики целиком, как будто её не было.
-
-    `started_at` здесь НЕ обнуляем (в отличие от возврата в очередь): строка
-    терминальная, и время старта — единственный источник длительности для
-    метрики и карточки.
-
-    Возвращает (итоговый статус, текст причины) либо None, если строку уже
-    закрыл кто-то другой.
-    """
+                          retry: int, max_ret: int, *, observed_op_type: str,
+                          observed_approval, observed_schedule, observed_params) -> tuple[str, str] | None:
+    """Atomically close the observed attempt with its proved journal outcome."""
+    from services import operation_bus as _bus
     from services import op_status as _ost
     from services import op_worker as _ow
+    from services.op_errors import _normalize_result
 
     op_id, owner_id = observation[:2]
-    ok_n, failed_n = await _ow._journal_counters(pool, op_id)
+    done_items, total_items = observation[6:8]
+    # An unreadable journal is not a zero. The caller can observe the same
+    # exhausted attempt again; this path neither claims nor replays its work.
+    journal_ids = await _bus.retry_family_ids(pool, op_id, strict=True)
+    ok_n, failed_n = await _ow._journal_counters(
+        pool, op_id, recovery_owner_id=owner_id, journal_ids=journal_ids,
+    )
+    status = _ost.classify_final(
+        _ost.FAILED, ok=ok_n, failed=failed_n, done_items=done_items, total_items=total_items,
+    )
     msg = (f"Остановлена автоматически: операция не отвечала {stuck_min} мин "
            f"и исчерпала повторы ({retry} из {max_ret}).")
     if ok_n:
         msg += f" Успешно обработано целей: {ok_n}."
+    summary = (f"⚠️ Успело {ok_n}, остальные цели остались незакрытыми: "
+               f"операция не отвечала {stuck_min} мин"
+               if ok_n else
+               f"❌ Остановлена: не отвечала {stuck_min} мин. В журнале нет подтверждённых успехов.")
+    result = _normalize_result(
+        {"status": status, "ok": ok_n, "failed": failed_n, "reason": msg, "summary": summary},
+        observed_op_type, 0.0,
+    )
+    # One committed transition or nothing. In particular, an UPDATE with no
+    # matching row or an ambiguous response must never create an announcement
+    # or a second write against a status already owned by someone else.
+    journal_query = _ow._journal_counts_sql("$14", "$2")
+    params_json = observed_params if isinstance(observed_params, str) else json.dumps(observed_params)
     row = await pool.fetchrow(
         """UPDATE operation_queue
               SET status=$10, error_msg=$11, last_error=$11,
-                  finished_at=COALESCE(finished_at, now()),
-                  acct_wait_since=NULL
+                  result=jsonb_set($12::jsonb, '{duration_s}',
+                      to_jsonb(GREATEST(0::numeric,
+                          round(EXTRACT(EPOCH FROM (now() - started_at)), 1)))),
+                  finished_at=COALESCE(finished_at, now()), acct_wait_since=NULL
             WHERE """ + _QUEUE_OBSERVATION_MATCH + """
-        RETURNING op_type, params, done_items, total_items,
-                  EXTRACT(EPOCH FROM (now() - started_at)) AS dur_s""",
-        *observation, _ost.FAILED, msg)
-    if not row:
+              AND op_type=$13 AND (result IS NULL OR result IN ('null'::jsonb, '{}'::jsonb))
+              AND pause_requested IS FALSE
+              AND requires_approval IS NOT DISTINCT FROM $17
+              AND requires_approval IS NOT TRUE
+              AND scheduled_for IS NOT DISTINCT FROM $18
+              AND (scheduled_for IS NULL OR scheduled_for <= now())
+              AND params IS NOT DISTINCT FROM $19::jsonb
+              AND EXISTS (SELECT 1 FROM (""" + journal_query + """) j
+                           WHERE j.ok_n=$15 AND j.failed_n=$16)
+        RETURNING params, EXTRACT(EPOCH FROM (now() - started_at)) AS dur_s""",
+        *observation, status, msg, json.dumps(result, ensure_ascii=False), observed_op_type,
+        journal_ids, ok_n, failed_n, observed_approval, observed_schedule, params_json,
+    )
+    if row is None:
         return None
-    info = dict(row)
-    op_type = info.get("op_type") or "unknown"
-    params = info.get("params")
+
+    params = row["params"]
     if isinstance(params, str):
         try:
-            import json as _json
-
-            params = _json.loads(params)
+            params = json.loads(params)
         except (TypeError, ValueError):
             params = None
     if not isinstance(params, dict):
         params = {}
-    status = _ost.classify_final(
-        _ost.FAILED, ok=ok_n, failed=failed_n,
-        done_items=info.get("done_items"), total_items=info.get("total_items"))
-    summary = (f"⚠️ Успело {ok_n}, остальные цели остались незакрытыми: "
-               f"операция не отвечала {stuck_min} мин"
-               if ok_n else
-               f"❌ Не запустилась: не отвечала {stuck_min} мин")
     try:
-        dur_s = float(info.get("dur_s")) if info.get("dur_s") is not None else None
+        dur_s = float(row["dur_s"]) if row["dur_s"] is not None else None
     except (TypeError, ValueError):
         dur_s = None
     try:
-        import json as _json
-
-        from services.op_errors import _normalize_result
-
-        result = _normalize_result(
-            {"status": status, "ok": ok_n, "failed": failed_n,
-             "reason": msg, "summary": summary},
-            op_type, dur_s or 0.0)
-        # Та же форма, что у `_finish_poisoned_op`: строка УЖЕ терминальна
-        # ('failed'), и запись дописывает ей точный статус и цифры. Поэтому
-        # общая дверь завершения (`_op_closed_by_us`) здесь не годится — она
-        # охраняет ПЕРЕХОД в терминальный статус. Но цена потери та же:
-        # операция остаётся терминальной и ПУСТОЙ (`result IS NULL`), владелец
-        # видит «Ошибка» без единой цифры, и починить это нечем — сторож сирот
-        # трогает только 'cancelled'. Прежде потеря уходила в `log.debug`, то
-        # есть в прод не попадала вовсе и ни на одном счётчике не всплывала.
-        _res = await _ow._retrying_execute(
-            pool,
-            "UPDATE operation_queue SET status=$2, result=$3::jsonb "
-            "WHERE id=$1 AND status='failed'",
-            op_id, status, _json.dumps(result, ensure_ascii=False),
-            log_ctx=f"[recovery_finish op={op_id}]",
-            where="recovery_finish",
-            metric="infragram_op_close_write_failures_total",
-            lost="итог операции, уточнённый восстановлением, не сохранён")
-        if str(_res or "").strip() == "ERROR":
-            # В БД осталось ровное 'failed' без цифр. Объявляем ровно то, что
-            # сохранено: иначе доклад владельцу разойдётся с карточкой
-            # операции, где он те же цифры и ищет.
-            status = _ost.FAILED
-    except Exception as e:
-        log.debug("recovery: итог операции op=%d не уточнён: %s", op_id, e)
-        status = _ost.FAILED
-    try:
         await _ow._announce_op_outcome(
-            pool, op_id, owner_id, op_type, params, status, ok_n, failed_n,
-            summary=summary, duration_s=dur_s)
+            pool, op_id, owner_id, observed_op_type, params, status, ok_n, failed_n,
+            summary=summary, duration_s=dur_s,
+        )
     except Exception as e:
         log.debug("recovery: итог операции op=%d не объявлен: %s", op_id, e)
     return status, msg
@@ -591,6 +568,7 @@ async def _queue_recovery(
             # а не аккаунту; дальше по коду оно и не используется.
             """SELECT id, op_type, retry_count, started_at, claimed_by,
                       done_items, total_items, pause_requested, max_retries,
+                      requires_approval, scheduled_for, params,
                       EXTRACT(EPOCH FROM (NOW() - started_at)) / 60 AS stuck_minutes
                FROM operation_queue
                WHERE owner_id=$1
@@ -653,7 +631,10 @@ async def _queue_recovery(
                         continue
                 else:
                     closed = await _dead_letter_op(
-                        pool, observation, stuck_min, retry, max_ret)
+                        pool, observation, stuck_min, retry, max_ret, observed_op_type=op["op_type"],
+                        observed_approval=op.get("requires_approval"),
+                        observed_schedule=op.get("scheduled_for"), observed_params=op.get("params"),
+                    )
                     if not closed:
                         continue
                     new_status, new_msg = closed
