@@ -1310,10 +1310,23 @@ async def _stars_invoice_row(pool: asyncpg.Pool, payload: str, user_id: int):
         return None
     # Счёт звёздами или картой (провайдер Telegram Payments) — оба выставлены
     # ботом в чат; крипто-счета сюда не попадают.
+    # Check the existing origin in the same snapshot as the candidate invoice.
+    # This is not a reservation: two as-yet-unsettled invoices can still race.
     return await pool.fetchrow(
-        "SELECT * FROM payments WHERE reference=$1 AND user_id=$2 "
-        "AND wallet_address = ANY($3::text[])",
+        """SELECT invoice.*,
+                  (invoice.wallet_address=$4 AND invoice.currency=$5 AND EXISTS (
+                    SELECT 1 FROM payments origin
+                     WHERE origin.user_id=invoice.user_id AND origin.wallet_address=$4
+                       AND origin.currency=$5 AND origin.status='confirmed'
+                       AND origin.confirmed_at IS NOT NULL
+                       AND origin.recurring_of IS NULL AND origin.recurring_canceled_at IS NULL
+                       AND NULLIF(btrim(origin.tx_hash),'') IS NOT NULL
+                  )) AS existing_stars_origin
+             FROM payments invoice
+            WHERE invoice.reference=$1 AND invoice.user_id=$2
+              AND invoice.wallet_address = ANY($3::text[])""",
         ref, user_id, [_STARS_WALLET, STARS_SUB_WALLET, CARD_WALLET],
+        STARS_SUB_WALLET, STARS_CURRENCY,
     )
 
 
@@ -1336,6 +1349,10 @@ def precheckout_verdict(row, total_amount: int, currency: str, now=None) -> str 
             return "Срок счёта истёк. Откройте /subscription и выставьте новый."
     if int(total_amount) != int(row["amount_crypto"]):
         return "Сумма счёта изменилась. Откройте /subscription и выставьте новый."
+    if hasattr(row, "get") and row.get("existing_stars_origin"):
+        return ("По данным Infragram, у вас уже есть договор Stars без отметки об отключении. "
+                "Проверьте её в Telegram: Настройки → «Мои звёзды». "
+                "Если автопродление уже отключено, обратитесь в поддержку или оплатите разово.")
     return None
 
 
