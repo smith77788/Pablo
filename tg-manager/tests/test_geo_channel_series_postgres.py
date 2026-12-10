@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 import asyncpg
@@ -15,6 +16,28 @@ from services.mini_app_auth import make_token
 DSN = os.getenv("INFRAGRAM_TEST_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="requires disposable PostgreSQL")
 BASE = "/api/miniapp/global_presence"
+
+
+@asynccontextmanager
+async def _series_pool(owner, *, max_size, displaced_owner=None):
+    """Own the disposable rows produced by the scheduler, including failures."""
+    async with asyncpg.create_pool(DSN, min_size=2, max_size=max_size) as pool:
+        try:
+            yield pool
+        finally:
+            async with pool.acquire() as conn, conn.transaction():
+                # One negative test rewrites its receipt's owner. Delete it
+                # only when its plan still belongs to this fixture.
+                if displaced_owner is not None:
+                    await conn.execute("""
+                        DELETE FROM operation_queue WHERE owner_id=$1
+                        AND params->>'plan_id' IN (
+                            SELECT id::text FROM global_presence_plans WHERE owner_id=$2
+                        )
+                    """, displaced_owner, owner)
+                await conn.execute("DELETE FROM operation_queue WHERE owner_id=$1", owner)
+                await conn.execute("DELETE FROM global_presence_plans WHERE owner_id=$1", owner)
+                await conn.execute("DELETE FROM tg_accounts WHERE owner_id=$1", owner)
 
 
 @pytest.mark.parametrize("ending", ["done", "hold", "stop", "stale_next", "atomic", "plan_revoked"])
@@ -33,7 +56,7 @@ def test_one_approval_never_starts_an_unverified_next_wave(monkeypatch, ending):
     family = ending + "a"*40
 
     async def scenario():
-        async with asyncpg.create_pool(DSN,min_size=2,max_size=12) as pool:
+        async with _series_pool(owner, max_size=12) as pool:
             account = await pool.fetchval(
                 "INSERT INTO tg_accounts(owner_id,phone,session_str) VALUES($1,$2,'fixture') RETURNING id",
                 owner, f"fixture:series:{ending}",
@@ -162,7 +185,7 @@ def test_large_private_manifest_review_has_exact_owner_scope(monkeypatch):
 
     async def scenario():
         owner = 37942901
-        async with asyncpg.create_pool(DSN,min_size=2,max_size=6) as pool:
+        async with _series_pool(owner, max_size=6) as pool:
             account = await pool.fetchval(
                 "INSERT INTO tg_accounts(owner_id,phone,session_str) VALUES($1,'fixture:private-scale','fixture') RETURNING id",
                 owner,
@@ -214,7 +237,7 @@ def test_progress_shows_proven_results_and_the_actual_wait_without_enqueuing(mon
     owner=37942912
 
     async def run():
-        async with asyncpg.create_pool(DSN,min_size=2,max_size=10) as pool:
+        async with _series_pool(owner, max_size=10) as pool:
             account=await pool.fetchval("INSERT INTO tg_accounts(owner_id,phone,session_str) "
                                         "VALUES($1,'fixture:series-status','fixture') RETURNING id",owner)
             ids=[]
@@ -297,7 +320,9 @@ def test_wave_deadline_uses_real_completion_and_checks_operation_identity(monkey
     family = f"series-deadline-{case}"
 
     async def run():
-        async with asyncpg.create_pool(DSN, min_size=2, max_size=8) as pool:
+        async with _series_pool(
+            owner, max_size=8, displaced_owner=owner+9000 if case=="foreign_owner" else None,
+        ) as pool:
             account = await pool.fetchval(
                 "INSERT INTO tg_accounts(owner_id,phone,session_str) VALUES($1,$2,'fixture') RETURNING id",
                 owner, family,
