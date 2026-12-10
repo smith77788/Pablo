@@ -540,7 +540,20 @@ async def cmd_reconcile_payments(message: Message, pool: asyncpg.Pool, bot) -> N
     Без аргумента — сухой прогон (только показать). `/reconcile_payments apply` —
     реально записать восстановленные подписки в БД.
     """
-    if not _is_admin(message.from_user.id):
+    # The report includes identifiable billing history. Admin authority
+    # alone does not make the chat a private destination for that history.
+    user = getattr(message, "from_user", None)
+    chat = getattr(message, "chat", None)
+    uid = getattr(user, "id", None)
+    if (
+        not isinstance(uid, int) or uid <= 0
+        or getattr(user, "is_bot", False)
+        or getattr(chat, "type", None) != "private"
+        or getattr(chat, "id", None) != uid
+        or getattr(message, "business_connection_id", None) is not None
+        or getattr(message, "date", None) == 0
+        or not _is_admin(uid)
+    ):
         return
     apply = (message.text or "").strip().lower().endswith("apply")
     from services import payment_recovery
