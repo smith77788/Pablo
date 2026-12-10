@@ -124,7 +124,8 @@ for(const width of [320,390])test(width+'px: screens retain loading, refresh, er
     if(await browserBack.count()){
       const backButton=screen.locator('.hdr').getByRole('button',{name:'Назад',exact:true});
       assert.equal(await backButton.count(),1,'Visible Back must be named on '+id);
-      await backButton.focus();
+      await screen.locator('.hdr').getByRole('button',{name:'Обновить',exact:true}).focus();
+      await p.keyboard.press('Shift+Tab');
       assert.ok(await backButton.evaluate(el=>el===document.activeElement));
       await p.keyboard.press(width===320?'Enter':'Space');
     }else{
