@@ -12,12 +12,14 @@ def test_notification_count_and_read_state_follow_the_current_render():
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const scope = {};
 const c = {
   URLSearchParams,
   labels: [],
   renderQueue: [],
   waiting: [],
-  document:{querySelectorAll:()=>[]},
+  _editorAuth:()=>scope,
+  document:{querySelectorAll:()=>[],getElementById:()=>({style:{},classList:{contains:()=>true}})},
   txt:()=>{},
   errHtml:s=>s,
   errRu:String,

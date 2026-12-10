@@ -288,3 +288,60 @@ for(const width of [320,390]){
     assert.deepEqual(writes,[]);
   });
 }
+
+
+for(const width of [320,390]){
+  test(`${width}px: access refusal withdraws visible bot data including a pending page`,async t=>{
+    const {p,next,writes}=await fixture(t,width,false);
+    const initial=bots('Fixture private catalogue',45,2);
+    await (await next()).reply(initial);
+    await list(p).getByText('Fixture private catalogue',{exact:true}).waitFor({state:'attached'});
+    await enterBots(p,next,initial);
+    await p.getByRole('button',{name:/Загрузить ещё/}).click();
+    const page=await next();
+    assert.equal(page.offset,'1');
+    await page.reply({error:'Доступ к списку закрыт'},403);
+    await list(p).getByText('Доступ к списку закрыт',{exact:true}).waitFor({timeout:2000});
+    assert.deepEqual(await p.evaluate(()=>BOTS),[]);
+    assert.equal(await list(p).getByText('Fixture private catalogue',{exact:true}).count(),0);
+    assert.equal(await p.getByRole('button',{name:/Загрузить ещё/}).count(),0);
+    await list(p).getByRole('button',{name:/Повторить/}).click();
+    const retry=await next();
+    assert.equal(retry.offset,'0');
+    await retry.reply(bots('Fixture confirmed catalogue',47));
+    await list(p).getByText('Fixture confirmed catalogue',{exact:true}).waitFor();
+    assert.deepEqual(writes,[]);
+  });
+
+  test(`${width}px: another catalogue session never sees the old rows or delayed page`,async t=>{
+    const {p,next,writes}=await fixture(t,width,false);
+    const initial=bots('Fixture original session',45,2);
+    initial.resource_menu=true;
+    initial.bots[0].is_owned=true;
+    await (await next()).reply(initial);
+    await list(p).getByText('Fixture original session',{exact:true}).waitFor({state:'attached'});
+    await enterBots(p,next,initial);
+    await p.evaluate(()=>{window.scopeOldPage=loadMoreBots();});
+    const obsolete=await next();
+    await list(p).locator('[data-resource-menu]').first().click();
+    const dialog=p.locator('#resourceActions');
+    await dialog.waitFor({state:'visible'});
+    assert.equal(await p.locator('#resourceActionsTitle').textContent(),'Fixture original session');
+    await p.evaluate(()=>{TK='fixture-different-owner';window.dispatchEvent(new Event('focus'));});
+    await dialog.waitFor({state:'hidden'});
+    assert.equal(await p.locator('#resourceActionsTitle').textContent(),'');
+    assert.equal(await p.locator('#resourceActionsPrimary button, #resourceActionsSecondary button').count(),0);
+    assert.equal(await list(p).getByText('Fixture original session',{exact:true}).count(),0);
+    await obsolete.reply(bots('Fixture obsolete session',46,2));
+    await p.evaluate(()=>window.scopeOldPage);
+    assert.deepEqual(await p.evaluate(()=>BOTS),[]);
+    assert.equal(await list(p).getByText('Fixture obsolete session',{exact:true}).count(),0);
+    await list(p).getByRole('button',{name:/Повторить/}).click();
+    const fresh=await next();
+    assert.equal(fresh.offset,'0');
+    assert.equal(fresh.auth,'Bearer fixture-different-owner');
+    await fresh.reply(bots('Fixture new session',47));
+    await list(p).getByText('Fixture new session',{exact:true}).waitFor();
+    assert.deepEqual(writes,[]);
+  });
+}

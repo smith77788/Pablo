@@ -9,14 +9,18 @@ delete»/«db error» (500-е, ещё ~20). Владелец английски�
 аккаунтов — одном из основных путей продукта — он получал «⚠️ Failed to …».
 Выгрузка Хранилища говорила «Экспорт 500»: номер кода человеку не говорит ничего.
 
-Правило теперь одно и живёт в `_errText`.
+Прямое чтение ответа остаётся в импорте и выгрузке. Файл чата проходит через
+общий `api()` как FormData; его путь статуса 5xx отдельно использует `_errText`
+со своей подсказкой о неопределённом результате.
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -83,11 +87,27 @@ def test_the_three_raw_paths_use_the_shared_rule():
     """Иначе правило снова разойдётся по местам и где-то отстанет."""
     src = INDEX.read_text("utf-8")
     assert src.count("function _errText(") == 1
-    # Считаем именно места выброса: сама подпись функции тоже содержит
-    # "_errText(r," и давала лишнюю единицу.
-    assert src.count("new Error(_errText(") == 3, (
-        "не все пути со своим fetch пользуются общим правилом")
+    assert "throw new Error(_errText(" in _fn("_accUpload")
+    assert "throw new Error(_errText(" in _fn("downloadVaultExport")
+    file = _fn("sendAccountFile")
+    assert "new FormData()" in file and "await submitAccountChat(" in file
+    submit = _fn("submitAccountChat")
+    assert "await api(" in submit and "status >= 500" in submit
+    assert "_errText(e, null, uncertain)" in submit
+    assert "errRu(e,errorText)" in submit
     assert "throw new Error(j.message || j.error ||" not in src
     assert "throw new Error(j.message||j.error||" not in src
     assert "'Экспорт '+r.status" not in src, (
         "выгрузка снова показывает человеку номер кода вместо причины")
+
+def test_chat_file_failure_keeps_the_4xx_hint_and_hides_5xx_details_in_chromium():
+    node = shutil.which("node")
+    if not node or not os.getenv("PLAYWRIGHT_JS") or not os.getenv("CHROME_BIN"):
+        pytest.skip("Для браузерной проверки нужны Node.js, PLAYWRIGHT_JS и CHROME_BIN")
+    result = subprocess.run(
+        [node, "--test", "--test-name-pattern=active multipart upload",
+         "deploy/scripts/check_account_chat_origin_dom.mjs"],
+        cwd=INDEX.parents[1], env={**os.environ, "PYTHON": sys.executable},
+        capture_output=True, text=True, timeout=45, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

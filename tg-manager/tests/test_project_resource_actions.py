@@ -357,17 +357,31 @@ def test_resource_menu_search_reveals_grouped_commands_and_runs_one_action():
     source = js_function("showResourceActions")
     probe = """
 const assert = require('node:assert/strict');
+const connected = (node, value) => {
+  node.isConnected = value;
+  node.children.forEach(child => connected(child, value));
+};
 const make = (tag = '') => ({
   tag, children: [], listeners: {}, classList: {toggle() {}}, hidden: false, open: false,
-  append(...items) { this.children.push(...items); },
-  replaceChildren(...items) { this.children = items; },
+  isConnected: false,
+  append(...items) {
+    this.children.push(...items);
+    items.forEach(node => connected(node, this.isConnected));
+  },
+  replaceChildren(...items) {
+    this.children.forEach(node => connected(node, false));
+    this.children = [];
+    this.append(...items);
+  },
   querySelector(name) { return this.children.find(item => item.tag === name); },
   querySelectorAll(name) { return this.children.filter(item => item.tag === name); },
   addEventListener(name, handler) { this.listeners[name] = handler; },
   close() { this.open = false; this.listeners.close?.(); }, showModal() { this.open = true; },
 });
 const elements = {};
-const document = {createElement: make, getElementById: id => elements[id] ??= make()};
+const document = {createElement: make,
+  getElementById: id => elements[id] ??= {...make(),isConnected:true}};
+
 let calls = 0;
 const run = () => calls++;
 const quick = ['Открыть карточку', 'Копировать ID', 'Копировать ссылку'].map(label => [label, run]);
@@ -391,8 +405,17 @@ search.value = '';
 search.oninput();
 assert.equal(more.open, false);
 assert.equal(elements.resourceActionsEmpty.hidden, true);
-elements.resourceActionsPrimary.children[0].listeners.click();
+const old = elements.resourceActionsPrimary.children[0];
+old.listeners.click();
 assert.equal(elements.resourceActions.open, false);
+old.listeners.click();
 assert.equal(calls, 1);
+showResourceActions('Новый ресурс', {primary:quick, secondary:[], groups:[]});
+assert.equal(old.isConnected, false);
+old.listeners.click();
+assert.equal(calls, 1);
+assert.equal(elements.resourceActions.open, true);
+elements.resourceActionsPrimary.children[0].listeners.click();
+assert.equal(calls, 2);
 """
     subprocess.run(["node", "-"], input=source + "\n" + probe, text=True, check=True)

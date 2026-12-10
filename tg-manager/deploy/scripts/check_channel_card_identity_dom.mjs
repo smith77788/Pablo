@@ -21,7 +21,7 @@ async function fixture(t,width) {
   const p=await browser.newPage({viewport:{width,height:830},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
-  const writes=[];
+  const writes=[], auth=[];
   const requests=[], secondary=[];
   const next = async () => {
     for(let i=0; i<200 && !requests.length; i++) await new Promise(r=>setTimeout(r,10));
@@ -32,7 +32,7 @@ async function fixture(t,width) {
     const req=r.request(),u=new URL(req.url()),route=u.pathname;
     if(route.endsWith('/telegram-web-app.js')) return r.fulfill({contentType:'application/javascript',body:''});
     if(u.hostname!=='fixture.invalid') return r.abort();
-    if(route==='/api/miniapp/auth') return r.fulfill({json:{token:'offline-owner'}});
+    if(route==='/api/miniapp/auth'){auth.push(req.method());return r.fulfill({json:{token:'offline-owner'}}); }
     if(route==='/api/miniapp/channels') {
       assert.equal(req.method(),'GET');
       await new Promise(resolve=>requests.push({u,reply:async (channels,total=channels.length,status=200)=>{
@@ -71,7 +71,7 @@ async function fixture(t,width) {
   await p.goto('https://fixture.invalid/miniapp/');
   await p.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
   await p.waitForFunction(()=>window.loadSummary?.request>0&&!window.loadSummary.pending);
-  return {p,writes,next,requests,secondary};
+  return {p,writes,next,requests,secondary,auth};
 }
 
 const row=(id,title,type='channel',exact=String(id))=>({channel_id:id,channel_id_text:exact,title,type,role:'owner'});
@@ -285,5 +285,153 @@ for (const width of [320,390]) {
     assert.equal(await detail(p).locator('.profile-name').textContent(),'Текущая группа');
     assert.equal(await body(p).getByText(errorText,{exact:true}).count(),0);
     assert.deepEqual(writes,[]);
+  });
+}
+
+for (const width of [320,390]) {
+  test(`${width}px: replaced channel read never renews or replays its late 401`, async t => {
+    const {p,next,auth,requests,writes}=await fixture(t,width);
+    await p.evaluate(()=>{window.previousChannel=openChannel('44');});
+    const old=await next();
+    await p.evaluate(()=>{window.currentChannel=openChannel('45');});
+    const fresh=await next();
+    await fresh.reply({channel:row(45,'Текущий канал')});
+    await p.evaluate(()=>window.currentChannel);
+    const starting=auth.length;
+    await old.reply({},401);
+    await p.evaluate(()=>Promise.race([window.previousChannel,new Promise(r=>setTimeout(r,1200))]));
+    try {
+      assert.equal(auth.length,starting,'replaced card must not start reauthentication');
+      assert.deepEqual(requests,[]);
+      assert.ok(await body(p).getByText('Текущий канал',{exact:true}).isVisible());
+      assert.deepEqual(writes,[]);
+    } finally {
+      await Promise.all(requests.splice(0).map(r=>r.reply({channel:row(44,'Старый канал')})));
+    }
+  });
+
+  test(`${width}px: current visible channel keeps recovery after its 401`, async t => {
+    const {p,next,auth,writes}=await fixture(t,width);
+    await p.evaluate(()=>{window.currentChannel=openChannel('45');});
+    const fresh=await next(), starting=auth.length;
+    await fresh.reply({},401);
+    const retry=await next();
+    assert.equal(retry.u.pathname,'/api/miniapp/channel/45');
+    await retry.reply({channel:row(45,'Восстановленный канал')});
+    await p.evaluate(()=>window.currentChannel);
+    assert.equal(auth.length,starting+1);
+    assert.ok(await body(p).getByText('Восстановленный канал',{exact:true}).isVisible());
+    assert.deepEqual(writes,[]);
+  });
+}
+
+for (const width of [320,390]) {
+  test(`${width}px: leaving channel detail stops renewal even without opening another channel`, async t => {
+    const {p,next,auth,requests,writes}=await fixture(t,width);
+    await p.evaluate(()=>{window.leftChannel=openChannel('44');});
+    const old=await next(), starting=auth.length;
+    await p.evaluate(()=>back());
+    assert.ok(await detail(p).isHidden());
+    await old.reply({},401);
+    await p.evaluate(()=>Promise.race([window.leftChannel,new Promise(r=>setTimeout(r,1200))]));
+    try {
+      assert.equal(auth.length,starting,'hidden card must not renew authentication');
+      assert.deepEqual(requests,[]);
+      assert.ok(await detail(p).isHidden());
+      assert.deepEqual(writes,[]);
+    } finally {
+      await Promise.all(requests.splice(0).map(r=>r.reply({channel:row(44,'Скрытый канал')})));
+    }
+    // An explicit return to the same ID is a new read.
+    await p.evaluate(()=>{window.reopenedChannel=openChannel('44');});
+    const current=await next();
+    assert.equal(current.u.pathname,'/api/miniapp/channel/44');
+    await current.reply({channel:row(44,'Снова открытый канал')});
+    await p.evaluate(()=>window.reopenedChannel);
+    assert.ok(await body(p).getByText('Снова открытый канал',{exact:true}).isVisible());
+    assert.deepEqual(writes,[]);
+  });
+}
+
+for (const width of [320,390]) {
+  test(`${width}px: covered channel settles offline then Back reloads exact card`, async t => {
+    const {p,next,auth,writes,requests}=await fixture(t,width);
+    await p.evaluate(()=>{window.coveredChannel=openChannel('44');});
+    const first=await next(), starting=auth.length;
+    await p.evaluate(()=>push('s-bots'));
+    assert.ok(await detail(p).isHidden());
+    await first.reply({},401);
+    await p.evaluate(()=>window.coveredChannel);
+    assert.equal(auth.length,starting);
+    assert.deepEqual(requests,[]);
+    await p.evaluate(()=>back());
+    const resume=await next();
+    assert.equal(resume.u.pathname,'/api/miniapp/channel/44');
+    await resume.reply({channel:row(44,'Карточка после возврата')});
+    await body(p).getByText('Карточка после возврата',{exact:true}).waitFor();
+    assert.equal(auth.length,starting);
+    assert.deepEqual(writes,[]);
+  });
+}
+
+for (const width of [320,390]) {
+  test(`${width}px: covered channel is not replayed after owner scope changes`, async t => {
+    const {p,next,auth,writes,requests}=await fixture(t,width);
+    await p.evaluate(()=>{window.coveredChannel=openChannel('44');});
+    const first=await next(), starting=auth.length;
+    await p.evaluate(()=>{ push('s-bots'); TK='new-synthetic-owner'; });
+    await first.reply({channel:row(44,'Ответ старого сеанса')});
+    await p.evaluate(()=>window.coveredChannel);
+    await p.evaluate(()=>back());
+    await body(p).getByText(/Сеанс изменился/).waitFor();
+    assert.equal(await body(p).getByText('Ответ старого сеанса',{exact:true}).count(),0);
+    assert.deepEqual(requests,[]);
+    assert.equal(auth.length,starting);
+    assert.deepEqual(writes,[]);
+  });
+
+  test(`${width}px: Back before the covered read settles keeps that pending read only`, async t => {
+    const {p,next,auth,writes,requests}=await fixture(t,width);
+    await p.evaluate(()=>{window.coveredChannel=openChannel('44');});
+    const first=await next(), starting=auth.length;
+    await p.evaluate(()=>{ push('s-bots'); back(); });
+    await first.reply({channel:row(44,'Первоначальный запрос')});
+    await p.evaluate(()=>window.coveredChannel);
+    await body(p).getByText('Первоначальный запрос',{exact:true}).waitFor();
+    assert.deepEqual(requests,[]);
+    assert.equal(auth.length,starting);
+    assert.deepEqual(writes,[]);
+  });
+}
+
+for (const width of [320,390]) {
+  test(`${width}px: already-rendered channel survives same-session Back but not a scope change`, async t => {
+    const {p,next,auth,writes,requests}=await fixture(t,width);
+    await p.evaluate(()=>{window.renderedChannel=openChannel('44');});
+    await (await next()).reply({channel:row(44,'Частная тестовая карточка')});
+    await p.evaluate(()=>window.renderedChannel);
+    await body(p).getByText('Частная тестовая карточка',{exact:true}).waitFor();
+    assert.ok(await menu(p).isVisible());
+    const actions=p.locator('#resourceActions');
+    await menu(p).click();
+    assert.match(await actions.locator('h2').textContent(),/Частная тестовая карточка/);
+    const oldButton=await actions.locator('#resourceActionsPrimary button, #resourceActionsSecondary button').first().elementHandle();
+    await p.evaluate(()=>back()); // close the dialog, not the card
+    const before=auth.length;
+    await p.evaluate(()=>{push('s-bots');back();});
+    assert.ok(await body(p).getByText('Частная тестовая карточка',{exact:true}).isVisible());
+    assert.ok(await menu(p).isVisible());
+    await p.evaluate(()=>{push('s-accdialogs');TK='new-synthetic-owner';back();});
+    await flush(p);
+    assert.doesNotMatch(await detail(p).textContent(),/Частная тестовая карточка/);
+    assert.match(await body(p).textContent(),/Сеанс изменился/);
+    assert.ok(await menu(p).isHidden());
+    await menu(p).evaluate(el=>el.click());
+    assert.equal(await p.locator('#resourceActions[open]').count(),0);
+    assert.doesNotMatch(await actions.textContent(),/Частная тестовая карточка/);
+    assert.equal(await oldButton.evaluate(button=>button.isConnected),false);
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[]);
+    assert.equal(auth.length,before);
   });
 }

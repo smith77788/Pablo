@@ -226,7 +226,7 @@ function bindCatalogResourceActions(root, type, items) {
   });
 }
 
-function prepareResourceCardMenu(buttonId, type, id) {
+function prepareResourceCardMenu(buttonId, type, id, isCurrent) {
   const button = document.getElementById(buttonId);
   if (!button) return () => {};
   button.hidden = true;
@@ -235,7 +235,10 @@ function prepareResourceCardMenu(buttonId, type, id) {
   button.resourceMenuRequest = request;
   return item => {
     if (!item || button.resourceMenuRequest !== request || !/^-?[1-9]\d*$/.test(String(id))) return;
-    button.onclick = () => openCatalogResourceActions(item, type, String(id), button, true);
+    button.onclick = () => {
+      if (button.resourceMenuRequest !== request || button.hidden || (isCurrent && !isCurrent())) return;
+      openCatalogResourceActions(item, type, String(id), button, true);
+    };
     button.hidden = false;
   };
 }
@@ -265,6 +268,12 @@ function showResourceActions(title, actions, trigger) {
   const groups = [['Инструменты', actions.secondary], ...(actions.groups || [])]
     .filter(([, items]) => items.length);
   if (!dialog || dialog.open || !(actions.primary.length || groups.length)) return;
+  dialog.botCatalogueOrigin = Boolean(trigger?.closest?.('#s-bots'));
+  const cardOrigin = trigger?.id === 'chd-resource-menu' ? 'channel'
+    : trigger?.id === 'acd-resource-menu' ? 'account'
+    : trigger?.id === 'bd-resource-menu' ? 'bot' : null;
+  dialog.cardOrigin = cardOrigin;
+  const cardScope = cardOrigin ? _editorAuth() : null;
   document.getElementById('resourceActionsTitle').textContent = title;
   let restoreFocus = true;
   const more = document.getElementById('resourceActionsMore');
@@ -283,6 +292,11 @@ function showResourceActions(title, actions, trigger) {
     button.classList.toggle('resource-action-danger', options?.danger === true);
     button.textContent = label;
     button.addEventListener('click', () => {
+      if (!dialog.open || !button.isConnected) return;
+      if (cardScope !== null && _editorAuth() !== cardScope) {
+        _withdrawCardResourceActions(cardOrigin);
+        return;
+      }
       restoreFocus = false;
       dialog.close();
       if (trigger?.isConnected) trigger.focus();
@@ -323,6 +337,45 @@ function showResourceActions(title, actions, trigger) {
     if (restoreFocus && trigger?.isConnected) trigger.focus();
   }, {once: true});
   dialog.showModal();
+}
+
+function withdrawBotCatalogueMenu() {
+  _withdrawResourceActions('botCatalogueOrigin');
+}
+
+function withdrawChannelCardMenu() {
+  _withdrawCardResourceActions('channel');
+}
+
+function withdrawAccountCardMenu() {
+  _withdrawCardResourceActions('account');
+}
+
+function withdrawBotCardMenu() {
+  _withdrawCardResourceActions('bot');
+}
+
+function _withdrawCardResourceActions(origin) {
+  const dialog = document.getElementById('resourceActions');
+  if (dialog?.cardOrigin !== origin) return;
+  dialog.cardOrigin = null;
+  _clearResourceActions(dialog);
+}
+
+function _withdrawResourceActions(origin) {
+  const dialog = document.getElementById('resourceActions');
+  if (dialog?.[origin] !== true) return;
+  dialog[origin] = false;
+  _clearResourceActions(dialog);
+}
+
+function _clearResourceActions(dialog) {
+  if (dialog.open) dialog.close();
+  for (const id of ['resourceActionsTitle','resourceActionsPrimary','resourceActionsSecondary']) {
+    document.getElementById(id)?.replaceChildren();
+  }
+  const search = document.getElementById('resourceActionsSearch');
+  if (search) { search.value = ''; search.oninput = null; }
 }
 
 const resourceActionRowHandlers = new WeakMap();
