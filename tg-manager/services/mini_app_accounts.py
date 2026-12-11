@@ -168,6 +168,28 @@ def setup_routes(app: web.Application, pool) -> None:
                 "COALESCE(tg_accounts.tags,'{{}}') @> ARRAY[${}]::text[]".format(len(args)))
         return " AND ".join(clauses), args
 
+    def _platform_read_requested(request: web.Request) -> bool:
+        return (request.rel_url.query.get("scope") or "").strip().lower() in ("all", "platform")
+
+    async def _platform_read_denial(uid: int):
+        """A process-local admin cache cannot authorize account data disclosure."""
+        from bot.utils.subscription import is_permanent_platform_admin
+
+        if is_permanent_platform_admin(uid):
+            return None
+        try:
+            current = await pool.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM platform_admin_sessions "
+                "WHERE user_id=$1 AND expires_at > statement_timestamp())",
+                uid, timeout=2.0,
+            )
+        except Exception as exc:
+            log.warning("account platform read grant unavailable (%s)", type(exc).__name__)
+            return _err("Не удалось подтвердить доступ к аккаунтам платформы", 503)
+        if current is not True:
+            return _err("Нет действующего доступа к аккаунтам платформы", 403)
+        return None
+
     async def accounts(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -175,7 +197,9 @@ def setup_routes(app: web.Application, pool) -> None:
         # По умолчанию — СВОИ аккаунты (даже для админа). Платформенный срез —
         # только явным ?scope=platform. Иначе два админ-профиля видели одинаковые
         # 25 аккаунтов всей платформы вместо своих.
-        admin = _wants_platform_scope(request, uid)
+        admin = _platform_read_requested(request)
+        if admin and (denial := await _platform_read_denial(uid)) is not None:
+            return denial
         # Параметры серверной пагинации/фильтрации
         qs = request.rel_url.query
         flt = qs.get("filter", "all")
@@ -377,7 +401,9 @@ def setup_routes(app: web.Application, pool) -> None:
         by_stage = {r["stage"]: int(r["c"] or 0) for r in (stage_rows or [])
                     if r.get("stage") in ACCOUNT_STAGES}
         stats["by_stage"] = by_stage
-        return _json_resp({
+        if admin and (denial := await _platform_read_denial(uid)) is not None:
+            return denial
+        response = _json_resp({
             "accounts": rows,
             "resource_menu": not admin,
             "stats": stats,
@@ -390,6 +416,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "tag": acc_tag, "sort": qs.get("sort") or "default",
             },
         })
+        if admin:
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     async def accounts_tags(request: web.Request) -> web.Response:
         """Теги владельца с числом аккаунтов — для чипов фильтра и подсказок."""
@@ -407,12 +436,16 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         # Платформенный срез только по явному ?scope=platform (по умолчанию — свой).
-        admin = _wants_platform_scope(request, uid)
+        admin = _platform_read_requested(request)
+        if admin and (denial := await _platform_read_denial(uid)) is not None:
+            return denial
         try:
             acc_id = int(request.match_info["acc_id"])
         except (KeyError, ValueError):
             return _err("Неверный идентификатор аккаунта", 400)
         if admin:
+            from bot.utils.subscription import is_permanent_platform_admin
+
             acc = await _safe_fetchrow(pool,
                 """SELECT id, phone, first_name, username, tg_user_id,
                           is_active, added_at, last_used,
@@ -420,7 +453,12 @@ def setup_routes(app: web.Application, pool) -> None:
                           COALESCE(acc_status, 'ok') AS acc_status,
                           status_reason, cooldown_until, cluster, stage, proxy_id,
                           COALESCE(foreign_sessions, 0) AS foreign_sessions, pool
-                   FROM tg_accounts WHERE id=$1""", acc_id)
+                   FROM tg_accounts WHERE id=$1 AND (
+                        owner_id=$2 OR $3::boolean OR EXISTS (
+                            SELECT 1 FROM platform_admin_sessions
+                             WHERE user_id=$2 AND expires_at > statement_timestamp()
+                        )
+                   )""", acc_id, uid, is_permanent_platform_admin(uid))
         else:
             acc = await _safe_fetchrow(pool,
                 """SELECT id, phone, first_name, username, tg_user_id,
@@ -431,6 +469,8 @@ def setup_routes(app: web.Application, pool) -> None:
                           COALESCE(foreign_sessions, 0) AS foreign_sessions, pool
                    FROM tg_accounts WHERE id=$1 AND owner_id=$2""", acc_id, uid)
         if not acc:
+            if admin and (denial := await _platform_read_denial(uid)) is not None:
+                return denial
             return _err("Аккаунт не найден", 404)
         caps = await _safe_fetchrow(pool,
             """SELECT can_invite, can_dm, can_create_channel, can_create_bot,
@@ -578,7 +618,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                 if srow and srow.get("reset_until") else None),
                 "password_changed": bool(srow and srow.get("password_changed")),
             }
-        return _json_resp({
+        if admin and (denial := await _platform_read_denial(uid)) is not None:
+            return denial
+        response = _json_resp({
             "account": acc,
             "public_channel_capacity_available": not admin and bool(acc["is_active"]) and project_pilot_enabled(uid),
             "capabilities": caps,
@@ -591,13 +633,18 @@ def setup_routes(app: web.Application, pool) -> None:
             "transport": transport,
             "security": security,
         })
+        if admin:
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     async def accounts_export(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
         # Экспорт — свои аккаунты; вся платформа только по явному ?scope=platform.
-        admin = _wants_platform_scope(request, uid)
+        admin = _platform_read_requested(request)
+        if admin and (denial := await _platform_read_denial(uid)) is not None:
+            return denial
         if admin:
             rows = await _safe_fetch(pool,
                 """SELECT id, phone, first_name, username, tg_user_id,
@@ -635,7 +682,12 @@ def setup_routes(app: web.Application, pool) -> None:
                 r.get("last_used"),
                 r.get("added_at"),
             ])
-        return _csv_resp("accounts_export.csv", header, csv_rows)
+        if admin and (denial := await _platform_read_denial(uid)) is not None:
+            return denial
+        response = _csv_resp("accounts_export.csv", header, csv_rows)
+        if admin:
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     async def accounts_check(request: web.Request) -> web.Response:
         """Массовая проверка аккаунтов (админ: все, обычный: свои)."""
