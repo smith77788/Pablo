@@ -230,27 +230,95 @@ function buildBotDetail(d) {
 }
 
 // ── Bot Funnels ────────────────────────────────────────
+let _botFunnelsVisibility;
 async function openBotFunnels(botId, botName) {
+  const screen='s-botfunnels', id=typeof botId==='string'?botId:Number.isSafeInteger(botId)?String(botId):'', session=_editorAuth();
+  const host=document.getElementById(screen), list=document.getElementById('bfList');
+  const create=host?.querySelector('.hdr-meta button');
+  const proved=()=>!!session?.token&&!!session.proof&&session.proof===_deviceProof&&session===_editorAuth();
+  if(!list||!create||!proved()||!/^[1-9][0-9]{0,18}$/.test(id)||
+     (id.length===19&&id>'9223372036854775807'))return;
+  const read=_botStartRead(screen,id);
   txt('bf-name', 'Воронки · '+esc(botName));
   txt('bfList', '<div class="spin-wrap"><div class="spin"></div></div>');
-  push('s-botfunnels');
+  push(screen);
+  const attached=()=>_botScreenReads.get(screen)===read&&STACK.includes(screen);
+  const visible=()=>attached()&&STACK.at(-1)===screen&&host.classList.contains('show');
+  const active=()=>visible()&&proved();
+  const currentRead=()=>attached()&&proved();
+  const retire=()=>{
+    if(!attached()||proved())return;
+    txt('bf-name','Воронки');
+    txt('bfList',errHtml('Сеанс изменился. Откройте карточку заново из списка.',null));
+    create.disabled=true;
+  };
+  read.retire=retire;
+  // Back from a funnel detail is the same funnel-list visit. On return,
+  // remove old controls if the authentication proof changed while nested.
+  if(!_botFunnelsVisibility&&typeof MutationObserver==='function'){
+    _botFunnelsVisibility=new MutationObserver(()=>_botScreenReads.get(screen)?.retire?.());
+    _botFunnelsVisibility.observe(host,{attributes:true,attributeFilter:['class']});
+  }
+  const canCreate=()=>active()&&String(CUR_BOT?.id)===id;
+  const createOrigin={id,session,active:canCreate,refresh:()=>openBotFunnels(id,botName)};
+  create.removeAttribute('onclick');
+  create.disabled=!canCreate();
+  create.onclick=()=>{if(canCreate())openFunnelModal(createOrigin);else retire();};
+  const bind=(node,fn,keyboard=false)=>{
+    if(!node)return;
+    const run=event=>{
+      if(keyboard&&event.type==='keydown'&&!['Enter',' '].includes(event.key))return;
+      event.stopPropagation();
+      if(event.type==='keydown')event.preventDefault();
+      if(!active()||!node.isConnected||!list.contains(node)){retire();return;}
+      fn();
+    };
+    node.onclick=run;
+    if(keyboard)node.onkeydown=run;
+  };
   try {
-    const d = await api('/api/miniapp/bot/'+botId+'/funnels');
-    const fns = d.funnels||[];
-    if (!fns.length) { txt('bfList', empty('🔄','Нет воронок','Воронка ведёт подписчика по шагам автоматически',
-      {label:'➕ Создать воронку', fn:'openFunnelModal()'})); return; }
-    txt('bfList', fns.map(f=>`<div class="li tap" onclick="openFunnelDetail(${f.id},'${escJs(f.name||'Воронка')}')">
+    const d = await api('/api/miniapp/bot/'+id+'/funnels',{editorScope:session,editorActive:currentRead});
+    if(!currentRead()){retire();return;}
+    const fns=(Array.isArray(d?.funnels)?d.funnels:[]).filter(f=>
+      /^[1-9][0-9]*$/.test(String(f?.id))&&Number.isSafeInteger(Number(f.id)));
+    if(!fns.length){
+      txt('bfList', empty('🔄','Нет воронок','Воронка ведёт подписчика по шагам автоматически')+
+        (String(CUR_BOT?.id)===id?'<button class="btn btn-p" type="button" data-funnel-create>➕ Создать воронку</button>':''));
+      bind(list.querySelector('[data-funnel-create]'),()=>{if(canCreate())openFunnelModal(createOrigin);});
+      return;
+    }
+    txt('bfList', fns.map((f,i)=>`<div class="li tap" data-funnel-index="${i}">
       <div class="ava ava-orange">🔄</div>
-      <div class="li-body">
+      <div class="li-body" role="button" tabindex="0">
         <div class="li-name">${esc(f.name||'Воронка')}</div>
         <div class="li-sub">Активных: ${num(f.active_subs||0)} · Завершено: ${num(f.total_subs||0)}</div>
       </div>
       <div class="li-right">
-        <div class="toggle ${f.is_active?'on':'off'}" onclick="event.stopPropagation();toggleFunnel(${f.id},this)"></div>
+        <div class="toggle ${f.is_active?'on':'off'}" role="switch" tabindex="0" aria-label="Активность воронки" aria-checked="${!!f.is_active}"></div>
         <span class="chev">›</span>
       </div>
     </div>`).join(''));
-  } catch(e) { txt('bfList', errHtml(errRu(e), retryCall('openBotFunnels', botId, botName))); }
+    for(const row of list.querySelectorAll('[data-funnel-index]')){
+      const f=fns[Number(row.dataset.funnelIndex)], toggle=row.querySelector('.toggle');
+      const detail=()=>openFunnelDetail(Number(f.id),f.name||'Воронка');
+      bind(row,detail);
+      bind(row.querySelector('.li-body'),detail,true);
+      bind(toggle,async()=>{
+        await toggleFunnel(Number(f.id),toggle);
+        if(active()&&toggle.isConnected)toggle.setAttribute('aria-checked',String(toggle.classList.contains('on')));
+      },true);
+    }
+  } catch(e) {
+    if(!currentRead()){retire();return;}
+    txt('bfList',errHtml(errRu(e),null)+
+      '<button class="btn btn-s" type="button" data-funnel-retry>Повторить</button>');
+    bind(list.querySelector('[data-funnel-retry]'),()=>openBotFunnels(id,botName));
+  }
+}
+if(typeof window!=='undefined'&&typeof window.addEventListener==='function'){
+  const retireFunnels=()=>_botScreenReads.get('s-botfunnels')?.retire?.();
+  for(const event of ['focus','pageshow','storage'])window.addEventListener(event,retireFunnels);
+  document.addEventListener('visibilitychange',retireFunnels);
 }
 
 // Боты, СОЗДАННЫЕ через этот аккаунт (managed_bots.acc_id). Боты, добавленные по

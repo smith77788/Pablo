@@ -24,12 +24,15 @@ const CHROME = process.env.CHROME_BIN || [
 const browser = await chromium.launch(CHROME ? { executablePath: CHROME } : {});
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
 const page = await ctx.newPage();
-// file:// не резолвит абсолютные `/miniapp/*.js` (динамические import()).
-// Отдаём их с диска — как это делает боевой статик-сервер.
-await page.route('**/miniapp/**', async (route) => {
+// Match the production absolute imports over a synthetic HTTPS origin.
+// A file:// document cannot load the same-origin /miniapp/ module URLs.
+const origin='https://fixture.invalid', appRoot=path.resolve(process.cwd(),'mini_app');
+await page.route('**/*', async (route) => {
   const url = new URL(route.request().url());
-  const rel = url.pathname.replace(/^\/+/, '');
-  const file = path.resolve(process.cwd(), rel);
+  if(url.origin!==origin || !url.pathname.startsWith('/miniapp/'))return route.abort();
+  const rel = url.pathname.slice('/miniapp/'.length);
+  const file = path.resolve(appRoot, rel);
+  if(!file.startsWith(appRoot+path.sep))return route.fulfill({status:404});
   try {
     const body = fs.readFileSync(file);
     const type = file.endsWith('.js') ? 'text/javascript'
@@ -37,10 +40,15 @@ await page.route('**/miniapp/**', async (route) => {
       : file.endsWith('.json') ? 'application/json' : 'text/html';
     await route.fulfill({ status: 200, contentType: type, body });
   } catch {
-    await route.continue();
+    await route.fulfill({status:404});
   }
 });
 await page.addInitScript(() => {
+  // The sparse-data probe is not a PWA run. Keep the synthetic browser's
+  // service worker from registering against the synthetic route.
+  Object.defineProperty(Navigator.prototype, 'serviceWorker', {
+    configurable:true, value:{register:async()=>({})},
+  });
   window.Telegram = { WebApp: { ready(){}, expand(){}, initData:'', initDataUnsafe:{ user:{ id:1, first_name:'Test' } }, colorScheme:'dark', themeParams:{}, MainButton:{show(){},hide(){},setText(){},onClick(){}}, BackButton:{show(){},hide(){},onClick(){}}, HapticFeedback:{impactOccurred(){},notificationOccurred(){}}, onEvent(){}, offEvent(){}, openTelegramLink(){}, showAlert(){}, showConfirm(){}, close(){}, setHeaderColor(){}, setBackgroundColor(){} } };
   // Ответы НАРОЧНО скудные: один элемент без необязательных полей. Так ведёт
   // себя старая запись в базе, у которой колонку добавили позже.
@@ -63,7 +71,7 @@ await page.addInitScript(() => {
 });
 const errors = [];
 page.on('pageerror', e => errors.push('PAGEERROR: ' + e.message));
-await page.goto('file://' + path.resolve(process.cwd(), 'mini_app/index.html'),
+await page.goto(origin+'/miniapp/index.html',
                 { waitUntil: 'load', timeout: 30000 });
 await page.waitForTimeout(1500);
 

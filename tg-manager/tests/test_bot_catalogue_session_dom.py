@@ -9,7 +9,8 @@ import pytest
 
 
 @pytest.mark.parametrize("case", ["search keeps the in-flight bot page",
-                                  "discovered bot management follows its exact visible origin"])
+                                  "discovered bot management follows its exact visible origin",
+                                  "bot funnel screen rejects stale data and controls"])
 def test_bot_catalogue_keeps_loading_status_on_local_search(case):
     if not shutil.which("node") or not os.getenv("CHROME_BIN"):
         pytest.skip("нужен локальный Chromium")

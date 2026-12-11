@@ -668,3 +668,108 @@ for(const width of [320,390])test(`${width}px discovered bot management follows 
   assert.deepEqual(await p.evaluate(()=>window.fixtureCards),['45'],'same bearer with different proof cannot open late result');
   assert.deepEqual(writes,[]);
 });
+
+for(const width of [320,390])test(`${width}px bot funnel screen rejects stale data and controls`,async t=>{
+  const {p,next,writes}=await fixture(t,width,false);
+  const ready=bots('Fixture catalogue',45);
+  await(await next()).reply(ready);
+  await enterBots(p,next,ready);
+  const held=[];
+  await p.route('**/api/miniapp/bot/*/funnels',route=>new Promise(resolve=>{
+    const req=route.request(),id=new URL(req.url()).pathname.split('/').at(-2);
+    assert.equal(req.method(),'GET');
+    held.push([id,async(json,status=200)=>{await route.fulfill({json,status});resolve();}]);
+  }));
+  async function open(id,n){
+    await p.evaluate(id=>{CUR_BOT={id,name:'Owner bot '+id};window.fixtureFunnelRead=openBotFunnels(id,CUR_BOT.name);},id);
+    return get(id,n);
+  }
+  async function get(id,n){
+    for(let i=0;i<300&&held.length<n;i++)await new Promise(r=>setTimeout(r,10));
+    assert.equal(held.length,n);assert.equal(held[n-1][0],String(id));
+    return held[n-1][1];
+  }
+  const item=(name,id)=>({funnels:[{id,name,is_active:true}]});
+  const list=p.locator('#bfList');
+  const late=await open(11,1), current=await open(22,2);
+  await current(item('Fixture Beta only',32));
+  await list.getByText('Fixture Beta only',{exact:true}).waitFor();
+  await late(item('Fixture stale Alpha',31));
+  await p.waitForTimeout(40);
+  assert.equal(await list.getByText('Fixture stale Alpha').count(),0);
+  assert.equal(await list.getByText('Fixture Beta only').count(),1);
+  const lateError=await open(11,3), second=await open(22,4);
+  await second(item('Fixture Beta renewed',32));
+  await list.getByText('Fixture Beta renewed',{exact:true}).waitFor();
+  await lateError({error:'Fixture unavailable'},403);
+  await p.waitForTimeout(40);
+  await list.getByText('Fixture Beta renewed',{exact:true}).waitFor();
+  assert.equal(await list.getByRole('button',{name:'Повторить',exact:true}).count(),0);
+  const fail=await open(22,5);
+  await fail({error:'Fixture unavailable'},403);
+  await list.getByRole('button',{name:'Повторить',exact:true}).click();
+  await(await get(22,6))(item('Fixture Beta retried',32));
+  await list.getByText('Fixture Beta retried',{exact:true}).waitFor();
+  const created=[];
+  await p.route('**/api/miniapp/bot/*/funnel',route=>new Promise(resolve=>{
+    const req=route.request();
+    assert.equal(req.method(),'POST');
+    assert.equal(new URL(req.url()).pathname,'/api/miniapp/bot/22/funnel');
+    assert.equal(req.postDataJSON().name,'Synthetic funnel');
+    created.push(async()=>{await route.fulfill({json:{ok:true,funnel_id:32}});resolve();});
+  }));
+  const submit=async n=>{
+    await p.locator('#s-botfunnels .hdr-meta button').click();
+    await p.locator('#fnName').fill('Synthetic funnel');
+    await p.locator('#fnMsg').fill('Test fixture only');
+    await p.evaluate(()=>{window.fixtureSavedFunnel=saveFunnel();saveFunnel();});
+    for(let i=0;i<300&&created.length<n;i++)await new Promise(r=>setTimeout(r,10));
+    assert.equal(created.length,n);
+    return created[n-1];
+  };
+  const lateSave=await submit(1);
+  await p.evaluate(()=>closeFunnelModal());
+  await p.locator('#s-botfunnels .hdr-meta button').click();
+  await p.locator('#fnName').fill('Synthetic funnel');
+  await p.locator('#fnMsg').fill('Test fixture only');
+  await p.evaluate(()=>saveFunnel());
+  await p.locator('#fnErr').getByText(/Дождитесь ответа/).waitFor();
+  assert.equal(created.length,1,'same bot and proof cannot duplicate a pending create after modal reopen');
+  await(await open(11,7))(item('Fixture Alpha while save resolves',31));
+  await list.getByText('Fixture Alpha while save resolves',{exact:true}).waitFor();
+  await lateSave();
+  await p.evaluate(()=>window.fixtureSavedFunnel);
+  assert.equal(held.length,7,'saved old view does not request a repaint');
+  await list.getByText('Fixture Alpha while save resolves',{exact:true}).waitFor();
+  await(await open(22,8))(item('Fixture Beta ready for create',32));
+  await list.getByText('Fixture Beta ready for create',{exact:true}).waitFor();
+  const save=await submit(2);
+  await save();
+  await(await get(22,9))(item('Fixture Beta retried',32));
+  await p.evaluate(()=>window.fixtureSavedFunnel);
+  await list.getByText('Fixture Beta retried',{exact:true}).waitFor();
+  await p.evaluate(()=>{
+    window.fixtureFunnelActions=[];
+    openFunnelDetail=(...args)=>{window.fixtureFunnelActions.push(args);push('s-funneldetail');};
+    toggleFunnel=(...args)=>window.fixtureFunnelActions.push(args);
+    openFunnelModal=()=>window.fixtureFunnelActions.push('create');
+  });
+  await list.getByText('Fixture Beta retried',{exact:true}).click();
+  await p.locator('#s-funneldetail.show').waitFor();
+  await p.evaluate(()=>back());
+  await list.getByRole('switch',{name:'Активность воронки'}).click();
+  const admitted=await p.evaluate(()=>window.fixtureFunnelActions.map((a,i)=>i===0?a:a[0]));
+  assert.deepEqual(admitted,[[32,'Fixture Beta retried'],32],'Back preserves controls of the current owned list');
+  await list.getByText('Fixture Beta retried',{exact:true}).click();
+  await p.locator('#s-funneldetail.show').waitFor();
+  await p.evaluate(()=>{
+    window.fixtureFunnelActions=[];
+    tg.initData='fixture-replaced-funnel-proof';
+    back();
+  });
+  await list.getByText(/Сеанс изменился/).waitFor();
+  assert.equal(await list.getByText('Fixture Beta retried').count(),0);
+  await p.evaluate(()=>document.querySelector('#s-botfunnels .hdr-meta button').click());
+  assert.deepEqual(await p.evaluate(()=>window.fixtureFunnelActions),[]);
+  assert.deepEqual(writes,[]);
+});
