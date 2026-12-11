@@ -272,16 +272,7 @@ def setup_routes(app: web.Application, pool) -> None:
                           {_err_sub}"""
         _scope = "oq.owner_id=$1" + (project_predicate("oq.") if project_id else "")
         _args = project_args.copy()
-        if days:
-            _args.append(days)
-            _scope += f" AND oq.created_at >= now() - make_interval(days => ${len(_args)})"
-        if op_type_filter:
-            _args.append(op_type_filter)
-            _scope += f" AND oq.op_type = ANY(${len(_args)}::text[])"
-        if _q:
-            _args.append(f"%{_q}%")
-            _scope += (f" AND (oq.label ILIKE ${len(_args)} "
-                       f"OR oq.op_type ILIKE ${len(_args)})")
+        # Статус — ПЕРВЫМ после владельца: он остаётся $2 (сторож параметров).
         _status = ""
         _status_where = ""
         if active_only:
@@ -293,6 +284,16 @@ def setup_routes(app: web.Application, pool) -> None:
             _args.append(status_filter)
             _status = f"status=${len(_args)}"
             _status_where = f"AND oq.status=${len(_args)}"
+        if days:
+            _args.append(days)
+            _scope += f" AND oq.created_at >= now() - make_interval(days => ${len(_args)})"
+        if op_type_filter:
+            _args.append(op_type_filter)
+            _scope += f" AND oq.op_type = ANY(${len(_args)}::text[])"
+        if _q:
+            _args.append(f"%{_q}%")
+            _scope += (f" AND (oq.label ILIKE ${len(_args)} "
+                       f"OR oq.op_type ILIKE ${len(_args)})")
         _where = _scope + (f" {_status_where}" if _status_where else "")
         if _errors_only:
             _where += (" AND EXISTS (SELECT 1 FROM operation_log ol"
