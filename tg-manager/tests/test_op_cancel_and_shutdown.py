@@ -302,9 +302,22 @@ async def test_fatal_error_is_not_requeued():
 
 # ── Поведение: плановая остановка ───────────────────────────────────────────
 
+@pytest.fixture
+def shutdown_runtime(monkeypatch):
+    from services import op_circuit_breaker, op_worker
+
+    # Each test simulates a separate process shutting down. Its permanent
+    # retirement and fake pool must not leak into a later, live test worker.
+    monkeypatch.setattr(op_worker._rguard, "_local_lease_windows", {})
+    monkeypatch.setattr(op_worker._rguard, "_lease_held_by", None)
+    monkeypatch.setattr(op_worker, "_db_pool", None)
+    monkeypatch.setattr(op_circuit_breaker, "_db_pool", None)
+    return op_worker
+
+
 @pytest.mark.asyncio
-async def test_shutdown_requeues_own_ops_without_spending_revive_budget():
-    from services import op_worker
+async def test_shutdown_requeues_own_ops_without_spending_revive_budget(shutdown_runtime):
+    op_worker = shutdown_runtime
 
     pool = _Pool(execute_val="UPDATE 2")
     async with op_worker._active_lock:
@@ -317,6 +330,12 @@ async def test_shutdown_requeues_own_ops_without_spending_revive_budget():
         op_worker._shutting_down = False
 
     assert res["requeued"] == 2
+    guard = op_worker._rguard
+    window = guard._local_lease_windows[op_worker._WORKER_ID]
+    assert window.closing and window.retired
+    queries = tuple(pool.queries)
+    assert not await guard.acquire_executor_lease(pool, op_worker._WORKER_ID)
+    assert tuple(pool.queries) == queries, "a retired process attempted to take the lease again"
     update = [q for q in pool.queries if "UPDATE operation_queue" in q]
     assert update, "остановка не вернула операции в очередь — они осели бы сиротами"
     q = update[0]
@@ -332,8 +351,8 @@ async def test_shutdown_requeues_own_ops_without_spending_revive_budget():
 
 
 @pytest.mark.asyncio
-async def test_shutdown_releases_leases_instead_of_waiting_for_ttl():
-    from services import op_worker
+async def test_shutdown_releases_leases_instead_of_waiting_for_ttl(shutdown_runtime):
+    op_worker = shutdown_runtime
 
     pool = _Pool(execute_val="UPDATE 1")
     op_worker.init_op_worker_pool(pool)
@@ -357,8 +376,8 @@ async def test_shutdown_releases_leases_instead_of_waiting_for_ttl():
 
 
 @pytest.mark.asyncio
-async def test_shutdown_stops_the_poller_from_taking_new_work():
-    from services import op_worker
+async def test_shutdown_stops_the_poller_from_taking_new_work(shutdown_runtime):
+    op_worker = shutdown_runtime
 
     pool = _Pool(execute_val="UPDATE 0")
     await op_worker.shutdown(pool, grace_s=0)
