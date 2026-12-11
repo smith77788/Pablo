@@ -118,13 +118,17 @@ console.log(JSON.stringify({on, text, off: kids.length}));
     assert "последние данные" in out["text"]
 
 
-def test_lists_warm_up_from_the_cache_and_say_so():
+def test_warm_account_cache_stays_scoped_and_bot_rows_stay_in_memory():
     assert "getCached(cacheKey)" in ACC
     assert "setCache(cacheKey" in ACC
     assert "'infragram_cache_accounts:' + owner" in ACC
-    assert "getCached('infragram_cache_bots')" in BOTS
-    assert "setCache('infragram_cache_bots'" in BOTS
-    assert "uxStale('accList', true)" in ACC and "uxStale('botList', true)" in BOTS
+    assert "uxStale('accList', true)" in ACC
+    # The preceding global browser cache could reveal a previous session's rows
+    # before auth; do not re-enable it merely to warm the catalogue.
+    assert "getCached('infragram_cache_bots')" not in BOTS
+    assert "setCache('infragram_cache_bots'" not in BOTS
+    assert "localStorage.removeItem('infragram_cache_bots')" in BOTS
+    assert "_botCatalogueScope()===scope&&gen===_botListGen" in BOTS
     # Срез в кэш не кладём: показанный из кэша фильтр — это не то, что выбрано.
     assert "_accUnfiltered()" in ACC
     assert ACC.count("_accUnfiltered()") >= 3

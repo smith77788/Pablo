@@ -480,3 +480,125 @@ for (const width of [320,390]) test(`${width}px distinct proved views never shar
   assert.equal(await p.getByText(/Удалено: 7 из 7/).count(),0);
   await (await next()).reply(bots('Fixture refreshed view',46));
 });
+
+for (const width of [320,390]) for (const retirement of ['proof','left-and-returned','none']) {
+  test(`${width}px catalogue cleanup confirmation cannot authorize a retired view (${retirement})`,async t=>{
+    const {p,next}=await fixture(t,width,false);
+    const initial=bots('Fixture cleanup catalogue',45);
+    await(await next()).reply(initial);
+    await list(p).getByText('Fixture cleanup catalogue',{exact:true}).waitFor({state:'attached'});
+    await enterBots(p,next,initial);
+    const seen=[];
+    await p.route('**/api/miniapp/bots/cleanup_dead', async route=>{
+      seen.push({body:route.request().postDataJSON(),auth:route.request().headers().authorization});
+      await route.fulfill({status:409,json:{error:'Synthetic cleanup: no mutation'}});
+    });
+    await p.evaluate(()=>{tg.showConfirm=(_text,answer)=>{window.fixtureAnswerCleanup=answer;};});
+    await p.locator('#botCleanupBtn').click();
+    await p.waitForFunction(()=>typeof window.fixtureAnswerCleanup==='function');
+    const boundary=retirement==='none'?
+      p.waitForResponse(r=>r.url().endsWith('/cleanup_dead')&&r.status()===409):null;
+    await p.evaluate(retirement=>{
+      if(retirement==='proof'){tg.initData='fixture-proof-next';TK='fixture-b-bound';_deviceProof=_editorProof();}
+      if(retirement==='left-and-returned'){goTab('home');goTab('bots');}
+      window.fixtureAnswerCleanup(true);
+    },retirement);
+    if(boundary){
+      await boundary;
+      assert.deepEqual(seen,[{auth:'Bearer fixture-initial',body:{}}]);
+    } else {
+      await p.waitForTimeout(150);
+      assert.deepEqual(seen,[]);
+    }
+  });
+}
+
+for (const width of [320,390]) test(`${width}px late cleanup receipt neither reuses nor unlocks a new proved view`,async t=>{
+  const {p,next}=await fixture(t,width,false);
+  const first=bots('Fixture cleanup A',45);
+  await(await next()).reply(first);
+  await enterBots(p,next,first);
+  const requests=[];
+  await p.route('**/api/miniapp/bots/cleanup_dead',route=>new Promise(resolve=>{
+    requests.push({auth:route.request().headers().authorization,reply:async json=>{
+      await route.fulfill({status:200,json});resolve();
+    }});
+  }));
+  const button=p.locator('#botCleanupBtn');
+  const confirm=async()=>{
+    await p.evaluate(()=>{window.fixtureAnswerCleanup=null;tg.showConfirm=(_t,answer)=>{window.fixtureAnswerCleanup=answer;};});
+    await button.click();
+    await p.waitForFunction(()=>typeof window.fixtureAnswerCleanup==='function');
+    await p.evaluate(()=>{window.fixtureAnswerCleanup(true);window.fixtureAnswerCleanup(true);});
+  };
+  const count=async n=>{
+    for(let i=0;i<150&&requests.length<n;i++)await new Promise(r=>setTimeout(r,10));
+    assert.equal(requests.length,n);
+  };
+  await confirm();
+  await count(1);
+  assert.ok(await button.isDisabled());
+  await p.evaluate(()=>{
+    tg.initData='fixture-proof-next';TK='fixture-b-bound';_deviceProof=_editorProof();
+    window.fixtureCatalogueB=loadBots();
+  });
+  await (await next()).reply(bots('Fixture cleanup B',45));
+  await p.evaluate(()=>window.fixtureCatalogueB);
+  assert.ok(await button.isEnabled(),'old loader must not disable the new proved view');
+  await confirm();
+  await count(2);
+  assert.deepEqual(requests.map(x=>x.auth),['Bearer fixture-initial','Bearer fixture-b-bound']);
+  await requests[0].reply({checked:7,deleted:7});
+  await p.waitForTimeout(100);
+  assert.ok(await button.isDisabled(),'late receipt must not unlock the second request');
+  assert.equal(await p.getByText(/удалено мёртвых: 7/).count(),0);
+  await requests[1].reply({checked:3,deleted:2,unknown:1,changed_since_check:1});
+  await p.getByText(/удалено мёртвых: 2 · не ответили: 1 · изменились за время проверки: 1/).waitFor();
+  await (await next()).reply(bots('Fixture cleanup updated',46));
+  await list(p).getByText('Fixture cleanup updated',{exact:true}).waitFor();
+  assert.ok(await button.isEnabled());
+});
+
+for (const width of [320,390]) test(`${width}px catalogue cleanup cannot duplicate its admitted same-view request after navigation`,async t=>{
+  const {p,next}=await fixture(t,width,false);
+  const ready=bots('Fixture same scope cleanup',45);
+  await(await next()).reply(ready);
+  await enterBots(p,next,ready);
+  const requests=[];
+  await p.route('**/api/miniapp/bots/cleanup_dead',route=>new Promise(resolve=>{
+    requests.push(async json=>{await route.fulfill({status:200,json});resolve();});
+  }));
+  const button=p.locator('#botCleanupBtn');
+  await p.evaluate(()=>{tg.showConfirm=(_t,answer)=>{window.fixtureAnswerCleanup=answer;};});
+  const confirm=async()=>{
+    await p.waitForFunction(()=>typeof window.fixtureAnswerCleanup==='function');
+    await p.evaluate(()=>{const cb=window.fixtureAnswerCleanup;window.fixtureAnswerCleanup=null;cb(true);});
+  };
+  const count=async n=>{
+    for(let i=0;i<150&&requests.length<n;i++)await new Promise(r=>setTimeout(r,10));
+    assert.equal(requests.length,n);
+  };
+  await button.click();
+  await confirm();await count(1);
+  await p.evaluate(()=>{goTab('home');goTab('bots');});
+  await button.click();
+  // In this offline fixture a broken implementation can offer a second
+  // native callback. Accept it only to prove exact denied transport count.
+  await p.evaluate(()=>{if(window.fixtureAnswerCleanup){
+    const cb=window.fixtureAnswerCleanup;window.fixtureAnswerCleanup=null;cb(true);
+  }});
+  await p.waitForTimeout(100);
+  await p.getByText('Дождитесь результата предыдущего действия с ботами.').waitFor();
+  assert.equal(requests.length,1,'retiring the visible prompt must not retire the admitted-request latch');
+  const arrived=p.waitForResponse(r=>r.url().endsWith('/cleanup_dead'));
+  await requests[0]({checked:4});
+  await arrived;
+  await p.waitForTimeout(40);
+  assert.equal(await p.getByText(/Проверено: 4/).count(),0);
+  await button.click();
+  await confirm(); await count(2);
+  await requests[1]({checked:2,deleted:1});
+  await p.getByText(/Проверено: 2 · удалено мёртвых: 1/).waitFor();
+  await (await next()).reply(ready);
+  await p.waitForFunction(()=>!document.getElementById('botCleanupBtn')?.disabled);
+});

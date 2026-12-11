@@ -17,10 +17,12 @@ function _botsCountLabel(n) {
 
 let _botListGen = 0, _botListBusy = false, _botListSort = null;
 
-let _botListScope;
+let _botListScope, _botCataloguePrompt;
+const _botCatalogueWrites=new WeakSet();
 function _botCatalogueScope() {
   const scope=_editorAuth();
   if(_botListScope&&_botListScope!==scope){
+    _botCataloguePrompt?.release();
     _botListGen++; _botListBusy=BOT_LOADING=false; _botListSort=null;
     BOTS=[]; BOT_TOTAL=BOT_OFFSET=0; BOT_SEL.clear(); BOT_SEL_MODE=false; BOT_CHECK={};
     BOT_SEARCH=''; BOT_FILTER='all'; catalogResourceMenus.bot=false;
@@ -445,59 +447,88 @@ async function checkAllBots() {
   finally { if (btn) { btn.disabled = false; btn.textContent = '🩺 Проверить все'; } }
 }
 
-let _botRemovalPrompt;
-async function bulkDeleteBots() {
+function _botConfirmInCatalogue(eligible, onRetire) {
   const scope=_botCatalogueScope(), generation=_botListGen;
-  const view=document.getElementById('s-bots'), list=document.getElementById('botList');
-  if(!scope||!view?.classList.contains('show')||!BOT_SEL_MODE||_botRemovalPrompt?.scope===scope)return;
-  const ids=[...BOT_SEL], revision=list?.cardRevision;
-  if (!ids.length) { toast('❗ Выберите хотя бы одного бота'); return; }
-  const prompt={scope};
-  _botRemovalPrompt=prompt;
-  let retired=false;
-  // Telegram's native confirm can outlive this view, even if the user returns
-  // to the same tab before answering. Remember each hidden state.
+  const view=document.getElementById('s-bots');
+  if(!scope||!view?.classList.contains('show')||!eligible()||
+     _botCataloguePrompt?.scope===scope)return null;
+  if(_botCatalogueWrites.has(scope)){
+    toast('Дождитесь результата предыдущего действия с ботами.');
+    return null;
+  }
+  // A native confirmation may survive navigation, including leave-and-return
+  // in the same task. Remember a hidden state rather than the current tab alone.
+  const release=()=>{
+    observer.disconnect();
+    if(_botCataloguePrompt===prompt){
+      _botCataloguePrompt=null;
+      onRetire?.();
+    }
+  };
   const sentAway=records=>{
-    if(records.some(record=>!/(^|\s)show(\s|$)/.test(record.oldValue||''))||
-       !view.classList.contains('show'))retired=true;
+    if(!view.classList.contains('show')||
+       records.some(record=>!/(^|\s)show(\s|$)/.test(record.oldValue||'')))release();
   };
   const observer=new MutationObserver(sentAway);
-  observer.observe(view,{attributes:true,attributeFilter:['class'],attributeOldValue:true});
   const active=()=>{
     sentAway(observer.takeRecords());
-    return !retired&&view.isConnected&&list?.cardRevision===revision&&
-      _botRemovalPrompt===prompt&&_botCatalogueScope()===scope&&generation===_botListGen&&
-      CUR==='bots'&&!STACK.length&&BOT_SEL_MODE&&BOT_SEL.size===ids.length&&ids.every(id=>BOT_SEL.has(id));
+    return _botCataloguePrompt===prompt&&_botCatalogueScope()===scope&&
+      view.isConnected&&CUR==='bots'&&!STACK.length&&generation===_botListGen&&eligible();
   };
+  const send=async(path,body)=>{
+    // Retire the UI separately: only transport settlement releases the write
+    // latch. Returning to the same session does not make its request disappear.
+    _botCatalogueWrites.add(scope);
+    try { return await _apiRaw(path,{method:'POST',body,editorScope:scope,editorActive:active}); }
+    finally { _botCatalogueWrites.delete(scope); }
+  };
+  const prompt={scope,active,release,send};
+  observer.observe(view,{attributes:true,attributeFilter:['class'],attributeOldValue:true});
+  _botCataloguePrompt=prompt;
+  return prompt;
+}
+
+async function bulkDeleteBots() {
+  if(!_botCatalogueScope()||!BOT_SEL_MODE)return;
+  const ids=[...BOT_SEL], list=document.getElementById('botList'), revision=list?.cardRevision;
+  if(!ids.length){toast('❗ Выберите хотя бы одного бота');return;}
+  const prompt=_botConfirmInCatalogue(()=>list?.cardRevision===revision&&BOT_SEL_MODE&&
+    BOT_SEL.size===ids.length&&ids.every(id=>BOT_SEL.has(id)));
+  if(!prompt)return;
+  const {active,release,send}=prompt;
   try {
     if(!active()||!await askConfirm(`Убрать из Infragram ${ids.length} ${plural(ids.length,'бота','ботов','ботов')}?\n\nПодписчики и история сохранятся. Чтобы вернуть бота, добавьте его действующий токен.`)||!active())return;
-    // This prompt has its own latch. Do not reuse another session's global
-    // in-flight response if two proved sessions selected identical IDs.
-    const r=await _apiRaw('/api/miniapp/bots/bulk_delete',{
-      method:'POST',body:JSON.stringify({bot_ids:ids}),editorScope:scope,editorActive:active,
-    });
+    // Each confirmed action has its own latch; never reuse a result from
+    // another proved session that happened to submit an identical body.
+    const r=await send('/api/miniapp/bots/bulk_delete',JSON.stringify({bot_ids:ids}));
     if(!active())return;
     toast(`🗑 Удалено: ${r.deleted||0} из ${r.requested||ids.length}`);
     toggleBotSelMode();
     await loadBots();
   } catch(e) { if(active())toast('⚠️ '+errRu(e,'Не удалось удалить')); }
-  finally {
-    observer.disconnect();
-    if(_botRemovalPrompt===prompt)_botRemovalPrompt=null;
-  }
+  finally { release(); }
 }
 
 async function cleanupDeadBots() {
-  if (!await askConfirm('Проверить ботов и убрать из Infragram тех, у кого отозван токен?\n\nПодписчики и история сохранятся.')) return;
-  const btn = document.getElementById('botCleanupBtn');
-  if (btn) { btn.disabled = true; btn.textContent = 'Проверяю…'; }
+  const btn=document.getElementById('botCleanupBtn'), label=btn?.textContent;
+  let busy=false;
+  const prompt=_botConfirmInCatalogue(()=>btn?.isConnected,()=>{
+    if(busy){
+      btn.disabled=false; btn.textContent=label; busy=false;
+    }
+  });
+  if(!prompt)return;
+  const {active,release,send}=prompt;
   try {
-    const r = await api('/api/miniapp/bots/cleanup_dead', {method:'POST', body:'{}'});
+    if(!active()||!await askConfirm('Проверить ботов и убрать из Infragram тех, у кого отозван токен?\n\nПодписчики и история сохранятся.')||!active())return;
+    btn.disabled=true; btn.textContent='Проверяю…'; busy=true;
+    const r=await send('/api/miniapp/bots/cleanup_dead','{}');
+    if(!active())return;
     toast(`🧹 Проверено: ${r.checked||0} · удалено мёртвых: ${r.deleted||0} · не ответили: ${r.unknown||0}` + (r.changed_since_check ? ` · изменились за время проверки: ${r.changed_since_check}` : ''));
     BOT_CHECK = {};
     await loadBots();
-  } catch(e) { toast('⚠️ '+errRu(e,'Не удалось очистить')); }
-  finally { if (btn) { btn.disabled = false; btn.textContent = '🧹 Удалить мёртвых'; } }
+  } catch(e) { if(active())toast('⚠️ '+errRu(e,'Не удалось очистить')); }
+  finally { release(); }
 }
 
 let botBroadcastTargets = [];
