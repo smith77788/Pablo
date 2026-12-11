@@ -10834,7 +10834,7 @@ function invalidResourceNotice(msg) {
 // Теперь обновление одно, а его результат общий: все ждут одно и то же обещание
 // и повторяют запрос уже с новым токеном. Ссылка обнуляется по завершении, так
 // что следующий 401 (и неудачная попытка) обновит токен заново.
-let _reAuthInFlight = null, _editorScope;
+let _reAuthInFlight = null, _editorScope, _botNoteView;
 function _editorProof() {
   if(tg.initData) return 'tg:'+(_mirrorId()||'')+':'+tg.initData;
   try { return localStorage.getItem(DEVICE_TOKEN_KEY); } catch(_) { return null; }
@@ -10845,6 +10845,7 @@ function _editorAuth() {
     _editorScope={token:TK,proof,pending:new Map()};
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
     if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
+    if(typeof _botNoteScopeChanged==='function') _botNoteScopeChanged(_editorScope);
   }
   return _editorScope;
 }
@@ -14095,7 +14096,8 @@ document.addEventListener('click', function(ev) {
   const b = ev.target && ev.target.closest && ev.target.closest('button.btn-p');
   // В окнах не трогаем: там мастера, где «Далее» жмут подряд по шагам, и
   // запуск в окне обычно уже сам гасит свою кнопку.
-  if (!b || b.disabled || b.dataset.waiting || (b.closest && b.closest('.mbg'))) return;
+  // Заметка управляет кнопкой до записи или смены сеанса, без таймера.
+  if (!b || b.id==='botNoteSave' || b.disabled || b.dataset.waiting || (b.closest && b.closest('.mbg'))) return;
   const was = b.innerHTML;
   b.dataset.waiting = '1';
   setTimeout(function(){
@@ -22553,28 +22555,48 @@ function startCampaignFromCohort(key) {
 }
 
 // ── Bot Note ───────────────────────────────────────────
-let _botNoteView;
 function _botNoteAttached(view) {
   return !!view&&view===_botNoteView&&view.root.isConnected&&STACK.at(-1)==='s-botnote'&&view.root.classList.contains('show');
 }
 function _botNoteCurrent(view) {
-  return _botNoteAttached(view)&&TK!==false&&view.scope===_editorAuth();
+  return _botNoteAttached(view)&&!!TK&&!!view.scope.proof&&view.scope===_editorAuth();
+}
+function _retireBotNote(view, changed=false) {
+  if(!view||view!==_botNoteView)return;
+  _botNoteView=null;
+  view.life.abort();
+  view.observer?.disconnect();
+  view.input.value=view.input.placeholder='';
+  view.input.readOnly=view.save.disabled=true;
+  view.error.textContent=changed?'Сеанс изменился. Откройте заметку заново.':'';
+}
+function _botNoteScopeChanged(scope) {
+  const view=_botNoteView;
+  if(view&&view.scope!==scope)_retireBotNote(view,_botNoteAttached(view));
 }
 function _botNoteSessionChanged(view) {
-  if(!_botNoteAttached(view))return;
-  view.loaded=false;
-  view.input.value='';
-  view.input.readOnly=view.save.disabled=true;
-  view.error.textContent='Сеанс изменился. Откройте заметку заново.';
+  if(_botNoteAttached(view))_retireBotNote(view,true);
 }
 async function _botNoteLoad(botId) {
   const id=typeof botId==='string'?botId:Number.isSafeInteger(botId)?String(botId):'';
   const root=document.getElementById('s-botnote'),input=document.getElementById('noteText');
   const error=document.getElementById('noteErr'),save=document.getElementById('botNoteSave');
-  const view=_botNoteView={id,root,input,error,save,scope:_editorAuth(),loaded:false,pending:false};
+  _retireBotNote(_botNoteView);
+  const scope=_editorAuth(),life=new AbortController();
+  const view=_botNoteView={id,root,input,error,save,scope,life,loaded:false,pending:false};
   error.textContent='';
-  input.value='';
+  input.value=input.placeholder='';
   input.readOnly=save.disabled=true;
+  if(!TK||!scope.proof){_botNoteSessionChanged(view);return;}
+  const check=()=>{
+    if(!_botNoteAttached(view))_retireBotNote(view);
+    else if(!_botNoteCurrent(view))_botNoteSessionChanged(view);
+  };
+  view.observer=new MutationObserver(check);
+  view.observer.observe(root,{attributes:true,attributeFilter:['class']});
+  const opts={signal:life.signal};
+  for(const event of ['focus','pageshow','storage'])window.addEventListener(event,check,opts);
+  document.addEventListener('visibilitychange',check,opts);
   if(!/^[1-9]\d{0,18}$/.test(id)||(id.length===19&&id>'9223372036854775807')){
     error.textContent='Не удалось определить бота. Откройте заметку из карточки.';
     return;
