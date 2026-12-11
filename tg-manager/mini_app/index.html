@@ -5114,11 +5114,11 @@ textarea.ff-control{resize:vertical}
       <summary style="min-height:44px;align-content:center;cursor:pointer;font-weight:600">Время от запуска до результата</summary>
       <p>По всем вашим операциям. Фильтры журнала не применяются.</p>
       <label>Период запуска
-        <select class="inp" id="opsTimingDays">
+        <select class="inp" id="opsTimingDays" onchange="_opsTimingPeriodChanged()">
           <option value="1">24 часа</option><option value="7" selected>7 дней</option><option value="30">30 дней</option>
         </select>
       </label>
-      <button type="button" class="btn btn-s" id="opsTimingRead">Рассчитать</button>
+      <button type="button" class="btn btn-s" id="opsTimingRead" onclick="_readOpsTiming(OPS_TIMING_TARGET)">Рассчитать</button>
       <div id="opsTimingMessage" role="status"></div>
       <div id="opsTimingReport" style="overflow-wrap:anywhere"></div>
     </details>
@@ -13975,8 +13975,11 @@ function renderFrequent() {
   const list = document.getElementById('freqList');
   if (!wrap || !list) return;
   const key = value => value.trim().replace(/;+$/, '').trim();
-  const shown = new Set(Array.from(document.querySelectorAll(
-    '#s-home :is(.home-primary,#homeResume,#homePinned) [onclick]'),
+  // Only read the already-present home shortcuts; the global lazy selector
+  // would materialize every deferred screen that contains an onclick.
+  const home = document.getElementById('s-home');
+  const shortcuts = () => home.querySelectorAll(':is(.home-primary,#homeResume,#homePinned) [onclick]');
+  const shown = new Set(Array.from(window.__lzQuiet ? window.__lzQuiet(shortcuts) : shortcuts(),
     node => key(node.getAttribute('onclick'))));
   const ranked = Object.entries(_freqLoad())
     .map(([onclick, e]) => ({ ...e, onclick }))
@@ -17466,14 +17469,13 @@ function _resetOpsTiming() {
   elOpsTiming('Message').textContent = '';
 }
 function elOpsTiming(suffix) { return document.getElementById('opsTiming' + suffix); }
-elOpsTiming('Days').addEventListener('change', () => {
+function _opsTimingPeriodChanged() {
   ++OPS_TIMING_RUN;
   OPS_TIMING_TARGET = null;
   elOpsTiming('Read').disabled = false;
   elOpsTiming('Report').replaceChildren();
   elOpsTiming('Message').textContent = 'Период изменён. Нажмите «Рассчитать».';
-});
-elOpsTiming('Read').addEventListener('click', () => _readOpsTiming(OPS_TIMING_TARGET));
+}
 async function _readOpsTiming(target) {
   const token = TK, button = elOpsTiming('Read'), section = elOpsTiming('');
   if (button.disabled || !section.open || OPS_PROJECT_ID !== null || STACK.at(-1) !== 's-ops') return;

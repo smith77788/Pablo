@@ -38,7 +38,7 @@ before(async()=>{
   browser=await (await chromiumOf()).launch(LAUNCH);
 });
 after(async()=>{await browser?.close();if(temp) fs.rmSync(temp,{recursive:true,force:true});});
-async function fixture(t,width) {
+async function fixture(t,width,{enterJournal=true}={}) {
   const p=await browser.newPage({viewport:{width,height:830},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
@@ -73,7 +73,7 @@ async function fixture(t,width) {
   await p.goto('https://fixture.invalid/miniapp/');
   await p.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
   await p.waitForFunction(()=>window.loadSummary?.request>0&&!window.loadSummary.pending);
-  await p.evaluate(()=>openOps());
+  if (enterJournal) await p.evaluate(()=>openOps());
   return {p,queries,asset,writes,set:f=>{behavior=f;}};
 }
 const part=p=>p.locator('#opsTiming');
@@ -81,6 +81,29 @@ const button=p=>part(p).getByRole('button',{name:'Рассчитать'});
 const report=p=>p.locator('#opsTimingReport');
 const status=p=>part(p).getByRole('status');
 for (const width of [320,390]) {
+  test(width+'px: home leaves the operations journal asleep until first open',async t=>{
+    const {p,queries,asset,writes}=await fixture(t,width,{enterJournal:false});
+    const journal=()=>p.evaluate(()=>window.__lzQuiet(()=>{
+      const shell=document.querySelector('#s-ops');
+      return {
+        deferred:shell.hasAttribute('data-lz'),
+        hasReport:!!shell.querySelector('#opsTiming'),
+        requested:window.__lzTrace.includes('@s-ops'),
+      };
+    }));
+    assert.deepEqual(await journal(),{deferred:true,hasReport:false,requested:false});
+    await p.evaluate(()=>openOps());
+    const disclosure=part(p).locator('summary');
+    await disclosure.waitFor();
+    assert.deepEqual(await journal(),{deferred:false,hasReport:true,requested:true});
+    assert.deepEqual(queries,[]);
+    assert.deepEqual(asset,[]);
+    await disclosure.press('Enter');
+    await button(p).press('Enter');
+    await report(p).getByText('Операций в группе: 21.',{exact:true}).waitFor();
+    assert.equal(queries.length,1);
+    assert.deepEqual(writes,[]);
+  });
   test(width+'px: explicit signed read, isolated outcomes and sizes, no automatic requests',async t=>{
     const {p,queries,asset,writes}=await fixture(t,width);
     await p.clock.setFixedTime(new Date('2080-01-01T00:00:00Z'));
