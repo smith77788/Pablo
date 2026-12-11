@@ -20,7 +20,7 @@
 Почему ключи подставляются: без них подпись «Бот #undefined» — артефакт замера,
 а не дефект продукта, и проверка начала бы требовать правок там, где всё верно.
 
-Нужен Chromium и Playwright; без них тест пропускается (в CI браузера нет).
+Нужен Chromium и Playwright; без них тест пропускается.
 """
 from __future__ import annotations
 
@@ -54,12 +54,14 @@ pytestmark = pytest.mark.skipif(
     reason="нет node, Chromium или Playwright — проверка требует настоящего браузера")
 
 
-@pytest.fixture(scope="module")
-def report() -> dict:
-    res = subprocess.run(["node", str(SCRIPT)], cwd=ROOT, capture_output=True,
+@pytest.fixture(scope="module", params=[320, 390], ids=["320px", "390px"])
+def report(request) -> dict:
+    res = subprocess.run(["node", str(SCRIPT), str(request.param)], cwd=ROOT, capture_output=True,
                          text=True, timeout=300)
     assert res.returncode == 0, res.stderr[-1500:]
-    return json.loads(res.stdout)
+    result = json.loads(res.stdout)
+    assert result["width"] == request.param
+    return result
 
 
 def test_the_probe_really_opened_the_screens(report):
@@ -67,6 +69,8 @@ def test_the_probe_really_opened_the_screens(report):
     assert report["screens"] > 100, f"экранов найдено {report['screens']}"
     assert report["called"]["tried"] > 150, (
         f"загрузчиков вызвано {report['called']['tried']} — проверка измеряет не то")
+    assert "factory_confirm.js" in report["importedModules"], (
+        "абсолютный ES-импорт не прошёл через реальный путь /miniapp")
 
 
 def test_no_screen_loader_throws_on_sparse_data(report):

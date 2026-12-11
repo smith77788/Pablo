@@ -86,3 +86,13 @@ def test_no_screen_breaks_on_reopen(smoke):
         for f in fails
     )
     assert not fails, f"экраны падают при открытии:\n{report}"
+
+
+@pytest.mark.parametrize("width", [320, 390])
+def test_action_log_shows_verified_empty_state_on_both_opens(width):
+    proc = subprocess.run(
+        ["node", str(SCRIPT), "--json", "--only=openActionLog", f"--width={width}"],
+        cwd=ROOT, capture_output=True, text=True, check=False, timeout=40,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert json.loads(proc.stdout) == {"checked": 1, "failures": []}

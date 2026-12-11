@@ -12,7 +12,7 @@
  * ложные находки — одноимённые переменные в разных функциях указывают на разные
  * элементы). Поэтому проверка — не разбор текста, а настоящий запуск.
  *
- * Запуск:  node deploy/scripts/screens_smoke.mjs [--json] [--only=openMassInvite]
+ * Запуск:  node deploy/scripts/screens_smoke.mjs [--json] [--only=openMassInvite] [--width=320|390]
  * Выход:   0 — ошибок нет; 1 — есть падающие экраны.
  *
  * Требует Playwright + Chromium (пути ищутся как в render_miniapp.mjs;
@@ -36,6 +36,8 @@ const fs = require('fs');
 const args = process.argv.slice(2);
 const asJson = args.includes('--json');
 const only = (args.find(a => a.startsWith('--only=')) || '').slice(7);
+const width = Number((args.find(a => a.startsWith('--width=')) || '--width=390').slice(8));
+if (![320,390].includes(width)) throw new Error('width must be 320 or 390');
 
 const CHROME = process.env.CHROME_BIN || [
   '/opt/pw-browsers/chromium-1194/chrome-linux/chrome',
@@ -43,8 +45,9 @@ const CHROME = process.env.CHROME_BIN || [
 ].find(p => { try { fs.accessSync(p); return true; } catch { return false; } });
 
 const browser = await chromium.launch(CHROME ? { executablePath: CHROME } : {});
-const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+const ctx = await browser.newContext({ viewport: { width, height: 844 }, serviceWorkers:'block' });
 const page = await ctx.newPage();
+await page.route('**/*', route=>route.request().url().startsWith('file:')?route.continue():route.abort());
 
 // Тот же стенд, что у render_miniapp.mjs: без него мини-апп не стартует вне
 // Telegram, а любой запрос улетал бы в сеть.
@@ -60,13 +63,26 @@ await page.addInitScript(() => {
   const ok = (o) => new Response(JSON.stringify(o), {
     status: 200, headers: { 'Content-Type': 'application/json' } });
   // Пустые коллекции по всем ходовым ключам: экран должен переживать «данных нет».
-  window.fetch = async () => ok({
+  window.__smokeAuditReads = 0;
+  window.fetch = async (input, init) => {
+    const url = new URL(typeof input==='string'?input:input.url,'https://miniapp-fixture.invalid');
+    if(url.pathname==='/api/miniapp/audit'){
+      if((init?.method||'GET').toUpperCase()!=='GET'||url.searchParams.get('offset')!=='0'||
+          url.searchParams.get('limit')!=='50'){
+        throw new Error('Unexpected audit initial request');
+      }
+      ++window.__smokeAuditReads;
+      return ok({entries:[],page:{offset:0,limit:50,shown:0,total:0,has_more:false}});
+    }
+    if(url.pathname==='/api/miniapp/team/members') return ok({members:[],total:0});
+    return ok({
     ok:true, accounts:[], bots:[], channels:[], keywords:[], alerts:[], suggestions:[],
     bot_suggestions:[], rows:[], items:[], stats:{}, total:0, count:0, presets:[],
     recent:[], history:[], top_channels:[], recent_activity:[], by_stage:[],
     operations:[], segments:[], contacts:[], folders:[], proxies:[], messages:[],
     chats:[], targets:[], results:[], plans:[], nodes:[], templates:[], instances:[],
-  });
+    });
+  };
 });
 
 const errors = [];
@@ -98,12 +114,21 @@ const failures = [];
 for (const fn of targets) {
   for (const pass of [1, 2]) {
     errors.length = 0;
+    const auditBefore=fn==='openActionLog'?await page.evaluate(()=>window.__smokeAuditReads):null;
     const thrown = await page.evaluate(async (name) => {
       try { await window[name](); return null; }
       catch (e) { return String((e && e.message) || e); }
     }, fn).catch(e => String(e && e.message || e));
     await page.waitForTimeout(120);
 
+    if(fn==='openActionLog'&&!thrown){
+      // An error view is not an empty journal. Require the real initial state
+      // both times, beyond simply checking for uncaught exceptions.
+      await page.locator('#s-actionlog.show #alList').getByText('За неделю нет совпадений',{exact:true})
+        .waitFor({timeout:2200}).catch(()=>errors.push('Журнал не показал подтверждённое пустое состояние'));
+      if(await page.evaluate(()=>window.__smokeAuditReads)!==auditBefore+1)
+        errors.push('Журнал должен запросить ровно одну первую страницу');
+    }
     const found = [...new Set(errors)];
     if (thrown) found.unshift(thrown);
     if (found.length) {
