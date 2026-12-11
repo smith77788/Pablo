@@ -39,6 +39,11 @@ def test_vault_has_working_bot_screen_without_mini_app(monkeypatch):
     message = SimpleNamespace(answer=AsyncMock(), bot=SimpleNamespace(get_me=AsyncMock(
         return_value=SimpleNamespace(username='demo_bot'))))
     pool = object()
+    from datetime import datetime, timezone
+
+    # This positive control represents the owner's real private destination.
+    message.chat = SimpleNamespace(id=42, type="private")
+    message.date = datetime(2026, 1, 1, tzinfo=timezone.utc)
     asyncio.run(handler.send_vault_screen(message, pool, 42))
     buttons = message.answer.await_args_list[0].kwargs['reply_markup'].inline_keyboard
     assert any(VaultCb.unpack(button.callback_data).a == 'list' for row in buttons for button in row)
