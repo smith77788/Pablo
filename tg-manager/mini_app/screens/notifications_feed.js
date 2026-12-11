@@ -10,9 +10,37 @@
 'use strict';
 
 let NF_ROWS = [], NF_HAS_MORE = false, NF_CURSOR, NF_KINDS = [], NF_EPOCH = 0,
-    NF_PREF = '', NF_UNREAD_ONLY = false, NF_LOADING = false, NF_RENDER = 0, NF_APPEND;
+    NF_PREF = '', NF_UNREAD_ONLY = false, NF_LOADING = false, NF_RENDER = 0, NF_APPEND, NF_SCOPE;
 const NF_PAGE = 30;
 const NF_READING = new Set();
+
+function _nfVerifiedScope() {
+  const scope = _editorAuth();
+  return scope?.token && scope.proof && scope.proof === _deviceProof ? scope : null;
+}
+
+function _nfSyncScope() {
+  if (!NF_SCOPE || NF_SCOPE === _nfVerifiedScope()) return;
+  NF_SCOPE = null;
+  ++NF_EPOCH;
+  ++NF_RENDER;
+  NF_ROWS = []; NF_KINDS = []; NF_CURSOR = null; NF_HAS_MORE = false;
+  NF_LOADING = false; NF_APPEND = null; NF_PREF = ''; NF_UNREAD_ONLY = false;
+  NF_READING.clear();
+  txt('nfChips', '');
+  txt('nfMore', '');
+  txt('nfList', '<button class="btn btn-s" onclick="loadNotificationsFeed()">Загрузить уведомления</button>');
+  const all = document.getElementById('nfReadAll');
+  if (all) all.style.display = 'none';
+  setNotifBadge(0);
+}
+for (const event of ['focus', 'pageshow', 'storage']) window.addEventListener(event, _nfSyncScope);
+document.addEventListener('visibilitychange', _nfSyncScope);
+
+function _nfOwns(scope) {
+  _nfSyncScope();
+  return !!scope && scope === NF_SCOPE;
+}
 
 function _nfQuery(append) {
   const p = new URLSearchParams({limit:NF_PAGE});
@@ -29,6 +57,9 @@ function openNotificationsFeed() {
 }
 
 async function loadNotificationsFeed(append = false, keep = true) {
+  _nfSyncScope();
+  const scope = NF_SCOPE = _nfVerifiedScope();
+  if (!scope) return;
   if (append && (NF_LOADING || NF_READING.size || !NF_HAS_MORE)) return;
   const expansion = keep ? _nfExpanded() : new Set();
   const epoch = ++NF_EPOCH;
@@ -42,10 +73,10 @@ async function loadNotificationsFeed(append = false, keep = true) {
   }
   let request;
   try {
-    request = api(_nfQuery(append));
+    request = api(_nfQuery(append), {editorScope:scope});
     if (append) NF_APPEND = request;
     const d = await request;
-    if (epoch !== NF_EPOCH) return;
+    if (!_nfOwns(scope) || epoch !== NF_EPOCH) return;
     const known = new Set(NF_ROWS.map(x => x.id));
     for (const row of d.items || []) {
       row.id = row.id_text || String(row.id);
@@ -57,9 +88,9 @@ async function loadNotificationsFeed(append = false, keep = true) {
     await _nfRender(d.unread || 0, expansion);
     // Lazy module loading is another await: a newer list may already own the
     // screen and the badge when this render finishes.
-    if (epoch === NF_EPOCH) setNotifBadge(d.unread || 0);
+    if (_nfOwns(scope) && epoch === NF_EPOCH) setNotifBadge(d.unread || 0);
   } catch (e) {
-    if (epoch !== NF_EPOCH) return;
+    if (!_nfOwns(scope) || epoch !== NF_EPOCH) return;
     if (append) toast('⚠️ ' + errRu(e));
     else txt('nfList', errHtml(errRu(e), 'loadNotificationsFeed()'));
   } finally {
@@ -69,10 +100,12 @@ async function loadNotificationsFeed(append = false, keep = true) {
 }
 
 function nfSetKind(pref) {
+  if (!_nfOwns(NF_SCOPE)) return;
   NF_PREF = NF_KINDS.some(k => k.key === pref) ? pref : '';
   loadNotificationsFeed(false, false);
 }
 function nfToggleUnread() {
+  if (!_nfOwns(NF_SCOPE)) return;
   NF_UNREAD_ONLY = !NF_UNREAD_ONLY;
   loadNotificationsFeed(false, false);
 }
@@ -81,9 +114,13 @@ function nfToggleUnread() {
 // сервера, а не «оптимистично»: счётчик непрочитанного живёт в базе, и
 // нарисованный у себя ноль при неудачной записи был бы неправдой.
 async function nfReadAll() {
+  const scope = NF_SCOPE;
+  if (!_nfOwns(scope) || NF_READING.has('*')) return;
+  NF_READING.add('*');
   try {
-    const r = await api('/api/miniapp/notifications/read',
-      { method: 'POST', body: JSON.stringify({ all: true }) });
+    const r = await _apiRaw('/api/miniapp/notifications/read',
+      { method: 'POST', body: JSON.stringify({ all: true }), editorScope:scope });
+    if (!_nfOwns(scope)) return;
     setNotifBadge(r.unread || 0);
     // И значок вкладки: он берёт число отдельной ручкой раз в минуту, поэтому
     // без этой строки «1» на «Итогах» висел ещё до минуты ПОСЛЕ того, как всё
@@ -91,17 +128,22 @@ async function nfReadAll() {
     if (typeof refreshTabBadges === 'function') refreshTabBadges(true);
     toast('✅ Всё прочитано');
     loadNotificationsFeed();
-  } catch (e) { toast('⚠️ ' + errRu(e, 'Не получилось')); }
+  } catch (e) { if (_nfOwns(scope)) toast('⚠️ ' + errRu(e, 'Не получилось')); }
+  finally { if (_nfOwns(scope)) NF_READING.delete('*'); }
 }
 
 async function nfRead(id) {
+  const scope = NF_SCOPE;
+  if (!_nfOwns(scope)) return;
   const row = NF_ROWS.find(x => x.id === id);
   if (!row?.unread || NF_READING.has(id)) return;
   NF_READING.add(id);
   try {
     if (NF_APPEND) await NF_APPEND.catch(() => {});
-    const r = await api('/api/miniapp/notifications/read',
-      { method: 'POST', body: JSON.stringify({ ids: [id] }) });
+    if (!_nfOwns(scope)) return;
+    const r = await _apiRaw('/api/miniapp/notifications/read',
+      { method: 'POST', body: JSON.stringify({ ids: [id] }), editorScope:scope });
+    if (!_nfOwns(scope)) return;
     // The list may have been rebuilt while the server confirmed the read.
     // Reconcile by ID with the current list, not the captured row object.
     if (NF_UNREAD_ONLY) NF_ROWS = NF_ROWS.filter(item => item.id !== id);
@@ -116,21 +158,22 @@ async function nfRead(id) {
       // Reload after the confirmed write, invalidating that older snapshot.
       loadNotificationsFeed();
     } else _nfRender(r.unread || 0);
-  } catch (e) { toast('⚠️ ' + errRu(e, 'Не получилось')); }
-  finally { NF_READING.delete(id); }
+  } catch (e) { if (_nfOwns(scope)) toast('⚠️ ' + errRu(e, 'Не получилось')); }
+  finally { if (_nfOwns(scope)) NF_READING.delete(id); }
 }
 
 async function _nfRender(unread, expansion = _nfExpanded()) {
-  const render = ++NF_RENDER, epoch = NF_EPOCH;
+  const render = ++NF_RENDER, epoch = NF_EPOCH, scope = NF_SCOPE;
+  const current = () => _nfOwns(scope) && render === NF_RENDER && epoch === NF_EPOCH;
   try {
     const {renderQueueNotifications} = await import('/miniapp/queue_notifications_view.js');
-    if (render !== NF_RENDER || epoch !== NF_EPOCH) return;
+    if (!current()) return;
     renderQueueNotifications({unread, kinds:NF_KINDS, pref:NF_PREF, unreadOnly:NF_UNREAD_ONLY,
-      rows:NF_ROWS, hasMore:NF_HAS_MORE, expanded:expansion, txt, esc, empty, num, ago,
+      rows:NF_ROWS, hasMore:NF_HAS_MORE, expanded:expansion, txt, esc, empty, num, ago, current:() => _nfOwns(scope),
       dayLabel:nfDayLabel, read:nfRead, setKind:nfSetKind, toggleUnread:nfToggleUnread,
       resetFilters:nfResetFilters, reload:() => loadNotificationsFeed(), loadMore:() => loadNotificationsFeed(true)});
   } catch(e) {
-    if (render === NF_RENDER && epoch === NF_EPOCH) txt('nfList', errHtml(errRu(e), 'loadNotificationsFeed()'));
+    if (current()) txt('nfList', errHtml(errRu(e), 'loadNotificationsFeed()'));
   }
 }
 
@@ -154,6 +197,7 @@ function nfDayLabel(iso) {
 }
 
 function nfResetFilters() {
+  if (!_nfOwns(NF_SCOPE)) return;
   NF_PREF = '';
   NF_UNREAD_ONLY = false;
   loadNotificationsFeed(false, false);
