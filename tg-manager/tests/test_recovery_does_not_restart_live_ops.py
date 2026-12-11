@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from contextlib import asynccontextmanager
 
 import pytest
 
@@ -42,6 +43,14 @@ class _FakePool:
     def __init__(self, rows):
         self.rows = [dict(r) for r in rows]
         self.executed: list[tuple[str, tuple]] = []
+
+    @asynccontextmanager
+    async def acquire(self):
+        yield self
+
+    @asynccontextmanager
+    async def transaction(self):
+        yield
 
     async def fetch(self, query, *args):
         if "FROM operation_queue" not in query:
@@ -66,7 +75,10 @@ class _FakePool:
         return "UPDATE 1"
 
     async def fetchrow(self, query, *args):
-        return {"id": 1}
+        if "FOR UPDATE" in query:
+            row = next((r for r in self.rows if r["id"] == args[0] and r["status"] == "running"), None)
+            return dict(row, params={}, dur_s=None) if row else None
+        return {"ok_n": 0, "failed_n": 0}
 
     def queue_writes(self) -> list[str]:
         return [q for q, _ in self.executed if "operation_queue" in q]
@@ -157,8 +169,9 @@ def test_exhausted_orphan_goes_to_dead_letter():
     old = recovery_engine._queue_stuck_minutes() + 120
     pool = _FakePool([_row(14, old, retry_count=3)])
     actions = _recover(pool, active_ids=set())
-    writes = pool.queue_writes()
-    assert writes and "status='failed'" in writes[0]
+    writes = [(sql, args) for sql, args in pool.executed if "UPDATE operation_queue" in sql]
+    assert len(writes) == 1 and "result=$13::jsonb" in writes[0][0]
+    assert writes[0][1][10] == "failed"
     assert len(actions) == 1 and actions[0].action == "fail"
 
 

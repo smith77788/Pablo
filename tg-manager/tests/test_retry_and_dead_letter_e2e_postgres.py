@@ -598,7 +598,9 @@ def test_owner_recovery_retains_authority_over_its_own_orphan(pool, monkeypatch,
     logged.assert_awaited_once()
 
 
-def test_owner_recovery_refinement_cannot_replace_a_later_failed_attempt(pool, monkeypatch):
+@pytest.mark.parametrize("fail_write", [False, True], ids=["commit", "rollback"])
+def test_owner_recovery_publishes_status_and_receipt_together(pool, monkeypatch, fail_write):
+    from contextlib import asynccontextmanager
     from unittest.mock import AsyncMock
     from services import op_worker, recovery_engine
 
@@ -608,26 +610,121 @@ def test_owner_recovery_refinement_cannot_replace_a_later_failed_attempt(pool, m
     announced, logged = AsyncMock(), AsyncMock()
     monkeypatch.setattr(op_worker, "_announce_op_outcome", announced)
     monkeypatch.setattr(recovery_engine, "_log_recovery_event", logged)
-    actual_write = op_worker._retrying_execute
-    newer = None
+    snapshots = []
 
-    async def successor_commits_before_refinement(_pool, sql, *args, **kwargs):
-        nonlocal newer
-        if kwargs.get("where") == "recovery_finish" and newer is None:
-            async with pool.acquire() as other:
-                newer = await other.fetchrow(
-                    """UPDATE operation_queue
-                       SET claimed_by='synthetic-newer-attempt',
-                           started_at=clock_timestamp(), finished_at=clock_timestamp(),
-                           status='failed', result='{"newer":true}'::jsonb
-                       WHERE id=$1 AND status='failed' RETURNING *""", op_id)
-                assert newer is not None
-        return await actual_write(_pool, sql, *args, **kwargs)
+    class ConnectionWitness:
+        def __init__(self, conn):
+            self.conn = conn
 
-    monkeypatch.setattr(op_worker, "_retrying_execute", successor_commits_before_refinement)
-    actions = _run(recovery_engine._queue_recovery(pool, None, OWNER))
-    stored = _run(pool.fetchrow("SELECT * FROM operation_queue WHERE id=$1", op_id))
-    assert newer is not None and dict(stored) == dict(newer)
-    assert actions == []
+        def __getattr__(self, name):
+            return getattr(self.conn, name)
+
+        async def execute(self, sql, *args):
+            tag = await self.conn.execute(sql, *args)
+            if "UPDATE operation_queue" in sql and "result=" in sql:
+                snapshots.append(await pool.fetchrow(
+                    "SELECT status, result FROM operation_queue WHERE id=$1", op_id))
+                if fail_write:
+                    raise OSError("synthetic lost response before commit")
+            return tag
+
+    class PoolWitness:
+        def __getattr__(self, name):
+            return getattr(pool, name)
+
+        @asynccontextmanager
+        async def acquire(self):
+            async with pool.acquire() as conn:
+                yield ConnectionWitness(conn)
+
+    actions = _run(recovery_engine._queue_recovery(PoolWitness(), None, OWNER))
+    assert [tuple(row) for row in snapshots] == [("running", None)]
+    if fail_write:
+        assert actions == []
+        assert tuple(_run(pool.fetchrow(
+            "SELECT status, result FROM operation_queue WHERE id=$1", op_id))) == ("running", None)
+        announced.assert_not_awaited()
+        logged.assert_not_awaited()
+        actions = _run(recovery_engine._queue_recovery(pool, None, OWNER))
+    stored = _run(pool.fetchrow("SELECT status, result FROM operation_queue WHERE id=$1", op_id))
+    assert stored["status"] == "partial" and json.loads(stored["result"])["status"] == "partial"
+    assert len(actions) == 1
+    announced.assert_awaited_once()
+    logged.assert_awaited_once()
+
+
+@pytest.mark.parametrize("fault", [RuntimeError, asyncio.CancelledError])
+def test_owner_recovery_does_not_commit_status_without_receipt(pool, monkeypatch, fault):
+    from unittest.mock import AsyncMock
+    from services import op_errors, op_worker, recovery_engine
+
+    op_id = _run(_op(pool, op_type="check_accounts_health", retry=3, age_min=600,
+                     total=2, done=1))
+    _run(_journal(pool, op_id, 1))
+    before = _run(pool.fetchrow("SELECT * FROM operation_queue WHERE id=$1", op_id))
+    announced, logged = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(op_worker, "_announce_op_outcome", announced)
+    monkeypatch.setattr(recovery_engine, "_log_recovery_event", logged)
+    normalize = op_errors._normalize_result
+    seen = []
+
+    def abort(*args):
+        seen.append(True)
+        raise fault("synthetic interrupted receipt preparation")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(op_errors, "_normalize_result", abort)
+        if fault is asyncio.CancelledError:
+            with pytest.raises(fault):
+                _run(recovery_engine._queue_recovery(pool, None, OWNER))
+        else:
+            assert _run(recovery_engine._queue_recovery(pool, None, OWNER)) == []
+    assert seen == [True]
+    assert dict(_run(pool.fetchrow("SELECT * FROM operation_queue WHERE id=$1", op_id))) == dict(before)
     announced.assert_not_awaited()
     logged.assert_not_awaited()
+    assert op_errors._normalize_result is normalize
+
+    # The next ordinary tick keeps the same journal and can close exactly once.
+    assert len(_run(recovery_engine._queue_recovery(pool, None, OWNER))) == 1
+    assert _run(recovery_engine._queue_recovery(pool, None, OWNER)) == []
+    row = _run(pool.fetchrow("SELECT status, result FROM operation_queue WHERE id=$1", op_id))
+    assert row["status"] == "partial" and json.loads(row["result"])["ok"] == 1
+    announced.assert_awaited_once()
+    logged.assert_awaited_once()
+
+
+def test_owner_recovery_does_not_turn_unreadable_journal_into_zero(pool, monkeypatch):
+    from unittest.mock import AsyncMock
+    from services import op_worker, recovery_engine
+
+    op_id = _run(_op(pool, op_type="check_accounts_health", retry=3, age_min=600,
+                     total=2, done=1))
+    _run(_journal(pool, op_id, 1))
+    before = _run(pool.fetchrow("SELECT * FROM operation_queue WHERE id=$1", op_id))
+    announced, logged = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(op_worker, "_announce_op_outcome", announced)
+    monkeypatch.setattr(recovery_engine, "_log_recovery_event", logged)
+
+    original = op_worker._retrying_fetchrow
+    injected = []
+
+    async def unreadable(p, sql, *args, **kwargs):
+        if "FROM operation_log" in sql:
+            injected.append(True)
+            raise OSError("synthetic journal read outage")
+        return await original(p, sql, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(op_worker, "_retrying_fetchrow", unreadable)
+        assert _run(recovery_engine._queue_recovery(pool, None, OWNER)) == []
+    assert injected == [True]
+    assert dict(_run(pool.fetchrow("SELECT * FROM operation_queue WHERE id=$1", op_id))) == dict(before)
+    announced.assert_not_awaited()
+    logged.assert_not_awaited()
+
+    assert len(_run(recovery_engine._queue_recovery(pool, None, OWNER))) == 1
+    row = _run(pool.fetchrow("SELECT status, result FROM operation_queue WHERE id=$1", op_id))
+    assert row["status"] == "partial" and json.loads(row["result"])["ok"] == 1
+    announced.assert_awaited_once()
+    logged.assert_awaited_once()
