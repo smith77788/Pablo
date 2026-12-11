@@ -20,14 +20,32 @@ function _csModal(inner) {
   return el;
 }
 
+function clearChannelSettings() {
+  _csActive = null;
+  document.getElementById('csMbg')?.replaceChildren();
+}
+
+function channelSettingsScopeChanged(scope) {
+  if (_csActive && _csActive.scope !== scope) closeModal('csMbg');
+}
+
+function _csObserveScope() {
+  if (_csActive) _editorAuth();
+}
+window.addEventListener('focus',_csObserveScope);
+window.addEventListener('pageshow',_csObserveScope);
+window.addEventListener('storage',_csObserveScope);
+document.addEventListener('visibilitychange',_csObserveScope);
+
 function _csCurrent(state) {
-  return _csActive === state && state.session === TK &&
+  return state.scope === _editorAuth() && _csActive === state &&
     document.getElementById('csMbg')?.classList.contains('show');
 }
 
 async function openChSettings(chId) {
-  const id = String(chId);
-  const state = {id, session:TK, pane:'main', data:null, draft:null, saving:false, confirming:false};
+  const id = String(chId), scope = _editorAuth();
+  if (!scope.token) return;
+  const state = {id, scope, pane:'main', data:null, draft:null, saving:false, confirming:false};
   _csActive = state;
   _csModal('<div id="csTitle" class="modal-title">Настройки</div><p role="status">Загружаем настройки…</p>');
   showModal('csMbg');
@@ -35,9 +53,10 @@ async function openChSettings(chId) {
     // Если диалог этого же ресурса открыли, пока старый POST ещё в полёте,
     // читаем Telegram после записи, а не показываем снимок до записи.
     const oldWrite = _csWrites.get(id);
-    if (oldWrite?.session === state.session) await oldWrite.done;
+    if (oldWrite?.scope === scope) await oldWrite.done;
     if (!_csCurrent(state)) return;
-    const d = await api('/api/miniapp/channel/' + encodeURIComponent(id) + '/settings');
+    const d = await api('/api/miniapp/channel/' + encodeURIComponent(id) + '/settings',
+      {editorScope:scope,editorActive:()=>_csCurrent(state)});
     if (!_csCurrent(state)) return;
     if (!d?.settings || typeof d.settings.is_group !== 'boolean') throw new Error('Нет снимка настроек');
     state.data = d;
@@ -47,7 +66,8 @@ async function openChSettings(chId) {
     const modal = _csModal('<div id="csTitle" class="modal-title">Настройки</div>' +
       `<p role="alert" class="field-note">${esc(errRu(e, 'Не удалось прочитать настройки'))}</p>` +
       '<button type="button" class="btn btn-s" data-cs-retry>Повторить</button>');
-    modal.querySelector('[data-cs-retry]').onclick = () => openChSettings(id);
+    const retry = modal.querySelector('[data-cs-retry]');
+    retry.onclick = () => { if (retry.isConnected && _csCurrent(state)) openChSettings(id); };
   }
 }
 
@@ -175,7 +195,7 @@ function _csRender(state, message = '', failed = false, focusKey = '') {
   }
   const publicLink = modal.querySelector('[data-cs-public]');
   if (publicLink) publicLink.onclick = () => { if (_csCurrent(state)) openTgUser(s.username); };
-  modal.querySelector('#csUsername').oninput = event => { state.draft = event.target.value; };
+  modal.querySelector('#csUsername').oninput = event => { if (_csCurrent(state)) state.draft = event.target.value; };
   modal.querySelector('[data-cs-control="save-address"]').onclick = event => csSaveUsername(event.currentTarget, state);
   if (focusKey) {
     const field = [...modal.querySelectorAll('[data-cs-control]')].find(el =>
@@ -209,8 +229,9 @@ async function csSet(key, value, el, state = _csActive) {
   document.querySelector('#csMbg .cs-fields').disabled = true;
   _csStatus('Сохраняем…');
   const request = api('/api/miniapp/channel/' + encodeURIComponent(state.id) + '/settings', {
-    method:'POST', body:JSON.stringify({key,value,is_group:state.data.settings.is_group})});
-  const write = {session:state.session, done:request.then(()=>{},()=>{})};
+    method:'POST', body:JSON.stringify({key,value,is_group:state.data.settings.is_group}),
+    editorScope:state.scope,editorActive:()=>_csCurrent(state)});
+  const write = {scope:state.scope, done:request.then(()=>{},()=>{})};
   _csWrites.set(state.id, write);
   let message, failed = false;
   try {
