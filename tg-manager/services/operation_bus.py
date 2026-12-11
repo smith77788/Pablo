@@ -2650,7 +2650,9 @@ async def resubmit_unfinished(
     from services import op_status as _ost
 
     rows = await pool.fetch(
-        f"""SELECT id, op_type, params, label, total_items FROM operation_queue
+        f"""SELECT id, op_type, params, label, total_items,
+                   {sql_journal_result_unconfirmed()} AS journal_result_unconfirmed
+              FROM operation_queue
            WHERE owner_id=$1 AND status IN {_ost.sql_unfinished_list()}
              AND created_at > NOW() - ($2 * INTERVAL '1 hour')
              AND (dead_letter_receipt_due_at IS NULL OR result IS NOT NULL)
@@ -2674,7 +2676,12 @@ async def resubmit_unfinished(
         owner_id, hours, _ost.RESTORE_REVIEW_MESSAGE)
     retried, skipped, dropped, plan_blocked = 0, 0, 0, 0
     pending = busy = False
+    journal_review_required = 0
     for r in (rows or []):
+        if r.get("journal_result_unconfirmed") is True:
+            journal_review_required += 1
+            skipped += 1
+            continue
         if r["op_type"] == "mass_publish":
             skipped += 1
             continue
@@ -2705,6 +2712,10 @@ async def resubmit_unfinished(
             pending = True
         except DeadLetterSourceBusy:
             busy = True
+        except OperationJournalReviewRequired:
+            # The preflight can also see a newer outcome than this list did.
+            journal_review_required += 1
+            skipped += 1
         except PlanRequiredError:
             # Отдельно от skipped: «нечего повторять» и «тариф не пускает» — это
             # разные ответы. Поверхность, которая их смешивала, говорила «нет
@@ -2717,7 +2728,8 @@ async def resubmit_unfinished(
         pending = await has_pending_dead_letter_receipt(pool, owner_id, hours)
     return {"ok": True, "retried": retried, "skipped": skipped,
             "recurrence_dropped": dropped, "plan_blocked": plan_blocked,
-            "receipt_pending": pending, "receipt_source_busy": busy}
+            "receipt_pending": pending, "receipt_source_busy": busy,
+            "journal_review_required": journal_review_required}
 
 
 def retry_stop_blocker(operation) -> str | None:

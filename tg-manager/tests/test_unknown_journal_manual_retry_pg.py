@@ -149,3 +149,74 @@ async def test_retry_all_does_not_enqueue_a_committed_unknown_source(migrated_lo
         quota.assert_not_awaited()
         assert await pool.fetchval("SELECT count(*) FROM operation_queue WHERE owner_id=$1",owner) == 1
         assert await pool.fetchval("SELECT status FROM operation_queue WHERE id=$1",oid) == "failed"
+
+
+@pytest.mark.asyncio
+async def test_bulk_unknown_outcome_reports_correct_blocker_without_deriving_targets(
+    migrated_local_dsn, monkeypatch,
+):
+    owner, secret = 9724695, "local-bulk-unknown-receipt"
+    monkeypatch.setattr(mini_app_api, "_bot_token", lambda: secret)
+    quota = AsyncMock(side_effect=AssertionError("unknown receipt reached quota"))
+    target_count = AsyncMock(side_effect=AssertionError("unknown receipt reached derivation"))
+    monkeypatch.setattr(operation_bus, "_enforce_min_plan", quota)
+    monkeypatch.setattr(operation_bus, "_retry_total_items", target_count)
+    async with asyncpg.create_pool(migrated_local_dsn, min_size=1, max_size=4) as pool:
+        await pool.execute(
+            """INSERT INTO operation_queue(owner_id,op_type,status,params,result)
+               VALUES($1,'check_accounts_health','failed','{}','{"journal_unavailable":true}')""",
+            owner,
+        )
+        app = web.Application()
+        mini_app_operations.setup_routes(app,pool)
+        async with TestClient(TestServer(app)) as client:
+            for actor, status in ((owner, 409), (owner+1, 200)):
+                async with client.post("/api/miniapp/operations/retry_failed", headers={
+                    "Authorization": "Bearer " + make_token(actor, secret),
+                }) as response:
+                    detail = await response.text()
+                    assert response.status == status, detail
+                    assert ("Итоги по целям не подтверждены" in detail) is (actor == owner), detail
+                    assert "предпросмотр" not in detail, detail
+        current = await operation_bus.resubmit_unfinished(pool,owner)
+        assert current["retried"] == 0 and current["journal_review_required"] == 1
+        assert current["skipped"] == 1
+        other = await operation_bus.resubmit_unfinished(pool,owner+1)
+        assert other["journal_review_required"] == 0
+        assert await pool.fetchval("SELECT count(*) FROM operation_queue") == 1
+    quota.assert_not_awaited()
+    target_count.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["dashboard", "queue"])
+@pytest.mark.parametrize("retried", [0, 1])
+async def test_bulk_bot_review_count_reaches_owner(monkeypatch, surface, retried):
+    from types import SimpleNamespace
+
+    from bot.handlers import botmother_menu, mass_ops
+
+    actor = 9724696
+    callback = SimpleNamespace(answer=AsyncMock(), from_user=SimpleNamespace(id=actor))
+    pool = object()
+    submit = AsyncMock(return_value={
+        "retried": retried, "skipped": 2, "journal_review_required": 2,
+    })
+    monkeypatch.setattr(operation_bus, "resubmit_unfinished", submit)
+    rerender = AsyncMock()
+    if surface == "dashboard":
+        monkeypatch.setattr(botmother_menu, "cb_ops_dashboard", rerender)
+        await botmother_menu.cb_ops_retry_all_failed(callback, pool)
+    else:
+        monkeypatch.setattr(mass_ops, "cb_queue", rerender)
+        await mass_ops.cb_retry_all_failed(callback, object(), pool)
+    submit.assert_awaited_once_with(pool, actor)
+    callback.answer.assert_awaited_once()
+    message = callback.answer.await_args.args[0]
+    assert "Итоги по целям не подтверждены" in message
+    if retried:
+        assert "не подтверждены: 2" in message
+        rerender.assert_awaited_once()
+    else:
+        assert "Повтор не запущен" in message
+        rerender.assert_not_awaited()

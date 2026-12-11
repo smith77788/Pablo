@@ -906,6 +906,7 @@ async def cb_retry_all_failed(
         await callback.answer(f"Не удалось повторить: {owner_error(e, html_escape=False)}", show_alert=True)
         return
     reset_count = int(res.get("retried") or 0)
+    journal_blocked = int(res.get("journal_review_required") or 0)
     if reset_count == 0:
         # Правду про причину: «нечего повторять» и «тариф не пускает» — разные
         # ответы, и второй владелец должен услышать как отказ, а не как «у вас
@@ -920,11 +921,15 @@ async def cb_retry_all_failed(
                        else operation_bus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE)
             await callback.answer(message, show_alert=True)
             return
+        if journal_blocked:
+            await callback.answer(operation_bus.JOURNAL_RESULT_UNCONFIRMED, show_alert=True)
+            return
         await callback.answer("Нет неудачных операций для повторного запуска.", show_alert=True)
         return
     await callback.answer(
         f"✅ {reset_count} операц{'ия' if reset_count == 1 else 'ии' if 2 <= reset_count <= 4 else 'ий'} "
-        f"поставлено в очередь повторно.",
+        "поставлено в очередь повторно."
+        + (f" Итоги по целям не подтверждены: {journal_blocked}." if journal_blocked else ""),
         show_alert=True,
     )
     # Re-render queue view

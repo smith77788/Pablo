@@ -152,7 +152,8 @@ def test_card_screen_shows_what_was_launched():
 @pytest.mark.skipif(not shutil.which("node"), reason="нет node")
 def test_finished_operation_shows_observed_attempt_window_not_cancel_time():
     names = ("_opSnapshotStamp", "_opSnapshotTiming", "_opDetTime", "_opDetActiveWait",
-             "_opNowLine", "_opDuration", "_opClock", "_opLastEventHtml", "_opDetLiveHtml")
+             "_opNowLine", "_opDuration", "_opClock", "_opLastEventHtml",
+             "_opLogNum", "_opDetProgressStates", "_opDetLiveHtml")
     script = "\n".join(js_function(name) for name in names) + r'''
 const assert=require('node:assert/strict');
 const esc=String,num=String;

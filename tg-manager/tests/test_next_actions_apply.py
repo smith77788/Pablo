@@ -16,6 +16,9 @@ class _Pool:
     async def fetch(self, q, *a):
         return self._rows
 
+    async def fetchval(self, q, *a):
+        return False
+
 
 async def test_retry_skips_mass_publish_and_submits_rest(monkeypatch):
     calls = []

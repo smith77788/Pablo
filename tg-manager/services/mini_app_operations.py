@@ -1546,7 +1546,7 @@ def setup_routes(app: web.Application, pool) -> None:
 
         retried, skipped = [], []
         dropped_schedules = 0
-        review_required = 0
+        review_required = journal_review_required = 0
         receipts_pending = sources_busy = 0
         chosen = candidates[:25]    # потолок: не заваливаем очередь одним нажатием
         # Параметры всех выбранных операций — ОДНИМ запросом. Раньше здесь был
@@ -1600,6 +1600,9 @@ def setup_routes(app: web.Application, pool) -> None:
             except _obus.DeadLetterSourceBusy as exc:
                 sources_busy += 1
                 skipped.append({"id": int(c["id"]), "why": str(exc)})
+            except _obus.OperationJournalReviewRequired as exc:
+                journal_review_required += 1
+                skipped.append({"id": int(c["id"]), "why": str(exc)})
             except _obus.ProjectPublishReviewRequired as exc:
                 review_required += 1
                 skipped.append({"id": int(c["id"]), "why": str(exc)})
@@ -1616,6 +1619,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Не удалось подтвердить источник повтора. Повтор не запущен; попробуйте позже.", 503)
         if not retried and receipts_pending:
             return _err(_obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE, 409)
+        if not retried and journal_review_required:
+            return _err(_obus.JOURNAL_RESULT_UNCONFIRMED, 409)
         if not retried and review_required:
             return _err(_obus.PROJECT_PUBLISH_REVIEW_MESSAGE, 409)
         if not retried and skipped:
@@ -1628,10 +1633,13 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({
             "ok": True, "retried": len(retried), "skipped": len(skipped),
             "candidates": len(candidates), "left": left, "items": retried[:25],
+            "journal_review_required": journal_review_required,
             "note": (f"Перезапущено {len(retried)}"
                      + (f", пропущено {len(skipped)}" if skipped else "")
                      + (f". Ждут сохранения итога: {receipts_pending}" if receipts_pending else "")
                      + (f". Источник временно недоступен: {sources_busy}" if sources_busy else "")
+                     + (f". Итоги по целям не подтверждены: {journal_review_required}"
+                        if journal_review_required else "")
                      + (f". Нужен новый предпросмотр публикаций: {review_required}" if review_required else "")
                      + (f". Разовым запуском, без копирования расписания: "
                         f"{dropped_schedules}" if dropped_schedules else "")
