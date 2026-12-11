@@ -60,16 +60,19 @@ def snapshot_with_local_cooldown(rows) -> list[dict]:
 def compute_funnel(rows: list[dict]) -> dict:
     """Воронка отбора аккаунтов под операцию. ЧИСТАЯ функция.
 
-    rows: [{is_active, has_session, acc_status, cd_active, trust_score, in_operation}]
+    rows: [{is_active, has_session, acc_status, cd_active, trust_score, in_operation, op_flag_set}]
+    in_operation — аренда в БД; op_flag_set — сохранённый вспомогательный флаг.
     Каждый следующий счётчик — подмножество предыдущего (как фильтры select_all_active).
     """
     f = {"total": 0, "active": 0, "with_session": 0, "alive": 0,
          "not_cooldown": 0, "operable_join": 0, "operable_invite": 0,
-         "in_operation": 0}
+         "in_operation": 0, "stale_operation_flags": 0}
     for r in rows:
         f["total"] += 1
         if r.get("in_operation"):
             f["in_operation"] += 1
+        elif r.get("op_flag_set"):
+            f["stale_operation_flags"] += 1
         if not r.get("is_active"):
             continue
         f["active"] += 1
@@ -253,13 +256,18 @@ async def diagnose(pool, owner_id: int) -> dict:
     except Exception:
         out["config"]["telethon_ready"] = None
 
+    # The DB arbiter accepts expiry strictly before the transaction
+    # clock. A false flag cannot cancel a valid lease; a stale true
+    # flag without a lease is not a busy account. This is only a
+    # cross-process lease count, not a view of local connections.
     try:
         rows = await pool.fetch(
             "SELECT id, is_active, "
             f"{HAS_SESSION_SQL} AS has_session, "
             "COALESCE(acc_status,'active') AS acc_status, "
             "(cooldown_until IS NOT NULL AND cooldown_until > NOW()) AS cd_active, "
-            "trust_score, COALESCE(in_operation, FALSE) AS in_operation "
+            "trust_score, COALESCE(op_lease_until >= CURRENT_TIMESTAMP, FALSE) AS in_operation, "
+            "COALESCE(in_operation, FALSE) AS op_flag_set "
             "FROM tg_accounts WHERE owner_id=$1", owner_id)
         f = compute_funnel(snapshot_with_local_cooldown(rows))
         out["funnel"] = f

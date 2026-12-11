@@ -13587,8 +13587,9 @@ async function fleetDoctorLoad(){
       <div class="kpi-card tap-card" onclick="opsGo('pending')" role="button" tabindex="0">
         <div class="kpi-val">${num(st.pending_ops||0)}</div><div class="kpi-lbl">В очереди ›</div></div>
       <div class="kpi-card">
-        <div class="kpi-val">${num(f.in_operation||0)}</div><div class="kpi-lbl">Занято акк.</div></div>
+        <div class="kpi-val">${num(f.in_operation||0)}</div><div class="kpi-lbl">${f.stale_operation_flags===undefined?'Занято акк.':'Аренды в БД'}</div></div>
     </div>`;
+    if(f.stale_operation_flags)h+=`<div class="hint">Старые флаги без аренды: ${num(f.stale_operation_flags)}</div>`;
     // Последние реальные ошибки операций — тап открывает саму операцию.
     _FD_ERRS=d.recent_errors||[];
     if(_FD_ERRS.length){
