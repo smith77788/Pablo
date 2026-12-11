@@ -1638,6 +1638,25 @@ async def get_interrupted_broadcasts(pool: asyncpg.Pool) -> list[dict]:
         "EXISTS (SELECT 1 FROM operation_queue oq WHERE oq.status = 'cancelled' "
         "AND " + _BROADCAST_OPERATION_LINK + ")"
     )
+    # For an operation-owned single broadcast, the queue (not process startup)
+    # owns pending admission. A running child is still recoverable after a
+    # requeue, but never while its exact owner has a pause/approval/time gate.
+    # Use the same predicate in the optional-column fallback: if the queue
+    # itself lacks the gate columns, no automatic restart is authorized.
+    _blocked_recovery = (
+        "EXISTS (SELECT 1 FROM operation_queue oq WHERE "
+        + _BROADCAST_OPERATION_LINK +
+        """ AND (
+            oq.status = 'cancelled' OR
+            (oq.op_type = 'run_broadcast' AND (
+                oq.status IN ('paused', 'waiting_approval')
+                OR oq.pause_requested IS TRUE
+                OR oq.requires_approval IS TRUE
+                OR oq.scheduled_for > NOW()
+                OR (oq.status = 'pending' AND b.status = 'pending')
+            ))
+        ))"""
+    )
     try:
         await pool.execute(
             "UPDATE broadcasts b SET status='cancelled', finished_at=NOW() "
@@ -1653,21 +1672,27 @@ async def get_interrupted_broadcasts(pool: asyncpg.Pool) -> list[dict]:
                JOIN managed_bots m ON m.bot_id = b.bot_id
                WHERE b.status IN ('running', 'pending') AND m.is_active = TRUE
                  AND m.token IS NOT NULL
-                 AND NOT """ + _cancelled_owner + """
+                 AND NOT """ + _blocked_recovery + """
                ORDER BY b.id"""
         )
     except asyncpg.UndefinedColumnError:
-        rows = await pool.fetch(
-            """SELECT b.id, b.bot_id, b.message_text, b.photo_file_id,
-                      b.target_user_ids::text AS target_user_ids,
-                      m.token
-               FROM broadcasts b
-               JOIN managed_bots m ON m.bot_id = b.bot_id
-               WHERE b.status IN ('running', 'pending') AND m.is_active = TRUE
-                 AND m.token IS NOT NULL
-                 AND NOT """ + _cancelled_owner + """
-               ORDER BY b.id"""
-        )
+        try:
+            rows = await pool.fetch(
+                """SELECT b.id, b.bot_id, b.message_text, b.photo_file_id,
+                          b.target_user_ids::text AS target_user_ids,
+                          m.token
+                   FROM broadcasts b
+                   JOIN managed_bots m ON m.bot_id = b.bot_id
+                   WHERE b.status IN ('running', 'pending') AND m.is_active = TRUE
+                     AND m.token IS NOT NULL
+                     AND NOT """ + _blocked_recovery + """
+                   ORDER BY b.id"""
+            )
+        except asyncpg.UndefinedColumnError:
+            # No optional projection remains: the queue/broadcast authority
+            # schema is incomplete. Never switch to an unguarded read.
+            log.warning("Broadcast recovery skipped: queue policy schema is incomplete")
+            return []
     from services.token_vault import decrypt_token as _dt
     out: list[dict] = []
     for r in rows:
