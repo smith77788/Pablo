@@ -288,3 +288,56 @@ for(const width of [320,390]){
     assert.deepEqual(writes,[]);
   });
 }
+
+for (const width of [320,390]) {
+  test(`${width}px: search keeps the in-flight bot page visible and does not steal focus`,async t=>{
+    const {p,next,reads,writes}=await fixture(t,width,false);
+    const initial=bots('Fixture Alpha',45,3);
+    await (await next()).reply(initial);
+    await list(p).getByText('Fixture Alpha',{exact:true}).waitFor({state:'attached'});
+    await enterBots(p,next,initial);
+    const query=p.locator('#botSearch'), pager=p.locator('#botLoadMore');
+    await pager.getByRole('button',{name:/Загрузить ещё/}).click();
+    const delayed=await next();
+    assert.equal(delayed.offset,'1');
+    await query.fill('Beta');
+    await list(p).getByText('Ничего не найдено',{exact:true}).waitFor();
+    const status=pager.getByRole('status');
+    assert.equal(await status.count(),1,'search replaced active page status with an inert button');
+    assert.equal(await pager.getByRole('button').count(),0);
+    await p.evaluate(()=>loadMoreBots());
+    assert.deepEqual(reads,[]);
+    await delayed.reply(bots('Fixture Beta',46,3));
+    await list(p).getByText('Fixture Beta',{exact:true}).waitFor();
+    assert.equal(await query.evaluate(el=>el===document.activeElement),true);
+    assert.equal(await status.count(),0);
+    await pager.getByRole('button',{name:/Загрузить ещё/}).click();
+    const failing=await next();
+    assert.equal(failing.offset,'2');
+    await query.fill('Gamma');
+    await list(p).getByText('Ничего не найдено',{exact:true}).waitFor();
+    assert.equal(await status.count(),1);
+    await failing.reply({error:'Fixture outage'},503);
+    // The shared GET helper already makes two bounded transport retries.
+    // Keep the same busy state through both, then require an explicit retry.
+    for (let attempt=0;attempt<2;attempt++) {
+      const transportRetry=await next();
+      assert.equal(transportRetry.offset,'2');
+      assert.equal(await status.count(),1);
+      assert.equal(await pager.getByRole('button').count(),0);
+      await transportRetry.reply({error:'Fixture outage'},503);
+    }
+    const retry=pager.getByRole('button',{name:/Повторить загрузку/});
+    await retry.waitFor();
+    assert.equal(await query.evaluate(el=>el===document.activeElement),true);
+    const notice=p.locator('#toast.show .toast-x');
+    if(await notice.isVisible()) await notice.click();
+    await retry.click();
+    const sameOffset=await next();
+    assert.equal(sameOffset.offset,'2');
+    await sameOffset.reply(bots('Fixture Gamma',47,3));
+    await list(p).getByText('Fixture Gamma',{exact:true}).waitFor();
+    assert.equal(await pager.getByRole('button').count(),0);
+    assert.deepEqual(writes,[]);
+  });
+}

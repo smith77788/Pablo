@@ -90,6 +90,7 @@ async function loadMoreBots() {
     if (cntEl) cntEl.textContent = _botsCountLabel(BOT_TOTAL);
     renderBotFilterChips();
     const focus = restore();
+    BOT_LOADING = false;
     renderBots();
     focus();
     if (BOT_SEL_MODE) updateBotSelBar();
@@ -143,7 +144,8 @@ function renderBotFilterChips() {
 // Остаток списка — честной строкой, а не молчанием.
 function renderBotLoadMore(shownCount) {
   const box = document.getElementById('botLoadMore');
-  if (!box) return;
+  // A local search or filter may repaint rows while this page is still in flight.
+  if (!box || BOT_LOADING) return;
   const loaded = BOTS.length;
   if (loaded && _botListSort!==fleetSortQS('bots')) {
     box.innerHTML=`<div class="lst-more-note">${_botListSort===null?'Показан сохранённый список.':'Показан прежний порядок списка.'}</div>`
