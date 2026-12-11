@@ -17,8 +17,43 @@ function _botsCountLabel(n) {
 
 let _botListGen = 0, _botListBusy = false, _botListSort = null;
 
+let _botListScope;
+function _botCatalogueScope() {
+  const scope=_editorAuth();
+  if(_botListScope&&_botListScope!==scope){
+    _botListGen++; _botListBusy=BOT_LOADING=false; _botListSort=null;
+    BOTS=[]; BOT_TOTAL=BOT_OFFSET=0; BOT_SEL.clear(); BOT_SEL_MODE=false; BOT_CHECK={};
+    BOT_SEARCH=''; BOT_FILTER='all'; catalogResourceMenus.bot=false;
+    const input=document.getElementById('botSearch');
+    if(input)input.value='';
+    const wrap=document.getElementById('botList');
+    if(wrap){
+      wrap.cardRevision=Symbol();
+      wrap.className='';
+      wrap.innerHTML=errHtml('Сеанс изменился. Откройте приложение заново.','loadBots()');
+    }
+    for(const id of ['bots-cnt','botLoadMore','botFilterChips'])document.getElementById(id)?.replaceChildren();
+    for(const id of ['botTools','botSelBar']){
+      const el=document.getElementById(id);if(el)el.style.display='none';
+    }
+    const sel=document.getElementById('botSelToggle');
+    if(sel)sel.textContent='☑️ Выбрать';
+    const dialog=document.getElementById('resourceActions');
+    if(dialog?.open&&dialog.botCatalogueGuard)dialog.close();
+  }
+  _botListScope=scope;
+  // The bearer must have been issued for the current proof, not merely be
+  // the old token paired with whatever the Telegram client now exposes.
+  return scope.token&&scope.proof&&scope.proof===_deviceProof?scope:null;
+}
+for(const event of ['focus','pageshow','storage'])window.addEventListener(event,_botCatalogueScope);
+document.addEventListener('visibilitychange',_botCatalogueScope);
+
 async function loadBots() {
+  const scope=_botCatalogueScope();
+  if(!scope)return;
   const gen=++_botListGen, sort=fleetSortQS('bots');
+  const current=()=>_botCatalogueScope()===scope&&gen===_botListGen;
   _botListBusy=true; BOT_LOADING=false;
   fleetToolsInit('bots');
   if (!document.getElementById('botCatalogGo')) {
@@ -28,8 +63,8 @@ async function loadBots() {
   // A new launch must not recover bot metadata from a previous owner.
   try { localStorage.removeItem('infragram_cache_bots'); } catch (_) {}
   try {
-    const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=0' + sort);
-    if (gen!==_botListGen) return;
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=0' + sort,{editorActive:current});
+    if (!current()) return;
     _botListSort=sort;
     catalogResourceMenus.bot = d.resource_menu === true;
     BOTS = d.bots||[];
@@ -41,7 +76,7 @@ async function loadBots() {
     renderBots();
     if (typeof uxStale === 'function') uxStale('botList', false);
   } catch(e) {
-    if (gen!==_botListGen) return;
+    if (!current()) return;
     if (typeof uxStale === 'function') uxStale('botList', false);
     if (BOTS.length) {
       renderBotLoadMore(_botsFiltered().length);
@@ -50,7 +85,7 @@ async function loadBots() {
     }
     const wrap = document.getElementById('botList');
     if (wrap) { wrap.className=''; wrap.innerHTML = errHtml(errRu(e),'loadBots()'); }
-  } finally { if (gen===_botListGen) _botListBusy=false; }
+  } finally { if (current()) _botListBusy=false; }
 }
 
 // «Загрузить ещё» догружает СЛЕДУЮЩУЮ страницу. Раньше эндпоинт не умел offset,
@@ -58,8 +93,10 @@ async function loadBots() {
 // строки заново, и всё это с потолком 5000, за которым боты были недостижимы.
 // Выбор хранится по bot_id, догрузка его не рвёт.
 async function loadMoreBots() {
-  if (_botListBusy || BOT_LOADING || BOTS.length >= BOT_TOTAL) return;
+  const scope=_botCatalogueScope();
+  if (!scope || _botListBusy || BOT_LOADING || BOTS.length >= BOT_TOTAL) return;
   const gen=_botListGen, sort=fleetSortQS('bots');
+  const current=()=>_botCatalogueScope()===scope&&gen===_botListGen;
   if (sort!==_botListSort) return;
   BOT_LOADING = true;
   const box = document.getElementById('botLoadMore');
@@ -73,8 +110,8 @@ async function loadMoreBots() {
     return () => {};
   };
   try {
-    const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=' + BOT_OFFSET + sort);
-    if (gen!==_botListGen) return;
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=' + BOT_OFFSET + sort,{editorActive:current});
+    if (!current()) return;
     const more = d.bots||[];
     // Пустая страница (ботов удалили между запросами) — дальше идти некуда,
     // иначе кнопка «загрузить ещё» осталась бы вечной.
@@ -94,13 +131,13 @@ async function loadMoreBots() {
     focus();
     if (BOT_SEL_MODE) updateBotSelBar();
   } catch(e) {
-    if (gen!==_botListGen) return;
+    if (!current()) return;
     toast('⚠️ '+(errRu(e,'Ошибка')));
     // Не оставляем застрявшую крутилку: у сценария всегда есть видимый выход.
     const focus = restore();
     if (box) box.innerHTML = '<button class="btn btn-s" onclick="loadMoreBots()" style="width:100%;font-size:13px;padding:10px">↺ Повторить загрузку</button>';
     focus();
-  } finally { if (gen===_botListGen) BOT_LOADING = false; }
+  } finally { if (current()) BOT_LOADING = false; }
 }
 
 function onBotSearch(v) {
@@ -287,26 +324,31 @@ async function openBotByUsername(uname) {
 }
 
 async function botCatalogGo(btn) {
-  const tk=TK, loadError='Не загрузился поиск. Повторите.';
+  const scope=_botCatalogueScope();
+  if(!scope)return;
+  const loadError='Не загрузился поиск. Повторите.';
   btn.disabled=true;
   try {
     const catalog=await import('/miniapp/bot_catalog_search.js'+(btn.dataset.retry||''));
-    if(tk===TK && btn.closest('.screen.show')) {
+    if(scope===_botCatalogueScope() && btn.closest('.screen.show')) {
       if(_toastLast.msg===loadError)hideToast();
       catalog.openBotCatalog(BOT_SEARCH);
     }
   } catch {
     btn.dataset.retry='?retry='+Date.now();
-    if(tk===TK)toast(loadError);
+    if(scope===_botCatalogueScope())toast(loadError);
   } finally { btn.disabled=false; }
 }
 
 function renderBots() {
+  const scope=_botCatalogueScope();
+  if(!scope)return;
   // Подсветка активного сохранённого вида идёт за фильтром и поиском.
   if (typeof _fxMarkViews === 'function') _fxMarkViews('bots');
   const wrap = document.getElementById('botList');
   if (!wrap) return;
   const revision = wrap.cardRevision = Symbol();
+  const current=()=>_botCatalogueScope()===scope&&wrap.cardRevision===revision;
   // Пустой список ≠ «ботов нет»: боты могли быть созданы с аккаунтов флота, а
   // скан ресурсов их никогда не находил (бот — не канал). Даём найти их, а не
   // только вставлять токены руками по одному.
@@ -327,23 +369,27 @@ function renderBots() {
     renderBotLoadMore(0);
     return;
   }
-  bindCatalogResourceActions(wrap, 'bot', () => BOTS);
+  bindCatalogResourceActions(wrap, 'bot', () => BOTS, current);
   import('/miniapp/bot_cards.js').then(m => {
-    if (wrap.cardRevision !== revision) return;
+    if (!current()) return;
     m.renderCompactBotCards(wrap, _list, {
       gradients: BOT_GRADS, selected: BOT_SEL, checked: BOT_CHECK,
       dead: BOT_STATUS_DEAD, unknown: BOT_STATUS_UNKNOWN, selecting: BOT_SEL_MODE,
       resourceId: b => catalogResourceId(b, 'bot'), menuButton: resourceMenuButton,
-      escape: esc, format: num, choose: toggleBotSel, open: id => openBot(id), api, getSession: () => TK,
+      escape: esc, format: num, choose: (id,ev) => current()&&toggleBotSel(id,ev),
+      open: id => current()&&openBot(id),
+      api:(route, opts) => api(route,{...opts,editorActive:()=>_botCatalogueScope()===scope}),
+      getSession: () => _botCatalogueScope()===scope?scope:null,
     });
   }).catch(() => {
-    if (wrap.cardRevision === revision)
+    if (current())
       wrap.innerHTML = empty('⚠️', 'Не удалось показать ботов', 'Попробуйте ещё раз', {label:'Повторить',fn:'renderBots()'});
   });
   renderBotLoadMore(_list.length);
 }
 
 function toggleBotSelMode() {
+  if(!_botCatalogueScope())return;
   BOT_SEL_MODE = !BOT_SEL_MODE;
   BOT_SEL.clear();
   const btn = document.getElementById('botSelToggle');
@@ -366,6 +412,7 @@ function toggleBotSel(id, ev) {
 // попадали все ЗАГРУЖЕННЫЕ боты, тогда как в шапке стояло полное число: при 700
 // ботах и срезе в 500 рассылка молча уходила по неполному списку.
 function botSelAll() {
+  if(!_botCatalogueScope())return;
   const list = _botsFiltered();
   list.forEach(b=>BOT_SEL.add(b.bot_id));
   renderBots(); updateBotSelBar();

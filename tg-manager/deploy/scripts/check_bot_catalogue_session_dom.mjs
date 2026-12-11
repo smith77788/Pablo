@@ -344,3 +344,51 @@ for (const width of [320,390]) {
     assert.deepEqual(writes,[]);
   });
 }
+for(const width of [320,390]){
+  for(const http of [200,401])test(`${width}px proof change: a late catalogue page ${http} cannot render or renew`,async t=>{
+    const {p,next,reads,auth,writes}=await fixture(t,width,false);
+    await(await next()).reply(bots('Fixture owner A',45,2));
+    await enterBots(p,next,bots('Fixture owner A',45,2));
+    await list(p).getByText('Fixture owner A',{exact:true}).waitFor();
+    await p.getByRole('button',{name:/Загрузить ещё/}).click();
+    const late=await next();
+    await p.evaluate(()=>{tg.initData='fixture-new-proof';});
+    await late.reply(http===200?bots('Fixture retired page',46,2):{error:'Unauthorized'},http);
+    await p.waitForFunction(()=>!BOT_LOADING);
+    assert.equal(await list(p).getByText('Fixture retired page',{exact:true}).count(),0);
+    assert.equal(await list(p).getByText('Fixture owner A',{exact:true}).count(),0);
+    assert.deepEqual(reads,[]);
+    assert.equal(auth.length,1);
+    assert.deepEqual(writes,[]);
+  });
+
+  test(`${width}px proof change: focus clears retained catalogue and menu before any new read`,async t=>{
+    const {p,next,reads,auth,writes}=await fixture(t,width,false);
+    const ready={...bots('Fixture owner A',45,2),resource_menu:true};
+    await(await next()).reply(ready);
+    await enterBots(p,next,ready);
+    const root=list(p), dialog=p.locator('#resourceActions');
+    await root.getByText('Fixture owner A',{exact:true}).waitFor();
+    await root.locator('[data-resource-menu]').click();
+    await dialog.waitFor();
+    await p.evaluate(()=>{
+      BOT_SEL.add(45);
+      tg.initData='fixture-new-proof';
+      window.dispatchEvent(new Event('focus'));
+    });
+    assert.equal(await root.getByText('Fixture owner A',{exact:true}).count(),0);
+    assert.equal(await dialog.isVisible(),false);
+    assert.equal(await p.evaluate(()=>BOT_SEL.size),0);
+    await p.evaluate(()=>loadBots());
+    assert.deepEqual(reads,[],'old token must not read under a new proof');
+    assert.equal(auth.length,1);
+    await p.evaluate(()=>{TK='fixture-bound-other';_deviceProof=_editorProof();window.verifiedCatalogue=loadBots();});
+    const bound=await next();
+    assert.equal(bound.auth,'Bearer fixture-bound-other');
+    await bound.reply(bots('Fixture verified new owner',53));
+    await p.evaluate(()=>window.verifiedCatalogue);
+    await root.getByText('Fixture verified new owner',{exact:true}).waitFor();
+    assert.equal(await root.getByText('Fixture owner A',{exact:true}).count(),0);
+    assert.deepEqual(writes,[]);
+  });
+}
