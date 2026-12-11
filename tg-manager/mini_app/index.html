@@ -39665,7 +39665,7 @@ function _mountClassicScreen(id, title, refresh, {titleId,tabs,burger}={}) {
   screen.className = 'screen';
   screen.id = id;
   const key = esc(id);
-  const nav = burger ? '<div class="hdr-burger" onclick="back()">‹</div>' :
+  const nav = burger ? '<button type="button" class="hdr-burger" onclick="back()" aria-label="Назад">‹</button>' :
     '<div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>';
   const reload = burger ? '<div class="hdr-burger"'+ (refresh ?
     ' role="button" tabindex="0" aria-label="Обновить" title="Обновить">⟳' : '>') + '</div>' :

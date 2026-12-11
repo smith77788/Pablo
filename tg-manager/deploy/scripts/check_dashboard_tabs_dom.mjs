@@ -19,7 +19,7 @@ try {
     page.on('pageerror', error => errors.push(error.message));
 
     let liveGate, analyticsGate, liveCalls=0, analyticsCalls=0;
-    let deny = false, failAttention = false;
+    let deny = false, failAttention = false, attentionCalls=0, visualCalls=0;
     const posts=[];
     await page.route('**/*',async route=>{
       const url=new URL(route.request().url());
@@ -42,7 +42,12 @@ try {
           if (n === 2) await new Promise(resolve=>{analyticsGate=resolve;});
           return route.fulfill({json:{top_channels:[{name:n===2 ? 'Устаревшая аналитика' : 'Тестовый канал',subscribers:11}]}});
         }
+        if (url.pathname === '/api/miniapp/dashboard/visual') {
+          if (++visualCalls === 1) return route.fulfill({status:500,json:{error:'fixture'}});
+          return route.fulfill({json:{accounts:[{status:'active', count:3}]}});
+        }
         if (url.pathname === '/api/miniapp/dashboard/attention') {
+          attentionCalls++;
           return failAttention
             ? route.fulfill({status:500,json:{error:'fixture'}})
             : route.fulfill({json:{total:1,high:1,items:[
@@ -140,6 +145,45 @@ try {
     assert.equal(await body.getByText('Здоровье флота').count(),0);
     assert.equal(await body.getByRole('button',{name:/Повторить/}).count(),1);
     assert.ok(await page.locator('#s-uni-dash').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await navigate(tabs.getByText('Все разделы'));
+    const tile=body.getByRole('button',{name:'Командный центр',exact:true});
+    assert.equal(await tile.count(),1,'Command Center tile has keyboard semantics');
+    await tile.focus();
+    await page.keyboard.press('Enter');
+    const cc=page.locator('#s-cmdcenter');
+    await cc.getByRole('button',{name:/Повторить/}).waitFor();
+    assert.equal(visualCalls,1);
+    if (width<800) {
+      const ccHeader=cc.locator('.hdr');
+      const refresh=ccHeader.getByRole('button',{name:'Обновить',exact:true});
+      await refresh.focus();
+      await page.keyboard.press('Space');
+      await cc.getByText('Активные',{exact:true}).waitFor();
+      assert.equal(visualCalls,2);
+      const ccBack=ccHeader.getByRole('button',{name:'Назад',exact:true});
+      await refresh.focus();
+      await page.keyboard.press('Shift+Tab');
+      assert.ok(await ccBack.evaluate(el=>el===document.activeElement));
+      await page.keyboard.press('Enter');
+      await cc.waitFor({state:'hidden'});
+      await tile.waitFor();
+      deny=false;
+      await navigate(attention);
+      await body.getByText('Нужна проверка подключения').waitFor();
+      const header=page.locator('#s-uni-dash .hdr');
+      const refreshDash=header.getByRole('button',{name:'Обновить',exact:true});
+      const oldCount=attentionCalls;
+      await refreshDash.focus();
+      await page.keyboard.press('Enter');
+      await until(()=>attentionCalls===oldCount+1);
+      await body.getByText('Нужна проверка подключения').waitFor();
+      await refreshDash.focus();
+      await page.keyboard.press('Shift+Tab');
+      const backDash=header.getByRole('button',{name:'Назад',exact:true});
+      assert.ok(await backDash.evaluate(el=>el===document.activeElement));
+      await page.keyboard.press('Space');
+      await page.locator('#s-uni-dash').waitFor({state:'hidden'});
+    }
     assert.deepEqual(errors,[]);
     assert.deepEqual(posts,[]);
     console.log(`AFTER ${width} ${theme}: 2/2 stale responses rejected; 44px keyboard tabs, retry, 403 clear`);
