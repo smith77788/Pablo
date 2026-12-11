@@ -37,7 +37,8 @@ const server = http.createServer((req, res) => {
     req.on('end', () => {
       calls.push({ method: req.method, path: url.pathname, qs: url.search, body });
       let out = { ok: true };
-      if (url.pathname === '/api/miniapp/accounts') out = { accounts: ACCS, stats: { total: 3 },
+      if (url.pathname === '/api/miniapp/auth') out = {ok:true,token:'fixture-fleet-token'};
+      else if (url.pathname === '/api/miniapp/accounts') out = { accounts: ACCS, stats: { total: 3 },
         page: { filtered_total: 3, has_more: false } };
       else if (url.pathname === '/api/miniapp/accounts/tags') out = { tags: [{ tag: 'прогрев', count: 2 }] };
       else if (url.pathname === '/api/miniapp/views') out = req.method === 'GET'
@@ -68,9 +69,11 @@ const BASE = `http://127.0.0.1:${server.address().port}/miniapp/`;
 const browser = await chromium.launch(LAUNCH);
 const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
 const page = await ctx.newPage();
+const {stubSyntheticWorker}=await import('./_synthetic_miniapp.mjs');
+await stubSyntheticWorker(page);
 const errors = [];
 page.on('pageerror', e => errors.push(String(e.message || e)));
-await page.route('**://telegram.org/**', r => r.abort());
+await page.route('**/*', r => new URL(r.request().url()).origin===new URL(BASE).origin ? r.continue() : r.abort());
 await page.addInitScript(() => {
   const WA = { ready(){}, expand(){}, initData: 'stub', initDataUnsafe: { user: { id: 1, first_name: 'T' } },
     colorScheme: 'dark', themeParams: {}, platform: 'tdesktop', version: '8.0', isVersionAtLeast: () => true,
@@ -82,9 +85,10 @@ await page.addInitScript(() => {
   const T = {};
   Object.defineProperty(T, 'WebApp', { get: () => WA, set: () => {}, configurable: true });
   Object.defineProperty(window, 'Telegram', { get: () => T, set: () => {}, configurable: true });
-  try { localStorage.setItem('infragram_session_token', 'stub'); localStorage.removeItem('fx_sort_accounts'); } catch (_) {}
+  try { localStorage.removeItem('fx_sort_accounts'); } catch (_) {}
 });
 await page.goto(BASE, { waitUntil: 'load', timeout: 60000 });
+await page.waitForFunction(()=>window.__appBooted===true && TK==='fixture-fleet-token');
 const settle = () => page.waitForTimeout(400);
 const out = {};
 
