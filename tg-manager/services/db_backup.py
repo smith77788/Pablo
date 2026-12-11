@@ -446,6 +446,35 @@ def _archive_sequence_values(manifest: dict) -> dict[str, int]:
     return sequences
 
 
+# A consistent database snapshot cannot capture later consent changes or
+# external effects. Keep these jobs terminal even if the next binary is old.
+# The SQL is intentionally limited to explicit tables and admission statuses.
+_RESTORE_HOLD_UPDATES = {
+    # "cancelled" queue rows drive legacy linked-broadcast cleanup. Restoring
+    # a partial archive must not synthesize that owner cancellation signal.
+    "operation_queue": """
+        UPDATE public.operation_queue
+           SET status='failed', finished_at=COALESCE(finished_at, NOW()),
+               error_msg=concat_ws(E'\n', $1::text || ' (' || status || ')',
+                                   NULLIF(error_msg, '')),
+               result=COALESCE(result, jsonb_build_object(
+                   'restore_review_required', true, 'summary', $1::text))
+         WHERE status IN ('pending', 'running', 'paused', 'scheduled', 'waiting_approval')
+    """,
+    "broadcasts": """
+        UPDATE public.broadcasts
+           SET status='cancelled', finished_at=COALESCE(finished_at, NOW()),
+               status_note=concat_ws(E'\n', $1::text || ' (' || status || ')',
+                                      NULLIF(status_note, ''))
+         WHERE status IN ('pending', 'running')
+    """,
+    "scheduled_broadcasts": """
+        UPDATE public.scheduled_broadcasts SET status='cancelled'
+         WHERE status IN ('pending', 'processing')
+    """,
+}
+
+
 async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dict:
     """Восстановить данные из архива. ВНИМАНИЕ: перезаписывает таблицы из дампа.
 
@@ -455,9 +484,13 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
     При truncate=True каскад очищает и зависимые таблицы, в том числе
     исключённые из дампа журналы. Только для подготовленной базы без активных
     писателей. Роль восстановления должна владеть последовательностями или
-    иметь полномочия их владельца. Любая ошибка восстановления счётчика
+    иметь полномочия их владельца. Незавершённые строки очереди, рассылок
+    и их расписания не возобновляются автоматически; их число — в execution_hold.
+    Любая ошибка восстановления счётчика
     откатывает транзакцию вместе с таблицами.
     """
+    from services.op_status import RESTORE_REVIEW_MESSAGE
+
     manifest, tables = parse_archive(archive)
     columns = _archive_columns(tables)
     sequences = _archive_sequence_values(manifest)
@@ -479,6 +512,11 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
                 raise ValueError("состав столбцов отличается: " + ", ".join(different))
             report["skipped"] = missing
             present = [t for t in tables if t not in missing]
+            hold_tables = [t for t in _RESTORE_HOLD_UPDATES if t in present]
+            # Append has no way to distinguish restored rows from existing
+            # jobs in the target; never silently terminalize unrelated rows.
+            if hold_tables and not truncate:
+                raise ValueError("таблицы исполняемых задач требуют truncate=True")
             await conn.execute("SET LOCAL session_replication_role = replica")
             # Один TRUNCATE сохраняет согласованность целевого набора.
             # CASCADE нужен для исключённых из штатных архивов журналов с FK.
@@ -491,6 +529,12 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
                     columns=columns[tbl], format="csv", header=True)
                 report["restored"].append(tbl)
                 report["rows"] += int(status.removeprefix("COPY "))
+            if hold_tables:
+                held = report["execution_hold"] = {}
+                for table in hold_tables:
+                    args = () if table == "scheduled_broadcasts" else (RESTORE_REVIEW_MESSAGE,)
+                    status = await conn.execute(_RESTORE_HOLD_UPDATES[table], *args)
+                    held[table] = int(status.removeprefix("UPDATE "))
             for name, value in sorted(sequences.items()):
                 ident = _public_ident(name)
                 # RESTART rewrites the sequence into transaction-owned storage.

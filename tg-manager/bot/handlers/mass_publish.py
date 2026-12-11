@@ -655,7 +655,7 @@ async def cb_mpub_retry_failed(
     src_op_id = callback_data.target_id
     # 1) Исходная операция — параметры и владелец
     op_row = await pool.fetchrow(
-        "SELECT params, status, "
+        "SELECT params, status, error_msg, "
         "(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending "
         "FROM operation_queue WHERE id=$1 AND owner_id=$2 AND op_type='mass_publish'",
         src_op_id, callback.from_user.id,

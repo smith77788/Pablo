@@ -1329,7 +1329,7 @@ def setup_routes(app: web.Application, pool) -> None:
                         " WHERE ol.op_id=operation_queue.id AND ol.status='error'"
                         + _obus.REAL_TARGET_SQL + ") AS err_cnt")
             row = await pool.fetchrow(
-                f"SELECT op_type, params, label, status, total_items, done_items, "
+                f"SELECT op_type, params, label, status, total_items, done_items, error_msg, "
                 f"(result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
                 f"(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
                 f"(result->>'project_publish_scope_refused' IS NOT NULL "
@@ -1495,6 +1495,7 @@ def setup_routes(app: web.Application, pool) -> None:
                       AND oq.status IN ('failed','partial','done')
                       AND oq.created_at > now() - INTERVAL '7 days'
                       AND (oq.dead_letter_receipt_due_at IS NULL OR oq.result IS NOT NULL)
+                      AND NOT starts_with(COALESCE(oq.error_msg, ''), $2::text)
                       -- Уже перезапущенные из выборки исключаются, иначе каждое
                       -- нажатие брало ОДНИ И ТЕ ЖЕ двадцать пять новейших: дедуп
                       -- превращал их в ничто, остальные недоведённые не брались
@@ -1504,7 +1505,7 @@ def setup_routes(app: web.Application, pool) -> None:
                              WHERE r.owner_id=$1
                                AND r.params->>'retry_of_op' = oq.id::text)
                     ORDER BY oq.created_at DESC, oq.id DESC
-                    LIMIT 300""", uid)
+                    LIMIT 300""", uid, op_status.RESTORE_REVIEW_MESSAGE)
             candidates = _oretry.pick_retryable([dict(r) for r in (rows or [])])
             if not candidates:
                 if await _obus.has_pending_dead_letter_receipt(pool, uid, 7 * 24):
@@ -1838,7 +1839,7 @@ def setup_routes(app: web.Application, pool) -> None:
         except (KeyError, ValueError):
             return None, _err("Неверный идентификатор операции", 400)
         row = await pool.fetchrow(
-            "SELECT op_type, params, label, status, total_items, "
+            "SELECT op_type, params, label, status, total_items, error_msg, "
             "(result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
             "(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
             "(result->>'project_publish_scope_refused' IS NOT NULL "
