@@ -121,7 +121,8 @@ def _monitor(monkeypatch, acc_status, result):
     async def _check(*a, **k):
         return dict(result)
 
-    async def _claim(pool, owner_id, account_id, *, revision, proxy_url, relay_url):
+    async def _claim(pool, owner_id, account_id, *, revision, proxy_url, relay_url,
+                     session_str=None):
         assert (owner_id, account_id, revision, proxy_url, relay_url) == (9, 7, 0, None, None)
         assert pool.row["id"] == account_id
         return True
