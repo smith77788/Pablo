@@ -1986,7 +1986,9 @@ async def _close_cancelled_pending(
                 params = None
         if not isinstance(params, dict):
             params = {}
-        ok_n, failed_n = await _ow._journal_counters(pool, op_id, recovery_owner_id=owner_id)
+        ok_n, failed_n = await _ow._journal_counters(
+            pool, op_id, recovery_owner_id=owner_id, terminal_cancelled=True,
+        )
         if ok_n:
             summary = f"🚫 Отменена из очереди, успело {ok_n}"
         elif failed_n:

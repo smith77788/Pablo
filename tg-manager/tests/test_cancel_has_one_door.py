@@ -25,6 +25,7 @@ import asyncio
 import json
 import os
 import pathlib
+from contextlib import asynccontextmanager
 
 import pytest
 
@@ -58,7 +59,21 @@ class _Pool:
         self.ok_n, self.failed_n = ok_n, failed_n
         self.executed: list[tuple] = []
 
+    @asynccontextmanager
+    async def acquire(self):
+        yield self
+
+    @asynccontextmanager
+    async def transaction(self, *, isolation, readonly):
+        assert isolation == "repeatable_read" and readonly is True
+        yield
+
     async def fetchrow(self, query, *args):
+        if "AS parent" in query:
+            assert "owner_id=$2" in query and "status='cancelled'" in query
+            assert args == (77, 555, True)
+            return {"id": 77, "op_type": "mass_invite", "journal_pruned": False,
+                    "receipt_pending": False, "linked": False, "parent": None}
         if "operation_log" in query:
             return {"ok_n": self.ok_n, "failed_n": self.failed_n}
         if "SELECT params" in query:
