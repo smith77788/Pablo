@@ -882,3 +882,92 @@ for(const width of [320,390]) test(`${width}px funnel-toggle: returning to the s
   assert.equal(await p.locator('#fsText').inputValue(),'Черновик под другим экраном');
   assert.deepEqual(writes,[put.path]);
 });
+
+async function openBotFunnelList(p,next,id=201) {
+  await p.evaluate(()=>{window.listBot=openBot(45);});
+  await(await next()).reply(details(45,'Alpha'));
+  await p.evaluate(()=>window.listBot);
+  const tile=body(p).locator('button[onclick^="openBotFunnels"]');
+  await tile.locator('xpath=ancestor::details').locator('summary').click();
+  await tile.click();
+  const load=await next();
+  assert.equal(load.path,'/api/miniapp/bot/45/funnels');
+  await load.reply({funnels:[{id,name:'Тестовый список',is_active:false}]});
+  await p.locator('#bfList .toggle').waitFor();
+}
+for(const width of [320,390])test(`${width}px funnel-list-toggle: no optimistic switch or double submit`,async t=>{
+  const {p,next,writes}=await fixture(t,width);
+  await openBotFunnelList(p,next);
+  const btn=p.locator('#bfList .toggle');
+  await btn.click();
+  const req=await next();
+  const before=await btn.evaluate(el=>el.classList.contains('on'));
+  await btn.evaluate(el=>el.click());
+  await req.reply({ok:true,is_active:true});
+  await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  assert.equal(before,false,'do not guess confirmation');
+  await p.waitForFunction(()=>document.querySelector('#bfList .toggle').classList.contains('on'));
+  assert.deepEqual(writes,['/api/miniapp/funnel/201/toggle']);
+});
+for(const width of [320,390]){
+  test(`${width}px funnel-list-toggle: unknown results check exact status without another mutation`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    await openBotFunnelList(p,next);
+    const btn=p.locator('#bfList [data-funnel-switch]');
+    await btn.press('Space');
+    const put=await next();
+    await put.reply({ok:true});
+    await btn.getByText('Проверить статус',{exact:true}).waitFor();
+    await btn.click();
+    const wrong=await next();
+    assert.equal(wrong.path,'/api/miniapp/funnel/201/steps');
+    await wrong.reply({funnel:{id:202,is_active:true}});
+    await p.waitForFunction(()=>!document.querySelector("#bfList [data-funnel-switch]").disabled);
+    await btn.press('Space');
+    const right=await next();
+    assert.equal(right.path,wrong.path);
+    await right.reply({funnel:{id:201,is_active:true}});
+    await p.waitForFunction(()=>document.querySelector('#bfList [data-funnel-switch]').getAttribute('aria-checked')==='true');
+    assert.deepEqual(writes,[put.path]);
+  });
+
+  test(`${width}px funnel-list-toggle: a change in detail invalidates the covered list reading`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    await openBotFunnelList(p,next);
+    await p.locator('#bfList').getByText('Тестовый список',{exact:true}).click();
+    const get=await next();
+    const d=funnelDetail(201,'Тестовый список','Первый шаг');
+    d.funnel.is_active=false;
+    await get.reply(d);
+    await p.locator('#fd-body .toggle').click();
+    const put=await next();
+    await put.reply({ok:true,is_active:true});
+    await p.waitForFunction(()=>document.querySelector('#fd-body .toggle').getAttribute('aria-checked')==='true');
+    await p.evaluate(()=>back());
+    const btn=p.locator('#bfList [data-funnel-switch]');
+    await btn.getByText('Проверить статус',{exact:true}).waitFor();
+    await btn.click();
+    const fresh=await next();
+    assert.equal(fresh.path,get.path);
+    await fresh.reply({funnel:{id:201,is_active:true}});
+    await p.waitForFunction(()=>document.querySelector('#bfList [data-funnel-switch]').classList.contains('on'));
+    assert.deepEqual(writes,[put.path]);
+  });
+
+  test(`${width}px funnel-list-toggle: stale proof neither mutates nor replays after 401`,async t=>{
+    const {p,next,writes,requests,authCalls}=await fixture(t,width);
+    await openBotFunnelList(p,next);
+    const btn=p.locator('#bfList [data-funnel-switch]');
+    const initial=authCalls();
+    await btn.click();
+    const req=await next();
+    await p.evaluate(()=>{tg.initData='another-proof';});
+    await req.reply({error:'Unauthorized'},401);
+    await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+    await btn.evaluate(el=>el.click());
+    await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+    assert.equal(authCalls(),initial);
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[req.path]);
+  });
+}

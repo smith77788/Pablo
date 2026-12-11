@@ -246,7 +246,9 @@ async function openBotFunnels(botId, botName) {
     if (!visible()) return;
     if (!active()) throw new Error('Сеанс изменился');
     if (!Array.isArray(d?.funnels)) throw new Error('Не удалось подтвердить список воронок.');
-    const fns = d.funnels;
+    const fns = d.funnels, ids=new Set(fns.map(f=>f?.id));
+    if(ids.size!==fns.length||[...ids].some(id=>!Number.isInteger(id)||id<1||id>2147483647))
+      throw new Error('Ответ не совпал со списком воронок.');
     view.ready=true;
     document.getElementById('bfCreate').disabled=false;
     if (!fns.length) { txt('bfList', empty('🔄','Нет воронок','Воронка ведёт подписчика по шагам автоматически',
@@ -258,10 +260,17 @@ async function openBotFunnels(botId, botName) {
         <div class="li-sub">Активных: ${num(f.active_subs||0)} · Завершено: ${num(f.total_subs||0)}</div>
       </div>
       <div class="li-right">
-        <div class="toggle ${f.is_active?'on':'off'}" onclick="event.stopPropagation();toggleFunnel(${f.id},this)"></div>
+        <button type="button" data-funnel-switch="${f.id}" onclick="event.stopPropagation();toggleFunnel(${f.id},this)"></button>
         <span class="chev">›</span>
       </div>
     </div>`).join(''));
+    view.switches=new Map([...document.querySelectorAll('#bfList [data-funnel-switch]')].map(el=>[Number(el.dataset.funnelSwitch),el]));
+    view.uncertain=id=>paintBotFunnelSwitch(view.switches.get(id),null);
+    for(const f of fns){
+      const key='funnel-check:'+f.id;
+      if(typeof f.is_active!=='boolean')session.pending.set(key,true);
+      paintBotFunnelSwitch(view.switches.get(f.id),session.pending.has(key)?null:f.is_active);
+    }
   } catch(e) {
     if (!visible()) return;
     if (!active()) {
@@ -271,6 +280,25 @@ async function openBotFunnels(botId, botName) {
     }
     txt('bfList', errHtml(errRu(e), retryCall('openBotFunnels', botId, botName)));
   }
+}
+
+function paintBotFunnelSwitch(el,on) {
+  if(!el)return;
+  const known=typeof on==='boolean';
+  el.className=known?'toggle '+(on?'on':'off'):'btn btn-s';
+  el.textContent=known?'':'Проверить статус';
+  el.setAttribute('aria-label',known?'Статус воронки':'Проверить статус');
+  if(known){el.setAttribute('role','switch');el.setAttribute('aria-checked',String(on));}
+  else{el.removeAttribute('role');el.removeAttribute('aria-checked');}
+}
+
+function toggleFunnel(id,el) {
+  const view=BOT_FUNNEL_VIEW, nav=STACK_REV;
+  const retained=()=>view?.ready&&view===BOT_FUNNEL_VIEW&&view.switches?.get(id)===el&&
+    el.isConnected&&STACK.includes('s-botfunnels')&&TK!==false&&view.scope===_editorAuth();
+  const active=()=>retained()&&nav===STACK_REV&&STACK.at(-1)==='s-botfunnels';
+  if(!el||el.disabled||!active())return;
+  return changeFunnelStatus(id,view.scope,active,retained,on=>paintBotFunnelSwitch(el,on),busy=>el.disabled=busy,el.getAttribute('role')!=='switch');
 }
 
 // Боты, СОЗДАННЫЕ через этот аккаунт (managed_bots.acc_id). Боты, добавленные по
