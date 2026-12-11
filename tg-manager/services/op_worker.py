@@ -629,6 +629,24 @@ _REVIVE_AFTER_DEATH = (
 )
 
 
+async def _queue_has_columns(pool, *names: str) -> bool:
+    """Check the same unqualified queue without taking a lock on the queue."""
+    try:
+        present = await pool.fetchval(
+            """SELECT count(*) FROM pg_catalog.pg_attribute a
+                 JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
+                WHERE a.attrelid=pg_catalog.to_regclass('operation_queue')
+                  AND c.relkind IN ('r','p')
+                  AND a.attnum>0 AND NOT a.attisdropped
+                  AND a.attname = ANY($1::text[])""",
+            list(names), timeout=2.0,
+        )
+        return present == len(names)
+    except Exception as exc:
+        log.debug("op_worker: startup catalog check unavailable (%s)", type(exc).__name__)
+        return False
+
+
 async def _ensure_acct_wait_column(pool: "asyncpg.Pool") -> None:
     """Досоздать operation_queue.acct_wait_since, если миграция ещё не доехала.
 
@@ -696,6 +714,8 @@ async def _ensure_claimed_by_column(pool: "asyncpg.Pool") -> None:
     операций, и без неё `_safe_fetch` вернул бы пустой список — очередь
     молча встала бы целиком.
     """
+    if await _queue_has_columns(pool, "claimed_by"):
+        return
     try:
         await pool.execute(
             "ALTER TABLE operation_queue ADD COLUMN IF NOT EXISTS claimed_by TEXT")
@@ -4558,9 +4578,15 @@ async def _reset_stale_running(pool: asyncpg.Pool, bot=None) -> None:
     Воскрешение ОГРАНИЧЕНО _MAX_REVIVES: операция, которая роняет сам воркер,
     иначе поднималась бы после каждого рестарта вечно (см. _MAX_REVIVES).
     """
-    await _ensure_revive_column(pool)
-    await _ensure_acct_wait_column(pool)
-    await _ensure_pause_requested_column(pool)
+    # ALTER TABLE ... IF NOT EXISTS still waits for ACCESS EXCLUSIVE
+    # before deciding it has no work. Do not queue that lock on every start
+    # when the normal migration has already installed all recovery columns.
+    if not await _queue_has_columns(
+        pool, "revive_count", "revive_mark", "revive_total", "acct_wait_since", "pause_requested",
+    ):
+        await _ensure_revive_column(pool)
+        await _ensure_acct_wait_column(pool)
+        await _ensure_pause_requested_column(pool)
     # Сначала — исчерпавшие бюджет: честный терминальный статус вместо ещё
     # одного круга. Порядок важен: иначе тот же UPDATE ниже снова поднял бы их.
     # RETURNING: гашение атомарно одним UPDATE, но закрыть операцию до конца
