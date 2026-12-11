@@ -10807,16 +10807,17 @@ function errHtml(msg, retryFn) {
   } else {
     btn = `<button class="err-retry" onclick="reloadView()">↺ Повторить</button>`;
   }
-  return errorBlockHtml(msg, btn);
+  return errorBlockHtml(`${esc(msg)}`, btn);
 }
 
 function errorBlockHtml(msg, button) {
-  return `<div class="err-msg"><div class="err-msg-ico">⚠️</div><div class="err-msg-txt">${esc(msg)}</div>${button}</div>`;
+  // `msg` приходит уже экранированным (`esc`); повторный esc удваивал сущности.
+  return `<div class="err-msg"><div class="err-msg-ico">⚠️</div><div class="err-msg-txt">${msg}</div>${button}</div>`;
 }
 
 // An unverifiable resource has no valid retry target.
 function invalidResourceNotice(msg) {
-  return errorBlockHtml(msg, '<button class="err-retry" data-resource-back onclick="back()">← Назад</button>');
+  return errorBlockHtml(esc(msg), '<button class="err-retry" data-resource-back onclick="back()">← Назад</button>');
 }
 
 // ── API ────────────────────────────────────────────────
@@ -19909,7 +19910,7 @@ async function loadTemplates(more) {
         <div class="li-right">${icon('Применить шаблон','📤',`useTplById(${id})`)}
         ${icon('Изменить шаблон','✏️',`openTplEdit(${id})`)}
         ${icon('Копия шаблона','⧉',`openTplEdit(${id},true)`)}
-        ${icon('Удалить шаблон','🗑',`deleteTpl(${id},this)`)}</div></div>`;
+        <span class="icon-btn sm danger" role="button" tabindex="0" aria-label="Удалить шаблон" onclick="deleteTpl(${id}, this)">🗑</span></div></div>`;
     }).join('')+moreBtn(items.length,tplTotal,'loadTemplates(1)'));
   } catch(e) {
     txt('tplList', errHtml(errRu(e),'loadTemplates()'));
@@ -30399,9 +30400,12 @@ function openRegCheckMore() {
 async function openRegCheck() {
   push('s-regcheck');
   const history = REGCHK_HISTORY = {session:_editorAuth(), rows:[], pending:false, hasMore:false};
+  // Пустая история обязана вести к первому действию, а не только говорить «пусто».
+  const emptyHistory = () => empty('📅','История пуста','Нажмите Проверить',
+    {label:'📅 Проверить', fn:'openRegCheckModal()'});
   txt('regCheckList','<div class="spin-wrap"><div class="spin"></div></div>');
   txt('regCheckPager','');
-  return _loadRegCheckHistory(history, false);
+  return _loadRegCheckHistory(history, false, emptyHistory);
 }
 async function _loadRegCheckHistory(history, more) {
   const viewAttached = () => REGCHK_HISTORY === history && STACK.includes('s-regcheck');

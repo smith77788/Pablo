@@ -276,7 +276,7 @@ async function farmCatalogueLoad(generation,query,filter,search) {
   if (!box || ['mine','foreign'].includes(filter) || !scope.token || scope.proof!==_deviceProof)return;
   const current=()=>_chCurrent(generation,query)&&scope===_editorAuth();
   let retry;
-  async function load(){
+  async function loadFarmCatalogue(){
     const rev=STACK_REV, active=()=>rev===STACK_REV&&STACK.at(-1)==='s-channels'&&current();
     if(!active()) return;
     try {
@@ -301,11 +301,11 @@ async function farmCatalogueLoad(generation,query,filter,search) {
       retry.onclick=async()=>{
         if(!current()||!retry.isConnected||retry.hasAttribute('aria-disabled'))return;
         retry.setAttribute('aria-disabled','true');
-        try{await load();}finally{retry.removeAttribute('aria-disabled');}
+        try{await loadFarmCatalogue();}finally{retry.removeAttribute('aria-disabled');}
       };
     }
   }
-  await load();
+  await loadFarmCatalogue();
 }
 function farmRemoveBookmark(button) {
   const scope=FARM_PIN_SCOPE, id=button.dataset.pin;
