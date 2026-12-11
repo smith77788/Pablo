@@ -19326,7 +19326,7 @@ async function writeFunnelStep(method, stepId, el) {
     if(step.step_order<=1||!document.getElementById('fd-body').contains(el))return;
     if(text||FS_EDIT_ID!==null){toast('Сначала сохраните или очистите черновик');return;}
   } else if(!text){toast('❗ Введите текст шага');return;}
-  const path='/api/miniapp/funnel/'+(add?id+'/step':'step/'+stepId);
+  const path=add?'/api/miniapp/funnel/'+id+'/step':'/api/miniapp/funnel/step/'+stepId;
   const body=remove?undefined:JSON.stringify({message_text:text,delay_minutes:parseInt(delay.value)||0});
   const unlock=lockFunnelEditor(view);
   try {
