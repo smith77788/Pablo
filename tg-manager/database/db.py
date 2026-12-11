@@ -1502,7 +1502,8 @@ async def create_broadcast(
     if not message_text or not message_text.strip():
         raise ValueError("message_text must not be empty")
 
-    target_json = _json.dumps(target_user_ids) if target_user_ids else None
+    # None alone denotes all subscribers; an explicitly empty slice stays empty.
+    target_json = _json.dumps(target_user_ids) if target_user_ids is not None else None
     buttons_json = _json.dumps(buttons) if buttons else None
     # ССЫЛКА НА РАСПИСАНИЕ ПИШЕТСЯ ТЕМ ЖЕ INSERT, что и сама рассылка
     # (schema_v298). Отдельным запросом её писать нельзя: в зазоре между
@@ -1645,7 +1646,8 @@ async def get_interrupted_broadcasts(pool: asyncpg.Pool) -> list[dict]:
         pass
     try:
         rows = await pool.fetch(
-            """SELECT b.id, b.bot_id, b.message_text, b.photo_file_id, b.target_user_ids,
+            """SELECT b.id, b.bot_id, b.message_text, b.photo_file_id,
+                      b.target_user_ids::text AS target_user_ids,
                       b.buttons, b.silent, b.scheduled_id, b.created_by, m.token
                FROM broadcasts b
                JOIN managed_bots m ON m.bot_id = b.bot_id
@@ -1656,7 +1658,8 @@ async def get_interrupted_broadcasts(pool: asyncpg.Pool) -> list[dict]:
         )
     except asyncpg.UndefinedColumnError:
         rows = await pool.fetch(
-            """SELECT b.id, b.bot_id, b.message_text, b.photo_file_id, b.target_user_ids,
+            """SELECT b.id, b.bot_id, b.message_text, b.photo_file_id,
+                      b.target_user_ids::text AS target_user_ids,
                       m.token
                FROM broadcasts b
                JOIN managed_bots m ON m.bot_id = b.bot_id
@@ -1669,14 +1672,23 @@ async def get_interrupted_broadcasts(pool: asyncpg.Pool) -> list[dict]:
     out: list[dict] = []
     for r in rows:
         d = dict(r)
+        # Only SQL NULL means whole audience. The text projection keeps
+        # JSON null and JSON strings distinct even with custom JSON codecs.
+        # Keep unreadable evidence intact; do not resume or broaden delivery.
+        raw_targets = d["target_user_ids"]
+        if raw_targets is not None:
+            try:
+                targets = _json.loads(raw_targets)
+            except (TypeError, ValueError, RecursionError):
+                targets = None
+            if not isinstance(targets, list) or any(
+                type(uid) is not int or not 0 < uid < 2**63 for uid in targets
+            ):
+                log.warning("Broadcast %s recovery held: invalid saved audience", d["id"])
+                continue
+            d["target_user_ids"] = targets
         if d.get("token"):
             d["token"] = _dt(d["token"])
-        tgt = d.get("target_user_ids")
-        if isinstance(tgt, str):
-            try:
-                d["target_user_ids"] = _json.loads(tgt)
-            except Exception:
-                d["target_user_ids"] = None
         btns = d.get("buttons")
         if isinstance(btns, str):
             try:

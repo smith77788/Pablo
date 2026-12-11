@@ -28,6 +28,21 @@ from bot.utils.op_helpers import cancel_kb
 router = Router()
 
 
+_INVALID_AUDIENCE = "Сегмент пуст или недоступен. Выберите получателей заново."
+
+
+def _draft_segment(data: dict) -> list[int] | None:
+    """Return None only for drafts without any evidence of a selected segment."""
+    if "segment_user_ids" not in data and "segment_lang" not in data:
+        return None
+    ids = data.get("segment_user_ids")
+    if not isinstance(ids, list) or not ids or any(
+        type(uid) is not int or not 0 < uid < 2**63 for uid in ids
+    ):
+        raise ValueError(_INVALID_AUDIENCE)
+    return ids
+
+
 def _bc_cancel_kb(bot_id: int) -> object:
     from aiogram.utils.keyboard import InlineKeyboardBuilder as _Kb
 
@@ -92,11 +107,15 @@ async def msg_broadcast_text(
     message: Message, state: FSMContext, pool: asyncpg.Pool
 ) -> None:
     data = await state.get_data()
-    segment_user_ids = data.get("segment_user_ids")
-    if segment_user_ids:
-        count = len(segment_user_ids)
-    else:
-        count = await db.get_audience_count(pool, data["bot_id"])
+    try:
+        segment_user_ids = _draft_segment(data)
+    except ValueError:
+        await message.answer(_INVALID_AUDIENCE, reply_markup=_bc_cancel_kb(data["bot_id"]))
+        return
+    count = (
+        await db.get_audience_count(pool, data["bot_id"])
+        if segment_user_ids is None else len(segment_user_ids)
+    )
 
     # Telegram limits: 4096 chars for text messages, 1024 for photo captions
     _TEXT_LIMIT = 4096
@@ -191,14 +210,17 @@ async def cb_confirm(
         await state.clear()
         await callback.answer("Бот не найден.", show_alert=True)
         return
+    try:
+        segment_user_ids = _draft_segment(data)
+    except ValueError:
+        await callback.answer(_INVALID_AUDIENCE, show_alert=True)
+        return
     await safe_answer(callback)
 
-    segment_user_ids = data.get("segment_user_ids")
-    if segment_user_ids:
-        total = len(segment_user_ids)
-    else:
-        total = await db.get_audience_count(pool, row["bot_id"])
-        segment_user_ids = None
+    total = (
+        await db.get_audience_count(pool, row["bot_id"])
+        if segment_user_ids is None else len(segment_user_ids)
+    )
 
     buttons = data.get("buttons")
     bc_id = await db.create_broadcast(
@@ -325,6 +347,11 @@ async def msg_button_url(
         return
 
     data = await state.get_data()
+    try:
+        segment_user_ids = _draft_segment(data)
+    except ValueError:
+        await message.answer(_INVALID_AUDIENCE, reply_markup=_bc_cancel_kb(data["bot_id"]))
+        return
     btn_text = data.get("pending_btn_text", "Открыть")
     buttons = data.get("buttons") or []
     buttons.append({"text": btn_text, "url": url})
@@ -339,8 +366,9 @@ async def msg_button_url(
         else ""
     )
     btn_list = "\n".join(f"  • {b['text']} → {b['url']}" for b in buttons)
-    count = len(data.get("segment_user_ids") or []) or await db.get_audience_count(
-        pool, data["bot_id"]
+    count = (
+        await db.get_audience_count(pool, data["bot_id"])
+        if segment_user_ids is None else len(segment_user_ids)
     )
 
     preview_header = (
