@@ -2064,7 +2064,7 @@ textarea.ff-control{resize:vertical}
   <div class="hdr">
     <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
     <div class="hdr-title">💬 Диалоги</div>
-    <div class="hdr-meta"><span class="icon-btn" role="button" tabindex="0" onclick="openAccountContacts(ACC_CONSOLE_ID)" title="Контакты аккаунта" aria-label="Контакты аккаунта">📇</span></div>
+    <div class="hdr-meta"><span class="icon-btn" role="button" tabindex="0" onclick="openAccountContactsFromDialogs()" title="Контакты аккаунта" aria-label="Контакты аккаунта">📇</span></div>
   </div>
   <div class="sub-sb"><div class="lst" id="adlgList"><div class="spin-wrap"><div class="spin"></div></div></div></div>
 </div>
@@ -2080,7 +2080,7 @@ textarea.ff-control{resize:vertical}
     <div id="achatBody" style="flex:1;overflow-y:auto;padding:8px 12px"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div style="display:flex;gap:8px;padding:8px 12px;border-top:1px solid var(--sep);background:var(--bg);align-items:center">
       <input id="achatFile" type="file" style="display:none" onchange="sendAccountFile(this)">
-      <button class="btn btn-s" style="padding:10px 12px;flex:0 0 auto" onclick="document.getElementById('achatFile').click()" title="Прикрепить файл (фото/документ)">📎</button>
+      <button class="btn btn-s" style="padding:10px 12px;flex:0 0 auto" onclick="pickAccountChatFile()" title="Прикрепить файл (фото/документ)">📎</button>
       <input id="achatInput" type="text" placeholder="Сообщение…" class="input-flex" onkeydown="if(event.key==='Enter')sendAccountChat()">
       <button class="btn btn-p" style="padding:10px 16px;flex:0 0 auto" onclick="sendAccountChat()" aria-label="Отправить">➤</button>
     </div>
@@ -3705,8 +3705,8 @@ textarea.ff-control{resize:vertical}
       <div id="gpNewFlow" hidden>
       <p id="gpCreateSummary" role="status" aria-live="polite" class="field-note"></p>
       <div style="display:flex;gap:10px;align-items:flex-end">
-        <div style="flex:1">
-          <label style="font-size:13px;color:var(--hint);display:block;margin-bottom:4px">Тип актива *</label>
+        <div style="flex:1;min-width:0">
+          <label for="gpAssetType" style="font-size:13px;color:var(--hint);display:block;margin-bottom:4px">Тип актива *</label>
           <select id="gpAssetType" class="inp" onchange="document.getElementById('gpBotSuffixChoice').hidden=this.value!=='bot';gpUpdateCityCount()">
             <option value="channel">📡 Канал</option>
             <option value="group">👥 Группа</option>
@@ -3716,7 +3716,7 @@ textarea.ff-control{resize:vertical}
           </select>
         </div>
         <div style="flex:0 0 96px">
-          <label for="gpPerCity" style="font-size:13px;color:var(--hint);display:block;margin-bottom:4px">На город</label>
+          <label for="gpPerCity" style="font-size:13px;color:var(--hint);display:block;margin-bottom:4px">Ресурсов на город</label>
           <input type="number" id="gpPerCity" class="inp" min="1" max="50" value="1" oninput="gpUpdateCityCount()">
         </div>
       </div>
@@ -4237,14 +4237,14 @@ textarea.ff-control{resize:vertical}
     <div id="botSettingsIdentity" style="overflow-wrap:anywhere"></div>
     <div class="field-note">Неизменённые поля сохранятся. Telegram может не сообщать текущее значение некоторых настроек.</div>
     <div id="botSettingsInviteBlock" style="display:none">
-    <a id="botSettingsInvite" class="btn btn-o" target="_blank" rel="noopener noreferrer" style="display:block;margin-top:8px">Пригласить людей к боту</a>
+    <a id="botSettingsInvite" onclick="return botSettingsInviteCurrent()" class="btn btn-o" target="_blank" rel="noopener noreferrer" style="display:block;margin-top:8px">Пригласить людей к боту</a>
     <div class="field-note">Приглашение доступно владельцу бота в Telegram: до 10 человек за один раз.</div>
     <button class="btn btn-s" onclick="copyBotInvite()">Скопировать ссылку приглашения</button>
     </div>
     <div id="botSettingsFields"></div>
     <div id="botSettingsStatus" role="status" aria-live="polite" style="margin:8px 0"></div>
     <div class="actions" style="display:flex;gap:8px;flex-wrap:wrap">
-      <button class="btn btn-s" onclick="openBotSettings(BOT_SETTINGS.id)">Обновить</button>
+      <button class="btn btn-s" onclick="refreshBotSettings()">Обновить</button>
       <button class="btn btn-p" id="botSettingsSave" onclick="saveBotSettings()">Применить изменения</button>
     </div>
   </div>
@@ -7869,6 +7869,7 @@ textarea.ff-control{resize:vertical}
          была доступна одна дата регистрации. -->
     <button class="btn btn-s" style="width:100%;margin-bottom:8px" onclick="openEntityAnalysisModal()">📋 Полный разбор объекта</button>
     <div class="lst" id="regCheckList"><div class="spin-wrap"><div class="spin"></div></div></div>
+    <div id="regCheckPager" aria-live="polite"></div>
   </div>
 </div>
 
@@ -10843,6 +10844,8 @@ function _editorAuth() {
   if(_editorScope?.token!==TK || _editorScope?.proof!==proof) {
     _editorScope={token:TK,proof,pending:new Map()};
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
+    if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
+    if(typeof botSettingsScopeChanged==='function') botSettingsScopeChanged(_editorScope);
     if(typeof channelSettingsScopeChanged==='function') channelSettingsScopeChanged(_editorScope);
   }
   return _editorScope;
@@ -11117,7 +11120,17 @@ async function openSSE() {
     if (hLive) hLive.style.display = connected ? 'flex' : 'none';
     if (sseVal) sseVal.textContent = text;
   };
+  const markProgressUnavailable = () => {
+    if (gen !== _sseGen) return;
+    const notice = document.getElementById('opProgressNotice');
+    if (!notice) return;
+    notice.textContent = _hadOpProgress
+      ? 'Прогресс не обновляется. Показаны последние известные данные.'
+      : 'Прогресс операций пока недоступен. Проверим снова автоматически.';
+    notice.hidden = false;
+  };
   paintConnection(false, '🟡 Подключение…');
+  if (_hadOpProgress) markProgressUnavailable();
   const reconnect = delay => {
     if (gen !== _sseGen || _sseTimer !== null) return;
     const timer = setTimeout(() => {
@@ -11129,7 +11142,7 @@ async function openSSE() {
   // путь (см. urlTicket). Не дали пропуск — пробуем позже, как при обрыве.
   let ticket;
   try { ticket = await urlTicket('/api/miniapp/events'); }
-  catch(_) { reconnect(15000); return; }
+  catch(_) { markProgressUnavailable(); reconnect(15000); return; }
   if (gen !== _sseGen) return;
   const stream = new EventSource('/api/miniapp/events?ticket='+encodeURIComponent(ticket));
   SSE = stream;
@@ -11138,6 +11151,7 @@ async function openSSE() {
     SSE = null;
     try { stream.close(); } catch (_) {}
     paintConnection(false, '🟡 Переподключение…');
+    markProgressUnavailable();
   };
   stream.addEventListener('stats', e => {
     if (!isCurrent()) return;
@@ -11149,21 +11163,24 @@ async function openSSE() {
   });
   stream.addEventListener('op_progress_unavailable', () => {
     if (!isCurrent()) return;
-    const notice = document.getElementById('opProgressNotice');
-    if (notice) {
-      notice.textContent = _hadOpProgress
-        ? 'Прогресс не обновляется. Показаны последние известные данные.'
-        : 'Прогресс операций пока недоступен. Проверим снова автоматически.';
-      notice.hidden = false;
-    }
+    markProgressUnavailable();
   });
   stream.addEventListener('op_progress', e => {
     if (!isCurrent()) return;
     try {
       const items = JSON.parse(e.data)?.items;
-      if (!Array.isArray(items)) return;
-      const notice = document.getElementById('opProgressNotice');
-      if (notice) notice.hidden = true;
+      // Reject the whole unverifiable snapshot rather than painting partial or
+      // phantom rows as current. Zero total is legitimate before counting.
+      const ids = new Set();
+      const count = n => Number.isSafeInteger(n) && n >= 0;
+      if (!Array.isArray(items) || !items.every(op => {
+        if (!op || !Number.isSafeInteger(op.id) || op.id <= 0 || ids.has(op.id)
+            || !count(op.total) || !count(op.done) || !count(op.pct)
+            || (op.label != null && typeof op.label !== 'string')
+            || (op.op_type != null && typeof op.op_type !== 'string')) return false;
+        ids.add(op.id);
+        return true;
+      })) { markProgressUnavailable(); return; }
       renderOpProgress(items);
       // Панель живого прогресса живёт только на Главной. Списки операций и
       // карточка операции показывали те же числа, но замирали на момент
@@ -11172,7 +11189,9 @@ async function openSSE() {
       // идёт запущенный инвайт, видел неподвижное «0/340» и уходил обновлять
       // экран руками.
       liveOpRows(items);
-    } catch(_) {}
+      const notice = document.getElementById('opProgressNotice');
+      if (notice) notice.hidden = true;
+    } catch(_) { markProgressUnavailable(); }
   });
   // Бэкенд слал op_complete с самого начала, а подписчика не было: событие
   // считалось, сериализовалось, уходило по проводу — и выбрасывалось. Для
@@ -11975,6 +11994,8 @@ function closeAllModals() {
   document.getElementById('gpEcoPicker')?.dismiss();
   document.getElementById('contactReview')?.close();
   closeModal('mo-factory-studio');
+  closeModal('ldMbg');
+  if(document.getElementById('mo-bot-settings')?.classList.contains('show')) closeModal('mo-bot-settings');
   if (document.getElementById('csMbg')?.classList.contains('show')) closeModal('csMbg');
   document.querySelectorAll('.mbg.show').forEach(el => el.classList.remove('show'));
 }
@@ -12388,14 +12409,19 @@ function back() {
   closeAllModals();
   if (!STACK.length) return;
   const id = STACK.pop();
+  if (id === 's-accchat') ACC_CHAT_TARGET = null;
+  else if (id === 's-accdialogs') ACC_DIALOG_ORIGIN = null;
+  else if (id === 's-acccontacts') ACC_CONTACT_ORIGIN = null;
   if (typeof uxRememberScroll === 'function') uxRememberScroll(id);
   document.getElementById(id)?.classList.remove('show');
   // Возвращаем предыдущий экран стека, либо экран текущей вкладки.
   const prev = STACK.length ? STACK[STACK.length - 1] : ('s-' + CUR);
   const pel = document.getElementById(prev);
   if (pel) pel.classList.add('show');
+  if (prev === 's-accchat' || prev === 's-accdialogs' || prev === 's-acccontacts') resumeAccountConsole(prev);
   if (prev === 's-globalpresence' && gpRefresh) openGlobalPresence(false,true);
   if (prev === 's-gpdetail' && gpRefresh && _GPD_ARGS) openGpDetail(..._GPD_ARGS);
+  if (prev==='s-farm' && typeof _farmResume==='function') _farmResume();
   // …и ровно туда, где человек его оставил (screens/ux_kit.js).
   if (typeof uxRestoreScroll === 'function') uxRestoreScroll(prev);
   if (typeof uxSyncTopButton === 'function') uxSyncTopButton(pel);
@@ -13565,8 +13591,9 @@ async function fleetDoctorLoad(){
       <div class="kpi-card tap-card" onclick="opsGo('pending')" role="button" tabindex="0">
         <div class="kpi-val">${num(st.pending_ops||0)}</div><div class="kpi-lbl">В очереди ›</div></div>
       <div class="kpi-card">
-        <div class="kpi-val">${num(f.in_operation||0)}</div><div class="kpi-lbl">Занято акк.</div></div>
+        <div class="kpi-val">${num(f.in_operation||0)}</div><div class="kpi-lbl">${f.stale_operation_flags===undefined?'Занято акк.':'Аренды в БД'}</div></div>
     </div>`;
+    if(f.stale_operation_flags)h+=`<div class="hint">Старые флаги без аренды: ${num(f.stale_operation_flags)}</div>`;
     // Последние реальные ошибки операций — тап открывает саму операцию.
     _FD_ERRS=d.recent_errors||[];
     if(_FD_ERRS.length){
@@ -13941,25 +13968,29 @@ function replayAction(onclick) {
   try { window[fn].apply(window, args); }
   catch(e) { try { toast('⚠️ Не удалось открыть раздел'); } catch(_){} }
 }
-// Раздел уже показан на главной ВЫШЕ (плитки «Быстрые действия» и
-// «Закреплённое») — значит в «Часто используемых» он дубль: владелец видел
-// «Гео-сеть» дважды, а «Операции» — и плиткой, и в частых. Собираем строки
-// вызова уже показанных плиток и выкидываем их из частых. Нормализуем, чтобы
-// `openOps()` и `openOps();` считались одним.
+// «Часто используемые» дополняют видимые быстрые, закреплённые и последний экран.
+// Один и тот же вызов с завершающей точкой с запятой занимает только одно место;
+// разные аргументы (например, общий и проектный журнал) не смешиваем.
 function renderFrequent() {
   const wrap = document.getElementById('freqWrap');
   const list = document.getElementById('freqList');
   if (!wrap || !list) return;
   const key = value => value.trim().replace(/;+$/, '').trim();
   const shown = new Set(Array.from(document.querySelectorAll(
-    ':is(.home-primary,.home-work-center,#homePinned) [onclick]'),
+    '#s-home :is(.home-primary,#homeResume,#homePinned) [onclick]'),
     node => key(node.getAttribute('onclick'))));
-  const m = _freqLoad();
-  const items = Object.entries(m)
+  const ranked = Object.entries(_freqLoad())
     .map(([onclick, e]) => ({ ...e, onclick }))
-    .filter(x => x.count >= 2 && !shown.has(key(x.onclick)))
-    .sort((a, b) => (b.count - a.count) || ((b.last||0) - (a.last||0)))
-    .slice(0, 4);
+    .filter(x => x.count >= 2)
+    .sort((a, b) => (b.count - a.count) || ((b.last||0) - (a.last||0)));
+  const items = [];
+  for (const item of ranked) {
+    const destination = key(item.onclick);
+    if (shown.has(destination)) continue;
+    shown.add(destination);
+    items.push(item);
+    if (items.length === 4) break;
+  }
   _FREQ_ITEMS = items;
   if (items.length < 3) { wrap.style.display = 'none'; list.innerHTML = ''; return; }
   wrap.style.display = 'block';
@@ -15326,10 +15357,30 @@ function _massSel() {
 function _massSelCount() {
   return ACC_SEL_ALL_FILTERED ? Math.min(ACC_FILTERED_TOTAL||0, FLEET_MASS_CAP) : ACC_SEL.size;
 }
+let _accMassPending = null;
 async function runAccMass(op) {
   const selection = _massSel();
   const n = _massSelCount();
   if (!n) { toast('❗ Выберите хотя бы один аккаунт'); return; }
+  if (_accMassPending?.current()) return;
+  const view = _accListState, revision = STACK_REV, session = _editorAuth();
+  const expected = JSON.stringify(selection);
+  const whole = ACC_SEL_ALL_FILTERED, confirmedTotal = ACC_FILTERED_TOTAL;
+  const sameOrigin = () => CUR === 'accounts' && !STACK.length
+    && revision === STACK_REV && session === _editorAuth();
+  const ticket = {
+    current: () => _accMassPending === ticket && sameOrigin()
+      && ACC_SEL_MODE && _accListCurrent(view) && view.ready
+      && !view.pending && !view.firstFailed && _massSelCount() === n
+      && (!whole || ACC_FILTERED_TOTAL === confirmedTotal)
+      && JSON.stringify(_massSel()) === expected,
+  };
+  const confirmStillCurrent = () => {
+    if (ticket.current()) return true;
+    if (sameOrigin()) toast('Выбор изменился. Откройте действие и подтвердите снова.');
+    return false;
+  };
+  _accMassPending = ticket;
   const confirmMsg = op==='leave_all'
     ? `Выйти из всех чатов на ${n} аккаунтах? Действие необратимо.`
     : op==='scan' ? `Сканировать ресурсы на ${n} аккаунтах?`
@@ -15337,11 +15388,18 @@ async function runAccMass(op) {
     : op==='delete' ? `🗑 УДАЛИТЬ ${n} аккаунтов безвозвратно? Сессии и все связанные данные будут стёрты. Отменить нельзя.`
     : op==='detach_proxy' ? `Снять прокси с ${n} аккаунтов? Они будут работать напрямую (без прокси). Внимание: сессию, созданную через прокси, нельзя было использовать с двух IP одновременно.` : null;
   // Срез больше потолка — говорим ДО запуска, сколько не войдёт.
-  const over = ACC_SEL_ALL_FILTERED ? Math.max(0, (ACC_FILTERED_TOTAL||0) - FLEET_MASS_CAP) : 0;
-  if (over && !await askConfirm(`Под фильтром ${num(ACC_FILTERED_TOTAL)} аккаунтов, за раз берём ${num(FLEET_MASS_CAP)}. Не войдут ${num(over)} — запустите для них ещё раз. Продолжить?`)) return;
-  if (confirmMsg && !await askConfirm(confirmMsg)) return;
+  const over = whole ? Math.max(0, (confirmedTotal||0) - FLEET_MASS_CAP) : 0;
   try {
-    const r = await api('/api/miniapp/accounts/mass', {method:'POST', body:JSON.stringify({op, ...selection})});
+    if (!confirmStillCurrent()) return;
+    if (over && !await askConfirm(`Под фильтром ${num(confirmedTotal)} аккаунтов, за раз берём ${num(FLEET_MASS_CAP)}. Не войдут ${num(over)} — запустите для них ещё раз. Продолжить?`)) return;
+    if (!confirmStillCurrent()) return;
+    if (confirmMsg && !await askConfirm(confirmMsg)) return;
+    if (!confirmStillCurrent()) return;
+    const r = await api('/api/miniapp/accounts/mass', {
+      method:'POST', body:JSON.stringify({op, ...selection}),
+      editorScope:session, editorActive:ticket.current,
+    });
+    if (!ticket.current()) return;
     // Ноль — честный результат, а не отсутствие поля. `r.count || n` превращал
     // нулевой эффект в ложный успех для всех выбранных аккаунтов.
     const cnt = Number.isFinite(Number(r.count)) ? Number(r.count) : n;
@@ -15352,7 +15410,11 @@ async function runAccMass(op) {
     if (r.capped) toast(`Не вошло сверх ${num(FLEET_MASS_CAP)}: ${num(r.capped)} — запустите ещё раз`);
     toggleAccSelMode();
     if (op==='delete' || op==='detach_proxy') loadAccounts();
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+  } catch(e) {
+    if (ticket.current()) toast('⚠️ '+errRu(e,'Ошибка'));
+  } finally {
+    if (_accMassPending === ticket) _accMassPending = null;
+  }
 }
 
 function openMassProfile() {
@@ -15374,9 +15436,8 @@ function openMassProfile() {
 // увидеть историю, ответить. Тексты/имена — внешние данные, всегда через esc().
 let ACC_CONSOLE_ID = null;   // аккаунт, чью консоль сейчас смотрим
 let ACC_SESS_ID = 0;         // аккаунт, чьи сеансы (устройства) сейчас открыты
-let ACC_CHAT_PEER = null;    // id/@username открытого собеседника
-let ACC_CHAT_NAME = '';
-let ACC_CHAT_HASH = null;    // access_hash открытого собеседника (для резолва без общего чата)
+let ACC_CHAT_TARGET = null; // exact account, peer and auth scope of this composer
+let ACC_DIALOG_ORIGIN = null, ACC_CONTACT_ORIGIN = null;
 let ACC_DIALOGS = {};        // peer id → имя (чтобы не тащить имя через onclick)
 let ACC_DIALOG_HASH = {};    // peer id → access_hash
 let ACC_DIALOG_KIND = {};    // peer id → kind (user/bot/group/channel)
@@ -15386,11 +15447,17 @@ let ACC_CONTACTS = [];
 let ACC_CONT_SEL = null;     // Set выбранных user_id (режим множественного выбора) или null
 
 async function openAccountDialogs(accId) {
+  const origin = {accId:String(accId), sourceId:accId, scope:_editorAuth()};
+  ACC_DIALOG_ORIGIN = origin;
+  const active = () => ACC_DIALOG_ORIGIN === origin && accountConsoleOriginActive(origin,'s-accdialogs');
+  const settle = () => recordCoveredAccountRead(origin,'s-accdialogs',ACC_DIALOG_ORIGIN === origin);
   ACC_CONSOLE_ID = accId;
+  ACC_DIALOGS = {}; ACC_DIALOG_HASH = {}; ACC_DIALOG_KIND = {}; ACC_DIALOG_USER = {};
   push('s-accdialogs');
   txt('adlgList', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/account/'+accId+'/dialogs');
+    const d = await api('/api/miniapp/account/'+accId+'/dialogs', {editorScope:origin.scope, editorActive:active});
+    if (!active()) { settle(); return; }
     const list = d.dialogs || [];
     ACC_DIALOGS = {}; ACC_DIALOG_HASH = {};
     list.forEach(dg => {
@@ -15403,44 +15470,120 @@ async function openAccountDialogs(accId) {
       const last = dg.last_media ? esc(dg.last_media) : esc(dg.last_text || '');
       const pref = dg.last_out ? '<span style="opacity:.55">Вы: </span>' : '';
       const unread = dg.unread > 0 ? `<span class="badge b-bl">${dg.unread}</span>` : '';
-      return `<div class="li tap" onclick="openAccountChat(${accId},'${dg.id}')">
+      return `<div class="li tap" onclick="openAccountDialogFromList(${accId},'${dg.id}')">
         <div class="row-ico" style="background:var(--bg-blue-16)">${ico}</div>
         <div class="li-body"><div class="li-name">${esc(dg.name)}${dg.pinned?' 📌':''}</div>
           <div class="li-sub">${pref}${last}</div></div>
         <div class="li-right">${unread}<span class="chev">›</span></div>
       </div>`;
     }).join(''));
-  } catch(e) { txt('adlgList', errHtml(errRu(e),'openAccountDialogs('+accId+')')); }
+  } catch(e) { if (active()) txt('adlgList', errHtml(errRu(e),'openAccountDialogs('+accId+')')); else settle(); }
+}
+
+function accountConsoleOriginActive(origin, screen) {
+  return !!origin && !!TK && _editorAuth() === origin.scope
+    && document.getElementById(screen)?.classList.contains('show');
+}
+function recordCoveredAccountRead(origin, screen, current) {
+  if (!current) return;
+  if (document.getElementById(screen)?.classList.contains('show')) {
+    if (!accountConsoleOriginActive(origin, screen)) resetAccountConsoleOrigin(screen, origin);
+  } else if (STACK.includes(screen)) {
+    // Store no response from a covered view. Only record that its read ended.
+    origin.loadOnBack = true;
+  }
+}
+function resetAccountConsoleOrigin(screen, origin) {
+  if (screen === 's-accchat') {
+    dropAccountChatOnScopeChange(origin);
+  } else if (screen === 's-accdialogs' && origin === ACC_DIALOG_ORIGIN) {
+    ACC_DIALOG_ORIGIN = null;
+    ACC_DIALOGS = {}; ACC_DIALOG_HASH = {}; ACC_DIALOG_KIND = {}; ACC_DIALOG_USER = {};
+    txt('adlgList', errHtml('Сеанс изменился. Откройте диалоги заново.', null));
+  } else if (screen === 's-acccontacts' && origin === ACC_CONTACT_ORIGIN) {
+    ACC_CONTACT_ORIGIN = null; ACC_CONTACTS = []; ACC_CONT_SEL = null;
+    const bulk = document.getElementById('accContBulk'); if (bulk) bulk.style.display = 'none';
+    const search = document.getElementById('accContSearch'); if (search) search.value = '';
+    txt('accContList', errHtml('Сеанс изменился. Откройте контакты заново.', null));
+  }
+}
+function resumeAccountConsole(screen) {
+  const origin = screen === 's-accchat' ? ACC_CHAT_TARGET
+    : screen === 's-accdialogs' ? ACC_DIALOG_ORIGIN : ACC_CONTACT_ORIGIN;
+  if (!origin) return;
+  if (!accountConsoleOriginActive(origin,screen)) { resetAccountConsoleOrigin(screen, origin); return; }
+  ACC_CONSOLE_ID = origin.sourceId;
+  if (!origin.loadOnBack) return; // A read that is still pending gets to finish.
+  origin.loadOnBack = false;
+  if (screen === 's-accchat') reloadAccountChat();
+  else if (screen === 's-accdialogs') openAccountDialogs(origin.sourceId);
+  else openAccountContacts(origin.sourceId);
+}
+function accountChatActive(target) {
+  return ACC_CHAT_TARGET === target && accountConsoleOriginActive(target,'s-accchat');
+}
+function accountChatPath(target) {
+  return '/api/miniapp/account/'+encodeURIComponent(target.accId)+'/dialog/'+encodeURIComponent(target.peer);
+}
+function dropAccountChatOnScopeChange(target) {
+  if (ACC_CHAT_TARGET !== target || !target || _editorAuth() === target.scope) return;
+  ACC_CHAT_TARGET = null; ACC_CHAT_USER = '';
+  const warm = document.getElementById('achat-warm'); if (warm) warm.style.display = 'none';
+  const inp = document.getElementById('achatInput');
+  if (inp) { inp.value = ''; inp.disabled = true; }
+  txt('achat-title', 'Чат');
+  txt('achatBody', errHtml('Сеанс изменился. Откройте чат заново.', null));
+}
+
+function openAccountContactsFromDialogs() {
+  const origin = ACC_DIALOG_ORIGIN;
+  if (accountConsoleOriginActive(origin,'s-accdialogs')) return openAccountContacts(origin.sourceId);
+}
+
+function openAccountDialogFromList(accId, peer) {
+  const origin = ACC_DIALOG_ORIGIN;
+  if (!accountConsoleOriginActive(origin,'s-accdialogs') || origin.accId !== String(accId)
+      || !Object.hasOwn(ACC_DIALOGS, peer)) return;
+  return openAccountChat(origin.accId, peer);
 }
 
 async function openAccountChat(accId, peer, name, accessHash) {
+  const key = String(accId), scope = _editorAuth(), previous = ACC_CHAT_TARGET;
+  const usableDialogs = ACC_DIALOG_ORIGIN?.accId === key && ACC_DIALOG_ORIGIN.scope === scope;
+  const target = {accId:key, sourceId:accId, peer:String(peer), scope,
+    hash:(accessHash != null && accessHash !== '') ? accessHash
+      : (usableDialogs ? ACC_DIALOG_HASH[peer] ?? null : null),
+    history:0, sending:false};
+  ACC_CHAT_TARGET = target;
   ACC_CONSOLE_ID = accId;
-  ACC_CHAT_PEER = String(peer);
-  ACC_CHAT_NAME = name || ACC_DIALOGS[peer] || 'Чат';
-  // access_hash: явный (из контакта) → из карты диалогов → нет. Позволяет открыть
-  // и написать собеседнику даже без общей переписки (резолв по InputPeerUser).
-  ACC_CHAT_HASH = (accessHash != null && accessHash !== '') ? accessHash
-                  : (ACC_DIALOG_HASH[peer] != null ? ACC_DIALOG_HASH[peer] : null);
-  txt('achat-title', esc(ACC_CHAT_NAME));
-  // Разогрев предлагаем только там, где он возможен: группа или канал, а не
-  // личка и не бот. Кнопку прячем, а не показываем мёртвой.
-  ACC_CHAT_USER = ACC_DIALOG_USER[peer] || '';
+  const inp = document.getElementById('achatInput');
+  if (inp) {
+    if (previous?.accId !== target.accId || previous.peer !== target.peer
+        || previous.hash !== target.hash || previous.scope !== target.scope) inp.value = '';
+    inp.disabled = false;
+  }
+  txt('achat-title', esc(name || (usableDialogs ? ACC_DIALOGS[peer] : '') || 'Чат'));
+  // Keep the existing display rule, never borrow a peer from another account.
+  ACC_CHAT_USER = usableDialogs ? ACC_DIALOG_USER[peer] || '' : '';
   const _warmBtn = document.getElementById('achat-warm');
-  const _kind = ACC_DIALOG_KIND[peer] || '';
+  const _kind = usableDialogs ? ACC_DIALOG_KIND[peer] || '' : '';
   if (_warmBtn) _warmBtn.style.display = (_kind === 'group' || _kind === 'channel') ? '' : 'none';
   push('s-accchat');
   await reloadAccountChat();
 }
 
-function _chatQ() { return (ACC_CHAT_HASH != null && ACC_CHAT_HASH !== '') ? ('?access_hash=' + encodeURIComponent(ACC_CHAT_HASH)) : ''; }
-
 async function reloadAccountChat() {
-  const body = document.getElementById('achatBody');
-  if (!body || ACC_CHAT_PEER == null) return;
+  const body = document.getElementById('achatBody'), target = ACC_CHAT_TARGET;
+  if (!body || !accountChatActive(target)) { dropAccountChatOnScopeChange(target); return; }
+  const seq = ++target.history;
+  const active = () => accountChatActive(target) && seq === target.history;
+  const settle = () => recordCoveredAccountRead(target,'s-accchat',ACC_CHAT_TARGET === target && seq === target.history);
+  const hashQuery = target.hash != null && target.hash !== '' ? '?access_hash='+encodeURIComponent(target.hash) : '';
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/account/'+ACC_CONSOLE_ID+'/dialog/'+encodeURIComponent(ACC_CHAT_PEER)+'/history'+_chatQ());
-    if (d.peer_name) { ACC_CHAT_NAME = d.peer_name; txt('achat-title', esc(d.peer_name)); }
+    const d = await api(accountChatPath(target)+'/history'+hashQuery,{editorScope:target.scope,editorActive:active});
+    if (!active()) { settle(); return; }
+    if (d.peer_name) txt('achat-title', esc(d.peer_name));
     const msgs = d.messages || [];
     if (!msgs.length) { body.innerHTML = '<div class="empty-inline" style="padding:30px 12px">Нет сообщений — напишите первым</div>'; return; }
     body.innerHTML = msgs.map(m => {
@@ -15454,95 +15597,160 @@ async function reloadAccountChat() {
         </div></div>`;
     }).join('');
     body.scrollTop = body.scrollHeight;
-  } catch(e) { body.innerHTML = errHtml(errRu(e),'reloadAccountChat()'); }
+  } catch(e) {
+    if (active()) body.innerHTML = errHtml(errRu(e),'reloadAccountChat()');
+    else settle();
+  }
 }
 
 async function sendAccountChat() {
-  const inp = document.getElementById('achatInput');
-  if (!inp) return;
+  const inp = document.getElementById('achatInput'), target = ACC_CHAT_TARGET;
+  if (!inp || !accountChatActive(target)) { dropAccountChatOnScopeChange(target); return; }
   const text = inp.value.trim();
-  if (!text) return;
-  inp.disabled = true;
-  try {
-    const b = {text};
-    if (ACC_CHAT_HASH != null && ACC_CHAT_HASH !== '') b.access_hash = String(ACC_CHAT_HASH);
-    await api('/api/miniapp/account/'+ACC_CONSOLE_ID+'/dialog/'+encodeURIComponent(ACC_CHAT_PEER)+'/send',
-      {method:'POST', body: JSON.stringify(b)});
-    inp.value = '';
-    await reloadAccountChat();
-  } catch(e) { toast('⚠️ '+errRu(e,'Не отправлено')); }
-  finally { inp.disabled = false; inp.focus(); }
+  if (!text || target.sending) return;
+  const b = {text};
+  if (target.hash != null && target.hash !== '') b.access_hash = String(target.hash);
+  await submitAccountChat(target, '/send', JSON.stringify(b), inp.value, 'Не отправлено');
 }
 
-// Отправка файла: multipart (api() форсит JSON, поэтому свой fetch с Bearer, как
-// у импорта сессий). Текст из поля ввода уходит подписью к файлу.
+function pickAccountChatFile() {
+  const target = ACC_CHAT_TARGET, oldInput = document.getElementById('achatFile');
+  if (!oldInput || !accountChatActive(target)) { dropAccountChatOnScopeChange(target); return; }
+  if (target.sending) return;
+  // Each native picker owns a distinct input. An old onchange cannot
+  // consume the intent or caption of a replacement picker.
+  const input = oldInput.cloneNode(false);
+  input.chatPick = {target, caption:document.getElementById('achatInput')?.value || ''};
+  oldInput.replaceWith(input);
+  input.click();
+}
+
 async function sendAccountFile(input) {
-  const f = input.files && input.files[0];
-  if (!f) return;
-  input.value = '';  // позволить повторно выбрать тот же файл
+  const pick = input.chatPick;
+  input.chatPick = null;
+  const f = input.files?.[0];
+  input.value = '';
+  if (!f || !pick || input !== document.getElementById('achatFile')
+      || !accountChatActive(pick.target) || pick.target.sending) {
+    dropAccountChatOnScopeChange(pick?.target);
+    return;
+  }
   if (f.size > 20*1024*1024) { toast('⚠️ Файл больше 20 МБ'); return; }
-  toast('📎 Отправляю файл…');
   const fd = new FormData();
   fd.append('file', f, f.name);
-  const capEl = document.getElementById('achatInput');
-  const cap = (capEl.value || '').trim();
-  if (cap) fd.append('caption', cap);
-  if (ACC_CHAT_HASH != null && ACC_CHAT_HASH !== '') fd.append('access_hash', String(ACC_CHAT_HASH));
-  const path = '/api/miniapp/account/'+ACC_CONSOLE_ID+'/dialog/'+encodeURIComponent(ACC_CHAT_PEER)+'/send_file';
+  const caption = pick.caption.trim();
+  if (caption) fd.append('caption', caption);
+  const hash = pick.target.hash;
+  if (hash != null && hash !== '') fd.append('access_hash', String(hash));
+  await submitAccountChat(pick.target, '/send_file', fd, pick.caption, 'Файл не отправлен');
+}
+
+async function submitAccountChat(target, suffix, body, draft, errorText) {
+  const inp = document.getElementById('achatInput');
+  const active = () => accountChatActive(target);
+  if (!inp || !active() || target.sending) return;
+  target.sending = true;
+  inp.disabled = true;
   try {
-    let r = await fetch(path, {method:'POST', headers:{'Authorization':'Bearer '+TK}, body:fd});
-    if (r.status === 401) { await _reAuth(); r = await fetch(path, {method:'POST', headers:{'Authorization':'Bearer '+TK}, body:fd}); }
-    const j = await r.json().catch(()=>({}));
-    if (!r.ok || j.ok === false) throw new Error(_errText(r, j, 'Файл не отправлен'));
-    capEl.value = '';
+    const result = await api(accountChatPath(target)+suffix,{
+      method:'POST', body, editorScope:target.scope, editorActive:active,
+      // Upload itself can take a while; server processing starts afterwards.
+      ...(suffix === '/send_file' ? {timeoutMs:600000} : {})
+    });
+    if (!active()) { dropAccountChatOnScopeChange(target); return; }
+    if (result?.ok === false) throw new Error(errorText);
+    if (inp.value === draft) inp.value = '';
     await reloadAccountChat();
-  } catch(e) { toast('⚠️ '+errRu(e,'Файл не отправлен')); }
+  } catch(e) {
+    if (active()) {
+      const message = !Number.isInteger(e?.status)
+        ? 'Не удалось подтвердить отправку. Проверьте чат перед повтором.'
+        : errRu(e,errorText);
+      toast('⚠️ '+message);
+    } else dropAccountChatOnScopeChange(target);
+  } finally {
+    target.sending = false;
+    if (active()) { inp.disabled = false; inp.focus(); }
+  }
 }
 
 // Каналы/чаты, привязанные к ЭТОМУ аккаунту (managed_channels.acc_id), а не весь
 // портфель владельца — так «Разделы» больше не роняют в общий список. Выбор в
 // списке ведёт в карточку канала (openChannel) с управлением/историей/постингом.
+let _accChannelsSeq = 0;
 async function openAccountChannels(accId) {
+  const account = typeof accId === 'string' ? accId : Number.isSafeInteger(accId) ? String(accId) : '';
+  if (!/^[1-9]\d{0,9}$/.test(account) || Number(account) > 2147483647) return;
   ACC_CONSOLE_ID = accId;
+  const seq = ++_accChannelsSeq, session = _editorAuth();
   push('s-accchannels');
-  txt('acchanList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  const panel = document.getElementById('acchanList');
+  const visible = () => seq === _accChannelsSeq && ACC_CONSOLE_ID === accId
+    && document.getElementById('s-accchannels')?.classList.contains('show');
+  const current = () => visible() && session === _editorAuth() && TK !== false;
+  const retry = retryCall('openAccountChannels', account);
+  const unavailable = () => invalidResourceNotice('Сеанс изменился. Откройте список заново из карточки аккаунта.');
+  if (!panel) return;
+  panel.onclick = event => {
+    const btn = event.target.closest('button[data-account-channel]');
+    if (btn && panel.contains(btn) && current()) openChannel(btn.dataset.accountChannel);
+  };
+  txt('acchanList', '<div class="spin-wrap" role="status" aria-label="Загрузка каналов и чатов"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/account/'+accId+'/channels');
-    const list = d.channels || [];
+    const d = await api('/api/miniapp/account/'+account+'/channels',{editorScope:session,editorActive:visible});
+    if (!visible()) return;
+    if (!current()) { txt('acchanList', unavailable()); return; }
+    const list = d?.channels;
+    if (!Array.isArray(list) || !Number.isSafeInteger(d.total) || d.total < list.length
+        || (!list.length && d.total !== 0)) throw new Error('Не удалось прочитать список каналов и чатов');
     if (!list.length) {
       txt('acchanList', empty('📡','У аккаунта нет каналов/чатов',
         'Создайте новый или запустите «Скан ресурсов» — найдём, где состоит этот аккаунт'));
       return;
     }
-    txt('acchanList', list.map(c => {
-      const name = esc(c.title || (c.username ? '@'+c.username : 'Канал #'+c.channel_id));
+    const rendered = list.map(c => {
+      if (!c || typeof c !== 'object') throw new Error('Не удалось прочитать список каналов и чатов');
+      const id = catalogResourceId(c, 'channel');
+      const negative = id.startsWith('-'), digits = negative ? id.slice(1) : id;
+      const exact = /^[1-9]\d{0,18}$/.test(digits) &&
+        (digits.length < 19 || digits <= (negative ? '9223372036854775808' : '9223372036854775807'));
+      const name = esc(c.title || (c.username ? '@'+c.username : exact ? 'Канал #'+id : 'Канал'));
       const isChan = c.type === 'channel';
       const type = isChan ? '📡 Канал' : '💬 Чат/группа';
-      return `<div class="li tap" onclick="openChannel(${c.channel_id})">
-        <div class="row-ico" style="background:var(--bg-blue-16)">${isChan?'📡':'💬'}</div>
-        <div class="li-body"><div class="li-name">${name}</div>
-          <div class="li-sub">${type} · ${num(c.member_count||0)} участников</div></div>
-        <div class="li-right"><span class="chev">›</span></div></div>`;
-    // Потолок выборки — 500; сервер присылает честное total, и если каналов больше,
-    // об этом надо сказать: иначе список молча обрывается и выглядит полным.
-    }).join('') + anCap(list.length, d.total, 'канал', 'канала', 'каналов'));
-  } catch(e) { txt('acchanList', errHtml(errRu(e),'openAccountChannels('+accId+')')); }
+      const body = '<span class="row-ico" aria-hidden="true" style="background:var(--bg-blue-16)">'+(isChan?'📡':'💬')+'</span>'
+        +'<span class="li-body"><span class="li-name">'+name+'</span><span class="li-sub" style="display:block">'+type+' · '+num(c.member_count||0)+' участников</span></span>';
+      return exact
+        ? '<button type="button" class="li tap" style="text-align:left;width:100%;color:inherit;" data-account-channel="'+id+'">'
+            +body+'<span class="li-right" aria-hidden="true"><span class="chev">›</span></span></button>'
+        : '<div class="li">'+body+'<span class="li-right">Нет точного ID</span></div>';
+    });
+    txt('acchanList', rendered.join('') + anCap(list.length, d.total, 'канал', 'канала', 'каналов'));
+  } catch(e) {
+    if (!visible()) return;
+    txt('acchanList', current()?errHtml(errRu(e,'Не удалось прочитать список каналов и чатов'),retry):unavailable());
+  }
 }
 
 
 
 async function openAccountContacts(accId) {
+  const origin = {accId:String(accId), sourceId:accId, scope:_editorAuth()};
+  ACC_CONTACT_ORIGIN = origin;
+  const active = () => ACC_CONTACT_ORIGIN === origin && accountConsoleOriginActive(origin,'s-acccontacts');
+  const settle = () => recordCoveredAccountRead(origin,'s-acccontacts',ACC_CONTACT_ORIGIN === origin);
   ACC_CONSOLE_ID = accId;
+  ACC_CONTACTS = [];
   ACC_CONT_SEL = null;  // выходим из режима выбора при каждом открытии
   push('s-acccontacts');
   txt('accContList', '<div class="spin-wrap"><div class="spin"></div></div>');
   const s = document.getElementById('accContSearch'); if (s) s.value = '';
   const bulk = document.getElementById('accContBulk'); if (bulk) bulk.style.display = 'none';
   try {
-    const d = await api('/api/miniapp/account/'+accId+'/contacts');
+    const d = await api('/api/miniapp/account/'+accId+'/contacts',{editorScope:origin.scope,editorActive:active});
+    if (!active()) { settle(); return; }
     ACC_CONTACTS = d.contacts || [];
     renderAccountContacts(ACC_CONTACTS);
-  } catch(e) { txt('accContList', errHtml(errRu(e),'openAccountContacts('+accId+')')); }
+  } catch(e) { if (active()) txt('accContList', errHtml(errRu(e),'openAccountContacts('+accId+')')); else settle(); }
 }
 
 function renderAccountContacts(list) {
@@ -15567,6 +15775,7 @@ function renderAccountContacts(list) {
 }
 
 function filterAccountContacts() {
+  if (!accountConsoleOriginActive(ACC_CONTACT_ORIGIN,'s-acccontacts')) return;
   const q = (document.getElementById('accContSearch').value || '').toLowerCase();
   renderAccountContacts(ACC_CONTACTS.filter(c =>
     (c.name||'').toLowerCase().includes(q) || (c.username||'').toLowerCase().includes(q)));
@@ -15575,11 +15784,12 @@ function filterAccountContacts() {
 // Открыть чат с контактом. Есть @username → резолв по нему; иначе по id+access_hash
 // (InputPeerUser) — так пишем и тем, с кем ещё не было общей переписки.
 function writeContact(id) {
+  const origin = ACC_CONTACT_ORIGIN;
+  if (!accountConsoleOriginActive(origin,'s-acccontacts')) return;
   const c = ACC_CONTACTS.find(x => String(x.id) === String(id));
   if (!c) return;
   const peer = c.username ? ('@'+c.username) : String(c.id);
-  ACC_DIALOGS[peer] = c.name;
-  openAccountChat(ACC_CONSOLE_ID, peer, c.name, c.username ? null : c.access_hash);
+  openAccountChat(origin.accId, peer, c.name, c.username ? null : c.access_hash);
 }
 
 function toggleAccContSelect() {
@@ -17507,17 +17717,27 @@ async function retrySelectedOps() {
   toast(ok === ids.length ? `✅ Поставлено повторно: ${ok}` : `⚠️ Поставлено ${ok} из ${ids.length}${lastErr ? ': ' + errRu(lastErr, 'ошибка') : ''}`);
   OPS_SEL.clear(); loadOps();
 }
-let _opsSearchT = null;
+let _opsSearchT = null, OPS_SEARCH_UNVERIFIED = false;
 function onOpsSearch(v) {
-  OPS_SEARCH = (v || '').trim();
+  const next = (v || '').trim();
+  if (next === OPS_SEARCH) return;
+  OPS_SEARCH = next;
   clearTimeout(_opsSearchT);
+  // Устаревший срез нельзя догружать или использовать для действий даже
+  // в течение задержки перед поиском.
+  const revision = ++OPS_LOAD_REVISION;
+  OPS_SEARCH_UNVERIFIED = true;
+  OPS_LOADING = false;
+  OPS_LAST_COUNTS = null;
+  OPS_SEL.clear();
+  OPS_ROWS = []; OPS_OFFSET = 0; OPS_TOTAL = 0;
+  txt('opsLoadMore', '');
+  txt('opsSelBar', '');
+  txt('opsKpi', '');
+  txt('opsList', '<div class="spin-wrap"><div class="spin"></div></div>');
   _opsSearchT = setTimeout(() => {
-    // Новый срез — новая страница: смешивать «Загрузить ещё» от прошлого
-    // запроса с результатами нового нельзя, список пришёл бы вперемешку.
-    OPS_ROWS = []; OPS_OFFSET = 0; OPS_TOTAL = 0;
-    const box = document.getElementById('opsLoadMore'); if (box) box.innerHTML = '';
-    txt('opsList', '<div class="spin-wrap"><div class="spin"></div></div>');
-    loadOps();
+    _opsSearchT = null;
+    if (revision === OPS_LOAD_REVISION && STACK.at(-1) === 's-ops') loadOps();
   }, 350);
 }
 // Открыть очередь операций сразу на нужном срезе. Нужно, чтобы число в
@@ -17600,6 +17820,8 @@ async function loadMoreOps() {
 }
 
 async function loadOps() {
+  clearTimeout(_opsSearchT);
+  _opsSearchT = null;
   const revision = ++OPS_LOAD_REVISION;
   OPS_LOADING = false;
     // Обновление после действия (отмена, пауза, повтор) не должно съедать уже
@@ -17611,6 +17833,7 @@ async function loadOps() {
   try {
     const d = await api(query);
     if (revision !== OPS_LOAD_REVISION || query !== _opsQuery(0, want)) return;
+    OPS_SEARCH_UNVERIFIED = false;
     OPS_ROWS = d.operations||[];
     OPS_OFFSET = OPS_ROWS.length;
     OPS_TOTAL = (d.total != null ? d.total : OPS_ROWS.length);
@@ -17630,11 +17853,16 @@ async function loadOps() {
     }).catch(() => { if (revision === OPS_LOAD_REVISION) txt('opsKpi', ''); });
     renderOps();
   } catch(e) {
-    if (revision === OPS_LOAD_REVISION && query === _opsQuery(0, want)) txt('opsList', errHtml(errRu(e),'loadOps()'));
+    if (revision === OPS_LOAD_REVISION && query === _opsQuery(0, want)) {
+      // После ошибки прежние строки не возвращаем. Переключатель выбора
+      // не должен превращать непроверенный ответ в «Ничего не найдено».
+      txt('opsList', errHtml(errRu(e),'loadOps()'));
+    }
   }
 }
 
 function renderOps() {
+  if (OPS_SEARCH_UNVERIFIED) return;
   const ops = OPS_ROWS;
   if (!ops.length) {
     // «Нет операций» при активном поиске читается как «у вас их нет» — а их
@@ -17804,19 +18032,37 @@ function _opNowLine(o) {
   if (lc === 'running') return 'По данным очереди операция в работе. Текущий шаг и время завершения не подтверждены.';
   return '';
 }
+function _opDetProgressStates(t) {
+  const rows = t?.states;
+  return Array.isArray(rows) && rows.every(x =>
+    x && typeof x.key === 'string' && typeof x.label === 'string' &&
+    Number.isSafeInteger(x.n) && x.n >= 0 && (x.filter == null || typeof x.filter === 'string')) &&
+    new Set(rows.map(x => x.key)).size === rows.length ? rows : null;
+}
 function _opDetLiveHtml(o) {
-  const t = o.targets;
-  const total = t ? (t.total || 0) : (o.total_items || 0);
-  const doneN = t ? ((t.states || []).find(x => x.key === 'done') || {n:0}).n
-                  : Math.min(o.done_items || 0, total || (o.done_items || 0));
-  const pct = total > 0 ? Math.min(99, Math.round(doneN / total * 100)) : 0;
+  const t = o.journal_unavailable === true ? null : o.targets;
+  const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+  const states = _opDetProgressStates(t);
+  const queueTotal = count(o.total_items);
+  // Journal totals can be only a count of observed rows when the queue
+  // has no admitted size. Those rows are evidence, not a denominator.
+  const total = queueTotal > 0 ? (t ? count(t.total) : queueTotal) : null;
+  const journalDone = states?.find(x => x?.key === 'done');
+  const rawDone = t ? (states ? (journalDone ? journalDone.n : 0) : null) : o.done_items;
+  const knownDone = count(rawDone);
+  const doneN = total > 0 && knownDone !== null ? Math.min(knownDone, total) : knownDone;
+  const hasRatio = total > 0 && doneN !== null;
+  const pct = hasRatio ? Math.min(99, Math.round(doneN / total * 100)) : 0;
   const now = _opNowLine(o);
   const timing = _opSnapshotTiming(o);
   let h = `<div class="lst" style="margin:12px 16px 0;padding:14px">
-    <div style="font-size:12px;color:var(--hint)">${t ? 'Выполнено' : 'Обработано'}</div>
-    <div style="font-size:24px;font-weight:700;line-height:1.2">${num(doneN)} <span style="font-size:15px;font-weight:500;color:var(--hint)">из ${num(total)}</span></div>`;
-  if (total > 0) h += `<div class="prog" style="margin:8px 0 2px" aria-hidden="true"><div class="prog-fill"${t ? '' : ' data-op-bar="' + o.id + '"'} style="width:${pct}%"></div></div>
+    <div style="font-size:12px;color:var(--hint)">${t ? 'Выполнено' : 'Обработано'}</div>`;
+  if (doneN !== null) h += `<div style="font-size:24px;font-weight:700;line-height:1.2"><span data-op-read-count>${num(doneN)}</span>${hasRatio ?
+    ` <span style="font-size:15px;font-weight:500;color:var(--hint)">из ${num(total)}</span>` : ''}</div>`;
+  else h += '<div class="field-note">Счётчик не подтверждён.</div>';
+  if (hasRatio) h += `<div class="prog" style="margin:8px 0 2px" aria-hidden="true"><div class="prog-fill"${t ? '' : ' data-op-bar="' + o.id + '"'} style="width:${pct}%"></div></div>
     <div class="field-note">${t ? 'По журналу целей' : 'По счётчику очереди'}, не доля исходного плана.</div>`;
+  else if (!(total > 0)) h += '<div class="field-note">Объём не подтверждён.</div>';
   if (now) h += `<div id="opdetNow" style="font-size:13px;margin-top:8px;white-space:pre-line">${esc(now)}</div>`;
   if (timing.cancellation !== null) h += `<div data-op-cancellation class="field-note">Отметка об отмене: ${esc(new Date(timing.cancellation).toLocaleString('ru-RU'))}</div>`;
   const wallLabel = timing.stopping ? 'Прошло с создания к обновлению' : 'Всего с создания';
@@ -17831,7 +18077,7 @@ function _opDetLiveHtml(o) {
   h += `<div id="opdetFresh" style="font-size:11px;color:var(--hint);margin-top:6px">Обновлено в ${esc(_opClock(new Date().toISOString()))}</div></div>`;
   // Честные счётчики по целям: каждая цель ровно в одном состоянии.
   // Нажатие открывает журнал этих целей, если журнал умеет их отобрать.
-  const st = (t && t.states) || [];
+  const st = states || [];
   if (st.length) {
     h += `<div class="lf-chips" style="padding:8px 16px 0;flex-wrap:wrap">` + st.map(x => {
       const dot = {done:'🟢', failed:'🔴', needs_check:'🟣', running:'🔵', waiting:'⏳',
@@ -18084,6 +18330,8 @@ async function openOpDetail(opId) {
     if (!_opDetailCurrent(run)) return;
     if (!o || String(o.operation_id ?? o.id) !== String(opId)) { txt('opdetBody',empty('⚙️','Операция не найдена')); return; }
     o.id = String(o.operation_id ?? o.id);
+    // Tabs and their badges consume these same journal rows.
+    if (o.targets && !_opDetProgressStates(o.targets)) o.targets = {...o.targets, states: null};
     // Заголовок — что это за операция, а не только её номер.
     txt('opdetTitle', (o.label || opRu(o.op_type) || 'Операция') + ' · #' + o.id);
     const finished = _opSnapshotTiming(o).finished;
@@ -18246,7 +18494,7 @@ async function openOpDetail(opId) {
       let logs;
       try {
         logs = await api(_opLogQuery(0));
-        if (!Array.isArray(logs?.logs)) throw new Error();
+        _checkOpLogPacket(logs, 0);
       } catch (err) {
         if (!retained()) return;
         panel.innerHTML = errHtml(errRu(err, 'Не удалось загрузить журнал операции'), '');
@@ -18344,12 +18592,40 @@ function _opLogQuery(offset) {
 // restricted») — второй способ найти нужные строки. Счётчики и срезы сервер
 // пересчитывает по той же выборке, поэтому шапка и чипы не расходятся со
 // списком.
+function _checkOpLogPacket(packet, offset) {
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  const badRows = !Array.isArray(packet?.logs) || packet.logs.some(row =>
+    !row || typeof row !== 'object' || Array.isArray(row) ||
+    (row.message != null && typeof row.message !== 'string'));
+  const total = packet?.total, counts = packet?.counts, page = packet?.page;
+  const badCounts = counts != null && (typeof counts !== 'object' || Array.isArray(counts) ||
+    Object.entries(counts).some(([status,n]) => !Object.hasOwn(OPLOG_ST_RU,status) || !count(n)));
+  if (badRows || (total != null && (!count(total) || total < packet.logs.length)) || badCounts ||
+    (page != null && (page.offset !== offset || typeof page.has_more !== 'boolean'))) {
+    throw new Error('Не удалось подтвердить данные журнала');
+  }
+}
+function _opLogPendingSlice(el) {
+  OPLOG_ROWS = []; OPLOG_LOADING = true;
+  txt('oplogMore','');
+  const chips = document.getElementById('oplogChips');
+  if (chips) { chips.hidden = true; chips.style.display = 'none'; }
+  const sec = document.getElementById('oplogSec');
+  if (sec) sec.textContent = '📋 Журнал · ждём данные нового среза';
+  if (el) el.innerHTML = '<div class="spin-wrap" role="status" aria-label="Загружаем журнал"><div class="spin"></div></div>';
+}
 function onOpLogSearch(v) {
-  ++OPLOG_REV;
-  OPLOG_LOADING = false;
-  OPLOG_Q = (v || '').trim();
-  if (OPLOG_T) clearTimeout(OPLOG_T);
-  OPLOG_T = setTimeout(() => filterOpLog(OPLOG_FILTER), 350);
+  const run = OPDET_RUN, panel = document.getElementById('opdetJournal');
+  if (!_opJournalRetained(run, panel)) return;
+  const next = (v || '').trim();
+  if (OPLOG_Q === next) return;
+  const rev = ++OPLOG_REV;
+  OPLOG_Q = next;
+  clearTimeout(OPLOG_T);
+  _opLogPendingSlice(document.getElementById('oplogList'));
+  OPLOG_T = setTimeout(() => {
+    if (_opJournalRetained(run, panel) && rev === OPLOG_REV) filterOpLog(OPLOG_FILTER);
+  }, 350);
 }
 function _opLogShownTotal() {
   if (!OPLOG_FILTER) return OPLOG_TOTAL;
@@ -18418,6 +18694,7 @@ async function openOpLogRow(i) {
 function renderOpLogChips() {
   const box = document.getElementById('oplogChips');
   if (!box) return;
+  box.hidden = false;
   const c = OPLOG_COUNTS || {};
   const bad = Object.keys(c).filter(k => k !== 'ok');
   // OPLOG_TOTAL приходит с сервера уже с учётом поиска — чип «Все» и список
@@ -18453,6 +18730,7 @@ function filterOpLogAcc(id, name) {
 async function filterOpLog(status) {
   const run = OPDET_RUN, panel = document.getElementById('opdetJournal');
   if (!_opJournalRetained(run, panel)) return;
+  clearTimeout(OPLOG_T);
   OPLOG_FILTER = status || '';
   const el = document.getElementById('oplogList');
   // Target/executor shortcuts exist before the journal's first page.
@@ -18460,25 +18738,26 @@ async function filterOpLog(status) {
   if (!el) return OPLOG_READ_INITIAL.get(panel)?.();
   const rev = ++OPLOG_REV;
   const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
-  OPLOG_LOADING = true;
-  OPLOG_ROWS = [];
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  _opLogPendingSlice(el);
   try {
     const d = await api(_opLogQuery(0));
     if (!retained()) return;
-    OPLOG_ROWS = d.logs || [];
-    if (d.total != null) OPLOG_TOTAL = d.total;
-    if (d.counts) OPLOG_COUNTS = d.counts;
+    _checkOpLogPacket(d, 0);
+    OPLOG_ROWS = d.logs;
+    OPLOG_TOTAL = d.total ?? OPLOG_ROWS.length;
+    OPLOG_COUNTS = d.counts || {};
+    renderOpLog();
   } catch(e) {
-    if (retained() && el) el.innerHTML = errHtml(errRu(e), `filterOpLog('${OPLOG_FILTER}')`);
-    return;
+    if (retained()) {
+      txt('oplogSec','📋 Журнал · срез не подтверждён');
+      el.innerHTML = errHtml(errRu(e, 'Не удалось загрузить журнал'), 'filterOpLog(OPLOG_FILTER)');
+    }
   } finally {
     if (retained()) OPLOG_LOADING = false;
   }
-  renderOpLog();
 }
 async function loadMoreOpLog() {
-  if (OPLOG_LOADING) return;
+  if (OPLOG_LOADING || !OPLOG_ROWS.length || OPLOG_ROWS.length >= _opLogShownTotal()) return;
   const run = OPDET_RUN, rev = OPLOG_REV;
   const panel = document.getElementById('opdetJournal');
   const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
@@ -18487,19 +18766,20 @@ async function loadMoreOpLog() {
   const box = document.getElementById('oplogMore');
   if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api(_opLogQuery(OPLOG_ROWS.length));
+    const offset = OPLOG_ROWS.length;
+    const d = await api(_opLogQuery(offset));
     if (!retained()) return;
-    (d.logs||[]).forEach(r => OPLOG_ROWS.push(r));
+    _checkOpLogPacket(d, offset);
+    d.logs.forEach(r => OPLOG_ROWS.push(r));
     if (d.total != null) OPLOG_TOTAL = d.total;
     if (d.counts) OPLOG_COUNTS = d.counts;
+    renderOpLog();
   } catch(e) {
     if (!retained()) return;
-    txt('oplogMore','');
-    if (_opDetailCurrent(run)) toast('⚠️ '+errRu(e,'Не удалось догрузить лог'));
+    txt('oplogMore', '<div class="field-note" role="status">Не удалось загрузить страницу. Уже показанные записи сохранены.</div>'
+      + '<button class="btn btn-s" onclick="loadMoreOpLog()">Повторить загрузку страницы</button>');
   } finally {
-    if (retained()) {
-      OPLOG_LOADING = false; renderOpLog();
-    }
+    if (retained()) OPLOG_LOADING = false;
   }
 }
 
@@ -30118,22 +30398,68 @@ async function submitRegCheck() {
 // Страницы по СМЕЩЕНИЮ, а не растущим потолком: у ручки свой предел, и на
 // нём растущий limit — стена, а кнопка «Показать ещё» при честном итоге
 // остаётся и перестаёт работать.
-let REGCHK_ROWS = [], REGCHK_OFFSET = 0;
-async function openRegCheckMore() { REGCHK_OFFSET = REGCHK_ROWS.length; await openRegCheck(true); }
-async function openRegCheck(keep) {
-  if (!keep) { REGCHK_ROWS = []; REGCHK_OFFSET = 0; push('s-regcheck'); }
-  if (!keep) txt('regCheckList','<div class="spin-wrap"><div class="spin"></div></div>');
+let REGCHK_HISTORY = null;
+function openRegCheckMore() {
+  const history = REGCHK_HISTORY;
+  if (!history || !history.hasMore || history.pending || !STACK.includes('s-regcheck') || history.session !== _editorAuth()) return;
+  return _loadRegCheckHistory(history, true);
+}
+async function openRegCheck() {
+  push('s-regcheck');
+  const history = REGCHK_HISTORY = {session:_editorAuth(), rows:[], pending:false, hasMore:false};
+  txt('regCheckList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('regCheckPager','');
+  return _loadRegCheckHistory(history, false);
+}
+async function _loadRegCheckHistory(history, more) {
+  const viewAttached = () => REGCHK_HISTORY === history && STACK.includes('s-regcheck');
+  const sessionCurrent = () => TK !== false && _editorAuth() === history.session;
+  const current = () => viewAttached() && sessionCurrent();
+  const focusPager = more && document.getElementById('regCheckPager').contains(document.activeElement);
+  const offset = more ? history.rows.length : 0;
+  history.pending = true;
+  if (more) {
+    const loading = document.querySelector('#regCheckPager button');
+    if (loading) { loading.disabled = true; loading.textContent = 'Загрузка…'; }
+  }
   try {
-    const d = await api('/api/miniapp/reg_check/history?limit=30&offset='+REGCHK_OFFSET);
-    const _page = listOf(d,'checks');
-    REGCHK_ROWS = REGCHK_OFFSET ? REGCHK_ROWS.concat(_page) : _page;
-    const checks = REGCHK_ROWS;
+    const d = await api('/api/miniapp/reg_check/history?limit=30&offset='+offset,
+      {editorScope:history.session, editorActive:viewAttached});
+    if (!current()) return;
+    const page = Array.isArray(d) ? d : (d?.checks ?? d?.items);
+    if (!Array.isArray(page) || page.some(c=>!c || typeof c !== 'object' || Array.isArray(c))
+        || (d?.total != null && (!Number.isSafeInteger(d.total) || d.total < 0))) {
+      throw new Error('Не удалось подтвердить данные истории');
+    }
+    const checks = more ? history.rows.concat(page) : page;
     const rcTotal = totalOf(d, checks);
-    if (!checks.length) { txt('regCheckList', empty('📅','История пуста','Нажмите Проверить', {label:'📅 Проверить', fn:'openRegCheckModal()'})); return; }
-    txt('regCheckList', checks.map(_regCheckRow).join('')
-      + moreBtn(checks.length, rcTotal, 'openRegCheckMore()'));
+    if (!page.length && rcTotal > checks.length) {
+      throw new Error('Не удалось подтвердить данные истории');
+    }
+    const rendered = checks.length ? checks.map(_regCheckRow).join('')
+      : empty('📅','История пуста','Нажмите Проверить', {label:'📅 Проверить', fn:'openRegCheckModal()'});
+    history.rows = checks;
+    history.hasMore = page.length > 0 && rcTotal > checks.length;
+    txt('regCheckList', rendered);
+    txt('regCheckPager',history.hasMore ? moreBtn(checks.length, rcTotal, 'openRegCheckMore()') : '');
   } catch(e) {
-    txt('regCheckList', errHtml(errRu(e), 'openRegCheck()'));
+    if (!current()) return;
+    if (more) {
+      txt('regCheckPager','<div class="card">Не удалось загрузить следующую страницу. Уже загруженные проверки сохранены.'
+        + '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="openRegCheckMore()">Повторить загрузку</button></div>');
+    } else {
+      txt('regCheckList', errHtml(errRu(e), 'openRegCheck()'));
+    }
+  } finally {
+    history.pending = false;
+    if (viewAttached() && !sessionCurrent()) {
+      REGCHK_HISTORY = null;
+      txt('regCheckPager','');
+      txt('regCheckList',errHtml('Сеанс изменился. Загрузите историю снова.', 'openRegCheck()'));
+    } else if (current() && focusPager && STACK.at(-1) === 's-regcheck'
+               && document.activeElement === document.body) {
+      document.querySelector('#regCheckPager button')?.focus({preventScroll:true});
+    }
   }
 }
 
@@ -30151,9 +30477,9 @@ async function openRegCheck(keep) {
 // schema_v93/v94 и на экран не отдавались вовсе.
 function _regCheckRow(c) {
   const ico = {channel:'📢', supergroup:'👥', group:'👥', bot:'🤖'}[c.entity_type] || '👤';
-  const date = c.reg_date
-    ? (c.lower_bound_only ? 'не раньше ' : '')
-      + new Date(c.reg_date).toLocaleDateString('ru-RU')
+  const dateValue = typeof c.reg_date === 'string' ? Date.parse(c.reg_date) : NaN;
+  const date = Number.isFinite(dateValue)
+    ? (c.lower_bound_only ? 'не раньше ' : '') + new Date(dateValue).toLocaleDateString('ru-RU')
     : '❓ Дата не определена';
   const flags = (c.verified ? ' ✅' : '') + (c.premium ? ' ⭐' : '')
     + (c.scam ? ' ⛔' : '') + (c.fake ? ' ⛔' : '');
@@ -30169,7 +30495,7 @@ function _regCheckRow(c) {
   return '<div class="card" style="padding:10px 12px;margin:0 0 6px">'
     + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">'
     + '<div style="font-weight:600;font-size:14px">' + ico + ' '
-    + esc(c.entity_name || c.username || String(c.entity_id)) + flags + '</div>'
+    + esc(c.entity_name || c.username || (c.entity_id == null ? 'Объект без названия' : String(c.entity_id))) + flags + '</div>'
     + '<div style="font-size:12px;color:var(--hint)">' + esc(c.type_label || '') + '</div></div>'
     + '<div style="font-size:14px;margin-top:3px">📅 ' + esc(date) + '</div>'
     + '<div style="font-size:12px;color:var(--hint);margin-top:2px">'
@@ -39670,7 +39996,7 @@ function _mountClassicScreen(id, title, refresh, {titleId,tabs,burger}={}) {
   screen.className = 'screen';
   screen.id = id;
   const key = esc(id);
-  const nav = burger ? '<div class="hdr-burger" onclick="back()">‹</div>' :
+  const nav = burger ? '<button type="button" class="hdr-burger" onclick="back()" aria-label="Назад">‹</button>' :
     '<div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>';
   const reload = burger ? '<div class="hdr-burger"'+ (refresh ?
     ' role="button" tabindex="0" aria-label="Обновить" title="Обновить">⟳' : '>') + '</div>' :
@@ -39999,6 +40325,8 @@ function showModal(id) {
 }
 function closeModal(id) {
   if(id==='mo-account-code') clearAccountLoginCode();
+  if(id==='ldMbg' && typeof closeLeadDesk==='function') closeLeadDesk();
+  if(id==='mo-bot-settings') clearBotSettings();
   if(id==='csMbg') clearChannelSettings();
   const el=document.getElementById(id);
   if(id==='mo-factory-studio' && el) {

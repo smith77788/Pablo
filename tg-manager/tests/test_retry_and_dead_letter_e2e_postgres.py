@@ -526,3 +526,108 @@ def test_observation_owner_partition_and_new_terminal_attempt(pool):
     finally:
         _run(pool.execute("DELETE FROM recovery_events WHERE owner_id=$1 AND target_id=$2", other, foreign))
         _run(pool.execute("DELETE FROM operation_queue WHERE owner_id=$1 AND id=$2", other, foreign))
+
+
+@pytest.mark.parametrize("retry", [1, 3], ids=["park", "close"])
+@pytest.mark.parametrize("heartbeat", ["current", "old", "missing", "forced_snapshot"])
+def test_owner_recovery_does_not_take_another_workers_claim(pool, monkeypatch, retry, heartbeat):
+    """This fallback cannot decide for a foreign executor, even with an old heartbeat."""
+    from unittest.mock import AsyncMock
+
+    from services import op_worker, recovery_engine
+
+    foreign = "synthetic-recovery-other-worker"
+    op_id = _run(_op(pool, op_type="check_accounts_health", retry=retry, age_min=600))
+    _run(pool.execute("UPDATE operation_queue SET claimed_by=$2 WHERE id=$1", op_id, foreign))
+    if heartbeat in ("current", "old"):
+        _run(pool.execute(
+            "INSERT INTO process_heartbeats(worker_id,last_seen) "
+            "VALUES($1,now()-make_interval(secs=>$2)) ON CONFLICT(worker_id) DO UPDATE "
+            "SET last_seen=excluded.last_seen", foreign,
+            0.0 if heartbeat == "current" else 60.0 * 60))
+    announced, logged = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(op_worker, "_announce_op_outcome", announced)
+    monkeypatch.setattr(recovery_engine, "_log_recovery_event", logged)
+
+    class Witness:
+        forced = False
+
+        def __getattr__(self, name):
+            return getattr(pool, name)
+
+        async def fetch(self, sql, *args, **kwargs):
+            rows = await pool.fetch(sql, *args, **kwargs)
+            if heartbeat == "forced_snapshot" and "AS stuck_minutes" in sql:
+                # The write independently protects the matching row even if an
+                # old read source hands this runner a foreign observation.
+                self.forced = True
+                return [await pool.fetchrow(
+                    "SELECT *, 600 AS stuck_minutes FROM operation_queue WHERE id=$1", op_id)]
+            return rows
+
+    try:
+        witness = Witness()
+        original = _run(pool.fetchrow("SELECT * FROM operation_queue WHERE id=$1", op_id))
+        actions = _run(recovery_engine._queue_recovery(witness, None, OWNER))
+        after = _run(pool.fetchrow("SELECT * FROM operation_queue WHERE id=$1", op_id))
+        assert witness.forced == (heartbeat == "forced_snapshot")
+        assert dict(after) == dict(original)
+        assert actions == []
+        announced.assert_not_awaited()
+        logged.assert_not_awaited()
+    finally:
+        _run(pool.execute("DELETE FROM process_heartbeats WHERE worker_id=$1", foreign))
+
+
+@pytest.mark.parametrize("retry,expected", [(1, "pending"), (3, "failed")])
+def test_owner_recovery_retains_authority_over_its_own_orphan(pool, monkeypatch, retry, expected):
+    from unittest.mock import AsyncMock
+    from services import op_worker, recovery_engine
+
+    op_id = _run(_op(pool, op_type="check_accounts_health", retry=retry, age_min=600,
+                     total=1, done=0))
+    _run(pool.execute("UPDATE operation_queue SET claimed_by=$2 WHERE id=$1",
+                      op_id, op_worker._WORKER_ID))
+    announced, logged = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(op_worker, "_announce_op_outcome", announced)
+    monkeypatch.setattr(recovery_engine, "_log_recovery_event", logged)
+    actions = _run(recovery_engine._queue_recovery(pool, None, OWNER))
+    assert len(actions) == 1 and actions[0].outcome["new_status"] == expected
+    assert _run(pool.fetchval("SELECT status FROM operation_queue WHERE id=$1", op_id)) == expected
+    assert announced.await_count == int(retry == 3)
+    logged.assert_awaited_once()
+
+
+def test_owner_recovery_refinement_cannot_replace_a_later_failed_attempt(pool, monkeypatch):
+    from unittest.mock import AsyncMock
+    from services import op_worker, recovery_engine
+
+    op_id = _run(_op(pool, op_type="check_accounts_health", retry=3, age_min=600,
+                     total=2, done=1))
+    _run(_journal(pool, op_id, 1))
+    announced, logged = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(op_worker, "_announce_op_outcome", announced)
+    monkeypatch.setattr(recovery_engine, "_log_recovery_event", logged)
+    actual_write = op_worker._retrying_execute
+    newer = None
+
+    async def successor_commits_before_refinement(_pool, sql, *args, **kwargs):
+        nonlocal newer
+        if kwargs.get("where") == "recovery_finish" and newer is None:
+            async with pool.acquire() as other:
+                newer = await other.fetchrow(
+                    """UPDATE operation_queue
+                       SET claimed_by='synthetic-newer-attempt',
+                           started_at=clock_timestamp(), finished_at=clock_timestamp(),
+                           status='failed', result='{"newer":true}'::jsonb
+                       WHERE id=$1 AND status='failed' RETURNING *""", op_id)
+                assert newer is not None
+        return await actual_write(_pool, sql, *args, **kwargs)
+
+    monkeypatch.setattr(op_worker, "_retrying_execute", successor_commits_before_refinement)
+    actions = _run(recovery_engine._queue_recovery(pool, None, OWNER))
+    stored = _run(pool.fetchrow("SELECT * FROM operation_queue WHERE id=$1", op_id))
+    assert newer is not None and dict(stored) == dict(newer)
+    assert actions == []
+    announced.assert_not_awaited()
+    logged.assert_not_awaited()

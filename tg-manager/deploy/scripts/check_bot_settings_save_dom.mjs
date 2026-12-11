@@ -19,6 +19,7 @@ try {
 
     const posts=[], pending=[];
     let postStatus=200, freshStatus=200, reads=0, held=false;
+    let releaseRead, readWaiting=false;
     let value='Старая подсказка';
     await page.route('**/*',async route=>{
       const url=new URL(route.request().url());
@@ -26,6 +27,9 @@ try {
       if (url.pathname.endsWith('/telegram-web-app.js')) return route.fulfill({contentType:'application/javascript',body:''});
       if (url.pathname.startsWith('/api/')) {
         if (url.pathname==='/api/miniapp/auth') return route.fulfill({json:{token:'fixture-owned'}});
+        if (url.pathname==='/api/miniapp/account/31/bots') return route.fulfill({
+          json:{account_id:31,total:1,bots:[{bot_id:77,bot_id_text:'77',first_name:'Бот аккаунта',is_active:true}]}
+        });
         if (url.pathname==='/api/miniapp/bot/77') return route.fulfill({json:{bot:{bot_id:77,username:'own_test',is_active:true,is_owned:true}}});
         if (/^\/api\/miniapp\/bot\/\d+\/settings$/.test(url.pathname)) {
           if (route.request().method()==='POST') {
@@ -37,8 +41,10 @@ try {
             return route.fulfill({json:{ok:true}});
           }
           reads++;
+          if (readWaiting) await new Promise(resolve=>releaseRead=resolve);
           if (freshStatus!==200) return route.fulfill({status:freshStatus,json:{error:'Нет связи'}});
           return route.fulfill({json:{
+            invite_link:'https://t.me/botinvite/own_test',
             bot:{first_name:'Тестовый бот '+url.pathname.split('/')[4],username:'own_test'},
             fields:[{key:'inline_query_placeholder',label:'Подсказка',type:'string'},
               {key:'can_join_groups',label:'Вступление в группы',type:'boolean'}],
@@ -68,7 +74,8 @@ try {
 
     await page.goto('http://bot-settings.test/miniapp/');
     await page.waitForFunction(()=>TK==='fixture-owned');
-    await page.evaluate(()=>openBot(77));
+    await page.evaluate(()=>openAccountBots(31));
+    await page.locator('#accbotList').getByRole('button',{name:'Бот аккаунта',exact:true}).click();
     await page.getByRole('button',{name:/Настройки Telegram/}).click();
     const dialog=page.locator('#mo-bot-settings');
     const save=dialog.getByRole('button',{name:'Применить изменения'});
@@ -162,8 +169,56 @@ try {
     await page.waitForFunction(()=>!BOT_SETTINGS.saving.size);
     assert.equal(await dialog.isVisible(),false);
     assert.equal(reads,beforeClose,'closed modal should not fetch again');
+    const clickEntry=()=>page.getByRole('button',{name:/Настройки Telegram/}).click();
+    if(!process.env.BOT_SETTINGS_SCOPE_ONLY) {
+      readWaiting=true;
+      const reading=reads;
+      await clickEntry();
+      await page.waitForFunction(()=>document.getElementById('botSettingsIdentity').textContent.includes('Загрузка'));
+      await new Promise((resolve,reject)=>{
+        const start=Date.now(), timer=setInterval(()=>{
+          if(releaseRead){clearInterval(timer);resolve();}
+          else if(Date.now()-start>5000){clearInterval(timer);reject(new Error('GET missing'));}
+        },20);
+      });
+      await dialog.locator('.modal-x').click();
+      readWaiting=false;
+      releaseRead();
+      assert.equal(await dialog.locator('#botSettingsIdentity').textContent(),'');
+      await page.waitForFunction(()=>!document.getElementById('botSettingsIdentity').textContent);
+      assert.equal(reads,reading+1);
+      assert.equal(await dialog.locator('#botSettingsFields input').count(),0);
+      assert.equal(await dialog.locator('#botSettingsInvite').getAttribute('href'),null);
+
+    }
+    await clickEntry(); await text.waitFor();
+    assert.equal(await dialog.locator('#botSettingsInvite').getAttribute('href'),'https://t.me/botinvite/own_test');
+    await text.fill('Черновик прежнего сеанса');
+    await save.click(); await ready();
+    const oldCalls=posts.length;
+    await page.evaluate(()=>{tg.initData='changed-fixture';window.dispatchEvent(new Event('focus'));});
+    assert.equal(await dialog.isVisible(),false);
+    assert.equal(await dialog.locator('#botSettingsFields input').count(),0);
+    assert.equal(await dialog.locator('#botSettingsInvite').getAttribute('href'),null);
+    await reply(true);
+    await page.waitForFunction(()=>!BOT_SETTINGS.saving.size);
+    assert.equal(posts.length,oldCalls);
+    const pastReads=reads;
+    await clickEntry();
+    assert.equal(await dialog.isVisible(),false,'stale card may not reopen settings');
+    assert.equal(reads,pastReads);
+    await page.evaluate(()=>openBot(77));
+    await clickEntry(); await text.waitFor();
+    assert.equal(reads,pastReads+1,'freshly opened own card still works');
+    const readsBeforeNav=reads, writesBeforeNav=posts.length;
+    await page.evaluate(()=>goTab('home'));
+    assert.equal(await dialog.isVisible(),false);
+    assert.equal(await dialog.locator('#botSettingsFields input').count(),0);
+    assert.equal(await dialog.locator('#botSettingsInvite').getAttribute('href'),null);
+    assert.equal(reads,readsBeforeNav);
+    assert.equal(posts.length,writesBeforeNav);
     assert.deepEqual(errors,[]);
-    console.log(`OK ${width} ${theme}: keyboard cancellation, one POST, frozen input, draft recovery, no forced reopening`);
+    console.log(`OK ${width} ${theme}: keyboard cancellation, one POST, frozen input, draft recovery, no forced reopening or stale session settings`);
     await page.close();
   }
 } finally {

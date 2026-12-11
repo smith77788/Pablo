@@ -17,12 +17,12 @@ class FakeSource {
   close() { this.closed++; }
 }
 const ctx = vm.createContext({
-  SSE: null, EventSource: FakeSource, encodeURIComponent,
+  TK:'fixture', _hadOpProgress:false, SSE: null, EventSource: FakeSource, encodeURIComponent,
   document: {getElementById: id => id === 'hLive' ? hLive : sseVal},
   setTimeout: (fn, ms) => { timers.set(++handle, {fn,ms}); return handle; },
   clearTimeout: id => { if (timers.has(id)) cancelled.set(id, timers.get(id)); timers.delete(id); },
   urlTicket: () => new Promise((resolve,reject) => pending.push({resolve,reject})),
-  _reAuth: () => { reauth++; },
+  _reAuth: async () => { reauth++; throw new Error("fixture renewal failed"); },
   renderCards: data => applied.push(['stats',data]),
   renderAct: rows => applied.push(['activity',rows]),
   renderOpProgress: rows => applied.push(['progress',rows]),
@@ -57,7 +57,7 @@ async function finishTicket(value) {
   assert.equal(timers.size, 0);
   assert.equal(applied.length, 0);
   assert.equal(sseVal.textContent, '🟢 Подключено');
-  current.emit('op_progress',{items:[{id:2}]});
+  current.emit('op_progress',{items:[{id:2,total:1,done:0,pct:0}]});
   current.emit('op_complete',{id:2});
   assert.equal(applied.length, 3);
   current.onerror();
@@ -84,5 +84,14 @@ async function finishTicket(value) {
   assert.equal(reauth,1);
   assert.equal(timers.size,1);
   assert.equal([...timers.values()][0].ms, 15000);
+
+  const beforeRepeatedFailure = await finishTicket('retry-in-production');
+  beforeRepeatedFailure.onopen();
+  beforeRepeatedFailure.onerror();
+  const repeating = await finishTicket('subsequent-transport-failure');
+  repeating.onerror();
+  assert.equal(reauth, 2, 'second consecutive transport failure asks for one renewal');
+  assert.equal(timers.size, 1, 'rejected renewal leaves exactly one fallback');
+  assert.equal([...timers.values()][0].ms, 12000);
   console.log('stream generation protects progress, final notices, auth and reconnect');
 })().catch(err=>{ console.error(err); process.exitCode=1; });

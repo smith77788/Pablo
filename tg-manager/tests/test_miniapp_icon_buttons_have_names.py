@@ -98,6 +98,18 @@ def _english_words(label):
             if w.upper() not in _ACRONYMS and not re.fullmatch(r"[A-Z][a-z]+", w)]
 
 
+def _literal_label(label: str) -> str:
+    # An escaped dynamic value is a name read as data, not UI copy.
+    return re.sub(r"\$\{esc\([A-Za-z_$][\w$]*\)\}", " ", label)
+
+
+def test_dynamic_names_do_not_hide_untranslated_copy():
+    assert not _english_words(_literal_label("Открыть ${esc(name)} в Telegram"))
+    assert _english_words(_literal_label("open ${esc(name)} in Telegram")) == ["open", "in"]
+    assert _english_words(_literal_label("Открыть settings ${esc(name)}"))
+    assert _english_words(_literal_label("Открыть ${settings(name)}"))
+
+
 def test_names_are_russian():
     """Владелец не читает по-английски (CLAUDE.md)."""
     seen = 0
@@ -107,7 +119,7 @@ def test_names_are_russian():
         if not al:
             continue
         seen += 1
-        name = al.group(1)
+        name = _literal_label(al.group(1))
         if _english_words(name) or not re.search(r"[А-Яа-яЁё]", name):
             latin.append(name)
     assert seen > 200, f"подписей на проверке всего {seen} — сломан разбор, а не разметка"

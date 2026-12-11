@@ -283,6 +283,20 @@ def _farm_tend_outcome(result: object) -> list[str]:
         lines.append(
             f"В выборке к публикации или проверке бота: {selected}."
             if selected else "В выборку на этот запуск не попали ресурсы для публикаций или проверок ботов.")
+    blockers = result.get("tend_blockers")
+    if isinstance(blockers, dict):
+        for key, label in (
+            ("executor_unavailable", "Ресурсов без подходящего исполнителя"),
+            ("lease_denied", "Ресурсов без резерва исполнителя"),
+            ("notext", "Слотов без текста для публикации"),
+            ("dup", "Слотов уже занято, повтор не запускался"),
+            ("bot_no_token", "Ботов без токена для публикации"),
+            ("check_unavailable", "Проверок живости отложено: создатель недоступен"),
+        ):
+            count = blockers.get(key)
+            if type(count) is int and 0 < count <= 2**31 - 1:
+                lines.append(f"{label}: {count}.")
+
     return lines
 
 

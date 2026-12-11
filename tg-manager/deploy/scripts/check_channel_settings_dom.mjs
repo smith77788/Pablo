@@ -221,6 +221,11 @@ try {
       await settingsEntry.click();
       await modal.getByText('Старый канал',{exact:true}).waitFor();
       assert.equal(channelReads,readsBefore+1);
+      await page.evaluate(()=>goTab('home'));
+      assert.equal(await modal.isVisible(),false);
+      assert.equal(await modal.locator('#csUsername').count(),0);
+      assert.equal(channelReads,readsBefore+1);
+      assert.equal(posts.length,writesBefore);
       assert.deepEqual(errors,[]);
     }
     await page.close();

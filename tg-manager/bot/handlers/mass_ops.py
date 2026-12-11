@@ -1407,6 +1407,7 @@ async def cb_clear_completed(callback: CallbackQuery, pool: asyncpg.Pool) -> Non
     память о сделанном: повтор рассылки, вставшей на 203 адресатах из 380, ушёл
     бы по всем 380 заново. Та же оговорка в мини-аппе (clear_operations).
     """
+    from database.db import BROADCAST_STOP_SOURCE_RETENTION_SQL
     from services import op_status as _ost
     try:
         result = await pool.execute(
@@ -1416,7 +1417,8 @@ async def cb_clear_completed(callback: CallbackQuery, pool: asyncpg.Pool) -> Non
             "AND NOT EXISTS (SELECT 1 FROM operation_queue r "
             "                 WHERE r.owner_id = oq.owner_id "
             f"                  AND r.status IN {_ost.sql_in_flight_list()} "
-            "                   AND r.params->>'retry_of_op' = oq.id::text)",
+            "                   AND r.params->>'retry_of_op' = oq.id::text)"
+            + BROADCAST_STOP_SOURCE_RETENTION_SQL,
             callback.from_user.id,
         )
         try:

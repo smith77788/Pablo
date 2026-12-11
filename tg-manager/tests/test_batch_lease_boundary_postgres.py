@@ -44,7 +44,7 @@ async def test_free_batch_is_not_rejected_as_busy(monkeypatch, size):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cancel", ["none", "task", "owner", "owner_before_watchdog", "reclaimed"])
+@pytest.mark.parametrize("cancel", ["none", "task", "owner", "owner_before_watchdog", "reclaimed", "late_pause"])
 async def test_capacity_waiter_can_cancel_without_reserving(monkeypatch, cancel):
     dsn = os.getenv("INFRAGRAM_TEST_DSN")
     if not dsn:
@@ -111,6 +111,8 @@ async def test_capacity_waiter_can_cancel_without_reserving(monkeypatch, cancel)
                 assert await operation_bus.cancel(pool, op_id, 9718511)
             elif cancel == "task":
                 second_claim.cancel()
+            elif cancel == "late_pause":
+                await pool.execute("UPDATE operation_queue SET pause_requested=TRUE WHERE id=$1", op_id)
             elif cancel == "reclaimed":
                 await pool.execute("""
                     UPDATE operation_queue SET started_at=now()+interval '1 second' WHERE id=$1
@@ -146,7 +148,10 @@ async def test_capacity_waiter_can_cancel_without_reserving(monkeypatch, cancel)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("entry,shared", [("batch", False), ("batch", True),
                                           ("direct", False), ("direct", True)])
-@pytest.mark.parametrize("decision", ["cancel", "reclaim", "continue"])
+@pytest.mark.parametrize("decision", [
+    "cancel", "reclaim", "continue", "pause", "approval", "future", "restart", "stop_last",
+    "legacy_continue", "legacy_pause", "mismatched_context",
+])
 async def test_background_wait_respects_durable_dispatch(monkeypatch, entry, shared, decision):
     dsn = os.getenv("INFRAGRAM_TEST_DSN")
     if not dsn:
@@ -181,8 +186,10 @@ async def test_background_wait_respects_durable_dispatch(monkeypatch, entry, sha
 
         async def claim():
             token = w._current_op.set(op_id)
+            bound_id = op_id + 1 if decision == "mismatched_context" else op_id
             attempt = w._current_dispatch_attempt.set(
-                (op_id, owner, w._WORKER_ID, dispatch["started_at"]),
+                None if decision.startswith("legacy_") else
+                (bound_id, owner, w._WORKER_ID, dispatch["started_at"]),
             )
             try:
                 if entry == "direct":
@@ -206,12 +213,36 @@ async def test_background_wait_respects_durable_dispatch(monkeypatch, entry, sha
                     UPDATE operation_queue SET started_at=started_at+interval '1 second'
                      WHERE id=$1
                 """, op_id)
+            elif decision in {"pause", "legacy_pause"}:
+                await pool.execute("UPDATE operation_queue SET pause_requested=TRUE WHERE id=$1", op_id)
+            elif decision == "approval":
+                await pool.execute("UPDATE operation_queue SET requires_approval=TRUE WHERE id=$1", op_id)
+            elif decision == "future":
+                await pool.execute("UPDATE operation_queue SET scheduled_for=now()+interval '10 minutes' WHERE id=$1", op_id)
+            elif decision == "restart":
+                stopped = await operation_bus.stop_accounts(pool, op_id, owner, [aid])
+                assert stopped["ok"] and stopped["restarting"]
+            elif decision == "stop_last":
+                # Account intent commits before stop_accounts calls cancel.
+                # Freeze that second step; DB lease admission must already refuse.
+                from unittest.mock import AsyncMock
+                await pool.execute(
+                    "UPDATE operation_queue SET params=jsonb_build_object('account_ids',ARRAY[$2::bigint]) WHERE id=$1",
+                    op_id, aid,
+                )
+                mock_cancel = AsyncMock(return_value=True)
+                monkeypatch.setattr(operation_bus, "cancel", mock_cancel)
+                stopped = await operation_bus.stop_accounts(pool, op_id, owner, [aid])
+                assert stopped["ok"] and stopped["cancelled"]
+                mock_cancel.assert_awaited_once()
+                assert await pool.fetchval("SELECT status FROM operation_queue WHERE id=$1", op_id) == "running"
             await w.release_accounts([aid])
-            assert await asyncio.wait_for(task, 2) == ([aid] if decision == "continue" else [])
+            allowed = decision in {"continue", "legacy_continue"}
+            assert await asyncio.wait_for(task, 2) == ([aid] if allowed else [])
             assert bool(await pool.fetchval(
                 "SELECT in_operation FROM tg_accounts WHERE id=$1", aid,
-            )) == (decision == "continue")
-            assert (aid in w._accounts_in_use) == (decision == "continue")
+            )) == allowed
+            assert (aid in w._accounts_in_use) == allowed
         finally:
             if task is not None:
                 task.cancel()
@@ -220,6 +251,57 @@ async def test_background_wait_respects_durable_dispatch(monkeypatch, entry, sha
             await w.release_accounts([aid])
             w._op_account_demand.pop(aid, None)
             w._claim_ledger.pop(op_id, None)
+            await pool.execute("DELETE FROM operation_queue WHERE id=$1", op_id)
+            await pool.execute("DELETE FROM tg_accounts WHERE id=$1", aid)
+            w.init_op_worker_pool(previous)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["continue", "stop_last", "pause"])
+async def test_waited_shared_join_does_not_bypass_owner_intent(monkeypatch, decision):
+    from unittest.mock import AsyncMock
+
+    dsn = os.getenv("INFRAGRAM_TEST_DSN")
+    if not dsn:
+        pytest.skip("disposable PostgreSQL required")
+    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+
+    from services import op_worker as w, operation_bus
+    owner, holder = 9718523, 9871282
+    async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
+        aid = await pool.fetchval("""
+            INSERT INTO tg_accounts(owner_id,phone,session_str,is_active)
+            VALUES($1,'fixture-waited-share-fence','synthetic',TRUE) RETURNING id
+        """, owner)
+        dispatch = await pool.fetchrow("""
+            INSERT INTO operation_queue(owner_id,op_type,status,params,started_at,claimed_by)
+            VALUES($1,'fleet_health','running',jsonb_build_object('account_ids',ARRAY[$2::bigint]),now(),$3)
+            RETURNING id,started_at
+        """, owner, aid, w._WORKER_ID)
+        op_id = dispatch["id"]
+        previous = w._db_pool
+        w.init_op_worker_pool(pool)
+        attempt = w._current_dispatch_attempt.set((op_id, owner, w._WORKER_ID, dispatch["started_at"]))
+        try:
+            assert await w._claim_shared(holder, [aid]) == [aid]
+            assert w._op_shares[aid] == 1
+            if decision == "stop_last":
+                monkeypatch.setattr(operation_bus, "cancel", AsyncMock(return_value=True))
+                assert (await operation_bus.stop_accounts(pool, op_id, owner, [aid]))["cancelled"]
+            elif decision == "pause":
+                await pool.execute("UPDATE operation_queue SET pause_requested=TRUE WHERE id=$1", op_id)
+            got = await w._claim_with_provisional(
+                pool, [aid], op_id=op_id, shared=True, after_background_wait=True,
+            )
+            allowed = decision == "continue"
+            assert got == ([aid] if allowed else [])
+            assert w._op_shares[aid] == (2 if allowed else 1)
+            assert (aid in w._operation_account_locks.get(op_id, set())) == allowed
+            assert await pool.fetchval("SELECT op_lease_owner FROM tg_accounts WHERE id=$1", aid) == w._WORKER_ID
+        finally:
+            w._current_dispatch_attempt.reset(attempt)
+            await w.release_operation_accounts(op_id)
+            await w.release_operation_accounts(holder)
             await pool.execute("DELETE FROM operation_queue WHERE id=$1", op_id)
             await pool.execute("DELETE FROM tg_accounts WHERE id=$1", aid)
             w.init_op_worker_pool(previous)

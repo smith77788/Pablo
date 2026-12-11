@@ -41,12 +41,18 @@ class _FakePool:
     tests/test_a_launched_broadcast_is_not_an_outcome_postgres.py.
     """
 
-    def __init__(self, op_status="running", bc_status="done"):
+    def __init__(self, op_status="running", bc_status="done", durable_children=()):
         self.op_status = op_status
         self.bc_status = bc_status
+        self.durable_children = durable_children
         self.executed: list[tuple[str, tuple]] = []
 
     async def fetch(self, query, *args):
+        if "UPDATE broadcasts b SET status='cancelled'" in query:
+            assert args == (42, 777)
+            assert "oq.status='cancelled'" in query and "oq.owner_id = b.created_by" in query
+            assert "oq.op_type = 'network_broadcast'" in query
+            return [{"id": i} for i in self.durable_children] if self.op_status == "cancelled" else []
         if "FROM bot_users" in query:
             return [{"user_id": 100}, {"user_id": 101}]
         if "FROM broadcasts" in query:
@@ -171,7 +177,7 @@ def test_repeat_run_skips_already_launched_bots(_stubs):
 
 
 def test_cancel_reaches_broadcasts_from_previous_run(_stubs):
-    pool = _FakePool(op_status="cancelled")
+    pool = _FakePool(op_status="cancelled", durable_children=(901,))
     res = _exec(pool, {"text": "привет", "segment": "all_each",
                        "launched_bc_ids": [901]})
     assert res["status"] == "cancelled"

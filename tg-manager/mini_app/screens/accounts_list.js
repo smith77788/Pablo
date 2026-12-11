@@ -73,7 +73,7 @@ function _accUnfiltered() {
 }
 
 function _accListCurrent(state) {
-  return state && _accListState === state && state.session === TK && state.query === _accQuery(0);
+  return state && _accListState === state && state.session === TK && state.editorScope === _editorAuth() && state.query === _accQuery(0);
 }
 
 function _accListSelectionReset() {
@@ -162,10 +162,10 @@ function _accListCacheKey() {
 
 async function _accLoadFirst() {
   const last = _accListState;
-  const query = _accQuery(0), session = TK;
-  const same = last?.session === session && last.query === query;
+  const query = _accQuery(0), session = TK, editorScope = _editorAuth();
+  const same = last?.session === session && last.editorScope === editorScope && last.query === query;
   const keep = same && last.ready;
-  const state = {query,session,ready:keep,pending:true,firstFailed:false};
+  const state = {query,session,editorScope,ready:keep,pending:true,firstFailed:false};
   _accListState = state;
   ACC_LOADING = false;
   _accListSelectionReset();

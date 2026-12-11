@@ -734,6 +734,13 @@ async def send_from_manager(pool, owner_id: int, lead: dict, text: str) -> dict:
 # ── Ответы человека менеджеру и переписка ──────────────────────────────────
 
 REPLY_PREVIEW = 700
+_MANAGER_INBOUND_SCOPE = (
+    "SELECT 1 FROM virtual_managers vm JOIN tg_accounts a"
+    " ON a.id = vm.account_id AND a.owner_id = vm.owner_id"
+    " WHERE vm.owner_id = $1 AND vm.account_id = $2 AND vm.enabled"
+    " AND a.is_active IS TRUE AND a.session_str IS NOT NULL"
+    " AND btrim(a.session_str, CHR(9)||CHR(10)||CHR(13)||' ') <> ''"
+)
 
 
 async def on_manager_inbound(pool, bot, owner_id: int, acc_id: int, peer: dict,
@@ -745,17 +752,15 @@ async def on_manager_inbound(pool, bot, owner_id: int, acc_id: int, peer: dict,
     uid = peer.get("peer_user_id")
     if not uid or not text:
         return False
-    is_mgr = await pool.fetchval(
-        "SELECT 1 FROM virtual_managers WHERE owner_id = $1 AND account_id = $2 "
-        "AND enabled", int(owner_id), int(acc_id))
-    if not is_mgr:
-        return False
+    # The listener retains an owner snapshot. Resolve its current binding in
+    # the same committed statement that admits the inbound lead event.
     row = await pool.fetchrow(
         "UPDATE user_leads SET replies = replies + 1, last_inbound_at = now(), "
         " status = 'replied', "
-        " username = COALESCE(NULLIF($3, ''), username) "
-        "WHERE owner_id = $1 AND tg_user_id = $2 RETURNING *",
-        int(owner_id), int(uid), (peer.get("peer_username") or "")[:64])
+        " username = COALESCE(NULLIF($4, ''), username) "
+        "WHERE owner_id = $1 AND tg_user_id = $3 AND EXISTS ("
+        + _MANAGER_INBOUND_SCOPE + " FOR SHARE OF vm, a) RETURNING *",
+        int(owner_id), int(acc_id), int(uid), (peer.get("peer_username") or "")[:64])
     if not row:
         return False
     lead = dict(row)
@@ -780,6 +785,11 @@ async def on_manager_inbound(pool, bot, owner_id: int, acc_id: int, peer: dict,
            f"<blockquote>{html.escape(body)}</blockquote>{stage_line}")
     from database import db
     from services import bot_event_notify as ben
+    # CRM work above can await several reads/writes. A binding lost in that
+    # interval must not be handed to the notification pipeline. An already
+    # admitted/in-flight delivery is outside this local recheck.
+    if not await pool.fetchval(_MANAGER_INBOUND_SCOPE, int(owner_id), int(acc_id)):
+        return True
     await db.notify_if_enabled(pool, bot, int(owner_id), "lead_reply", msg,
                                reply_markup=ben.reply_buttons(lead),
                                dedup_key=f"lead_reply:{lead['id']}:{lead['replies']}")

@@ -119,7 +119,9 @@ def test_the_guard_stands_before_every_consequence_of_a_failure():
     handler = _failure_handler()
     src = ast.unparse(handler)
     at = src.index("_failed_after_the_op_was_closed")
+    assert "_deactivate_dead_session" not in src
     for marker, why in (
+        ("_is_dead_session_error", "ошибка отчёта не должна считаться ошибкой сессии"),
         ("record_account_op", "аккаунтам запишется неуспех: trust и темп флота"),
         ("_maybe_requeue", "операция пойдёт на повтор уже после закрытия"),
         ("_announce_op_outcome", "владельцу уйдёт «❌» вслед за «✅»"),

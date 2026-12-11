@@ -12,7 +12,9 @@ try {
   execFileSync(process.env.PYTHON || 'python3', ['-c',
     'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[2], sys.argv[1])', output, process.env.OP_VIEW_SOURCE || "mini_app"]);
   browser = await (await chromiumOf()).launch(LAUNCH);
-  for (const [width, theme] of [320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]))) {
+  const packets=process.env.OP_JOURNAL_PACKETS_ONLY;
+  const sizes=packets?[[320,'dark'],[390,'light']].filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
+  for (const [width, theme] of sizes) {
     const page = await browser.newPage({viewport:{width, height:844}, serviceWorkers:'block'});
     const errors = [];
     page.setDefaultTimeout(7000);
@@ -20,6 +22,8 @@ try {
 
     const base=process.env.OP_VIEW_BASE === '1';
     let mode='', reads22=0, writes=0;
+    const packetReads=[];
+    let pages=0, filters=0;
     const exact='9007199254741007';
     const longReason='Ограничение операции; '+ 'Україна'.repeat(36)+'\n<sample>не разметка</sample>';
     let resumeFilter, gotFilter;
@@ -55,6 +59,22 @@ try {
               return route.fulfill({json:{logs:matching,total:8,counts}});
             }
             const q=url.searchParams.get('q');
+            if(packets&&id===22){
+              const off=Number(url.searchParams.get('offset'));
+              packetReads.push([q,off]);
+              if(q==='нет совпадений'){
+                if(++filters===1)return route.fulfill({json:{total:0,counts:{}}});
+                if(filters===2)return route.fulfill({json:{logs:[null],total:1}});
+                if(filters===3)return route.fulfill({json:{logs:[],total:'0',counts:{}}});
+                if(filters===4)return route.fulfill({json:{logs:[],total:0,counts:{unsupported:0}}});
+                return route.fulfill({json:{logs:[],total:0,counts:{}}});
+              }
+              const row={id:33,target:'Сохранённая запись',status:'ok'};
+              if(!off)return route.fulfill({json:{logs:[row],total:3,counts:{ok:3}}});
+              if(++pages===1)return route.fulfill({json:{total:1,counts:{ok:1}}});
+              if(pages===2)return route.fulfill({json:{logs:[{id:34,target:'Чужое смещение',status:'ok'}],total:2,counts:{ok:2},page:{offset:0,has_more:false}}});
+              return route.fulfill({json:{logs:[{id:34,target:'Догруженная запись',status:'ok'}],total:3,counts:{ok:3},page:{offset:1,has_more:true}}});
+            }
             if(q==='старый'){gotFilter();await blockedFilter;}
             return route.fulfill({json:{logs:[{id,target:q||('Событие '+id),status:'ok',
               message:'Полная запись '+id,created_at:'2026-12-04T00:00:00Z'}],total:1}});
@@ -94,6 +114,57 @@ try {
 
     await page.goto('http://inventory.test/miniapp/');
     await page.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
+    if(packets){
+      await page.evaluate(()=>openOpDetail(22));
+      const review=page.locator('#opdetBody');
+      await page.getByRole('tab',{name:/^Цели/}).click();
+      await review.getByText('Сохранённая запись',{exact:true}).waitFor();
+      if(packets==='page'||packets==='both'){
+        await review.getByRole('button',{name:/Загрузить ещё/}).click();
+        const again=review.getByRole('button',{name:'Повторить загрузку страницы',exact:true});
+        await again.waitFor({timeout:1400});
+        assert.equal(await review.getByText('Сохранённая запись',{exact:true}).isVisible(),true);
+        assert.match(await review.locator('#oplogSec').textContent(),/1 из 3/);
+        await again.click();
+        await again.waitFor();
+        assert.equal(await review.getByText('Чужое смещение',{exact:true}).count(),0);
+        await again.click();
+        await review.getByText('Догруженная запись',{exact:true}).waitFor();
+        assert.equal(await review.getByText('Сохранённая запись',{exact:true}).count(),1);
+        assert.match(await review.locator('#oplogSec').textContent(),/2 из 3/);
+        assert.deepEqual(packetReads.slice(0,4),[[null,0],[null,1],[null,1],[null,1]]);
+      }
+      if(packets==='filter'||packets==='both'){
+        const field=review.getByRole('textbox',{name:'Поиск по логу операции',exact:true});
+        assert.equal(await review.getByRole('button',{name:/Загрузить ещё/}).isVisible(),true);
+        const unverified=await field.evaluate(el=>{
+          el.value='нет совпадений';el.dispatchEvent(new Event('input',{bubbles:true}));
+          return {oldRows:document.querySelectorAll('#oplogList button.row').length,
+            oldPage:document.querySelectorAll('#oplogMore button').length};
+        });
+        if(packets==='both')assert.deepEqual(unverified,{oldRows:0,oldPage:0});
+        const again=review.locator('#oplogList .err-retry');
+        await again.waitFor({timeout:1600});
+        assert.equal(await review.locator('#oplogMore button').count(),0);
+        assert.doesNotMatch(await review.locator('#oplogList').textContent(),/записей нет/);
+        assert.equal(await review.locator('#oplogChips').isVisible(),false);
+        for(let i=0;i<3;i++){
+          await again.click();
+          await again.waitFor();
+          assert.equal(await review.getByText('Сохранённая запись',{exact:true}).count(),0);
+          assert.doesNotMatch(await review.locator('#oplogList').textContent(),/записей нет/);
+        }
+        await again.click();
+        await review.getByText('По этому поиску записей нет.',{exact:true}).waitFor();
+        assert.deepEqual(packetReads.slice(-5),Array.from({length:5},()=>['нет совпадений',0]));
+      }
+      assert.equal(writes,0);
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      assert.deepEqual(errors.filter(e=>!e.includes('Service worker is disabled')),[]);
+      console.log('verified packet retry at '+width+'px');
+      await page.close();
+      continue;
+    }
     await page.evaluate(()=>{window.pendingCheck=openOpDetail(11);});
     await slowArrived;
     const visibleBeforeLog = !!(await page.locator('#opdetBody #opdetBadge').count());

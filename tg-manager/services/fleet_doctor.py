@@ -30,20 +30,49 @@ _DEAD_RU = dict(_acc_status.RU_LABEL)
 _TRUST_JOIN = 0.35
 _TRUST_INVITE = 0.50
 
+# Match the executor's definition of a present session without reading tokens.
+HAS_SESSION_SQL = "(session_str IS NOT NULL AND BTRIM(session_str, CHR(9)||CHR(10)||CHR(13)||' ') <> '')"
+
+
+class FleetSnapshotUnavailable(RuntimeError):
+    """Owner-scoped diagnostic snapshot could not be established."""
+
+
+def snapshot_with_local_cooldown(rows) -> list[dict]:
+    """Same-process temporary pause signals, without any new admission decision.
+
+    Both owner-scoped diagnostic reads add the local verdict used by the
+    selector: a wait may be visible here before it was persisted. An
+    absent local wait is not proof of readiness on a different worker.
+    """
+    from services.flood_engine import has_local_account_cooldown
+
+    snapshots = [dict(r) for r in rows]
+    for row in snapshots:
+        aid = row.get("id")
+        if (aid is not None and not row.get("cd_active") and row.get("is_active")
+                and row.get("has_session")
+                and (row.get("acc_status") or "active") not in _DEAD):
+            row["cd_active"] = has_local_account_cooldown(int(aid))
+    return snapshots
+
 
 def compute_funnel(rows: list[dict]) -> dict:
     """Воронка отбора аккаунтов под операцию. ЧИСТАЯ функция.
 
-    rows: [{is_active, has_session, acc_status, cd_active, trust_score, in_operation}]
+    rows: [{is_active, has_session, acc_status, cd_active, trust_score, in_operation, op_flag_set}]
+    in_operation — аренда в БД; op_flag_set — сохранённый вспомогательный флаг.
     Каждый следующий счётчик — подмножество предыдущего (как фильтры select_all_active).
     """
     f = {"total": 0, "active": 0, "with_session": 0, "alive": 0,
          "not_cooldown": 0, "operable_join": 0, "operable_invite": 0,
-         "in_operation": 0}
+         "in_operation": 0, "stale_operation_flags": 0}
     for r in rows:
         f["total"] += 1
         if r.get("in_operation"):
             f["in_operation"] += 1
+        elif r.get("op_flag_set"):
+            f["stale_operation_flags"] += 1
         if not r.get("is_active"):
             continue
         f["active"] += 1
@@ -124,7 +153,7 @@ def verdict(f: dict) -> dict:
                 "text": "Все сессии мертвы (бан, удаление аккаунта, отозванная сессия) — переподключите аккаунты."}
     if f["not_cooldown"] == 0:
         return {"key": "all_cooldown", "ok": False,
-                "text": "Все аккаунты на кулдауне (флуд/ограничения). Подождите или «🚀 Поднять флот» (сброс кулдауна)."}
+                "text": "На всех доступных сессиях пока действует пауза. Дождитесь её окончания и обновите проверку."}
     if f["operable_join"] == 0:
         return {"key": "low_trust", "ok": False,
                 "text": "Доверие всех аккаунтов ниже порога операций. «🚀 Поднять флот» вернёт его к рабочему уровню."}
@@ -218,7 +247,7 @@ async def _transport_summary(pool, owner_id: int) -> dict:
 
 async def diagnose(pool, owner_id: int) -> dict:
     """Полная диагностика: воронка + конфиг + залипшие op + последние ошибки."""
-    out = {"funnel": compute_funnel([]), "verdict": {}, "config": {},
+    out = {"config": {},
            "stuck": {}, "recent_errors": []}
     # Конфиг Telethon: без TG_API_ID/HASH не подключится НИ один аккаунт.
     try:
@@ -227,20 +256,26 @@ async def diagnose(pool, owner_id: int) -> dict:
     except Exception:
         out["config"]["telethon_ready"] = None
 
+    # The DB arbiter accepts expiry strictly before the transaction
+    # clock. A false flag cannot cancel a valid lease; a stale true
+    # flag without a lease is not a busy account. This is only a
+    # cross-process lease count, not a view of local connections.
     try:
         rows = await pool.fetch(
-            "SELECT is_active, "
-            "(session_str IS NOT NULL AND session_str <> '') AS has_session, "
+            "SELECT id, is_active, "
+            f"{HAS_SESSION_SQL} AS has_session, "
             "COALESCE(acc_status,'active') AS acc_status, "
             "(cooldown_until IS NOT NULL AND cooldown_until > NOW()) AS cd_active, "
-            "trust_score, COALESCE(in_operation, FALSE) AS in_operation "
+            "trust_score, COALESCE(op_lease_until >= CURRENT_TIMESTAMP, FALSE) AS in_operation, "
+            "COALESCE(in_operation, FALSE) AS op_flag_set "
             "FROM tg_accounts WHERE owner_id=$1", owner_id)
-        f = compute_funnel([dict(r) for r in rows])
+        f = compute_funnel(snapshot_with_local_cooldown(rows))
         out["funnel"] = f
         out["verdict"] = verdict(f)
     except Exception as e:
-        log.warning("fleet_doctor.diagnose funnel failed owner=%s: %s", owner_id, e)
-        out["verdict"] = {"key": "error", "ok": False, "text": "Не удалось собрать диагностику."}
+        log.warning("fleet_doctor diagnostic snapshot unavailable owner=%s (%s)",
+                    owner_id, type(e).__name__)
+        raise FleetSnapshotUnavailable from e
 
     # Залипшие состояния, мешающие исполнению.
     try:
