@@ -26,6 +26,16 @@ from services.op_publication_receipt import GEO_CHANNEL_OPERATIONS, publication_
 from services.operation_evidence import safe_diagnostic_text
 
 
+def _saved_journal_unknown_sql(alias):
+    # Historical completion evidence is distinct from a journal read succeeding
+    # now. Accept only the stored JSON boolean and the worker's failed shape.
+    return (
+        f"({alias}.status='failed' AND "
+        f"COALESCE({alias}.result->'journal_unavailable'='true'::jsonb, FALSE))"
+        " AS _saved_journal_unknown"
+    )
+
+
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты очереди операций на приложении мини-аппа."""
     from services.mini_app_api import (
@@ -269,19 +279,10 @@ def setup_routes(app: web.Application, pool) -> None:
                           oq.scheduled_for,
                           (oq.result->>'project_publish_scope_refused' IS NOT NULL
                            OR oq.result->>'recurring_stop_reason' IS NOT NULL) AS project_review_required,
-                          {_err_sub}"""
+                          {_saved_journal_unknown_sql("oq")}, {_err_sub}"""
         _scope = "oq.owner_id=$1" + (project_predicate("oq.") if project_id else "")
         _args = project_args.copy()
-        if days:
-            _args.append(days)
-            _scope += f" AND oq.created_at >= now() - make_interval(days => ${len(_args)})"
-        if op_type_filter:
-            _args.append(op_type_filter)
-            _scope += f" AND oq.op_type = ANY(${len(_args)}::text[])"
-        if _q:
-            _args.append(f"%{_q}%")
-            _scope += (f" AND (oq.label ILIKE ${len(_args)} "
-                       f"OR oq.op_type ILIKE ${len(_args)})")
+        # Статус — ПЕРВЫМ после владельца: он остаётся $2 (сторож параметров).
         _status = ""
         _status_where = ""
         if active_only:
@@ -293,6 +294,16 @@ def setup_routes(app: web.Application, pool) -> None:
             _args.append(status_filter)
             _status = f"status=${len(_args)}"
             _status_where = f"AND oq.status=${len(_args)}"
+        if days:
+            _args.append(days)
+            _scope += f" AND oq.created_at >= now() - make_interval(days => ${len(_args)})"
+        if op_type_filter:
+            _args.append(op_type_filter)
+            _scope += f" AND oq.op_type = ANY(${len(_args)}::text[])"
+        if _q:
+            _args.append(f"%{_q}%")
+            _scope += (f" AND (oq.label ILIKE ${len(_args)} "
+                       f"OR oq.op_type ILIKE ${len(_args)})")
         _where = _scope + (f" {_status_where}" if _status_where else "")
         if _errors_only:
             _where += (" AND EXISTS (SELECT 1 FROM operation_log ol"
@@ -339,6 +350,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if record["id"] is not None:
                 row = dict(record)
                 del row["_total"], row["_counts"]
+                if row.pop("_saved_journal_unknown", False) is True:
+                    row["journal_unavailable"] = True
+                    row["err_cnt"] = None
                 for key in ("label", "error_msg", "summary"):
                     if key in row:
                         row[key] = safe_diagnostic_text(row[key])
@@ -348,7 +362,10 @@ def setup_routes(app: web.Application, pool) -> None:
         # (`operation_bus.retry_targets_meta`), и кнопка, которая у половины
         # типов отвечает «не поддержано», — тот же тупик, только с тапом.
         for r in rows:
-            r["retry_targets_ok"] = _obus.supports_retry_failed(str(r["op_type"]))
+            r["retry_targets_ok"] = (
+                r.get("journal_unavailable") is not True
+                and _obus.supports_retry_failed(str(r["op_type"]))
+            )
         return _json_resp({
             "operations": rows,
             "total": int(total or 0),
@@ -449,7 +466,8 @@ def setup_routes(app: web.Application, pool) -> None:
             row = await pool.fetchrow(
                 "SELECT q.id, q.status, q.total_items, q.done_items, q.created_at,"
                 " q.started_at, q.finished_at, q.scheduled_for,"
-                f" {op_status.sql_lifecycle('q.')} AS lifecycle, " + _JOURNAL_COLS
+                f" {op_status.sql_lifecycle('q.')} AS lifecycle, "
+                + _saved_journal_unknown_sql("q") + ", " + _JOURNAL_COLS
                 + " FROM operation_queue q" + _JOURNAL_JOINS
                 + " WHERE q.id=$1 AND q.owner_id=$2", op_id, uid)
         except Exception as exc:
@@ -460,7 +478,9 @@ def setup_routes(app: web.Application, pool) -> None:
         d = {key: row[key] for key in _OP_LIVE_FIELDS}
         d["operation_id"] = str(op_id)
         _operation_iso(d)
-        _apply_operation_journal(d, row, op_id)
+        _apply_operation_journal(
+            d, None if row.get("_saved_journal_unknown") is True else row, op_id,
+        )
         resp = _json_resp(d)
         resp.headers["Cache-Control"] = "no-store"
         return resp
@@ -491,7 +511,7 @@ def setup_routes(app: web.Application, pool) -> None:
             f"{op_status.sql_error_reason('q.')} AS error_msg, "
             "q.created_at, q.started_at, q.finished_at, q.scheduled_for, "
             "COALESCE(q.result->>'summary', q.result->>'reason') AS summary, "
-            "q.result AS _result, q.params AS _params"
+            "q.result AS _result, q.params AS _params, " + _saved_journal_unknown_sql("q")
         )
         _owned = " WHERE q.id=$1 AND q.owner_id=$2"
         try:
@@ -520,7 +540,10 @@ def setup_routes(app: web.Application, pool) -> None:
         # Internal evidence is never returned as raw fields; only the redacted
         # preview and the derived buckets go through the public response.
         journal_keys = ("counts", "event_target", "event_status", "message", "age_s", "event_id")
-        has_evidence = "counts" in d
+        saved_unknown = d.pop("_saved_journal_unknown", False) is True
+        has_evidence = "counts" in d and not saved_unknown
+        if saved_unknown:
+            d["err_cnt"] = None
         fields = {key: d.pop(key, None) for key in journal_keys}
         _journal = fields if has_evidence else None
         d["operation_id"] = str(op_id)

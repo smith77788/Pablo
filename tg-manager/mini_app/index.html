@@ -36549,6 +36549,8 @@ async function chMoreActions() {
     {value: 'mine', label: '🧹 Только мои (убрать чужие)', sub: 'Убрать карточки только при подтверждённой роли участника у всех проверенных аккаунтов'},
     {value: 'problems', label: '🛡 Убрать проблемные', sub: 'Открыть очистку каталога по результатам проверки'},
     {value: 'removed', label: '🗑 Удалённые и недоступные', sub: 'Что вы удалили и что пропало в Telegram'},
+    {value: 'cat_imp', label: '📥 Импорт каталога', sub: 'Подтянуть каналы и группы из аккаунтов в каталог'},
+    {value: 'plan', label: '📝 План описаний', sub: 'Описания каналов по шаблону и нише'},
   ]);
   if (v === 'imp_ch') return importAllResources('channels');
   if (v === 'imp_gr') return importAllResources('groups');
@@ -36556,6 +36558,8 @@ async function chMoreActions() {
   if (v === 'mine') return reclassifyChannels();
   if (v === 'problems') return openRestrictionCleanup(0);
   if (v === 'removed') return openRemovedChannels();
+  if (v === 'cat_imp') return chooseChannelCatalogImport();
+  if (v === 'plan') return openChannelDescriptionPlan();
 }
 async function reclassifyChannels() {
   if (!await askConfirm('Проверить роль во всех каналах/группах и убрать чужие (где аккаунт только подписчик)?\n\nУбираются только карточки без подтверждённых прав, когда все аккаунты подтвердили роль участника. При неполной проверке карточки сохраняются. В Telegram ничего не удаляется.')) return;
