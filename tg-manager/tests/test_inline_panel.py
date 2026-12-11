@@ -15,7 +15,7 @@ from __future__ import annotations
 import base64
 import struct
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -139,8 +139,15 @@ async def test_every_control_is_scoped_by_owner_in_the_query_itself():
     resume_sql = [c.args[0] for c in pool.fetchrow.await_args_list if "status='paused'" in c.args[0]
                   and "pending" in c.args[0]][0]
     assert "scheduled_for" not in resume_sql  # возобновление не сдвигает время запуска
+    pool.acquire = MagicMock()
+    conn = MagicMock()
+    pool.acquire.return_value.__aenter__.return_value = conn
+    conn.execute = pool.execute
     await controls.pause_all(pool, 42)
-    assert all("owner_id=$1" in c.args[0] for c in pool.execute.await_args_list)
+    conn.transaction.assert_called_once_with()
+    assert pool.execute.await_count == 2
+    assert all("owner_id=$1" in c.args[0] and c.args[1:] == (42,)
+               for c in pool.execute.await_args_list)
 
 
 def test_the_chat_is_recovered_from_the_inline_message_id():
