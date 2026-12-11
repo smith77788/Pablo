@@ -67,8 +67,8 @@ def _collect_sql(node: ast.AST) -> str:
     return txt
 
 
-@functools.lru_cache(maxsize=1)
-def _var_sql() -> dict[str, str]:
+@functools.lru_cache(maxsize=8)
+def _var_sql(src: str) -> dict[str, str]:
     """Переменные, которым присвоена строка-SQL (в т.ч. скобочная конкатенация).
 
     Нужно, потому что запрос отбора операций вынесен в переменную
@@ -78,7 +78,7 @@ def _var_sql() -> dict[str, str]:
     запросу, сломан сам: учим его резолвить переменную.
     """
     out: dict[str, str] = {}
-    for n in ast.walk(ast.parse(_src())):
+    for n in ast.walk(ast.parse(src)):
         if (isinstance(n, ast.Assign) and len(n.targets) == 1
                 and isinstance(n.targets[0], ast.Name)):
             s = _collect_sql(n.value)
@@ -87,7 +87,7 @@ def _var_sql() -> dict[str, str]:
     return out
 
 
-def _sql_with_markers(node: ast.Call) -> str:
+def _sql_with_markers(node: ast.Call, variables: dict[str, str]) -> str:
     """SQL вызова; готовые фрагменты-условия заменяются маркером.
 
     Условие бывает собрано не литералом, а вызовом `op_status.sql_*_list()` —
@@ -95,32 +95,47 @@ def _sql_with_markers(node: ast.Call) -> str:
     бы находкой самый аккуратный код. SQL, вынесенный в переменную, резолвится
     через `_var_sql()` — иначе `_safe_fetch(pool, _claim_sql)` выглядит бессловесным.
     """
+    # Distinguish the SQL expression from bound values and metadata. A local
+    # variable called `result` or `status` in a bind argument is not SQL.
+    name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
+    if name in {"execute", "executemany", "fetch", "fetchval", "fetchrow", "prepare"}:
+        index = 0
+    elif name in {"_retrying_execute", "_safe_execute", "_safe_fetch", "_safe_fetchrow",
+                  "_retrying_fetchrow", "_journal_write"}:
+        index = 1
+    elif name == "_op_closed_by_us":
+        index = 2
+    else:
+        return ""
+    if len(node.args) <= index:
+        return ""
     txt = ""
-    for a in node.args:
-        for sub in ast.walk(a):
-            if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
-                txt += " " + sub.value
-            elif isinstance(sub, ast.Call):
-                name = ast.unparse(sub.func)
-                if name.endswith(("sql_terminal_list", "sql_in_flight_list")):
-                    txt += " __STATUS_GUARD__ "
-            elif isinstance(sub, ast.Name) and sub.id in _var_sql():
-                txt += " " + _var_sql()[sub.id]
+    for sub in ast.walk(node.args[index]):
+        if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+            txt += " " + sub.value
+        elif isinstance(sub, ast.Call):
+            name = ast.unparse(sub.func)
+            if name.endswith(("sql_terminal_list", "sql_in_flight_list")):
+                txt += " __STATUS_GUARD__ "
+        elif isinstance(sub, ast.Name) and sub.id in variables:
+            txt += " " + variables[sub.id]
     return re.sub(r"\s+", " ", txt)
 
 
 def fate_writes(src: str) -> list[tuple[int, str, bool]]:
     """Записи, ставящие операции нетерминальный статус: (строка, SQL, есть ли условие)."""
     tree = ast.parse(src)
+    variables = _var_sql(src)
     out = []
     for n in ast.walk(tree):
         if not isinstance(n, ast.Call):
             continue
-        sql = _sql_with_markers(n)
+        sql = _sql_with_markers(n, variables)
         if not _sets_non_terminal(sql):
             continue
-        where = sql.split("WHERE", 1)[1] if "WHERE" in sql.upper() else ""
-        guarded = ("__STATUS_GUARD__" in sql
+        split = re.split(r"\bWHERE\b", sql, maxsplit=1, flags=re.I)
+        where = split[1] if len(split) == 2 else ""
+        guarded = ("__STATUS_GUARD__" in where
                    or re.search(r"status\s*(=|IN|NOT\s+IN)", where, re.I) is not None)
         out.append((n.lineno, sql[:70], bool(guarded)))
     return sorted(out)
@@ -193,7 +208,7 @@ def test_the_claim_query_cannot_start_an_operation_twice():
     claim = None
     for n in ast.walk(ast.parse(src)):
         if isinstance(n, ast.Call):
-            sql = _sql_with_markers(n)
+            sql = _sql_with_markers(n, _var_sql(src))
             if "UPDATE operation_queue SET status = 'running'" in sql \
                     and "picked" in sql:
                 claim = sql
@@ -282,3 +297,29 @@ def test_the_census_bites_when_status_is_not_the_first_column():
         "запись со статусом НЕ первой колонкой не найдена — порядок колонок "
         "прячет от переписи самый опасный вид записи")
     assert not found[0][2], "...и она должна считаться записью без условия"
+
+
+def test_split_guard_is_resolved_in_its_own_module():
+    query = '''
+async def recover(pool, op_id):
+    await pool.execute(
+        "UPDATE operation_queue SET status='pending' where " + FATE_FENCE,
+        op_id)
+'''
+    predicate = "id=$1 AND status='running'"
+    guarded = f"FATE_FENCE = {predicate!r}\n" + query
+    unguarded = "FATE_FENCE = 'id=$1'\n" + query
+    assert fate_writes(guarded)[0][2] is True
+    assert fate_writes(unguarded)[0][2] is False
+    assert fate_writes(query)[0][2] is False
+
+
+def test_guard_in_bound_value_does_not_guard_the_query():
+    sql_text = "status='running'"
+    source = f"limit_marker = {sql_text!r}\n" + """
+async def recover(pool, op_id):
+    await pool.execute(
+        "UPDATE operation_queue SET status='pending' WHERE id=$1",
+        op_id, limit_marker)
+"""
+    assert fate_writes(source)[0][2] is False
