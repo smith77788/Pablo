@@ -1,39 +1,48 @@
-"""Регресс: двойной тап по кнопке не отправляет два одинаковых запроса.
-
-Из 218 функций, висящих на кнопках мини-аппа и делающих POST, 81 не гасила свою
-кнопку на время запроса. Двойной тап по «Создать» заводил вторую экосистему,
-вторую связку, второй импорт прокси. Гасить это по кнопкам — 81 правка, и каждое
-новое место снова забыли бы, поэтому защита стоит в одном месте: в `api()`.
-
-Правило: пока ИЗМЕНЯЮЩИЙ запрос в полёте, второй точно такой же не уходит —
-он получает результат первого. Ключ — метод, путь и тело целиком, поэтому два
-разных действия друг другу не мешают, а окно совпадает со временем ответа
-сервера: осознанный повтор через секунду проходит как обычно.
-
-Проверено в браузере (Chromium, ответ сервера задержан на 400 мс):
-  * два одинаковых POST подряд → один запрос, оба вызова получают один ответ;
-  * разные тела → уходят оба;
-  * повтор после ответа → уходит снова;
-  * два GET → уходят оба;
-  * после ошибки карта пустеет, следующий запрос уходит.
-
-Здесь закреплены условия, без которых любое из этих свойств отваливается молча.
-"""
+"""Offline contract for the actual Mini App api() in-flight request wrapper."""
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 
-from tests.miniapp_source import miniapp_html
+import pytest
+
+from tests.miniapp_source import source_of
 
 
-def _body(name: str) -> str:
-    """Тело функции по балансу скобок.
+NODE = shutil.which("node")
+requires_node = pytest.mark.skipif(NODE is None, reason="нужен node")
+
+# Only the transport is simulated. Extract the real wrapper and the real
+# proof/scope construction: no application network or DOM calls take place.
+_BOOT = r"""
+const assert = require('node:assert/strict');
+const _API_INFLIGHT = new Map();
+const requests = [];
+let _editorScope;
+let TK = 'synthetic-fixed-token';
+const tg = {initData:'synthetic-proof-A'};
+const _mirrorId = () => '';
+function _apiRaw(path, options) {
+  return new Promise((resolve, reject) => {
+    requests.push({path, options, resolve, reject});
+  });
+}
+const base = '/api/miniapp/synthetic-resource/1';
+function send(scope, body = '{"fixture":"A"}', path = base, method = 'POST') {
+  return api(path, {method,body,...(scope ? {editorScope:scope} : {})});
+}
+"""
+
+
+def _function(name: str) -> str:
+    """Функция целиком по балансу скобок.
 
     Начало тела ищем ПОСЛЕ закрывающей скобки сигнатуры, а не первым `{` подряд:
     у `api(path, opts={})` первый `{` — это значение по умолчанию, и наивный
     поиск возвращал пустое `{}`. Проверка при этом оставалась зелёной на всём,
     что искала через `not in`."""
-    src = miniapp_html()
+    src = source_of(name)
     m = re.search(r"^(?:async )?function " + re.escape(name) + r"\s*\(", src, re.M)
     assert m, f"функция {name} не найдена"
     k, par = m.end() - 1, 0
@@ -53,48 +62,116 @@ def _body(name: str) -> str:
         elif src[j] == "}":
             depth -= 1
             if depth == 0:
-                return src[i:j + 1]
+                return src[m.start():j + 1]
     raise AssertionError(f"не закрылось тело {name}")
 
 
-def test_api_dedups_in_flight_mutations():
-    body = _body("api")
-    assert "_API_INFLIGHT" in body, "в api() нет карты запросов в полёте"
-    assert re.search(r"_API_INFLIGHT\.get\(", body), "api() не смотрит, летит ли такой же запрос"
-    assert re.search(r"_API_INFLIGHT\.set\(", body), "api() не запоминает запрос в полёте"
+def _execute(check: str) -> None:
+    functions = "\n".join(_function(name) for name in ("_editorProof", "_editorAuth", "api"))
+    # Node can otherwise exit cleanly when code is stuck on an unresolved
+    # promise with nothing queued. Require an explicit successful completion.
+    script = _BOOT + "\n" + functions + "\n(async () => {\n" + check + r"""
+    })().then(
+      () => process.stdout.write('contract complete'),
+      error => { console.error(error); process.exitCode=1; },
+    );
+    """
+    result = subprocess.run([NODE, "-"], input=script, text=True, capture_output=True, timeout=12)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "contract complete", "ожидания теста не завершились"
 
 
+@requires_node
+@pytest.mark.parametrize("scoped", [False, True])
+def test_api_dedups_in_flight_mutations(scoped):
+    _execute(f"const scope = {'_editorAuth()' if scoped else 'null'};" + r"""
+      const a = send(scope), b = send(scope);
+      assert.equal(requests.length, 1);
+      const answer = {result:'only one transport call'};
+      requests[0].resolve(answer);
+      assert.equal(await a, answer);
+      assert.equal(await b, answer);
+      const next = send(scope);
+      assert.equal(requests.length, 2, 'successful requests must leave the pending map');
+      requests[1].resolve('new response');
+      assert.equal(await next, 'new response');
+    """)
+
+
+@requires_node
+def test_same_request_isolated_between_synthetic_proofs():
+    _execute(r"""
+      const first = _editorAuth();
+      const a = send(first), again = send(first);
+      tg.initData = 'synthetic-proof-B';
+      const second = _editorAuth();
+      assert.equal(first.token,second.token, 'hold the token fixed and change only proof');
+      const b = send(second);
+      assert.equal(requests.length,2, 'identical requests in different proofs cannot share transport');
+      requests[0].resolve({result:'A'});
+      assert.deepEqual(await a,{result:'A'});
+      assert.deepEqual(await again,{result:'A'});
+      const stillSecond = send(second);
+      assert.equal(requests.length,2, 'first scope cleanup must not clear a second pending request');
+      requests[1].resolve({result:'B'});
+      assert.deepEqual(await b,{result:'B'});
+      assert.deepEqual(await stillSecond,{result:'B'});
+    """)
+
+
+@requires_node
 def test_key_includes_method_path_and_body():
-    """Ключ без тела склеил бы два РАЗНЫХ действия по одному адресу."""
-    body = _body("api")
-    m = re.search(r"const\s+_key\s*=\s*([^;]+);", body)
-    assert m, "ключ дедупа не найден"
-    key = m.group(1)
-    assert "_m" in key, "в ключе нет метода"
-    assert "path" in key, "в ключе нет пути"
-    assert "opts.body" in key, "в ключе нет тела — разные действия склеятся в одно"
+    _execute(r"""
+      const scope = _editorAuth();
+      const attempts = [send(scope), send(scope,'{"fixture":"B"}'),
+        send(scope,'{"fixture":"A"}',base+'/other'),
+        send(scope,'{"fixture":"A"}',base,'DELETE')];
+      assert.equal(requests.length,4);
+      requests.forEach((request,index)=>request.resolve(index));
+      assert.deepEqual(await Promise.all(attempts),[0,1,2,3]);
+    """)
 
 
+@requires_node
 def test_reads_and_uploads_are_not_deduped():
-    body = _body("api")
-    assert "_m === 'GET'" in body, "дедуп не пропускает чтения"
-    assert "FormData" in body and "_isFormBody" in body, (
-        "загрузка файла обязана идти мимо дедупа: тело FormData нечем сравнить"
-    )
+    _execute(r"""
+      const scope = _editorAuth();
+      const form = new FormData();
+      form.append('fixture', 'no real upload');
+      const get = () => api(base, {editorScope:scope});
+      const upload = () => api(base, {method:'POST',editorScope:scope,body:form});
+      const attempts = [get(),get(),upload(),upload()];
+      assert.equal(requests.length,4);
+      assert.equal(requests[2].options.body,form);
+      assert.equal(requests[3].options.body,form);
+      requests.forEach((request,index)=>request.resolve(index));
+      assert.deepEqual(await Promise.all(attempts),[0,1,2,3]);
+    """)
 
 
-def test_entry_is_removed_when_request_finishes():
-    """Без очистки первая же ошибка залипла бы навсегда: кнопка умерла бы молча."""
-    body = _body("api")
-    assert re.search(r"\.finally\(\s*\(\)\s*=>\s*\{\s*_API_INFLIGHT\.delete\(", body), (
-        "запись не удаляется по завершении запроса — после ошибки действие "
-        "перестанет работать до перезапуска приложения"
-    )
+@requires_node
+@pytest.mark.parametrize("scoped", [False, True])
+def test_entry_is_removed_when_request_finishes(scoped):
+    _execute(f"const scope = {'_editorAuth()' if scoped else 'null'};" + r"""
+      const a = send(scope), b = send(scope);
+      assert.equal(requests.length,1);
+      const failure = new Error('synthetic transport failure');
+      const failed = Promise.allSettled([a,b]);
+      requests[0].reject(failure);
+      for (const result of await failed) {
+        assert.equal(result.status,'rejected');
+        assert.equal(result.reason,failure);
+      }
+      const later = send(scope);
+      assert.equal(requests.length,2, 'failed requests must leave the pending map');
+      requests[1].resolve('recovered');
+      assert.equal(await later,'recovered');
+    """)
 
 
-def test_real_request_still_happens_through_apiRaw():
-    """Дедуп — обёртка. Сама отправка, ретрай по 401 и разбор ошибок — ниже."""
-    raw = _body("_apiRaw")
-    assert "fetchT(" in raw, "_apiRaw больше не шлёт запрос"
-    assert "r.status === 401" in raw, "потерян повтор после протухшего токена"
-    assert "showPaywall(" in raw, "потерян экран подписки на 403"
+def test_real_request_still_happens_through_api_raw():
+    """The transport/401/paywall behavior remains outside the dedup wrapper."""
+    raw = _function("_apiRaw")
+    assert "fetchT(" in raw
+    assert "r.status === 401" in raw
+    assert "showPaywall(" in raw
