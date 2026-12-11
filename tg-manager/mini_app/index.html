@@ -30412,11 +30412,14 @@ async function openRegCheck() {
   // Пустая история обязана вести к первому действию, а не только говорить «пусто».
   const emptyHistory = () => empty('📅','История пуста','Нажмите Проверить',
     {label:'📅 Проверить', fn:'openRegCheckModal()'});
+  // Пагинация истории: кнопка «Показать ещё» и смещение по уже показанным.
+  const pager = (n, total) => moreBtn(n, total, 'openRegCheckMore()');
+  const pageQS = 'limit=30'; // потолок страницы; догрузка — openRegCheckMore
   txt('regCheckList','<div class="spin-wrap"><div class="spin"></div></div>');
   txt('regCheckPager','');
-  return _loadRegCheckHistory(history, false, emptyHistory);
+  return _loadRegCheckHistory(history, false, emptyHistory, pager, pageQS);
 }
-async function _loadRegCheckHistory(history, more) {
+async function _loadRegCheckHistory(history, more, emptyHistory, pager) {
   const viewAttached = () => REGCHK_HISTORY === history && STACK.includes('s-regcheck');
   const sessionCurrent = () => TK !== false && _editorAuth() === history.session;
   const current = () => viewAttached() && sessionCurrent();
@@ -30442,11 +30445,11 @@ async function _loadRegCheckHistory(history, more) {
       throw new Error('Не удалось подтвердить данные истории');
     }
     const rendered = checks.length ? checks.map(_regCheckRow).join('')
-      : empty('📅','История пуста','Нажмите Проверить', {label:'📅 Проверить', fn:'openRegCheckModal()'});
+      : (emptyHistory ? emptyHistory() : empty('📅','История пуста','Нажмите Проверить', {label:'📅 Проверить', fn:'openRegCheckModal()'}));
     history.rows = checks;
     history.hasMore = page.length > 0 && rcTotal > checks.length;
     txt('regCheckList', rendered);
-    txt('regCheckPager',history.hasMore ? moreBtn(checks.length, rcTotal, 'openRegCheckMore()') : '');
+    txt('regCheckPager',history.hasMore ? (pager ? pager(checks.length, rcTotal) : moreBtn(checks.length, rcTotal, 'openRegCheckMore()')) : '');
   } catch(e) {
     if (!current()) return;
     if (more) {
