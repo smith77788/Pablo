@@ -87,3 +87,74 @@ async def test_saved_unknown_is_not_presented_as_confirmed_empty_journal(
                 assert not any(action["fn"] == "retryOp" for action in rows[0]["quick_actions"])
                 assert rows[0]["summary"] == "Итог не подтверждён"
             assert all(row.get("journal_unavailable") is not True for row in rows[1:])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("view", ["detail", "live", "list"])
+async def test_cancelled_pruned_receipt_is_only_an_owned_unknown_projection(
+    monkeypatch, migrated_local_dsn, view,
+):
+    from services import mini_app_api, mini_app_operations
+    from services.mini_app_auth import make_token
+
+    secret = "synthetic-cancel-expiry-projection"
+    monkeypatch.setattr(mini_app_api, "_bot_token", lambda: secret)
+
+    def auth(owner):
+        return {"Authorization": "Bearer " + make_token(owner, secret)}
+
+    async with asyncpg.create_pool(migrated_local_dsn, min_size=1, max_size=3) as pool:
+        async def make(owner, *, pruned=False, result=None):
+            return await pool.fetchval(
+                """INSERT INTO operation_queue(owner_id,op_type,status,params,total_items,
+                                               done_items,finished_at,result,journal_pruned)
+                   VALUES($1,'check_owned_restrictions','cancelled','{}',3,2,now(),$2::jsonb,$3)
+                   RETURNING id""",
+                owner, result, pruned,
+            )
+
+        expired = await make(OWNER, pruned=True)
+        expired_json_null = await make(OWNER, pruned=True, result="null")
+        fresh = await make(OWNER)
+        final = await make(OWNER, pruned=True, result='{"status":"cancelled","ok":2}')
+        foreign = await make(OWNER + 1, pruned=True)
+        await pool.execute(
+            """INSERT INTO operation_log(op_id,step_num,target,status)
+               VALUES($1,1,'retained-fragment','error')""",
+            expired,
+        )
+        app = web.Application()
+        mini_app_operations.setup_routes(app, pool)
+        owned = [expired, expired_json_null, fresh, final]
+        async with TestClient(TestServer(app)) as client:
+            if view == "list":
+                async with client.get("/api/miniapp/operations", headers=auth(OWNER)) as response:
+                    assert response.status == 200, await response.text()
+                    data = {row["id"]: row for row in (await response.json())["operations"]}
+                    assert set(data) == set(owned)
+            else:
+                suffix = "?view=live" if view == "live" else ""
+                data = {}
+                for oid in [*owned, foreign]:
+                    async with client.get(f"/api/miniapp/operation/{oid}{suffix}", headers=auth(OWNER)) as response:
+                        assert response.status == (404 if oid == foreign else 200), await response.text()
+                        if oid != foreign:
+                            data[oid] = await response.json()
+
+            for oid in (expired, expired_json_null):
+                row = data[oid]
+                assert row["status"] == "cancelled" and row["lifecycle"] == "stopping"
+                assert row["done_items"] == 2
+                assert row.get("journal_unavailable") is True and row.get("cancel_journal_expired") is True
+                assert "_cancel_journal_expired" not in row and "_saved_journal_unknown" not in row
+                assert "retained-fragment" not in json.dumps(row)
+                if view != "live":
+                    assert row["err_cnt"] is None and row["retry_targets_ok"] is False
+                if view != "list":
+                    assert row["targets"] is None and row.get("last_event") is None
+                if view == "detail":
+                    assert not any(a["fn"] == "retryOp" for a in row["quick_actions"])
+            assert all(data[oid].get("cancel_journal_expired") is not True for oid in (fresh, final))
+        # Read paths cannot create a durable result or relax a retry fence.
+        assert await pool.fetchval("SELECT result FROM operation_queue WHERE id=$1", expired) is None
+        assert await pool.fetchval("SELECT result::text FROM operation_queue WHERE id=$1", expired_json_null) == "null"

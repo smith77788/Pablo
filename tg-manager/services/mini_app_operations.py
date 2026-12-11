@@ -32,6 +32,14 @@ def _saved_journal_unknown_sql(alias):
     return sql_journal_result_unconfirmed(alias + ".") + " AS _saved_journal_unknown"
 
 
+def _cancel_journal_expiry_sql(alias):
+    # Presentation only. A pruned journal neither confirms the stop nor
+    # supplies a durable receipt or authorization to repeat the operation.
+    q = alias + "."
+    return (f"({q}status='cancelled' AND {q}journal_pruned IS TRUE"
+            f" AND ({q}result IS NULL OR {q}result='null'::jsonb)) AS _cancel_journal_expired")
+
+
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты очереди операций на приложении мини-аппа."""
     from services.mini_app_api import (
@@ -275,7 +283,7 @@ def setup_routes(app: web.Application, pool) -> None:
                           oq.scheduled_for,
                           (oq.result->>'project_publish_scope_refused' IS NOT NULL
                            OR oq.result->>'recurring_stop_reason' IS NOT NULL) AS project_review_required,
-                          {_saved_journal_unknown_sql("oq")}, {_err_sub}"""
+                          {_saved_journal_unknown_sql("oq")}, {_cancel_journal_expiry_sql("oq")}, {_err_sub}"""
         _scope = "oq.owner_id=$1" + (project_predicate("oq.") if project_id else "")
         _args = project_args.copy()
         # Статус — ПЕРВЫМ после владельца: он остаётся $2 (сторож параметров).
@@ -346,7 +354,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if record["id"] is not None:
                 row = dict(record)
                 del row["_total"], row["_counts"]
-                if row.pop("_saved_journal_unknown", False) is True:
+                if row.pop("_cancel_journal_expired", False) is True:
+                    row["cancel_journal_expired"] = True
+                if row.pop("_saved_journal_unknown", False) is True or row.get("cancel_journal_expired"):
                     row["journal_unavailable"] = True
                     row["err_cnt"] = None
                 for key in ("label", "error_msg", "summary"):
@@ -463,7 +473,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 "SELECT q.id, q.status, q.total_items, q.done_items, q.created_at,"
                 " q.started_at, q.finished_at, q.scheduled_for,"
                 f" {op_status.sql_lifecycle('q.')} AS lifecycle, "
-                + _saved_journal_unknown_sql("q") + ", " + _JOURNAL_COLS
+                + _saved_journal_unknown_sql("q") + ", " + _cancel_journal_expiry_sql("q")
+                + ", " + _JOURNAL_COLS
                 + " FROM operation_queue q" + _JOURNAL_JOINS
                 + " WHERE q.id=$1 AND q.owner_id=$2", op_id, uid)
         except Exception as exc:
@@ -474,9 +485,10 @@ def setup_routes(app: web.Application, pool) -> None:
         d = {key: row[key] for key in _OP_LIVE_FIELDS}
         d["operation_id"] = str(op_id)
         _operation_iso(d)
-        _apply_operation_journal(
-            d, None if row.get("_saved_journal_unknown") is True else row, op_id,
-        )
+        if row.get("_cancel_journal_expired") is True:
+            d["cancel_journal_expired"] = True
+        hidden = row.get("_saved_journal_unknown") is True or d.get("cancel_journal_expired")
+        _apply_operation_journal(d, None if hidden else row, op_id)
         resp = _json_resp(d)
         resp.headers["Cache-Control"] = "no-store"
         return resp
@@ -508,6 +520,7 @@ def setup_routes(app: web.Application, pool) -> None:
             "q.created_at, q.started_at, q.finished_at, q.scheduled_for, "
             "COALESCE(q.result->>'summary', q.result->>'reason') AS summary, "
             "q.result AS _result, q.params AS _params, " + _saved_journal_unknown_sql("q")
+            + ", " + _cancel_journal_expiry_sql("q")
         )
         _owned = " WHERE q.id=$1 AND q.owner_id=$2"
         try:
@@ -536,7 +549,9 @@ def setup_routes(app: web.Application, pool) -> None:
         # Internal evidence is never returned as raw fields; only the redacted
         # preview and the derived buckets go through the public response.
         journal_keys = ("counts", "event_target", "event_status", "message", "age_s", "event_id")
-        saved_unknown = d.pop("_saved_journal_unknown", False) is True
+        if d.pop("_cancel_journal_expired", False) is True:
+            d["cancel_journal_expired"] = True
+        saved_unknown = d.pop("_saved_journal_unknown", False) is True or d.get("cancel_journal_expired")
         has_evidence = "counts" in d and not saved_unknown
         if saved_unknown:
             d["err_cnt"] = None
