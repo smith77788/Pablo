@@ -38,7 +38,8 @@ async def _schema(pool):
             finished_at timestamptz, done_items integer, params jsonb,
             owner_id bigint DEFAULT 9729771, op_type text DEFAULT 'bulk_join',
             label text, total_items integer DEFAULT 3, created_at timestamptz DEFAULT NOW(),
-            dead_letter_receipt_due_at timestamptz, journal_pruned boolean DEFAULT false
+            dead_letter_receipt_due_at timestamptz, journal_pruned boolean DEFAULT false,
+            last_error text
         );
         CREATE TABLE public.broadcasts (
             id integer PRIMARY KEY, status text NOT NULL, status_note text,
@@ -251,6 +252,16 @@ async def test_restore_hold_denies_history_based_replay_on_bot_and_signed_api(mo
                 async with client.request(method, path, headers=bearer, **kwargs) as res:
                     assert res.status == 409, (path, await res.text())
                     assert message in await res.text()
+            async with client.post("/api/miniapp/operations/retry_failed", headers=bearer, json={}) as res:
+                assert res.status == 409
+                assert message in await res.text()
+            foreign = {"Authorization": "Bearer " + make_token(owner + 1, secret)}
+            async with client.post("/api/miniapp/operations/retry_failed", headers=foreign, json={}) as res:
+                assert res.status == 200
+                assert (await res.json())["retried"] == 0
+            await pool.execute(
+                "UPDATE operation_queue SET created_at=now()-interval '8 days' WHERE owner_id=$1", owner
+            )
             async with client.post("/api/miniapp/operations/retry_failed", headers=bearer, json={}) as res:
                 assert res.status == 200
                 assert (await res.json())["retried"] == 0
