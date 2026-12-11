@@ -266,3 +266,41 @@ for(const width of [320,390])test(`${width}px Back before a covered console read
   assert.deepEqual(writes,[]);
   assert.equal(auth.length,before);
 });
+
+for(const width of [320,390])test(`${width}px identical scoped saves cannot share a previous session's request`,async t=>{
+  const {p,auth,writes,hold,takeWrite}=await fixture(t,width);
+  const route='/api/miniapp/account/10/dialog/200/send';
+  const initialAuth=auth.length;
+  hold();
+  await p.evaluate(path=>{
+    const options={method:'POST',body:JSON.stringify({text:'synthetic fixture'}),editorScope:_editorAuth()};
+    const observed=promise=>promise.then(value=>({value}),error=>({error:error.message}));
+    window.saveA=observed(api(path,options));
+    window.doubleA=observed(api(path,options));
+  },route);
+  const first=await takeWrite();
+  await p.evaluate(path=>{
+    // New authorization proof, same bearer and identical request bytes. All
+    // traffic, including the synthetic write and auth, is route-fulfilled.
+    tg.initData='different-fixture-proof';
+    const options={method:'POST',body:JSON.stringify({text:'synthetic fixture'}),editorScope:_editorAuth()};
+    window.saveB=api(path,options).then(value=>({value}),error=>({error:error.message}));
+  },route);
+  const second=await takeWrite();
+  assert.equal(second.body,first.body);
+  await first.reply(401,{detail:'Old synthetic request'});
+  for(const run of ['saveA','doubleA']){
+    const reply=await p.evaluate(run=>window[run],run);
+    assert.match(reply.error,/Сеанс или форма изменились/);
+  }
+  await p.evaluate(path=>{
+    const options={method:'POST',body:JSON.stringify({text:'synthetic fixture'}),editorScope:_editorAuth()};
+    window.doubleB=api(path,options);
+  },route);
+  assert.deepEqual(writes,[route,route]);
+  await second.reply(200,{source:'second-scoped-transport'});
+  assert.deepEqual(await p.evaluate(()=>window.saveB),{value:{source:'second-scoped-transport'}});
+  assert.deepEqual(await p.evaluate(()=>window.doubleB),{source:'second-scoped-transport'});
+  assert.deepEqual(writes,[route,route]);
+  assert.equal(auth.length,initialAuth);
+});

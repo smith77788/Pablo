@@ -10911,15 +10911,12 @@ async function api(path, opts={}) {
   const _isFormBody = (typeof FormData !== 'undefined' && opts.body instanceof FormData);
   if (_m === 'GET' || _isFormBody) return _apiRaw(path, opts);
   const _key = _m + ' ' + path + ' ' + (typeof opts.body === 'string' ? opts.body : '');
-  const _running = _API_INFLIGHT.get(_key);
+  // One key is valid only within the same authorization context.
+  const _pending = opts.editorScope?.pending || _API_INFLIGHT;
+  const _running = _pending.get(_key);
   if (_running) return _running;
-  const _scopePending = opts.editorScope?.pending;
-  const _p = _apiRaw(path, opts).finally(() => {
-    _API_INFLIGHT.delete(_key);
-    if (_scopePending) _scopePending.delete(_key);
-  });
-  _API_INFLIGHT.set(_key, _p);
-  if (_scopePending) _scopePending.set(_key, _p);
+  const _p = _apiRaw(path, opts).finally(() => { _pending.delete(_key); });
+  _pending.set(_key, _p);
   return _p;
 }
 
