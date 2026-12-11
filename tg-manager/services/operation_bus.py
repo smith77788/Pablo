@@ -1109,6 +1109,22 @@ class ProjectPublishReviewRequired(PermissionError):
         super().__init__(message)
 
 
+JOURNAL_RESULT_UNCONFIRMED = (
+    "Итоги по целям не подтверждены. Повтор не запущен. Сверьте фактический результат операции."
+)
+
+
+class OperationJournalReviewRequired(ProjectPublishReviewRequired):
+    def __init__(self) -> None:
+        super().__init__(JOURNAL_RESULT_UNCONFIRMED)
+
+
+def sql_journal_result_unconfirmed(prefix=""):
+    # Prefixes below are fixed SQL identifiers, never user input.
+    return (f"({prefix}status='failed' AND "
+            f"COALESCE({prefix}result->'journal_unavailable'='true'::jsonb, FALSE))")
+
+
 async def _check_project_publish_derivation(
     pool, owner_id: int, params: dict, source_id: int, *, catalog_since: str,
 ) -> None:
@@ -1335,6 +1351,14 @@ async def submit(
            )""", owner_id, lineage, op_status.RESTORE_REVIEW_MESSAGE,
     ):
         raise ProjectPublishReviewRequired(op_status.RESTORE_REVIEW_MESSAGE)
+
+    if lineage and await pool.fetchval(
+        f"""SELECT EXISTS (
+             SELECT 1 FROM operation_queue WHERE owner_id=$1 AND id=ANY($2::int[])
+               AND {sql_journal_result_unconfirmed()}
+           )""", owner_id, lineage,
+    ):
+        raise OperationJournalReviewRequired()
 
     if factory_launch:
         if op_type not in ("bulk_create_channels", "bot_factory"):
@@ -2280,6 +2304,61 @@ async def retry_family_ids(
     return family
 
 
+async def owned_recovery_journal_family(conn: asyncpg.Connection, op_id: int, owner_id: int) -> list[int]:
+    """Bounded receipt witness, read in the caller's read-only snapshot."""
+    def unavailable():
+        return RetryChainUnreadable("Полную цепочку журнала владельца подтвердить не удалось")
+
+    # Retention marks rows before deleting any receipts. A surviving suffix
+    # does not restore provenance, nor does a missing field on non-object JSON.
+    family = [op_id]
+    seen = {op_id}
+    current = op_id
+    for depth in range(RETRY_CHAIN_MAX + 1):
+        row = await conn.fetchrow(
+            """SELECT params->>'retry_of_op' AS src, journal_pruned,
+                      jsonb_typeof(params)='object' AS params_object
+                 FROM operation_queue WHERE id=$1 AND owner_id=$2""",
+            current, owner_id,
+        )
+        if row is None or row["journal_pruned"] is True or row["params_object"] is not True:
+            raise unavailable()
+        ref = row["src"]
+        if ref is None:
+            break
+        if (depth >= RETRY_CHAIN_MAX or not isinstance(ref, str) or not 0 < len(ref) <= 10
+                or ref[0] == "0" or not ref.isascii() or not ref.isdecimal()):
+            raise unavailable()
+        current = int(ref)
+        if current > 2147483647 or current in seen:
+            raise unavailable()
+        family.append(current)
+        seen.add(current)
+
+    # The extra row/depth query distinguishes a full graph exactly at the
+    # bound from one whose unvisited tail would invalidate a final counter.
+    frontier = list(family)
+    for depth in range(RETRY_CHAIN_MAX + 1):
+        remaining = RETRY_FAMILY_MAX - len(family)
+        rows = await conn.fetch(
+            """SELECT id, journal_pruned, jsonb_typeof(params)='object' AS params_object
+                 FROM operation_queue WHERE owner_id=$1
+                 AND params->>'retry_of_op' = ANY($2::text[])
+                 AND NOT (id = ANY($3::bigint[]))
+                ORDER BY id LIMIT $4""",
+            owner_id, [str(i) for i in frontier], family, remaining + 1,
+        )
+        if not rows:
+            return family
+        if depth >= RETRY_CHAIN_MAX or len(rows) > remaining:
+            raise unavailable()
+        if any(row["journal_pruned"] is True or row["params_object"] is not True for row in rows):
+            raise unavailable()
+        frontier = [row["id"] for row in rows]
+        family.extend(frontier)
+    raise unavailable()
+
+
 def retry_targets_meta(op_type: str) -> dict | None:
     """Описание точечного повтора для op_type. None — повтор не поддержан."""
     meta = (OP_REGISTRY.get(op_type) or {}).get("retry_targets")
@@ -2485,6 +2564,7 @@ async def submit_retry_failed(
         f"SELECT owner_id, op_type, params, status, {op_status.sql_error_reason()} AS error_msg, "
         "       (result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
         "       (dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
+        f"       {sql_journal_result_unconfirmed()} AS journal_result_unconfirmed, "
         "       (result->>'project_publish_scope_refused' IS NOT NULL "
         "        OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required "
         "FROM operation_queue WHERE id=$1", src_op_id
@@ -2625,7 +2705,9 @@ async def resubmit_unfinished(
     from services import op_status as _ost
 
     rows = await pool.fetch(
-        f"""SELECT id, op_type, params, label, total_items FROM operation_queue
+        f"""SELECT id, op_type, params, label, total_items,
+                   {sql_journal_result_unconfirmed()} AS journal_result_unconfirmed
+              FROM operation_queue
            WHERE owner_id=$1 AND status IN {_ost.sql_unfinished_list()}
              AND created_at > NOW() - ($2 * INTERVAL '1 hour')
              AND (dead_letter_receipt_due_at IS NULL OR result IS NOT NULL)
@@ -2649,7 +2731,12 @@ async def resubmit_unfinished(
         owner_id, hours, _ost.RESTORE_REVIEW_MESSAGE)
     retried, skipped, dropped, plan_blocked = 0, 0, 0, 0
     pending = busy = False
+    journal_review_required = 0
     for r in (rows or []):
+        if r.get("journal_result_unconfirmed") is True:
+            journal_review_required += 1
+            skipped += 1
+            continue
         if r["op_type"] == "mass_publish":
             skipped += 1
             continue
@@ -2680,6 +2767,10 @@ async def resubmit_unfinished(
             pending = True
         except DeadLetterSourceBusy:
             busy = True
+        except OperationJournalReviewRequired:
+            # The preflight can also see a newer outcome than this list did.
+            journal_review_required += 1
+            skipped += 1
         except PlanRequiredError:
             # Отдельно от skipped: «нечего повторять» и «тариф не пускает» — это
             # разные ответы. Поверхность, которая их смешивала, говорила «нет
@@ -2692,7 +2783,8 @@ async def resubmit_unfinished(
         pending = await has_pending_dead_letter_receipt(pool, owner_id, hours)
     return {"ok": True, "retried": retried, "skipped": skipped,
             "recurrence_dropped": dropped, "plan_blocked": plan_blocked,
-            "receipt_pending": pending, "receipt_source_busy": busy}
+            "receipt_pending": pending, "receipt_source_busy": busy,
+            "journal_review_required": journal_review_required}
 
 
 def retry_stop_blocker(operation) -> str | None:
@@ -2702,6 +2794,8 @@ def retry_stop_blocker(operation) -> str | None:
         return op_status.RESTORE_REVIEW_MESSAGE
     if evidence.get("status") == "failed" and evidence.get("receipt_pending") is True:
         return DEAD_LETTER_RECEIPT_PENDING_MESSAGE
+    if evidence.get("status") == "failed" and evidence.get("journal_result_unconfirmed") is True:
+        return JOURNAL_RESULT_UNCONFIRMED
     if evidence.get("status") == "cancelled" and evidence.get("stop_confirmed") is not True:
         return "Остановка ещё не подтверждена. Дождитесь результата перед повтором."
     return None
@@ -2828,6 +2922,7 @@ async def resubmit_one(pool: asyncpg.Pool, owner_id: int, op_id: int) -> dict:
         f"{op_status.sql_error_reason()} AS error_msg, "
         "       (result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
         "       (dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
+        f"       {sql_journal_result_unconfirmed()} AS journal_result_unconfirmed, "
         "       (result->>'project_publish_scope_refused' IS NOT NULL "
         "        OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required, "
         "       (SELECT COUNT(*) FROM operation_log ol "

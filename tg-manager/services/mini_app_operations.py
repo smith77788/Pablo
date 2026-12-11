@@ -26,6 +26,20 @@ from services.op_publication_receipt import GEO_CHANNEL_OPERATIONS, publication_
 from services.operation_evidence import safe_diagnostic_text
 
 
+def _saved_journal_unknown_sql(alias):
+    from services.operation_bus import sql_journal_result_unconfirmed
+
+    return sql_journal_result_unconfirmed(alias + ".") + " AS _saved_journal_unknown"
+
+
+def _cancel_journal_expiry_sql(alias):
+    # Presentation only. A pruned journal neither confirms the stop nor
+    # supplies a durable receipt or authorization to repeat the operation.
+    q = alias + "."
+    return (f"({q}status='cancelled' AND {q}journal_pruned IS TRUE"
+            f" AND ({q}result IS NULL OR {q}result='null'::jsonb)) AS _cancel_journal_expired")
+
+
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты очереди операций на приложении мини-аппа."""
     from services.mini_app_api import (
@@ -269,7 +283,7 @@ def setup_routes(app: web.Application, pool) -> None:
                           oq.scheduled_for,
                           (oq.result->>'project_publish_scope_refused' IS NOT NULL
                            OR oq.result->>'recurring_stop_reason' IS NOT NULL) AS project_review_required,
-                          {_err_sub}"""
+                          {_saved_journal_unknown_sql("oq")}, {_cancel_journal_expiry_sql("oq")}, {_err_sub}"""
         _scope = "oq.owner_id=$1" + (project_predicate("oq.") if project_id else "")
         _args = project_args.copy()
         # Статус — ПЕРВЫМ после владельца: он остаётся $2 (сторож параметров).
@@ -340,6 +354,11 @@ def setup_routes(app: web.Application, pool) -> None:
             if record["id"] is not None:
                 row = dict(record)
                 del row["_total"], row["_counts"]
+                if row.pop("_cancel_journal_expired", False) is True:
+                    row["cancel_journal_expired"] = True
+                if row.pop("_saved_journal_unknown", False) is True or row.get("cancel_journal_expired"):
+                    row["journal_unavailable"] = True
+                    row["err_cnt"] = None
                 for key in ("label", "error_msg", "summary"):
                     if key in row:
                         row[key] = safe_diagnostic_text(row[key])
@@ -349,7 +368,10 @@ def setup_routes(app: web.Application, pool) -> None:
         # (`operation_bus.retry_targets_meta`), и кнопка, которая у половины
         # типов отвечает «не поддержано», — тот же тупик, только с тапом.
         for r in rows:
-            r["retry_targets_ok"] = _obus.supports_retry_failed(str(r["op_type"]))
+            r["retry_targets_ok"] = (
+                r.get("journal_unavailable") is not True
+                and _obus.supports_retry_failed(str(r["op_type"]))
+            )
         return _json_resp({
             "operations": rows,
             "total": int(total or 0),
@@ -450,7 +472,9 @@ def setup_routes(app: web.Application, pool) -> None:
             row = await pool.fetchrow(
                 "SELECT q.id, q.status, q.total_items, q.done_items, q.created_at,"
                 " q.started_at, q.finished_at, q.scheduled_for,"
-                f" {op_status.sql_lifecycle('q.')} AS lifecycle, " + _JOURNAL_COLS
+                f" {op_status.sql_lifecycle('q.')} AS lifecycle, "
+                + _saved_journal_unknown_sql("q") + ", " + _cancel_journal_expiry_sql("q")
+                + ", " + _JOURNAL_COLS
                 + " FROM operation_queue q" + _JOURNAL_JOINS
                 + " WHERE q.id=$1 AND q.owner_id=$2", op_id, uid)
         except Exception as exc:
@@ -461,7 +485,10 @@ def setup_routes(app: web.Application, pool) -> None:
         d = {key: row[key] for key in _OP_LIVE_FIELDS}
         d["operation_id"] = str(op_id)
         _operation_iso(d)
-        _apply_operation_journal(d, row, op_id)
+        if row.get("_cancel_journal_expired") is True:
+            d["cancel_journal_expired"] = True
+        hidden = row.get("_saved_journal_unknown") is True or d.get("cancel_journal_expired")
+        _apply_operation_journal(d, None if hidden else row, op_id)
         resp = _json_resp(d)
         resp.headers["Cache-Control"] = "no-store"
         return resp
@@ -492,7 +519,8 @@ def setup_routes(app: web.Application, pool) -> None:
             f"{op_status.sql_error_reason('q.')} AS error_msg, "
             "q.created_at, q.started_at, q.finished_at, q.scheduled_for, "
             "COALESCE(q.result->>'summary', q.result->>'reason') AS summary, "
-            "q.result AS _result, q.params AS _params"
+            "q.result AS _result, q.params AS _params, " + _saved_journal_unknown_sql("q")
+            + ", " + _cancel_journal_expiry_sql("q")
         )
         _owned = " WHERE q.id=$1 AND q.owner_id=$2"
         try:
@@ -521,7 +549,12 @@ def setup_routes(app: web.Application, pool) -> None:
         # Internal evidence is never returned as raw fields; only the redacted
         # preview and the derived buckets go through the public response.
         journal_keys = ("counts", "event_target", "event_status", "message", "age_s", "event_id")
-        has_evidence = "counts" in d
+        if d.pop("_cancel_journal_expired", False) is True:
+            d["cancel_journal_expired"] = True
+        saved_unknown = d.pop("_saved_journal_unknown", False) is True or d.get("cancel_journal_expired")
+        has_evidence = "counts" in d and not saved_unknown
+        if saved_unknown:
+            d["err_cnt"] = None
         fields = {key: d.pop(key, None) for key in journal_keys}
         _journal = fields if has_evidence else None
         d["operation_id"] = str(op_id)
@@ -1339,6 +1372,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 f"{op_status.sql_error_reason()} AS error_msg, "
                 f"(result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
                 f"(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
+                f"{_obus.sql_journal_result_unconfirmed()} AS journal_result_unconfirmed, "
                 f"(result->>'project_publish_scope_refused' IS NOT NULL "
                 f" OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required, "
                 f"{_err_cnt} "
@@ -1527,7 +1561,7 @@ def setup_routes(app: web.Application, pool) -> None:
 
         retried, skipped = [], []
         dropped_schedules = 0
-        review_required = 0
+        review_required = journal_review_required = 0
         receipts_pending = sources_busy = 0
         chosen = candidates[:25]    # потолок: не заваливаем очередь одним нажатием
         # Параметры всех выбранных операций — ОДНИМ запросом. Раньше здесь был
@@ -1581,6 +1615,9 @@ def setup_routes(app: web.Application, pool) -> None:
             except _obus.DeadLetterSourceBusy as exc:
                 sources_busy += 1
                 skipped.append({"id": int(c["id"]), "why": str(exc)})
+            except _obus.OperationJournalReviewRequired as exc:
+                journal_review_required += 1
+                skipped.append({"id": int(c["id"]), "why": str(exc)})
             except _obus.ProjectPublishReviewRequired as exc:
                 review_required += 1
                 skipped.append({"id": int(c["id"]), "why": str(exc)})
@@ -1597,6 +1634,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Не удалось подтвердить источник повтора. Повтор не запущен; попробуйте позже.", 503)
         if not retried and receipts_pending:
             return _err(_obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE, 409)
+        if not retried and journal_review_required:
+            return _err(_obus.JOURNAL_RESULT_UNCONFIRMED, 409)
         if not retried and review_required:
             return _err(_obus.PROJECT_PUBLISH_REVIEW_MESSAGE, 409)
         if not retried and skipped:
@@ -1609,10 +1648,13 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({
             "ok": True, "retried": len(retried), "skipped": len(skipped),
             "candidates": len(candidates), "left": left, "items": retried[:25],
+            "journal_review_required": journal_review_required,
             "note": (f"Перезапущено {len(retried)}"
                      + (f", пропущено {len(skipped)}" if skipped else "")
                      + (f". Ждут сохранения итога: {receipts_pending}" if receipts_pending else "")
                      + (f". Источник временно недоступен: {sources_busy}" if sources_busy else "")
+                     + (f". Итоги по целям не подтверждены: {journal_review_required}"
+                        if journal_review_required else "")
                      + (f". Нужен новый предпросмотр публикаций: {review_required}" if review_required else "")
                      + (f". Разовым запуском, без копирования расписания: "
                         f"{dropped_schedules}" if dropped_schedules else "")
@@ -1852,6 +1894,7 @@ def setup_routes(app: web.Application, pool) -> None:
             f"{op_status.sql_error_reason()} AS error_msg, "
             "(result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
             "(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
+            f"{_obus.sql_journal_result_unconfirmed()} AS journal_result_unconfirmed, "
             "(result->>'project_publish_scope_refused' IS NOT NULL "
             " OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required "
             "FROM operation_queue WHERE id=$1 AND owner_id=$2", op_id, uid)

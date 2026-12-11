@@ -657,7 +657,8 @@ async def cb_mpub_retry_failed(
     from services import op_status as _ost_reason
     op_row = await pool.fetchrow(
         f"SELECT params, status, {_ost_reason.sql_error_reason()} AS error_msg, "
-        "(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending "
+        "(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
+        f"{operation_bus.sql_journal_result_unconfirmed()} AS journal_result_unconfirmed "
         "FROM operation_queue WHERE id=$1 AND owner_id=$2 AND op_type='mass_publish'",
         src_op_id, callback.from_user.id,
     )

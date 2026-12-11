@@ -132,7 +132,7 @@ def test_crash_after_real_work_is_partial_not_failed():
 
 def test_the_crash_branch_asks_the_classifier():
     branch = _crash_branch()
-    assert "_journal_counters(pool, op_id)" in branch, (
+    assert ("_journal_counters(" in branch and "recovery_owner_id=owner_id" in branch), (
         "после исключения счётчики берутся только из журнала целей")
     assert "op_status.classify_final(" in branch, (
         "исход обязан решать классификатор, а не литерал 'failed'")

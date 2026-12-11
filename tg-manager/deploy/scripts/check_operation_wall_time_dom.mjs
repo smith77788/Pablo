@@ -282,6 +282,11 @@ for(const width of [320,390]) test(width+'px: operation detail never derives a t
     {key:'done',n:2,label:'Выполнены'},{key:'done',n:8,label:'Выполнены'}]}});
   assert.match(await live.innerText(),/Счётчик не подтверждён/);
   assert.equal(await bar.count(),0);
+  await update({...base,status:'cancelled',lifecycle:'stopping',targets:null,
+    journal_unavailable:true,cancel_journal_expired:true});
+  assert.match(await live.innerText(),/Срок хранения журнала истёк. Итог отмены не подтверждён/);
+  assert.doesNotMatch(await live.innerText(),/Журнал временно недоступен|Время окончательной остановки не записано/);
+  assert.match(await screen(p).locator('#opdetBadge').textContent(),/Остановка запрошена/);
   // A complete next snapshot restores the normal count and queue bar.
   await update({...base,total_items:25,done_items:7,targets:null});
   assert.match(await live.innerText(),/7\s*из\s*25/);

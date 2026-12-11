@@ -2164,9 +2164,28 @@ async def _single_account_parked(
     return None
 
 
+async def _owned_journal_count_row(pool, op_id, owner_id, query):
+    """One as-of view of lineage and receipts; retry only the whole read."""
+    async with asyncio.timeout(3.0):
+        for attempt in range(2):
+            try:
+                async with pool.acquire() as conn:
+                    async with conn.transaction(isolation="repeatable_read", readonly=True):
+                        ids = await _obus_reg.owned_recovery_journal_family(conn, op_id, owner_id)
+                        return await conn.fetchrow(query, ids, owner_id)
+            except _obus_reg.RetryChainUnreadable:
+                raise
+            except Exception:
+                if attempt:
+                    raise
+                # Never retry a statement on a failed or earlier snapshot.
+                await asyncio.sleep(_JOURNAL_READ_RETRY_DELAY_S)
+
+
 async def _journal_counters(
     pool: "asyncpg.Pool", op_id: int, *, recovery_owner_id: int | None = None,
-) -> "tuple[int, int]":
+    unknown_on_error: bool = False,
+) -> tuple[int, int] | None:
     """Сколько ЦЕЛЕЙ закрыто успехом и сколько ошибкой — по журналу операции.
 
     Единственный источник правды об объёме сделанного, когда исполнитель
@@ -2185,36 +2204,41 @@ async def _journal_counters(
 
     Для уже отменённой строки запасной итог не нужен: можно дождаться
     читаемого журнала и не сохранять ложный ноль навсегда. На этом пути
-    проверяем принадлежность строк журнала владельцу.
+    проверяем принадлежность строк журнала владельцу. Для сбоя пролога
+    unknown_on_error отличает недоступный журнал от подтверждённого нуля.
     """
     strict = recovery_owner_id is not None
     owner_scope = (
         " AND op_id IN (SELECT id FROM operation_queue WHERE owner_id=$2 "
         "AND id = ANY($1::bigint[])) " if strict else ""
     )
+    query = (
+        "SELECT count(*) FILTER (WHERE ok) AS ok_n, "
+        "       count(*) FILTER (WHERE NOT ok) AS failed_n "
+        "  FROM (SELECT target, bool_or(status='ok') AS ok "
+        "          FROM operation_log "
+        "         WHERE op_id = ANY($1::bigint[]) AND target IS NOT NULL "
+        + _obus_reg.REAL_TARGET_SQL + owner_scope +
+        "           AND status IN ('ok', 'error') "
+        "         GROUP BY target) t"
+    )
     try:
-        row = await _retrying_fetchrow(
-            pool,
-            "SELECT count(*) FILTER (WHERE ok) AS ok_n, "
-            "       count(*) FILTER (WHERE NOT ok) AS failed_n "
-            "  FROM (SELECT target, bool_or(status='ok') AS ok "
-            "          FROM operation_log "
-            "         WHERE op_id = ANY($1::bigint[]) AND target IS NOT NULL "
-            + _obus_reg.REAL_TARGET_SQL + owner_scope +
-            "           AND status IN ('ok', 'error') "
-            "         GROUP BY target) t",
-            await _obus_reg.retry_family_ids(pool, op_id, strict=strict),
-            *((recovery_owner_id,) if strict else ()),
-            log_ctx=f"[journal_counters op={op_id}]")
+        if strict:
+            row = await _owned_journal_count_row(pool, op_id, recovery_owner_id, query)
+        else:
+            row = await _retrying_fetchrow(
+                pool, query, await _obus_reg.retry_family_ids(pool, op_id, strict=False),
+                log_ctx=f"[journal_counters op={op_id}]",
+            )
     except Exception:
         if strict:
             raise
         log_exc_swallow(log, f"op_worker: журнал целей op={op_id} не прочитан")
-        return 0, 0
+        return None if unknown_on_error else (0, 0)
     if not row:
         if strict:
             raise RuntimeError("итоги журнала отменённой операции не прочитаны")
-        return 0, 0
+        return None if unknown_on_error else (0, 0)
     # Разбор итогов тоже под защитой: обычный отчёт сохраняет запасной
     # ответ (0, 0), а восстановление ждёт следующее чтение.
     # оба вызова этого помощника стоят на путях закрытия операции, причём на
@@ -2227,7 +2251,42 @@ async def _journal_counters(
         if strict:
             raise
         log_exc_swallow(log, f"op_worker: итоги журнала op={op_id} не разобраны")
-        return 0, 0
+        return None if unknown_on_error else (0, 0)
+
+
+async def _recover_prologue_journal(pool, op_id, owner_id, op_type, claimed_at):
+    """One independent read, only for an exact standalone attempt with receipts."""
+    try:
+        counts = await asyncio.wait_for(pool.fetchrow(
+            """WITH exact AS (
+                  SELECT q.id FROM operation_queue q
+                   WHERE q.id=$1 AND q.owner_id=$2 AND q.op_type=$3
+                     AND q.status='running' AND q.claimed_by=$4 AND q.started_at=$5
+                     AND q.pause_requested IS NOT TRUE AND q.requires_approval IS NOT TRUE
+                     AND (q.scheduled_for IS NULL OR q.scheduled_for<=now())
+                     AND q.result IS NULL AND q.dead_letter_receipt_due_at IS NULL
+                     AND q.journal_pruned IS NOT TRUE AND jsonb_typeof(q.params)='object'
+                     AND NOT (q.params ? 'retry_of_op')
+                     AND NOT EXISTS (
+                          SELECT 1 FROM operation_queue child
+                           WHERE child.owner_id=q.owner_id
+                             AND child.params->>'retry_of_op'=q.id::text)
+               )
+               SELECT count(*) FILTER (WHERE ok) AS ok_n,
+                      count(*) FILTER (WHERE NOT ok) AS failed_n
+                 FROM (
+                       SELECT target,bool_or(status='ok') AS ok
+                         FROM operation_log JOIN exact ON exact.id=operation_log.op_id
+                        WHERE target IS NOT NULL AND status IN ('ok','error')
+            """ + _obus_reg.REAL_TARGET_SQL + " GROUP BY target) receipts",
+            op_id, owner_id, op_type, _WORKER_ID, claimed_at,
+        ), timeout=0.75)
+        if counts and (counts["ok_n"] or counts["failed_n"]):
+            return counts["ok_n"], counts["failed_n"]
+    except Exception:
+        # Failure to verify is not proof of zero, and never starts more work.
+        log.warning("op_worker: резервное чтение журнала пролога op=%s недоступно", op_id)
+    return None
 
 
 async def _declare_total_items(pool: "asyncpg.Pool", op_id: int, n: int) -> None:
@@ -2300,7 +2359,7 @@ async def _own_journal_coverage(pool: "asyncpg.Pool", op_id: int) -> int:
 async def _announce_op_outcome(
     pool: "asyncpg.Pool", op_id: int, owner_id, op_type: str, params,
     status: str, ok, failed, summary: str = "",
-    duration_s: "float | None" = None,
+    duration_s: "float | None" = None, *, journal_unavailable: bool = False,
 ) -> None:
     """Объявить исход операции всем, кроме самой очереди: графики, память, аудит.
 
@@ -2336,9 +2395,11 @@ async def _announce_op_outcome(
         pass
     try:
         from services.organism import spine
+        counted = ({"ok": ok, "failed": failed} if not journal_unavailable
+                   else {"journal_unavailable": True})
         await spine.emit(pool, owner_id, "op_done", {
             "op_id": op_id, "op_type": op_type, "status": status,
-            "ok": ok, "failed": failed, "summary": (summary or "")[:300]})
+            **counted, "summary": (summary or "")[:300]})
     except Exception:
         pass
     try:
@@ -7983,54 +8044,80 @@ async def _run_op_task_guarded(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                         _pro_params = None
                 if not isinstance(_pro_params, dict):
                     _pro_params = {}
-                _pro_ok, _pro_failed = await _journal_counters(pool, op_id)
+                _pro_counts = await _journal_counters(pool, op_id, unknown_on_error=True)
+                _pro_fallback = _pro_counts is None
+                if _pro_fallback:
+                    _pro_counts = await _recover_prologue_journal(
+                        pool, op_id, row["owner_id"], _pro_op_type, claimed_at)
+                _pro_ok, _pro_failed = _pro_counts or (0, 0)
                 _pro_status = op_status.classify_final(
                     op_status.FAILED, ok=_pro_ok, failed=_pro_failed)
                 _pro_preview = _operation_exception_preview(e)
                 _pro_reason = f"Операция не запустилась: {_pro_preview[:200]}"
+                if _pro_counts is None:
+                    _pro_reason += ". Журнал целей не удалось подтвердить."
                 _pro_summary = (
                     f"⚠️ Успело {_pro_ok}, затем операция не смогла запуститься"
                     if _pro_ok else f"❌ {_pro_reason}"
                 )
-                _pro_closed = await _op_closed_by_us(
-                    pool, op_id,
+                _pro_result = {"status": _pro_status, "reason": _pro_reason, "summary": _pro_summary}
+                if _pro_counts is not None:
+                    _pro_result = _normalize_result(
+                        {**_pro_result, "ok": _pro_ok, "failed": _pro_failed},
+                        _pro_op_type, 0.0)
+                else:
+                    _pro_result["journal_unavailable"] = True
+                _pro_update = (
                     "UPDATE operation_queue SET status=$3, finished_at=now(), "
-                    "started_at=NULL, error_msg=COALESCE(error_msg, $1), "
-                    "result=$4::jsonb, acct_wait_since=NULL "
+                    "started_at=NULL, error_msg=COALESCE(error_msg, $1), " +
+                    ("result=COALESCE(result, $4::jsonb), " if _pro_fallback
+                     else "result=$4::jsonb, ") + "acct_wait_since=NULL "
                     f"WHERE id=$2 AND status NOT IN {op_status.sql_terminal_list()} "
                     "AND status='running' AND owner_id=$5 AND claimed_by=$6 AND started_at=$7 "
                     "AND pause_requested IS NOT TRUE AND requires_approval IS NOT TRUE "
-                    "AND (scheduled_for IS NULL OR scheduled_for<=now())",
-                    _pro_reason, op_id, _pro_status,
-                    json.dumps(
-                        _normalize_result(
-                            {"status": _pro_status, "ok": _pro_ok,
-                             "failed": _pro_failed, "reason": _pro_reason,
-                             "summary": _pro_summary},
-                            _pro_op_type, 0.0),
-                        ensure_ascii=False),
-                    row["owner_id"], _WORKER_ID, claimed_at,
-                    log_ctx=f"[run_op_prologue_fail op={op_id}]",
-                    final_status=_pro_status,
+                    "AND (scheduled_for IS NULL OR scheduled_for<=now())"
                 )
+                _pro_args = (_pro_reason, op_id, _pro_status,
+                             json.dumps(_pro_result, ensure_ascii=False),
+                             row["owner_id"], _WORKER_ID, claimed_at)
+                _pro_context = f"[run_op_prologue_fail op={op_id}]"
+                _pro_verify_write = _pro_fallback and _pro_counts is not None
+                _pro_closed = await _op_closed_by_us(
+                    pool, op_id, _pro_update + (" AND result IS NULL" if _pro_verify_write else ""),
+                    *_pro_args, log_ctx=_pro_context, final_status=_pro_status)
+                _pro_receipt_race = False
+                if _pro_verify_write and not _pro_closed:
+                    # If a receipt won after the read, preserve it and end the
+                    # exact attempt, but do not publish our unpersisted counts.
+                    _pro_receipt_race = _pro_closed = await _op_closed_by_us(
+                        pool, op_id, _pro_update + " AND result IS NOT NULL", *_pro_args,
+                        log_ctx=_pro_context, final_status=_pro_status)
                 # Ноль строк — операция уже терминальна (почти всегда отмена
                 # владельцем). Об исходе, которого не было, не докладываем;
                 # то же и при незаписанном финале (разбор — в общей двери).
                 if not _pro_closed:
                     await _park_failed_dispatch_if_held(pool, op_id, row["owner_id"], claimed_at)
-                if _pro_closed:
-                    await _announce_op_outcome(
-                        pool, op_id, row.get("owner_id"), _pro_op_type,
-                        _pro_params, _pro_status, _pro_ok, _pro_failed,
-                        _pro_summary)
+                if _pro_closed and not _pro_receipt_race:
+                    if _pro_counts is not None:
+                        await _announce_op_outcome(
+                            pool, op_id, row.get("owner_id"), _pro_op_type,
+                            _pro_params, _pro_status, _pro_ok, _pro_failed,
+                            _pro_summary)
                     from html import escape as _escape_html
 
-                    await _notify_owner_about_op(
-                        pool, bot, row.get("owner_id"),
+                    _pro_notice = (
                         f"❌ <b>Операция #{op_id}</b> не запустилась: "
-                        f"{_escape_html(_pro_preview[:150], quote=False)}\n\nПопробуйте запустить её снова."
+                        f"{_escape_html(_pro_preview[:150], quote=False)}\n\n"
+                        + ("Журнал целей недоступен. Сверьте фактический результат в деталях операции."
+                           if _pro_counts is None else
+                           f"В журнале подтверждено: успешно {_pro_ok}, ошибок {_pro_failed}. "
+                           "Сверьте итог перед повтором." if _pro_fallback else
+                           "Попробуйте запустить её снова.")
                         + (f"\n\nУже отработанные цели ({_pro_ok}) повтор "
-                           f"пропустит." if _pro_ok else ""),
+                           f"пропустит." if _pro_ok and not _pro_fallback else "")
+                    )
+                    await _notify_owner_about_op(
+                        pool, bot, row.get("owner_id"), _pro_notice,
                         dedup_key=f"prologue-fail:{op_id}", op_id=op_id,
                     )
         except Exception:
@@ -8889,21 +8976,41 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 # операция, разославшая 150 приглашений из 380 и упавшая,
                 # показывала владельцу ровный провал без цифр — то есть
                 # «ничего не вышло» на израсходованном лимите 150 аккаунтов.
-                _crash_ok, _crash_failed = await _journal_counters(pool, op_id)
-                _crash_prog = await _safe_fetchrow(
-                    pool,
-                    "SELECT done_items, total_items FROM operation_queue WHERE id=$1",
-                    op_id, log_ctx=f"[run_op_crash_progress op={op_id}]")
-                _crash_status = op_status.classify_final(
-                    op_status.FAILED, ok=_crash_ok, failed=_crash_failed,
-                    done_items=(_crash_prog["done_items"] if _crash_prog else None),
-                    total_items=(_crash_prog["total_items"] if _crash_prog else None))
-                _crash_result = _normalize_result(
-                    {"status": _crash_status, "ok": _crash_ok,
-                     "failed": _crash_failed, "reason": _failure_preview[:300],
-                     "summary": (f"Операция оборвалась: {_failure_preview[:120]}"
-                                 + (f" · успело: {_crash_ok}" if _crash_ok else ""))},
-                    op_type, round(time.monotonic() - _t_start, 1))
+                try:
+                    _crash_ok, _crash_failed = await _journal_counters(
+                        pool, op_id, recovery_owner_id=owner_id,
+                    )
+                except Exception as journal_error:
+                    # Terminal attempt failure is known; target outcomes are not.
+                    # No numeric defaults for a failed receipt read.
+                    log.warning("crash journal unavailable op=%d (%s)",
+                                op_id, type(journal_error).__name__)
+                    _crash_ok = _crash_failed = None
+                _crash_duration = round(time.monotonic() - _t_start, 1)
+                _crash_unknown = _crash_ok is None
+                if _crash_unknown:
+                    _crash_status = op_status.FAILED
+                    _crash_result = {
+                        "status": _crash_status, "reason": _failure_preview[:300],
+                        "summary": "Операция оборвалась. Итоги по целям не подтверждены.",
+                        "journal_unavailable": True,
+                        "duration_s": _crash_duration, "op_type": op_type,
+                    }
+                else:
+                    _crash_prog = await _safe_fetchrow(
+                        pool,
+                        "SELECT done_items, total_items FROM operation_queue WHERE id=$1",
+                        op_id, log_ctx=f"[run_op_crash_progress op={op_id}]")
+                    _crash_status = op_status.classify_final(
+                        op_status.FAILED, ok=_crash_ok, failed=_crash_failed,
+                        done_items=(_crash_prog["done_items"] if _crash_prog else None),
+                        total_items=(_crash_prog["total_items"] if _crash_prog else None))
+                    _crash_result = _normalize_result(
+                        {"status": _crash_status, "ok": _crash_ok,
+                         "failed": _crash_failed, "reason": _failure_preview[:300],
+                         "summary": (f"Операция оборвалась: {_failure_preview[:120]}"
+                                     + (f" · успело: {_crash_ok}" if _crash_ok else ""))},
+                        op_type, _crash_duration)
                 _dispatch_at = row.get("dispatch_claimed_at")
                 _failure_scope = (owner_id, _WORKER_ID, _dispatch_at) if _dispatch_at is not None else ()
                 _failure_fence = (
@@ -8944,7 +9051,8 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 await _announce_op_outcome(
                     pool, op_id, owner_id, op_type, params, _crash_status,
                     _crash_ok, _crash_failed, _failure_preview,
-                    duration_s=time.monotonic() - _t_started)
+                    duration_s=time.monotonic() - _t_started,
+                    journal_unavailable=_crash_unknown)
                 # Circuit breaker: record failure
                 await _circuit_breaker_record(owner_id, False)
                 # ML pacing engine: feed failure with flood/ban granularity
@@ -9003,6 +9111,8 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                         retry_info = f"\nПопыток: {rc}/{mr} — лимит исчерпан"
                     else:
                         retry_info = "\nОшибка не повторяется (фатальная)"
+                if _crash_unknown:
+                    retry_info = "\nИтоги по целям не подтверждены. Проверьте журнал в деталях операции."
                 await _notify_operation_failed_attempt(
                     pool, bot, owner_id, op_id, op_type, _crash_status, _failure_preview, retry_info)
 

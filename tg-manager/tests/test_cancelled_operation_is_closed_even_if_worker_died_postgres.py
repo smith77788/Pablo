@@ -284,22 +284,31 @@ def test_the_probe_would_notice_a_sweep_that_does_nothing(pool):
         "итог появился в обход двери закрытия")
 
 
+def _inject_owned_receipt_outage(monkeypatch, worker, expected_id):
+    real_read = worker._owned_journal_count_row
+    observed = []
+
+    async def outage(db, op_id, owner_id, query):
+        if (op_id, owner_id) == (expected_id, OWNER):
+            assert "FROM operation_log" in query
+            observed.append(op_id)
+            raise OSError("synthetic outage after scoped journal retries")
+        return await real_read(db, op_id, owner_id, query)
+
+    monkeypatch.setattr(worker, "_owned_journal_count_row", outage)
+    return observed
+
+
 @requires_pg
 def test_orphan_does_not_persist_zero_when_journal_read_is_unavailable(pool, monkeypatch):
     from services import op_worker
 
     op_id = _run(_abandoned(pool))
-    real_fetchrow = op_worker._retrying_fetchrow
-
-    async def _journal_outage(db, query, *args, **kw):
-        if "FROM operation_log" in query:
-            return None
-        return await real_fetchrow(db, query, *args, **kw)
-
     with monkeypatch.context() as outage:
-        outage.setattr(op_worker, "_retrying_fetchrow", _journal_outage)
+        observed = _inject_owned_receipt_outage(outage, op_worker, op_id)
         assert _sweep(pool) == 0
         assert _run(_result(pool, op_id)) is None
+        assert observed == [op_id]
     assert _sweep(pool) == 1
     assert _run(_result(pool, op_id))["ok"] == 3
 
@@ -387,21 +396,16 @@ def test_deferred_cancel_recovers_verified_counts_after_journal_outage(
     from services import op_worker, operation_bus
 
     op_id = _run(_returned_to_queue(pool))
-    original_fetch = op_worker._retrying_fetchrow
     announced = []
-
-    async def _outage(db, query, *args, **kwargs):
-        if "FROM operation_log" in query:
-            return None
-        return await original_fetch(db, query, *args, **kwargs)
 
     async def _announce(*args, **kwargs):
         announced.append(args[1])
 
     monkeypatch.setattr(op_worker, "_announce_op_outcome", _announce)
     with monkeypatch.context() as outage:
-        outage.setattr(op_worker, "_retrying_fetchrow", _outage)
+        observed = _inject_owned_receipt_outage(outage, op_worker, op_id)
         assert _run(operation_bus.cancel(pool, op_id, OWNER))
+        assert observed == [op_id]
     assert _run(pool.fetchval("SELECT status FROM operation_queue WHERE id=$1", op_id)) == "cancelled"
     assert _run(_result(pool, op_id)) is None
     assert announced == []
