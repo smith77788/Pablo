@@ -600,26 +600,91 @@ async function saveBotExtraUsername(clear) {
   finally { btn.disabled = false; }
 }
 
+function _botNoteClose() {
+  _botNote = null;
+  const ta = document.getElementById('noteText');
+  ta.value = '';
+  ta.readOnly = document.getElementById('noteSave').disabled = true;
+  ta.placeholder = 'Откройте заметку из карточки бота';
+  document.getElementById('noteErr').textContent = '';
+}
+
+function _botNoteCurrent(state) {
+  return !!state && state === _botNote && state.scope === _editorAuth() &&
+    document.getElementById('s-botnote').classList.contains('show');
+}
+
+function _syncBotNoteScope() { if (_botNote) _editorAuth(); }
+for (const event of ['focus','pageshow','storage']) window.addEventListener(event,_syncBotNoteScope);
+document.addEventListener('visibilitychange',_syncBotNoteScope);
+
+// A reopened note must read after a pending local write, not beside it.
+async function _botNoteLoad(botId) {
+  if (!Number.isSafeInteger(botId) || botId < 1) return;
+  const state = _botNote = {botId, scope:_editorAuth()};
+  const active = () => _botNoteCurrent(state);
+  const ta = document.getElementById('noteText');
+  const err = document.getElementById('noteErr');
+  const save = document.getElementById('noteSave');
+  err.textContent = ta.value = '';
+  ta.readOnly = save.disabled = true;
+  ta.placeholder = 'Загрузка заметки…';
+  try {
+    await state.scope.noteWrites?.get(botId)?.catch(()=>{});
+    if (!active()) return;
+    const d = await api('/api/miniapp/bot/'+botId+'/note', {editorScope:state.scope,editorActive:active});
+    if (!active()) return;
+    if (typeof d?.note !== 'string') throw Error('Заметка не подтверждена');
+    ta.value = d.note;
+    ta.readOnly = save.disabled = false;
+    state.ready = true;
+    ta.placeholder = 'Например: продажи, тест, клиент X…';
+  } catch(e) {
+    if (!active()) return;
+    ta.placeholder = 'Заметка не загрузилась';
+    err.textContent = errRu(e, 'Не удалось загрузить заметку') + ' ';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'btn btn-s';
+    retry.textContent = 'Повторить';
+    retry.onclick = () => active() && _botNoteLoad(botId);
+    err.append(retry);
+  }
+}
+
+
 async function openBotNote(botId) {
+  const id = Number(botId);
+  if (!Number.isSafeInteger(id) || id < 1 || String(id) !== String(botId)) return;
   push('s-botnote');
-  _botNoteLoad(botId);
+  await _botNoteLoad(id);
 }
 
 async function saveBotNote() {
-  const ta = document.getElementById('noteText');
-  const errEl = document.getElementById('noteErr');
-  // Сохранять то, чего не видели, нельзя: прошлая заметка ушла бы под запись.
-  if (!ta.dataset.loaded) {
-    errEl.textContent = 'Заметка ещё не загрузилась — сохранение затёрло бы прошлую.';
-    return;
-  }
+  const state = _botNote, active = () => _botNoteCurrent(state);
+  if (!active() || !state.ready || state.saving) return;
+  const ta = document.getElementById('noteText'), save = document.getElementById('noteSave');
+  const err = document.getElementById('noteErr');
   const note = ta.value.trim();
-  errEl.textContent='';
+  state.saving = ta.readOnly = save.disabled = true;
+  err.textContent = '';
+  const writes = state.scope.noteWrites ??= new Map();
+  const write = api('/api/miniapp/bot/'+state.botId+'/note', {
+    method:'PUT', body:JSON.stringify({note}), editorScope:state.scope, editorActive:active
+  });
+  writes.set(state.botId, write);
   try {
-    await api('/api/miniapp/bot/'+NOTE_BOT_ID+'/note', {method:'PUT', body:JSON.stringify({note})});
+    const r = await write;
+    if (!active()) return;
+    if (r?.ok !== true) throw Error('Не удалось подтвердить сохранение');
     toast(note ? '✅ Заметка сохранена' : '🗑 Заметка удалена');
     back();
-  } catch(e) { errEl.textContent=errRu(e,'Ошибка'); }
+  } catch(e) {
+    if (active()) err.textContent = errRu(e, 'Не удалось сохранить заметку');
+  } finally {
+    writes.delete(state.botId);
+    if (active()) state.saving = ta.readOnly = save.disabled = false;
+  }
 }
 
 async function openBotCommands(botId) {
