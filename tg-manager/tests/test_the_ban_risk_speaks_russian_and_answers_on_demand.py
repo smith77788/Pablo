@@ -90,22 +90,16 @@ def test_the_account_statuses_have_russian_names():
         )
 
 
-def test_the_door_exists_and_checks_ownership_before_the_engine():
-    assert "/api/miniapp/account/{acc_id}/ban_risk" in api_routes(), (
-        "нет двери к риску бана — спросить его по своей воле негде"
-    )
-    body = API[API.index("async def account_ban_risk("):]
-    body = body[:body.index("\n    app.router.add_get")]
-    # Докстринг объясняет, зачем нужна проверка, и сам называет движок:
-    # мерку порядка строим по КОДУ, а не по объяснению.
-    body = body[body.index('"""', body.index('"""') + 3) + 3:]
-    own = body.index("owner_id=$2")
-    engine = body.index("predict_ban_risk")
-    assert own < engine, (
-        "владение проверяется ПОСЛЕ движка — по чужому id вернётся чужая "
-        "активность"
-    )
-    assert "404" in body, "чужой аккаунт не отвергается как «не найден»"
+def test_the_door_uses_the_owned_snapshot():
+    assert "/api/miniapp/account/{acc_id}/ban_risk" in api_routes()
+    body = API[API.index("async def account_ban_risk("):].split("\n    app.router.add_get", 1)[0]
+    assert "predict_owned_ban_risk(pool, acc_id, uid)" in body
+    assert "if pred is None:" in body and "404" in body
+    query = ENGINE.split("async def predict_owned_ban_risk(", 1)[1].split(
+        "\nasync def predict_campaign_success(", 1
+    )[0]
+    assert query.count("await pool.fetchrow(") == 1
+    assert "a.owner_id=$2" in query and "j.owner_id=a.owner_id" in query
 
 
 def test_the_reasons_are_not_cut_on_the_way_out():

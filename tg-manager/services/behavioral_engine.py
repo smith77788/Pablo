@@ -838,18 +838,11 @@ async def predict_ban_risk(pool: asyncpg.Pool, account_id: int) -> dict:
         if not recent_ops:
             return {"risk_level": "low", "risk_score": 0, "reasons": []}
         
-        risk_score = 0
-        reasons = []
-        
         # Count failures. operation_audit.result — смешанный словарь: op_worker
         # (главный писатель) пишет 'failed', другие пути — 'error'. Считаем оба,
         # иначе fail_rate слеп к большинству реальных провалов.
         failures = sum(1 for op in recent_ops if op["result"] in ("error", "failed"))
         fail_rate = failures / len(recent_ops) if recent_ops else 0
-        
-        if fail_rate > 0.3:
-            risk_score += 30
-            reasons.append(f"сбоев за сутки {fail_rate:.0%} — операции через этот аккаунт падают")
         
         # Check for flood events
         flood_ops = await pool.fetch(
@@ -859,44 +852,78 @@ async def predict_ban_risk(pool: asyncpg.Pool, account_id: int) -> dict:
             account_id,
         )
         flood_count = flood_ops[0]["cnt"] if flood_ops else 0
-        if flood_count > 0:
-            risk_score += min(flood_count * 20, 50)
-            reasons.append(f"ограничений по флуду за сутки: {flood_count}")
-        
         # Check account health status
         acc = await pool.fetchrow(
             "SELECT acc_status, trust_score FROM tg_accounts WHERE id=$1",
             account_id,
         )
-        if acc:
-            if acc["acc_status"] in ("cooldown", "spamblock"):
-                risk_score += 40
-                reasons.append("статус аккаунта: "
-                               + _ACC_STATUS_RU.get(acc["acc_status"], acc["acc_status"]))
-            trust = float(acc.get("trust_score") or 0.5)
-            if trust < 0.3:
-                risk_score += 25
-                reasons.append(f"низкое доверие: {trust:.2f}")
-        
-        # Determine risk level
-        if risk_score >= 70:
-            risk_level = "critical"
-        elif risk_score >= 50:
-            risk_level = "high"
-        elif risk_score >= 25:
-            risk_level = "medium"
-        else:
-            risk_level = "low"
-        
-        return {
-            "risk_level": risk_level,
-            "risk_score": min(risk_score, 100),
-            "reasons": reasons,
-        }
+        return _ban_risk_summary(fail_rate, flood_count, acc)
     except Exception as e:
         log.warning("predict_ban_risk failed for account %d: %s", account_id, e)
         return {"risk_level": "unknown", "risk_score": 0,
                 "reasons": ["оценка не посчиталась"]}
+
+
+def _ban_risk_summary(fail_rate: float, flood_count: int, acc) -> dict:
+    risk_score = 0
+    reasons = []
+    if fail_rate > 0.3:
+        risk_score += 30
+        reasons.append(f"сбоев за сутки {fail_rate:.0%} — операции через этот аккаунт падают")
+
+    if flood_count > 0:
+        risk_score += min(flood_count * 20, 50)
+        reasons.append(f"ограничений по флуду за сутки: {flood_count}")
+
+    if acc:
+        if acc["acc_status"] in ("cooldown", "spamblock"):
+            risk_score += 40
+            reasons.append("статус аккаунта: "
+                           + _ACC_STATUS_RU.get(acc["acc_status"], acc["acc_status"]))
+        trust = float(acc.get("trust_score") or 0.5)
+        if trust < 0.3:
+            risk_score += 25
+            reasons.append(f"низкое доверие: {trust:.2f}")
+
+    # Determine risk level
+    if risk_score >= 70:
+        risk_level = "critical"
+    elif risk_score >= 50:
+        risk_level = "high"
+    elif risk_score >= 25:
+        risk_level = "medium"
+    else:
+        risk_level = "low"
+
+    return {
+        "risk_level": risk_level,
+        "risk_score": min(risk_score, 100),
+        "reasons": reasons,
+    }
+
+
+async def predict_owned_ban_risk(pool: asyncpg.Pool, account_id: int, owner_id: int) -> dict | None:
+    """Read only this owner's current account and its 24h aggregate in one snapshot."""
+    snapshot = await pool.fetchrow(
+        """SELECT a.acc_status, a.trust_score, observed.total, observed.failed, observed.flood
+           FROM tg_accounts a
+           CROSS JOIN LATERAL (
+               SELECT count(*) AS total,
+                      count(*) FILTER (WHERE j.result IN ('error','failed')) AS failed,
+                      count(*) FILTER (WHERE j.error_msg ILIKE '%flood%') AS flood
+               FROM operation_audit j
+               WHERE j.account_id=a.id AND j.owner_id=a.owner_id
+                 AND j.occurred_at > now() - INTERVAL '24 hours'
+           ) observed
+           WHERE a.id=$1 AND a.owner_id=$2""",
+        account_id, owner_id,
+    )
+    if snapshot is None:
+        return None
+    if not snapshot["total"]:
+        # Preserve the existing classifier's no-activity behavior.
+        return {"risk_level": "low", "risk_score": 0, "reasons": []}
+    return _ban_risk_summary(snapshot["failed"] / snapshot["total"], snapshot["flood"], snapshot)
 
 
 async def predict_campaign_success(pool: asyncpg.Pool, owner_id: int, op_type: str) -> dict:
