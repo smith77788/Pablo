@@ -24,6 +24,22 @@ const CHROME = process.env.CHROME_BIN || [
 const browser = await chromium.launch(CHROME ? { executablePath: CHROME } : {});
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
 const page = await ctx.newPage();
+// file:// не резолвит абсолютные `/miniapp/*.js` (динамические import()).
+// Отдаём их с диска — как это делает боевой статик-сервер.
+await page.route('**/miniapp/**', async (route) => {
+  const url = new URL(route.request().url());
+  const rel = url.pathname.replace(/^\/+/, '');
+  const file = path.resolve(process.cwd(), rel);
+  try {
+    const body = fs.readFileSync(file);
+    const type = file.endsWith('.js') ? 'text/javascript'
+      : file.endsWith('.css') ? 'text/css'
+      : file.endsWith('.json') ? 'application/json' : 'text/html';
+    await route.fulfill({ status: 200, contentType: type, body });
+  } catch {
+    await route.continue();
+  }
+});
 await page.addInitScript(() => {
   window.Telegram = { WebApp: { ready(){}, expand(){}, initData:'', initDataUnsafe:{ user:{ id:1, first_name:'Test' } }, colorScheme:'dark', themeParams:{}, MainButton:{show(){},hide(){},setText(){},onClick(){}}, BackButton:{show(){},hide(){},onClick(){}}, HapticFeedback:{impactOccurred(){},notificationOccurred(){}}, onEvent(){}, offEvent(){}, openTelegramLink(){}, showAlert(){}, showConfirm(){}, close(){}, setHeaderColor(){}, setBackgroundColor(){} } };
   // Ответы НАРОЧНО скудные: один элемент без необязательных полей. Так ведёт

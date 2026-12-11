@@ -351,12 +351,13 @@ def test_first_open_budget(real):
     эмодзи без нужды снял. Запас после подъёма до 180 — 1 041 байт. Дальше —
     делить обвязку модернизации на ленивый кусок, а не поднимать потолок."""
     _html, sp = real
-    total = len(gzip.compress(sp.html.encode(), 6))
+    from services import miniapp_gzip
+    total = len(miniapp_gzip.compress(sp.html.encode()))
     # Match the gzip path in mini_app_api. Measuring raw asset source counted
     # comments and indentation already removed by the production asset handler.
     for rel, transform in (("telegram-web-app.js", mm.strip_js), ("ui_kit.css", mm.strip_css)):
         asset = mm.safe(transform, _read(rel), rel)
-        total += len(gzip.compress(asset.encode(), 6))
+        total += len(miniapp_gzip.compress(asset.encode(), static_js=rel.endswith(".js")))
     # Официальный SDK https://telegram.org/js/telegram-web-app.js обновлён:
     # Serverless.call и актуальный контракт Mini Apps. SDK gzip вырос с 18438
     # до 20951 байт (+2513). HTML: 158046 → 158087 (+41), прочие стили те же.
