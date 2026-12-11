@@ -1,20 +1,19 @@
 """A locked analytics snapshot must not delay the confirmed health result."""
 import asyncio
 import json
-import os
-from urllib.parse import urlsplit
 
 import asyncpg
 import pytest
 
+from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401 (pytest fixture)
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("blocked", [None, "read", "write", "ack_loss", "combined_budget"])
-async def test_health_result_settles_during_real_snapshot_lock(monkeypatch, blocked):
-    dsn = os.getenv("INFRAGRAM_TEST_DSN")
-    if not dsn:
-        pytest.skip("disposable PostgreSQL required")
-    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+async def test_health_result_settles_during_real_snapshot_lock(monkeypatch, blocked, migrated_local_dsn):
+    # The real dispatcher scans the whole queue; a sibling fixture must not
+    # take this probe's only slot before the snapshot lock is exercised.
+    dsn = migrated_local_dsn
 
     from database import db
     from services import account_health, account_manager, op_worker

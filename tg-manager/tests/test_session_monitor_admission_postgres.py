@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import asyncio
-import os
-from urllib.parse import urlsplit
 
 import asyncpg
 import pytest
+
+from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401 (pytest fixture)
+from tests.isolated_worker_leases import fresh_worker_leases  # noqa: F401 (pytest fixture)
 
 
 @pytest.mark.asyncio
@@ -18,15 +19,16 @@ import pytest
         "same_worker_lease", "other_worker_lease", "cancel_after_grant_before_client",
     ],
 )
-async def test_periodic_monitor_probes_only_current_confirmed_account(monkeypatch, case):
-    dsn = os.getenv("INFRAGRAM_TEST_DSN")
-    if not dsn:
-        pytest.skip("disposable PostgreSQL required")
-    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+async def test_periodic_monitor_probes_only_current_confirmed_account(
+    monkeypatch, case, migrated_local_dsn, fresh_worker_leases,
+):
+    # This monitor intentionally scans the whole DB. Isolate the fixture DB
+    # rather than filtering the returned scan rows or touching other tests' rows.
+    dsn = migrated_local_dsn
 
     from services import account_manager as am
     from services import account_shield
-    from services import op_worker as worker
+    worker = fresh_worker_leases
 
     owner = 9718490
     session = "synthetic-session-monitor-authority"

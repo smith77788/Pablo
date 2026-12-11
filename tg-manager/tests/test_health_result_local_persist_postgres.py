@@ -5,18 +5,17 @@ import json
 import os
 from pathlib import Path
 from statistics import median
-from urllib.parse import urlsplit
 
 import asyncpg
 import pytest
 
+from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401 (pytest fixture)
+
 
 @pytest.mark.asyncio
-async def test_account_health_saved_outcomes_without_redundant_read(monkeypatch):
-    dsn = os.getenv("INFRAGRAM_TEST_DSN")
-    if not dsn:
-        pytest.skip("requires disposable PostgreSQL")
-    assert urlsplit(dsn).hostname in {"127.0.0.1", "::1", "localhost"}
+async def test_account_health_saved_outcomes_without_redundant_read(monkeypatch, migrated_local_dsn):
+    # The worker polls the real queue. Keep neighboring fixture rows out.
+    dsn = migrated_local_dsn
     from database import db
     from services import account_manager as am, op_worker as worker
 

@@ -11,6 +11,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from services.mini_app_auth import make_token
+from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401 (pytest fixture)
 
 DSN = os.getenv("INFRAGRAM_TEST_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="requires disposable PostgreSQL")
@@ -284,8 +285,9 @@ def test_progress_shows_proven_results_and_the_actual_wait_without_enqueuing(mon
     asyncio.run(run())
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["eligible", "wrong_type", "wrong_plan", "foreign_owner", "not_private", "string_flag"])
-def test_wave_deadline_uses_real_completion_and_checks_operation_identity(monkeypatch, case):
+async def test_wave_deadline_uses_real_completion_and_checks_operation_identity(monkeypatch, case, migrated_local_dsn):
     """An early scheduler check neither restarts the wait nor trusts an unrelated receipt."""
     from database import db
     from services import geo_channel_series as series, operation_bus
@@ -297,7 +299,9 @@ def test_wave_deadline_uses_real_completion_and_checks_operation_identity(monkey
     family = f"series-deadline-{case}"
 
     async def run():
-        async with asyncpg.create_pool(DSN, min_size=2, max_size=8) as pool:
+        # This test can intentionally leave a ready second wave. Never expose
+        # its synthetic queue to other tests' real workers.
+        async with asyncpg.create_pool(migrated_local_dsn, min_size=2, max_size=8) as pool:
             account = await pool.fetchval(
                 "INSERT INTO tg_accounts(owner_id,phone,session_str) VALUES($1,$2,'fixture') RETURNING id",
                 owner, family,
@@ -361,4 +365,4 @@ def test_wave_deadline_uses_real_completion_and_checks_operation_identity(monkey
             print(f"Next wave queued {(queued[1]['created_at']-due).total_seconds()*1000:.1f} ms after legal deadline")
             await series.stop(pool, owner, first)
 
-    asyncio.run(run())
+    await run()

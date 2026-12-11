@@ -9,6 +9,8 @@ from urllib.parse import urlsplit
 import asyncpg
 import pytest
 
+from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401 (pytest fixture)
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["healthy", "reset_progress", "reactivate", "weak_restricted", "auth", "weak",
@@ -17,11 +19,10 @@ import pytest
                                  "approval", "successor", "admin", "db_save_down", "db_log_down", "db_lost_ack",
                                  "pre_admission_move", "pre_admission_replace", "pre_admission_lease",
                                  "pre_admission_stopped", "pre_admission_shared_move"])
-async def test_actual_health_worker_persists_only_current_verdict(monkeypatch, case):
-    dsn = os.getenv("INFRAGRAM_TEST_DSN")
-    if not dsn:
-        pytest.skip("local disposable PostgreSQL required")
-    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+async def test_actual_health_worker_persists_only_current_verdict(monkeypatch, case, migrated_local_dsn):
+    # Keep the real dispatcher and its single slot; competing rows in the
+    # shard-wide queue would otherwise apply this test's probe to another job.
+    dsn = migrated_local_dsn
     from database import db
     from services import account_health, account_health_verdict, account_manager as am, op_worker as worker, operation_bus
 

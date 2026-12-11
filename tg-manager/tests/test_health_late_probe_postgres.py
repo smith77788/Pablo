@@ -1,11 +1,11 @@
 """A queued health probe must revalidate its own account before using its session."""
 import asyncio
 import json
-import os
-from urllib.parse import urlsplit
 
 import asyncpg
 import pytest
+
+from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401 (pytest fixture)
 
 
 @pytest.mark.asyncio
@@ -15,11 +15,9 @@ import pytest
     "admin_cached_only", "admin_durable", "admin_permanent",
     "read_outage", "read_outage_after_lost_ack",
 ])
-async def test_health_revalidates_each_account_after_previous_probe(monkeypatch, change):
-    dsn = os.getenv("INFRAGRAM_TEST_DSN")
-    if not dsn:
-        pytest.skip("local disposable PostgreSQL required")
-    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+async def test_health_revalidates_each_account_after_previous_probe(monkeypatch, change, migrated_local_dsn):
+    # The worker polls the real queue. Keep neighboring fixture rows out.
+    dsn = migrated_local_dsn
 
     outage = change.startswith("read_outage")
     admin_case = change.startswith("admin_")

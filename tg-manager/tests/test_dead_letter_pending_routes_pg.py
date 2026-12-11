@@ -9,6 +9,8 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401 (pytest fixture)
+
 
 @pytest.mark.asyncio
 async def test_pending_receipt_is_a_conflict_without_queue_or_quota_admission(monkeypatch):
@@ -265,17 +267,19 @@ async def test_startup_guard_rejects_disabled_admission_trigger():
 
 
 @pytest.mark.asyncio
-async def test_create_pool_does_not_accept_recorded_but_incomplete_schema(monkeypatch):
-    dsn = os.environ.get("INFRAGRAM_TEST_DSN", "")
-    if not dsn or urlsplit(dsn).hostname != "127.0.0.1":
-        pytest.skip("requires disposable loopback PostgreSQL")
+async def test_create_pool_does_not_accept_recorded_but_incomplete_schema(monkeypatch, migrated_local_dsn):
     from database import db
 
+    # This test changes a trigger and invokes the real pool initializer.
+    # Use only this test's fully migrated local database for both operations.
+    dsn = migrated_local_dsn
+    monkeypatch.setattr(db, "DATABASE_URL", dsn)
     monkeypatch.delenv("SCHEMA_STRICT", raising=False)
     created = []
     original = asyncpg.create_pool
 
     async def record_pool(*args, **kwargs):
+        assert args == (dsn,), "create_pool must use the same local schema under test"
         pool = await original(*args, **kwargs)
         created.append(pool)
         return pool
