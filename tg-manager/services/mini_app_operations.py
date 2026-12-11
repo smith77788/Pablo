@@ -23,6 +23,7 @@ from aiohttp import web
 from database.db import BROADCAST_STOP_SOURCE_RETENTION_SQL
 
 from services.op_publication_receipt import GEO_CHANNEL_OPERATIONS, publication_evidence
+from services.operation_evidence import safe_diagnostic_text
 
 
 def setup_routes(app: web.Application, pool) -> None:
@@ -333,6 +334,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if record["id"] is not None:
                 row = dict(record)
                 del row["_total"], row["_counts"]
+                for key in ("label", "error_msg", "summary"):
+                    if key in row:
+                        row[key] = safe_diagnostic_text(row[key])
                 rows.append(row)
         # Поддержан ли точечный повтор по упавшим целям. Флаг нужен именно с
         # сервера: реестр поддерживаемых типов живёт в движке
@@ -412,19 +416,10 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             _le = _journal if (_journal or {}).get("event_id") is not None else None
             if _le:
-                from services.secret_masking import redact_secrets
-
-                message = str(_le["message"] or "")
-                # Mask diagnostics before clipping; clipping first can remove
-                # the delimiter that identifies a credential in the message.
-                preview = (
-                    redact_secrets(message, limit=len(message))[:200] if len(message) <= 8192
-                    else "Диагностика слишком длинная для безопасного предпросмотра."
-                )
                 d["last_event"] = {
-                    "target": str(_le.get("event_target", _le.get("target")) or "")[:64],
+                    "target": safe_diagnostic_text(str(_le.get("event_target", _le.get("target")) or ""), 64),
                     "status": str(_le.get("event_status", _le.get("status")) or "").lower(),
-                    "message": preview,
+                    "message": safe_diagnostic_text(str(_le["message"] or ""), 200),
                     "age_s": int(_le["age_s"] or 0),
                 }
             from services import op_worker as _ow
@@ -514,6 +509,9 @@ def setup_routes(app: web.Application, pool) -> None:
         if not row:
             return _err("Операция не найдена", 404)
         d = dict(row)
+        for key in ("label", "error_msg", "summary"):
+            if key in d:
+                d[key] = safe_diagnostic_text(d[key])
         # Internal evidence is never returned as raw fields; only the redacted
         # preview and the derived buckets go through the public response.
         journal_keys = ("counts", "event_target", "event_status", "message", "age_s", "event_id")
@@ -747,22 +745,29 @@ def setup_routes(app: web.Application, pool) -> None:
         if op_id:
             # Скоуп владельца — в самом запросе; служебные цели (промоут,
             # ссылка в ЛС) не считаются, как и везде в счётчиках целей.
+            # One conclusive result per (executor, target). Keep the raw
+            # history separately; a later retry/started event is not an outcome.
+            # Use the journal id to break same-transaction timestamp ties.
             _rows = await _safe_fetch(pool,
-                "SELECT ol.acc_id,"
-                " COUNT(DISTINCT ol.target) FILTER (WHERE lower(ol.status)='ok') AS ok,"
-                " COUNT(DISTINCT ol.target) FILTER (WHERE lower(ol.status)"
-                "   IN ('error','fail','failed')) AS err,"
-                " (array_agg(ol.message ORDER BY ol.id DESC) FILTER (WHERE lower(ol.status)"
-                "   IN ('error','fail','failed')))[1] AS last_err"
+                "WITH latest AS ("
+                " SELECT DISTINCT ON (ol.acc_id, ol.target) ol.acc_id, ol.id,"
+                "   lower(ol.status) IN ('ok','success','sent','done') AS succeeded"
                 " FROM operation_log ol"
                 " WHERE ol.op_id=$1 AND ol.acc_id IS NOT NULL"
+                " AND lower(ol.status) IN ('ok','success','sent','done','error','fail','failed')"
                 " AND EXISTS (SELECT 1 FROM operation_queue q WHERE q.id=$1 AND q.owner_id=$2)"
                 + _obus.REAL_TARGET_SQL.replace("target", "ol.target") +
-                " GROUP BY ol.acc_id", op_id, uid)
+                " ORDER BY ol.acc_id, ol.target, ol.id DESC"
+                "), totals AS ("
+                " SELECT acc_id, COUNT(*) FILTER (WHERE succeeded) AS ok,"
+                "   COUNT(*) FILTER (WHERE NOT succeeded) AS err,"
+                "   MAX(id) FILTER (WHERE NOT succeeded) AS recent_error FROM latest GROUP BY acc_id"
+                ") SELECT totals.acc_id, totals.ok, totals.err, err.message AS last_err"
+                " FROM totals LEFT JOIN operation_log err ON err.id=totals.recent_error", op_id, uid)
             for _r in (_rows or []):
                 outcome[int(_r["acc_id"])] = {
                     "ok": int(_r["ok"] or 0), "err": int(_r["err"] or 0),
-                    "last_err": (_r["last_err"] or "")[:200]}
+                    "last_err": safe_diagnostic_text(_r["last_err"] or "", 200)}
         ids = list(chosen) + [i for i in floods if i not in chosen]
         ids += [i for i in outcome if i not in ids]
         if not ids:
@@ -923,6 +928,8 @@ def setup_routes(app: web.Application, pool) -> None:
             receipt = publication_evidence(entry.get("op_type"), row["status"], row["message"])
             if receipt:
                 row["publication"] = receipt
+            row["target"] = safe_diagnostic_text(row["target"])
+            row["message"] = safe_diagnostic_text(row["message"])
         total = sum(counts.values())
         shown_total = counts.get(status, 0) if status else total
         return _json_resp({
@@ -1648,8 +1655,8 @@ def setup_routes(app: web.Application, pool) -> None:
             status_label = st_ru.get(status.lower(), status)
             if receipt:
                 status_label = ("Создание записано" if receipt["channel_id"] else "Запись без чека создания")
-            cells = [row["step_num"], row["target"] or "", status_label,
-                     message, str(row["created_at"] or "")]
+            cells = [row["step_num"], safe_diagnostic_text(row["target"]), status_label,
+                     safe_diagnostic_text(message), str(row["created_at"] or "")]
             if geo:
                 cells += [receipt[key] or "" for key in ("channel_id", "target_id", "label")] if receipt else ["", "", ""]
             data.append(cells)
@@ -1697,7 +1704,8 @@ def setup_routes(app: web.Application, pool) -> None:
             if is_json:
                 total = int(rows[0]["export_total"]) if rows else 0
                 return _json_resp({
-                    "operations": [{k: v for k, v in r.items() if k != "export_total"} for r in rows],
+                    "operations": [{k: safe_diagnostic_text(v) if k == "label" else v
+                                    for k, v in r.items() if k != "export_total"} for r in rows],
                     "total": total,
                     "truncated": total > len(rows),
                 })
@@ -1705,7 +1713,7 @@ def setup_routes(app: web.Application, pool) -> None:
                       "Создано", "Завершено", "Повторов запуска"]
             data = [[
                 r["id"], _obus.OP_REGISTRY.get(r["op_type"], {}).get("description") or r["op_type"],
-                r["label"] or "", op_status.label(r["status"]),
+                safe_diagnostic_text(r["label"]), op_status.label(r["status"]),
                 r["total_items"] or 0, r["done_items"] or 0, r["err_cnt"],
                 str(r["created_at"] or ""), str(r["finished_at"] or ""), r["retry_count"],
             ] for r in rows[:cap]]

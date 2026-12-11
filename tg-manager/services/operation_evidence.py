@@ -1,4 +1,19 @@
 """Read-only search through an owner's recorded operation outcomes."""
+from services.secret_masking import redact_secrets
+
+_MAX_DIAGNOSTIC_TEXT = 8192
+_OVERSIZE_DIAGNOSTIC = "Диагностика слишком длинная для безопасного просмотра."
+
+
+def safe_diagnostic_text(value: str | None, clip: int = _MAX_DIAGNOSTIC_TEXT) -> str | None:
+    """Mask recognized credentials before clipping an outbound diagnostic."""
+    if value is None or value == "":
+        return value
+    if len(value) > _MAX_DIAGNOSTIC_TEXT:
+        return _OVERSIZE_DIAGNOSTIC[:clip]
+    return redact_secrets(value, limit=len(value))[:clip]
+
+
 VERDICTS = {
     "ok": ["ok", "done", "success"],
     "failed": ["failed", "error"],
@@ -31,5 +46,7 @@ async def audit_page(pool, owner_id, limit, offset, query, verdict):
         if row["entry_id"] is not None:
             entry = dict(row)
             del entry["total"]
+            for key in ("target", "message", "label"):
+                entry[key] = safe_diagnostic_text(entry[key])
             entries.append(entry)
     return entries, int(rows[0]["total"])
