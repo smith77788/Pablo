@@ -275,7 +275,7 @@ def test_the_sweep_runs_the_guard_on_the_same_connection(monkeypatch):
         sent.append((owner, text))
         return True
 
-    async def _claim(pool, owner_id, account_id, *, revision, proxy_url, relay_url):
+    async def _claim(pool, owner_id, account_id, *, revision, proxy_url, relay_url, session_str=None):
         assert isinstance(pool, _P)
         assert owner_id == 7 and account_id in (1, 2)
         assert (revision, proxy_url, relay_url) == (0, None, None)
