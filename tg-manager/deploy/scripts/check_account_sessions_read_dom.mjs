@@ -195,11 +195,14 @@ for(const width of [320,390]) {
     // Use the real cross-document storage event, not a direct auth-global edit.
     await peer.evaluate(()=>localStorage.setItem('ig_device_token','paired-proof-b'));
     await page.waitForFunction(()=>!document.getElementById('accsess-body').textContent.includes('192.0.2.15'));
+    await page.bringToFront();
     await page.evaluate(()=>back());
     await list.getByText('Сеанс изменился',{exact:false}).waitFor();
     assert.equal(await list.getByText('Фикстура старого устройства',{exact:false}).count(),0);
     assert.equal(await list.getByRole('button',{name:/Это я|Завершить|Повторить/}).count(),0);
-    await page.getByRole('button',{name:'Обновить',exact:true}).filter({visible:true}).tap();
+    const refresh=page.locator('#s-accsessions.show').getByRole('button',{name:'Обновить',exact:true});
+    await refresh.click({timeout:7000});
+    await flush(page);
     assert.equal(reads.length,1);
 
     // A matched replacement credential admitted by the real PWA exchange can open an explicit new source.

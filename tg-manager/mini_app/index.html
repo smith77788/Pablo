@@ -10929,7 +10929,7 @@ async function _apiRaw(path, opts={}) {
   // FormData (загрузка файла) — НЕ ставим Content-Type: браузер сам выставит
   // multipart с boundary. JSON — как раньше.
   const _isForm = (typeof FormData !== 'undefined' && opts.body instanceof FormData);
-  const {editorScope,editorActive,..._req}=opts;
+  const {editorScope,editorActive,noAuthReplay,..._req}=opts;
   const _inactive=()=>TK===false || editorScope && editorScope!==_editorAuth() || editorActive && !editorActive();
   const _checkScope=()=>{ if (_inactive()) throw new Error('Сеанс или форма изменились'); };
   const _hdr = () => {
@@ -10968,6 +10968,11 @@ async function _apiRaw(path, opts={}) {
   }
   if (r.status === 401) {
     _checkScope();
+    if (noAuthReplay) {
+      const error = new Error('Вход истёк. Обновите экран и проверьте результат действия.');
+      error.status=401;
+      throw error;
+    }
     // Auto re-auth: token may have expired (2h lifetime)
     await _reAuth();
     // Retry once with new token

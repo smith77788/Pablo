@@ -42,6 +42,12 @@ async def test_manual_check_snapshots_only_fresh_owner_accounts(monkeypatch, cas
 
     async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
         op_worker.init_op_worker_pool(pool)
+        # Сброс аренды/окна replica_guard: фоновые циклы прошлых тестов
+        # иначе дают acquire=False и «pool is closing» на claim.
+        from services import replica_guard as _rguard
+        monkeypatch.setattr(_rguard, "_lease_held_by", None)
+        monkeypatch.setattr(_rguard, "_local_lease_windows", {})
+
 
         async def account(tid, phone):
             return await pool.fetchval(

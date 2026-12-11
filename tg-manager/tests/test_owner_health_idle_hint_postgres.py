@@ -35,6 +35,11 @@ async def _exercise(monkeypatch, scenario):
     monkeypatch.setattr(worker, "_active_op_tasks", set())
     monkeypatch.setattr(worker, "_active_lock", asyncio.Lock())
     monkeypatch.setattr(worker, "_op_started_mono", {})
+    # Фоновые циклы прошлых тестов держат аренду/свой pool: без сброса
+    # acquire_executor_lease отвечает False, а claim видит «pool is closing».
+    from services import replica_guard as _rguard
+    monkeypatch.setattr(_rguard, "_lease_held_by", None)
+    monkeypatch.setattr(_rguard, "_local_lease_windows", {})
     called = []
 
     async def observe(_pool, _bot, row):

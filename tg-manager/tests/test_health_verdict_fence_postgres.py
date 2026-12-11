@@ -40,6 +40,12 @@ async def test_actual_health_worker_persists_only_current_verdict(monkeypatch, c
     monkeypatch.setattr(am, "_make_client", forbidden)
     async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
         worker.init_op_worker_pool(pool)
+        # Сброс аренды/окна replica_guard: фоновые циклы прошлых тестов
+        # иначе дают acquire=False и «pool is closing» на claim.
+        from services import replica_guard as _rguard
+        monkeypatch.setattr(_rguard, "_lease_held_by", None)
+        monkeypatch.setattr(_rguard, "_local_lease_windows", {})
+
         own, requester = 9717233, 9717233
         if case == "admin":
             requester = 9717234
