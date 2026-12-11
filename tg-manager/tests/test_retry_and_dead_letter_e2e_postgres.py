@@ -28,7 +28,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from contextlib import asynccontextmanager
 
 import pytest
 
@@ -601,6 +600,7 @@ def test_owner_recovery_retains_authority_over_its_own_orphan(pool, monkeypatch,
 
 @pytest.mark.parametrize("fail_write", [False, True], ids=["commit", "rollback"])
 def test_owner_recovery_publishes_status_and_receipt_together(pool, monkeypatch, fail_write):
+    from contextlib import asynccontextmanager
     from unittest.mock import AsyncMock
     from services import op_worker, recovery_engine
 
