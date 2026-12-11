@@ -1639,7 +1639,7 @@ async def get_interrupted_broadcasts(pool: asyncpg.Pool) -> list[dict]:
         "AND " + _BROADCAST_OPERATION_LINK + ")"
     )
     # For an operation-owned single broadcast, the queue (not process startup)
-    # owns pending admission. A running child is still recoverable after a
+    # owns all pending children, even just after the receipt was committed. A running child is still recoverable after a
     # requeue, but never while its exact owner has a pause/approval/time gate.
     # Use the same predicate in the optional-column fallback: if the queue
     # itself lacks the gate columns, no automatic restart is authorized.
@@ -1653,7 +1653,7 @@ async def get_interrupted_broadcasts(pool: asyncpg.Pool) -> list[dict]:
                 OR oq.pause_requested IS TRUE
                 OR oq.requires_approval IS TRUE
                 OR oq.scheduled_for > NOW()
-                OR (oq.status = 'pending' AND b.status = 'pending')
+                OR b.status = 'pending'
             ))
         ))"""
     )

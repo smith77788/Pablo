@@ -26,6 +26,8 @@ BOT = 818_260_131
         ("paused", "run_broadcast", "paused", "running", {}, False),
         ("pause-flag", "run_broadcast", "running", "running", {"pause": True}, False),
         ("cancelled", "run_broadcast", "cancelled", "running", {}, False),
+        ("linked-not-started", "run_broadcast", "running", "pending", {}, False),
+        ("linked-after-failed-attempt", "run_broadcast", "failed", "pending", {}, False),
         ("admitted-running", "run_broadcast", "running", "running", {}, True),
         ("previously-running", "run_broadcast", "pending", "running", {}, True),
         ("foreign-reference", "run_broadcast", "paused", "pending", {"foreign": True}, True),
@@ -94,7 +96,7 @@ async def test_old_projection_does_not_drop_queue_policy(monkeypatch, missing_qu
             for clause in (
                 "oq.owner_id = b.created_by", "oq.scheduled_for > NOW()",
                 "oq.pause_requested IS TRUE", "oq.requires_approval IS TRUE",
-                "(oq.status = 'pending' AND b.status = 'pending')",
+                "OR b.status = 'pending'",
             ):
                 assert clause in sql
             if missing_queue_guard or len(calls) == 1:
