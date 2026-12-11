@@ -10834,7 +10834,15 @@ function invalidResourceNotice(msg) {
 // Теперь обновление одно, а его результат общий: все ждут одно и то же обещание
 // и повторяют запрос уже с новым токеном. Ссылка обнуляется по завершении, так
 // что следующий 401 (и неудачная попытка) обновит токен заново.
-let _reAuthInFlight = null, _editorScope;
+let _reAuthInFlight = null, _editorScope, botDeliveryView;
+function retireBotDeliveryView(message='Откройте диагностику заново из карточки бота.') {
+  const view=botDeliveryView;
+  if(!view)return;
+  botDeliveryView=null;
+  view.listeners.abort();
+  view.root.textContent=message;
+  view.title.textContent='Вебхук';
+}
 function _editorProof() {
   if(tg.initData) return 'tg:'+(_mirrorId()||'')+':'+tg.initData;
   try { return localStorage.getItem(DEVICE_TOKEN_KEY); } catch(_) { return null; }
@@ -10843,6 +10851,7 @@ function _editorAuth() {
   const proof=_editorProof();
   if(_editorScope?.token!==TK || _editorScope?.proof!==proof) {
     _editorScope={token:TK,proof,pending:new Map()};
+    retireBotDeliveryView('Сеанс изменился. Откройте диагностику заново.');
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
     if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
   }
@@ -12001,6 +12010,7 @@ function closeAllModals() {
 }
 
 function goTab(tab) {
+  if(STACK.at(-1)==='s-webhook')retireBotDeliveryView();
   closeAllModals();
   try { tg.BackButton?.hide(); } catch(_) {}
   if (STACK.length) {
@@ -12353,6 +12363,7 @@ function syncSelBarGap(wrapId) {
 }
 
 function push(sid) {
+  if(sid!=='s-webhook'&&STACK.at(-1)==='s-webhook')retireBotDeliveryView();
   closeAllModals();
   // Привязываем экран к функции, которой его открыли: это даёт
   // тянуть-обновить на экранах без явного data-reload.
@@ -12409,6 +12420,7 @@ function back() {
   closeAllModals();
   if (!STACK.length) return;
   const id = STACK.pop();
+  if (id === 's-webhook') retireBotDeliveryView();
   if (id === 's-accchat') ACC_CHAT_TARGET = null;
   else if (id === 's-accdialogs') ACC_DIALOG_ORIGIN = null;
   else if (id === 's-acccontacts') ACC_CONTACT_ORIGIN = null;
@@ -30323,29 +30335,37 @@ async function submitGhostCreate() {
 }
 
 // ── Bot Webhook ─────────────────────────────────────────
-let botDeliveryView, botDeliveryRetry = '';
+let botDeliveryRetry = '';
 async function openBotWebhook(botId, botName) {
   if (!/^[1-9]\d*$/.test(String(botId)) || !Number.isSafeInteger(Number(botId))) return;
-  const view = botDeliveryView = {token:TK};
+  retireBotDeliveryView();
+  const scope=_editorAuth(), listeners=new AbortController();
   const name = botName || 'Бот #' + botId;
   const shortName = name.length > 44 ? name.slice(0, 42) + '…' : name;
-  const current = () => view === botDeliveryView && view.token === TK && STACK.at(-1) === 's-webhook';
   const title = document.getElementById('webhook-title');
   title.textContent = 'Вебхук · ' + name;
   title.style.overflowWrap = 'anywhere';
   const root = document.getElementById('webhookBody');
   push('s-webhook');
+  const view=botDeliveryView={scope,listeners,root,title};
+  const attached=()=>view===botDeliveryView&&root.isConnected&&STACK.at(-1)==='s-webhook';
+  const current=()=>attached()&&_editorAuth()===scope&&TK!==false;
+  const guard=()=>{if(attached())_editorAuth();};
+  const options={signal:listeners.signal};
+  for(const event of ['focus','pageshow','storage'])window.addEventListener(event,guard,options);
+  document.addEventListener('visibilitychange',guard,options);
   root.textContent = 'Подготавливаем диагностику…';
   const path = '/api/miniapp/bot/' + botId + '/webhook';
+  const request={editorScope:scope,editorActive:attached};
   try {
     const {mountBotDelivery} = await import('/miniapp/bot_delivery.js' + botDeliveryRetry);
     if (!current()) return;
     await mountBotDelivery(root, {
       current,
-      read: () => api(path),
+      read: () => api(path,request),
       copy: address => copyToClipboard(address, 'Адрес скопирован'),
       confirm: () => askConfirm('Отключить вебхук у «' + shortName + '» (#' + botId + ')? Приёмник перестанет получать обновления этим способом. Эта команда не удаляет очередь.'),
-      disconnect: () => api(path,{method:'DELETE'}),
+      disconnect: () => api(path,{...request,method:'DELETE'}),
     });
   } catch (_) {
     if (!current()) return;

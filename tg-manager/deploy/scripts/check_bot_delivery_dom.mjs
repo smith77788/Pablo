@@ -67,6 +67,7 @@ try {
         setHeaderColor:noop, setBackgroundColor:noop, setBottomBarColor:noop,
         showConfirm:(text,done)=>{(window.settingConfirms ||= []).push({text,done});},
         HapticFeedback:{impactOccurred:noop,notificationOccurred:noop}, BackButton:{show:noop, hide:noop, onClick:noop}};
+      window.testDeliveryWebApp=wa;
       Object.defineProperty(window, 'Telegram', {get:() => ({WebApp:wa}), set:noop});
       localStorage.setItem('infragram_session_token','stub');
     }, theme);
@@ -79,6 +80,7 @@ try {
     const screen = page.locator('#s-webhook');
     const shots = process.env.BOT_DELIVERY_SHOTS;
     await page.evaluate(bot=>{BOTS=[bot];return openBot(bot.bot_id);},owned);
+    await page.locator('#s-botdetail summary').filter({hasText:/^Инструменты/}).click();
     await page.locator('#s-botdetail').getByText('Вебхук',{exact:true}).click();
     if (process.env.BOT_DELIVERY_BASE==='1') {
       await screen.getByText('Ожидающих обновлений').waitFor();
@@ -165,6 +167,40 @@ try {
     await screen.getByText('Ожидают доставки: 9',{exact:true}).waitFor();
     assert.equal(await refresh.evaluate(e=>e===document.activeElement),true);
     assert.deepEqual(apiWrites,[101,101]);
+
+    mode='live';
+    await open(101,name);
+    await details.press('Enter');
+    await screen.getByText(apiData.url,{exact:true}).waitFor();
+    await stop.press('Enter');
+    await page.evaluate(()=>{
+      window.testDeliveryWebApp.initData='different-synthetic-proof';
+      window.dispatchEvent(new Event('focus'));
+    });
+    assert.doesNotMatch(await screen.textContent(),new RegExp(secret));
+    assert.match(await screen.textContent(),/Сеанс изменился/);
+    await page.evaluate(()=>window.settingConfirms.at(-1).done(true));
+    assert.deepEqual(apiWrites,[101,101]);
+    assert.equal(await stop.count(),0);
+    await open(202,'Другой бот');
+    await screen.getByRole('status').getByText('Вебхук не установлен',{exact:true}).waitFor();
+    assert.doesNotMatch(await screen.textContent(),new RegExp(secret));
+    assert.deepEqual(apiWrites,[101,101]);
+    mode='live';
+    await open(101,name);
+    await stop.press('Enter');
+    await page.evaluate(()=>{
+      window.testDeliveryWebApp.initData='third-synthetic-proof';
+      window.settingConfirms.at(-1).done(true);
+    });
+    await screen.getByText(/Сеанс изменился/).waitFor();
+    await open(101,name);
+    assert.deepEqual(apiWrites,[101,101]);
+    await details.press('Enter');
+    await screen.getByText(apiData.url,{exact:true}).waitFor();
+    await page.evaluate(()=>back());
+    assert.doesNotMatch(await screen.textContent(),new RegExp(secret));
+    assert.equal(await screen.isVisible(),false);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     assert.deepEqual(errors,[]);
     console.log({width,theme,baselineAddressVisible:false,falseDisconnected:false,confirmedQueue:9});
