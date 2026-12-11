@@ -29,7 +29,8 @@ def test_project_history_isolated_and_consistent_with_export(monkeypatch):
                         retry_count int, error_msg text, last_error text,
                         pause_requested boolean NOT NULL DEFAULT FALSE,
                         created_at timestamptz DEFAULT now(), started_at timestamptz,
-                        finished_at timestamptz, scheduled_for timestamptz
+                        finished_at timestamptz, scheduled_for timestamptz,
+                        journal_pruned boolean NOT NULL DEFAULT FALSE -- v247
                     );
                     CREATE TEMP TABLE operation_log (op_id int, status text, target text);
                     INSERT INTO network_instances VALUES (10, 42), (20, 42), (30, 99);
@@ -54,16 +55,21 @@ def test_project_history_isolated_and_consistent_with_export(monkeypatch):
                     path = "/api/miniapp/operations" + ("/export" if export else "")
                     return await routes[path](make_mocked_request("GET", path + query))
 
-                result = json.loads((await get("?project_id=10&limit=1")).text)
+                async def get_list(query=""):
+                    response = await get(query)
+                    assert response.status == 200
+                    return json.loads(response.text)
+
+                result = await get_list("?project_id=10&limit=1")
                 assert result["total"] == 2 and result["page"]["has_more"]
                 assert result["counts"] == {"done": 1, "failed": 1}
                 assert {row["op_type"] for row in result["types"]} == {"mass_publish", "deploy_network"}
-                page2 = json.loads((await get("?project_id=10&limit=1&offset=1")).text)
+                page2 = await get_list("?project_id=10&limit=1&offset=1")
                 assert {result["operations"][0]["id"], page2["operations"][0]["id"]} == {1, 2}
-                filtered = json.loads((await get("?project_id=10&op_type=mass_publish&status=done&q=Пост")).text)
+                filtered = await get_list("?project_id=10&op_type=mass_publish&status=done&q=Пост")
                 assert [row["id"] for row in filtered["operations"]] == [1]
                 assert filtered["counts"] == {"done": 1}
-                all_rows = json.loads((await get()).text)
+                all_rows = await get_list()
                 assert {row["id"] for row in all_rows["operations"]} == {1, 2, 3, 5, 6}
 
                 monkeypatch.delenv("INFRAGRAM_PROJECT_PILOT_IDS")

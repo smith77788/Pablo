@@ -27,7 +27,8 @@ def test_grouped_total_matches_exact_owner_project_filter_and_pagination(monkeyp
                     params jsonb, result jsonb, label text, total_items int, done_items int,
                     retry_count int, error_msg text, last_error text, pause_requested boolean,
                     created_at timestamptz NOT NULL, started_at timestamptz,
-                    finished_at timestamptz, scheduled_for timestamptz
+                    finished_at timestamptz, scheduled_for timestamptz,
+                    journal_pruned boolean NOT NULL DEFAULT FALSE -- v247
                 );
                 CREATE TEMP TABLE operation_log (op_id int, status text, target text);
                 INSERT INTO network_instances VALUES (10, 42), (20, 42), (30, 99);
