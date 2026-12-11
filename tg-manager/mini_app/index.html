@@ -12004,6 +12004,7 @@ function goTab(tab) {
   closeAllModals();
   try { tg.BackButton?.hide(); } catch(_) {}
   if (STACK.length) {
+    if (STACK.includes('s-funneldetail')) closeFunnelDetailView();
     STACK=[];
     document.querySelectorAll('.screen').forEach(s=>{
       if (!TAB_SCREENS.includes(s.id)) s.classList.remove('show');
@@ -12409,6 +12410,7 @@ function back() {
   closeAllModals();
   if (!STACK.length) return;
   const id = STACK.pop();
+  if (id === 's-funneldetail') closeFunnelDetailView();
   if (id === 's-accchat') ACC_CHAT_TARGET = null;
   else if (id === 's-accdialogs') ACC_DIALOG_ORIGIN = null;
   else if (id === 's-acccontacts') ACC_CONTACT_ORIGIN = null;
@@ -19083,18 +19085,45 @@ let BP_BOT_ID = null;
 
 
 // ── Funnel Detail ──────────────────────────────────────
-let CUR_FUNNEL_ID = null;
+let CUR_FUNNEL_ID = null, _funnelDetailRead;
+
+function closeFunnelDetailView(prefix = '') {
+  _funnelDetailRead = null;
+  CUR_FUNNEL_ID = null;
+  CUR_FUNNEL_STEPS = [];
+  FS_EDIT_ID = null;
+  document.getElementById('fd-name').textContent = 'Воронка';
+  txt('fd-body', errHtml(prefix+'Откройте воронку заново из списка.', null));
+}
 
 async function openFunnelDetail(funnelId, funnelName) {
-  CUR_FUNNEL_ID = funnelId;
-  txt('fd-name', funnelName);
+  const id = typeof funnelId === 'string' && /^[1-9]\d{0,9}$/.test(funnelId) ? Number(funnelId) : funnelId;
+  const title = document.getElementById('fd-name');
+  const scope = _editorAuth(), read = _funnelDetailRead = {};
+  const current = () => _funnelDetailRead === read && STACK.includes('s-funneldetail');
+  const active = () => current() && TK !== false && scope === _editorAuth();
+  CUR_FUNNEL_ID = null;
+  CUR_FUNNEL_STEPS = [];
+  title.textContent = funnelName || 'Воронка';
   txt('fd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-funneldetail');
+  if (!Number.isInteger(id) || id < 1 || id > 2147483647) { closeFunnelDetailView(); return; }
   try {
-    const d = await api('/api/miniapp/funnel/'+funnelId+'/steps');
-    txt('fd-body', buildFunnelDetail(d));
+    const d = await api('/api/miniapp/funnel/'+id+'/steps', {editorScope:scope, editorActive:active});
+    if (!current()) return;
+    if (!active()) throw new Error('Сеанс изменился');
+    if (d?.funnel?.id !== id || !Array.isArray(d.steps))
+      throw new Error('Ответ не совпал с выбранной воронкой.');
+    const html = buildFunnelDetail(d);
+    title.textContent = d.funnel.name || funnelName || 'Воронка';
+    CUR_FUNNEL_ID = id;
+    txt('fd-body', html);
   } catch(e) {
-    txt('fd-body', errHtml(errRu(e), retryCall('openFunnelDetail', funnelId, funnelName)));
+    if (!current()) return;
+    if (!active()) { closeFunnelDetailView('Сеанс изменился. '); return; }
+    CUR_FUNNEL_ID = null;
+    CUR_FUNNEL_STEPS = [];
+    txt('fd-body', errHtml(errRu(e), retryCall('openFunnelDetail', id, funnelName)));
   }
 }
 
