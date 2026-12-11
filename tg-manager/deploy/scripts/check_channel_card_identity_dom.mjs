@@ -49,6 +49,14 @@ async function fixture(t,width) {
       }}));
       return;
     }
+    if(route==='/api/miniapp/channels/autoposts' && p._autopostHandoff) {
+      secondary.push(u.href);
+      assert.equal(req.method(),'GET');
+      await new Promise(resolve=>requests.push({u,reply:async (json,status=200)=>{
+        await r.fulfill({status,json}); resolve();
+      }}));
+      return;
+    }
     if(route.startsWith('/api/')) {
       if(route==='/api/miniapp/channels/autoposts' || route.endsWith('/identity_history')) secondary.push(u.href);
       if(req.method()!=='GET' && !['/api/miniapp/url_ticket','/api/miniapp/organism/pending_open'].includes(route)) writes.push(route);
@@ -284,6 +292,58 @@ for (const width of [320,390]) {
     assert.ok(await menu(p).isVisible());
     assert.equal(await detail(p).locator('.profile-name').textContent(),'Текущая группа');
     assert.equal(await body(p).getByText(errorText,{exact:true}).count(),0);
+    assert.deepEqual(writes,[]);
+  });
+}
+
+for (const width of [320,390]) {
+  test(`${width}px: channel autopost never applies results or retries from another proof`,async t=>{
+    const {p,next,writes,secondary}=await fixture(t,width);
+    p._autopostHandoff=true;
+    const open=async()=>{
+      await p.evaluate(()=>{window.cardLoad=openChannel('-10012');});
+      const card=await next();
+      assert.equal(card.u.pathname,'/api/miniapp/channel/-10012');
+      await card.reply({channel:row(-10012,'Тестовый канал')});
+      await p.evaluate(()=>window.cardLoad);
+      const load=await next();
+      assert.equal(load.u.searchParams.get('channel_id'),'-10012');
+      await p.getByText('Публикации и оформление',{exact:true}).click();
+      return load;
+    };
+    const first=await open();
+    await p.evaluate(()=>{tg.initData='another-synthetic-proof';});
+    await first.reply({autoposts:[{id:7,text:'Старая цепочка',repeat_interval_min:60,status:'paused'}]});
+    await flush(p);
+    const oldReceipt=await p.locator('#chdAutoposts').getByText('Старая цепочка',{exact:true}).count();
+    const fresh=await open();
+    await fresh.reply({error:'Синтетическая ошибка загрузки'},409);
+    const retry=p.locator('#chdAutoposts').getByRole('button',{name:/Повторить/});
+    await retry.waitFor({state:'visible'});
+    const sent=secondary.length;
+    await p.evaluate(()=>{tg.initData='yet-another-synthetic-proof';});
+    await retry.click();
+    await flush(p);
+    assert.deepEqual([oldReceipt,secondary.length-sent,writes],[0,0,[]]);
+    const retryable=await open();
+    await retryable.reply({error:'Временная ошибка'},409);
+    await retry.click();
+    const live=await next();
+    assert.equal(live.u.searchParams.get('channel_id'),'-10012');
+    await live.reply({autoposts:[{id:8,text:'Текущая цепочка',repeat_interval_min:60,status:'paused'}]});
+    await p.locator('#chdAutoposts').getByText('Текущая цепочка',{exact:true}).waitFor();
+    const covered=await open();
+    await p.evaluate(()=>push('s-opdetail'));
+    await covered.reply({autoposts:[{id:9,text:'Цепочка под соседним экраном',repeat_interval_min:60,status:'paused'}]});
+    await flush(p);
+    await p.evaluate(()=>back());
+    await p.locator('#chdAutoposts').getByText('Цепочка под соседним экраном',{exact:true}).waitFor();
+    const unauthorized=await open(), auth=[];
+    p.on('request', r=>{if (new URL(r.url()).pathname==='/api/miniapp/auth') auth.push(r.method());});
+    await p.evaluate(()=>{tg.initData='fourth-synthetic-proof';});
+    await unauthorized.reply({},401);
+    await flush(p);
+    assert.deepEqual(auth,[]);
     assert.deepEqual(writes,[]);
   });
 }

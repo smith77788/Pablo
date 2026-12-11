@@ -303,22 +303,40 @@ function _cmWhen(iso) {
 
 // Действующие цепочки автопостинга: видно, что публикуется и когда следующий
 // круг, и любую можно остановить. chId=null — все цепочки владельца.
-async function loadChAutoposts(chId, boxId) {
+const _chAutopostCards = new WeakMap();
+async function loadChAutoposts(chId, boxId, origin) {
   const box = document.getElementById(boxId);
   if (!box) return;
+  let card;
+  if (boxId === 'chdAutoposts') {
+    if (origin) {
+      if (!origin.active()) return;
+      _chAutopostCards.set(box, {id: String(chId), ...origin});
+    }
+    card = _chAutopostCards.get(box);
+    if (!card || card.id !== String(chId)) return;
+  }
+  const current = () => !card || (box.isConnected && card.matches());
+  if (!current() || (card && !card.active())) return;
   let d;
   try {
     // Потолок был 50 и молчал: пятьдесят первая цепочка публикаций на экране
     // не существовала, а остановить невидимое нельзя. Просим просторную
     // страницу и называем итог.
-    d = await api('/api/miniapp/channels/autoposts?limit=200' + (chId ? '&channel_id=' + encodeURIComponent(chId) : ''));
+    d = await api('/api/miniapp/channels/autoposts?limit=200' + (chId ? '&channel_id=' + encodeURIComponent(chId) : ''),
+      card ? {editorScope: card.session, editorActive: current} : undefined);
   } catch (e) {
+    if (!current()) return;
     // Пустое место читалось как «автопостинг не настроен» — а это ровно та
     // мысль, из-за которой владелец настроил бы цепочку второй раз.
     box.innerHTML = errHtml(errRu(e, 'Автопостинг канала не загрузился'),
-                            retryCall('loadChAutoposts', chId ? Number(chId) : null, boxId));
+                            card ? 'return false' : retryCall('loadChAutoposts', chId ? Number(chId) : null, boxId));
+    if (card) box.querySelector('.err-retry').onclick = () => {
+      if (current() && card.active()) loadChAutoposts(card.id, boxId);
+    };
     return;
   }
+  if (!current()) return;
   const rows = d.autoposts || [];
   const total = (d && d.total != null) ? Number(d.total) : rows.length;
   const head = `<div class="sec" style="margin-top:8px">Автопостинг${chId ? ' канала' : ''}${total ? ' · ' + num(total) : ''}</div>`
