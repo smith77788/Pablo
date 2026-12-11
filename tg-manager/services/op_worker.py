@@ -8078,17 +8078,19 @@ async def _run_op_task_guarded(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                             _pro_summary)
                     from html import escape as _escape_html
 
-                    await _notify_owner_about_op(
-                        pool, bot, row.get("owner_id"),
+                    _pro_notice = (
                         f"❌ <b>Операция #{op_id}</b> не запустилась: "
                         f"{_escape_html(_pro_preview[:150], quote=False)}\n\n"
-                        + ("Журнал целей недоступен. Сверьте фактический результат перед повтором."
+                        + ("Журнал целей недоступен. Сверьте фактический результат в деталях операции."
                            if _pro_counts is None else
                            f"В журнале подтверждено: успешно {_pro_ok}, ошибок {_pro_failed}. "
                            "Сверьте итог перед повтором." if _pro_fallback else
                            "Попробуйте запустить её снова.")
                         + (f"\n\nУже отработанные цели ({_pro_ok}) повтор "
-                           f"пропустит." if _pro_ok and not _pro_fallback else ""),
+                           f"пропустит." if _pro_ok and not _pro_fallback else "")
+                    )
+                    await _notify_owner_about_op(
+                        pool, bot, row.get("owner_id"), _pro_notice,
                         dedup_key=f"prologue-fail:{op_id}", op_id=op_id,
                     )
         except Exception:

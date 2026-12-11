@@ -1109,6 +1109,22 @@ class ProjectPublishReviewRequired(PermissionError):
         super().__init__(message)
 
 
+JOURNAL_RESULT_UNCONFIRMED = (
+    "Итоги по целям не подтверждены. Повтор не запущен. Сверьте фактический результат операции."
+)
+
+
+class OperationJournalReviewRequired(ProjectPublishReviewRequired):
+    def __init__(self) -> None:
+        super().__init__(JOURNAL_RESULT_UNCONFIRMED)
+
+
+def sql_journal_result_unconfirmed(prefix=""):
+    # Prefixes below are fixed SQL identifiers, never user input.
+    return (f"({prefix}status='failed' AND "
+            f"COALESCE({prefix}result->'journal_unavailable'='true'::jsonb, FALSE))")
+
+
 async def _check_project_publish_derivation(
     pool, owner_id: int, params: dict, source_id: int, *, catalog_since: str,
 ) -> None:
@@ -1335,6 +1351,14 @@ async def submit(
            )""", owner_id, lineage, op_status.RESTORE_REVIEW_MESSAGE,
     ):
         raise ProjectPublishReviewRequired(op_status.RESTORE_REVIEW_MESSAGE)
+
+    if lineage and await pool.fetchval(
+        f"""SELECT EXISTS (
+             SELECT 1 FROM operation_queue WHERE owner_id=$1 AND id=ANY($2::int[])
+               AND {sql_journal_result_unconfirmed()}
+           )""", owner_id, lineage,
+    ):
+        raise OperationJournalReviewRequired()
 
     if factory_launch:
         if op_type not in ("bulk_create_channels", "bot_factory"):
@@ -2485,6 +2509,7 @@ async def submit_retry_failed(
         f"SELECT owner_id, op_type, params, status, {op_status.sql_error_reason()} AS error_msg, "
         "       (result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
         "       (dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
+        f"       {sql_journal_result_unconfirmed()} AS journal_result_unconfirmed, "
         "       (result->>'project_publish_scope_refused' IS NOT NULL "
         "        OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required "
         "FROM operation_queue WHERE id=$1", src_op_id
@@ -2702,6 +2727,8 @@ def retry_stop_blocker(operation) -> str | None:
         return op_status.RESTORE_REVIEW_MESSAGE
     if evidence.get("status") == "failed" and evidence.get("receipt_pending") is True:
         return DEAD_LETTER_RECEIPT_PENDING_MESSAGE
+    if evidence.get("status") == "failed" and evidence.get("journal_result_unconfirmed") is True:
+        return JOURNAL_RESULT_UNCONFIRMED
     if evidence.get("status") == "cancelled" and evidence.get("stop_confirmed") is not True:
         return "Остановка ещё не подтверждена. Дождитесь результата перед повтором."
     return None
@@ -2828,6 +2855,7 @@ async def resubmit_one(pool: asyncpg.Pool, owner_id: int, op_id: int) -> dict:
         f"{op_status.sql_error_reason()} AS error_msg, "
         "       (result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
         "       (dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
+        f"       {sql_journal_result_unconfirmed()} AS journal_result_unconfirmed, "
         "       (result->>'project_publish_scope_refused' IS NOT NULL "
         "        OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required, "
         "       (SELECT COUNT(*) FROM operation_log ol "

@@ -27,13 +27,9 @@ from services.operation_evidence import safe_diagnostic_text
 
 
 def _saved_journal_unknown_sql(alias):
-    # Historical completion evidence is distinct from a journal read succeeding
-    # now. Accept only the stored JSON boolean and the worker's failed shape.
-    return (
-        f"({alias}.status='failed' AND "
-        f"COALESCE({alias}.result->'journal_unavailable'='true'::jsonb, FALSE))"
-        " AS _saved_journal_unknown"
-    )
+    from services.operation_bus import sql_journal_result_unconfirmed
+
+    return sql_journal_result_unconfirmed(alias + ".") + " AS _saved_journal_unknown"
 
 
 def setup_routes(app: web.Application, pool) -> None:
@@ -1361,6 +1357,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 f"{op_status.sql_error_reason()} AS error_msg, "
                 f"(result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
                 f"(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
+                f"{_obus.sql_journal_result_unconfirmed()} AS journal_result_unconfirmed, "
                 f"(result->>'project_publish_scope_refused' IS NOT NULL "
                 f" OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required, "
                 f"{_err_cnt} "
@@ -1874,6 +1871,7 @@ def setup_routes(app: web.Application, pool) -> None:
             f"{op_status.sql_error_reason()} AS error_msg, "
             "(result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
             "(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
+            f"{_obus.sql_journal_result_unconfirmed()} AS journal_result_unconfirmed, "
             "(result->>'project_publish_scope_refused' IS NOT NULL "
             " OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required "
             "FROM operation_queue WHERE id=$1 AND owner_id=$2", op_id, uid)
