@@ -12616,11 +12616,21 @@ const SCREEN_MODULES = {
   },
 };
 
+let _moduleTabVisit=0;
 function modTab(mod, key) {
   const m = SCREEN_MODULES[mod];
   const t = m && m.tabs.find(x => x.key === key);
   if (!t) return;
-  const top = STACK[STACK.length - 1];
+  const visit=++_moduleTabVisit, top = STACK[STACK.length - 1];
+  if (mod==='factory' && top==='s-botfactory' && t.sid==='s-chanfactory') {
+    const origin=document.getElementById(top), rev=STACK_REV, tab=CUR, auth=_editorAuth();
+    const current=()=>visit===_moduleTabVisit && STACK.at(-1)===top && STACK_REV===rev &&
+      CUR===tab && auth===_editorAuth() && origin?.classList.contains('show');
+    // Only replace the previous tab once the destination code is loaded.
+    return openChannelFactory(key==='groups', {current, beforeOpen:()=>{
+      STACK.pop();origin.classList.remove('show');
+    }});
+  }
   if (top !== t.sid && m.tabs.some(x => x.sid === top)) {
     STACK.pop();
     document.getElementById(top)?.classList.remove('show');
@@ -37166,12 +37176,26 @@ function cfOpenGeo() {
   const g = document.getElementById('cfIsGroup');
   openGpCreateModal(g && g.checked ? 'group' : 'channel');
 }
+let _cfDraftLoad=null, _cfDraftRetry=0;
+function _loadChannelFactoryDraft() {
+  if (window._cfDraft) return window._cfDraft;
+  if (!_cfDraftLoad) {
+    const path='/miniapp/channel_factory_draft.js';
+    // A failed module fetch can stay cached for its URL. Retrying is explicit.
+    _cfDraftLoad=import(_cfDraftRetry ? path+'?retry='+_cfDraftRetry : path).then(
+      module=>window._cfDraft=module, error=>{++_cfDraftRetry;throw error;}
+    ).finally(()=>{_cfDraftLoad=null;});
+  }
+  return _cfDraftLoad;
+}
 async function openChannelFactory(asGroup, gate) {
   const at=STACK.at(-1), tab=CUR;
+  const current=()=>at===STACK.at(-1) && tab===CUR && (!gate || gate.current());
   try {
-    window._cfDraft ||= await import('/miniapp/channel_factory_draft.js');
-    if (at!==STACK.at(-1) || tab!==CUR || (gate && !gate.current())) return;
-  } catch(e) { toast(errRu(e)); return; }
+    if (!window._cfDraft) await _loadChannelFactoryDraft();
+    if (!current()) return;
+  } catch(e) { if (current()) toast(errRu(e)); return; }
+  gate?.beforeOpen?.();
   push('s-chanfactory');
   _cfTab(asGroup ?? (at==='s-chanfactory' && document.getElementById('cfIsGroup').checked), true);
   initFactoryReceipt('cfReceipt',body=>api('/api/miniapp/channels/bulk_create',{method:'POST',body:JSON.stringify(body)}));
