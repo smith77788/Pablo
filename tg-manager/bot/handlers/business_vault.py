@@ -25,17 +25,38 @@ log = logging.getLogger(__name__)
 router = Router(name="business_vault")
 
 
+def _vault_owner(actor) -> int | None:
+    uid = getattr(actor, "id", None)
+    return uid if type(uid) is int and uid > 0 and getattr(actor, "is_bot", None) is False else None
+
+
+def _own_vault_dm(message, uid: int | None) -> bool:
+    """Only an accessible bot DM with the verified Telegram actor can show Vault data."""
+    chat = getattr(message, "chat", None)
+    chat_id = getattr(chat, "id", None)
+    date = getattr(message, "date", None)
+    return (
+        type(uid) is int and uid > 0
+        and getattr(chat, "type", None) == "private"
+        and type(chat_id) is int and chat_id == uid
+        and getattr(message, "business_connection_id", None) is None
+        and date is not None and date != 0  # Telegram InaccessibleMessage
+    )
+
+
 @router.message(Command("vault"))
 async def cmd_vault(message: Message, pool: asyncpg.Pool) -> None:
     """Экран «Хранилище»: статус подключения, инструкция и кнопка открытия архива."""
-    uid = message.from_user.id if message.from_user else None
+    uid = _vault_owner(message.from_user)
     await send_vault_screen(message, pool, uid)
 
 
 async def send_vault_screen(message: Message, pool: asyncpg.Pool, uid) -> None:
     """Тот же экран для /vault и для кнопки «Подключить Хранилище» из /start
     (VaultCb a=how): ``message`` — куда отвечать, ``uid`` — чьё хранилище."""
-    conn = await vault.active_connection_for_owner(pool, uid) if uid else None
+    if not _own_vault_dm(message, uid):
+        return
+    conn = await vault.active_connection_for_owner(pool, uid)
 
     from aiogram.utils.keyboard import InlineKeyboardBuilder
     kb = InlineKeyboardBuilder()
@@ -483,9 +504,9 @@ _TOGGLES = {"done": ("handled", "handled"), "buy": ("purchased", "purchased"),
 @router.callback_query(VaultCb.filter())
 async def on_vault_cb(cq: CallbackQuery, callback_data: VaultCb, pool: asyncpg.Pool,
                       state: FSMContext) -> None:
-    uid = cq.from_user.id if cq.from_user else None
-    if not uid:
-        await cq.answer()
+    uid = _vault_owner(cq.from_user)
+    if getattr(cq, "inline_message_id", None) is not None or not _own_vault_dm(cq.message, uid):
+        await cq.answer()  # Empty: duplicate answers cannot fall back to a chat message.
         return
     from services import vault_dialogs as vd
     a, c, f, p = callback_data.a, callback_data.c, callback_data.f, callback_data.p
@@ -541,11 +562,13 @@ async def on_vault_cb(cq: CallbackQuery, callback_data: VaultCb, pool: asyncpg.P
 @router.message(VaultReplyFSM.text, F.text)
 async def on_vault_reply_text(message: Message, bot: Bot, pool: asyncpg.Pool,
                               state: FSMContext) -> None:
-    uid = message.from_user.id if message.from_user else None
+    uid = _vault_owner(message.from_user)
+    if not _own_vault_dm(message, uid):
+        return
     data = await state.get_data()
     chat_id = data.get("vault_chat")
     await state.clear()
-    if not uid or not chat_id:
+    if not chat_id:
         return
     res = await vault.send_reply(pool, bot, uid, int(chat_id), message.text or "")
     if not res.get("ok"):
@@ -560,6 +583,8 @@ async def on_vault_reply_text(message: Message, bot: Bot, pool: asyncpg.Pool,
 
 
 async def _edit_or_send(cq: CallbackQuery, text: str, markup) -> None:
+    if getattr(cq, "inline_message_id", None) is not None or not _own_vault_dm(cq.message, _vault_owner(cq.from_user)):
+        return
     try:
         await cq.message.edit_text(text, parse_mode="HTML", reply_markup=markup)
     except Exception as exc:
