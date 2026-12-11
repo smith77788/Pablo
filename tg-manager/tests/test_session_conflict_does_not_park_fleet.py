@@ -157,10 +157,10 @@ def _check_all(pool, result, monkeypatch):
     async def _fake(_session, _acc=None, check_spambot=False, **_kw):
         return dict(result)
 
-    async def _confirmed(claim_pool, owner_id, account_id, *, revision, proxy_url, relay_url):
+    async def _confirmed(claim_pool, owner_id, account_id, *, revision, proxy_url, relay_url, session_str):
         # This reduced schema exercises actual conflict writes, not lease SQL.
         assert claim_pool is pool and owner_id == OWNER and account_id > 0
-        assert (revision, proxy_url, relay_url) == (0, None, None)
+        assert (revision, proxy_url, relay_url, session_str) == (0, None, None, "sess")
         granted = await pool.fetchval(
             "UPDATE tg_accounts SET op_lease_owner=$2, op_lease_until=now()+interval '1 minute' "
             "WHERE id=$1 AND owner_id=$3 AND op_lease_owner IS NULL RETURNING id",
@@ -227,6 +227,8 @@ def test_a_clean_check_clears_the_mark(pool, monkeypatch):
     """Разовый флап не должен копиться: чистая проверка обнуляет счёт."""
     _add(pool, 2)
     _check_all(pool, _CONFLICT, monkeypatch)
+    assert _run(pool.fetchval(
+        "SELECT COUNT(*) FROM tg_accounts WHERE session_conflict_at IS NOT NULL")) == 2
     _check_all(pool, _OK, monkeypatch)
     assert _run(pool.fetchval(
         "SELECT COUNT(*) FROM tg_accounts WHERE session_conflict_at IS NOT NULL")) == 0
