@@ -33,7 +33,7 @@ async function fixture(t,width) {
   t.after(()=>p.close());
   p.setDefaultTimeout(5500);
   const requests=[], writes=[];
-  let accountServiceDown=false, authCalls=0;
+  let accountServiceDown=false, authCalls=0, destinations;
   const next=async()=>{
     for(let i=0;i<150&&!requests.length;i++)await new Promise(r=>setTimeout(r,10));
     assert.ok(requests.length,'Expected a bot detail GET');
@@ -44,6 +44,14 @@ async function fixture(t,width) {
     if(route.endsWith('/telegram-web-app.js'))return r.fulfill({contentType:'application/javascript',body:''});
     if(u.hostname!=='identity.test')return r.abort();
     if(route==='/api/miniapp/auth')return r.fulfill({json:{token:++authCalls===1?'synthetic-owner':'synthetic-renewed'}});
+    if(route==='/api/miniapp/bots'&&destinations&&req.method()==='GET')return r.fulfill({json:{bots:destinations}});
+    if(/^\/api\/miniapp\/funnel\/[^/]+\/copy$/.test(route)&&req.method()==='POST'){
+      writes.push(route);
+      await new Promise(resolve=>requests.push({path:route,body:req.postDataJSON(),reply:async (body,status=200)=>{
+        await r.fulfill({status,json:body});resolve();
+      }}));
+      return;
+    }
     const account=route.match(/^\/api\/miniapp\/account\/(11|22)$/);
     if(account&&req.method()==='GET')return r.fulfill({json:{account:{id:Number(account[1]),first_name:'Аккаунт '+account[1],acc_status:'active'}}});
     const accountBots=/^\/api\/miniapp\/account\/[^/]+\/bots$/.test(route);
@@ -80,7 +88,7 @@ async function fixture(t,width) {
   },width);
   await p.goto('https://identity.test/miniapp/');
   await p.waitForFunction(()=>window.loadSummary?.request>0&&!window.loadSummary.pending);
-  return {p,next,requests,writes,authCalls:()=>authCalls,setAccountServiceDown:value=>{accountServiceDown=value;}};
+  return {p,next,requests,writes,authCalls:()=>authCalls,setDestinations:value=>{destinations=value;},setAccountServiceDown:value=>{accountServiceDown=value;}};
 }
 
 for(const width of [320,390]){
@@ -548,5 +556,84 @@ for(const width of [320,390]){
     assert.doesNotMatch(await p.locator('#fd-body').textContent(),/Первый шаг|Вторая воронка/);
     assert.deepEqual(await p.evaluate(()=>[CUR_FUNNEL_ID,CUR_FUNNEL_STEPS.length]),[null,0]);
     assert.deepEqual(requests,[]);assert.deepEqual(writes,[]);
+  });
+}
+
+for(const width of [320,390]){
+  test(`${width}px funnel-copy: a choice from an old detail cannot write against the newly selected funnel`,async t=>{
+    const {p,next,requests,writes,setDestinations}=await fixture(t,width);
+    setDestinations([{bot_id:46,bot_id_text:'46',is_owned:true,first_name:'Приёмник'}]);
+    async function detail(id){
+      await p.evaluate(id=>{window.detail=openFunnelDetail(id,'Воронка '+id);},id);
+      await(await next()).reply(funnelDetail(id,'Воронка '+id,'Тестовый шаг'));
+      await p.evaluate(()=>window.detail);
+    }
+    await detail(201);
+    await p.evaluate(()=>{window.copyPending=copyFunnelToBot();});
+    const choice=p.getByRole('dialog').getByRole('button',{name:'@Приёмник',exact:true});
+    await choice.waitFor();
+    const stale=await choice.elementHandle();
+    await detail(202);
+    await stale.evaluate(el=>el.click());
+    await p.waitForTimeout(100);
+    assert.deepEqual(writes,[]);
+    await p.evaluate(()=>window.copyPending);
+    assert.equal(await p.getByRole('dialog',{name:'В какого бота скопировать воронку?'}).count(),0);
+    assert.equal(await p.locator('#fd-name').innerText(),'Воронка 202');
+    assert.deepEqual(requests,[]);
+  });
+
+  test(`${width}px funnel-copy: a wide destination is copied as its exact decimal identifier once`,async t=>{
+    const {p,next,writes,setDestinations}=await fixture(t,width);
+    setDestinations([{bot_id:Number(wide),bot_id_text:wide,is_owned:true,first_name:'Точный бот'},{bot_id:47,bot_id_text:'47',is_owned:false,first_name:'Только просмотр'}]);
+    await p.evaluate(()=>{window.detail=openFunnelDetail(203,'Моя воронка');});
+    await(await next()).reply(funnelDetail(203,'Моя воронка','Тестовый шаг'));
+    await p.evaluate(()=>window.detail);
+    await p.evaluate(()=>{window.copyPending=copyFunnelToBot();void copyFunnelToBot();});
+    const chooser=p.getByRole('dialog',{name:'В какого бота скопировать воронку?'});
+    const exact=chooser.getByRole('button',{name:'@Точный бот',exact:true});
+    await exact.first().waitFor();
+    assert.equal(await chooser.getByRole('button',{name:'@Только просмотр',exact:true}).count(),0);
+    assert.equal(await exact.count(),1);
+    await exact.click();
+    const copy=await next();
+    assert.equal(copy.path,'/api/miniapp/funnel/203/copy');
+    assert.equal(String(copy.body.bot_id),wide);
+    await copy.reply({ok:true,funnel_id:299,steps:1});
+    const fresh=await next();
+    assert.equal(fresh.path,'/api/miniapp/funnel/299/steps');
+    await fresh.reply(funnelDetail(299,'Копия воронки','Сохранённый тестовый шаг'));
+    await p.locator('#fd-body').getByText('Сохранённый тестовый шаг',{exact:true}).waitFor();
+    assert.deepEqual(writes,[copy.path]);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  });
+}
+
+for(const width of [320,390]){
+  test(`${width}px funnel-copy: old credential rejects before the list and a settled receipt cannot reopen after departure`,async t=>{
+    const {p,next,requests,writes,setDestinations}=await fixture(t,width);
+    setDestinations([{bot_id:46,bot_id_text:'46',is_owned:true,first_name:'Приёмник'}]);
+    async function detail(id){
+      await p.evaluate(id=>{window.detail=openFunnelDetail(id,'Воронка '+id);},id);
+      await(await next()).reply(funnelDetail(id,'Воронка '+id,'Тестовый шаг'));
+      await p.evaluate(()=>window.detail);
+    }
+    await detail(201);
+    const reads=[],track=r=>{if(new URL(r.url()).pathname==='/api/miniapp/bots')reads.push(r.url());};
+    p.on('request',track);
+    await p.evaluate(async()=>{tg.initData='другая тестовая авторизация';await copyFunnelToBot();});
+    assert.deepEqual(reads,[]);
+    assert.equal(await p.getByRole('dialog',{name:'В какого бота скопировать воронку?'}).count(),0);
+    await detail(201);
+    await p.evaluate(()=>{window.pendingCopy=copyFunnelToBot();});
+    await p.getByRole('dialog',{name:'В какого бота скопировать воронку?'}).getByRole('button',{name:'@Приёмник'}).click();
+    const post=await next();
+    assert.equal(post.path,'/api/miniapp/funnel/201/copy');
+    await detail(202);
+    await post.reply({ok:true,funnel_id:999,steps:1});
+    await p.evaluate(()=>window.pendingCopy);
+    assert.equal(await p.locator('#fd-name').innerText(),'Воронка 202');
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[post.path]);
   });
 }

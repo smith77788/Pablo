@@ -11997,7 +11997,7 @@ function closeAllModals() {
   closeModal('mo-factory-studio');
   closeModal('ldMbg');
   if (document.getElementById('funnelMbg')?.classList.contains('show')) closeFunnelModal();
-  document.querySelectorAll('.mbg.show').forEach(el => el.classList.remove('show'));
+  document.querySelectorAll('.mbg.show').forEach(el => el._dismissScopedChoice ? el._dismissScopedChoice() : el.classList.remove('show'));
 }
 
 function goTab(tab) {
@@ -19099,7 +19099,7 @@ function closeFunnelDetailView(prefix = '') {
 async function openFunnelDetail(funnelId, funnelName) {
   const id = typeof funnelId === 'string' && /^[1-9]\d{0,9}$/.test(funnelId) ? Number(funnelId) : funnelId;
   const title = document.getElementById('fd-name');
-  const scope = _editorAuth(), read = _funnelDetailRead = {};
+  const scope = _editorAuth(), read = _funnelDetailRead = {scope};
   const current = () => _funnelDetailRead === read && STACK.includes('s-funneldetail');
   const active = () => current() && TK !== false && scope === _editorAuth();
   CUR_FUNNEL_ID = null;
@@ -19217,22 +19217,40 @@ function buildFunnelDetail(d) {
 // Копия приходит ВЫКЛЮЧЕННОЙ: на другом боте другая аудитория, и писать людям
 // она начнёт только после того, как владелец её посмотрит и включит.
 async function copyFunnelToBot() {
-  if (!CUR_FUNNEL_ID) return;
-  let bots = [];
-  try { const d = await api('/api/miniapp/bots'); bots = d.bots || d || []; }
-  catch(e) { toast('⚠️ ' + errRu(e, 'Боты не загрузились')); return; }
-  if (!bots.length) { toast('Нет ботов, куда копировать'); return; }
-  const botId = await askChoice('В какого бота скопировать воронку?', bots.map(b => ({
-    value: b.bot_id, label: '@' + (b.username || b.first_name || b.bot_id),
-    sub: String(b.bot_id) === String(CUR_BOT?.id) ? 'этот же бот' : ''})));
-  if (botId == null) return;
+  const view=_funnelDetailRead, id=CUR_FUNNEL_ID, scope=view?.scope, nav=STACK_REV;
+  const active=()=>_funnelDetailRead===view&&CUR_FUNNEL_ID===id&&TK!==false&&
+    nav===STACK_REV&&STACK.at(-1)==='s-funneldetail'&&scope===_editorAuth();
+  if(!id||!view||!active()||view.copying)return;
+  const path='/api/miniapp/funnel/'+id+'/copy', key='POST '+path;
+  if(scope.pending.has(key)){toast('Копирование уже выполняется');return;}
+  view.copying=true;
   try {
-    const r = await api('/api/miniapp/funnel/' + Number(CUR_FUNNEL_ID) + '/copy',
-      {method:'POST', body: JSON.stringify({bot_id: Number(botId)})});
-    toast(`📋 Скопировано шагов: ${num(r.steps||0)}. Копия выключена — проверьте и включите`);
-    back();
-    openFunnelDetail(r.funnel_id, 'Копия воронки');
-  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось скопировать')); }
+    const d=await api('/api/miniapp/bots', {editorScope:scope,editorActive:active});
+    if(!active()||document.querySelector('.mbg.show,dialog[open]'))return;
+    const list=Array.isArray(d?.bots)?d.bots:[];
+    const options=list.flatMap(bot=>{
+      if(bot?.is_owned!==true)return [];
+      const value=bot.bot_id_text??(Number.isSafeInteger(bot.bot_id)?String(bot.bot_id):bot.bot_id);
+      if(typeof value!=='string'||!/^[1-9]\d{0,18}$/.test(value)||
+         value.length===19&&value>'9223372036854775807')return [];
+      return [{value,label:'@'+(bot.username||bot.first_name||value)}];
+    });
+    if(!options.length){toast('В загруженном списке нет ботов для копирования');return;}
+    const botId=await askChoice('В какого бота скопировать воронку?',options,true);
+    if(!active()||!options.some(option=>option.value===botId)||scope.pending.has(key))return;
+    const pending=_apiRaw(path,{method:'POST',body:JSON.stringify({bot_id:botId}),
+      editorScope:scope,editorActive:active});
+    scope.pending.set(key,pending);
+    let receipt;
+    try{receipt=await pending;}finally{scope.pending.delete(key);}
+    if(!active()||document.querySelector('.mbg.show,dialog[open]'))return;
+    if(receipt?.ok!==true||!Number.isInteger(receipt.funnel_id)||receipt.funnel_id<1||
+       receipt.funnel_id>2147483647||receipt.funnel_id===id)
+      throw Error('Копирование не подтверждено. Обновите список.');
+    toast(`📋 Скопировано шагов: ${num(receipt.steps||0)}. Копия выключена — проверьте и включите`);
+    return openFunnelDetail(receipt.funnel_id,'Копия воронки');
+  }catch(e){if(active())toast('⚠️ '+errRu(e,'Не удалось скопировать'));}
+  finally{view.copying=false;}
 }
 async function addFunnelStep() {
   if (!CUR_FUNNEL_ID) return;
@@ -40348,7 +40366,7 @@ function askPrompt(title, opts) {
 // Выбор одного варианта из списка. Родного диалога с вариантами у Telegram
 // нет, а подставлять номер в askPrompt — заставлять владельца считать строки.
 // options: [{value, label, sub}]. Возвращает value или null.
-function askChoice(title, options) {
+function askChoice(title, options, dismissOnNavigation = false) {
   options = options || [];
   return new Promise(res => {
     const bg = document.createElement('div');
@@ -40366,6 +40384,7 @@ function askChoice(title, options) {
       + '<button class="btn btn-d" id="_acc" style="width:100%;margin-top:8px">Отмена</button></div>';
     document.body.appendChild(bg);
     const done = v => { try { document.body.removeChild(bg); } catch(_) {} res(v); };
+    if(dismissOnNavigation)bg._dismissScopedChoice=()=>done(null);
     bg.querySelectorAll('._acr').forEach(b => {
       b.onclick = () => done(options[Number(b.dataset.i)].value);
     });
