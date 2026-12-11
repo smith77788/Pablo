@@ -219,7 +219,9 @@ const api = async path => path === '/log' ? {logs: []} : result;
         "_opJournalRetained",
         "_opSnapshotTiming", "_opDetTime", "_opQueueScope", "_opDetActiveWait",
         "_opGeoCountersAllowed", "_opDetProgressStates"))
-    subprocess.run([node, "-"], input=source + "\n" + script, text=True, check=True)
+    declaration = spinner_declaration()
+    assert "_spinHtml" not in source or declaration, "missing real shared spinner declaration"
+    subprocess.run([node, "-"], input=declaration + "\n" + source + "\n" + script, text=True, check=True)
 
 
 def test_cleanup_search_and_paging_keep_exact_selection_on_large_report():
