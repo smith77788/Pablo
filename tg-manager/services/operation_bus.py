@@ -1897,8 +1897,10 @@ async def stop_accounts(
                 "'{}'::jsonb) || $2::jsonb WHERE id=$1",
                 op_id, json.dumps(patch))
     if all_gone:
-        # Работать нечем — это отмена всей операции, одной дверью.
-        await cancel(pool, op_id, owner_id)
+        # Между сохранением списка и общей дверью операция могла завершиться.
+        # Нельзя подтверждать отмену, которую общая дверь не записала.
+        if not await cancel(pool, op_id, owner_id):
+            return {"ok": False, "error": "Отмена не подтверждена. Обновите карточку операции."}
         return {"ok": True, "status": _ost.CANCELLED, "stopped": stopped,
                 "restarting": False, "cancelled": True}
     log.info("operation_bus: op_id=%d — владелец %d снял аккаунты %s",
