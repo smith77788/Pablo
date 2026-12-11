@@ -14665,28 +14665,55 @@ async function removeChannel(chId, _el, label) {
 // Удалённые владельцем и пропавшие в Telegram каналы/чаты. Раньше удалённый
 // канал возвращал следующий «Импорт с аккаунтов», а канал, удалённый в самом
 // Telegram, висел в списке и брался в рассылки, пока не падал каждый раз.
-let RMCH_ROWS = [], RMCH_TOTAL = 0;
 async function openRemovedChannels(channelId = '', more) {
-  if (!more) { showModal('mo-removed-channels'); RMCH_ROWS = []; RMCH_TOTAL = 0; }
+  channelId = String(channelId || '');
+  const modal = document.getElementById('mo-removed-channels');
   const box = document.getElementById('rmChList');
-  if (!box) return;
-  const request = Symbol();
-  box.removalRequest = request;
-  if (!more) box.innerHTML = _spinHtml;
+  if (!modal || !box) return;
+  if (!more) {
+    showModal('mo-removed-channels');
+    box.removalView = {channelId, auth:_editorAuth(), rows:[], loading:false};
+    box.innerHTML = _spinHtml;
+  }
+  const view = box.removalView;
+  const current = () => {
+    if (view !== box.removalView || !box.isConnected || !modal.classList.contains('show')) return false;
+    if (view.auth === _editorAuth()) return true;
+    box.innerHTML = errHtml('Сеанс изменился. Откройте список заново.', retryCall('openRemovedChannels', channelId));
+    return false;
+  };
+  if (!view || view.channelId !== channelId || view.loading || !current()) return;
+  const footer = more ? box.querySelector('[data-rmch-footer]') : null;
+  if (more && !footer) return;
+  const retry = retryCall('openRemovedChannels', channelId, 1);
+  const off = more ? view.rows.length : 0;
+  view.loading = true;
+  if (footer) {
+    footer.setAttribute('aria-busy', 'true');
+    footer.querySelector('button')?.setAttribute('aria-disabled', 'true');
+  }
+  const renderFooter = html => {
+    const focus = footer.contains(document.activeElement);
+    footer.removeAttribute('aria-busy');
+    footer.innerHTML = html;
+    if (focus) (footer.querySelector('button') || footer).focus({preventScroll:true});
+  };
   try {
-    const _off = more ? RMCH_ROWS.length : 0;
-    const d = await api('/api/miniapp/channels/removed?limit=200&offset=' + _off +
+    const d = await api('/api/miniapp/channels/removed?limit=200&offset=' + off +
       (channelId ? '&channel_id=' + encodeURIComponent(channelId) : ''));
-    if (box.removalRequest !== request) return;
-    const rows = _off ? RMCH_ROWS.concat(listOf(d, 'channels')) : listOf(d, 'channels');
-    RMCH_ROWS = rows; RMCH_TOTAL = totalOf(d, rows);
+    if (!current()) return;
+    if (!Array.isArray(d) && !Array.isArray(d?.channels))
+      throw new Error('Получен некорректный список ресурсов');
+    const page = listOf(d, 'channels');
+    const rows = off ? view.rows.concat(page) : page;
+    const total = totalOf(d, rows);
     if (!rows.length) {
       box.innerHTML = empty('✅', 'Пусто', channelId
         ? 'Этот ресурс уже отсутствует в списке восстановления'
         : 'Удалённых и недоступных каналов нет');
       return;
     }
-    box.innerHTML = rows.map(c => {
+    const html = page.map(c => {
       const id = String(c.channel_id_text ?? c.channel_id);
       const name = c.title || (c.username ? '@'+c.username : 'Канал #'+c.channel_id);
       const why = c.reason === 'gone'
@@ -14698,10 +14725,22 @@ async function openRemovedChannels(channelId = '', more) {
       const restore = unavailable ? '' :
         `<button class="btn btn-s" style="padding:6px 10px;min-width:0;font-size:12px" data-restore-channel="${esc(id)}" data-restore-scope="${esc(channelId)}" onclick="restoreRemovedChannel(this.dataset.restoreChannel, this)">↩️ Вернуть</button>`;
       return `<div class="li" style="cursor:default"><div class="li-body"><div class="li-name">${esc(name)}</div>${why}${hint}${unavailable}</div>${restore}</div>`;
-    }).join('') + moreBtn(rows.length, RMCH_TOTAL,
-      "openRemovedChannels('" + escJs(channelId) + "', 1)");
+    }).join('');
+    const next = moreBtn(rows.length, total, retry);
+    if (footer) {
+      footer.insertAdjacentHTML('beforebegin', html);
+      renderFooter(page.length || !next ? next :
+        errHtml('Список изменился. Обновите его.', retryCall('openRemovedChannels', channelId)));
+    } else {
+      box.innerHTML = html + '<div data-rmch-footer aria-live="polite" tabindex="-1">' + next + '</div>';
+    }
+    view.rows = rows;
   } catch(e) {
-    if (box.removalRequest === request) box.innerHTML = errHtml(errRu(e), retryCall('openRemovedChannels', channelId));
+    if (!current()) return;
+    if (footer) renderFooter(errHtml(errRu(e, 'Не удалось загрузить следующую страницу'), retry));
+    else box.innerHTML = errHtml(errRu(e), retryCall('openRemovedChannels', channelId));
+  } finally {
+    view.loading = false;
   }
 }
 
