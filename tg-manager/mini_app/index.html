@@ -18737,6 +18737,8 @@ async function filterOpLog(status) {
   if (!el) return OPLOG_READ_INITIAL.get(panel)?.();
   const rev = ++OPLOG_REV;
   const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
+  // Срез — НОВЫЙ запрос с первой страницы: старые строки не остаются на экране.
+  OPLOG_ROWS = [];
   _opLogPendingSlice(el);
   try {
     const d = await api(_opLogQuery(0));
