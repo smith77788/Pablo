@@ -10475,6 +10475,7 @@ let CUR_CHANNELS = []; // cached channels
 let REF_CODE = null;
 
 // ── Offline cache ──────────────────────────────────────
+const _spinHtml = '<div class="spin-wrap"><div class="spin"></div></div>';
 const CACHE_TTL = 300000;
 function getCached(key) {
   try {
@@ -13036,7 +13037,7 @@ function _digStat(st) {
 async function openDigest() {
   push('s-digest');
   const el = document.getElementById('digestBody');
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML = _spinHtml;
   loadDigestWeek();
   try {
     const d = await api('/api/miniapp/organism/digest');
@@ -13432,7 +13433,7 @@ const CW_KIND_LBL = {reply:'ответ', seed:'своя реплика', reactio
 let CW_LOG = [], CW_LOG_TOTAL = 0;
 async function cwDetailLoad(more){
   const el=document.getElementById('cwDetailBody'); if(!el||!CW_DETAIL_ID) return;
-  if(!more){ CW_LOG=[]; CW_LOG_TOTAL=0; el.innerHTML='<div class="spin-wrap"><div class="spin"></div></div>'; }
+  if(!more){ CW_LOG=[]; CW_LOG_TOTAL=0; el.innerHTML=_spinHtml; }
   try{
     const _off = more ? CW_LOG.length : 0;
     const r=await api(`/api/miniapp/chatwarmup/session/${CW_DETAIL_ID}?limit=60&offset=${_off}`);
@@ -13531,7 +13532,7 @@ const FD_STEP_TITLE = {
 let _FD_ERRS = [];   // последние ошибки операций — тап открывает операцию
 async function fleetDoctorLoad(){
   const el=document.getElementById('fleetDoctorBody'); if(!el) return;
-  el.innerHTML='<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML=_spinHtml;
   try{
     const d=await api('/api/miniapp/fleet/diagnose');
     const v=d.verdict||{}, f=d.funnel||{};
@@ -13611,7 +13612,7 @@ async function fleetDoctorLoad(){
 async function fdBlocked(step){
   push('s-fdblocked');
   txt('fdb-title', FD_STEP_TITLE[step]||'');
-  txt('fdbBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('fdbBody',_spinHtml);
   try{
     const d=await api('/api/miniapp/fleet/diagnose/blocked?step='+encodeURIComponent(step));
     const items=d.items||[];
@@ -14425,7 +14426,7 @@ async function submitQuickChannel() {
 async function openArScreen() {
   if (!CUR_BOT) return;
   txt('ar-name', 'Авто-ответы · '+esc(CUR_BOT.name));
-  txt('arList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('arList', _spinHtml);
   push('s-autoreplies');
   loadAiStatus();
   await loadArList();
@@ -14671,7 +14672,7 @@ async function openRemovedChannels(channelId = '', more) {
   if (!box) return;
   const request = Symbol();
   box.removalRequest = request;
-  if (!more) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (!more) box.innerHTML = _spinHtml;
   try {
     const _off = more ? RMCH_ROWS.length : 0;
     const d = await api('/api/miniapp/channels/removed?limit=200&offset=' + _off +
@@ -15453,7 +15454,7 @@ async function openAccountDialogs(accId) {
   ACC_CONSOLE_ID = accId;
   ACC_DIALOGS = {}; ACC_DIALOG_HASH = {}; ACC_DIALOG_KIND = {}; ACC_DIALOG_USER = {};
   push('s-accdialogs');
-  txt('adlgList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('adlgList', _spinHtml);
   try {
     const d = await api('/api/miniapp/account/'+accId+'/dialogs', {editorScope:origin.scope, editorActive:active});
     if (!active()) { settle(); return; }
@@ -15578,7 +15579,7 @@ async function reloadAccountChat() {
   const active = () => accountChatActive(target) && seq === target.history;
   const settle = () => recordCoveredAccountRead(target,'s-accchat',ACC_CHAT_TARGET === target && seq === target.history);
   const hashQuery = target.hash != null && target.hash !== '' ? '?access_hash='+encodeURIComponent(target.hash) : '';
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  body.innerHTML = _spinHtml;
   try {
     const d = await api(accountChatPath(target)+'/history'+hashQuery,{editorScope:target.scope,editorActive:active});
     if (!active()) { settle(); return; }
@@ -15741,7 +15742,7 @@ async function openAccountContacts(accId) {
   ACC_CONTACTS = [];
   ACC_CONT_SEL = null;  // выходим из режима выбора при каждом открытии
   push('s-acccontacts');
-  txt('accContList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('accContList', _spinHtml);
   const s = document.getElementById('accContSearch'); if (s) s.value = '';
   const bulk = document.getElementById('accContBulk'); if (bulk) bulk.style.display = 'none';
   try {
@@ -16581,7 +16582,7 @@ async function openChannel(chId) {
   const c = validId && CUR_CHANNELS.find(x => catalogResourceId(x, 'channel') === expected);
   const name = c?(c.title||(c.username?'@'+c.username:'Канал #'+chId)):'Канал';
   txt('chd-name', esc(name));
-  txt('chd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('chd-body', _spinHtml);
   push('s-chdetail');
   if (!validId) {
     txt('chd-body', invalidResourceNotice('Не удалось определить точный ID. Откройте карточку из списка.'));
@@ -16987,7 +16988,7 @@ async function filterBcasts(status) {
   if (BCAST_LOADING) return;
   BCAST_FILTER = status || '';
   const el = document.getElementById('bcastList');
-  if (el) { el.className='lst'; el.innerHTML='<div class="spin-wrap"><div class="spin"></div></div>'; }
+  if (el) { el.className='lst'; el.innerHTML=_spinHtml; }
   try {
     const d = await api(_bcastQuery(0));
     BCAST_ROWS = d.broadcasts||[];
@@ -17004,7 +17005,7 @@ async function loadMoreBcasts() {
   if (BCAST_LOADING) return;
   BCAST_LOADING = true;
   const box = document.getElementById('bcastMore');
-  if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (box) box.innerHTML = _spinHtml;
   try {
     const d = await api(_bcastQuery(BCAST_ROWS.length));
     const known = new Set(BCAST_ROWS.map(b=>String(b.id)));
@@ -17553,7 +17554,7 @@ function openOps(projectId, projectName) {
     OPS_SEL.clear();
     resetOpsFilters();
   } else {
-    txt('opsList','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('opsList',_spinHtml);
     loadOps();
   }
 }
@@ -17653,7 +17654,7 @@ const OPS_SEL = new Set();
 function _opsReload() {
   OPS_ROWS = []; OPS_OFFSET = 0; OPS_TOTAL = 0;
   const box = document.getElementById('opsLoadMore'); if (box) box.innerHTML = '';
-  txt('opsList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('opsList', _spinHtml);
   loadOps();
 }
 function onOpsType(v) { OPS_TYPE = v || ''; _opsReload(); }
@@ -17731,7 +17732,7 @@ function onOpsSearch(v) {
   txt('opsLoadMore', '');
   txt('opsSelBar', '');
   txt('opsKpi', '');
-  txt('opsList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('opsList', _spinHtml);
   _opsSearchT = setTimeout(() => {
     _opsSearchT = null;
     if (revision === OPS_LOAD_REVISION && STACK.at(-1) === 's-ops') loadOps();
@@ -17754,7 +17755,7 @@ function opsGo(status) {
   OPS_ROWS = []; OPS_OFFSET = 0; OPS_TOTAL = 0;
   const box = document.getElementById('opsLoadMore'); if (box) box.innerHTML = '';
   push('s-ops');
-  txt('opsList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('opsList', _spinHtml);
   loadOps();
 }
 function toggleOpsErrorsOnly() {
@@ -17762,7 +17763,7 @@ function toggleOpsErrorsOnly() {
   _opsErrBtnState();
   OPS_ROWS = []; OPS_OFFSET = 0; OPS_TOTAL = 0;
   const box = document.getElementById('opsLoadMore'); if (box) box.innerHTML = '';
-  txt('opsList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('opsList', _spinHtml);
   loadOps();
 }
 function _opsErrBtnState() {
@@ -17780,7 +17781,7 @@ function resetOpsFilters() {
   document.querySelectorAll('#ops-seg .seg-opt').forEach((o, n) => o.classList.toggle('on', n === 0));
   OPS_ROWS = []; OPS_OFFSET = 0; OPS_TOTAL = 0;
   const box = document.getElementById('opsLoadMore'); if (box) box.innerHTML = '';
-  txt('opsList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('opsList', _spinHtml);
   loadOps();
 }
 
@@ -18321,7 +18322,7 @@ async function openOpDetail(opId) {
   OPDET_REPORT = '';
   push('s-opdetail');
   txt('opdetTitle','Операция #'+opId);
-  txt('opdetBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('opdetBody',_spinHtml);
   try {
     // Берём операцию ПО ID (любой статус) — раньше искали только среди running,
     // из-за чего завершённые/упавшие операции показывали «не найдена».
@@ -18765,7 +18766,7 @@ async function loadMoreOpLog() {
   if (!retained()) return;
   OPLOG_LOADING = true;
   const box = document.getElementById('oplogMore');
-  if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (box) box.innerHTML = _spinHtml;
   try {
     const offset = OPLOG_ROWS.length;
     const d = await api(_opLogQuery(offset));
@@ -18998,7 +18999,7 @@ function filterOps(status, btn) {
   // Новый срез — новая страница: иначе остаток считался бы от прошлого фильтра.
   OPS_ROWS = []; OPS_OFFSET = 0; OPS_TOTAL = 0;
   const box = document.getElementById('opsLoadMore'); if (box) box.innerHTML = '';
-  txt('opsList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('opsList',_spinHtml);
   loadOps();
 }
 
@@ -19014,8 +19015,8 @@ function anCap(shown, total, one, few, many) {
 }
 
 async function loadAnalytics() {
-  txt('topBots','<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('kwList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('topBots',_spinHtml);
+  txt('kwList',_spinHtml);
   txt('growthChart','');
   try {
     const d = await api('/api/miniapp/analytics');
@@ -19093,7 +19094,7 @@ let CUR_FUNNEL_ID = null;
 async function openFunnelDetail(funnelId, funnelName) {
   CUR_FUNNEL_ID = funnelId;
   txt('fd-name', funnelName);
-  txt('fd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('fd-body', _spinHtml);
   push('s-funneldetail');
   try {
     const d = await api('/api/miniapp/funnel/'+funnelId+'/steps');
@@ -19349,7 +19350,7 @@ async function saveFunnel() {
 // ── Competitors ────────────────────────────────────────
 function openCompetitors() {
   push('s-competitors');
-  txt('compList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('compList',_spinHtml);
   loadCompetitors();
 }
 
@@ -19493,7 +19494,7 @@ document.getElementById('netbcText').addEventListener('input', function(){
 // любого бота можно снять.
 async function _netbcLoadBots() {
   const box = document.getElementById('netbcBots');
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinHtml;
   txt('netbcTotal', '0'); txt('netbcSelCount', '0');
   try {
     const d = await api('/api/miniapp/bots?limit=500');
@@ -19576,7 +19577,7 @@ async function loadCRM(append = false, refreshTags = false) {
     CRM_OFFSET = 0;
     CRM_TOTAL = 0;
     document.getElementById('crm-more').style.display = 'none';
-    txt('crmList','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('crmList',_spinHtml);
   }
   const seq = ++CRM_LIST_SEQ;
   const offset = CRM_OFFSET;
@@ -19665,7 +19666,7 @@ async function openAudience(botId, botName) {
 async function loadAudience(botId, botName) {
   AUD_BOT = botId; AUD_NAME = botName || ''; AUD_ACTIVE = 0;
   txt('aud-name', 'Аудитория · '+esc(botName));
-  txt('aud-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('aud-body', _spinHtml);
   try {
     const d = await api('/api/miniapp/bot/'+botId+'/audience');
     AUD_ACTIVE = Number(d.total) || 0;
@@ -19762,7 +19763,7 @@ async function openSchedule(botId, botName) {
   SCH_BOT_ID = botId;
   SCH_BOT_NAME = botName;
   txt('sch-name', 'Расписание · '+esc(botName));
-  txt('schList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('schList', _spinHtml);
   push('s-schedule');
   await loadSchedules();
 }
@@ -19888,7 +19889,7 @@ let TPL_TARGET = 'bcastText';
 function openTemplates(target) {
   TPL_TARGET = target || 'bcastText';
   push('s-templates');
-  txt('tplList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('tplList', _spinHtml);
   loadTemplates();
 }
 
@@ -20532,7 +20533,7 @@ function mpChanPickNone() {
 async function loadMpChannelPicker(force) {
   const box = document.getElementById('mpChannels');
   if (!box || (!force && box.dataset.loaded === '1')) return;
-  if (force) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (force) box.innerHTML = _spinHtml;
   try {
     const d = await api('/api/miniapp/channels?limit=' + MP_CHAN_PAGE
                         + '&offset=' + MP_CHAN_OFFSET
@@ -20775,7 +20776,7 @@ async function sendMassPublish() {
 // ── Proxies ────────────────────────────────────────────
 function openProxies() {
   push('s-proxies');
-  txt('proxyList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('proxyList', _spinHtml);
   loadProxies();
 }
 
@@ -21295,7 +21296,7 @@ async function toggleProxyStats() {
   const box = document.getElementById('proxyStatsBox');
   if (box.style.display !== 'none') { box.style.display='none'; return; }
   box.style.display='block';
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinHtml;
   try {
     const r = await api('/api/miniapp/proxy_stats');
     const list = r.proxies||[];
@@ -21474,7 +21475,7 @@ function toggleProxyImport() {
 async function checkProxyIsolation() {
   const box = document.getElementById('proxyIsolationBox');
   box.style.display='block';
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinHtml;
   try {
     const r = await api('/api/miniapp/proxies/isolation_check');
     let h = '';
@@ -21569,7 +21570,7 @@ let PP_TOTAL = 0, PP_LOADING = false, PP_FILTER = 'all', PP_SEARCH = '', _ppSear
 // «Прокси», и открывается он тапом по счётчику («Живых», «Мёртвых», …).
 function openProxyPool(filter) {
   push('s-proxy-pool');
-  txt('proxyPoolList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('proxyPoolList',_spinHtml);
   const inp = document.getElementById('ppSearch'); if (inp) inp.value = '';
   PP_SEARCH = '';
   const want = ['all','alive','dead','backup'].includes(filter) ? filter : 'all';
@@ -21624,7 +21625,7 @@ async function loadMoreProxies() {
   if (PP_LOADING) return;
   PP_LOADING = true;
   const box = document.getElementById('ppLoadMore');
-  if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (box) box.innerHTML = _spinHtml;
   try {
     const d = await api('/api/miniapp/proxies?limit='+PP_PAGE+'&offset='+_proxyPoolData.length+fleetSortQS('proxies'));
     const known = new Set(_proxyPoolData.map(p=>String(p.id)));
@@ -21774,8 +21775,8 @@ let _bcSchedData = [];
 let _bcAbData = [];
 async function openBroadcastSchedule() {
   push('s-broadcast-schedule');
-  txt('bcSchedList','<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('bcAbList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('bcSchedList',_spinHtml);
+  txt('bcAbList',_spinHtml);
   txt('bcAnalyticsBars','');
   txt('bcAnalyticsList','');
   loadBroadcastSchedule();
@@ -21975,7 +21976,7 @@ let _arpTotal = 0, _arpOffset = 0, _arpFilter = 'all';
 const ARP_PAGE = 30;
 async function openAutoreg() {
   push('s-autoreg');
-  txt('autoregProList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('autoregProList',_spinHtml);
   txt('autoregProMore','');
   loadAutoregPro();
 }
@@ -22412,7 +22413,7 @@ async function loadDeeplinks(more) {
   // тридцати. Страница доклеивается по смещению, поэтому «Показать ещё»
   // исчезает ровно там, где ссылки закончились.
   if (!more) { _DL_OFFSET = 0; _DL_ROWS = [];
-    txt('dlList', '<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('dlList', _spinHtml);
     txt('dlStats', ''); }
   try {
     const d = await api('/api/miniapp/bot/'+DL_BOT_ID+'/deeplinks?limit=30&offset='+_DL_OFFSET);
@@ -22767,7 +22768,7 @@ async function previewProfileSetter() {
     ? {username: v('setterUsername').trim()}
     : {first_name: v('setterFirstName'), last_name: v('setterLastName'), about: v('setterAbout')};
   if (!Object.values(body).some(x=>x.trim())) { box.innerHTML = '<div class="field-note">Заполните поля — покажем примеры</div>'; return; }
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinHtml;
   try {
     const d = await api('/api/miniapp/profile_setter/preview', {method:'POST', body:JSON.stringify(body)});
     if (SETTER_OP==='username') {
@@ -22895,7 +22896,7 @@ async function submitProfileSetter(canary) {
 // ── Reporter ─────────────────────────────────────────────
 async function openReporter() {
   push('s-reporter');
-  txt('reporterHistory','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('reporterHistory',_spinHtml);
   try {
     // Фильтр по типу считает сервер: раньше брали общую страницу очереди и
     // отбирали свои операции здесь — стоило другим вытеснить последнюю, и
@@ -23173,7 +23174,7 @@ async function openBoost() {
   _boostApply(loadFormPrefs('boostLast').snap);
   renderBoostPresets();
   const e=document.getElementById('boostErr'); if(e) e.textContent='';
-  txt('boostHistory','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('boostHistory',_spinHtml);
   try {
     // Фильтр по типу считает сервер: раньше брали общую страницу очереди и
     // отбирали свои операции здесь — стоило другим вытеснить последнюю, и
@@ -23352,7 +23353,7 @@ async function openNewUsers(keep, days) {
       ? ('Люди, написавшие вашим ботам за ' + NU_DAYS + ' дней. Обновляется сам.')
       : 'Пользователи, написавшие вашим ботам. Список обновляется сам.';
   }
-  if (!keep) txt('newUsersList','<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!keep) txt('newUsersList',_spinHtml);
   // Подписчики ботов
   try {
     const d = await api('/api/miniapp/new_users?limit=100&offset='+NU_OFFSET
@@ -23394,7 +23395,7 @@ let _platUsersCache = null;
 async function loadPlatformUsers() {
   const listEl = document.getElementById('platUsersList');
   if (!listEl) return;
-  listEl.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  listEl.innerHTML = _spinHtml;
   try {
     const d = _platUsersCache || await api('/api/miniapp/platform_users');
     _platUsersCache = null; // одноразовый кэш с openNewUsers
@@ -23431,7 +23432,7 @@ function openDiag() { push('s-diag'); txt('diagResult',''); }
 // одной фразой сверху: пойдут операции или нет.
 async function runDiag() {
   const btn=document.getElementById('diagBtn'); btn.disabled=true; btn.textContent='Проверяю…';
-  txt('diagResult','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('diagResult',_spinHtml);
   try {
     const d = await api('/api/miniapp/diag');
     const yn = v => v ? '<span style="color:var(--green)">✓ есть</span>' : '<span style="color:var(--red)">✗ нет</span>';
@@ -23530,7 +23531,7 @@ function openGrowthHub() {
 }
 async function growthHubLoad() {
   growthHubDaysRender();
-  txt('growthHubTools','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('growthHubTools',_spinHtml);
   txt('growthHubChannels','');
   txt('growthHubTotals','');
   try {
@@ -23666,7 +23667,7 @@ async function openGrowth() {
   growthTab(_growthTab);
 }
 async function loadGrowthHistory() {
-  txt('growthHistory','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('growthHistory',_spinHtml);
   try {
     // Фильтр по типу считает сервер: раньше брали общую страницу очереди и
     // отбирали свои операции здесь — стоило другим вытеснить последнюю, и
@@ -23697,7 +23698,7 @@ let AIC_FP = [], AIC_FP_TOTAL = null;
 async function loadAicFootprint(more) {
   const box = document.getElementById('aicFootprint');
   if (!box) return;
-  if (!more) txt('aicFootprint','<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!more) txt('aicFootprint',_spinHtml);
   try {
     const off = more ? AIC_FP.length : 0;
     const d = await api('/api/miniapp/ai_comments/footprint?limit=20&offset=' + off);
@@ -23803,7 +23804,7 @@ async function submitAiComment() {
 // ── SEO ──────────────────────────────────────────────────
 async function openSeo() {
   push('s-seo');
-  txt('seoKeywords','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('seoKeywords',_spinHtml);
   txt('seoSuggestions','');
   try {
     const d = await api('/api/miniapp/seo');
@@ -23844,7 +23845,7 @@ async function openSeo() {
 // ── A/B результаты рассылки ──────────────────────────────
 async function openAbResults() {
   push('s-abresults');
-  txt('abResults','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('abResults',_spinHtml);
   try {
     const d = await api('/api/miniapp/ab/results');
     if (!d.batch || !(d.variants||[]).length) {
@@ -23923,7 +23924,7 @@ function openSeoObj() {
 async function runSeoAnalyze() {
   const gv = id => (document.getElementById(id)?.value||'').trim();
   const kw = gv('seoKw').split(',').map(s=>s.trim()).filter(Boolean);
-  txt('seoResult','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('seoResult',_spinHtml);
   try {
     const d = await api('/api/miniapp/seo/analyze', {method:'POST', body:JSON.stringify({
       title: gv('seoTitle'), username: gv('seoUser'),
@@ -24050,7 +24051,7 @@ function _currentSegmentFilters() {
   if (CONTACT_STAGE) f.crm_stage = CONTACT_STAGE;
   return f;
 }
-function openContacts() { push('s-contacts'); txt('contactsList','<div class="spin-wrap"><div class="spin"></div></div>'); loadContacts(); loadContactStats(); }
+function openContacts() { push('s-contacts'); txt('contactsList',_spinHtml); loadContacts(); loadContactStats(); }
 
 // ══════════════════════ ХРАНИЛИЩЕ (Echo Vault) ══════════════════════
 // Архив бизнес-переписки: список чатов → сообщения (с пометками «изменено»/
@@ -24105,7 +24106,7 @@ async function openVault(refreshOnly, folder) {
   VAULT_FOLDER = folder || 'all';
   document.getElementById('vaultConnect').style.display = 'none';
   const s = document.getElementById('vaultSearch'); if (s) s.value = '';
-  txt('vaultList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('vaultList',_spinHtml);
   const owner = VAULT_OWNER_ID, token = vaultSession();
   try {
     const st = await api(vaultPath('/api/miniapp/vault/status'));
@@ -24234,7 +24235,7 @@ let VAULT_INFO = null;      // карточка открытого диалог�
 async function setVaultInbox(f) {
   VAULT_FOLDER = f;
   renderVaultFolders();
-  txt('vaultList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('vaultList',_spinHtml);
   try { await reloadVaultDialogs(); }
   catch(e) { txt('vaultList', errHtml(errRu(e), "setVaultInbox('"+f+"')")); }
 }
@@ -24307,7 +24308,7 @@ function vaultSearchDebounced() {
 async function vaultDoSearch() {
   const q = (document.getElementById('vaultSearch').value||'').trim();
   if (q.length < 2) { await reloadVaultDialogs(); return; }
-  txt('vaultList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('vaultList',_spinHtml);
   try {
     // Сначала диалоги по имени/нику/заметке — как поиск чатов в Telegram,
     // ниже — совпадения в тексте сообщений.
@@ -24348,7 +24349,7 @@ async function openVaultRecent(kind, more) {
   if (!more) {
     push('s-vaultrecent');
     txt('vrecent-title', kind === 'edited' ? '✏️ Изменённые' : '🗑 Удалённые собеседником');
-    txt('vaultRecentList','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('vaultRecentList',_spinHtml);
     VREC_ROWS = []; VREC_TOTAL = 0; VREC_KIND = kind;
   }
   try {
@@ -24715,7 +24716,7 @@ async function openContactDetail(id) {
   push('s-contactdetail');
   document.getElementById('cdActions').style.display = 'flex';
   txt('cdTitle','Контакт');
-  txt('cdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('cdBody',_spinHtml);
   try {
     const d = await api('/api/miniapp/uch/contacts/'+id);
     const c = d.contact;
@@ -24848,7 +24849,7 @@ async function _renderContactAccPicker(containerId, preselectIds, opts) {
   _CD_ACC_PICKER_ARGS = [containerId, preselectIds, opts];
   const el = document.getElementById(containerId);
   if (!el) return;
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML = _spinHtml;
   try {
     const accs = await api('/api/miniapp/accounts?filter=active&limit=200');
     const live = (accs.accounts||[]).filter(a=>a.is_active);
@@ -24932,7 +24933,7 @@ async function saveCurrentSegment() {
 async function openSavedSegments() {
   push('s-segments');
   const box = document.getElementById('segmentsList');
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinHtml;
   try {
     const d = await api('/api/miniapp/uch/segments');
     const segs = d.segments || [];
@@ -25127,7 +25128,7 @@ async function openIntentSensor() {
 }
 async function loadIntentRules() {
   const box = document.getElementById('intentRules');
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinHtml;
   try {
     const d = await api('/api/miniapp/uch/intent/rules');
     const rules = d.rules || [];
@@ -25186,7 +25187,7 @@ function cancelIntentEdit() {
 // правило, поэтому ложные срабатывания оставались невидимыми.
 async function openIntentHits(ruleId) {
   const box = document.getElementById('intentRules');
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinHtml;
   try {
     const d = await api(`/api/miniapp/uch/intent/hits?rule_id=${ruleId ? Number(ruleId) : ''}`);
     const hits = d.hits || [];
@@ -25379,7 +25380,7 @@ async function submitContactInvite() {
 function editContact() {
   if (!CURRENT_CONTACT_ID) return;
   push('s-contactedit');
-  txt('ceBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('ceBody',_spinHtml);
   loadEditForm(CURRENT_CONTACT_ID);
 }
 
@@ -25460,7 +25461,7 @@ async function toggleContactFavorite() {
 async function openContactTimeline(id) {
   push('s-contactdetail');
   txt('cdTitle','📅 Хронология');
-  txt('cdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('cdBody',_spinHtml);
   try {
     const d = await api('/api/miniapp/uch/contacts/'+id+'/timeline');
     const items = d.timeline||[];
@@ -25516,7 +25517,7 @@ function contactJourneyHtml(j) {
 async function openContactVersions(id) {
   push('s-contactdetail');
   txt('cdTitle','📜 Версии');
-  txt('cdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('cdBody',_spinHtml);
   try {
     const d = await api('/api/miniapp/uch/contacts/'+id+'/versions');
     const vers = d.versions||[];
@@ -25612,7 +25613,7 @@ function uchRelHint(t) { return UCH_REL_HINT[t] || ''; }
 async function openContactRelationships(id) {
   push('s-contactdetail');
   txt('cdTitle','🕸 Связи');
-  txt('cdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('cdBody',_spinHtml);
   try {
     const d = await api('/api/miniapp/uch/contacts/'+id+'/relationships');
     const rels = d.relationships||[];
@@ -25638,7 +25639,7 @@ async function openContactRelationships(id) {
 async function openContactIdentity(id) {
   push('s-contactdetail');
   txt('cdTitle','🔑 Граф личности');
-  txt('cdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('cdBody',_spinHtml);
   try {
     const d = await api('/api/miniapp/uch/contacts/'+id+'/identity');
     const ids = d.identities||[];
@@ -25672,7 +25673,7 @@ async function openContactCRM(id) {
   // человека. Здесь не показываем кнопки, работающие с карточкой контакта.
   document.getElementById('cdActions').style.display = 'none';
   txt('cdTitle','💼 CRM');
-  txt('cdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('cdBody',_spinHtml);
   try {
     const d = await api('/api/miniapp/uch/contacts/'+id+'/crm');
     const crm = d.crm||{};
@@ -25955,7 +25956,7 @@ async function detectDuplicates() {
   // ничего. Соседние плитки (openUchConflicts/openUchGraph/openUchSmartTags) push
   // делают — эта одна выпадала из ряда. push на уже открытый экран идемпотентен.
   push('s-uchduplicates');
-  txt('dupBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('dupBody',_spinHtml);
   try {
     const d = await api('/api/miniapp/uch/duplicates');
     const dupes = d.duplicates||[];
@@ -26031,7 +26032,7 @@ async function mergeContacts(primary, secondary) {
 
 async function openUchConflicts() {
   push('s-uchconflicts');
-  txt('confBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('confBody',_spinHtml);
   try {
     const d = await api('/api/miniapp/uch/conflicts');
     const conflicts = d.conflicts||[];
@@ -26349,7 +26350,7 @@ function _dashMarkChips() {
 }
 
 async function loadDashboard() {
-  txt('dashKpi', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('dashKpi', _spinHtml);
   try {
     const d = await api('/api/miniapp/analytics/dashboard');
     const a = d.accounts||{}, o = d.operations_24h||{}, au = d.audience||{}, h = d.health||{};
@@ -26484,7 +26485,7 @@ let CONTACT_GROUPS = [];         // последний прочитанный с
 
 async function openContactGroups() {
   push('s-contactgroups');
-  txt('cgBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('cgBody',_spinHtml);
   try {
     const d = await api('/api/miniapp/uch/groups');
     const groups = d.groups || [];
@@ -26812,7 +26813,7 @@ function stToggleForm() { ST_FORM_OPEN = !ST_FORM_OPEN; openUchSmartTags(); }
 
 async function openUchSmartTags() {
   push('s-uchsmarttags');
-  txt('stBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('stBody',_spinHtml);
   try {
     const [rd, td] = await Promise.all([
       api('/api/miniapp/uch/smart-tags/rules'),
@@ -27134,7 +27135,7 @@ async function openCloud() {
   _CLOUD_FILES = {};
   const current = () => cloudView === view && TK === token && STACK.at(-1) === 's-cloud';
   if (!same) push('s-cloud');
-  txt('cloudBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('cloudBody', _spinHtml);
   try {
     const st = await api('/api/miniapp/cloud/status');
     if (!current()) return;
@@ -27449,7 +27450,7 @@ async function cloudHeal(fileId) {
 
 async function openUchGraph() {
   push('s-uchgraph');
-  txt('graphBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('graphBody',_spinHtml);
   try {
     const d = await api('/api/miniapp/uch/graph/stats');
     const total = d.total_relationships||0;
@@ -27507,7 +27508,7 @@ function _uchPairRow(r) {
 async function openUchGraphType(relType) {
   push('s-uchgraphtype');
   txt('grtTitle','🔗 '+uchRelRu(relType));
-  txt('grtBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('grtBody',_spinHtml);
   try {
     const d = await api('/api/miniapp/uch/graph/pairs?type='+encodeURIComponent(relType));
     const pairs = d.pairs||[];
@@ -27547,7 +27548,7 @@ let REM_ROWS = [];
 
 async function openUchReminders() {
   push('s-uchreminders');
-  txt('remBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('remBody',_spinHtml);
   try {
     const d = await api('/api/miniapp/uch/reminders');
     const overdue = listOf(d,'overdue');
@@ -27635,7 +27636,7 @@ async function remSnooze(i, days) {
 
 function openUchSyncCenter() {
   push('s-uchsynccenter');
-  txt('syncBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('syncBody',_spinHtml);
   setTimeout(()=>{ loadSyncCenter(); }, 100);
 }
 
@@ -27856,7 +27857,7 @@ function csGoAccountContacts(accId, name) {
 
 async function openContactStats() {
   push('s-contactstats');
-  txt('csBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('csBody',_spinHtml);
   try {
     const d = await api('/api/miniapp/uch/stats');
     const accs = d.account_stats||[];
@@ -27941,7 +27942,7 @@ const PERSONA_TEMPLATES = {
 };
 async function openPersonas() {
   push('s-personas');
-  txt('personaStats','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('personaStats',_spinHtml);
   txt('personaList','');
   try {
     const d = await api('/api/miniapp/personas');
@@ -28117,7 +28118,7 @@ async function samplesFromMyChats(btn) {
 // правит факты (модель могла записать лишнее) и может стереть всё.
 async function openPersonaMemory(id) {
   const box = document.getElementById('personaMemory'); if (!box) return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinHtml;
   try {
     const d = await api(`/api/miniapp/persona/${id}/memory`);
     const items = (d.items||[]).map(x=>`<div class="row"><div class="row-body" style="min-width:0">
@@ -28222,7 +28223,7 @@ async function submitPersona() {
 // ── Phone Checker ────────────────────────────────────────
 async function openPhoneChecker() {
   push('s-phonechecker');
-  txt('phoneCheckHistory','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('phoneCheckHistory',_spinHtml);
   try {
     // Фильтр по типу считает сервер: раньше брали общую страницу очереди и
     // отбирали свои операции здесь — стоило другим вытеснить последнюю, и
@@ -28305,7 +28306,7 @@ function _refQuery(offset) {
 }
 async function refFilter(st) {
   REF_ST_FILTER = st || '';
-  txt('referralList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('referralList',_spinHtml);
   try {
     const d = await api(_refQuery(0));
     REF_ROWS = d.referrals || [];
@@ -28324,7 +28325,7 @@ async function refLoadMore() {
 }
 async function openReferral() {
   push('s-referral');
-  txt('referralStats','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('referralStats',_spinHtml);
   txt('referralCode','');
   txt('referralList','');
   try {
@@ -28470,7 +28471,7 @@ async function refAskPayout() {
 let ADM_SEC_ROWS = [];
 async function openAdminSecurity(more = false) {
   if (!more) { ADM_SEC_ROWS = []; if (!document.getElementById('s-admin-security').classList.contains('show')) push('s-admin-security');
-    txt('adm-sec-body', '<div class="spin-wrap"><div class="spin"></div></div>'); }
+    txt('adm-sec-body', _spinHtml); }
   try {
     const d = await api('/api/miniapp/admin/security?limit=50&offset=' + ADM_SEC_ROWS.length);
     ADM_SEC_ROWS = ADM_SEC_ROWS.concat(d.violations || []);
@@ -28501,7 +28502,7 @@ let ADM_PO_ROWS = [], ADM_PO_FILTER = 'pending';
 const ADM_PO_ST = {pending:'⏳ Ждут', approved:'✅ Одобрены', paid:'💸 Выплачены', rejected:'🚫 Отклонены'};
 async function openAdminPayouts(more = false) {
   if (!more) { ADM_PO_ROWS = []; if (!document.getElementById('s-admin-payouts').classList.contains('show')) push('s-admin-payouts');
-    txt('adm-po-body', '<div class="spin-wrap"><div class="spin"></div></div>'); }
+    txt('adm-po-body', _spinHtml); }
   try {
     const d = await api('/api/miniapp/admin/payouts?limit=50&offset=' + ADM_PO_ROWS.length
       + (ADM_PO_FILTER ? '&status=' + encodeURIComponent(ADM_PO_FILTER) : ''));
@@ -28626,7 +28627,7 @@ async function openAiMemory(keep, inPlace) {
       push('s-aimemory');
     }
     renderAiMemKinds();
-    txt('aiMemoryList','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('aiMemoryList',_spinHtml);
   }
   const q = ((document.getElementById('aiMemQ')||{}).value || '').trim();
   try {
@@ -28689,7 +28690,7 @@ let _CUR_CNODE = null;
 let CUR_CNODES = [];
 async function openCommunity() {
   push('s-community');
-  txt('communityList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('communityList',_spinHtml);
   try {
     const d = await api('/api/miniapp/community/nodes');
     const nodes = d.nodes||[];
@@ -28736,7 +28737,7 @@ async function openCommunityNode(id, title, chatId) {
   _CUR_CNODE = id; _CUR_CNODE_CHAT = chatId;
   push('s-communitynode');
   txt('cnodeTitle','🏛 '+(title||'Сообщество'));
-  txt('cnodeChannels','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('cnodeChannels',_spinHtml);
   txt('cnodeActions',`
     <button class="btn btn-p" onclick="inviteToCommunity(${id},${chatId})" style="flex:0 0 auto">➕ Пригласить аудиторию</button>
     <button class="btn btn-s" onclick="livenCommunity(${id})" style="flex:0 0 auto">🏛 Оживить флотом</button>
@@ -28798,7 +28799,7 @@ let _CMEMBER_SEL = new Set();
 async function openCommunityMembers(id) {
   _CUR_CNODE = id; _CMEMBER_SEL = new Set();
   push('s-communitymembers');
-  txt('cmembersList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('cmembersList',_spinHtml);
   txt('cmembersStats','');
   try {
     const d = await api('/api/miniapp/community/node/'+id+'/members');
@@ -28830,7 +28831,7 @@ async function setCommunityStaff(role) {
 }
 async function openNodes() {
   push('s-nodes');
-  txt('nodesStats','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('nodesStats',_spinHtml);
   txt('nodesList','');
   try {
     const d = await api('/api/miniapp/nodes');
@@ -28877,7 +28878,7 @@ async function openNodeThreads(nodeId, nodeName) {
 async function loadNodeThreads(nodeId, nodeName) {
   NT_NODE = nodeId; NT_NAME = nodeName || ''; NT_ROWS = []; NT_FILTER = 'open';
   txt('nodethreads-title','🖥 '+esc(nodeName));
-  txt('nodethreadsList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('nodethreadsList',_spinHtml);
   try {
     const d = await api(`/api/miniapp/node/${nodeId}/threads`);
     NT_ROWS = listOf(d,'threads');
@@ -28957,7 +28958,7 @@ async function giftsSetFilter(only, acc) {
   if (only !== null) GIFT_ONLY = only;
   if (acc !== null) GIFT_ACC = acc || 0;
   GIFT_SEL = new Set();
-  txt('giftsList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('giftsList',_spinHtml);
   try {
     const d = await api(_giftsQuery(0));
     GIFT_ROWS = listOf(d,'items');
@@ -28986,7 +28987,7 @@ async function openGifts() {
   push('s-gifts');
   GIFT_SEL = new Set();
   GIFT_ONLY = ''; GIFT_ACC = 0;
-  txt('giftsStats','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('giftsStats',_spinHtml);
   txt('giftsList','');
   txt('giftsBar','');
   txt('giftsMore','');
@@ -29349,7 +29350,7 @@ function ucChatSearch() {
 async function _ucLoadChats() {
   const box = document.getElementById('ucChats');
   if (!box || box.dataset.loaded === '1') return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinHtml;
   const q = (document.getElementById('ucChatQ').value || '').trim();
   try {
     const d = await api(`/api/miniapp/campaign/chats?q=${encodeURIComponent(q)}`);
@@ -29395,7 +29396,7 @@ function _ucPickedChats() {
 async function _ucLoadChannels() {
   const box = document.getElementById('ucChannels');
   if (!box || box.dataset.loaded === '1') return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinHtml;
   try {
     const d = await api('/api/miniapp/channels');
     const chs = d.channels || [];
@@ -29421,7 +29422,7 @@ async function _ucLoadChannels() {
 async function _ucLoadBots() {
   const box = document.getElementById('ucBots');
   if (!box || box.dataset.loaded === '1') return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinHtml;
   try {
     const d = await api('/api/miniapp/bots?limit=500');
     const bots = (d.bots || []).filter(b => b.is_active);
@@ -29578,7 +29579,7 @@ async function computeCampaignPlan() {
   const method = document.getElementById('cpMethod').value || 'direct';
   const el = document.getElementById('cpResult');
   if (goal < 1) { el.innerHTML = '<div style="color:var(--red);font-size:13px">Укажите цель (+N участников)</div>'; return; }
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML = _spinHtml;
   try {
     const p = await api('/api/miniapp/campaign/plan', {method:'POST', body:JSON.stringify({goal_count:goal, deadline_days:deadline, method})});
     CAMPAIGN_PLAN = p;
@@ -29799,7 +29800,7 @@ async function openStarsMore() {
 }
 async function openStars() {
   push('s-stars');
-  txt('starsStats','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('starsStats',_spinHtml);
   txt('starsExps','');
   try {
     const d = await api('/api/miniapp/stars');
@@ -29845,7 +29846,7 @@ function _starsExpsRender() {
 // и кнопку паузы — понять, можно ли уже менять цену, было нельзя.
 async function openStarsExp(expId) {
   push('s-starsexp');
-  txt('sxBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('sxBody',_spinHtml);
   try {
     const d = await api(`/api/miniapp/stars/experiment/${expId}`);
     const e = d.experiment||{};
@@ -30023,7 +30024,7 @@ async function toggleStarsExp(id) {
 const GHOST_PERSONA = {ghost:'👻 Призрак',watcher:'👁 Наблюдатель',active:'🌟 Активный'};
 async function openGhost() {
   push('s-ghost');
-  txt('ghostList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('ghostList',_spinHtml);
   try {
     const d = await api('/api/miniapp/ghost');
     const profiles = d.profiles||[];
@@ -30056,7 +30057,7 @@ async function openGhost() {
 async function openGhostDetail(id) {
   push('s-ghostdetail');
   _GHOST_CUR = id;
-  txt('ghdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('ghdBody',_spinHtml);
   try {
     const d = await api(`/api/miniapp/ghost/${id}`);
     // Без профиля экран рисовался из пустоты и писал «Окно активности
@@ -30421,7 +30422,7 @@ async function openRegCheck() {
   // Пагинация истории: кнопка «Показать ещё» и смещение по уже показанным.
   const pager = (n, total) => moreBtn(n, total, 'openRegCheckMore()');
   const pageQS = 'limit=30'; // потолок страницы; догрузка — openRegCheckMore
-  txt('regCheckList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('regCheckList',_spinHtml);
   txt('regCheckPager','');
   return _loadRegCheckHistory(history, false, emptyHistory, pager, pageQS);
 }
@@ -30538,7 +30539,7 @@ const DM_TARGET = {
 async function openDmCampaigns(more) {
   if (!more) {
     push('s-dmcampaigns');
-    txt('dmStats','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('dmStats',_spinHtml);
     txt('dmList','');
     CUR_DM_CAMPAIGNS = []; DM_CMP_TOTAL = 0;
   }
@@ -30705,7 +30706,7 @@ function dmrGoReason(i) {
 async function openDmReport(id) {
   push('s-dmreport');
   _DMR_ID = id;
-  txt('dmrBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('dmrBody',_spinHtml);
   try {
     const d = await api('/api/miniapp/dm_campaign/'+id+'/report');
     const c = d.campaign||{};
@@ -30790,7 +30791,7 @@ async function openDmLog(q) {
   _DMRL_OFFSET = 0; _DMRL_TOTAL = 0; _DMR_LOG = [];
   push('s-dmrlog');
   txt('dmrl-title', _DMRL_Q.title);
-  txt('dmrlBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('dmrlBody',_spinHtml);
   loadDmLogPage();
 }
 // Страница журнала по СМЕЩЕНИЮ. Раньше «Показать ещё» удваивало limit, и на
@@ -31115,7 +31116,7 @@ async function openWarmup(more) {
   if (more) { openWarmupPage(true); return; }
   push('s-warmup');
   _WU_PLANS = []; _WU_PAGE = null;
-  txt('warmupStats','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('warmupStats',_spinHtml);
   txt('warmupList','');
   const warnBox = document.getElementById('warmupWarn');
   if (warnBox) { warnBox.style.display='none'; warnBox.innerHTML=''; }
@@ -31203,7 +31204,7 @@ let VL_DAYS = 30;
 function _vlTab(t) {
   push('s-vlayer');                       // повтор на вершине стека — no-op
   document.querySelectorAll('#vlTabs .chip').forEach(c => c.classList.toggle('on', c.dataset.t === t));
-  txt('vlayerBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('vlayerBody', _spinHtml);
 }
 async function openVLayer() {
   push('s-vlayer');
@@ -31643,7 +31644,7 @@ function _vlDecayText(cur) {
 // срезом тех самых людей (принцип проекта), а не оставаться числом.
 async function openVLayerSegment(value) {
   document.querySelectorAll('#vlTabs .chip').forEach(c => c.classList.toggle('on', c.dataset.t === 'overview'));
-  txt('vlayerBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('vlayerBody', _spinHtml);
   try {
     const d = await api('/api/miniapp/vlayer/segment/' + encodeURIComponent(value));
     const people = d.people || [];
@@ -31676,7 +31677,7 @@ async function openVLayerSegment(value) {
 // по-разному.
 async function openVLayerEntity(entityType, entityId) {
   document.querySelectorAll('#vlTabs .chip').forEach(c => c.classList.toggle('on', c.dataset.t === 'overview'));
-  txt('vlayerBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('vlayerBody', _spinHtml);
   try {
     const d = await api('/api/miniapp/vlayer/entity/' + encodeURIComponent(entityType)
       + '/' + encodeURIComponent(entityId));
@@ -31846,7 +31847,7 @@ let NOTARY_OFFSET = 0;
 async function openNotaryMore() { NOTARY_OFFSET = (NOTARY_WATCHES||[]).length; await openNotary(true); }
 async function openNotary(keep) {
   if (!keep) { NOTARY_WATCHES = []; NOTARY_OFFSET = 0; push('s-notary'); }
-  if (!keep) txt('notaryList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!keep) txt('notaryList', _spinHtml);
   try {
     const d = await api('/api/miniapp/notary?limit=100&offset='+NOTARY_OFFSET);
     const _page = listOf(d,'watches');
@@ -31897,7 +31898,7 @@ async function submitNotary() {
 
 async function openNotaryCert(id) {
   push('s-notarycert');
-  txt('notaryCert', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('notaryCert', _spinHtml);
   try {
     const d = await api('/api/miniapp/notary/'+id);
     const f = d.facts || {};
@@ -31976,7 +31977,7 @@ let FOLDERS_ROWS = [], FOLDERS_OFFSET = 0;
 async function openFoldersMore() { FOLDERS_OFFSET = FOLDERS_ROWS.length; await openFolders(true); }
 async function openFolders(keep) {
   if (!keep) { FOLDERS_ROWS = []; FOLDERS_OFFSET = 0; push('s-folders'); }
-  if (!keep) txt('foldersList','<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!keep) txt('foldersList',_spinHtml);
   try {
     const d = await api('/api/miniapp/chatlist_folders?limit=100&offset='+FOLDERS_OFFSET);
     const _page = listOf(d,'folders');
@@ -32027,7 +32028,7 @@ async function openFolderCompose(preset){
   FC_SEL = new Set(preset ? preset.ids.map(Number) : []);
   document.getElementById('fcTitle').value = preset ? (preset.title||'') : '';
   document.getElementById('fdErr').textContent='';
-  txt('fcChannels','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('fcChannels',_spinHtml);
   try {
     // Свои каналы берём из уже существующего списка каналов владельца.
     const d = await api('/api/miniapp/channels');
@@ -32080,7 +32081,7 @@ function rehabView(v) {
   document.querySelectorAll('#rehabSeg .seg-opt').forEach(o =>
     o.classList.toggle('on', o.dataset.v === RHB_VIEW));
   RHB_ROWS = []; RHB_OFFSET = 0;
-  txt('rehabList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('rehabList',_spinHtml);
   openRehab(true);
 }
 function rehabRestLabel(h) {
@@ -32103,7 +32104,7 @@ function rehabFlow(s) {
 async function openRehab(keep) {
   if (!keep) {
     push('s-rehab');
-    txt('rehabStats','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('rehabStats',_spinHtml);
     txt('rehabList','');
     RHB_ROWS = []; RHB_OFFSET = 0; RHB_TOTAL = 0;
   }
@@ -32173,7 +32174,7 @@ async function openRehab(keep) {
 // Раньше была одна строка «заметка», которую затирал каждый следующий шаг.
 async function rehabDetail(accId) {
   showModal('mo-rehab-detail');
-  txt('rehabDetailBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('rehabDetailBody',_spinHtml);
   try {
     const d = await api(`/api/miniapp/rehab/${Number(accId)}/history`);
     const a = d.account||{}, s = a.state||{}, ev = d.events||[];
@@ -32344,7 +32345,7 @@ async function openWarmupLog(planId, more) {
     push('s-warmuplog');
     _WL_ID = planId; _WL_FAIL_ONLY = false; _WL_ACTS = []; _WL_TOTAL = 0;
     txt('wlogHead','');
-    txt('wlogList','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('wlogList',_spinHtml);
   }
   try {
     const _off = more ? _WL_ACTS.length : 0;
@@ -32441,7 +32442,7 @@ const EXP_STATUS = {draft:'📝 Черновик',active:'🟢 Активен',p
 const EXP_TYPE = {start_message:'Приветствие',auto_reply:'Авто-ответ',funnel:'Воронка'};
 async function openExperiments() {
   push('s-experiments');
-  txt('experimentsList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('experimentsList',_spinHtml);
   EXP_ROWS = []; EXP_PAGE = null;
   await expLoadPage();
 }
@@ -32489,7 +32490,7 @@ function expRender() {
 async function openExpDetail(id, name) {
   push('s-expdetail');
   txt('expdetail-title','🧪 '+esc(name));
-  txt('expdetailBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('expdetailBody',_spinHtml);
   _EXP_CUR = id;
   try {
     const d = await api(`/api/miniapp/experiment/${id}`);
@@ -32715,7 +32716,7 @@ function healthVerdictHtml(v) {
 async function openHealth() {
   push('s-health');
   txt('healthVerdict','');
-  txt('healthStats','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('healthStats',_spinHtml);
   txt('healthEvents','');
   try {
     const d = await api('/api/miniapp/health');
@@ -32931,7 +32932,7 @@ function shieldShowAllHeld() {
 }
 async function openShield() {
   push('s-shield');
-  txt('shieldStats','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('shieldStats',_spinHtml);
   txt('shieldConfig','');
   txt('shieldHistory','');
   try {
@@ -33153,7 +33154,7 @@ async function submitAdIntelChannel() {
 async function openAdIntel(tab) {
   push('s-adintel');
   if (tab) _adi.tab = tab;
-  txt('adIntelStats','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('adIntelStats',_spinHtml);
   txt('adIntelAlert','');
   try {
     const d = await api('/api/miniapp/ad_intel');
@@ -33207,7 +33208,7 @@ const ROLE_LABELS = {entry:'🚪 Вход', conversion:'💰 Конверсия'
                      retention:'🔄 Удержание', general:'⚙️ Общий'};
 async function openNetwork() {
   push('s-network');
-  txt('networkStats','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('networkStats',_spinHtml);
   txt('networkClusters','');
   try {
     const d = await api('/api/miniapp/network');
@@ -33286,7 +33287,7 @@ async function openRelay(botId, botName, keep) {
     txt('relay-title', '💬 Входящие · '+esc(botName||''));
     push('s-relay');
     txt('relay-toggle','');
-    txt('relayList','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('relayList',_spinHtml);
   }
   try {
     // Check relay_enabled status
@@ -33335,7 +33336,7 @@ function retryRelaySession() {
 async function openRelaySession(sessionId, name, keep) {
   _RELAY_ARGS = [sessionId, name];
   if (!keep) { RELAY_ROWS = []; RELAY_OFFSET = 0; txt('relaymsgs-title', '💬 '+esc(name)); push('s-relaymsgs'); }
-  if (!keep) txt('relayMsgBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!keep) txt('relayMsgBody',_spinHtml);
   try {
     const d = await api('/api/miniapp/relay/session/'+sessionId+'/messages?limit=100&offset='+RELAY_OFFSET);
     const _page = listOf(d,'messages');
@@ -33359,7 +33360,7 @@ async function openRelaySession(sessionId, name, keep) {
 // ── API Keys ───────────────────────────────────────────
 async function openApiKeys() {
   push('s-apikeys');
-  txt('apiKeyList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('apiKeyList',_spinHtml);
   try {
     const d = await api('/api/miniapp/api_keys');
     const keys = d.keys||[];
@@ -33520,7 +33521,7 @@ function onStrikeSearch(v) {
 function strikeSetState(k) { STRIKE_STATE = k || ''; STRIKE_GROUP = false; reloadStrikeList(); }
 function strikeToggleGroup() { STRIKE_GROUP = !STRIKE_GROUP; STRIKE_STATE = ''; reloadStrikeList(); }
 async function reloadStrikeList() {
-  txt('strikeList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('strikeList', _spinHtml);
   try { _strikeTakePage(await api(_strikeHistQuery(0)), false); }
   catch(e) { txt('strikeList', errHtml(errRu(e), 'reloadStrikeList()')); return; }
   renderStrikeList();
@@ -33686,7 +33687,7 @@ function strikeRepeat(target, reason) {
 }
 async function openStrike() {
   push('s-strike');
-  txt('strikeList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('strikeList',_spinHtml);
   document.getElementById('strikeStats').innerHTML='';
   txt('strikeAccessBar','');
   txt('strikeHdrBtn','');
@@ -33938,7 +33939,7 @@ async function openTakedownKit() {
   if (!_STRIKE_TARGET) { toast('❗ Сначала укажите цель'); return; }
   document.getElementById('mo-takedown').classList.add('show');
   const box = document.getElementById('takedownKitBody');
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinHtml;
   try {
     const q = 'target='+encodeURIComponent(_STRIKE_TARGET)
             + '&reason='+encodeURIComponent((_STRIKE_CAT&&_STRIKE_CAT.key)||'other');
@@ -33982,7 +33983,7 @@ let PRUNS_OFFSET = 0;
 async function loadParserRunsMore() { PRUNS_OFFSET = (PARSER_RUNS||[]).length; await loadParserRuns(true); }
 async function loadParserRuns(keep) {
   if (!keep) { PARSER_RUNS = []; PRUNS_OFFSET = 0; }
-  if (!keep) txt('parserRunList','<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!keep) txt('parserRunList',_spinHtml);
   try {
     const d = await api('/api/miniapp/parser/runs?limit=30&offset='+PRUNS_OFFSET);
     const _page = listOf(d,'runs');
@@ -34037,7 +34038,7 @@ async function toggleAudOps() {
   if (!box) return;
   if (box.style.display !== 'none') { box.style.display = 'none'; return; }
   box.style.display = '';
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinHtml;
   try {
     // Свой запрос, а не PARSER_RUNS: на экране показаны первые тридцать, а
     // собирать базу можно из любой. Берём только те, в которых есть люди —
@@ -34176,7 +34177,7 @@ async function exportAudience(fmt) {
 }
 async function loadParsedAudience(source, append) {
   AUD_SOURCE = source||'';
-  if (!append) { AUD_ROWS = []; AUD_OFFSET = 0; AUD_TOTAL = 0; txt('parserAudList','<div class="spin-wrap"><div class="spin"></div></div>'); }
+  if (!append) { AUD_ROWS = []; AUD_OFFSET = 0; AUD_TOTAL = 0; txt('parserAudList',_spinHtml); }
   try {
     const d = await api('/api/miniapp/parser/audience?limit='+AUD_PAGE+'&offset='+AUD_OFFSET+audFilterQS());
     const users = d.users||[];
@@ -34393,7 +34394,7 @@ async function openWorkspaces() {
   loadWorkspaces();
 }
 async function loadWorkspaces() {
-  txt('wsList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('wsList', _spinHtml);
   try {
     const d = await api('/api/miniapp/workspaces');
     const ws = d.workspaces||[];
@@ -34427,7 +34428,7 @@ const WS_ROLE_RU = {owner:'👑 Владелец', admin:'🛡 Админист�
 // на виду, а лишнего участника надо уметь убрать.
 async function openWsDetail(wsId) {
   push('s-wsdetail');
-  txt('wsdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('wsdBody',_spinHtml);
   try {
     const d = await api('/api/miniapp/workspace/'+wsId);
     const w = d.workspace||{};
@@ -34787,7 +34788,7 @@ function selectCleanerOp(op) {
   cleanerUpdateBtn();
 }
 async function loadCleanerAccounts() {
-  txt('cleanerAccList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('cleanerAccList', _spinHtml);
   try {
     const d = await api('/api/miniapp/cleaner/accounts');
     CLEANER_ACCS = d.accounts||[];
@@ -34896,7 +34897,7 @@ async function loadErrReports(more) {
   // и ответ разбора в нём — до отправителя не доходил вообще.
   if (!more) {
     _ERR_REPS = []; _ERR_PAGE = null;
-    txt('errRepList', '<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('errRepList', _spinHtml);
   }
   try {
     const d = await api('/api/miniapp/error_reports?limit=20&offset=' + _ERR_REPS.length);
@@ -34965,7 +34966,7 @@ let AT_ROWS = [], AT_OFFSET = 0, AT_TYPE = null;
 async function loadAssetTplMore() { AT_OFFSET = AT_ROWS.length; await loadAssetTpl(AT_TYPE, true); }
 async function loadAssetTpl(type, keep) {
   AT_TYPE = type || null;
-  if (!keep) { AT_ROWS = []; AT_OFFSET = 0; txt('atList','<div class="spin-wrap"><div class="spin"></div></div>'); }
+  if (!keep) { AT_ROWS = []; AT_OFFSET = 0; txt('atList',_spinHtml); }
   try {
     const url = '/api/miniapp/asset_templates?limit=50&offset='+AT_OFFSET
               + (type?`&type=${encodeURIComponent(type)}`:'');
@@ -35095,8 +35096,8 @@ async function openInfraHealth(keep) {
   if (!keep) {
     IH_REC = [];
     push('s-infrahealth');
-    txt('ihAlerts','<div class="spin-wrap"><div class="spin"></div></div>');
-    txt('ihRecovery','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('ihAlerts',_spinHtml);
+    txt('ihRecovery',_spinHtml);
     loadImmunity();
   }
   try {
@@ -35231,8 +35232,8 @@ let KW_ROWS = [], KW_TOTAL = null, KW_HITS = [], KW_HITS_TOTAL = null;
 async function openKeywordWatch() {
   push('s-kwwatch');
   KW_ROWS = []; KW_HITS = [];
-  txt('kwwList', '<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('kwHits', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('kwwList', _spinHtml);
+  txt('kwHits', _spinHtml);
   await Promise.all([loadKwWatchers(), loadKwHits()]);
 }
 async function loadKwWatchers(more) {
@@ -35449,7 +35450,7 @@ async function openSwarm(keep) {
   if (!keep) {
     SWARM_ROWS = [];
     push('s-swarm');
-    txt('swarmList','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('swarmList',_spinHtml);
   }
   try {
     const d = await api('/api/miniapp/swarm?limit=30&offset=' + SWARM_ROWS.length);
@@ -35497,7 +35498,7 @@ let PP_ROWS = [], PP_OFFSET = 0;
 async function openPresencePacksMore() { PP_OFFSET = PP_ROWS.length; await openPresencePacks(true); }
 async function openPresencePacks(keep) {
   if (!keep) { PP_ROWS = []; PP_OFFSET = 0; push('s-presencepacks'); }
-  if (!keep) txt('ppList','<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!keep) txt('ppList',_spinHtml);
   try {
     const d = await api('/api/miniapp/presence_packs?limit=30&offset='+PP_OFFSET);
     const _page = listOf(d,'items');
@@ -35537,8 +35538,8 @@ async function openPpDetail(packId, packName) {
   push('s-pp-detail');
   document.getElementById('ppDetail-name').textContent = '📦 ' + packName;
   txt('ppDetailErr','');
-  txt('ppDetailBot','<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('ppDetailChannels','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('ppDetailBot',_spinHtml);
+  txt('ppDetailChannels',_spinHtml);
   txt('ppDetailGroups','');
   try {
     const [pack, botsD, chD] = await Promise.all([
@@ -35622,7 +35623,7 @@ const GP_TYPES = {channel:'📢 Канал',group:'👥 Группа',bot:'🤖 
 const _PM_COV = {narrow:['Узко','var(--red)'], moderate:['Умеренно','var(--accent)'], wide:['Широко','var(--green)']};
 async function openPresenceMap() {
   push('s-presencemap');
-  txt('pmGeo','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('pmGeo',_spinHtml);
   txt('pmGaps',''); txt('pmTotals','');
   try {
     const d = await api('/api/miniapp/presence/map');
@@ -35707,7 +35708,7 @@ async function openGlobalPresence(more = false, refresh = false) {
   else if (!refresh) {
     GP_ROWS = []; GP_OFFSET = 0;
     push('s-globalpresence');
-    txt('gpList','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('gpList',_spinHtml);
   }
   try {
     const offset = refresh ? 0 : GP_OFFSET;
@@ -36044,7 +36045,7 @@ async function openGpDetail(planId, planName, more = false) {
     GPD_ROWS = []; GPD_OFFSET = 0; GPD_REVISION = null;
     push('s-gpdetail');
     document.getElementById('gpdetail-name').textContent = planName||'План';
-    txt('gpdetail-body','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('gpdetail-body',_spinHtml);
   }
   try {
     const d = await api(`/api/miniapp/global_presence/${planId}?limit=100&offset=${GPD_OFFSET}&${GPD_FILTER}`);
@@ -36295,7 +36296,7 @@ async function dmPreview() {
   errEl.textContent = '';
   const text = (document.getElementById('daText')?.value || '').trim();
   if (!text) { errEl.textContent = 'Введите текст сообщения'; return; }
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinHtml;
   let r;
   try { r = await _dmRender(text); }
   catch(e) { box.innerHTML = ''; errEl.textContent = errRu(e,'Ошибка'); return; }
@@ -36659,7 +36660,7 @@ async function _massOpsLoadAccs(q) {
 
 async function openMassOps(focusId) {
   push('s-massops');
-  txt('massopsList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('massopsList',_spinHtml);
   loadFleetWarnings();
   accPickerSearchBox('mjAccounts', _massOpsLoadAccs);
   _massOpsLoadAccs('');
@@ -36733,7 +36734,7 @@ async function ecoLoadRecs() {
 }
 async function openEcosystems() {
   push('s-ecosystems');
-  txt('ecoList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('ecoList',_spinHtml);
   ecoLoadRecs();
   ecoLoadSnooze();
   try {
@@ -36898,7 +36899,7 @@ async function openEcoDetail(ecoId, ecoName, more) {
     push('s-ecodetail');
     ECO_MEMBERS = [];
     document.getElementById('ecodetail-name').textContent = ecoName||'Экосистема';
-    txt('ecodetail-body','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('ecodetail-body',_spinHtml);
   }
   try {
     const _off = more ? ECO_MEMBERS.length : 0;
@@ -37007,7 +37008,7 @@ async function ecoResync(mode) {
   if (!CUR_ECO_ID) return;
   if (mode === 'members' && !await askConfirm('Сверить состав экосистемы?\n\nОбъекты, которых в базе больше нет, выпадут из экосистемы. Сами аккаунты, каналы и прокси не удаляются — только их связь с этой экосистемой.')) return;
   const box = document.getElementById('ecoResyncBox');
-  if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (box) box.innerHTML = _spinHtml;
   try {
     const d = await api('/api/miniapp/ecosystem/' + CUR_ECO_ID + '/resync',
       {method: 'POST', body: JSON.stringify({mode: mode})});
@@ -37055,7 +37056,7 @@ async function ecoDnaPick(append) {
   const box = document.getElementById('ecoDnaBox');
   if (!box) return;
   if (!append) ECO_DNA_OFFSET = 0;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinHtml;
   try {
     const d = await api('/api/miniapp/ecosystem_dna?limit=' + ECO_DNA_PAGE + '&offset=' + ECO_DNA_OFFSET);
     const rows = listOf(d, 'items');
@@ -37122,7 +37123,7 @@ async function ecoClone() {
 // приходят с сервера — список один для бота и мини-аппа.
 async function ecoDrift() {
   if (!CUR_ECO_ID) return;
-  txt('ecoDrift', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('ecoDrift', _spinHtml);
   try {
     const d = await api(`/api/miniapp/ecosystem/${Number(CUR_ECO_ID)}/drift`);
     const items = listOf(d, 'items'), hist = (d && d.history) || [];
@@ -37189,7 +37190,7 @@ let CFR_ROWS = [], CFR_OFFSET = 0;
 async function loadCfRecentMore() { CFR_OFFSET = CFR_ROWS.length; await loadCfRecent(true); }
 async function loadCfRecent(keep) {
   if (!keep) { CFR_ROWS = []; CFR_OFFSET = 0; }
-  if (!keep) txt('cfRecent','<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!keep) txt('cfRecent',_spinHtml);
   try {
     const d = await api('/api/miniapp/channel_factory/recent?limit=20&offset='+CFR_OFFSET);
     const _page = listOf(d,'items');
@@ -37522,7 +37523,7 @@ async function openPhysics() {
   push('s-physics');
   txt('physicsStats', '');
   txt('physicsFilter', '');
-  txt('physicsList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('physicsList', _spinHtml);
   try {
     const rows = await api('/api/miniapp/physics');
     PHYS_ROWS = Array.isArray(rows) ? rows : [];
@@ -37559,7 +37560,7 @@ function openTgLink(url) {
 let VAP_ROWS = [];
 async function openVaPosts(more) {
   if (!more) { VAP_ROWS = []; push('s-va-posts'); txt('vaPostsCnt',''); }
-  if (!more) txt('vaPostsList','<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!more) txt('vaPostsList',_spinHtml);
   try {
     const d = await api('/api/miniapp/va/posts?limit=50&offset='+VAP_ROWS.length);
     VAP_ROWS = VAP_ROWS.concat(listOf(d,'posts'));
@@ -37611,8 +37612,8 @@ async function openGraphOverlapsMore() {
 }
 async function openGraph() {
   push('s-graph');
-  txt('graphStats','<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('graphOverlaps','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('graphStats',_spinHtml);
+  txt('graphOverlaps',_spinHtml);
   try {
     const [st, ov] = await Promise.all([
       api('/api/miniapp/graph'),
@@ -37679,8 +37680,8 @@ async function openCompliance() {
   push('s-compliance');
   COMP_GROUP = ''; COMP_ROWS = []; COMP_TOTAL = 0;
   document.querySelectorAll('#comp-seg .seg-opt').forEach((o,n)=>o.classList.toggle('on', n===0));
-  txt('complianceStats','<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('complianceList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('complianceStats',_spinHtml);
+  txt('complianceList',_spinHtml);
   txt('complianceMore','');
   await loadCompliance(false);
 }
@@ -37691,7 +37692,7 @@ function complianceFilter(group, btn) {
   document.querySelectorAll('#comp-seg .seg-opt').forEach(x=>x.classList.remove('on'));
   if (btn) btn.classList.add('on');
   COMP_ROWS = [];
-  txt('complianceList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('complianceList',_spinHtml);
   txt('complianceMore','');
   loadCompliance(false);
 }
@@ -37704,7 +37705,7 @@ function compGo(group) {
     o.classList.toggle('on', (o.getAttribute('onclick')||'').indexOf(want) === 0);
   });
   COMP_ROWS = [];
-  txt('complianceList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('complianceList',_spinHtml);
   txt('complianceMore','');
   loadCompliance(false);
 }
@@ -37827,7 +37828,7 @@ function mgProfile(code) {
 async function openMultigeo() {
   push('s-multigeo');
   const sel = document.getElementById('mg-bot-sel');
-  txt('mgProfiles','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('mgProfiles',_spinHtml);
   txt('mgSummary','');
   try {
     const d = await api('/api/miniapp/bots');
@@ -37848,7 +37849,7 @@ async function openMultigeo() {
 async function loadMultigeo() {
   const botId = mgBotId();
   if (!botId) return;
-  txt('mgProfiles','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('mgProfiles',_spinHtml);
   try {
     const d = await api(`/api/miniapp/bot/${botId}/multigeo`);
     MG_DATA = {profiles: d.profiles||[], languages: d.languages||[], groups: d.groups||[],
@@ -38155,7 +38156,7 @@ async function openContentCloner() {
 async function loadClonerTargets() {
   const el = document.getElementById('clonerTargets');
   if (!el) return;
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML = _spinHtml;
   try {
     const d = await api('/api/miniapp/channels?limit=500');
     const chans = listOf(d,'channels').filter(c=>c && c.channel_id);
@@ -38223,7 +38224,7 @@ function clonerRepeat(id) {
 async function loadClonerHistory(more) {
   if (!more) {
     CLONER_HIST = [];
-    txt('clonerHistory', '<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('clonerHistory', _spinHtml);
   }
   try {
     const d = await api('/api/miniapp/content_cloner/history?limit=20&offset='
@@ -38293,7 +38294,7 @@ let CLA = {bots: [], targets: new Set(), fields: new Set(['name','desc','short',
 // ── Content Mesh ────────────────────────────────────────
 async function openContentMesh() {
   push('s-contentmesh');
-  txt('meshList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('meshList', _spinHtml);
   try {
     const rows = await api('/api/miniapp/content_meshes');
     if (!rows.length) { txt('meshList', empty('🕸','Сетей контента нет',
@@ -38345,7 +38346,7 @@ async function openMeshDetail(meshId, status) {
 
 async function loadMeshDetail(meshId, status) {
   const st = ['pending','sent','error'].includes(status) ? status : '';
-  txt('mdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('mdBody',_spinHtml);
   try {
     const d = await api(`/api/miniapp/content_mesh/${meshId}`
       + (st ? '?status=' + encodeURIComponent(st) : ''));
@@ -38495,7 +38496,7 @@ function openMeshTargets(meshId, meshName) {
 }
 async function loadMeshTargets() {
   const el = document.getElementById('mt-list');
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML = _spinHtml;
   try {
     const d = await api(`/api/miniapp/content_mesh/${MT_MESH_ID}/targets`);
     const t = d.targets||[];
@@ -38575,7 +38576,7 @@ let _NARRD_POSTS = [], _NARRD_PAGE = null, _NARRD_CID = 0;   // посты од�
 async function openNarrativeMore() { NARR_OFFSET = NARR_ROWS.length; await openNarrative(true); }
 async function openNarrative(keep) {
   if (!keep) { NARR_ROWS = []; NARR_OFFSET = 0; push('s-narrative'); }
-  if (!keep) txt('narrativeList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!keep) txt('narrativeList', _spinHtml);
   try {
     const d = await api('/api/miniapp/narrative?limit=30&offset='+NARR_OFFSET);
     const _page = listOf(d,'items');
@@ -38603,7 +38604,7 @@ async function openNarrative(keep) {
 async function openNarrativeDetail(cid, topic) {
   push('s-narrativedetail');
   document.getElementById('narr-name').textContent = topic||'Кампания';
-  txt('narr-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('narr-body', _spinHtml);
   try {
     const d = await api(`/api/miniapp/narrative/${cid}?limit=50&offset=0`);
     const c = d.campaign;
@@ -38683,7 +38684,7 @@ let NC_CHANNELS_SELECTED = new Set();
 async function openNarrativeModal() {
   NC_CHANNELS_SELECTED = new Set();
   txt('nc-selcount', 'Выбрано: 0 каналов');
-  txt('nc-channels', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('nc-channels', _spinHtml);
   showModal('mo-narrative');
   try {
     const d = await api('/api/miniapp/channels');
@@ -38747,7 +38748,7 @@ async function openSelfPromo() {
   const link = refLink();
   const el = document.getElementById('spRefLink');
   if (el) el.textContent = link || 'Username бота определяется…';
-  txt('spList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('spList', _spinHtml);
   try {
     const rows = await api('/api/miniapp/self_promo');
     if (!rows.length) { txt('spList', empty('📣','Шаблонов самопиара нет',
@@ -38955,7 +38956,7 @@ function semSearch() {
 }
 
 async function openSemanticMemory(more) {
-  if (!more) { push('s-semantic'); txt('semList', '<div class="spin-wrap"><div class="spin"></div></div>'); }
+  if (!more) { push('s-semantic'); txt('semList', _spinHtml); }
   try {
     // Ручка отдавала голый массив с потолком 300: у большого парка ботов
     // память части ботов на экране не существовала, и сказать об этом было
@@ -39054,7 +39055,7 @@ async function openSemFacts(botId, botName, keep) {
     push('s-semfacts');
     document.getElementById('semfacts-name').textContent = botName + ' — память';
     const qEl = document.getElementById('semQ'); if (qEl) qEl.value = '';
-    txt('semfactsList', '<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('semfactsList', _spinHtml);
   }
   renderSemSettings(botId);
   const q = ((document.getElementById('semQ')||{}).value || '').trim();
@@ -39130,7 +39131,7 @@ async function openSemPerson(userId, inPlace) {
   SEMP_USER = Number(userId);
   if (!inPlace) {
     push('s-semperson');
-    txt('sempersonBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('sempersonBody', _spinHtml);
   }
   try {
     const d = await api(`/api/miniapp/semantic_memory/${botId}/user/${SEMP_USER}?limit=60`);
@@ -39220,7 +39221,7 @@ async function forgetSemPerson(el) {
 // ── Audience DNA ───────────────────────────────────────
 async function openAudienceDna() {
   push('s-dna');
-  txt('dnaList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('dnaList', _spinHtml);
   try {
     const rows = await api('/api/miniapp/audience_dna');
     if (!rows.length) { txt('dnaList', empty('🔬','Анализа ещё не было',
@@ -39333,7 +39334,7 @@ async function openDnaDetail(botId, botName) {
   _dnaBotName = botName || '';
   push('s-dna-detail');
   document.getElementById('dnaDetail-name').textContent = '🧬 ' + botName;
-  txt('dnaDetailBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('dnaDetailBody', _spinHtml);
   try {
     const d = await api(`/api/miniapp/audience_dna/${botId}/profile`);
     txt('dnaDetailBody', _renderDnaProfile(d));
@@ -39345,7 +39346,7 @@ async function recomputeDna() {
   if (!_dnaDetailBotId) return;
   const btn = document.getElementById('dnaRecomputeBtn');
   btn.disabled = true; const oldTxt = btn.textContent; btn.textContent = '⏳ Считаю…';
-  txt('dnaDetailBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('dnaDetailBody', _spinHtml);
   try {
     const d = await api(`/api/miniapp/audience_dna/${_dnaDetailBotId}/compute`, {method:'POST'});
     txt('dnaDetailBody', _renderDnaProfile(d));
@@ -39368,7 +39369,7 @@ async function submitGlobalSearch(){
   const q=(document.getElementById('gsQuery').value||'').trim();
   const el=document.getElementById('gsResults');
   if(!q){ el.innerHTML='<div class="hint" style="padding:12px">Введите запрос</div>'; return; }
-  el.innerHTML='<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML=_spinHtml;
   try{
     const d=await api('/api/miniapp/global_search',{method:'POST',body:JSON.stringify({query:q,limit:30})});
     const rows=d.results||[];
@@ -39414,7 +39415,7 @@ async function submitFindContact(){
 async function openAutoFunnels() {
   push('s-autofunnels');
   _markModTab('scenarios', 'funnels');
-  txt('afList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('afList', _spinHtml);
   try {
     const rows = await api('/api/miniapp/auto_funnels');
     if (!rows.length) { txt('afList', empty('🔀','Авто-воронок нет',
@@ -39470,7 +39471,7 @@ function openFunnelPeople(kind, fid, title, qs) {
 async function loadFunnelPeople(limit) {
   if (!_FPPL) return;
   const cap = Math.max(1, Math.min(Number(limit)||100, 500));
-  txt('fpplBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('fpplBody',_spinHtml);
   const base = _FPPL.kind === 'auto'
     ? `/api/miniapp/auto_funnel/${_FPPL.fid}/people`
     : `/api/miniapp/funnel/${_FPPL.fid}/people`;
@@ -39521,7 +39522,7 @@ async function openFunnelSteps(fid, fname) {
   push('s-afsteps');
   _AF_CUR = fid;
   document.getElementById('afsteps-name').textContent = fname||'Воронка';
-  txt('afsteps-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('afsteps-body', _spinHtml);
   try {
     const d = await api(`/api/miniapp/auto_funnel/${fid}`);
     const f = d.funnel;
@@ -40705,7 +40706,7 @@ function rebuildPlanPrices() {
 rebuildPlanPrices();
 async function openBilling() {
   push('s-billing');
-  txt('billingHistory','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('billingHistory',_spinHtml);
   try {
     const sub = await api('/api/miniapp/subscription');
     const plan = sub.plan || 'free';
@@ -40897,7 +40898,7 @@ function _admOnboardingHtml(o) {
 
 async function openAdminStats() {
   push('s-admin-stats');
-  txt('adm-stats-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('adm-stats-body', _spinHtml);
   try {
     const s = await api('/api/miniapp/admin/stats');
     // Плитка: с onclick — кликабельная (курсор + переход), без — просто показатель.
@@ -41078,7 +41079,7 @@ function _admOpsFeedQuery(offset) {
 
 async function openAdminOps(keep) {
   if (!keep) { ADM_OPS_DAYS = 7; ADM_OPS_TYPE = ''; push('s-admin-ops'); }
-  txt('adm-ops-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('adm-ops-body', _spinHtml);
   try {
     const [st, au] = await Promise.all([
       api('/api/miniapp/admin/ops/stats?days=' + ADM_OPS_DAYS),
@@ -41110,7 +41111,7 @@ async function openAdminOps(keep) {
 }
 let ADM_ACT_ROWS = [];
 async function openAdminActions(more = false) {
-  if (!more) { ADM_ACT_ROWS = []; push('s-admin-actions'); txt('adm-actions-body', '<div class="spin-wrap"><div class="spin"></div></div>'); }
+  if (!more) { ADM_ACT_ROWS = []; push('s-admin-actions'); txt('adm-actions-body', _spinHtml); }
   try {
     const d = await api('/api/miniapp/admin/actions?limit=100&offset=' + ADM_ACT_ROWS.length);
     ADM_ACT_ROWS = ADM_ACT_ROWS.concat(d.actions || []);
@@ -41129,7 +41130,7 @@ let ADM_PAY_ROWS = [], ADM_PAY_FILTER = '';
 const ADM_PAY_ST = {pending:'⏳ Ждут оплаты', confirming:'🔄 Подтверждаются', confirmed:'✅ Оплачены', expired:'⌛ Истекли', failed:'❌ Ошибки'};
 async function openAdminPayments(more = false) {
   if (!more) { ADM_PAY_ROWS = []; if (!document.getElementById('s-admin-payments').classList.contains('show')) push('s-admin-payments');
-    txt('adm-pay-body', '<div class="spin-wrap"><div class="spin"></div></div>'); }
+    txt('adm-pay-body', _spinHtml); }
   try {
     const d = await api('/api/miniapp/admin/payments?limit=50&offset=' + ADM_PAY_ROWS.length
       + (ADM_PAY_FILTER ? '&status=' + encodeURIComponent(ADM_PAY_FILTER) : ''));
@@ -41161,7 +41162,7 @@ let ADM_REP_ROWS = [], ADM_REP_FILTER = 'new';
 const ADM_REP_ST = {new:'🆕 Новые', viewing:'👁 Смотрю', fixing:'🔧 В работе', fixed:'✅ Исправлены', duplicate:'🔄 Дубликаты'};
 async function openAdminReports(more = false) {
   if (!more) { ADM_REP_ROWS = []; if (!document.getElementById('s-admin-reports').classList.contains('show')) push('s-admin-reports');
-    txt('adm-rep-body', '<div class="spin-wrap"><div class="spin"></div></div>'); }
+    txt('adm-rep-body', _spinHtml); }
   try {
     const d = await api('/api/miniapp/admin/reports?limit=50&offset=' + ADM_REP_ROWS.length
       + (ADM_REP_FILTER ? '&status=' + encodeURIComponent(ADM_REP_FILTER) : ''));
@@ -41270,7 +41271,7 @@ function admUsersClearQ() {
 async function openAdminUsers(keep) {
   if (!keep) { ADM_USERS_Q = ''; ADM_USERS_OFFSET = 0; }
   if (!keep) push('s-admin-users');
-  txt('adm-users-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('adm-users-body', _spinHtml);
   try {
     const d = await api('/api/miniapp/admin/users?limit=' + ADM_USERS_PAGE
                         + '&offset=' + ADM_USERS_OFFSET
@@ -41313,7 +41314,7 @@ let ADM_UD_ID = null;
 async function openAdminUserDetail(userId) {
   ADM_UD_ID = userId;
   push('s-admin-user-detail');
-  txt('adm-ud-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('adm-ud-body', _spinHtml);
   try {
     const d = await api('/api/miniapp/admin/user/' + userId);
     const u = d.user;
@@ -41365,7 +41366,7 @@ async function openAdminUserAssets(kind) {
   if (!ADM_UD_ID) return;
   ADM_UA_KIND = kind || 'bots';
   push('s-admin-user-assets');
-  txt('adm-ua-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('adm-ua-body', _spinHtml);
   loadAdminUserAssets();
 }
 
@@ -41561,8 +41562,8 @@ async function openRanking() {
 }
 
 async function loadRanking() {
-  txt('rankingKeywords', '<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('rankingAlerts', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('rankingKeywords', _spinHtml);
+  txt('rankingAlerts', _spinHtml);
   // Своим запросом, а не внутри /ranking: раздел листается, и подмешивать
   // его страницы в общую сводку значило бы тянуть всю историю сразу.
   loadRankingSearchEvents();
@@ -41716,7 +41717,7 @@ async function loadRankingSearchEvents(more) {
   if (!more) { RSE_ROWS = []; RSE_TOTAL = 0; }
   const box = document.getElementById('rankingEvents');
   if (!box) return;
-  if (!RSE_ROWS.length) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (!RSE_ROWS.length) box.innerHTML = _spinHtml;
   let d;
   try {
     d = await api('/api/miniapp/ranking/search_events?limit=30&offset=' + RSE_ROWS.length);
@@ -41971,7 +41972,7 @@ async function showNetDeployPlan(accountId) {
   const projectId = _currentNetId;
   const revision = ++netDeployRequest;
   netDeployPreview = null;
-  txt('netDeployPlan','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('netDeployPlan',_spinHtml);
   try {
     const query = accountId ? '?account_id=' + encodeURIComponent(accountId) : '';
     const p = await api('/api/miniapp/networks/' + projectId + '/deploy_plan' + query);
@@ -42456,7 +42457,7 @@ async function openWorkflows() {
 }
 
 async function loadWorkflows() {
-  txt('wfList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('wfList', _spinHtml);
   try {
     const d = await api('/api/miniapp/workflows');
     const wfs = d.workflows || [];
@@ -42640,7 +42641,7 @@ async function openWorkflowDetail(wfId, wfName) {
   const view = _wfView = {wfId};
   push('s-workflow-detail');
   document.getElementById('wfd-name').textContent = '🔄 ' + wfName;
-  txt('wfd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('wfd-body', _spinHtml);
   try {
     const d = await api('/api/miniapp/workflows/' + wfId);
     if (!_wfHere(view)) return;
@@ -42893,7 +42894,7 @@ async function saveWorkflowGoal(wfId) {
 
 async function openWorkflowRunLog(runId) {
   document.getElementById('mo-wf-runlog').classList.add('show');
-  txt('wfRunLogBody', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('wfRunLogBody', _spinHtml);
   try {
     const d = await api(`/api/miniapp/workflow/run/${runId}/log`);
     const labels = d.outcome_labels || {};
@@ -43391,8 +43392,8 @@ async function openAudienceAnalytics() {
 }
 
 async function loadAudienceAnalytics() {
-  txt('audSegmentsList', '<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('audInsightsList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('audSegmentsList', _spinHtml);
+  txt('audInsightsList', _spinHtml);
   try {
     const d = await api('/api/miniapp/audience_analytics');
     const segments = d.segments || [];
@@ -43482,7 +43483,7 @@ async function openAudSegment(i) {
 async function loadAudSegment(limit) {
   if (!_AUDSEG) return;
   const cap = Math.max(1, Math.min(Number(limit)||100, 500));
-  txt('audsegBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('audsegBody',_spinHtml);
   try {
     const d = await api('/api/miniapp/audience_analytics/segment?key='
       + encodeURIComponent(_AUDSEG.key) + '&limit=' + cap);

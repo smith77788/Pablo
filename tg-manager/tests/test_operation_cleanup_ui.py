@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.miniapp_source import js_function, miniapp_html, source_of
+from tests.miniapp_source import js_function, miniapp_html, source_of, spinner_declaration
 
 
 def test_cleanup_opens_from_the_operation_card_and_shield_links_to_the_card():
@@ -127,7 +127,10 @@ const api = path => new Promise(resolve => pending.push({path, resolve}));
   assert.doesNotMatch(box.innerHTML, /data-restore-channel=/);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
-    subprocess.run([node, "-"], input=js_function("openRemovedChannels") + "\n" + script,
+    function = js_function("openRemovedChannels")
+    declaration = spinner_declaration()
+    assert "_spinHtml" not in function or declaration, "missing real shared spinner declaration"
+    subprocess.run([node, "-"], input=declaration + "\n" + function + "\n" + script,
                    text=True, check=True)
 
 
@@ -216,7 +219,9 @@ const api = async path => path === '/log' ? {logs: []} : result;
         "_opJournalRetained",
         "_opSnapshotTiming", "_opDetTime", "_opQueueScope", "_opDetActiveWait",
         "_opGeoCountersAllowed", "_opDetProgressStates"))
-    subprocess.run([node, "-"], input=source + "\n" + script, text=True, check=True)
+    declaration = spinner_declaration()
+    assert "_spinHtml" not in source or declaration, "missing real shared spinner declaration"
+    subprocess.run([node, "-"], input=declaration + "\n" + source + "\n" + script, text=True, check=True)
 
 
 def test_cleanup_search_and_paging_keep_exact_selection_on_large_report():

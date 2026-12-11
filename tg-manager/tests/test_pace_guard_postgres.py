@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import os
-import time
+from itertools import count
 
 import pytest
 
@@ -22,6 +22,7 @@ pytestmark = pytest.mark.skipif(
     not DSN, reason="нужен живой Postgres: задайте INFRAGRAM_TEST_DSN")
 
 OWNER = 990_000_881
+_PHONES = count(1)
 
 _LOOP = None
 
@@ -49,14 +50,18 @@ def pool():
         await p.execute("DELETE FROM tg_accounts WHERE owner_id=$1", OWNER)
         await p.execute("DELETE FROM account_pace_policy WHERE owner_id=$1", OWNER)
 
-    _run(_clean())
-    yield p
-    _run(_clean())
-    _run(p.close())
+    try:
+        _run(_clean())
+        yield p
+    finally:
+        try:
+            _run(_clean())
+        finally:
+            _run(p.close())
 
 
 def _account(pool, **cols) -> int:
-    base = {"owner_id": OWNER, "phone": f"+7999{int(time.time()*1000)%10**7:07d}",
+    base = {"owner_id": OWNER, "phone": f"+7999{next(_PHONES):07d}",
             "session_str": "x", "is_active": True}
     base.update(cols)
     names = ", ".join(base)

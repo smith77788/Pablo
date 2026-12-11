@@ -95,6 +95,14 @@ console.log(JSON.stringify({ checked: pairs.length, bad }));
 
 
 def _typescript() -> str | None:
+    pinned = os.environ.get("INFRAGRAM_TEST_TYPESCRIPT")
+    if pinned:
+        assert shutil.which("node"), "TypeScript AST checks require Node.js"
+        assert os.path.isabs(pinned) and os.path.isfile(os.path.join(pinned, "package.json")), (
+            "INFRAGRAM_TEST_TYPESCRIPT must point to an installed TypeScript package"
+        )
+        return pinned
+    assert os.environ.get("GITHUB_ACTIONS") != "true", "CI must install the pinned TypeScript package"
     if not shutil.which("node") or not shutil.which("npm"):
         return None
     try:
@@ -416,9 +424,12 @@ def test_first_open_budget():
     # дни поднял потолок до 898 КБ сам, так что круг укладывается в него
     # без подъёма; живой замер после слияния — ниже в этом же круге.
     raw = open(INDEX, encoding="utf-8").read()
-    total = len(gzip.compress(mm.minify_html(raw).encode(), 6))
+    # Match the wire codec; the HTTP test additionally verifies real bytes.
+    from services import miniapp_gzip
+    total = len(miniapp_gzip.compress(mm.minify_html(raw).encode()))
     for f in glob.glob(os.path.join(ROOT, "mini_app", "screens", "*.js")):
-        total += len(gzip.compress(mm.strip_js(open(f, encoding="utf-8").read()).encode(), 6))
+        text = open(f, encoding="utf-8").read()
+        total += len(miniapp_gzip.compress(mm.strip_js(text).encode(), static_js=True))
     # Интеграции: на 21273c5c весь код занимал 882583 байта. Пять модулей
     # (Serverless 2340, MCP 2054, TON 3738, лента 2780, диктовка 3217 gzip)
     # плюс 454 байта входов/обёрток дали 897166. Большие TON/voice ядра
@@ -595,7 +606,8 @@ def test_first_open_budget():
     # добавил ~4,5 КБ gzip без удалений. Живой замер этим же кодом — 998 866.
     # Потолок 976 КБ = 999 424; запас ~558 байт — следующее слияние канонной
     # ветки снова подвинет потолок осознанной правкой, а не тихо.
-    assert total < 976 * 1024, f"весь код мини-аппа {total // 1024} КБ — больше потолка 976 КБ"
+    # После lossless-сжатия возвращаем проверяемый предел 971 КБ.
+    assert total < 971 * 1024, f"весь код мини-аппа {total} Б — больше потолка 971 КБ"
 
 
 def test_service_worker_waits_for_the_first_minutes():

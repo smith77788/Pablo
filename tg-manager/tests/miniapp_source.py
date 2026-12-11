@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import functools
 import pathlib
+import re
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MINI_APP = ROOT / "mini_app"
@@ -29,6 +30,16 @@ MINI_APP = ROOT / "mini_app"
 def miniapp_html() -> str:
     """Только разметка — index.html как есть."""
     return (MINI_APP / "index.html").read_text(encoding="utf-8")
+
+
+def spinner_declaration(src: str | None = None) -> str:
+    """Exact real declaration for regex guards and isolated Node fixtures."""
+    source = miniapp_html() if src is None else src
+    matches = re.findall(
+        r'''(?m)^[ \t]*const[ \t]+_spinHtml[ \t]*=[ \t]*'<div class="spin-wrap"><div class="spin"></div></div>'[ \t]*;''',
+        source,
+    )
+    return matches[0] if len(matches) == 1 else ""
 
 
 @functools.lru_cache(maxsize=1)
@@ -86,7 +97,6 @@ def source_of(function_name: str) -> str:
     Нужно там, где тест разбирает тело функции: склеенный источник для этого не
     годится, границы файлов в нём условны.
     """
-    import re
 
     pat = re.compile(r"^(?:async )?function " + re.escape(function_name) + r"\s*\(", re.M)
     for text in (miniapp_html(), *(p.read_text(encoding="utf-8") for p in screen_files())):
@@ -261,7 +271,6 @@ def js_function(name: str) -> str:
 @functools.lru_cache(maxsize=1)
 def js_functions() -> dict[str, str]:
     """Имя → тело, по всем файлам мини-аппа. Побеждает первое вхождение."""
-    import re
 
     pat = re.compile(r"(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(")
     out: dict[str, str] = {}
@@ -340,7 +349,6 @@ def api_source() -> str:
 @functools.lru_cache(maxsize=1)
 def api_routes() -> frozenset[str]:
     """Пути, зарегистрированные где-либо в API-слое мини-аппа."""
-    import re
 
     return frozenset(re.findall(
         r'app\.router\.add_(?:get|post|put|delete|patch)\("([^"]+)"', api_source()))

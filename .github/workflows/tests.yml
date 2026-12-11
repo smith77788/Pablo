@@ -220,6 +220,25 @@ jobs:
           printf 'PLAYWRIGHT_BROWSERS_PATH=%s\nPLAYWRIGHT_JS=%s\nCHROME_BIN=%s\n' \
             "$PLAYWRIGHT_BROWSERS_PATH" "$PLAYWRIGHT_JS" "$CHROME_BIN" >> "$GITHUB_ENV"
 
+      - name: Install production Mini App gzip encoder
+        run: |
+          if ! ldconfig -p | grep -F 'libdeflate.so.0' >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libdeflate0
+          fi
+          python -c "from services.miniapp_gzip import using_native; assert using_native()"
+
+      - name: Install pinned TypeScript for AST checks
+        id: typescript
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          ts_root="$RUNNER_TEMP/infragram-typescript"
+          npm install --prefix "$ts_root" --no-save --no-package-lock --ignore-scripts typescript@5.9.3
+          ts_pkg="$ts_root/node_modules/typescript"
+          node -e 'const p=process.argv[1]; if(require(p+"/package.json").version!=="5.9.3" || typeof require(p).createSourceFile!=="function")process.exit(1)' "$ts_pkg"
+          printf 'INFRAGRAM_TEST_TYPESCRIPT=%s\n' "$ts_pkg" >> "$GITHUB_ENV"
+
       - name: Run tests
         # Схему по базе раскатывают сами тесты (все schema*.sql по возрастанию
         # версии) — отдельного шага миграций не нужно.
@@ -240,6 +259,18 @@ jobs:
         run: |
           set -o pipefail
           python -m pytest tests/ -q -rf --durations=25 --junitxml=/tmp/junit-${{ matrix.shard }}.xml | tee /tmp/pytest-out.txt
+
+      - name: Validate TypeScript AST toolchain
+        if: always()
+        env:
+          TYPESCRIPT_SETUP: ${{ steps.typescript.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$TYPESCRIPT_SETUP" != "success" ] || [ "${INFRAGRAM_TEST_TYPESCRIPT:-}" != "$RUNNER_TEMP/infragram-typescript/node_modules/typescript" ]; then
+            echo "::error::Pinned TypeScript 5.9.3 with JS AST API did not install"
+            exit 1
+          fi
+          node -e 'const p=process.argv[1]; if(require(p+"/package.json").version!=="5.9.3" || typeof require(p).createSourceFile!=="function")process.exit(1)' "$INFRAGRAM_TEST_TYPESCRIPT"
 
       - name: Браузер для DOM-проверок встал
         if: always()
