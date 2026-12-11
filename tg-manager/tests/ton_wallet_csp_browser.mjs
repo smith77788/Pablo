@@ -41,7 +41,7 @@ try{
   });
   await page.goto(origin+'/miniapp?full=1');
   await page.evaluate(()=>{
-    window.STACK=[];window.CUR='gifts';window.tg={};window.closeAllModals=()=>{};
+    window.STACK=[];window.STACK_REV=0;window.CUR='gifts';window.tg={};window.closeAllModals=()=>{};
     window.showTabbar=()=>{};window._syncBackButton=()=>{};
     window.api=()=>{throw Error('Неожиданный API-запрос до соединения кошелька')};
     document.querySelectorAll('.mbg,.screen.show').forEach(el=>el.classList.remove('show'));
