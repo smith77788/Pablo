@@ -87,8 +87,16 @@ def test_tend_saves_observed_skip_without_pretending_to_send(monkeypatch, reason
             return []
 
         async def execute(self, sql, *args):
-            assert "next_post_at" in sql and "last_error" in sql and args == (9,)
-            events.append("original defer")
+            if "ANY($1::bigint[])" in sql:
+                # lease_denied: аренда занята другой операцией. Сдвигаем срок
+                # вперёд (без last_error, пачкой), иначе ресурс остаётся
+                # просроченным и планировщик каждые 15 минут плодит пустую
+                # операцию, пока аренда занята.
+                assert "next_post_at" in sql and args[0] == [9]
+                events.append("lease defer")
+            else:
+                assert "next_post_at" in sql and "last_error" in sql and args == (9,)
+                events.append("original defer")
 
     eligible = reason in {"lease_denied","notext","dup"}
     monkeypatch.setattr(ops, "_accounts", AsyncMock(return_value=[{"id":7}] if eligible else []))
@@ -104,7 +112,9 @@ def test_tend_saves_observed_skip_without_pretending_to_send(monkeypatch, reason
     result = asyncio.run(ops.exec_tend(Pool(), None, 88, 5, {}))
     assert result["status"] == "done" and result["ok"] == 0
     assert result["post_fail"] == 0 and result["notify_owner"] is False
-    assert events == (["original defer"] if reason == "creator_ineligible" else [])
+    expected_events = {"creator_ineligible": ["original defer"],
+                       "lease_denied": ["lease defer"]}.get(reason, [])
+    assert events == expected_events
     assert post.await_count == int(reason in {"notext","dup"})
     result = {**result, "tend_blockers": {**result.get("tend_blockers", {}),
               "synthetic_secret_additional_key": 1}}

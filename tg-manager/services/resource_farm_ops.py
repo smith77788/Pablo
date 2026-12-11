@@ -567,7 +567,8 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
                 "chat": 0, "backup": 0, "checked": 0, "lost": 0}
     # Report only branches that ran; these counts do not authorize a repeat,
     # change a delay, or prove that a previously reserved slot was published.
-    blockers = {"executor_unavailable": 0, "lease_denied": 0, "notext": 0, "dup": 0}
+    blockers = {"executor_unavailable": 0, "lease_denied": 0, "notext": 0, "dup": 0,
+                "bot_no_token": 0, "check_unavailable": 0}
     profiles: dict[int, dict] = {}
 
     async def profile_of(pid):
@@ -609,6 +610,16 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
         async with sem:
             if not await try_claim_account(acc_id):
                 blockers["lease_denied"] += len(items)
+                # Аккаунт-создатель занят другой операцией прямо сейчас. Не
+                # оставляем ресурсы «просроченными» (next_post_at <= now()):
+                # иначе планировщик каждый такт (15 минут) создаёт ещё одну
+                # пустую операцию отлёжки, пока аккаунт занят. Сдвигаем срок на
+                # 20–40 минут вперёд — следующий такт подхватит их, когда
+                # аккаунт освободится; это НЕ снимает слот и ничего не публикует.
+                await pool.execute(
+                    "UPDATE farm_resources SET next_post_at = now() + make_interval(secs => $2) "
+                    "WHERE id = ANY($1::bigint[]) AND next_post_at <= now()",
+                    [int(r["id"]) for r in items], float(rng.randint(1200, 2400)))
                 return
             try:
                 for r in items:
@@ -663,6 +674,10 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
             "ON CONFLICT (resource_id, slot_at) DO NOTHING RETURNING id", b["id"], owner_id, slot)
         nxt = rf.next_post_at("slow", _now(), rf.age_days(b["created_at"]), rng)
         if not claim or not token:
+            # Слот уже разыгран (dup) или у бота нет токена: публиковать нечем.
+            # Сдвигаем срок вперёд и помечаем причину, чтобы пустой запуск
+            # объяснял себя, а не числился «завершён, 0 постов» без причины.
+            blockers["dup" if not claim else "bot_no_token"] += 1
             await pool.execute("UPDATE farm_resources SET next_post_at=$2 WHERE id=$1", b["id"], nxt)
             continue
         if b["host_tg_id"]:
@@ -695,7 +710,7 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
         await asyncio.sleep(rng.uniform(1, 4))
 
     # ── 3. Обслуживание: хозяин для ботов, резервный админ, живость, проверка ─
-    await _maintain(pool, owner_id, op_id, counters, rng)
+    await _maintain(pool, owner_id, op_id, counters, rng, blockers)
     result = _tend_result(counters, cancelled=False)
     # Reporting only: sizes of the two existing, bounded snapshots, not counts of external actions.
     result["selection"] = {"channel_group": len(due), "bot": len(bots)}
@@ -720,7 +735,8 @@ def _tend_result(c: dict, *, cancelled: bool) -> dict:
             "notify_owner": bool(c["post_fail"] or c["lost"])}
 
 
-async def _maintain(pool, owner_id: int, op_id: int, counters: dict, rng) -> None:
+async def _maintain(pool, owner_id: int, op_id: int, counters: dict, rng,
+                    blockers: dict | None = None) -> None:
     from services import account_manager as am
     from services.op_worker import _is_cancelled, release_accounts, try_claim_account
 
@@ -851,18 +867,29 @@ async def _maintain(pool, owner_id: int, op_id: int, counters: dict, rng) -> Non
         if await _is_cancelled(pool, op_id):
             return
         creator, peer = r["creator_acc_id"], r["tg_id"]
+        identity = (
+            r["id"], owner_id, creator, peer, r["access_hash"], r["kind"], r["status"],
+            r["alive_checked_at"]
+        )
         accs = await _accounts(pool, owner_id, [creator], "post")
         if not accs or not await try_claim_account(int(accs[0]["id"])):
+            # Создателя нечем поднять — проверить живость сейчас невозможно.
+            # alive_checked_at здесь не «подтверждено живым», а КУРСОР расписания
+            # проверок (его читает только этот цикл и планировщик, см.
+            # resource_farm_runner). Сдвигаем курсор на ~6 часов вперёд, иначе
+            # ресурс остаётся «пора проверить» ВЕЧНО и ферма плодит пустую
+            # операцию отлёжки каждые 15 минут, пока аккаунт недоступен.
+            if blockers is not None:
+                blockers["check_unavailable"] += 1
+            await pool.execute(
+                "UPDATE farm_resources SET alive_checked_at = now() - interval '18 hours'"
+                + snapshot_filter, *identity)
             continue
         try:
             out = await tg.check_alive(accs[0], peer, int(r["access_hash"] or 0))
         finally:
             await release_accounts([int(accs[0]["id"])])
         counters["checked"] += 1
-        identity = (
-            r["id"], owner_id, creator, peer, r["access_hash"], r["kind"], r["status"],
-            r["alive_checked_at"]
-        )
         if out.get("outcome") == "ok" and not out.get("restricted"):
             await pool.execute(
                 "UPDATE farm_resources SET alive_checked_at=now()" + snapshot_filter, *identity)
