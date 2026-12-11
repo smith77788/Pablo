@@ -212,11 +212,22 @@ jobs:
           browser_tools="$RUNNER_TEMP/infragram-browser"
           npm install --prefix "$browser_tools" --no-save --no-package-lock --ignore-scripts playwright@1.57.0
           export PLAYWRIGHT_BROWSERS_PATH="$browser_tools/browsers"
-          "$browser_tools/node_modules/.bin/playwright" install --with-deps chromium
+          playwright="$browser_tools/node_modules/.bin/playwright"
+          "$playwright" install chromium
           export PLAYWRIGHT_JS="$browser_tools/node_modules/playwright/index.mjs"
-          CHROME_BIN="$(node --input-type=module -e 'const {chromium} = await import(process.env.PLAYWRIGHT_JS); process.stdout.write(chromium.executablePath());')"
           test -f "$PLAYWRIGHT_JS"
+          CHROME_BIN="$(node --input-type=module -e 'const {chromium} = await import(process.env.PLAYWRIGHT_JS); process.stdout.write(chromium.executablePath());')"
+          export CHROME_BIN
           test -x "$CHROME_BIN"
+          smoke_browser() {
+            node --input-type=module -e 'const {chromium} = await import(process.env.PLAYWRIGHT_JS); const browser = await chromium.launch({executablePath: process.env.CHROME_BIN}); await browser.close();'
+          }
+          # Reuse system libraries when they already work. The hosted runner's
+          # unrelated apt mirrors can be unavailable even with a usable browser.
+          if ! smoke_browser; then
+            "$playwright" install-deps chromium
+            smoke_browser
+          fi
           printf 'PLAYWRIGHT_BROWSERS_PATH=%s\nPLAYWRIGHT_JS=%s\nCHROME_BIN=%s\n' \
             "$PLAYWRIGHT_BROWSERS_PATH" "$PLAYWRIGHT_JS" "$CHROME_BIN" >> "$GITHUB_ENV"
 
@@ -246,9 +257,11 @@ jobs:
         # Стоит ПОСЛЕ тестов сознательно: красным остаётся, но набор при этом
         # прогоняется. «Пропущенный тест — не зелёный тест», поэтому молча
         # жить без браузера нельзя.
+        env:
+          BROWSER_SETUP_OUTCOME: ${{ steps.browser.outcome }}
         run: |
-          if [ -z "${CHROME_BIN:-}" ] || [ ! -x "${CHROME_BIN:-/nonexistent}" ]; then
-            echo "::error::Браузер для DOM-проверок не встал — DOM-тесты ушли в skip. Шаг «Install browser for Mini App checks» выше показывает причину."
+          if [ "$BROWSER_SETUP_OUTCOME" != success ] || [ ! -f "${PLAYWRIGHT_JS:-/nonexistent}" ] || [ ! -x "${CHROME_BIN:-/nonexistent}" ]; then
+            echo "::error::Playwright или Chromium не готовы. Шаг «Install browser for Mini App checks» выше показывает причину."
             exit 1
           fi
           echo "Браузер на месте: $CHROME_BIN"
