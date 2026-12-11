@@ -1,6 +1,8 @@
 """Subscription plan selection and crypto payment flow."""
 
 from __future__ import annotations
+import asyncio
+import hashlib
 import logging
 import math
 import os
@@ -455,10 +457,8 @@ async def _build_menu_text_and_kb(pool: asyncpg.Pool, user_id: int, promo_disc: 
         text="❓ Что входит в подписку",
         callback_data=SubCb(action="plan_features", plan="paid"),
     )
-    stars_sub = await active_stars_subscription(pool, user_id)
-    if stars_sub:
-        kb.button(text="⏹ Отключить автопродление Stars",
-                  callback_data=SubCb(action="stars_cancel"))
+    kb.button(text="🔁 Автопродление Stars",
+              callback_data=SubCb(action="stars_cancel"))
     if sub_utils.is_platform_admin(user_id):
         kb.button(
             text="⚙️ Настройка оплаты", callback_data=SubCb(action="payment_settings")
@@ -1211,34 +1211,145 @@ async def active_stars_subscription(pool: asyncpg.Pool, user_id: int):
         return None
 
 
+_ACTIVE_STARS_ORIGIN = """
+    user_id=$1 AND currency=$2 AND wallet_address=$3
+    AND status='confirmed' AND recurring_of IS NULL
+    AND recurring_canceled_at IS NULL AND NULLIF(btrim(tx_hash), '') IS NOT NULL
+"""
+_STARS_CONTRACT_PAGE = 8
+
+
+def _stars_owner_dm(callback: CallbackQuery) -> int | None:
+    actor = callback.from_user
+    message = callback.message
+    if (actor.id > 0 and not actor.is_bot and isinstance(message, Message)
+            and message.chat.type == "private" and message.chat.id == actor.id
+            and not message.business_connection_id):
+        return actor.id
+    return None
+
+
+async def _show_stars_contracts(callback: CallbackQuery, pool: asyncpg.Pool,
+                                uid: int, before: int, notice: str = "") -> None:
+    kb = InlineKeyboardBuilder()
+    try:
+        rows = await pool.fetch(
+            f"""SELECT id, reference, confirmed_at, tx_hash FROM payments
+                 WHERE {_ACTIVE_STARS_ORIGIN} AND ($4=0 OR id<$4)
+                 ORDER BY id DESC LIMIT $5""",
+            uid, STARS_CURRENCY, STARS_SUB_WALLET, before, _STARS_CONTRACT_PAGE + 1,
+        )
+    except Exception:
+        log.warning("stars: список договоров недоступен user=%s", uid, exc_info=True)
+        text = "⚠️ Не удалось проверить список подписок. Проверьте также «Мои звёзды» в Telegram."
+        kb.button(text="↻ Повторить", callback_data=SubCb(action="stars_cancel"))
+    else:
+        text = ("Выберите, у какой подписки отключить автопродление. "
+                "Это не отменяет оплаченный срок." if rows else
+                "По данным Infragram, на этой странице нет подписок с автопродлением. "
+                "Статус в Telegram можно проверить в разделе «Мои звёзды».")
+        for row in rows[:_STARS_CONTRACT_PAGE]:
+            date = row["confirmed_at"]
+            when = f" · {date:%d.%m.%Y}" if date else ""
+            kb.button(text=f"⏹ Отключить {row['reference'][:24]}{when}",
+                      callback_data=SubCb(action="stars_cancel_id",
+                                          plan=_stars_contract_token(row["id"], row["tx_hash"])))
+        if len(rows) > _STARS_CONTRACT_PAGE:
+            kb.button(text="Дальше →", callback_data=SubCb(
+                action="stars_contract_page", plan=str(rows[_STARS_CONTRACT_PAGE - 1]["id"])))
+        if before:
+            kb.button(text="← В начало списка", callback_data=SubCb(action="stars_cancel"))
+    kb.button(text="◀️ К подписке", callback_data=SubCb(action="menu"))
+    kb.adjust(1)
+    await callback.message.edit_text(f"{notice}\n\n{text}" if notice else text,
+                                     reply_markup=kb.as_markup())
+
+
+def _stars_contract_id(value: str | None) -> int | None:
+    if not value or not re.fullmatch(r"[1-9][0-9]{0,9}", value):
+        return None
+    cid = int(value)
+    return cid if cid <= 2_147_483_647 else None
+
+
+def _stars_contract_token(cid: int, charge: str) -> str:
+    # IDs can be reused after restore. Include a domain-specific 96-bit
+    # fingerprint of the original provider charge without exposing the charge.
+    digest = hashlib.sha256(b"infragram:stars-cancel:" + charge.encode()).hexdigest()[:24]
+    return f"{cid}.{digest}"
+
+
 @router.callback_query(SubCb.filter(F.action == "stars_cancel"))
 async def cb_stars_cancel(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
-    uid = callback.from_user.id
-    row = await active_stars_subscription(pool, uid)
-    if not row:
-        await callback.answer("Автопродление уже отключено.", show_alert=True)
+    # Previously sent callbacks have no contract ID. They open a fresh list,
+    # not an instruction to cancel whichever charge is newest today.
+    uid = _stars_owner_dm(callback)
+    if uid is None:
+        await callback.answer("Откройте подписку в личном чате с ботом.", show_alert=True)
+        return
+    await safe_answer(callback)
+    await _show_stars_contracts(callback, pool, uid, 0)
+
+
+@router.callback_query(SubCb.filter(F.action == "stars_contract_page"))
+async def cb_stars_contract_page(callback: CallbackQuery, callback_data: SubCb,
+                                 pool: asyncpg.Pool) -> None:
+    uid = _stars_owner_dm(callback)
+    before = _stars_contract_id(callback_data.plan)
+    if uid is None or before is None:
+        await callback.answer("Откройте список подписок заново.", show_alert=True)
+        return
+    await safe_answer(callback)
+    await _show_stars_contracts(callback, pool, uid, before)
+
+
+@router.callback_query(SubCb.filter(F.action == "stars_cancel_id"))
+async def cb_stars_cancel_id(callback: CallbackQuery, callback_data: SubCb,
+                             pool: asyncpg.Pool) -> None:
+    uid = _stars_owner_dm(callback)
+    target = callback_data.plan or ""
+    bare_id, separator, fingerprint = target.partition(".")
+    cid = _stars_contract_id(bare_id)
+    if uid is None or cid is None or not separator or not re.fullmatch(r"[0-9a-f]{24}", fingerprint):
+        await callback.answer("Откройте список подписок заново.", show_alert=True)
         return
     await safe_answer(callback)
     try:
-        await callback.bot.edit_user_star_subscription(
-            user_id=uid, telegram_payment_charge_id=row["tx_hash"], is_canceled=True)
-    except Exception:
-        log_exc_swallow(log, "cb_stars_cancel: Telegram не отключил подписку")
-        await callback.message.edit_text(
-            "⚠️ <b>Telegram не принял отключение.</b>\n\nПопробуйте через минуту — "
-            "или отключите подписку в настройках Telegram: Настройки → Мои звёзды.",
-            parse_mode="HTML", reply_markup=terminal_kb())
-        return
-    await pool.execute(
-        "UPDATE payments SET recurring_canceled_at=now() WHERE reference=$1", row["reference"])
-    _, expires = await _get_plan_expiry(pool, uid)
-    until = f" до <b>{expires.strftime('%d.%m.%Y')}</b>" if expires else ""
-    kb = InlineKeyboardBuilder()
-    kb.button(text="◀️ К подписке", callback_data=SubCb(action="menu"))
-    await callback.message.edit_text(
-        f"⏹ <b>Автопродление отключено.</b>\n\nОплаченная подписка действует{until}, "
-        "больше звёзды списываться не будут.",
-        parse_mode="HTML", reply_markup=kb.as_markup())
+        async with pool.acquire(timeout=5) as conn:
+            async with conn.transaction():
+                # Concurrent taps on the same charge must not send another
+                # cancellation after the first one's local acknowledgement.
+                await conn.execute("SET LOCAL lock_timeout TO '7s'")
+                args = (uid, STARS_CURRENCY, STARS_SUB_WALLET, cid)
+                charge = await conn.fetchval(
+                    f"SELECT tx_hash FROM payments WHERE {_ACTIVE_STARS_ORIGIN} AND id=$4 FOR UPDATE",
+                    *args)
+                if charge is None or target != _stars_contract_token(cid, charge):
+                    notice = "Выбранная подписка больше не доступна для отключения."
+                else:
+                    acknowledged = await asyncio.wait_for(
+                        callback.bot.edit_user_star_subscription(
+                            user_id=uid, telegram_payment_charge_id=charge, is_canceled=True),
+                        timeout=5,
+                    )
+                    if acknowledged is not True:
+                        raise RuntimeError("Stars cancellation was not acknowledged")
+                    saved = await conn.fetchval(
+                        f"""UPDATE payments SET recurring_canceled_at=now()
+                             WHERE {_ACTIVE_STARS_ORIGIN} AND id=$4 AND tx_hash=$5 RETURNING id""",
+                        *args, charge,
+                    )
+                    if saved != cid:
+                        raise RuntimeError("Stars cancellation acknowledgement was not recorded")
+                    notice = "⏹ Автопродление по выбранной подписке отключено."
+    except Exception as exc:
+        # API/driver errors can include the raw charge in request diagnostics.
+        log.warning("stars: отключение не подтверждено user=%s id=%s error=%s",
+                    uid, cid, type(exc).__name__)
+        notice = "⚠️ Не удалось подтвердить отключение. Проверьте статус в «Моих звёздах» Telegram."
+    # Read after commit; absence in this local list is not a Telegram-wide
+    # guarantee, and other contracts may be added concurrently.
+    await _show_stars_contracts(callback, pool, uid, 0, notice)
 
 
 async def _pay_card(callback: CallbackQuery, pool: asyncpg.Pool, plan: str, months: int,
