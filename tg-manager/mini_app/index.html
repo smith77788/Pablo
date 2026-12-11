@@ -7869,6 +7869,7 @@ textarea.ff-control{resize:vertical}
          была доступна одна дата регистрации. -->
     <button class="btn btn-s" style="width:100%;margin-bottom:8px" onclick="openEntityAnalysisModal()">📋 Полный разбор объекта</button>
     <div class="lst" id="regCheckList"><div class="spin-wrap"><div class="spin"></div></div></div>
+    <div id="regCheckPager" aria-live="polite"></div>
   </div>
 </div>
 
@@ -30232,22 +30233,68 @@ async function submitRegCheck() {
 // Страницы по СМЕЩЕНИЮ, а не растущим потолком: у ручки свой предел, и на
 // нём растущий limit — стена, а кнопка «Показать ещё» при честном итоге
 // остаётся и перестаёт работать.
-let REGCHK_ROWS = [], REGCHK_OFFSET = 0;
-async function openRegCheckMore() { REGCHK_OFFSET = REGCHK_ROWS.length; await openRegCheck(true); }
-async function openRegCheck(keep) {
-  if (!keep) { REGCHK_ROWS = []; REGCHK_OFFSET = 0; push('s-regcheck'); }
-  if (!keep) txt('regCheckList','<div class="spin-wrap"><div class="spin"></div></div>');
+let REGCHK_HISTORY = null;
+function openRegCheckMore() {
+  const history = REGCHK_HISTORY;
+  if (!history || !history.hasMore || history.pending || !STACK.includes('s-regcheck') || history.session !== _editorAuth()) return;
+  return _loadRegCheckHistory(history, true);
+}
+async function openRegCheck() {
+  push('s-regcheck');
+  const history = REGCHK_HISTORY = {session:_editorAuth(), rows:[], pending:false, hasMore:false};
+  txt('regCheckList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('regCheckPager','');
+  return _loadRegCheckHistory(history, false);
+}
+async function _loadRegCheckHistory(history, more) {
+  const viewAttached = () => REGCHK_HISTORY === history && STACK.includes('s-regcheck');
+  const sessionCurrent = () => TK !== false && _editorAuth() === history.session;
+  const current = () => viewAttached() && sessionCurrent();
+  const focusPager = more && document.getElementById('regCheckPager').contains(document.activeElement);
+  const offset = more ? history.rows.length : 0;
+  history.pending = true;
+  if (more) {
+    const loading = document.querySelector('#regCheckPager button');
+    if (loading) { loading.disabled = true; loading.textContent = 'Загрузка…'; }
+  }
   try {
-    const d = await api('/api/miniapp/reg_check/history?limit=30&offset='+REGCHK_OFFSET);
-    const _page = listOf(d,'checks');
-    REGCHK_ROWS = REGCHK_OFFSET ? REGCHK_ROWS.concat(_page) : _page;
-    const checks = REGCHK_ROWS;
+    const d = await api('/api/miniapp/reg_check/history?limit=30&offset='+offset,
+      {editorScope:history.session, editorActive:viewAttached});
+    if (!current()) return;
+    const page = Array.isArray(d) ? d : (d?.checks ?? d?.items);
+    if (!Array.isArray(page) || page.some(c=>!c || typeof c !== 'object' || Array.isArray(c))
+        || (d?.total != null && (!Number.isSafeInteger(d.total) || d.total < 0))) {
+      throw new Error('Не удалось подтвердить данные истории');
+    }
+    const checks = more ? history.rows.concat(page) : page;
     const rcTotal = totalOf(d, checks);
-    if (!checks.length) { txt('regCheckList', empty('📅','История пуста','Нажмите Проверить', {label:'📅 Проверить', fn:'openRegCheckModal()'})); return; }
-    txt('regCheckList', checks.map(_regCheckRow).join('')
-      + moreBtn(checks.length, rcTotal, 'openRegCheckMore()'));
+    if (!page.length && rcTotal > checks.length) {
+      throw new Error('Не удалось подтвердить данные истории');
+    }
+    const rendered = checks.length ? checks.map(_regCheckRow).join('')
+      : empty('📅','История пуста','Нажмите Проверить', {label:'📅 Проверить', fn:'openRegCheckModal()'});
+    history.rows = checks;
+    history.hasMore = page.length > 0 && rcTotal > checks.length;
+    txt('regCheckList', rendered);
+    txt('regCheckPager',history.hasMore ? moreBtn(checks.length, rcTotal, 'openRegCheckMore()') : '');
   } catch(e) {
-    txt('regCheckList', errHtml(errRu(e), 'openRegCheck()'));
+    if (!current()) return;
+    if (more) {
+      txt('regCheckPager','<div class="card">Не удалось загрузить следующую страницу. Уже загруженные проверки сохранены.'
+        + '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="openRegCheckMore()">Повторить загрузку</button></div>');
+    } else {
+      txt('regCheckList', errHtml(errRu(e), 'openRegCheck()'));
+    }
+  } finally {
+    history.pending = false;
+    if (viewAttached() && !sessionCurrent()) {
+      REGCHK_HISTORY = null;
+      txt('regCheckPager','');
+      txt('regCheckList',errHtml('Сеанс изменился. Загрузите историю снова.', 'openRegCheck()'));
+    } else if (current() && focusPager && STACK.at(-1) === 's-regcheck'
+               && document.activeElement === document.body) {
+      document.querySelector('#regCheckPager button')?.focus({preventScroll:true});
+    }
   }
 }
 
@@ -30265,9 +30312,9 @@ async function openRegCheck(keep) {
 // schema_v93/v94 и на экран не отдавались вовсе.
 function _regCheckRow(c) {
   const ico = {channel:'📢', supergroup:'👥', group:'👥', bot:'🤖'}[c.entity_type] || '👤';
-  const date = c.reg_date
-    ? (c.lower_bound_only ? 'не раньше ' : '')
-      + new Date(c.reg_date).toLocaleDateString('ru-RU')
+  const dateValue = typeof c.reg_date === 'string' ? Date.parse(c.reg_date) : NaN;
+  const date = Number.isFinite(dateValue)
+    ? (c.lower_bound_only ? 'не раньше ' : '') + new Date(dateValue).toLocaleDateString('ru-RU')
     : '❓ Дата не определена';
   const flags = (c.verified ? ' ✅' : '') + (c.premium ? ' ⭐' : '')
     + (c.scam ? ' ⛔' : '') + (c.fake ? ' ⛔' : '');
@@ -30283,7 +30330,7 @@ function _regCheckRow(c) {
   return '<div class="card" style="padding:10px 12px;margin:0 0 6px">'
     + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">'
     + '<div style="font-weight:600;font-size:14px">' + ico + ' '
-    + esc(c.entity_name || c.username || String(c.entity_id)) + flags + '</div>'
+    + esc(c.entity_name || c.username || (c.entity_id == null ? 'Объект без названия' : String(c.entity_id))) + flags + '</div>'
     + '<div style="font-size:12px;color:var(--hint)">' + esc(c.type_label || '') + '</div></div>'
     + '<div style="font-size:14px;margin-top:3px">📅 ' + esc(date) + '</div>'
     + '<div style="font-size:12px;color:var(--hint);margin-top:2px">'
