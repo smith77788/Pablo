@@ -51,6 +51,12 @@ async def test_account_health_saved_outcomes_without_redundant_read(monkeypatch)
 
     async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
         worker.init_op_worker_pool(pool)
+        # Сброс аренды/окна replica_guard: фоновые циклы прошлых тестов
+        # иначе дают acquire=False и «pool is closing» на claim.
+        from services import replica_guard as _rguard
+        monkeypatch.setattr(_rguard, "_lease_held_by", None)
+        monkeypatch.setattr(_rguard, "_local_lease_windows", {})
+
         ids = []
 
         class Metered:
