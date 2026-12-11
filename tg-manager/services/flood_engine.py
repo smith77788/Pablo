@@ -410,6 +410,12 @@ def is_account_cooling(account_id: int) -> bool:
     return state.cooldown_until > time.monotonic()
 
 
+def has_local_account_cooldown(account_id: int) -> bool:
+    """Inspect an existing local deadline without allocating account state."""
+    state = _flood_state.get(account_id)
+    return state is not None and state.cooldown_until > time.monotonic()
+
+
 def seconds_until_ready(account_id: int) -> float:
     """Get seconds remaining until an account's cooldown expires.
 
@@ -1444,6 +1450,8 @@ async def get_best_account(
         "a.owner_id = $1",
         "a.is_active = TRUE",
         "a.session_str IS NOT NULL",
+        # Disconnected rows must not consume the candidate window before rank.
+        "BTRIM(a.session_str, CHR(9)||CHR(10)||CHR(13)||' ') <> ''",
         "(a.cooldown_until IS NULL OR a.cooldown_until < NOW())",
         # Мёртвые по статусу не годятся для действия. Раньше исполнители несли
         # этот фильтр каждый у себя (NOT IN banned/deactivated/session_expired);
@@ -1570,6 +1578,8 @@ async def get_active_accounts(
         "a.owner_id = $1",
         "a.is_active = TRUE",
         "a.session_str IS NOT NULL",
+        # Disconnected rows must not consume the candidate window before rank.
+        "BTRIM(a.session_str, CHR(9)||CHR(10)||CHR(13)||' ') <> ''",
         "(a.cooldown_until IS NULL OR a.cooldown_until < NOW())",
     ]
     params: list = [owner_id]
