@@ -4523,6 +4523,31 @@ async def _finish_poisoned_op(pool: "asyncpg.Pool", row, *, source: str,
     )
 
 
+# This is not a retry: retire the abandoned claim into its requested owner
+# state, without treating the existing verdict/partial work as a new attempt.
+_STALE_HEALTH_OWNER_INTENT = (
+    "op_type IS NOT DISTINCT FROM 'check_accounts_health' "
+    "AND (pause_requested IS TRUE OR requires_approval IS TRUE)"
+)
+_PARK_STALE_HEALTH_SQL = (
+    "UPDATE operation_queue SET "
+    "status=CASE WHEN requires_approval THEN 'waiting_approval' ELSE 'paused' END, "
+    "started_at=NULL, claimed_by=NULL, acct_wait_since=NULL "
+    "WHERE id IN (SELECT id FROM operation_queue WHERE status='running' AND " + _STALE_HEALTH_OWNER_INTENT
+)
+_SKIP_HEALTH_OWNER_INTENT = " AND NOT (" + _STALE_HEALTH_OWNER_INTENT + ")"
+
+
+async def _park_stale_health_owner_intent(pool, filter_sql: str, *args) -> None:
+    # Scoped literals only. A locked request can wait, but must not stall
+    # unrelated repairs. A failed parking pass never licenses legacy requeue.
+    sql = _PARK_STALE_HEALTH_SQL + " AND " + filter_sql + " FOR UPDATE SKIP LOCKED)"
+    await _maintenance_step(
+        "park_stale_health_owner_intent",
+        lambda: asyncio.wait_for(pool.execute(sql, *args), timeout=3.0),
+    )
+
+
 async def _reset_stale_running(pool: asyncpg.Pool, bot=None) -> None:
     """При старте воркера сбрасывает операции в статусе 'running' обратно в 'pending'.
 
@@ -4548,6 +4573,11 @@ async def _reset_stale_running(pool: asyncpg.Pool, bot=None) -> None:
     _scope_args: tuple = ()
     if scope is not None:
         _scope_args = (_WORKER_ID, float(_EXECUTOR_DEAD_S))
+    await _park_stale_health_owner_intent(
+        pool, _repair_scope_sql(scope, "$1", "$2"), *_scope_args,
+    )
+    # Recheck owner intent in both legacy writes: it may have changed after
+    # the parking statement. A newly parked request can wait for the next sweep.
     poisoned_rows = await _safe_fetch(
         pool,
         """UPDATE operation_queue
@@ -4557,7 +4587,7 @@ async def _reset_stale_running(pool: asyncpg.Pool, bot=None) -> None:
                error_msg = COALESCE(error_msg,
                    CASE WHEN COALESCE(revive_count, 0) >= $1 THEN $2 ELSE $4 END)
            WHERE status = 'running'
-             AND """ + _repair_scope_sql(scope, "$5", "$6") + """
+             AND """ + _repair_scope_sql(scope, "$5", "$6") + _SKIP_HEALTH_OWNER_INTENT + """
              AND (COALESCE(revive_count, 0) >= $1
                   OR (COALESCE(revive_total, 0) >= $3
                       AND COALESCE(revive_mark, 0)
@@ -4615,7 +4645,7 @@ async def _reset_stale_running(pool: asyncpg.Pool, bot=None) -> None:
                done_items = 0,
                last_error = $1
            WHERE status = 'running'
-             AND """ + _repair_scope_sql(scope, "$2", "$3"),
+             AND """ + _repair_scope_sql(scope, "$2", "$3") + _SKIP_HEALTH_OWNER_INTENT,
         _REVIVE_AFTER_RESTART,
         *_scope_args,
         log_ctx="[reset_stale_revive]",
@@ -4695,6 +4725,14 @@ async def _watchdog_stale(pool: asyncpg.Pool, bot=None) -> None:
 
         active_ids_list = list(active_now) if active_now else None
 
+        await _park_stale_health_owner_intent(
+            pool,
+            "started_at < now() - make_interval(mins => $1)"
+            + " AND ($2::bigint[] IS NULL OR id != ALL($2::bigint[])) AND "
+            + _repair_scope_sql(scope, "$3", "$4"),
+            _age, active_ids_list, *_scope_args,
+        )
+
         # Исчерпавшие бюджет живучести — в failed, а не на очередной круг.
         # Без этого операция, которая ВЕШАЕТ исполнителя (а не роняет его),
         # раз в 60 минут бесконечно забирала слот и аккаунты флота: сторож
@@ -4713,7 +4751,7 @@ async def _watchdog_stale(pool: asyncpg.Pool, bot=None) -> None:
                 WHERE status = 'running'
                   AND started_at < now() - make_interval(mins => $1)
                   AND ($2::bigint[] IS NULL OR id != ALL($2::bigint[]))
-                  AND """ + _repair_scope_sql(scope, "$7", "$8") + """
+                  AND """ + _repair_scope_sql(scope, "$7", "$8") + _SKIP_HEALTH_OWNER_INTENT + """
                   AND (COALESCE(revive_count, 0) >= $3
                        OR (COALESCE(revive_total, 0) >= $5
                            AND COALESCE(revive_mark, 0)
@@ -4766,7 +4804,7 @@ async def _watchdog_stale(pool: asyncpg.Pool, bot=None) -> None:
                 WHERE status = 'running'
                   AND started_at < now() - make_interval(mins => $1)
                   AND ($2::bigint[] IS NULL OR id != ALL($2::bigint[]))
-                  AND """ + _repair_scope_sql(scope, "$4", "$5"),
+                  AND """ + _repair_scope_sql(scope, "$4", "$5") + _SKIP_HEALTH_OWNER_INTENT,
             _age,
             active_ids_list,
             (_REVIVE_AFTER_DEATH if source == "dead_executor"
