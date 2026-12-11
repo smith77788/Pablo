@@ -222,10 +222,15 @@ def _modules_writing_the_journal() -> set[str]:
             if not f.endswith(".py"):
                 continue
             path = os.path.join(base, f)
+            rel = os.path.relpath(path, ROOT)
+            # Репетиционные check-скрипты пишут журнал в ЛОКАЛЬНУЮ базу
+            # репетиции — это не отметка продукта и не путь повтора.
+            if rel.startswith(os.path.join("deploy", "scripts", "check_")):
+                continue
             with open(path, encoding="utf-8") as fh:
                 src = fh.read()
             if re.search(r"INSERT\s+INTO\s+operation_log", src, re.I):
-                out.add(os.path.relpath(path, ROOT))
+                out.add(rel)
     return out
 
 
@@ -242,6 +247,11 @@ _OWN_JOURNAL = {
     # а повторную доставку держит долговечный request_id в самом Direct.
     os.path.join("services", "instagram_campaign.py"):
         "сбой записи валит запуск; дубль держит request_id Direct",
+    # Вердикт здоровья: отметка и счётчик пишутся В ТОЙ ЖЕ CTE, что и сохранение
+    # вердикта аккаунта. Сбой валит `persist` (не `_safe_execute`), и частичной
+    # записи «цель взята без вердикта» не бывает.
+    os.path.join("services", "account_health_verdict.py"):
+        "отметка в одной CTE с вердиктом аккаунта; сбой валит persist",
 }
 
 

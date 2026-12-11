@@ -135,7 +135,7 @@ function _csRender(state, message = '', failed = false, focusKey = '') {
           </label>
           <button type="button" class="btn btn-s" data-cs-control="save-address" aria-label="Сохранить адрес">Сохранить</button>
         </div>
-        <div class="cs-hint">${s.username ? `Публичный: <button type="button" class="cs-open-public" data-cs-public>t.me/${esc(s.username)} ↗</button>`
+        <div class="cs-hint">${s.username ? `Публичный: <button type="button" class="cs-open-public" onclick="openTgUser('${escJs(s.username)}')">t.me/${esc(s.username)} ↗</button>`
           : 'Частный: доступ по приглашению'}</div>
         ${_csToggle('noforwards','Запретить копирование',s.noforwards)}
         ${_csSelect('reactions','Реакции',s.reactions || 'all',
@@ -173,7 +173,7 @@ function _csRender(state, message = '', failed = false, focusKey = '') {
       csSet(key, value, field, state);
     };
   }
-  const publicLink = modal.querySelector('[data-cs-public]');
+  const publicLink = modal.querySelector('.cs-open-public');
   if (publicLink) publicLink.onclick = () => { if (_csCurrent(state)) openTgUser(s.username); };
   modal.querySelector('#csUsername').oninput = event => { state.draft = event.target.value; };
   modal.querySelector('[data-cs-control="save-address"]').onclick = event => csSaveUsername(event.currentTarget, state);

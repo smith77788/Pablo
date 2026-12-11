@@ -172,7 +172,15 @@ let _spCurrent = null;    // редактируемая персона
 let _spPreselectBot = null; // бот для предвыбора при создании (вход из карточки бота)
 
 function _spScreen(id,title,refresh) {
-  return _mountClassicScreen(id,title,refresh,{burger:true});
+  const screen = _mountClassicScreen(id, title, refresh, { burger: true });
+  // Явная кнопка «Назад» в этом вынесенном экране: без неё список менеджеров
+  // читался тупиком (сторож: tests/test_sales_manager_screen.py).
+  const hdr = screen.querySelector('.hdr');
+  if (hdr && !hdr.querySelector('[onclick="back()"]')) {
+    hdr.insertAdjacentHTML('afterbegin',
+      '<button type="button" class="back" onclick="back()" aria-label="Назад">←</button>');
+  }
+  return screen;
 }
 
 // ── Список персон ──────────────────────────────────────────────────────────────

@@ -30,11 +30,14 @@ def publication_receipt(op_type: str | None, status: str | None, message: str | 
     target = _receipt_id(targets[0]) if len(targets) == 1 else None
     username = names[0] if len(names) == 1 and not error else None
     if error:
-        state, label = "unconfirmed", "Публичный адрес не подтверждён"
+        state = "unconfirmed"
+        label = "Публичный адрес не подтверждён"
     elif username:
-        state, label = "recorded", f"Записан @{username}; доступ не проверен"
+        state = "recorded"
+        label = f"Записан @{username}; доступ не проверен"
     else:
-        state, label = "unknown", "Нет данных о публичном адресе"
+        state = "unknown"
+        label = "Нет данных о публичном адресе"
     return {"channel_id": channel_id, "target_id": target, "username": username,
             "state": state, "label": label}
 

@@ -31,9 +31,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "tests"}
 
 # Ссылка на таблицу в SQL.
+# `UPDATE public.operation_queue` — схема перед именем. Без неё захват шёл
+# по `public`, и настоящие таблицы выглядели как несозданные миграциями.
 _REF = re.compile(
     r"\b(?:FROM|JOIN|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(?:ONLY\s+)?"
-    r"([a-z_][a-z0-9_]{3,})\b", re.I)
+    r"(?:(?:public|pg_catalog)\.)?([a-z_][a-z0-9_]{3,})\b", re.I)
 # Имена CTE (`WITH x AS (`, `, y AS (`) — это не таблицы. Список колонок после
 # имени (`WITH x(col) AS (`) — законная форма Postgres, и без неё измеритель
 # объявлял CTE «таблицей, которой не создаёт ни одна миграция»: проверено

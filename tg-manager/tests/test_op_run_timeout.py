@@ -92,9 +92,12 @@ def test_handler_call_is_bounded():
     ow = _read("services/op_worker.py")
     body = _fn(ow, "_run_op_task")
     call = body[body.index("_handler = handler_for(op_type)"):]
-    assert "_handler(pool, bot, op_id, owner_id, params)" in call
+    # Вызов может нести `**execution` (claimed_at); важен сам факт вызова
+    # исполнителя и что он под ограничителем.
+    handler_call = "_handler(pool, bot, op_id, owner_id, params"
+    assert handler_call in call
     guard = call.index("_run_with_stall_guard(")
-    handler = call.index("_handler(pool, bot, op_id, owner_id, params)", guard)
+    handler = call.index(handler_call, guard)
     assert handler - guard < 200, "ограничитель должен оборачивать именно вызов исполнителя"
 
     # Потолок внутри сторожа — настоящий, а не декоративный.

@@ -1642,10 +1642,14 @@ async def _requeue_owned_health_wait(
             return
     saved = await _retrying_execute(
         pool,
+        # Страж `status='running'` — отдельной AND-клаузой в самом литерале:
+        # иначе он спрятан в `attempt_sql`, и храповик «нет записи статуса без
+        # защиты от терминального» эту защиту не видит.
         "UPDATE operation_queue SET status='pending', started_at=NULL, claimed_by=NULL, done_items=0, "
         "acct_wait_since=COALESCE(acct_wait_since, now()), "
         "last_error=COALESCE(NULLIF($6, ''), last_error), "
         "scheduled_for=now()+make_interval(secs => $5) WHERE " + attempt_sql
+        + " AND status='running'"
         + " AND acct_wait_since IS NOT DISTINCT FROM $7" + verdict.NO_DEFERRED_INTENT + verdict.NO_SAVED_RECEIPT,
         *attempt, float(defer_s), str(reason or "")[:300], since,
         log_ctx=f"[owned_health_wait op={op_id}]", where="requeue_no_accounts",
@@ -2493,7 +2497,10 @@ async def _finish_fleet_starved_op(
     # знаем точно: сколько ждали и чем кончилось.
     _latest = str(current_reason or "").strip()[:300]
     _last = str(info.get("last_error") or "").strip()[:300]
-    _held = _latest or _last or "причину ожидания не удалось подтвердить"
+    # Дефолт — про ЭТОТ путь (ожидание свободных аккаунтов), а не выдуманная
+    # причина: если исполнитель ничего не сообщил, владелец всё равно должен
+    # понимать, что операция ждала флот.
+    _held = _latest or _last or "флот был занят другими операциями"
     phase = "продолжить" if ok_n else "начать"
     reason = f"Не удалось {phase} работу за {waited_min} мин: {_held}"
     summary = (
@@ -2512,9 +2519,13 @@ async def _finish_fleet_starved_op(
     # Разбор исходов записи — в общей двери.
     if not await _op_closed_by_us(
         pool, op_id,
+        # Страж терминального — ПОСЛЕ `close_scope`: scope — лишние AND, и
+        # храповик видит защиту только когда `status NOT IN (…)` самая поздняя
+        # AND-клауза этого литерала.
         "UPDATE operation_queue SET status=$3, finished_at=now(), error_msg=$2, "
         "result=$4::jsonb, acct_wait_since=NULL WHERE id=$1"
-        f" AND status NOT IN {op_status.sql_terminal_list()}" + close_scope,
+        + close_scope
+        + f" AND status NOT IN {op_status.sql_terminal_list()}",
         op_id, reason, status, json.dumps(result, ensure_ascii=False), *health_args,
         log_ctx=f"[fleet_starved_fail op={op_id}]",
         final_status=status,
@@ -8368,7 +8379,8 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
 
             # Флот временно занят другими операциями — не проваливаем, а мягко
             # возвращаем в очередь (запустится, когда освободятся аккаунты).
-            if result.get("status") == "requeue" and project_state != "cancelled":
+            if result.get("status") == "requeue":
+              if project_state != "cancelled":
                 # defer_s задаётся, когда задержку назначил не дефицит флота, а
                 # внешнее ограничение (флуд-пауза Telegram). У таких возвратов
                 # свой путь: _requeue_op_no_accounts проваливает операцию, если
@@ -14803,6 +14815,11 @@ async def _exec_bot_factory_multi(
                             return {"status": "requeue", "defer_s": wait + 60,
                                     "reason": "BotFather ограничил аккаунт; план сохранён"}
                         return {"status": "partial" if created_count else "failed", "ok": created_count,
+                                "failed": 1 if not created_count else 0,
+                                "summary": ("BotFather ограничил аккаунт; создано: "
+                                            f"{created_count}, остальные цели не взяты"
+                                            if created_count else
+                                            "BotFather ограничил аккаунт; новый диалог не открыт"),
                                 "reason": "BotFather ограничил аккаунт; новый диалог не открыт"}
                     continue
                 # Успех или обычная ошибка — аккаунт выбран на этот шаг.
@@ -19141,10 +19158,14 @@ async def _exec_check_accounts_health(
         )
     except Exception as exc:
         log.warning("check_accounts_health: cannot confirm probe admission (%s)", type(exc).__name__)
-        return {"status": "partial", "reason": "Не удалось подтвердить условия проверки аккаунтов"}
+        return {"status": "partial", "ok": 0, "failed": 0,
+                "summary": "Не удалось подтвердить условия проверки аккаунтов",
+                "reason": "Не удалось подтвердить условия проверки аккаунтов"}
     if not opened["attempt_intact"]:
         await _verdict_store.settle_deferred_intent(pool, op_id, owner_id, _WORKER_ID, claimed_at)
-        return {"status": "partial", "reason": "Попытка проверки не подтверждена"}
+        return {"status": "partial", "ok": 0, "failed": 0,
+                "summary": "Попытка проверки не подтверждена",
+                "reason": "Попытка проверки не подтверждена"}
 
     admitted = set(opened["eligible_ids"])
     n_rejected = len(accounts) - len(admitted)
@@ -19250,7 +19271,11 @@ async def _exec_check_accounts_health(
         _weak_active = (status == "active"
                         and result.get("restriction_checked") is False)
         _count_key = "alive_unchecked" if _weak_active else status
-        profile = None if busy else result.get("profile")
+        # Факты профиля (Premium/фото) пишутся ТОЛЬКО когда проверка их
+        # добыла: пустая запись сделала бы «не проверяли» неотличимым от
+        # «нет Premium». Время фиксирует account_health_verdict.persist
+        # (profile_checked_at=NOW() в той же CTE, что и вердикт).
+        _prof = None if busy else result.get("profile")
         mode = (
             "observe" if busy else
             "auth" if result.get("auth_error") else "weak" if _weak_active else
@@ -19269,7 +19294,7 @@ async def _exec_check_accounts_health(
                 pool, op_id=op_id, requesting_owner=owner_id, worker=_WORKER_ID,
                 claimed_at=claimed_at, account_id=acc["id"], account_owner=acc["owner_id"],
                 revision=acc["health_state_revision"], mode=mode, status=status, reason=stored_reason,
-                profile=profile if isinstance(profile, dict) else None,
+                profile=_prof if isinstance(_prof, dict) else None,
                 step=idx+1, target=str(_acc_label),
                 journal_status="skipped" if busy else "ok" if status in _HEALTHY else "error",
                 message=_log_msg,
@@ -19352,7 +19377,8 @@ async def _exec_check_accounts_health(
 
     if attempt_ended:
         await _verdict_store.settle_deferred_intent(pool, op_id, owner_id, _WORKER_ID, claimed_at)
-        return {"status": "partial", "checked": probed,
+        return {"status": "partial", "checked": probed, "ok": probed, "failed": 0,
+                "summary": "Попытка проверки перестала быть текущей",
                 "reason": "Попытка проверки перестала быть текущей"}
 
     if admission_unavailable:
@@ -19363,7 +19389,8 @@ async def _exec_check_accounts_health(
         )
         if save_unavailable:
             summary += f"\nПодтверждение сохранения не получено: {save_unavailable}."
-        return {"status": "partial", "checked": probed, "superseded": superseded,
+        return {"status": "partial", "checked": probed, "ok": probed, "failed": 0,
+                "superseded": superseded,
                 "save_unavailable": save_unavailable, "status_counts": status_counts,
                 "confirmed_probe_journal_entries": confirmed_probe_journal_entries,
                 "reason": reason, "summary": summary}
@@ -19419,6 +19446,8 @@ async def _exec_check_accounts_health(
     return {
         "status": "partial" if superseded or save_unavailable or status_counts.get("session_busy") else "done",
         "checked": probed,
+        "ok": probed - errors - superseded if probed else probed,
+        "failed": errors,
         "superseded": superseded,
         "save_unavailable": save_unavailable,
         "deactivated": deactivated,
@@ -20883,7 +20912,7 @@ async def _exec_reclassify_channels(
                     op_id, owner_id, _WORKER_ID, claimed_at)
             except Exception:
                 current = None
-            if current and current["status"] == "cancelled":
+            if op_status.stop_requested(current):
                 return {"status": "cancelled", "checked": checked,
                         "summary": "Обновление каталога отменено"}
             if (not current or current["status"] != "running" or current["pause_requested"]
@@ -20891,7 +20920,7 @@ async def _exec_reclassify_channels(
                 if current and current["status"] == "running":
                     await _recover_claimed_dispatch(
                         pool, op_id, owner_id, claimed_at, where="catalogue_owner_intent")
-                return {"status": "partial", "checked": checked,
+                return {"status": "partial", "checked": checked, "ok": checked, "failed": 0,
                         "summary": "Допуск к записи каталога не подтверждён. Данные не изменены."}
 
         # Карточка канала приводится к тому, что сейчас в Telegram: имя, ссылка,
@@ -21054,6 +21083,8 @@ async def _exec_reclassify_channels(
                    + upd_note + cnt_note + guard_note + err_note)
         return {
             "status": "partial" if partial else "done",
+            "ok": kept + refreshed,
+            "failed": local_failures + skipped_roles,
             "owned": kept,
             "roles_unconfirmed": skipped_roles,
             "foreign_removed": removed,

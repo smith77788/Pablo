@@ -52,7 +52,9 @@ function fleetRangePick(){ return false; }
 function renderAccounts(list){ RENDERS++; }
 function _accListPager(){}
 const TK = 'fixture-session';
-let _accListState = {session: TK, query: _accQuery(0), ready: true};
+const _EDITOR_SCOPE = {token: TK, proof: 'fixture'};
+function _editorAuth(){ return _EDITOR_SCOPE; }
+let _accListState = {session: TK, query: _accQuery(0), ready: true, editorScope: _EDITOR_SCOPE};
 function updateAccSelBar(){ SELBAR++; }
 function _accFiltered(){ return CUR_ACCS; }
 function _accQuery(o){ return '/q?offset=' + o; }

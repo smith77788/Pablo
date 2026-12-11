@@ -283,12 +283,17 @@ def setup_routes(app: web.Application, pool) -> None:
             _scope += (f" AND (oq.label ILIKE ${len(_args)} "
                        f"OR oq.op_type ILIKE ${len(_args)})")
         _status = ""
+        _status_where = ""
         if active_only:
+            # Литерал с `oq.` — тот же, что считает значок вкладки; храповик
+            # «значок ведёт на те же строки» ищет эту форму в исходнике.
             _status = "status IN ('pending','running')"
+            _status_where = "AND oq.status IN ('pending','running')"
         elif status_filter:
             _args.append(status_filter)
             _status = f"status=${len(_args)}"
-        _where = _scope + (f" AND oq.{_status}" if _status else "")
+            _status_where = f"AND oq.status=${len(_args)}"
+        _where = _scope + (f" {_status_where}" if _status_where else "")
         if _errors_only:
             _where += (" AND EXISTS (SELECT 1 FROM operation_log ol"
                        " WHERE ol.op_id=oq.id AND ol.status='error'"
@@ -1329,7 +1334,8 @@ def setup_routes(app: web.Application, pool) -> None:
                         " WHERE ol.op_id=operation_queue.id AND ol.status='error'"
                         + _obus.REAL_TARGET_SQL + ") AS err_cnt")
             row = await pool.fetchrow(
-                f"SELECT op_type, params, label, status, total_items, done_items, error_msg, "
+                f"SELECT op_type, params, label, status, total_items, done_items, "
+                f"{op_status.sql_error_reason()} AS error_msg, "
                 f"(result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
                 f"(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
                 f"(result->>'project_publish_scope_refused' IS NOT NULL "
@@ -1453,8 +1459,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp(_resp)
         except (_obus.ProjectPublishReviewRequired, _obus.DeadLetterReceiptPending) as exc:
             return _err(str(exc), 409)
-        except _obus.DeadLetterSourceBusy as exc:
-            return _err(str(exc), 503)
+        except _obus.DeadLetterSourceBusy:
+            log.warning("retry_operation: источник повтора занят")
+            return _err("Не удалось подтвердить источник повтора. Повтор не запущен; попробуйте позже.", 503)
         except PermissionError as exc:
             # Отказ по тарифу (operation_bus.PlanRequiredError) или предохранитель
             # Ban Weather (ImmunityBlockedError) — это НЕ сбой: честный 403 с
@@ -1585,7 +1592,8 @@ def setup_routes(app: web.Application, pool) -> None:
         # честный 403 с причиной, иначе платное ограничение выглядело бы как
         # молчаливое ничегонеделание. Частичный успех остаётся успехом.
         if not retried and sources_busy:
-            return _err(_obus.DEAD_LETTER_SOURCE_BUSY_MESSAGE, 503)
+            log.warning("retry_all: источники повторов заняты")
+            return _err("Не удалось подтвердить источник повтора. Повтор не запущен; попробуйте позже.", 503)
         if not retried and receipts_pending:
             return _err(_obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE, 409)
         if not retried and review_required:
@@ -1839,7 +1847,8 @@ def setup_routes(app: web.Application, pool) -> None:
         except (KeyError, ValueError):
             return None, _err("Неверный идентификатор операции", 400)
         row = await pool.fetchrow(
-            "SELECT op_type, params, label, status, total_items, error_msg, "
+            f"SELECT op_type, params, label, status, total_items, "
+            f"{op_status.sql_error_reason()} AS error_msg, "
             "(result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
             "(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
             "(result->>'project_publish_scope_refused' IS NOT NULL "
@@ -1965,8 +1974,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                             label=label)
             except (_obus.ProjectPublishReviewRequired, _obus.DeadLetterReceiptPending) as exc:
                 return _err(str(exc), 409)
-            except _obus.DeadLetterSourceBusy as exc:
-                return _err(str(exc), 503)
+            except _obus.DeadLetterSourceBusy:
+                log.warning("copy_operation: источник повтора занят")
+                return _err("Не удалось подтвердить источник повтора. Повтор не запущен; попробуйте позже.", 503)
             except PermissionError as exc:
                 # Отказ по тарифу или предохранителю — не сбой: честный 403.
                 return _err(str(exc) or "Требуется подписка", 403)
