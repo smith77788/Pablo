@@ -159,8 +159,11 @@ def test_a_missing_operation_is_not_cancelled(spies):
 
 def test_the_door_always_sets_the_finish_time():
     src = _read("services/operation_bus.py")
-    door = src[src.index("async def cancel("):]
+    door = src[src.index("async def transition_cancel("):]
     door = door[:door.index("\nasync def ", 10)]
+    shared = src[src.index("async def cancel("):src.index("async def transition_cancel(")]
+    assert "transition_cancel(pool, op_id, owner_id, allow)" in shared
+    assert "finalize_committed_cancel(pool, op_id, owner_id, row)" in shared
     assert "finished_at = NOW()" in door, (
         "у отменённой операции не будет времени завершения — «когда "
         "закончилась» и «сколько шла» не ответит никто"

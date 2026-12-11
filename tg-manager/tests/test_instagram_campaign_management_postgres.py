@@ -15,6 +15,7 @@ from services import op_worker
 from services.instagram import InstagramError
 from services.instagram_campaign import _target_request, control_campaign
 from services.mini_app_instagram_campaigns import campaign_report, list_campaigns
+from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401 (pytest fixture)
 
 
 @pytest.fixture
@@ -122,6 +123,70 @@ async def test_cancel_uses_common_door_and_closes_pending_outcome(pool):
     row = await pool.fetchrow("SELECT status,result,finished_at FROM operation_queue WHERE id=$1", op_id)
     assert row["finished_at"] and json.loads(row["result"])["status"] == "cancelled"
     op_worker._announce_op_outcome.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cancel_commits_before_optional_cleanup_and_preserves_partial_result(monkeypatch, migrated_local_dsn):
+    from database import db
+
+    announce = AsyncMock()
+    monkeypatch.setattr(op_worker, "_announce_op_outcome", announce)
+    async with asyncpg.create_pool(migrated_local_dsn, min_size=1, max_size=3) as pool:
+        op_id, _, _ = await _campaign(pool)
+        await pool.execute(
+            "INSERT INTO operation_log(op_id,step_num,target,status,message) VALUES($1,1,'1','ok','fixture')",
+            op_id,
+        )
+        persisted = []
+
+        async def failed_cleanup(scope, oid, owner):
+            assert scope is pool and (oid, owner) == (op_id, 42)
+            stored = await pool.fetchrow(
+                "SELECT status,finished_at FROM operation_queue WHERE owner_id=$1 AND id=$2", owner, oid,
+            )
+            persisted.append((stored["status"], stored["finished_at"]))
+            return await pool.fetch("SELECT 1 / 0")  # Real query failure, isolated database only.
+
+        monkeypatch.setattr(db, "cancel_operation_broadcast_rows", failed_cleanup)
+        result = await control_campaign(pool, 42, op_id, "cancel", "pending")
+        assert result["campaign"]["status"] == "cancelled"
+        saved = await pool.fetchrow("SELECT status,result,finished_at FROM operation_queue WHERE id=$1", op_id)
+        assert persisted == [("cancelled", saved["finished_at"])] * 2
+        assert saved["status"] == "cancelled" and saved["finished_at"] is not None
+        counts = json.loads(saved["result"])
+        assert (counts["ok"], counts["failed"]) == (1, 0)
+        announce.assert_awaited_once()
+        with pytest.raises(InstagramError) as exc:
+            await control_campaign(pool, 42, op_id, "cancel", "pending")
+        assert exc.value.status == 409
+        assert len(persisted) == 2
+
+
+@pytest.mark.asyncio
+async def test_cancel_does_not_report_success_or_announce_when_commit_fails(monkeypatch, migrated_local_dsn):
+    from database import db
+
+    cleanup, announce = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(db, "cancel_operation_broadcast_rows", cleanup)
+    monkeypatch.setattr(op_worker, "_announce_op_outcome", announce)
+    async with asyncpg.create_pool(migrated_local_dsn, min_size=1, max_size=3) as pool:
+        op_id, _, _ = await _campaign(pool)
+        await pool.execute("""
+            CREATE FUNCTION fixture_cancel_commit_refusal() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                RAISE EXCEPTION 'synthetic cancellation commit refused';
+            END $$;
+            CREATE CONSTRAINT TRIGGER fixture_refuse_cancel_commit AFTER UPDATE ON operation_queue
+            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+            WHEN (NEW.owner_id=42 AND NEW.op_type='instagram_campaign' AND NEW.status='cancelled')
+            EXECUTE FUNCTION fixture_cancel_commit_refusal();
+        """)
+        with pytest.raises(asyncpg.RaiseError, match="synthetic cancellation commit refused"):
+            await control_campaign(pool, 42, op_id, "cancel", "pending")
+        row = await pool.fetchrow("SELECT status,result,finished_at FROM operation_queue WHERE id=$1", op_id)
+        assert tuple(row) == ("pending", None, None)
+        cleanup.assert_not_awaited()
+        announce.assert_not_awaited()
 
 
 @pytest.mark.asyncio
