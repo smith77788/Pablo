@@ -1763,10 +1763,22 @@ async def cancel(
 
     Проверяет owner_id для защиты от несанкционированной отмены.
     """
+    row = await transition_cancel(pool, op_id, owner_id, allow)
+    if row is None:
+        return False
+    await finalize_committed_cancel(pool, op_id, owner_id, row)
+    return True
+
+
+async def transition_cancel(
+    pool: asyncpg.Pool | asyncpg.Connection, op_id: int, owner_id: int,
+    allow: tuple[str, ...],
+) -> asyncpg.Record | None:
+    """The durable write only; callers with a transaction must commit before finalizing."""
     # Старый статус нужен, чтобы знать, успел ли воркер взять операцию. CTE с
     # FOR UPDATE делает это в том же запросе: отдельным SELECT'ом до UPDATE
     # ответ мог бы устареть ровно в ту миллисекунду, когда поллер её подхватил.
-    row = await pool.fetchrow(
+    return await pool.fetchrow(
         """WITH before AS (
                SELECT id, status FROM operation_queue
                 WHERE id = $1 AND owner_id = $2
@@ -1782,9 +1794,12 @@ async def cancel(
         owner_id,
         [str(x) for x in allow],
     )
-    cancelled = row is not None
-    if not cancelled:
-        return False
+
+
+async def finalize_committed_cancel(
+    pool: asyncpg.Pool, op_id: int, owner_id: int, row: asyncpg.Record,
+) -> None:
+    """Complete best-effort effects from a confirmed commit, outside its transaction."""
     log.info("operation_bus: op_id=%d cancelled by owner=%d", op_id, owner_id)
     # Рассылки, которые операция уже завела, гасим ЗДЕСЬ, а не только в
     # исполнителе: у строки `broadcasts` свой статус, и старт процесса
@@ -1798,11 +1813,10 @@ async def cancel(
     # Если журнал временно недоступен, статус всё равно сохранён: сторож
     # сможет дописать итог, когда получит подтверждённые счётчики.
     if str(row["was_status"]) == "running":
-        return True
+        return
     await _close_cancelled_pending(pool, op_id, owner_id,
                                    str(row["op_type"] or "unknown"), row["params"],
                                    finished_at=row["finished_at"])
-    return True
 
 
 def stopped_account_ids(raw) -> list[int]:

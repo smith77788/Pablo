@@ -214,11 +214,12 @@ async def _guard_campaign_resume(conn, owner_id, op_id, params):
 async def control_campaign(pool, owner_id, op_id, action, expected_status, expected_pause_requested=False):
     """Управлять исходной операцией, атомарно проверив владельца, тип и состояние.
 
-Отмена идёт общей дверью operation_bus.cancel. Для pause/resume общего
+Отмена использует переход общей шины и завершает отчёт после коммита. Для pause/resume общего
 сервиса нет: повторяем контракт общей очереди, не трогая её params и время.
 Идущий проход не прерываем: пауза заказывается для следующего запуска.
 """
     import asyncio
+    import logging
 
     from services import operation_bus
     from services.instagram import InstagramError
@@ -227,6 +228,7 @@ async def control_campaign(pool, owner_id, op_id, action, expected_status, expec
         raise InstagramError("Неизвестное действие с рассылкой")
     if not isinstance(expected_status, str) or type(expected_pause_requested) is not bool:
         raise InstagramError("Обновите состояние рассылки перед действием")
+    committed_cancel = None
     async with asyncio.timeout(10.0), pool.acquire() as conn, conn.transaction():
         row = await conn.fetchrow(
             "SELECT id,status,pause_requested,params FROM operation_queue "
@@ -242,7 +244,8 @@ async def control_campaign(pool, owner_id, op_id, action, expected_status, expec
         if action == "resume":
             await _guard_campaign_resume(conn, owner_id, op_id, row["params"])
         if action == "cancel":
-            if not await operation_bus.cancel(conn, op_id, owner_id, allow=("pending", "running", "paused")):
+            committed_cancel = await operation_bus.transition_cancel(conn, op_id, owner_id, (status,))
+            if committed_cancel is None:
                 raise InstagramError("Рассылка уже завершена или её состояние изменилось", 409)
             status = "cancelled"
             message = "Рассылка отменена. Уже отправленные сообщения сохранятся в отчёте"
@@ -264,6 +267,15 @@ async def control_campaign(pool, owner_id, op_id, action, expected_status, expec
             else:
                 message = ("Запрос паузы снят. Текущий проход продолжается" if status == "running"
                            else "Рассылка продолжится по сохранённому расписанию с прежними текстами")
+    if committed_cancel is not None:
+        # A failed optional statement cannot abort the already committed stop.
+        # Bound the reply; existing recovery can finish a pending outcome.
+        try:
+            async with asyncio.timeout(5.0):
+                await operation_bus.finalize_committed_cancel(pool, op_id, owner_id, committed_cancel)
+        except TimeoutError:
+            logging.getLogger(__name__).warning(
+                "Instagram campaign stop committed, outcome finalization delayed op=%d", op_id)
     return {"ok": True, "message": message,
             "campaign": {"id": op_id, "status": status, "pause_requested": requested,
                          "allowed_actions": campaign_actions(status, requested)}}
