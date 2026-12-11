@@ -33,6 +33,8 @@ import os
 
 import pytest
 
+from tests.isolated_worker_leases import fresh_worker_leases  # noqa: F401 (pytest fixture)
+
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
 # Гейт базы — на тех проверках, которым база нужна, а не на всём модуле.
 # Модульный pytestmark уносил вместе с ними и проверки по исходникам
@@ -190,7 +192,7 @@ def _statuses(pool):
 # ── ядро ─────────────────────────────────────────────────────────────────────
 
 @requires_pg
-def test_first_conflict_does_not_touch_the_status(pool, monkeypatch):
+def test_first_conflict_does_not_touch_the_status(pool, monkeypatch, fresh_worker_leases):
     """Главное: один проход монитора не паркует флот."""
     _add(pool, 5)
     _check_all(pool, _CONFLICT, monkeypatch)
@@ -204,7 +206,7 @@ def test_first_conflict_does_not_touch_the_status(pool, monkeypatch):
 
 
 @requires_pg
-def test_repeated_conflict_does_park_the_account(pool, monkeypatch):
+def test_repeated_conflict_does_park_the_account(pool, monkeypatch, fresh_worker_leases):
     """Устойчивый конфликт обязан приводить к cooldown: молчать тоже нельзя."""
     _add(pool, 3)
     _check_all(pool, _CONFLICT, monkeypatch)      # первый проход
@@ -214,7 +216,7 @@ def test_repeated_conflict_does_park_the_account(pool, monkeypatch):
 
 
 @requires_pg
-def test_a_clean_check_clears_the_mark(pool, monkeypatch):
+def test_a_clean_check_clears_the_mark(pool, monkeypatch, fresh_worker_leases):
     """Разовый флап не должен копиться: чистая проверка обнуляет счёт."""
     _add(pool, 2)
     _check_all(pool, _CONFLICT, monkeypatch)
@@ -230,7 +232,7 @@ def test_a_clean_check_clears_the_mark(pool, monkeypatch):
 
 
 @requires_pg
-def test_other_statuses_are_applied_immediately(pool, monkeypatch):
+def test_other_statuses_are_applied_immediately(pool, monkeypatch, fresh_worker_leases):
     """Отсрочка касается ТОЛЬКО конфликта сессии, а не всех проверок подряд."""
     _add(pool, 2)
     _check_all(pool, {"status": "spamblock", "reason": "спамблок",
@@ -354,7 +356,7 @@ def test_the_frequent_monitor_uses_the_same_source():
         "частая проверка сессий снова строит клиента по своей неполной выборке")
 
 
-def test_incomplete_account_dict_is_reported_loudly(caplog):
+def test_incomplete_account_dict_is_reported_loudly(caplog, monkeypatch):
     """Неполный словарь аккаунта обязан быть ЗАМЕТЕН, а не молча менять транспорт.
 
     Отличаем «поля нет в выборке» (ошибка вызывающего) от «поле пустое»
@@ -363,6 +365,9 @@ def test_incomplete_account_dict_is_reported_loudly(caplog):
     import logging
     pytest.importorskip("telethon", reason="сборка клиента тянет telethon")
     from services import account_manager as am
+    # A previous fixture can reuse id=1 and prime a valid routing map.
+    # This assertion is for the no-witness case, not legitimate cache fill.
+    monkeypatch.setattr(am, "_ACC_TRANSPORT", {})
 
     with caplog.at_level(logging.ERROR, logger="services.account_manager"):
         am._make_client("", {"id": 1, "owner_id": 2})          # полей транспорта нет

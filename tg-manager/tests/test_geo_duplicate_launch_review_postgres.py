@@ -1,6 +1,4 @@
 """Owner-only saved Geo launch confirmation; no worker/Telegram execution."""
-import asyncio
-import os
 from unittest.mock import AsyncMock
 
 import asyncpg
@@ -8,11 +6,11 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-DSN = os.getenv("INFRAGRAM_TEST_DSN")
-pytestmark = pytest.mark.skipif(not DSN, reason="requires disposable PostgreSQL")
+from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401 (pytest fixture)
 
 
-def test_owner_reviews_exact_duplicate_titles_before_first_launch(monkeypatch):
+@pytest.mark.asyncio
+async def test_owner_reviews_exact_duplicate_titles_before_first_launch(monkeypatch, migrated_local_dsn):
     from services import mini_app_presence, operation_bus
     from services.mini_app_auth import make_token
 
@@ -23,7 +21,7 @@ def test_owner_reviews_exact_duplicate_titles_before_first_launch(monkeypatch):
     monkeypatch.setattr(operation_bus, "_enforce_immunity", AsyncMock())
 
     async def run():
-        async with asyncpg.create_pool(DSN) as pool:
+        async with asyncpg.create_pool(migrated_local_dsn) as pool:
             await pool.execute("INSERT INTO platform_users(user_id) VALUES($1),($2)", owner, outsider)
             async def insert_plan(*titles):
                 plan = await pool.fetchval("""
@@ -74,4 +72,4 @@ def test_owner_reviews_exact_duplicate_titles_before_first_launch(monkeypatch):
                 assert details["title_review"] is None
                 assert (await client.post(path + str(b) + "/launch", headers=headers, json={})).status == 200
                 assert await pool.fetchval("SELECT count(*) FROM operation_queue WHERE owner_id=$1", owner) == 2
-    asyncio.run(run())
+    await run()
