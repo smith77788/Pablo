@@ -320,3 +320,20 @@ def test_owned_webhook_diagnostics_distinguish_no_webhook_and_telegram_errors(po
             assert deletes == [{"method": "deleteWebhook", "token": TOKEN}] * 2
 
     _run(go())
+
+
+def test_bot_webhook_view_retires_previous_owner_scope_in_chromium():
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    if not shutil.which("node"):
+        pytest.skip("browser check requires Node.js")
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        ["node", "deploy/scripts/check_bot_delivery_dom.mjs"],
+        cwd=root, env={**os.environ, "PYTHON": sys.executable},
+        capture_output=True, text=True, timeout=90,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
