@@ -1,6 +1,14 @@
 """Замер позиций каналов/чатов: сопоставление нашего канала с выдачей поиска."""
 from __future__ import annotations
 
+import shutil
+import subprocess
+import sys
+import os
+from pathlib import Path
+
+import pytest
+
 from services import channel_ranking as R
 
 
@@ -36,3 +44,14 @@ def test_empty_results():
 def test_normalize_keyword():
     assert R.normalize_keyword("  Доставка   Москва ") == "доставка москва"
     assert R.normalize_keyword("") == ""
+
+
+def test_channel_ranking_picker_keeps_the_current_owner_view_in_chromium():
+    if not shutil.which("node"):
+        pytest.skip("browser check requires Node.js")
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        ["node", "deploy/scripts/check_channel_rank_dom.mjs"], cwd=root,
+        env={**os.environ, "PYTHON": sys.executable}, capture_output=True, text=True, timeout=90,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

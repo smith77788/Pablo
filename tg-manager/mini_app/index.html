@@ -37287,25 +37287,31 @@ async function submitChannelFactory() {
 }
 
 // ── Позиции каналов в поиске ────────────────────────────
+let crPickerSeq=0;
 async function openChannelRanks() {
   push('s-chranks');
   loadChannelRanks();
   document.getElementById('crErr').textContent='';
   document.getElementById('crKeyword').value='';
-  // Пока идёт запрос, в выпадашке висели каналы с ПРОШЛОГО открытия экрана —
-  // человек успевал выбрать канал из устаревшего списка.
-  const _crSel = document.getElementById('crChannel');
-  if (_crSel) _crSel.innerHTML = '<option value="">Загрузка каналов…</option>';
-  // Наполнить выпадашку каналами владельца.
-  try {
-    const r = await api('/api/miniapp/channels');
-    const list = Array.isArray(r) ? r : (r.channels || []);
-    const sel = document.getElementById('crChannel');
-    sel.innerHTML = list.length
-      ? list.map(c=>`<option value="${esc(catalogResourceId(c,'channel'))}">${esc(c.title||('@'+(c.username||''))||c.channel_id)}</option>`).join('')
-      : '<option value="">Нет каналов — создайте в Фабрике</option>';
-  } catch(_) {
-    document.getElementById('crChannel').innerHTML='<option value="">Ошибка загрузки каналов</option>';
+  const view=document.getElementById('s-chranks'),sel=document.getElementById('crChannel');
+  if(!view||!sel)return;
+  const seq=++crPickerSeq,scope=_editorAuth(),nav=STACK_REV;
+  const visible=()=>seq===crPickerSeq&&nav===STACK_REV&&STACK.at(-1)==='s-chranks'&&
+    view.classList.contains('show')&&sel.isConnected&&document.getElementById('crChannel')===sel;
+  const current=()=>TK!==false&&scope===_editorAuth();
+  const placeholder=label=>{sel.replaceChildren(new Option(label,''));sel.disabled=true;};
+  placeholder('Загрузка каналов…');
+  try{
+    const r=await api('/api/miniapp/channels',{editorScope:scope,editorActive:visible});
+    if(!visible())return;
+    if(!current()){placeholder('Сеанс изменился. Откройте экран заново.');return;}
+    const list=Array.isArray(r)?r:r?.channels;
+    if(!Array.isArray(list))throw new Error('Ошибка загрузки каналов');
+    if(!list.length){placeholder('Нет каналов — создайте в Фабрике');return;}
+    sel.innerHTML=list.map(c=>`<option value="${esc(catalogResourceId(c,'channel'))}">${esc(c.title||('@'+(c.username||''))||c.channel_id)}</option>`).join('');
+    sel.disabled=false;
+  }catch(_){
+    if(visible())placeholder(current()?'Ошибка загрузки каналов':'Сеанс изменился. Откройте экран заново.');
   }
 }
 
