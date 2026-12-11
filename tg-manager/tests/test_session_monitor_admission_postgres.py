@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import asyncio
-import os
-from urllib.parse import urlsplit
 
 import asyncpg
 import pytest
+
+from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401
 
 
 @pytest.mark.asyncio
@@ -18,11 +18,10 @@ import pytest
         "same_worker_lease", "other_worker_lease", "cancel_after_grant_before_client",
     ],
 )
-async def test_periodic_monitor_probes_only_current_confirmed_account(monkeypatch, case):
-    dsn = os.getenv("INFRAGRAM_TEST_DSN")
-    if not dsn:
-        pytest.skip("disposable PostgreSQL required")
-    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+async def test_periodic_monitor_probes_only_current_confirmed_account(monkeypatch, case, migrated_local_dsn):
+    # The real monitor scans every eligible row. Keep shard neighbors out of
+    # this stand without filtering or changing the production query.
+    dsn = migrated_local_dsn
 
     from services import account_manager as am
     from services import account_shield
@@ -77,6 +76,7 @@ async def test_periodic_monitor_probes_only_current_confirmed_account(monkeypatc
             rows = await original_fetch(self, query, *args, **kwargs)
             if self is not pool or "a.session_conflict_at, a.foreign_session_hashes" not in query:
                 return rows
+            assert [row["id"] for row in rows] == [aid], "monitor stand has an unexpected scan target"
             scan_count += 1
             if case == "new_owner":
                 await pool.execute("UPDATE tg_accounts SET owner_id=$2 WHERE id=$1", aid, owner + 1)
@@ -119,6 +119,7 @@ async def test_periodic_monitor_probes_only_current_confirmed_account(monkeypatc
 
                 async def confirmed_before_open(*args):
                     result = await take_original(*args)
+                    assert args[2] == aid and result, "expected a committed grant for this account"
                     committed.set()
                     await allow_return.wait()
                     return result
