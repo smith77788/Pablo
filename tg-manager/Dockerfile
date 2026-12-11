@@ -7,7 +7,7 @@ WORKDIR /app
 # растровый шрифт — на аватаре 512×512 он нечитаем. DejaVu выбран за покрытие
 # кириллицы (инициалы городов).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc libc6-dev libpq-dev curl procps libglib2.0-0 \
+    gcc libc6-dev libpq-dev libdeflate0 curl procps libglib2.0-0 \
     fonts-dejavu-core fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
 
@@ -16,5 +16,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 RUN python -c "from opentele.td import TDesktop; assert TDesktop"
 
 COPY . .
+RUN python -c "from services.miniapp_gzip import using_native; assert using_native()" && python -m services.miniapp_gzip
 
 CMD ["python", "main.py"]

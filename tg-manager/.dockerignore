@@ -30,3 +30,4 @@ node_modules/
 .env.*
 venv/
 .venv/
+services/_miniapp_gzip_assets/
