@@ -168,6 +168,28 @@ def setup_routes(app: web.Application, pool) -> None:
                 "COALESCE(tg_accounts.tags,'{{}}') @> ARRAY[${}]::text[]".format(len(args)))
         return " AND ".join(clauses), args
 
+    def _platform_read_requested(request: web.Request) -> bool:
+        return (request.rel_url.query.get("scope") or "").strip().lower() in ("all", "platform")
+
+    async def _platform_read_denial(uid: int):
+        """A process-local admin cache cannot authorize account data disclosure."""
+        from bot.utils.subscription import is_permanent_platform_admin
+
+        if is_permanent_platform_admin(uid):
+            return None
+        try:
+            current = await pool.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM platform_admin_sessions "
+                "WHERE user_id=$1 AND expires_at > statement_timestamp())",
+                uid, timeout=2.0,
+            )
+        except Exception as exc:
+            log.warning("account platform read grant unavailable (%s)", type(exc).__name__)
+            return _err("Не удалось подтвердить доступ к аккаунтам платформы", 503)
+        if current is not True:
+            return _err("Нет действующего доступа к аккаунтам платформы", 403)
+        return None
+
     async def accounts(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -175,7 +197,9 @@ def setup_routes(app: web.Application, pool) -> None:
         # По умолчанию — СВОИ аккаунты (даже для админа). Платформенный срез —
         # только явным ?scope=platform. Иначе два админ-профиля видели одинаковые
         # 25 аккаунтов всей платформы вместо своих.
-        admin = _wants_platform_scope(request, uid)
+        admin = _platform_read_requested(request)
+        if admin and (denial := await _platform_read_denial(uid)) is not None:
+            return denial
         # Параметры серверной пагинации/фильтрации
         qs = request.rel_url.query
         flt = qs.get("filter", "all")
@@ -377,7 +401,9 @@ def setup_routes(app: web.Application, pool) -> None:
         by_stage = {r["stage"]: int(r["c"] or 0) for r in (stage_rows or [])
                     if r.get("stage") in ACCOUNT_STAGES}
         stats["by_stage"] = by_stage
-        return _json_resp({
+        if admin and (denial := await _platform_read_denial(uid)) is not None:
+            return denial
+        response = _json_resp({
             "accounts": rows,
             "resource_menu": not admin,
             "stats": stats,
@@ -390,6 +416,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "tag": acc_tag, "sort": qs.get("sort") or "default",
             },
         })
+        if admin:
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     async def accounts_tags(request: web.Request) -> web.Response:
         """Теги владельца с числом аккаунтов — для чипов фильтра и подсказок."""
@@ -407,12 +436,16 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         # Платформенный срез только по явному ?scope=platform (по умолчанию — свой).
-        admin = _wants_platform_scope(request, uid)
+        admin = _platform_read_requested(request)
+        if admin and (denial := await _platform_read_denial(uid)) is not None:
+            return denial
         try:
             acc_id = int(request.match_info["acc_id"])
         except (KeyError, ValueError):
             return _err("Неверный идентификатор аккаунта", 400)
         if admin:
+            from bot.utils.subscription import is_permanent_platform_admin
+
             acc = await _safe_fetchrow(pool,
                 """SELECT id, phone, first_name, username, tg_user_id,
                           is_active, added_at, last_used,
@@ -420,7 +453,12 @@ def setup_routes(app: web.Application, pool) -> None:
                           COALESCE(acc_status, 'ok') AS acc_status,
                           status_reason, cooldown_until, cluster, stage, proxy_id,
                           COALESCE(foreign_sessions, 0) AS foreign_sessions, pool
-                   FROM tg_accounts WHERE id=$1""", acc_id)
+                   FROM tg_accounts WHERE id=$1 AND (
+                        owner_id=$2 OR $3::boolean OR EXISTS (
+                            SELECT 1 FROM platform_admin_sessions
+                             WHERE user_id=$2 AND expires_at > statement_timestamp()
+                        )
+                   )""", acc_id, uid, is_permanent_platform_admin(uid))
         else:
             acc = await _safe_fetchrow(pool,
                 """SELECT id, phone, first_name, username, tg_user_id,
@@ -431,6 +469,8 @@ def setup_routes(app: web.Application, pool) -> None:
                           COALESCE(foreign_sessions, 0) AS foreign_sessions, pool
                    FROM tg_accounts WHERE id=$1 AND owner_id=$2""", acc_id, uid)
         if not acc:
+            if admin and (denial := await _platform_read_denial(uid)) is not None:
+                return denial
             return _err("Аккаунт не найден", 404)
         caps = await _safe_fetchrow(pool,
             """SELECT can_invite, can_dm, can_create_channel, can_create_bot,
@@ -578,7 +618,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                 if srow and srow.get("reset_until") else None),
                 "password_changed": bool(srow and srow.get("password_changed")),
             }
-        return _json_resp({
+        if admin and (denial := await _platform_read_denial(uid)) is not None:
+            return denial
+        response = _json_resp({
             "account": acc,
             "public_channel_capacity_available": not admin and bool(acc["is_active"]) and project_pilot_enabled(uid),
             "capabilities": caps,
@@ -591,13 +633,18 @@ def setup_routes(app: web.Application, pool) -> None:
             "transport": transport,
             "security": security,
         })
+        if admin:
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     async def accounts_export(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
         # Экспорт — свои аккаунты; вся платформа только по явному ?scope=platform.
-        admin = _wants_platform_scope(request, uid)
+        admin = _platform_read_requested(request)
+        if admin and (denial := await _platform_read_denial(uid)) is not None:
+            return denial
         if admin:
             rows = await _safe_fetch(pool,
                 """SELECT id, phone, first_name, username, tg_user_id,
@@ -635,7 +682,12 @@ def setup_routes(app: web.Application, pool) -> None:
                 r.get("last_used"),
                 r.get("added_at"),
             ])
-        return _csv_resp("accounts_export.csv", header, csv_rows)
+        if admin and (denial := await _platform_read_denial(uid)) is not None:
+            return denial
+        response = _csv_resp("accounts_export.csv", header, csv_rows)
+        if admin:
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     async def accounts_check(request: web.Request) -> web.Response:
         """Массовая проверка аккаунтов (админ: все, обычный: свои)."""
@@ -1820,20 +1872,37 @@ def setup_routes(app: web.Application, pool) -> None:
             acc_id = int(request.match_info["acc_id"])
         except (KeyError, ValueError):
             return _err("Неверный идентификатор аккаунта", 400)
-        rows = await _safe_fetch(pool,
-            "SELECT channel_id AS id, channel_id, username, title, type, "
-            "COALESCE(members_count, 0) AS member_count "
-            "FROM managed_channels WHERE owner_id=$1 AND acc_id=$2 "
-            "ORDER BY member_count DESC NULLS LAST, channel_id LIMIT 500", uid, acc_id)
-        # Итог считает запрос: `len(rows)` при потолке 500 называет длину
-        # страницы, а не число каналов, и у аккаунта с большим числом каналов
-        # шапка писала бы ровно «500» — цифра правдоподобная и неверная.
-        total = await _safe_count(pool,
-            "SELECT COUNT(*) FROM managed_channels WHERE owner_id=$1 AND acc_id=$2",
-            uid, acc_id)
-        return _json_resp({"channels": rows, "total": total,
-                           "page": {"limit": 500, "shown": len(rows or []),
-                                    "has_more": len(rows or []) < total}})
+        if not 0 < acc_id <= 2147483647:
+            return _err("Неверный идентификатор аккаунта", 400)
+        try:
+            rows = await pool.fetch(
+                """SELECT c.channel_id AS id, c.channel_id, c.channel_id::text AS channel_id_text,
+                          c.username, c.title, c.type, c.member_count, c.total
+                   FROM tg_accounts a
+                   LEFT JOIN LATERAL (
+                       SELECT channel_id, username, title, type,
+                              COALESCE(members_count, 0) AS member_count,
+                              COUNT(*) OVER () AS total
+                       FROM managed_channels
+                       WHERE owner_id=$1 AND acc_id=$2
+                       ORDER BY member_count DESC, channel_id
+                       LIMIT 500
+                   ) c ON TRUE
+                   WHERE a.owner_id=$1 AND a.id=$2
+                   ORDER BY c.member_count DESC NULLS LAST, c.channel_id""",
+                uid, acc_id, timeout=8,
+            )
+        except Exception as exc:
+            log.warning("account_channels: storage read failed (%s)", type(exc).__name__)
+            return _err("Не удалось прочитать каналы и чаты аккаунта. Повторите позже.", 503)
+        if not rows:
+            return _err("Аккаунт не найден", 404)
+        total = int(rows[0]["total"] or 0)
+        channels = [{key: value for key, value in row.items() if key != "total"}
+                    for row in rows if row["channel_id"] is not None]
+        return _json_resp({"channels": channels, "total": total,
+                           "page": {"limit": 500, "shown": len(channels),
+                                    "has_more": len(channels) < total}})
 
     async def account_bots(request: web.Request) -> web.Response:
         """Боты, СОЗДАННЫЕ через этот аккаунт (managed_bots.acc_id).
@@ -1849,19 +1918,33 @@ def setup_routes(app: web.Application, pool) -> None:
             acc_id = int(request.match_info["acc_id"])
         except (KeyError, ValueError):
             return _err("Неверный идентификатор аккаунта", 400)
-        rows = await _safe_fetch(pool,
-            "SELECT bot_id, username, first_name, is_active FROM managed_bots "
-            "WHERE added_by=$1 AND acc_id=$2 AND deleted_at IS NULL "
-            "ORDER BY added_at DESC, bot_id LIMIT 500",
-            uid, acc_id)
-        # См. выше: при потолке в 500 длина страницы — не итог.
-        total = await _safe_count(pool,
-            "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 AND acc_id=$2 "
-            "AND deleted_at IS NULL",
-            uid, acc_id)
-        return _json_resp({"bots": rows, "total": total,
-                           "page": {"limit": 500, "shown": len(rows or []),
-                                    "has_more": len(rows or []) < total}})
+        if not 0 < acc_id <= 2_147_483_647:
+            return _err("Неверный идентификатор аккаунта", 400)
+        try:
+            # Keep the exact bot identity and count from the same snapshot.
+            rows = await pool.fetch(
+                "SELECT b.bot_id, b.bot_id_text, b.username, b.first_name, b.is_active, b.total_count "
+                "FROM tg_accounts a LEFT JOIN LATERAL ("
+                "  SELECT bot_id, bot_id::text AS bot_id_text, username, first_name, is_active, "
+                "         added_at, COUNT(*) OVER() AS total_count "
+                "  FROM managed_bots WHERE added_by=$1 AND acc_id=$2 AND deleted_at IS NULL "
+                "    AND acc_id=a.id ORDER BY added_at DESC, bot_id LIMIT 500"
+                ") b ON TRUE WHERE a.id=$2 AND a.owner_id=$1 "
+                "ORDER BY b.added_at DESC, b.bot_id",
+                uid, acc_id,
+            )
+        except Exception as exc:
+            log.warning("account_bots: не удалось прочитать список (%s)", type(exc).__name__)
+            return _err("Список ботов недоступен. Попробуйте ещё раз.", 503)
+        if not rows:
+            return _err("Аккаунт недоступен. Откройте его из своего списка.", 404)
+        # The left join emits a NULL bot row for a verified empty account.
+        total = rows[0]["total_count"] or 0
+        bots = [{k: row[k] for k in ("bot_id", "bot_id_text", "username", "first_name", "is_active")}
+                for row in rows if row["bot_id"] is not None]
+        return _json_resp({"account_id": acc_id, "bots": bots, "total": total,
+                           "page": {"limit": 500, "shown": len(bots),
+                                    "has_more": len(bots) < total}})
 
     async def account_spamblock_appeal(request: web.Request) -> web.Response:
         """Снятие спамблока: запрос в @SpamBot с проходом по кнопкам аппеляции.
@@ -1940,10 +2023,12 @@ def setup_routes(app: web.Application, pool) -> None:
             if not owns_proxy:
                 return _err("Прокси не найден", 404)
         try:
-            await pool.execute(
-                "UPDATE tg_accounts SET proxy_id=$1 WHERE id=$2 AND owner_id=$3",
+            saved = await pool.fetchrow(
+                "UPDATE tg_accounts SET proxy_id=$1 WHERE id=$2 AND owner_id=$3 RETURNING proxy_id",
                 proxy_id, acc_id, uid)
-            return _json_resp({"ok": True, "proxy_id": proxy_id})
+            if saved is None:
+                return _err("Аккаунт не найден", 404)
+            return _json_resp({"ok": True, "proxy_id": saved["proxy_id"]})
         except Exception:
             log.exception("account_set_proxy uid=%d acc=%d", uid, acc_id)
             return _err(_INTERNAL_ERROR, 500)

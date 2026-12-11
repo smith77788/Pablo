@@ -27,8 +27,7 @@ concurrency:
 
 jobs:
   pytest:
-    # Keep the runner on an OS supported by the pinned Playwright below.
-    # ubuntu-latest moved to 26.04, where Playwright 1.57 rejects Chromium.
+    # Playwright 1.57 cannot install browser dependencies on Ubuntu 26.04.
     runs-on: ubuntu-24.04
     # НАБОР ИДЁТ ЧЕТЫРЬМЯ ЧАСТЯМИ ПАРАЛЛЕЛЬНО (с 01.11.2026). Одним прогоном он
     # занимал 18–24 минуты и рос; части делятся по файлам с учётом веса
@@ -191,15 +190,6 @@ jobs:
             -c "ALTER SYSTEM SET log_min_messages = 'fatal'" \
             -c "ALTER SYSTEM SET log_min_error_statement = 'panic'" \
             -c "SELECT pg_reload_conf()" || true
-
-      - name: Install TypeScript for Mini App AST checks
-        run: |
-          set -euo pipefail
-          ts_tools="$RUNNER_TEMP/infragram-typescript"
-          npm install --prefix "$ts_tools" --no-save --no-package-lock --ignore-scripts typescript@5.9.3
-          ts="$ts_tools/node_modules/typescript"
-          node -e 'if (require(process.argv[1]).version !== "5.9.3") process.exit(1)' "$ts"
-          printf 'INFRAGRAM_TEST_TYPESCRIPT=%s\n' "$ts" >> "$GITHUB_ENV"
 
       - name: Install browser for Mini App checks
         # Tests in multiple shards use a real DOM. A runner's preinstalled

@@ -96,3 +96,14 @@ def test_server_envelope_is_one_shape():
     assert "shown >= limit" in body, (
         "без total «есть ещё» определяется полной страницей, иначе догрузка "
         "обрывается на первой же странице")
+
+
+def test_proxy_history_pager_emits_its_callable_handler():
+    source = (ROOT / "mini_app" / "screens" / "proxy_history.js").read_text()
+    configs = re.findall(r"UI\.more\(\{([^}]+)\}\)", source)
+    handlers = [match[1] for config in configs
+                if (match := re.search(r"\bfn:\s*'([^']+)'", config))]
+    assert len(handlers) == 1
+    fixture = json.dumps(handlers[0])
+    html = _run(f"console.log(JSON.stringify(UI.more({{shown:60,total:61,fn:{fixture}}})))")
+    assert 'onclick="pxhMore()"' in html

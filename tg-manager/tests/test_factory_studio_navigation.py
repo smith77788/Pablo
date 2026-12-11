@@ -1,8 +1,8 @@
 """Проверки маршрутизации студии к существующим полным формам."""
 import os
-from pathlib import Path
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -48,5 +48,6 @@ def test_compact_factory_forms_validate_mobile_drafts_without_writing():
         cwd=ROOT, text=True, capture_output=True, timeout=80, check=False,
     )
     assert run.returncode == 0, run.stdout + run.stderr
-    assert "390×844 touch Chromium" in run.stdout
-    assert "no production requests" in run.stdout
+    for width in (320, 390):
+        assert f"{width}×844 touch Chromium" in run.stdout
+    assert run.stdout.count("no production requests") == 2

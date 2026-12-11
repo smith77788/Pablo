@@ -540,7 +540,20 @@ async def cmd_reconcile_payments(message: Message, pool: asyncpg.Pool, bot) -> N
     Без аргумента — сухой прогон (только показать). `/reconcile_payments apply` —
     реально записать восстановленные подписки в БД.
     """
-    if not _is_admin(message.from_user.id):
+    # The report includes identifiable billing history. Admin authority
+    # alone does not make the chat a private destination for that history.
+    user = getattr(message, "from_user", None)
+    chat = getattr(message, "chat", None)
+    uid = getattr(user, "id", None)
+    if (
+        not isinstance(uid, int) or uid <= 0
+        or getattr(user, "is_bot", False)
+        or getattr(chat, "type", None) != "private"
+        or getattr(chat, "id", None) != uid
+        or getattr(message, "business_connection_id", None) is not None
+        or getattr(message, "date", None) == 0
+        or not _is_admin(uid)
+    ):
         return
     apply = (message.text or "").strip().lower().endswith("apply")
     from services import payment_recovery
@@ -555,13 +568,23 @@ async def cmd_reconcile_payments(message: Message, pool: asyncpg.Pool, bot) -> N
         return
     lines = [
         f"{'♻️ Применено' if apply else '🔎 Сухой прогон'}",
-        f"Найдено платежей: <b>{rep['found']}</b> ({rep.get('by_source', {})})",
+        f"Получено строк истории: <b>{rep['found']}</b> ({rep.get('by_source', {})})",
         f"Платящих с действующей подпиской: <b>{rep['active']}</b>",
     ]
+    if rep.get("receipt_duplicates"):
+        lines.append(f"Повторных записей не учтено: <b>{rep['receipt_duplicates']}</b>")
+    if rep.get("receipt_review"):
+        lines.append(f"На ручную проверку из-за квитанций: <b>{rep['receipt_review']}</b>")
     if apply:
-        lines.append(f"Восстановлено подписок: <b>{rep['applied']}</b>")
+        lines.append(f"Восстановлено отсутствующих подписок: <b>{rep['applied']}</b>")
+        if rep["failed"]:
+            lines.append(f"Не удалось восстановить: <b>{rep['failed']}</b>")
     else:
+        lines.append(f"Можно восстановить отсутствующих записей: <b>{rep['eligible']}</b>")
         lines.append("Для записи: <code>/reconcile_payments apply</code>")
+    lines.append(f"Существующих записей не изменено: <b>{rep['preserved']}</b>")
+    if rep.get("sample"):
+        lines.append("Расчёт по истории провайдеров, не текущий тариф:")
     for s in rep.get("sample", [])[:10]:
         lines.append(f"• <code>{s['user_id']}</code> {s['plan']} до "
                      f"{s['expires_at'][:10]} ({s['payments']} плат.)")
@@ -2862,9 +2885,11 @@ async def handle_admin_message(
                 await pool.fetchval(
                     # partial/cancelled — те же терминальные статусы (op_status.py);
                     # без них их строки не вычищались никогда.
-                    "WITH d AS (DELETE FROM operation_queue "
-                    "WHERE status IN ('done','partial','failed','cancelled') "
-                    "AND finished_at < now() - INTERVAL '7 days' RETURNING 1) SELECT COUNT(*) FROM d"
+                    "WITH d AS (DELETE FROM operation_queue oq "
+                    "WHERE oq.status IN ('done','partial','failed','cancelled') "
+                    "AND oq.finished_at < now() - INTERVAL '7 days'"
+                    + db.BROADCAST_STOP_SOURCE_RETENTION_SQL
+                    + " RETURNING 1) SELECT COUNT(*) FROM d"
                 )
                 or 0
             )
@@ -3562,12 +3587,14 @@ async def _adm_set_error_report_status(
 async def notify_new_platform_user(
     bot, pool: asyncpg.Pool, user_id: int, username: str | None, first_name: str
 ) -> None:
-    """Send a generic signup alert only to explicitly configured permanent admins.
+    """Карточка подтверждённой регистрации в личку постоянным администраторам.
 
-    Keep the caller's legacy signature, but do not read or disclose signup
-    metadata. Temporary admin access does not subscribe a recipient.
+    Только данные Telegram, полученные при регистрации; без запросов к CRM,
+    телефонам и сессиям. Временный вход в админку не подписывает на карточки.
     """
     if not _NOTIFY_NEW_USERS:
+        return
+    if isinstance(user_id, bool) or not isinstance(user_id, int) or not 0 < user_id < 2**52:
         return
 
     recipients: set[int] = set()
@@ -3583,10 +3610,31 @@ async def notify_new_platform_user(
         log.debug("new_platform_user: no permanent admin recipients configured")
         return
 
+    from bot.handlers.admin_users import AdminUserCb
+    from services.security import validate_username
+
+    name = " ".join(first_name.split())[:128] if isinstance(first_name, str) else ""
+    handle = username.strip().lstrip("@") if isinstance(username, str) else ""
+    handle = handle if validate_username(handle) else ""
+    text = (
+        "🆕 <b>Новая регистрация в Infragram</b>\n\n"
+        f"👤 Имя: <b>{_html.escape(name or 'Без имени')}</b>\n"
+        f"Имя пользователя: {'@' + handle if handle else 'не указано'}\n"
+        f"ID Telegram: <code>{user_id}</code>"
+    )
+    kb = InlineKeyboardBuilder()
+    kb.button(text="👤 Карточка пользователя",
+              callback_data=AdminUserCb(action="user_actions", user_id=user_id))
+    kb.button(text="💬 Профиль Telegram",
+              url=f"https://t.me/{handle}" if handle else f"tg://user?id={user_id}")
+    kb.adjust(1)
+    markup = kb.as_markup()
+
     failures = 0
     for admin_id in sorted(recipients):
         try:
-            await bot.send_message(admin_id, "🆕 Новая регистрация в Infragram.")
+            await bot.send_message(admin_id, text, parse_mode="HTML", reply_markup=markup,
+                                   disable_web_page_preview=True)
         except Exception:
             # Telegram exceptions may contain request contents and chat IDs.
             failures += 1

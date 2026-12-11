@@ -7,8 +7,9 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
 import re
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 import pytest
 
@@ -39,29 +40,8 @@ class _FakePool:
     def __init__(self, running, held_by_others: set[int] | None = None):
         self._running = running
         self._held = set(held_by_others or ())
-        self._running_ids = set()
-        self._in_transaction = False
-        self.waited_checks: list[int] = []
-
-    @asynccontextmanager
-    async def acquire(self):
-        yield self
-
-    @asynccontextmanager
-    async def transaction(self):
-        assert not self._in_transaction
-        self._in_transaction = True
-        try:
-            yield
-        finally:
-            self._in_transaction = False
 
     async def fetchval(self, q, *a):
-        if "FOR SHARE" in q:
-            assert self._in_transaction and "status='running'" in q
-            op_id = a[0]
-            self.waited_checks.append(op_id)
-            return op_id if op_id in self._running_ids else None
         return self._running
 
     async def fetch(self, q, *a):
@@ -198,31 +178,53 @@ def test_long_running_op_without_accounts_does_not_halve_the_fleet():
     assert len(got) == 10
 
 
-@pytest.mark.parametrize("running_after_wait", [True, False])
-def test_account_held_by_background_loop_is_waited_for_not_dropped(monkeypatch, running_after_wait):
+@pytest.mark.parametrize("after_wait", ["running", "stopped", "superseded"])
+def test_account_held_by_background_loop_is_waited_for_not_dropped(monkeypatch, after_wait):
     """Аккаунт, который в момент старта держал призрак/прогрев (секунды), раньше
     выпадал из прогона насовсем. Теперь его ждут и берут."""
     _reset()
-    ow._db_pool = _FakePool(running=1)
+    expected = (101, 7, ow._WORKER_ID, datetime(2026, 12, 10, tzinfo=timezone.utc))
+
+    confirms = []
+
+    class WaitPool(_FakePool):
+        @asynccontextmanager
+        async def acquire(self):
+            yield self
+
+        @asynccontextmanager
+        async def transaction(self):
+            yield
+
+        async def fetchrow(self, query, *args):
+            assert "FOR SHARE" in query and tuple(args) == expected
+            confirms.append(tuple(args))
+            if after_wait == "superseded":
+                return None
+            return {"stopped": [3] if after_wait == "stopped" else None}
+
+    ow._db_pool = WaitPool(running=1)
     monkeypatch.setattr(ow, "_BG_HOLD_WAIT_S", 5.0)
     monkeypatch.setattr(ow, "_BG_HOLD_POLL_S", 0.05)
     ow._accounts_in_use.add(3)          # фоновый цикл держит аккаунт 3
-    if running_after_wait:
-        ow._db_pool._running_ids.add(101)
 
     async def _run():
         async def _bg_done():
             await asyncio.sleep(0.2)
             await ow.release_accounts([3])
         t = asyncio.create_task(_bg_done())
-        got = await ow._claim_available_accounts(101, _accts(4), owner_id=7)
-        await t
-        return got
+        token = ow._current_dispatch_attempt.set(expected)
+        try:
+            return await ow._claim_available_accounts(101, _accts(4), owner_id=7)
+        finally:
+            ow._current_dispatch_attempt.reset(token)
+            await t
 
     got = asyncio.run(_run())
-    assert ow._db_pool.waited_checks == [101]
-    assert sorted(a["id"] for a in got) == ([1, 2, 3, 4] if running_after_wait else [1, 2, 4])
-    assert (3 in ow._operation_account_locks.get(101, set())) is running_after_wait
+    still_admitted = after_wait == "running"
+    assert confirms == [expected]
+    assert sorted(a["id"] for a in got) == ([1, 2, 3, 4] if still_admitted else [1, 2, 4])
+    assert (3 in ow._operation_account_locks.get(101, set())) is still_admitted
 
 
 def test_account_held_by_another_operation_is_not_waited_for(monkeypatch):

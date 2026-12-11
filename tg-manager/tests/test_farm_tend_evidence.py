@@ -72,7 +72,8 @@ def test_signed_farm_report_reads_real_jsonb_without_exposing_it(monkeypatch):
         async with asyncpg.create_pool(dsn, min_size=1, max_size=2) as pool:
             ids = []
             try:
-                for status, result in (("done", ZERO), ("done", {**ZERO, "checked": 3, "post_fail": 2}),
+                for status, result in (("done", ZERO), ("done", {**ZERO, "checked": 3, "post_fail": 2,
+                                               "tend_blockers": {"lease_denied": 1, "not_for_view": "fixture_private"}}),
                                        ("done", {"posts": 0}), ("running", ZERO)):
                     ids.append(await pool.fetchval(
                         "INSERT INTO operation_queue(owner_id,op_type,status,result) "
@@ -89,11 +90,12 @@ def test_signed_farm_report_reads_real_jsonb_without_exposing_it(monkeypatch):
                         response = await client.get(root + str(op_id), headers=own)
                         data = await response.json()
                         assert response.status == 200, data
-                        assert "_result" not in data and "never-public" not in str(data)
+                        assert "_result" not in data and "never-public" not in str(data) and "fixture_private" not in str(data)
                         outcomes.append(data["screen"]["outcome"])
                     assert outcomes[0]["lines"][0] == ZERO_LINES[0]
                     assert outcomes[1]["lines"][:3] == [
                         ZERO_LINES[0], "Проверено ресурсов: 3.", "Публикаций не выполнено: 2."]
+                    assert "Ресурсов без резерва исполнителя: 1." in outcomes[1]["lines"]
                     assert outcomes[2]["lines"] == ["Журнала по целям нет — итог только со слов исполнителя."]
                     assert outcomes[3] is None
             finally:

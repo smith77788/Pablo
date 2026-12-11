@@ -119,7 +119,16 @@ for(const width of [320,390])test(width+'px: screens retain loading, refresh, er
       await view.waitFor({state:'hidden'});await screen.waitFor();
     }
     assert.equal(await screen.locator('.hdr > :is(.back,.hdr-burger)').first().getAttribute('onclick'),'back()');
-    await p.evaluate(()=>window.fixtureBack());
+    if (await screen.locator('.hdr > .hdr-burger').first().count()) {
+      const back=screen.getByRole('button',{name:'Назад',exact:true}).first();
+      await screen.getByRole('button',{name:'Обновить',exact:true}).first().focus();
+      await p.keyboard.press('Shift+Tab');
+      assert.equal(await back.count(),1,'the visible Back control has an accessible name');
+      assert.ok(await back.evaluate(el=>el===document.activeElement));
+      await p.keyboard.press(width===320?'Enter':'Space');
+    } else {
+      await p.evaluate(()=>window.fixtureBack());
+    }
     await screen.waitFor({state:'hidden'});
   }
   assert.equal(readMarkers.length,2);

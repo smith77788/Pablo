@@ -450,7 +450,7 @@ async def _active_op_ids_here() -> frozenset[int] | None:
 
 
 _QUEUE_OBSERVATION_MATCH = """
-    id=$1 AND owner_id=$2 AND status='running'
+    id=$1 AND owner_id=$2
     AND started_at IS NOT DISTINCT FROM $3
     AND claimed_by IS NOT DISTINCT FROM $4
     AND retry_count IS NOT DISTINCT FROM $5
@@ -458,13 +458,14 @@ _QUEUE_OBSERVATION_MATCH = """
     AND done_items IS NOT DISTINCT FROM $7
     AND total_items IS NOT DISTINCT FROM $8
     AND pause_requested=$9
+    AND (claimed_by IS NULL OR claimed_by=$10)
 """
 
 
-def _queue_observation_args(op, owner_id: int) -> tuple:
+def _queue_observation_args(op, owner_id: int, worker_id: str) -> tuple:
     return (op["id"], owner_id, op["started_at"], op["claimed_by"],
             op["retry_count"], op["max_retries"], op["done_items"],
-            op["total_items"], op["pause_requested"])
+            op["total_items"], op["pause_requested"], worker_id)
 
 
 async def _dead_letter_op(pool, observation: tuple, stuck_min: int,
@@ -490,7 +491,8 @@ async def _dead_letter_op(pool, observation: tuple, stuck_min: int,
     from services import op_status as _ost
     from services import op_worker as _ow
 
-    op_id, owner_id = observation[:2]
+    op_id, owner_id, started_at, claimed_by = observation[:4]
+    worker_id = observation[-1]
     ok_n, failed_n = await _ow._journal_counters(pool, op_id)
     msg = (f"Остановлена автоматически: операция не отвечала {stuck_min} мин "
            f"и исчерпала повторы ({retry} из {max_ret}).")
@@ -498,11 +500,11 @@ async def _dead_letter_op(pool, observation: tuple, stuck_min: int,
         msg += f" Успешно обработано целей: {ok_n}."
     row = await pool.fetchrow(
         """UPDATE operation_queue
-              SET status=$10, error_msg=$11, last_error=$11,
+              SET status=$11, error_msg=$12, last_error=$12,
                   finished_at=COALESCE(finished_at, now()),
                   acct_wait_since=NULL
-            WHERE """ + _QUEUE_OBSERVATION_MATCH + """
-        RETURNING op_type, params, done_items, total_items,
+            WHERE status='running' AND """ + _QUEUE_OBSERVATION_MATCH + """
+        RETURNING op_type, params, done_items, total_items, finished_at,
                   EXTRACT(EPOCH FROM (now() - started_at)) AS dur_s""",
         *observation, _ost.FAILED, msg)
     if not row:
@@ -539,31 +541,27 @@ async def _dead_letter_op(pool, observation: tuple, stuck_min: int,
             {"status": status, "ok": ok_n, "failed": failed_n,
              "reason": msg, "summary": summary},
             op_type, dur_s or 0.0)
-        # Та же форма, что у `_finish_poisoned_op`: строка УЖЕ терминальна
-        # ('failed'), и запись дописывает ей точный статус и цифры. Поэтому
-        # общая дверь завершения (`_op_closed_by_us`) здесь не годится — она
-        # охраняет ПЕРЕХОД в терминальный статус. Но цена потери та же:
-        # операция остаётся терминальной и ПУСТОЙ (`result IS NULL`), владелец
-        # видит «Ошибка» без единой цифры, и починить это нечем — сторож сирот
-        # трогает только 'cancelled'. Прежде потеря уходила в `log.debug`, то
-        # есть в прод не попадала вовсе и ни на одном счётчике не всплывала.
+        # The first write closed our exact row. Even the enrichment must
+        # not touch a newer attempt that happens to be failed again.
         _res = await _ow._retrying_execute(
             pool,
             "UPDATE operation_queue SET status=$2, result=$3::jsonb "
-            "WHERE id=$1 AND status='failed'",
+            "WHERE id=$1 AND status='failed' AND owner_id=$4 "
+            "AND started_at IS NOT DISTINCT FROM $5 "
+            "AND claimed_by IS NOT DISTINCT FROM $6 "
+            "AND finished_at IS NOT DISTINCT FROM $7 "
+            "AND (claimed_by IS NULL OR claimed_by=$8)",
             op_id, status, _json.dumps(result, ensure_ascii=False),
+            owner_id, started_at, claimed_by, info.get("finished_at"), worker_id,
             log_ctx=f"[recovery_finish op={op_id}]",
             where="recovery_finish",
             metric="infragram_op_close_write_failures_total",
             lost="итог операции, уточнённый восстановлением, не сохранён")
-        if str(_res or "").strip() == "ERROR":
-            # В БД осталось ровное 'failed' без цифр. Объявляем ровно то, что
-            # сохранено: иначе доклад владельцу разойдётся с карточкой
-            # операции, где он те же цифры и ищет.
-            status = _ost.FAILED
+        if str(_res or "").strip() != "UPDATE 1":
+            return None  # No verified final receipt for this attempt to announce.
     except Exception as e:
         log.debug("recovery: итог операции op=%d не уточнён: %s", op_id, e)
-        status = _ost.FAILED
+        return None
     try:
         await _ow._announce_op_outcome(
             pool, op_id, owner_id, op_type, params, status, ok_n, failed_n,
@@ -577,7 +575,12 @@ async def _queue_recovery(
     pool: asyncpg.Pool, bot, owner_id: int
 ) -> list[RecoveryAction]:
     """Обнаруживает зависшие операции в статусе 'running' и восстанавливает их."""
+    from services import op_worker as _ow
+
     actions: list[RecoveryAction] = []
+    # A different worker's claim is not ours to take over here. The
+    # authoritative executor watchdog handles those, not this owner sweep.
+    worker_id = _ow._WORKER_ID
 
     active_here = await _active_op_ids_here()
     if active_here is None:
@@ -597,11 +600,13 @@ async def _queue_recovery(
                  AND status='running'
                  AND started_at < NOW() - ($2 * INTERVAL '1 minute')
                  AND ($3::bigint[] IS NULL OR id != ALL($3::bigint[]))
+                 AND (claimed_by IS NULL OR claimed_by=$4)
                ORDER BY stuck_minutes DESC
                LIMIT 10""",
             owner_id,
             stuck_after_min,
             active_list,
+            worker_id,
         )
         for op in stuck:
             op_id = op["id"]
@@ -631,22 +636,22 @@ async def _queue_recovery(
                 new_msg = ""
                 action_name = "fail"
 
-            observation = _queue_observation_args(op, owner_id)
+            observation = _queue_observation_args(op, owner_id, worker_id)
             try:
                 if new_status == "pending":
                     result = await pool.execute(
                         """UPDATE operation_queue
-                           SET status='pending', error_msg=$10,
+                           SET status='pending', error_msg=$11,
                                started_at=NULL,
                                -- Возобновление — новая попытка: накопленное
                                -- ожидание флота к ней не относится, иначе первый
                                -- же занятый флот закроет её словами «не
                                -- дождались за N мин» с чужим N.
                                acct_wait_since=NULL,
-                               last_error=$10,
+                               last_error=$11,
                                retry_count=COALESCE(retry_count, 0)+1,
-                               scheduled_for=now() + ($11 * INTERVAL '1 second')
-                           WHERE """ + _QUEUE_OBSERVATION_MATCH,
+                               scheduled_for=now() + ($12 * INTERVAL '1 second')
+                           WHERE status='running' AND """ + _QUEUE_OBSERVATION_MATCH,
                         *observation, new_msg, backoff_s,
                     )
                     if result != "UPDATE 1":

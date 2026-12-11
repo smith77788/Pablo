@@ -17,13 +17,14 @@ before(async()=>{
   browser=await (await chromiumOf()).launch(LAUNCH);
 });
 after(async()=>{await browser?.close();if(temp) fs.rmSync(temp,{recursive:true,force:true});});
-async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=false,drift=false,holdExport=false,readPins=false}={}) {
+async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=false,drift=false,holdExport=false,readPins=false,holdMore=false,holdFirst=false}={}) {
   const p=await browser.newPage({viewport:{width,height:830},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
   const writes=[], gets=[], pending=new Map(),pins=new Set(),puts=[],resourceQueries=[];
   let denied=false,pages=0,authCalls=0;
   const pinReads=[];
+  let first=0,summaries=0;
   const next=async key=>{
     for(let i=0;i<400&&!pending.has(key);i++)await new Promise(r=>setTimeout(r,10));
     assert.ok(pending.has(key),'request not held: '+key);
@@ -67,6 +68,10 @@ async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=fals
       const items=[...pins].map(id=>({id,kind:'channel',title:'Новый канал из Фермы',username:'allowed_fixture'}));
       return r.fulfill({json:{ok:true,items}});
     }
+    if(holdFirst&&route==='/api/miniapp/farm/summary'){
+      const key='summary-'+(++summaries);
+      return new Promise(resolve=>pending.set(key,{reply:async(status,count)=>{await r.fulfill({status,json:{totals:{warming:count}}});resolve();}}));
+    }
     if(statuses && route==='/api/miniapp/farm/summary')
       return r.fulfill({json:{totals:{reserved:1,transferring:2,transferred:3,confirmed:4,failed:5}}});
     if(statuses && route==='/api/miniapp/farm/resources'){
@@ -85,6 +90,21 @@ async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=fals
         {id:2,resource_id_text:'2',kind:'channel',status:'warming',title:'Другой канал',created_at:'2026-12-09',invite_link:'https://t.me/+privateFixture',
          posts_total:0,readiness:0,last_error:'Ранее публикацию отложили. Точная причина не записана. Сейчас для аккаунта действует пауза в Infragram.'},
       ];
+      if(holdFirst && !Number(u.searchParams.get('offset'))){
+        const key='first-'+(++first);
+        return new Promise(resolve=>pending.set(key,{reply:async(status,title)=>{
+          await r.fulfill({status,json:{items:[{...items[0],title,username:''}],total:1,limit:100,offset:0}});
+          resolve();
+        }}));
+      }
+      if(holdMore && Number(u.searchParams.get('offset'))){
+        const key='more-'+(++pages), offset=Number(u.searchParams.get('offset'));
+        return new Promise(resolve=>pending.set(key,{reply:async(status,title)=>{
+          await r.fulfill({status,json:{items:[{...items[1],id:3,resource_id_text:'3',title}],total:3,limit:100,offset}});
+          resolve();
+        }}));
+      }
+      if(holdMore) return r.fulfill({json:{items,total:3,limit:100,offset:0}});
       if(drift){
         const offset=Number(u.searchParams.get('offset'));
         const variants=[[],[items[0]],[{...items[0],resource_id_text:'9007199254740992',title:'Соседний ID'}]];
@@ -438,3 +458,174 @@ for(const width of [320,390]) test(width+'px: fresh Farm references wait for pro
   assert.equal(await box.getByText('Previous-owner fixture',{exact:false}).count(),0);
   assert.deepEqual(writes,[]);
 });
+
+
+for(const width of [320,390])for(const stale of [200,401])test(
+  width+'px: Farm can replace an abandoned next page after Back (late '+stale+')',async t=>{
+    const {p,next,writes,authCalls,resourceQueries}=await fixture(t,width,{holdMore:true});
+    await p.evaluate(()=>openResourceFarm('res'));
+    const button=p.locator('#farm-body>.ui-more button');
+    await button.click();
+    const original=await next('more-1');
+    await p.evaluate(()=>openChannels());
+    await p.evaluate(()=>back());
+    await button.click();
+    const successor=await next('more-2');
+    const authBefore=authCalls();
+    await original.reply(stale,'Устаревшая страница');
+    await p.waitForTimeout(80);
+    assert.equal(await p.getByText('Устаревшая страница',{exact:true}).count(),0);
+    assert.equal(authCalls(),authBefore);
+    await button.click();
+    await p.waitForTimeout(80);
+    assert.equal(resourceQueries.filter(query=>query.offset==='2').length,2,'stale completion must not release successor');
+    await successor.reply(200,'Актуальная вторая страница');
+    await p.getByText('Актуальная вторая страница',{exact:true}).waitFor();
+    assert.equal(await button.count(),0);
+    assert.match(await p.locator('#farm-body>.ui-more').innerText(),/Показано всё: 3/);
+    assert.deepEqual(writes,[]);
+  });
+
+for(const width of [320,390])for(const stale of [200,401])test(
+  width+'px: Farm Back replaces its uncompleted initial list ('+stale+')',async t=>{
+    const {p,next,writes,authCalls,resourceQueries}=await fixture(t,width,{holdFirst:true});
+    await p.evaluate(()=>{void openResourceFarm('res');});
+    const [first,summary]=await Promise.all([next('first-1'),next('summary-1')]);
+    await p.evaluate(()=>openChannels());
+    await p.evaluate(()=>back());
+    const [fresh,sums]=await Promise.all([next('first-2'),next('summary-2')]);
+    const authBefore=authCalls();
+    await first.reply(stale,'Просроченный список');
+    await summary.reply(stale,99);
+    await fresh.reply(200,'Видимый новый ресурс');
+    await sums.reply(200,7);
+    const farm=p.locator('#s-farm');
+    await farm.getByText('Видимый новый ресурс',{exact:true}).waitFor();
+    await farm.locator('#farm-summary').getByText('7',{exact:true}).waitFor();
+    assert.equal(await farm.getByText('Просроченный список',{exact:true}).count(),0);
+    assert.equal(await farm.locator('#farm-summary').getByText('99',{exact:true}).count(),0);
+    assert.equal(authCalls(),authBefore);
+    assert.equal(resourceQueries.length,2);
+    assert.deepEqual(writes,[]);
+  });
+
+for(const width of [320,390])test(width+'px: Farm Back repairs only the uncompleted summary',async t=>{
+  const {p,next,writes,resourceQueries}=await fixture(t,width,{holdFirst:true});
+  await p.evaluate(()=>{void openResourceFarm('res');});
+  const [first,summary]=await Promise.all([next('first-1'),next('summary-1')]);
+  await first.reply(200,'Оставить открытую карточку');
+  const farm=p.locator('#s-farm');
+  await farm.getByText('Оставить открытую карточку',{exact:true}).tap();
+  const row=farm.locator('details').filter({hasText:'Оставить открытую карточку'}).first();
+  assert.equal(await row.evaluate(e=>e.open),true);
+  await p.evaluate(()=>openChannels());
+  await p.evaluate(()=>back());
+  const sums=await next('summary-2');
+  await summary.reply(200,99);
+  await sums.reply(200,7);
+  await farm.locator('#farm-summary').getByText('7',{exact:true}).waitFor();
+  assert.equal(await row.evaluate(e=>e.open),true);
+  assert.equal(resourceQueries.length,1);
+  assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,390])test(width+'px: Farm Back hides previously painted rows when proof changed',async t=>{
+  const {p,next,writes,resourceQueries,authCalls}=await fixture(t,width,{holdFirst:true});
+  await p.evaluate(()=>{void openResourceFarm('res');});
+  const [first,summary]=await Promise.all([next('first-1'),next('summary-1')]);
+  await first.reply(200,'Строго прежняя сессия');
+  const farm=p.locator('#s-farm');
+  await farm.getByText('Строго прежняя сессия',{exact:true}).waitFor();
+  await p.evaluate(()=>openChannels());
+  const authBefore=authCalls();
+  await p.evaluate(()=>{tg.initData='replaced-proof';back();});
+  await summary.reply(401);
+  await farm.getByText('Заново откройте Mini App.',{exact:true}).waitFor({timeout:1800});
+  assert.equal(await farm.getByText('Строго прежняя сессия',{exact:true}).count(),0);
+  assert.equal(resourceQueries.length,1);
+  assert.equal(authCalls(),authBefore);
+  assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,390])test(width+'px: settled Farm screen does not fetch again after Back',async t=>{
+  const {p,next,writes,resourceQueries,gets}=await fixture(t,width,{holdFirst:true});
+  await p.evaluate(()=>{void openResourceFarm('res');});
+  const [first,summary]=await Promise.all([next('first-1'),next('summary-1')]);
+  await first.reply(200,'Открытая карточка остаётся');
+  await summary.reply(200,7);
+  const farm=p.locator('#s-farm');
+  await farm.getByText('Открытая карточка остаётся',{exact:true}).tap();
+  await farm.locator('#farm-summary').getByText('7',{exact:true}).waitFor();
+  const row=farm.locator('details').filter({hasText:'Открытая карточка остаётся'}).first();
+  await p.evaluate(()=>openChannels());
+  await p.evaluate(()=>back());
+  assert.equal(await row.evaluate(e=>e.open),true);
+  assert.equal(resourceQueries.length,1);
+  assert.equal(gets.filter(route=>route==='/api/miniapp/farm/summary').length,1);
+  assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,390])test(width+'px: Farm Back does not renew when proof rotates during initial load',async t=>{
+  const {p,next,writes,resourceQueries,authCalls,gets}=await fixture(t,width,{holdFirst:true});
+  await p.evaluate(()=>{void openResourceFarm('res');});
+  const [first,summary]=await Promise.all([next('first-1'),next('summary-1')]);
+  await p.evaluate(()=>openChannels());
+  const authBefore=authCalls();
+  await p.evaluate(()=>{tg.initData='replaced-proof';back();});
+  await first.reply(200,'Предыдущий черновик');
+  await summary.reply(401);
+  const farm=p.locator('#s-farm');
+  await farm.getByText('Заново откройте Mini App.',{exact:true}).waitFor();
+  assert.equal(await farm.getByText('Предыдущий черновик',{exact:true}).count(),0);
+  assert.equal(resourceQueries.length,1);
+  assert.equal(gets.filter(route=>route==='/api/miniapp/farm/summary').length,1);
+  assert.equal(authCalls(),authBefore);
+  assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,390])test(width+'px: current Farm initial list can renew with the same proof',async t=>{
+  const {p,next,writes,resourceQueries,authCalls}=await fixture(t,width,{holdFirst:true});
+  await p.evaluate(()=>{void openResourceFarm('res');});
+  const [first,summary]=await Promise.all([next('first-1'),next('summary-1')]);
+  const authBefore=authCalls();
+  await first.reply(401);
+  const renewed=await next('first-2');
+  await renewed.reply(200,'Ресурс после обновления сеанса');
+  await summary.reply(200,7);
+  const farm=p.locator('#s-farm');
+  await farm.getByText('Ресурс после обновления сеанса',{exact:true}).waitFor();
+  await farm.locator('#farm-summary').getByText('7',{exact:true}).waitFor();
+  assert.equal(authCalls(),authBefore+1);
+  assert.equal(resourceQueries.length,2);
+  assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,390])for(const scenario of ['same','tab','back'])test(
+  width+'px: Farm Create keeps late 401 inside its own view ('+scenario+')',async t=>{
+    const {p,next,writes,gets,authCalls}=await fixture(t,width,{hold:true});
+    const farm=p.locator('#s-farm');
+    await p.evaluate(()=>{void openResourceFarm('create');});
+    const job=await next('jobs'), authBefore=authCalls();
+    if(scenario==='tab'){
+      await p.evaluate(()=>farmTab('res'));
+      await farm.getByText(/Новый канал/).first().waitFor();
+    }
+    if(scenario==='back'){
+      await p.evaluate(()=>openChannels());
+      await p.evaluate(()=>back());
+      await farm.getByText('Новое задание',{exact:true}).waitFor({timeout:2200});
+    }
+    await job.reply(401);
+    const observedNewJobs=()=>gets.filter(route=>route==='/api/miniapp/farm/jobs').length;
+    if(scenario==='same'){
+      await farm.getByText('Новое задание',{exact:true}).waitFor({timeout:2200});
+      assert.equal(authCalls(),authBefore+1);
+      assert.equal(observedNewJobs(),2);
+    }else{
+      await p.waitForTimeout(180);
+      assert.equal(authCalls(),authBefore);
+      assert.equal(observedNewJobs(),scenario==='back'?2:1);
+      if(scenario==='tab')assert.equal(await farm.getByText('Новое задание',{exact:true}).count(),0);
+    }
+    assert.deepEqual(writes,[]);
+  });

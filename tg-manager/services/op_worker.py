@@ -12,6 +12,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime as _HealthClaimStamp
+from dataclasses import dataclass
 
 import aiohttp
 import asyncpg
@@ -316,12 +317,20 @@ async def _retrying_execute(
             last = e
             if attempt == 1:
                 await asyncio.sleep(_JOURNAL_READ_RETRY_DELAY_S)
-    report_error(last, extra={"context": f"op_worker_decision_write{log_ctx}",
-                              "query": query[:100]})
-    log.error(
-        "op_worker: решение о судьбе операции не записалось%s (%s) — %s",
-        log_ctx, last, lost,
-    )
+    if where == "op_close":
+        # PostgreSQL's error message/detail can contain the entire result row.
+        # Do not retain the exception, query or row in the error reporter here.
+        log.error(
+            "op_worker: ответ о записи финала не подтверждён%s (%s) — %s",
+            log_ctx, type(last).__name__, lost,
+        )
+    else:
+        report_error(last, extra={"context": f"op_worker_decision_write{log_ctx}",
+                                  "query": query[:100]})
+        log.error(
+            "op_worker: решение о судьбе операции не записалось%s (%s) — %s",
+            log_ctx, last, lost,
+        )
     # Что именно потеряно, решает вызывающий: счётчик повтора и счётчик
     # незаписанного финала поднимают разную тревогу (см. их описания в
     # _PROTECTIVE_FAILURE_COUNTERS), а механика повтора у них одна.
@@ -360,55 +369,29 @@ async def _op_closed_by_us(
     pool: asyncpg.Pool, op_id: int, query: str, *args, log_ctx: str = "",
     final_status: str = "",
 ) -> bool:
-    """Записать ТЕРМИНАЛЬНЫЙ статус операции. True — закрыли мы, докладывать можно.
-
-    ОДНА ДВЕРЬ НА ВСЕ ПУТИ ЗАВЕРШЕНИЯ. Таких путей пять (успех, падение, сбой
-    пролога, отмена, не дождались флота), и у записи финала три исхода, из
-    которых каждый путь разбирал РОВНО ОДИН — «ноль строк»:
-
-      * записали — дальше доклад владельцу, метрика, подписанный аудит;
-      * ноль строк — строку уже закрыл кто-то другой (сторож зависших, dead
-        letter, отмена владельцем в зазоре). Статус не переписываем и об
-        исходе не докладываем: иначе владелец получает «❌ ошибка» на то, что
-        сам минуту назад остановил, а на графике одна операция даёт два
-        разных исхода;
-      * "ERROR" — запись не прошла даже с повтором. Это НЕ ноль строк, под
-        проверку не попадало, и путь шёл докладывать: владелец получал
-        «✅ выполнена» по операции, которая в его списке осталась «работает»,
-        потом её поднимал сторож зависших и присылал тот же отчёт второй раз.
-        Теперь молчим: в БД операция честно 'running', повтор пропустит
-        сделанное по журналу целей и закроется сам, а о самом сбое человека
-        предупредит сторож защитных записей по счётчику
-        infragram_op_close_write_failures_total.
-
-    Сама запись идёт с одним повтором: финал — самое дорогое решение о судьбе
-    операции, и терять его из-за блипа БД нельзя.
-    """
-    res = await _retrying_execute(
-        pool, query, *args, log_ctx=log_ctx, where="op_close",
-        metric="infragram_op_close_write_failures_total",
-        lost="исход операции не сохранён",
-    )
-    flat = str(res or "").strip()
-    if flat == "ERROR":
-        log.error(
-            "op_worker: op=%d отработала со статусом %s, но финал не записался "
-            "— доклад и аудит пропускаем, операцию поднимет сторож зависших",
-            op_id, final_status or "?",
+    """Record a terminal queue result; only one acknowledged update proves our write."""
+    try:
+        res = await _retrying_execute(
+            pool, query, *args, log_ctx=log_ctx, where="op_close",
+            metric="infragram_op_close_write_failures_total",
+            lost="запись исхода не подтверждена",
         )
-        return False
-    if flat.endswith(" 0"):
-        stored = await _safe_fetchrow(
-            pool, "SELECT status FROM operation_queue WHERE id=$1", op_id,
-            log_ctx=f"[op_closed_stored op={op_id}]")
-        log.info(
-            "op_worker: op=%d уже закрыта со статусом %s, исполнитель пришёл с "
-            "%s — финал не переписываем и не докладываем",
-            op_id, (stored["status"] if stored else "строки нет"),
-            final_status or "?",
-        )
-        return False
-    return True
+    except asyncio.CancelledError:
+        log.warning("op_worker: terminal_write_interrupted op=%d", op_id)
+        raise
+    if res == "UPDATE 1":
+        # This witnesses the database acknowledgement, not wrapper completion,
+        # external effects, or a later state. Never include the result payload.
+        state = final_status if isinstance(final_status, str) and final_status in op_status.TERMINAL else "unknown"
+        log.info("op_worker: terminal_write_confirmed op=%d status=%s", op_id, state)
+        return True
+    if res == "UPDATE 0":
+        # The guard did not match this time. A prior acknowledgement could
+        # have been lost, or the row may belong to a new attempt. No authorship.
+        log.info("op_worker: terminal_write_no_match op=%d", op_id)
+    else:
+        log.error("op_worker: terminal_write_unconfirmed op=%d", op_id)
+    return False
 
 
 async def _journal_fetch(
@@ -1029,8 +1012,19 @@ async def _take_daily_lease(pool, owner_id: int, account_id: int) -> bool | None
     )
 
 
+@dataclass(frozen=True)
+class _MonitorLeaseReceipt:
+    pool: object
+    account_id: int
+    owner_id: int
+    worker_id: str
+    expires_at: _HealthClaimStamp
+    row_version: str
+
+
 async def _take_session_monitor_lease(pool, owner_id, account_id, revision, proxy_url, relay_url):
-    return await _take_confirmed_background_lease(
+    worker_id = _WORKER_ID
+    grant = await _take_confirmed_background_lease(
         pool,
         """UPDATE tg_accounts a
               SET in_operation=TRUE, op_lease_owner=$3,
@@ -1042,19 +1036,27 @@ async def _take_session_monitor_lease(pool, owner_id, account_id, revision, prox
                     WHERE p.id=a.proxy_id AND p.is_active IS TRUE)
                     IS NOT DISTINCT FROM $6::text
               AND (a.op_lease_until IS NULL OR a.op_lease_until<now())
-        RETURNING a.id""",
-        account_id, owner_id, _WORKER_ID, float(_LEASE_TTL_S), revision, proxy_url, relay_url,
-        purpose="Health monitor",
+        RETURNING a.op_lease_until, a.xmin::text AS lease_row_version""",
+        account_id, owner_id, worker_id, float(_LEASE_TTL_S), revision, proxy_url, relay_url,
+        purpose="Health monitor", return_receipt=True,
+    )
+    if grant is None or grant is False:
+        return grant
+    return _MonitorLeaseReceipt(
+        pool, account_id, owner_id, worker_id, grant["op_lease_until"], grant["lease_row_version"],
     )
 
 
-async def _take_confirmed_background_lease(pool, sql, *args, purpose: str) -> bool | None:
+async def _take_confirmed_background_lease(pool, sql, *args, purpose: str, return_receipt: bool = False):
     confirmed = None
     try:
         async with pool.acquire(timeout=0.5) as conn:
             async with conn.transaction():
-                granted = await conn.fetchval(sql, *args, timeout=0.5)
-            confirmed = granted is not None
+                if return_receipt:
+                    granted = await conn.fetchrow(sql, *args, timeout=0.5)
+                else:
+                    granted = await conn.fetchval(sql, *args, timeout=0.5)
+            confirmed = granted if return_receipt and granted is not None else granted is not None
     except Exception as exc:
         # Confirmed COMMIT remains known even when pool release/reset failed.
         log.warning("%s session reservation not normally acknowledged (%s)",
@@ -1115,7 +1117,7 @@ async def _claim_confirmed_background_lease(pool, owner_id: int, account_id: int
             _daily_provisional_leases.pop(account_id)
             if not granted:
                 _accounts_in_use.discard(account_id)
-            return granted
+            return bool(granted)
     except asyncio.CancelledError:
         ticket.abandoned = True
         raise
@@ -1125,8 +1127,38 @@ async def _claim_confirmed_background_lease(pool, owner_id: int, account_id: int
         return False
 
 
+async def _release_confirmed_unused_monitor_leases(pool, unused: dict[int, _MonitorLeaseReceipt]) -> set[int]:
+    """Release only the exact committed row version that never opened transport."""
+    if not unused:
+        return set()
+    ids = list(unused)
+    receipts = list(unused.values())
+    try:
+        async with pool.acquire(timeout=0.2) as conn:
+            rows = await conn.fetch(
+                """WITH locked AS MATERIALIZED (
+                       SELECT a.id FROM tg_accounts a
+                         JOIN unnest($1::bigint[], $2::bigint[], $3::text[],
+                                     $4::timestamptz[], $5::text[]) r(id, owner_id, worker_id, expires_at, version)
+                           ON a.id=r.id AND a.owner_id=r.owner_id AND a.op_lease_owner=r.worker_id
+                          AND a.op_lease_until=r.expires_at AND a.xmin::text=r.version
+                        FOR UPDATE OF a SKIP LOCKED
+                   )
+                   UPDATE tg_accounts a
+                      SET in_operation=FALSE, op_lease_until=NULL, op_lease_owner=NULL
+                     FROM locked WHERE a.id=locked.id
+                    RETURNING a.id""",
+                ids, [r.owner_id for r in receipts], [r.worker_id for r in receipts],
+                [r.expires_at for r in receipts], [r.row_version for r in receipts], timeout=0.2,
+            )
+        return {int(row["id"]) for row in rows}
+    except Exception as exc:
+        log.debug("Unused health reservation release not confirmed (%s)", type(exc).__name__)
+        return set()
+
+
 async def _reap_daily_provisionals(pool) -> None:
-    """Drop exact abandoned markers without releasing or shortening DB leases."""
+    """Reap abandoned tickets; release only exact, confirmed unused health leases."""
     async with _accounts_lock:
         resolved = {
             aid: ticket for aid, ticket in _daily_provisional_leases.items()
@@ -1137,6 +1169,7 @@ async def _reap_daily_provisionals(pool) -> None:
         return
     clear = set()
     inspect = []
+    unused = {}
     for aid, ticket in resolved.items():
         try:
             outcome = ticket.task.result()
@@ -1146,6 +1179,12 @@ async def _reap_daily_provisionals(pool) -> None:
             clear.add(aid)
         else:
             inspect.append(aid)
+            if (isinstance(outcome, _MonitorLeaseReceipt) and outcome.pool is pool
+                    and outcome.account_id == aid and outcome.worker_id == _WORKER_ID):
+                unused[aid] = outcome
+    released = await _release_confirmed_unused_monitor_leases(pool, unused)
+    clear.update(released)
+    inspect = [aid for aid in inspect if aid not in released]
     if inspect:
         try:
             # Lock visible rows before interpreting the lease; a busy row
@@ -1572,11 +1611,56 @@ _PRIVATE_FACTORY_RUNNING_ADMISSION = (
 )
 
 
+async def _requeue_owned_health_wait(
+    pool, op_id: int, owner_id: int, claimed_at, defer_s: int, *, bot, reason: str,
+) -> None:
+    """Retire only the builtin health attempt whose fleet wait was observed."""
+    from datetime import datetime, timedelta, timezone
+    from services import account_health_verdict as verdict
+
+    attempt_sql = (
+        "id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4 "
+        "AND op_type='check_accounts_health' AND status='running'"
+    )
+    attempt = (op_id, owner_id, _WORKER_ID, claimed_at)
+    row = await _safe_fetchrow(
+        pool, "SELECT acct_wait_since FROM operation_queue WHERE " + attempt_sql + verdict.NO_SAVED_RECEIPT,
+        *attempt, log_ctx=f"[owned_health_wait op={op_id}]",
+    )
+    if row is None:
+        return
+    since = row["acct_wait_since"]
+    if since is not None:
+        since_utc = since if since.tzinfo is not None else since.replace(tzinfo=timezone.utc)
+        waited = datetime.now(timezone.utc) - since_utc
+        if waited > timedelta(minutes=_ACCT_WAIT_MAX_MIN):
+            await _finish_fleet_starved_op(
+                pool, op_id, owner_id, waited_min=int(waited.total_seconds() // 60),
+                bot=bot, current_reason=reason, health_wait_attempt=(claimed_at, since),
+            )
+            await verdict.settle_deferred_intent(pool, *attempt, blank_receipt_only=True)
+            return
+    saved = await _retrying_execute(
+        pool,
+        "UPDATE operation_queue SET status='pending', started_at=NULL, claimed_by=NULL, done_items=0, "
+        "acct_wait_since=COALESCE(acct_wait_since, now()), "
+        "last_error=COALESCE(NULLIF($6, ''), last_error), "
+        "scheduled_for=now()+make_interval(secs => $5) WHERE " + attempt_sql
+        + " AND acct_wait_since IS NOT DISTINCT FROM $7" + verdict.NO_DEFERRED_INTENT + verdict.NO_SAVED_RECEIPT,
+        *attempt, float(defer_s), str(reason or "")[:300], since,
+        log_ctx=f"[owned_health_wait op={op_id}]", where="requeue_no_accounts",
+        lost="возврат проверки аккаунтов по ожиданию флота не подтверждён",
+    )
+    if saved == "UPDATE 0":
+        await verdict.settle_deferred_intent(pool, *attempt, blank_receipt_only=True)
+
+
 async def _requeue_op_no_accounts(
     pool: "asyncpg.Pool", op_id: int, defer_s: int = 90,
     bot=None, owner_id: int | None = None, reason: str = "",
     factory_wait: set[int] | None = None, factory_claimed_at=None,
     factory_unconfirmed: bool = False,
+    health_wait_claimed_at=None,
 ) -> None:
     """Флот временно занят другими операциями — вернуть op в очередь с задержкой,
     а не проваливать. Ограничено по времени: если операция ждёт свободные
@@ -1609,6 +1693,13 @@ async def _requeue_op_no_accounts(
     были заняты другими операциями» — и он шёл разгружать очередь вместо того,
     чтобы смотреть на настоящую помеху.
     """
+    if health_wait_claimed_at is not None:
+        if owner_id is not None:
+            await _requeue_owned_health_wait(
+                pool, op_id, owner_id, health_wait_claimed_at, defer_s, bot=bot, reason=reason,
+            )
+        return
+
     import datetime as __dt
     factory_scope = ()
     if factory_unconfirmed:
@@ -2314,7 +2405,7 @@ async def _finish_cancelled_op(
 
 async def _finish_fleet_starved_op(
     pool: "asyncpg.Pool", op_id: int, owner_id: int | None,
-    waited_min: int, bot=None, *, current_reason: str = "",
+    waited_min: int, bot=None, *, current_reason: str = "", health_wait_attempt: tuple | None = None,
 ) -> None:
     """Закрыть операцию, так и не дождавшуюся свободного флота, — честно.
 
@@ -2340,11 +2431,30 @@ async def _finish_fleet_starved_op(
     Счётчики берём из журнала целей, а не из `done_items`: он переживает
     возвраты в очередь, а `done_items` на каждом из них обнуляется.
     """
+    read_scope = close_scope = ""
+    health_args = ()
+    if health_wait_attempt is not None:
+        if owner_id is None:
+            return
+        from services.account_health_verdict import NO_DEFERRED_INTENT, NO_SAVED_RECEIPT
+
+        claimed_at, since = health_wait_attempt
+        health_args = (owner_id, _WORKER_ID, claimed_at, since)
+        exact = (
+            " AND owner_id=${owner} AND claimed_by=${worker} AND started_at=${started}"
+            " AND acct_wait_since IS NOT DISTINCT FROM ${since}"
+            " AND op_type='check_accounts_health' AND status='running'"
+        )
+        intent = NO_DEFERRED_INTENT + NO_SAVED_RECEIPT
+        read_scope = exact.format(owner=2, worker=3, started=4, since=5) + intent
+        close_scope = exact.format(owner=5, worker=6, started=7, since=8) + intent
     row = await _safe_fetchrow(
         pool,
         "SELECT op_type, params, done_items, total_items, last_error "
-        "FROM operation_queue WHERE id=$1",
-        op_id, log_ctx=f"[fleet_starved op={op_id}]")
+        "FROM operation_queue WHERE id=$1" + read_scope,
+        op_id, *health_args, log_ctx=f"[fleet_starved op={op_id}]")
+    if health_args and row is None:
+        return
     # Строку разбираем через dict и .get: не прочитали её или не доехала
     # колонка — операция всё равно обязана закрыться. Исключение здесь оставило
     # бы её в 'running' до сторожа, то есть ценой диагностики стал бы час
@@ -2363,7 +2473,14 @@ async def _finish_fleet_starved_op(
     if not isinstance(params, dict):
         params = {}
 
-    ok_n, failed_n = await _journal_counters(pool, op_id)
+    if health_args:
+        try:
+            ok_n, failed_n = await _journal_counters(pool, op_id, recovery_owner_id=owner_id)
+        except Exception as exc:
+            log.debug("Health wait outcome not confirmed (%s)", type(exc).__name__)
+            return
+    else:
+        ok_n, failed_n = await _journal_counters(pool, op_id)
     status = op_status.classify_final(
         op_status.FAILED, ok=ok_n, failed=failed_n,
         done_items=info.get("done_items"), total_items=info.get("total_items"))
@@ -2397,8 +2514,8 @@ async def _finish_fleet_starved_op(
         pool, op_id,
         "UPDATE operation_queue SET status=$3, finished_at=now(), error_msg=$2, "
         "result=$4::jsonb, acct_wait_since=NULL WHERE id=$1"
-        f" AND status NOT IN {op_status.sql_terminal_list()}",
-        op_id, reason, status, json.dumps(result, ensure_ascii=False),
+        f" AND status NOT IN {op_status.sql_terminal_list()}" + close_scope,
+        op_id, reason, status, json.dumps(result, ensure_ascii=False), *health_args,
         log_ctx=f"[fleet_starved_fail op={op_id}]",
         final_status=status,
     ):
@@ -2743,24 +2860,33 @@ def account_wanted_by_operation(acc_id: int) -> bool:
 
 
 
-async def _confirm_waited_account_lease(pool, op_id, ids):
-    """A batch leaving capacity wait cannot acquire after durable cancellation."""
+async def _confirm_waited_account_lease(pool, op_id, ids, *, joining=()):
+    """Revalidate owner intent before the already-waiting attempt reserves a session."""
+    attempt = _current_dispatch_attempt.get()
+    if op_id is None or (attempt is not None and attempt[0] != op_id):
+        return None
+    condition = ""
+    args = (op_id,)
+    if attempt is not None:
+        condition = " AND owner_id=$2 AND claimed_by=$3 AND started_at=$4"
+        args = attempt
     async with pool.acquire() as conn, conn.transaction():
-        # The owner cancel path locks the same operation row. No leases are
-        # acquired if it cancelled first; no Telegram work runs in this txn.
-        attempt = _current_dispatch_attempt.get()
-        if attempt is not None and attempt[0] == op_id:
-            runnable = await conn.fetchval(
-                "SELECT id FROM operation_queue WHERE id=$1 AND status='running' "
-                "AND owner_id=$2 AND claimed_by=$3 AND started_at=$4 FOR SHARE",
-                *attempt,
-            )
-        else:
-            runnable = await conn.fetchval(
-                "SELECT id FROM operation_queue WHERE id=$1 AND status='running' FOR SHARE",
-                op_id,
-            )
-        if runnable is None:
+        # Owner writes serialize on this row. Keep the lock through the lease
+        # transaction, but never do Telegram work while the row is locked.
+        row = await conn.fetchrow(
+            "SELECT params->'stopped_account_ids' AS stopped FROM operation_queue "
+            "WHERE id=$1 AND status='running' " + condition
+            + " AND pause_requested IS NOT TRUE AND requires_approval IS NOT TRUE"
+            " AND (scheduled_for IS NULL OR scheduled_for <= now())"
+            " AND COALESCE(params->>'restart_pass','false')='false' FOR SHARE",
+            *args,
+        )
+        if row is None:
+            return None
+        stopped = set(_as_id_list(row["stopped"]))
+        # Stop-all writes the IDs before the separate whole-operation cancel.
+        # A deferred share join has no DB account UPDATE, but is still admission.
+        if stopped.intersection(ids) or stopped.intersection(joining):
             return None
         return await _db_claim(ids, confirmation_pool=conn)
 
@@ -2819,7 +2945,7 @@ async def _claim_with_provisional(
                     budget = max(budget, len(local))
                 if pending + len(local) <= budget:
                     request = (
-                        _confirm_waited_account_lease(pool, fence_op_id, local) if waited
+                        _confirm_waited_account_lease(pool, fence_op_id, local, joining=joinable) if waited
                         else _db_claim(local, confirmation_pool=pool)
                     )
                     ticket = _DailyProvisionalLease(
@@ -3643,51 +3769,9 @@ async def _record_network_isolation(
     )
 
 
-async def _deactivate_dead_session(
-    pool: asyncpg.Pool, exc: Exception, params: dict
-) -> None:
-    """При AUTH_KEY/SESSION_REVOKED ошибке немедленно деактивировать аккаунт в БД.
-
-    Без этого аккаунт продолжает попадать в выборки resource_selector до следующего
-    цикла account_monitor (1 час), и все операции на нём будут падать.
-    Используем acc_status='session_expired' + is_active=FALSE — обе колонки
-    уже существуют в tg_accounts (schema_v15 + schema_v40).
-    """
-    msg = str(exc)
-    name = type(exc).__name__
-    # Решение о смерти сессии принимает единый классификатор. Проверка по
-    # подстроке AUTH_KEY ошибочно выключала аккаунт при AUTH_KEY_DUPLICATED —
-    # временном конфликте двух IP, который должен остыть и повториться.
-    if not _is_dead_session_error(f"{name}: {msg}"):
-        return
-    account_ids = params.get("account_ids") or []
-    if not account_ids:
-        return
-    for acc_id in account_ids:
-        try:
-            result = await pool.execute(
-                """UPDATE tg_accounts
-                   SET is_active    = FALSE,
-                       acc_status   = 'session_expired',
-                       status_reason = $2
-                   WHERE id = $1 AND is_active = TRUE""",
-                int(acc_id),
-                f"AUTH_KEY/SESSION dead (op_worker): {msg[:200]}",
-            )
-            if result != "UPDATE 0":
-                log.warning(
-                    "op_worker: deactivated dead session account_id=%s (%s)",
-                    acc_id,
-                    name,
-                )
-        except Exception as db_err:
-            log.warning(
-                "op_worker: failed to deactivate account_id=%s: %s", acc_id, db_err
-            )
-
-
 async def _failed_after_the_op_was_closed(
-    pool: "asyncpg.Pool", op_id: int, op_type: str, exc: Exception,
+    pool: "asyncpg.Pool", op_id: int, op_type: str, exc: Exception, *,
+    acknowledged_status: str | None = None,
 ) -> bool:
     """Исключение пришло ПОСЛЕ записи терминального статуса? Тогда это не провал.
 
@@ -3710,19 +3794,22 @@ async def _failed_after_the_op_was_closed(
     стоят под `status NOT IN terminal`. То есть от «провала» здесь оставались
     ровно последствия и ни одного полезного решения.
 
-    Не прочитали статус (None) — считаем, что операция НЕ закрыта, и идём
-    обычным путём разбора провала: доложить о провале, которого не было, хуже
-    промолчать о настоящем.
+    Если эта попытка уже получила подтверждение терминальной записи, новый
+    запрос не нужен. Иначе читаем сохранённый статус; без терминального
+    подтверждения оставляем обычный разбор исключения.
     """
-    row = await _retrying_fetchrow(
-        pool, "SELECT status FROM operation_queue WHERE id=$1", op_id,
-        log_ctx=f"[run_op_report_failure op={op_id}]")
-    if row is None or not op_status.is_terminal(row["status"]):
-        return False
+    status = acknowledged_status
+    if not op_status.is_terminal(status):
+        row = await _retrying_fetchrow(
+            pool, "SELECT status FROM operation_queue WHERE id=$1", op_id,
+            log_ctx=f"[run_op_report_failure op={op_id}]")
+        if row is None or not op_status.is_terminal(row["status"]):
+            return False
+        status = row["status"]
     log.error(
         "op_worker: op=%d уже закрыта со статусом %s, а отчёт о ней упал (%s) — "
         "исход не переписываем и провал не докладываем",
-        op_id, row["status"], exc,
+        op_id, status, type(exc).__name__,
     )
     _reliability_metric("infragram_op_report_after_close_total", op_type=op_type)
     return True
@@ -8006,6 +8093,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
         return
 
     progress_task: asyncio.Task | None = None
+    acknowledged_status: str | None = None
     _t_start = time.monotonic()
     log.info(
         "op_worker: starting op_id=%d op_type=%s owner=%d", op_id, op_type, owner_id
@@ -8300,6 +8388,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                         reason=(str(result.get("reason") or "").strip()
                                 or str(result.get("summary") or "").strip()),
                         factory_wait=result.get("factory_wait"), factory_claimed_at=row.get("dispatch_claimed_at"),
+                        **({"health_wait_claimed_at": health_claimed_at} if health_claimed_at is not None else {}),
                         **({"factory_unconfirmed": True}
                            if op_type == "bulk_create_channels" and result.get("factory_unconfirmed") is True
                            else {}))
@@ -8420,9 +8509,8 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # показывали разный исход одной операции.
             result["status"] = _final_status
             log.info(
-                "op_worker: op_id=%d op_type=%s → %s in %.1fs (ok=%d failed=%d) — %s",
+                "op_worker: op_id=%d op_type=%s phase=result_computed → %s in %.1fs (ok=%d failed=%d)",
                 op_id, op_type, _final_status, elapsed, _ok, _failed,
-                result.get("summary", ""),
             )
             # Circuit breaker: считаем ТОЛЬКО реальные сбои исполнения.
             #
@@ -8518,18 +8606,15 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 log_ctx=f"[run_op_done op={op_id}]",
                 final_status=_final_status,
             )
-            # Дверь выше разобрала все три исхода записи (см. её docstring):
-            # ноль строк — строку закрыл кто-то другой, "ERROR" — финал не
-            # записался. В обоих случаях дальше идти нельзя: доклад, метрика,
-            # подписанный аудит и продление расписания работали бы по статусу,
-            # которого в БД нет, и владелец получал бы второй отчёт о той же
-            # работе. Работа не теряется — она в журнале целей, и размер
-            # повтора считается по нему.
+            # Without an acknowledgement for this write we cannot attribute
+            # the result to this handler or announce it again. Target journal
+            # evidence and follow-up recovery remain independent.
             if not _closed:
                 if health_claimed_at is not None:
                     await _health_verdict.settle_deferred_intent(
                         pool, op_id, owner_id, _WORKER_ID, health_claimed_at)
                 return
+            acknowledged_status = _final_status
             # Графики, память организма и подписанный аудит — одной дверью:
             # см. _announce_op_outcome (блок был скопирован на каждый путь
             # завершения, и каждый новый путь терял его целиком).
@@ -8735,10 +8820,6 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 log.debug("intent feedback link: %s", _ie)
 
         except Exception as e:
-            log.exception("op_worker: op %d failed: %s", op_id, e)
-            # Немедленно деактивировать аккаунт при AUTH_KEY/SESSION_REVOKED
-            await _deactivate_dead_session(pool, e, params)
-
             # ИСКЛЮЧЕНИЕ ПОСЛЕ ЗАКРЫТИЯ — НЕ ПРОВАЛ ОПЕРАЦИИ. Этот обработчик
             # накрывает весь успешный путь, включая всё, что идёт ПОСЛЕ записи
             # терминального статуса: отчёт владельцу, графики, подписанный
@@ -8750,8 +8831,18 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # этом не менялся: и запись провала, и `_maybe_requeue` стоят под
             # `status NOT IN terminal`. То есть от провала здесь оставались
             # ровно последствия, и ни одного полезного.
-            if await _failed_after_the_op_was_closed(pool, op_id, op_type, e):
+            if await _failed_after_the_op_was_closed(
+                pool, op_id, op_type, e, acknowledged_status=acknowledged_status,
+            ):
                 return
+            # A generic operation exception has no receipt tying it to a
+            # specific account or current authorization. Leave session state
+            # to the account-level checks; the operation still fails normally.
+            if _is_dead_session_error(f"{type(e).__name__}: {e}"):
+                log.warning("op_worker: session_failure_unattributed op=%d (%s)",
+                            op_id, type(e).__name__)
+            else:
+                log.exception("op_worker: op %d failed: %s", op_id, e)
             _failure_preview = _operation_exception_preview(e)
             # Фиксируем ошибку в Infrastructure Memory
             try:
@@ -15698,61 +15789,13 @@ async def _exec_strike(
 _NB_BOT_START_DELAY_S = 2.0
 
 
-async def _stop_broadcasts(pool: asyncpg.Pool, broadcast_ids) -> None:
-    """Остановить рассылки НАСОВСЕМ: и задачу в процессе, и строку в БД.
-
-    `broadcaster.cancel()` снимает только asyncio-задачу ЭТОГО процесса.
-    Терминальный статус в БД пишет сама задача (`broadcaster.run` ловит и
-    CancelledError, чтобы его записать), но ровно в двух случаях она его не
-    запишет:
-
-      • задача ещё спит в разбеге `start_delay` — он стоит ДО защищённого
-        блока, так что отмена там уносит задачу без записи. Для сетевой
-        рассылки разбег растёт с номером бота (`order * 2s`), так что окно
-        открыто первые десятки секунд после запуска — ровно когда владелец и
-        жмёт «стоп»;
-      • задачи вообще нет в `_running` — процесс успел перезапуститься
-        (рабочая ветка едет в прод на каждом пуше), а список запущенных
-        рассылок операция читает из `params`, которые рестарт переживают.
-
-    В обоих случаях строка остаётся в ('pending','running'), а
-    `get_interrupted_broadcasts` поднимает на следующем старте процесса ровно
-    эти статусы: остановленная владельцем рассылка продолжает уходить ЖИВЫМ
-    ЛЮДЯМ после деплоя, и отменённая операция при этом честно закрыта как
-    «остановлена».
-
-    Одиночная рассылка (`_await_broadcast`) метку в БД ставила с самого начала,
-    сетевая — нет: четыре ветки сегментов звали только `broadcaster.cancel`.
-    Поэтому дверь одна на все пути остановки.
-
-    Счётчики `sent_count/failed_count` не трогаем: их ведёт сама рассылка, а у
-    останавливающего на руках только id. Условие по статусу — чтобы не
-    переписать исход, который задача уже успела записать.
-    """
-    from services import broadcaster
-
-    ids = [int(x) for x in (broadcast_ids or [])]
-    if not ids:
-        return
-    for _bc in ids:
-        try:
-            broadcaster.cancel(_bc)
-        except Exception:
-            log_exc_swallow(log, f"stop_broadcast cancel bc={_bc}")
-    await _retrying_execute(
-        pool,
-        "UPDATE broadcasts SET status='cancelled', finished_at=NOW() "
-        "WHERE id = ANY($1::bigint[]) AND status IN ('pending','running')",
-        ids,
-        log_ctx=f"[stop_broadcasts bc={ids[:5]}]",
-        where="stop_broadcasts",
-        metric="infragram_broadcast_stop_write_failures_total",
-        lost="остановленная рассылка может продолжиться после перезапуска",
-    )
+async def _stop_broadcasts(pool: asyncpg.Pool, op_id: int, owner_id: int) -> None:
+    """Use the same durable owner and operation link as the owner stop."""
+    await _obus_reg.stop_linked_broadcasts(pool, op_id, owner_id)
 
 
 async def _await_network_broadcasts(
-    pool: asyncpg.Pool, op_id: int, broadcast_ids: list, total_users: int,
+    pool: asyncpg.Pool, op_id: int, owner_id: int, broadcast_ids: list, total_users: int,
 ) -> dict:
     """Сопроводить рассылки сетевого залпа до конца, отражая их ход в операции.
 
@@ -15818,7 +15861,7 @@ async def _await_network_broadcasts(
                 }
 
         if await _is_cancelled(pool, op_id):
-            await _stop_broadcasts(pool, ids)
+            await _stop_broadcasts(pool, op_id, owner_id)
             return {
                 "status": "cancelled",
                 "ok": sent, "sent": sent, "failed": failed, "total": total,
@@ -16086,7 +16129,7 @@ async def _exec_network_broadcast(
     if segment in ("all_each", "selected_bots", "cluster"):
         for b in bots:
             if await _is_cancelled(pool, op_id):
-                await _stop_broadcasts(pool, launched_bc_ids)
+                await _stop_broadcasts(pool, op_id, owner_id)
                 return {
                     "status": "cancelled",
                     "ok": total_started,
@@ -16124,7 +16167,7 @@ async def _exec_network_broadcast(
             token_map[u["bot_id"]] = u["token"]
         for bid, ids in by_bot.items():
             if await _is_cancelled(pool, op_id):
-                await _stop_broadcasts(pool, launched_bc_ids)
+                await _stop_broadcasts(pool, op_id, owner_id)
                 return {
                     "status": "cancelled",
                     "ok": total_started,
@@ -16147,7 +16190,7 @@ async def _exec_network_broadcast(
         days_to = None if segment == "lost_all" else 30
         for b in bots:
             if await _is_cancelled(pool, op_id):
-                await _stop_broadcasts(pool, launched_bc_ids)
+                await _stop_broadcasts(pool, op_id, owner_id)
                 return {
                     "status": "cancelled",
                     "ok": total_started,
@@ -16171,7 +16214,7 @@ async def _exec_network_broadcast(
     elif segment == "lang":
         for b in bots:
             if await _is_cancelled(pool, op_id):
-                await _stop_broadcasts(pool, launched_bc_ids)
+                await _stop_broadcasts(pool, op_id, owner_id)
                 return {
                     "status": "cancelled",
                     "ok": total_started,
@@ -16245,7 +16288,7 @@ async def _exec_network_broadcast(
     # Запуск задач — не исход. Операция сопровождает залп до конца: иначе она
     # закрывалась «готово, получателей 40 000» до первого отправленного
     # сообщения, остановить её было уже нельзя, а обрыв проходил как успех.
-    res = await _await_network_broadcasts(pool, op_id, launched_bc_ids, total_users)
+    res = await _await_network_broadcasts(pool, op_id, owner_id, launched_bc_ids, total_users)
     res["bots_started"] = total_started
     res["summary"] = (
         f"{res.get('summary') or ''}\n"
@@ -18992,18 +19035,11 @@ async def _exec_check_accounts_health(
     _cross_owner = bool(params.get("cross_owner"))
     permanent_admin = False
     if account_ids and _cross_owner:
-        # Проверка ПРАВ, а не список получателей — и берётся она общей дверью
-        # `is_platform_admin`, а не переменной окружения ADMIN_IDS. Разница
-        # настоящая: в том узком списке нет вошедших в админку по секрету, а
-        # мини-апп таких людей админами считает — то есть владелец, которому
-        # дверь уже разрешила платформенный срез, здесь получал бы
-        # `permanent_admin=False` и зависел от того, успела ли его сессия лечь
-        # в `platform_admin_sessions`. Плюс чтение того списка в этом файле
-        # стережёт ратчет: оповещения о защите не должны резолвить получателей
-        # своим узким списком (tests/test_a_protective_alert_reaches_someone.py).
-        from bot.utils.subscription import is_platform_admin
+        # Cache-backed admin hints cannot grant a lasting exemption. Every
+        # temporary grant must still be current in selection, probe and save.
+        from bot.utils.subscription import is_permanent_platform_admin
 
-        permanent_admin = is_platform_admin(owner_id)
+        permanent_admin = is_permanent_platform_admin(owner_id)
         _where = """WHERE a.id = ANY($1::bigint[])
                      AND (a.owner_id=$2 OR $3::boolean OR EXISTS (
                          SELECT 1 FROM platform_admin_sessions s
@@ -19164,10 +19200,11 @@ async def _exec_check_accounts_health(
     attempt_ended = False
     admission_unavailable = False
     probed = 0
+    confirmed_probe_journal_entries = 0
 
     async def _check_one(idx: int, acc: dict, current_account: bool) -> None:
         nonlocal errors, deactivated, reactivated, unchanged, superseded, save_unavailable
-        nonlocal spamblock_temp, spamblock_perm, attempt_ended, probed
+        nonlocal spamblock_temp, spamblock_perm, attempt_ended, probed, confirmed_probe_journal_entries
         if not current_account:
             # No connection was made. Advance the settled-step counter and
             # record an explicit skip, but never persist a verdict for it.
@@ -19252,6 +19289,11 @@ async def _exec_check_accounts_health(
             _count_key = "save_unavailable"
             save_unavailable += 1
         else:
+            # A current write confirms the probe's journal entry, not that a
+            # profile changed or that the account was healthy. A busy skip is
+            # not a probe, and a missing acknowledgement is not confirmation.
+            if written.outcome == "current" and not busy:
+                confirmed_probe_journal_entries += 1
             reactivated += written.reactivated
             deactivated += mode == "auth"
             unchanged += mode == "observe" or (mode == "weak" and not written.reactivated)
@@ -19314,9 +19356,17 @@ async def _exec_check_accounts_health(
                 "reason": "Попытка проверки перестала быть текущей"}
 
     if admission_unavailable:
+        reason = "Не удалось подтвердить допуск; новые подключения остановлены"
+        summary = (
+            f"⚠️ {reason}.\n"
+            f"Подтверждено записей с результатом проверки: {confirmed_probe_journal_entries}."
+        )
+        if save_unavailable:
+            summary += f"\nПодтверждение сохранения не получено: {save_unavailable}."
         return {"status": "partial", "checked": probed, "superseded": superseded,
                 "save_unavailable": save_unavailable, "status_counts": status_counts,
-                "reason": "Не удалось подтвердить допуск; новые подключения остановлены"}
+                "confirmed_probe_journal_entries": confirmed_probe_journal_entries,
+                "reason": reason, "summary": summary}
 
     # Вся раскладка — ОДНОЙ строкой и в порядке важности, а не по алфавиту
     # кодов. Плашка исхода показывает первые строки итога; при раскладке
@@ -30060,7 +30110,7 @@ _BROADCAST_FINAL = ("done", "partial", "failed", "blocked", "cancelled")
 
 
 async def _await_broadcast(
-    pool: asyncpg.Pool, op_id: int, bot_id: int, broadcast_id: int, total: int,
+    pool: asyncpg.Pool, op_id: int, owner_id: int, bot_id: int, broadcast_id: int, total: int,
     token: str, text: str, user_ids: list, buttons, silent: bool,
 ) -> dict:
     """Сопроводить рассылку до конца, отражая её ход в операции.
@@ -30106,7 +30156,7 @@ async def _await_broadcast(
         )
 
         if await _is_cancelled(pool, op_id):
-            await _stop_broadcasts(pool, [broadcast_id])
+            await _stop_broadcasts(pool, op_id, owner_id)
             return {
                 "status": "cancelled",
                 "broadcast_id": broadcast_id,
@@ -30454,7 +30504,7 @@ async def _exec_run_broadcast(
         broadcaster.start(pool, None, broadcast_id, bot_row["token"], int(bot_id),
                           text, None, user_ids, buttons, silent=silent)
 
-    return await _await_broadcast(pool, op_id, int(bot_id), broadcast_id, total,
+    return await _await_broadcast(pool, op_id, owner_id, int(bot_id), broadcast_id, total,
                                   bot_row["token"], text, user_ids, buttons, silent)
 
 

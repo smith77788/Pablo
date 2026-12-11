@@ -6,6 +6,8 @@ import { execFileSync } from 'node:child_process';
 import { LAUNCH, chromiumOf } from './_chrome.mjs';
 
 const baseline = process.argv.includes('--baseline');
+// BIGINT serializes with a compatibility number and an exact companion string.
+const exactId = '9007199254740993';
 const output = fs.mkdtempSync(path.join(os.tmpdir(), 'compact-queue-'));
 let browser;
 const body = ('Подробный текст: подтверждённые шаги и результаты. ').repeat(20) + 'Последняя строка.';
@@ -37,7 +39,7 @@ try {
           ['operations','Операции'],['guard','Ограничения и защита'],['subs','Новые подписчики'],
           ['search','Позиции в поиске'],['leads','Лиды и заявки'],['reports','Отчёты'],['advice','Советы']
         ].map(([key,label])=>({key,label,icon:'🔔'})),page:{has_more:false},items:pref === 'advice' || (unreadOnly && !unread) ? [] : [
-          {id:7,icon:'🔔',kind:'Событие',created_at:new Date().toISOString(),title:'Операция завершена',body,unread,link:{fn:'openOpDetail',arg:11}},
+          {id:Number(exactId),id_text:exactId,icon:'🔔',kind:'Событие',created_at:new Date().toISOString(),title:'Операция завершена',body,unread,link:{fn:'openOpDetail',arg:11}},
           {id:8,icon:'🔔',kind:'Событие',created_at:new Date(Date.now()-86400000).toISOString(),title:'Предыдущее событие',body:'Краткий итог.'},
         ]}});
       }
@@ -80,13 +82,16 @@ try {
       await cat.selectOption('reports');
       await page.waitForFunction(()=>document.querySelector('#nfCategory')?.value==='reports');
       assert.deepEqual(filters.at(-1),{pref:'reports',unreadOnly:false});
-      const summary=page.locator('#nf-summary-7');
+      const summary=page.locator('#nf-summary-'+exactId);
       assert.equal(await page.getByText('Последняя строка.',{exact:false}).isVisible(),false);
       await summary.focus();
       await page.keyboard.press('Enter');
       await page.getByText('Последняя строка.',{exact:false}).waitFor();
-      await page.waitForFunction(()=>!document.querySelector('#nf-summary-7 .li-sub').textContent.includes('Новое'));
-      assert.deepEqual(reads,[{ids:[7]}]);
+      await page.waitForFunction(id=>{
+        const secondary=document.getElementById('nf-summary-'+id)?.querySelector('.li-sub')?.textContent;
+        return typeof secondary==='string'&&!secondary.includes('Новое');
+      },exactId);
+      assert.deepEqual(reads,[{ids:[exactId]}]);
       assert.equal(await page.locator('details[open]').count(),1);
       await page.keyboard.press('Enter');
       assert.equal(await page.locator('details[open]').count(),0);

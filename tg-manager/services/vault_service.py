@@ -15,6 +15,7 @@ duck-typed: тестируются без aiogram (в тест-среде его
 """
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import json
 import logging
 from typing import Any
@@ -119,6 +120,34 @@ async def get_connection(pool, connection_id: str) -> dict | None:
         "SELECT connection_id, owner_id, user_chat_id, can_reply, is_enabled "
         "FROM business_connections WHERE connection_id=$1", connection_id)
     return dict(row) if row else None
+
+
+@asynccontextmanager
+async def admit_business_event(pool, connection_id: str | None):
+    """Bind an event to a live connection for its archive transaction.
+
+    Revocation updates the same row; the authorization and archive writes
+    therefore have a single order. The caller must not do external I/O here.
+    """
+    if not connection_id:
+        yield None, None
+        return
+    async with pool.acquire() as db:
+        async with db.transaction():
+            owner_id = await db.fetchval(
+                """SELECT owner_id FROM business_connections
+                   WHERE connection_id=$1 AND is_enabled=TRUE FOR UPDATE""",
+                connection_id,
+            )
+            yield db, owner_id
+
+
+async def business_event_still_admitted(pool, owner_id: int, connection_id: str) -> bool:
+    return bool(await pool.fetchval(
+        """SELECT EXISTS (SELECT 1 FROM business_connections
+                          WHERE connection_id=$1 AND owner_id=$2 AND is_enabled=TRUE)""",
+        connection_id, owner_id,
+    ))
 
 
 async def active_connection_for_owner(pool, owner_id: int) -> dict | None:
@@ -298,10 +327,11 @@ async def deleted_incoming_rows(pool, owner_id: int, chat_id: int,
 
 # ── Настройки уведомлений «ловца» ────────────────────────────────────────────
 
-async def get_notify_prefs(pool, owner_id: int) -> dict:
+async def get_notify_prefs(pool, owner_id: int, *, connection_id: str | None = None) -> dict:
     row = await pool.fetchrow(
         "SELECT user_chat_id, notify_deleted, notify_edited FROM business_connections "
-        "WHERE owner_id=$1 AND is_enabled=TRUE ORDER BY updated_at DESC LIMIT 1", owner_id)
+        "WHERE owner_id=$1 AND is_enabled=TRUE AND ($2::text IS NULL OR connection_id=$2) "
+        "ORDER BY updated_at DESC LIMIT 1", owner_id, connection_id)
     if not row:
         return {"user_chat_id": None, "notify_deleted": False, "notify_edited": False}
     return {"user_chat_id": row["user_chat_id"],
@@ -618,10 +648,29 @@ async def send_reply(pool, bot, owner_id: int, chat_id: int, text: str) -> dict:
     text = (text or "").strip()
     if not text:
         return {"ok": False, "error": "Пустое сообщение"}
-    conn = await active_connection_for_owner(pool, owner_id)
-    if not conn:
-        return {"ok": False, "error": "Нет активного бизнес-подключения — переподключите бота."}
-    if not conn.get("can_reply"):
+    # The vault dialog is keyed by owner+peer, not by the most recently
+    # updated connection. Only an exact inbound observation on one live
+    # connection can select a sending identity. Telegram still enforces
+    # current peer-level permission at delivery; never retry on another link.
+    if type(chat_id) is not int or not 0 < chat_id <= 2**63 - 1:
+        return {"ok": False, "error": "Не удалось подтвердить личный диалог для ответа."}
+    links = await pool.fetch(
+        """SELECT c.connection_id, c.can_reply
+           FROM business_connections c
+           WHERE c.owner_id=$1 AND c.is_enabled=TRUE
+             AND EXISTS (
+                 SELECT 1 FROM vault_messages m
+                 WHERE m.owner_id=c.owner_id AND m.chat_id=$2
+                   AND m.connection_id=c.connection_id
+                   AND m.direction='in' AND m.peer_user_id=$2
+             )
+           ORDER BY c.connection_id LIMIT 2""",
+        owner_id, chat_id,
+    )
+    if len(links) != 1:
+        return {"ok": False, "error": "Не удалось однозначно связать диалог с действующим бизнес-подключением."}
+    conn = links[0]
+    if conn["can_reply"] is not True:
         return {"ok": False, "error": "У бота нет права отвечать. Включите его в настройках бизнес-аккаунта."}
     try:
         sent = await bot.send_message(chat_id, text[:4096],

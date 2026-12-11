@@ -134,7 +134,7 @@ def test_recent_errors_open_the_operation_and_say_when():
 def test_busy_accounts_card_does_not_pretend_to_lead_somewhere():
     """Среза «занят операцией» в списке аккаунтов нет — похожий подставлять нельзя."""
     f = _fn("fleetDoctorLoad")
-    i = f.index("Занято акк.")
+    i = f.index("Аренды в БД")
     # Границы — по разметке самой плитки, а не окном фиксированной длины:
     # сдвинься код на строку, и проверка молча перестала бы что-либо ловить.
     start = f.rindex('<div class="kpi-card', 0, i)

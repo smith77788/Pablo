@@ -64,3 +64,58 @@ def test_known_publication_failure_is_not_called_a_skip():
     assert "Публикаций не выполнено: 1." in lines
     assert "В выборке к публикации или проверке бота: 1." in lines
     assert "пропуск" not in " ".join(lines).lower()
+
+
+@pytest.mark.parametrize(("reason", "expected"), [
+    ("creator_ineligible", "Ресурсов без подходящего исполнителя: 1."),
+    ("backup_ineligible", "Ресурсов без подходящего исполнителя: 1."),
+    ("lease_denied", "Ресурсов без резерва исполнителя: 1."),
+    ("notext", "Слотов без текста для публикации: 1."),
+    ("dup", "Слотов уже занято, повтор не запускался: 1."),
+])
+def test_tend_saves_observed_skip_without_pretending_to_send(monkeypatch, reason, expected):
+    from services import op_worker
+
+    events = []
+    class Pool:
+        async def fetch(self, sql, *args):
+            assert args[0] == 5
+            if "kind IN ('channel','group')" in sql:
+                return [{"id": 9, "creator_acc_id": 7, "profile_id": None,
+                         "backup_acc_id": 8 if reason == "backup_ineligible" else None}]
+            assert "b.kind='bot'" in sql
+            return []
+
+        async def execute(self, sql, *args):
+            assert "next_post_at" in sql and "last_error" in sql and args == (9,)
+            events.append("original defer")
+
+    eligible = reason in {"lease_denied","notext","dup"}
+    monkeypatch.setattr(ops, "_accounts", AsyncMock(return_value=[{"id":7}] if eligible else []))
+    monkeypatch.setattr(op_worker, "try_claim_account", AsyncMock(return_value=reason in {"notext","dup"}))
+    monkeypatch.setattr(op_worker, "release_accounts", AsyncMock())
+    monkeypatch.setattr(op_worker, "_is_cancelled", AsyncMock(return_value=False))
+    monkeypatch.setattr(op_worker, "cancellable_pause", AsyncMock())
+    monkeypatch.setattr(ops, "_maintain", AsyncMock())
+    post = AsyncMock(return_value=reason)
+    monkeypatch.setattr(ops, "_post_one", post)
+    monkeypatch.setattr(ops.tg, "bot_alive", lambda *_: pytest.fail("no real bot action"))
+
+    result = asyncio.run(ops.exec_tend(Pool(), None, 88, 5, {}))
+    assert result["status"] == "done" and result["ok"] == 0
+    assert result["post_fail"] == 0 and result["notify_owner"] is False
+    assert events == (["original defer"] if reason == "creator_ineligible" else [])
+    assert post.await_count == int(reason in {"notext","dup"})
+    result = {**result, "tend_blockers": {**result.get("tend_blockers", {}),
+              "synthetic_secret_additional_key": 1}}
+    projection = op_screen.outcome({"lifecycle": "done", "op_type": "farm_tend"}, executor_result=result)
+    assert expected in projection["lines"]
+    assert "synthetic_secret" not in str(projection)
+
+
+def test_malformed_or_old_blocker_receipt_exposes_no_inferred_reason():
+    base = dict(posts=0, bot_posts=0, joins=0, views=0, chat=0, post_fail=0, checked=0, lost=0)
+    d = {"lifecycle": "done", "op_type": "farm_tend"}
+    old = op_screen.outcome(d, executor_result=base)
+    for malformed in ({"notext": True}, {"notext": "1"}, {"notext": -1}, {"notext": 2**40}, []):
+        assert op_screen.outcome(d,executor_result={**base,"tend_blockers":malformed}) == old

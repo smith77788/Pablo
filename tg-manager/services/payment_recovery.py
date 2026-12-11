@@ -46,6 +46,41 @@ class Payment:
     ref: str             # invoice_id / transaction id (для отчёта/дедупа)
 
 
+def _provider_ref(value: object) -> str:
+    if type(value) is int:
+        return str(value) if value > 0 else ""
+    if isinstance(value, str) and value and value == value.strip() and value != "?":
+        return value
+    return ""
+
+
+def _confirmed_receipts(payments: list[Payment]) -> tuple[list[Payment], int, int]:
+    """Deduplicate replay within a provider; never choose between conflicting records.
+
+    A missing or conflicting receipt would leave these owners with an incomplete
+    timeline. Hold their recovery for review instead of picking a plan/expiry
+    from the remaining receipts. No assumptions about refunds or reversals.
+    """
+    seen: dict[tuple[str, str], Payment] = {}
+    review: set[int] = set()
+    duplicates = 0
+    for payment in payments:
+        ref = _provider_ref(payment.ref)
+        if not ref or payment.source not in {"cryptopay", "stars"}:
+            review.add(payment.user_id)
+            continue
+        key = (payment.source, ref)
+        previous = seen.get(key)
+        if previous is None:
+            seen[key] = payment
+        elif previous == payment:
+            duplicates += 1
+        else:
+            review.update((previous.user_id, payment.user_id))
+    usable = [payment for payment in seen.values() if payment.user_id not in review]
+    return usable, duplicates, len(review)
+
+
 def parse_payload(payload: str) -> Optional[tuple[int, str, int]]:
     """Разобрать payload платежа 'user_id:plan:months'. None если формат чужой."""
     if not payload or ":" not in payload:
@@ -135,7 +170,7 @@ async def fetch_cryptopay(http, token: str) -> list[Payment]:
                 except Exception:
                     paid_at = datetime.now(timezone.utc)
                 out.append(Payment(uid, plan, months, _as_utc(paid_at),
-                                    "cryptopay", str(inv.get("invoice_id", "?"))))
+                                    "cryptopay", _provider_ref(inv.get("invoice_id"))))
             if len(items) < 1000:
                 break
             offset += len(items)
@@ -165,7 +200,7 @@ async def fetch_stars(bot) -> list[Payment]:
                 uid, plan, months = parsed
                 date = getattr(t, "date", None) or datetime.now(timezone.utc)
                 out.append(Payment(uid, plan, months, _as_utc(date),
-                                   "stars", str(getattr(t, "id", "?"))))
+                                   "stars", _provider_ref(getattr(t, "id", None))))
             if len(txs) < 100:
                 break
             offset += len(txs)
@@ -178,17 +213,19 @@ async def fetch_stars(bot) -> list[Payment]:
 _RESTORE_SUB = """
     INSERT INTO subscriptions(user_id, plan, expires_at, is_active, started_at)
     VALUES($1, $2, $3, true, now())
-    ON CONFLICT(user_id) DO UPDATE
-    SET plan       = EXCLUDED.plan,
-        is_active  = true,
-        expires_at = GREATEST(subscriptions.expires_at, EXCLUDED.expires_at)
+    ON CONFLICT(user_id) DO NOTHING
+    RETURNING plan, expires_at
 """
+
 
 
 async def reconcile(pool, bot, http, *, dry_run: bool = True) -> dict:
     """Собрать платежи, посчитать сроки и (если не dry-run) восстановить подписки.
 
-    Возвращает отчёт: {found, users, active, applied, by_source, sample, dry_run}.
+    Восстанавливает только отсутствующие строки. Существующая подписка, даже
+    неактивная, может отражать актуальную оплату или решение об отзыве доступа,
+    которого нет в частичной истории провайдеров.
+
     По умолчанию dry_run=True — НИЧЕГО не пишет, только считает.
     """
     token = os.getenv("CRYPTOPAY_TOKEN", "")
@@ -200,13 +237,26 @@ async def reconcile(pool, bot, http, *, dry_run: bool = True) -> dict:
     for p in payments:
         by_source[p.source] = by_source.get(p.source, 0) + 1
 
-    expiries = compute_expiries(payments)
+    receipts, duplicates, review_count = _confirmed_receipts(payments)
+    expiries = compute_expiries(receipts)
+    existing = set()
+    if expiries:
+        async with pool.acquire() as conn:
+            existing = {row["user_id"] for row in await conn.fetch(
+                "SELECT user_id FROM subscriptions WHERE user_id=ANY($1::bigint[])",
+                list(expiries),
+            )}
     report = {
         "found": len(payments),
         "by_source": by_source,
+        "receipt_duplicates": duplicates,
+        "receipt_review": review_count,
         "users": len(expiries),
         "active": len(expiries),
         "applied": 0,
+        "eligible": len(expiries) - len(existing),
+        "preserved": len(existing),
+        "failed": 0,
         "dry_run": dry_run,
         "sample": [],
     }
@@ -216,24 +266,34 @@ async def reconcile(pool, bot, http, *, dry_run: bool = True) -> dict:
             "user_id": uid, "plan": s["plan"],
             "expires_at": s["expires_at"].isoformat(),
             "payments": s["payments"],
+            "existing": uid in existing,
         })
 
     if dry_run:
         return report
 
     applied = 0
-    async with pool.acquire() as conn:
-        for uid, s in expiries.items():
-            try:
-                await conn.execute(_RESTORE_SUB, uid, s["plan"], s["expires_at"])
-                # platform_users — только если строка уже есть (не плодим полупустые);
-                # новый пользователь получит строку при первом заходе, подписка уже в силе.
-                await conn.execute(
-                    "UPDATE platform_users SET current_plan=$2, plan_expires_at=$3 "
-                    "WHERE user_id=$1", uid, s["plan"], s["expires_at"])
-                applied += 1
-            except Exception:
-                log.warning("reconcile: не удалось восстановить user=%s", uid, exc_info=True)
+    if expiries:
+        async with pool.acquire() as conn:
+            for uid, s in expiries.items():
+                if uid in existing:
+                    continue
+                try:
+                    async with conn.transaction():
+                        row = await conn.fetchrow(_RESTORE_SUB, uid, s["plan"], s["expires_at"])
+                        if row is None:
+                            # The real payment path may have created a row
+                            # after our read. Never overwrite it or its mirror.
+                            report["preserved"] += 1
+                            continue
+                        await conn.execute(
+                            "UPDATE platform_users SET current_plan=$2, plan_expires_at=$3 "
+                            "WHERE user_id=$1", uid, row["plan"], row["expires_at"],
+                        )
+                    applied += 1
+                except Exception:
+                    report["failed"] += 1
+                    log.warning("reconcile: не удалось восстановить user=%s", uid, exc_info=True)
     report["applied"] = applied
     log.info("payment_recovery: восстановлено подписок %d из %d платящих",
              applied, len(expiries))

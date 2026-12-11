@@ -565,6 +565,9 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
     t0 = time.monotonic()
     counters = {"posts": 0, "post_fail": 0, "bot_posts": 0, "joins": 0, "views": 0,
                 "chat": 0, "backup": 0, "checked": 0, "lost": 0}
+    # Report only branches that ran; these counts do not authorize a repeat,
+    # change a delay, or prove that a previously reserved slot was published.
+    blockers = {"executor_unavailable": 0, "lease_denied": 0, "notext": 0, "dup": 0}
     profiles: dict[int, dict] = {}
 
     async def profile_of(pid):
@@ -601,9 +604,11 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
                         "UPDATE farm_resources SET next_post_at=now()+interval '2 hours', "
                         "last_error='Аккаунт-создатель недоступен, резервного админа нет' WHERE id=$1",
                         r["id"])
+                    blockers["executor_unavailable"] += 1
             return
         async with sem:
             if not await try_claim_account(acc_id):
+                blockers["lease_denied"] += len(items)
                 return
             try:
                 for r in items:
@@ -618,6 +623,8 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
                         # Прогресс для сторожа застоя и экрана очереди.
                         await pool.execute(
                             "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
+                    elif out in ("notext", "dup"):
+                        blockers[out] += 1
                     elif out == "fail" or out.startswith("flood:"):
                         counters["post_fail"] += 1
                         if out.startswith("flood:"):
@@ -633,6 +640,7 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
     if by_backup and not cancelled["v"]:
         backups = {int(a["id"]): a for a in await _accounts(pool, owner_id, list(by_backup), "post")}
         usable.update(backups)
+        blockers["executor_unavailable"] += sum(len(items) for a, items in by_backup.items() if a not in backups)
         await asyncio.gather(*(run_acc(a, items) for a, items in by_backup.items() if a in backups))
     if cancelled["v"]:
         return _tend_result(counters, cancelled=True)
@@ -691,6 +699,7 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
     result = _tend_result(counters, cancelled=False)
     # Reporting only: sizes of the two existing, bounded snapshots, not counts of external actions.
     result["selection"] = {"channel_group": len(due), "bot": len(bots)}
+    result["tend_blockers"] = blockers
     return result
 
 
@@ -823,32 +832,50 @@ async def _maintain(pool, owner_id: int, op_id: int, counters: dict, rng) -> Non
                                            r["id"], int(b["id"]))
             await asyncio.sleep(rng.uniform(3, 10))
 
-    # Проверка живости раз в сутки.
+    # Неполная карточка не доказывает потерю ресурса и не занимает
+    # ограниченную выборку суточной проверки доступности.
     stale = [dict(x) for x in await pool.fetch(
         """SELECT * FROM farm_resources WHERE owner_id=$1 AND kind IN ('channel','group')
               AND status IN ('warming','ready','reserved')
+              AND creator_acc_id > 0 AND tg_id <> 0
               AND (alive_checked_at IS NULL OR alive_checked_at < now() - interval '24 hours')
             ORDER BY alive_checked_at NULLS FIRST LIMIT 20""", owner_id)]
+    # Не присваиваем старое наблюдение ресурсу после смены его привязки
+    # или после того, как другой проход уже записал более свежий результат.
+    snapshot_filter = (
+        " WHERE id=$1 AND owner_id=$2 AND creator_acc_id=$3 AND tg_id=$4"
+        " AND access_hash IS NOT DISTINCT FROM $5 AND kind=$6 AND status=$7"
+        " AND alive_checked_at IS NOT DISTINCT FROM $8"
+    )
     for r in stale:
         if await _is_cancelled(pool, op_id):
             return
-        accs = await _accounts(pool, owner_id, [int(r["creator_acc_id"])], "post")
+        creator, peer = r["creator_acc_id"], r["tg_id"]
+        accs = await _accounts(pool, owner_id, [creator], "post")
         if not accs or not await try_claim_account(int(accs[0]["id"])):
             continue
         try:
-            out = await tg.check_alive(accs[0], int(r["tg_id"]), int(r["access_hash"] or 0))
+            out = await tg.check_alive(accs[0], peer, int(r["access_hash"] or 0))
         finally:
             await release_accounts([int(accs[0]["id"])])
         counters["checked"] += 1
+        identity = (
+            r["id"], owner_id, creator, peer, r["access_hash"], r["kind"], r["status"],
+            r["alive_checked_at"]
+        )
         if out.get("outcome") == "ok" and not out.get("restricted"):
-            await pool.execute("UPDATE farm_resources SET alive_checked_at=now() WHERE id=$1", r["id"])
-        elif out.get("outcome") in ("not_found",) or out.get("restricted"):
-            counters["lost"] += 1
             await pool.execute(
+                "UPDATE farm_resources SET alive_checked_at=now()" + snapshot_filter, *identity)
+        elif (out.get("outcome") == "not_found" or out.get("restricted")) and r["status"] in (
+            "warming", "ready",
+        ):
+            updated = await pool.fetchval(
                 "UPDATE farm_resources SET status='failed', alive_checked_at=now(), updated_at=now(), "
-                "last_error=$2 WHERE id=$1 AND status IN ('warming','ready')", r["id"],
+                "last_error=$9" + snapshot_filter + " RETURNING id", *identity,
                 "Ресурс заблокирован Telegram или недоступен создателю" if out.get("restricted")
                 else tg.short_reason(out))
+            if updated is not None:
+                counters["lost"] += 1
         await asyncio.sleep(rng.uniform(2, 6))
 
 

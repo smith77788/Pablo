@@ -33,6 +33,7 @@ async function fixture(t,width) {
   t.after(()=>p.close());
   p.setDefaultTimeout(5500);
   const requests=[], writes=[];
+  let accountServiceDown=false;
   const next=async()=>{
     for(let i=0;i<150&&!requests.length;i++)await new Promise(r=>setTimeout(r,10));
     assert.ok(requests.length,'Expected a bot detail GET');
@@ -43,7 +44,11 @@ async function fixture(t,width) {
     if(route.endsWith('/telegram-web-app.js'))return r.fulfill({contentType:'application/javascript',body:''});
     if(u.hostname!=='identity.test')return r.abort();
     if(route==='/api/miniapp/auth')return r.fulfill({json:{token:'synthetic-owner'}});
-    if(/^\/api\/miniapp\/bot\/[^/]+$/.test(route)&&req.method()==='GET'){
+    const account=route.match(/^\/api\/miniapp\/account\/(11|22)$/);
+    if(account&&req.method()==='GET')return r.fulfill({json:{account:{id:Number(account[1]),first_name:'Аккаунт '+account[1],acc_status:'active'}}});
+    const accountBots=/^\/api\/miniapp\/account\/[^/]+\/bots$/.test(route);
+    if(accountBots&&accountServiceDown)return r.fulfill({status:503,json:{error:'Список ботов недоступен. Попробуйте ещё раз.'}});
+    if((/^\/api\/miniapp\/bot\/[^/]+$/.test(route) || accountBots)&&req.method()==='GET'){
       await new Promise(resolve=>requests.push({path:route,reply:async (body,status=200)=>{
         await r.fulfill({status,json:body});resolve();
       }}));
@@ -68,7 +73,7 @@ async function fixture(t,width) {
   },width);
   await p.goto('https://identity.test/miniapp/');
   await p.waitForFunction(()=>window.loadSummary?.request>0&&!window.loadSummary.pending);
-  return {p,next,requests,writes};
+  return {p,next,requests,writes,setAccountServiceDown:value=>{accountServiceDown=value;}};
 }
 
 for(const width of [320,390]){
@@ -131,5 +136,72 @@ for(const width of [320,390]){
     }
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
     assert.deepEqual(writes,[]);
+  });
+}
+
+for(const width of [320,390]){
+  test(`${width}px: account bots stay with their account and preserve exact bot identity`,async t=>{
+    const {p,next,writes,setAccountServiceDown}=await fixture(t,width);
+    const list=p.locator('#accbotList');
+    const openList=async id=>{
+      await p.evaluate(id=>openAccount(id),id);
+      const resources=p.locator('#acd-body summary').filter({hasText:'Ресурсы аккаунта'});
+      if(!(await resources.evaluate(e=>e.parentElement.open)))await resources.click();
+      await p.locator('#acd-body button[onclick="openAccountBots('+id+')"]').click();
+      return next();
+    };
+    await p.evaluate(()=>{
+      const original=openAccountBots;
+      window.openAccountBots=function (...args) {
+        const result=original(...args);
+        if(!window.fixtureFirstAccountBotRead)window.fixtureFirstAccountBotRead=result;
+        return result;
+      };
+    });
+    const a=await openList(11);
+    assert.equal(a.path,'/api/miniapp/account/11/bots');
+    await p.evaluate(()=>back());
+    const b=await openList(22);
+    assert.equal(b.path,'/api/miniapp/account/22/bots');
+    await b.reply({account_id:22,bots:[{bot_id:Number(wide),bot_id_text:wide,first_name:'Бот второго аккаунта'}],total:4});
+    await list.getByText('Бот второго аккаунта',{exact:true}).waitFor();
+    await a.reply({account_id:11,bots:[{bot_id:45,bot_id_text:'45',first_name:'Запоздавший первый бот'}],total:1});
+    await p.evaluate(()=>window.fixtureFirstAccountBotRead);
+    assert.equal(await list.getByText('Запоздавший первый бот',{exact:true}).count(),0);
+    assert.equal(await list.getByText('Бот второго аккаунта',{exact:true}).count(),1);
+    await list.getByRole('button',{name:'Бот второго аккаунта'}).press('Enter');
+    const bot=await next();
+    assert.equal(bot.path,'/api/miniapp/bot/'+wide);
+    await bot.reply(details(Number(wide),'Бот с длинным ID',wide));
+    await body(p).getByText(/Доступен только просмотр/).waitFor();
+
+    await p.evaluate(()=>back());
+    await p.evaluate(()=>{window.accountBotsPending=openAccountBots(22);});
+    const mismatch=await next();
+    await mismatch.reply({account_id:11,bots:[],total:0});
+    await p.evaluate(()=>window.accountBotsPending);
+    await list.getByText('Ответ не совпал с выбранным аккаунтом.',{exact:true}).waitFor();
+    assert.equal(await list.getByText('У аккаунта нет ботов',{exact:true}).count(),0);
+    await list.getByRole('button',{name:/Повторить/}).click();
+    const failed=await next();
+    setAccountServiceDown(true);
+    await failed.reply({error:'Список ботов недоступен. Попробуйте ещё раз.'},503);
+    await list.getByRole('button',{name:/Повторить/}).waitFor();
+    assert.equal(await list.getByText('У аккаунта нет ботов',{exact:true}).count(),0);
+    setAccountServiceDown(false);
+    await list.getByRole('button',{name:/Повторить/}).click();
+    const empty=await next();
+    await empty.reply({account_id:22,bots:[],total:0});
+    await list.getByText('У аккаунта нет ботов',{exact:true}).waitFor();
+
+    await p.evaluate(()=>{window.accountBotsPending=openAccountBots(22);});
+    const inFlight=await next();
+    await p.evaluate(()=>{TK='rotated-fixture-token';});
+    await inFlight.reply({account_id:22,bots:[{bot_id:45,bot_id_text:'45',first_name:'Старый сеанс'}],total:1});
+    await p.evaluate(()=>window.accountBotsPending);
+    assert.equal(await list.getByText('Старый сеанс',{exact:true}).count(),0);
+    await list.getByText(/Сеанс изменился/).waitFor();
+    assert.deepEqual(writes,[]);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   });
 }

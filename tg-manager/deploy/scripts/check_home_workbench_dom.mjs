@@ -123,15 +123,18 @@ try {
       if (frequent) {
           await page.evaluate(()=>{
             const usage=Object.fromEntries([
-              ["openOps();", "Дубликат операций"],["openWorkCenter()", "Дубликат центра"],
+              ["openOps();", "Дубликат операций"],["openAnalytics();", "Дубликат продолжения"],
               ["openCompetitors()", "Конкуренты"],["openContacts()", "Контакты"],
-              ["openAnalytics()", "Аналитика"],["openSettings()", "Настройки"],
-              ["openTemplates()", "Шаблоны"]
+              ["openContacts();", "Дубликат контактов"],["openSettings()", "Настройки"],
+              ["openTemplates()", "Шаблоны"],["openFindAll('')", "Поиск"]
             ].map(([key,label],i)=>[key,{label,icon:'🗂',count:20-i}]));
             localStorage.setItem('infragram_usage',JSON.stringify(usage));
+            uxRememberScreen('Аналитика', 'openAnalytics()');
+            uxResumeHome();
             renderFrequent();
           });
           const usage=home.locator('#freqList');
+          assert.equal(await home.locator('#homeResume').getByText('Аналитика',{exact:true}).count(),1);
           assert.equal(await usage.getByText(/Дубликат/).count(),0,'already-visible destination must not be repeated');
           const normal=usage.getByRole('button',{name:'Конкуренты'});
           assert.equal(await normal.count(),1);
@@ -142,10 +145,10 @@ try {
           await page.evaluate(()=>uxNavPin('Конкуренты','🗂','openCompetitors();'));
           assert.equal(await normal.count(),0);
           assert.equal(await home.locator('#homePinned').getByText('Конкуренты',{exact:true}).count(),1);
-          assert.equal(await usage.getByRole('button',{name:'Шаблоны'}).count(),1);
+          assert.equal(await usage.getByRole('button',{name:'Поиск'}).count(),1);
           await page.evaluate(()=>uxNavPin('Конкуренты','🗂','openCompetitors();'));
           assert.equal(await normal.count(),1);
-          assert.equal(await usage.getByRole('button',{name:'Шаблоны'}).count(),0);
+          assert.equal(await usage.getByRole('button',{name:'Поиск'}).count(),0);
           assert.equal(requests.length,apiBefore,'pin/repaint should not start a network request');
           await normal.focus();
           await normal.press('Enter');
