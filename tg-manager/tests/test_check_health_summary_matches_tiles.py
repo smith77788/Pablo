@@ -114,3 +114,39 @@ def test_popup_marks_truncated_summary():
     start = src.index("function showOpComplete(op)")
     body = src[start:start + 3000]
     assert "в деталях" in body, "обрез итога в плашке должен быть помечен"
+
+
+def test_interrupted_health_probe_explains_partial_without_inventing_counts():
+    cases = (
+        ("unreadable", "Не удалось подтвердить условия проверки аккаунтов", {}),
+        ("not_admitted", "Попытка проверки не подтверждена", {}),
+        ("superseded", "Попытка проверки перестала быть текущей", {"checked": 0}),
+    )
+
+    for mode, reason, extra in cases:
+        class InterruptedPool(_FakePool):
+            async def fetchrow(self, query, *args, **kwargs):
+                if query == op_worker._HEALTH_PROBE_ADMISSION:
+                    if mode == "unreadable":
+                        raise TimeoutError("synthetic admission check")
+                    if mode == "not_admitted":
+                        return {"attempt_intact": False, "eligible_ids": []}
+                if query == op_worker._HEALTH_PROBE_CURRENT:
+                    assert mode == "superseded"
+                    return {"status": "running", "current_attempt": False, "current_account": False}
+                return await super().fetchrow(query, *args, **kwargs)
+
+        pool = InterruptedPool([_acc(1)])
+        with patch("services.account_manager.check_account_status_full", AsyncMock()) as probe, \
+             patch("services.account_health_verdict.settle_deferred_intent", AsyncMock()) as settle, \
+             patch.object(op_worker, "_claim_available_accounts", AsyncMock(return_value=pool._accounts)), \
+             patch.object(op_worker, "_is_cancelled", AsyncMock(return_value=False)):
+            result = asyncio.run(op_worker._exec_check_accounts_health(
+                pool, None, 5, 99, {"check_spambot": False}, claimed_at=CLAIMED_AT))
+        assert result == {"status": "partial", "reason": reason, "summary": reason, **extra}
+        assert not pool.verdicts
+        probe.assert_not_called()
+        if mode == "unreadable":
+            settle.assert_not_called()
+        else:
+            settle.assert_awaited_once_with(pool, 5, 99, op_worker._WORKER_ID, CLAIMED_AT)
