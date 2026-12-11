@@ -127,7 +127,7 @@ async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=fals
         return r.fulfill({json:{channels:[1,2].map(row),total:4}});
       }
       catalogueDrift.offsets.push(Number(u.searchParams.get('offset')));
-      const ids=catalogueDrift.inner?[3,3]:[2,3];
+      const ids=catalogueDrift.unique?[3,4]:catalogueDrift.inner?[3,3]:[2,3];
       return r.fulfill({json:{channels:ids.map(row),total:3}});
     }
     if(route.startsWith('/api/')) {
@@ -667,4 +667,26 @@ for(const width of [320,390]) test(width+'px: channel catalogue page drift never
     assert.deepEqual(await p.evaluate(()=>Array.from(CH_SEL).map(Number).sort()),[2,3,4]);
     assert.deepEqual(writes,[]);
   }
+});
+
+for(const width of [320,390]) test(width+'px: a changed catalogue total invalidates a non-overlapping channel page',async t=>{
+  const catalogueDrift={unique:true,offsets:[]};
+  const {p,writes}=await fixture(t,width,{catalogueDrift});
+  await p.evaluate(()=>openChannels());
+  const scope=p.locator('#s-channels'), list=scope.locator('#chList');
+  await list.getByText('Канал 1',{exact:true}).waitFor();
+  await scope.locator('#chSelToggle').click();
+  await scope.getByText('Весь срез',{exact:true}).click();
+  await p.waitForFunction(()=>!CH_LOADING&&CH_OFFSET>2);
+  assert.deepEqual(catalogueDrift.offsets,[2]);
+  assert.equal(await p.evaluate(()=>CH_SEL.size),0,'a changed total cannot certify a clean-looking page');
+  const reload=scope.locator('#chLoadMore').getByRole('button',{name:/Список изменился/});
+  await reload.click();
+  await list.getByText('Канал 4',{exact:true}).waitFor();
+  assert.equal(await list.getByText('Канал 1',{exact:true}).count(),0);
+  if(!await p.evaluate(()=>CH_SEL_MODE))await scope.locator('#chSelToggle').click();
+  await scope.getByText('Весь срез',{exact:true}).click();
+  await p.waitForFunction(()=>CH_SEL.size===3);
+  assert.deepEqual(await p.evaluate(()=>Array.from(CH_SEL).map(Number).sort()),[2,3,4]);
+  assert.deepEqual(writes,[]);
 });

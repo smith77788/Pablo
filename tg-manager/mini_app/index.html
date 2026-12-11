@@ -16314,7 +16314,11 @@ async function loadMoreChannels() {
         else { known.add(id); CUR_CHANNELS.push(c); }
       }
       CH_OFFSET += more.length;
-      if (d.total!=null) CH_TOTAL = d.total;
+      if (d.total!=null) {
+        // A changed count proves drift even when the next offset never overlaps.
+        if (d.total!==CH_TOTAL) CH_PAGING_INCOMPLETE = true;
+        CH_TOTAL = d.total;
+      }
     }
     txt('ch-cnt', 'Найдено: '+CH_TOTAL);
     renderChFilterChips();
