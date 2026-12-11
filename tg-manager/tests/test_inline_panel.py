@@ -143,11 +143,13 @@ async def test_every_control_is_scoped_by_owner_in_the_query_itself():
     conn = MagicMock()
     pool.acquire.return_value.__aenter__.return_value = conn
     conn.execute = pool.execute
+    conn.fetchrow = AsyncMock(return_value={"total": 0, "running": 0})
     await controls.pause_all(pool, 42)
     conn.transaction.assert_called_once_with()
-    assert pool.execute.await_count == 2
+    assert pool.execute.await_count == conn.fetchrow.await_count == 1
     assert all("owner_id=$1" in c.args[0] and c.args[1:] == (42,)
-               for c in pool.execute.await_args_list)
+               for c in pool.execute.await_args_list + conn.fetchrow.await_args_list)
+    assert "WHERE status='running'" in conn.fetchrow.await_args.args[0]
 
 
 def test_the_chat_is_recovered_from_the_inline_message_id():
