@@ -154,32 +154,23 @@ def _check_all(pool, result, monkeypatch):
     """Прогнать монитор, подсунув заданный ответ проверки аккаунта."""
     from services import account_manager as am, op_worker
 
-    async def _fake(_session, _acc=None, check_spambot=False, **_kw):
+    async def _fake(_session, *, _acc, **_kw):
+        assert _session == "sess"
+        assert _acc["owner_id"] == OWNER
+        assert await pool.fetchval(
+            "SELECT in_operation AND op_lease_owner = $2 AND op_lease_until > now() "
+            "FROM tg_accounts WHERE id=$1 AND owner_id=$3",
+            _acc["id"], op_worker._WORKER_ID, OWNER,
+        ) is True
         return dict(result)
 
-    async def _confirmed(claim_pool, owner_id, account_id, *, revision, proxy_url, relay_url):
-        # This reduced schema exercises actual conflict writes, not lease SQL.
-        assert claim_pool is pool and owner_id == OWNER and account_id > 0
-        assert (revision, proxy_url, relay_url) == (0, None, None)
-        granted = await pool.fetchval(
-            "UPDATE tg_accounts SET op_lease_owner=$2, op_lease_until=now()+interval '1 minute' "
-            "WHERE id=$1 AND owner_id=$3 AND op_lease_owner IS NULL RETURNING id",
-            account_id, op_worker._WORKER_ID, owner_id,
-        )
-        assert granted == account_id
-        return True
-
-    async def _release(ids):
-        assert len(ids) == 1 and ids[0] > 0
-        assert await pool.execute(
-            "UPDATE tg_accounts SET op_lease_owner=NULL, op_lease_until=NULL "
-            "WHERE id=$1 AND op_lease_owner=$2", ids[0], op_worker._WORKER_ID,
-        ) == "UPDATE 1"
-
     monkeypatch.setattr(am, "check_account_status_full", _fake)
-    monkeypatch.setattr(op_worker, "try_claim_session_monitor", _confirmed)
-    monkeypatch.setattr(op_worker, "release_accounts", _release)
+    monkeypatch.setattr(op_worker, "_db_pool", pool)
     _run(am._check_all_sessions(pool))
+    assert _run(pool.fetchval(
+        "SELECT count(*) FROM tg_accounts "
+        "WHERE in_operation OR op_lease_owner IS NOT NULL OR op_lease_until IS NOT NULL",
+    )) == 0
 
 
 _CONFLICT = {
@@ -227,6 +218,8 @@ def test_a_clean_check_clears_the_mark(pool, monkeypatch):
     """Разовый флап не должен копиться: чистая проверка обнуляет счёт."""
     _add(pool, 2)
     _check_all(pool, _CONFLICT, monkeypatch)
+    assert _run(pool.fetchval(
+        "SELECT COUNT(*) FROM tg_accounts WHERE session_conflict_at IS NOT NULL")) == 2
     _check_all(pool, _OK, monkeypatch)
     assert _run(pool.fetchval(
         "SELECT COUNT(*) FROM tg_accounts WHERE session_conflict_at IS NOT NULL")) == 0
