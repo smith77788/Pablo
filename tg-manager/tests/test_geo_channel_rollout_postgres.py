@@ -86,8 +86,14 @@ def test_create_twenty_thousand_then_launch_a_single_wave(monkeypatch):
                     assert r.status == 404
 
                 async def launch(plan_id):
+                    async with client.get(f"{BASE}/{plan_id}", headers=auth(OWNER)) as r:
+                        detail = await r.json()
+                    review = (detail.get("title_review") or {}).get("revision")
+                    body = {"confirmed_destination": str(ecosystem)}
+                    if review:
+                        body["confirmed_title_review"] = review
                     async with client.post(f"{BASE}/{plan_id}/launch", headers=auth(OWNER),
-                                           json={"confirmed_destination": str(ecosystem)}) as r:
+                                           json=body) as r:
                         return r.status, await r.json()
 
                 a, b = await asyncio.gather(launch(first), launch(second))

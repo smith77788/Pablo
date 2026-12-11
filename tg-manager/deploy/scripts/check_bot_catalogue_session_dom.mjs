@@ -602,3 +602,69 @@ for (const width of [320,390]) test(`${width}px catalogue cleanup cannot duplica
   await (await next()).reply(ready);
   await p.waitForFunction(()=>!document.getElementById('botCleanupBtn')?.disabled);
 });
+
+for(const width of [320,390])test(`${width}px discovered bot management follows its exact visible origin`,async t=>{
+  const {p,next,writes}=await fixture(t,width,false);
+  const ready=bots('Owned fixture bot',45);
+  await(await next()).reply(ready);
+  await enterBots(p,next,ready);
+  const finds=[];
+  await p.route('**/api/miniapp/bots/discovered?*',route=>route.fulfill({json:{
+    bots:[{username:'fixture_owned_bot',connected:true}],total:1,connected:1,
+  }}));
+  await p.route('**/api/miniapp/find?*',route=>new Promise(resolve=>{
+    const req=route.request(),q=new URL(req.url()).searchParams;
+    assert.equal(req.method(),'GET');
+    assert.equal(q.get('scope'),'own_bots');assert.equal(q.get('q'),'fixture_owned_bot');assert.equal(q.get('exact'),'1');
+    finds.push(async(json,status=200)=>{await route.fulfill({status,json});resolve();});
+  }));
+  const open=async()=>{
+    await p.evaluate(()=>showDiscoveredBots());
+    await p.getByRole('button',{name:/Управление/}).waitFor();
+  };
+  await open();
+  await p.evaluate(()=>{
+    window.fixtureCards=[];window.fixtureToasts=[];
+    openBot=id=>window.fixtureCards.push(String(id));
+    toast=content=>window.fixtureToasts.push(String(content));
+    const lookup=openBotByUsername;
+    openBotByUsername=(...args)=>(window.fixtureFindFinished=lookup(...args));
+  });
+  const click=async n=>{
+    await p.getByRole('button',{name:/Управление/}).click();
+    for(let i=0;i<200&&finds.length<n;i++)await new Promise(r=>setTimeout(r,10));
+    assert.equal(finds.length,n);
+    return finds[n-1];
+  };
+  const response={items:[{id:'45'}],page:{total:1}};
+  const late=await click(1);
+  await p.evaluate(()=>back());
+  await late(response);
+  await p.evaluate(()=>window.fixtureFindFinished);
+  assert.deepEqual(await p.evaluate(()=>window.fixtureCards),[],'Back must not open late bot');
+  assert.deepEqual(await p.evaluate(()=>window.fixtureToasts),[]);
+  await open();
+  const staleFailure=await click(2);
+  await p.evaluate(()=>back());
+  await open();
+  await staleFailure({error:'Fixture source unavailable'},500);
+  await p.evaluate(()=>window.fixtureFindFinished);
+  assert.deepEqual(await p.evaluate(()=>window.fixtureToasts),[],'reopened list must not show stale error');
+  const replaced=await click(3);
+  await p.evaluate(()=>{const button=document.querySelector('#foundBotsList button');button.replaceWith(button.cloneNode(true));});
+  await replaced(response);
+  await p.evaluate(()=>window.fixtureFindFinished);
+  assert.deepEqual(await p.evaluate(()=>window.fixtureCards),[],'repainted button cannot open late bot');
+  const current=await click(4);
+  await current(response);
+  await p.evaluate(()=>window.fixtureFindFinished);
+  assert.deepEqual(await p.evaluate(()=>window.fixtureCards),['45'],'active owned exact match opens same bot');
+  const proofChanged=await click(5);
+  const before=await p.evaluate(()=>TK);
+  await p.evaluate(()=>{tg.initData='fixture-new-proof';});
+  await proofChanged(response);
+  await p.evaluate(()=>window.fixtureFindFinished);
+  assert.equal(await p.evaluate(()=>TK),before,'fixture changed the proof, not the bearer');
+  assert.deepEqual(await p.evaluate(()=>window.fixtureCards),['45'],'same bearer with different proof cannot open late result');
+  assert.deepEqual(writes,[]);
+});

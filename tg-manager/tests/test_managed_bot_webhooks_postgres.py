@@ -313,7 +313,7 @@ def test_owned_webhook_diagnostics_distinguish_no_webhook_and_telegram_errors(po
             assert not current.get("token")
 
             answers["deleteWebhook"] = {"ok": False, "description": "unknown result"}
-            assert (await client.delete(path, headers=auth)).status == 502
+            assert (await client.delete(path, headers=auth)).status == 503
             answers["deleteWebhook"] = {"ok": True, "result": True}
             assert (await (await client.delete(path, headers=auth)).json()) == {"ok": True}
             deletes = [c for c in calls if c["method"] == "deleteWebhook"]

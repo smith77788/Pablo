@@ -72,6 +72,12 @@ async def test_queue_records_busy_session_as_unchecked_without_reactivating(monk
         key = am._session_key(stored, {"id": aid})
         assert am._try_acquire_session(key)
         worker.init_op_worker_pool(pool)
+        # Сброс аренды/окна replica_guard: фоновые циклы прошлых тестов
+        # иначе дают acquire=False и «pool is closing» на claim.
+        from services import replica_guard as _rguard
+        monkeypatch.setattr(_rguard, "_lease_held_by", None)
+        monkeypatch.setattr(_rguard, "_local_lease_windows", {})
+
         task = None
         try:
             await worker._process_pending(pool, None, slot_cap=1)

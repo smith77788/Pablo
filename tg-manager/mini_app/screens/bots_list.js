@@ -288,7 +288,7 @@ async function showDiscoveredBots(more) {
         </div>
         <div class="row-right">
           ${b.connected
-            ? `<button class="btn btn-s" style="padding:5px 10px;font-size:12px;min-width:0" onclick="openBotByUsername('${escJs(b.username)}')">⚙️ Управление</button>`
+            ? `<button class="btn btn-s" style="padding:5px 10px;font-size:12px;min-width:0" onclick="openBotByUsername('${escJs(b.username)}',this)">⚙️ Управление</button>`
             : `<button class="btn btn-p" style="padding:5px 10px;font-size:12px;min-width:0" onclick="connectOneBot('${escJs(b.username)}')">🔌 Подключить</button>`}
         </div>
       </div>`).join('') + moreBtn(bots.length, _FB_TOTAL, 'showDiscoveredBots(1)'));
@@ -310,19 +310,25 @@ async function connectOneBot(uname) {
 
 // Server-backed navigation must not depend on the first page or a cached alias.
 let _botByNameSeq = 0;
-async function openBotByUsername(uname) {
-  const seq = ++_botByNameSeq, token = TK;
+async function openBotByUsername(uname, btn) {
+  const scope=_botCatalogueScope();
+  if(!scope)return;
+  const seq=++_botByNameSeq, revision=STACK_REV;
+  const active=()=>seq===_botByNameSeq&&revision===STACK_REV&&
+    STACK.at(-1)==='s-foundbots'&&btn?.isConnected===true&&
+    !!btn.closest('#s-foundbots.show #foundBotsList')&&scope===_botCatalogueScope();
+  if(!active())return;
   const qs = new URLSearchParams({scope:'own_bots',q:uname,exact:'1'});
   try {
-    const d = await api('/api/miniapp/find?'+qs);
-    if (seq !== _botByNameSeq || token !== TK) return;
+    const d = await api('/api/miniapp/find?'+qs,{editorScope:scope,editorActive:active});
+    if(!active())return;
     const id = d.items?.[0]?.id;
     if(d.page?.total!==1 || !/^[1-9][0-9]*$/.test(id)) {
       toast(d.page?.total>1?'Псевдоним неоднозначен. Найдите бота по ID.':'Бот не найден среди своих подключений');
       return;
     }
     openBot(id);
-  } catch(e) { if(seq===_botByNameSeq && token===TK) toast(errRu(e,'Каталог недоступен')); }
+  } catch(e) { if(active())toast(errRu(e,'Каталог недоступен')); }
 }
 
 async function botCatalogGo(btn) {
