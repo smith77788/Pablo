@@ -122,9 +122,11 @@ def test_a_failed_score_is_not_shown_as_calm():
     assert "d.failed" in SCREEN, "экран показал бы ноль баллов как спокойствие"
 
 
-def test_the_card_loads_with_the_account():
-    head = SCREEN[SCREEN.index("async function openAccount("):][:900]
-    assert "loadAccBanRisk(accId)" in head, (
-        "риск бана не грузится в карточке аккаунта"
+def test_the_card_loads_risk_once_after_the_exact_account_response():
+    card = SCREEN.split("async function openAccount(", 1)[1].split("async function loadAccBanRisk(", 1)[0]
+    assert card.count("loadAccBanRisk(") == 1
+    assert card.index("d?.account?.id !== id") < card.index('id="acdBanRisk"') < card.index(
+        "loadAccBanRisk(id, active, session)"
     )
-    assert 'id="acdBanRisk"' in SCREEN, "карточке риска негде показаться"
+    loader = SCREEN.split("async function loadAccBanRisk(", 1)[1].split("function openAccountSessions(", 1)[0]
+    assert "editorActive:()=>el.isConnected && isCurrent()" in loader

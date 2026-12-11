@@ -597,9 +597,6 @@ async function openAccount(accId) {
   const active = () => visible() && session === _editorAuth();
   const id = typeof accId === 'string' && /^[1-9]\d{0,9}$/.test(accId) ? Number(accId) : accId;
   const valid = Number.isInteger(id) && id > 0 && id <= 2147483647;
-  // Риск бана — вместе с карточкой, а не после полного ответа: владелец
-  // приходит в карточку именно за этим.
-  if (valid) loadAccBanRisk(accId);
   const resourceMenu = prepareResourceCardMenu('acd-resource-menu', 'account', id);
   window._accDetail = null;
   const a = valid && CUR_ACCS.find(x=>x.id==id);
@@ -637,19 +634,15 @@ async function openAccount(accId) {
 // негде: владелец узнавал о риске только из тревоги — поздно и только про
 // критичные.
 async function loadAccBanRisk(accId, isCurrent, session) {
-  isCurrent = isCurrent || (() => true);
-  session = session || _editorAuth();
-  const host = document.getElementById('acd-body') || document.getElementById('s-accdetail');
-  let el = document.getElementById('acdBanRisk');
-  if (!el && host) {
-    host.insertAdjacentHTML('beforeend', '<div id="acdBanRisk" style="padding:0 16px 10px"></div>');
-    el = document.getElementById('acdBanRisk');
-  }
-  if (!el) return;
+  // The caller mounts this only once the current owner's exact card succeeded.
+  const el = document.getElementById('acdBanRisk');
+  if (!el?.isConnected || !isCurrent()) return;
   el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Считаю риск бана…</div>';
   let d;
   try {
-    d = await api('/api/miniapp/account/' + accId + '/ban_risk', {editorScope:session});
+    d = await api('/api/miniapp/account/' + accId + '/ban_risk', {
+      editorScope:session, editorActive:()=>el.isConnected && isCurrent(),
+    });
   } catch (e) {
     if (!el.isConnected || !isCurrent()) return;
     el.innerHTML = '<div style="font-size:12px;color:var(--hint)">'
@@ -657,7 +650,9 @@ async function loadAccBanRisk(accId, isCurrent, session) {
     return;
   }
   if (!el.isConnected || !isCurrent()) return;
-  if (d.failed || typeof d.risk_score !== 'number' || !Number.isFinite(d.risk_score)) {
+  if (d?.account_id !== accId || d.failed !== false || !Number.isFinite(d.risk_score) ||
+      d.risk_score < 0 || d.risk_score > 100 || !Array.isArray(d.reasons) ||
+      d.reasons.some(reason=>typeof reason!=='string')) {
     // Ноль баллов читается как «всё спокойно» — а посчитать не вышло.
     el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Риск бана посчитать не вышло — это не «риск низкий».</div>';
     return;
@@ -670,8 +665,8 @@ async function loadAccBanRisk(accId, isCurrent, session) {
     + '<div style="font-weight:600;font-size:13px">⚠️ Риск бана за сутки</div>'
     + '<div style="font-size:13px;color:' + col + '">' + esc(d.risk_label || '') + ' · '
     + num(sc) + '/100</div></div>'
-    + ((d.reasons || []).length
-        ? (d.reasons || []).map(r => '<div style="font-size:12px;color:var(--hint);margin-top:3px">• '
+    + (d.reasons.length
+        ? d.reasons.map(r => '<div style="font-size:12px;color:var(--hint);margin-top:3px">• '
             + esc(r) + '</div>').join('')
         : '<div style="font-size:12px;color:var(--hint);margin-top:3px">Поводов за сутки не нашлось.</div>')
     + '</div>';
