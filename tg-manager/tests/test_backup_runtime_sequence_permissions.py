@@ -6,7 +6,7 @@ import asyncpg
 import pytest
 
 from services import db_backup as bk
-from tests.test_backup_drill_s3_and_owner_data import _db, _drop, _fresh
+from tests.test_backup_drill_s3_and_owner_data import _create_test_login, _db, _drop, _fresh
 
 needs_pg = pytest.mark.skipif(not os.getenv("INFRAGRAM_TEST_DSN"), reason="disposable PostgreSQL required")
 
@@ -17,8 +17,8 @@ async def test_archive_reports_missing_select_as_aggregate_without_disclosing_id
     db, role = "backup_perm_fixture", "backup_same_pool_role_fixture"
     pool = await _fresh(db)
     try:
+        password = await _create_test_login(pool, role)
         await pool.execute(f"""
-            CREATE ROLE {role} LOGIN;
             CREATE TABLE public.fixture_table(id int);
             INSERT INTO public.fixture_table VALUES(1);
             CREATE SEQUENCE public.fixture_counter_select;
@@ -28,8 +28,9 @@ async def test_archive_reports_missing_select_as_aggregate_without_disclosing_id
             GRANT SELECT ON public.fixture_table TO {role};
             GRANT SELECT ON public.fixture_counter_select TO {role};
         """)
-        role_pool = await asyncpg.create_pool(_db(db), user=role, min_size=1, max_size=1)
+        role_pool = await asyncpg.create_pool(_db(db), user=role, password=password, min_size=1, max_size=1)
         try:
+            assert await role_pool.fetchval("SELECT current_user") == role
             with caplog.at_level("INFO", logger=bk.log.name), pytest.raises(RuntimeError, match="42501"):
                 await bk.create_archive(role_pool, exclude=set())
             assert "backup sequence read preflight: total=2 unavailable=1" in caplog.text
