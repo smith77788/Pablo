@@ -62,23 +62,33 @@ async def pause(pool, op_id: int, owner_id: int) -> tuple[bool, str]:
     return False, f"Операцию нельзя приостановить: она {op_status.label(cur)}."
 
 
-async def resume(pool, op_id: int, owner_id: int) -> tuple[bool, str]:
+async def resume_one_transition(pool, op_id: int, owner_id: int) -> str | None:
+    """Resume exactly one owned row, including a pause settling concurrently.
+
+    PostgreSQL rechecks this predicate on the current row after a conflicting
+    UPDATE. Both sides of the running-to-paused handoff are eligible; a
+    cancellation, completion, or cleared pause flag is not.
+    """
     row = await pool.fetchrow(
         """UPDATE operation_queue
-              SET status='pending', acct_wait_since=NULL, pause_requested=FALSE
-           WHERE id=$1 AND owner_id=$2 AND status='paused'
-           RETURNING id""", op_id, owner_id)
-    if row:
+              SET status=CASE WHEN status='paused' THEN 'pending' ELSE status END,
+                  acct_wait_since=CASE WHEN status='paused' THEN NULL ELSE acct_wait_since END,
+                  pause_requested=FALSE
+           WHERE id=$1 AND owner_id=$2
+             AND (status='paused' OR (status='running' AND pause_requested IS TRUE))
+           RETURNING status""", op_id, owner_id)
+    return row["status"] if row else None
+
+
+async def resume(pool, op_id: int, owner_id: int) -> tuple[bool, str]:
+    resumed = await resume_one_transition(pool, op_id, owner_id)
+    if resumed == op_status.PENDING:
         return True, "Операция возвращена в очередь."
+    if resumed == op_status.RUNNING:
+        return True, "Пауза отменена: операция продолжит работу."
     cur = await _status(pool, op_id, owner_id)
     if cur is None:
         return False, "Операция не найдена."
-    if cur == op_status.RUNNING:
-        unmarked = await pool.fetchval(
-            "UPDATE operation_queue SET pause_requested=FALSE "
-            "WHERE id=$1 AND owner_id=$2 AND pause_requested RETURNING id", op_id, owner_id)
-        if unmarked:
-            return True, "Пауза отменена: операция продолжит работу."
     return False, f"Операция не на паузе: она {op_status.label(cur)}."
 
 

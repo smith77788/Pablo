@@ -24,7 +24,7 @@ from __future__ import annotations
 import inspect
 import re
 
-from services import mini_app_api
+from services import op_owner_controls
 from tests.miniapp_source import api_source
 
 
@@ -39,10 +39,12 @@ def _handler_body(name: str) -> str:
 
 def test_single_resume_does_not_clear_the_scheduled_time():
     body = _handler_body("resume_operation")
-    assert "status='pending'" in body and "status='paused'" in body, (
+    assert "resume_one_transition(pool, op_id, uid)" in body
+    transition = inspect.getsource(op_owner_controls.resume_one_transition)
+    assert "status='paused' THEN 'pending'" in transition, (
         "возобновление перестало быть парой к паузе"
     )
-    assert "scheduled_for=NULL" not in body, (
+    assert "scheduled_for" not in transition and "scheduled_for=NULL" not in body, (
         "«возобновить» снова стирает запланированное время: пост, заведённый на "
         "9:00, уйдёт в каналы немедленно, а флуд-пауза снимется в обход"
     )
@@ -58,7 +60,8 @@ def test_bulk_resume_does_not_clear_the_scheduled_time():
 
 def test_both_resume_buttons_mean_the_same_thing():
     """Один жест обязан давать один результат, каким бы способом его ни сделали."""
-    one = "scheduled_for=NULL" in _handler_body("resume_operation")
+    one = ("scheduled_for=NULL" in _handler_body("resume_operation")
+           or "scheduled_for" in inspect.getsource(op_owner_controls.resume_one_transition))
     many = "scheduled_for" in _handler_body("resume_operations")
     assert one == many is False, (
         "кнопки «возобновить» для одной операции и для очереди расходятся в том, "
