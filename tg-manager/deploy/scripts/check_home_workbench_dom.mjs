@@ -76,6 +76,11 @@ try {
         Object.defineProperty(window,'Telegram',{get:()=>({WebApp:wa}),set:noop});
         localStorage.setItem('infragram_session_token','stub');
       },color);
+      // Auth schedules this independent one-shot boot check even without a
+      // nudge. Account for it before checking whether pin/repaint sends anything.
+      const bootNudge = frequent
+        ? page.waitForResponse(r => new URL(r.url()).pathname === '/api/miniapp/organism/pending_open')
+        : null;
       await page.goto('http://homeworkbench.test/miniapp/');
       await page.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
       const summary = page.locator('#summaryWrap');
@@ -141,6 +146,7 @@ try {
           assert.equal(await usage.getByRole('button').count(),4);
           const sample=await usage.getByRole('button').evaluateAll(es=>es.map(el=>Math.round(el.getBoundingClientRect().top)));
           assert.equal(new Set(sample).size,1,'four shortcuts must fit one row');
+          await bootNudge;
           const apiBefore=requests.length;
           await page.evaluate(()=>uxNavPin('Конкуренты','🗂','openCompetitors();'));
           assert.equal(await normal.count(),0);
