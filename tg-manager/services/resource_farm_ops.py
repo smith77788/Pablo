@@ -832,32 +832,50 @@ async def _maintain(pool, owner_id: int, op_id: int, counters: dict, rng) -> Non
                                            r["id"], int(b["id"]))
             await asyncio.sleep(rng.uniform(3, 10))
 
-    # Проверка живости раз в сутки.
+    # Неполная карточка не доказывает потерю ресурса и не занимает
+    # ограниченную выборку суточной проверки доступности.
     stale = [dict(x) for x in await pool.fetch(
         """SELECT * FROM farm_resources WHERE owner_id=$1 AND kind IN ('channel','group')
               AND status IN ('warming','ready','reserved')
+              AND creator_acc_id > 0 AND tg_id <> 0
               AND (alive_checked_at IS NULL OR alive_checked_at < now() - interval '24 hours')
             ORDER BY alive_checked_at NULLS FIRST LIMIT 20""", owner_id)]
+    # Не присваиваем старое наблюдение ресурсу после смены его привязки
+    # или после того, как другой проход уже записал более свежий результат.
+    snapshot_filter = (
+        " WHERE id=$1 AND owner_id=$2 AND creator_acc_id=$3 AND tg_id=$4"
+        " AND access_hash IS NOT DISTINCT FROM $5 AND kind=$6 AND status=$7"
+        " AND alive_checked_at IS NOT DISTINCT FROM $8"
+    )
     for r in stale:
         if await _is_cancelled(pool, op_id):
             return
-        accs = await _accounts(pool, owner_id, [int(r["creator_acc_id"])], "post")
+        creator, peer = r["creator_acc_id"], r["tg_id"]
+        accs = await _accounts(pool, owner_id, [creator], "post")
         if not accs or not await try_claim_account(int(accs[0]["id"])):
             continue
         try:
-            out = await tg.check_alive(accs[0], int(r["tg_id"]), int(r["access_hash"] or 0))
+            out = await tg.check_alive(accs[0], peer, int(r["access_hash"] or 0))
         finally:
             await release_accounts([int(accs[0]["id"])])
         counters["checked"] += 1
+        identity = (
+            r["id"], owner_id, creator, peer, r["access_hash"], r["kind"], r["status"],
+            r["alive_checked_at"]
+        )
         if out.get("outcome") == "ok" and not out.get("restricted"):
-            await pool.execute("UPDATE farm_resources SET alive_checked_at=now() WHERE id=$1", r["id"])
-        elif out.get("outcome") in ("not_found",) or out.get("restricted"):
-            counters["lost"] += 1
             await pool.execute(
+                "UPDATE farm_resources SET alive_checked_at=now()" + snapshot_filter, *identity)
+        elif (out.get("outcome") == "not_found" or out.get("restricted")) and r["status"] in (
+            "warming", "ready",
+        ):
+            updated = await pool.fetchval(
                 "UPDATE farm_resources SET status='failed', alive_checked_at=now(), updated_at=now(), "
-                "last_error=$2 WHERE id=$1 AND status IN ('warming','ready')", r["id"],
+                "last_error=$9" + snapshot_filter + " RETURNING id", *identity,
                 "Ресурс заблокирован Telegram или недоступен создателю" if out.get("restricted")
                 else tg.short_reason(out))
+            if updated is not None:
+                counters["lost"] += 1
         await asyncio.sleep(rng.uniform(2, 6))
 
 
