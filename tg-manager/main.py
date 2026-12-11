@@ -1001,13 +1001,6 @@ async def main() -> None:
         "max_rechecks INTEGER NOT NULL DEFAULT 8, rest_hours INTEGER NOT NULL DEFAULT 24, "
         "notify_freed BOOLEAN NOT NULL DEFAULT TRUE, notify_stuck BOOLEAN NOT NULL DEFAULT TRUE, "
         "updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
-        # Починка CHECK плана подписки (schema_v189): код перешёл на тариф 'paid',
-        # а базовая схема разрешала только старые 'starter'/'pro'/'enterprise' —
-        # из-за чего ВСЯ выдача 'paid' (мини-апп, billing, восстановление подписок)
-        # падала с CheckViolationError. Разрешаем free/paid + старые имена.
-        "ALTER TABLE subscriptions DROP CONSTRAINT IF EXISTS subscriptions_plan_check",
-        "ALTER TABLE subscriptions ADD CONSTRAINT subscriptions_plan_check "
-        "CHECK (plan = ANY (ARRAY['free', 'paid', 'starter', 'pro', 'enterprise']))",
         # Профильные факты для риск-движка инвайтинга (schema_v160). Их читает
         # flood_engine.account_risk_factors в КАЖДОМ расчёте суточного лимита —
         # при лаге миграции запрос падал бы на каждом батче инвайта.
@@ -1151,9 +1144,10 @@ async def main() -> None:
         "CREATE INDEX IF NOT EXISTS idx_tg_cloud_storekeepers_owner ON tg_cloud_storekeepers(owner_id)",
     )
     try:
-        from database.startup_repairs import apply_startup_repairs
+        from database.startup_repairs import apply_startup_repairs, repair_subscription_plan_constraint
 
         await apply_startup_repairs(pool, startup_ddl, log)
+        await repair_subscription_plan_constraint(pool, log)
     except Exception:
         log.warning("startup: column repair pass did not finish", exc_info=True)
 
