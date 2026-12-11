@@ -18,14 +18,20 @@ async function openFloodGuard(botId) {
   _mountClassicScreen('s-floodguard','🛡 Защита от накрутки',()=>openFloodGuard(_fgBotId),{burger:true});
   push('s-floodguard');
   const body = document.getElementById('s-floodguard-body');
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  // Обёртка с id должна быть прозрачна для правил канта (.sb-pass).
+  if (body && !body.classList.contains('sb-pass')) {
+    body.outerHTML = body.outerHTML.replace(
+      'id="s-floodguard-body"', 'id="s-floodguard-body" class="sb-pass"');
+  }
+  const bodyEl = document.getElementById('s-floodguard-body');
+  bodyEl.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     _fgData = await api('/api/miniapp/flood/' + botId);
-    body.innerHTML = _fgRender(_fgData);
+    bodyEl.innerHTML = _fgRender(_fgData);
   } catch (e) {
     // errHtml всегда даёт кнопку выхода; своя вёрстка ошибки оставляла
     // экран без единой кнопки, а таббар на подэкране скрыт.
-    body.innerHTML = errHtml(errRu(e, 'Настройки защиты не загрузились'), 'openFloodGuard(' + JSON.stringify(botId) + ')');
+    bodyEl.innerHTML = errHtml(errRu(e, 'Настройки защиты не загрузились'), 'openFloodGuard(' + JSON.stringify(botId) + ')');
   }
 }
 

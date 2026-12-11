@@ -190,6 +190,10 @@ async function openSalesManager(botId) {
   _spScreen('s-sales', '🧑‍💼 Менеджеры продаж', ()=>openSalesManager());
   push('s-sales');
   const body = document.getElementById('s-sales-body');
+  if (body && !body.classList.contains('sb-pass')) {
+    body.outerHTML = body.outerHTML.replace(
+      'id="s-sales-body"', 'id="s-sales-body" class="sb-pass"');
+  }
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     const [pers, bots] = await Promise.all([
