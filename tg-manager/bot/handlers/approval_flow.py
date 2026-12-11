@@ -105,11 +105,14 @@ async def cb_approval_cancel(
     try:
         from services import operation_bus as _obus
 
-        await _obus.cancel(
+        cancelled = await _obus.cancel(
             pool, op_id, callback.from_user.id,
             allow=("waiting_approval",))
     except Exception:
         await callback.answer("⚠️ Не удалось отменить операцию. Попробуйте ещё раз через минуту.", show_alert=True)
+        return
+    if not cancelled:
+        await callback.answer("Действие по этой карточке уже недоступно. Обновите её.", show_alert=True)
         return
     await safe_answer(callback)
     from bot.callbacks import BmCb
