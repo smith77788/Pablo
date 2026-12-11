@@ -89,11 +89,15 @@ def test_targeted_recovery_keeps_exact_id_and_discards_late_list():
         pytest.skip("нужен node")
     script = """
 const assert = require('node:assert/strict');
-const box = {};
+const box = {replaceChildren(){ this.innerHTML = ''; }};
 const pending = [];
-let RMCH_ROWS = [], RMCH_TOTAL = 0;
-const document = {getElementById: () => box};
-const showModal = () => {};
+const scope = {pending:new Map()};
+const TK = 'fixture';
+const _editorAuth = () => scope;
+const modal = {visible:false, classList:{contains:() => modal.visible, remove:() => { modal.visible=false; }}};
+const document = {getElementById: id => id === 'mo-removed-channels' ? modal : box, addEventListener(){}};
+const window = {addEventListener(){}};
+const showModal = () => { modal.visible=true; };
 const empty = (...parts) => parts.join(' ');
 const esc = String, escJs = String;
 const listOf = (payload, key) => payload[key];
@@ -127,7 +131,8 @@ const api = path => new Promise(resolve => pending.push({path, resolve}));
   assert.doesNotMatch(box.innerHTML, /data-restore-channel=/);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
-    subprocess.run([node, "-"], input=js_function("openRemovedChannels") + "\n" + script,
+    subprocess.run([node, "-"], input="\n".join(js_function(fn) for fn in (
+        "clearRemovedChannelView", "removedChannelViewActive", "openRemovedChannels")) + "\n" + script,
                    text=True, check=True)
 
 
