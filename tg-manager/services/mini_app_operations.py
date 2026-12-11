@@ -1686,18 +1686,64 @@ def setup_routes(app: web.Application, pool) -> None:
         args = [uid, project_id] if project_id else [uid]
         where = "owner_id=$1" + (project_predicate("") if project_id else "")
         is_json = request.query.get("format") == "json"
+        target_counts = request.query.get("target_counts") == "1"
+        if target_counts and not project_id:
+            return _err("Подсчёт целей доступен только для выбранного проекта", 400)
         try:
             cap = 50_000
             count_column = (
                 f", (SELECT COUNT(*) FROM operation_queue WHERE {where}) AS export_total"
                 if is_json else ""
             )
-            # Choose the bounded, ordered page before looking up its target
-            # errors. Counts and data in JSON share this statement's snapshot.
+            # Keep the existing export work and JSON field for historical
+            # error events. Latest target outcomes are opt-in and additionally
+            # bounded before any sort, in the same snapshot.
+            target_ctes = target_columns = target_joins = ""
+            if target_counts:
+                target_ctes = f""",
+                    small_scope AS MATERIALIZED (
+                        SELECT id FROM selected LIMIT 101
+                    ), scope_budget AS MATERIALIZED (
+                        SELECT count(*) <= 100 AS allowed FROM small_scope
+                    ), receipt_prefix AS MATERIALIZED (
+                        SELECT ol.* FROM (
+                            SELECT id FROM small_scope WHERE (SELECT allowed FROM scope_budget)
+                        ) active_scope CROSS JOIN LATERAL (
+                            SELECT op_id, target, status, created_at, id
+                            FROM operation_log WHERE op_id=active_scope.id LIMIT 2001
+                        ) ol LIMIT 2001
+                    ), receipt_budget AS MATERIALIZED (
+                        SELECT count(*) <= 2000 AS allowed FROM receipt_prefix
+                    ), latest_targets AS (
+                        SELECT DISTINCT ON (ol.op_id,ol.target) ol.op_id, lower(btrim(ol.status)) AS state
+                        FROM receipt_prefix ol
+                        WHERE (SELECT allowed FROM receipt_budget)
+                          AND btrim(ol.target) <> '' AND lower(btrim(COALESCE(ol.status,''))) <> 'info'
+                          {_obus.REAL_TARGET_SQL.replace("target", "ol.target")}
+                        ORDER BY ol.op_id, ol.target, ol.created_at DESC, ol.id DESC
+                    ), target_totals AS (
+                        SELECT op_id,
+                               count(*) FILTER (WHERE state IN ('error','failed','fail','timeout')) AS failed
+                        FROM latest_targets GROUP BY op_id
+                    )"""
+                target_columns = """
+                    , CASE WHEN scope_budget.allowed AND receipt_budget.allowed
+                           AND NOT oq.targets_unverified THEN tt.failed END AS failed_targets
+                    , CASE WHEN NOT scope_budget.allowed THEN 'operation_limit'
+                           WHEN NOT receipt_budget.allowed THEN 'receipt_limit'
+                           WHEN oq.targets_unverified OR tt.op_id IS NULL THEN 'unverified'
+                           ELSE 'observed' END AS failed_targets_state"""
+                target_joins = """
+                    CROSS JOIN scope_budget CROSS JOIN receipt_budget
+                    LEFT JOIN target_totals tt ON tt.op_id=oq.id"""
+            target_policy = (
+                ", (journal_pruned IS TRUE OR COALESCE(result->'journal_unavailable'='true'::jsonb,FALSE))"
+                " AS targets_unverified" if target_counts else ""
+            )
             rows = await pool.fetch(
                 f"""WITH selected AS MATERIALIZED (
                         SELECT id, op_type, label, status, total_items, done_items,
-                               COALESCE(retry_count, 0) AS retry_count, created_at, finished_at
+                               COALESCE(retry_count, 0) AS retry_count, created_at, finished_at{target_policy}
                         FROM operation_queue WHERE {where}
                         ORDER BY created_at DESC, id DESC LIMIT ${len(args) + 1}
                     ), failures AS (
@@ -1705,9 +1751,11 @@ def setup_routes(app: web.Application, pool) -> None:
                         FROM selected JOIN operation_log ol ON ol.op_id=selected.id
                         WHERE ol.status='error' {_obus.REAL_TARGET_SQL}
                         GROUP BY ol.op_id
-                    )
-                    SELECT oq.*, COALESCE(f.n, 0) AS err_cnt{count_column}
-                    FROM selected oq LEFT JOIN failures f ON f.op_id=oq.id
+                    ){target_ctes}
+                    SELECT oq.id, oq.op_type, oq.label, oq.status, oq.total_items, oq.done_items,
+                           oq.retry_count, oq.created_at, oq.finished_at,
+                           COALESCE(f.n, 0) AS err_cnt{count_column}{target_columns}
+                    FROM selected oq LEFT JOIN failures f ON f.op_id=oq.id {target_joins}
                     ORDER BY oq.created_at DESC, oq.id DESC""",
                 *args, cap if is_json else cap + 1,
             )
@@ -1719,7 +1767,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     "total": total,
                     "truncated": total > len(rows),
                 })
-            header = ["ID", "Тип", "Метка", "Статус", "Всего", "Сделано", "Ошибок целей",
+            header = ["ID", "Тип", "Метка", "Статус", "Всего", "Сделано", "Ошибок в журнале (записей)",
                       "Создано", "Завершено", "Повторов запуска"]
             data = [[
                 r["id"], _obus.OP_REGISTRY.get(r["op_type"], {}).get("description") or r["op_type"],
@@ -1727,6 +1775,16 @@ def setup_routes(app: web.Application, pool) -> None:
                 r["total_items"] or 0, r["done_items"] or 0, r["err_cnt"],
                 str(r["created_at"] or ""), str(r["finished_at"] or ""), r["retry_count"],
             ] for r in rows[:cap]]
+            if target_counts:
+                header += ["Ошибочных целей по журналу", "Подсчёт целей"]
+                labels = {
+                    "operation_limit": "Лимит операций",
+                    "receipt_limit": "Лимит строк журнала",
+                    "unverified": "Не подтверждено",
+                    "observed": "По последним записям",
+                }
+                for cells, row in zip(data, rows):
+                    cells.extend((row["failed_targets"], labels[row["failed_targets_state"]]))
             if len(rows) > cap:
                 data.append(["", "", f"Выгрузка неполная: показаны последние {cap:,} операций.".replace(",", " ")]
                             + [""] * (len(header) - 3))
