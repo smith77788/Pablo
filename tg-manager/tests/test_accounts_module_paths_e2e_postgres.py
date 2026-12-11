@@ -72,11 +72,24 @@ def pool():
         p = _run(_boot())
     except Exception as exc:
         pytest.skip(f"Postgres недоступен: {str(exc)[:120]}")
-    yield p
-    _run(p.close())
     global _LOOP
-    if _LOOP is not None and not _LOOP.is_closed():
-        _LOOP.close()
+    try:
+        yield p
+    finally:
+        try:
+            # Upsert/import legitimately enqueue contact synchronization. This
+            # module does not dispatch those synthetic rows.
+            _run(p.execute(
+                "DELETE FROM operation_queue "
+                "WHERE owner_id=$1 AND op_type='contacts_push' AND status='pending'",
+                OWNER,
+            ))
+        finally:
+            try:
+                _run(p.close())
+            finally:
+                if _LOOP is not None and not _LOOP.is_closed():
+                    _LOOP.close()
 
 
 @pytest.fixture(autouse=True)

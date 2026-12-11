@@ -1,5 +1,6 @@
 """The Geo list and detail agree with the signed operation cancellation."""
 import asyncio
+from contextlib import AsyncExitStack
 import json
 import os
 from unittest.mock import AsyncMock
@@ -25,7 +26,20 @@ def test_cancelled_creation_is_not_running_even_with_stale_plan(monkeypatch):
     monkeypatch.setattr(operation_bus, "_enforce_immunity", AsyncMock(return_value=False))
 
     async def run():
-        async with asyncpg.create_pool(DSN,min_size=2,max_size=8) as pool:
+        async with (
+            asyncpg.create_pool(DSN, min_size=2, max_size=8) as pool,
+            AsyncExitStack() as cleanup,
+        ):
+            async def submit(uid, kind, params, **kwargs):
+                op_id = await operation_bus.submit(pool, uid, kind, params, **kwargs)
+                # Register as soon as a synthetic row exists, even if a later
+                # assertion fails. A different owner or ID remains untouched.
+                cleanup.push_async_callback(
+                    pool.execute, "DELETE FROM operation_queue WHERE id=$1 AND owner_id=$2",
+                    op_id, uid,
+                )
+                return op_id
+
             await pool.execute("INSERT INTO platform_users(user_id) VALUES($1),($2)", owner, other)
             async def plan(name, settings=None):
                 p = await pool.fetchval(
@@ -43,12 +57,12 @@ def test_cancelled_creation_is_not_running_even_with_stale_plan(monkeypatch):
             wave = await plan("Серия", {"rollout_key":"fixture-cancelled","rollout_wave":1,"count":2})
             next_wave = await plan("Серия", {"rollout_key":"fixture-cancelled","rollout_wave":2,"count":2})
             await pool.execute("UPDATE global_presence_plans SET status='pending' WHERE id=$1", next_wave)
-            pending_op = await operation_bus.submit(pool,owner,"global_presence_channel",{"plan_id":wave},total_items=2)
-            active_op = await operation_bus.submit(pool,owner,"global_presence_channel",{"plan_id":singles},total_items=2)
+            pending_op = await submit(owner,"global_presence_channel",{"plan_id":wave},total_items=2)
+            active_op = await submit(owner,"global_presence_channel",{"plan_id":singles},total_items=2)
             await pool.execute("UPDATE operation_queue SET status='running' WHERE id=$1",active_op)
-            await operation_bus.submit(pool,other,"global_presence_channel",{"plan_id":singles},total_items=9)
+            await submit(other,"global_presence_channel",{"plan_id":singles},total_items=9)
             # Related non-creation operations must not affect the plan.
-            await operation_bus.submit(pool,owner,"check_accounts_health",{"plan_id":singles},total_items=1)
+            await submit(owner,"check_accounts_health",{"plan_id":singles},total_items=1)
             assert await operation_bus.cancel(pool,active_op,owner)
             assert await operation_bus.cancel(pool,pending_op,owner)
             assert await pool.fetchval(
@@ -74,8 +88,8 @@ def test_cancelled_creation_is_not_running_even_with_stale_plan(monkeypatch):
                     if p==wave:
                         assert result["rollout"][0]["status"]=="cancelled"
                 # A newer accepted retry is real activity, not hidden by the old cancellation.
-                retry=await operation_bus.submit(
-                    pool,owner,"global_presence_channel",{"plan_id":singles,"retry_of_op":active_op},
+                retry=await submit(
+                    owner,"global_presence_channel",{"plan_id":singles,"retry_of_op":active_op},
                     total_items=1,dedup_window_sec=0,
                 )
                 await pool.execute("UPDATE operation_queue SET status='running' WHERE id=$1",retry)
