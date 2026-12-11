@@ -123,6 +123,12 @@ async def test_health_revalidates_each_account_after_previous_probe(monkeypatch,
 
         monkeypatch.setattr(account_manager, "check_account_status_full", probe)
         op_worker.init_op_worker_pool(pool)
+        # Сброс аренды/окна replica_guard: фоновые циклы прошлых тестов
+        # иначе дают acquire=False и «pool is closing» на claim.
+        from services import replica_guard as _rguard
+        monkeypatch.setattr(_rguard, "_lease_held_by", None)
+        monkeypatch.setattr(_rguard, "_local_lease_windows", {})
+
         try:
             params = {"account_ids": ids, "check_spambot": False}
             if admin_case:
