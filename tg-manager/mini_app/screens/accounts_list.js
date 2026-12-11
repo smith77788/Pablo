@@ -592,14 +592,11 @@ async function exportAccountsJson() {
 let _accCardSequence = 0;
 async function openAccount(accId) {
   const seq = ++_accCardSequence, session = _editorAuth();
-  const visible = () => seq === _accCardSequence &&
+  const visible = () => seq === _accCardSequence && STACK.at(-1) === 's-accdetail' &&
     document.getElementById('s-accdetail')?.classList.contains('show');
   const active = () => visible() && session === _editorAuth();
   const id = typeof accId === 'string' && /^[1-9]\d{0,9}$/.test(accId) ? Number(accId) : accId;
   const valid = Number.isInteger(id) && id > 0 && id <= 2147483647;
-  // Риск бана — вместе с карточкой, а не после полного ответа: владелец
-  // приходит в карточку именно за этим.
-  if (valid) loadAccBanRisk(accId);
   const resourceMenu = prepareResourceCardMenu('acd-resource-menu', 'account', id);
   window._accDetail = null;
   const a = valid && CUR_ACCS.find(x=>x.id==id);
@@ -612,7 +609,7 @@ async function openAccount(accId) {
     return;
   }
   try {
-    const d = await api('/api/miniapp/account/'+id, {editorScope:session});
+    const d = await api('/api/miniapp/account/'+id, {editorScope:session, editorActive:active});
     if (!visible()) return;
     if (!active()) throw new Error('Сеанс изменился');
     if (d?.account?.id !== id) throw new Error('Ответ не совпал с выбранным аккаунтом.');
@@ -620,7 +617,7 @@ async function openAccount(accId) {
         + '<div id="acdBanRisk" style="padding:0 16px 10px"></div>');
     window._accDetail = d.account;
     resourceMenu(d.account);
-    loadAccBanRisk(id, active, session);
+    loadAccBanRisk(id, document.getElementById('acdBanRisk'), active, session);
   } catch(e) {
     if (!visible()) return;
     if (!active()) {
@@ -636,27 +633,21 @@ async function openAccount(accId) {
 // тревогу в Telegram при «критично», но спросить балл по своей воле было
 // негде: владелец узнавал о риске только из тревоги — поздно и только про
 // критичные.
-async function loadAccBanRisk(accId, isCurrent, session) {
-  isCurrent = isCurrent || (() => true);
-  session = session || _editorAuth();
-  const host = document.getElementById('acd-body') || document.getElementById('s-accdetail');
-  let el = document.getElementById('acdBanRisk');
-  if (!el && host) {
-    host.insertAdjacentHTML('beforeend', '<div id="acdBanRisk" style="padding:0 16px 10px"></div>');
-    el = document.getElementById('acdBanRisk');
-  }
-  if (!el) return;
+async function loadAccBanRisk(accId, el, isCurrent, session) {
+  const active = () => el?.isConnected && isCurrent() && session?.proof &&
+    session.proof === _deviceProof;
+  if (!active()) return;
   el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Считаю риск бана…</div>';
   let d;
   try {
-    d = await api('/api/miniapp/account/' + accId + '/ban_risk', {editorScope:session});
+    d = await api('/api/miniapp/account/' + accId + '/ban_risk', {editorScope:session, editorActive:active});
   } catch (e) {
-    if (!el.isConnected || !isCurrent()) return;
+    if (!active()) return;
     el.innerHTML = '<div style="font-size:12px;color:var(--hint)">'
       + esc(errRu(e, 'Риск бана не посчитался')) + '</div>';
     return;
   }
-  if (!el.isConnected || !isCurrent()) return;
+  if (!active()) return;
   if (d.failed || typeof d.risk_score !== 'number' || !Number.isFinite(d.risk_score)) {
     // Ноль баллов читается как «всё спокойно» — а посчитать не вышло.
     el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Риск бана посчитать не вышло — это не «риск низкий».</div>';
