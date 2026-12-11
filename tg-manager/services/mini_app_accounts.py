@@ -2694,8 +2694,7 @@ def setup_routes(app: web.Application, pool) -> None:
         было негде. Владелец узнавал о риске только из тревоги, то есть
         слишком поздно и только про критичные.
 
-        Владение проверяем ДО движка: он берёт аккаунт по одному id, без
-        владельца, и дверь обязана отсечь чужой аккаунт сама.
+        Текущий аккаунт и журнал читаются в одном запросе с проверкой владельца.
         """
         uid = _get_uid(request)
         if not uid:
@@ -2704,17 +2703,16 @@ def setup_routes(app: web.Application, pool) -> None:
             acc_id = int(request.match_info["acc_id"])
         except (KeyError, ValueError):
             return _err("Неверный идентификатор аккаунта", 400)
-        own = await _safe_fetchval(
-            pool, "SELECT 1 FROM tg_accounts WHERE id=$1 AND owner_id=$2",
-            acc_id, uid)
-        if not own:
+        if not 0 < acc_id <= 2147483647:
             return _err("Аккаунт не найден", 404)
         try:
             from services import behavioral_engine as _be
-            pred = await _be.predict_ban_risk(pool, acc_id)
+            pred = await _be.predict_owned_ban_risk(pool, acc_id, uid)
         except Exception:
             log.exception("account_ban_risk uid=%s acc=%s", uid, acc_id)
             return _err(_INTERNAL_ERROR, 500)
+        if pred is None:
+            return _err("Аккаунт не найден", 404)
         level = pred.get("risk_level") or "unknown"
         return _json_resp({
             "account_id": acc_id,
