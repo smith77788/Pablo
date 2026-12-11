@@ -602,24 +602,31 @@ async function saveBotExtraUsername(clear) {
 
 async function openBotNote(botId) {
   push('s-botnote');
-  _botNoteLoad(botId);
+  return _botNoteLoad(botId);
 }
 
 async function saveBotNote() {
-  const ta = document.getElementById('noteText');
-  const errEl = document.getElementById('noteErr');
-  // Сохранять то, чего не видели, нельзя: прошлая заметка ушла бы под запись.
-  if (!ta.dataset.loaded) {
-    errEl.textContent = 'Заметка ещё не загрузилась — сохранение затёрло бы прошлую.';
-    return;
-  }
-  const note = ta.value.trim();
-  errEl.textContent='';
-  try {
-    await api('/api/miniapp/bot/'+NOTE_BOT_ID+'/note', {method:'PUT', body:JSON.stringify({note})});
-    toast(note ? '✅ Заметка сохранена' : '🗑 Заметка удалена');
+  const view=_botNoteView;
+  if(!_botNoteCurrent(view)){_botNoteSessionChanged(view);return;}
+  if(!view.loaded||view.pending)return;
+  const {input,error,save,id,scope}=view;
+  const note=input.value.trim();
+  error.textContent='';
+  view.pending=input.readOnly=save.disabled=true;
+  try{
+    const result=await api('/api/miniapp/bot/'+id+'/note',{method:'PUT',body:JSON.stringify({note}),
+      editorScope:scope,editorActive:()=>_botNoteAttached(view)});
+    if(!_botNoteCurrent(view)){_botNoteSessionChanged(view);return;}
+    if(result?.ok!==true)throw Error('Не удалось подтвердить сохранение');
+    toast(note?'✅ Заметка сохранена':'🗑 Заметка удалена');
     back();
-  } catch(e) { errEl.textContent=errRu(e,'Ошибка'); }
+  }catch(e){
+    if(_botNoteCurrent(view))error.textContent=errRu(e,'Не удалось сохранить заметку');
+    else _botNoteSessionChanged(view);
+  }finally{
+    view.pending=false;
+    if(_botNoteCurrent(view)&&view.loaded)input.readOnly=save.disabled=false;
+  }
 }
 
 async function openBotCommands(botId) {

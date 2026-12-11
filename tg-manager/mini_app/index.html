@@ -6004,7 +6004,7 @@ textarea.ff-control{resize:vertical}
   <div class="hdr">
     <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
     <div class="hdr-title">📝 Заметка к боту</div>
-    <div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:13px" onclick="saveBotNote()">Сохранить</button></div>
+    <div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:13px" id="botNoteSave" onclick="saveBotNote()" disabled>Сохранить</button></div>
   </div>
   <div class="sub-sb" style="padding:12px 0">
     <div class="card" style="font-size:13px;color:var(--hint);margin-bottom:10px">
@@ -10834,7 +10834,7 @@ function invalidResourceNotice(msg) {
 // Теперь обновление одно, а его результат общий: все ждут одно и то же обещание
 // и повторяют запрос уже с новым токеном. Ссылка обнуляется по завершении, так
 // что следующий 401 (и неудачная попытка) обновит токен заново.
-let _reAuthInFlight = null, _editorScope;
+let _reAuthInFlight = null, _editorScope, _botNoteView;
 function _editorProof() {
   if(tg.initData) return 'tg:'+(_mirrorId()||'')+':'+tg.initData;
   try { return localStorage.getItem(DEVICE_TOKEN_KEY); } catch(_) { return null; }
@@ -10845,6 +10845,7 @@ function _editorAuth() {
     _editorScope={token:TK,proof,pending:new Map()};
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
     if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
+    if(typeof _botNoteScopeChanged==='function') _botNoteScopeChanged(_editorScope);
   }
   return _editorScope;
 }
@@ -14095,7 +14096,8 @@ document.addEventListener('click', function(ev) {
   const b = ev.target && ev.target.closest && ev.target.closest('button.btn-p');
   // В окнах не трогаем: там мастера, где «Далее» жмут подряд по шагам, и
   // запуск в окне обычно уже сам гасит свою кнопку.
-  if (!b || b.disabled || b.dataset.waiting || (b.closest && b.closest('.mbg'))) return;
+  // Заметка управляет кнопкой до записи или смены сеанса, без таймера.
+  if (!b || b.id==='botNoteSave' || b.disabled || b.dataset.waiting || (b.closest && b.closest('.mbg'))) return;
   const was = b.innerHTML;
   b.dataset.waiting = '1';
   setTimeout(function(){
@@ -22553,44 +22555,65 @@ function startCampaignFromCohort(key) {
 }
 
 // ── Bot Note ───────────────────────────────────────────
-let NOTE_BOT_ID = null;
-// Заметка к боту открывалась с пустым полем, а текст с сервера подставлялся
-// ПОВЕРХ него. Кто начинал печатать, не дождавшись ответа, терял написанное:
-// через секунду его слова молча заменял прошлый вариант заметки. Второй случай
-// того же — быстро открыть заметку одного бота, вернуться и открыть другого:
-// поздний ответ первого приземлялся в поле второго.
-let _noteReq = 0;   // токен запроса: чужой ответ не приземляется в открытое поле
-
-
-// Повтор после сбоя вызывает ИМЕННО загрузку: открывашка заново сбрасывает
-// состояние экрана. (Прежде здесь стояло «push() положил бы экран в стек
-// дважды» — это больше не так: push() игнорирует повтор того же верхнего id.)
+function _botNoteAttached(view) {
+  return !!view&&view===_botNoteView&&view.root.isConnected&&STACK.at(-1)==='s-botnote'&&view.root.classList.contains('show');
+}
+function _botNoteCurrent(view) {
+  return _botNoteAttached(view)&&!!TK&&!!view.scope.proof&&view.scope===_editorAuth();
+}
+function _retireBotNote(view, changed=false) {
+  if(!view||view!==_botNoteView)return;
+  _botNoteView=null;
+  view.life.abort();
+  view.observer?.disconnect();
+  view.input.value=view.input.placeholder='';
+  view.input.readOnly=view.save.disabled=true;
+  view.error.textContent=changed?'Сеанс изменился. Откройте заметку заново.':'';
+}
+function _botNoteScopeChanged(scope) {
+  const view=_botNoteView;
+  if(view&&view.scope!==scope)_retireBotNote(view,_botNoteAttached(view));
+}
+function _botNoteSessionChanged(view) {
+  if(_botNoteAttached(view))_retireBotNote(view,true);
+}
 async function _botNoteLoad(botId) {
-  NOTE_BOT_ID = botId;
-  const my = ++_noteReq;
-  const ta = document.getElementById('noteText');
-  const err = document.getElementById('noteErr');
-  err.textContent = '';
-  ta.value = '';
-  // Поле под замком, пока текст не пришёл, — печатать не во что затирать.
-  ta.readOnly = true;
-  ta.dataset.loaded = '';
-  ta.placeholder = 'Загрузка заметки…';
-  try {
-    const d = await api('/api/miniapp/bot/'+botId+'/note');
-    if (my !== _noteReq) return;   // поле уже про другого бота
-    ta.value = d.note||'';
-    ta.readOnly = false;
-    ta.dataset.loaded = '1';
-    ta.placeholder = 'Например: продажи, тест, клиент X...';
-  } catch(e) {
-    if (my !== _noteReq) return;
-    // Поле остаётся закрытым: сохранить сейчас — значит затереть заметку,
-    // которой мы так и не увидели.
-    ta.placeholder = 'Заметка не загрузилась';
-    err.innerHTML = esc(errRu(e,'Не удалось загрузить заметку'))
-      + ' <span style="color:var(--accent);cursor:pointer;text-decoration:underline" '
-      + `onclick="_botNoteLoad(${Number(botId)})">↺ Повторить</span>`;
+  const id=typeof botId==='string'?botId:Number.isSafeInteger(botId)?String(botId):'';
+  const root=document.getElementById('s-botnote'),input=document.getElementById('noteText');
+  const error=document.getElementById('noteErr'),save=document.getElementById('botNoteSave');
+  _retireBotNote(_botNoteView);
+  const scope=_editorAuth(),life=new AbortController();
+  const view=_botNoteView={id,root,input,error,save,scope,life,loaded:false,pending:false};
+  error.textContent='';
+  input.value=input.placeholder='';
+  input.readOnly=save.disabled=true;
+  if(!TK||!scope.proof){_botNoteSessionChanged(view);return;}
+  const check=()=>{
+    if(!_botNoteAttached(view))_retireBotNote(view);
+    else if(!_botNoteCurrent(view))_botNoteSessionChanged(view);
+  };
+  view.observer=new MutationObserver(check);
+  view.observer.observe(root,{attributes:true,attributeFilter:['class']});
+  const opts={signal:life.signal};
+  for(const event of ['focus','pageshow','storage'])window.addEventListener(event,check,opts);
+  document.addEventListener('visibilitychange',check,opts);
+  if(!/^[1-9]\d{0,18}$/.test(id)||(id.length===19&&id>'9223372036854775807')){
+    error.textContent='Не удалось определить бота. Откройте заметку из карточки.';
+    return;
+  }
+  input.placeholder='Загрузка заметки…';
+  try{
+    const d=await api('/api/miniapp/bot/'+id+'/note',{editorScope:view.scope,editorActive:()=>_botNoteAttached(view)});
+    if(!_botNoteCurrent(view)){_botNoteSessionChanged(view);return;}
+    if(typeof d?.note!=='string')throw Error();
+    view.loaded=true;
+    input.value=d.note;
+    input.readOnly=save.disabled=false;
+    input.placeholder='Например: продажи, тест, клиент X…';
+  }catch(e){
+    if(!_botNoteCurrent(view)){_botNoteSessionChanged(view);return;}
+    input.placeholder='Заметка не загрузилась';
+    error.innerHTML=errHtml(errRu(e,'Не удалось загрузить заметку'),retryCall('_botNoteLoad',id));
   }
 }
 
