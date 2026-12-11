@@ -23,6 +23,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tests.miniapp_source import spinner_declaration
+
 HTML = (Path(__file__).resolve().parent.parent / "mini_app" / "index.html").read_text(encoding="utf-8")
 _JS = "\n".join(re.findall(r"<script>(.*?)</script>", HTML, re.DOTALL))
 
@@ -45,9 +47,13 @@ def _catch_bodies(body: str):
 
 def _stuck_spinner_functions(src: str | None = None):
     risky = []
+    source = _JS if src is None else src
+    shared = bool(spinner_declaration(source))
     for name, body in re.findall(r"(?:async )?function (\w+)\([^)]*\)\s*\{(.*?)\n\}",
-                                 src if src is not None else _JS, re.DOTALL):
-        if "spin-wrap" not in body:
+                                 source, re.DOTALL):
+        if "spin-wrap" not in body and not (shared and re.search(
+            r"(?<![\w$.])_spinHtml(?![\w$])", body,
+        )):
             continue
         for c in _catch_bodies(body):
             if "toast" in c and not any(k in c for k in _REDRAW):
@@ -62,6 +68,14 @@ def test_the_measurer_still_sees_a_real_dead_end():
             "  txt('box', '<div class=\"spin-wrap\"><div class=\"spin\"></div></div>');\n"
             "  try { go(); } catch (e) { toast('ошибка'); }\n}\n")
     assert _stuck_spinner_functions(sick) == ["loadSick"]
+
+
+def test_the_measurer_uses_the_real_shared_spinner_dependency():
+    declaration = 'const _spinHtml = \'<div class="spin-wrap"><div class="spin"></div></div>\';\n'
+    sick = "function loadSick() {\n  txt('box', _spinHtml);\n  try {go();} catch(e) {toast('oops');}\n}\n"
+    assert _stuck_spinner_functions(sick) == []
+    assert _stuck_spinner_functions(declaration + sick) == ["loadSick"]
+    assert _stuck_spinner_functions(declaration + sick.replace("toast('oops')", "txt('box', 'oops')")) == []
 
 
 def test_the_measurer_does_not_flag_an_early_return_for_load_more():

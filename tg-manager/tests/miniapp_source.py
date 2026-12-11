@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import functools
 import pathlib
+import re
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MINI_APP = ROOT / "mini_app"
@@ -29,6 +30,16 @@ MINI_APP = ROOT / "mini_app"
 def miniapp_html() -> str:
     """Только разметка — index.html как есть."""
     return (MINI_APP / "index.html").read_text(encoding="utf-8")
+
+
+def spinner_declaration(src: str | None = None) -> str:
+    """Exact real declaration for regex guards and isolated Node fixtures."""
+    source = miniapp_html() if src is None else src
+    matches = re.findall(
+        r'''(?m)^[ \t]*const[ \t]+_spinHtml[ \t]*=[ \t]*'<div class="spin-wrap"><div class="spin"></div></div>'[ \t]*;''',
+        source,
+    )
+    return matches[0] if len(matches) == 1 else ""
 
 
 @functools.lru_cache(maxsize=1)

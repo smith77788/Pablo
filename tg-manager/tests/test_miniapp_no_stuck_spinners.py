@@ -17,6 +17,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tests.miniapp_source import spinner_declaration
+
 MINI = Path(__file__).resolve().parents[1] / "mini_app"
 
 # Контейнеры, которые снимает не `catch`, а другой механизм.
@@ -48,8 +50,11 @@ def _all_src() -> str:
 
 
 def _spinner_containers(src: str) -> set[str]:
-    return set(re.findall(
+    result = set(re.findall(
         r"""txt\(\s*['"]([\w-]+)['"]\s*,\s*['"`]<div class="spin-wrap\"""", src))
+    if spinner_declaration(src):
+        result.update(re.findall(r'''txt\(\s*['"]([\w-]+)['"]\s*,\s*_spinHtml\s*\)''', src))
+    return result
 
 
 def _catch_bodies(src: str) -> str:
@@ -80,13 +85,25 @@ def test_spinner_detector_sees_the_screens():
     assert len(_spinner_containers(_all_src())) > 100
 
 
-def test_every_spinner_is_cleared_when_the_request_fails():
-    src = _all_src()
+def _uncleared_spinner_containers(src: str) -> list[str]:
     catches = _catch_bodies(src)
-    stuck = sorted(
+    return sorted(
         cid for cid in _spinner_containers(src)
         if cid not in SPINNER_EXCEPTIONS
         and not re.search(r"""['"]""" + re.escape(cid) + r"""['"]""", catches))
+
+
+def test_shared_spinner_does_not_hide_missing_catch_redraw():
+    declaration = 'const _spinHtml = \'<div class="spin-wrap"><div class="spin"></div></div>\';\n'
+    sick = "async function load() {txt('fixture', _spinHtml); try {await f();} catch(e) {toast('Ошибка');}}"
+    assert _spinner_containers(sick) == set()
+    assert _spinner_containers(declaration + sick) == {'fixture'}
+    assert _uncleared_spinner_containers(declaration + sick) == ['fixture']
+    assert _uncleared_spinner_containers(declaration + sick.replace("toast('Ошибка')", "txt('fixture', 'Ошибка')")) == []
+
+
+def test_every_spinner_is_cleared_when_the_request_fails():
+    stuck = _uncleared_spinner_containers(_all_src())
     assert not stuck, (
         "при ошибке эти контейнеры остаются в вечной загрузке — экран без "
         "единой кнопки:\n  " + "\n  ".join(stuck))
