@@ -220,6 +220,14 @@ jobs:
           printf 'PLAYWRIGHT_BROWSERS_PATH=%s\nPLAYWRIGHT_JS=%s\nCHROME_BIN=%s\n' \
             "$PLAYWRIGHT_BROWSERS_PATH" "$PLAYWRIGHT_JS" "$CHROME_BIN" >> "$GITHUB_ENV"
 
+      - name: Install pinned TypeScript for AST checks
+        run: |
+          ts_root="$RUNNER_TEMP/infragram-typescript"
+          npm install --prefix "$ts_root" --no-save --no-package-lock --ignore-scripts typescript@5.9.3
+          ts_pkg="$ts_root/node_modules/typescript"
+          node -e 'if(require(process.argv[1]+"/package.json").version!=="5.9.3")process.exit(1)' "$ts_pkg"
+          printf 'INFRAGRAM_TEST_TYPESCRIPT=%s\n' "$ts_pkg" >> "$GITHUB_ENV"
+
       - name: Run tests
         # Схему по базе раскатывают сами тесты (все schema*.sql по возрастанию
         # версии) — отдельного шага миграций не нужно.

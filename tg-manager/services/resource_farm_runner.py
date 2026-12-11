@@ -50,6 +50,46 @@ async def _recent_op(pool, owner_id: int, op_type: str, seconds: float) -> bool:
         owner_id, op_type, float(seconds)))
 
 
+async def _has_tend_work(pool, owner_id: int) -> bool:
+    """Есть ли у владельца КОНКРЕТНАЯ работа для такта отлёжки.
+
+    Жалоба владельца: ферма каждые 15 минут создаёт «Ферма: отлёжка», которая
+    «завершена», но не сделала ничего («пустые операции, которые ничего не
+    делают»). Такт запускался по любому ресурсу владельца, а живость (вступления,
+    просмотры, реплики) в такте — вероятностная: почти каждый бросок кубика —
+    ничего. Поэтому операцию заводим ТОЛЬКО под конкретную работу, а живость
+    едет попутно в тех тактах, что уже запущены ради неё.
+
+    Конкретная работа = то, что исполнитель (exec_tend/_maintain) реально
+    делает, а не «может быть»: пост канала/группы к сроку, пост бота к сроку,
+    бот без канала-хозяина (ему нужен подвес) или ресурс, которому пора на
+    суточную проверку живости. Предикаты ОБЯЗАНЫ совпадать с выборками
+    exec_tend/_maintain — стережёт
+    tests/test_farm_tend_precheck_matches_executor.py.
+    """
+    return bool(await pool.fetchval(
+        """SELECT 1 WHERE
+             EXISTS (SELECT 1 FROM farm_resources
+                      WHERE owner_id=$1 AND kind IN ('channel','group')
+                        AND status IN ('warming','ready','reserved')
+                        AND next_post_at <= now() AND tg_id IS NOT NULL)
+          OR EXISTS (SELECT 1 FROM farm_resources
+                      WHERE owner_id=$1 AND kind='bot'
+                        AND status IN ('warming','ready','reserved')
+                        AND next_post_at <= now())
+          OR EXISTS (SELECT 1 FROM farm_resources
+                      WHERE owner_id=$1 AND kind='bot' AND host_resource_id IS NULL
+                        AND bot_username IS NOT NULL
+                        AND status IN ('warming','ready','reserved'))
+          OR EXISTS (SELECT 1 FROM farm_resources
+                      WHERE owner_id=$1 AND kind IN ('channel','group')
+                        AND status IN ('warming','ready','reserved')
+                        AND creator_acc_id > 0 AND tg_id <> 0
+                        AND (alive_checked_at IS NULL
+                             OR alive_checked_at < now() - interval '24 hours'))""",
+        owner_id))
+
+
 async def _submit(pool, owner_id: int, op_type: str, params: dict, label: str) -> int | None:
     # Все операции этого цикла ставит сам цикл, а не владелец, поэтому в params
     # у них "scheduled": True. По этому флагу исполнитель не шлёт «принята
@@ -91,6 +131,10 @@ async def run_once(pool, bot=None) -> dict:
         oid = int(o["owner_id"])
         try:
             if await _live_op(pool, oid, "farm_tend") or await _recent_op(pool, oid, "farm_tend", _TEND_EVERY_S):
+                continue
+            # Не заводим операцию, если конкретной работы нет: пустая «отлёжка»
+            # каждые 15 минут засоряла список операций владельца.
+            if not await _has_tend_work(pool, oid):
                 continue
             if await _submit(pool, oid, "farm_tend", {"tick": datetime.now(timezone.utc).strftime("%Y%m%d%H%M"),
                                                        "scheduled": True},
