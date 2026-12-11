@@ -2304,26 +2304,16 @@ async def retry_family_ids(
     return family
 
 
-async def owned_recovery_journal_family(pool: asyncpg.Pool, op_id: int, owner_id: int) -> list[int]:
-    """Bounded receipt witness. Do not return a prefix as a complete journal."""
+async def owned_recovery_journal_family(conn: asyncpg.Connection, op_id: int, owner_id: int) -> list[int]:
+    """Bounded receipt witness, read in the caller's read-only snapshot."""
     def unavailable():
         return RetryChainUnreadable("Полную цепочку журнала владельца подтвердить не удалось")
-
-    async def read(query, sql, *args):
-        for attempt in range(2):
-            try:
-                return await query(sql, *args)
-            except Exception:
-                if attempt:
-                    raise unavailable() from None
-                await asyncio.sleep(_CHAIN_READ_RETRY_DELAY_S)
 
     family = [op_id]
     seen = {op_id}
     current = op_id
     for depth in range(RETRY_CHAIN_MAX + 1):
-        row = await read(
-            pool.fetchrow,
+        row = await conn.fetchrow(
             "SELECT params->>'retry_of_op' AS src FROM operation_queue WHERE id=$1 AND owner_id=$2",
             current, owner_id,
         )
@@ -2346,8 +2336,7 @@ async def owned_recovery_journal_family(pool: asyncpg.Pool, op_id: int, owner_id
     frontier = list(family)
     for depth in range(RETRY_CHAIN_MAX + 1):
         remaining = RETRY_FAMILY_MAX - len(family)
-        rows = await read(
-            pool.fetch,
+        rows = await conn.fetch(
             """SELECT id FROM operation_queue WHERE owner_id=$1
                  AND params->>'retry_of_op' = ANY($2::text[])
                  AND NOT (id = ANY($3::bigint[]))

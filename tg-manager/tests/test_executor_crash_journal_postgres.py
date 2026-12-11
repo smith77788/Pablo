@@ -1,5 +1,6 @@
 """An executor exception is not a zero-target receipt if the journal is unreadable."""
 import json
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 import asyncpg
@@ -52,9 +53,12 @@ async def test_executor_crash_does_not_invent_target_counts(
                 row["id"],
             )
 
-        class JournalBoundary:
+        class ReceiptConnection:
+            def __init__(self, conn):
+                self.conn = conn
+
             def __getattr__(self, name):
-                return getattr(real, name)
+                return getattr(self.conn, name)
 
             async def fetchrow(self, sql, *args, **kwargs):
                 if "count(*) FILTER (WHERE ok)" in sql and "operation_log" in sql:
@@ -71,7 +75,16 @@ async def test_executor_crash_does_not_invent_target_counts(
                         )
                     if case == "unknown" or interleave:
                         raise ConnectionError("synthetic journal read outage")
-                return await real.fetchrow(sql, *args, **kwargs)
+                return await self.conn.fetchrow(sql, *args, **kwargs)
+
+        class JournalBoundary:
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            @asynccontextmanager
+            async def acquire(self, *args, **kwargs):
+                async with real.acquire(*args, **kwargs) as conn:
+                    yield ReceiptConnection(conn)
 
         await op_worker._run_op_task(JournalBoundary(), None, dict(row))
         handler.assert_awaited_once()

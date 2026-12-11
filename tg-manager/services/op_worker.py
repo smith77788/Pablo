@@ -2164,6 +2164,24 @@ async def _single_account_parked(
     return None
 
 
+async def _owned_journal_count_row(pool, op_id, owner_id, query):
+    """One as-of view of lineage and receipts; retry only the whole read."""
+    async with asyncio.timeout(3.0):
+        for attempt in range(2):
+            try:
+                async with pool.acquire() as conn:
+                    async with conn.transaction(isolation="repeatable_read", readonly=True):
+                        ids = await _obus_reg.owned_recovery_journal_family(conn, op_id, owner_id)
+                        return await conn.fetchrow(query, ids, owner_id)
+            except _obus_reg.RetryChainUnreadable:
+                raise
+            except Exception:
+                if attempt:
+                    raise
+                # Never retry a statement on a failed or earlier snapshot.
+                await asyncio.sleep(_JOURNAL_READ_RETRY_DELAY_S)
+
+
 async def _journal_counters(
     pool: "asyncpg.Pool", op_id: int, *, recovery_owner_id: int | None = None,
     unknown_on_error: bool = False,
@@ -2194,21 +2212,24 @@ async def _journal_counters(
         " AND op_id IN (SELECT id FROM operation_queue WHERE owner_id=$2 "
         "AND id = ANY($1::bigint[])) " if strict else ""
     )
+    query = (
+        "SELECT count(*) FILTER (WHERE ok) AS ok_n, "
+        "       count(*) FILTER (WHERE NOT ok) AS failed_n "
+        "  FROM (SELECT target, bool_or(status='ok') AS ok "
+        "          FROM operation_log "
+        "         WHERE op_id = ANY($1::bigint[]) AND target IS NOT NULL "
+        + _obus_reg.REAL_TARGET_SQL + owner_scope +
+        "           AND status IN ('ok', 'error') "
+        "         GROUP BY target) t"
+    )
     try:
-        row = await _retrying_fetchrow(
-            pool,
-            "SELECT count(*) FILTER (WHERE ok) AS ok_n, "
-            "       count(*) FILTER (WHERE NOT ok) AS failed_n "
-            "  FROM (SELECT target, bool_or(status='ok') AS ok "
-            "          FROM operation_log "
-            "         WHERE op_id = ANY($1::bigint[]) AND target IS NOT NULL "
-            + _obus_reg.REAL_TARGET_SQL + owner_scope +
-            "           AND status IN ('ok', 'error') "
-            "         GROUP BY target) t",
-            (await _obus_reg.owned_recovery_journal_family(pool, op_id, recovery_owner_id)
-             if strict else await _obus_reg.retry_family_ids(pool, op_id, strict=False)),
-            *((recovery_owner_id,) if strict else ()),
-            log_ctx=f"[journal_counters op={op_id}]")
+        if strict:
+            row = await _owned_journal_count_row(pool, op_id, recovery_owner_id, query)
+        else:
+            row = await _retrying_fetchrow(
+                pool, query, await _obus_reg.retry_family_ids(pool, op_id, strict=False),
+                log_ctx=f"[journal_counters op={op_id}]",
+            )
     except Exception:
         if strict:
             raise

@@ -25,6 +25,7 @@ import asyncio
 import json
 import os
 import pathlib
+from contextlib import asynccontextmanager
 
 import pytest
 
@@ -53,16 +54,34 @@ def _read(rel: str) -> str:
 
 
 class _Pool:
-    def __init__(self, *, was="pending", ok_n=0, failed_n=0, found=True):
+    def __init__(self, *, was="pending", ok_n=0, failed_n=0, found=True, lineage_known=True):
         self.was, self.found = was, found
         self.ok_n, self.failed_n = ok_n, failed_n
+        self.lineage_known = lineage_known
+        self.in_snapshot = False
         self.executed: list[tuple] = []
+
+    @asynccontextmanager
+    async def acquire(self):
+        yield self
+
+    @asynccontextmanager
+    async def transaction(self, *, isolation, readonly):
+        assert isolation == "repeatable_read" and readonly
+        assert not self.in_snapshot
+        self.in_snapshot = True
+        try:
+            yield
+        finally:
+            self.in_snapshot = False
 
     async def fetchrow(self, query, *args):
         if "operation_log" in query:
+            assert self.in_snapshot and args == ([77], 555)
             return {"ok_n": self.ok_n, "failed_n": self.failed_n}
         if "SELECT params" in query:
-            return None
+            assert self.in_snapshot and args == (77, 555)
+            return {"src": None} if self.lineage_known else None
         if not self.found:
             return None
         self.executed.append((query, args))
@@ -70,9 +89,11 @@ class _Pool:
                 "params": json.dumps({"account_ids": [3]}), "finished_at": None}
 
     async def fetch(self, query, *args):
+        assert self.in_snapshot and args[:3] == (555, ["77"], [77])
         return []
 
     async def execute(self, query, *args):
+        assert not self.in_snapshot
         self.executed.append((query, args))
         return "UPDATE 1"
 
@@ -139,6 +160,14 @@ def test_the_outcome_is_announced(spies):
         "пара к op_queued не замкнулась: память организма об отмене не узнаёт"
     )
     assert spies["compliance"] == [("mass_invite", "cancelled", 77)]
+
+
+def test_pending_cancel_with_unknown_journal_does_not_publish_invented_counts(spies):
+    pool = _Pool(was="pending", ok_n=5, lineage_known=False)
+    assert _cancel(pool) is True
+    assert pool.result_write() == (None, None)
+    assert "infragram_operations_total" not in [n for n, _ in spies["metric"]]
+    assert not spies["spine"] and not spies["compliance"]
 
 
 def test_a_running_cancel_is_left_to_the_worker(spies):
