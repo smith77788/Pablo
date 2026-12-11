@@ -13940,25 +13940,29 @@ function replayAction(onclick) {
   try { window[fn].apply(window, args); }
   catch(e) { try { toast('⚠️ Не удалось открыть раздел'); } catch(_){} }
 }
-// Раздел уже показан на главной ВЫШЕ (плитки «Быстрые действия» и
-// «Закреплённое») — значит в «Часто используемых» он дубль: владелец видел
-// «Гео-сеть» дважды, а «Операции» — и плиткой, и в частых. Собираем строки
-// вызова уже показанных плиток и выкидываем их из частых. Нормализуем, чтобы
-// `openOps()` и `openOps();` считались одним.
+// «Часто используемые» дополняют видимые быстрые, закреплённые и последний экран.
+// Один и тот же вызов с завершающей точкой с запятой занимает только одно место;
+// разные аргументы (например, общий и проектный журнал) не смешиваем.
 function renderFrequent() {
   const wrap = document.getElementById('freqWrap');
   const list = document.getElementById('freqList');
   if (!wrap || !list) return;
   const key = value => value.trim().replace(/;+$/, '').trim();
   const shown = new Set(Array.from(document.querySelectorAll(
-    ':is(.home-primary,.home-work-center,#homePinned) [onclick]'),
+    '#s-home :is(.home-primary,#homeResume,#homePinned) [onclick]'),
     node => key(node.getAttribute('onclick'))));
-  const m = _freqLoad();
-  const items = Object.entries(m)
+  const ranked = Object.entries(_freqLoad())
     .map(([onclick, e]) => ({ ...e, onclick }))
-    .filter(x => x.count >= 2 && !shown.has(key(x.onclick)))
-    .sort((a, b) => (b.count - a.count) || ((b.last||0) - (a.last||0)))
-    .slice(0, 4);
+    .filter(x => x.count >= 2)
+    .sort((a, b) => (b.count - a.count) || ((b.last||0) - (a.last||0)));
+  const items = [];
+  for (const item of ranked) {
+    const destination = key(item.onclick);
+    if (shown.has(destination)) continue;
+    shown.add(destination);
+    items.push(item);
+    if (items.length === 4) break;
+  }
   _FREQ_ITEMS = items;
   if (items.length < 3) { wrap.style.display = 'none'; list.innerHTML = ''; return; }
   wrap.style.display = 'block';
