@@ -143,8 +143,13 @@ def test_listener_writes_private_messages_to_inbox(monkeypatch):
         async def get_sender(self):
             return _Sender()
 
+    class _Pool:
+        async def fetchval(self, sql, *args):
+            assert "FROM tg_accounts" in sql and args == (31, 77)
+            return 1
+
     asyncio.new_event_loop().run_until_complete(
-        al._on_incoming_message(object(), None, 77, _Ev(), 31))
+        al._on_incoming_message(_Pool(), None, 77, _Ev(), 31))
     assert seen["acc"] == 31 and seen["owner"] == 77 and seen["msg_id"] == 555
     assert seen["peer"]["peer_user_id"] == 42
     assert seen.get("scanned") is True

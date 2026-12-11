@@ -61,6 +61,17 @@ def _peer_from_sender(sender: Any) -> dict[str, Any]:
     }
 
 
+async def _owns_private_inbox_listener(pool, owner_id: int, acc_id: int) -> bool:
+    return bool(await pool.fetchval(
+        """SELECT 1 FROM tg_accounts
+           WHERE id=$1 AND owner_id=$2 AND is_active IS TRUE
+             AND listener_enabled IS TRUE AND COALESCE(acc_status, 'active')='active'
+             AND session_str IS NOT NULL
+             AND btrim(session_str, CHR(9)||CHR(10)||CHR(13)||' ') <> ''""",
+        acc_id, owner_id,
+    ))
+
+
 async def _on_incoming_message(pool, bot, owner_id: int, event,
                                acc_id: int | None = None) -> None:
     """Обработчик events.NewMessage(incoming=True) на слушающем клиенте.
@@ -71,6 +82,8 @@ async def _on_incoming_message(pool, bot, owner_id: int, event,
     from services.logger import log_exc_swallow
 
     try:
+        if type(acc_id) is not int or not getattr(event, "is_private", False):
+            return
         text = getattr(event.message, "message", None)
         if not text:
             return
@@ -82,25 +95,31 @@ async def _on_incoming_message(pool, bot, owner_id: int, event,
             "peer_user_id": getattr(event, "sender_id", None),
             "peer_name": None, "peer_username": None,
         }
-        if acc_id is not None and getattr(event, "is_private", False):
-            try:
-                from services import unified_inbox
+        try:
+            from services import unified_inbox
 
-                await unified_inbox.record_incoming_with_alert(
-                    pool, owner_id, acc_id, peer,
-                    getattr(event.message, "id", None), text,
-                    getattr(event.message, "date", None))
-            except Exception:
-                log_exc_swallow(log, f"audience_listener: запись в инбокс owner={owner_id} упала")
-            try:
-                # Ответ человека виртуальному менеджеру — владельцу карточкой
-                # с текстом и «Ответить», лид двигается по CRM (lead_desk).
-                from services import lead_desk
+            admitted = await unified_inbox.record_incoming_with_alert(
+                pool, owner_id, acc_id, peer,
+                getattr(event.message, "id", None), text,
+                getattr(event.message, "date", None))
+        except Exception:
+            log_exc_swallow(log, f"audience_listener: запись в инбокс owner={owner_id} упала")
+            return
+        # False also covers a replay; only a positively committed, private
+        # owner-scoped Inbox event may reach the CRM side-effect pipeline.
+        if admitted is not True or not await _owns_private_inbox_listener(pool, owner_id, acc_id):
+            return
+        try:
+            from services import lead_desk
 
-                await lead_desk.on_manager_inbound(pool, bot, owner_id, acc_id, peer, text)
-            except Exception:
-                log_exc_swallow(log, f"audience_listener: ответ менеджеру owner={owner_id}")
+            await lead_desk.on_manager_inbound(pool, bot, owner_id, acc_id, peer, text)
+        except Exception:
+            log_exc_swallow(log, f"audience_listener: ответ менеджеру owner={owner_id}")
 
+        # CRM Manager may await other DB work. Do not start an intent scan on
+        # a listener that has lost its current account authority in that gap.
+        if not await _owns_private_inbox_listener(pool, owner_id, acc_id):
+            return
         from services import intent_sensor
 
         await intent_sensor.scan_incoming(pool, bot, owner_id, peer, text)

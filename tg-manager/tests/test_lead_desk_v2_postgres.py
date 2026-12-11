@@ -182,3 +182,102 @@ def test_scheduled_reminder_survives_a_failed_delivery(pool):
     left = _run(pool.fetchval("SELECT count(*) FROM notification_outbox WHERE user_id=$1",
                               OWNER))
     assert left == 1, "напоминание удалено после одного сбоя"
+
+
+@pytest.mark.parametrize("revocation", ["reassigned", "inactive"])
+def test_stale_manager_binding_never_records_message_or_notifies_previous_owner(pool, monkeypatch, revocation):
+    from database import db
+
+    owner = OWNER
+    mgr = _account(pool, owner, "+10000000391" if revocation == "reassigned" else "+10000000392")
+    assert _run(ld.set_manager(pool, owner, mgr))
+    uid = UID + (11 if revocation == "reassigned" else 12)
+    lid = _run(ld.record_lead(pool, owner, dict(IDENT, id=uid), kind="start", bot_id=BOT_ID))
+    if revocation == "reassigned":
+        _run(pool.execute("UPDATE tg_accounts SET owner_id=$1 WHERE id=$2", STRANGER, mgr))
+    else:
+        _run(pool.execute("UPDATE tg_accounts SET is_active=FALSE WHERE id=$1", mgr))
+
+    delivered = []
+
+    async def notify(*args, **kwargs):
+        delivered.append(args)
+        return True
+
+    monkeypatch.setattr(db, "notify_if_enabled", notify)
+    before = _run(ld.get_lead(pool, owner, lid))
+    assert not _run(ld.on_manager_inbound(pool, None, owner, mgr, {"peer_user_id": uid}, "synthetic"))
+    after = _run(ld.get_lead(pool, owner, lid))
+    assert not delivered
+    assert after["replies"] == before["replies"]
+    assert after["status"] == before["status"]
+    assert _run(ld.dialog(pool, owner, lid)) == []
+
+
+def test_manager_revoked_after_admission_is_not_notified(pool, monkeypatch):
+    from database import db
+
+    mgr = _account(pool, OWNER, "+10000000393")
+    assert _run(ld.set_manager(pool, OWNER, mgr))
+    uid = UID + 13
+    lid = _run(ld.record_lead(pool, OWNER, dict(IDENT, id=uid), kind="start", bot_id=BOT_ID))
+    persist = ld.log_action
+
+    async def revoke_after_admission(*args, **kwargs):
+        await persist(*args, **kwargs)
+        await pool.execute("UPDATE tg_accounts SET owner_id=$1 WHERE id=$2", STRANGER, mgr)
+
+    delivered = []
+
+    async def notify(*args, **kwargs):
+        delivered.append(args)
+        return True
+
+    monkeypatch.setattr(ld, "log_action", revoke_after_admission)
+    monkeypatch.setattr(db, "notify_if_enabled", notify)
+    assert _run(ld.on_manager_inbound(pool, None, OWNER, mgr, {"peer_user_id": uid}, "synthetic"))
+    assert _run(ld.get_lead(pool, OWNER, lid))["replies"] == 1  # classified before revocation
+    assert not delivered
+
+
+def test_manager_reply_waiting_for_owner_transfer_uses_committed_owner(pool, monkeypatch):
+    from database import db
+
+    mgr = _account(pool, OWNER, "+10000000394")
+    assert _run(ld.set_manager(pool, OWNER, mgr))
+    uid = UID + 14
+    lid = _run(ld.record_lead(pool, OWNER, dict(IDENT, id=uid), kind="start", bot_id=BOT_ID))
+    delivered = []
+
+    async def notify(*args, **kwargs):
+        delivered.append(args)
+        return True
+
+    monkeypatch.setattr(db, "notify_if_enabled", notify)
+
+    async def race():
+        async with pool.acquire() as transfer, pool.acquire() as ingress:
+            async with transfer.transaction():
+                await transfer.execute("UPDATE tg_accounts SET owner_id=$1 WHERE id=$2", STRANGER, mgr)
+                task = asyncio.create_task(ld.on_manager_inbound(
+                    ingress, None, OWNER, mgr, {"peer_user_id": uid}, "synthetic"))
+                try:
+                    deadline = asyncio.get_running_loop().time() + 2
+                    while not task.done():
+                        blocked = await transfer.fetchval(
+                            "SELECT $1::int = ANY(pg_blocking_pids($2))",
+                            transfer.get_server_pid(), ingress.get_server_pid())
+                        if blocked:
+                            break
+                        assert asyncio.get_running_loop().time() < deadline, "ingress did not reach admission"
+                        await asyncio.sleep(0.01)
+                    assert not task.done(), "lead ingress accepted the old owner while transfer was pending"
+                except BaseException:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                    raise
+            return await asyncio.wait_for(task, 2)
+
+    assert not _run(race())
+    assert not delivered
+    assert _run(ld.get_lead(pool, OWNER, lid))["replies"] == 0
