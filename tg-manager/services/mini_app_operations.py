@@ -33,6 +33,7 @@ def setup_routes(app: web.Application, pool) -> None:
         _json, _json_resp, _obus, _retry_sources, _safe_fetch,
         _safe_fetchrow, _safe_fetchval, bad_body_response, log, op_status,
     )
+    from services.op_owner_controls import update_bulk_pause_intent
     from services.security import validate_integer
 
     async def restriction_cleanup(request: web.Request) -> web.Response:
@@ -1258,14 +1259,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 res = await conn.execute(
                     "UPDATE operation_queue SET status='paused', acct_wait_since=NULL "
                     "WHERE owner_id=$1 AND status='pending'", uid)
-                marker = await conn.execute(
-                    "UPDATE operation_queue SET pause_requested=TRUE "
-                    f"WHERE owner_id=$1 AND status IN {op_status.sql_in_flight_list()} "
-                    "AND NOT pause_requested", uid)
+                marked, running = await update_bulk_pause_intent(conn, uid, True)
                 paused = int(res.rsplit(" ", 1)[-1])
-                marked = int(marker.rsplit(" ", 1)[-1])
-            return _json_resp({"ok": True, "paused": paused,
-                               "pause_requested": marked})
+            return _json_resp({"ok": True, "paused": paused, "pause_requested": marked,
+                               "running_pause_requested": running})
         except Exception as e:
             log.warning("pause_operations uid=%d: %s", uid, e)
             return _err("Не удалось приостановить", 500)
@@ -1285,13 +1282,10 @@ def setup_routes(app: web.Application, pool) -> None:
                     "UPDATE operation_queue SET status='pending', acct_wait_since=NULL, "
                     "pause_requested=FALSE "
                     "WHERE owner_id=$1 AND status='paused'", uid)
-                marker = await conn.execute(
-                    "UPDATE operation_queue SET pause_requested=FALSE "
-                    "WHERE owner_id=$1 AND pause_requested", uid)
+                unmarked, running = await update_bulk_pause_intent(conn, uid, False)
                 resumed = int(res.rsplit(" ", 1)[-1])
-                unmarked = int(marker.rsplit(" ", 1)[-1])
-            return _json_resp({"ok": True, "resumed": resumed,
-                               "unmarked": unmarked})
+            return _json_resp({"ok": True, "resumed": resumed, "unmarked": unmarked,
+                               "running_unmarked": running})
         except Exception as e:
             log.warning("resume_operations uid=%d: %s", uid, e)
             return _err("Не удалось возобновить", 500)
