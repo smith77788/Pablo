@@ -17848,19 +17848,37 @@ function _opNowLine(o) {
   if (lc === 'running') return 'По данным очереди операция в работе. Текущий шаг и время завершения не подтверждены.';
   return '';
 }
+function _opDetProgressStates(t) {
+  const rows = t?.states;
+  return Array.isArray(rows) && rows.every(x =>
+    x && typeof x.key === 'string' && typeof x.label === 'string' &&
+    Number.isSafeInteger(x.n) && x.n >= 0 && (x.filter == null || typeof x.filter === 'string')) &&
+    new Set(rows.map(x => x.key)).size === rows.length ? rows : null;
+}
 function _opDetLiveHtml(o) {
-  const t = o.targets;
-  const total = t ? (t.total || 0) : (o.total_items || 0);
-  const doneN = t ? ((t.states || []).find(x => x.key === 'done') || {n:0}).n
-                  : Math.min(o.done_items || 0, total || (o.done_items || 0));
-  const pct = total > 0 ? Math.min(99, Math.round(doneN / total * 100)) : 0;
+  const t = o.journal_unavailable === true ? null : o.targets;
+  const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+  const states = _opDetProgressStates(t);
+  const queueTotal = count(o.total_items);
+  // Journal totals can be only a count of observed rows when the queue
+  // has no admitted size. Those rows are evidence, not a denominator.
+  const total = queueTotal > 0 ? (t ? count(t.total) : queueTotal) : null;
+  const journalDone = states?.find(x => x?.key === 'done');
+  const rawDone = t ? (states ? (journalDone ? journalDone.n : 0) : null) : o.done_items;
+  const knownDone = count(rawDone);
+  const doneN = total > 0 && knownDone !== null ? Math.min(knownDone, total) : knownDone;
+  const hasRatio = total > 0 && doneN !== null;
+  const pct = hasRatio ? Math.min(99, Math.round(doneN / total * 100)) : 0;
   const now = _opNowLine(o);
   const timing = _opSnapshotTiming(o);
   let h = `<div class="lst" style="margin:12px 16px 0;padding:14px">
-    <div style="font-size:12px;color:var(--hint)">${t ? 'Выполнено' : 'Обработано'}</div>
-    <div style="font-size:24px;font-weight:700;line-height:1.2">${num(doneN)} <span style="font-size:15px;font-weight:500;color:var(--hint)">из ${num(total)}</span></div>`;
-  if (total > 0) h += `<div class="prog" style="margin:8px 0 2px" aria-hidden="true"><div class="prog-fill"${t ? '' : ' data-op-bar="' + o.id + '"'} style="width:${pct}%"></div></div>
+    <div style="font-size:12px;color:var(--hint)">${t ? 'Выполнено' : 'Обработано'}</div>`;
+  if (doneN !== null) h += `<div style="font-size:24px;font-weight:700;line-height:1.2"><span data-op-read-count>${num(doneN)}</span>${hasRatio ?
+    ` <span style="font-size:15px;font-weight:500;color:var(--hint)">из ${num(total)}</span>` : ''}</div>`;
+  else h += '<div class="field-note">Счётчик не подтверждён.</div>';
+  if (hasRatio) h += `<div class="prog" style="margin:8px 0 2px" aria-hidden="true"><div class="prog-fill"${t ? '' : ' data-op-bar="' + o.id + '"'} style="width:${pct}%"></div></div>
     <div class="field-note">${t ? 'По журналу целей' : 'По счётчику очереди'}, не доля исходного плана.</div>`;
+  else if (!(total > 0)) h += '<div class="field-note">Объём не подтверждён.</div>';
   if (now) h += `<div id="opdetNow" style="font-size:13px;margin-top:8px;white-space:pre-line">${esc(now)}</div>`;
   if (timing.cancellation !== null) h += `<div data-op-cancellation class="field-note">Отметка об отмене: ${esc(new Date(timing.cancellation).toLocaleString('ru-RU'))}</div>`;
   const wallLabel = timing.stopping ? 'Прошло с создания к обновлению' : 'Всего с создания';
@@ -17875,7 +17893,7 @@ function _opDetLiveHtml(o) {
   h += `<div id="opdetFresh" style="font-size:11px;color:var(--hint);margin-top:6px">Обновлено в ${esc(_opClock(new Date().toISOString()))}</div></div>`;
   // Честные счётчики по целям: каждая цель ровно в одном состоянии.
   // Нажатие открывает журнал этих целей, если журнал умеет их отобрать.
-  const st = (t && t.states) || [];
+  const st = states || [];
   if (st.length) {
     h += `<div class="lf-chips" style="padding:8px 16px 0;flex-wrap:wrap">` + st.map(x => {
       const dot = {done:'🟢', failed:'🔴', needs_check:'🟣', running:'🔵', waiting:'⏳',
@@ -18128,6 +18146,8 @@ async function openOpDetail(opId) {
     if (!_opDetailCurrent(run)) return;
     if (!o || String(o.operation_id ?? o.id) !== String(opId)) { txt('opdetBody',empty('⚙️','Операция не найдена')); return; }
     o.id = String(o.operation_id ?? o.id);
+    // Tabs and their badges consume these same journal rows.
+    if (o.targets && !_opDetProgressStates(o.targets)) o.targets = {...o.targets, states: null};
     // Заголовок — что это за операция, а не только её номер.
     txt('opdetTitle', (o.label || opRu(o.op_type) || 'Операция') + ' · #' + o.id);
     const finished = _opSnapshotTiming(o).finished;
