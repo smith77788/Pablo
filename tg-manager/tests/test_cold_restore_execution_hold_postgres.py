@@ -38,7 +38,8 @@ async def _schema(pool):
             finished_at timestamptz, done_items integer, params jsonb,
             owner_id bigint DEFAULT 9729771, op_type text DEFAULT 'bulk_join',
             label text, total_items integer DEFAULT 3, created_at timestamptz DEFAULT NOW(),
-            dead_letter_receipt_due_at timestamptz, journal_pruned boolean DEFAULT false
+            dead_letter_receipt_due_at timestamptz, journal_pruned boolean DEFAULT false,
+            last_error text
         );
         CREATE TABLE public.broadcasts (
             id integer PRIMARY KEY, status text NOT NULL, status_note text,
