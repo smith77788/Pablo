@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import asyncio
-import os
-from urllib.parse import urlsplit
 
 import asyncpg
 import pytest
+
+from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401 (pytest fixture)
 
 
 @pytest.mark.asyncio
@@ -18,11 +18,10 @@ import pytest
         "same_worker_lease", "other_worker_lease", "cancel_after_grant_before_client",
     ],
 )
-async def test_periodic_monitor_probes_only_current_confirmed_account(monkeypatch, case):
-    dsn = os.getenv("INFRAGRAM_TEST_DSN")
-    if not dsn:
-        pytest.skip("disposable PostgreSQL required")
-    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+async def test_periodic_monitor_probes_only_current_confirmed_account(monkeypatch, case, migrated_local_dsn):
+    # This is a global scan. Isolate its actual database, not the rows returned
+    # to the scan: filtering in the mock could hide an ownership regression.
+    dsn = migrated_local_dsn
 
     from services import account_manager as am
     from services import account_shield
@@ -36,6 +35,16 @@ async def test_periodic_monitor_probes_only_current_confirmed_account(monkeypatc
     scan_count = 0
     expected_holder = None
     previous_pool = worker._db_pool
+    monkeypatch.setattr(worker, "_accounts_lock", asyncio.Lock())
+    monkeypatch.setattr(worker, "_daily_lease_snapshot_gate", asyncio.Lock())
+    monkeypatch.setattr(worker, "_accounts_in_use", set())
+    monkeypatch.setattr(worker, "_daily_provisional_leases", {})
+    monkeypatch.setattr(worker, "_daily_releases_in_flight", {})
+    monkeypatch.setattr(worker, "_daily_uncertain_releases", set())
+    monkeypatch.setattr(worker, "_daily_uncertain_release_overflow", False)
+    monkeypatch.setattr(worker, "_operation_account_locks", {})
+    monkeypatch.setattr(worker, "_op_shares", {})
+    monkeypatch.setattr(worker, "_shutting_down", False)
     original_fetch = asyncpg.Pool.fetch
 
     async def no_guard(*_args, **_kwargs):
