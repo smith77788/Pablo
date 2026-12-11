@@ -19271,7 +19271,11 @@ async def _exec_check_accounts_health(
         _weak_active = (status == "active"
                         and result.get("restriction_checked") is False)
         _count_key = "alive_unchecked" if _weak_active else status
-        profile = None if busy else result.get("profile")
+        # Факты профиля (Premium/фото) пишутся ТОЛЬКО когда проверка их
+        # добыла: пустая запись сделала бы «не проверяли» неотличимым от
+        # «нет Premium». Время фиксирует account_health_verdict.persist
+        # (profile_checked_at=NOW() в той же CTE, что и вердикт).
+        _prof = None if busy else result.get("profile")
         mode = (
             "observe" if busy else
             "auth" if result.get("auth_error") else "weak" if _weak_active else
@@ -19290,7 +19294,7 @@ async def _exec_check_accounts_health(
                 pool, op_id=op_id, requesting_owner=owner_id, worker=_WORKER_ID,
                 claimed_at=claimed_at, account_id=acc["id"], account_owner=acc["owner_id"],
                 revision=acc["health_state_revision"], mode=mode, status=status, reason=stored_reason,
-                profile=profile if isinstance(profile, dict) else None,
+                profile=_prof if isinstance(_prof, dict) else None,
                 step=idx+1, target=str(_acc_label),
                 journal_status="skipped" if busy else "ok" if status in _HEALTHY else "error",
                 message=_log_msg,

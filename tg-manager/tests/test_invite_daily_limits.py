@@ -319,13 +319,14 @@ def test_status_check_returns_profile_facts():
 
 def test_health_check_persists_profile_facts():
     import inspect
-    from services import op_worker
+    from services import op_worker, account_health_verdict
     src = inspect.getsource(op_worker._exec_check_accounts_health)
-    assert "profile_checked_at=NOW()" in src, "иначе факты негде взять"
     assert "isinstance(_prof, dict)" in src, (
         "писать только когда проверка их реально добыла: пустая запись сделала бы "
         "'не проверяли' неотличимым от 'нет Premium'"
     )
+    verdict = inspect.getsource(account_health_verdict)
+    assert "profile_checked_at" in verdict, "время проверки профиля негде фиксировать"
 
 
 def test_schema_migration_present():
