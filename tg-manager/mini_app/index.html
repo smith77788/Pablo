@@ -3736,7 +3736,7 @@ textarea.ff-control{resize:vertical}
         <summary style="min-height:32px;padding:4px 0;cursor:pointer">Адрес (@ или приватный), аватар и описания</summary>
       <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Шаблон username (@) — необязательно</label>
       <input type="text" id="gpUsernamePattern" placeholder="novosti_{{CITY_SLUG}}" class="inp">
-      <label class="field-note"><input type="checkbox" id="gpExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
+      <label class="field-note chk-row"><input type="checkbox" id="gpExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
       <div style="font-size:11px;color:var(--hint);margin-top:4px">Плейсхолдеры: {{CITY_SLUG}}, {{COUNTRY_SLUG}}, {{INDEX}}</div>
       <!-- Приватные каналы без @ поддерживались всегда (пустой шаблон → канал без
            публичного адреса, посев и доступ по ссылке-приглашению), но экран это
@@ -3970,7 +3970,7 @@ textarea.ff-control{resize:vertical}
         </select>
       </div>
       <input type="text" id="cfUname" placeholder="Шаблон @username, напр. Dostavka_Moskva" style="width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box;margin-bottom:6px">
-      <label class="field-note"><input type="checkbox" id="cfExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
+      <label class="field-note chk-row"><input type="checkbox" id="cfExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
       <div style="font-size:12px;color:var(--hint);margin:0 0 8px;line-height:1.45">
         Перестановка меняет порядок слов в названии и @. При занятом @ сначала пробуется другой порядок. Адрес можно не задавать.
       </div>
@@ -16278,7 +16278,9 @@ async function loadMoreChannels() {
 // Срез и поиск применяет СЕРВЕР (см. _chQuery): фильтровать здесь ещё раз
 // значило бы отбрасывать строки, которые сервер уже отобрал, и снова показывать
 // только загруженное.
-function _chFiltered() { return CUR_CHANNELS; }
+function _chFiltered() {
+  return CUR_CHANNELS;
+}
 // Смена поиска или среза — это НОВЫЙ запрос с первой страницы, а не фильтр по
 // уже загруженному: иначе видно только то, что успело приехать.
 async function reloadChannels() {
@@ -17836,15 +17838,17 @@ async function loadOps() {
     // Счётчики — по всей очереди владельца. Если сервер их не прислал (старый
     // деплой), считаем по загруженному и НЕ выдаём это за общее число.
     // Пустой объект счётчиков = агрегат на сервере не отработал. Считать его
-    // за «всего 0» нельзя: на экране в этот момент лежат строки.
+    // за «всего 0» нельзя: на экране в этот момент лежат строки. Плитка тогда
+    // обязана называться «Показано», иначе размер страницы выдаётся за очередь.
     const c = (d.counts && Object.keys(d.counts).length) ? d.counts : null;
+    const kpiLabels = c ? {'Всего':'Всего'} : {'Всего':'Показано'};
     OPS_LAST_COUNTS = (c && !OPS_PROJECT_ID) ? c : null;
     const cnt = k => c ? (c[k]||0) : OPS_ROWS.filter(o=>o.status===k).length;
     const running = cnt('running'), pending = cnt('pending'), paused = cnt('paused');
     const failed  = cnt('failed'),  done    = cnt('done');
     const all = c ? Object.values(c).reduce((a,b)=>a+b,0) : OPS_ROWS.length;
     import('/miniapp/queue_notifications_view.js').then(({renderQueueCounters}) => {
-      if (revision === OPS_LOAD_REVISION) renderQueueCounters({all, done, running, pending, paused, failed, total:!!c}, txt, num);
+      if (revision === OPS_LOAD_REVISION) renderQueueCounters({all, done, running, pending, paused, failed, total:!!c, allLabel:kpiLabels['Всего']}, txt, num);
     }).catch(() => { if (revision === OPS_LOAD_REVISION) txt('opsKpi', ''); });
     renderOps();
   } catch(e) {
@@ -27357,7 +27361,10 @@ async function cloudSave(fileId) {
   toast('⏳ Готовлю файл…');
   try {
     const r = await fetchT(path, { headers: { 'Authorization': 'Bearer ' + TK } });
-    if (!r.ok) { let m = 'Не удалось скачать'; try { const j = await r.json(); m = j.message || j.error || m; } catch (_) {} toast(m); return; }
+    if (!r.ok) {
+      const j = await r.json().catch(() => null);
+      throw new Error(_errText(r, j, 'Не удалось скачать файл — попробуйте позже'));
+    }
     const blob = await r.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

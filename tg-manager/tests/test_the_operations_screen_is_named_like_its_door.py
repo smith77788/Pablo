@@ -13,8 +13,8 @@ from tests.miniapp_source import miniapp_html
 
 def test_header_matches_the_tile():
     html = miniapp_html()
-    tile = re.search(r'onclick="openOps\(\)"><div class="qa-tile-ico">[^<]*</div>'
-                     r'<div class="qa-tile-lbl">([^<]+)</div>', html)
+    tile = re.search(r'onclick="openOps\(\)"><(?:div|span) class="qa-tile-ico"[^>]*>[^<]*</(?:div|span)>'
+                     r'<(?:div|span) class="qa-tile-lbl">([^<]+)</(?:div|span)>', html)
     assert tile, "плитка операций на главной пропала"
     i = html.index('id="s-ops"')
     # hdr-title может нести атрибуты (id="opsTitle" для динамической смены
