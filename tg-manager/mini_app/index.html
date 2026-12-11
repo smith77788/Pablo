@@ -17551,17 +17551,27 @@ async function retrySelectedOps() {
   toast(ok === ids.length ? `✅ Поставлено повторно: ${ok}` : `⚠️ Поставлено ${ok} из ${ids.length}${lastErr ? ': ' + errRu(lastErr, 'ошибка') : ''}`);
   OPS_SEL.clear(); loadOps();
 }
-let _opsSearchT = null;
+let _opsSearchT = null, OPS_SEARCH_UNVERIFIED = false;
 function onOpsSearch(v) {
-  OPS_SEARCH = (v || '').trim();
+  const next = (v || '').trim();
+  if (next === OPS_SEARCH) return;
+  OPS_SEARCH = next;
   clearTimeout(_opsSearchT);
+  // Устаревший срез нельзя догружать или использовать для действий даже
+  // в течение задержки перед поиском.
+  const revision = ++OPS_LOAD_REVISION;
+  OPS_SEARCH_UNVERIFIED = true;
+  OPS_LOADING = false;
+  OPS_LAST_COUNTS = null;
+  OPS_SEL.clear();
+  OPS_ROWS = []; OPS_OFFSET = 0; OPS_TOTAL = 0;
+  txt('opsLoadMore', '');
+  txt('opsSelBar', '');
+  txt('opsKpi', '');
+  txt('opsList', '<div class="spin-wrap"><div class="spin"></div></div>');
   _opsSearchT = setTimeout(() => {
-    // Новый срез — новая страница: смешивать «Загрузить ещё» от прошлого
-    // запроса с результатами нового нельзя, список пришёл бы вперемешку.
-    OPS_ROWS = []; OPS_OFFSET = 0; OPS_TOTAL = 0;
-    const box = document.getElementById('opsLoadMore'); if (box) box.innerHTML = '';
-    txt('opsList', '<div class="spin-wrap"><div class="spin"></div></div>');
-    loadOps();
+    _opsSearchT = null;
+    if (revision === OPS_LOAD_REVISION && STACK.at(-1) === 's-ops') loadOps();
   }, 350);
 }
 // Открыть очередь операций сразу на нужном срезе. Нужно, чтобы число в
@@ -17644,6 +17654,8 @@ async function loadMoreOps() {
 }
 
 async function loadOps() {
+  clearTimeout(_opsSearchT);
+  _opsSearchT = null;
   const revision = ++OPS_LOAD_REVISION;
   OPS_LOADING = false;
     // Обновление после действия (отмена, пауза, повтор) не должно съедать уже
@@ -17655,6 +17667,7 @@ async function loadOps() {
   try {
     const d = await api(query);
     if (revision !== OPS_LOAD_REVISION || query !== _opsQuery(0, want)) return;
+    OPS_SEARCH_UNVERIFIED = false;
     OPS_ROWS = d.operations||[];
     OPS_OFFSET = OPS_ROWS.length;
     OPS_TOTAL = (d.total != null ? d.total : OPS_ROWS.length);
@@ -17674,11 +17687,16 @@ async function loadOps() {
     }).catch(() => { if (revision === OPS_LOAD_REVISION) txt('opsKpi', ''); });
     renderOps();
   } catch(e) {
-    if (revision === OPS_LOAD_REVISION && query === _opsQuery(0, want)) txt('opsList', errHtml(errRu(e),'loadOps()'));
+    if (revision === OPS_LOAD_REVISION && query === _opsQuery(0, want)) {
+      // После ошибки прежние строки не возвращаем. Переключатель выбора
+      // не должен превращать непроверенный ответ в «Ничего не найдено».
+      txt('opsList', errHtml(errRu(e),'loadOps()'));
+    }
   }
 }
 
 function renderOps() {
+  if (OPS_SEARCH_UNVERIFIED) return;
   const ops = OPS_ROWS;
   if (!ops.length) {
     // «Нет операций» при активном поиске читается как «у вас их нет» — а их
