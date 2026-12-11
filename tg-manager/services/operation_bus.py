@@ -1977,7 +1977,6 @@ async def _close_cancelled_pending(
     восстановить итог отдельно от уже принятой отмены.
     """
     try:
-        from services import op_status
         from services import op_worker as _ow
 
         if isinstance(params, str):
@@ -2483,7 +2482,7 @@ async def submit_retry_failed(
     «повтор не поддержан для этого типа» — разные ответы для пользователя.
     """
     row = await pool.fetchrow(
-        "SELECT owner_id, op_type, params, status, error_msg, "
+        f"SELECT owner_id, op_type, params, status, {op_status.sql_error_reason()} AS error_msg, "
         "       (result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
         "       (dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
         "       (result->>'project_publish_scope_refused' IS NOT NULL "
@@ -2825,7 +2824,8 @@ async def resubmit_one(pool: asyncpg.Pool, owner_id: int, op_id: int) -> dict:
     from services import operation_retry as _oretry
 
     row = await pool.fetchrow(
-        "SELECT owner_id, op_type, params, label, status, total_items, done_items, error_msg, "
+        f"SELECT owner_id, op_type, params, label, status, total_items, done_items, "
+        f"{op_status.sql_error_reason()} AS error_msg, "
         "       (result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
         "       (dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
         "       (result->>'project_publish_scope_refused' IS NOT NULL "

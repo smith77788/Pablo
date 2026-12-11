@@ -1329,7 +1329,8 @@ def setup_routes(app: web.Application, pool) -> None:
                         " WHERE ol.op_id=operation_queue.id AND ol.status='error'"
                         + _obus.REAL_TARGET_SQL + ") AS err_cnt")
             row = await pool.fetchrow(
-                f"SELECT op_type, params, label, status, total_items, done_items, error_msg, "
+                f"SELECT op_type, params, label, status, total_items, done_items, "
+                f"{op_status.sql_error_reason()} AS error_msg, "
                 f"(result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
                 f"(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
                 f"(result->>'project_publish_scope_refused' IS NOT NULL "
@@ -1839,7 +1840,8 @@ def setup_routes(app: web.Application, pool) -> None:
         except (KeyError, ValueError):
             return None, _err("Неверный идентификатор операции", 400)
         row = await pool.fetchrow(
-            "SELECT op_type, params, label, status, total_items, error_msg, "
+            f"SELECT op_type, params, label, status, total_items, "
+            f"{op_status.sql_error_reason()} AS error_msg, "
             "(result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
             "(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
             "(result->>'project_publish_scope_refused' IS NOT NULL "

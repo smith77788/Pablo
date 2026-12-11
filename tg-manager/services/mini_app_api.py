@@ -11202,7 +11202,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 await push("activity", {"items": activity}, only_if_changed=True)
                 await push_op_progress(progress)
                 unseen = [op for op in completed if op["id"] not in _seen_completed]
-                action_context = await load_batch(pool, uid, [op for op in unseen if op["status"] != "cancelled"])
+                action_context = await load_batch(pool, uid, [op for op in unseen if not op_status.stop_requested(op)])
                 for op in unseen:
                     op_id = op["id"]
                     _seen_completed.add(op_id)
@@ -11223,8 +11223,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                         # связка с другим модулем (services/op_chain).
                         "project_review_required": bool(op.get("project_review_required")),
                         # Cancellation's finished_at is the request time, not the stop.
-                        **({"lifecycle": "stopped"} if op["status"] == "cancelled" else {}),
-                        "quick_actions": ([] if op["status"] == "cancelled"
+                        **({"lifecycle": "stopped"} if op_status.stop_requested(op) else {}),
+                        "quick_actions": ([] if op_status.stop_requested(op)
                                           else await actions_for(pool, uid, op, action_context)),
                     })
                 while len(_seen_order) > 500:

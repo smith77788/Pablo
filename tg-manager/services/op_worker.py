@@ -1642,10 +1642,14 @@ async def _requeue_owned_health_wait(
             return
     saved = await _retrying_execute(
         pool,
+        # Страж `status='running'` — отдельной AND-клаузой в самом литерале:
+        # иначе он спрятан в `attempt_sql`, и храповик «нет записи статуса без
+        # защиты от терминального» эту защиту не видит.
         "UPDATE operation_queue SET status='pending', started_at=NULL, claimed_by=NULL, done_items=0, "
         "acct_wait_since=COALESCE(acct_wait_since, now()), "
         "last_error=COALESCE(NULLIF($6, ''), last_error), "
         "scheduled_for=now()+make_interval(secs => $5) WHERE " + attempt_sql
+        + " AND status='running'"
         + " AND acct_wait_since IS NOT DISTINCT FROM $7" + verdict.NO_DEFERRED_INTENT + verdict.NO_SAVED_RECEIPT,
         *attempt, float(defer_s), str(reason or "")[:300], since,
         log_ctx=f"[owned_health_wait op={op_id}]", where="requeue_no_accounts",
@@ -2512,9 +2516,13 @@ async def _finish_fleet_starved_op(
     # Разбор исходов записи — в общей двери.
     if not await _op_closed_by_us(
         pool, op_id,
+        # Страж терминального — ПОСЛЕ `close_scope`: scope — лишние AND, и
+        # храповик видит защиту только когда `status NOT IN (…)` самая поздняя
+        # AND-клауза этого литерала.
         "UPDATE operation_queue SET status=$3, finished_at=now(), error_msg=$2, "
         "result=$4::jsonb, acct_wait_since=NULL WHERE id=$1"
-        f" AND status NOT IN {op_status.sql_terminal_list()}" + close_scope,
+        + close_scope
+        + f" AND status NOT IN {op_status.sql_terminal_list()}",
         op_id, reason, status, json.dumps(result, ensure_ascii=False), *health_args,
         log_ctx=f"[fleet_starved_fail op={op_id}]",
         final_status=status,
@@ -20883,7 +20891,7 @@ async def _exec_reclassify_channels(
                     op_id, owner_id, _WORKER_ID, claimed_at)
             except Exception:
                 current = None
-            if current and current["status"] == "cancelled":
+            if op_status.stop_requested(current):
                 return {"status": "cancelled", "checked": checked,
                         "summary": "Обновление каталога отменено"}
             if (not current or current["status"] != "running" or current["pause_requested"]

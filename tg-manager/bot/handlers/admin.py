@@ -3607,6 +3607,23 @@ async def notify_new_platform_user(
             recipients.add(admin_id)
 
     if not recipients:
+        # Fallback: ADMIN_IDS пуст — берём первого платящего владельца из БД.
+        # Сортировка по registered_at (не created_at): у platform_users такой
+        # колонки нет, запрос с created_at падал и уведомление терялось.
+        try:
+            fallback = await pool.fetchval(
+                "SELECT user_id FROM platform_users WHERE current_plan IS NOT NULL "
+                "ORDER BY registered_at ASC LIMIT 1"
+            )
+            if fallback:
+                recipients = {int(fallback)}
+                log.info(
+                    "new_platform_user: ADMIN_IDS пуст — fallback на первого пользователя user_id=%s",
+                    fallback,
+                )
+        except Exception:
+            log_exc_swallow(log, "new_platform_user: fallback owner query failed")
+    if not recipients:
         log.debug("new_platform_user: no permanent admin recipients configured")
         return
 

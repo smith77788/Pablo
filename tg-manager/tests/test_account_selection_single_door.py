@@ -79,7 +79,7 @@ BASELINE = {
     'services/mini_app_api.py::a.id, a.session_str, a.first_name, a.phone, a.device_model, ',  # LEAVE: diag
     # МИГРИРОВАНО (шаг №1): _ACC_COLS (9 исполнителей op_worker) → select_all_active(include_ids).
     'services/op_worker.py::a.id, a.session_str, a.first_name, a.phone, a.username, a.de',  # LEAVE: health/scan (диагностика)
-    'services/op_worker.py::a.id, a.session_str, a.first_name, a.phone, a.username, p.pr',  # LEAVE: health-check (диагностика)
+    'services/op_worker.py::a.id, a.owner_id, a.health_state_revision, a.session_str, a.',  # LEAVE: health-check (диагностика; id уже выбраны дверью в params)
     # МИГРИРОВАНО (шаг №1): bulk-исполнители op_worker (9 ANY-мест) → select_all_active(include_ids).
     # МИГРИРОВАНО (шаг №1): strike_engine.mass_report → select_all_active.
 }
