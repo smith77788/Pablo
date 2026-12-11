@@ -290,6 +290,8 @@ def _farm_tend_outcome(result: object) -> list[str]:
             ("lease_denied", "Ресурсов без резерва исполнителя"),
             ("notext", "Слотов без текста для публикации"),
             ("dup", "Слотов уже занято, повтор не запускался"),
+            ("bot_no_token", "Ботов без токена для публикации"),
+            ("check_unavailable", "Проверок живости отложено: создатель недоступен"),
         ):
             count = blockers.get(key)
             if type(count) is int and 0 < count <= 2**31 - 1:
