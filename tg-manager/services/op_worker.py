@@ -1022,7 +1022,8 @@ class _MonitorLeaseReceipt:
     row_version: str
 
 
-async def _take_session_monitor_lease(pool, owner_id, account_id, revision, proxy_url, relay_url):
+async def _take_session_monitor_lease(pool, owner_id, account_id, revision, proxy_url, relay_url,
+                                      session_str=None):
     worker_id = _WORKER_ID
     grant = await _take_confirmed_background_lease(
         pool,
@@ -1031,6 +1032,7 @@ async def _take_session_monitor_lease(pool, owner_id, account_id, revision, prox
                   op_lease_until=now()+make_interval(secs => $4)
             WHERE a.id=$1 AND a.owner_id=$2 AND a.is_active IS TRUE
               AND a.health_state_revision=$5 AND a.session_str IS NOT NULL
+              AND ($8::text IS NULL OR a.session_str = $8::text)
               AND a.cf_relay_url IS NOT DISTINCT FROM $7::text
               AND (SELECT p.proxy_url FROM user_proxies p
                     WHERE p.id=a.proxy_id AND p.is_active IS TRUE)
@@ -1038,6 +1040,7 @@ async def _take_session_monitor_lease(pool, owner_id, account_id, revision, prox
               AND (a.op_lease_until IS NULL OR a.op_lease_until<now())
         RETURNING a.op_lease_until, a.xmin::text AS lease_row_version""",
         account_id, owner_id, worker_id, float(_LEASE_TTL_S), revision, proxy_url, relay_url,
+        session_str,
         purpose="Health monitor", return_receipt=True,
     )
     if grant is None or grant is False:
@@ -1073,13 +1076,15 @@ async def try_claim_daily_background(owner_id: int, account_id: int) -> bool:
 
 async def try_claim_session_monitor(pool, owner_id: int, account_id: int, *,
                                     revision: int, proxy_url: str | None,
-                                    relay_url: str | None) -> bool:
+                                    relay_url: str | None,
+                                    session_str: str | None = None) -> bool:
     """Accept only the exact current account on this worker's durable lease pool."""
     if type(revision) is not int or revision < 0:
         return False
     return await _claim_confirmed_background_lease(
         pool, owner_id, account_id,
-        lambda: _take_session_monitor_lease(pool, owner_id, account_id, revision, proxy_url, relay_url))
+        lambda: _take_session_monitor_lease(
+            pool, owner_id, account_id, revision, proxy_url, relay_url, session_str))
 
 
 async def _claim_confirmed_background_lease(pool, owner_id: int, account_id: int, start) -> bool:
@@ -2200,7 +2205,8 @@ async def _journal_counters(
             + _obus_reg.REAL_TARGET_SQL + owner_scope +
             "           AND status IN ('ok', 'error') "
             "         GROUP BY target) t",
-            await _obus_reg.retry_family_ids(pool, op_id, strict=strict),
+            (await _obus_reg.owned_recovery_journal_family(pool, op_id, recovery_owner_id)
+             if strict else await _obus_reg.retry_family_ids(pool, op_id, strict=False)),
             *((recovery_owner_id,) if strict else ()),
             log_ctx=f"[journal_counters op={op_id}]")
     except Exception:

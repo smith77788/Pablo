@@ -2304,6 +2304,65 @@ async def retry_family_ids(
     return family
 
 
+async def owned_recovery_journal_family(pool: asyncpg.Pool, op_id: int, owner_id: int) -> list[int]:
+    """Bounded receipt witness. Do not return a prefix as a complete journal."""
+    def unavailable():
+        return RetryChainUnreadable("Полную цепочку журнала владельца подтвердить не удалось")
+
+    async def read(query, sql, *args):
+        for attempt in range(2):
+            try:
+                return await query(sql, *args)
+            except Exception:
+                if attempt:
+                    raise unavailable() from None
+                await asyncio.sleep(_CHAIN_READ_RETRY_DELAY_S)
+
+    family = [op_id]
+    seen = {op_id}
+    current = op_id
+    for depth in range(RETRY_CHAIN_MAX + 1):
+        row = await read(
+            pool.fetchrow,
+            "SELECT params->>'retry_of_op' AS src FROM operation_queue WHERE id=$1 AND owner_id=$2",
+            current, owner_id,
+        )
+        if row is None:
+            raise unavailable()
+        ref = row["src"]
+        if ref is None:
+            break
+        if (depth >= RETRY_CHAIN_MAX or not isinstance(ref, str) or not 0 < len(ref) <= 10
+                or ref[0] == "0" or not ref.isascii() or not ref.isdecimal()):
+            raise unavailable()
+        current = int(ref)
+        if current > 2147483647 or current in seen:
+            raise unavailable()
+        family.append(current)
+        seen.add(current)
+
+    # The extra row/depth query distinguishes a full graph exactly at the
+    # bound from one whose unvisited tail would invalidate a final counter.
+    frontier = list(family)
+    for depth in range(RETRY_CHAIN_MAX + 1):
+        remaining = RETRY_FAMILY_MAX - len(family)
+        rows = await read(
+            pool.fetch,
+            """SELECT id FROM operation_queue WHERE owner_id=$1
+                 AND params->>'retry_of_op' = ANY($2::text[])
+                 AND NOT (id = ANY($3::bigint[]))
+                ORDER BY id LIMIT $4""",
+            owner_id, [str(i) for i in frontier], family, remaining + 1,
+        )
+        if not rows:
+            return family
+        if depth >= RETRY_CHAIN_MAX or len(rows) > remaining:
+            raise unavailable()
+        frontier = [row["id"] for row in rows]
+        family.extend(frontier)
+    raise unavailable()
+
+
 def retry_targets_meta(op_type: str) -> dict | None:
     """Описание точечного повтора для op_type. None — повтор не поддержан."""
     meta = (OP_REGISTRY.get(op_type) or {}).get("retry_targets")
