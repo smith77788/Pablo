@@ -11,9 +11,9 @@
 его никто не смотрел). То есть при сбое базы рассылка уходила НЕЗАПОМНЕННОЙ, и
 цена одного блипа — вся аудитория бота получает сообщение дважды.
 
-Теперь закрепление — цена запуска: повтор, а при полной неудаче рассылка не
-стартует и снимается (отправлять она ещё не начинала). Не отправить дешевле,
-чем отправить дважды — то же правило, что у инвайта, Growth Agent и кампании
+Теперь новый дочерний объект и его привязка записываются атомарно. При
+неподтверждённом исходе исполнитель не стартует и не удаляет запись.
+Не отправить дешевле, чем отправить дважды — то же правило, что у инвайта, Growth Agent и кампании
 ЛС, см. CLAUDE.md.
 """
 from __future__ import annotations
@@ -76,12 +76,14 @@ class _Bot:
 def stand(monkeypatch):
     """Подменяем всё, что исполнитель зовёт вокруг закрепления."""
     from services import broadcaster, op_worker
-    from database import db
 
     started: list[int] = []
     abandoned: list[int] = []
 
-    async def _create(pool, bot_id, text, total, owner_id, **kw):
+    async def _create(pool, *_args):
+        pool.pins += 1
+        if pool.fail_pin:
+            raise RuntimeError("смоделированный отказ атомарного сохранения")
         return 4242
 
     def _start(*a, **kw):
@@ -96,7 +98,7 @@ def stand(monkeypatch):
     async def _instant(_s):
         return None
 
-    monkeypatch.setattr(db, "create_broadcast", _create)
+    monkeypatch.setattr(op_worker, "_create_single_broadcast_receipt", _create)
     monkeypatch.setattr(broadcaster, "start", _start)
     monkeypatch.setattr(broadcaster, "abandon_unstarted", _abandon)
     monkeypatch.setattr(broadcaster, "is_running", lambda _i: False)
@@ -110,19 +112,13 @@ def test_an_unremembered_broadcast_is_not_sent(stand):
 
     before = _total("infragram_broadcast_pin_write_failures_total")
     pool = _Pool(fail_pin=True)
-    res = _run(op_worker._exec_run_broadcast(
-        pool, _Bot(), 900, 55, {"bot_id": 777, "text": "Привет"}))
+    with pytest.raises(RuntimeError, match="Не подтверждена"):
+        _run(op_worker._exec_run_broadcast(
+            pool, _Bot(), 900, 55, {"bot_id": 777, "text": "Привет"}))
 
-    assert stand["started"] == [], (
-        "рассылка ушла, не будучи закреплённой за операцией: повторный прогон "
-        "заведёт вторую и отправит её всей аудитории заново")
-    assert res["status"] == "failed", res
-    assert pool.pins == 2, (
-        f"попыток закрепления {pool.pins} — блип базы должен переживаться "
-        "повтором, а не отказом с первого раза")
-    assert stand["abandoned"] == [4242], (
-        "строка рассылки осталась в 'pending': старт процесса поднимет её и "
-        "отправит мимо операции")
+    assert stand["started"] == [], "неподтверждённая запись не может стартовать"
+    assert pool.pins == 1, "неповторяемый исход транзакции не угадывается"
+    assert stand["abandoned"] == [], "нельзя удалять потенциально сохранённую запись"
     assert _total("infragram_broadcast_pin_write_failures_total") > before
 
 

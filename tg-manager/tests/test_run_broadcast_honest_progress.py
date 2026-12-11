@@ -26,7 +26,6 @@ import asyncio
 import pytest
 
 from services import op_worker, broadcaster
-from database import db as _db
 
 
 class _FakePool:
@@ -157,59 +156,32 @@ def test_already_running_broadcast_is_not_started_twice(_stub_broadcaster):
     )
 
 
-def test_broadcast_id_is_pinned_into_op_params(_stub_broadcaster, monkeypatch):
-    created = {}
-
-    async def _create(pool, bot_id, text, total, owner, **kw):
-        created.update(kw)
+def test_worker_hands_off_only_the_committed_broadcast_id(_stub_broadcaster, monkeypatch):
+    async def _create(*_args):
         return 901
 
-    monkeypatch.setattr(_db, "create_broadcast", _create)
+    monkeypatch.setattr(op_worker, "_create_single_broadcast_receipt", _create)
     _stub_broadcaster["running"] = False
     pool = _FakePool([_bc("done", 10)])
     params = {"bot_id": 555, "text": "привет"}
-    _exec(pool, params)
-    pinned = pool.wrote("SET params =")
-    assert pinned, (
-        "созданный broadcast_id не сохранён в params — повтор операции заведёт "
-        "вторую рассылку и отправит всей аудитории заново"
-    )
-    assert "901" in str(pinned[0][0])
+    _run(op_worker._exec_run_broadcast(pool, None, 42, 777, params))
+    assert params["broadcast_id"] == 901
+    assert [args[2] for args, _ in _stub_broadcaster["start"]] == [901]
 
 
-def test_segment_create_saves_target_list(_stub_broadcaster, monkeypatch):
-    created = {}
+@pytest.mark.parametrize("segment,expected", [("active_7d", list(range(1, 11))), ("all", None)])
+def test_new_receipt_preserves_audience_scope(_stub_broadcaster, monkeypatch, segment, expected):
+    calls = []
 
-    async def _create(pool, bot_id, text, total, owner, **kw):
-        created.update(kw)
+    async def _create(pool, op_id, owner_id, bot_id, token, text, total, recipients, buttons, silent):
+        calls.append((total, recipients))
         return 902
 
-    monkeypatch.setattr(_db, "create_broadcast", _create)
+    monkeypatch.setattr(op_worker, "_create_single_broadcast_receipt", _create)
     _stub_broadcaster["running"] = False
     pool = _FakePool([_bc("done", 10)])
-    _exec(pool, {"bot_id": 555, "text": "привет", "segment": "active_7d"})
-    assert created.get("target_user_ids"), (
-        "сегментная рассылка без target_user_ids после рестарта догоняется по "
-        "ВСЕЙ аудитории бота"
-    )
-    assert len(created["target_user_ids"]) == 10
-
-
-def test_full_audience_create_keeps_target_null(_stub_broadcaster, monkeypatch):
-    created = {}
-
-    async def _create(pool, bot_id, text, total, owner, **kw):
-        created.update(kw)
-        return 903
-
-    monkeypatch.setattr(_db, "create_broadcast", _create)
-    _stub_broadcaster["running"] = False
-    pool = _FakePool([_bc("done", 10)])
-    _exec(pool, {"bot_id": 555, "text": "привет"})
-    assert created.get("target_user_ids") is None, (
-        "полная аудитория обязана оставаться NULL: сохранённый список заморозил "
-        "бы состав подписчиков на момент запуска"
-    )
+    _exec(pool, {"bot_id": 555, "text": "привет", "segment": segment})
+    assert calls == [(10, expected)]
 
 
 def test_orphaned_task_is_revived_once(_stub_broadcaster):

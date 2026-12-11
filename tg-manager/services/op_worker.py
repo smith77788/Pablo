@@ -30252,6 +30252,59 @@ async def _await_broadcast(
         await asyncio.sleep(_BROADCAST_POLL_S)
 
 
+async def _create_single_broadcast_receipt(
+    pool, op_id, owner_id, bot_id, token, text, total, recipients, buttons, silent,
+):
+    """Commit a newly created child and its exact dispatch receipt together."""
+    attempt = _current_dispatch_attempt.get()
+    if not attempt or attempt[:2] != (op_id, owner_id):
+        return None
+    async with pool.acquire(timeout=2) as conn, conn.transaction():
+        await conn.execute("SET LOCAL lock_timeout = '1s'; SET LOCAL statement_timeout = '2s'")
+        row = await conn.fetchrow(
+            """SELECT id FROM operation_queue
+               WHERE id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4
+                 AND op_type='run_broadcast' AND status='running'
+                 AND pause_requested IS NOT TRUE AND requires_approval IS NOT TRUE
+                 AND (scheduled_for IS NULL OR scheduled_for <= statement_timestamp())
+                 AND params->>'bot_id'=($5::bigint)::text
+                 AND params->>'broadcast_id' IS NULL
+               FOR UPDATE""", *attempt, bot_id,
+        )
+        if row is None:
+            return None
+        owned = await conn.fetchval(
+            """SELECT bot_id FROM managed_bots
+               WHERE bot_id=$1 AND added_by=$2 AND token=$3 AND is_active=TRUE
+                 AND deleted_at IS NULL
+               FOR SHARE""", bot_id, owner_id, token,
+        )
+        if owned is None:
+            return None
+        bid = await conn.fetchval(
+            """INSERT INTO broadcasts (bot_id, message_text, total_users, status, created_by,
+                                          target_user_ids, buttons, silent)
+               VALUES ($1,$2,$3,'pending',$4,$5::jsonb,$6::jsonb,$7)
+               RETURNING id""", bot_id, text, total, owner_id,
+            None if recipients is None else json.dumps(recipients),
+            json.dumps(buttons) if buttons else None, bool(silent),
+        )
+        if type(bid) is not int or bid <= 0:
+            raise RuntimeError("Рассылка не получила подтверждённый идентификатор")
+        linked = await conn.fetchval(
+            """UPDATE operation_queue
+               SET params=jsonb_set(params,'{broadcast_id}',to_jsonb($5::integer)),
+                   total_items=$6
+               WHERE id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4
+                 AND op_type='run_broadcast' AND status='running'
+                 AND params->>'broadcast_id' IS NULL
+               RETURNING id""", *attempt, bid, total,
+        )
+        if linked != op_id:
+            raise RuntimeError("Операция не подтвердила привязку рассылки")
+        return bid
+
+
 async def _exec_run_broadcast(
     pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
 ) -> dict:
@@ -30300,8 +30353,9 @@ async def _exec_run_broadcast(
         return {"status": "done", "summary": "📭 Нет активных подписчиков для рассылки"}
 
     total = len(user_ids)
-    await _safe_execute(
-            pool,"UPDATE operation_queue SET total_items=$1 WHERE id=$2", total, op_id)
+    if broadcast_id:
+        await _safe_execute(
+            pool, "UPDATE operation_queue SET total_items=$1 WHERE id=$2", total, op_id)
 
     # Аудитория — ПОДМНОЖЕСТВО, когда её задал сегмент ИЛИ явный список
     # получателей (повтор недоставленным, вариант A/B-теста). Признак один на
@@ -30313,58 +30367,24 @@ async def _exec_run_broadcast(
     from services.broadcaster import BROADCAST_SEGMENTS as _SEG
     _is_subset = bool(_SEG.get(segment)) or bool(isinstance(explicit_ids, list) and explicit_ids)
 
-    # Create/reuse broadcast record
+    # A child created by this worker is never exposed before its queue receipt.
+    # An uncertain commit does not authorize a send or a compensating delete.
+    # The ordinary dispatcher may later read the durable receipt in a new attempt.
     if not broadcast_id:
-        from database import db as _db
-        # target_user_ids обязателен для подмножества: resume после рестарта
-        # читает именно его, и без него прерванная рассылка догонялась бы ВСЕЙ
-        # аудиторией бота.
-        _subset = user_ids if _is_subset else None
-        broadcast_id = await _db.create_broadcast(
-            pool, int(bot_id), text, total, owner_id,
-            target_user_ids=_subset, buttons=buttons, silent=silent)
-        # Созданный broadcast_id СРАЗУ уходит в params операции. Без этого любой
-        # повторный прогон (таймаут, воскрешение после рестарта, ручной повтор)
-        # читал params без broadcast_id, заводил ВТОРУЮ рассылку и отправлял её
-        # всей аудитории заново — журнал доставок первой рассылки второй не
-        # указ, он ведётся по её собственному id.
-        params["broadcast_id"] = int(broadcast_id)
-        # Закрепление — ЦЕНА запуска, а не пометка рядом с ним. Результат этой
-        # записи раньше выбрасывался: не записалась — рассылка всё равно
-        # уходила, а следующий прогон (таймаут, воскрешение после рестарта,
-        # ручной повтор) читал params без broadcast_id и заводил ВТОРУЮ
-        # рассылку на всю аудиторию, потому что журнал доставок первой второй
-        # не указ. Поэтому: повтор, а при полной неудаче — снимаем только что
-        # созданную строку рассылки (она ещё не отправляла) и отказываем. Не
-        # отправить дешевле, чем отправить дважды.
-        _pinned = False
-        for _attempt in (1, 2):
-            if await _safe_execute(
-                pool,
-                "UPDATE operation_queue SET params = COALESCE(params, '{}'::jsonb) || $1::jsonb "
-                "WHERE id=$2",
-                json.dumps({"broadcast_id": int(broadcast_id)}), op_id,
-                log_ctx=f"[run_broadcast_pin op={op_id}]",
-            ) != "ERROR":
-                _pinned = True
-                break
-            if _attempt == 1:
-                await asyncio.sleep(0.5)
-        if not _pinned:
-            log.error(
-                "run_broadcast op=%s: id рассылки %s НЕ закрепился в операции — "
-                "рассылку не запускаем и снимаем, иначе повторный прогон завёл "
-                "бы вторую и отправил её всей аудитории заново",
-                op_id, broadcast_id)
+        try:
+            broadcast_id = await _create_single_broadcast_receipt(
+                pool, op_id, owner_id, int(bot_id), bot_row["token"], text, total,
+                user_ids if _is_subset else None, buttons, silent,
+            )
+        except Exception as exc:
+            log.warning("run_broadcast op=%s: atomic receipt not confirmed (%s)",
+                        op_id, type(exc).__name__)
             _reliability_metric("infragram_broadcast_pin_write_failures_total",
                                 op_type="run_broadcast")
-            await broadcaster.abandon_unstarted(pool, broadcast_id)
-            return {
-                "status": "failed",
-                "summary": ("⚠️ Рассылка не запущена: не удалось запомнить её за "
-                            "операцией. Запустите ещё раз — иначе повтор мог бы "
-                            "отправить сообщение всей аудитории второй раз."),
-            }
+            raise RuntimeError("Не подтверждена запись рассылки в очереди") from None
+        if broadcast_id is None:
+            raise RuntimeError("Операция не подтвердила допуск к созданию рассылки")
+        params["broadcast_id"] = broadcast_id
     elif _is_subset:
         # Рассылка по подмножеству: сохраняем целевой список, иначе resume после
         # рестарта отправит ВСЕЙ аудитории бота.

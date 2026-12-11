@@ -7,6 +7,7 @@ from aiogram.types import CallbackQuery, Message
 import aiohttp
 import asyncpg
 from bot.callbacks import BroadcastCb
+from bot.utils.broadcast_preview import matches_preview, new_preview_id
 from bot.keyboards import (
     broadcast_menu,
     broadcast_confirm,
@@ -26,6 +27,30 @@ from bot.utils.op_names import run_status as _run_status  # noqa: E402
 from bot.utils.op_helpers import cancel_kb
 
 router = Router()
+
+
+async def _current_preview(callback, callback_data, state):
+    data = await state.get_data()
+    if (await state.get_state() != Broadcast.confirming.state
+        or not matches_preview(data, callback_data.bot_id, callback_data.broadcast_id)):
+        await callback.answer("Этот предпросмотр устарел. Откройте актуальный черновик.", show_alert=True)
+        return None
+    return data
+
+
+_INVALID_AUDIENCE = "Сегмент пуст или недоступен. Выберите получателей заново."
+
+
+def _draft_segment(data: dict) -> list[int] | None:
+    """Return None only for drafts without any evidence of a selected segment."""
+    if "segment_user_ids" not in data and "segment_lang" not in data:
+        return None
+    ids = data.get("segment_user_ids")
+    if not isinstance(ids, list) or not ids or any(
+        type(uid) is not int or not 0 < uid < 2**63 for uid in ids
+    ):
+        raise ValueError(_INVALID_AUDIENCE)
+    return ids
 
 
 def _bc_cancel_kb(bot_id: int) -> object:
@@ -68,8 +93,9 @@ async def cb_compose(
     callback: CallbackQuery, callback_data: BroadcastCb, state: FSMContext
 ) -> None:
     await safe_answer(callback)
+    await state.set_state(None)
+    await state.set_data({"bot_id": callback_data.bot_id})
     await state.set_state(Broadcast.waiting_message)
-    await state.update_data(bot_id=callback_data.bot_id)
     await callback.message.edit_text(
         "✍️ Напишите текст рассылки или отправьте фото с подписью.\n\n"
         "💡 <b>HTML-форматирование:</b>\n"
@@ -92,11 +118,15 @@ async def msg_broadcast_text(
     message: Message, state: FSMContext, pool: asyncpg.Pool
 ) -> None:
     data = await state.get_data()
-    segment_user_ids = data.get("segment_user_ids")
-    if segment_user_ids:
-        count = len(segment_user_ids)
-    else:
-        count = await db.get_audience_count(pool, data["bot_id"])
+    try:
+        segment_user_ids = _draft_segment(data)
+    except ValueError:
+        await message.answer(_INVALID_AUDIENCE, reply_markup=_bc_cancel_kb(data["bot_id"]))
+        return
+    count = (
+        await db.get_audience_count(pool, data["bot_id"])
+        if segment_user_ids is None else len(segment_user_ids)
+    )
 
     # Telegram limits: 4096 chars for text messages, 1024 for photo captions
     _TEXT_LIMIT = 4096
@@ -146,7 +176,12 @@ async def msg_broadcast_text(
         )
         return
 
-    await state.update_data(text=text, photo_file_id=photo_file_id)
+    # A delayed safety/count result must not merge old content or a nonce
+    # into a concurrently replaced recipient snapshot.
+    if await state.get_state() != Broadcast.waiting_message.state or await state.get_data() != data:
+        return
+    preview_id = new_preview_id()
+    await state.set_data({**data, "text": text, "photo_file_id": photo_file_id, "preview_id": preview_id})
     await state.set_state(Broadcast.confirming)
 
     if photo_file_id:
@@ -167,7 +202,7 @@ async def msg_broadcast_text(
         f"{segment_label}"
         f"Получателей: <b>{count}</b> чел.\nЗапустить?",
         parse_mode="HTML",
-        reply_markup=broadcast_confirm(data["bot_id"]),
+        reply_markup=broadcast_confirm(data["bot_id"], preview_id),
     )
 
 
@@ -179,7 +214,9 @@ async def cb_confirm(
     pool: asyncpg.Pool,
     http: aiohttp.ClientSession,
 ) -> None:
-    data = await state.get_data()
+    data = await _current_preview(callback, callback_data, state)
+    if data is None:
+        return
     text = data.get("text", "")
     photo_file_id = data.get("photo_file_id")
     if not text and not photo_file_id:
@@ -191,14 +228,17 @@ async def cb_confirm(
         await state.clear()
         await callback.answer("Бот не найден.", show_alert=True)
         return
+    try:
+        segment_user_ids = _draft_segment(data)
+    except ValueError:
+        await callback.answer(_INVALID_AUDIENCE, show_alert=True)
+        return
     await safe_answer(callback)
 
-    segment_user_ids = data.get("segment_user_ids")
-    if segment_user_ids:
-        total = len(segment_user_ids)
-    else:
-        total = await db.get_audience_count(pool, row["bot_id"])
-        segment_user_ids = None
+    total = (
+        await db.get_audience_count(pool, row["bot_id"])
+        if segment_user_ids is None else len(segment_user_ids)
+    )
 
     buttons = data.get("buttons")
     bc_id = await db.create_broadcast(
@@ -243,7 +283,9 @@ async def cb_test(
     http: aiohttp.ClientSession,
 ) -> None:
 
-    data = await state.get_data()
+    data = await _current_preview(callback, callback_data, state)
+    if data is None:
+        return
     text = data.get("text", "")
     photo_file_id = data.get("photo_file_id")
     buttons = data.get("buttons")
@@ -279,6 +321,8 @@ async def cb_test(
 async def cb_add_button(
     callback: CallbackQuery, callback_data: BroadcastCb, state: FSMContext
 ) -> None:
+    if await _current_preview(callback, callback_data, state) is None:
+        return
     await safe_answer(callback)
     await state.set_state(Broadcast.waiting_button_text)
     await callback.message.edit_text(
@@ -325,11 +369,13 @@ async def msg_button_url(
         return
 
     data = await state.get_data()
+    try:
+        segment_user_ids = _draft_segment(data)
+    except ValueError:
+        await message.answer(_INVALID_AUDIENCE, reply_markup=_bc_cancel_kb(data["bot_id"]))
+        return
     btn_text = data.get("pending_btn_text", "Открыть")
-    buttons = data.get("buttons") or []
-    buttons.append({"text": btn_text, "url": url})
-    await state.update_data(buttons=buttons, pending_btn_text=None)
-    await state.set_state(Broadcast.confirming)
+    buttons = [*(data.get("buttons") or []), {"text": btn_text, "url": url}]
 
     text = data.get("text", "")
     photo_file_id = data.get("photo_file_id")
@@ -339,9 +385,16 @@ async def msg_button_url(
         else ""
     )
     btn_list = "\n".join(f"  • {b['text']} → {b['url']}" for b in buttons)
-    count = len(data.get("segment_user_ids") or []) or await db.get_audience_count(
-        pool, data["bot_id"]
+    count = (
+        await db.get_audience_count(pool, data["bot_id"])
+        if segment_user_ids is None else len(segment_user_ids)
     )
+
+    if await state.get_state() != Broadcast.waiting_button_url.state or await state.get_data() != data:
+        return
+    preview_id = new_preview_id()
+    await state.set_data({**data, "buttons": buttons, "pending_btn_text": None, "preview_id": preview_id})
+    await state.set_state(Broadcast.confirming)
 
     preview_header = (
         "📸 <b>Фото + подпись:</b>\n\n"
@@ -356,14 +409,16 @@ async def msg_button_url(
         f"{segment_label}"
         f"Получателей: <b>{count}</b> чел.\nЗапустить?",
         parse_mode="HTML",
-        reply_markup=broadcast_confirm(data["bot_id"]),
+        reply_markup=broadcast_confirm(data["bot_id"], preview_id),
     )
 
 
 @router.callback_query(BroadcastCb.filter(F.action == "cancel"))
-async def cb_cancel(callback: CallbackQuery, state: FSMContext) -> None:
+async def cb_cancel(callback: CallbackQuery, callback_data: BroadcastCb, state: FSMContext) -> None:
+    data = await _current_preview(callback, callback_data, state)
+    if data is None:
+        return
     await safe_answer(callback)
-    data = await state.get_data()
     await state.clear()
     bot_id = data.get("bot_id", 0)
     await callback.message.edit_text(
@@ -651,8 +706,10 @@ async def cb_use_template(
         return
 
     await safe_answer(callback)
+    preview_id = new_preview_id()
+    await state.set_state(None)
+    await state.set_data({"bot_id": callback_data.bot_id, "text": template["text"], "preview_id": preview_id})
     await state.set_state(Broadcast.confirming)
-    await state.update_data(bot_id=callback_data.bot_id, text=template["text"])
 
     safe_name = (
         template["name"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -669,7 +726,7 @@ async def cb_use_template(
         f"👥 Получателей: <b>{total}</b>\n\n"
         "Отправить эту рассылку?",
         parse_mode="HTML",
-        reply_markup=broadcast_confirm(callback_data.bot_id),
+        reply_markup=broadcast_confirm(callback_data.bot_id, preview_id),
     )
 
 
@@ -728,10 +785,11 @@ async def cb_segment_select(
         await callback.answer("Нет пользователей в этом сегменте.", show_alert=True)
         return
     await safe_answer(callback)
+    await state.set_state(None)
+    await state.set_data({
+        "bot_id": callback_data.bot_id, "segment_lang": lang, "segment_user_ids": user_ids,
+    })
     await state.set_state(Broadcast.waiting_message)
-    await state.update_data(
-        bot_id=callback_data.bot_id, segment_lang=lang, segment_user_ids=user_ids
-    )
     await callback.message.edit_text(
         f"🎯 Сегмент: <b>{segment_label}</b> ({len(user_ids)} польз.)\n\n"
         "Напишите сообщение или отправьте фото для этого сегмента:",
