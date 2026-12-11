@@ -16,7 +16,7 @@ WORKDIR /app
 # квадратом с крошечной кляксой, без единой ошибки в логах.
 # В tg-manager/Dockerfile шрифты стояли, но Railway собирает ЭТОТ файл.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc libc6-dev libpq-dev curl procps \
+    gcc libc6-dev libpq-dev libdeflate0 curl procps \
     fonts-dejavu-core fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
 
@@ -27,6 +27,7 @@ COPY tg-manager/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY tg-manager/ .
+RUN python -c "from services.miniapp_gzip import using_native; assert using_native()"
 
 # ---------------------------------------------------------------------------
 # Additive: personal assistant bot — fully isolated under /app/pablo with its

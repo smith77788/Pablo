@@ -13027,11 +13027,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
             _bodies = _MINIAPP_GZ.setdefault("bodies", {})
             if etag not in _bodies:
-                import gzip as _gzip
                 import asyncio as _aio_gz
+                from services import miniapp_gzip as _mgz
                 _bodies[etag] = await _aio_gz.to_thread(
-                    _gzip.compress,
-                    _ma.stamp_versions(_page_html, versions).encode("utf-8"), 6)
+                    _mgz.compress, _ma.stamp_versions(_page_html, versions).encode("utf-8"))
                 while len(_bodies) > 4:
                     del _bodies[next(iter(_bodies))]
             _page_gz = _bodies[etag]
@@ -13102,15 +13101,15 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 return web.FileResponse(full, headers=headers)
             hit = _ASSET_GZ.get(full)
             if not hit or hit[0] != key:
-                import gzip as _gzip
+                from services import miniapp_gzip as _mgz
                 from services import miniapp_minify as _mm
                 _fn = _mm.strip_js if full.endswith(".js") else _mm.strip_css
 
                 def _minify_and_gzip() -> bytes:
                     with open(full, "rb") as _f:
                         _src = _f.read().decode("utf-8")
-                    return _gzip.compress(
-                        _mm.safe(_fn, _src, os.path.basename(full)).encode("utf-8"), 6)
+                    return _mgz.compress(
+                        _mm.safe(_fn, _src, os.path.basename(full)).encode("utf-8"))
                 # В потоке, как и страница: девяносто скриптов экранов при
                 # первом открытии после выкладки — ещё ~0,4 с CPU подряд.
                 import asyncio as _aio_asset
