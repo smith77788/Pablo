@@ -20507,17 +20507,18 @@ function mpScopeToggle() {
     if (canaryField) canaryField.style.display = scope === 'project' ? 'none' : '';
   }
 }
-let MP_CHAN_Q = '', MP_CHAN_LIMIT = 200, MP_CHAN_SHOWN = [], _mpChanT = null;
+let MP_CHAN_Q = '', MP_CHAN_OFFSET = 0, MP_CHAN_SHOWN = [], _mpChanT = null;
+const MP_CHAN_PAGE = 200;
 function mpChanSearch() {
   clearTimeout(_mpChanT);
   _mpChanT = setTimeout(() => {
     const el = document.getElementById('mpChanQ');
     MP_CHAN_Q = el ? el.value.trim() : '';
-    MP_CHAN_LIMIT = 200;
+    MP_CHAN_OFFSET = 0;
     loadMpChannelPicker(true);
   }, 350);
 }
-function mpChanMore() { MP_CHAN_LIMIT += 300; loadMpChannelPicker(true); }
+function mpChanMore() { MP_CHAN_OFFSET = MP_CHAN_SHOWN.length; loadMpChannelPicker(true); }
 function mpChanPickAll() {
   // Отметить всё, что в отборе: на сотне каналов это сто нажатий вручную.
   // Отметки по другим отборам НЕ снимаются — выбор копится, как и был.
@@ -20531,11 +20532,13 @@ async function loadMpChannelPicker(force) {
   if (!box || (!force && box.dataset.loaded === '1')) return;
   if (force) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/channels?limit=' + MP_CHAN_LIMIT
+    const d = await api('/api/miniapp/channels?limit=' + MP_CHAN_PAGE
+                        + '&offset=' + MP_CHAN_OFFSET
                         + '&search=' + encodeURIComponent(MP_CHAN_Q));
     const chs = listOf(d,'channels');
     const chTotal = totalOf(d, chs);
-    MP_CHAN_SHOWN = chs.map(c => Number(c.id)).filter(Boolean);
+    MP_CHAN_SHOWN = (MP_CHAN_OFFSET ? MP_CHAN_SHOWN : []).concat(
+      chs.map(c => Number(c.id)).filter(Boolean));
     const note = document.getElementById('mpChanNote');
     if (note) {
       // min-height — не косметика: по ссылке в одну строку текста пальцем не
@@ -20547,7 +20550,7 @@ async function loadMpChannelPicker(force) {
           + act('mpChanPickAll()', 'отметить все') + act('mpChanPickNone()', 'снять')
         : '';
     }
-    if (!chs.length) {
+    if (!chs.length && !MP_CHAN_OFFSET) {
       // Пустой поиск и отсутствие каналов — разные ответы.
       box.innerHTML = MP_CHAN_Q
         ? empty('🔍','Ничего не нашлось','По запросу «' + esc(MP_CHAN_Q) + '» каналов нет')
@@ -20555,14 +20558,15 @@ async function loadMpChannelPicker(force) {
       box.dataset.loaded = '1';
       return;
     }
-    box.innerHTML = chs.map(function(c){ return '' +
+    const pageHtml = chs.map(function(c){ return '' +
       '<div class="row tap" onclick="toggleMpChannel('+c.id+')">' +
         '<div class="row-ico" id="mpc-'+c.id+'" style="background:rgba(96,165,250,.16)">📢</div>' +
         '<div class="row-body">' +
           '<div class="row-name">'+esc(c.title||c.username||c.id)+'</div>' +
           '<div class="row-val">'+(c.username?'@'+esc(c.username)+' · ':'')+((c.member_count||c.members_count||0).toLocaleString('ru-RU'))+' подп.</div>' +
-        '</div></div>'; }).join('')
-      + moreBtn(chs.length, chTotal, 'mpChanMore()');
+        '</div></div>'; }).join('');
+    const more = moreBtn(MP_CHAN_SHOWN.length, chTotal, 'mpChanMore()');
+    box.innerHTML = (MP_CHAN_OFFSET ? box.innerHTML.replace(/<div style="margin[^"]*">[\s\S]*$/, '') : '') + pageHtml + more;
     // Отметки переживают поиск и догрузку: MP_PICKED хранит id, а не строки.
     for (const id of MP_CHAN_SHOWN) {
       if (!MP_PICKED.has(id)) continue;
@@ -37025,7 +37029,8 @@ async function ecoResync(mode) {
 // ТОЛЬКО в Telegram-боте, хотя движок один (`ecosystem_brain`): в мини-аппе
 // экосистему можно было создать, наполнить и удалить, но не раскатать
 // настройки удачной на остальные — то есть ради чего ДНК и заведена.
-let ECO_DNA_LIMIT = 50;
+let ECO_DNA_OFFSET = 0;
+const ECO_DNA_PAGE = 50;
 async function ecoDnaCapture() {
   if (!CUR_ECO_ID) return;
   // askPrompt, а не нативный prompt: внутри Telegram WebView его может не
@@ -37040,15 +37045,16 @@ async function ecoDnaCapture() {
     ecoDnaPick();
   } catch(e) { toast('⚠️ ' + errRu(e, 'Слепок не снялся')); }
 }
-async function ecoDnaPick() {
+async function ecoDnaPick(append) {
   const box = document.getElementById('ecoDnaBox');
   if (!box) return;
+  if (!append) ECO_DNA_OFFSET = 0;
   box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/ecosystem_dna?limit=' + ECO_DNA_LIMIT);
+    const d = await api('/api/miniapp/ecosystem_dna?limit=' + ECO_DNA_PAGE + '&offset=' + ECO_DNA_OFFSET);
     const rows = listOf(d, 'items');
     const dnaTotal = totalOf(d, rows);
-    if (!rows.length) {
+    if (!rows.length && !ECO_DNA_OFFSET) {
       box.innerHTML = empty('🧬','Слепков пока нет',
         'Снимите слепок с экосистемы, которая вас устраивает, — и применяйте его к остальным');
       return;
@@ -37068,7 +37074,7 @@ async function ecoDnaPick() {
     box.innerHTML = errHtml(errRu(e, 'Слепки не загрузились'), retryCall('ecoDnaPick'));
   }
 }
-function ecoDnaMore() { ECO_DNA_LIMIT += 100; ecoDnaPick(); }
+function ecoDnaMore() { ECO_DNA_OFFSET += ECO_DNA_PAGE; ecoDnaPick(true); }
 async function ecoDnaApply(dnaId, name) {
   if (!CUR_ECO_ID) return;
   if (!(await askConfirm('Применить слепок «' + (name||('#'+dnaId)) + '» к этой экосистеме? Изменятся её настройки: тип, регион, описание. Состав участников не тронется.'))) return;
@@ -41236,7 +41242,8 @@ async function submitOpClone(opId) {
   }
 }
 
-let ADM_USERS_Q = '', ADM_USERS_LIMIT = 100, _admUsersT = null;
+let ADM_USERS_Q = '', ADM_USERS_OFFSET = 0, _admUsersT = null;
+const ADM_USERS_PAGE = 100;
 // Поиск по пользователям платформы — НА СЕРВЕРЕ: страница сотней последних, и
 // отбор по ней не нашёл бы никого, кто в неё не попал.
 function admUsersSearch() {
@@ -41244,22 +41251,23 @@ function admUsersSearch() {
   _admUsersT = setTimeout(() => {
     const el = document.getElementById('admUsersQ');
     ADM_USERS_Q = el ? el.value.trim() : '';
-    ADM_USERS_LIMIT = 100;
+    ADM_USERS_OFFSET = 0;
     openAdminUsers(true);
   }, 350);
 }
-function admUsersMore() { ADM_USERS_LIMIT += 200; openAdminUsers(true); }
+function admUsersMore() { ADM_USERS_OFFSET += ADM_USERS_PAGE; openAdminUsers(true); }
 function admUsersClearQ() {
   const el = document.getElementById('admUsersQ'); if (el) el.value = '';
   ADM_USERS_Q = ''; openAdminUsers(true);
 }
 
 async function openAdminUsers(keep) {
-  if (!keep) { ADM_USERS_Q = ''; ADM_USERS_LIMIT = 100; }
+  if (!keep) { ADM_USERS_Q = ''; ADM_USERS_OFFSET = 0; }
   if (!keep) push('s-admin-users');
   txt('adm-users-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/admin/users?limit=' + ADM_USERS_LIMIT
+    const d = await api('/api/miniapp/admin/users?limit=' + ADM_USERS_PAGE
+                        + '&offset=' + ADM_USERS_OFFSET
                         + '&q=' + encodeURIComponent(ADM_USERS_Q));
     const users = listOf(d,'users');
     const usersTotal = totalOf(d, users);
