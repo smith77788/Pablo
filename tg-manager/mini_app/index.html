@@ -1921,7 +1921,7 @@ textarea.ff-control{resize:vertical}
   <div class="hdr">
     <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
     <div class="hdr-title" id="bf-name">Воронки</div>
-    <div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:13px" onclick="openFunnelModal()">+ Создать</button></div>
+    <div class="hdr-meta"><button class="btn btn-p" id="bfCreate" type="button" disabled style="padding:7px 14px;font-size:13px" onclick="openFunnelModal()">+ Создать</button></div>
   </div>
   <div class="sub-sb">
     <div class="sec">Воронки бота</div>
@@ -11996,6 +11996,7 @@ function closeAllModals() {
   document.getElementById('contactReview')?.close();
   closeModal('mo-factory-studio');
   closeModal('ldMbg');
+  if (document.getElementById('funnelMbg')?.classList.contains('show')) closeFunnelModal();
   document.querySelectorAll('.mbg.show').forEach(el => el.classList.remove('show'));
 }
 
@@ -12003,6 +12004,7 @@ function goTab(tab) {
   closeAllModals();
   try { tg.BackButton?.hide(); } catch(_) {}
   if (STACK.length) {
+    if (STACK.includes('s-funneldetail')) closeFunnelDetailView();
     STACK=[];
     document.querySelectorAll('.screen').forEach(s=>{
       if (!TAB_SCREENS.includes(s.id)) s.classList.remove('show');
@@ -12408,6 +12410,7 @@ function back() {
   closeAllModals();
   if (!STACK.length) return;
   const id = STACK.pop();
+  if (id === 's-funneldetail') closeFunnelDetailView();
   if (id === 's-accchat') ACC_CHAT_TARGET = null;
   else if (id === 's-accdialogs') ACC_DIALOG_ORIGIN = null;
   else if (id === 's-acccontacts') ACC_CONTACT_ORIGIN = null;
@@ -19082,18 +19085,45 @@ let BP_BOT_ID = null;
 
 
 // ── Funnel Detail ──────────────────────────────────────
-let CUR_FUNNEL_ID = null;
+let CUR_FUNNEL_ID = null, _funnelDetailRead;
+
+function closeFunnelDetailView(prefix = '') {
+  _funnelDetailRead = null;
+  CUR_FUNNEL_ID = null;
+  CUR_FUNNEL_STEPS = [];
+  FS_EDIT_ID = null;
+  document.getElementById('fd-name').textContent = 'Воронка';
+  txt('fd-body', errHtml(prefix+'Откройте воронку заново из списка.', null));
+}
 
 async function openFunnelDetail(funnelId, funnelName) {
-  CUR_FUNNEL_ID = funnelId;
-  txt('fd-name', funnelName);
+  const id = typeof funnelId === 'string' && /^[1-9]\d{0,9}$/.test(funnelId) ? Number(funnelId) : funnelId;
+  const title = document.getElementById('fd-name');
+  const scope = _editorAuth(), read = _funnelDetailRead = {};
+  const current = () => _funnelDetailRead === read && STACK.includes('s-funneldetail');
+  const active = () => current() && TK !== false && scope === _editorAuth();
+  CUR_FUNNEL_ID = null;
+  CUR_FUNNEL_STEPS = [];
+  title.textContent = funnelName || 'Воронка';
   txt('fd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-funneldetail');
+  if (!Number.isInteger(id) || id < 1 || id > 2147483647) { closeFunnelDetailView(); return; }
   try {
-    const d = await api('/api/miniapp/funnel/'+funnelId+'/steps');
-    txt('fd-body', buildFunnelDetail(d));
+    const d = await api('/api/miniapp/funnel/'+id+'/steps', {editorScope:scope, editorActive:active});
+    if (!current()) return;
+    if (!active()) throw new Error('Сеанс изменился');
+    if (d?.funnel?.id !== id || !Array.isArray(d.steps))
+      throw new Error('Ответ не совпал с выбранной воронкой.');
+    const html = buildFunnelDetail(d);
+    title.textContent = d.funnel.name || funnelName || 'Воронка';
+    CUR_FUNNEL_ID = id;
+    txt('fd-body', html);
   } catch(e) {
-    txt('fd-body', errHtml(errRu(e), retryCall('openFunnelDetail', funnelId, funnelName)));
+    if (!current()) return;
+    if (!active()) { closeFunnelDetailView('Сеанс изменился. '); return; }
+    CUR_FUNNEL_ID = null;
+    CUR_FUNNEL_STEPS = [];
+    txt('fd-body', errHtml(errRu(e), retryCall('openFunnelDetail', id, funnelName)));
   }
 }
 
@@ -19280,26 +19310,48 @@ function toggleFunnelFromDetail() {
   if (tog) toggleFunnel(CUR_FUNNEL_ID, tog);
 }
 
-let FUNNEL_SAVE_BOT = null;
+let BOT_FUNNEL_VIEW, FUNNEL_EDITOR;
 function openFunnelModal() {
-  FUNNEL_SAVE_BOT = CUR_BOT?.id;
+  const view = BOT_FUNNEL_VIEW;
+  if (!view?.ready || !view.active()) {
+    toast('Откройте список воронок бота заново.');
+    return;
+  }
+  const path = '/api/miniapp/bot/'+view.botId+'/funnel';
+  if (view.scope.pending.has('POST '+path)) {
+    toast('Создание уже выполняется. Дождитесь результата и обновите список.');
+    return;
+  }
+  FUNNEL_EDITOR = {view, path, saving:false};
   document.getElementById('fnName').value='';
   document.getElementById('fnTrigger').value='start';
   document.getElementById('fnKw').value='';
   document.getElementById('fnMsg').value='';
   document.getElementById('fnErr').style.display='none';
-  document.getElementById('fnBtn').disabled=false;
+  const btn = document.getElementById('fnBtn');
+  btn.disabled=false; btn.textContent='🔄 Создать';
   toggleFnKw();
   document.getElementById('funnelMbg').classList.add('show');
   tg.HapticFeedback?.impactOccurred('medium');
 }
-function closeFunnelModal() { document.getElementById('funnelMbg').classList.remove('show'); }
+function closeFunnelModal() {
+  FUNNEL_EDITOR = null;
+  document.getElementById('funnelMbg').classList.remove('show');
+  for (const field of ['fnName','fnKw','fnMsg']) document.getElementById(field).value='';
+  document.getElementById('fnErr').textContent='';
+}
 function toggleFnKw() {
   document.getElementById('fnKwField').style.display =
     document.getElementById('fnTrigger').value==='keyword'?'block':'none';
 }
 
 async function saveFunnel() {
+  const editor = FUNNEL_EDITOR;
+  const modal = document.getElementById('funnelMbg');
+  const shown = () => FUNNEL_EDITOR === editor && modal.classList.contains('show');
+  const active = () => shown() && editor.view === BOT_FUNNEL_VIEW && editor.view.active();
+  if (!editor || editor.saving || !shown()) return;
+  if (!active()) { closeFunnelModal(); toast('Сеанс изменился. Откройте воронки заново.'); return; }
   const name = document.getElementById('fnName').value.trim();
   const trigger_type = document.getElementById('fnTrigger').value;
   const keyword = document.getElementById('fnKw').value.trim();
@@ -19309,35 +19361,34 @@ async function saveFunnel() {
   if (!name) { errEl.textContent='Введите название'; errEl.style.display='block'; return; }
   if (!first_message) { errEl.textContent='Введите первое сообщение'; errEl.style.display='block'; return; }
   if (trigger_type==='keyword' && !keyword) { errEl.textContent='Введите ключевое слово'; errEl.style.display='block'; return; }
-  if (!FUNNEL_SAVE_BOT) { errEl.textContent='Бот не выбран'; errEl.style.display='block'; return; }
   const btn = document.getElementById('fnBtn');
-  btn.disabled=true; btn.textContent='⏳ Создание...';
+  editor.saving=true; btn.disabled=true; btn.textContent='⏳ Создание...';
+  const {scope} = editor.view, key = 'POST '+editor.path;
+  if (scope.pending.has(key)) { editor.saving=false; btn.disabled=false; btn.textContent='🔄 Создать'; return; }
   try {
-    await api('/api/miniapp/bot/'+FUNNEL_SAVE_BOT+'/funnel', {
-      method:'POST', body: JSON.stringify({name, trigger_type, keyword:keyword||null, first_message})
+    // A response from a prior identity must never satisfy the new draft.
+    const pending = _apiRaw(editor.path, {
+      method:'POST', body: JSON.stringify({name, trigger_type, keyword:keyword||null, first_message}),
+      editorScope:scope, editorActive:active
     });
+    scope.pending.set(key,pending);
+    const saved = await pending;
+    if (!active()) return;
+    if (saved?.ok !== true || !Number.isSafeInteger(saved.funnel_id) || saved.funnel_id < 1)
+      throw new Error('Создание не подтверждено. Обновите список перед повтором.');
     closeFunnelModal();
-    tg.HapticFeedback?.notificationOccurred('success');
+    tg.HapticFeedback?.notificationOccurred?.('success');
     toast('✅ Воронка создана');
-    // Reload funnels list
-    const d = await api('/api/miniapp/bot/'+FUNNEL_SAVE_BOT+'/funnels');
-    const fns = d.funnels||[];
-    if (!fns.length) { txt('bfList', empty('🔄','Нет воронок')); return; }
-    document.getElementById('bfList').innerHTML = fns.map(f=>`<div class="li tap" onclick="openFunnelDetail(${f.id},'${escJs(f.name||'Воронка')}')">
-      <div class="ava ava-orange">🔄</div>
-      <div class="li-body">
-        <div class="li-name">${esc(f.name||'Воронка')}</div>
-        <div class="li-sub">Активных: ${num(f.active_subs||0)} · Завершено: ${num(f.total_subs||0)}</div>
-      </div>
-      <div class="li-right">
-        <div class="toggle ${f.is_active?'on':'off'}" onclick="event.stopPropagation();toggleFunnel(${f.id},this)"></div>
-        <span class="chev">›</span>
-      </div>
-    </div>`).join('');
+    await openBotFunnels(editor.view.botId, editor.view.botName);
   } catch(e) {
+    if (!shown()) return;
+    if (!active()) { closeFunnelModal(); toast('Сеанс изменился. Проверьте список воронок.'); return; }
     errEl.textContent='Ошибка: '+errRu(e); errEl.style.display='block';
-    tg.HapticFeedback?.notificationOccurred('error');
-  } finally { btn.disabled=false; btn.textContent='🔄 Создать'; }
+    tg.HapticFeedback?.notificationOccurred?.('error');
+  } finally {
+    scope.pending.delete(key);
+    if (shown()) { editor.saving=false; btn.disabled=false; btn.textContent='🔄 Создать'; }
+  }
 }
 
 // ── Competitors ────────────────────────────────────────

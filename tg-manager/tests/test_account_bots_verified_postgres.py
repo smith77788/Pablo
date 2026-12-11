@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -115,12 +116,27 @@ async def test_account_bot_catalogue_reports_storage_failure_not_empty(monkeypat
         assert "bots" not in body and "fixture private" not in repr(body)
         assert (await _get(c, "2147483648"))[0] == 400
 
-def test_account_bot_catalogue_uses_the_current_phone_screen():
+def _run_mobile_bot_views(pattern: str) -> None:
     if not shutil.which("node"):
         pytest.skip("browser check requires Node.js")
     root = Path(__file__).resolve().parents[1]
     out = subprocess.run(
-        ["node", "--test", "deploy/scripts/check_bot_card_identity_dom.mjs"],
+        ["node", "--test", "--test-reporter=tap", f"--test-name-pattern={pattern}",
+         "deploy/scripts/check_bot_card_identity_dom.mjs"],
         cwd=root, capture_output=True, text=True, timeout=90,
     )
     assert out.returncode == 0, out.stdout + out.stderr
+    passed = re.search(r"^# pass (\d+)$", out.stdout, re.M)
+    assert passed and int(passed.group(1)) > 0, out.stdout
+
+
+def test_account_bot_catalogue_uses_the_current_phone_screen():
+    _run_mobile_bot_views(r"^(?:320|390)px: (?!.*funnel)")
+
+
+def test_bot_funnel_list_and_create_keep_the_current_phone_screen():
+    _run_mobile_bot_views(r"^(?!.*funnel-detail:).*funnel")
+
+
+def test_funnel_detail_keeps_the_current_phone_screen():
+    _run_mobile_bot_views("funnel-detail:")

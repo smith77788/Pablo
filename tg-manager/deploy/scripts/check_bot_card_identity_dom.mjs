@@ -33,7 +33,7 @@ async function fixture(t,width) {
   t.after(()=>p.close());
   p.setDefaultTimeout(5500);
   const requests=[], writes=[];
-  let accountServiceDown=false;
+  let accountServiceDown=false, authCalls=0;
   const next=async()=>{
     for(let i=0;i<150&&!requests.length;i++)await new Promise(r=>setTimeout(r,10));
     assert.ok(requests.length,'Expected a bot detail GET');
@@ -43,13 +43,20 @@ async function fixture(t,width) {
     const req=r.request(),u=new URL(req.url()),route=u.pathname;
     if(route.endsWith('/telegram-web-app.js'))return r.fulfill({contentType:'application/javascript',body:''});
     if(u.hostname!=='identity.test')return r.abort();
-    if(route==='/api/miniapp/auth')return r.fulfill({json:{token:'synthetic-owner'}});
+    if(route==='/api/miniapp/auth')return r.fulfill({json:{token:++authCalls===1?'synthetic-owner':'synthetic-renewed'}});
     const account=route.match(/^\/api\/miniapp\/account\/(11|22)$/);
     if(account&&req.method()==='GET')return r.fulfill({json:{account:{id:Number(account[1]),first_name:'Аккаунт '+account[1],acc_status:'active'}}});
     const accountBots=/^\/api\/miniapp\/account\/[^/]+\/bots$/.test(route);
     if(accountBots&&accountServiceDown)return r.fulfill({status:503,json:{error:'Список ботов недоступен. Попробуйте ещё раз.'}});
-    if((/^\/api\/miniapp\/bot\/[^/]+$/.test(route) || accountBots)&&req.method()==='GET'){
-      await new Promise(resolve=>requests.push({path:route,reply:async (body,status=200)=>{
+    if((/^\/api\/miniapp\/bot\/[^/]+$/.test(route) || accountBots || /^\/api\/miniapp\/bot\/[^/]+\/funnels$/.test(route) || /^\/api\/miniapp\/funnel\/[^/]+\/steps$/.test(route))&&req.method()==='GET'){
+      await new Promise(resolve=>requests.push({path:route,auth:req.headers().authorization,reply:async (body,status=200)=>{
+        await r.fulfill({status,json:body});resolve();
+      }}));
+      return;
+    }
+    if(/^\/api\/miniapp\/bot\/[^/]+\/funnel$/.test(route)&&req.method()==='POST'){
+      writes.push(route);
+      await new Promise(resolve=>requests.push({path:route,body:req.postDataJSON(),reply:async (body,status=200)=>{
         await r.fulfill({status,json:body});resolve();
       }}));
       return;
@@ -67,13 +74,13 @@ async function fixture(t,width) {
     window.__lzNoIdle=true;
     const noop=()=>{};
     const wa={initData:'test',initDataUnsafe:{user:{id:1}},colorScheme:width===320?'dark':'light',themeParams:{},
-      platform:'android',version:'8.0',ready:noop,expand:noop,onEvent:noop,offEvent:noop,HapticFeedback:{impactOccurred:noop},
+      platform:'android',version:'8.0',ready:noop,expand:noop,onEvent:noop,offEvent:noop,HapticFeedback:{impactOccurred:noop,notificationOccurred:noop},
       BackButton:{show:noop,hide:noop,onClick:noop}};
     Object.defineProperty(window,'Telegram',{get:()=>({WebApp:wa}),set:noop});
   },width);
   await p.goto('https://identity.test/miniapp/');
   await p.waitForFunction(()=>window.loadSummary?.request>0&&!window.loadSummary.pending);
-  return {p,next,requests,writes,setAccountServiceDown:value=>{accountServiceDown=value;}};
+  return {p,next,requests,writes,authCalls:()=>authCalls,setAccountServiceDown:value=>{accountServiceDown=value;}};
 }
 
 for(const width of [320,390]){
@@ -203,5 +210,343 @@ for(const width of [320,390]){
     await list.getByText(/Сеанс изменился/).waitFor();
     assert.deepEqual(writes,[]);
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  });
+}
+
+for(const width of [320,390]){
+  test(`${width}px: late bot funnel results and errors cannot replace the current bot's list`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    const list=p.locator('#bfList');
+    for (const error of [false,true]){
+      await p.evaluate(()=>{window.alphaFunnel=openBotFunnels(45,'Alpha');});
+      const a=await next();
+      assert.equal(a.path,'/api/miniapp/bot/45/funnels');
+      await p.evaluate(()=>{window.betaFunnel=openBotFunnels(46,'Beta');});
+      const b=await next();
+      assert.equal(b.path,'/api/miniapp/bot/46/funnels');
+      await b.reply({funnels:[{id:201,name:'Текущая воронка',is_active:false}]});
+      await p.evaluate(()=>window.betaFunnel);
+      if(error)await a.reply({error:'Старая ошибка'},403);
+      else await a.reply({funnels:[{id:301,name:'Старая воронка',is_active:true}]});
+      await p.evaluate(()=>window.alphaFunnel);
+      assert.match(await p.locator('#bf-name').textContent(),/Beta/);
+      assert.match(await list.textContent(),/Текущая воронка/);
+      assert.doesNotMatch(await list.textContent(),/Старая/);
+    }
+    assert.deepEqual(writes,[]);
+  });
+  test(`${width}px: bot funnel results are not rendered after authorization changes`,async t=>{
+    const {p,next,writes,requests}=await fixture(t,width);
+    await p.evaluate(()=>{window.pendingFunnel=openBotFunnels(45,'Alpha');});
+    const request=await next();
+    await p.evaluate(()=>{TK='different-synthetic-session';});
+    await request.reply({funnels:[{id:301,name:'Воронка прошлого сеанса'}]});
+    await p.evaluate(()=>window.pendingFunnel);
+    const list=p.locator('#bfList');
+    assert.doesNotMatch(await list.textContent(),/Воронка прошлого сеанса/);
+    assert.match(await list.textContent(),/Сеанс изменился/);
+    assert.equal(await list.getByRole('button',{name:/Повторить/}).count(),0);
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[]);
+  });
+  test(`${width}px: same-proof funnel reauthentication still refreshes the current list`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    await p.evaluate(()=>{window.pendingFunnel=openBotFunnels(45,'Alpha');});
+    const prior=await next();
+    assert.equal(prior.auth,'Bearer synthetic-owner');
+    await prior.reply({error:'Unauthorized'},401);
+    const renewed=await next();
+    assert.equal(renewed.path,prior.path);
+    assert.equal(renewed.auth,'Bearer synthetic-renewed');
+    await renewed.reply({funnels:[{id:301,name:'Доступ после обновления'}]});
+    await p.evaluate(()=>window.pendingFunnel);
+    await p.locator('#bfList').getByText('Доступ после обновления',{exact:true}).waitFor();
+    assert.deepEqual(writes,[]);
+  });
+  test(`${width}px: changed Telegram proof with unchanged token blocks a stale funnel load`,async t=>{
+    const {p,next,requests,writes}=await fixture(t,width);
+    await p.evaluate(()=>{window.pendingFunnel=openBotFunnels(45,'Alpha');});
+    const prior=await next();
+    await p.evaluate(()=>{tg.initData='different-synthetic-proof';});
+    await prior.reply({error:'Unauthorized'},401);
+    await p.evaluate(()=>window.pendingFunnel);
+    await p.locator('#bfList').getByText(/Сеанс изменился/).waitFor();
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[]);
+    assert.equal(await p.evaluate(()=>TK),'synthetic-owner');
+  });
+  test(`${width}px: a current funnel load error can retry only the selected bot`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    await p.evaluate(()=>{window.pendingFunnel=openBotFunnels(45,'Alpha');});
+    const request=await next();
+    await request.reply({error:'Воронки недоступны'},403);
+    await p.evaluate(()=>window.pendingFunnel);
+    const list=p.locator('#bfList');
+    await list.getByText('Воронки недоступны',{exact:true}).waitFor();
+    await list.getByRole('button',{name:/Повторить/}).press('Enter');
+    const retry=await next();
+    assert.equal(retry.path,request.path);
+    await retry.reply({funnels:[]});
+    await list.getByText('Нет воронок',{exact:true}).waitFor();
+    assert.deepEqual(writes,[]);
+  });
+}
+
+for(const width of [320,390]){
+  test(`${width}px: a settled funnel create does not close or reload the newly opened bot editor`,async t=>{
+    const {p,next,writes,requests}=await fixture(t,width);
+    const screen=p.locator('#s-botfunnels'),modal=p.locator('#funnelMbg');
+    async function open(id,name,cardId=id){
+      await p.evaluate(({id,name,cardId})=>{
+        CUR_BOT={id:cardId,name:'Карточка под экраном'};
+        window.funnelOpen=openBotFunnels(id,name);
+      },{id,name,cardId});
+      const get=await next();
+      assert.equal(get.path,'/api/miniapp/bot/'+id+'/funnels');
+      await get.reply({funnels:[]});await p.evaluate(()=>window.funnelOpen);
+      await screen.getByRole('button',{name:'+ Создать',exact:true}).click();
+      await modal.locator('#fnName').fill('Форма '+name);
+      await modal.locator('#fnMsg').fill('Тестовый черновик '+name);
+    }
+    await open(45,'Alpha');
+    await p.evaluate(()=>{window.savingAlpha=saveFunnel().finally(()=>{window.alphaSettled=true;});});
+    const post=await next();
+    assert.equal(post.path,'/api/miniapp/bot/45/funnel');
+    assert.equal(post.body.name,'Форма Alpha');
+    await open(46,'Beta');
+    await post.reply({ok:true,funnel_id:101});
+    await p.waitForFunction(()=>window.alphaSettled||!document.querySelector('#funnelMbg').classList.contains('show'));
+    assert.ok(await modal.isVisible(),'save for Alpha closed Betas form');
+    assert.equal(await modal.locator('#fnName').inputValue(),'Форма Beta');
+    await p.evaluate(()=>window.savingAlpha);
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[post.path]);
+  });
+
+  test(`${width}px: funnel create uses the list owner, not the old bot card, and refreshes only once`,async t=>{
+    const {p,next,writes,requests}=await fixture(t,width);
+    await p.evaluate(()=>{
+      CUR_BOT={id:45,name:'Предыдущая карточка'};
+      window.funnelOpen=openBotFunnels(46,'Beta');
+    });
+    await (await next()).reply({funnels:[]});
+    await p.evaluate(()=>window.funnelOpen);
+    await p.locator('#bfList').getByRole('button',{name:/Создать воронку/}).click();
+    const modal=p.locator('#funnelMbg');
+    await modal.locator('#fnName').fill('Проверяемая воронка');
+    await modal.locator('#fnMsg').fill('Первое тестовое сообщение');
+    await p.evaluate(()=>{window.pendingSave=saveFunnel();void saveFunnel();});
+    const post=await next();
+    const actual=post.path;
+    await post.reply({ok:true,funnel_id:201});
+    const refresh=await next();
+    await refresh.reply({funnels:[{id:201,name:'Проверяемая воронка'}]});
+    await p.evaluate(()=>window.pendingSave);
+    assert.equal(actual,'/api/miniapp/bot/46/funnel');
+    assert.equal(refresh.path,'/api/miniapp/bot/46/funnels');
+    await p.locator('#bfList').getByText('Проверяемая воронка',{exact:true}).waitFor();
+    assert.ok(await modal.isHidden());
+    assert.deepEqual(writes,[actual]);assert.deepEqual(requests,[]);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  });
+}
+
+for(const width of [320,390]){
+  test(`${width}px: changed authorization does not renew or retry a submitted funnel form`,async t=>{
+    const {p,next,writes,requests}=await fixture(t,width);
+    const modal=p.locator('#funnelMbg');
+    await p.evaluate(()=>{
+      CUR_BOT={id:45,name:'Alpha'};window.funnelOpen=openBotFunnels(45,'Alpha');
+    });
+    await (await next()).reply({funnels:[]});await p.evaluate(()=>window.funnelOpen);
+    await p.locator('#bfCreate').click();
+    await modal.locator('#fnName').fill('Старый черновик');
+    await modal.locator('#fnMsg').fill('Старый текст');
+    await p.evaluate(()=>{window.pendingSave=saveFunnel();});
+    const post=await next();
+    assert.equal(post.path,'/api/miniapp/bot/45/funnel');
+    await p.evaluate(()=>{tg.initData='changed-proof';});
+    await post.reply({error:'Unauthorized'},401);
+    await p.evaluate(()=>window.pendingSave);
+    assert.equal(await p.evaluate(()=>TK),'synthetic-owner');
+    assert.ok(await modal.isHidden());
+    assert.equal(await modal.locator('#fnMsg').inputValue(),'');
+    assert.deepEqual(writes,[post.path]);assert.deepEqual(requests,[]);
+  });
+}
+
+test('an unconfirmed funnel creation does not claim success or reload',async t=>{
+  const {p,next,writes,requests}=await fixture(t,390);
+  const modal=p.locator('#funnelMbg');
+  await p.evaluate(()=>{window.funnelOpen=openBotFunnels(45,'Alpha');});
+  await (await next()).reply({funnels:[]});await p.evaluate(()=>window.funnelOpen);
+  await p.locator('#bfCreate').click();
+  await modal.locator('#fnName').fill('Воронка без подтверждения');
+  await modal.locator('#fnMsg').fill('Синтетическое сообщение');
+  await p.evaluate(()=>{window.pendingSave=saveFunnel();});
+  const post=await next();
+  await post.reply({ok:true});
+  await p.evaluate(()=>window.pendingSave);
+  await modal.getByText(/Создание не подтверждено/).waitFor();
+  assert.equal(await modal.locator('#fnName').inputValue(),'Воронка без подтверждения');
+  assert.deepEqual(writes,[post.path]);assert.deepEqual(requests,[]);
+});
+
+test('an identical funnel draft in a new proof never reuses the old proof result',async t=>{
+  const {p,next,writes,requests}=await fixture(t,320);
+  const modal=p.locator('#funnelMbg');
+  async function start(pending){
+    await p.evaluate(()=>{window.funnelOpen=openBotFunnels(45,'Alpha');});
+    await (await next()).reply({funnels:[]});await p.evaluate(()=>window.funnelOpen);
+    await p.locator('#bfCreate').click();
+    await modal.locator('#fnName').fill('Одинаковое название');
+    await modal.locator('#fnMsg').fill('Одинаковое сообщение');
+    await p.evaluate(key=>{window[key]=saveFunnel();},pending);
+    return next();
+  }
+  const old=await start('oldSave');
+  await p.evaluate(()=>{tg.initData='other-fixture-proof';TK='other-fixture-token';});
+  const current=await start('newSave');
+  assert.equal(current.path,old.path);
+  assert.deepEqual(current.body,old.body);
+  await old.reply({error:'Ошибка старой формы'},403);
+  await p.evaluate(()=>window.oldSave);
+  assert.ok(await modal.isVisible());
+  assert.equal(await modal.locator('#fnErr').textContent(),'');
+  await current.reply({ok:true,funnel_id:202});
+  const reload=await next();
+  assert.equal(reload.path,'/api/miniapp/bot/45/funnels');
+  assert.equal(reload.auth,'Bearer other-fixture-token');
+  await reload.reply({funnels:[{id:202,name:'Сохранено новым сеансом'}]});
+  await p.evaluate(()=>window.newSave);
+  await p.locator('#bfList').getByText('Сохранено новым сеансом',{exact:true}).waitFor();
+  assert.deepEqual(writes,[old.path,current.path]);assert.deepEqual(requests,[]);
+});
+
+const funnelDetail=(id,name,text)=>({
+  funnel:{id,name,trigger_type:'start',is_active:false},steps:text?[{id:id+100,step_order:1,message_text:text,delay_minutes:0}]:[],
+});
+for(const width of [320,390]){
+  test(`${width}px funnel-detail: older funnel step responses never overwrite the selected card or editor state`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    const body=p.locator('#fd-body');
+    for(const error of [false,true]){
+      await p.evaluate(()=>{window.alphaDetail=openFunnelDetail(201,'Первая');});
+      const alpha=await next();
+      await p.evaluate(()=>{window.betaDetail=openFunnelDetail(202,'Вторая');});
+      const beta=await next();
+      assert.equal(alpha.path,'/api/miniapp/funnel/201/steps');
+      assert.equal(beta.path,'/api/miniapp/funnel/202/steps');
+      await beta.reply(funnelDetail(202,'Вторая','Шаг второй воронки'));await p.evaluate(()=>window.betaDetail);
+      if(error)await alpha.reply({error:'Отказ первой воронки'},403);
+      else await alpha.reply(funnelDetail(201,'Первая','Шаг первой воронки'));
+      await p.evaluate(()=>window.alphaDetail);
+      assert.equal(await body.getByText('Шаг второй воронки',{exact:true}).count(),1);
+      assert.doesNotMatch(await body.textContent(),/Шаг первой|Отказ первой/);
+      assert.deepEqual(await p.evaluate(()=>[CUR_FUNNEL_ID,CUR_FUNNEL_STEPS[0]?.id]),[202,302]);
+    }
+    assert.deepEqual(writes,[]);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  });
+
+  test(`${width}px funnel-detail: funnel detail rejects a mismatched response before revealing steps or actions`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    const body=p.locator('#fd-body');
+    await p.evaluate(()=>{window.activeDetail=openFunnelDetail('203','Честное имя & детали');});
+    const first=await next();
+    await first.reply(funnelDetail(204,'Не тот результат','Неверный шаг'));
+    await p.evaluate(()=>window.activeDetail);
+    assert.equal(await body.getByText('Неверный шаг',{exact:true}).count(),0);
+    assert.deepEqual(await p.evaluate(()=>[CUR_FUNNEL_ID,CUR_FUNNEL_STEPS.length]),[null,0]);
+    await body.getByText('Ответ не совпал с выбранной воронкой.',{exact:true}).waitFor();
+    await body.getByRole('button',{name:/Повторить/}).press('Enter');
+    const denied=await next();assert.equal(denied.path,first.path);
+    await denied.reply({error:'Доступ запрещён'},403);
+    await body.getByText('Доступ запрещён',{exact:true}).waitFor();
+    assert.equal(await p.locator('#fsBtn').count(),0);
+    await body.getByRole('button',{name:/Повторить/}).click();
+    const exact=await next();assert.equal(exact.path,first.path);
+    await exact.reply(funnelDetail(203,'Честное имя & детали',null));
+    await p.locator('#fsBtn').waitFor();
+    assert.equal(await p.locator('#fd-name').innerText(),'Честное имя & детали');
+    assert.deepEqual(writes,[]);
+  });
+
+  test(`${width}px funnel-detail: an in-flight funnel detail does not survive a different Telegram proof`,async t=>{
+    const {p,next,writes,requests,authCalls}=await fixture(t,width);
+    await p.evaluate(()=>{window.oldDetail=openFunnelDetail(203,'Имя предыдущего сеанса');});
+    const pending=await next(),initial=authCalls();
+    await p.evaluate(()=>{tg.initData='a different synthetic proof';});
+    await pending.reply(funnelDetail(203,'Имя предыдущего сеанса','Текст предыдущего сеанса'));
+    await p.evaluate(()=>window.oldDetail);
+    const body=p.locator('#fd-body');
+    assert.doesNotMatch(await body.textContent(),/Текст предыдущего сеанса/);
+    assert.equal(await p.locator('#fd-name').innerText(),'Воронка');
+    await body.getByText(/Сеанс изменился/).waitFor();
+    assert.equal(await body.getByRole('button',{name:/Повторить/}).count(),0);
+    assert.deepEqual(await p.evaluate(()=>[CUR_FUNNEL_ID,CUR_FUNNEL_STEPS.length]),[null,0]);
+    assert.equal(authCalls(),initial);
+    assert.deepEqual(requests,[]);assert.deepEqual(writes,[]);
+  });
+}
+
+for(const width of [320,390]){
+  test(`${width}px funnel-detail: leaving funnel detail prevents late rendering and authentication retry`,async t=>{
+    const {p,next,writes,requests,authCalls}=await fixture(t,width);
+    const initial=authCalls();
+    for(const useTab of [false,true]){
+      await p.evaluate(()=>{window.pendingDetail=openFunnelDetail(203,'Моя воронка');});
+      const late=await next();
+      await p.evaluate(tab=>tab?goTab('home'):back(),useTab);
+      if(useTab)await late.reply({error:'Unauthorized'},401);
+      else await late.reply(funnelDetail(203,'Моя воронка','Запоздалый шаг'));
+      await p.evaluate(()=>window.pendingDetail);
+      assert.equal(await p.locator('#s-funneldetail').isVisible(),false);
+      assert.doesNotMatch(await p.locator('#fd-body').textContent(),/Запоздалый шаг/);
+      assert.deepEqual(await p.evaluate(()=>[CUR_FUNNEL_ID,CUR_FUNNEL_STEPS.length]),[null,0]);
+      assert.equal(authCalls(),initial);
+      assert.deepEqual(requests,[]);
+    }
+    assert.deepEqual(writes,[]);
+  });
+
+  test(`${width}px funnel-detail: the same proof can renew and fill a covered funnel detail on Back`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    await p.evaluate(()=>{window.pendingDetail=openFunnelDetail(203,'Моя воронка');});
+    const original=await next();
+    assert.equal(original.auth,'Bearer synthetic-owner');
+    await p.evaluate(()=>push('s-botdetail'));
+    await original.reply({error:'Unauthorized'},401);
+    const retry=await next();
+    assert.equal(retry.path,original.path);
+    assert.equal(retry.auth,'Bearer synthetic-renewed');
+    await retry.reply(funnelDetail(203,'Подтверждённая воронка','Сохранённый шаг'));
+    await p.evaluate(()=>window.pendingDetail);
+    assert.equal(await p.locator('#s-funneldetail').isVisible(),false);
+    await p.evaluate(()=>back());
+    await p.locator('#fd-body').getByText('Сохранённый шаг',{exact:true}).waitFor();
+    assert.equal(await p.locator('#fd-name').innerText(),'Подтверждённая воронка');
+    assert.deepEqual(writes,[]);
+  });
+}
+
+for(const width of [320,390]){
+  test(`${width}px funnel-detail: popping a nested detail cannot reuse an older stack entry`,async t=>{
+    const {p,next,writes,requests,authCalls}=await fixture(t,width);
+    await p.evaluate(()=>{window.older=openFunnelDetail(201,'Первая воронка');});
+    await (await next()).reply(funnelDetail(201,'Первая воронка','Первый шаг'));
+    await p.evaluate(()=>window.older);
+    await p.evaluate(()=>{push('s-botdetail');window.newer=openFunnelDetail(202,'Вторая воронка').finally(()=>{window.nestedSettled=true;});});
+    const late=await next(),initial=authCalls();
+    await p.evaluate(()=>back());
+    await late.reply({error:'Unauthorized'},401);
+    await p.waitForFunction(()=>window.nestedSettled||(document.querySelector('#fd-name')?.textContent==='Воронка'));
+    await p.evaluate(()=>window.newer);
+    assert.equal(authCalls(),initial);
+    await p.evaluate(()=>back());
+    await p.locator('#fd-body').getByText(/Откройте воронку заново из списка/).waitFor();
+    assert.doesNotMatch(await p.locator('#fd-body').textContent(),/Первый шаг|Вторая воронка/);
+    assert.deepEqual(await p.evaluate(()=>[CUR_FUNNEL_ID,CUR_FUNNEL_STEPS.length]),[null,0]);
+    assert.deepEqual(requests,[]);assert.deepEqual(writes,[]);
   });
 }
