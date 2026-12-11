@@ -8688,13 +8688,21 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 _dur_ms = int(duration_seconds * 1000)
                 _outcome = result.get("status", "success")
                 _comp_outcome = "success" if _outcome == "done" else _outcome
-                if _acc_ids_done:
+                if _acc_ids_done and _audit_outcome == "success":
                     for _tid in _acc_ids_done:
                         spawn(
                             _pe.record_telemetry(
                                 pool, int(_tid), owner_id, op_type, _audit_outcome, 0, _dur_ms
                             )
                         )
+                elif _acc_ids_done:
+                    # Partial/failed describe this operation's audit receipt,
+                    # not the selected accounts. Physics has never accepted
+                    # these values. Don't turn a local outcome into risk evidence.
+                    _reliability_metric(
+                        "infragram_op_physics_samples_omitted_total",
+                        len(_acc_ids_done), audit_outcome=_audit_outcome,
+                    )
                 spawn(
                     _ce.record(pool, owner_id, None, op_type, _comp_outcome, op_id)
                 )
