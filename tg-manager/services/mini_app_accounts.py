@@ -2023,10 +2023,12 @@ def setup_routes(app: web.Application, pool) -> None:
             if not owns_proxy:
                 return _err("Прокси не найден", 404)
         try:
-            await pool.execute(
-                "UPDATE tg_accounts SET proxy_id=$1 WHERE id=$2 AND owner_id=$3",
+            saved = await pool.fetchrow(
+                "UPDATE tg_accounts SET proxy_id=$1 WHERE id=$2 AND owner_id=$3 RETURNING proxy_id",
                 proxy_id, acc_id, uid)
-            return _json_resp({"ok": True, "proxy_id": proxy_id})
+            if saved is None:
+                return _err("Аккаунт не найден", 404)
+            return _json_resp({"ok": True, "proxy_id": saved["proxy_id"]})
         except Exception:
             log.exception("account_set_proxy uid=%d acc=%d", uid, acc_id)
             return _err(_INTERNAL_ERROR, 500)

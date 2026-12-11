@@ -7,6 +7,8 @@ from urllib.parse import urlsplit
 import asyncpg
 import pytest
 
+from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401 (pytest fixture)
+
 DSN = os.getenv("INFRAGRAM_TEST_DSN")
 NAME = "schema_v422_account_health_state_revision.sql"
 DDL = (Path(__file__).resolve().parents[1] / NAME).read_text()
@@ -20,8 +22,8 @@ async def _connect():
 
 
 @pytest.mark.asyncio
-async def test_full_schema_revision_updates_and_preserves_status_trigger():
-    conn = await _connect()
+async def test_full_schema_revision_updates_and_preserves_status_trigger(migrated_local_dsn):
+    conn = await asyncpg.connect(migrated_local_dsn)
     outer = conn.transaction()
     await outer.start()
     try:
@@ -145,9 +147,13 @@ async def test_additive_migration_preserves_preexisting_rows_and_can_rollback_at
 
 
 @pytest.mark.asyncio
-async def test_pending_conditional_write_rechecks_after_owner_update_commits():
-    first = await _connect()
-    second = await _connect()
+async def test_pending_conditional_write_rechecks_after_owner_update_commits(migrated_local_dsn):
+    first = await asyncpg.connect(migrated_local_dsn)
+    try:
+        second = await asyncpg.connect(migrated_local_dsn)
+    except BaseException:
+        await first.close()
+        raise
     account = None
     writer = None
     change = None
