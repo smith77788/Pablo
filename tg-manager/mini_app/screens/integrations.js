@@ -31,6 +31,10 @@ async function openIntegrations() {
   _igScreen('s-integrations', '🔌 Интеграции', ()=>openIntegrations());
   push('s-integrations');
   const body = document.getElementById('s-integrations-body');
+  if (body && !body.classList.contains('sb-pass')) {
+    body.outerHTML = body.outerHTML.replace(
+      'id="s-integrations-body"', 'id="s-integrations-body" class="sb-pass"');
+  }
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     _igData = await api('/api/miniapp/integrations');

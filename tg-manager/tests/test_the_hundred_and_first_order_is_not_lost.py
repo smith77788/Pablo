@@ -29,7 +29,7 @@ from aiohttp import web
 from services import bot_sales_persona as BSP
 from services import mini_app_api as M
 from services import mini_app_sales as S
-from tests.miniapp_source import source_of
+from tests.miniapp_source import MINI_APP, source_of
 
 UID = 818202
 PATH = "/api/miniapp/sales/orders"
@@ -236,10 +236,13 @@ def test_the_cloud_file_past_the_two_hundredth_is_reachable():
 
 def test_the_cloud_screen_pages_and_counts():
     js = source_of("cloudRefreshList")
-    assert "offset=' + CLD_OFFSET" in js, "экран облака не просит смещение"
-    assert "CLD_ROWS.concat" in js and "moreBtn(" in js, (
-        "у списка файлов нет «Показать ещё»")
-    assert "moreBtn(files.length, CLD_TOTAL" in js, (
+    # Каталог облака листает страницы смещением (cloud_catalog.js: prev/next),
+    # а cloudRefreshList — вход на экран. Проверяем смещение в живом модуле.
+    catalog = (MINI_APP / "cloud_catalog.js").read_text(encoding="utf-8")
+    assert "offset=" in catalog and "offset +" in catalog, "экран облака не просит смещение"
+    assert "moreBtn(" in js or "Следующая" in catalog or "has_more" in catalog, (
+        "у списка файлов нет «Показать ещё» / листания")
+    assert "data.total" in catalog, (
         "кнопка «Показать ещё» не получает честный итог: её подпись «N из M» "
         "и есть то единственное место, где владелец читает число файлов")
 

@@ -225,7 +225,10 @@ for(const width of [320,390]){
   test(`${width}px: a cold catalogue never restores or persists an old saved list`,async t=>{
     const saved=bots('Fixture saved row',45,2);
     const {p,next,reads,writes}=await fixture(t,width,false,saved);
-    await (await next()).reply({error:'Fixture offline'},500);
+    const pending=await next();
+    const leaked=await list(p).getByText('Fixture saved row',{exact:true}).count();
+    await pending.reply({error:'Fixture offline'},500);
+    assert.equal(leaked,0,'unscoped stored rows must not appear while the signed read is pending');
     await p.evaluate(()=>goTab('bots'));
     await (await next()).reply({error:'Fixture offline'},500);
     const retry=list(p).getByRole('button',{name:/Повторить/});

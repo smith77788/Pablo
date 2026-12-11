@@ -1517,9 +1517,14 @@ async def _scheduled_report_wanted(pool, owner_id, op_type, params, result, fina
     (notify_owner) или операция не удалась; одинаковую неудачу повторяем
     не чаще _SCHEDULED_FAIL_DEDUP_S, иначе фоновый цикл снова заспамит.
     """
-    if not (isinstance(params, dict) and params.get("scheduled")):
+    if not isinstance(params, dict):
         return True
-    if isinstance(result, dict) and result.get("notify_owner"):
+    if not isinstance(result, dict):
+        result = {}
+    # Ручной запуск или явный notify_owner — отчёт всегда. Плановый без
+    # notify_owner дальше решается по исходу (успех/отмена молча, провал —
+    # с дедупом).
+    if not (params.get("scheduled") and not result.get("notify_owner")):
         return True
     if op_status.is_productive(final_status) or op_status.normalize(final_status) == op_status.CANCELLED:
         return False

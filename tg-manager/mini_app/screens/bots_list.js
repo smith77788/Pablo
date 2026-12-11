@@ -25,8 +25,7 @@ async function loadBots() {
     document.getElementById('botSearch')?.insertAdjacentHTML('afterend',
       '<button class="btn btn-s" id="botCatalogGo" onclick="botCatalogGo(this)">Поиск по всем своим ботам</button>');
   }
-  // Keep current page rows on a transient refresh failure, but never reuse
-  // a bot list persisted by a different application launch.
+  // A new launch must not recover bot metadata from a previous owner.
   try { localStorage.removeItem('infragram_cache_bots'); } catch (_) {}
   try {
     const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=0' + sort);

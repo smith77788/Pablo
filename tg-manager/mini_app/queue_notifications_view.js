@@ -18,12 +18,12 @@ function compactQueueStyles() {
   document.head.append(link);
 }
 
-export function renderQueueCounters({all, done, running, pending, paused, failed, total}, txt, num) {
+export function renderQueueCounters({all, done, running, pending, paused, failed, total, allLabel}, txt, num) {
   compactQueueStyles();
     const fmt = new Intl.NumberFormat('ru', {notation:'compact', maximumFractionDigits:0});
     const stat = ([label, value, color]) => `<div title="${label}: ${num(value)}" aria-label="${label}: ${num(value)}">
       <b style="color:${color}">${value >= 1000 ? fmt.format(value) : num(value)}</b><small>${label}</small></div>`;
-    txt('opsKpi', [[total?'Всего':'Показано',all,'inherit'],['Готово',done,'var(--green)'],
+    txt('opsKpi', [[(allLabel || (total?'Всего':'Показано')),all,'inherit'],['Готово',done,'var(--green)'],
       ['В работе',running,'var(--blue)'],['В очереди',pending,'inherit'],
       ...(paused ? [['Пауза',paused,'var(--orange)']] : []),['Ошибки',failed,'var(--red)']].map(stat).join(''));
 }
