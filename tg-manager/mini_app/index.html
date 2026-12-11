@@ -15348,10 +15348,30 @@ function _massSel() {
 function _massSelCount() {
   return ACC_SEL_ALL_FILTERED ? Math.min(ACC_FILTERED_TOTAL||0, FLEET_MASS_CAP) : ACC_SEL.size;
 }
+let _accMassPending = null;
 async function runAccMass(op) {
   const selection = _massSel();
   const n = _massSelCount();
   if (!n) { toast('❗ Выберите хотя бы один аккаунт'); return; }
+  if (_accMassPending?.current()) return;
+  const view = _accListState, revision = STACK_REV, session = _editorAuth();
+  const expected = JSON.stringify(selection);
+  const whole = ACC_SEL_ALL_FILTERED, confirmedTotal = ACC_FILTERED_TOTAL;
+  const sameOrigin = () => CUR === 'accounts' && !STACK.length
+    && revision === STACK_REV && session === _editorAuth();
+  const ticket = {
+    current: () => _accMassPending === ticket && sameOrigin()
+      && ACC_SEL_MODE && _accListCurrent(view) && view.ready
+      && !view.pending && !view.firstFailed && _massSelCount() === n
+      && (!whole || ACC_FILTERED_TOTAL === confirmedTotal)
+      && JSON.stringify(_massSel()) === expected,
+  };
+  const confirmStillCurrent = () => {
+    if (ticket.current()) return true;
+    if (sameOrigin()) toast('Выбор изменился. Откройте действие и подтвердите снова.');
+    return false;
+  };
+  _accMassPending = ticket;
   const confirmMsg = op==='leave_all'
     ? `Выйти из всех чатов на ${n} аккаунтах? Действие необратимо.`
     : op==='scan' ? `Сканировать ресурсы на ${n} аккаунтах?`
@@ -15359,11 +15379,18 @@ async function runAccMass(op) {
     : op==='delete' ? `🗑 УДАЛИТЬ ${n} аккаунтов безвозвратно? Сессии и все связанные данные будут стёрты. Отменить нельзя.`
     : op==='detach_proxy' ? `Снять прокси с ${n} аккаунтов? Они будут работать напрямую (без прокси). Внимание: сессию, созданную через прокси, нельзя было использовать с двух IP одновременно.` : null;
   // Срез больше потолка — говорим ДО запуска, сколько не войдёт.
-  const over = ACC_SEL_ALL_FILTERED ? Math.max(0, (ACC_FILTERED_TOTAL||0) - FLEET_MASS_CAP) : 0;
-  if (over && !await askConfirm(`Под фильтром ${num(ACC_FILTERED_TOTAL)} аккаунтов, за раз берём ${num(FLEET_MASS_CAP)}. Не войдут ${num(over)} — запустите для них ещё раз. Продолжить?`)) return;
-  if (confirmMsg && !await askConfirm(confirmMsg)) return;
+  const over = whole ? Math.max(0, (confirmedTotal||0) - FLEET_MASS_CAP) : 0;
   try {
-    const r = await api('/api/miniapp/accounts/mass', {method:'POST', body:JSON.stringify({op, ...selection})});
+    if (!confirmStillCurrent()) return;
+    if (over && !await askConfirm(`Под фильтром ${num(confirmedTotal)} аккаунтов, за раз берём ${num(FLEET_MASS_CAP)}. Не войдут ${num(over)} — запустите для них ещё раз. Продолжить?`)) return;
+    if (!confirmStillCurrent()) return;
+    if (confirmMsg && !await askConfirm(confirmMsg)) return;
+    if (!confirmStillCurrent()) return;
+    const r = await api('/api/miniapp/accounts/mass', {
+      method:'POST', body:JSON.stringify({op, ...selection}),
+      editorScope:session, editorActive:ticket.current,
+    });
+    if (!ticket.current()) return;
     // Ноль — честный результат, а не отсутствие поля. `r.count || n` превращал
     // нулевой эффект в ложный успех для всех выбранных аккаунтов.
     const cnt = Number.isFinite(Number(r.count)) ? Number(r.count) : n;
@@ -15374,7 +15401,11 @@ async function runAccMass(op) {
     if (r.capped) toast(`Не вошло сверх ${num(FLEET_MASS_CAP)}: ${num(r.capped)} — запустите ещё раз`);
     toggleAccSelMode();
     if (op==='delete' || op==='detach_proxy') loadAccounts();
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+  } catch(e) {
+    if (ticket.current()) toast('⚠️ '+errRu(e,'Ошибка'));
+  } finally {
+    if (_accMassPending === ticket) _accMassPending = null;
+  }
 }
 
 function openMassProfile() {
