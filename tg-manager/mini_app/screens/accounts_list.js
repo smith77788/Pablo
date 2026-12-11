@@ -682,25 +682,61 @@ async function loadAccBanRisk(accId, isCurrent, session) {
 // считает чужим любой сеанс, кроме нашего, — но часто «чужой» это сам владелец
 // с телефона или второго устройства. Здесь можно пометить сеанс своим («это я»)
 // или закрыть конкретный, а не только «все сразу».
-let _accSessionEpoch=0;
+let _accSessionRead = null;
 function openAccountSessions(accId) {
   return openAccSessions(accId);
+}
+
+function _accSessionsScope(scope) {
+  return TK && scope?.proof && scope.proof===_deviceProof && scope===_editorAuth();
+}
+
+function retireAccountSessionsRead() {
+  _accSessionRead = null;
+  txt('accsess-body', invalidResourceNotice('Откройте сеансы заново из карточки аккаунта.'));
+}
+
+function refreshAccountSessions() {
+  const view = _accSessionRead;
+  if (!view || STACK.at(-1)!=='s-accsessions') return;
+  if (!_accSessionsScope(view.scope)) {
+    txt('accsess-body', invalidResourceNotice('Сеанс изменился. Откройте список заново из карточки аккаунта.'));
+    return;
+  }
+  return openAccSessions(view.id);
 }
 
 async function openAccSessions(accId) {
   if (!['number','string'].includes(typeof accId) || (typeof accId === 'number' && !Number.isSafeInteger(accId))) return;
   const id=String(accId);
   if (!/^[1-9][0-9]{0,18}$/.test(id) || (id.length === 19 && id > '9223372036854775807')) return;
+  const scope = _editorAuth(), view = _accSessionRead = {id, scope};
   ACC_SESS_ID = id;
-  const epoch=++_accSessionEpoch, token=TK;
-  const stillCurrent=()=>epoch===_accSessionEpoch && token===TK && STACK.at(-1)==='s-accsessions';
   push('s-accsessions');
-  txt('accsess-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  const revision = STACK_REV;
+  const mounted = () => _accSessionRead===view && STACK.includes('s-accsessions');
+  const active = () => mounted() && revision===STACK_REV && STACK.at(-1)==='s-accsessions' &&
+    document.getElementById('s-accsessions')?.classList.contains('show') && _accSessionsScope(scope);
+  const fallback = () => {
+    if (!mounted()) return;
+    if (!_accSessionsScope(scope)) {
+      txt('accsess-body', invalidResourceNotice('Сеанс изменился. Откройте список заново из карточки аккаунта.'));
+    } else {
+      txt('accsess-body', errHtml('Загрузка остановлена.', retryCall('refreshAccountSessions')));
+    }
+  };
+  if (!active()) { fallback(); return; }
+  txt('accsess-body', '<div class="spin-wrap" role="status">Загружаем сеансы…</div>');
   try {
-    const d = await api('/api/miniapp/account/'+id+'/sessions');
-    if (stillCurrent()) txt('accsess-body', buildAccSessions(d));
+    const d = await api('/api/miniapp/account/'+id+'/sessions', {editorScope:scope, editorActive:active});
+    if (!active()) { fallback(); return; }
+    if (d?.ok!==true || !Array.isArray(d.sessions) ||
+        d.sessions.some(s=>typeof s?.hash!=='string' || !/^-?[0-9]{1,19}$/.test(s.hash)))
+      throw new Error('Список сеансов не подтверждён');
+    txt('accsess-body', buildAccSessions(d));
   } catch(e) {
-    if (stillCurrent()) txt('accsess-body', errHtml(errRu(e, 'Не удалось получить сеансы'), retryCall('openAccSessions', id)));
+    if (!active()) { fallback(); return; }
+    txt('accsess-body', errHtml(errRu(e, 'Не удалось получить сеансы'), retryCall('refreshAccountSessions')));
   }
 }
 
