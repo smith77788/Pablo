@@ -94,7 +94,9 @@ def test_every_list_has_the_tools_and_range_select():
     # Shift-диапазон: в каждый переключатель выбора приходит событие клика.
     assert "toggleAccSel(${a.id},event)" in accs
     bot_cards = (ROOT / "mini_app" / "bot_cards.js").read_text(encoding="utf-8")
-    assert "choose: toggleBotSel" in bots
+    # Selection events still reach the range selector, but a detached row
+    # callback must check its catalogue session/revision before doing so.
+    assert "choose: (id,ev) => current()&&toggleBotSel(id,ev)" in bots
     assert "choose(bot.bot_id, event)" in bot_cards
     assert "BOT_SEL, id, ev)" in bots
     assert "toggleChSel('${c.channel_id}',event)" in html

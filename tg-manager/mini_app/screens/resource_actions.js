@@ -92,7 +92,7 @@ function catalogResourceId(item, type) {
   return typeof exact === 'string' ? exact : Number.isSafeInteger(item[key]) ? String(item[key]) : '';
 }
 
-function openCatalogResourceActions(item, type, id, trigger, fromCard = false) {
+function openCatalogResourceActions(item, type, id, trigger, fromCard = false, active) {
   const kind = type === 'channel' && item.type && item.type !== 'channel' ? 'group' : type;
   const label = item.title || item.first_name || (item.username ? '@' + item.username : objRu(kind));
   const actions = resourceActionsFor({
@@ -146,10 +146,13 @@ function openCatalogResourceActions(item, type, id, trigger, fromCard = false) {
     removal.push(['Убрать из Infragram', () => removeChannel(id, trigger, label), {danger: true}]);
   }
   actions.groups = [['Ссылки', links], ['Управление', management], ['Удаление и выход', removal]];
-  showResourceActions(label, actions, trigger);
+  showResourceActions(label, actions, trigger, active);
 }
 
 function openSelectedResourceActions(type, trigger) {
+  const scope=type==='bot'&&typeof _botCatalogueScope==='function'?_botCatalogueScope():null;
+  if(type==='bot'&&!scope)return;
+  const active=scope?()=>_botCatalogueScope()===scope:undefined;
   const selectors = {account: () => ACC_SEL, bot: () => BOT_SEL, channel: () => CH_SEL};
   if (!Object.hasOwn(selectors, type)) return;
   const current = selectors[type];
@@ -216,13 +219,14 @@ function openSelectedResourceActions(type, trigger) {
       ]],
     ];
   }
-  showResourceActions((all ? 'Весь срез: ' : 'Выбрано: ') + count, actions, trigger);
+  showResourceActions((all ? 'Весь срез: ' : 'Выбрано: ') + count, actions, trigger, active);
 }
 
-function bindCatalogResourceActions(root, type, items) {
+function bindCatalogResourceActions(root, type, items, active) {
   bindResourceActionRows(root, (id, trigger) => {
+    if(active&&!active())return;
     const item = items().find(entry => catalogResourceId(entry, type) === id);
-    if (item) openCatalogResourceActions(item, type, id, trigger);
+    if (item) openCatalogResourceActions(item, type, id, trigger, false, active);
   });
 }
 
@@ -260,11 +264,13 @@ async function addCatalogResourceToProject(type, id, label) {
   }
 }
 
-function showResourceActions(title, actions, trigger) {
+function showResourceActions(title, actions, trigger, active) {
   const dialog = document.getElementById('resourceActions');
   const groups = [['Инструменты', actions.secondary], ...(actions.groups || [])]
     .filter(([, items]) => items.length);
-  if (!dialog || dialog.open || !(actions.primary.length || groups.length)) return;
+  if (!dialog || dialog.open || active&&!active() || !(actions.primary.length || groups.length)) return;
+  const botOwner=active?{}:null;
+  dialog.botCatalogueGuard=botOwner;
   document.getElementById('resourceActionsTitle').textContent = title;
   let restoreFocus = true;
   const more = document.getElementById('resourceActionsMore');
@@ -283,6 +289,10 @@ function showResourceActions(title, actions, trigger) {
     button.classList.toggle('resource-action-danger', options?.danger === true);
     button.textContent = label;
     button.addEventListener('click', () => {
+      if(active){
+        if(dialog.botCatalogueGuard!==botOwner||!dialog.open)return;
+        if(!active()){if(dialog.open)dialog.close();return;}
+      }
       restoreFocus = false;
       dialog.close();
       if (trigger?.isConnected) trigger.focus();
@@ -320,6 +330,7 @@ function showResourceActions(title, actions, trigger) {
     empty.hidden = matched;
   };
   dialog.addEventListener('close', () => {
+    if(dialog.botCatalogueGuard===botOwner)dialog.botCatalogueGuard=null;
     if (restoreFocus && trigger?.isConnected) trigger.focus();
   }, {once: true});
   dialog.showModal();
