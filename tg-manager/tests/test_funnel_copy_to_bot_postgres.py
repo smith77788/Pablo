@@ -21,8 +21,10 @@ BOT_A, BOT_B, BOT_X = 9908411, 9007199254741001, 9908421
 def test_detail_offers_copy():
     ui = miniapp_source()
     assert 'onclick="copyFunnelToBot()"' in ui
-    copy = ui.split("async function copyFunnelToBot()",1)[1].split("async function addFunnelStep()",1)[0]
-    assert "id=CUR_FUNNEL_ID" in copy and "'/api/miniapp/funnel/'+id+'/copy'" in copy
+    scope = ui.split("function funnelDetailAction()",1)[1].split("async function copyFunnelToBot()",1)[0]
+    copy = ui.split("async function copyFunnelToBot()",1)[1].split("function addFunnelStep()",1)[0]
+    assert "id=CUR_FUNNEL_ID" in scope and "funnelDetailAction()" in copy
+    assert "'/api/miniapp/funnel/'+id+'/copy'" in copy
     assert "editorScope:scope" in copy and "editorActive:active" in copy
 
 
