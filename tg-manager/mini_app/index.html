@@ -2367,10 +2367,8 @@ textarea.ff-control{resize:vertical}
       <button class="btn btn-s" onclick="openVaPosts()" style="flex:1 1 auto;font-size:13px;padding:10px 6px" title="Что реально опубликовал виртуальный администратор — с переходом к посту в канале">📝 Посты</button>
     </div>
     <div id="channelCatalogShortcuts" class="collection-shortcuts" role="group" aria-label="Управление каталогом каналов">
-      <button type="button" class="btn btn-s" onclick="chooseChannelCatalogImport()">Импорт каналов и групп</button>
-      <button type="button" class="btn btn-s" onclick="refreshChannelsMeta()">Обновить данные</button>
-      <button type="button" class="btn btn-s" onclick="openChannelDescriptionPlan()">План описаний</button>
-      <button type="button" class="btn btn-s" onclick="openRemovedChannels()">Удалённые и недоступные</button>
+      <!-- Редкие действия каталога — в «⋯ Ещё» (chMoreActions), чтобы список
+           не уезжал за экран под стеной кнопок. -->
     </div>
     <!-- Поиск и срезы. Список рисовался целиком и без фильтров: после «Фабрики
          каналов» это сотни строк, а роль (владелец / админ / просто участник)
@@ -36529,11 +36527,19 @@ async function chooseChannelCatalogImport() {
 
 async function chMoreActions() {
   const v = await askChoice('Ещё по каналам', [
+    {value: 'imp_ch', label: '📥 Импорт каналов с аккаунтов', sub: 'Найти каналы, где ваш аккаунт создатель или админ, и завести их сюда'},
+    {value: 'imp_gr', label: '📥 Импорт групп', sub: 'Найти группы, где состоят ваши аккаунты, и завести их сюда'},
+    {value: 'refresh', label: '🔄 Обновить данные из Telegram', sub: 'Имя, ссылка и число участников. Ничего не удаляет'},
     {value: 'mine', label: '🧹 Только мои (убрать чужие)', sub: 'Убрать карточки только при подтверждённой роли участника у всех проверенных аккаунтов'},
     {value: 'problems', label: '🛡 Убрать проблемные', sub: 'Открыть очистку каталога по результатам проверки'},
+    {value: 'removed', label: '🗑 Удалённые и недоступные', sub: 'Что вы удалили и что пропало в Telegram'},
   ]);
+  if (v === 'imp_ch') return importAllResources('channels');
+  if (v === 'imp_gr') return importAllResources('groups');
+  if (v === 'refresh') return refreshChannelsMeta();
   if (v === 'mine') return reclassifyChannels();
   if (v === 'problems') return openRestrictionCleanup(0);
+  if (v === 'removed') return openRemovedChannels();
 }
 async function reclassifyChannels() {
   if (!await askConfirm('Проверить роль во всех каналах/группах и убрать чужие (где аккаунт только подписчик)?\n\nУбираются только карточки без подтверждённых прав, когда все аккаунты подтвердили роль участника. При неполной проверке карточки сохраняются. В Telegram ничего не удаляется.')) return;
