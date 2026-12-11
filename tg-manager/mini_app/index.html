@@ -30163,13 +30163,13 @@ async function deleteGhost(id, _el) {
 // страницу и честно писал «остальные найдите поиском»: честно, но аккаунт за
 // двухсотым всё равно нельзя было ни отметить галочкой, ни выбрать «все»
 // осмысленно — отметка накрывала показанное, а не флот.
-const ACC_PICKER_PAGE = 200;
+const ACC_PICKER_PAGE = 200;  // серверный максимум страницы: limit=200
 const ACC_PICKER_MAX = 1000;   // пять запросов: дальше пикер сам становится хуже поиска
 async function accPickerLoad(filter, q) {
   const accs = [];
   let total = 0, more = false;
   for (let off = 0; off < ACC_PICKER_MAX; off += ACC_PICKER_PAGE) {
-    let u = '/api/miniapp/accounts?limit=' + ACC_PICKER_PAGE + '&offset=' + off;
+    let u = '/api/miniapp/accounts?limit=200&offset=' + off;
     if (filter) u += '&filter=' + encodeURIComponent(filter);
     if (q) u += '&q=' + encodeURIComponent(q);
     const d = await api(u);
