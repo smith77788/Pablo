@@ -10843,6 +10843,7 @@ function _editorAuth() {
   if(_editorScope?.token!==TK || _editorScope?.proof!==proof) {
     _editorScope={token:TK,proof,pending:new Map()};
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
+    if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
   }
   return _editorScope;
 }
@@ -11974,6 +11975,7 @@ function closeAllModals() {
   document.getElementById('gpEcoPicker')?.dismiss();
   document.getElementById('contactReview')?.close();
   closeModal('mo-factory-studio');
+  closeModal('ldMbg');
   document.querySelectorAll('.mbg.show').forEach(el => el.classList.remove('show'));
 }
 
@@ -39998,6 +40000,7 @@ function showModal(id) {
 }
 function closeModal(id) {
   if(id==='mo-account-code') clearAccountLoginCode();
+  if(id==='ldMbg' && typeof closeLeadDesk==='function') closeLeadDesk();
   const el=document.getElementById(id);
   if(id==='mo-factory-studio' && el) {
     el.disposeFactoryStudio?.();
