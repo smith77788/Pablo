@@ -362,3 +362,64 @@ async def test_missing_journal_hold_and_truncation_roll_back_together():
         assert json.loads(row["result"]) == {"ok": 2}
         assert row["error_msg"] is None and row["journal_pruned"] is False
         assert await pool.fetchval("SELECT count(*) FROM operation_log") == 2
+
+
+@pytest.mark.parametrize("truncate", [False, True])
+async def test_journal_only_restore_is_refused_without_touching_current_jobs(truncate):
+    async with _isolated_database() as pool:
+        await _schema(pool)
+        await pool.execute("""
+            ALTER TABLE operation_log ADD FOREIGN KEY (op_id) REFERENCES operation_queue(id);
+            INSERT INTO operation_queue (id,status,done_items) VALUES (1,'partial',1);
+            INSERT INTO operation_log (op_id,status,target) VALUES (1,'error','archived-target');
+        """)
+        archive = await bk.create_archive(
+            pool, exclude={"operation_queue", "managed_bots", "broadcasts",
+                           "broadcast_delivery_log", "scheduled_broadcasts"},
+        )
+        _, tables = bk.parse_archive(archive)
+        assert set(tables) == {"operation_log"}
+        await pool.execute("""
+            DELETE FROM operation_log;
+            INSERT INTO operation_log (op_id,status,target) VALUES (1,'ok','current-target');
+        """)
+        with pytest.raises(ValueError, match="operation_log.*operation_queue"):
+            await bk.restore_archive(pool, archive, truncate=truncate)
+        assert [tuple(row) for row in await pool.fetch(
+            "SELECT op_id,status,target FROM operation_log",
+        )] == [(1, "ok", "current-target")]
+        assert await pool.fetchval("SELECT done_items FROM operation_queue WHERE id=1") == 1
+
+
+async def test_restore_drill_rejects_journal_only_archive():
+    async with _isolated_database() as pool:
+        await _schema(pool)
+        await pool.execute("""
+            INSERT INTO operation_queue (id,status) VALUES (1,'partial');
+            INSERT INTO operation_log (op_id,status,target) VALUES (1,'ok','saved-target');
+        """)
+        archive = await bk.create_archive(
+            pool, exclude={"operation_queue", "managed_bots", "broadcasts",
+                           "broadcast_delivery_log", "scheduled_broadcasts"},
+        )
+        with pytest.raises(ValueError, match="operation_log.*operation_queue"):
+            await bk.restore_drill(pool, archive)
+
+
+async def test_restore_refuses_journal_when_included_queue_missing_from_destination():
+    async with _isolated_database() as pool:
+        await _schema(pool)
+        await pool.execute("""
+            ALTER TABLE operation_log ADD FOREIGN KEY (op_id) REFERENCES operation_queue(id);
+            INSERT INTO operation_queue (id,status) VALUES (1,'partial');
+            INSERT INTO operation_log (op_id,status,target) VALUES (1,'ok','archived-target');
+        """)
+        archive = await bk.create_archive(pool, exclude=set())
+        await pool.execute("""
+            DROP TABLE operation_queue CASCADE;
+            UPDATE operation_log SET target='current-target';
+        """)
+        for check in (bk.restore_archive, bk.restore_drill):
+            with pytest.raises(ValueError, match="operation_log.*operation_queue"):
+                await check(pool, archive)
+        assert await pool.fetchval("SELECT target FROM operation_log") == "current-target"

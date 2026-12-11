@@ -417,6 +417,13 @@ def _archive_columns(tables: dict[str, bytes]) -> dict[str, list[str]]:
     return {name: _csv_columns(raw) for name, raw in tables.items()}
 
 
+def _check_operation_restore_tables(tables) -> None:
+    # Queue identities and receipts must come from the same snapshot. A
+    # journal-only import can replace or mix the evidence of untouched jobs.
+    if "operation_log" in tables and "operation_queue" not in tables:
+        raise ValueError("operation_log можно восстанавливать только вместе с operation_queue")
+
+
 async def _restore_shape(conn, columns: dict[str, list[str]]) -> tuple[list[str], list[str]]:
     rows = await conn.fetch("""
         SELECT c.relname::text AS name,
@@ -495,6 +502,7 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
 
     manifest, tables = parse_archive(archive)
     columns = _archive_columns(tables)
+    _check_operation_restore_tables(columns)
     sequences = _archive_sequence_values(manifest)
     called = manifest.get("sequence_is_called", {})
     report = {"restored": [], "skipped": [], "rows": 0}
@@ -510,6 +518,7 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
             """, list(sequences)):
                 raise ValueError("слишком длинное имя последовательности в манифесте")
             missing, different = await _restore_shape(conn, columns)
+            _check_operation_restore_tables(columns.keys() - set(missing))
             if different:
                 raise ValueError("состав столбцов отличается: " + ", ".join(different))
             report["skipped"] = missing
@@ -643,6 +652,7 @@ async def restore_drill(pool, archive: bytes) -> dict:
     """
     manifest, tables = parse_archive(archive)
     columns = _archive_columns(tables)
+    _check_operation_restore_tables(columns)
     sequences = _archive_sequence_values(manifest)
     report = {"ok": False, "tables": 0, "rows": 0, "mismatched": [], "skipped": []}
     schema = "pg_temp"
@@ -651,6 +661,7 @@ async def restore_drill(pool, archive: bytes) -> dict:
         await tr.start()
         try:
             missing, different = await _restore_shape(conn, columns)
+            _check_operation_restore_tables(columns.keys() - set(missing))
             report["skipped"] = missing
             report["mismatched"] = [f"{t}: состав столбцов отличается" for t in different]
             rejected = set(missing) | set(different)
