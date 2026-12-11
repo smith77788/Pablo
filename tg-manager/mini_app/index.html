@@ -5513,7 +5513,7 @@ textarea.ff-control{resize:vertical}
   <div class="hdr">
     <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
     <div class="hdr-title" id="fd-name">Воронка</div>
-    <div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:13px" onclick="toggleFunnelFromDetail()">Вкл/Выкл</button></div>
+    <div class="hdr-meta"><button class="btn btn-p" id="fd-toggle-head" style="padding:7px 14px;font-size:13px" onclick="toggleFunnelFromDetail()" disabled>Вкл/Выкл</button></div>
   </div>
   <div class="sub-sb" id="fd-body"><div class="spin-wrap"><div class="spin"></div></div></div>
 </div>
@@ -19106,6 +19106,7 @@ async function openFunnelDetail(funnelId, funnelName) {
   CUR_FUNNEL_STEPS = [];
   FS_EDIT_ID = null;
   title.textContent = funnelName || 'Воронка';
+  document.getElementById('fd-toggle-head').disabled=true;
   txt('fd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-funneldetail');
   if (!Number.isInteger(id) || id < 1 || id > 2147483647) { closeFunnelDetailView(); return; }
@@ -19119,6 +19120,10 @@ async function openFunnelDetail(funnelId, funnelName) {
     title.textContent = d.funnel.name || funnelName || 'Воронка';
     CUR_FUNNEL_ID = id;
     txt('fd-body', html);
+    const unknown='funnel-check:'+id;
+    if(typeof d.funnel.is_active!=='boolean')scope.pending.set(unknown,true);
+    paintFunnelToggle(scope.pending.has(unknown)?null:d.funnel.is_active);
+    document.getElementById('fd-toggle-head').disabled=false;
   } catch(e) {
     if (!current()) return;
     if (!active()) { closeFunnelDetailView('Сеанс изменился. '); return; }
@@ -19204,8 +19209,8 @@ function buildFunnelDetail(d) {
       </div>
       <div class="row">
         <div class="row-ico" style="background:var(--bg-blue-16)">📡</div>
-        <div class="row-body"><div class="row-name">Статус воронки</div></div>
-        <div class="row-right"><div class="toggle ${f.is_active?'on':'off'}" onclick="toggleFunnel(${f.id},this)"></div></div>
+        <div class="row-body"><div class="row-name">Статус воронки</div><div class="row-val" id="fd-toggle-state" aria-live="polite"></div></div>
+        <div class="row-right"><button type="button" class="toggle" id="fd-toggle" onclick="toggleFunnelFromDetail(this)"></button></div>
       </div>
     </div>
     <div class="sec" style="margin-top:8px">🔀 Цепочка сообщений</div>
@@ -19345,10 +19350,46 @@ async function writeFunnelStep(method, stepId, el) {
   finally{unlock();}
 }
 
-function toggleFunnelFromDetail() {
-  if (!CUR_FUNNEL_ID) return;
-  const tog = document.querySelector('#fd-body .toggle');
-  if (tog) toggleFunnel(CUR_FUNNEL_ID, tog);
+function paintFunnelToggle(on) {
+  const el=document.getElementById('fd-toggle'), head=document.getElementById('fd-toggle-head');
+  const known=typeof on==='boolean';
+  const label=known?(on?'Воронка включена':'Воронка выключена'):'Статус не подтверждён';
+  document.getElementById('fd-toggle-state').textContent=label;
+  el.classList.toggle('on',on===true);el.classList.toggle('off',on===false);
+  el.setAttribute('aria-label',known?'Статус воронки':'Проверить статус');
+  if(known){el.setAttribute('role','switch');el.setAttribute('aria-checked',String(on));}
+  else{el.removeAttribute('role');el.removeAttribute('aria-checked');}
+  head.textContent=known?'Вкл/Выкл':'Проверить статус';
+}
+
+async function toggleFunnelFromDetail(el=document.getElementById('fd-toggle')) {
+  const ctx=funnelDetailAction(), head=document.getElementById('fd-toggle-head');
+  if(!ctx||ctx.view.busy||!el||el!==document.getElementById('fd-toggle')||el.disabled)return;
+  const {view,id,scope,active}=ctx, key='funnel-step:'+id, unknown='funnel-check:'+id;
+  const retained=()=>_funnelDetailRead===view&&el.isConnected&&TK!==false&&scope===_editorAuth();
+  if(scope.pending.has(key))return;
+  const check=scope.pending.has(unknown);
+  scope.pending.set(unknown,true);
+  el.disabled=head.disabled=true;
+  const request=_apiRaw('/api/miniapp/funnel/'+id+(check?'/steps':'/toggle'),
+    {method:check?'GET':'PUT',editorScope:scope,editorActive:active});
+  scope.pending.set(key,request);
+  try {
+    const r=await request;
+    if(!active())return;
+    const state=check?(r?.funnel?.id===id?r.funnel:null):(r?.ok===true?r:null);
+    if(typeof state?.is_active!=='boolean')throw Error('Статус не подтверждён');
+    scope.pending.delete(unknown);
+    paintFunnelToggle(state.is_active);
+  } catch(e) {
+    if(active())paintFunnelToggle(null);
+  } finally {
+    scope.pending.delete(key);
+    if(retained()){
+      if(!active())paintFunnelToggle(null);
+      el.disabled=head.disabled=false;
+    }
+  }
 }
 
 let BOT_FUNNEL_VIEW, FUNNEL_EDITOR;
