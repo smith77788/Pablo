@@ -302,8 +302,19 @@ async def test_fatal_error_is_not_requeued():
 
 # ── Поведение: плановая остановка ───────────────────────────────────────────
 
+@pytest.fixture
+def isolated_shutdown_lease(monkeypatch):
+    from services import replica_guard
+
+    # Exercise real retirement without leaving this process's worker ID
+    # permanently retired for a later test using a different database.
+    monkeypatch.setattr(replica_guard, "_local_lease_windows", {})
+    monkeypatch.setattr(replica_guard, "_lease_held_by", None)
+    monkeypatch.setattr(replica_guard, "_lease_confirmed_at", 0.0)
+
+
 @pytest.mark.asyncio
-async def test_shutdown_requeues_own_ops_without_spending_revive_budget():
+async def test_shutdown_requeues_own_ops_without_spending_revive_budget(isolated_shutdown_lease):
     from services import op_worker
 
     pool = _Pool(execute_val="UPDATE 2")
@@ -332,7 +343,7 @@ async def test_shutdown_requeues_own_ops_without_spending_revive_budget():
 
 
 @pytest.mark.asyncio
-async def test_shutdown_releases_leases_instead_of_waiting_for_ttl():
+async def test_shutdown_releases_leases_instead_of_waiting_for_ttl(isolated_shutdown_lease):
     from services import op_worker
 
     pool = _Pool(execute_val="UPDATE 1")
@@ -357,7 +368,7 @@ async def test_shutdown_releases_leases_instead_of_waiting_for_ttl():
 
 
 @pytest.mark.asyncio
-async def test_shutdown_stops_the_poller_from_taking_new_work():
+async def test_shutdown_stops_the_poller_from_taking_new_work(isolated_shutdown_lease):
     from services import op_worker
 
     pool = _Pool(execute_val="UPDATE 0")
