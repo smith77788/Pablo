@@ -1,6 +1,7 @@
 """Periodic session monitor must prove current authority before opening a client."""
 from __future__ import annotations
 
+import asyncio
 import os
 from urllib.parse import urlsplit
 
@@ -14,7 +15,7 @@ import pytest
     [
         "owned", "missing_pool", "other_pool", "admission_error", "new_owner",
         "new_session", "inactive", "new_proxy_url", "new_relay",
-        "same_worker_lease", "other_worker_lease",
+        "same_worker_lease", "other_worker_lease", "cancel_after_grant_before_client",
     ],
 )
 async def test_periodic_monitor_probes_only_current_confirmed_account(monkeypatch, case):
@@ -112,7 +113,36 @@ async def test_periodic_monitor_probes_only_current_confirmed_account(monkeypatc
                 monkeypatch.setattr(worker, "try_claim_session_monitor", fail_claim)
         before = await current()
         try:
-            await am._check_all_sessions(pool)
+            if case == "cancel_after_grant_before_client":
+                take_original = worker._take_session_monitor_lease
+                committed, allow_return = asyncio.Event(), asyncio.Event()
+
+                async def confirmed_before_open(*args):
+                    result = await take_original(*args)
+                    committed.set()
+                    await allow_return.wait()
+                    return result
+
+                monkeypatch.setattr(worker, "_take_session_monitor_lease", confirmed_before_open)
+                scanning = asyncio.create_task(am._check_all_sessions(pool))
+                try:
+                    await asyncio.wait_for(committed.wait(), 5)
+                    ticket = worker._daily_provisional_leases[aid]
+                    assert (await current())["live"]
+                    scanning.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await scanning
+                    assert probes == []
+                    allow_return.set()
+                    await asyncio.wait_for(ticket.task, 5)
+                    await worker.renew_leases()
+                finally:
+                    allow_return.set()
+                    if not scanning.done():
+                        scanning.cancel()
+                        await asyncio.gather(scanning, return_exceptions=True)
+            else:
+                await am._check_all_sessions(pool)
             assert scan_count == 1
             after = await current()
             assert after["acc_status"] == before["acc_status"]
