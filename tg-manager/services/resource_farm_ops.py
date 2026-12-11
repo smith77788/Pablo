@@ -565,6 +565,9 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
     t0 = time.monotonic()
     counters = {"posts": 0, "post_fail": 0, "bot_posts": 0, "joins": 0, "views": 0,
                 "chat": 0, "backup": 0, "checked": 0, "lost": 0}
+    # Report only branches that ran; these counts do not authorize a repeat,
+    # change a delay, or prove that a previously reserved slot was published.
+    blockers = {"executor_unavailable": 0, "lease_denied": 0, "notext": 0, "dup": 0}
     profiles: dict[int, dict] = {}
 
     async def profile_of(pid):
@@ -601,9 +604,11 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
                         "UPDATE farm_resources SET next_post_at=now()+interval '2 hours', "
                         "last_error='Аккаунт-создатель недоступен, резервного админа нет' WHERE id=$1",
                         r["id"])
+                    blockers["executor_unavailable"] += 1
             return
         async with sem:
             if not await try_claim_account(acc_id):
+                blockers["lease_denied"] += len(items)
                 return
             try:
                 for r in items:
@@ -618,6 +623,8 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
                         # Прогресс для сторожа застоя и экрана очереди.
                         await pool.execute(
                             "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
+                    elif out in ("notext", "dup"):
+                        blockers[out] += 1
                     elif out == "fail" or out.startswith("flood:"):
                         counters["post_fail"] += 1
                         if out.startswith("flood:"):
@@ -633,6 +640,7 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
     if by_backup and not cancelled["v"]:
         backups = {int(a["id"]): a for a in await _accounts(pool, owner_id, list(by_backup), "post")}
         usable.update(backups)
+        blockers["executor_unavailable"] += sum(len(items) for a, items in by_backup.items() if a not in backups)
         await asyncio.gather(*(run_acc(a, items) for a, items in by_backup.items() if a in backups))
     if cancelled["v"]:
         return _tend_result(counters, cancelled=True)
@@ -691,6 +699,7 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
     result = _tend_result(counters, cancelled=False)
     # Reporting only: sizes of the two existing, bounded snapshots, not counts of external actions.
     result["selection"] = {"channel_group": len(due), "bot": len(bots)}
+    result["tend_blockers"] = blockers
     return result
 
 
