@@ -36,6 +36,10 @@ async def test_periodic_monitor_probes_only_current_confirmed_account(monkeypatc
     expected_holder = None
     previous_pool = worker._db_pool
     original_fetch = asyncpg.Pool.fetch
+    # The isolated database models a new running worker, not a process that
+    # an earlier shutdown test may already have stopped. Do not modify the
+    # monitor's own admission decision or leave different state for neighbors.
+    monkeypatch.setattr(worker, "_shutting_down", False)
 
     async def no_guard(*_args, **_kwargs):
         return None
