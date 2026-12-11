@@ -6006,15 +6006,15 @@ textarea.ff-control{resize:vertical}
   <div class="hdr">
     <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
     <div class="hdr-title">📝 Заметка к боту</div>
-    <div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:13px" onclick="saveBotNote()">Сохранить</button></div>
+    <div class="hdr-meta"><button id="noteSave" class="btn btn-p" style="padding:7px 14px;font-size:13px" onclick="saveBotNote()" data-managed-disabled disabled>Сохранить</button></div>
   </div>
   <div class="sub-sb" style="padding:12px 0">
     <div class="card" style="font-size:13px;color:var(--hint);margin-bottom:10px">
       Личная пометка, видна только вам. Помогает не запутаться среди нескольких ботов.<br>
       Отправьте пустой текст чтобы удалить заметку.
     </div>
-    <textarea id="noteText" style="width:100%;min-height:180px;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:12px;color:var(--text);font-size:15px;resize:vertical;box-sizing:border-box" placeholder="Например: продажи, тест, клиент X…"></textarea>
-    <div id="noteErr" style="color:var(--red);font-size:13px;margin-top:6px"></div>
+    <textarea id="noteText" aria-label="Заметка к боту" readonly style="width:100%;min-height:180px;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:12px;color:var(--text);font-size:15px;resize:vertical;box-sizing:border-box" placeholder="Например: продажи, тест, клиент X…"></textarea>
+    <div id="noteErr" role="status" style="color:var(--red);font-size:13px;margin-top:6px"></div>
   </div>
 </div>
 
@@ -10843,6 +10843,7 @@ function _editorAuth() {
   const proof=_editorProof();
   if(_editorScope?.token!==TK || _editorScope?.proof!==proof) {
     _editorScope={token:TK,proof,pending:new Map()};
+    if(typeof _botNoteClose==='function') _botNoteClose();
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
     if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
   }
@@ -11997,6 +11998,7 @@ function closeAllModals() {
 }
 
 function goTab(tab) {
+  if (typeof _botNoteClose==='function') _botNoteClose();
   closeAllModals();
   try { tg.BackButton?.hide(); } catch(_) {}
   if (STACK.length) {
@@ -12375,6 +12377,7 @@ function push(sid) {
     document.querySelectorAll('.screen.show').forEach(s => uxRememberScroll(s.id));
   }
   document.querySelectorAll('.screen.show').forEach(s=>s.classList.remove('show'));
+  if (STACK.at(-1) === 's-botnote' && typeof _botNoteClose==='function') _botNoteClose();
   STACK.push(sid);
   STACK_REV++;
   const el = document.getElementById(sid);
@@ -12408,6 +12411,7 @@ function back() {
   if (id === 's-accchat') ACC_CHAT_TARGET = null;
   else if (id === 's-accdialogs') ACC_DIALOG_ORIGIN = null;
   else if (id === 's-acccontacts') ACC_CONTACT_ORIGIN = null;
+  else if (id === 's-botnote' && typeof _botNoteClose==='function') _botNoteClose();
   if (typeof uxRememberScroll === 'function') uxRememberScroll(id);
   document.getElementById(id)?.classList.remove('show');
   // Возвращаем предыдущий экран стека, либо экран текущей вкладки.
@@ -14091,7 +14095,7 @@ document.addEventListener('click', function(ev) {
   const b = ev.target && ev.target.closest && ev.target.closest('button.btn-p');
   // В окнах не трогаем: там мастера, где «Далее» жмут подряд по шагам, и
   // запуск в окне обычно уже сам гасит свою кнопку.
-  if (!b || b.disabled || b.dataset.waiting || (b.closest && b.closest('.mbg'))) return;
+  if (!b || b.disabled || b.dataset.waiting || b.hasAttribute('data-managed-disabled') || (b.closest && b.closest('.mbg'))) return;
   const was = b.innerHTML;
   b.dataset.waiting = '1';
   setTimeout(function(){
@@ -22539,48 +22543,6 @@ function startCampaignFromCohort(key) {
 }
 
 // ── Bot Note ───────────────────────────────────────────
-let NOTE_BOT_ID = null;
-// Заметка к боту открывалась с пустым полем, а текст с сервера подставлялся
-// ПОВЕРХ него. Кто начинал печатать, не дождавшись ответа, терял написанное:
-// через секунду его слова молча заменял прошлый вариант заметки. Второй случай
-// того же — быстро открыть заметку одного бота, вернуться и открыть другого:
-// поздний ответ первого приземлялся в поле второго.
-let _noteReq = 0;   // токен запроса: чужой ответ не приземляется в открытое поле
-
-
-// Повтор после сбоя вызывает ИМЕННО загрузку: открывашка заново сбрасывает
-// состояние экрана. (Прежде здесь стояло «push() положил бы экран в стек
-// дважды» — это больше не так: push() игнорирует повтор того же верхнего id.)
-async function _botNoteLoad(botId) {
-  NOTE_BOT_ID = botId;
-  const my = ++_noteReq;
-  const ta = document.getElementById('noteText');
-  const err = document.getElementById('noteErr');
-  err.textContent = '';
-  ta.value = '';
-  // Поле под замком, пока текст не пришёл, — печатать не во что затирать.
-  ta.readOnly = true;
-  ta.dataset.loaded = '';
-  ta.placeholder = 'Загрузка заметки…';
-  try {
-    const d = await api('/api/miniapp/bot/'+botId+'/note');
-    if (my !== _noteReq) return;   // поле уже про другого бота
-    ta.value = d.note||'';
-    ta.readOnly = false;
-    ta.dataset.loaded = '1';
-    ta.placeholder = 'Например: продажи, тест, клиент X...';
-  } catch(e) {
-    if (my !== _noteReq) return;
-    // Поле остаётся закрытым: сохранить сейчас — значит затереть заметку,
-    // которой мы так и не увидели.
-    ta.placeholder = 'Заметка не загрузилась';
-    err.innerHTML = esc(errRu(e,'Не удалось загрузить заметку'))
-      + ' <span style="color:var(--accent);cursor:pointer;text-decoration:underline" '
-      + `onclick="_botNoteLoad(${Number(botId)})">↺ Повторить</span>`;
-  }
-}
-
-
 // ── Bot Commands ────────────────────────────────────────
 let CMD_BOT_ID = null;
 let CMD_LIST = [];
@@ -40494,7 +40456,7 @@ async function openSettings() {
     // Сохранять то, чего не видели, тем более нельзя: кнопка «Сохранить»
     // отправила бы кэш и значения по умолчанию поверх настроек, которых
     // владелец не видел. Тот же замок уже стоит на заметке о боте
-    // (`_botNoteLoad`: `ta.dataset.loaded`) и на выборе валюты ниже.
+    // (`_botNoteLoad`: `state.ready`) и на выборе валюты ниже.
     _fillTzSelect(null);
     const box = document.getElementById('set-err');
     if (box) {
