@@ -540,7 +540,20 @@ async def cmd_reconcile_payments(message: Message, pool: asyncpg.Pool, bot) -> N
     Без аргумента — сухой прогон (только показать). `/reconcile_payments apply` —
     реально записать восстановленные подписки в БД.
     """
-    if not _is_admin(message.from_user.id):
+    # The report includes identifiable billing history. Admin authority
+    # alone does not make the chat a private destination for that history.
+    user = getattr(message, "from_user", None)
+    chat = getattr(message, "chat", None)
+    uid = getattr(user, "id", None)
+    if (
+        not isinstance(uid, int) or uid <= 0
+        or getattr(user, "is_bot", False)
+        or getattr(chat, "type", None) != "private"
+        or getattr(chat, "id", None) != uid
+        or getattr(message, "business_connection_id", None) is not None
+        or getattr(message, "date", None) == 0
+        or not _is_admin(uid)
+    ):
         return
     apply = (message.text or "").strip().lower().endswith("apply")
     from services import payment_recovery
@@ -555,13 +568,23 @@ async def cmd_reconcile_payments(message: Message, pool: asyncpg.Pool, bot) -> N
         return
     lines = [
         f"{'♻️ Применено' if apply else '🔎 Сухой прогон'}",
-        f"Найдено платежей: <b>{rep['found']}</b> ({rep.get('by_source', {})})",
+        f"Получено строк истории: <b>{rep['found']}</b> ({rep.get('by_source', {})})",
         f"Платящих с действующей подпиской: <b>{rep['active']}</b>",
     ]
+    if rep.get("receipt_duplicates"):
+        lines.append(f"Повторных записей не учтено: <b>{rep['receipt_duplicates']}</b>")
+    if rep.get("receipt_review"):
+        lines.append(f"На ручную проверку из-за квитанций: <b>{rep['receipt_review']}</b>")
     if apply:
-        lines.append(f"Восстановлено подписок: <b>{rep['applied']}</b>")
+        lines.append(f"Восстановлено отсутствующих подписок: <b>{rep['applied']}</b>")
+        if rep["failed"]:
+            lines.append(f"Не удалось восстановить: <b>{rep['failed']}</b>")
     else:
+        lines.append(f"Можно восстановить отсутствующих записей: <b>{rep['eligible']}</b>")
         lines.append("Для записи: <code>/reconcile_payments apply</code>")
+    lines.append(f"Существующих записей не изменено: <b>{rep['preserved']}</b>")
+    if rep.get("sample"):
+        lines.append("Расчёт по истории провайдеров, не текущий тариф:")
     for s in rep.get("sample", [])[:10]:
         lines.append(f"• <code>{s['user_id']}</code> {s['plan']} до "
                      f"{s['expires_at'][:10]} ({s['payments']} плат.)")
