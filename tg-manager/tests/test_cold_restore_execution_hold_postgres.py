@@ -69,7 +69,8 @@ async def test_restore_holds_snapshot_executable_rows_without_erasing_evidence()
     async with _isolated_database() as pool:
         await _schema(pool)
         await pool.execute("""
-            INSERT INTO public.operation_queue VALUES
+            INSERT INTO public.operation_queue
+                (id, status, result, error_msg, finished_at, done_items, params) VALUES
             (1,'running','{"partial":7}', 'old reason',NULL,7,'{"scheduled":true}'),
             (2,'pending',NULL,NULL,NULL,0,'{}'),
             (3,'scheduled',NULL,NULL,NULL,0,'{}'),
