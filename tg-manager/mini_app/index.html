@@ -12010,7 +12010,7 @@ function closeAllModals() {
 }
 
 function goTab(tab) {
-  retireBotDeliveryView();
+  if(STACK.at(-1)==='s-webhook')retireBotDeliveryView();
   closeAllModals();
   try { tg.BackButton?.hide(); } catch(_) {}
   if (STACK.length) {
@@ -12363,7 +12363,7 @@ function syncSelBarGap(wrapId) {
 }
 
 function push(sid) {
-  if(sid!=='s-webhook')retireBotDeliveryView();
+  if(sid!=='s-webhook'&&STACK.at(-1)==='s-webhook')retireBotDeliveryView();
   closeAllModals();
   // Привязываем экран к функции, которой его открыли: это даёт
   // тянуть-обновить на экранах без явного data-reload.
