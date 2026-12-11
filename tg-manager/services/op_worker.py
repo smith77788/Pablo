@@ -316,12 +316,20 @@ async def _retrying_execute(
             last = e
             if attempt == 1:
                 await asyncio.sleep(_JOURNAL_READ_RETRY_DELAY_S)
-    report_error(last, extra={"context": f"op_worker_decision_write{log_ctx}",
-                              "query": query[:100]})
-    log.error(
-        "op_worker: решение о судьбе операции не записалось%s (%s) — %s",
-        log_ctx, last, lost,
-    )
+    if where == "op_close":
+        # PostgreSQL's error message/detail can contain the entire result row.
+        # Do not retain the exception, query or row in the error reporter here.
+        log.error(
+            "op_worker: ответ о записи финала не подтверждён%s (%s) — %s",
+            log_ctx, type(last).__name__, lost,
+        )
+    else:
+        report_error(last, extra={"context": f"op_worker_decision_write{log_ctx}",
+                                  "query": query[:100]})
+        log.error(
+            "op_worker: решение о судьбе операции не записалось%s (%s) — %s",
+            log_ctx, last, lost,
+        )
     # Что именно потеряно, решает вызывающий: счётчик повтора и счётчик
     # незаписанного финала поднимают разную тревогу (см. их описания в
     # _PROTECTIVE_FAILURE_COUNTERS), а механика повтора у них одна.
@@ -360,55 +368,29 @@ async def _op_closed_by_us(
     pool: asyncpg.Pool, op_id: int, query: str, *args, log_ctx: str = "",
     final_status: str = "",
 ) -> bool:
-    """Записать ТЕРМИНАЛЬНЫЙ статус операции. True — закрыли мы, докладывать можно.
-
-    ОДНА ДВЕРЬ НА ВСЕ ПУТИ ЗАВЕРШЕНИЯ. Таких путей пять (успех, падение, сбой
-    пролога, отмена, не дождались флота), и у записи финала три исхода, из
-    которых каждый путь разбирал РОВНО ОДИН — «ноль строк»:
-
-      * записали — дальше доклад владельцу, метрика, подписанный аудит;
-      * ноль строк — строку уже закрыл кто-то другой (сторож зависших, dead
-        letter, отмена владельцем в зазоре). Статус не переписываем и об
-        исходе не докладываем: иначе владелец получает «❌ ошибка» на то, что
-        сам минуту назад остановил, а на графике одна операция даёт два
-        разных исхода;
-      * "ERROR" — запись не прошла даже с повтором. Это НЕ ноль строк, под
-        проверку не попадало, и путь шёл докладывать: владелец получал
-        «✅ выполнена» по операции, которая в его списке осталась «работает»,
-        потом её поднимал сторож зависших и присылал тот же отчёт второй раз.
-        Теперь молчим: в БД операция честно 'running', повтор пропустит
-        сделанное по журналу целей и закроется сам, а о самом сбое человека
-        предупредит сторож защитных записей по счётчику
-        infragram_op_close_write_failures_total.
-
-    Сама запись идёт с одним повтором: финал — самое дорогое решение о судьбе
-    операции, и терять его из-за блипа БД нельзя.
-    """
-    res = await _retrying_execute(
-        pool, query, *args, log_ctx=log_ctx, where="op_close",
-        metric="infragram_op_close_write_failures_total",
-        lost="исход операции не сохранён",
-    )
-    flat = str(res or "").strip()
-    if flat == "ERROR":
-        log.error(
-            "op_worker: op=%d отработала со статусом %s, но финал не записался "
-            "— доклад и аудит пропускаем, операцию поднимет сторож зависших",
-            op_id, final_status or "?",
+    """Record a terminal queue result; only one acknowledged update proves our write."""
+    try:
+        res = await _retrying_execute(
+            pool, query, *args, log_ctx=log_ctx, where="op_close",
+            metric="infragram_op_close_write_failures_total",
+            lost="запись исхода не подтверждена",
         )
-        return False
-    if flat.endswith(" 0"):
-        stored = await _safe_fetchrow(
-            pool, "SELECT status FROM operation_queue WHERE id=$1", op_id,
-            log_ctx=f"[op_closed_stored op={op_id}]")
-        log.info(
-            "op_worker: op=%d уже закрыта со статусом %s, исполнитель пришёл с "
-            "%s — финал не переписываем и не докладываем",
-            op_id, (stored["status"] if stored else "строки нет"),
-            final_status or "?",
-        )
-        return False
-    return True
+    except asyncio.CancelledError:
+        log.warning("op_worker: terminal_write_interrupted op=%d", op_id)
+        raise
+    if res == "UPDATE 1":
+        # This witnesses the database acknowledgement, not wrapper completion,
+        # external effects, or a later state. Never include the result payload.
+        state = final_status if isinstance(final_status, str) and final_status in op_status.TERMINAL else "unknown"
+        log.info("op_worker: terminal_write_confirmed op=%d status=%s", op_id, state)
+        return True
+    if res == "UPDATE 0":
+        # The guard did not match this time. A prior acknowledgement could
+        # have been lost, or the row may belong to a new attempt. No authorship.
+        log.info("op_worker: terminal_write_no_match op=%d", op_id)
+    else:
+        log.error("op_worker: terminal_write_unconfirmed op=%d", op_id)
+    return False
 
 
 async def _journal_fetch(
@@ -3643,51 +3625,9 @@ async def _record_network_isolation(
     )
 
 
-async def _deactivate_dead_session(
-    pool: asyncpg.Pool, exc: Exception, params: dict
-) -> None:
-    """При AUTH_KEY/SESSION_REVOKED ошибке немедленно деактивировать аккаунт в БД.
-
-    Без этого аккаунт продолжает попадать в выборки resource_selector до следующего
-    цикла account_monitor (1 час), и все операции на нём будут падать.
-    Используем acc_status='session_expired' + is_active=FALSE — обе колонки
-    уже существуют в tg_accounts (schema_v15 + schema_v40).
-    """
-    msg = str(exc)
-    name = type(exc).__name__
-    # Решение о смерти сессии принимает единый классификатор. Проверка по
-    # подстроке AUTH_KEY ошибочно выключала аккаунт при AUTH_KEY_DUPLICATED —
-    # временном конфликте двух IP, который должен остыть и повториться.
-    if not _is_dead_session_error(f"{name}: {msg}"):
-        return
-    account_ids = params.get("account_ids") or []
-    if not account_ids:
-        return
-    for acc_id in account_ids:
-        try:
-            result = await pool.execute(
-                """UPDATE tg_accounts
-                   SET is_active    = FALSE,
-                       acc_status   = 'session_expired',
-                       status_reason = $2
-                   WHERE id = $1 AND is_active = TRUE""",
-                int(acc_id),
-                f"AUTH_KEY/SESSION dead (op_worker): {msg[:200]}",
-            )
-            if result != "UPDATE 0":
-                log.warning(
-                    "op_worker: deactivated dead session account_id=%s (%s)",
-                    acc_id,
-                    name,
-                )
-        except Exception as db_err:
-            log.warning(
-                "op_worker: failed to deactivate account_id=%s: %s", acc_id, db_err
-            )
-
-
 async def _failed_after_the_op_was_closed(
-    pool: "asyncpg.Pool", op_id: int, op_type: str, exc: Exception,
+    pool: "asyncpg.Pool", op_id: int, op_type: str, exc: Exception, *,
+    acknowledged_status: str | None = None,
 ) -> bool:
     """Исключение пришло ПОСЛЕ записи терминального статуса? Тогда это не провал.
 
@@ -3710,19 +3650,22 @@ async def _failed_after_the_op_was_closed(
     стоят под `status NOT IN terminal`. То есть от «провала» здесь оставались
     ровно последствия и ни одного полезного решения.
 
-    Не прочитали статус (None) — считаем, что операция НЕ закрыта, и идём
-    обычным путём разбора провала: доложить о провале, которого не было, хуже
-    промолчать о настоящем.
+    Если эта попытка уже получила подтверждение терминальной записи, новый
+    запрос не нужен. Иначе читаем сохранённый статус; без терминального
+    подтверждения оставляем обычный разбор исключения.
     """
-    row = await _retrying_fetchrow(
-        pool, "SELECT status FROM operation_queue WHERE id=$1", op_id,
-        log_ctx=f"[run_op_report_failure op={op_id}]")
-    if row is None or not op_status.is_terminal(row["status"]):
-        return False
+    status = acknowledged_status
+    if not op_status.is_terminal(status):
+        row = await _retrying_fetchrow(
+            pool, "SELECT status FROM operation_queue WHERE id=$1", op_id,
+            log_ctx=f"[run_op_report_failure op={op_id}]")
+        if row is None or not op_status.is_terminal(row["status"]):
+            return False
+        status = row["status"]
     log.error(
         "op_worker: op=%d уже закрыта со статусом %s, а отчёт о ней упал (%s) — "
         "исход не переписываем и провал не докладываем",
-        op_id, row["status"], exc,
+        op_id, status, type(exc).__name__,
     )
     _reliability_metric("infragram_op_report_after_close_total", op_type=op_type)
     return True
@@ -8006,6 +7949,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
         return
 
     progress_task: asyncio.Task | None = None
+    acknowledged_status: str | None = None
     _t_start = time.monotonic()
     log.info(
         "op_worker: starting op_id=%d op_type=%s owner=%d", op_id, op_type, owner_id
@@ -8420,9 +8364,8 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # показывали разный исход одной операции.
             result["status"] = _final_status
             log.info(
-                "op_worker: op_id=%d op_type=%s → %s in %.1fs (ok=%d failed=%d) — %s",
+                "op_worker: op_id=%d op_type=%s phase=result_computed → %s in %.1fs (ok=%d failed=%d)",
                 op_id, op_type, _final_status, elapsed, _ok, _failed,
-                result.get("summary", ""),
             )
             # Circuit breaker: считаем ТОЛЬКО реальные сбои исполнения.
             #
@@ -8518,18 +8461,15 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 log_ctx=f"[run_op_done op={op_id}]",
                 final_status=_final_status,
             )
-            # Дверь выше разобрала все три исхода записи (см. её docstring):
-            # ноль строк — строку закрыл кто-то другой, "ERROR" — финал не
-            # записался. В обоих случаях дальше идти нельзя: доклад, метрика,
-            # подписанный аудит и продление расписания работали бы по статусу,
-            # которого в БД нет, и владелец получал бы второй отчёт о той же
-            # работе. Работа не теряется — она в журнале целей, и размер
-            # повтора считается по нему.
+            # Without an acknowledgement for this write we cannot attribute
+            # the result to this handler or announce it again. Target journal
+            # evidence and follow-up recovery remain independent.
             if not _closed:
                 if health_claimed_at is not None:
                     await _health_verdict.settle_deferred_intent(
                         pool, op_id, owner_id, _WORKER_ID, health_claimed_at)
                 return
+            acknowledged_status = _final_status
             # Графики, память организма и подписанный аудит — одной дверью:
             # см. _announce_op_outcome (блок был скопирован на каждый путь
             # завершения, и каждый новый путь терял его целиком).
@@ -8735,10 +8675,6 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 log.debug("intent feedback link: %s", _ie)
 
         except Exception as e:
-            log.exception("op_worker: op %d failed: %s", op_id, e)
-            # Немедленно деактивировать аккаунт при AUTH_KEY/SESSION_REVOKED
-            await _deactivate_dead_session(pool, e, params)
-
             # ИСКЛЮЧЕНИЕ ПОСЛЕ ЗАКРЫТИЯ — НЕ ПРОВАЛ ОПЕРАЦИИ. Этот обработчик
             # накрывает весь успешный путь, включая всё, что идёт ПОСЛЕ записи
             # терминального статуса: отчёт владельцу, графики, подписанный
@@ -8750,8 +8686,18 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
             # этом не менялся: и запись провала, и `_maybe_requeue` стоят под
             # `status NOT IN terminal`. То есть от провала здесь оставались
             # ровно последствия, и ни одного полезного.
-            if await _failed_after_the_op_was_closed(pool, op_id, op_type, e):
+            if await _failed_after_the_op_was_closed(
+                pool, op_id, op_type, e, acknowledged_status=acknowledged_status,
+            ):
                 return
+            # A generic operation exception has no receipt tying it to a
+            # specific account or current authorization. Leave session state
+            # to the account-level checks; the operation still fails normally.
+            if _is_dead_session_error(f"{type(e).__name__}: {e}"):
+                log.warning("op_worker: session_failure_unattributed op=%d (%s)",
+                            op_id, type(e).__name__)
+            else:
+                log.exception("op_worker: op %d failed: %s", op_id, e)
             _failure_preview = _operation_exception_preview(e)
             # Фиксируем ошибку в Infrastructure Memory
             try:
