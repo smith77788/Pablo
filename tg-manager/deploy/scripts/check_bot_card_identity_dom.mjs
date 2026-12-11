@@ -205,3 +205,74 @@ for(const width of [320,390]){
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   });
 }
+
+for(const width of [320,390])for(const surface of ['subscribers','feed']){
+  test(`${width}px: only the current subscriber tap opens a CRM contact (${surface})`,{timeout:16000},async t=>{
+    const {p,writes}=await fixture(t,width);
+    const held=[], opens=[], pageErrors=[];
+    p.on('pageerror',e=>pageErrors.push(e.message));
+    const users=[{user_id:101,bot_id:45,first_name:'Первый читатель',is_active:true},
+      {user_id:102,bot_id:45,first_name:'Второй читатель',is_active:true}];
+    const first='225c8204-b5a8-41cc-8417-a3d725b527a1', second='225c8204-b5a8-41cc-8417-a3d725b527a2';
+    await p.route('**/api/miniapp/bot/45/subscribers?**',r=>r.fulfill({json:{subscribers:users,total:2}}));
+    await p.route('**/api/miniapp/new_users?**',r=>r.fulfill({json:{users,total:2}}));
+    await p.route('**/api/miniapp/bot_user/contact',async r=>{
+      const req=r.request();
+      assert.equal(req.method(),'POST');
+      await new Promise(resolve=>held.push({payload:req.postDataJSON(),reply:async(status,json)=>{
+        await r.fulfill({status,json});resolve();
+      }}));
+    });
+    await p.route('**/api/miniapp/uch/contacts/*',r=>{
+      const id=new URL(r.request().url()).pathname.split('/').at(-1);
+      opens.push(id);
+      return r.fulfill({json:{contact:{id,first_name:id===second?'Второй читатель':'Первый читатель',tags:[]},sources:[],groups:[]}});
+    });
+    const start=()=>surface==='feed'?p.evaluate(()=>openNewUsers()):p.evaluate(()=>openBotSubs(45,'Тестовый бот'));
+    const screen=surface==='feed'?'s-newusers':'s-botsubs';
+    const firstRow=p.locator('#'+screen).getByRole('button',{name:/Первый читатель/});
+    const secondRow=p.locator('#'+screen).getByRole('button',{name:/Второй читатель/});
+    const next=async()=>{
+      for(let i=0;i<150&&!held.length;i++)await new Promise(r=>setTimeout(r,10));
+      assert.ok(held.length,'expected synthetic contact request: '+JSON.stringify(pageErrors));
+      return held.shift();
+    };
+    const flush=()=>p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    await start();
+    await firstRow.click();const a=await next();
+    await secondRow.click();const b=await next();
+    assert.deepEqual([a.payload,b.payload],[{bot_id:45,user_id:101},{bot_id:45,user_id:102}]);
+    await b.reply(200,{ok:true,contact_id:second});
+    await p.waitForFunction(()=>document.getElementById('s-contactdetail').classList.contains('show')&&CURRENT_CONTACT_ID==='225c8204-b5a8-41cc-8417-a3d725b527a2');
+    for(let i=0;i<80&&!opens.length;i++)await new Promise(r=>setTimeout(r,10));
+    await a.reply(200,{ok:true,contact_id:first});
+    await flush();
+    assert.deepEqual(opens,[second]);
+    assert.equal(await p.evaluate(()=>CURRENT_CONTACT_ID),second);
+
+    await p.evaluate(()=>back());
+    await firstRow.click();const late=await next();
+    if(surface==='feed')await p.evaluate(()=>{nuSwitch('platform');nuSwitch('bots');});
+    else{await p.evaluate(()=>back());await start();}
+    await late.reply(200,{ok:true,contact_id:first});
+    await flush();
+    assert.deepEqual(opens,[second]);
+    assert.ok(await p.locator('#'+screen).isVisible());
+
+    await firstRow.click();const previousProof=await next();
+    const proof=await p.evaluate(()=>{const old=tg.initData;tg.initData='synthetic-renewed-proof';return old;});
+    await previousProof.reply(200,{ok:true,contact_id:first});
+    await flush();
+    assert.deepEqual(opens,[second]);
+    await p.evaluate(proof=>{tg.initData=proof;},proof);
+    await firstRow.click();const denied=await next();
+    await denied.reply(403,{error:'Тестовый отказ контакта'});
+    await p.getByText(/Тестовый отказ контакта/).waitFor();
+    await firstRow.click();const retry=await next();
+    await retry.reply(200,{ok:true,contact_id:first});
+    await p.waitForFunction(()=>document.getElementById('s-contactdetail').classList.contains('show')&&CURRENT_CONTACT_ID==='225c8204-b5a8-41cc-8417-a3d725b527a1');
+    for(let i=0;i<80&&opens.length<2;i++)await new Promise(r=>setTimeout(r,10));
+    assert.deepEqual(opens,[second,first]);
+    assert.deepEqual(writes,[]);
+  });
+}
