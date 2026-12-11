@@ -97,7 +97,6 @@ def source_of(function_name: str) -> str:
     Нужно там, где тест разбирает тело функции: склеенный источник для этого не
     годится, границы файлов в нём условны.
     """
-    import re
 
     pat = re.compile(r"^(?:async )?function " + re.escape(function_name) + r"\s*\(", re.M)
     for text in (miniapp_html(), *(p.read_text(encoding="utf-8") for p in screen_files())):
@@ -272,7 +271,6 @@ def js_function(name: str) -> str:
 @functools.lru_cache(maxsize=1)
 def js_functions() -> dict[str, str]:
     """Имя → тело, по всем файлам мини-аппа. Побеждает первое вхождение."""
-    import re
 
     pat = re.compile(r"(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(")
     out: dict[str, str] = {}
@@ -351,7 +349,6 @@ def api_source() -> str:
 @functools.lru_cache(maxsize=1)
 def api_routes() -> frozenset[str]:
     """Пути, зарегистрированные где-либо в API-слое мини-аппа."""
-    import re
 
     return frozenset(re.findall(
         r'app\.router\.add_(?:get|post|put|delete|patch)\("([^"]+)"', api_source()))
