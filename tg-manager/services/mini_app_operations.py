@@ -22,6 +22,7 @@ from aiohttp import web
 
 from database.db import BROADCAST_STOP_SOURCE_RETENTION_SQL
 
+from services.op_owner_controls import resume_one_transition
 from services.op_publication_receipt import GEO_CHANNEL_OPERATIONS, publication_evidence
 from services.operation_evidence import safe_diagnostic_text
 
@@ -1120,41 +1121,20 @@ def setup_routes(app: web.Application, pool) -> None:
         except (KeyError, ValueError):
             return _err("Неверный идентификатор операции", 400)
         try:
-            row = await pool.fetchrow(
-                # acct_wait_since=NULL — и на возобновлении тоже: отметку могла
-                # поставить пауза, сделанная до этой правки, а провалить
-                # возобновлённую операцию за «ждёт слишком долго» нельзя.
-                # pause_requested=FALSE — намерение снято явным «Старт».
-                # Иначе возобновлённая операция снова встала бы на паузу на
-                # первом же тике поллера: флаг у неё мог остаться с паузы,
-                # нажатой пока она ещё шла.
-                """UPDATE operation_queue
-                      SET status='pending', acct_wait_since=NULL,
-                          pause_requested=FALSE
-                   WHERE id=$1 AND owner_id=$2 AND status='paused'
-                   RETURNING id""", op_id, uid)
-            if not row:
-                cur = await _safe_fetchval(
-                    pool, "SELECT status FROM operation_queue "
-                          "WHERE id=$1 AND owner_id=$2", op_id, uid)
-                if cur is None:
-                    return _err("Операция не найдена", 404)
-                # Идущая операция с заказанной паузой: «Старт» означает «не
-                # надо, пусть работает дальше» — снимаем намерение.
-                if cur == "running":
-                    _unmarked = await pool.fetchval(
-                        "UPDATE operation_queue SET pause_requested=FALSE "
-                        "WHERE id=$1 AND owner_id=$2 AND pause_requested "
-                        "RETURNING id", op_id, uid)
-                    if _unmarked:
-                        return _json_resp({
-                            "ok": True, "status": "running",
-                            "pause_requested": False,
-                            "message": "Пауза отменена — операция продолжит "
-                                       "работу.",
-                        })
-                return _err(f"Операция не приостановлена (статус «{cur}»)", 409)
-            return _json_resp({"ok": True, "status": "pending"})
+            resumed = await resume_one_transition(pool, op_id, uid)
+            if resumed == "pending":
+                return _json_resp({"ok": True, "status": "pending"})
+            if resumed == "running":
+                return _json_resp({
+                    "ok": True, "status": "running", "pause_requested": False,
+                    "message": "Пауза отменена — операция продолжит работу.",
+                })
+            cur = await _safe_fetchval(
+                pool, "SELECT status FROM operation_queue "
+                      "WHERE id=$1 AND owner_id=$2", op_id, uid)
+            if cur is None:
+                return _err("Операция не найдена", 404)
+            return _err(f"Операция не приостановлена (статус «{cur}»)", 409)
         except Exception as e:
             log.warning("resume_operation op=%d uid=%d: %s", op_id, uid, e)
             return _err("Не удалось возобновить операцию", 500)
