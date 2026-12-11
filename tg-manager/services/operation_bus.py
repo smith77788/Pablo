@@ -2309,15 +2309,19 @@ async def owned_recovery_journal_family(conn: asyncpg.Connection, op_id: int, ow
     def unavailable():
         return RetryChainUnreadable("Полную цепочку журнала владельца подтвердить не удалось")
 
+    # Retention marks rows before deleting any receipts. A surviving suffix
+    # does not restore provenance, nor does a missing field on non-object JSON.
     family = [op_id]
     seen = {op_id}
     current = op_id
     for depth in range(RETRY_CHAIN_MAX + 1):
         row = await conn.fetchrow(
-            "SELECT params->>'retry_of_op' AS src FROM operation_queue WHERE id=$1 AND owner_id=$2",
+            """SELECT params->>'retry_of_op' AS src, journal_pruned,
+                      jsonb_typeof(params)='object' AS params_object
+                 FROM operation_queue WHERE id=$1 AND owner_id=$2""",
             current, owner_id,
         )
-        if row is None:
+        if row is None or row["journal_pruned"] is True or row["params_object"] is not True:
             raise unavailable()
         ref = row["src"]
         if ref is None:
@@ -2337,7 +2341,8 @@ async def owned_recovery_journal_family(conn: asyncpg.Connection, op_id: int, ow
     for depth in range(RETRY_CHAIN_MAX + 1):
         remaining = RETRY_FAMILY_MAX - len(family)
         rows = await conn.fetch(
-            """SELECT id FROM operation_queue WHERE owner_id=$1
+            """SELECT id, journal_pruned, jsonb_typeof(params)='object' AS params_object
+                 FROM operation_queue WHERE owner_id=$1
                  AND params->>'retry_of_op' = ANY($2::text[])
                  AND NOT (id = ANY($3::bigint[]))
                 ORDER BY id LIMIT $4""",
@@ -2346,6 +2351,8 @@ async def owned_recovery_journal_family(conn: asyncpg.Connection, op_id: int, ow
         if not rows:
             return family
         if depth >= RETRY_CHAIN_MAX or len(rows) > remaining:
+            raise unavailable()
+        if any(row["journal_pruned"] is True or row["params_object"] is not True for row in rows):
             raise unavailable()
         frontier = [row["id"] for row in rows]
         family.extend(frontier)

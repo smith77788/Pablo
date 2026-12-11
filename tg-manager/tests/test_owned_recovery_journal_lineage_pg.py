@@ -48,6 +48,8 @@ async def test_recovery_counter_requires_a_bounded_owned_lineage(migrated_local_
             for n in range(operation_bus.RETRY_FAMILY_MAX+1):
                 child = await create(actor,parent=root)
                 await receipt(child, f"synthetic-child-{n}")
+                if case == "foreign-children":
+                    await pool.execute("UPDATE operation_queue SET journal_pruned=TRUE WHERE id=$1", child)
         if case in {"valid","foreign-children"}:
             sibling = await create(parent=root)
             await receipt(sibling, "synthetic-owned-sibling")
@@ -153,3 +155,62 @@ async def test_cancelled_recovery_read_releases_its_snapshot(migrated_local_dsn,
             with pytest.raises(asyncio.CancelledError):
                 await task
         assert await asyncio.wait_for(pool.fetchval("SHOW transaction_read_only"), 2) == "off"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("member", ["source", "ancestor", "descendant"])
+@pytest.mark.parametrize("retained_receipt", [False, True])
+async def test_recovery_count_does_not_certify_pruned_receipts(
+    migrated_local_dsn, member, retained_receipt,
+):
+    owner = 9717001
+    async with asyncpg.create_pool(migrated_local_dsn, min_size=1, max_size=3) as pool:
+        async def create(parent=None):
+            return await pool.fetchval(
+                """INSERT INTO operation_queue(owner_id,op_type,status,params,finished_at)
+                   VALUES($1,'check_accounts_health','failed',$2::jsonb,now()-interval '40 days')
+                   RETURNING id""",
+                owner, json.dumps({} if parent is None else {"retry_of_op": parent}),
+            )
+
+        root = await create()
+        source = await create(root)
+        child = await create(source)
+        retired = {"source": source, "ancestor": root, "descendant": child}[member]
+        assert await op_worker._journal_counters(pool, source, recovery_owner_id=owner) == (0, 0)
+        await pool.execute(
+            "INSERT INTO operation_log(op_id,step_num,target,status) VALUES($1,1,'synthetic-receipt','ok')",
+            retired,
+        )
+        assert await op_worker._journal_counters(pool, source, recovery_owner_id=owner) == (1, 0)
+        if retained_receipt:
+            # The maintenance flag is set before deletion; even the presence
+            # of a surviving entry is not evidence that the whole log remains.
+            await pool.execute("UPDATE operation_queue SET journal_pruned=TRUE WHERE id=$1", retired)
+        else:
+            from services.db_maintenance import _prune_operation_log
+            deleted, err = await _prune_operation_log(pool)
+            assert err is None and deleted == 1
+        assert await pool.fetchval("SELECT journal_pruned FROM operation_queue WHERE id=$1", retired)
+        assert await pool.fetchval("SELECT count(*) FROM operation_log WHERE op_id=$1", retired) == int(retained_receipt)
+        with pytest.raises(operation_bus.RetryChainUnreadable):
+            await op_worker._journal_counters(pool, source, recovery_owner_id=owner)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_params", [None, [], "not-a-params-object"])
+async def test_non_object_parameters_are_not_a_proven_lineage_root(migrated_local_dsn, bad_params):
+    owner = 9717002
+    async with asyncpg.create_pool(migrated_local_dsn, min_size=1, max_size=2) as pool:
+        async def create(params):
+            return await pool.fetchval(
+                """INSERT INTO operation_queue(owner_id,op_type,status,params)
+                   VALUES($1,'check_accounts_health','failed',$2::jsonb) RETURNING id""",
+                owner, json.dumps(params),
+            )
+
+        root = await create(bad_params)
+        source = await create({"retry_of_op": root})
+        for subject in (root, source):
+            with pytest.raises(operation_bus.RetryChainUnreadable):
+                await op_worker._journal_counters(pool, subject, recovery_owner_id=owner)

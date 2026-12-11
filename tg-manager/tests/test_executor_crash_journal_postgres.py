@@ -14,7 +14,7 @@ __all__ = ["migrated_local_dsn"]
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "case", ["unknown", "known-positive", "known-zero", "late-cancel", "late-winner", "successor"],
+    "case", ["unknown", "pruned", "known-positive", "known-zero", "late-cancel", "late-winner", "successor"],
 )
 async def test_executor_crash_does_not_invent_target_counts(
     migrated_local_dsn, monkeypatch, case,
@@ -53,6 +53,9 @@ async def test_executor_crash_does_not_invent_target_counts(
                 row["id"],
             )
 
+        if case == "pruned":
+            await real.execute("UPDATE operation_queue SET journal_pruned=TRUE WHERE id=$1", row["id"])
+
         class ReceiptConnection:
             def __init__(self, conn):
                 self.conn = conn
@@ -88,7 +91,7 @@ async def test_executor_crash_does_not_invent_target_counts(
 
         await op_worker._run_op_task(JournalBoundary(), None, dict(row))
         handler.assert_awaited_once()
-        assert reads
+        assert bool(reads) is (case != "pruned")
         state = await real.fetchrow(
             "SELECT status,result,done_items,finished_at FROM operation_queue WHERE id=$1",
             row["id"],
@@ -102,7 +105,7 @@ async def test_executor_crash_does_not_invent_target_counts(
                 observer.assert_not_awaited()
             return
         assert state["finished_at"] is not None
-        if case == "unknown":
+        if case in {"unknown", "pruned"}:
             assert state["status"] == "failed"
             assert state["done_items"] == 1
             assert payload.get("journal_unavailable") is True, payload

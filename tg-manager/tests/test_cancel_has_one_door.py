@@ -81,7 +81,7 @@ class _Pool:
             return {"ok_n": self.ok_n, "failed_n": self.failed_n}
         if "SELECT params" in query:
             assert self.in_snapshot and args == (77, 555)
-            return {"src": None} if self.lineage_known else None
+            return {"src": None, "journal_pruned": False, "params_object": True} if self.lineage_known else None
         if not self.found:
             return None
         self.executed.append((query, args))
