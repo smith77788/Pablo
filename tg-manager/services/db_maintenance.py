@@ -31,6 +31,8 @@ import os
 
 import asyncpg
 
+from database.db import PENDING_OPERATION_RECEIPT_RETENTION_SQL
+
 log = logging.getLogger(__name__)
 
 _RETENTION: list[tuple[str, str, str]] = [
@@ -276,6 +278,7 @@ async def _prune_operation_log(pool: asyncpg.Pool) -> tuple[int, Exception | Non
                 SELECT q.id FROM operation_queue q
                  WHERE q.journal_pruned = FALSE
                    AND q.status IN {op_status.sql_terminal_list()}
+                   {PENDING_OPERATION_RECEIPT_RETENTION_SQL}
                    AND COALESCE(q.finished_at, q.created_at)
                        < NOW() - INTERVAL '{_OPERATION_LOG_RETENTION}'
                    AND EXISTS (SELECT 1 FROM operation_log ol WHERE ol.op_id = q.id)
@@ -289,10 +292,19 @@ async def _prune_operation_log(pool: asyncpg.Pool) -> tuple[int, Exception | Non
     if not ids:
         return 0, None
     try:
-        await pool.execute(
-            "UPDATE operation_queue SET journal_pruned = TRUE WHERE id = ANY($1::bigint[])",
+        # The scan is only a shortlist. Recheck the receipt hold in the
+        # write and prune only acknowledged rows, not the stale shortlist.
+        marked = await pool.fetch(
+            "UPDATE operation_queue SET journal_pruned = TRUE WHERE id = ANY($1::bigint[])"
+            " AND journal_pruned IS FALSE"
+            + f" AND status IN {op_status.sql_terminal_list()}"
+            + PENDING_OPERATION_RECEIPT_RETENTION_SQL
+            + " RETURNING id",
             ids,
         )
+        ids = [row["id"] for row in marked]
+        if not ids:
+            return 0, None
     except Exception as e:  # noqa: BLE001
         return 0, e
     return await _prune_batched(
@@ -485,7 +497,7 @@ async def run_once(pool: asyncpg.Pool) -> dict[str, int]:
         f"  AND created_at < NOW() - INTERVAL '{_OPERATION_QUEUE_RETENTION}' "
         "  AND NOT EXISTS ("
         "      SELECT 1 FROM operation_log WHERE op_id = operation_queue.id"
-        "  )",
+        "  )" + PENDING_OPERATION_RECEIPT_RETENTION_SQL,
         list(_DONE_STATUSES),
     )
     _record(results, "operation_queue(done)", deleted, err)

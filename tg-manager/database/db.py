@@ -1601,6 +1601,13 @@ BROADCAST_STOP_SOURCE_RETENTION_SQL = (
 )
 
 
+# Used only by routine history cleanup. Explicit owner erasure and restore
+# paths must not inherit this predicate. A saved result releases the hold.
+PENDING_OPERATION_RECEIPT_RETENTION_SQL = (
+    " AND (dead_letter_receipt_due_at IS NULL OR result IS NOT NULL)"
+)
+
+
 async def cancel_operation_broadcast_rows(
     pool: asyncpg.Pool, op_id: int, owner_id: int,
 ) -> list[int]:
