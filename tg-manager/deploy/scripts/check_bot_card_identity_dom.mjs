@@ -33,7 +33,7 @@ async function fixture(t,width) {
   t.after(()=>p.close());
   p.setDefaultTimeout(5500);
   const requests=[], writes=[];
-  let accountServiceDown=false;
+  let accountServiceDown=false, authCalls=0;
   const next=async()=>{
     for(let i=0;i<150&&!requests.length;i++)await new Promise(r=>setTimeout(r,10));
     assert.ok(requests.length,'Expected a bot detail GET');
@@ -43,13 +43,13 @@ async function fixture(t,width) {
     const req=r.request(),u=new URL(req.url()),route=u.pathname;
     if(route.endsWith('/telegram-web-app.js'))return r.fulfill({contentType:'application/javascript',body:''});
     if(u.hostname!=='identity.test')return r.abort();
-    if(route==='/api/miniapp/auth')return r.fulfill({json:{token:'synthetic-owner'}});
+    if(route==='/api/miniapp/auth')return r.fulfill({json:{token:++authCalls===1?'synthetic-owner':'synthetic-renewed'}});
     const account=route.match(/^\/api\/miniapp\/account\/(11|22)$/);
     if(account&&req.method()==='GET')return r.fulfill({json:{account:{id:Number(account[1]),first_name:'Аккаунт '+account[1],acc_status:'active'}}});
     const accountBots=/^\/api\/miniapp\/account\/[^/]+\/bots$/.test(route);
     if(accountBots&&accountServiceDown)return r.fulfill({status:503,json:{error:'Список ботов недоступен. Попробуйте ещё раз.'}});
-    if((/^\/api\/miniapp\/bot\/[^/]+$/.test(route) || accountBots)&&req.method()==='GET'){
-      await new Promise(resolve=>requests.push({path:route,reply:async (body,status=200)=>{
+    if((/^\/api\/miniapp\/bot\/[^/]+$/.test(route) || accountBots || /^\/api\/miniapp\/bot\/[^/]+\/funnels$/.test(route))&&req.method()==='GET'){
+      await new Promise(resolve=>requests.push({path:route,auth:req.headers().authorization,reply:async (body,status=200)=>{
         await r.fulfill({status,json:body});resolve();
       }}));
       return;
@@ -203,5 +203,84 @@ for(const width of [320,390]){
     await list.getByText(/Сеанс изменился/).waitFor();
     assert.deepEqual(writes,[]);
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  });
+}
+
+for(const width of [320,390]){
+  test(`${width}px: late bot funnel results and errors cannot replace the current bot's list`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    const list=p.locator('#bfList');
+    for (const error of [false,true]){
+      await p.evaluate(()=>{window.alphaFunnel=openBotFunnels(45,'Alpha');});
+      const a=await next();
+      assert.equal(a.path,'/api/miniapp/bot/45/funnels');
+      await p.evaluate(()=>{window.betaFunnel=openBotFunnels(46,'Beta');});
+      const b=await next();
+      assert.equal(b.path,'/api/miniapp/bot/46/funnels');
+      await b.reply({funnels:[{id:201,name:'Текущая воронка',is_active:false}]});
+      await p.evaluate(()=>window.betaFunnel);
+      if(error)await a.reply({error:'Старая ошибка'},403);
+      else await a.reply({funnels:[{id:301,name:'Старая воронка',is_active:true}]});
+      await p.evaluate(()=>window.alphaFunnel);
+      assert.match(await p.locator('#bf-name').textContent(),/Beta/);
+      assert.match(await list.textContent(),/Текущая воронка/);
+      assert.doesNotMatch(await list.textContent(),/Старая/);
+    }
+    assert.deepEqual(writes,[]);
+  });
+  test(`${width}px: bot funnel results are not rendered after authorization changes`,async t=>{
+    const {p,next,writes,requests}=await fixture(t,width);
+    await p.evaluate(()=>{window.pendingFunnel=openBotFunnels(45,'Alpha');});
+    const request=await next();
+    await p.evaluate(()=>{TK='different-synthetic-session';});
+    await request.reply({funnels:[{id:301,name:'Воронка прошлого сеанса'}]});
+    await p.evaluate(()=>window.pendingFunnel);
+    const list=p.locator('#bfList');
+    assert.doesNotMatch(await list.textContent(),/Воронка прошлого сеанса/);
+    assert.match(await list.textContent(),/Сеанс изменился/);
+    assert.equal(await list.getByRole('button',{name:/Повторить/}).count(),0);
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[]);
+  });
+  test(`${width}px: same-proof funnel reauthentication still refreshes the current list`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    await p.evaluate(()=>{window.pendingFunnel=openBotFunnels(45,'Alpha');});
+    const prior=await next();
+    assert.equal(prior.auth,'Bearer synthetic-owner');
+    await prior.reply({error:'Unauthorized'},401);
+    const renewed=await next();
+    assert.equal(renewed.path,prior.path);
+    assert.equal(renewed.auth,'Bearer synthetic-renewed');
+    await renewed.reply({funnels:[{id:301,name:'Доступ после обновления'}]});
+    await p.evaluate(()=>window.pendingFunnel);
+    await p.locator('#bfList').getByText('Доступ после обновления',{exact:true}).waitFor();
+    assert.deepEqual(writes,[]);
+  });
+  test(`${width}px: changed Telegram proof with unchanged token blocks a stale funnel load`,async t=>{
+    const {p,next,requests,writes}=await fixture(t,width);
+    await p.evaluate(()=>{window.pendingFunnel=openBotFunnels(45,'Alpha');});
+    const prior=await next();
+    await p.evaluate(()=>{tg.initData='different-synthetic-proof';});
+    await prior.reply({error:'Unauthorized'},401);
+    await p.evaluate(()=>window.pendingFunnel);
+    await p.locator('#bfList').getByText(/Сеанс изменился/).waitFor();
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[]);
+    assert.equal(await p.evaluate(()=>TK),'synthetic-owner');
+  });
+  test(`${width}px: a current funnel load error can retry only the selected bot`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    await p.evaluate(()=>{window.pendingFunnel=openBotFunnels(45,'Alpha');});
+    const request=await next();
+    await request.reply({error:'Воронки недоступны'},403);
+    await p.evaluate(()=>window.pendingFunnel);
+    const list=p.locator('#bfList');
+    await list.getByText('Воронки недоступны',{exact:true}).waitFor();
+    await list.getByRole('button',{name:/Повторить/}).press('Enter');
+    const retry=await next();
+    assert.equal(retry.path,request.path);
+    await retry.reply({funnels:[]});
+    await list.getByText('Нет воронок',{exact:true}).waitFor();
+    assert.deepEqual(writes,[]);
   });
 }

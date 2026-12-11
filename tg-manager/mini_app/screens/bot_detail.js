@@ -231,11 +231,18 @@ function buildBotDetail(d) {
 
 // ── Bot Funnels ────────────────────────────────────────
 async function openBotFunnels(botId, botName) {
+  const screen = 's-botfunnels', read = _botStartRead(screen, botId);
+  const session = _editorAuth();
+  const visible = () => _botScreenReads.get(screen) === read &&
+    document.getElementById(screen)?.classList.contains('show');
+  const active = () => visible() && TK !== false && session === _editorAuth();
   txt('bf-name', 'Воронки · '+esc(botName));
   txt('bfList', '<div class="spin-wrap"><div class="spin"></div></div>');
-  push('s-botfunnels');
+  push(screen);
   try {
-    const d = await api('/api/miniapp/bot/'+botId+'/funnels');
+    const d = await api('/api/miniapp/bot/'+botId+'/funnels', {editorScope:session, editorActive:active});
+    if (!visible()) return;
+    if (!active()) throw new Error('Сеанс изменился');
     const fns = d.funnels||[];
     if (!fns.length) { txt('bfList', empty('🔄','Нет воронок','Воронка ведёт подписчика по шагам автоматически',
       {label:'➕ Создать воронку', fn:'openFunnelModal()'})); return; }
@@ -250,7 +257,15 @@ async function openBotFunnels(botId, botName) {
         <span class="chev">›</span>
       </div>
     </div>`).join(''));
-  } catch(e) { txt('bfList', errHtml(errRu(e), retryCall('openBotFunnels', botId, botName))); }
+  } catch(e) {
+    if (!visible()) return;
+    if (!active()) {
+      txt('bf-name', 'Воронки');
+      txt('bfList', errHtml('Сеанс изменился. Откройте воронки заново из карточки бота.', null));
+      return;
+    }
+    txt('bfList', errHtml(errRu(e), retryCall('openBotFunnels', botId, botName)));
+  }
 }
 
 // Боты, СОЗДАННЫЕ через этот аккаунт (managed_bots.acc_id). Боты, добавленные по
