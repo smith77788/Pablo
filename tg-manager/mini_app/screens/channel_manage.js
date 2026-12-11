@@ -474,7 +474,7 @@ function openChannelDescriptionPlan() {
   function syncSelection() {
     find('selected-count').textContent = `Выбрано ${chosen.size} из 50`;
     selection.innerHTML = chosen.size ? [...chosen].map(([id, title]) =>
-      `<li><label><input type="checkbox" checked value="${id}"><span>${esc(title)} · ${id}</span></label></li>`).join('')
+      `<li><label class="chk-row tap-label"><input type="checkbox" checked value="${id}"><span>${esc(title)} · ${id}</span></label></li>`).join('')
       : '<li>Ничего не выбрано.</li>';
     for (const input of list.querySelectorAll('input')) {
       input.checked = chosen.has(input.value);
@@ -507,7 +507,7 @@ function openChannelDescriptionPlan() {
       }
       pageLength = data.items.length;
       list.innerHTML = [...rows].map(([id,title]) =>
-        `<li><label><input type="checkbox" value="${id}"><span>${esc(title)} · ${id}</span></label></li>`).join('');
+        `<li><label class="chk-row tap-label"><input type="checkbox" value="${id}"><span>${esc(title)} · ${id}</span></label></li>`).join('');
       syncSelection();
       sourceStatus.textContent = rows.size ? `На странице: ${rows.size}. Выбор сохраняется при поиске.` : 'Каналы по этому запросу не найдены.';
       prev.hidden = offset === 0;
@@ -649,7 +649,7 @@ function openChannelDescriptionPlan() {
     area.innerHTML = `
       <h3>Сохранить цель отдельно от Telegram</h3>
       <p data-plan-save="scope"></p>
-      <label><input type="checkbox" data-plan-save="confirm"> Подтверждаю сохранение только в Infragram</label>
+      <label class="chk-row tap-label"><input type="checkbox" data-plan-save="confirm"> Подтверждаю сохранение только в Infragram</label>
       <button type="button" class="btn btn-s" data-plan-save="button" disabled>Сохранить цель в Infragram (не менять Telegram)</button>
       <p data-plan-save="receipt" role="status" tabindex="-1"></p>`;
     result.append(area);

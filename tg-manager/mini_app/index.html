@@ -962,6 +962,7 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 .chk-row input[type=checkbox]{width:18px;height:18px;flex:0 0 auto}
 
 .field-note{font-size:11px;color:var(--hint);margin-top:4px}
+.chk-row.tap-label{display:flex;align-items:center;gap:8px;cursor:pointer}
 .field-err{font-size:12px;color:var(--red);background:rgba(248,113,113,.08);border-radius:var(--radius);padding:7px 10px;margin-top:6px;display:none}
 :is(#antErr,#amErr):not(:empty){display:block}
 /* Поле ввода внутри flex-ряда. У <input> и <select> есть СОБСТВЕННАЯ
@@ -3736,7 +3737,7 @@ textarea.ff-control{resize:vertical}
         <summary style="min-height:32px;padding:4px 0;cursor:pointer">Адрес (@ или приватный), аватар и описания</summary>
       <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Шаблон username (@) — необязательно</label>
       <input type="text" id="gpUsernamePattern" placeholder="novosti_{{CITY_SLUG}}" class="inp">
-      <label class="field-note"><input type="checkbox" id="gpExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
+      <label class="field-note chk-row tap-label"><input type="checkbox" id="gpExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
       <div style="font-size:11px;color:var(--hint);margin-top:4px">Плейсхолдеры: {{CITY_SLUG}}, {{COUNTRY_SLUG}}, {{INDEX}}</div>
       <!-- Приватные каналы без @ поддерживались всегда (пустой шаблон → канал без
            публичного адреса, посев и доступ по ссылке-приглашению), но экран это
@@ -3970,7 +3971,7 @@ textarea.ff-control{resize:vertical}
         </select>
       </div>
       <input type="text" id="cfUname" placeholder="Шаблон @username, напр. Dostavka_Moskva" style="width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box;margin-bottom:6px">
-      <label class="field-note"><input type="checkbox" id="cfExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
+      <label class="field-note chk-row tap-label"><input type="checkbox" id="cfExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
       <div style="font-size:12px;color:var(--hint);margin:0 0 8px;line-height:1.45">
         Перестановка меняет порядок слов в названии и @. При занятом @ сначала пробуется другой порядок. Адрес можно не задавать.
       </div>
