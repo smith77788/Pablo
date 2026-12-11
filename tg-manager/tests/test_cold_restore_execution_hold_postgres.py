@@ -35,6 +35,7 @@ async def _schema(pool):
     await pool.execute("""
         CREATE TABLE public.operation_queue (
             id integer PRIMARY KEY, status text NOT NULL, result jsonb, error_msg text,
+            last_error text, retry_count integer DEFAULT 0,
             finished_at timestamptz, done_items integer, params jsonb,
             owner_id bigint DEFAULT 9729771, op_type text DEFAULT 'bulk_join',
             label text, total_items integer DEFAULT 3, created_at timestamptz DEFAULT NOW(),

@@ -103,7 +103,20 @@ def _typescript() -> str | None:
     except Exception:
         return None
     p = os.path.join(root, "typescript")
-    return p if os.path.isdir(p) else None
+    if not os.path.isdir(p):
+        return None
+    # TypeScript 7 (tsgo) не отдаёт JS-API createSourceFile — прогон упал бы
+    # на MODULE_NOT_FOUND/undefined, а не на содержательной проверке.
+    try:
+        probe = subprocess.run(
+            ["node", "-e", f"const t=require({p!r}); process.exit(t.createSourceFile?0:1)"],
+            capture_output=True, timeout=20,
+        )
+        if probe.returncode != 0:
+            return None
+    except Exception:
+        return None
+    return p
 
 
 def test_syntax_tree_is_unchanged(tmp_path):
