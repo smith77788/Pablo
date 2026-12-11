@@ -24,14 +24,13 @@ import glob
 import json
 import os
 import re
+from uuid import uuid4
 
 import pytest
 
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
 pytestmark = pytest.mark.skipif(
     not DSN, reason="нужен живой Postgres: задайте INFRAGRAM_TEST_DSN (см. docstring)")
-
-OWNER = 990777
 
 
 # ОДИН цикл на весь модуль: соединения asyncpg привязаны к циклу, в котором создан
@@ -50,6 +49,9 @@ def _run(coro):
 class _Stand:
     def __init__(self, pool):
         self.pool = pool
+        # The production breaker keeps owner state across suite/worker calls.
+        # Reserve a fresh synthetic owner rather than clear that protection.
+        self.owner_id = (1 << 48) | (uuid4().int & ((1 << 48) - 1))
         self.acc_ids: list[int] = []
         # режим движка: "ok" → успех, "error" → каждый вызов возвращает ошибку.
         self.mode = "ok"
@@ -105,17 +107,17 @@ class _Stand:
 
     async def seed(self, *, accounts=2):
         p = self.pool
-        await p.execute("DELETE FROM operation_queue WHERE owner_id=$1", OWNER)
+        await p.execute("DELETE FROM operation_queue WHERE owner_id=$1", self.owner_id)
         await p.execute(
             "DELETE FROM operation_audit WHERE account_id IN "
-            "(SELECT id FROM tg_accounts WHERE owner_id=$1)", OWNER)
-        await p.execute("DELETE FROM tg_accounts WHERE owner_id=$1", OWNER)
+            "(SELECT id FROM tg_accounts WHERE owner_id=$1)", self.owner_id)
+        await p.execute("DELETE FROM tg_accounts WHERE owner_id=$1", self.owner_id)
         ids = []
         for i in range(accounts):
             ids.append(await p.fetchval(
                 "INSERT INTO tg_accounts(owner_id,phone,session_str,is_active,"
                 "acc_status,first_name) VALUES($1,$2,$3,TRUE,'active',$4) RETURNING id",
-                OWNER, f"+7995{i:07d}", f"sess{i}", f"Acc{i}"))
+                self.owner_id, f"+7995{i:07d}", f"sess{i}", f"Acc{i}"))
         self.acc_ids = ids
         return ids
 
@@ -124,16 +126,16 @@ class _Stand:
         меткой legacy_crm_id, с 09.11.2026) + строка dm_campaigns."""
         p = self.pool
         await self.seed(accounts=2)
-        await p.execute("DELETE FROM unified_contacts WHERE owner_id=$1", OWNER)
-        await p.execute("DELETE FROM dm_campaigns WHERE owner_id=$1", OWNER)
+        await p.execute("DELETE FROM unified_contacts WHERE owner_id=$1", self.owner_id)
+        await p.execute("DELETE FROM dm_campaigns WHERE owner_id=$1", self.owner_id)
         for i in range(contacts):
             await p.execute(
                 "INSERT INTO unified_contacts(owner_id,telegram_user_id,username,custom_fields)"
                 " VALUES($1,$2,$3,jsonb_build_object('legacy_crm_id',$4::int))",
-                OWNER, 600000 + i, f"u{i}", i + 1)
+                self.owner_id, 600000 + i, f"u{i}", i + 1)
         return await p.fetchval(
             "INSERT INTO dm_campaigns(owner_id,name,text_template,target_type,status) "
-            "VALUES($1,'e2e','Привет','crm','pending') RETURNING id", OWNER)
+            "VALUES($1,'e2e','Привет','crm','pending') RETURNING id", self.owner_id)
 
     async def seed_parsed_gender_campaign(self, *, gender_filter=None):
         """Кампания по parsed_audience с размеченным полом (смычка gender→рассылка).
@@ -144,29 +146,29 @@ class _Stand:
         import json as _json
         p = self.pool
         await self.seed(accounts=2)
-        await p.execute("DELETE FROM parsed_audiences WHERE owner_id=$1", OWNER)
-        await p.execute("DELETE FROM parser_runs WHERE owner_id=$1", OWNER)
-        await p.execute("DELETE FROM dm_campaigns WHERE owner_id=$1", OWNER)
+        await p.execute("DELETE FROM parsed_audiences WHERE owner_id=$1", self.owner_id)
+        await p.execute("DELETE FROM parser_runs WHERE owner_id=$1", self.owner_id)
+        await p.execute("DELETE FROM dm_campaigns WHERE owner_id=$1", self.owner_id)
         run_id = await p.fetchval(
             "INSERT INTO parser_runs(owner_id,source_type,source_ref,parse_type,status) "
-            "VALUES($1,'channel','X','members','done') RETURNING id", OWNER)
+            "VALUES($1,'channel','X','members','done') RETURNING id", self.owner_id)
         female_ids = [700001, 700002, 700003]
         male_ids = [700010, 700011]
         for i, uid in enumerate(female_ids):
             await p.execute(
                 "INSERT INTO parsed_audiences(owner_id,source_type,source_id,parse_run_id,"
                 "tg_user_id,username,gender) VALUES($1,'channel',$2,$2,$3,$4,'f')",
-                OWNER, run_id, uid, f"f{i}")
+                self.owner_id, run_id, uid, f"f{i}")
         for i, uid in enumerate(male_ids):
             await p.execute(
                 "INSERT INTO parsed_audiences(owner_id,source_type,source_id,parse_run_id,"
                 "tg_user_id,username,gender) VALUES($1,'channel',$2,$2,$3,$4,'m')",
-                OWNER, run_id, uid, f"m{i}")
+                self.owner_id, run_id, uid, f"m{i}")
         params = {"gender_filter": gender_filter} if gender_filter else {}
         cid = await p.fetchval(
             "INSERT INTO dm_campaigns(owner_id,name,text_template,target_type,target_id,"
             "status,params) VALUES($1,'e2e','Привет','parsed_audience',$2,'pending',$3::jsonb) "
-            "RETURNING id", OWNER, run_id, _json.dumps(params))
+            "RETURNING id", self.owner_id, run_id, _json.dumps(params))
         return cid, female_ids, male_ids
 
     async def seed_promo(self, *, subscribers=4):
@@ -178,11 +180,11 @@ class _Stand:
         # по ним напрямую, иначе остаток от другого owner/прошлого прогона коллизит.
         await p.execute("DELETE FROM bot_users WHERE bot_id=$1", bot_id)
         await p.execute("DELETE FROM managed_bots WHERE bot_id=$1 OR token=$2", bot_id, token)
-        await p.execute("DELETE FROM self_promo_templates WHERE owner_id=$1", OWNER)
-        await p.execute("DELETE FROM operation_queue WHERE owner_id=$1", OWNER)
+        await p.execute("DELETE FROM self_promo_templates WHERE owner_id=$1", self.owner_id)
+        await p.execute("DELETE FROM operation_queue WHERE owner_id=$1", self.owner_id)
         await p.execute(
             "INSERT INTO managed_bots(bot_id,token,added_by,is_active) VALUES($1,$2,$3,TRUE)",
-            bot_id, token, OWNER)
+            bot_id, token, self.owner_id)
         for i in range(subscribers):
             await p.execute(
                 "INSERT INTO bot_users(bot_id,user_id,is_active) VALUES($1,$2,TRUE)",
@@ -190,21 +192,21 @@ class _Stand:
         return await p.fetchval(
             "INSERT INTO self_promo_templates(owner_id,style,title,content,cta_text,cta_url,is_active) "
             "VALUES($1,'direct','T','Наш продукт','Открыть','https://t.me/x?start=y',TRUE) "
-            "RETURNING id", OWNER)
+            "RETURNING id", self.owner_id)
 
     async def seed_channels(self, *, channels=3):
         """Аккаунт-владелец + managed_channels для mass_publish."""
         p = self.pool
         ids = await self.seed(accounts=1)
         acc_id = ids[0]
-        await p.execute("DELETE FROM managed_channels WHERE owner_id=$1", OWNER)
+        await p.execute("DELETE FROM managed_channels WHERE owner_id=$1", self.owner_id)
         chan_ids = []
         for i in range(channels):
             cid = 100000 + i
             chan_ids.append(cid)
             await p.execute(
                 "INSERT INTO managed_channels(owner_id,acc_id,channel_id,title,username,access_hash) "
-                "VALUES($1,$2,$3,$4,$5,0)", OWNER, acc_id, cid, f"Ch{i}", f"chan{i}")
+                "VALUES($1,$2,$3,$4,$5,0)", self.owner_id, acc_id, cid, f"Ch{i}", f"chan{i}")
         return acc_id, chan_ids
 
     async def run(self, op_type, params, total=1):
@@ -214,7 +216,7 @@ class _Stand:
         op_id = await p.fetchval(
             "INSERT INTO operation_queue(owner_id,op_type,status,params,total_items,label) "
             "VALUES($1,$2,'pending',$3,$4,'e2e') RETURNING id",
-            OWNER, op_type, json.dumps(params), total)
+            self.owner_id, op_type, json.dumps(params), total)
         rows = await p.fetch(
             "UPDATE operation_queue SET status='running', started_at=now() WHERE id=$1 "
             "RETURNING id, owner_id, op_type, params", op_id)
@@ -334,6 +336,29 @@ def stand():
 
 
 # ── bulk_join ────────────────────────────────────────────────────────────────
+
+def test_mass_stand_does_not_inherit_other_fixture_owners_circuit(stand, monkeypatch):
+    from services import op_circuit_breaker as breaker
+
+    shared_owner = 990777
+
+    async def scenario():
+        # Another suite can leave this prior synthetic owner in the breaker.
+        # Keep the real transition and read gate, but isolate its backing cache.
+        monkeypatch.setattr(breaker, "_db_pool", None)
+        monkeypatch.setattr(breaker, "_circuit_breaker_state", {})
+        for _ in range(3):
+            await breaker._circuit_breaker_record(shared_owner, success=False)
+        assert await breaker.circuit_breaker_is_open(shared_owner)
+        await stand.seed(accounts=1)
+        stand.mode = "ok"
+        outcome = await stand.run("bulk_join", {"links": ["@fixture_only"], "account_ids": stand.acc_ids})
+        assert outcome["status"] == "done"
+        assert outcome["done_items"] == 1
+        assert await breaker.circuit_breaker_is_open(shared_owner), "do not reset the other owner's protection"
+
+    _run(scenario())
+
 
 def test_bulk_join_happy_path(stand):
     stand.mode = "ok"
@@ -489,7 +514,7 @@ def test_mass_publish_happy_path_sets_activity_signal(stand):
     # SELECT упал бы «column does not exist».
     posted = _run(stand.pool.fetchval(
         "SELECT COUNT(*) FROM managed_channels "
-        "WHERE owner_id=$1 AND last_post_at IS NOT NULL", OWNER))
+        "WHERE owner_id=$1 AND last_post_at IS NOT NULL", stand.owner_id))
     assert posted == channels
 
 
@@ -587,5 +612,5 @@ def test_self_promo_blast_deactivates_blockers(stand):
     # заблокировавшие боты помечаются is_active=FALSE — рассылка самоочищается
     active_left = _run(stand.pool.fetchval(
         "SELECT COUNT(*) FROM bot_users bu JOIN managed_bots mb ON mb.bot_id=bu.bot_id "
-        "WHERE mb.added_by=$1 AND bu.is_active=TRUE", OWNER))
+        "WHERE mb.added_by=$1 AND bu.is_active=TRUE", stand.owner_id))
     assert active_left == 0
