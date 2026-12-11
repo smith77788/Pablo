@@ -4244,7 +4244,7 @@ textarea.ff-control{resize:vertical}
     <div id="botSettingsFields"></div>
     <div id="botSettingsStatus" role="status" aria-live="polite" style="margin:8px 0"></div>
     <div class="actions" style="display:flex;gap:8px;flex-wrap:wrap">
-      <button class="btn btn-s" onclick="refreshBotSettings()">Обновить</button>
+      <button class="btn btn-s" id="botSettingsRefresh" onclick="refreshBotSettings()">Обновить</button>
       <button class="btn btn-p" id="botSettingsSave" onclick="saveBotSettings()">Применить изменения</button>
     </div>
   </div>
@@ -11030,7 +11030,11 @@ async function _apiRaw(path, opts={}) {
     error.status = r.status;
     throw error;
   }
-  try { return await r.json(); } catch(_) { throw new Error('Сервер прислал неожиданный ответ — обновите экран'); }
+  try { return await r.json(); } catch(_) {
+    const error=new Error('Сервер прислал неожиданный ответ — обновите экран');
+    error.invalidSuccessBody=true;
+    throw error;
+  }
 }
 
 // Через сколько мс повторить ЧТЕНИЕ, или null — не повторять.

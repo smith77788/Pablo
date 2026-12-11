@@ -18,7 +18,7 @@ try {
     page.on('pageerror', error => errors.push(error.message));
 
     const posts=[], pending=[];
-    let postStatus=200, freshStatus=200, reads=0, held=false;
+    let postStatus=200, freshStatus=200, receipt=null, reads=0, held=false;
     let releaseRead, readWaiting=false;
     let value='Старая подсказка';
     await page.route('**/*',async route=>{
@@ -38,7 +38,9 @@ try {
             if (held) await new Promise(resolve=>pending.push(resolve));
             if (postStatus!==200) return route.fulfill({status:postStatus,json:{error:'Связь прервана'}});
             if (Object.hasOwn(data.settings,'inline_query_placeholder')) value=data.settings.inline_query_placeholder;
-            return route.fulfill({json:{ok:true}});
+            if (receipt==='bad-json') return route.fulfill({contentType:'application/json',body:'{broken'});
+            if (receipt==='empty') return route.fulfill({status:204});
+            return route.fulfill({json:receipt??{ok:true,applied:data.settings}});
           }
           reads++;
           if (readWaiting) await new Promise(resolve=>releaseRead=resolve);
@@ -210,6 +212,29 @@ try {
     await page.evaluate(()=>openBot(77));
     await clickEntry(); await text.waitFor();
     assert.equal(reads,pastReads+1,'freshly opened own card still works');
+    for (const bad of [{ok:true}, {ok:false,applied:{inline_query_placeholder:'Нужна сверка'}},
+      {ok:true,applied:{inline_query_placeholder:'Иное значение'}}, 'bad-json', 'empty']) {
+      receipt=bad;
+      await text.fill('Нужна сверка');
+      const priorReads=reads, beforeWrites=posts.length;
+      await save.click(); await ready(); await reply(true); await awaitPosts(beforeWrites+1);
+      await status.getByText('Telegram не подтвердил настройки. Обновите их перед повтором.',{exact:true}).waitFor({timeout:1600});
+      assert.equal(await text.inputValue(),'Нужна сверка');
+      assert.equal(await page.evaluate(()=>document.activeElement.id),'botSettingsRefresh');
+      assert.equal(await save.isDisabled(),true);
+      await text.fill('Сохранённый черновик');
+      assert.equal(await save.isDisabled(),true);
+      await page.evaluate(()=>saveBotSettings());
+      assert.equal(posts.length,beforeWrites+1);
+      assert.equal(reads,priorReads,'неподтверждённый ответ не выдаётся за успешный перечитанный снимок');
+      await dialog.getByRole('button',{name:'Обновить'}).click(); await ready(); await reply(true);
+      await page.waitForFunction(()=>document.querySelector('#botSetting_0')?.value==='Нужна сверка');
+      await text.fill('Валидная правка');
+    }
+    receipt=null;
+    const start=posts.length;
+    await save.click(); await ready(); await reply(true); await awaitPosts(start+1);
+    await page.waitForFunction(()=>document.querySelector('#botSetting_0')?.value==='Валидная правка'&&document.querySelector('#botSettingsSave').disabled);
     const readsBeforeNav=reads, writesBeforeNav=posts.length;
     await page.evaluate(()=>goTab('home'));
     assert.equal(await dialog.isVisible(),false);
