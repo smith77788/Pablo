@@ -1092,10 +1092,11 @@ def setup_routes(app: web.Application, pool) -> None:
                 from services import bot_api as _bapi
                 info = await _bapi.get_webhook_info(sess, row["token"])
             if not isinstance(info, dict) or not isinstance(info.get("url"), str):
-                return _err("Telegram не подтвердил статус вебхука", 503)
+                # Некорректный ответ Telegram — это bad gateway, а не «наш» 503.
+                return _err("Telegram не подтвердил статус вебхука", 502)
             pending = info.get("pending_update_count")
             if type(pending) is not int or pending < 0:
-                return _err("Telegram не подтвердил очередь обновлений", 503)
+                return _err("Telegram не подтвердил очередь обновлений", 502)
             return _json_resp({
                 "url": info["url"],
                 "pending_update_count": pending,

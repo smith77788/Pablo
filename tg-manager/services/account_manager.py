@@ -5189,6 +5189,7 @@ async def _check_all_sessions(pool: "asyncpg.Pool", bot=None) -> None:
             _leased = await _opw.try_claim_session_monitor(
                 pool, _owner, acc["id"], revision=acc["health_state_revision"],
                 proxy_url=acc["proxy_url"], relay_url=acc["cf_relay_url"],
+                session_str=acc.get("session_str"),
             )
         except Exception as exc:
             log.warning("session_health: admission unconfirmed (%s)", type(exc).__name__)
