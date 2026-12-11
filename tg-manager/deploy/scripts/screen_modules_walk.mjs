@@ -8,26 +8,33 @@ const path = require('path');
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
 const { LAUNCH, chromiumOf } = await import('./_chrome.mjs');
 const chromium = await chromiumOf();
-const b = await chromium.launch(LAUNCH); const p = await b.newPage({viewport:{width:390,height:800}});
+const b = await chromium.launch(LAUNCH);
+const p = await b.newPage({viewport:{width:390,height:800}});
 const errs=[]; p.on('pageerror',e=>errs.push(e.message));
-// file:// не резолвит `/miniapp/*.js` — отдаём как статик-сервер.
-const fs = require('fs');
-await p.route('**/miniapp/**', async (route) => {
-  const url = new URL(route.request().url());
-  const file = path.resolve(ROOT, url.pathname.replace(/^\/+/, ''));
-  try {
-    const body = fs.readFileSync(file);
-    const type = file.endsWith('.js') ? 'text/javascript'
-      : file.endsWith('.css') ? 'text/css' : 'text/html';
-    await route.fulfill({ status: 200, contentType: type, body });
-  } catch { await route.continue(); }
+const {serveSyntheticMiniApp}=await import('./_synthetic_miniapp.mjs');
+const origin=await serveSyntheticMiniApp(p,path.join(ROOT,'mini_app'),
+  url=>url.pathname==='/api/miniapp/auth' ? {ok:true,token:'fixture-module-token'} :
+    {ok:true,accounts:[],bots:[],channels:[],items:[],rows:[],stats:{},total:0});
+await p.addInitScript(()=>{
+  const noop=()=>{};
+  Object.defineProperty(window,'Telegram',{get:()=>({WebApp:{
+    initData:'fixture-module-init',initDataUnsafe:{user:{id:1}},platform:'android',
+    version:'8.0',colorScheme:'dark',themeParams:{},ready:noop,expand:noop,
+    onEvent:noop,offEvent:noop,BackButton:{show:noop,hide:noop,onClick:noop},
+    HapticFeedback:{impactOccurred:noop,notificationOccurred:noop},
+  }}),set:noop});
 });
-await p.goto('file://'+ROOT+'/mini_app/index.html'); await p.waitForTimeout(1500);
-const r = await p.evaluate(async()=>{document.querySelectorAll('body > div').forEach(d=>{if(/Вход в Infragram/.test(d.textContent)&&!d.querySelector('#s-ranking'))d.remove();});
- const w=()=>new Promise(r=>setTimeout(r,250)); const bad=[];
+await p.goto(origin);
+await p.waitForFunction(()=>window.__appBooted===true && TK==='fixture-module-token');
+const r = await p.evaluate(async()=>{
+ const bad=[];
  for (const [mod,m] of Object.entries(SCREEN_MODULES)) {
    for (const t of m.tabs) {
-     modTab(mod,t.key); await w();
+     modTab(mod,t.key);
+     const stop=performance.now()+4000;
+     while(performance.now()<stop&&
+       (STACK.at(-1)!==t.sid||!document.getElementById(t.sid)?.querySelector('.mod-tabs .chip.on')))
+       await new Promise(r=>setTimeout(r,20));
      const top=STACK[STACK.length-1]; const el=document.getElementById(top);
      const chips=el?el.querySelectorAll('.mod-tabs .chip'):[];
      const on=[...(el?el.querySelectorAll('.mod-tabs .chip.on'):[])].map(c=>c.dataset.key);

@@ -3,7 +3,8 @@
 import {createRequire} from 'node:module';
 const require = createRequire(import.meta.url);
 const path = require('node:path');
-const root = path.resolve('mini_app/index.html');
+const root = path.resolve('mini_app');
+const {serveSyntheticMiniApp}=await import('./_synthetic_miniapp.mjs');
 const { LAUNCH, chromiumOf } = await import('./_chrome.mjs');
 const chromium = await chromiumOf();
 const browser = await chromium.launch(LAUNCH);
@@ -13,7 +14,7 @@ page.on('pageerror', error => errors.push(error.message));
 
 await page.addInitScript(() => {
   window.Telegram = {WebApp: {
-    ready(){}, expand(){}, initData: '', initDataUnsafe:{user:{id:1,first_name:'Test'}},
+    ready(){}, expand(){}, initData: 'fixture-va-init', initDataUnsafe:{user:{id:1,first_name:'Test'}},
     colorScheme:'dark',themeParams:{},MainButton:{show(){},hide(){},setText(){},onClick(){}},
     BackButton:{show(){},hide(){},onClick(){}},
     HapticFeedback:{impactOccurred(){},notificationOccurred(){}},onEvent(){},offEvent(){},
@@ -29,7 +30,8 @@ await page.addInitScript(() => {
   window.fetch = async (url, options={}) => {
     const pathname = new URL(url, location.href).pathname;
     let result = {ok:true};
-    if (pathname.endsWith('/api/miniapp/va/channels')) {
+    if (pathname==='/api/miniapp/auth') result={ok:true,token:'fixture-va-token'};
+    else if (pathname.endsWith('/api/miniapp/va/channels')) {
       window.vaSmokeListCalls.push(url.toString());
       const all = Array.from({length:61},(_,i)=>({channel_id:String(i+1),
         title:'Канал '+String(i+1).padStart(2,'0'),username:'name'+(i+1),installed:true,
@@ -64,9 +66,9 @@ await page.addInitScript(() => {
 });
 
 try {
-  await page.goto('file:///' + root.replaceAll('\\','/'));
-  // The real app asks an unpaired browser to enter its Telegram pairing code.
-  await page.evaluate(() => hidePairingOverlay());
+  const origin=await serveSyntheticMiniApp(page,root,()=>({ok:true}));
+  await page.goto(origin);
+  await page.waitForFunction(()=>window.__appBooted===true && TK==='fixture-va-token');
   await page.evaluate(() => openVaAdmin());
   await page.waitForSelector('#vaChannelSearch');
   await page.waitForFunction(() => window.vaSmokeListCalls.length > 0);
