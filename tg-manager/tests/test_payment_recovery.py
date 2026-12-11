@@ -243,7 +243,11 @@ def test_constraint_fix_present_in_migration_and_selfheal():
     mig = open(os.path.join(ROOT, "schema_v189.sql"), encoding="utf-8").read()
     assert "subscriptions_plan_check" in mig and "'paid'" in mig
     m = open(os.path.join(ROOT, "main.py"), encoding="utf-8").read()
-    assert "subscriptions_plan_check" in m and "'paid'" in m
+    assert "await repair_subscription_plan_constraint(pool, log)" in m
+    from database import startup_repairs
+    ddl = startup_repairs._REPLACE_SUBSCRIPTION_PLAN_CHECK
+    assert "subscriptions_plan_check" in ddl and "'paid'" in ddl
+    assert ddl.count("ALTER TABLE") == 1 and "DROP CONSTRAINT" in ddl and "ADD CONSTRAINT" in ddl
 
 
 @pytest.mark.skipif(not DSN, reason="нужен живой Postgres: задайте INFRAGRAM_TEST_DSN")
