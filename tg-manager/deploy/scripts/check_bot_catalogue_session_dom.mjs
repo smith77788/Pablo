@@ -762,8 +762,9 @@ for(const width of [320,390])test(`${width}px bot funnel screen rejects stale da
   assert.deepEqual(admitted,[[32,'Fixture Beta retried'],32],'Back preserves controls of the current owned list');
   const emptyOwned=await open(22,10);
   await emptyOwned({funnels:[]});
-  const emptyCreate=list.getByRole('button',{name:'➕ Создать воронку',exact:true});
+  const emptyCreate=list.getByRole('button',{name:'Создать воронку',exact:true});
   const staleCreate=await emptyCreate.elementHandle();
+  await p.evaluate(()=>modernizeChrome(document.getElementById('bfList')));
   await emptyCreate.click();
   assert.equal(await p.evaluate(()=>window.fixtureFunnelActions.at(-1)),'create');
   const emptyOther=await open(11,11);
@@ -776,6 +777,10 @@ for(const width of [320,390])test(`${width}px bot funnel screen rejects stale da
   await p.evaluate(()=>document.querySelector('#s-botfunnels .hdr-meta button').click());
   assert.deepEqual(await p.evaluate(()=>window.fixtureFunnelActions),[],'neither stale CTA nor mismatched header opens a modal');
   await(await open(22,12))(item('Fixture Beta retried',32));
+  await list.getByText('Fixture Beta retried',{exact:true}).waitFor();
+  assert.equal(await p.locator('#s-botfunnels .hdr-meta button').isEnabled(),true);
+  await staleCreate.evaluate(btn=>clickBotFunnelCreate(btn));
+  assert.deepEqual(await p.evaluate(()=>window.fixtureFunnelActions),[],'detached CTA is denied even with an eligible fresh header');
   await list.getByText('Fixture Beta retried',{exact:true}).click();
   await p.locator('#s-funneldetail.show').waitFor();
   await p.evaluate(()=>{

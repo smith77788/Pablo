@@ -287,7 +287,7 @@ async function openBotFunnels(botId, botName) {
       /^[1-9][0-9]*$/.test(String(f?.id))&&Number.isSafeInteger(Number(f.id)));
     if(!fns.length){
       txt('bfList', empty('🔄','Нет воронок','Воронка ведёт подписчика по шагам автоматически',
-        String(CUR_BOT?.id)===id ? {label:'➕ Создать воронку',fn:'clickBotFunnelCreate(this)'} : null));
+        String(CUR_BOT?.id)===id ? {label:'Создать воронку',fn:'clickBotFunnelCreate(this)'} : null));
       return;
     }
     txt('bfList', fns.map((f,i)=>`<div class="li tap" data-funnel-index="${i}">
