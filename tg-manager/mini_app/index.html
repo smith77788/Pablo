@@ -5513,7 +5513,7 @@ textarea.ff-control{resize:vertical}
   <div class="hdr">
     <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
     <div class="hdr-title" id="fd-name">Воронка</div>
-    <div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:13px" onclick="toggleFunnelFromDetail()">Вкл/Выкл</button></div>
+    <div class="hdr-meta"><button class="btn btn-p" id="fd-toggle-head" style="padding:7px 14px;font-size:13px" onclick="toggleFunnelFromDetail()" disabled>Вкл/Выкл</button></div>
   </div>
   <div class="sub-sb" id="fd-body"><div class="spin-wrap"><div class="spin"></div></div></div>
 </div>
@@ -11997,7 +11997,7 @@ function closeAllModals() {
   closeModal('mo-factory-studio');
   closeModal('ldMbg');
   if (document.getElementById('funnelMbg')?.classList.contains('show')) closeFunnelModal();
-  document.querySelectorAll('.mbg.show').forEach(el => el.classList.remove('show'));
+  document.querySelectorAll('.mbg.show').forEach(el => el._dismissScopedChoice ? el._dismissScopedChoice() : el.classList.remove('show'));
 }
 
 function goTab(tab) {
@@ -19099,12 +19099,14 @@ function closeFunnelDetailView(prefix = '') {
 async function openFunnelDetail(funnelId, funnelName) {
   const id = typeof funnelId === 'string' && /^[1-9]\d{0,9}$/.test(funnelId) ? Number(funnelId) : funnelId;
   const title = document.getElementById('fd-name');
-  const scope = _editorAuth(), read = _funnelDetailRead = {};
+  const scope = _editorAuth(), read = _funnelDetailRead = {scope};
   const current = () => _funnelDetailRead === read && STACK.includes('s-funneldetail');
   const active = () => current() && TK !== false && scope === _editorAuth();
   CUR_FUNNEL_ID = null;
   CUR_FUNNEL_STEPS = [];
+  FS_EDIT_ID = null;
   title.textContent = funnelName || 'Воронка';
+  document.getElementById('fd-toggle-head').disabled=true;
   txt('fd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-funneldetail');
   if (!Number.isInteger(id) || id < 1 || id > 2147483647) { closeFunnelDetailView(); return; }
@@ -19118,6 +19120,10 @@ async function openFunnelDetail(funnelId, funnelName) {
     title.textContent = d.funnel.name || funnelName || 'Воронка';
     CUR_FUNNEL_ID = id;
     txt('fd-body', html);
+    const unknown='funnel-check:'+id;
+    if(typeof d.funnel.is_active!=='boolean')scope.pending.set(unknown,true);
+    paintFunnelToggle(scope.pending.has(unknown)?null:d.funnel.is_active);
+    document.getElementById('fd-toggle-head').disabled=false;
   } catch(e) {
     if (!current()) return;
     if (!active()) { closeFunnelDetailView('Сеанс изменился. '); return; }
@@ -19203,8 +19209,8 @@ function buildFunnelDetail(d) {
       </div>
       <div class="row">
         <div class="row-ico" style="background:var(--bg-blue-16)">📡</div>
-        <div class="row-body"><div class="row-name">Статус воронки</div></div>
-        <div class="row-right"><div class="toggle ${f.is_active?'on':'off'}" onclick="toggleFunnel(${f.id},this)"></div></div>
+        <div class="row-body"><div class="row-name">Статус воронки</div><div class="row-val" id="fd-toggle-state" aria-live="polite"></div></div>
+        <div class="row-right"><button type="button" class="toggle" id="fd-toggle" onclick="toggleFunnelFromDetail(this)"></button></div>
       </div>
     </div>
     <div class="sec" style="margin-top:8px">🔀 Цепочка сообщений</div>
@@ -19216,41 +19222,66 @@ function buildFunnelDetail(d) {
 // Одинаковую цепочку на нескольких ботах собирали руками, шаг за шагом.
 // Копия приходит ВЫКЛЮЧЕННОЙ: на другом боте другая аудитория, и писать людям
 // она начнёт только после того, как владелец её посмотрит и включит.
+function funnelDetailAction() {
+  const view=_funnelDetailRead, id=CUR_FUNNEL_ID, scope=view?.scope, nav=STACK_REV;
+  const active=()=>_funnelDetailRead===view&&CUR_FUNNEL_ID===id&&TK!==false&&
+    nav===STACK_REV&&STACK.at(-1)==='s-funneldetail'&&scope===_editorAuth();
+  return id&&view&&active()?{view,id,scope,active}:null;
+}
+function lockFunnelEditor(view) {
+  const input=document.getElementById('fsText'), delay=document.getElementById('fsDelay');
+  const btn=document.getElementById('fsBtn');
+  view.busy=input.readOnly=delay.disabled=btn.disabled=true;
+  return ()=>{view.busy=input.readOnly=delay.disabled=btn.disabled=false;};
+}
 async function copyFunnelToBot() {
-  if (!CUR_FUNNEL_ID) return;
-  let bots = [];
-  try { const d = await api('/api/miniapp/bots'); bots = d.bots || d || []; }
-  catch(e) { toast('⚠️ ' + errRu(e, 'Боты не загрузились')); return; }
-  if (!bots.length) { toast('Нет ботов, куда копировать'); return; }
-  const botId = await askChoice('В какого бота скопировать воронку?', bots.map(b => ({
-    value: b.bot_id, label: '@' + (b.username || b.first_name || b.bot_id),
-    sub: String(b.bot_id) === String(CUR_BOT?.id) ? 'этот же бот' : ''})));
-  if (botId == null) return;
+  const ctx=funnelDetailAction();
+  if(!ctx||ctx.view.busy)return;
+  const {view,id,scope,active}=ctx;
+  const path='/api/miniapp/funnel/'+id+'/copy', key='funnel-step:'+id;
+  if(scope.pending.has(key)){toast('Копирование уже выполняется');return;}
+  if(FS_EDIT_ID!==null||document.getElementById('fsText').value.trim()) {
+    toast('Сначала сохраните или очистите черновик');return;
+  }
+  const unlock=lockFunnelEditor(view);
   try {
-    const r = await api('/api/miniapp/funnel/' + Number(CUR_FUNNEL_ID) + '/copy',
-      {method:'POST', body: JSON.stringify({bot_id: Number(botId)})});
-    toast(`📋 Скопировано шагов: ${num(r.steps||0)}. Копия выключена — проверьте и включите`);
-    back();
-    openFunnelDetail(r.funnel_id, 'Копия воронки');
-  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось скопировать')); }
+    const d=await api('/api/miniapp/bots', {editorScope:scope,editorActive:active});
+    if(!active()||document.querySelector('.mbg.show,dialog[open]'))return;
+    const list=Array.isArray(d?.bots)?d.bots:[];
+    const options=list.flatMap(bot=>{
+      if(bot?.is_owned!==true)return [];
+      const value=bot.bot_id_text??(Number.isSafeInteger(bot.bot_id)?String(bot.bot_id):bot.bot_id);
+      if(typeof value!=='string'||!/^[1-9]\d{0,18}$/.test(value)||
+         value.length===19&&value>'9223372036854775807')return [];
+      return [{value,label:'@'+(bot.username||bot.first_name||value)}];
+    });
+    if(!options.length){toast('В загруженном списке нет ботов для копирования');return;}
+    const botId=await askChoice('В какого бота скопировать воронку?',options,true);
+    if(!active()||!options.some(option=>option.value===botId)||scope.pending.has(key))return;
+    const pending=_apiRaw(path,{method:'POST',body:JSON.stringify({bot_id:botId}),
+      editorScope:scope,editorActive:active});
+    scope.pending.set(key,pending);
+    let receipt;
+    try{receipt=await pending;}finally{scope.pending.delete(key);}
+    if(!active()||document.querySelector('.mbg.show,dialog[open]'))return;
+    if(receipt?.ok!==true||!Number.isInteger(receipt.funnel_id)||receipt.funnel_id<1||
+       receipt.funnel_id>2147483647||receipt.funnel_id===id)
+      throw Error('Копирование не подтверждено. Обновите список.');
+    toast(`📋 Скопировано шагов: ${num(receipt.steps||0)}. Копия выключена — проверьте и включите`);
+    return openFunnelDetail(receipt.funnel_id,'Копия воронки');
+  }catch(e){if(active())toast('⚠️ '+errRu(e,'Не удалось скопировать'));}
+  finally{unlock();}
 }
-async function addFunnelStep() {
-  if (!CUR_FUNNEL_ID) return;
-  const text = document.getElementById('fsText').value.trim();
-  if (!text) { toast('❗ Введите текст шага'); return; }
-  const delay = parseInt(document.getElementById('fsDelay').value)||0;
-  try {
-    await api('/api/miniapp/funnel/'+CUR_FUNNEL_ID+'/step', {method:'POST', body:JSON.stringify({message_text:text, delay_minutes:delay})});
-    toast('✅ Шаг добавлен');
-    openFunnelDetail(CUR_FUNNEL_ID, document.getElementById('fd-name')?.textContent);
-  } catch(e){ toast('⚠️ '+errRu(e,'Ошибка')); }
-}
+function addFunnelStep() { return writeFunnelStep('POST'); }
+
 // Правка шага переиспользует форму добавления. Раньше правки не было вовсе:
 // опечатку в третьем шаге из пяти чинили удалением и повторным добавлением, а
 // добавление кладёт шаг В КОНЕЦ — порядок цепочки ломался.
 let FS_EDIT_ID = null;
 let CUR_FUNNEL_STEPS = [];
 function editFunnelStep(stepId) {
+  const ctx=funnelDetailAction();
+  if(!ctx||ctx.view.busy)return;
   // Шаг берём из кэша: его текст почти наверняка содержит апострофы и кавычки,
   // а встроенный в onclick JSON рвал бы атрибут.
   const step = (CUR_FUNNEL_STEPS||[]).find(x=>String(x.id)===String(stepId));
@@ -19274,6 +19305,8 @@ function editFunnelStep(stepId) {
   const c = document.getElementById('fsCancel'); if (c) c.style.display = 'block';
 }
 function cancelEditFunnelStep() {
+  const ctx=funnelDetailAction();
+  if(!ctx||ctx.view.busy)return;
   FS_EDIT_ID = null;
   const t = document.getElementById('fsText'); if (t) t.value = '';
   const ti = document.getElementById('fsTitle'); if (ti) ti.textContent = '➕ Добавить шаг';
@@ -19281,33 +19314,82 @@ function cancelEditFunnelStep() {
   if (b) { b.textContent = '➕ Добавить шаг'; b.setAttribute('onclick','addFunnelStep()'); }
   const c = document.getElementById('fsCancel'); if (c) c.style.display = 'none';
 }
-async function saveFunnelStep() {
-  if (!FS_EDIT_ID) return;
-  const text = document.getElementById('fsText').value.trim();
-  if (!text) { toast('❗ Введите текст шага'); return; }
-  const delay = parseInt(document.getElementById('fsDelay').value)||0;
+function saveFunnelStep() { return writeFunnelStep('PATCH',FS_EDIT_ID); }
+function deleteFunnelStep(stepId, el) { return writeFunnelStep('DELETE',stepId,el); }
+
+async function writeFunnelStep(method, stepId, el) {
+  const ctx=funnelDetailAction();
+  if(!ctx||ctx.view.busy)return;
+  const {view,id,scope,active}=ctx, key='funnel-step:'+id;
+  if(scope.pending.has(key))return;
+  const input=document.getElementById('fsText'), delay=document.getElementById('fsDelay');
+  const title=document.getElementById('fd-name').textContent;
+  const add=method==='POST', remove=method==='DELETE', text=input.value.trim();
+  const step=CUR_FUNNEL_STEPS.find(s=>s.id===stepId);
+  if(!add&&!step||add&&FS_EDIT_ID!==null)return;
+  if(remove) {
+    if(step.step_order<=1||!document.getElementById('fd-body').contains(el))return;
+    if(text||FS_EDIT_ID!==null){toast('Сначала сохраните или очистите черновик');return;}
+  } else if(!text){toast('❗ Введите текст шага');return;}
+  const path=add?'/api/miniapp/funnel/'+id+'/step':'/api/miniapp/funnel/step/'+stepId;
+  const body=remove?undefined:JSON.stringify({message_text:text,delay_minutes:parseInt(delay.value)||0});
+  const unlock=lockFunnelEditor(view);
   try {
-    await api('/api/miniapp/funnel/step/'+FS_EDIT_ID, {method:'PATCH',
-      body:JSON.stringify({message_text:text, delay_minutes:delay})});
-    toast('💾 Шаг изменён');
-    FS_EDIT_ID = null;
-    openFunnelDetail(CUR_FUNNEL_ID, document.getElementById('fd-name')?.textContent);
-  } catch(e){ toast('⚠️ '+errRu(e,'Ошибка')); }
+    if(remove&&!await confirmDelete('Удалить шаг',el))return;
+    if(!active()||scope.pending.has(key))return;
+    const request=_apiRaw(path,{method,body,editorScope:scope,editorActive:active});
+    scope.pending.set(key,request);
+    let r;
+    try{r=await request;}finally{scope.pending.delete(key);}
+    if(!active())return;
+    if(r?.ok!==true||add&&(!Number.isInteger(r.step_id)||r.step_id<1))
+      throw Error('Изменение не подтверждено. Проверьте список шагов.');
+    toast(add?'✅ Шаг добавлен':remove?'✅ Шаг удалён':'💾 Шаг изменён');
+    return openFunnelDetail(id,title);
+  } catch(e){if(active())toast('⚠️ '+errRu(e,'Ошибка'));}
+  finally{unlock();}
 }
 
-async function deleteFunnelStep(stepId, _el) {
-  if (!await confirmDelete('Удалить шаг', _el)) return;
-  try {
-    await api('/api/miniapp/funnel/step/'+stepId, {method:'DELETE'});
-    toast('✅ Шаг удалён');
-    openFunnelDetail(CUR_FUNNEL_ID, document.getElementById('fd-name')?.textContent);
-  } catch(e){ toast('⚠️ '+errRu(e,'Ошибка')); }
+function paintFunnelToggle(on) {
+  const el=document.getElementById('fd-toggle'), head=document.getElementById('fd-toggle-head');
+  const known=typeof on==='boolean';
+  const label=known?(on?'Воронка включена':'Воронка выключена'):'Статус не подтверждён';
+  document.getElementById('fd-toggle-state').textContent=label;
+  el.classList.toggle('on',on===true);el.classList.toggle('off',on===false);
+  el.setAttribute('aria-label',known?'Статус воронки':'Проверить статус');
+  if(known){el.setAttribute('role','switch');el.setAttribute('aria-checked',String(on));}
+  else{el.removeAttribute('role');el.removeAttribute('aria-checked');}
+  head.textContent=known?'Вкл/Выкл':'Проверить статус';
 }
 
-function toggleFunnelFromDetail() {
-  if (!CUR_FUNNEL_ID) return;
-  const tog = document.querySelector('#fd-body .toggle');
-  if (tog) toggleFunnel(CUR_FUNNEL_ID, tog);
+async function toggleFunnelFromDetail(el=document.getElementById('fd-toggle')) {
+  const ctx=funnelDetailAction(), head=document.getElementById('fd-toggle-head');
+  if(!ctx||ctx.view.busy||!el||el!==document.getElementById('fd-toggle')||el.disabled)return;
+  const {view,id,scope,active}=ctx, key='funnel-step:'+id, unknown='funnel-check:'+id;
+  const retained=()=>_funnelDetailRead===view&&el.isConnected&&TK!==false&&scope===_editorAuth();
+  if(scope.pending.has(key))return;
+  const check=scope.pending.has(unknown);
+  scope.pending.set(unknown,true);
+  el.disabled=head.disabled=true;
+  const request=_apiRaw('/api/miniapp/funnel/'+id+(check?'/steps':'/toggle'),
+    {method:check?'GET':'PUT',editorScope:scope,editorActive:active});
+  scope.pending.set(key,request);
+  try {
+    const r=await request;
+    if(!active())return;
+    const state=check?(r?.funnel?.id===id?r.funnel:null):(r?.ok===true?r:null);
+    if(typeof state?.is_active!=='boolean')throw Error('Статус не подтверждён');
+    scope.pending.delete(unknown);
+    paintFunnelToggle(state.is_active);
+  } catch(e) {
+    if(active())paintFunnelToggle(null);
+  } finally {
+    scope.pending.delete(key);
+    if(retained()){
+      if(!active())paintFunnelToggle(null);
+      el.disabled=head.disabled=false;
+    }
+  }
 }
 
 let BOT_FUNNEL_VIEW, FUNNEL_EDITOR;
@@ -40348,7 +40430,7 @@ function askPrompt(title, opts) {
 // Выбор одного варианта из списка. Родного диалога с вариантами у Telegram
 // нет, а подставлять номер в askPrompt — заставлять владельца считать строки.
 // options: [{value, label, sub}]. Возвращает value или null.
-function askChoice(title, options) {
+function askChoice(title, options, dismissOnNavigation = false) {
   options = options || [];
   return new Promise(res => {
     const bg = document.createElement('div');
@@ -40366,6 +40448,7 @@ function askChoice(title, options) {
       + '<button class="btn btn-d" id="_acc" style="width:100%;margin-top:8px">Отмена</button></div>';
     document.body.appendChild(bg);
     const done = v => { try { document.body.removeChild(bg); } catch(_) {} res(v); };
+    if(dismissOnNavigation)bg._dismissScopedChoice=()=>done(null);
     bg.querySelectorAll('._acr').forEach(b => {
       b.onclick = () => done(options[Number(b.dataset.i)].value);
     });
