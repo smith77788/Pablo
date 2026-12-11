@@ -494,7 +494,7 @@ async function loadBotSubs(append) {
       const name = u.first_name||(u.username?'@'+u.username:'Пользователь '+u.user_id);
       // Строка была тупиком (cursor:default): список людей, с которыми нельзя
       // ничего сделать. Дверь уже есть — карточка контакта по Telegram-id.
-      return `<div class="li" onclick="openSubscriberCard(${BS_BOT_ID}, ${u.user_id})"
+      return `<div class="li" onclick="openSubscriberCard(${BS_BOT_ID}, ${u.user_id}, this)"
            role="button" tabindex="0" style="cursor:pointer">
         <div class="ava ava-teal">👤</div>
         <div class="li-body">

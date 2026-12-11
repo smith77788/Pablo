@@ -23317,7 +23317,9 @@ async function exportOpsCSV() {
   exportCSV('/api/miniapp/operations/export' + (OPS_PROJECT_ID ? '?project_id='+OPS_PROJECT_ID : ''));
 }
 
+let _subscriberOpen = null;
 function nuSwitch(which) {
+  _subscriberOpen = null;
   const onBots = which==='bots';
   document.getElementById('nuTabBots').classList.toggle('on', onBots);
   document.getElementById('nuTabPlat').classList.toggle('on', !onBots);
@@ -23332,12 +23334,23 @@ function nuSwitch(which) {
 let NU_ROWS = [], NU_OFFSET = 0, NU_DAYS = 0;
 // «Показать ещё» на ленте подписчиков: экран уже открыт, поэтому повторно
 // push() делать нельзя — иначе в стеке появится второй такой же экран.
-async function openSubscriberCard(botId, userId) {
+async function openSubscriberCard(botId, userId, row) {
+  const list = row?.closest('#bsList,#newUsersList');
+  const screen = list?.closest('.screen');
+  const nav = STACK_REV, auth = _editorAuth();
+  const origin = () => screen?.classList.contains('show') && STACK.at(-1) === screen.id
+    && nav === STACK_REV && auth === _editorAuth() && row.isConnected && list.contains(row)
+    && (list.id !== 'newUsersList' || document.getElementById('nuViewBots')?.style.display !== 'none');
+  if (!origin()) return;
+  const intent = _subscriberOpen = {};
+  const live = () => _subscriberOpen === intent && origin();
   try {
     const r = await api('/api/miniapp/bot_user/contact', {method:'POST',
       body: JSON.stringify({bot_id: botId, user_id: userId})});
+    if (!live()) return;
     if (r && r.contact_id) openContactDetail(r.contact_id);
-  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось открыть карточку')); }
+    else toast('⚠️ Не удалось подтвердить контакт. Попробуйте открыть карточку ещё раз.');
+  } catch(e) { if (live()) toast('⚠️ ' + errRu(e, 'Не удалось открыть карточку')); }
 }
 async function openNewUsersMore() { NU_OFFSET = NU_ROWS.length; await openNewUsers(true); }
 // days — окно периода (с плитки «Итоги»: 7/30). Без него — вся история, как при
@@ -23367,7 +23380,7 @@ async function openNewUsers(keep, days) {
       const nm = u.first_name || (u.username?'@'+u.username:'Пользователь '+u.user_id);
       // Строка — дверь к человеку: карточка контакта (CRM, сделка, история).
       // Раньше подписчик был тупиком — нажать было нечего.
-      const tap = u.bot_id ? ` style="cursor:pointer" role="button" tabindex="0" onclick="openSubscriberCard(${Number(u.bot_id)},${Number(u.user_id)})"` : '';
+      const tap = u.bot_id ? ` style="cursor:pointer" role="button" tabindex="0" onclick="openSubscriberCard(${Number(u.bot_id)},${Number(u.user_id)},this)"` : '';
       // Один человек — одна строка; если он писал нескольким ботам, показываем
       // «через N ботов» вместо повтора его же в списке.
       const via = (u.bot_count && u.bot_count > 1)
