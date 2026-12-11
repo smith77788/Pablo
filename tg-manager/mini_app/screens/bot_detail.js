@@ -236,14 +236,19 @@ async function openBotFunnels(botId, botName) {
   const visible = () => _botScreenReads.get(screen) === read &&
     document.getElementById(screen)?.classList.contains('show');
   const active = () => visible() && TK !== false && session === _editorAuth();
+  const view = BOT_FUNNEL_VIEW = {botId, botName, active, scope:session, ready:false};
+  document.getElementById('bfCreate').disabled=true;
   txt('bf-name', 'Воронки · '+esc(botName));
   txt('bfList', '<div class="spin-wrap"><div class="spin"></div></div>');
-  push(screen);
+  push('s-botfunnels');
   try {
     const d = await api('/api/miniapp/bot/'+botId+'/funnels', {editorScope:session, editorActive:active});
     if (!visible()) return;
     if (!active()) throw new Error('Сеанс изменился');
-    const fns = d.funnels||[];
+    if (!Array.isArray(d?.funnels)) throw new Error('Не удалось подтвердить список воронок.');
+    const fns = d.funnels;
+    view.ready=true;
+    document.getElementById('bfCreate').disabled=false;
     if (!fns.length) { txt('bfList', empty('🔄','Нет воронок','Воронка ведёт подписчика по шагам автоматически',
       {label:'➕ Создать воронку', fn:'openFunnelModal()'})); return; }
     txt('bfList', fns.map(f=>`<div class="li tap" onclick="openFunnelDetail(${f.id},'${escJs(f.name||'Воронка')}')">

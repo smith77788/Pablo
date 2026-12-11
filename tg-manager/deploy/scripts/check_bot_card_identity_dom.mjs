@@ -54,6 +54,13 @@ async function fixture(t,width) {
       }}));
       return;
     }
+    if(/^\/api\/miniapp\/bot\/[^/]+\/funnel$/.test(route)&&req.method()==='POST'){
+      writes.push(route);
+      await new Promise(resolve=>requests.push({path:route,body:req.postDataJSON(),reply:async (body,status=200)=>{
+        await r.fulfill({status,json:body});resolve();
+      }}));
+      return;
+    }
     if(route.startsWith('/api/')){
       if(req.method()!=='GET'&&!['/api/miniapp/url_ticket','/api/miniapp/organism/pending_open'].includes(route))writes.push(route);
       return r.fulfill({json:{ok:true,items:[],rows:[],stats:{},bots:[]}});
@@ -67,7 +74,7 @@ async function fixture(t,width) {
     window.__lzNoIdle=true;
     const noop=()=>{};
     const wa={initData:'test',initDataUnsafe:{user:{id:1}},colorScheme:width===320?'dark':'light',themeParams:{},
-      platform:'android',version:'8.0',ready:noop,expand:noop,onEvent:noop,offEvent:noop,HapticFeedback:{impactOccurred:noop},
+      platform:'android',version:'8.0',ready:noop,expand:noop,onEvent:noop,offEvent:noop,HapticFeedback:{impactOccurred:noop,notificationOccurred:noop},
       BackButton:{show:noop,hide:noop,onClick:noop}};
     Object.defineProperty(window,'Telegram',{get:()=>({WebApp:wa}),set:noop});
   },width);
@@ -284,3 +291,134 @@ for(const width of [320,390]){
     assert.deepEqual(writes,[]);
   });
 }
+
+for(const width of [320,390]){
+  test(`${width}px: a settled funnel create does not close or reload the newly opened bot editor`,async t=>{
+    const {p,next,writes,requests}=await fixture(t,width);
+    const screen=p.locator('#s-botfunnels'),modal=p.locator('#funnelMbg');
+    async function open(id,name,cardId=id){
+      await p.evaluate(({id,name,cardId})=>{
+        CUR_BOT={id:cardId,name:'Карточка под экраном'};
+        window.funnelOpen=openBotFunnels(id,name);
+      },{id,name,cardId});
+      const get=await next();
+      assert.equal(get.path,'/api/miniapp/bot/'+id+'/funnels');
+      await get.reply({funnels:[]});await p.evaluate(()=>window.funnelOpen);
+      await screen.getByRole('button',{name:'+ Создать',exact:true}).click();
+      await modal.locator('#fnName').fill('Форма '+name);
+      await modal.locator('#fnMsg').fill('Тестовый черновик '+name);
+    }
+    await open(45,'Alpha');
+    await p.evaluate(()=>{window.savingAlpha=saveFunnel().finally(()=>{window.alphaSettled=true;});});
+    const post=await next();
+    assert.equal(post.path,'/api/miniapp/bot/45/funnel');
+    assert.equal(post.body.name,'Форма Alpha');
+    await open(46,'Beta');
+    await post.reply({ok:true,funnel_id:101});
+    await p.waitForFunction(()=>window.alphaSettled||!document.querySelector('#funnelMbg').classList.contains('show'));
+    assert.ok(await modal.isVisible(),'save for Alpha closed Betas form');
+    assert.equal(await modal.locator('#fnName').inputValue(),'Форма Beta');
+    await p.evaluate(()=>window.savingAlpha);
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[post.path]);
+  });
+
+  test(`${width}px: funnel create uses the list owner, not the old bot card, and refreshes only once`,async t=>{
+    const {p,next,writes,requests}=await fixture(t,width);
+    await p.evaluate(()=>{
+      CUR_BOT={id:45,name:'Предыдущая карточка'};
+      window.funnelOpen=openBotFunnels(46,'Beta');
+    });
+    await (await next()).reply({funnels:[]});
+    await p.evaluate(()=>window.funnelOpen);
+    await p.locator('#bfList').getByRole('button',{name:/Создать воронку/}).click();
+    const modal=p.locator('#funnelMbg');
+    await modal.locator('#fnName').fill('Проверяемая воронка');
+    await modal.locator('#fnMsg').fill('Первое тестовое сообщение');
+    await p.evaluate(()=>{window.pendingSave=saveFunnel();void saveFunnel();});
+    const post=await next();
+    const actual=post.path;
+    await post.reply({ok:true,funnel_id:201});
+    const refresh=await next();
+    await refresh.reply({funnels:[{id:201,name:'Проверяемая воронка'}]});
+    await p.evaluate(()=>window.pendingSave);
+    assert.equal(actual,'/api/miniapp/bot/46/funnel');
+    assert.equal(refresh.path,'/api/miniapp/bot/46/funnels');
+    await p.locator('#bfList').getByText('Проверяемая воронка',{exact:true}).waitFor();
+    assert.ok(await modal.isHidden());
+    assert.deepEqual(writes,[actual]);assert.deepEqual(requests,[]);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  });
+}
+
+for(const width of [320,390]){
+  test(`${width}px: changed authorization does not renew or retry a submitted funnel form`,async t=>{
+    const {p,next,writes,requests}=await fixture(t,width);
+    const modal=p.locator('#funnelMbg');
+    await p.evaluate(()=>{
+      CUR_BOT={id:45,name:'Alpha'};window.funnelOpen=openBotFunnels(45,'Alpha');
+    });
+    await (await next()).reply({funnels:[]});await p.evaluate(()=>window.funnelOpen);
+    await p.locator('#bfCreate').click();
+    await modal.locator('#fnName').fill('Старый черновик');
+    await modal.locator('#fnMsg').fill('Старый текст');
+    await p.evaluate(()=>{window.pendingSave=saveFunnel();});
+    const post=await next();
+    assert.equal(post.path,'/api/miniapp/bot/45/funnel');
+    await p.evaluate(()=>{tg.initData='changed-proof';});
+    await post.reply({error:'Unauthorized'},401);
+    await p.evaluate(()=>window.pendingSave);
+    assert.equal(await p.evaluate(()=>TK),'synthetic-owner');
+    assert.ok(await modal.isHidden());
+    assert.equal(await modal.locator('#fnMsg').inputValue(),'');
+    assert.deepEqual(writes,[post.path]);assert.deepEqual(requests,[]);
+  });
+}
+
+test('an unconfirmed funnel creation does not claim success or reload',async t=>{
+  const {p,next,writes,requests}=await fixture(t,390);
+  const modal=p.locator('#funnelMbg');
+  await p.evaluate(()=>{window.funnelOpen=openBotFunnels(45,'Alpha');});
+  await (await next()).reply({funnels:[]});await p.evaluate(()=>window.funnelOpen);
+  await p.locator('#bfCreate').click();
+  await modal.locator('#fnName').fill('Воронка без подтверждения');
+  await modal.locator('#fnMsg').fill('Синтетическое сообщение');
+  await p.evaluate(()=>{window.pendingSave=saveFunnel();});
+  const post=await next();
+  await post.reply({ok:true});
+  await p.evaluate(()=>window.pendingSave);
+  await modal.getByText(/Создание не подтверждено/).waitFor();
+  assert.equal(await modal.locator('#fnName').inputValue(),'Воронка без подтверждения');
+  assert.deepEqual(writes,[post.path]);assert.deepEqual(requests,[]);
+});
+
+test('an identical funnel draft in a new proof never reuses the old proof result',async t=>{
+  const {p,next,writes,requests}=await fixture(t,320);
+  const modal=p.locator('#funnelMbg');
+  async function start(pending){
+    await p.evaluate(()=>{window.funnelOpen=openBotFunnels(45,'Alpha');});
+    await (await next()).reply({funnels:[]});await p.evaluate(()=>window.funnelOpen);
+    await p.locator('#bfCreate').click();
+    await modal.locator('#fnName').fill('Одинаковое название');
+    await modal.locator('#fnMsg').fill('Одинаковое сообщение');
+    await p.evaluate(key=>{window[key]=saveFunnel();},pending);
+    return next();
+  }
+  const old=await start('oldSave');
+  await p.evaluate(()=>{tg.initData='other-fixture-proof';TK='other-fixture-token';});
+  const current=await start('newSave');
+  assert.equal(current.path,old.path);
+  assert.deepEqual(current.body,old.body);
+  await old.reply({error:'Ошибка старой формы'},403);
+  await p.evaluate(()=>window.oldSave);
+  assert.ok(await modal.isVisible());
+  assert.equal(await modal.locator('#fnErr').textContent(),'');
+  await current.reply({ok:true,funnel_id:202});
+  const reload=await next();
+  assert.equal(reload.path,'/api/miniapp/bot/45/funnels');
+  assert.equal(reload.auth,'Bearer other-fixture-token');
+  await reload.reply({funnels:[{id:202,name:'Сохранено новым сеансом'}]});
+  await p.evaluate(()=>window.newSave);
+  await p.locator('#bfList').getByText('Сохранено новым сеансом',{exact:true}).waitFor();
+  assert.deepEqual(writes,[old.path,current.path]);assert.deepEqual(requests,[]);
+});
