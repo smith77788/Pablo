@@ -2154,8 +2154,87 @@ async def _single_account_parked(
     return None
 
 
+async def _complete_receipt_counts(pool, op_id: int, owner_id: int) -> tuple[int, int]:
+    """Read one complete, owner-scoped journal snapshot, or refuse to report."""
+    fields = ("id, op_type, journal_pruned, "
+              "(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending")
+    budget = _obus_reg.RETRY_FAMILY_MAX
+    depth_limit = _obus_reg.RETRY_CHAIN_MAX
+    async with asyncio.timeout(3):
+        async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+            parents: set[int] = set()
+            cursor = op_id
+            op_type = None
+            # Walk parents by PK. A non-canonical pointer must not turn a
+            # broken lineage into a plausible empty root.
+            for _ in range(depth_limit + 1):
+                row = await conn.fetchrow(
+                    "SELECT " + fields + ", params ? 'retry_of_op' AS linked, "
+                    "params->>'retry_of_op' AS parent "
+                    "FROM operation_queue WHERE id=$1 AND owner_id=$2 "
+                    "AND ($3::boolean IS FALSE OR status='cancelled')",
+                    cursor, owner_id, cursor == op_id,
+                )
+                if (not row or row["journal_pruned"] or row["receipt_pending"]
+                        or (op_type is not None and op_type != row["op_type"])):
+                    raise JournalUnreadable("Operation receipt ancestry unavailable")
+                op_type = row["op_type"]
+                parents.add(cursor)
+                if not row["linked"]:
+                    break
+                raw = row["parent"]
+                if (not isinstance(raw, str) or not raw.isascii() or not raw.isdecimal()
+                        or len(raw) > 10 or raw.startswith("0") or int(raw) > 2147483647
+                        or int(raw) in parents):
+                    raise JournalUnreadable("Operation receipt ancestry invalid")
+                cursor = int(raw)
+            else:
+                raise JournalUnreadable("Operation receipt ancestry too deep")
+
+            # Explore only owned descendants, including same-owner siblings.
+            # Every transfer has an overflow sentinel; never count a truncated
+            # family. The deadline covers connection acquisition and all reads.
+            family = {cursor}
+            frontier = [str(cursor)]
+            for depth in range(depth_limit + 1):
+                left = budget - len(family)
+                rows = await conn.fetch(
+                    "SELECT " + fields + " FROM operation_queue WHERE owner_id=$1 "
+                    "AND params->>'retry_of_op'=ANY($2::text[]) LIMIT $3::int",
+                    owner_id, frontier, left + 1,
+                )
+                if not rows:
+                    break
+                if depth == depth_limit or len(rows) > left:
+                    raise JournalUnreadable("Operation receipt family exceeds bounds")
+                frontier = []
+                for row in rows:
+                    child = int(row["id"])
+                    if (row["op_type"] != op_type or row["journal_pruned"]
+                            or row["receipt_pending"] or child in family):
+                        raise JournalUnreadable("Operation receipt family incomplete")
+                    family.add(child)
+                    frontier.append(str(child))
+            if not parents <= family:
+                raise JournalUnreadable("Operation receipt family inconsistent")
+            counts = await _retrying_fetchrow(
+                conn,
+                "SELECT count(*) FILTER (WHERE ok) AS ok_n, "
+                "       count(*) FILTER (WHERE NOT ok) AS failed_n "
+                "  FROM (SELECT target,bool_or(status='ok') AS ok FROM operation_log "
+                "         WHERE op_id=ANY($1::bigint[]) AND target IS NOT NULL "
+                + _obus_reg.REAL_TARGET_SQL +
+                "           AND status IN ('ok','error') GROUP BY target) t",
+                sorted(family), log_ctx=f"[journal_counters op={op_id}]",
+            )
+            if counts is None:
+                raise JournalUnreadable("Operation receipt totals not confirmed")
+            return int(counts["ok_n"]), int(counts["failed_n"])
+
+
 async def _journal_counters(
     pool: "asyncpg.Pool", op_id: int, *, recovery_owner_id: int | None = None,
+    terminal_cancelled: bool = False,
 ) -> "tuple[int, int]":
     """Сколько ЦЕЛЕЙ закрыто успехом и сколько ошибкой — по журналу операции.
 
@@ -2177,6 +2256,10 @@ async def _journal_counters(
     читаемого журнала и не сохранять ложный ноль навсегда. На этом пути
     проверяем принадлежность строк журнала владельцу.
     """
+    if terminal_cancelled:
+        if recovery_owner_id is None:
+            raise JournalUnreadable("Cancelled receipt owner not established")
+        return await _complete_receipt_counts(pool, op_id, recovery_owner_id)
     strict = recovery_owner_id is not None
     owner_scope = (
         " AND op_id IN (SELECT id FROM operation_queue WHERE owner_id=$2 "
@@ -5078,9 +5161,17 @@ _CANCEL_ORPHAN_GRACE_MIN = 2
 # Потолок на круг: уборка — не главное дело цикла, а после долгого простоя
 # таких операций может накопиться сколько угодно.
 _CANCEL_ORPHAN_BATCH = 50
+_CANCEL_ORPHAN_PASS_S = 4.0
 
 
-async def _watchdog_cancelled_orphans(pool: asyncpg.Pool, bot=None) -> int:
+@dataclass
+class _CancelOrphanScan:
+    after_id: int = 0
+
+
+async def _watchdog_cancelled_orphans(
+    pool: asyncpg.Pool, bot=None, *, scan: _CancelOrphanScan | None = None,
+) -> int:
     """Дописать итог отменённым операциям, которых больше никто не закроет.
 
     ПОЧЕМУ ТАКИЕ ВООБЩЕ ЕСТЬ. Отмена ходит одной дверью (`operation_bus.cancel`),
@@ -5125,19 +5216,30 @@ async def _watchdog_cancelled_orphans(pool: asyncpg.Pool, bot=None) -> int:
                   AND result IS NULL
                   AND finished_at < now() - make_interval(mins => $1::int)
                   AND ($2::bigint[] IS NULL OR id != ALL($2::bigint[]))
+                  AND id > $4
                   -- горизонтальный исполнитель: отмену, которую сворачивает
                   -- живой сосед, закроет он сам
-                  AND """ + _repair_scope_sql(scope, "$4", "$5") + """
+                  AND """ + _repair_scope_sql(scope, "$5", "$6") + """
                 ORDER BY id
                 LIMIT $3::int""",
             _CANCEL_ORPHAN_GRACE_MIN,
             (list(active_now) or None),
             _CANCEL_ORPHAN_BATCH,
+            scan.after_id if scan is not None else 0,
             *((_WORKER_ID, float(_EXECUTOR_DEAD_S)) if scope is not None else ()),
             log_ctx="[watchdog_cancel_orphans]",
         )
+        # Advance even past unavailable proof so one old damaged batch
+        # cannot prevent later valid receipts from ever being examined.
+        visited = 0
+        deadline = time.monotonic() + _CANCEL_ORPHAN_PASS_S
         for row in rows:
+            if scan is not None and visited and time.monotonic() >= deadline:
+                break
             op_id = int(row["id"])
+            visited += 1
+            if scan is not None:
+                scan.after_id = op_id
             try:
                 params = row["params"]
                 if isinstance(params, str):
@@ -5148,7 +5250,9 @@ async def _watchdog_cancelled_orphans(pool: asyncpg.Pool, bot=None) -> int:
                 if not isinstance(params, dict):
                     params = {}
                 owner_id = int(row["owner_id"])
-                ok_n, failed_n = await _journal_counters(pool, op_id, recovery_owner_id=owner_id)
+                ok_n, failed_n = await _journal_counters(
+                    pool, op_id, recovery_owner_id=owner_id, terminal_cancelled=True,
+                )
                 # Длительность по отметкам очереди: своих счётчиков у брошенной
                 # операции нет вовсе — её исполнителя уже нет в живых.
                 started, finished = row["started_at"], row["finished_at"]
@@ -5174,6 +5278,8 @@ async def _watchdog_cancelled_orphans(pool: asyncpg.Pool, bot=None) -> int:
             except Exception:
                 log_exc_swallow(
                     log, f"op_worker: итог брошенной отмены op={op_id}")
+        if scan is not None and visited == len(rows) < _CANCEL_ORPHAN_BATCH:
+            scan.after_id = 0
         if closed:
             log.warning(
                 "op_worker watchdog: дописан итог %d отменённым операциям, "
@@ -6055,6 +6161,7 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
     # хартбита, выглядела бы брошенной.
     await _rguard.beat(pool, _WORKER_ID, _role)
     await _maintenance_step("private_factory_lease_restore", factory_wake.restore_waits)
+    cancel_orphan_scan = _CancelOrphanScan()
     _did_startup_reset = False
     _lease_denied_log_at = 0.0
     # База отсчёта для счётчиков защитных записей — локальная, не модульная.
@@ -6165,7 +6272,7 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
                 # терминальна и не чинится ни рестартом, ни временем.
                 await _maintenance_step(
                     "watchdog_cancelled_orphans",
-                    lambda: _watchdog_cancelled_orphans(pool, bot))
+                    lambda: _watchdog_cancelled_orphans(pool, bot, scan=cancel_orphan_scan))
             if _watchdog_tick % 3 == 0:
                 async def advance_geo_series():
                     from services.geo_channel_series import advance_due
