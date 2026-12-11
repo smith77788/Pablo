@@ -600,7 +600,9 @@ async function saveBotExtraUsername(clear) {
   finally { btn.disabled = false; }
 }
 
+let _botNote;
 function _botNoteClose() {
+  if (!_botNote) return;
   _botNote = null;
   const ta = document.getElementById('noteText');
   ta.value = '';

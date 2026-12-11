@@ -10834,7 +10834,7 @@ function invalidResourceNotice(msg) {
 // Теперь обновление одно, а его результат общий: все ждут одно и то же обещание
 // и повторяют запрос уже с новым токеном. Ссылка обнуляется по завершении, так
 // что следующий 401 (и неудачная попытка) обновит токен заново.
-let _reAuthInFlight = null, _editorScope, _botNote;
+let _reAuthInFlight = null, _editorScope;
 function _editorProof() {
   if(tg.initData) return 'tg:'+(_mirrorId()||'')+':'+tg.initData;
   try { return localStorage.getItem(DEVICE_TOKEN_KEY); } catch(_) { return null; }
@@ -10843,7 +10843,7 @@ function _editorAuth() {
   const proof=_editorProof();
   if(_editorScope?.token!==TK || _editorScope?.proof!==proof) {
     _editorScope={token:TK,proof,pending:new Map()};
-    if(_botNote) _botNoteClose();
+    if(typeof _botNoteClose==='function') _botNoteClose();
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
     if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
   }
@@ -11998,7 +11998,7 @@ function closeAllModals() {
 }
 
 function goTab(tab) {
-  if (_botNote) _botNoteClose();
+  if (typeof _botNoteClose==='function') _botNoteClose();
   closeAllModals();
   try { tg.BackButton?.hide(); } catch(_) {}
   if (STACK.length) {
@@ -12377,7 +12377,7 @@ function push(sid) {
     document.querySelectorAll('.screen.show').forEach(s => uxRememberScroll(s.id));
   }
   document.querySelectorAll('.screen.show').forEach(s=>s.classList.remove('show'));
-  if (STACK.at(-1) === 's-botnote') _botNoteClose();
+  if (STACK.at(-1) === 's-botnote' && typeof _botNoteClose==='function') _botNoteClose();
   STACK.push(sid);
   STACK_REV++;
   const el = document.getElementById(sid);
@@ -12411,7 +12411,7 @@ function back() {
   if (id === 's-accchat') ACC_CHAT_TARGET = null;
   else if (id === 's-accdialogs') ACC_DIALOG_ORIGIN = null;
   else if (id === 's-acccontacts') ACC_CONTACT_ORIGIN = null;
-  else if (id === 's-botnote') _botNoteClose();
+  else if (id === 's-botnote' && typeof _botNoteClose==='function') _botNoteClose();
   if (typeof uxRememberScroll === 'function') uxRememberScroll(id);
   document.getElementById(id)?.classList.remove('show');
   // Возвращаем предыдущий экран стека, либо экран текущей вкладки.
