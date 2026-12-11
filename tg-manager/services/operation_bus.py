@@ -1784,7 +1784,7 @@ async def cancel(
     # видит никогда, а запущенная может не дожить до своей проверки отмены
     # (SIGTERM на деплое) — и в обоих случаях ближайший деплой отправлял
     # ОТМЕНЁННУЮ рассылку живым людям.
-    await stop_linked_broadcasts(pool, row["params"])
+    await stop_linked_broadcasts(pool, op_id, owner_id)
     # Итог запущенной операции пишет сам воркер, а ожидающей — эта дверь.
     # Если журнал временно недоступен, статус всё равно сохранён: сторож
     # сможет дописать итог, когда получит подтверждённые счётчики.
@@ -1920,20 +1920,30 @@ def linked_broadcast_ids(params) -> list[int]:
     return out
 
 
-async def stop_linked_broadcasts(pool: asyncpg.Pool, params) -> int:
-    """Погасить рассылки отменённой операции. Никогда не бросает.
+async def stop_linked_broadcasts(pool: asyncpg.Pool, op_id: int, owner_id: int) -> int:
+    """Stop only broadcasts durably bound to this cancelled owned operation."""
+    from database import db
 
-    Терминальный статус пишем только тем, кто ещё ('pending','running'): исход,
-    который рассылка успела записать сама, не переписываем. Задачу этого
-    процесса снимаем тоже — она прочла бы отмену и сама, но через окно кэша.
-    Возвращает число погашенных строк.
-    """
-    ids = linked_broadcast_ids(params)
+    for attempt in range(2):
+        try:
+            ids = await db.cancel_operation_broadcast_rows(pool, op_id, owner_id)
+            break
+        except Exception:
+            if attempt == 0:
+                await asyncio.sleep(0.5)
+    else:
+        # A later startup can reconcile the durable operation cancellation.
+        log.warning("operation_bus: linked broadcast stop not confirmed op=%s", op_id)
+        try:
+            from services import metrics
+            metrics.inc("infragram_broadcast_stop_write_failures_total")
+        except Exception:
+            pass
+        return 0
     if not ids:
         return 0
     try:
         from services import broadcaster as _bc
-
         for bc_id in ids:
             try:
                 _bc.cancel(bc_id)
@@ -1941,20 +1951,7 @@ async def stop_linked_broadcasts(pool: asyncpg.Pool, params) -> int:
                 pass
     except Exception:
         pass
-    try:
-        res = await pool.execute(
-            "UPDATE broadcasts SET status='cancelled', finished_at=NOW() "
-            "WHERE id = ANY($1::bigint[]) AND status IN ('pending','running')",
-            ids)
-        tail = str(res or "").rsplit(" ", 1)[-1]
-        return int(tail) if tail.isdigit() else 0
-    except Exception as e:
-        # Не роняем отмену: строку операции уже погасили, а рассылку с
-        # отменённой операцией не поднимет и старт процесса
-        # (db.get_interrupted_broadcasts проверяет хозяина).
-        log.warning("operation_bus: рассылки отменённой операции %s не "
-                    "погашены: %s", ids, e)
-        return 0
+    return len(ids)
 
 
 async def _close_cancelled_pending(

@@ -79,6 +79,14 @@ def _seed_broadcast(pool, status: str) -> int:
         BOT_ID, status, OWNER)))
 
 
+def _seed_cancelled_op(pool, bc_id: int) -> int:
+    return int(_run(pool.fetchval(
+        "INSERT INTO operation_queue(owner_id, op_type, status, params, total_items, label) "
+        "VALUES($1,'run_broadcast','cancelled',$2,1,'owned stop fixture') RETURNING id",
+        OWNER, json.dumps({"broadcast_id": bc_id}),
+    )))
+
+
 def _resurrectable(pool, bc_id: int) -> bool:
     """Поднимет ли рассылку выборка воскрешения на следующем старте процесса."""
     from database import db
@@ -139,7 +147,7 @@ def test_the_stop_door_keeps_the_counters_and_a_finished_outcome(pool):
     bc_id = _seed_broadcast(pool, "running")
     _run(pool.execute(
         "UPDATE broadcasts SET sent_count=40, failed_count=2 WHERE id=$1", bc_id))
-    _run(op_worker._stop_broadcasts(pool, [bc_id]))
+    _run(op_worker._stop_broadcasts(pool, _seed_cancelled_op(pool, bc_id), OWNER))
     row = _run(pool.fetchrow(
         "SELECT status, sent_count, failed_count, finished_at FROM broadcasts WHERE id=$1",
         bc_id))
@@ -150,31 +158,23 @@ def test_the_stop_door_keeps_the_counters_and_a_finished_outcome(pool):
 
     done = _seed_broadcast(pool, "partial")
     _run(pool.execute("UPDATE broadcasts SET sent_count=7 WHERE id=$1", done))
-    _run(op_worker._stop_broadcasts(pool, [done]))
+    _run(op_worker._stop_broadcasts(pool, _seed_cancelled_op(pool, done), OWNER))
     assert _run(pool.fetchval("SELECT status FROM broadcasts WHERE id=$1", done)) == "partial", (
         "дверь переписала исход, который рассылка уже записала сама")
 
 
 def test_every_broadcast_stop_goes_through_the_one_door():
-    """Храповик: `broadcaster.cancel` зовётся только из двери остановки.
-
-    Снять задачу в процессе — половина остановки; вторая половина (метка в БД)
-    нужна ровно там, где задачи в процессе нет. Поэтому прямой вызов
-    `broadcaster.cancel` в обход двери — это снова воскресающая рассылка.
-    """
+    """Worker cancellation can't use raw IDs or bypass the durable owner check."""
     with open(SRC, encoding="utf-8") as f:
-        src = f.read()
-    tree = ast.parse(src)
-    owner: dict[int, str] = {}
-    for fn in ast.walk(tree):
-        if isinstance(fn, (ast.AsyncFunctionDef, ast.FunctionDef)):
-            for node in ast.walk(fn):
-                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                        and node.func.attr == "cancel"
-                        and getattr(node.func.value, "id", "") == "broadcaster"):
-                    owner.setdefault(node.lineno, fn.name)
-    assert owner, "пробник сломан: вызовов broadcaster.cancel в воркере не нашлось"
-    stray = {ln: name for ln, name in owner.items() if name != "_stop_broadcasts"}
-    assert not stray, (
-        "эти остановки рассылки не оставляют метки в БД — рассылка воскреснет "
-        f"на следующем рестарте процесса: {stray}")
+        tree = ast.parse(f.read())
+    named = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Name) and node.func.id == "_stop_broadcasts"]
+    assert len(named) == 6
+    for node in named:
+        assert [arg.id for arg in node.args if isinstance(arg, ast.Name)] == [
+            "pool", "op_id", "owner_id"
+        ]
+    direct = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+              and isinstance(node.func, ast.Attribute) and node.func.attr == "cancel"
+              and getattr(node.func.value, "id", "") == "broadcaster"]
+    assert not direct

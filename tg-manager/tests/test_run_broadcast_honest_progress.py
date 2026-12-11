@@ -57,6 +57,9 @@ class _FakePool:
         return None
 
     async def fetch(self, query, *args):
+        if "UPDATE broadcasts b SET status='cancelled'" in query:
+            self.executed.append((query, args))
+            return [{"id": 900}] if args == (42, 777) and "oq.owner_id = b.created_by" in query else []
         if "FROM bot_users" in query:
             return [{"user_id": i} for i in range(1, 11)]
         return []
@@ -138,11 +141,11 @@ def test_cancel_stops_the_sending(_stub_broadcaster):
     # `_stop_broadcasts`, поэтому проверяем сам запрос, а не вызов
     # `db.update_broadcast`: счётчики отправленных дверь не трогает — их ведёт
     # сама рассылка. См. tests/test_a_stopped_broadcast_does_not_resurrect_postgres.py.
-    stop = pool.wrote("UPDATE broadcasts SET status='cancelled'")
+    stop = pool.wrote("UPDATE broadcasts b SET status='cancelled'")
     assert stop, (
         "остановка не записана в базу — рассылка воскреснет на следующем "
         "рестарте процесса")
-    assert [int(x) for x in stop[0][0]] == [900], stop
+    assert stop == [(42, 777)], stop
     assert res["status"] == "cancelled"
 
 
