@@ -2600,6 +2600,17 @@ async def has_pending_dead_letter_receipt(pool, owner_id: int, hours: int) -> bo
     ))
 
 
+async def has_restore_review_hold(pool, owner_id: int, hours: int) -> bool:
+    """Explain an existing hold without making the restored work eligible."""
+    return bool(await pool.fetchval(
+        """SELECT EXISTS (
+            SELECT 1 FROM operation_queue WHERE owner_id=$1 AND status='failed'
+              AND created_at > now() - ($2 * INTERVAL '1 hour')
+              AND starts_with(COALESCE(error_msg, ''), $3::text)
+        )""", owner_id, hours, op_status.RESTORE_REVIEW_MESSAGE,
+    ))
+
+
 async def resubmit_unfinished(
     pool: asyncpg.Pool, owner_id: int, hours: int = 24, limit: int = 100
 ) -> dict:
@@ -2690,9 +2701,13 @@ async def resubmit_unfinished(
             log.debug("resubmit_unfinished op_type=%s: %s", r["op_type"], exc)
     if not retried and not pending and not busy:
         pending = await has_pending_dead_letter_receipt(pool, owner_id, hours)
+    restore_hold = False
+    if not retried and not plan_blocked and not pending and not busy:
+        restore_hold = await has_restore_review_hold(pool, owner_id, hours)
     return {"ok": True, "retried": retried, "skipped": skipped,
             "recurrence_dropped": dropped, "plan_blocked": plan_blocked,
-            "receipt_pending": pending, "receipt_source_busy": busy}
+            "receipt_pending": pending, "receipt_source_busy": busy,
+            "restore_review_required": restore_hold}
 
 
 def retry_stop_blocker(operation) -> str | None:

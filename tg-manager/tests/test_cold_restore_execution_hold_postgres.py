@@ -287,3 +287,52 @@ async def test_restore_hold_denies_history_based_replay_on_bot_and_signed_api(mo
         with pytest.raises(OrdinaryAdmissionReached):
             await operation_bus.submit(pool, owner, "bulk_join", {"retry_of_op":3})
         assert await pool.fetchval("SELECT count(*) FROM public.operation_queue") == 3
+
+
+@pytest.mark.parametrize("surface", ["queue", "dashboard"])
+async def test_bot_explains_owned_cold_restore_hold_on_retry_all(surface, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot.handlers.botmother_menu import cb_ops_retry_all_failed
+    from bot.handlers.mass_ops import cb_retry_all_failed
+    from services import operation_bus, op_status
+
+    async def no_submit(*_args, **_kwargs):
+        pytest.fail("restore-held work must not reach submission")
+
+    monkeypatch.setattr(operation_bus, "submit", no_submit)
+    owner = 9729771
+    async with _isolated_database() as pool:
+        await _schema(pool)
+        await pool.execute("""
+            INSERT INTO operation_queue (id,status,result,params,done_items)
+            VALUES (1,'running','{"partial":1}','{}',1)
+        """)
+        await bk.restore_archive(pool, await bk.create_archive(pool, exclude=set()))
+
+        async def press(user_id):
+            callback = SimpleNamespace(answer=AsyncMock(), from_user=SimpleNamespace(id=user_id))
+            if surface == "queue":
+                await cb_retry_all_failed(callback, SimpleNamespace(), pool)
+            else:
+                await cb_ops_retry_all_failed(callback, pool)
+            callback.answer.assert_awaited_once()
+            assert callback.answer.await_args.kwargs == {"show_alert": True}
+            return callback.answer.await_args.args[0]
+
+        empty = "Нет неудачных операций для повторного запуска."
+        assert await press(owner + 1) == empty
+        assert await press(owner) == op_status.RESTORE_REVIEW_MESSAGE
+        await pool.execute("""
+            INSERT INTO operation_queue (id,status,dead_letter_receipt_due_at)
+            VALUES (2,'failed',now())
+        """)
+        assert await press(owner) == operation_bus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE
+        await pool.execute("DELETE FROM operation_queue WHERE id=2")
+        await pool.execute("UPDATE operation_queue SET created_at=now()-interval '2 days' WHERE id=1")
+        assert await press(owner) == empty
+        assert await pool.fetchval("SELECT count(*) FROM operation_queue") == 1
+        assert tuple(await pool.fetchrow("SELECT status, done_items FROM operation_queue WHERE id=1")) == (
+            "failed", 1,
+        )
