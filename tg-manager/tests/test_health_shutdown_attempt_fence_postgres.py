@@ -133,5 +133,11 @@ async def test_shutdown_health_handoff_preserves_exact_attempt(monkeypatch, cond
                 assert current == before[-1]
         finally:
             exit_cleanup.set()
-            await asyncio.gather(*tuple(worker._active_op_tasks), return_exceptions=True)
+            tasks = tuple(worker._active_op_tasks)
+            if condition == "claim_returns_while_closing":
+                # The canonical failure starts this local task after shutdown's
+                # only cancel pass, so the test itself must always stop it.
+                for task in tasks:
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
             await conn.close()
