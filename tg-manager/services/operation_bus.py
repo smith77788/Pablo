@@ -1104,6 +1104,90 @@ class DeadLetterSourceBusy(RuntimeError):
         super().__init__(DEAD_LETTER_SOURCE_BUSY_MESSAGE)
 
 
+# Only consulted after observing an exact owner's pending receipt. Walking
+# ancestors lets us compare roots without enumerating every ordinary sibling.
+_PENDING_RECEIPT_MARKER_LIMIT = 16
+_PENDING_RECEIPT_LOOKUP_S = 2.0
+_PENDING_RECEIPT_SQL = (
+    "status='failed' AND result IS NULL AND dead_letter_receipt_due_at IS NOT NULL"
+)
+
+
+async def _guard_observed_retry_holds(
+    pool, owner_id: int, direct: list[int], retry_sources: list[int],
+) -> None:
+    """Refuse a known unfinished retry family, before quota charging.
+
+    This is a preflight snapshot, not the write-time serialization protocol.
+    v426 still guards direct references; a future marker writer must not be
+    activated on this evidence alone.
+    """
+    fields = "id, op_type, params ? 'retry_of_op' AS linked, params->>'retry_of_op' AS parent"
+    try:
+        async with asyncio.timeout(_PENDING_RECEIPT_LOOKUP_S):
+            async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+                if await conn.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM operation_queue WHERE owner_id=$1 "
+                    "AND id=ANY($2::int[]) AND " + _PENDING_RECEIPT_SQL + ")",
+                    owner_id, direct,
+                ):
+                    raise DeadLetterReceiptPending()
+                sources = await conn.fetch(
+                    "SELECT " + fields + " FROM operation_queue WHERE owner_id=$1 AND id=ANY($2::int[])",
+                    owner_id, retry_sources,
+                )
+                if not sources:
+                    return
+                types = sorted({row["op_type"] for row in sources})
+                pending = await conn.fetch(
+                    "SELECT " + fields + " FROM operation_queue WHERE owner_id=$1 "
+                    "AND op_type=ANY($2::text[]) AND " + _PENDING_RECEIPT_SQL + " LIMIT $3::int",
+                    owner_id, types, _PENDING_RECEIPT_MARKER_LIMIT + 1,
+                )
+                if not pending:
+                    return
+                if len(pending) > _PENDING_RECEIPT_MARKER_LIMIT:
+                    raise DeadLetterSourceBusy()
+                known = {row["id"]: row for row in [*sources, *pending]}
+
+                async def _root(seed):
+                    row = seed
+                    seen = {row["id"]}
+                    for _ in range(RETRY_CHAIN_MAX + 1):
+                        if row["op_type"] != seed["op_type"]:
+                            break
+                        if not row["linked"]:
+                            return row["id"]
+                        value = row["parent"]
+                        if (not isinstance(value, str) or not value.isascii() or not value.isdecimal()
+                                or len(value) > 10 or value.startswith("0") or int(value) > 2147483647):
+                            break
+                        parent = int(value)
+                        if parent in seen:
+                            break
+                        seen.add(parent)
+                        row = known.get(parent)
+                        if row is None:
+                            row = await conn.fetchrow(
+                                "SELECT " + fields + " FROM operation_queue WHERE owner_id=$1 AND id=$2",
+                                owner_id, parent,
+                            )
+                            if row is None:
+                                break
+                            known[parent] = row
+                    raise DeadLetterSourceBusy()
+
+                roots = {await _root(row) for row in sources}
+                for marker in pending:
+                    if await _root(marker) in roots:
+                        raise DeadLetterReceiptPending()
+    except (DeadLetterReceiptPending, DeadLetterSourceBusy):
+        raise
+    except Exception as exc:
+        log.warning("operation bus: retry receipt preflight unavailable (%s)", type(exc).__name__)
+        raise DeadLetterSourceBusy() from None
+
+
 class ProjectPublishReviewRequired(PermissionError):
     def __init__(self, message: str = PROJECT_PUBLISH_REVIEW_MESSAGE) -> None:
         super().__init__(message)
@@ -1308,25 +1392,40 @@ async def submit(
 
     # A user already waiting for stored evidence should not consume a quota
     # unit just to learn that their next submission cannot be admitted. The
-    # database guard remains authoritative if the state changes after this read.
+    # database guard remains authoritative for exact direct references only.
     lineage = []
+    retry_sources = []
     if receipt_source_op_id is not None:
         if type(receipt_source_op_id) is not int or not 0 < receipt_source_op_id <= 2147483647:
             raise ValueError("invalid receipt source identifier")
         lineage.append(receipt_source_op_id)
+        retry_sources.append(receipt_source_op_id)
     for key in ("retry_of_op", "cloned_from_op"):
         value = params.get(key)
         text = str(value) if isinstance(value, (int, str)) else ""
         if (text and len(text) <= 10 and text[0] != "0"
                 and text.isascii() and text.isdecimal() and int(text) <= 2147483647):
             lineage.append(int(text))
-    if lineage and await pool.fetchval(
-        """SELECT EXISTS (
-             SELECT 1 FROM operation_queue WHERE owner_id=$1 AND id=ANY($2::int[])
-               AND status='failed' AND result IS NULL AND dead_letter_receipt_due_at IS NOT NULL
-           )""", owner_id, lineage,
-    ):
-        raise DeadLetterReceiptPending()
+            if key == "retry_of_op":
+                retry_sources.append(int(text))
+    if lineage:
+        # Fast path: no pending marker observed and no traversal. A clone is
+        # a fresh operation; preserve its existing exact-source-only guard.
+        source_scope = "" if retry_sources else " AND id=ANY($2::int[])"
+        try:
+            async with asyncio.timeout(_PENDING_RECEIPT_LOOKUP_S):
+                pending = await pool.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM operation_queue WHERE owner_id=$1"
+                    + source_scope + " AND " + _PENDING_RECEIPT_SQL + ")",
+                    owner_id, *(() if retry_sources else (lineage,)),
+                )
+        except Exception as exc:
+            log.warning("operation bus: receipt marker lookup unavailable (%s)", type(exc).__name__)
+            raise DeadLetterSourceBusy() from None
+        if pending:
+            if not retry_sources:
+                raise DeadLetterReceiptPending()
+            await _guard_observed_retry_holds(pool, owner_id, lineage, retry_sources)
 
     if lineage and await pool.fetchval(
         """SELECT EXISTS (
