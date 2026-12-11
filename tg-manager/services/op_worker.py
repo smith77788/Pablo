@@ -1611,11 +1611,56 @@ _PRIVATE_FACTORY_RUNNING_ADMISSION = (
 )
 
 
+async def _requeue_owned_health_wait(
+    pool, op_id: int, owner_id: int, claimed_at, defer_s: int, *, bot, reason: str,
+) -> None:
+    """Retire only the builtin health attempt whose fleet wait was observed."""
+    from datetime import datetime, timedelta, timezone
+    from services import account_health_verdict as verdict
+
+    attempt_sql = (
+        "id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4 "
+        "AND op_type='check_accounts_health' AND status='running'"
+    )
+    attempt = (op_id, owner_id, _WORKER_ID, claimed_at)
+    row = await _safe_fetchrow(
+        pool, "SELECT acct_wait_since FROM operation_queue WHERE " + attempt_sql + verdict.NO_SAVED_RECEIPT,
+        *attempt, log_ctx=f"[owned_health_wait op={op_id}]",
+    )
+    if row is None:
+        return
+    since = row["acct_wait_since"]
+    if since is not None:
+        since_utc = since if since.tzinfo is not None else since.replace(tzinfo=timezone.utc)
+        waited = datetime.now(timezone.utc) - since_utc
+        if waited > timedelta(minutes=_ACCT_WAIT_MAX_MIN):
+            await _finish_fleet_starved_op(
+                pool, op_id, owner_id, waited_min=int(waited.total_seconds() // 60),
+                bot=bot, current_reason=reason, health_wait_attempt=(claimed_at, since),
+            )
+            await verdict.settle_deferred_intent(pool, *attempt, blank_receipt_only=True)
+            return
+    saved = await _retrying_execute(
+        pool,
+        "UPDATE operation_queue SET status='pending', started_at=NULL, claimed_by=NULL, done_items=0, "
+        "acct_wait_since=COALESCE(acct_wait_since, now()), "
+        "last_error=COALESCE(NULLIF($6, ''), last_error), "
+        "scheduled_for=now()+make_interval(secs => $5) WHERE " + attempt_sql
+        + " AND acct_wait_since IS NOT DISTINCT FROM $7" + verdict.NO_DEFERRED_INTENT + verdict.NO_SAVED_RECEIPT,
+        *attempt, float(defer_s), str(reason or "")[:300], since,
+        log_ctx=f"[owned_health_wait op={op_id}]", where="requeue_no_accounts",
+        lost="возврат проверки аккаунтов по ожиданию флота не подтверждён",
+    )
+    if saved == "UPDATE 0":
+        await verdict.settle_deferred_intent(pool, *attempt, blank_receipt_only=True)
+
+
 async def _requeue_op_no_accounts(
     pool: "asyncpg.Pool", op_id: int, defer_s: int = 90,
     bot=None, owner_id: int | None = None, reason: str = "",
     factory_wait: set[int] | None = None, factory_claimed_at=None,
     factory_unconfirmed: bool = False,
+    health_wait_claimed_at=None,
 ) -> None:
     """Флот временно занят другими операциями — вернуть op в очередь с задержкой,
     а не проваливать. Ограничено по времени: если операция ждёт свободные
@@ -1648,6 +1693,13 @@ async def _requeue_op_no_accounts(
     были заняты другими операциями» — и он шёл разгружать очередь вместо того,
     чтобы смотреть на настоящую помеху.
     """
+    if health_wait_claimed_at is not None:
+        if owner_id is not None:
+            await _requeue_owned_health_wait(
+                pool, op_id, owner_id, health_wait_claimed_at, defer_s, bot=bot, reason=reason,
+            )
+        return
+
     import datetime as __dt
     factory_scope = ()
     if factory_unconfirmed:
@@ -2353,7 +2405,7 @@ async def _finish_cancelled_op(
 
 async def _finish_fleet_starved_op(
     pool: "asyncpg.Pool", op_id: int, owner_id: int | None,
-    waited_min: int, bot=None, *, current_reason: str = "",
+    waited_min: int, bot=None, *, current_reason: str = "", health_wait_attempt: tuple | None = None,
 ) -> None:
     """Закрыть операцию, так и не дождавшуюся свободного флота, — честно.
 
@@ -2379,11 +2431,30 @@ async def _finish_fleet_starved_op(
     Счётчики берём из журнала целей, а не из `done_items`: он переживает
     возвраты в очередь, а `done_items` на каждом из них обнуляется.
     """
+    read_scope = close_scope = ""
+    health_args = ()
+    if health_wait_attempt is not None:
+        if owner_id is None:
+            return
+        from services.account_health_verdict import NO_DEFERRED_INTENT, NO_SAVED_RECEIPT
+
+        claimed_at, since = health_wait_attempt
+        health_args = (owner_id, _WORKER_ID, claimed_at, since)
+        exact = (
+            " AND owner_id=${owner} AND claimed_by=${worker} AND started_at=${started}"
+            " AND acct_wait_since IS NOT DISTINCT FROM ${since}"
+            " AND op_type='check_accounts_health' AND status='running'"
+        )
+        intent = NO_DEFERRED_INTENT + NO_SAVED_RECEIPT
+        read_scope = exact.format(owner=2, worker=3, started=4, since=5) + intent
+        close_scope = exact.format(owner=5, worker=6, started=7, since=8) + intent
     row = await _safe_fetchrow(
         pool,
         "SELECT op_type, params, done_items, total_items, last_error "
-        "FROM operation_queue WHERE id=$1",
-        op_id, log_ctx=f"[fleet_starved op={op_id}]")
+        "FROM operation_queue WHERE id=$1" + read_scope,
+        op_id, *health_args, log_ctx=f"[fleet_starved op={op_id}]")
+    if health_args and row is None:
+        return
     # Строку разбираем через dict и .get: не прочитали её или не доехала
     # колонка — операция всё равно обязана закрыться. Исключение здесь оставило
     # бы её в 'running' до сторожа, то есть ценой диагностики стал бы час
@@ -2402,7 +2473,14 @@ async def _finish_fleet_starved_op(
     if not isinstance(params, dict):
         params = {}
 
-    ok_n, failed_n = await _journal_counters(pool, op_id)
+    if health_args:
+        try:
+            ok_n, failed_n = await _journal_counters(pool, op_id, recovery_owner_id=owner_id)
+        except Exception as exc:
+            log.debug("Health wait outcome not confirmed (%s)", type(exc).__name__)
+            return
+    else:
+        ok_n, failed_n = await _journal_counters(pool, op_id)
     status = op_status.classify_final(
         op_status.FAILED, ok=ok_n, failed=failed_n,
         done_items=info.get("done_items"), total_items=info.get("total_items"))
@@ -2436,8 +2514,8 @@ async def _finish_fleet_starved_op(
         pool, op_id,
         "UPDATE operation_queue SET status=$3, finished_at=now(), error_msg=$2, "
         "result=$4::jsonb, acct_wait_since=NULL WHERE id=$1"
-        f" AND status NOT IN {op_status.sql_terminal_list()}",
-        op_id, reason, status, json.dumps(result, ensure_ascii=False),
+        f" AND status NOT IN {op_status.sql_terminal_list()}" + close_scope,
+        op_id, reason, status, json.dumps(result, ensure_ascii=False), *health_args,
         log_ctx=f"[fleet_starved_fail op={op_id}]",
         final_status=status,
     ):
@@ -8310,6 +8388,7 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                         reason=(str(result.get("reason") or "").strip()
                                 or str(result.get("summary") or "").strip()),
                         factory_wait=result.get("factory_wait"), factory_claimed_at=row.get("dispatch_claimed_at"),
+                        **({"health_wait_claimed_at": health_claimed_at} if health_claimed_at is not None else {}),
                         **({"factory_unconfirmed": True}
                            if op_type == "bulk_create_channels" and result.get("factory_unconfirmed") is True
                            else {}))
