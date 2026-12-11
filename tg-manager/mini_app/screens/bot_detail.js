@@ -31,7 +31,7 @@ async function openBot(botId) {
   const resourceMenu = prepareResourceCardMenu('bd-resource-menu', 'bot', expected);
   const b = valid && BOTS.find(x => catalogResourceId(x, 'bot') === expected);
   const name = b?(b.username?'@'+b.username:(b.first_name||'Бот #'+expected)):'Бот';
-  CUR_BOT = valid ? {id:botId, name} : null;
+  CUR_BOT = valid ? {id:botId, name, scope:session} : null;
   txt('bd-name', esc(name));
   txt('bd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-botdetail');
@@ -208,7 +208,7 @@ function buildBotDetail(d) {
       <button type="button" class="btn btn-s" onclick="openBotStats(${bid},'${bnJs}')">📊 Статистика</button>
       ${b.is_owned === true && b.is_active === true ? `
         <button type="button" class="btn btn-s" onclick="openBotProfile(${bid})">🎨 Профиль бота</button>
-        <button type="button" class="btn btn-s" onclick="openBotSettings(${Number(bid)})">⚙️ Настройки Telegram</button>` : ''}
+        <button type="button" class="btn btn-s" onclick="openBotCardSettings(${Number(bid)})">⚙️ Настройки Telegram</button>` : ''}
     </div>
     ${mgmtSections.map(section => {
       const tiles = section.tiles.filter(tile => !tile.requiresActive || b.is_active);

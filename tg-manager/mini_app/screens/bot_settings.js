@@ -1,19 +1,60 @@
 // Поле меняется только после действия владельца: неизвестное не значит «выкл».
-const BOT_SETTINGS = {id:0, sequence:0, fields:[], changed:{}, invite:'', saving:new Set()};
+const BOT_SETTINGS = {id:0, sequence:0, fields:[], changed:{}, invite:'', saving:new Set(), scope:null, unconfirmed:false};
+const botSettingsEl = id => document.getElementById(id);
+function clearBotSettings() {
+  const state=BOT_SETTINGS;
+  if(!state.id) return;
+  ++state.sequence;
+  state.id=0; state.fields=[]; state.changed={}; state.invite=''; state.scope=null; state.unconfirmed=false;
+  botSettingsEl('botSettingsSave').disabled=true;
+  botSettingsEl('botSettingsIdentity').textContent='';
+  botSettingsEl('botSettingsFields').innerHTML='';
+  botSettingsEl('botSettingsStatus').textContent='';
+  botSettingsEl('botSettingsInviteBlock').style.display='none';
+  botSettingsEl('botSettingsInvite').removeAttribute('href');
+}
+function botSettingsScopeChanged(scope) {
+  if(BOT_SETTINGS.scope && BOT_SETTINGS.scope!==scope) {
+    closeModal('mo-bot-settings');
+    BOT_SETTINGS.saving=new Set();
+  }
+}
+function botSettingsCurrent(sequence,scope) {
+  return !!scope && scope===_editorAuth() && BOT_SETTINGS.sequence===sequence &&
+    botSettingsEl('mo-bot-settings').classList.contains('show');
+}
+function refreshBotSettings() {
+  const {id,sequence,scope}=BOT_SETTINGS;
+  if(botSettingsCurrent(sequence,scope)) return openBotSettings(id);
+}
+function openBotCardSettings(id) {
+  if(String(CUR_BOT?.id)!==String(id) || CUR_BOT.scope!==_editorAuth() ||
+      !botSettingsEl('s-botdetail').classList.contains('show')) return;
+  return openBotSettings(id);
+}
+function syncBotSettingsScope() {
+  if(BOT_SETTINGS.scope) _editorAuth();
+}
+window.addEventListener('focus',syncBotSettingsScope);
+window.addEventListener('pageshow',syncBotSettingsScope);
+window.addEventListener('storage',syncBotSettingsScope);
+document.addEventListener('visibilitychange',syncBotSettingsScope);
 async function openBotSettings(id, applied=false) {
   id=String(id);
-  const state=BOT_SETTINGS;
-  if (!applied && state.saving.has(id)) return;
+  const state=BOT_SETTINGS, scope=_editorAuth(), saving=state.saving;
+  if (!scope.token || !applied && saving.has(id)) return;
   if (!applied && state.id===id && Object.keys(state.changed).length &&
       document.getElementById('mo-bot-settings').classList.contains('show')) {
     const rev=state.sequence;
-    state.saving.add(id);
+    saving.add(id);
     try {
-      if (!await askConfirm('Обновить настройки и сбросить несохранённые изменения?') || rev!==state.sequence) return;
-    } finally { state.saving.delete(id); }
+      if (!await askConfirm('Обновить настройки и сбросить несохранённые изменения?') || !botSettingsCurrent(rev,scope)) return;
+    } finally { saving.delete(id); }
   }
   const sequence=++state.sequence;
-  state.id=id; state.fields=[]; state.changed={}; state.invite='';
+  state.id=id; state.fields=[]; state.changed={}; state.invite=''; state.scope=scope; state.unconfirmed=false;
+  const current=()=>botSettingsCurrent(sequence,scope);
+  botSettingsEl('botSettingsInvite').removeAttribute('href');
   document.getElementById('botSettingsSave').disabled=true;
   document.getElementById('botSettingsStatus').textContent='';
   document.getElementById('botSettingsFields').innerHTML='<div class="spin-wrap"><div class="spin"></div></div>';
@@ -21,8 +62,8 @@ async function openBotSettings(id, applied=false) {
   document.getElementById('botSettingsInviteBlock').style.display='none';
   showModal('mo-bot-settings');
   try {
-    const data=await api('/api/miniapp/bot/'+encodeURIComponent(id)+'/settings');
-    if(sequence!==state.sequence) return;
+    const data=await api('/api/miniapp/bot/'+encodeURIComponent(id)+'/settings',{editorScope:scope,editorActive:current});
+    if(!current()) return;
     state.fields=data.fields||[];
     document.getElementById('botSettingsIdentity').textContent=[data.bot?.first_name,...[...new Set([data.bot?.username,...(data.bot?.active_usernames||[])].filter(Boolean))].map(x=>'@'+x)].filter(Boolean).join(' · ')||'Бот';
     if(/^https:\/\/t\.me\/botinvite\/[A-Za-z0-9_]+$/.test(data.invite_link||'')) {
@@ -32,7 +73,7 @@ async function openBotSettings(id, applied=false) {
     document.getElementById('botSettingsFields').innerHTML='<fieldset id="botSettingsEditor" style="border:0;padding:0;margin:0;min-width:0">'+
       state.fields.map((field,index)=>botSettingsField(field,index,(data.settings||{})[field.key])).join('')+'</fieldset>';
   } catch(error) {
-    if(sequence!==state.sequence) return;
+    if(!current()) return;
     document.getElementById('botSettingsFields').textContent='';
     document.getElementById('botSettingsIdentity').textContent='Настройки Telegram';
     document.getElementById('botSettingsStatus').textContent=(applied?'Настройки применены, но перечитать их не удалось. ':'')+errRu(error,'Не удалось загрузить настройки. Повторите проверку.');
@@ -61,22 +102,22 @@ function botSettingsValue(field,value) {
 }
 function botSettingsChange(index,value) {
   const field=BOT_SETTINGS.fields[index];
-  if (!field || BOT_SETTINGS.saving.has(BOT_SETTINGS.id)) return;
+  if (!field || !botSettingsCurrent(BOT_SETTINGS.sequence,BOT_SETTINGS.scope) || BOT_SETTINGS.saving.has(BOT_SETTINGS.id)) return;
   if(value===''&&(field.type==='boolean'||field.type==='bool'||Array.isArray(field.choices))) delete BOT_SETTINGS.changed[field.key];
   else BOT_SETTINGS.changed[field.key]=(field.type==='boolean'||field.type==='bool')?value==='true':(field.type==='integer'||field.type==='int')?Number(value):value;
   const count=Object.keys(BOT_SETTINGS.changed).length;
-  document.getElementById('botSettingsSave').disabled=!count;
+  document.getElementById('botSettingsSave').disabled=!count || BOT_SETTINGS.unconfirmed;
+  if (BOT_SETTINGS.unconfirmed) return;
   document.getElementById('botSettingsStatus').textContent=count ? 'Изменено полей: '+count : '';
 }
 async function saveBotSettings() {
-  const state=BOT_SETTINGS, id=state.id, sequence=state.sequence, patch={...state.changed};
-  if (state.saving.has(id) || !Object.keys(patch).length) return;
-  const modal=document.getElementById('mo-bot-settings');
+  const state=BOT_SETTINGS, {id,sequence,scope,saving}=state, patch={...state.changed};
+  const current=()=>botSettingsCurrent(sequence,scope);
+  if (!current() || state.unconfirmed || saving.has(id) || !Object.keys(patch).length) return;
   const button=document.getElementById('botSettingsSave');
   const editor=document.getElementById('botSettingsEditor');
   const status=document.getElementById('botSettingsStatus');
-  const current=()=>sequence===state.sequence && modal.classList.contains('show');
-  state.saving.add(id);
+  saving.add(id);
   button.disabled=true;
   editor.disabled=true;
   let saved=false;
@@ -86,21 +127,37 @@ async function saveBotSettings() {
     const question='Изменить настройки бота?\n\n'+lines.join('\n');
     if (!await askConfirm(question.length>256 ? question.slice(0,253)+'…' : question) || !current()) return;
     status.textContent='Сохраняем настройки…';
-    await api('/api/miniapp/bot/'+encodeURIComponent(id)+'/settings',{method:'POST',body:JSON.stringify({settings:patch})});
+    const receipt=await api('/api/miniapp/bot/'+encodeURIComponent(id)+'/settings',{method:'POST',body:JSON.stringify({settings:patch}),editorScope:scope,editorActive:current});
+    if (!current()) return;
+    const applied=receipt?.applied, keys=Object.keys(patch);
+    if (receipt?.ok!==true || !applied || Array.isArray(applied) || typeof applied!=='object' ||
+        Object.keys(applied).length!==keys.length || !keys.every(k=>Object.hasOwn(applied,k)&&applied[k]===patch[k])) {
+      state.unconfirmed=true;
+      status.textContent='Telegram не подтвердил настройки. Обновите их перед повтором.';
+      return;
+    }
     saved=true;
     if (current()) {
       toast('Настройки применены');
       await openBotSettings(id,true);
     }
   } catch(error) {
-    if (current()) status.textContent=errRu(error,'Не удалось подтвердить сохранение');
+    if (current()) {
+      state.unconfirmed=error?.invalidSuccessBody===true;
+      status.textContent=state.unconfirmed?'Telegram не подтвердил настройки. Обновите их перед повтором.':
+        errRu(error,'Не удалось подтвердить сохранение');
+    }
   } finally {
-    state.saving.delete(id);
+    saving.delete(id);
     if (!saved && current()) {
       editor.disabled=false;
-      button.disabled=false;
-      button.focus();
+      button.disabled=state.unconfirmed;
+      (state.unconfirmed ? botSettingsEl('botSettingsRefresh') : button)?.focus();
     }
   }
 }
-function copyBotInvite() { if(BOT_SETTINGS.invite) copyText(BOT_SETTINGS.invite); }
+function botSettingsInviteCurrent() {
+  const {invite,sequence,scope}=BOT_SETTINGS;
+  return !!invite && botSettingsCurrent(sequence,scope);
+}
+function copyBotInvite() { if(botSettingsInviteCurrent()) copyText(BOT_SETTINGS.invite); }
