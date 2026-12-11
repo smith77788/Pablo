@@ -3115,9 +3115,12 @@ async def cb_op_cancel(
         # Набор состояний теперь в запросе, а не только в прочитанной выше
         # карточке: между чтением статуса и этой записью операция успевает
         # стартовать или завершиться, и запрос без фильтра переписывал её итог.
-        await _obus.cancel(pool, op_id, user_id)
+        cancelled = await _obus.cancel(pool, op_id, user_id)
     except Exception:
         await callback.answer("⚠️ Не удалось отменить операцию. Попробуйте ещё раз через минуту.", show_alert=True)
+        return
+    if not cancelled:
+        await callback.answer("Не удалось подтвердить отмену: состояние изменилось. Обновите отчёт.", show_alert=True)
         return
     await callback.answer("🛑 Операция отменена", show_alert=False)
     kb = InlineKeyboardBuilder()
