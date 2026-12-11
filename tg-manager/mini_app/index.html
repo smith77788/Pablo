@@ -14639,17 +14639,6 @@ async function saveAutoReply() {
 
 
 
-async function toggleFunnel(id, el) {
-  const wasOn = el.classList.contains('on');
-  el.classList.toggle('on',!wasOn); el.classList.toggle('off',wasOn);
-  try {
-    await api('/api/miniapp/funnel/'+id+'/toggle', {method:'PUT'});
-    toast(wasOn?'Воронка остановлена':'Воронка запущена');
-  } catch(e) {
-    el.classList.toggle('on',wasOn); el.classList.toggle('off',!wasOn); toast('⚠️ '+errRu(e,'Ошибка'));
-  }
-}
-
 // ── Accounts ───────────────────────────────────────────
 async function removeChannel(chId, _el, label) {
   const note = 'Он пропадёт из списков и не будет браться в работу; импорт с аккаунтов его не вернёт. Сам канал в Telegram не удаляется — для этого «💥 Удалить в Telegram». Вернуть: «🗑 Удалённые и недоступные».';
@@ -19365,12 +19354,21 @@ function paintFunnelToggle(on) {
 async function toggleFunnelFromDetail(el=document.getElementById('fd-toggle')) {
   const ctx=funnelDetailAction(), head=document.getElementById('fd-toggle-head');
   if(!ctx||ctx.view.busy||!el||el!==document.getElementById('fd-toggle')||el.disabled)return;
-  const {view,id,scope,active}=ctx, key='funnel-step:'+id, unknown='funnel-check:'+id;
+  const {view,id,scope,active}=ctx;
   const retained=()=>_funnelDetailRead===view&&el.isConnected&&TK!==false&&scope===_editorAuth();
-  if(scope.pending.has(key))return;
-  const check=scope.pending.has(unknown);
+  const list=BOT_FUNNEL_VIEW;
+  return changeFunnelStatus(id,scope,active,retained,paintFunnelToggle,
+    busy=>el.disabled=head.disabled=busy,false,
+    ()=>{if(list?.scope===scope&&list===BOT_FUNNEL_VIEW)list.uncertain?.(id);});
+}
+
+async function changeFunnelStatus(id,scope,active,retained,paint,disable,checkFirst,invalidate) {
+  const key='funnel-step:'+id, unknown='funnel-check:'+id;
+  if(!active()||scope.pending.has(key))return;
+  const check=checkFirst||scope.pending.has(unknown);
   scope.pending.set(unknown,true);
-  el.disabled=head.disabled=true;
+  invalidate?.();
+  disable(true);
   const request=_apiRaw('/api/miniapp/funnel/'+id+(check?'/steps':'/toggle'),
     {method:check?'GET':'PUT',editorScope:scope,editorActive:active});
   scope.pending.set(key,request);
@@ -19380,14 +19378,14 @@ async function toggleFunnelFromDetail(el=document.getElementById('fd-toggle')) {
     const state=check?(r?.funnel?.id===id?r.funnel:null):(r?.ok===true?r:null);
     if(typeof state?.is_active!=='boolean')throw Error('Статус не подтверждён');
     scope.pending.delete(unknown);
-    paintFunnelToggle(state.is_active);
+    paint(state.is_active);
   } catch(e) {
-    if(active())paintFunnelToggle(null);
+    if(active())paint(null);
   } finally {
     scope.pending.delete(key);
     if(retained()){
-      if(!active())paintFunnelToggle(null);
-      el.disabled=head.disabled=false;
+      if(!active())paint(null);
+      disable(false);
     }
   }
 }
