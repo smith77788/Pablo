@@ -11791,8 +11791,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             except Exception:  # учёт реакции не должен ломать применение
                 log.debug("next_actions feedback applied", exc_info=True)
             return _json_resp(result)
-        except _obus.DeadLetterSourceBusy as exc:
-            return _err(str(exc), 503)
+        except _obus.DeadLetterSourceBusy:
+            log.warning("next_actions: источник повтора занят")
+            return _err("Не удалось подтвердить источник повтора. Повтор не запущен; попробуйте позже.", 503)
         except _obus.DeadLetterReceiptPending as exc:
             return _err(str(exc), 409)
         except PermissionError as exc:

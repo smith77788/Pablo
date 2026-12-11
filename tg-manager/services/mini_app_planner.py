@@ -597,8 +597,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     pool, uid, src["op_type"], params,
                     total_items=int(src["total_items"] or 0),
                     scheduled_for=when, label=label)
-            except _obus.DeadLetterSourceBusy as exc:
-                return _err(str(exc), 503)
+            except _obus.DeadLetterSourceBusy:
+                log.warning("planner reschedule: источник повтора занят")
+                return _err("Не удалось подтвердить источник повтора. Повтор не запущен; попробуйте позже.", 503)
             except (_obus.ProjectPublishReviewRequired, _obus.DeadLetterReceiptPending) as exc:
                 return _err(str(exc), 409)
             except PermissionError as exc:

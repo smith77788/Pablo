@@ -14811,6 +14811,11 @@ async def _exec_bot_factory_multi(
                             return {"status": "requeue", "defer_s": wait + 60,
                                     "reason": "BotFather ограничил аккаунт; план сохранён"}
                         return {"status": "partial" if created_count else "failed", "ok": created_count,
+                                "failed": 1 if not created_count else 0,
+                                "summary": ("BotFather ограничил аккаунт; создано: "
+                                            f"{created_count}, остальные цели не взяты"
+                                            if created_count else
+                                            "BotFather ограничил аккаунт; новый диалог не открыт"),
                                 "reason": "BotFather ограничил аккаунт; новый диалог не открыт"}
                     continue
                 # Успех или обычная ошибка — аккаунт выбран на этот шаг.
@@ -19149,10 +19154,14 @@ async def _exec_check_accounts_health(
         )
     except Exception as exc:
         log.warning("check_accounts_health: cannot confirm probe admission (%s)", type(exc).__name__)
-        return {"status": "partial", "reason": "Не удалось подтвердить условия проверки аккаунтов"}
+        return {"status": "partial", "ok": 0, "failed": 0,
+                "summary": "Не удалось подтвердить условия проверки аккаунтов",
+                "reason": "Не удалось подтвердить условия проверки аккаунтов"}
     if not opened["attempt_intact"]:
         await _verdict_store.settle_deferred_intent(pool, op_id, owner_id, _WORKER_ID, claimed_at)
-        return {"status": "partial", "reason": "Попытка проверки не подтверждена"}
+        return {"status": "partial", "ok": 0, "failed": 0,
+                "summary": "Попытка проверки не подтверждена",
+                "reason": "Попытка проверки не подтверждена"}
 
     admitted = set(opened["eligible_ids"])
     n_rejected = len(accounts) - len(admitted)
@@ -19360,7 +19369,8 @@ async def _exec_check_accounts_health(
 
     if attempt_ended:
         await _verdict_store.settle_deferred_intent(pool, op_id, owner_id, _WORKER_ID, claimed_at)
-        return {"status": "partial", "checked": probed,
+        return {"status": "partial", "checked": probed, "ok": probed, "failed": 0,
+                "summary": "Попытка проверки перестала быть текущей",
                 "reason": "Попытка проверки перестала быть текущей"}
 
     if admission_unavailable:
@@ -19371,7 +19381,8 @@ async def _exec_check_accounts_health(
         )
         if save_unavailable:
             summary += f"\nПодтверждение сохранения не получено: {save_unavailable}."
-        return {"status": "partial", "checked": probed, "superseded": superseded,
+        return {"status": "partial", "checked": probed, "ok": probed, "failed": 0,
+                "superseded": superseded,
                 "save_unavailable": save_unavailable, "status_counts": status_counts,
                 "confirmed_probe_journal_entries": confirmed_probe_journal_entries,
                 "reason": reason, "summary": summary}
@@ -19427,6 +19438,8 @@ async def _exec_check_accounts_health(
     return {
         "status": "partial" if superseded or save_unavailable or status_counts.get("session_busy") else "done",
         "checked": probed,
+        "ok": probed - errors - superseded if probed else probed,
+        "failed": errors,
         "superseded": superseded,
         "save_unavailable": save_unavailable,
         "deactivated": deactivated,
@@ -20899,7 +20912,7 @@ async def _exec_reclassify_channels(
                 if current and current["status"] == "running":
                     await _recover_claimed_dispatch(
                         pool, op_id, owner_id, claimed_at, where="catalogue_owner_intent")
-                return {"status": "partial", "checked": checked,
+                return {"status": "partial", "checked": checked, "ok": checked, "failed": 0,
                         "summary": "Допуск к записи каталога не подтверждён. Данные не изменены."}
 
         # Карточка канала приводится к тому, что сейчас в Telegram: имя, ссылка,
@@ -21062,6 +21075,8 @@ async def _exec_reclassify_channels(
                    + upd_note + cnt_note + guard_note + err_note)
         return {
             "status": "partial" if partial else "done",
+            "ok": kept + refreshed,
+            "failed": local_failures + skipped_roles,
             "owned": kept,
             "roles_unconfirmed": skipped_roles,
             "foreign_removed": removed,

@@ -96,6 +96,7 @@ def setup_routes(app: web.Application, pool) -> None:
             data = await farm_catalogue.list_bookmarks(
                 pool, uid, kind=request.query.get("kind", ""), search=request.query.get("q", ""))
         except UndefinedTableError:
+            log.warning("farm_catalogue_list: таблица каталога фермы ещё не создана")
             return _err("Раздел Фермы в каталоге пока недоступен", 503)
         response = _json_resp({"ok": True, **data})
         response.headers["Cache-Control"] = "no-store"
@@ -115,6 +116,7 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             count = await farm_catalogue.set_bookmarks(pool, uid, ids, pinned=pinned)
         except UndefinedTableError:
+            log.warning("farm_catalogue_set: таблица каталога фермы ещё не создана")
             return _err("Раздел Фермы в каталоге пока недоступен", 503)
         if count is None:
             return _err("Не все ресурсы доступны для добавления. Обновите выборку: ничего не добавлено.", 409)
