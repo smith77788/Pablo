@@ -29,7 +29,7 @@ export function renderQueueCounters({all, done, running, pending, paused, failed
 }
 
 export function renderQueueNotifications({
-  unread, kinds, pref, unreadOnly, rows, hasMore, expanded, txt, esc, empty, num, ago, dayLabel, read, setKind, toggleUnread, resetFilters, reload, loadMore,
+  unread, kinds, pref, unreadOnly, rows, hasMore, expanded, txt, esc, empty, num, ago, dayLabel, read, setKind, toggleUnread, resetFilters, reload, loadMore, current = () => true,
 }) {
   compactQueueStyles();
   const focus = document.activeElement?.id;
@@ -78,9 +78,10 @@ export function renderQueueNotifications({
   document.querySelectorAll('#nfList details').forEach(el => {
     const id = el.id.slice(3);
     el.querySelector('summary').addEventListener('click', () => {
-      if (!el.open) read(id);
+      if (el.isConnected && current() && !el.open) read(id);
     });
     el.querySelector('[data-nf-open]')?.addEventListener('click', () => {
+      if (!el.isConnected || !current()) return;
       const link = rows.find(x => x.id === id)?.link;
       const door = notificationDoor(link);
       if (door) { read(id); door(link.arg); }
