@@ -130,3 +130,89 @@ for(const width of [320,390]) {
     assert.deepEqual(errors,[]);
   });
 }
+
+for(const width of [320,390]) {
+  test(width+'px discards already-rendered private rows when paired browser proof changes',async t=>{
+    const context=await browser.newContext({viewport:{width,height:820},isMobile:true,hasTouch:true,serviceWorkers:'block'});
+    t.after(()=>context.close());
+    const page=await context.newPage(), peer=await context.newPage();
+    page.setDefaultTimeout(2600);
+    const reads=[],proofs=[],writes=[];
+    await context.route('**/*',async r=>{
+      const req=r.request(),u=new URL(req.url()),url=u.pathname;
+      if(url.endsWith('/telegram-web-app.js'))return r.fulfill({contentType:'application/javascript',body:''});
+      if(u.hostname!=='fixture.invalid'||req.resourceType()==='document'&&req.frame().parentFrame())return r.abort();
+      if(url==='/paired-peer')return r.fulfill({contentType:'text/html',body:'<title>Test shared storage</title>'});
+      if(url==='/api/miniapp/pair/exchange'){
+        const proof=req.postDataJSON()?.device_token;
+        proofs.push(proof);
+        return r.fulfill({json:{token:'paired-'+proofs.length}});
+      }
+      if(/^\/api\/miniapp\/account\/\d+\/sessions$/.test(url)){
+        const id=url.split('/').at(-2);
+        reads.push([id,req.headers().authorization]);
+        const visible=id==='19'?'Фикстура старого устройства':'Фикстура другого устройства';
+        return r.fulfill({json:{...body,sessions:[{...body.sessions[0],device:visible,ip:'192.0.2.15'}]}});
+      }
+      if(url.includes('/session/')||url.endsWith('/security/close_foreign')){
+        writes.push(url);return r.abort();
+      }
+      if(url.startsWith('/api/'))return r.fulfill({json:{ok:true,items:[],rows:[],stats:{}}});
+      const file=path.resolve(output,url.replace(/^\/miniapp\//,'')||'index.html');
+      if(!file.startsWith(output+path.sep)||!fs.existsSync(file)||!fs.statSync(file).isFile())return r.fulfill({status:404});
+      return r.fulfill({path:file});
+    });
+    await page.addInitScript(()=>{
+      if(window.top!==window.self)return;
+      window.__lzNoIdle=true;
+      const noop=()=>{};
+      // Empty initData keeps the real paired-browser exchange path.
+      const wa={initData:'',initDataUnsafe:{},colorScheme:'dark',themeParams:{},
+        platform:'unknown',version:'8.0',ready:noop,expand:noop,onEvent:noop,offEvent:noop,
+        setHeaderColor:noop,setBackgroundColor:noop,setBottomBarColor:noop,
+        HapticFeedback:{impactOccurred:noop},BackButton:{show:noop,hide:noop,onClick:noop}};
+      Object.defineProperty(window,'Telegram',{get:()=>({WebApp:wa}),set:noop});
+      localStorage.setItem('ig_device_token','paired-proof-a');
+    });
+    await page.goto('https://fixture.invalid/miniapp/');
+    await page.waitForFunction(()=>typeof TK==='string' && _deviceProof==='paired-proof-a' && window.__appBooted);
+    assert.equal(await page.locator('#fatal-boot').isVisible(),false,await page.locator('#fatal-boot').textContent());
+    await peer.goto('https://fixture.invalid/paired-peer');
+    const list=page.locator('#accsess-body');
+    const open=id=>page.evaluate(id=>{openAccountSessions(id);},id);
+    await open('19');
+    await list.getByText('Фикстура старого устройства',{exact:false}).waitFor();
+
+    // The same verified device renews silently and must keep the open rows.
+    await page.waitForFunction(()=>!_reAuthInFlight);
+    const tokenBefore=await page.evaluate(()=>TK);
+    await page.evaluate(()=>_reAuth());
+    assert.notEqual(await page.evaluate(()=>TK),tokenBefore);
+    await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));
+    assert.equal(await list.getByText('Фикстура старого устройства',{exact:false}).count(),1);
+    assert.ok(proofs.length>=2&&proofs.every(value=>value==='paired-proof-a'));
+    await page.evaluate(()=>push('s-notifications'));
+    // Use the real cross-document storage event, not a direct auth-global edit.
+    await peer.evaluate(()=>localStorage.setItem('ig_device_token','paired-proof-b'));
+    await page.waitForFunction(()=>!document.getElementById('accsess-body').textContent.includes('192.0.2.15'));
+    await page.evaluate(()=>back());
+    await list.getByText('Сеанс изменился',{exact:false}).waitFor();
+    assert.equal(await list.getByText('Фикстура старого устройства',{exact:false}).count(),0);
+    assert.equal(await list.getByRole('button',{name:/Это я|Завершить|Повторить/}).count(),0);
+    await page.getByRole('button',{name:'Обновить',exact:true}).filter({visible:true}).tap();
+    assert.equal(reads.length,1);
+
+    // A matched replacement credential admitted by the real PWA exchange can open an explicit new source.
+    const newToken=await page.evaluate(async()=>{TK=await acquireSessionToken();back();return TK;});
+    await open('27');
+    await list.getByText('Фикстура другого устройства',{exact:false}).waitFor();
+    assert.deepEqual(reads.map(([id])=>id),['19','27']);
+    assert.equal(reads[1][1],'Bearer '+newToken);
+    assert.equal(proofs.at(-1),'paired-proof-b');
+    // In-document proof mutation does not generate a storage event; activation still clears.
+    await page.evaluate(()=>{localStorage.removeItem('ig_device_token');window.dispatchEvent(new Event('focus'));});
+    await list.getByText('Сеанс изменился',{exact:false}).waitFor();
+    assert.equal(await list.getByText('192.0.2.15').count(),0);
+    assert.deepEqual(writes,[]);
+  });
+}

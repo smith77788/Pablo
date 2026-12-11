@@ -60,21 +60,34 @@ def pool():
 
 
 @pytest.fixture(autouse=True)
-def _clean(pool):
+def _clean(pool, monkeypatch):
     from services import op_worker
 
-    _run(pool.execute(
-        "DELETE FROM operation_queue WHERE owner_id >= 990000 "
-        "AND status IN ('pending','running')"))
-    _run(pool.execute(
-        "DELETE FROM platform_users WHERE user_id = ANY($1::bigint[])",
-        [OWNER, OTHER_OWNER]))
-    op_worker._active_op_ids.clear()
-    op_worker._shutting_down = False
-    yield
-    _run(pool.execute(
-        "DELETE FROM platform_users WHERE user_id = ANY($1::bigint[])",
-        [OWNER, OTHER_OWNER]))
+    async def clean_rows():
+        owners = [OWNER, OTHER_OWNER]
+        async with pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                "DELETE FROM operation_queue WHERE owner_id = ANY($1::bigint[])", owners)
+            await conn.execute(
+                "DELETE FROM platform_users WHERE user_id = ANY($1::bigint[])", owners)
+
+    # This fixture replaces the guarded executor with a recording fake. Its
+    # registrations are not real work; don't retain them in the shared worker.
+    monkeypatch.setattr(op_worker, "_active_op_ids", set())
+    monkeypatch.setattr(op_worker, "_active_op_tasks", set())
+    monkeypatch.setattr(op_worker, "_op_started_mono", {})
+    monkeypatch.setattr(op_worker, "_shutting_down", False)
+    _run(clean_rows())
+    try:
+        yield
+    finally:
+        async def wait_for_fakes():
+            if op_worker._active_op_tasks:
+                await asyncio.gather(*tuple(op_worker._active_op_tasks))
+        try:
+            _run(wait_for_fakes())
+        finally:
+            _run(clean_rows())
 
 
 @pytest.fixture

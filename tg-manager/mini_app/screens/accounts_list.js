@@ -691,16 +691,31 @@ function _accSessionsScope(scope) {
   return TK && scope?.proof && scope.proof===_deviceProof && scope===_editorAuth();
 }
 
-function retireAccountSessionsRead() {
+const _accSessionsReopen = 'Сеанс изменился. Откройте список заново из карточки аккаунта.';
+function retireAccountSessionsRead(message) {
   _accSessionRead = null;
-  txt('accsess-body', invalidResourceNotice('Откройте сеансы заново из карточки аккаунта.'));
+  txt('accsess-body', invalidResourceNotice(message || 'Откройте сеансы заново из карточки аккаунта.'));
 }
+
+function _observeAccountSessionsRead() {
+  const view = _accSessionRead;
+  if (view && STACK.includes('s-accsessions') && !_accSessionsScope(view.scope))
+    retireAccountSessionsRead(_accSessionsReopen);
+}
+for (const event of ['focus','pageshow']) window.addEventListener(event, _observeAccountSessionsRead);
+document.addEventListener('visibilitychange', _observeAccountSessionsRead);
+window.addEventListener('storage', event => {
+  if (event.key === DEVICE_TOKEN_KEY || event.key == null) _observeAccountSessionsRead();
+});
+const _accSessionsScreen = document.getElementById('s-accsessions');
+if (_accSessionsScreen)
+  new MutationObserver(_observeAccountSessionsRead).observe(_accSessionsScreen, {attributeFilter:['class']});
 
 function refreshAccountSessions() {
   const view = _accSessionRead;
   if (!view || STACK.at(-1)!=='s-accsessions') return;
   if (!_accSessionsScope(view.scope)) {
-    txt('accsess-body', invalidResourceNotice('Сеанс изменился. Откройте список заново из карточки аккаунта.'));
+    retireAccountSessionsRead(_accSessionsReopen);
     return;
   }
   return openAccSessions(view.id);
@@ -720,7 +735,7 @@ async function openAccSessions(accId) {
   const fallback = () => {
     if (!mounted()) return;
     if (!_accSessionsScope(scope)) {
-      txt('accsess-body', invalidResourceNotice('Сеанс изменился. Откройте список заново из карточки аккаунта.'));
+      retireAccountSessionsRead(_accSessionsReopen);
     } else {
       txt('accsess-body', errHtml('Загрузка остановлена.', retryCall('refreshAccountSessions')));
     }
