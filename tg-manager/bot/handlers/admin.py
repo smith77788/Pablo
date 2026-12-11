@@ -3562,12 +3562,14 @@ async def _adm_set_error_report_status(
 async def notify_new_platform_user(
     bot, pool: asyncpg.Pool, user_id: int, username: str | None, first_name: str
 ) -> None:
-    """Send a generic signup alert only to explicitly configured permanent admins.
+    """Карточка подтверждённой регистрации в личку постоянным администраторам.
 
-    Keep the caller's legacy signature, but do not read or disclose signup
-    metadata. Temporary admin access does not subscribe a recipient.
+    Только данные Telegram, полученные при регистрации; без запросов к CRM,
+    телефонам и сессиям. Временный вход в админку не подписывает на карточки.
     """
     if not _NOTIFY_NEW_USERS:
+        return
+    if isinstance(user_id, bool) or not isinstance(user_id, int) or not 0 < user_id < 2**52:
         return
 
     recipients: set[int] = set()
@@ -3583,10 +3585,31 @@ async def notify_new_platform_user(
         log.debug("new_platform_user: no permanent admin recipients configured")
         return
 
+    from bot.handlers.admin_users import AdminUserCb
+    from services.security import validate_username
+
+    name = " ".join(first_name.split())[:128] if isinstance(first_name, str) else ""
+    handle = username.strip().lstrip("@") if isinstance(username, str) else ""
+    handle = handle if validate_username(handle) else ""
+    text = (
+        "🆕 <b>Новая регистрация в Infragram</b>\n\n"
+        f"👤 Имя: <b>{_html.escape(name or 'Без имени')}</b>\n"
+        f"Имя пользователя: {'@' + handle if handle else 'не указано'}\n"
+        f"ID Telegram: <code>{user_id}</code>"
+    )
+    kb = InlineKeyboardBuilder()
+    kb.button(text="👤 Карточка пользователя",
+              callback_data=AdminUserCb(action="user_actions", user_id=user_id))
+    kb.button(text="💬 Профиль Telegram",
+              url=f"https://t.me/{handle}" if handle else f"tg://user?id={user_id}")
+    kb.adjust(1)
+    markup = kb.as_markup()
+
     failures = 0
     for admin_id in sorted(recipients):
         try:
-            await bot.send_message(admin_id, "🆕 Новая регистрация в Infragram.")
+            await bot.send_message(admin_id, text, parse_mode="HTML", reply_markup=markup,
+                                   disable_web_page_preview=True)
         except Exception:
             # Telegram exceptions may contain request contents and chat IDs.
             failures += 1
