@@ -1517,6 +1517,8 @@ def setup_routes(app: web.Application, pool) -> None:
             if not candidates:
                 if await _obus.has_pending_dead_letter_receipt(pool, uid, 7 * 24):
                     return _err(_obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE, 409)
+                if await _obus.has_restore_review_hold(pool, uid, 7 * 24):
+                    return _err(op_status.RESTORE_REVIEW_MESSAGE, 409)
                 return _json_resp({"ok": True, "retried": 0,
                                    "note": "Недоведённых операций за неделю нет"})
         except Exception:

@@ -38,7 +38,8 @@ async def _schema(pool):
             finished_at timestamptz, done_items integer, params jsonb,
             owner_id bigint DEFAULT 9729771, op_type text DEFAULT 'bulk_join',
             label text, total_items integer DEFAULT 3, created_at timestamptz DEFAULT NOW(),
-            dead_letter_receipt_due_at timestamptz, journal_pruned boolean DEFAULT false
+            dead_letter_receipt_due_at timestamptz, journal_pruned boolean DEFAULT false,
+            last_error text
         );
         CREATE TABLE public.broadcasts (
             id integer PRIMARY KEY, status text NOT NULL, status_note text,
@@ -252,6 +253,16 @@ async def test_restore_hold_denies_history_based_replay_on_bot_and_signed_api(mo
                     assert res.status == 409, (path, await res.text())
                     assert message in await res.text()
             async with client.post("/api/miniapp/operations/retry_failed", headers=bearer, json={}) as res:
+                assert res.status == 409
+                assert message in await res.text()
+            foreign = {"Authorization": "Bearer " + make_token(owner + 1, secret)}
+            async with client.post("/api/miniapp/operations/retry_failed", headers=foreign, json={}) as res:
+                assert res.status == 200
+                assert (await res.json())["retried"] == 0
+            await pool.execute(
+                "UPDATE operation_queue SET created_at=now()-interval '8 days' WHERE owner_id=$1", owner
+            )
+            async with client.post("/api/miniapp/operations/retry_failed", headers=bearer, json={}) as res:
                 assert res.status == 200
                 assert (await res.json())["retried"] == 0
 
@@ -276,3 +287,114 @@ async def test_restore_hold_denies_history_based_replay_on_bot_and_signed_api(mo
         with pytest.raises(OrdinaryAdmissionReached):
             await operation_bus.submit(pool, owner, "bulk_join", {"retry_of_op":3})
         assert await pool.fetchval("SELECT count(*) FROM public.operation_queue") == 3
+
+
+@pytest.mark.parametrize("surface", ["queue", "dashboard"])
+async def test_bot_explains_owned_cold_restore_hold_on_retry_all(surface, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot.handlers.botmother_menu import cb_ops_retry_all_failed
+    from bot.handlers.mass_ops import cb_retry_all_failed
+    from services import operation_bus, op_status
+
+    async def no_submit(*_args, **_kwargs):
+        pytest.fail("restore-held work must not reach submission")
+
+    monkeypatch.setattr(operation_bus, "submit", no_submit)
+    owner = 9729771
+    async with _isolated_database() as pool:
+        await _schema(pool)
+        await pool.execute("""
+            INSERT INTO operation_queue (id,status,result,params,done_items)
+            VALUES (1,'running','{"partial":1}','{}',1)
+        """)
+        await bk.restore_archive(pool, await bk.create_archive(pool, exclude=set()))
+
+        async def press(user_id):
+            callback = SimpleNamespace(answer=AsyncMock(), from_user=SimpleNamespace(id=user_id))
+            if surface == "queue":
+                await cb_retry_all_failed(callback, SimpleNamespace(), pool)
+            else:
+                await cb_ops_retry_all_failed(callback, pool)
+            callback.answer.assert_awaited_once()
+            assert callback.answer.await_args.kwargs == {"show_alert": True}
+            return callback.answer.await_args.args[0]
+
+        empty = "Нет неудачных операций для повторного запуска."
+        assert await press(owner + 1) == empty
+        assert await press(owner) == op_status.RESTORE_REVIEW_MESSAGE
+        await pool.execute("""
+            INSERT INTO operation_queue (id,status,dead_letter_receipt_due_at)
+            VALUES (2,'failed',now())
+        """)
+        assert await press(owner) == operation_bus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE
+        await pool.execute("DELETE FROM operation_queue WHERE id=2")
+        await pool.execute("UPDATE operation_queue SET created_at=now()-interval '2 days' WHERE id=1")
+        assert await press(owner) == empty
+        assert await pool.fetchval("SELECT count(*) FROM operation_queue") == 1
+        assert tuple(await pool.fetchrow("SELECT status, done_items FROM operation_queue WHERE id=1")) == (
+            "failed", 1,
+        )
+
+
+async def test_copilot_cold_restore_review_is_not_recorded_as_an_applied_retry(monkeypatch):
+    from unittest.mock import AsyncMock
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from services import llm_gate, mini_app_api, next_actions, operation_bus, op_status, platform_ban
+    from services.mini_app_auth import make_token
+
+    owner, secret = 9729771, "local-copilot-restore-fixture"
+    monkeypatch.setattr(mini_app_api, "_bot_token", lambda: secret)
+    monkeypatch.setattr(llm_gate, "attach", lambda _pool: None)
+    monkeypatch.setattr(platform_ban, "is_banned", AsyncMock(return_value=False))
+    feedback = AsyncMock()
+    monkeypatch.setattr(next_actions, "record_feedback", feedback)
+
+    async def no_submit(*_args, **_kwargs):
+        pytest.fail("restore-held work must not reach submission")
+
+    monkeypatch.setattr(operation_bus, "submit", no_submit)
+    async with _isolated_database() as pool:
+        await _schema(pool)
+        await pool.execute("""
+            INSERT INTO operation_queue (id,status,result,params,done_items)
+            VALUES (1,'running','{"partial":1}','{}',1)
+        """)
+        await bk.restore_archive(pool, await bk.create_archive(pool, exclude=set()))
+        app = web.Application()
+        mini_app_api.setup_routes(app, pool)
+        app.on_startup.clear()  # The signed request route is real; background work is not needed.
+
+        async with TestClient(TestServer(app)) as client:
+            async def request(user_id, action="review_failed_ops"):
+                headers = {"Authorization": "Bearer " + make_token(user_id, secret)} if user_id else {}
+                async with client.post("/api/miniapp/next_actions/apply", headers=headers, json={"id": action}) as reply:
+                    return reply.status, await reply.json()
+
+            assert (await request(None))[0] == 401
+            status, data = await request(owner)
+            assert status == 409
+            assert data["error"] == op_status.RESTORE_REVIEW_MESSAGE
+            feedback.assert_not_awaited()
+
+            await pool.execute("""
+                INSERT INTO operation_queue (id,status,dead_letter_receipt_due_at)
+                VALUES (2,'failed',now())
+            """)
+            status, data = await request(owner)
+            assert status == 409 and data["error"] == operation_bus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE
+            feedback.assert_not_awaited()
+
+            status, data = await request(owner, "synthetic_unsupported_action")
+            assert status == 400 and data["error"] != op_status.RESTORE_REVIEW_MESSAGE
+            feedback.assert_not_awaited()
+
+            status, data = await request(owner + 1)
+            assert status == 200 and op_status.RESTORE_REVIEW_MESSAGE not in str(data)
+            feedback.assert_awaited_once_with(pool, owner + 1, "review_failed_ops", "applied")
+            assert tuple(await pool.fetchrow(
+                "SELECT status,done_items FROM operation_queue WHERE id=1",
+            )) == ("failed", 1)
+            assert await pool.fetchval("SELECT count(*) FROM operation_queue") == 2

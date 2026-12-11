@@ -16,6 +16,16 @@ class _Pool:
     async def fetch(self, q, *a):
         return self._rows
 
+    async def fetchval(self, query, *args):
+        # Empty fixture still exercises both owner-scoped reason checks.
+        assert "SELECT EXISTS" in query and "owner_id=$1" in query
+        assert args[:2] == (1, 24)
+        if len(args) == 2:
+            assert "dead_letter_receipt_due_at IS NOT NULL" in query
+        else:
+            assert len(args) == 3 and "starts_with" in query
+        return False
+
 
 async def test_retry_skips_mass_publish_and_submits_rest(monkeypatch):
     calls = []
@@ -68,6 +78,7 @@ async def test_retry_empty(monkeypatch):
     monkeypatch.setattr(obus, "submit", fake_submit)
     res = await _retry_failed_ops_core(_Pool([]), uid=1)
     assert (res["ok"], res["retried"], res["skipped"]) == (True, 0, 0)
+    assert res["receipt_pending"] is res["restore_review_required"] is False
 
 
 async def test_build_ecosystem_core_creates_and_adds_channels(monkeypatch):

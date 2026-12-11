@@ -1294,6 +1294,9 @@ async def cb_ops_retry_all_failed(
                        else _obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE)
             await callback.answer(message, show_alert=True)
             return
+        if res.get("restore_review_required"):
+            await callback.answer(_ost.RESTORE_REVIEW_MESSAGE, show_alert=True)
+            return
         await callback.answer("Нет неудачных операций для повторного запуска.", show_alert=True)
         return
     await callback.answer(
