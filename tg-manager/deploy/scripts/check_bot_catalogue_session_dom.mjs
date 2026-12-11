@@ -760,6 +760,22 @@ for(const width of [320,390])test(`${width}px bot funnel screen rejects stale da
   await list.getByRole('switch',{name:'Активность воронки'}).click();
   const admitted=await p.evaluate(()=>window.fixtureFunnelActions.map((a,i)=>i===0?a:a[0]));
   assert.deepEqual(admitted,[[32,'Fixture Beta retried'],32],'Back preserves controls of the current owned list');
+  const emptyOwned=await open(22,10);
+  await emptyOwned({funnels:[]});
+  const emptyCreate=list.getByRole('button',{name:'➕ Создать воронку',exact:true});
+  const staleCreate=await emptyCreate.elementHandle();
+  await emptyCreate.click();
+  assert.equal(await p.evaluate(()=>window.fixtureFunnelActions.at(-1)),'create');
+  const emptyOther=await open(11,11);
+  await p.evaluate(()=>{CUR_BOT={id:22,name:'Owner bot 22'};});
+  await emptyOther({funnels:[]});
+  await list.getByText('Нет воронок',{exact:true}).waitFor();
+  assert.equal(await emptyCreate.count(),0,'mismatched bot does not get a create CTA');
+  await p.evaluate(()=>{window.fixtureFunnelActions=[];});
+  await staleCreate.evaluate(btn=>btn.click());
+  await p.evaluate(()=>document.querySelector('#s-botfunnels .hdr-meta button').click());
+  assert.deepEqual(await p.evaluate(()=>window.fixtureFunnelActions),[],'neither stale CTA nor mismatched header opens a modal');
+  await(await open(22,12))(item('Fixture Beta retried',32));
   await list.getByText('Fixture Beta retried',{exact:true}).click();
   await p.locator('#s-funneldetail.show').waitFor();
   await p.evaluate(()=>{

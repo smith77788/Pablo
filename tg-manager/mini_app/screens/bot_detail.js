@@ -231,6 +231,10 @@ function buildBotDetail(d) {
 
 // ── Bot Funnels ────────────────────────────────────────
 let _botFunnelsVisibility;
+function clickBotFunnelCreate(btn) {
+  if(!btn?.isConnected||!btn.closest('#s-botfunnels.show #bfList')||STACK.at(-1)!=='s-botfunnels')return;
+  document.querySelector('#s-botfunnels .hdr-meta button')?.click();
+}
 async function openBotFunnels(botId, botName) {
   const screen='s-botfunnels', id=typeof botId==='string'?botId:Number.isSafeInteger(botId)?String(botId):'', session=_editorAuth();
   const host=document.getElementById(screen), list=document.getElementById('bfList');
@@ -241,7 +245,7 @@ async function openBotFunnels(botId, botName) {
   const read=_botStartRead(screen,id);
   txt('bf-name', 'Воронки · '+esc(botName));
   txt('bfList', '<div class="spin-wrap"><div class="spin"></div></div>');
-  push(screen);
+  push('s-botfunnels');
   const attached=()=>_botScreenReads.get(screen)===read&&STACK.includes(screen);
   const visible=()=>attached()&&STACK.at(-1)===screen&&host.classList.contains('show');
   const active=()=>visible()&&proved();
@@ -282,9 +286,8 @@ async function openBotFunnels(botId, botName) {
     const fns=(Array.isArray(d?.funnels)?d.funnels:[]).filter(f=>
       /^[1-9][0-9]*$/.test(String(f?.id))&&Number.isSafeInteger(Number(f.id)));
     if(!fns.length){
-      txt('bfList', empty('🔄','Нет воронок','Воронка ведёт подписчика по шагам автоматически')+
-        (String(CUR_BOT?.id)===id?'<button class="btn btn-p" type="button" data-funnel-create>➕ Создать воронку</button>':''));
-      bind(list.querySelector('[data-funnel-create]'),()=>{if(canCreate())openFunnelModal(createOrigin);});
+      txt('bfList', empty('🔄','Нет воронок','Воронка ведёт подписчика по шагам автоматически',
+        String(CUR_BOT?.id)===id ? {label:'➕ Создать воронку',fn:'clickBotFunnelCreate(this)'} : null));
       return;
     }
     txt('bfList', fns.map((f,i)=>`<div class="li tap" data-funnel-index="${i}">
