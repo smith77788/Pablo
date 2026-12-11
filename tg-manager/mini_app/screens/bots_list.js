@@ -445,16 +445,46 @@ async function checkAllBots() {
   finally { if (btn) { btn.disabled = false; btn.textContent = '🩺 Проверить все'; } }
 }
 
+let _botRemovalPrompt;
 async function bulkDeleteBots() {
-  const ids = [...BOT_SEL];
+  const scope=_botCatalogueScope(), generation=_botListGen;
+  const view=document.getElementById('s-bots'), list=document.getElementById('botList');
+  if(!scope||!view?.classList.contains('show')||!BOT_SEL_MODE||_botRemovalPrompt?.scope===scope)return;
+  const ids=[...BOT_SEL], revision=list?.cardRevision;
   if (!ids.length) { toast('❗ Выберите хотя бы одного бота'); return; }
-  if (!await askConfirm(`Убрать из Infragram ${ids.length} ${plural(ids.length,'бота','ботов','ботов')}?\n\nПодписчики и история сохранятся. Чтобы вернуть бота, добавьте его действующий токен.`)) return;
+  const prompt={scope};
+  _botRemovalPrompt=prompt;
+  let retired=false;
+  // Telegram's native confirm can outlive this view, even if the user returns
+  // to the same tab before answering. Remember each hidden state.
+  const sentAway=records=>{
+    if(records.some(record=>!/(^|\s)show(\s|$)/.test(record.oldValue||''))||
+       !view.classList.contains('show'))retired=true;
+  };
+  const observer=new MutationObserver(sentAway);
+  observer.observe(view,{attributes:true,attributeFilter:['class'],attributeOldValue:true});
+  const active=()=>{
+    sentAway(observer.takeRecords());
+    return !retired&&view.isConnected&&list?.cardRevision===revision&&
+      _botRemovalPrompt===prompt&&_botCatalogueScope()===scope&&generation===_botListGen&&
+      CUR==='bots'&&!STACK.length&&BOT_SEL_MODE&&BOT_SEL.size===ids.length&&ids.every(id=>BOT_SEL.has(id));
+  };
   try {
-    const r = await api('/api/miniapp/bots/bulk_delete', {method:'POST', body:JSON.stringify({bot_ids:ids})});
+    if(!active()||!await askConfirm(`Убрать из Infragram ${ids.length} ${plural(ids.length,'бота','ботов','ботов')}?\n\nПодписчики и история сохранятся. Чтобы вернуть бота, добавьте его действующий токен.`)||!active())return;
+    // This prompt has its own latch. Do not reuse another session's global
+    // in-flight response if two proved sessions selected identical IDs.
+    const r=await _apiRaw('/api/miniapp/bots/bulk_delete',{
+      method:'POST',body:JSON.stringify({bot_ids:ids}),editorScope:scope,editorActive:active,
+    });
+    if(!active())return;
     toast(`🗑 Удалено: ${r.deleted||0} из ${r.requested||ids.length}`);
     toggleBotSelMode();
     await loadBots();
-  } catch(e) { toast('⚠️ '+errRu(e,'Не удалось удалить')); }
+  } catch(e) { if(active())toast('⚠️ '+errRu(e,'Не удалось удалить')); }
+  finally {
+    observer.disconnect();
+    if(_botRemovalPrompt===prompt)_botRemovalPrompt=null;
+  }
 }
 
 async function cleanupDeadBots() {

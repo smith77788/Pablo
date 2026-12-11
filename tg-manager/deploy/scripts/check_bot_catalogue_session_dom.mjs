@@ -392,3 +392,91 @@ for(const width of [320,390]){
     assert.deepEqual(writes,[]);
   });
 }
+
+for (const width of [320,390]) for (const retirement of ['proof','navigation','left-and-returned','none']) {
+  test(`${width}px explicit bot removal confirm is bound to its originating view (${retirement})`,async t=>{
+    const {p,next}=await fixture(t,width,false);
+    const initial={...bots('Fixture selected bot',45),resource_menu:true};
+    await(await next()).reply(initial);
+    await list(p).getByText('Fixture selected bot',{exact:true}).waitFor({state:'attached'});
+    await enterBots(p,next,initial);
+    const blocked=[];
+    await p.route('**/api/miniapp/bots/bulk_delete', async route=>{
+      blocked.push(route.request().postDataJSON());
+      await route.fulfill({status:409,json:{error:'Synthetic test: no mutation'}});
+    });
+    await p.evaluate(()=>{tg.showConfirm=(_text,answer)=>{window.fixtureAnswerRemoval=answer;};});
+    await p.locator('#botSelToggle').click();
+    await list(p).getByText('Fixture selected bot',{exact:true}).click();
+    const sel=p.locator('#botSelBar');
+    await sel.getByRole('button',{name:/Действия/}).click();
+    await p.locator('#resourceActionsMore summary').click();
+    await p.locator('#resourceActions').getByRole('button',{name:'Убрать ботов из Infragram'}).click();
+    await p.waitForFunction(()=>typeof window.fixtureAnswerRemoval==='function');
+    const boundary=retirement==='none'?p.waitForResponse(r=>r.url().endsWith('/bulk_delete')&&r.status()===409):null;
+    await p.evaluate(retirement=>{
+      if(retirement==='proof'){tg.initData='fixture-new-proof';TK='fixture-bound-b';_deviceProof=_editorProof();}
+      if(retirement==='navigation')goTab('home');
+      if(retirement==='left-and-returned'){goTab('home');goTab('bots');}
+      window.fixtureAnswerRemoval(true);
+    },retirement);
+    if(retirement==='none'){
+      await boundary;
+      assert.deepEqual(blocked,[{bot_ids:[45]}]);
+    } else {
+      await p.waitForTimeout(150);
+      assert.deepEqual(blocked,[],'retired confirmation must never reach even the stopped synthetic call');
+    }
+  });
+}
+
+for (const width of [320,390]) test(`${width}px distinct proved views never share the same synthetic removal response`,async t=>{
+  const {p,next}=await fixture(t,width,false);
+  const first={...bots('Fixture old view',45),resource_menu:true};
+  await(await next()).reply(first);
+  await enterBots(p,next,first);
+  const requests=[];
+  await p.route('**/api/miniapp/bots/bulk_delete', route=>new Promise(resolve=>{
+    requests.push({auth:route.request().headers().authorization, body:route.request().postDataJSON(),
+      reply:async json=>{await route.fulfill({status:200,json});resolve();}});
+  }));
+  const select=async label=>{
+    await p.locator('#botSelToggle').click();
+    await list(p).getByText(label,{exact:true}).click();
+  };
+  const ask=async()=>{
+    await p.evaluate(()=>{window.fixtureAnswerRemoval=null;tg.showConfirm=(_text,answer)=>{window.fixtureAnswerRemoval=answer;};});
+    await p.locator('#botSelBar').getByRole('button',{name:/Действия/}).click();
+    await p.locator('#resourceActionsMore summary').click();
+    await p.locator('#resourceActions').getByRole('button',{name:'Убрать ботов из Infragram'}).click();
+    await p.waitForFunction(()=>typeof window.fixtureAnswerRemoval==='function');
+  };
+  const waitCount=async n=>{
+    for(let i=0;i<150&&requests.length<n;i++)await new Promise(r=>setTimeout(r,10));
+    assert.equal(requests.length,n);
+  };
+  await select('Fixture old view');
+  await ask();
+  await p.evaluate(()=>{window.fixtureAnswerRemoval(true);window.fixtureAnswerRemoval(true);});
+  await waitCount(1);
+  await p.evaluate(()=>{
+    tg.initData='fixture-new-proof';
+    TK='fixture-bound-b'; _deviceProof=_editorProof();window.verifiedCatalogue=loadBots();
+  });
+  await (await next()).reply({...bots('Fixture new view',45),resource_menu:true});
+  await p.evaluate(()=>window.verifiedCatalogue);
+  await select('Fixture new view');
+  await ask();
+  await p.evaluate(()=>window.fixtureAnswerRemoval(true));
+  try {
+    await waitCount(2);
+    assert.deepEqual(requests.map(r=>[r.auth,r.body]),[
+      ['Bearer fixture-initial',{bot_ids:[45]}],['Bearer fixture-bound-b',{bot_ids:[45]}],
+    ]);
+  } finally {
+    for(const [i,request] of requests.entries())await request.reply(i===0?{deleted:7,requested:7}:{deleted:1,requested:1});
+  }
+  await p.getByText(/Удалено: 1 из 1/).waitFor();
+  assert.equal(await p.getByText(/Удалено: 7 из 7/).count(),0);
+  await (await next()).reply(bots('Fixture refreshed view',46));
+});
