@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import gzip
 import os
+from pathlib import Path
 
 import pytest
 
@@ -280,3 +281,129 @@ def test_accepts_parses_the_header():
     assert not mb.accepts("br;q=0, gzip")
     assert not mb.accepts("xbr, gzip")
     assert not mb.accepts(None)
+
+
+@pytest.mark.asyncio
+async def test_full_page_and_all_screens_fit_existing_wire_budget(client, tmp_path, monkeypatch):
+    """Budget the bytes actually offered to gzip clients, with version stamps."""
+    from services import miniapp_gzip
+
+    assert miniapp_gzip.using_native(), "production CI must install libdeflate0"
+    # Exercise the packaging step invoked by both production Dockerfiles.
+    miniapp_gzip.prepare_assets(Path(ROOT) / "mini_app", tmp_path)
+    monkeypatch.setattr(miniapp_gzip, "_ARTIFACT_DIR", tmp_path)
+    headers = {"Accept-Encoding": "gzip"}
+    total = 0
+    for path in ["/miniapp?full=1"] + ["/miniapp/" + rel for rel in _assets() if rel.endswith(".js")]:
+        response = await client.get(path, headers=headers)
+        assert response.status == 200 and response.headers["Content-Encoding"] == "gzip", path
+        assert "Accept-Encoding" in response.headers["Vary"], path
+        wire = await response.read()
+        if path.startswith("/miniapp?"):
+            expected = _served(INDEX)
+        else:
+            expected = _served(os.path.join(ROOT, "mini_app", path.removeprefix("/miniapp/")))
+        assert gzip.decompress(wire) == expected, path
+        rel = path.removeprefix("/miniapp/")
+        if rel in miniapp_gzip._DENSE_ASSETS:
+            assert wire == miniapp_gzip._artifact(tmp_path, rel, expected).read_bytes()
+            assert len(wire) <= len(miniapp_gzip.compress(expected))
+        else:
+            assert wire == miniapp_gzip.compress(expected), path
+        total += len(wire)
+    print("Stamped Mini App gzip payload:", total)
+    assert total < 971 * 1024, total
+
+
+def test_gzip_releases_native_state_and_preserves_embedded_nul_in_parallel():
+    from concurrent.futures import ThreadPoolExecutor
+    from services import miniapp_gzip
+
+    assert miniapp_gzip.using_native()
+    bodies = [b"", b"\x00", "Тест сжатия".encode(), bytes(range(256)) * 40] * 12
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        packed = list(pool.map(miniapp_gzip.compress, bodies))
+    assert [gzip.decompress(s) for s in packed] == bodies
+    assert packed == [miniapp_gzip.compress(body) for body in bodies]
+
+
+def test_gzip_unsupported_system_keeps_working(monkeypatch):
+    from services import miniapp_gzip
+
+    def fail_load(_):
+        raise OSError("fixture library absent")
+
+    monkeypatch.setattr(miniapp_gzip.ctypes, "CDLL", fail_load)
+    assert miniapp_gzip._load_native() is None
+    monkeypatch.setattr(miniapp_gzip, "_native", None)
+    data = b"test\x00fixture" * 600
+    assert not miniapp_gzip.using_native()
+    assert miniapp_gzip.compress(data) == gzip.compress(data, compresslevel=6, mtime=0)
+    assert gzip.decompress(miniapp_gzip.compress(data)) == data
+
+@pytest.mark.parametrize("rel", ["screens/va_admin.js", "screens/sales_manager.js"])
+def test_build_gzip_artifact_is_lossless_and_not_reused_for_another_path(tmp_path, monkeypatch, rel):
+    from services import miniapp_gzip as gz
+    gz.prepare_assets(Path(ROOT) / "mini_app", tmp_path)
+    assert len(list(tmp_path.glob("*.gz"))) == 2
+    monkeypatch.setattr(gz, "_ARTIFACT_DIR", tmp_path)
+    data = _served(os.path.join(ROOT, "mini_app", rel))
+    file = gz._artifact(tmp_path, rel, data)
+    assert gz.compress_asset(data, rel) == file.read_bytes()
+    assert gzip.decompress(file.read_bytes()) == data
+    assert gz.compress_asset(data, "other/" + Path(rel).name) == gz.compress(data)
+    changed = data + b"\n"
+    assert gz.compress_asset(changed, rel) == gz.compress(changed)
+    file.write_bytes(gzip.compress(b"stale"))
+    assert gz.compress_asset(data, rel) == gz.compress(data)
+    file.write_bytes(b"not gzip")
+    assert gz.compress_asset(data, rel) == gz.compress(data)
+    file.unlink()
+    assert gz.compress_asset(data, rel) == gz.compress(data)
+
+
+@pytest.mark.asyncio
+async def test_prebuilt_screen_keeps_negotiation_head_and_etag(client, tmp_path, monkeypatch):
+    from services import miniapp_gzip as gz
+    gz.prepare_assets(Path(ROOT) / "mini_app", tmp_path)
+    monkeypatch.setattr(gz, "_ARTIFACT_DIR", tmp_path)
+    rel = "screens/va_admin.js"
+    url = "/miniapp/" + rel
+    data = _served(os.path.join(ROOT, "mini_app", rel))
+    expected = gz._artifact(tmp_path, rel, data).read_bytes()
+    source = Path(ROOT) / "mini_app" / rel
+    stat = source.stat()
+    etag = f'W/"{int(stat.st_mtime):x}-{int(stat.st_size):x}"'
+    original = gz.compress_asset
+    seen = []
+
+    def measure(body, path):
+        seen.append(path)
+        return original(body, path)
+
+    monkeypatch.setattr(gz, "compress_asset", measure)
+    cold_304 = await client.get(url, headers={"Accept-Encoding": "gzip", "If-None-Match": etag})
+    assert cold_304.status == 304 and not seen
+    response = await client.get(url, headers={"Accept-Encoding": "gzip"})
+    assert response.status == 200 and response.headers["Content-Encoding"] == "gzip"
+    assert await response.read() == expected
+    assert response.headers["ETag"] == etag and seen == [rel]
+    head = await client.head(url, headers={"Accept-Encoding": "gzip"})
+    assert head.status == 200 and int(head.headers["Content-Length"]) == len(expected)
+    assert head.headers["Content-Encoding"] == "gzip" and not await head.read()
+    cached = await client.get(url, headers={"Accept-Encoding": "gzip", "If-None-Match": etag})
+    assert cached.status == 304 and cached.headers["ETag"] == etag
+    assert "Accept-Encoding" in cached.headers["Vary"] and not await cached.read()
+    plain = await client.get(url, headers={"Accept-Encoding": "identity"})
+    assert plain.status == 200 and not plain.headers.get("Content-Encoding")
+    assert await plain.read() == source.read_bytes()
+    assert seen == [rel]
+    import brotli
+    _, packed = await _wait_br(client, url)
+    assert brotli.decompress(packed) == data and seen == [rel]
+
+
+def test_deployed_images_prepare_precompressed_miniapp_assets():
+    for root in (Path(ROOT), Path(ROOT).parent):
+        dockerfile = (root / "Dockerfile").read_text()
+        assert "python -m services.miniapp_gzip" in dockerfile

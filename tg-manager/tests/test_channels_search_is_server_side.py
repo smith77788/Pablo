@@ -187,7 +187,8 @@ def _fn(name: str) -> str:
     for prefix in (f"\nasync function {name}(", f"\nfunction {name}("):
         i = src.find(prefix)
         if i >= 0:
-            return src[i:src.index("\n}", i) + 2]
+            header = src[i:src.index("\n", i + 1)]
+            return header if header.endswith("}") else src[i:src.index("\n}", i) + 2]
     raise AssertionError(f"функция {name} не найдена")
 
 

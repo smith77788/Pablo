@@ -142,7 +142,7 @@ function _nrRenderEdit() {
   const chatOpts = (hasChat ? '' : '<option value="">Выберите доступный канал</option>') + chats.map(c => `<option value="${esc(String(c.chat_id))}" ${String(c.chat_id) === String(r.chat_id) ? 'selected' : ''}>${esc(c.title)}</option>`).join('');
   const all = r.bot_ids == null;
   const sel = new Set((r.bot_ids || []).map(Number));
-  const check = (label, on, fn) => `<label style="display:flex;align-items:center;gap:8px;min-height:44px;border-bottom:1px solid var(--sep);overflow-wrap:anywhere">
+  const check = (label, on, fn) => `<label class="chk-row" style="display:flex;align-items:center;gap:8px;min-height:44px;border-bottom:1px solid var(--sep);overflow-wrap:anywhere">
     <input type="checkbox" ${on ? 'checked' : ''} onchange="${fn}">
     <span>${label}</span></label>`;
   const botRows = all ? '' : [{bot_id: 0, title: 'Главный бот'}].concat(d.bots || []).map(b =>

@@ -191,6 +191,17 @@ jobs:
             -c "ALTER SYSTEM SET log_min_error_statement = 'panic'" \
             -c "SELECT pg_reload_conf()" || true
 
+      - name: Install Mini App compression and syntax verification dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libdeflate0
+          python -c "from services.miniapp_gzip import using_native; assert using_native()"
+          prefix="$RUNNER_TEMP/infragram-typescript"
+          npm install --global --prefix "$prefix" --ignore-scripts typescript@5.9.3
+          npm_config_prefix="$prefix" node -e 'require(process.argv[1])' "$prefix/lib/node_modules/typescript"
+          printf 'npm_config_prefix=%s\n' "$prefix" >> "$GITHUB_ENV"
+
       - name: Install browser for Mini App checks
         # Tests in multiple shards use a real DOM. A runner's preinstalled
         # Chrome does not include the Playwright Node package.

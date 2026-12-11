@@ -190,7 +190,7 @@ function _farmRow(r) {
   const publicLink = _farmPublicLink(r.username || r.bot_username) || 'Публичный адрес не записан.';
   const id = r.resource_id_text;
   const choice = _farmValidId(id) && ['channel','group'].includes(r.kind) && ['warming','ready'].includes(r.status)
-    ? '<label><input type="checkbox" name="farm-pick" value="'+id+'"> Выбрать для каталога</label>' : '';
+    ? '<label class="chk-row tap-label"><input type="checkbox" name="farm-pick" value="'+id+'"> Выбрать для каталога</label>' : '';
   return '<details class="farm-resource"><summary class="row" style="align-items:flex-start">'  +
     '<div class="row-ico">' + (FARM_KIND_ICO[r.kind] || '•') + '</div>' +
     '<div class="row-body"><div class="row-name">' + UI.esc(r.title || ('#' + r.id)) + (link ? ' <span style="color:var(--hint)">' + UI.esc(link) + '</span>' : '') + '</div>' +
@@ -350,13 +350,13 @@ async function _farmCreate(editorScope,editorActive) {
       (profs.items || []).map(p => '<option value="' + p.id + '">' + UI.esc(p.name) + '</option>').join('') + '</select>' +
     '</div>' +
     '<div style="margin:8px 0;font-size:13px">' +
-      '<label style="display:block;padding:4px 0"><input type="checkbox" id="farm-c-ava" checked> Аватар</label>' +
-      '<label style="display:block;padding:4px 0"><input type="checkbox" id="farm-c-pub"> Публичный @username (лимит владельца)</label>' +
-      '<label style="display:block;padding:4px 0"><input type="checkbox" id="farm-c-disc"> Группа обсуждения к каналу</label>' +
+      '<label class="chk-row tap-label" style="padding:4px 0"><input type="checkbox" id="farm-c-ava" checked> Аватар</label>' +
+      '<label class="chk-row tap-label" style="padding:4px 0"><input type="checkbox" id="farm-c-pub"> Публичный @username (лимит владельца)</label>' +
+      '<label class="chk-row tap-label" style="padding:4px 0"><input type="checkbox" id="farm-c-disc"> Группа обсуждения к каналу</label>' +
     '</div>' +
     '<div style="font-size:12px;color:var(--hint);margin-bottom:6px">Аккаунты: ' + UI.num(accs.length) + ' (Premium: ' + UI.num(prem) + '). Без выбора — все.</div>' +
     '<div style="max-height:180px;overflow:auto;margin-bottom:8px">' +
-      accs.map(a => '<label style="display:block;font-size:12px;padding:3px 0"><input type="checkbox" class="farm-c-acc" value="' + a.id + '"> ' +
+      accs.map(a => '<label class="chk-row tap-label" style="font-size:12px;padding:3px 0"><input type="checkbox" class="farm-c-acc" value="' + a.id + '"> ' +
         UI.esc(a.username ? '@' + a.username : (a.phone || ('#' + a.id))) + (a.is_premium ? ' ⭐' : '') + (a.twofa_saved ? ' 🔐' : '') + '</label>').join('') +
     '</div>' +
     UI.button('🚀 Запустить создание', 'farmCreateJob'));
@@ -416,7 +416,7 @@ async function _farmOrders() {
     '<div style="font-size:11px;color:var(--hint);flex:1 1 100%">Возраст от 21 дня: 30 — месяц, 365 — год</div>' +
     '<textarea id="farm-o-rcp" rows="4" placeholder="@ники или t.me, по одному в строке" class="inp" style="flex:1 1 100%"></textarea>' +
     '<input id="farm-o-cap" type="number" min="1" value="450" title="Лимит на получателя" class="inp" style="flex:1 1 45%">' +
-    '<label style="flex:1 1 45%;font-size:12px;padding:8px 0"><input type="checkbox" id="farm-o-fill" checked> Дособирать по готовности</label>' +
+    '<label class="chk-row tap-label" style="flex:1 1 45%;font-size:12px;padding:8px 0"><input type="checkbox" id="farm-o-fill" checked> Дособирать по готовности</label>' +
     '</div>' + UI.button('📦 Создать заказ', 'farmCreateOrder'));
   const items = d.items || [];
   h += UI.block('Заказы', items.length ? items.map(o =>

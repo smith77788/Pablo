@@ -18,3 +18,6 @@ node_modules/
 services/data/*
 !services/data/geo/
 !services/data/geo/**
+
+# Generated in Docker by services.miniapp_gzip
+/services/_miniapp_gzip_assets/

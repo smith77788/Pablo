@@ -962,6 +962,7 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 .chk-row input[type=checkbox]{width:18px;height:18px;flex:0 0 auto}
 
 .field-note{font-size:11px;color:var(--hint);margin-top:4px}
+.chk-row.tap-label{display:flex;align-items:center;gap:8px;cursor:pointer}
 .field-err{font-size:12px;color:var(--red);background:rgba(248,113,113,.08);border-radius:var(--radius);padding:7px 10px;margin-top:6px;display:none}
 :is(#antErr,#amErr):not(:empty){display:block}
 /* Поле ввода внутри flex-ряда. У <input> и <select> есть СОБСТВЕННАЯ
@@ -3736,7 +3737,7 @@ textarea.ff-control{resize:vertical}
         <summary style="min-height:32px;padding:4px 0;cursor:pointer">Адрес (@ или приватный), аватар и описания</summary>
       <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Шаблон username (@) — необязательно</label>
       <input type="text" id="gpUsernamePattern" placeholder="novosti_{{CITY_SLUG}}" class="inp">
-      <label class="field-note"><input type="checkbox" id="gpExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
+      <label class="field-note chk-row tap-label"><input type="checkbox" id="gpExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
       <div style="font-size:11px;color:var(--hint);margin-top:4px">Плейсхолдеры: {{CITY_SLUG}}, {{COUNTRY_SLUG}}, {{INDEX}}</div>
       <!-- Приватные каналы без @ поддерживались всегда (пустой шаблон → канал без
            публичного адреса, посев и доступ по ссылке-приглашению), но экран это
@@ -3970,7 +3971,7 @@ textarea.ff-control{resize:vertical}
         </select>
       </div>
       <input type="text" id="cfUname" placeholder="Шаблон @username, напр. Dostavka_Moskva" style="width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box;margin-bottom:6px">
-      <label class="field-note"><input type="checkbox" id="cfExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
+      <label class="field-note chk-row tap-label"><input type="checkbox" id="cfExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
       <div style="font-size:12px;color:var(--hint);margin:0 0 8px;line-height:1.45">
         Перестановка меняет порядок слов в названии и @. При занятом @ сначала пробуется другой порядок. Адрес можно не задавать.
       </div>
@@ -10842,6 +10843,7 @@ function _editorAuth() {
   const proof=_editorProof();
   if(_editorScope?.token!==TK || _editorScope?.proof!==proof) {
     _editorScope={token:TK,proof,pending:new Map()};
+    if(typeof clearRemovedChannelView==='function') clearRemovedChannelView(_editorScope);
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
     if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
   }
@@ -10911,15 +10913,12 @@ async function api(path, opts={}) {
   const _isFormBody = (typeof FormData !== 'undefined' && opts.body instanceof FormData);
   if (_m === 'GET' || _isFormBody) return _apiRaw(path, opts);
   const _key = _m + ' ' + path + ' ' + (typeof opts.body === 'string' ? opts.body : '');
-  const _running = _API_INFLIGHT.get(_key);
+  // One key is valid only within the same authorization context.
+  const _pending = opts.editorScope?.pending || _API_INFLIGHT;
+  const _running = _pending.get(_key);
   if (_running) return _running;
-  const _scopePending = opts.editorScope?.pending;
-  const _p = _apiRaw(path, opts).finally(() => {
-    _API_INFLIGHT.delete(_key);
-    if (_scopePending) _scopePending.delete(_key);
-  });
-  _API_INFLIGHT.set(_key, _p);
-  if (_scopePending) _scopePending.set(_key, _p);
+  const _p = _apiRaw(path, opts).finally(() => { _pending.delete(_key); });
+  _pending.set(_key, _p);
   return _p;
 }
 
@@ -11996,6 +11995,7 @@ function closeAllModals() {
   document.getElementById('contactReview')?.close();
   closeModal('mo-factory-studio');
   closeModal('ldMbg');
+  closeModal('mo-removed-channels');
   document.querySelectorAll('.mbg.show').forEach(el => el.classList.remove('show'));
 }
 
@@ -14664,21 +14664,52 @@ async function removeChannel(chId, _el, label) {
 // Удалённые владельцем и пропавшие в Telegram каналы/чаты. Раньше удалённый
 // канал возвращал следующий «Импорт с аккаунтов», а канал, удалённый в самом
 // Telegram, висел в списке и брался в рассылки, пока не падал каждый раз.
-let RMCH_ROWS = [], RMCH_TOTAL = 0;
+function clearRemovedChannelView(currentScope) {
+  const modal = document.getElementById('mo-removed-channels');
+  const view = modal?.removedChannelView;
+  if (!view || view.scope === currentScope) return;
+  modal.removedChannelView = null;
+  view.watch.abort();
+  view.box.replaceChildren();
+  modal.classList.remove('show');
+}
+function removedChannelViewActive(view) {
+  return !!view && view.modal.removedChannelView === view
+    && view.modal.classList.contains('show') && TK !== false && _editorAuth() === view.scope;
+}
 async function openRemovedChannels(channelId = '', more) {
-  if (!more) { showModal('mo-removed-channels'); RMCH_ROWS = []; RMCH_TOTAL = 0; }
+  const modal = document.getElementById('mo-removed-channels');
   const box = document.getElementById('rmChList');
-  if (!box) return;
-  const request = Symbol();
-  box.removalRequest = request;
-  if (!more) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (!modal || !box || TK === false) return;
+  channelId = String(channelId);
+  let view = modal.removedChannelView;
+  if (more) {
+    if (!removedChannelViewActive(view) || view.channelId !== channelId
+        || view.loading || view.rows.length >= view.total) return;
+  } else {
+    const scope = _editorAuth();
+    clearRemovedChannelView();
+    view = {modal, box, channelId, scope, rows:[], total:0, loading:false, watch:new AbortController()};
+    modal.removedChannelView = view;
+    const check = () => {
+      if (modal.removedChannelView === view && !removedChannelViewActive(view)) clearRemovedChannelView();
+    };
+    const opts = {signal:view.watch.signal};
+    for (const event of ['focus', 'pageshow', 'storage']) window.addEventListener(event, check, opts);
+    document.addEventListener('visibilitychange', check, opts);
+    box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+    showModal('mo-removed-channels');
+  }
+  const active = () => removedChannelViewActive(view);
+  const offset = more ? view.rows.length : 0;
+  view.loading = true;
   try {
-    const _off = more ? RMCH_ROWS.length : 0;
-    const d = await api('/api/miniapp/channels/removed?limit=200&offset=' + _off +
-      (channelId ? '&channel_id=' + encodeURIComponent(channelId) : ''));
-    if (box.removalRequest !== request) return;
-    const rows = _off ? RMCH_ROWS.concat(listOf(d, 'channels')) : listOf(d, 'channels');
-    RMCH_ROWS = rows; RMCH_TOTAL = totalOf(d, rows);
+    const d = await api('/api/miniapp/channels/removed?limit=200&offset=' + offset
+      + (channelId ? '&channel_id=' + encodeURIComponent(channelId) : ''),
+      {editorScope:view.scope, editorActive:active});
+    if (!active()) return;
+    const rows = view.rows.concat(listOf(d, 'channels'));
+    view.rows = rows; view.total = totalOf(d, rows);
     if (!rows.length) {
       box.innerHTML = empty('✅', 'Пусто', channelId
         ? 'Этот ресурс уже отсутствует в списке восстановления'
@@ -14695,24 +14726,41 @@ async function openRemovedChannels(channelId = '', more) {
       const unavailable = c.can_restore === false
         ? `<div class="li-sub">${esc(c.restore_reason || 'Нет сохранённой привязки к аккаунту')}</div>` : '';
       const restore = unavailable ? '' :
-        `<button class="btn btn-s" style="padding:6px 10px;min-width:0;font-size:12px" data-restore-channel="${esc(id)}" data-restore-scope="${esc(channelId)}" onclick="restoreRemovedChannel(this.dataset.restoreChannel, this)">↩️ Вернуть</button>`;
+        `<button class="btn btn-s" style="padding:6px 10px;min-width:0;font-size:12px" data-restore-channel="${esc(id)}" onclick="restoreRemovedChannel(this.dataset.restoreChannel, this)">↩️ Вернуть</button>`;
       return `<div class="li" style="cursor:default"><div class="li-body"><div class="li-name">${esc(name)}</div>${why}${hint}${unavailable}</div>${restore}</div>`;
-    }).join('') + moreBtn(rows.length, RMCH_TOTAL,
+    }).join('') + moreBtn(rows.length, view.total,
       "openRemovedChannels('" + escJs(channelId) + "', 1)");
   } catch(e) {
-    if (box.removalRequest === request) box.innerHTML = errHtml(errRu(e), retryCall('openRemovedChannels', channelId));
+    if (active()) box.innerHTML = errHtml(errRu(e), retryCall('openRemovedChannels', channelId));
+  } finally {
+    view.loading = false;
   }
 }
 
 async function restoreRemovedChannel(chId, el) {
-  if (el) el.disabled = true;
+  const view = document.getElementById('mo-removed-channels')?.removedChannelView;
+  const active = () => removedChannelViewActive(view);
+  if (!active() || !el || !el.isConnected || !view.box.contains(el) || el.disabled
+      || el.dataset.restoreChannel !== String(chId)) return;
+  const path = '/api/miniapp/channel/' + encodeURIComponent(chId) + '/restore';
+  const key = 'POST ' + path + ' ';
+  // Do not share a write/receipt with another signed-in identity. An already
+  // admitted write can finish after close, but must not reopen this dialog.
+  const pending = view.scope.pending;
+  if (pending.has(key)) return;
+  el.disabled = true;
+  const task = _apiRaw(path, {method:'POST', editorScope:view.scope, editorActive:active});
+  pending.set(key, task);
   try {
-    await api(`/api/miniapp/channel/${chId}/restore`, {method:'POST'});
+    await task;
+    if (!active()) return;
     toast('↩️ Канал возвращён в систему — он снова в списке каналов');
-    if (!el || el.isConnected) openRemovedChannels(el?.dataset.restoreScope || '');
+    await openRemovedChannels(view.channelId);
   } catch(e) {
-    toast('⚠️ '+errRu(e,'Ошибка'));
-    if (!el || el.isConnected) openRemovedChannels(el?.dataset.restoreScope || '');
+    if (active()) toast('⚠️ '+errRu(e,'Ошибка'));
+  } finally {
+    if (pending.get(key) === task) pending.delete(key);
+    if (active() && el.isConnected) el.disabled = false;
   }
 }
 // ── Профиль аккаунта (модалка) ───────────────────────────
@@ -16242,7 +16290,7 @@ function _chCurrent(generation, scope) {
 
 async function loadMoreChannels() {
   const generation = CH_GENERATION, scope = _chQuery(0), offset = CH_OFFSET;
-  if (CH_LOADED_SCOPE !== scope || CH_LOADING || offset >= CH_TOTAL) return;
+  if (CH_LOADED_SCOPE !== scope || CH_LOADING || CH_PAGING_INCOMPLETE || offset >= CH_TOTAL) return;
   CH_LOADING = true;
   const box = document.getElementById('chLoadMore');
   if (box) box.innerHTML = '<div class="spin-wrap" style="padding:8px"><div class="spin"></div></div>';
@@ -16260,9 +16308,17 @@ async function loadMoreChannels() {
     }
     else {
       const known = new Set(CUR_CHANNELS.map(c=>String(c.channel_id)));
-      more.forEach(c => { if (!known.has(String(c.channel_id))) CUR_CHANNELS.push(c); });
+      for (const c of more) {
+        const id = String(c.channel_id);
+        if (known.has(id)) CH_PAGING_INCOMPLETE = true;
+        else { known.add(id); CUR_CHANNELS.push(c); }
+      }
       CH_OFFSET += more.length;
-      if (d.total!=null) CH_TOTAL = d.total;
+      if (d.total!=null) {
+        // A changed count proves drift even when the next offset never overlaps.
+        if (d.total!==CH_TOTAL) CH_PAGING_INCOMPLETE = true;
+        CH_TOTAL = d.total;
+      }
     }
     txt('ch-cnt', 'Найдено: '+CH_TOTAL);
     renderChFilterChips();
@@ -16352,6 +16408,10 @@ function renderChFilterChips() {
 function renderChLoadMore() {
   const box = document.getElementById('chLoadMore');
   if (!box) return;
+  if (CH_PAGING_INCOMPLETE) {
+    box.innerHTML = '<button class="btn btn-s" onclick="reloadChannels()">Список изменился · обновить</button>';
+    return;
+  }
   const loaded = CUR_CHANNELS.length;
   if (!loaded || CH_OFFSET >= CH_TOTAL) { box.innerHTML=''; return; }
   const filtering = !!(CH_SEARCH || CH_FILTER !== 'all');
@@ -40330,6 +40390,7 @@ function showModal(id) {
   if(el) el.classList.add('show');
 }
 function closeModal(id) {
+  if(id==='mo-removed-channels') clearRemovedChannelView();
   if(id==='mo-account-code') clearAccountLoginCode();
   if(id==='ldMbg' && typeof closeLeadDesk==='function') closeLeadDesk();
   const el=document.getElementById(id);
