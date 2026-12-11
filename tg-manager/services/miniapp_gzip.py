@@ -35,11 +35,17 @@ def using_native() -> bool:
     return _native is not None
 
 
-def compress(data: bytes) -> bytes:
+def _level(size: int, static_js: bool) -> int:
+    # Additional work only for large, bounded external JS compressed off-loop.
+    # Keep full HTML and synchronous lazy chunks on the existing encoder level.
+    return 10 if static_js and 56 * 1024 <= size <= 80 * 1024 else _LEVEL
+
+
+def compress(data: bytes, *, static_js: bool = False) -> bytes:
     """Return RFC 1952 gzip, without modifying or interpreting the given bytes."""
     lib = _native
     if lib is not None:
-        compressor = lib.libdeflate_alloc_compressor(_LEVEL)
+        compressor = lib.libdeflate_alloc_compressor(_level(len(data), static_js))
         if compressor:
             try:
                 capacity = lib.libdeflate_gzip_compress_bound(compressor, len(data))
