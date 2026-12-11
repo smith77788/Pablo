@@ -38,7 +38,7 @@ def using_native() -> bool:
 def _level(size: int, static_js: bool) -> int:
     # Additional work only for large, bounded external JS compressed off-loop.
     # Keep full HTML and synchronous lazy chunks on the existing encoder level.
-    return 10 if static_js and 44 * 1024 <= size <= 80 * 1024 else _LEVEL
+    return 10 if static_js and 35 * 1024 <= size <= 80 * 1024 else _LEVEL
 
 
 def compress(data: bytes, *, static_js: bool = False) -> bytes:

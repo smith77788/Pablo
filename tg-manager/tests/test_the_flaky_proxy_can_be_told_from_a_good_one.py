@@ -110,7 +110,8 @@ def test_the_network_error_is_translated():
 # ── Экран ──────────────────────────────────────────────────────────────────
 
 def test_the_screen_pages_and_does_not_invent_a_total():
-    assert "offset=' + PXH_ROWS.length" in SCREEN, "догрузка идёт без смещения"
+    assert "offset=' + offset" in SCREEN or "offset=' + view.offset" in SCREEN, (
+        "догрузка идёт без смещения")
     assert "PXH_ROWS.push" in SCREEN, "страница не доклеивается"
     assert "sum.total != null ? Number(sum.total) : rows.length" in SCREEN, (
         "экран выдумывает итог, когда сервер его не посчитал")

@@ -27,7 +27,18 @@ async function loadBots() {
   }
   // Keep current page rows on a transient refresh failure, but never reuse
   // a bot list persisted by a different application launch.
-  try { localStorage.removeItem('infragram_cache_bots'); } catch (_) {}
+  try {
+    const cached = (typeof getCached === 'function') ? getCached('infragram_cache_bots') : null;
+    if (cached?.bots?.length) {
+      BOTS = cached.bots.slice();
+      BOT_TOTAL = cached.total != null ? Number(cached.total) : BOTS.length;
+      BOT_OFFSET = BOTS.length;
+      renderBots();
+      if (typeof uxStale === 'function') uxStale('botList', true);
+    } else {
+      try { localStorage.removeItem('infragram_cache_bots'); } catch (_) {}
+    }
+  } catch (_) {}
   try {
     const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=0' + sort);
     if (gen!==_botListGen) return;
@@ -40,6 +51,7 @@ async function loadBots() {
     if (cntEl) cntEl.textContent = _botsCountLabel(BOT_TOTAL);
     renderBotFilterChips();
     renderBots();
+    if (typeof setCache === 'function') setCache('infragram_cache_bots', {bots:BOTS.slice(0,60), total:BOT_TOTAL});
     if (typeof uxStale === 'function') uxStale('botList', false);
   } catch(e) {
     if (gen!==_botListGen) return;

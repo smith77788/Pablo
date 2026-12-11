@@ -95,11 +95,12 @@ def test_funnels_skip_suspects():
     from services import auto_funnel
 
     src = pathlib.Path(auto_funnel.__file__).read_text()
-    picks = [ln for ln in src.splitlines()
-             if "FROM bot_users" in ln and "SELECT user_id" in ln]
-    assert len(picks) >= 4, f"сегментов воронки стало меньше: {len(picks)}"
-    for line in picks:
-        assert "suspect=FALSE" in line, "воронка заводит накрученных:\n" + line
+    # Одна дверь отбора + карта срезов; suspect=FALSE обязан стоять в общей
+    # WHERE, иначе воронка заводит накрученных в любом срезе.
+    assert "SELECT user_id FROM bot_users" in src
+    assert "suspect=FALSE" in src, "воронка заводит накрученных"
+    assert len(auto_funnel._SEGMENT_WHERE) >= 4, (
+        f"сегментов воронки стало меньше: {len(auto_funnel._SEGMENT_WHERE)}")
 
 
 def test_bot_segments_skip_suspects():

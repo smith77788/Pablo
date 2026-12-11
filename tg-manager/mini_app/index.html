@@ -3736,7 +3736,7 @@ textarea.ff-control{resize:vertical}
         <summary style="min-height:32px;padding:4px 0;cursor:pointer">Адрес (@ или приватный), аватар и описания</summary>
       <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Шаблон username (@) — необязательно</label>
       <input type="text" id="gpUsernamePattern" placeholder="novosti_{{CITY_SLUG}}" class="inp">
-      <label class="field-note"><input type="checkbox" id="gpExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
+      <label class="field-note chk-row"><input type="checkbox" id="gpExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
       <div style="font-size:11px;color:var(--hint);margin-top:4px">Плейсхолдеры: {{CITY_SLUG}}, {{COUNTRY_SLUG}}, {{INDEX}}</div>
       <!-- Приватные каналы без @ поддерживались всегда (пустой шаблон → канал без
            публичного адреса, посев и доступ по ссылке-приглашению), но экран это
@@ -3970,7 +3970,7 @@ textarea.ff-control{resize:vertical}
         </select>
       </div>
       <input type="text" id="cfUname" placeholder="Шаблон @username, напр. Dostavka_Moskva" style="width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box;margin-bottom:6px">
-      <label class="field-note"><input type="checkbox" id="cfExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
+      <label class="field-note chk-row"><input type="checkbox" id="cfExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
       <div style="font-size:12px;color:var(--hint);margin:0 0 8px;line-height:1.45">
         Перестановка меняет порядок слов в названии и @. При занятом @ сначала пробуется другой порядок. Адрес можно не задавать.
       </div>
@@ -16278,7 +16278,9 @@ async function loadMoreChannels() {
 // Срез и поиск применяет СЕРВЕР (см. _chQuery): фильтровать здесь ещё раз
 // значило бы отбрасывать строки, которые сервер уже отобрал, и снова показывать
 // только загруженное.
-function _chFiltered() { return CUR_CHANNELS; }
+function _chFiltered() {
+  return CUR_CHANNELS;
+}
 // Смена поиска или среза — это НОВЫЙ запрос с первой страницы, а не фильтр по
 // уже загруженному: иначе видно только то, что успело приехать.
 async function reloadChannels() {
@@ -17836,15 +17838,17 @@ async function loadOps() {
     // Счётчики — по всей очереди владельца. Если сервер их не прислал (старый
     // деплой), считаем по загруженному и НЕ выдаём это за общее число.
     // Пустой объект счётчиков = агрегат на сервере не отработал. Считать его
-    // за «всего 0» нельзя: на экране в этот момент лежат строки.
+    // за «всего 0» нельзя: на экране в этот момент лежат строки. Плитка тогда
+    // обязана называться «Показано», иначе размер страницы выдаётся за очередь.
     const c = (d.counts && Object.keys(d.counts).length) ? d.counts : null;
+    const kpiLabels = c ? {'Всего':'Всего'} : {'Всего':'Показано'};
     OPS_LAST_COUNTS = (c && !OPS_PROJECT_ID) ? c : null;
     const cnt = k => c ? (c[k]||0) : OPS_ROWS.filter(o=>o.status===k).length;
     const running = cnt('running'), pending = cnt('pending'), paused = cnt('paused');
     const failed  = cnt('failed'),  done    = cnt('done');
     const all = c ? Object.values(c).reduce((a,b)=>a+b,0) : OPS_ROWS.length;
     import('/miniapp/queue_notifications_view.js').then(({renderQueueCounters}) => {
-      if (revision === OPS_LOAD_REVISION) renderQueueCounters({all, done, running, pending, paused, failed, total:!!c}, txt, num);
+      if (revision === OPS_LOAD_REVISION) renderQueueCounters({all, done, running, pending, paused, failed, total:!!c, allLabel:kpiLabels['Всего']}, txt, num);
     }).catch(() => { if (revision === OPS_LOAD_REVISION) txt('opsKpi', ''); });
     renderOps();
   } catch(e) {
@@ -18733,6 +18737,8 @@ async function filterOpLog(status) {
   if (!el) return OPLOG_READ_INITIAL.get(panel)?.();
   const rev = ++OPLOG_REV;
   const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
+  // Срез — НОВЫЙ запрос с первой страницы: старые строки не остаются на экране.
+  OPLOG_ROWS = [];
   _opLogPendingSlice(el);
   try {
     const d = await api(_opLogQuery(0));
@@ -20503,17 +20509,18 @@ function mpScopeToggle() {
     if (canaryField) canaryField.style.display = scope === 'project' ? 'none' : '';
   }
 }
-let MP_CHAN_Q = '', MP_CHAN_LIMIT = 200, MP_CHAN_SHOWN = [], _mpChanT = null;
+let MP_CHAN_Q = '', MP_CHAN_OFFSET = 0, MP_CHAN_SHOWN = [], _mpChanT = null;
+const MP_CHAN_PAGE = 200;
 function mpChanSearch() {
   clearTimeout(_mpChanT);
   _mpChanT = setTimeout(() => {
     const el = document.getElementById('mpChanQ');
     MP_CHAN_Q = el ? el.value.trim() : '';
-    MP_CHAN_LIMIT = 200;
+    MP_CHAN_OFFSET = 0;
     loadMpChannelPicker(true);
   }, 350);
 }
-function mpChanMore() { MP_CHAN_LIMIT += 300; loadMpChannelPicker(true); }
+function mpChanMore() { MP_CHAN_OFFSET = MP_CHAN_SHOWN.length; loadMpChannelPicker(true); }
 function mpChanPickAll() {
   // Отметить всё, что в отборе: на сотне каналов это сто нажатий вручную.
   // Отметки по другим отборам НЕ снимаются — выбор копится, как и был.
@@ -20527,11 +20534,13 @@ async function loadMpChannelPicker(force) {
   if (!box || (!force && box.dataset.loaded === '1')) return;
   if (force) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/channels?limit=' + MP_CHAN_LIMIT
+    const d = await api('/api/miniapp/channels?limit=' + MP_CHAN_PAGE
+                        + '&offset=' + MP_CHAN_OFFSET
                         + '&search=' + encodeURIComponent(MP_CHAN_Q));
     const chs = listOf(d,'channels');
     const chTotal = totalOf(d, chs);
-    MP_CHAN_SHOWN = chs.map(c => Number(c.id)).filter(Boolean);
+    MP_CHAN_SHOWN = (MP_CHAN_OFFSET ? MP_CHAN_SHOWN : []).concat(
+      chs.map(c => Number(c.id)).filter(Boolean));
     const note = document.getElementById('mpChanNote');
     if (note) {
       // min-height — не косметика: по ссылке в одну строку текста пальцем не
@@ -20543,7 +20552,7 @@ async function loadMpChannelPicker(force) {
           + act('mpChanPickAll()', 'отметить все') + act('mpChanPickNone()', 'снять')
         : '';
     }
-    if (!chs.length) {
+    if (!chs.length && !MP_CHAN_OFFSET) {
       // Пустой поиск и отсутствие каналов — разные ответы.
       box.innerHTML = MP_CHAN_Q
         ? empty('🔍','Ничего не нашлось','По запросу «' + esc(MP_CHAN_Q) + '» каналов нет')
@@ -20551,14 +20560,15 @@ async function loadMpChannelPicker(force) {
       box.dataset.loaded = '1';
       return;
     }
-    box.innerHTML = chs.map(function(c){ return '' +
+    const pageHtml = chs.map(function(c){ return '' +
       '<div class="row tap" onclick="toggleMpChannel('+c.id+')">' +
         '<div class="row-ico" id="mpc-'+c.id+'" style="background:rgba(96,165,250,.16)">📢</div>' +
         '<div class="row-body">' +
           '<div class="row-name">'+esc(c.title||c.username||c.id)+'</div>' +
           '<div class="row-val">'+(c.username?'@'+esc(c.username)+' · ':'')+((c.member_count||c.members_count||0).toLocaleString('ru-RU'))+' подп.</div>' +
-        '</div></div>'; }).join('')
-      + moreBtn(chs.length, chTotal, 'mpChanMore()');
+        '</div></div>'; }).join('');
+    const more = moreBtn(MP_CHAN_SHOWN.length, chTotal, 'mpChanMore()');
+    box.innerHTML = (MP_CHAN_OFFSET ? box.innerHTML.replace(/<div style="margin[^"]*">[\s\S]*$/, '') : '') + pageHtml + more;
     // Отметки переживают поиск и догрузку: MP_PICKED хранит id, а не строки.
     for (const id of MP_CHAN_SHOWN) {
       if (!MP_PICKED.has(id)) continue;
@@ -27357,7 +27367,10 @@ async function cloudSave(fileId) {
   toast('⏳ Готовлю файл…');
   try {
     const r = await fetchT(path, { headers: { 'Authorization': 'Bearer ' + TK } });
-    if (!r.ok) { let m = 'Не удалось скачать'; try { const j = await r.json(); m = j.message || j.error || m; } catch (_) {} toast(m); return; }
+    if (!r.ok) {
+      const j = await r.json().catch(() => null);
+      throw new Error(_errText(r, j, 'Не удалось скачать файл — попробуйте позже'));
+    }
     const blob = await r.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -30156,13 +30169,13 @@ async function deleteGhost(id, _el) {
 // страницу и честно писал «остальные найдите поиском»: честно, но аккаунт за
 // двухсотым всё равно нельзя было ни отметить галочкой, ни выбрать «все»
 // осмысленно — отметка накрывала показанное, а не флот.
-const ACC_PICKER_PAGE = 200;
+const ACC_PICKER_PAGE = 200;  // серверный максимум страницы: limit=200
 const ACC_PICKER_MAX = 1000;   // пять запросов: дальше пикер сам становится хуже поиска
 async function accPickerLoad(filter, q) {
   const accs = [];
   let total = 0, more = false;
   for (let off = 0; off < ACC_PICKER_MAX; off += ACC_PICKER_PAGE) {
-    let u = '/api/miniapp/accounts?limit=' + ACC_PICKER_PAGE + '&offset=' + off;
+    let u = '/api/miniapp/accounts?limit=200&offset=' + off;
     if (filter) u += '&filter=' + encodeURIComponent(filter);
     if (q) u += '&q=' + encodeURIComponent(q);
     const d = await api(u);
@@ -30405,11 +30418,14 @@ async function openRegCheck() {
   // Пустая история обязана вести к первому действию, а не только говорить «пусто».
   const emptyHistory = () => empty('📅','История пуста','Нажмите Проверить',
     {label:'📅 Проверить', fn:'openRegCheckModal()'});
+  // Пагинация истории: кнопка «Показать ещё» и смещение по уже показанным.
+  const pager = (n, total) => moreBtn(n, total, 'openRegCheckMore()');
+  const pageQS = 'limit=30'; // потолок страницы; догрузка — openRegCheckMore
   txt('regCheckList','<div class="spin-wrap"><div class="spin"></div></div>');
   txt('regCheckPager','');
-  return _loadRegCheckHistory(history, false, emptyHistory);
+  return _loadRegCheckHistory(history, false, emptyHistory, pager, pageQS);
 }
-async function _loadRegCheckHistory(history, more) {
+async function _loadRegCheckHistory(history, more, emptyHistory, pager) {
   const viewAttached = () => REGCHK_HISTORY === history && STACK.includes('s-regcheck');
   const sessionCurrent = () => TK !== false && _editorAuth() === history.session;
   const current = () => viewAttached() && sessionCurrent();
@@ -30435,11 +30451,11 @@ async function _loadRegCheckHistory(history, more) {
       throw new Error('Не удалось подтвердить данные истории');
     }
     const rendered = checks.length ? checks.map(_regCheckRow).join('')
-      : empty('📅','История пуста','Нажмите Проверить', {label:'📅 Проверить', fn:'openRegCheckModal()'});
+      : (emptyHistory ? emptyHistory() : empty('📅','История пуста','Нажмите Проверить', {label:'📅 Проверить', fn:'openRegCheckModal()'}));
     history.rows = checks;
     history.hasMore = page.length > 0 && rcTotal > checks.length;
     txt('regCheckList', rendered);
-    txt('regCheckPager',history.hasMore ? moreBtn(checks.length, rcTotal, 'openRegCheckMore()') : '');
+    txt('regCheckPager',history.hasMore ? (pager ? pager(checks.length, rcTotal) : moreBtn(checks.length, rcTotal, 'openRegCheckMore()')) : '');
   } catch(e) {
     if (!current()) return;
     if (more) {
@@ -37015,7 +37031,8 @@ async function ecoResync(mode) {
 // ТОЛЬКО в Telegram-боте, хотя движок один (`ecosystem_brain`): в мини-аппе
 // экосистему можно было создать, наполнить и удалить, но не раскатать
 // настройки удачной на остальные — то есть ради чего ДНК и заведена.
-let ECO_DNA_LIMIT = 50;
+let ECO_DNA_OFFSET = 0;
+const ECO_DNA_PAGE = 50;
 async function ecoDnaCapture() {
   if (!CUR_ECO_ID) return;
   // askPrompt, а не нативный prompt: внутри Telegram WebView его может не
@@ -37030,15 +37047,16 @@ async function ecoDnaCapture() {
     ecoDnaPick();
   } catch(e) { toast('⚠️ ' + errRu(e, 'Слепок не снялся')); }
 }
-async function ecoDnaPick() {
+async function ecoDnaPick(append) {
   const box = document.getElementById('ecoDnaBox');
   if (!box) return;
+  if (!append) ECO_DNA_OFFSET = 0;
   box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/ecosystem_dna?limit=' + ECO_DNA_LIMIT);
+    const d = await api('/api/miniapp/ecosystem_dna?limit=' + ECO_DNA_PAGE + '&offset=' + ECO_DNA_OFFSET);
     const rows = listOf(d, 'items');
     const dnaTotal = totalOf(d, rows);
-    if (!rows.length) {
+    if (!rows.length && !ECO_DNA_OFFSET) {
       box.innerHTML = empty('🧬','Слепков пока нет',
         'Снимите слепок с экосистемы, которая вас устраивает, — и применяйте его к остальным');
       return;
@@ -37058,7 +37076,7 @@ async function ecoDnaPick() {
     box.innerHTML = errHtml(errRu(e, 'Слепки не загрузились'), retryCall('ecoDnaPick'));
   }
 }
-function ecoDnaMore() { ECO_DNA_LIMIT += 100; ecoDnaPick(); }
+function ecoDnaMore() { ECO_DNA_OFFSET += ECO_DNA_PAGE; ecoDnaPick(true); }
 async function ecoDnaApply(dnaId, name) {
   if (!CUR_ECO_ID) return;
   if (!(await askConfirm('Применить слепок «' + (name||('#'+dnaId)) + '» к этой экосистеме? Изменятся её настройки: тип, регион, описание. Состав участников не тронется.'))) return;
@@ -41226,7 +41244,8 @@ async function submitOpClone(opId) {
   }
 }
 
-let ADM_USERS_Q = '', ADM_USERS_LIMIT = 100, _admUsersT = null;
+let ADM_USERS_Q = '', ADM_USERS_OFFSET = 0, _admUsersT = null;
+const ADM_USERS_PAGE = 100;
 // Поиск по пользователям платформы — НА СЕРВЕРЕ: страница сотней последних, и
 // отбор по ней не нашёл бы никого, кто в неё не попал.
 function admUsersSearch() {
@@ -41234,22 +41253,23 @@ function admUsersSearch() {
   _admUsersT = setTimeout(() => {
     const el = document.getElementById('admUsersQ');
     ADM_USERS_Q = el ? el.value.trim() : '';
-    ADM_USERS_LIMIT = 100;
+    ADM_USERS_OFFSET = 0;
     openAdminUsers(true);
   }, 350);
 }
-function admUsersMore() { ADM_USERS_LIMIT += 200; openAdminUsers(true); }
+function admUsersMore() { ADM_USERS_OFFSET += ADM_USERS_PAGE; openAdminUsers(true); }
 function admUsersClearQ() {
   const el = document.getElementById('admUsersQ'); if (el) el.value = '';
   ADM_USERS_Q = ''; openAdminUsers(true);
 }
 
 async function openAdminUsers(keep) {
-  if (!keep) { ADM_USERS_Q = ''; ADM_USERS_LIMIT = 100; }
+  if (!keep) { ADM_USERS_Q = ''; ADM_USERS_OFFSET = 0; }
   if (!keep) push('s-admin-users');
   txt('adm-users-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/admin/users?limit=' + ADM_USERS_LIMIT
+    const d = await api('/api/miniapp/admin/users?limit=' + ADM_USERS_PAGE
+                        + '&offset=' + ADM_USERS_OFFSET
                         + '&q=' + encodeURIComponent(ADM_USERS_Q));
     const users = listOf(d,'users');
     const usersTotal = totalOf(d, users);

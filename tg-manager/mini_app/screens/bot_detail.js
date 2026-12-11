@@ -477,7 +477,7 @@ async function loadBotSubs(append) {
   if (moreBtn) moreBtn.disabled = true;
   try {
     const d = await api('/api/miniapp/bot/'+id+'/subscribers?offset='+offset
-                       + (tag ? '&tag='+encodeURIComponent(tag) : ''));
+                       + (BS_TAG ? '&tag='+encodeURIComponent(BS_TAG) : ''));
     if (!_botShowsRead(screen, read)) return;
     const subs = d.subscribers||[];
     BS_TOTAL = d.total||0;

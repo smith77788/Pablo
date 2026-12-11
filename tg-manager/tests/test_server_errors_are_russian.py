@@ -75,7 +75,9 @@ def test_every_server_refusal_speaks_russian():
 
 
 def test_the_shared_phrase_is_russian_and_says_what_to_do():
-    src = (SERVICES / "mini_app_api.py").read_text("utf-8")
+    from tests.miniapp_source import api_source
+
+    src = api_source()
     m = re.search(r'^_INTERNAL_ERROR = "([^"]+)"', src, re.M)
     assert m, "общая фраза отказа пропала — её место займёт текст исключения"
     phrase = m.group(1)
