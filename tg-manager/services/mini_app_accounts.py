@@ -1820,20 +1820,37 @@ def setup_routes(app: web.Application, pool) -> None:
             acc_id = int(request.match_info["acc_id"])
         except (KeyError, ValueError):
             return _err("Неверный идентификатор аккаунта", 400)
-        rows = await _safe_fetch(pool,
-            "SELECT channel_id AS id, channel_id, username, title, type, "
-            "COALESCE(members_count, 0) AS member_count "
-            "FROM managed_channels WHERE owner_id=$1 AND acc_id=$2 "
-            "ORDER BY member_count DESC NULLS LAST, channel_id LIMIT 500", uid, acc_id)
-        # Итог считает запрос: `len(rows)` при потолке 500 называет длину
-        # страницы, а не число каналов, и у аккаунта с большим числом каналов
-        # шапка писала бы ровно «500» — цифра правдоподобная и неверная.
-        total = await _safe_count(pool,
-            "SELECT COUNT(*) FROM managed_channels WHERE owner_id=$1 AND acc_id=$2",
-            uid, acc_id)
-        return _json_resp({"channels": rows, "total": total,
-                           "page": {"limit": 500, "shown": len(rows or []),
-                                    "has_more": len(rows or []) < total}})
+        if not 0 < acc_id <= 2147483647:
+            return _err("Неверный идентификатор аккаунта", 400)
+        try:
+            rows = await pool.fetch(
+                """SELECT c.channel_id AS id, c.channel_id, c.channel_id::text AS channel_id_text,
+                          c.username, c.title, c.type, c.member_count, c.total
+                   FROM tg_accounts a
+                   LEFT JOIN LATERAL (
+                       SELECT channel_id, username, title, type,
+                              COALESCE(members_count, 0) AS member_count,
+                              COUNT(*) OVER () AS total
+                       FROM managed_channels
+                       WHERE owner_id=$1 AND acc_id=$2
+                       ORDER BY member_count DESC, channel_id
+                       LIMIT 500
+                   ) c ON TRUE
+                   WHERE a.owner_id=$1 AND a.id=$2
+                   ORDER BY c.member_count DESC NULLS LAST, c.channel_id""",
+                uid, acc_id, timeout=8,
+            )
+        except Exception as exc:
+            log.warning("account_channels: storage read failed (%s)", type(exc).__name__)
+            return _err("Не удалось прочитать каналы и чаты аккаунта. Повторите позже.", 503)
+        if not rows:
+            return _err("Аккаунт не найден", 404)
+        total = int(rows[0]["total"] or 0)
+        channels = [{key: value for key, value in row.items() if key != "total"}
+                    for row in rows if row["channel_id"] is not None]
+        return _json_resp({"channels": channels, "total": total,
+                           "page": {"limit": 500, "shown": len(channels),
+                                    "has_more": len(channels) < total}})
 
     async def account_bots(request: web.Request) -> web.Response:
         """Боты, СОЗДАННЫЕ через этот аккаунт (managed_bots.acc_id).

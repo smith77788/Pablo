@@ -15523,31 +15523,58 @@ async function sendAccountFile(input) {
 // Каналы/чаты, привязанные к ЭТОМУ аккаунту (managed_channels.acc_id), а не весь
 // портфель владельца — так «Разделы» больше не роняют в общий список. Выбор в
 // списке ведёт в карточку канала (openChannel) с управлением/историей/постингом.
+let _accChannelsSeq = 0;
 async function openAccountChannels(accId) {
+  const account = typeof accId === 'string' ? accId : Number.isSafeInteger(accId) ? String(accId) : '';
+  if (!/^[1-9]\d{0,9}$/.test(account) || Number(account) > 2147483647) return;
   ACC_CONSOLE_ID = accId;
+  const seq = ++_accChannelsSeq, session = _editorAuth();
   push('s-accchannels');
-  txt('acchanList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  const panel = document.getElementById('acchanList');
+  const visible = () => seq === _accChannelsSeq && ACC_CONSOLE_ID === accId
+    && document.getElementById('s-accchannels')?.classList.contains('show');
+  const current = () => visible() && session === _editorAuth() && TK !== false;
+  const retry = retryCall('openAccountChannels', account);
+  const unavailable = () => invalidResourceNotice('Сеанс изменился. Откройте список заново из карточки аккаунта.');
+  if (!panel) return;
+  panel.onclick = event => {
+    const btn = event.target.closest('button[data-account-channel]');
+    if (btn && panel.contains(btn) && current()) openChannel(btn.dataset.accountChannel);
+  };
+  txt('acchanList', '<div class="spin-wrap" role="status" aria-label="Загрузка каналов и чатов"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/account/'+accId+'/channels');
-    const list = d.channels || [];
+    const d = await api('/api/miniapp/account/'+account+'/channels',{editorScope:session,editorActive:visible});
+    if (!visible()) return;
+    if (!current()) { txt('acchanList', unavailable()); return; }
+    const list = d?.channels;
+    if (!Array.isArray(list) || !Number.isSafeInteger(d.total) || d.total < list.length
+        || (!list.length && d.total !== 0)) throw new Error('Не удалось прочитать список каналов и чатов');
     if (!list.length) {
       txt('acchanList', empty('📡','У аккаунта нет каналов/чатов',
         'Создайте новый или запустите «Скан ресурсов» — найдём, где состоит этот аккаунт'));
       return;
     }
-    txt('acchanList', list.map(c => {
-      const name = esc(c.title || (c.username ? '@'+c.username : 'Канал #'+c.channel_id));
+    const rendered = list.map(c => {
+      if (!c || typeof c !== 'object') throw new Error('Не удалось прочитать список каналов и чатов');
+      const id = catalogResourceId(c, 'channel');
+      const negative = id.startsWith('-'), digits = negative ? id.slice(1) : id;
+      const exact = /^[1-9]\d{0,18}$/.test(digits) &&
+        (digits.length < 19 || digits <= (negative ? '9223372036854775808' : '9223372036854775807'));
+      const name = esc(c.title || (c.username ? '@'+c.username : exact ? 'Канал #'+id : 'Канал'));
       const isChan = c.type === 'channel';
       const type = isChan ? '📡 Канал' : '💬 Чат/группа';
-      return `<div class="li tap" onclick="openChannel(${c.channel_id})">
-        <div class="row-ico" style="background:var(--bg-blue-16)">${isChan?'📡':'💬'}</div>
-        <div class="li-body"><div class="li-name">${name}</div>
-          <div class="li-sub">${type} · ${num(c.member_count||0)} участников</div></div>
-        <div class="li-right"><span class="chev">›</span></div></div>`;
-    // Потолок выборки — 500; сервер присылает честное total, и если каналов больше,
-    // об этом надо сказать: иначе список молча обрывается и выглядит полным.
-    }).join('') + anCap(list.length, d.total, 'канал', 'канала', 'каналов'));
-  } catch(e) { txt('acchanList', errHtml(errRu(e),'openAccountChannels('+accId+')')); }
+      const body = '<span class="row-ico" aria-hidden="true" style="background:var(--bg-blue-16)">'+(isChan?'📡':'💬')+'</span>'
+        +'<span class="li-body"><span class="li-name">'+name+'</span><span class="li-sub" style="display:block">'+type+' · '+num(c.member_count||0)+' участников</span></span>';
+      return exact
+        ? '<button type="button" class="li tap" style="text-align:left;width:100%;color:inherit;" data-account-channel="'+id+'">'
+            +body+'<span class="li-right" aria-hidden="true"><span class="chev">›</span></span></button>'
+        : '<div class="li">'+body+'<span class="li-right">Нет точного ID</span></div>';
+    });
+    txt('acchanList', rendered.join('') + anCap(list.length, d.total, 'канал', 'канала', 'каналов'));
+  } catch(e) {
+    if (!visible()) return;
+    txt('acchanList', current()?errHtml(errRu(e,'Не удалось прочитать список каналов и чатов'),retry):unavailable());
+  }
 }
 
 
