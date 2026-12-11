@@ -38,7 +38,8 @@ async def _schema(pool):
             finished_at timestamptz, done_items integer, params jsonb,
             owner_id bigint DEFAULT 9729771, op_type text DEFAULT 'bulk_join',
             label text, total_items integer DEFAULT 3, created_at timestamptz DEFAULT NOW(),
-            dead_letter_receipt_due_at timestamptz, journal_pruned boolean DEFAULT false
+            dead_letter_receipt_due_at timestamptz, journal_pruned boolean DEFAULT false,
+            last_error text
         );
         CREATE TABLE public.broadcasts (
             id integer PRIMARY KEY, status text NOT NULL, status_note text,
@@ -276,3 +277,149 @@ async def test_restore_hold_denies_history_based_replay_on_bot_and_signed_api(mo
         with pytest.raises(OrdinaryAdmissionReached):
             await operation_bus.submit(pool, owner, "bulk_join", {"retry_of_op":3})
         assert await pool.fetchval("SELECT count(*) FROM public.operation_queue") == 3
+
+
+@pytest.mark.parametrize("archive_has_journal", [False, True])
+async def test_restore_does_not_enable_terminal_replay_without_target_evidence(
+    monkeypatch, archive_has_journal,
+):
+    from services import op_status, operation_bus
+
+    class ReachedAdmission(Exception):
+        pass
+
+    async def no_enqueue(*_args, **_kwargs):
+        raise ReachedAdmission
+
+    monkeypatch.setattr(operation_bus, "_enforce_min_plan", no_enqueue)
+    async with _isolated_database() as pool:
+        await _schema(pool)
+        await pool.execute("""
+            ALTER TABLE operation_log ADD FOREIGN KEY (op_id) REFERENCES operation_queue(id);
+            INSERT INTO operation_queue(id,status,result,error_msg,done_items)
+                 VALUES (1,'partial','{"ok":1,"failed":1}','saved reason',2),
+                        (2,'failed',NULL,'original pending reason',0),
+                        (3,'cancelled','{"ok":1}',NULL,1),
+                        (4,'done','{"ok":1}',NULL,1);
+            UPDATE operation_queue SET dead_letter_receipt_due_at=now() WHERE id=2;
+            INSERT INTO operation_log (op_id,status,target)
+                VALUES (1,'ok','11'),(1,'error','12'),(2,'ok','21'),(3,'ok','31'),(4,'ok','41');
+        """)
+        # The default archive omits operation_log; FK-cascaded truncation erases
+        # even the target receipts that still exist in the destination.
+        archive = await bk.create_archive(pool, **({"exclude": set()} if archive_has_journal else {}))
+        report = await bk.restore_archive(pool, archive)
+        target_count = await pool.fetchval("SELECT count(*) FROM operation_log")
+        assert target_count == (5 if archive_has_journal else 0)
+        rows = await pool.fetch("""SELECT status,result,error_msg,done_items,
+                     journal_pruned,dead_letter_receipt_due_at
+                 FROM operation_queue ORDER BY id""")
+        assert [r["status"] for r in rows] == ["partial", "failed", "cancelled", "done"]
+        assert json.loads(rows[0]["result"]) == {"ok": 1, "failed": 1}
+        assert rows[0]["done_items"] == 2
+        assert "saved reason" in rows[0]["error_msg"]
+        assert rows[1]["result"] is None and rows[1]["dead_letter_receipt_due_at"] is not None
+        assert rows[3]["error_msg"] is None
+        if archive_has_journal:
+            assert not any(r["journal_pruned"] for r in rows)
+            assert report.get("operation_journal_missing", 0) == 0
+            with pytest.raises(ReachedAdmission):
+                await operation_bus.resubmit_one(pool, 9729771, 1)
+        else:
+            retry = await operation_bus.resubmit_one(pool, 9729771, 1)
+            assert retry["code"] == 409 and retry["reason"] == op_status.RESTORE_REVIEW_MESSAGE
+            assert all(r["journal_pruned"] for r in rows)
+            assert all(op_status.needs_restore_review(r["error_msg"]) for r in rows[:3])
+            assert report["operation_journal_missing"] == 4
+
+            # Restore already-quarantined data again without duplicating the
+            # reserved reason or replacing the historical result.
+            held_archive = await bk.create_archive(pool)
+            await bk.restore_archive(pool, held_archive)
+            assert await pool.fetchval(
+                "SELECT error_msg FROM operation_queue WHERE id=1",
+            ) == rows[0]["error_msg"]
+
+
+async def test_missing_journal_hold_and_truncation_roll_back_together():
+    async with _isolated_database() as pool:
+        await _schema(pool)
+        await pool.execute("""
+            ALTER TABLE operation_log ADD FOREIGN KEY (op_id) REFERENCES operation_queue(id);
+            CREATE SEQUENCE public.receipt_restore_counter;
+            INSERT INTO operation_queue (id,status,result) VALUES (1,'partial','{"ok":1}');
+            INSERT INTO operation_log (op_id,status,target) VALUES (1,'ok','11');
+        """)
+        archive = await bk.create_archive(pool)
+        await pool.execute("""
+            DROP SEQUENCE public.receipt_restore_counter;
+            UPDATE operation_queue SET result='{"ok":2}' WHERE id=1;
+            INSERT INTO operation_log (op_id,status,target) VALUES (1,'ok','12');
+        """)
+        with pytest.raises(asyncpg.UndefinedTableError):
+            await bk.restore_archive(pool, archive)
+        row = await pool.fetchrow("SELECT result, error_msg, journal_pruned FROM operation_queue WHERE id=1")
+        assert json.loads(row["result"]) == {"ok": 2}
+        assert row["error_msg"] is None and row["journal_pruned"] is False
+        assert await pool.fetchval("SELECT count(*) FROM operation_log") == 2
+
+
+@pytest.mark.parametrize("truncate", [False, True])
+async def test_journal_only_restore_is_refused_without_touching_current_jobs(truncate):
+    async with _isolated_database() as pool:
+        await _schema(pool)
+        await pool.execute("""
+            ALTER TABLE operation_log ADD FOREIGN KEY (op_id) REFERENCES operation_queue(id);
+            INSERT INTO operation_queue (id,status,done_items) VALUES (1,'partial',1);
+            INSERT INTO operation_log (op_id,status,target) VALUES (1,'error','archived-target');
+        """)
+        archive = await bk.create_archive(
+            pool, exclude={"operation_queue", "managed_bots", "broadcasts",
+                           "broadcast_delivery_log", "scheduled_broadcasts"},
+        )
+        _, tables = bk.parse_archive(archive)
+        assert set(tables) == {"operation_log"}
+        await pool.execute("""
+            DELETE FROM operation_log;
+            INSERT INTO operation_log (op_id,status,target) VALUES (1,'ok','current-target');
+        """)
+        with pytest.raises(ValueError, match="operation_log.*operation_queue"):
+            await bk.restore_archive(pool, archive, truncate=truncate)
+        assert [tuple(row) for row in await pool.fetch(
+            "SELECT op_id,status,target FROM operation_log",
+        )] == [(1, "ok", "current-target")]
+        assert await pool.fetchval("SELECT done_items FROM operation_queue WHERE id=1") == 1
+
+
+async def test_restore_drill_rejects_journal_only_archive():
+    async with _isolated_database() as pool:
+        await _schema(pool)
+        await pool.execute("""
+            INSERT INTO operation_queue (id,status) VALUES (1,'partial');
+            INSERT INTO operation_log (op_id,status,target) VALUES (1,'ok','saved-target');
+        """)
+        archive = await bk.create_archive(
+            pool, exclude={"operation_queue", "managed_bots", "broadcasts",
+                           "broadcast_delivery_log", "scheduled_broadcasts"},
+        )
+        with pytest.raises(ValueError, match="operation_log.*operation_queue"):
+            await bk.restore_drill(pool, archive)
+
+
+async def test_restore_refuses_journal_when_included_queue_missing_from_destination():
+    async with _isolated_database() as pool:
+        await _schema(pool)
+        await pool.execute("""
+            ALTER TABLE operation_log ADD FOREIGN KEY (op_id) REFERENCES operation_queue(id);
+            INSERT INTO operation_queue (id,status) VALUES (1,'partial');
+            INSERT INTO operation_log (op_id,status,target) VALUES (1,'ok','archived-target');
+        """)
+        archive = await bk.create_archive(pool, exclude=set())
+        await pool.execute("""
+            DROP TABLE operation_queue CASCADE;
+            UPDATE operation_log SET target='current-target';
+        """)
+        for check in (bk.restore_archive, bk.restore_drill):
+            with pytest.raises(ValueError, match="operation_log.*operation_queue"):
+                await check(pool, archive)
+        assert await pool.fetchval("SELECT target FROM operation_log") == "current-target"

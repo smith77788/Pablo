@@ -417,6 +417,13 @@ def _archive_columns(tables: dict[str, bytes]) -> dict[str, list[str]]:
     return {name: _csv_columns(raw) for name, raw in tables.items()}
 
 
+def _check_operation_restore_tables(tables) -> None:
+    # Queue identities and receipts must come from the same snapshot. A
+    # journal-only import can replace or mix the evidence of untouched jobs.
+    if "operation_log" in tables and "operation_queue" not in tables:
+        raise ValueError("operation_log можно восстанавливать только вместе с operation_queue")
+
+
 async def _restore_shape(conn, columns: dict[str, list[str]]) -> tuple[list[str], list[str]]:
     rows = await conn.fetch("""
         SELECT c.relname::text AS name,
@@ -486,6 +493,8 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
     писателей. Роль восстановления должна владеть последовательностями или
     иметь полномочия их владельца. Незавершённые строки очереди, рассылок
     и их расписания не возобновляются автоматически; их число — в execution_hold.
+    Если журнал целей не восстановлен, строки очереди помечаются как
+    утратившие журнал, а повтор прежних незавершённых исходов блокируется.
     Любая ошибка восстановления счётчика
     откатывает транзакцию вместе с таблицами.
     """
@@ -493,6 +502,7 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
 
     manifest, tables = parse_archive(archive)
     columns = _archive_columns(tables)
+    _check_operation_restore_tables(columns)
     sequences = _archive_sequence_values(manifest)
     called = manifest.get("sequence_is_called", {})
     report = {"restored": [], "skipped": [], "rows": 0}
@@ -508,6 +518,7 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
             """, list(sequences)):
                 raise ValueError("слишком длинное имя последовательности в манифесте")
             missing, different = await _restore_shape(conn, columns)
+            _check_operation_restore_tables(columns.keys() - set(missing))
             if different:
                 raise ValueError("состав столбцов отличается: " + ", ".join(different))
             report["skipped"] = missing
@@ -535,6 +546,22 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
                     args = () if table == "scheduled_broadcasts" else (RESTORE_REVIEW_MESSAGE,)
                     status = await conn.execute(_RESTORE_HOLD_UPDATES[table], *args)
                     held[table] = int(status.removeprefix("UPDATE "))
+            if "operation_queue" in hold_tables and "operation_log" not in present:
+                # The FK cascade removes target receipts even though the
+                # snapshot may contain ordinary terminal results. An empty
+                # history is not evidence that any target is safe to retry.
+                # Preserve the archived fields and use the existing durable
+                # history flag and restore reason understood by older readers.
+                status = await conn.execute("""
+                    UPDATE public.operation_queue
+                       SET journal_pruned=TRUE,
+                           error_msg=CASE
+                               WHEN status IN ('failed', 'partial', 'cancelled')
+                                AND NOT starts_with(COALESCE(error_msg, ''), $1::text)
+                               THEN concat_ws(E'\n', $1::text, NULLIF(error_msg, ''))
+                               ELSE error_msg END
+                """, RESTORE_REVIEW_MESSAGE)
+                report["operation_journal_missing"] = int(status.removeprefix("UPDATE "))
             for name, value in sorted(sequences.items()):
                 ident = _public_ident(name)
                 # RESTART rewrites the sequence into transaction-owned storage.
@@ -625,6 +652,7 @@ async def restore_drill(pool, archive: bytes) -> dict:
     """
     manifest, tables = parse_archive(archive)
     columns = _archive_columns(tables)
+    _check_operation_restore_tables(columns)
     sequences = _archive_sequence_values(manifest)
     report = {"ok": False, "tables": 0, "rows": 0, "mismatched": [], "skipped": []}
     schema = "pg_temp"
@@ -633,6 +661,7 @@ async def restore_drill(pool, archive: bytes) -> dict:
         await tr.start()
         try:
             missing, different = await _restore_shape(conn, columns)
+            _check_operation_restore_tables(columns.keys() - set(missing))
             report["skipped"] = missing
             report["mismatched"] = [f"{t}: состав столбцов отличается" for t in different]
             rejected = set(missing) | set(different)
