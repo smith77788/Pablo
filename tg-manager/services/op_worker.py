@@ -2497,7 +2497,10 @@ async def _finish_fleet_starved_op(
     # знаем точно: сколько ждали и чем кончилось.
     _latest = str(current_reason or "").strip()[:300]
     _last = str(info.get("last_error") or "").strip()[:300]
-    _held = _latest or _last or "причину ожидания не удалось подтвердить"
+    # Дефолт — про ЭТОТ путь (ожидание свободных аккаунтов), а не выдуманная
+    # причина: если исполнитель ничего не сообщил, владелец всё равно должен
+    # понимать, что операция ждала флот.
+    _held = _latest or _last or "флот был занят другими операциями"
     phase = "продолжить" if ok_n else "начать"
     reason = f"Не удалось {phase} работу за {waited_min} мин: {_held}"
     summary = (
@@ -8376,7 +8379,8 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
 
             # Флот временно занят другими операциями — не проваливаем, а мягко
             # возвращаем в очередь (запустится, когда освободятся аккаунты).
-            if result.get("status") == "requeue" and project_state != "cancelled":
+            if result.get("status") == "requeue":
+              if project_state != "cancelled":
                 # defer_s задаётся, когда задержку назначил не дефицит флота, а
                 # внешнее ограничение (флуд-пауза Telegram). У таких возвратов
                 # свой путь: _requeue_op_no_accounts проваливает операцию, если

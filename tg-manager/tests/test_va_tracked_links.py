@@ -175,8 +175,9 @@ def test_publish_wires_link_before_queue_and_never_blocks():
     assert body.index("va_links.prepare") < body.index("operation_bus.submit")
     assert body.index("va_links.prepare") < body.index("caption_fits")  # подпись меряется с ссылкой
     assert "va_links.attach_op" in body and "_drop_link(pool, link_id)" in body
-    # сбой ссылки не роняет публикацию
-    seg = body[body.index("link_id = None"):body.index("if not acc_ids:")]
+    # сбой ссылки не роняет публикацию: try/except стоит вокруг prepare
+    # (окно — от заведения link_id до прикрепления к операции).
+    seg = body[body.index("link_id = None"):body.index("va_links.attach_op")]
     assert "except Exception" in seg
 
 
