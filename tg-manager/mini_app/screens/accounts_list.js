@@ -597,9 +597,6 @@ async function openAccount(accId) {
   const active = () => visible() && session === _editorAuth();
   const id = typeof accId === 'string' && /^[1-9]\d{0,9}$/.test(accId) ? Number(accId) : accId;
   const valid = Number.isInteger(id) && id > 0 && id <= 2147483647;
-  // Риск бана — вместе с карточкой, а не после полного ответа: владелец
-  // приходит в карточку именно за этим.
-  if (valid) loadAccBanRisk(accId);
   const resourceMenu = prepareResourceCardMenu('acd-resource-menu', 'account', id);
   window._accDetail = null;
   const a = valid && CUR_ACCS.find(x=>x.id==id);
@@ -637,19 +634,15 @@ async function openAccount(accId) {
 // негде: владелец узнавал о риске только из тревоги — поздно и только про
 // критичные.
 async function loadAccBanRisk(accId, isCurrent, session) {
-  isCurrent = isCurrent || (() => true);
-  session = session || _editorAuth();
-  const host = document.getElementById('acd-body') || document.getElementById('s-accdetail');
-  let el = document.getElementById('acdBanRisk');
-  if (!el && host) {
-    host.insertAdjacentHTML('beforeend', '<div id="acdBanRisk" style="padding:0 16px 10px"></div>');
-    el = document.getElementById('acdBanRisk');
-  }
-  if (!el) return;
+  // The caller mounts this only once the current owner's exact card succeeded.
+  const el = document.getElementById('acdBanRisk');
+  if (!el?.isConnected || !isCurrent()) return;
   el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Считаю риск бана…</div>';
   let d;
   try {
-    d = await api('/api/miniapp/account/' + accId + '/ban_risk', {editorScope:session});
+    d = await api('/api/miniapp/account/' + accId + '/ban_risk', {
+      editorScope:session, editorActive:()=>el.isConnected && isCurrent(),
+    });
   } catch (e) {
     if (!el.isConnected || !isCurrent()) return;
     el.innerHTML = '<div style="font-size:12px;color:var(--hint)">'
@@ -657,7 +650,9 @@ async function loadAccBanRisk(accId, isCurrent, session) {
     return;
   }
   if (!el.isConnected || !isCurrent()) return;
-  if (d.failed || typeof d.risk_score !== 'number' || !Number.isFinite(d.risk_score)) {
+  if (d?.account_id !== accId || d.failed !== false || !Number.isFinite(d.risk_score) ||
+      d.risk_score < 0 || d.risk_score > 100 || !Array.isArray(d.reasons) ||
+      d.reasons.some(reason=>typeof reason!=='string')) {
     // Ноль баллов читается как «всё спокойно» — а посчитать не вышло.
     el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Риск бана посчитать не вышло — это не «риск низкий».</div>';
     return;
@@ -670,8 +665,8 @@ async function loadAccBanRisk(accId, isCurrent, session) {
     + '<div style="font-weight:600;font-size:13px">⚠️ Риск бана за сутки</div>'
     + '<div style="font-size:13px;color:' + col + '">' + esc(d.risk_label || '') + ' · '
     + num(sc) + '/100</div></div>'
-    + ((d.reasons || []).length
-        ? (d.reasons || []).map(r => '<div style="font-size:12px;color:var(--hint);margin-top:3px">• '
+    + (d.reasons.length
+        ? d.reasons.map(r => '<div style="font-size:12px;color:var(--hint);margin-top:3px">• '
             + esc(r) + '</div>').join('')
         : '<div style="font-size:12px;color:var(--hint);margin-top:3px">Поводов за сутки не нашлось.</div>')
     + '</div>';
@@ -682,26 +677,94 @@ async function loadAccBanRisk(accId, isCurrent, session) {
 // считает чужим любой сеанс, кроме нашего, — но часто «чужой» это сам владелец
 // с телефона или второго устройства. Здесь можно пометить сеанс своим («это я»)
 // или закрыть конкретный, а не только «все сразу».
-let _accSessionEpoch=0;
+let _accSessionRead = null;
+const _accSessionActions = new WeakMap();
 function openAccountSessions(accId) {
   return openAccSessions(accId);
+}
+
+function _accSessionsScope(scope) {
+  return TK && scope?.proof && scope.proof===_deviceProof && scope===_editorAuth();
+}
+
+const _accSessionsReopen = 'Сеанс изменился. Откройте список заново из карточки аккаунта.';
+function retireAccountSessionsRead(message) {
+  _accSessionRead = null;
+  txt('accsess-body', invalidResourceNotice(message || 'Откройте сеансы заново из карточки аккаунта.'));
+}
+
+function _observeAccountSessionsRead() {
+  const view = _accSessionRead;
+  if (view && STACK.includes('s-accsessions') && !_accSessionsScope(view.scope))
+    retireAccountSessionsRead(_accSessionsReopen);
+}
+let _accSessionsObserving=false;
+function _observeAccountSessionsOnOpen() {
+  if (_accSessionsObserving) return;
+  const screen = document.getElementById('s-accsessions');
+  if (!screen) return;
+  _accSessionsObserving=true;
+  for (const event of ['focus','pageshow']) window.addEventListener(event, _observeAccountSessionsRead);
+  document.addEventListener('visibilitychange', _observeAccountSessionsRead);
+  window.addEventListener('storage', event => {
+    if (event.key === DEVICE_TOKEN_KEY || event.key == null) _observeAccountSessionsRead();
+  });
+  new MutationObserver(_observeAccountSessionsRead).observe(screen, {attributeFilter:['class']});
+}
+
+function refreshAccountSessions() {
+  const view = _accSessionRead;
+  if (!view || STACK.at(-1)!=='s-accsessions') return;
+  if (!_accSessionsScope(view.scope)) {
+    retireAccountSessionsRead(_accSessionsReopen);
+    return;
+  }
+  return openAccSessions(view.id);
 }
 
 async function openAccSessions(accId) {
   if (!['number','string'].includes(typeof accId) || (typeof accId === 'number' && !Number.isSafeInteger(accId))) return;
   const id=String(accId);
   if (!/^[1-9][0-9]{0,18}$/.test(id) || (id.length === 19 && id > '9223372036854775807')) return;
+  _observeAccountSessionsOnOpen();
+  const scope = _editorAuth(), view = _accSessionRead = {id, scope};
   ACC_SESS_ID = id;
-  const epoch=++_accSessionEpoch, token=TK;
-  const stillCurrent=()=>epoch===_accSessionEpoch && token===TK && STACK.at(-1)==='s-accsessions';
   push('s-accsessions');
-  txt('accsess-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  const revision = STACK_REV;
+  const mounted = () => _accSessionRead===view && STACK.includes('s-accsessions');
+  const active = () => mounted() && revision===STACK_REV && STACK.at(-1)==='s-accsessions' &&
+    document.getElementById('s-accsessions')?.classList.contains('show') && _accSessionsScope(scope);
+  const fallback = () => {
+    if (!mounted()) return;
+    if (!_accSessionsScope(scope)) {
+      retireAccountSessionsRead(_accSessionsReopen);
+    } else {
+      txt('accsess-body', errHtml('Загрузка остановлена.', retryCall('refreshAccountSessions')));
+    }
+  };
+  if (!active()) { fallback(); return; }
+  txt('accsess-body', '<div class="spin-wrap" role="status">Загружаем сеансы…</div>');
   try {
-    const d = await api('/api/miniapp/account/'+id+'/sessions');
-    if (stillCurrent()) txt('accsess-body', buildAccSessions(d));
+    const d = await api('/api/miniapp/account/'+id+'/sessions', {editorScope:scope, editorActive:active});
+    if (!active()) { fallback(); return; }
+    if (d?.ok!==true || !Array.isArray(d.sessions) ||
+        d.sessions.some(s=>!_accSessionHashValid(s?.hash)))
+      throw new Error('Список сеансов не подтверждён');
+    const hashes = new Map(d.sessions.map(s=>[s.hash, !!s.trusted]));
+    if (hashes.size!==d.sessions.length) throw new Error('Список сеансов не подтверждён');
+    txt('accsess-body', buildAccSessions(d));
+    view.hashes=hashes;
+    view.canClose=d.can_close===true;
   } catch(e) {
-    if (stillCurrent()) txt('accsess-body', errHtml(errRu(e, 'Не удалось получить сеансы'), retryCall('openAccSessions', id)));
+    if (!active()) { fallback(); return; }
+    txt('accsess-body', errHtml(errRu(e, 'Не удалось получить сеансы'), retryCall('refreshAccountSessions')));
   }
+}
+
+function _accSessionHashValid(value) {
+  if (typeof value!=='string'||!(/^-?[1-9][0-9]{0,18}$/.test(value))) return false;
+  const negative=value.startsWith('-'), digits=negative?value.slice(1):value;
+  return digits.length<19||digits<=(negative?'9223372036854775808':'9223372036854775807');
 }
 
 function _accSessWhen(ts) {
@@ -712,8 +775,10 @@ function _accSessWhen(ts) {
 
 function buildAccSessions(d) {
   const list = d.sessions || [];
-  const canClose = d.can_close !== false;
-  const freshNote = canClose ? '' :
+  const canClose = d.can_close === true;
+  const freshNote = canClose ? '' : d.can_close !== false
+    ? '<p class="field-note">Не удалось подтвердить возможность завершения. Обновите список сеансов.</p>'
+    :
     `<div style="margin:10px 14px;padding:11px;border-radius:12px;background:rgba(251,191,36,.12);font-size:12px;line-height:1.45;color:var(--hint)">
       ⏳ Чужие сеансы можно закрывать только из сеанса старше суток. Этот аккаунт вошёл в Infragram недавно — закрытие станет доступно через 24 часа после входа. Пометить «это я» можно уже сейчас.
     </div>`;
@@ -741,42 +806,81 @@ function buildAccSessions(d) {
         <div class="li-sub">${when?('вход '+when):''}${act?(' · был '+act):''}</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:7px">
           <button class="btn btn-s" style="flex:0 0 auto;font-size:12px;padding:7px 12px" onclick="accSessTrust('${h}', ${trusted?'false':'true'}, this)">${trusted?'↩️ Не я':'✅ Это я'}</button>
-          ${trusted?'':`<button class="btn btn-d" style="flex:0 0 auto;font-size:12px;padding:7px 12px" ${canClose?'':'disabled title="Доступно через сутки после входа аккаунта"'} onclick="accSessClose('${h}', this)">🚪 Завершить</button>`}
+          ${trusted?'':`<button class="btn btn-d" style="flex:0 0 auto;font-size:12px;padding:7px 12px" ${canClose?'':'disabled'} onclick="accSessClose('${h}', this)">🚪 Завершить</button>`}
         </div>
       </div>
     </div>`;
   }).join('');
   const closeAll = canClose ? `
     <div class="actions" style="padding:10px 14px 4px">
-      <button class="btn btn-o" onclick="accSessCloseAll()" style="width:100%">🛡 Завершить все чужие сеансы</button>
+      <button class="btn btn-o" onclick="accSessCloseAll(this)" style="width:100%">🛡 Завершить все чужие сеансы</button>
     </div>` : '';
   return head + freshNote + `<div class="lst" style="margin:6px 14px 0">${rows}</div>` + closeAll;
 }
 
-async function accSessClose(h, btn) {
-  if (!await askConfirm('Завершить этот сеанс? Устройство выйдет из аккаунта.')) return;
-  if (btn) btn.disabled = true;
+async function _accSessAct(kind, hash, trust, btn) {
+  const view=_accSessionRead, revision=STACK_REV;
+  const retained=()=>_accSessionRead===view && STACK.includes('s-accsessions');
+  const live=()=>retained() && revision===STACK_REV && STACK.at(-1)==='s-accsessions' &&
+    document.getElementById('accsess-body')?.contains(btn) && _accSessionsScope(view.scope);
+  if (!view?.hashes || !btn || btn.disabled || !live()) return;
+  const close=kind!=='trust', all=kind==='all';
+  if ((!all && !view.hashes.has(hash)) || (close && (!view.canClose || (!all && view.hashes.get(hash))))) return;
+  let pending=_accSessionActions.get(view.scope);
+  if (!pending) _accSessionActions.set(view.scope, pending=new Set());
+  if (pending.has(view.id)) return;
+  pending.add(view.id);
+  btn.disabled=true;
+  const reread=()=>{
+    const shown = _accSessionRead;
+    if (shown?.id!==view.id || shown.scope!==view.scope ||
+        !STACK.includes('s-accsessions') || !_accSessionsScope(shown.scope)) return;
+    // A replacement view of the SAME account may have read before this
+    // transport settled. Retire its pending read too, without touching B.
+    _accSessionRead={id:shown.id,scope:shown.scope};
+    txt('accsess-body', errHtml('Результат не подтверждён. Обновите список сеансов.', retryCall('refreshAccountSessions')));
+  };
+  let sent=false;
   try {
-    await api('/api/miniapp/account/'+ACC_SESS_ID+'/session/close', {method:'POST', body:JSON.stringify({hash:String(h)})});
-    tg.HapticFeedback?.notificationOccurred('success');
-    toast('🚪 Сеанс завершён');
-    openAccSessions(ACC_SESS_ID);
+    if (close && !await askConfirm(all
+      ? 'Завершить все чужие сеансы этого аккаунта? «Это я» и запасной ключ останутся.'
+      : 'Завершить этот сеанс? Устройство выйдет из аккаунта.')) return;
+    if (!live()) return;
+    const path=all?'/security/close_foreign':close?'/session/close':'/session/trust';
+    const body=all?{}:close?{hash}:{hash,trust};
+    sent=true;
+    // Scope the protection to these actions. A valid PIN can continue in the
+    // same view, but a 401 must never resubmit a confirmed change.
+    const answer=await _apiRaw('/api/miniapp/account/'+view.id+path, {
+      method:'POST',body:JSON.stringify(body),editorScope:view.scope,editorActive:live,noAuthReplay:true,
+    });
+    if (!live() || answer?.ok!==true ||
+        (all && (!Number.isSafeInteger(answer.total) || answer.total<0 || answer.closed!==answer.total))) {
+      reread(); return;
+    }
+    if (close) {
+      try { tg.HapticFeedback?.notificationOccurred?.('success'); } catch (_) {}
+      toast(all?(answer.total===0?'✅ Чужих сеансов нет':'🛡 Чужие сеансы закрыты'):'🚪 Сеанс завершён');
+    } else toast(trust?'✅ Помечено «это я»':'↩️ Пометка снята');
+    openAccSessions(view.id);
   } catch(e) {
-    if (btn) btn.disabled = false;
-    toast('⚠️ '+errRu(e, 'Не удалось завершить сеанс'));
+    if (e?.need_pin && e?.cancelled) return;
+    // The real close routes can return HTTP 400 on a Telegram timeout, not
+    // only on validation. A fresh read is required before another change.
+    if (sent && (close || !live() || e?.status===401 || !e?.status || e.status>=500)) reread();
+    else if (live()) toast('⚠️ '+errRu(e,'Не удалось изменить сеансы'));
+  } finally {
+    pending.delete(view.id);
+    if (btn.isConnected) btn.disabled=false;
   }
 }
 
-async function accSessTrust(h, on, btn) {
-  if (btn) btn.disabled = true;
-  try {
-    await api('/api/miniapp/account/'+ACC_SESS_ID+'/session/trust', {method:'POST', body:JSON.stringify({hash:String(h), trust:!!on})});
-    toast(on ? '✅ Помечено «это я»' : '↩️ Пометка снята');
-    openAccSessions(ACC_SESS_ID);
-  } catch(e) {
-    if (btn) btn.disabled = false;
-    toast('⚠️ '+errRu(e, 'Не удалось изменить пометку'));
-  }
+function accSessClose(h, btn) {
+  return _accSessAct('close', h, false, btn);
+}
+
+function accSessTrust(h, on, btn) {
+  return _accSessAct('trust', h, !!on, btn);
 }
 
 // Защитные действия по аккаунту — те же, что кнопки под тревогой в боте
@@ -810,16 +914,8 @@ async function accSecAction(accId, action, btn) {
 // та же, что на экране «Профили → Очистка и сеансы». Доверенные она не трогает:
 // Telegram закрывает все, кроме текущего, а помеченные своими после прохода
 // дозора снова не считаются чужими.
-async function accSessCloseAll() {
-  if (!await askConfirm('Завершить все чужие сеансы этого аккаунта? Сеансы, помеченные «это я», и наш запасной ключ останутся.')) return;
-  try {
-    await api('/api/miniapp/account/'+ACC_SESS_ID+'/security/close_foreign', {method:'POST', body:'{}'});
-    tg.HapticFeedback?.notificationOccurred('success');
-    toast('🛡 Чужие сеансы закрыты');
-    openAccSessions(ACC_SESS_ID);
-  } catch(e) {
-    toast('⚠️ '+errRu(e, 'Не удалось закрыть сеансы'));
-  }
+function accSessCloseAll(btn) {
+  return _accSessAct('all', null, false, btn);
 }
 
 // Машинная причина проблемы (status_reason от op_worker) → человекочитаемо + путь

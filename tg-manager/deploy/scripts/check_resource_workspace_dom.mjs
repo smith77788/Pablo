@@ -38,7 +38,7 @@ try {
     const account = { id: 32, first_name: 'Новый профиль', is_active: true, acc_status: 'active', trust_score: 71 };
     const accountEntries=[], accountRisk=[];
     const unsafeAccount = '/api/miniapp/account/33';
-    let accountTry = 0;
+    let accountTry = 0, riskTry = 0;
     const accountMutations=[];
     await page.route('**/*', async route => {
       const url = new URL(route.request().url()), p = url.pathname;
@@ -101,6 +101,17 @@ try {
         if (route.request().method()!=='GET') accountMutations.push(p);
         else if (p.endsWith('/ban_risk')) accountRisk.push(p);
         else accountEntries.push(url.pathname+url.search);
+      }
+      if (p === '/api/miniapp/account/34') return route.fulfill({json:{
+        account:{...account,id:34,first_name:'Проверка формата риска'},
+      }});
+      if (p.endsWith('/ban_risk')) {
+        const id=Number(p.split('/').at(-2));
+        const known={account_id:id,risk_score:8,reasons:[],failed:false};
+        if(id!==34)return route.fulfill({json:known});
+        const candidate=[{...known,account_id:35,reasons:['Чужая причина']},null,
+          {...known,reasons:'Некорректные причины'},{...known,risk_score:0}][riskTry++];
+        return route.fulfill({json:candidate});
       }
       if (p === unsafeAccount) {
         const attempt=accountTry++;
@@ -273,6 +284,15 @@ try {
     assert.ok(await accMenu.isHidden());
     assert.deepEqual(accountEntries.filter(p=>p.startsWith(unsafeAccount)),
       [unsafeAccount,unsafeAccount,unsafeAccount,unsafeAccount]);
+    for (let attempt=0; attempt<3; attempt++) {
+      await page.evaluate(()=>openAccount('34'));
+      await card.getByText(/Риск бана посчитать не вышло/).waitFor();
+      assert.equal(await card.getByText(/Чужая причина|Некорректные причины|Считаю риск бана/).count(),0);
+    }
+    await page.evaluate(()=>openAccount('34'));
+    await card.getByText('Проверка формата риска',{exact:true}).waitFor();
+    await card.getByText(/0\/100/).waitFor();
+    assert.equal(riskTry,4,'one response is evaluated per proved account opening');
     assert.deepEqual(accountMutations,[]);
 
     assert.deepEqual(errors, []);
