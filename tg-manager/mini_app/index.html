@@ -22991,11 +22991,16 @@ async function _loadComplaintHistory() {
       ? `<div class="field-note" style="padding:6px 2px">Показаны ${rows.length} из ${num(d.total)} — остальные не поместились.</div>` : '';
     txt('cmpHistory', rows.length
       ? note + rows.map(r=>{
-          const st = r.status==='sent' ? '✅ отправлено' : r.status==='send_failed' ? '⚠️ не ушло' : r.status==='no_mailbox' ? '📭 нет ящика' : esc(r.status||'');
+          const st = r.status_label
+            || (r.status==='sent' ? '📨 Запрос отправлен (решение за модерацией)'
+              : r.status==='submitted' ? '📨 Запрос отправлен (решение за модерацией)'
+              : r.status==='send_failed' ? '⚠️ не ушло' : r.status==='no_mailbox' ? '📭 нет ящика'
+              : r.status==='needs_review' ? '🔍 нужна проверка' : esc(r.status||''));
           return `<div class="row"><div class="row-name">📧 ${esc(r.target||'')} · ${esc(r.category||'')}</div>
-            <div class="row-val">${st}${r.recipient?(' → '+esc(r.recipient)):''} · ${ago(r.created_at)}</div></div>`;
+            <div class="row-val">${st}${r.recipient?(' → '+esc(r.recipient)):''} · ${ago(r.created_at)}${
+              r.ref_id ? ' · ' + esc(r.ref_id) : ''}</div></div>`;
         }).join('')
-      : empty('📧','Почтовых жалоб ещё не было','Здесь появятся отправленные письма в органы'));
+      : empty('📧','Почтовых жалоб ещё не было','Здесь появятся отправленные письма в органы. Запись «отправлено» не означает, что Telegram уже принял решение.'));
   } catch(e) { txt('cmpHistory', empty('📧','История недоступна','')); }
 }
 

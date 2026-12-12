@@ -178,21 +178,13 @@ def validate_report(data: Any) -> tuple[Optional[dict], list[str]]:
         raw_ev = [x for x in re.split(r"[\n,; ]+", raw_ev) if x.strip()]
     if not isinstance(raw_ev, list):
         raw_ev = []
-    evidence: list[str] = []
-    rejected_material = False
-    for item in raw_ev[:_MAX_EVIDENCE]:
-        s = str(item or "").strip()
-        if not s:
-            continue
-        if _MATERIAL_RE.search(s):
-            rejected_material = True
-            continue
-        if _is_evidence_ref(s):
-            evidence.append(s)
-    if rejected_material:
-        errors.append("Нельзя прикладывать сам материал — только ССЫЛКИ и ID "
-                      "(ссылка на сообщение, message_id). Сам контент передавать запрещено.")
-    if not evidence:
+    # Единая проверка связки «цель ↔ доказательства ↔ материал» (services.report_case).
+    from services import report_case as _rc
+    ev_check = _rc.check_evidence(target or (str(data.get("target") or "")), category,
+                                  [str(x or "") for x in raw_ev])
+    evidence = list(ev_check.refs)
+    errors.extend(ev_check.errors)
+    if not evidence and not ev_check.errors:
         errors.append("Нужна хотя бы одна проверяемая ССЫЛКА или ID на нарушение")
 
     context = " ".join(str(data.get("context") or "").split())
@@ -214,6 +206,7 @@ def validate_report(data: Any) -> tuple[Optional[dict], list[str]]:
         "evidence": evidence,
         "context": context,
         "recipient_key": recipient_key,
+        "evidence_warnings": list(ev_check.warnings),
     }, []
 
 
@@ -334,6 +327,17 @@ async def send_report(pool, owner_id: int, data: Any, *,
     recipients = [email_recipient(clean['category'], clean.get('recipient_key'))]
     escalation = escalation_for(clean["category"])
 
+    # Дедуп: то же дело (цель + ссылки) уже уходило — не шлём второй раз молча.
+    dup = await find_recent_duplicate(pool, owner_id, clean)
+    if dup:
+        return {"status": "needs_review", "ref_id": dup.get("ref_id"),
+                "recipients": recipients, "escalation": escalation,
+                "duplicate_of": dup,
+                "message": "Похожее обращение уже отправлялось "
+                           f"({dup.get('ref_id')}, {dup.get('created_at')}). "
+                           "Повторная отправка не увеличит шанс рассмотрения — "
+                           "откройте историю или уточните доказательства."}
+
     if not mailbox:
         await _store(pool, owner_id, clean, ref_id, status="no_mailbox",
                      recipient=", ".join(recipients), sent_at=None)
@@ -353,11 +357,16 @@ async def send_report(pool, owner_id: int, data: Any, *,
     status = "sent" if ok else "send_failed"
     await _store(pool, owner_id, clean, ref_id, status=status,
                  recipient=", ".join(recipients), sent_at=(now if ok else None),
-                 error=(None if ok else err))
+                 error=(None if ok else err),
+                 api_status=("accepted_by_api" if ok else "api_error"),
+                 user_confirmed_at=(now if ok else None))
+    from services import report_case as _rc
     return {"status": status, "ref_id": ref_id, "recipients": recipients,
             "escalation": escalation, "error": (None if ok else err),
-            "note": "Письмо отправлено. Решение о блокировке принимает модерация "
-                    "платформы — это НЕ подтверждение удаления ресурса."
+            "status_label": _rc.ui_status(_rc.SUBMITTED if ok else _rc.SEND_FAILED),
+            "note": "Запрос ушёл в Telegram/на abuse-адрес. Это НЕ подтверждение "
+                    "рассмотрения и НЕ подтверждение удаления или блокировки — "
+                    "решение за модерацией."
                     if ok else "Не удалось отправить письмо с вашего ящика."}
 
 
@@ -416,32 +425,99 @@ async def send_report_multi(pool, owner_id: int, data: Any, mailbox_ids: list[in
 
 
 async def _store(pool, owner_id: int, clean: dict, ref_id: str, *, status: str,
-                 recipient: str, sent_at, error: Optional[str] = None) -> None:
-    """Журнал обращения (метаданные, не материал). Fail-soft."""
+                 recipient: str, sent_at, error: Optional[str] = None,
+                 channel: str = "email", api_status: Optional[str] = None,
+                 user_confirmed_at=None, op_id: Optional[int] = None) -> None:
+    """Журнал обращения (метаданные, не материал). Fail-soft.
+
+    status — из services.report_case (sent хранится как submitted для новых
+    записей; «sent» остаётся читаемым как submitted).
+    """
     import json
+    from services import report_case as _rc
+    stored_status = _rc.SUBMITTED if status == "sent" else status
+    fp = _rc.evidence_fingerprint(clean.get("target") or "",
+                                  clean.get("evidence") or [])
     try:
         await pool.execute(
             "INSERT INTO abuse_reports(owner_id, ref_id, target, category, evidence, "
-            "context, recipient, status, error, sent_at) "
-            "VALUES($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10)",
+            "context, recipient, status, error, sent_at, channel, api_status, "
+            "user_confirmed_at, evidence_fingerprint, op_id) "
+            "VALUES($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
             int(owner_id), ref_id, clean["target"], clean["category"],
             json.dumps(clean["evidence"], ensure_ascii=False), clean["context"],
-            recipient, status, (error or None), sent_at)
+            recipient, stored_status, (error or None), sent_at,
+            channel, api_status, user_confirmed_at, fp, op_id)
     except Exception:
-        log.debug("abuse_report._store failed owner=%s ref=%s", owner_id, ref_id, exc_info=True)
+        # Старая схема без новых колонок — пишем минимум, чтобы журнал не пропал.
+        try:
+            await pool.execute(
+                "INSERT INTO abuse_reports(owner_id, ref_id, target, category, evidence, "
+                "context, recipient, status, error, sent_at) "
+                "VALUES($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10)",
+                int(owner_id), ref_id, clean["target"], clean["category"],
+                json.dumps(clean["evidence"], ensure_ascii=False), clean["context"],
+                recipient, stored_status, (error or None), sent_at)
+        except Exception:
+            log.debug("abuse_report._store failed owner=%s ref=%s", owner_id, ref_id, exc_info=True)
+
+
+async def find_recent_duplicate(pool, owner_id: int, clean: dict,
+                                *, hours: int = 72) -> Optional[dict]:
+    """Недавнее такое же дело (та же цель + те же доказательства)."""
+    from services import report_case as _rc
+    fp = _rc.evidence_fingerprint(clean.get("target") or "",
+                                  clean.get("evidence") or [])
+    try:
+        row = await pool.fetchrow(
+            "SELECT ref_id, status, created_at FROM abuse_reports "
+            "WHERE owner_id=$1 AND evidence_fingerprint=$2 "
+            "  AND created_at > now() - make_interval(hours => $3) "
+            "ORDER BY created_at DESC LIMIT 1",
+            int(owner_id), fp, int(hours))
+    except Exception:
+        return None
+    if not row:
+        return None
+    # FakePool/неполная запись: нет ref_id — не считаем дублем.
+    try:
+        return {"ref_id": row["ref_id"], "status": row["status"],
+                "created_at": row["created_at"].isoformat() if row["created_at"] else None}
+    except (KeyError, TypeError, AttributeError):
+        return None
 
 
 async def history(pool, owner_id: int, limit: int = 30) -> list[dict]:
     """Последние обращения оператора (журнал, метаданные)."""
+    from services import report_case as _rc
     try:
         rows = await pool.fetch(
-            "SELECT ref_id, target, category, status, recipient, created_at, sent_at "
+            "SELECT ref_id, target, category, status, recipient, created_at, sent_at, "
+            "channel, api_status, user_confirmed_at "
             "FROM abuse_reports WHERE owner_id=$1 ORDER BY created_at DESC LIMIT $2",
             int(owner_id), max(1, min(int(limit), 100)))
     except Exception:
-        return []
-    return [{"ref_id": r["ref_id"], "target": r["target"], "category": r["category"],
-             "status": r["status"], "recipient": r["recipient"],
-             "created_at": r["created_at"].isoformat() if r["created_at"] else None,
-             "sent_at": r["sent_at"].isoformat() if r["sent_at"] else None}
-            for r in rows or []]
+        try:
+            rows = await pool.fetch(
+                "SELECT ref_id, target, category, status, recipient, created_at, sent_at "
+                "FROM abuse_reports WHERE owner_id=$1 ORDER BY created_at DESC LIMIT $2",
+                int(owner_id), max(1, min(int(limit), 100)))
+        except Exception:
+            return []
+    out = []
+    for r in rows or []:
+        st = r["status"]
+        # «sent» из старых записей = запрос ушёл, не «модерация одобрила».
+        label_key = _rc.SUBMITTED if st == "sent" else st
+        out.append({
+            "ref_id": r["ref_id"], "target": r["target"], "category": r["category"],
+            "status": st,
+            "status_label": _rc.ui_status(label_key),
+            "recipient": r["recipient"],
+            "channel": r["channel"] if "channel" in r.keys() else "email",
+            "api_status": r["api_status"] if "api_status" in r.keys() else None,
+            "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+            "sent_at": r["sent_at"].isoformat() if r["sent_at"] else None,
+            "moderation_outcome": None,
+        })
+    return out

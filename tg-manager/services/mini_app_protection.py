@@ -966,6 +966,17 @@ def setup_routes(app: web.Application, pool) -> None:
         if category not in abuse_report.CATEGORIES:
             return _err("Выберите категорию нарушения из списка", 400)
 
+        # Связка «цель ↔ доказательства» — до любого вектора. Доказательства на
+        # чужой ресурс или сам материал не уходят ни флотом, ни письмом.
+        from services import report_case as _rc
+        ev_raw = data.get("evidence") or []
+        if isinstance(ev_raw, str):
+            ev_raw = [x for x in ev_raw.splitlines() if x.strip()]
+        ev_check = _rc.check_evidence(target, category, [str(x or "") for x in ev_raw])
+        if not ev_check.ok:
+            return _err("; ".join(ev_check.errors), 400)
+        evidence_warnings = list(ev_check.warnings)
+
         account_ids = [int(x) for x in (data.get("account_ids") or []) if str(x).isdigit()]
         mailbox_ids = [int(x) for x in (data.get("mailbox_ids") or []) if str(x).isdigit()]
         # Дедуп, сохраняя порядок; ящики ограничиваем потолком (письма шлём
@@ -976,6 +987,18 @@ def setup_routes(app: web.Application, pool) -> None:
         if not account_ids and not mailbox_ids:
             return _err("Выберите хотя бы один аккаунт флота или почтовый ящик "
                         "для подачи жалобы", 400)
+
+        # Тот же кейс уже уходил — не плодим повторные обращения.
+        _case = {"target": target, "category": category,
+                 "evidence": list(ev_check.refs),
+                 "context": str(data.get("context") or data.get("report_text") or "")}
+        dup = await abuse_report.find_recent_duplicate(pool, uid, _case)
+        if dup:
+            return _err(
+                "Похожее обращение уже отправлялось "
+                f"({dup.get('ref_id')}, {dup.get('created_at')}). "
+                "Повтор не увеличит шанс рассмотрения — откройте историю "
+                "или уточните доказательства.", 409)
 
         report_text = validate_string(data.get("report_text"), max_len=512) or ""
         mode = "msg" if str(data.get("mode")) == "msg" else "peer"
@@ -1053,7 +1076,22 @@ def setup_routes(app: web.Application, pool) -> None:
                         in_app = {"op_id": op_id, "accounts": len(usable_ids),
                                   "selected": len(account_ids),
                                   "dropped": dropped_counts,
-                                  "dropped_note": dropped_note}
+                                  "dropped_note": dropped_note,
+                                  "api_status": "queued",
+                                  "status_label": _rc.ui_status(_rc.SUBMITTED)}
+                        try:
+                            await abuse_report._store(
+                                pool, uid,
+                                {"target": target, "category": category,
+                                 "evidence": list(ev_check.refs),
+                                 "context": report_text},
+                                "AR-" + f"{op_id:08x}".upper()[-8:],
+                                status=_rc.SUBMITTED, recipient="Telegram MTProto",
+                                sent_at=None, channel="mtproto",
+                                api_status="queued", user_confirmed_at=None,
+                                op_id=int(op_id))
+                        except Exception:
+                            log.debug("complaint_submit case store failed", exc_info=True)
                     except PermissionError as exc:
                         # Отказ по тарифу (operation_bus.PlanRequiredError) — НЕ
                         # ошибка сервера. Если in-app — единственный вектор,
@@ -1093,8 +1131,13 @@ def setup_routes(app: web.Application, pool) -> None:
 
         # ok=True, если хоть один вектор реально отработал (in-app поставлен ИЛИ
         # письмо ушло). Иначе честный провал — операция НЕ выдаёт ложный успех.
+        # ok ≠ решение модерации и ≠ блокировка.
         ok = bool((in_app and in_app.get("op_id")) or (email and email.get("sent")))
-        return _json_resp({"ok": ok, "in_app": in_app, "email": email})
+        return _json_resp({"ok": ok, "in_app": in_app, "email": email,
+                           "evidence_warnings": evidence_warnings,
+                           "moderation_outcome": None,
+                           "note": "Запросы отправлены. Рассмотрение и блокировку "
+                                   "подтверждает только Telegram — здесь её нет."})
 
     async def complaint_history(request: web.Request) -> web.Response:
         """История почтовых жалоб оператора (метаданные). In-app жалобы видны в
