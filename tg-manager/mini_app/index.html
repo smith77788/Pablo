@@ -18066,7 +18066,7 @@ function _opDetProgressStates(t) {
     new Set(rows.map(x => x.key)).size === rows.length ? rows : null;
 }
 function _opDetLiveHtml(o) {
-  const t = o.journal_unavailable === true ? null : o.targets;
+  const t = o.journal_unavailable || o.journal_pruned ? null : o.targets;
   const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
   const states = _opDetProgressStates(t);
   const queueTotal = count(o.total_items);
@@ -18098,7 +18098,8 @@ function _opDetLiveHtml(o) {
   if (timing.attempt) h += `<div data-op-attempt class="field-note">Текущая попытка: ${esc(_opDuration(timing.attempt.elapsed))}
     · с ${esc(_opClock(timing.attempt.started))}</div>`;
   if (timing.settledAttempt !== null) h += `<div data-op-settled-attempt class="field-note">От последнего запуска до итога: ${esc(_opDuration(timing.settledAttempt))}</div>`;
-  if (o.journal_unavailable === true) h += '<div class="field-note">Журнал временно недоступен. Показан счётчик очереди, без данных журнала.</div>';
+  if (o.journal_pruned === true) h += '<div class="field-note">Срок хранения журнала истёк. Показан счётчик очереди.</div>';
+  else if (o.journal_unavailable === true) h += '<div class="field-note">Журнал временно недоступен. Показан счётчик очереди, без данных журнала.</div>';
   h += _opLastEventHtml(o);
   h += `<div id="opdetFresh" style="font-size:11px;color:var(--hint);margin-top:6px">Обновлено в ${esc(_opClock(new Date().toISOString()))}</div></div>`;
   // Честные счётчики по целям: каждая цель ровно в одном состоянии.
@@ -18916,7 +18917,7 @@ async function pollOpResult(opId, label, onDone){
 // Инвайт закрывался `done` на 203 целях из 380, и повторить его было нечем:
 // кнопка показывалась только для failed. Зеркалит services/operation_retry.py.
 function opCanRetry(o) {
-  if (o.project_review_required || o.journal_unavailable) return false;
+  if (o.project_review_required || o.journal_unavailable || o.journal_pruned) return false;
   const st = String(o.status||'').toLowerCase();
   if (['pending','running','paused','scheduled'].includes(st)) return false;
   if (o.lifecycle === 'stopping') return false;
