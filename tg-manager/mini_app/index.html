@@ -23027,8 +23027,9 @@ async function _loadComplaintHistory() {
               : r.status==='needs_review' ? '🔍 нужна проверка' : esc(r.status||''));
           const ev = (r.evidence || []).slice(0, 4).map(x =>
             `<div class="row-val" style="padding-left:8px">🔗 ${esc(x)}</div>`).join('');
+          const ch = r.channel === 'mtproto' ? '🤖 in-app' : '📧 почта';
           return `<div class="row"><div class="row-name">${esc(r.ref_id||'')} · ${esc(r.target||'')} · ${esc(r.category||'')}</div>
-            <div class="row-val">${stx}${r.recipient?(' → '+esc(r.recipient)):''} · ${ago(r.created_at)}</div>
+            <div class="row-val">${ch} · ${stx}${r.recipient?(' → '+esc(r.recipient)):''} · ${ago(r.created_at)}</div>
             ${ev}</div>`;
         }).join('')
       : empty('📧','Ничего не найдено','Здесь появятся отправленные письма в органы. Запись «отправлено» не означает, что Telegram уже принял решение.'));
