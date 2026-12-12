@@ -37,7 +37,8 @@ const server = http.createServer((req, res) => {
     req.on('end', () => {
       calls.push({ method: req.method, path: url.pathname, qs: url.search, body });
       let out = { ok: true };
-      if (url.pathname === '/api/miniapp/accounts') out = { accounts: ACCS, stats: { total: 3 },
+      if (url.pathname === '/api/miniapp/auth') out = { ok: true, token: 'stub', user_id: 1 };
+      else if (url.pathname === '/api/miniapp/accounts') out = { accounts: ACCS, stats: { total: 3 },
         page: { filtered_total: 3, has_more: false } };
       else if (url.pathname === '/api/miniapp/accounts/tags') out = { tags: [{ tag: 'прогрев', count: 2 }] };
       else if (url.pathname === '/api/miniapp/views') out = req.method === 'GET'
@@ -85,11 +86,26 @@ await page.addInitScript(() => {
   try { localStorage.setItem('infragram_session_token', 'stub'); localStorage.removeItem('fx_sort_accounts'); } catch (_) {}
 });
 await page.goto(BASE, { waitUntil: 'load', timeout: 60000 });
+// goTab до окончания boot: TK ещё null, loadAccounts падает, LOADED
+// залипает. Ждём реальный старт приложения.
+await page.waitForFunction(() => window.__appBooted === true, null, { timeout: 20000 })
+  .catch(() => {});
 const settle = () => page.waitForTimeout(400);
 const out = {};
 
 await page.evaluate(() => goTab('accounts'));
-await page.waitForSelector('#accList table.fx-table', { timeout: 15000 });
+try {
+  await page.waitForSelector('#accList table.fx-table', { timeout: 15000 });
+} catch (e) {
+  const dump = await page.evaluate(() => ({
+    booted: !!window.__appBooted,
+    tk: typeof TK,
+    wide: typeof fleetIsWide === 'function' ? fleetIsWide() : null,
+    accHtml: (document.getElementById('accList') || {}).innerHTML?.slice(0, 400) || '',
+    status: (document.getElementById('accListStatus') || {}).textContent || '',
+  }));
+  throw new Error('нет таблицы аккаунтов: ' + JSON.stringify(dump) + ' | ' + String(e && e.message));
+}
 out.wide_rows = await page.$$eval('#accList table.fx-table tbody tr', r => r.length);
 out.tag_chip = await page.$eval('#accTagChips', e => e.textContent.trim());
 out.view_chip = await page.$eval('#fx-accounts', e => e.textContent.includes('Мёртвые'));

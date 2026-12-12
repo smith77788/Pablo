@@ -12021,7 +12021,13 @@ function goTab(tab) {
   try { tabBadgeSeen(tab); } catch(_) {}
   try { refreshTabBadges(); } catch(_) {}
   tg.HapticFeedback?.impactOccurred('light');
-  if (!LOADED[tab]) { LOADED[tab]=true; loadTab(tab); }
+  // LOADED ставится ДО ответа. Если загрузка упала (сессия ещё не готова,
+  // сбой API), вкладка оставалась помеченной навсегда: повторный тап
+  // не перезапускал load*, и «Список недоступен» застревал без кнопки,
+  // если статус уже затёрли. Перезапускаем, пока на экране видна ошибка.
+  const _tabEl = document.getElementById('s-'+tab);
+  const _tabStuck = _tabEl && _tabEl.querySelector('.err-msg');
+  if (!LOADED[tab] || _tabStuck) { LOADED[tab]=true; loadTab(tab); }
   try { markDrawerActive(); } catch(_) {}
 }
 
