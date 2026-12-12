@@ -99,6 +99,9 @@ _BROADCAST_DONE_STATUSES = ("done", "completed", "failed", "cancelled", "partial
 _BROADCAST_BATCH = 200
 
 _OPERATION_QUEUE_RETENTION = "30 days"
+# A terminal status is not proof that recovery has saved its result. Both
+# automatic sweeps must preserve a due but still-unwritten operation receipt.
+_RECEIPT_SETTLED = "(dead_letter_receipt_due_at IS NULL OR result IS NOT NULL)"
 # Журнал целей операции. Срок тот же, что был у общего списка, но решает не он
 # один: см. _prune_operation_log.
 _OPERATION_LOG_RETENTION = "30 days"
@@ -275,6 +278,7 @@ async def _prune_operation_log(pool: asyncpg.Pool) -> tuple[int, Exception | Non
                 )
                 SELECT q.id FROM operation_queue q
                  WHERE q.journal_pruned = FALSE
+                   AND {_RECEIPT_SETTLED}
                    AND q.status IN {op_status.sql_terminal_list()}
                    AND COALESCE(q.finished_at, q.created_at)
                        < NOW() - INTERVAL '{_OPERATION_LOG_RETENTION}'
@@ -289,14 +293,28 @@ async def _prune_operation_log(pool: asyncpg.Pool) -> tuple[int, Exception | Non
     if not ids:
         return 0, None
     try:
-        await pool.execute(
-            "UPDATE operation_queue SET journal_pruned = TRUE WHERE id = ANY($1::bigint[])",
+        # Recheck the current row: recovery may have changed it after selection.
+        ids = [r["id"] for r in await pool.fetch(
+            f"""UPDATE operation_queue SET journal_pruned = TRUE
+                 WHERE id = ANY($1::bigint[]) AND journal_pruned = FALSE
+                   AND {_RECEIPT_SETTLED}
+                   AND status IN {op_status.sql_terminal_list()}
+                   AND COALESCE(finished_at, created_at)
+                       < NOW() - INTERVAL '{_OPERATION_LOG_RETENTION}'
+                 RETURNING id""",
             ids,
-        )
+        )]
     except Exception as e:  # noqa: BLE001
         return 0, e
+    if not ids:
+        return 0, None
     return await _prune_batched(
-        pool, "operation_log", "op_id = ANY($1::bigint[])", ids,
+        pool, "operation_log",
+        f"""op_id = ANY($1::bigint[]) AND EXISTS (
+                SELECT 1 FROM operation_queue
+                 WHERE id = operation_log.op_id AND journal_pruned AND {_RECEIPT_SETTLED}
+            )""",
+        ids,
     )
 
 
@@ -483,6 +501,8 @@ async def run_once(pool: asyncpg.Pool) -> dict[str, int]:
         "operation_queue",
         "status = ANY($1::text[]) "
         f"  AND created_at < NOW() - INTERVAL '{_OPERATION_QUEUE_RETENTION}' "
+        f"  AND COALESCE(finished_at, created_at) < NOW() - INTERVAL '{_OPERATION_QUEUE_RETENTION}' "
+        f"  AND {_RECEIPT_SETTLED} "
         "  AND NOT EXISTS ("
         "      SELECT 1 FROM operation_log WHERE op_id = operation_queue.id"
         "  )",
