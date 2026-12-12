@@ -2756,13 +2756,15 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         накапливаться в буфере компрессора. Мелочь тоже не трогаем: на коротком
         теле сжатие стоит дороже, чем экономит.
         """
+        from services.miniapp_brotli import accepts_coding
+
         response = await handler(request)
         try:
             if (isinstance(response, web.Response)
                     and isinstance(response.body, (bytes, bytearray))
                     and len(response.body) >= _COMPRESS_MIN_BYTES
                     and not response.headers.get("Content-Encoding")
-                    and "gzip" in request.headers.get("Accept-Encoding", "").lower()):
+                    and accepts_coding(",".join(request.headers.getall("Accept-Encoding", ())), "gzip")):
                 # ЯВНО gzip. `enable_compression()` без аргумента выбирает
                 # кодирование сам, и выбирает по порядку своего словаря —
                 # первым там стоит deflate. То есть условие выше пускало
@@ -13039,7 +13041,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Повторное открытие: браузер прислал тот же ETag — тело не гоним.
             if request.headers.get("If-None-Match") == etag:
                 return web.Response(status=304, headers={"ETag": etag,
-                                                         "Cache-Control": "no-cache"})
+                                                         "Cache-Control": "no-cache",
+                                                         "Vary": "Accept-Encoding"})
 
             _bodies = _entry["bodies"]
             _page_gz = _bodies.get(etag)
@@ -13068,7 +13071,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Brotli на четверть легче gzip (services/miniapp_brotli.py). Пока
             # фоновое сжатие этой версии не готово — отдаём gzip, как раньше.
             from services import miniapp_brotli as _mb
-            if _mb.accepts(request.headers.get("Accept-Encoding")):
+            ae = ",".join(request.headers.getall("Accept-Encoding", ()))
+            if _mb.accepts(ae):
                 import gzip as _gz_br
                 _br = _mb.get_or_schedule(
                     "index.html#" + _variant, etag, lambda: _gz_br.decompress(_page_gz))
@@ -13076,7 +13080,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     headers["Content-Encoding"] = "br"
                     return web.Response(body=_br, headers=headers,
                                         content_type="text/html", charset="utf-8")
-            if "gzip" in (request.headers.get("Accept-Encoding") or ""):
+            if _mb.accepts_coding(ae, "gzip"):
                 headers["Content-Encoding"] = "gzip"
                 return web.Response(body=_page_gz, headers=headers,
                                     content_type="text/html", charset="utf-8")
@@ -13119,8 +13123,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             if request.headers.get("If-None-Match") == etag:
                 return web.Response(status=304, headers=headers)
             from services import miniapp_brotli as _mb
-            _accepts_br = _mb.accepts(request.headers.get("Accept-Encoding"))
-            if "gzip" not in (request.headers.get("Accept-Encoding") or "") and not _accepts_br:
+            ae = ",".join(request.headers.getall("Accept-Encoding", ()))
+            _accepts_br = _mb.accepts(ae)
+            _accepts_gzip = _mb.accepts_coding(ae, "gzip")
+            if not _accepts_gzip and not _accepts_br:
                 return web.FileResponse(full, headers=headers)
             hit = _ASSET_GZ.get(full)
             if not hit or hit[0] != key:
@@ -13150,7 +13156,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     headers["Content-Encoding"] = "br"
                     return web.Response(body=_br, headers=headers, content_type=ctype,
                                         charset="utf-8")
-            if "gzip" not in (request.headers.get("Accept-Encoding") or ""):
+            if not _accepts_gzip:
                 import gzip as _gz_plain
                 return web.Response(body=_gz_plain.decompress(hit[1]), headers=headers,
                                     content_type=ctype, charset="utf-8")
@@ -13183,14 +13189,14 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             headers = {"ETag": etag, "Cache-Control": _ma.IMMUTABLE, "Vary": "Accept-Encoding"}
             if request.headers.get("If-None-Match") == etag:
                 return web.Response(status=304, headers=headers)
-            ae = request.headers.get("Accept-Encoding")
+            ae = ",".join(request.headers.getall("Accept-Encoding", ()))
             if _mb.accepts(ae):
                 _br = _mb.get_or_schedule("lazy/" + h, h, lambda: _LAZY.chunks[h].encode("utf-8"))
                 if _br is not None:
                     headers["Content-Encoding"] = "br"
                     return web.Response(body=_br, headers=headers,
                                         content_type="application/javascript", charset="utf-8")
-            if "gzip" in (ae or ""):
+            if _mb.accepts_coding(ae, "gzip"):
                 headers["Content-Encoding"] = "gzip"
                 return web.Response(body=gz, headers=headers,
                                     content_type="application/javascript", charset="utf-8")

@@ -339,3 +339,48 @@ def test_dense_gzip_is_bounded_to_medium_external_scripts():
     assert miniapp_gzip._level(24 * 1024, True) == 10
     assert miniapp_gzip._level(120 * 1024, True) == 10
     assert miniapp_gzip._level(120 * 1024 + 1, True) == 9
+
+@pytest.mark.parametrize("path", [
+    "/miniapp?full=1", "/miniapp/screens/accounts_list.js", "/miniapp/ui_kit.css",
+])
+@pytest.mark.parametrize("refusal", ["gzip;q=0", "xgzip", "gzip; q = 0.000"])
+async def test_miniapp_does_not_send_unaccepted_gzip(client, path, refusal):
+    r = await client.get(path, headers={"Accept-Encoding": refusal})
+    assert r.status == 200
+    assert r.headers.get("Content-Encoding") is None
+    assert not (await r.read()).startswith(b"\x1f\x8b")
+    assert r.headers.get("Vary") == "Accept-Encoding"
+
+
+async def test_miniapp_accepts_the_case_insensitive_gzip_token(client):
+    r = await client.get("/miniapp", headers={"Accept-Encoding": "GZIP;q=0.8"})
+    assert r.status == 200
+    assert r.headers.get("Content-Encoding") == "gzip"
+    assert gzip.decompress(await r.read()) == _served(INDEX)
+
+
+async def test_full_page_revalidation_keeps_encoding_variant_metadata(client):
+    r = await client.get("/miniapp?full=1", headers={"Accept-Encoding": "identity"})
+    r2 = await client.get("/miniapp?full=1", headers={
+        "Accept-Encoding": "identity", "If-None-Match": r.headers["ETag"],
+    })
+    assert r2.status == 304 and not await r2.read()
+    assert r2.headers.get("Vary") == "Accept-Encoding"
+
+
+async def test_static_identity_is_not_recompressed_by_real_middleware(monkeypatch):
+    from tests.test_api_compression import _compress_middleware
+
+    monkeypatch.setenv("MINIAPP_LAZY", "0")
+    app = _build_app()
+    app.middlewares.append(_compress_middleware())
+    async with TestClient(TestServer(app), auto_decompress=False) as client:
+        for field_lines in (
+            [("Accept-Encoding", "gzip;q=0")],
+            [("Accept-Encoding", "xgzip")],
+            [("Accept-Encoding", "gzip"), ("Accept-Encoding", "gzip;q=0")],
+        ):
+            response = await client.get("/miniapp?full=1", headers=field_lines)
+            assert response.status == 200
+            assert response.headers.get("Content-Encoding") is None
+            assert await response.read() == _served(INDEX)

@@ -404,3 +404,27 @@ def test_complaint_unified_preview_and_peer_evidence_contract():
     assert "/api/miniapp/complaint/submit" in body
     # не тащит makeComplaintDraft как обязательную валидацию peer-пути
     assert "makeComplaintDraft(target" not in body
+
+
+class _HistFilterPool:
+    def __init__(self, rows):
+        self.rows = rows
+        self.sql = None
+        self.args = None
+
+    async def fetch(self, q, *a):
+        self.sql, self.args = q, a
+        return self.rows
+
+
+def test_history_accepts_server_side_q_and_status_filters():
+    import inspect
+    from services import abuse_report as ar
+
+    sig = inspect.signature(ar.history)
+    assert "q" in sig.parameters and "status" in sig.parameters
+    pool = _HistFilterPool([])
+    asyncio.new_event_loop().run_until_complete(
+        ar.history(pool, 42, limit=30, q="abc", status="submitted"))
+    assert pool.sql and "ILIKE" in pool.sql and "owner_id=$1" in pool.sql
+    assert any("abc" in str(x) for x in (pool.args or ()))

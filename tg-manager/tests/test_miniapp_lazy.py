@@ -519,3 +519,12 @@ async def test_chunk_before_any_page_warms_up_instead_of_404(monkeypatch):
         assert "function " in gzip.decompress(await r.read()).decode()
     finally:
         await b.close()
+
+
+async def test_known_lazy_chunk_respects_explicit_gzip_refusal(client):
+    _, body = await _lazy_page(client)
+    path = "/miniapp/" + re.findall(r'"(lazy/[0-9a-f]{16}\.js)"', body)[0]
+    r = await client.get(path, headers={"Accept-Encoding": "gzip;q=0"})
+    assert r.status == 200
+    assert r.headers.get("Content-Encoding") is None
+    assert "function " in (await r.read()).decode("utf-8")
