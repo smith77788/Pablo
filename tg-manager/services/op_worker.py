@@ -19239,6 +19239,9 @@ async def _exec_check_accounts_health(
     probed = 0
     confirmed_ok = 0
     confirmed_probe_journal_entries = 0
+    # A known restriction/authorization finding is a completed observation.
+    # Keep the vocabulary canonical; do not reinterpret it as eligibility.
+    observed_statuses = _acc_status.DEAD_STATUSES | {"active", "cooldown"}
 
     async def _check_one(idx: int, acc: dict, current_account: bool) -> None:
         nonlocal errors, deactivated, reactivated, unchanged, superseded, save_unavailable
@@ -19340,8 +19343,7 @@ async def _exec_check_accounts_health(
                 # A successful check is a confirmed observation, not a claim
                 # that the account is healthy. Unknown/no-session results still
                 # belong in the journal but cannot inflate the success count.
-                if status in {"active", "spamblock", "frozen", "cooldown", "banned",
-                              "session_expired", "deactivated", "deleted"}:
+                if status in observed_statuses:
                     confirmed_ok += 1
             reactivated += written.reactivated
             deactivated += mode == "auth"
@@ -23027,10 +23029,23 @@ async def _exec_boost_bot_starts(
     """Накрутка стартов в ботах: каждый аккаунт отправляет /start (с payload) боту."""
     from services import account_manager
 
-    bot_username = (params.get("bot_username") or "").strip()
+    bot_username = (params.get("bot_username") or "").strip().lstrip("@")
     payload = (params.get("payload") or "").strip() or None
     account_ids = [int(i) for i in (params.get("account_ids") or [])]
     premium_only = bool(params.get("premium_only"))
+    # Ритм теста своего бота: N /start с аккаунта, пауза 60/rate между ними.
+    try:
+        starts_per_min = int(params.get("starts_per_min") or 1)
+    except (TypeError, ValueError):
+        starts_per_min = 1
+    if starts_per_min not in (1, 2, 3, 5):
+        starts_per_min = 1
+    try:
+        starts_per_account = int(params.get("starts_per_account") or 1)
+    except (TypeError, ValueError):
+        starts_per_account = 1
+    starts_per_account = max(1, min(200, starts_per_account))
+    gap_s = 60.0 / starts_per_min
 
     if not bot_username or not account_ids:
         return {"status": "failed", "summary": "⚠️ Неполные параметры boost_bot_starts"}
@@ -23063,7 +23078,8 @@ async def _exec_boost_bot_starts(
         if skipped_premium or skipped_quar:
             await _safe_execute(
                     pool,
-                "UPDATE operation_queue SET total_items=$1 WHERE id=$2", len(accounts), op_id
+                "UPDATE operation_queue SET total_items=$1 WHERE id=$2",
+                len(accounts) * starts_per_account, op_id
             )
 
         # Идемпотентность повтора. Повтор запускает исполнителя заново с
@@ -23081,7 +23097,7 @@ async def _exec_boost_bot_starts(
                      op_id, len(_already_done))
 
         ok_count, fail_count = 0, 0
-        total = len(accounts)
+        total = len(accounts) * starts_per_account
 
         for idx, acc in enumerate(accounts, 1):
             if await _is_cancelled(pool, op_id):
@@ -23090,44 +23106,53 @@ async def _exec_boost_bot_starts(
             if _acc_key in _already_done:
                 # Работа сделана прошлым прогоном: засчитываем, иначе владелец
                 # увидит «2 из 40» на отработавшей операции и запустит её руками.
-                ok_count += 1
+                ok_count += starts_per_account
                 await _safe_execute(
                     pool,
-                    "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
+                    "UPDATE operation_queue SET done_items=done_items+$2 WHERE id=$1",
+                    op_id, starts_per_account)
                 continue
+            acc_ok, acc_fail = 0, 0
             try:
-                res = await account_manager.send_bot_start(
-                    acc["session_str"], bot_username, payload, _acc=dict(acc)
-                )
-                if res.get("error"):
-                    fail_count += 1
-                    await _record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
-                    await _journal_write(
-                        pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) VALUES($1,$2,$3,'error',$4,$5)",
-                        op_id, idx, _acc_key, (res.get("error") or "")[:200], int(acc["id"]),
+                for n in range(starts_per_account):
+                    if await _is_cancelled(pool, op_id):
+                        break
+                    res = await account_manager.send_bot_start(
+                        acc["session_str"], bot_username, payload, _acc=dict(acc)
                     )
-                else:
-                    ok_count += 1
+                    if res.get("error"):
+                        acc_fail += 1
+                        fail_count += 1
+                        await _record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
+                        await _journal_write(
+                            pool,
+                            "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) VALUES($1,$2,$3,'error',$4,$5)",
+                            op_id, (idx - 1) * starts_per_account + n + 1, f"{_acc_key}#{n+1}",
+                            (res.get("error") or "")[:200], int(acc["id"]),
+                        )
+                        # Flood/ban — дальше с этого аккаунта не бьём.
+                        if res.get("flood_wait") or res.get("banned") or res.get("proxy_error"):
+                            break
+                    else:
+                        acc_ok += 1
+                        ok_count += 1
+                    await _safe_execute(
+                        pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
+                    if n + 1 < starts_per_account and not await _is_cancelled(pool, op_id):
+                        # Ритм: 60 / starts_per_min между /start одного аккаунта.
+                        await asyncio.sleep(await _governed_delay(pool, owner_id, gap_s))
+                if acc_ok:
                     await _journal_done(
-                        pool,
-                        op_id,
-                        idx,
-                        _acc_key, acc_id=acc["id"])
+                        pool, op_id, idx, _acc_key, acc_id=acc["id"])
             except Exception as exc:
                 log.warning("boost_bot_starts op=%d acc=%s: %s", op_id, acc.get("id"), exc)
                 fail_count += 1
 
-            await _safe_execute(
-                    pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-            if idx < total:
-                # межцелевой темп накрутки под губернатором (давление флота тормозит)
-                await asyncio.sleep(await _governed_delay(pool, owner_id, random.uniform(2.5, 6.0)))
-
         summary = (
-            f"🚀 Старты в боте: @{bot_username}"
+            f"🚀 Тест бота: @{bot_username}"
             + (f" (payload: {payload})" if payload else "")
-            + f"\n✅ Стартов: {ok_count}/{total}"
+            + f"\n✅ /start: {ok_count}/{total}"
+            + f"\n⏱ Ритм: {starts_per_min}/мин · стартов с аккаунта: {starts_per_account}"
             + (f"\n⚠️ Ошибок: {fail_count}" if fail_count else "")
             + (f"\n💎 Пропущено не-Premium: {skipped_premium}" if skipped_premium else "")
             + (f"\n🛡 Пропущено (риск-пульс): {skipped_quar}" if skipped_quar else "")

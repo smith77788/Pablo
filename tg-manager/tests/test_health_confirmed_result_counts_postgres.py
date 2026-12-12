@@ -20,6 +20,7 @@ from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401
         ("no_session", (1, 0, 0, 0)),
         ("busy", (0, 0, 0, 0)),
         ("restriction", (1, 1, 0, 0)),
+        ("cooldown", (1, 1, 0, 0)),
         ("admission_unavailable", (1, 0, 0, 0)),
         ("attempt_ended", (1, 0, 0, None)),
         ("success_then_admission_unavailable", (1, 1, 0, 0)),
@@ -89,6 +90,8 @@ async def test_health_success_counts_only_confirmed_observations(
                 return {"status": "active", "session_busy": True}
             if case == "restriction":
                 return {"status": "spamblock", "spamblock_kind": "temp"}
+            if case == "cooldown":
+                return {"status": "cooldown"}
             return {"status": "active", "restriction_checked": False}
 
         real_persist = store.persist
@@ -134,7 +137,7 @@ async def test_health_success_counts_only_confirmed_observations(
         if case in {"unknown", "no_session"}:
             assert r["status_counts"] == {case: 1}
             assert [x["status"] for x in journal] == ["error"] and r["status"] == "partial"
-        if case == "restriction":
-            assert r["status_counts"] == {"spamblock": 1}
+        if case in {"restriction", "cooldown"}:
+            assert r["status_counts"] == {("spamblock" if case == "restriction" else "cooldown"): 1}
         if case == "cancelled":
             assert r["status"] == "cancelled" and not calls and not journal
