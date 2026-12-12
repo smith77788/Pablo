@@ -403,6 +403,11 @@ def setup_routes(app: web.Application, pool) -> None:
     )
 
     def _apply_operation_journal(d, _journal, op_id):
+        if d.get("journal_pruned"):
+            # Retention marks the operation before deleting the log in batches.
+            # Neither residual rows nor an empty log describe the full result.
+            d["targets"] = None
+            return
         if _journal is None:
             # An optional journal outage is not an empty target history.
             d["targets"] = None
@@ -449,7 +454,7 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             row = await pool.fetchrow(
                 "SELECT q.id, q.status, q.total_items, q.done_items, q.created_at,"
-                " q.started_at, q.finished_at, q.scheduled_for,"
+                " q.started_at, q.finished_at, q.scheduled_for, q.journal_pruned,"
                 f" {op_status.sql_lifecycle('q.')} AS lifecycle, " + _JOURNAL_COLS
                 + " FROM operation_queue q" + _JOURNAL_JOINS
                 + " WHERE q.id=$1 AND q.owner_id=$2", op_id, uid)
@@ -459,6 +464,7 @@ def setup_routes(app: web.Application, pool) -> None:
         if row is None:
             return _err("Операция не найдена", 404)
         d = {key: row[key] for key in _OP_LIVE_FIELDS}
+        d["journal_pruned"] = bool(row.get("journal_pruned"))
         d["operation_id"] = str(op_id)
         _operation_iso(d)
         _apply_operation_journal(d, row, op_id)
@@ -490,7 +496,7 @@ def setup_routes(app: web.Application, pool) -> None:
             f"{op_status.sql_lifecycle('q.')} AS lifecycle, "
             "q.params->'stopped_account_ids' AS stopped_account_ids, "
             f"{op_status.sql_error_reason('q.')} AS error_msg, "
-            "q.created_at, q.started_at, q.finished_at, q.scheduled_for, "
+            "q.created_at, q.started_at, q.finished_at, q.scheduled_for, q.journal_pruned, "
             "COALESCE(q.result->>'summary', q.result->>'reason') AS summary, "
             "q.result AS _result, q.params AS _params"
         )
@@ -521,7 +527,10 @@ def setup_routes(app: web.Application, pool) -> None:
         # Internal evidence is never returned as raw fields; only the redacted
         # preview and the derived buckets go through the public response.
         journal_keys = ("counts", "event_target", "event_status", "message", "age_s", "event_id")
-        has_evidence = "counts" in d
+        pruned = bool(d.get("journal_pruned"))
+        has_evidence = "counts" in d and not pruned
+        if pruned:
+            d["err_cnt"] = None
         fields = {key: d.pop(key, None) for key in journal_keys}
         _journal = fields if has_evidence else None
         d["operation_id"] = str(op_id)
@@ -666,7 +675,7 @@ def setup_routes(app: web.Application, pool) -> None:
         # целям. Реестр типов — в движке, экран его не угадывает.
         d["retry_targets_ok"] = has_evidence and _obus.supports_retry_failed(str(d.get("op_type") or ""))
         _apply_operation_journal(d, _journal, op_id)
-        if (d.get("op_type") == "global_presence_channel"
+        if (not pruned and d.get("op_type") == "global_presence_channel"
                 and d.get("lifecycle") == "stopped"):
             # The cancellation payload reports only the last run. Report
             # distinct outcomes in the owned journal without treating queue
