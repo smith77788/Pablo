@@ -55,8 +55,16 @@ def pool():
     _run(p.close())
 
 
+_PHONE_SEQ = 0
+
+
 def _account(pool, **cols) -> int:
-    base = {"owner_id": OWNER, "phone": f"+7999{int(time.time()*1000)%10**7:07d}",
+    global _PHONE_SEQ
+    _PHONE_SEQ += 1
+    # ms-%10^7: три аккаунта подряд в одну миллисекунду давали одинаковый phone
+    # и UniqueViolation idx_tg_accounts_phone_owner.
+    base = {"owner_id": OWNER,
+            "phone": f"+7999{int(time.time() * 1000) % 10**7:07d}{_PHONE_SEQ:04d}",
             "session_str": "x", "is_active": True}
     base.update(cols)
     names = ", ".join(base)
