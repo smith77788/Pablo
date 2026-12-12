@@ -272,6 +272,10 @@ async def test_create_pool_does_not_accept_recorded_but_incomplete_schema(monkey
     from database import db
 
     monkeypatch.delenv("SCHEMA_STRICT", raising=False)
+    # create_pool() берёт config.DATABASE_URL (импорт при загрузке модуля).
+    # Без подмены на loopback-DSN теста он лезет в env/дефолт и падает
+    # gaierror в CI (Name or service not known), а не проверяет схему.
+    monkeypatch.setattr(db, "DATABASE_URL", dsn)
     created = []
     original = asyncpg.create_pool
 
