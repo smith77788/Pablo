@@ -156,12 +156,29 @@ def test_schedule_failure_never_breaks_connect(monkeypatch):
     assert asyncio.run(device_sync.schedule_for_new_account(None, 5, 7)) is None
 
 
-def test_executor_pushes_hub_and_reads_book_back(monkeypatch):
+@pytest.mark.parametrize(
+    "queue_row", [{"status": "running"}, {"status": "cancelled"}, None],
+    ids=["running", "cancelled", "deleted"],
+)
+def test_executor_pushes_hub_and_reads_book_back(monkeypatch, queue_row):
     from database import db
     from services import op_worker
     from services.contacts_hub import sync_service
 
+    # The executor uses the real cancellation reader, but this scenario owns a
+    # separate synthetic queue. Reused numeric IDs in other tests aren't our rows.
+    monkeypatch.setattr(op_worker, "_cancel_cache", {})
+    status_reads: list[int] = []
+    pushed: list = []
     pulled: list = []
+
+    async def _fetchrow(sql, op_id):
+        assert "SELECT status FROM operation_queue" in sql
+        assert op_id == 1
+        status_reads.append(op_id)
+        return queue_row
+
+    pool = SimpleNamespace(fetchrow=_fetchrow)
 
     async def _acc(pool, acc_id, owner):
         return {"id": acc_id, "phone": "+7999", "session_str": "s"}
@@ -170,6 +187,7 @@ def test_executor_pushes_hub_and_reads_book_back(monkeypatch):
         return _contacts(3)
 
     async def _push(sess, acc, contacts):
+        pushed.append(acc["id"])
         return {"already": 1, "sent": 2, "imported": 2, "left": 0, "flood_wait": 0}
 
     async def _pull(pool, owner, acc_id):
@@ -192,7 +210,13 @@ def test_executor_pushes_hub_and_reads_book_back(monkeypatch):
     monkeypatch.setattr(op_worker, "release_accounts", _none)
     monkeypatch.setattr(op_worker, "_safe_execute", _none)
     monkeypatch.setattr(op_worker._infra_mem, "is_account_quarantined", _no)
-    res = asyncio.run(op_worker._exec_contacts_push(None, 1, 5, {"account_ids": [7]}))
+    res = asyncio.run(op_worker._exec_contacts_push(pool, 1, 5, {"account_ids": [7]}))
+    assert status_reads == [1]
+    if queue_row is None or queue_row["status"] == "cancelled":
+        assert res["status"] == "cancelled" and res["ok"] == 0
+        assert pushed == pulled == []
+        return
+    assert pushed == [7]
     assert res["status"] == "done" and res["ok"] == 2
     assert "добавлено 2" in res["summary"]
     assert pulled == [7], "хранилище должно узнать, что контакты теперь у аккаунта"
