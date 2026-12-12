@@ -1738,6 +1738,43 @@ async def submit(
 CANCELLABLE = ("pending", "running", "paused", "scheduled", "waiting_approval")
 
 
+async def _savepoint_step(pool, step):
+    """Дополнительный шаг отмены, который не должен ронять её транзакцию.
+
+    `cancel` зовут ВНУТРИ чужой транзакции (instagram_campaign.control_campaign
+    держит conn.transaction()). Сбой побочного шага — нет таблицы broadcasts,
+    журнал недоступен — помечает транзакцию aborted, и уже выставленный
+    finished_at откатывается, а дверь к тому моменту уже вернула True:
+    владелец видит «отменена», операция остаётся pending. SAVEPOINT откатывает
+    только шаг; сама отмена фиксируется.
+    """
+    try:
+        in_tx = bool(pool.is_in_transaction())
+    except Exception:
+        in_tx = False
+    if not in_tx:
+        try:
+            return await step()
+        except Exception as e:
+            log.warning("operation_bus: побочный шаг отмены не выполнен: %s", e)
+            return None
+    await pool.execute("SAVEPOINT op_cancel_optional")
+    try:
+        result = await step()
+    except Exception as e:
+        try:
+            await pool.execute("ROLLBACK TO SAVEPOINT op_cancel_optional")
+        except Exception:
+            pass
+        log.warning("operation_bus: побочный шаг отмены не выполнен: %s", e)
+        return None
+    try:
+        await pool.execute("RELEASE SAVEPOINT op_cancel_optional")
+    except Exception:
+        pass
+    return result
+
+
 async def cancel(
     pool: asyncpg.Pool, op_id: int, owner_id: int,
     allow: "tuple[str, ...]" = CANCELLABLE,
@@ -1793,15 +1830,17 @@ async def cancel(
     # видит никогда, а запущенная может не дожить до своей проверки отмены
     # (SIGTERM на деплое) — и в обоих случаях ближайший деплой отправлял
     # ОТМЕНЁННУЮ рассылку живым людям.
-    await stop_linked_broadcasts(pool, op_id, owner_id)
+    await _savepoint_step(
+        pool, lambda: stop_linked_broadcasts(pool, op_id, owner_id))
     # Итог запущенной операции пишет сам воркер, а ожидающей — эта дверь.
     # Если журнал временно недоступен, статус всё равно сохранён: сторож
     # сможет дописать итог, когда получит подтверждённые счётчики.
     if str(row["was_status"]) == "running":
         return True
-    await _close_cancelled_pending(pool, op_id, owner_id,
-                                   str(row["op_type"] or "unknown"), row["params"],
-                                   finished_at=row["finished_at"])
+    await _savepoint_step(pool, lambda: _close_cancelled_pending(
+        pool, op_id, owner_id,
+        str(row["op_type"] or "unknown"), row["params"],
+        finished_at=row["finished_at"]))
     return True
 
 
