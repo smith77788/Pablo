@@ -464,7 +464,8 @@ def setup_routes(app: web.Application, pool) -> None:
         if row is None:
             return _err("Операция не найдена", 404)
         d = {key: row[key] for key in _OP_LIVE_FIELDS}
-        d["journal_pruned"] = bool(row.get("journal_pruned"))
+        if row.get("journal_pruned"):
+            d["journal_pruned"] = True
         d["operation_id"] = str(op_id)
         _operation_iso(d)
         _apply_operation_journal(d, row, op_id)

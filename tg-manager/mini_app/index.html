@@ -23001,23 +23001,15 @@ async function openComplaints(seed = '', category = '') {
 
 async function _loadComplaintHistory() {
   const box = document.getElementById('cmpHistory');
-  const q = (document.getElementById('cmpHistQ')?.value || '').trim().toLowerCase();
+  const q = (document.getElementById('cmpHistQ')?.value || '').trim();
   const st = document.getElementById('cmpHistStatus')?.value || '';
   try {
-    const d = await api('/api/miniapp/complaint/history') || {};
+    const qs = new URLSearchParams();
+    if (q) qs.set('q', q);
+    if (st) qs.set('status', st);
+    const suffix = qs.toString() ? ('?' + qs.toString()) : '';
+    const d = await api('/api/miniapp/complaint/history' + suffix) || {};
     let rows = Array.isArray(d.email) ? d.email : [];
-    if (st) {
-      rows = rows.filter(r => {
-        const s = r.status === 'sent' ? 'submitted' : r.status;
-        return s === st;
-      });
-    }
-    if (q) {
-      rows = rows.filter(r =>
-        String(r.target || '').toLowerCase().includes(q)
-        || String(r.ref_id || '').toLowerCase().includes(q)
-        || String(r.category || '').toLowerCase().includes(q));
-    }
     const note = (d.has_more && d.total > rows.length)
       ? `<div class="field-note" style="padding:6px 2px">Показаны ${rows.length} из ${num(d.total)} — остальные не поместились.</div>` : '';
     const bySt = {};
@@ -23219,6 +23211,7 @@ async function submitComplaintUnified() {
         target, category, account_ids: picks.account_ids, mailbox_ids: picks.mailbox_ids,
         report_text: reportText, evidence: evidenceOut,
         context: reportText,
+        user_confirmed: true,
       }),
     });
     const inApp = r && r.in_app;

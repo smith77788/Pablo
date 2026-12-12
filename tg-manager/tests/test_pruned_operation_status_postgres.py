@@ -51,6 +51,9 @@ async def test_pruned_journal_cannot_replace_the_saved_outcome(
             assert healthy["targets"] is not None
             assert healthy["last_event"]["message"] == "residual row"
             assert healthy["executors"][0]["outcome"]["ok"] == 1
+            live = await (await client.get(path + "?view=live", headers=own)).json()
+            assert "journal_pruned" not in live
+            assert live["targets"] == healthy["targets"]
 
             # The maintenance marker commits before a batch delete; test both
             # sides of that boundary with the same saved operation.
