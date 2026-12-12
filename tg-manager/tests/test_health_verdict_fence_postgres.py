@@ -189,7 +189,12 @@ async def test_actual_health_worker_persists_only_current_verdict(monkeypatch, c
                 )
             observed = Witness()
             await worker._process_pending(observed, None, slot_cap=1)
-            task, = [t for t in worker._active_op_tasks if t.get_name()==f"op:{oid}"]
+            _tasks = [t for t in worker._active_op_tasks if t.get_name()==f"op:{oid}"]
+            if not _tasks:
+                _row = await pool.fetchrow(
+                    "SELECT status, started_at, claimed_by FROM operation_queue WHERE id=$1", oid)
+                pytest.fail(f"claim не поднял задачу health op={oid}: {_row}")
+            task, = _tasks
             await asyncio.wait_for(asyncio.shield(task), 10)
             assert calls == (0 if case.startswith("pre_admission_") else 1)
             local = await pool.fetchrow(
