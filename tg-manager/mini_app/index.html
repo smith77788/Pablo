@@ -6339,13 +6339,18 @@ textarea.ff-control{resize:vertical}
   </div>
   <div class="sub-sb">
     <div style="padding:12px 16px">
-      <p class="field-note">Соберите одну жалобу на конкретное нарушение и подайте её вручную в Telegram. Infragram не отправляет черновик и не определяет решение модерации.</p>
+      <p class="field-note">Единая жалоба: in-app жалоба выбранными аккаунтами флота и/или письмо с ваших ящиков в компетентный орган. Категория задаёт и повод Telegram, и текст письма. Решение о блокировке принимает модерация — Infragram его не гарантирует.</p>
       <div class="field"><label for="cmpTarget">Ресурс или сообщение</label><input type="text" id="cmpTarget" maxlength="256" placeholder="@channel или https://t.me/channel/123" oninput="invalidateComplaintDraft()"></div>
       <div class="field"><label for="cmpCategory">Категория нарушения</label><select id="cmpCategory" class="sel" onchange="invalidateComplaintDraft()"><option value="">Загрузка…</option></select></div>
       <div class="field"><label for="cmpEvidence">Ссылки на сообщения, по одной в строке</label><textarea id="cmpEvidence" rows="3" maxlength="8000" oninput="invalidateComplaintDraft()" placeholder="Если сверху уже указано сообщение, повторять его не нужно"></textarea></div>
       <div class="field"><label for="cmpContext">Что произошло и что проверить</label><textarea id="cmpContext" rows="3" maxlength="2000" oninput="invalidateComplaintDraft()" placeholder="Опишите наблюдаемые факты. Не вставляйте сам материал."></textarea></div>
+      <div class="sec" style="margin:12px 0 6px">Кто подаёт</div>
+      <div class="field-note">Отметьте аккаунты флота (in-app) и/или почтовые ящики (письмо). Без выбора отправить некуда.</div>
+      <div id="cmpFleetPick"></div>
+      <div id="cmpMailboxPick"></div>
       <div class="field-err" id="complaintErr" role="alert"></div>
-      <button class="btn btn-p" id="complaintBtn" onclick="submitComplaint()" style="width:100%">Подготовить черновик</button>
+      <button class="btn btn-p" id="complaintSendBtn" onclick="submitComplaintUnified()" style="width:100%">🚨 Отправить жалобу</button>
+      <button class="btn btn-s" id="complaintBtn" onclick="submitComplaint()" style="width:100%;margin-top:8px">Подготовить черновик для ручной жалобы</button>
       <div id="cmpResult" style="margin-top:10px" hidden>
         <p class="field-note">Черновик · не отправлен. В Telegram откройте нужное сообщение и выберите «Пожаловаться».</p>
         <div class="field"><label for="cmpDraft">Текст для проверки</label><textarea id="cmpDraft" readonly rows="6"></textarea></div>
@@ -22957,6 +22962,7 @@ async function openComplaints(seed = '', category = '') {
     invalidateComplaintDraft();
   }
   push('s-complaints');
+  loadComplaintPickers();
   const generation = ++CMP_CATEGORY_LOAD;
   try {
     const d = await api('/api/miniapp/report_channels');
@@ -23052,6 +23058,124 @@ function submitComplaint() {
     document.getElementById('cmpOpenEvidence').focus();
   } catch(e) {
     document.getElementById('complaintErr').textContent = errRu(e, 'Не удалось подготовить черновик. Проверьте поля.');
+  }
+}
+
+// ── Единая отправка: /api/miniapp/complaint/submit ──────────────────────────
+// Backend (services/mini_app_protection.complaint_submit) ставит in-app
+// жалобу флотом (mass_report, повод из abuse_report.tg_reason_for) и шлёт
+// письма с выбранных ящиков. Здесь только выбор и честный отчёт.
+async function loadComplaintPickers() {
+  const fEl = document.getElementById('cmpFleetPick');
+  const mEl = document.getElementById('cmpMailboxPick');
+  if (fEl) fEl.innerHTML = '<div class="field-note">Загружаю аккаунты…</div>';
+  if (mEl) mEl.innerHTML = '<div class="field-note">Загружаю ящики…</div>';
+  try {
+    const d = await api('/api/miniapp/strike/status');
+    const fleet = (d && d.fleet) || [];
+    const mbx = (d && d.mailboxes) || [];
+    if (fEl) {
+      fEl.innerHTML = fleet.length ? fleet.map(a =>
+        `<label class="chk-row" style="display:flex;align-items:center;gap:8px;padding:6px 0;cursor:pointer">
+          <input type="checkbox" class="cmpFleetCb" value="${esc(String(a.id))}">
+          <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.label||('#'+a.id))}</span>
+        </label>`
+      ).join('') + `<div style="display:flex;gap:8px;margin:4px 0 8px">
+          <button type="button" class="btn btn-s" onclick="complaintPickAll('fleet',true)">Выбрать все</button>
+          <button type="button" class="btn btn-s" onclick="complaintPickAll('fleet',false)">Снять все</button>
+        </div>` : '<div class="field-note">Нет активных аккаунтов флота. Оставьте только почтовый вектор.</div>';
+    }
+    if (mEl) {
+      mEl.innerHTML = mbx.length ? mbx.map(m =>
+        `<label class="chk-row" style="display:flex;align-items:center;gap:8px;padding:6px 0;cursor:pointer">
+          <input type="checkbox" class="cmpMbxCb" value="${esc(String(m.id))}">
+          <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(m.email||('#'+m.id))}</span>
+        </label>`
+      ).join('') + `<div style="display:flex;gap:8px;margin:4px 0 8px">
+          <button type="button" class="btn btn-s" onclick="complaintPickAll('mailbox',true)">Выбрать все</button>
+          <button type="button" class="btn btn-s" onclick="complaintPickAll('mailbox',false)">Снять все</button>
+        </div>` : '<div class="field-note">Нет подключённых ящиков. Подключите SMTP — иначе уйдёт только in-app жалоба.</div>';
+    }
+  } catch(e) {
+    if (fEl) fEl.innerHTML = empty('📇','Не удалось загрузить аккаунты','');
+    if (mEl) mEl.innerHTML = empty('📭','Не удалось загрузить ящики','');
+  }
+}
+
+function complaintPickAll(kind, on) {
+  const cls = kind === 'fleet' ? '.cmpFleetCb' : '.cmpMbxCb';
+  document.querySelectorAll(cls).forEach(cb => { cb.checked = !!on; });
+}
+
+function _complaintCollectPicks() {
+  const account_ids = [...document.querySelectorAll('.cmpFleetCb:checked')]
+    .map(cb => parseInt(cb.value)).filter(n => !isNaN(n));
+  const mailbox_ids = [...document.querySelectorAll('.cmpMbxCb:checked')]
+    .map(cb => parseInt(cb.value)).filter(n => !isNaN(n));
+  return {account_ids, mailbox_ids};
+}
+
+async function submitComplaintUnified() {
+  const errEl = document.getElementById('complaintErr');
+  errEl.textContent = '';
+  const target = (document.getElementById('cmpTarget')?.value || '').trim();
+  const category = document.getElementById('cmpCategory')?.value || '';
+  const categoryLabel = document.getElementById('cmpCategory')?.selectedOptions?.[0]?.textContent || category;
+  const reportText = (document.getElementById('cmpContext')?.value || '').trim();
+  const evidence = (document.getElementById('cmpEvidence')?.value || '').trim();
+  if (!target) { errEl.textContent = 'Укажите цель жалобы (@username или ссылку)'; return; }
+  if (!category) { errEl.textContent = 'Выберите категорию нарушения'; return; }
+  const picks = _complaintCollectPicks();
+  if (!picks.account_ids.length && !picks.mailbox_ids.length) {
+    errEl.textContent = 'Отметьте хотя бы один аккаунт флота или почтовый ящик';
+    return;
+  }
+  // Валидация совпадает с черновиком: цель и доказательства — ссылки/ID,
+  // не сам материал. Письмо без валидных ссылок бэкенд отклонит.
+  try {
+    makeComplaintDraft(target, evidence, categoryLabel, reportText || 'Описание нарушения в тексте письма.');
+  } catch(e) {
+    errEl.textContent = errRu(e, 'Проверьте цель и доказательства');
+    return;
+  }
+  const who = [
+    picks.account_ids.length ? `${picks.account_ids.length} акк.` : '',
+    picks.mailbox_ids.length ? `${picks.mailbox_ids.length} ящ.` : '',
+  ].filter(Boolean).join(' + ');
+  if (!await askConfirm(
+    `Отправить жалобу на ${target} [${categoryLabel}] с ${who}?\n\n`
+    + 'In-app жалобы пойдут с отмеченных аккаунтов, письма — с ваших ящиков. '
+    + 'Отменить отправленное нельзя. Решение о блокировке принимает Telegram.')) return;
+  const btn = document.getElementById('complaintSendBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Отправляю…'; }
+  try {
+    const r = await api('/api/miniapp/complaint/submit', {
+      method: 'POST',
+      body: JSON.stringify({
+        target, category, account_ids: picks.account_ids, mailbox_ids: picks.mailbox_ids,
+        report_text: reportText, evidence: evidence ? evidence.split(/\r?\n/).map(s=>s.trim()).filter(Boolean) : [],
+        context: reportText,
+      }),
+    });
+    const inApp = r && r.in_app;
+    const email = r && r.email;
+    const parts = [];
+    if (inApp && inApp.op_id) parts.push(`in-app: операция #${inApp.op_id}, аккаунтов ${inApp.accounts}`);
+    else if (inApp && inApp.error) parts.push('in-app: ' + inApp.error);
+    if (email && email.sent) parts.push(`письма: отправлено ${email.sent}`);
+    else if (email && email.error) parts.push('письма: ' + email.error);
+    if (r && r.ok) {
+      toast('🚨 Жалоба поставлена. ' + (parts.join(' · ') || ''));
+      invalidateComplaintDraft();
+      const t = document.getElementById('cmpTarget'); if (t) t.value = '';
+      _loadComplaintHistory();
+    } else {
+      errEl.textContent = parts.join(' · ') || 'Жалоба не отправлена';
+    }
+  } catch(e) {
+    errEl.textContent = errRu(e, 'Не удалось отправить жалобу');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🚨 Отправить жалобу'; }
   }
 }
 

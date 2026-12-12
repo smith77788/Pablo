@@ -125,3 +125,44 @@ def test_mass_report_explains_why_fewer_accounts_ran():
     # раскладываем, почему из выбранного пошло меньше
     assert "_diagnose_unused_accounts(" in src
     assert '"unused_reasons"' in src
+
+
+# ── Повод не теряется по пути «категория → MTProto» ─────────────────────────
+
+def test_every_tg_reason_survives_all_three_maps():
+    """`porn` и другие ключи обязаны резолвиться в реальный ReportReason.
+
+    Поломка: у report_peer_deep_v2 ключ был только `pornography`, а единый
+    модуль Жалоб шлёт `porn` (abuse_report.tg_reason_for) → жалоба на порно
+    уходила как Other. Три карты (reporter_engine, report_peer_deep,
+    report_peer_deep_v2) обязаны принимать ОДНИ и те же ключи.
+    """
+    import inspect
+
+    from services import account_manager as am
+    from services import reporter_engine as rep
+
+    for cat in ar.CATEGORIES:
+        reason = ar.tg_reason_for(cat)
+        assert reason in rep.REPORT_REASONS, (cat, reason)
+    # Карта v2: `porn` рядом с `pornography` — не «только длинный алиас».
+    src = inspect.getsource(am.report_peer_deep_v2)
+    assert '"porn": InputReportReasonPornography()' in src, (
+        "report_peer_deep_v2 обязан принимать ключ `porn` из единых Жалоб")
+    # reporter_engine._get_reason резолвит без фолбэка на Spam для porn.
+    assert rep._get_reason("porn") is not None
+    assert rep._get_reason("childabuse") is not None
+
+
+def test_complaint_screen_wires_unified_submit():
+    """Экран «Жалобы» обязан звать /api/miniapp/complaint/submit, а не только
+    готовить черновик. Раньше backend был, UI его не вызывал — владелец тратил
+    время на «черновик», а жалоба не уходила."""
+    from pathlib import Path
+
+    html = (Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text()
+    assert "/api/miniapp/complaint/submit" in html
+    assert "submitComplaintUnified" in html
+    assert 'id="cmpFleetPick"' in html and 'id="cmpMailboxPick"' in html
+    # Черновик остаётся отдельным честным путём (тест test_manual_complaint_draft).
+    assert "function submitComplaint()" in html

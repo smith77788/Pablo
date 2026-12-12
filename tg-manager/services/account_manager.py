@@ -8505,6 +8505,7 @@ async def report_peer(
     reason_map = {
         "spam": InputReportReasonSpam(),
         "violence": InputReportReasonViolence(),
+        "porn": InputReportReasonPornography(),
         "pornography": InputReportReasonPornography(),
         "childabuse": InputReportReasonChildAbuse(),
         "copyright": InputReportReasonCopyright(),
@@ -8613,6 +8614,7 @@ async def report_peer_deep(
     reason_map: dict = {
         "spam": InputReportReasonSpam(),
         "violence": InputReportReasonViolence(),
+        "porn": InputReportReasonPornography(),
         "pornography": InputReportReasonPornography(),
         "childabuse": InputReportReasonChildAbuse(),
         "copyright": InputReportReasonCopyright(),
@@ -8636,6 +8638,7 @@ async def report_peer_deep(
         "violence": "notoscam",
         "other": "notoscam",
         "spam": "notoscam",
+        "porn": "notoscam",
         "pornography": "notoscam",
     }
 
@@ -9044,6 +9047,10 @@ async def report_peer_deep_v2(  # noqa: C901
     _rm: dict = {
         "spam": InputReportReasonSpam(),
         "violence": InputReportReasonViolence(),
+        # `porn` — ключ reporter_engine / abuse_report (Мини-апп, единый модуль
+        # Жалоб); `pornography` — ключ старого report_peer_deep. Без алиаса
+        # жалоба на порно уходила как Other.
+        "porn": InputReportReasonPornography(),
         "pornography": InputReportReasonPornography(),
         "childabuse": InputReportReasonChildAbuse(),
         "copyright": InputReportReasonCopyright(),
@@ -9072,6 +9079,7 @@ async def report_peer_deep_v2(  # noqa: C901
         "fraud": ["notoscam"],
         "escort": ["stopCA", "notoscam"],
         "spam": ["notoscam"],
+        "porn": ["notoscam", "stopCA"],
         "pornography": ["notoscam", "stopCA"],
         "other": ["notoscam"],
     }
