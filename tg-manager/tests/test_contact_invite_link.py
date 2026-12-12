@@ -142,7 +142,8 @@ def test_mini_app_screen_uses_documented_endpoints():
     js = _read("mini_app/screens/contact_invite_link.js")
     for fn in ("renderContactInviteLink", "_cilEnsureBox", "_cilRender", "_cilOptOut", "_cilAllow"):
         assert f"function {fn}" in js, f"нет {fn}"
-    assert "/invite_history')" in js
+    assert "api('/api/miniapp/uch/contacts/' + contactId + '/invite_history'," in js
+    assert "editorScope:origin.scope,editorActive:active" in js
     assert "/opt_out'" in js
     assert "/allow_invite'" in js
     # box переиспользуется при повторном вызове — не задваивает секцию
