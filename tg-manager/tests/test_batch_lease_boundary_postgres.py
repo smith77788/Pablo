@@ -164,6 +164,12 @@ async def test_background_wait_respects_durable_dispatch(monkeypatch, entry, sha
     monkeypatch.setattr(w, "_BG_HOLD_WAIT_S", 2.0)
     owner = 9718512
     async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
+        # Хвостовые running прошлых тестов и слоты реестра: claim уходил в [].
+        await pool.execute(
+            "DELETE FROM operation_queue WHERE owner_id=$1 AND status IN "
+            "('pending','running','paused')", owner)
+        w._active_op_ids.clear()
+        w._active_op_tasks.clear()
         aid = await pool.fetchval("""
             INSERT INTO tg_accounts(owner_id,phone,session_str,is_active)
             VALUES($1,'fixture-background-fence','synthetic',TRUE) RETURNING id
