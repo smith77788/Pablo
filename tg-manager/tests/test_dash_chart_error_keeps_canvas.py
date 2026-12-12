@@ -4,8 +4,8 @@
 <canvas id="dashChart"> и #dashSeriesEmpty, поэтому после одной сетевой
 ошибки «Повторить» находило null и график не возвращался до перезапуска.
 """
-from pathlib import Path
 import re
+from pathlib import Path
 
 HTML = (Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text()
 
