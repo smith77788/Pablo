@@ -65,9 +65,10 @@ def test_in_flight_operations_are_not_retryable():
         assert "работе" in why
 
 
-def test_unknown_status_does_not_lock_the_work():
-    ok, _why = R.can_retry("weird_state")
-    assert ok is True
+def test_unknown_status_does_not_authorize_another_attempt():
+    for state in ("weird_state", "", None):
+        ok, reason = R.can_retry(state)
+        assert not ok and "не подтверждён" in reason
 
 
 def test_garbage_counters_do_not_crash():

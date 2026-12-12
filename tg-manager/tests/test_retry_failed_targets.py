@@ -165,6 +165,7 @@ async def test_retry_replaces_only_target_field(monkeypatch):
         op_row={
             "owner_id": 42,
             "op_type": "bulk_seo_apply",
+            "status": "failed",
             "params": {"channel_ids": [1, 2, 3, 4], "seo_profile": "x", "delay": 7},
         },
     )
@@ -199,6 +200,7 @@ async def test_alt_param_cleared_so_retry_is_not_full_run(monkeypatch):
         op_row={
             "owner_id": 1,
             "op_type": "bulk_join",
+            "status": "partial",
             "params": {"targets": ["t.me/a", "t.me/b", "t.me/c"]},
         },
     )
@@ -222,13 +224,14 @@ async def test_retry_reports_distinct_refusal_reasons():
     произошло с его операцией.
     """
     nothing = await ob.submit_retry_failed(
-        _FakePool([], op_row={"owner_id": 1, "op_type": "bulk_join", "params": {}}), 1, 5
+        _FakePool([], op_row={"owner_id": 1, "op_type": "bulk_join", "status": "failed", "params": {}}), 1, 5
     )
     unsupported = await ob.submit_retry_failed(
-        _FakePool([], op_row={"owner_id": 1, "op_type": "strike", "params": {}}), 1, 5
+        _FakePool([], op_row={"owner_id": 1, "op_type": "strike", "status": "failed", "params": {}}), 1, 5
     )
     assert not nothing["ok"] and not unsupported["ok"]
-    assert nothing["reason"] != unsupported["reason"]
+    assert nothing["reason"] == "Неудавшихся целей не осталось"
+    assert unsupported["reason"] == "Для этого типа операции точечный повтор не поддержан"
 
 
 # ── Гейт: декларации не должны разойтись с кодом исполнителей ───────────────
