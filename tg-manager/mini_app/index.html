@@ -23019,17 +23019,26 @@ async function _loadComplaintHistory() {
     }
     const note = (d.has_more && d.total > rows.length)
       ? `<div class="field-note" style="padding:6px 2px">Показаны ${rows.length} из ${num(d.total)} — остальные не поместились.</div>` : '';
+    const bySt = {};
+    rows.forEach(r => {
+      const s = r.status === 'sent' ? 'submitted' : (r.status || '?');
+      bySt[s] = (bySt[s] || 0) + 1;
+    });
+    const counts = Object.keys(bySt).length
+      ? `<div class="field-note" style="padding:6px 2px">${Object.entries(bySt)
+          .map(([k, n]) => `${n}× ${k}`).join(' · ')}</div>` : '';
     txt('cmpHistory', rows.length
-      ? note + rows.map(r=>{
+      ? note + counts + rows.map(r=>{
           const stx = r.status_label
             || (r.status==='sent' || r.status==='submitted' ? '📨 Запрос отправлен (решение за модерацией)'
               : r.status==='send_failed' ? '⚠️ не ушло' : r.status==='no_mailbox' ? '📭 нет ящика'
               : r.status==='needs_review' ? '🔍 нужна проверка' : esc(r.status||''));
+          const api = r.api_status ? ` · API: ${esc(String(r.api_status))}` : '';
           const ev = (r.evidence || []).slice(0, 4).map(x =>
             `<div class="row-val" style="padding-left:8px">🔗 ${esc(x)}</div>`).join('');
           const ch = r.channel === 'mtproto' ? '🤖 in-app' : '📧 почта';
           return `<div class="row"><div class="row-name">${esc(r.ref_id||'')} · ${esc(r.target||'')} · ${esc(r.category||'')}</div>
-            <div class="row-val">${ch} · ${stx}${r.recipient?(' → '+esc(r.recipient)):''} · ${ago(r.created_at)}</div>
+            <div class="row-val">${ch} · ${stx}${api}${r.recipient?(' → '+esc(r.recipient)):''} · ${ago(r.created_at)}</div>
             ${ev}</div>`;
         }).join('')
       : empty('📧','Ничего не найдено','Здесь появятся отправленные письма в органы. Запись «отправлено» не означает, что Telegram уже принял решение.'));
