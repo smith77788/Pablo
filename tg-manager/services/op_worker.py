@@ -27316,6 +27316,23 @@ async def _exec_mass_report(
         + "\nЗапрос отправлен в Telegram — это не подтверждение рассмотрения "
           "и не блокировка. Решение за модерацией."
     )
+    # Дело в общем журнале (abuse_reports): иначе in-app путь из «Массовых
+    # операций» не попадал в историю дел единого модуля Жалоб.
+    if ok_count:
+        try:
+            from services import abuse_report as _ar
+            from services import report_case as _rc
+            await _ar._store(
+                pool, owner_id,
+                {"target": target, "category": reason,
+                 "evidence": [target] if target else [],
+                 "context": report_text or ""},
+                f"MR-{op_id:08x}".upper()[-12:],
+                status=_rc.SUBMITTED, recipient="Telegram MTProto",
+                sent_at=None, channel="mtproto", api_status="queued",
+                op_id=int(op_id))
+        except Exception:
+            log.debug("mass_report case store failed op=%s", op_id, exc_info=True)
     return {"status": status, "ok": ok_count, "failed": fail_count,
             "busy": _busy_cnt, "skipped_quarantine": _skipped_quar,
             "unused_reasons": _why_counts, "summary": summary}
