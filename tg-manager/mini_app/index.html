@@ -3893,13 +3893,14 @@ textarea.ff-control{resize:vertical}
         <option value="spam">🗑 Спам</option>
         <option value="violence">⚔️ Насилие</option>
         <option value="porn">🔞 Порнография</option>
+        <option value="childabuse">🚨 Насилие над детьми</option>
         <option value="drugs">💊 Наркотики</option>
         <option value="fake">🎭 Фейк</option>
         <option value="personal">🔓 Личные данные</option>
         <option value="other">📋 Другое</option>
       </select>
       <input type="text" id="mrText" placeholder="Пояснение (необязательно)" style="width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box;margin-bottom:8px">
-      <div style="font-size:12px;color:var(--hint);margin-bottom:8px">⚠️ Жалобы идут с ваших реальных аккаунтов — самая рискованная операция после массовых жалоб. При перегрузке инфраструктуры запуск будет отклонён.</div>
+      <div style="font-size:12px;color:var(--hint);margin-bottom:8px">⚠️ Жалобы идут с ваших реальных аккаунтов — это риск ограничений. Решение о блокировке принимает Telegram.</div>
       <button class="btn btn-d" style="width:100%" onclick="submitMassReport()">🚨 Отправить жалобы</button>
       <div id="mrErr" style="color:var(--red);font-size:13px;margin-top:6px"></div>
     </div>
@@ -6309,9 +6310,9 @@ textarea.ff-control{resize:vertical}
           <option value="spam">Спам</option>
           <option value="violence">Насилие</option>
           <option value="porn">Неприемлемый контент</option>
-          <option value="child_abuse">Нарушения с детьми</option>
+          <option value="childabuse">Нарушения с детьми</option>
           <option value="copyright">Нарушение авторских прав</option>
-          <option value="fake_account">Фейковый аккаунт</option>
+          <option value="fake">Фейковый аккаунт</option>
           <option value="other">Другое</option>
         </select>
       </div>
