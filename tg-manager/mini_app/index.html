@@ -10845,6 +10845,7 @@ function _editorAuth() {
     _editorScope={token:TK,proof,pending:new Map()};
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
     if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
+    if(typeof botStatsScopeChanged==='function') botStatsScopeChanged(_editorScope);
   }
   return _editorScope;
 }
@@ -12004,6 +12005,7 @@ function goTab(tab) {
   closeAllModals();
   try { tg.BackButton?.hide(); } catch(_) {}
   if (STACK.length) {
+    if (STACK.includes('s-botstats') && typeof botStatsCloseView === 'function') botStatsCloseView();
     STACK=[];
     document.querySelectorAll('.screen').forEach(s=>{
       if (!TAB_SCREENS.includes(s.id)) s.classList.remove('show');
@@ -12412,6 +12414,7 @@ function back() {
   if (id === 's-accchat') ACC_CHAT_TARGET = null;
   else if (id === 's-accdialogs') ACC_DIALOG_ORIGIN = null;
   else if (id === 's-acccontacts') ACC_CONTACT_ORIGIN = null;
+  else if (id === 's-botstats' && typeof botStatsCloseView === 'function') botStatsCloseView();
   if (typeof uxRememberScroll === 'function') uxRememberScroll(id);
   document.getElementById(id)?.classList.remove('show');
   // Возвращаем предыдущий экран стека, либо экран текущей вкладки.
@@ -22639,6 +22642,7 @@ let BSTATS_SUBS = 0;
 // имя бота уходит вторым аргументом, и подставлять его в разметку опасно —
 // в именах ботов бывают кавычки.
 function bstatsGo(where) {
+  if (!botStatsViewActive() || !window._bstatsLast) return;
   const id = BSTATS_BOT_ID, name = BSTATS_BOT_NAME;
   if (!id) return;
   if (where === 'subs') return openBotSubs(id, name);
