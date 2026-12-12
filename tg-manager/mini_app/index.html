@@ -12412,6 +12412,7 @@ function back() {
   if (id === 's-accchat') ACC_CHAT_TARGET = null;
   else if (id === 's-accdialogs') ACC_DIALOG_ORIGIN = null;
   else if (id === 's-acccontacts') ACC_CONTACT_ORIGIN = null;
+  else if (id === 's-contactdetail') clearContactDetailContext();
   if (typeof uxRememberScroll === 'function') uxRememberScroll(id);
   document.getElementById(id)?.classList.remove('show');
   // Возвращаем предыдущий экран стека, либо экран текущей вкладки.
@@ -12419,6 +12420,7 @@ function back() {
   const pel = document.getElementById(prev);
   if (pel) pel.classList.add('show');
   if (prev === 's-accchat' || prev === 's-accdialogs' || prev === 's-acccontacts') resumeAccountConsole(prev);
+  if (prev === 's-contactdetail') resumeContactDetail();
   if (prev === 's-globalpresence' && gpRefresh) openGlobalPresence(false,true);
   if (prev === 's-gpdetail' && gpRefresh && _GPD_ARGS) openGpDetail(..._GPD_ARGS);
   if (prev==='s-farm' && typeof _farmResume==='function') _farmResume();
@@ -24737,32 +24739,70 @@ async function loadContactStats() {
   }
 }
 
-let CURRENT_CONTACT_ID = null;
+let CURRENT_CONTACT_ID = null, contactDetailRead;
+function clearContactDetailContext() {
+  contactDetailRead = CURRENT_CONTACT_ID = null;
+  window._cdContact = window._cdSources = window._cdGroups = null;
+  document.getElementById('cdActions').style.display = 'none';
+}
+
+function resumeContactDetail() {
+  const card = contactDetailRead;
+  if (!card || document.getElementById('cdBody').firstElementChild !== card.content) return;
+  if (card.scope !== _editorAuth() || card.scope.proof !== _deviceProof) {
+    clearContactDetailContext();
+    txt('cdBody',errHtml('Сеанс изменился. Откройте контакт заново.',null));
+  } else if (card.nav !== STACK_REV && !CURRENT_CONTACT_ID) {
+    txt('cdBody',errHtml('Загрузка прервана.',retryCall('openContactDetail',card.id)));
+  }
+}
+function currentContactRefresh() {
+  const id = CURRENT_CONTACT_ID, card = contactDetailRead;
+  const live = () => CURRENT_CONTACT_ID === id && contactDetailRead === card &&
+    card.scope === _editorAuth() && card.scope.proof === _deviceProof &&
+    document.getElementById('cdBody').firstElementChild === card.content &&
+    document.getElementById('s-contactdetail').classList.contains('show') &&
+    document.getElementById('cdActions').style.display === 'flex';
+  return id && card && live() ? {id,live} : null;
+}
 
 async function cdToggleExclude(excluded) {
-  if (!CURRENT_CONTACT_ID) return;
+  const origin = currentContactRefresh();
+  if (!origin) return;
   try {
     await api('/api/miniapp/uch/bulk/exclude', { method: 'POST',
-      body: JSON.stringify({ contact_ids: [CURRENT_CONTACT_ID], excluded: excluded }) });
+      body: JSON.stringify({ contact_ids: [origin.id], excluded: excluded }) });
+    if (!origin.live()) return;
     toast(excluded ? 'Помечен личным — вне рассылок/инвайтов' : 'Возвращён в работу');
-    openContactDetail(CURRENT_CONTACT_ID);
-  } catch (e) { toast(errRu(e,'Ошибка')); }
+    openContactDetail(origin.id);
+  } catch (e) { if (origin.live()) toast(errRu(e,'Ошибка')); }
 }
 
 async function openContactDetail(id) {
-  CURRENT_CONTACT_ID = id;
+  const scope = _editorAuth();
+  clearContactDetailContext();
   push('s-contactdetail');
-  document.getElementById('cdActions').style.display = 'flex';
   txt('cdTitle','Контакт');
   txt('cdBody',_spinHtml);
+  const body = document.getElementById('cdBody'), loading = body.firstElementChild;
+  const read = contactDetailRead = {nav:STACK_REV,scope,id,content:loading};
+  // Other contact subviews reuse this same DOM screen, even without a push.
+  const attached = () => contactDetailRead === read && read.nav === STACK_REV &&
+    body.firstElementChild === loading && body.closest('.screen').classList.contains('show');
+  const active = () => attached() && !!TK && _editorAuth() === scope &&
+    scope.proof === _deviceProof;
+  const settle = () => {
+    if (active()) return true;
+    if (attached()) txt('cdBody',errHtml('Сеанс изменился. Откройте контакт заново.',null));
+    return false;
+  };
   try {
-    const d = await api('/api/miniapp/uch/contacts/'+id);
+    const d = await api('/api/miniapp/uch/contacts/'+id,{editorScope:scope,editorActive:active});
+    if (!settle()) return;
     const c = d.contact;
     const sources = d.sources||[];
     const groups = d.groups||[];
     const enr = d.enriched||{};
-    window._cdContact = c; window._cdSources = sources;  // для «Написать»/«Пригласить»
-    window._cdGroups = groups;  // для «Группы»: что отмечать галочкой
     const name = [c.first_name,c.last_name].filter(Boolean).join(' ')||c.username||'';
     document.getElementById('cdFavBtn').style.opacity = c.is_favorite ? '1' : '.4';
     let html = `<div class="lst" style="margin:12px 16px 0">
@@ -24821,10 +24861,14 @@ async function openContactDetail(id) {
       <button class="btn btn-s" onclick="cdExportVcard()" style="flex:0 0 auto">📇 Визитка</button>
     </div>`;
     txt('cdBody', html);
+    read.content = body.firstElementChild;
+    CURRENT_CONTACT_ID = id;
+    window._cdContact = c; window._cdSources = sources; window._cdGroups = groups;
+    document.getElementById('cdActions').style.display = 'flex';
     if (c.telegram_user_id || c.username || (c.phones && c.phones.length)) {
       renderContactInviteLink(id);  // screens/contact_invite_link.js — своя секция
     }
-  } catch(e) { txt('cdBody', errHtml(errRu(e), retryCall('openContactDetail', id))); }
+  } catch(e) { if (settle()) txt('cdBody', errHtml(errRu(e), retryCall('openContactDetail', id))); }
 }
 
 // Группы ОДНОГО контакта — из его карточки, а не только через выбор в списке.
@@ -25354,6 +25398,8 @@ function openContactTgAdd() {
   showModal('mo-contact-tgadd');
 }
 async function submitContactTgAdd() {
+  const origin = currentContactRefresh();
+  if (!origin) return;
   const err = document.getElementById('ctaErr');
   const btn = document.getElementById('ctaBtn');
   const accIds = [...document.querySelectorAll('#ctaAccts .ca-acc-cb:checked')].map(cb=>+cb.value);
@@ -25362,19 +25408,20 @@ async function submitContactTgAdd() {
   const crm = !!(document.getElementById('ctaCrm')||{}).checked;
   btn.disabled = true; btn.textContent = '⏳ Ищу и добавляю… (до пары минут)';
   try {
-    const r = await api('/api/miniapp/uch/contacts/'+CURRENT_CONTACT_ID+'/tg_add',
+    const r = await api('/api/miniapp/uch/contacts/'+origin.id+'/tg_add',
       {method:'POST', body: JSON.stringify({account_ids: accIds, crm})});
+    if (!origin.live()) return;
     const fails = (r.results||[]).filter(x=>!x.ok);
     if (r.added) {
       closeModal('mo-contact-tgadd');
       toast(`📇 Добавлен в контакты ${r.added} из ${r.total} акк.` + (r.crm_created ? ' · 💼 лид в CRM' : ''));
       if (fails.length) await showInfo('Не добавили:\n' + fails.map(x=>'#'+x.account_id+': '+(x.error||'ошибка')).join('\n'));
-      openContactDetail(CURRENT_CONTACT_ID);
+      if (origin.live()) openContactDetail(origin.id);
     } else {
       err.textContent = fails.map(x=>'#'+x.account_id+': '+(x.error||'ошибка')).join(' · ')
         + (r.crm_created ? ' · в CRM лид заведён' : '');
     }
-  } catch(e) { err.textContent = errRu(e,'Ошибка'); }
+  } catch(e) { if (origin.live()) err.textContent = errRu(e,'Ошибка'); }
   finally { btn.disabled = false; btn.textContent = '📇 Добавить'; }
 }
 function openContactInvite() {

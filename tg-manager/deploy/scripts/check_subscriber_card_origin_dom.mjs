@@ -67,8 +67,21 @@ async function fixture(t,width,variant) {
       }
       return r.fulfill({json:{subscribers:users,users,total:variant==='more-error'?3:users.length}});
     }
+    if(variant==='held-detail'&&route==='/api/miniapp/uch/bulk/exclude'){
+      writes.push(req.postDataJSON());
+      await new Promise(resolve=>requests.push({reply:async ()=>{
+        await r.fulfill({json:{ok:true}});resolve();
+      }}));
+      return;
+    }
+    if(variant==='held-detail'&&route.endsWith('/versions')) return r.fulfill({json:{versions:[]}});
     if(route.startsWith('/api/miniapp/uch/contacts/')){
       opened.push(route.split('/').at(-1));
+      if(variant==='held-detail'){
+        await new Promise(resolve=>requests.push({id:route.split('/').at(-1),auth:req.headers().authorization,
+          reply:async (json,status=200)=>{await r.fulfill({status,json});resolve();}}));
+        return;
+      }
       return r.fulfill({json:{contact:{first_name:'Selected Fixture'}}});
     }
     if(route.startsWith('/api/')) {
@@ -99,6 +112,103 @@ async function fixture(t,width,variant) {
 
 const UUID_A='11111111-1111-4111-8111-111111111111', UUID_B='22222222-2222-4222-8222-222222222222';
 for(const width of [320,390]){
+  test(width+' contact detail latest response owns both body and action context',async t=>{
+    const {p,next,writes}=await fixture(t,width,'held-detail');
+    await p.evaluate(id=>{window.detailA=openContactDetail(id);},UUID_A);
+    const a=await next();
+    await p.evaluate(id=>{window.detailB=openContactDetail(id);},UUID_B);
+    const b=await next();
+    assert.deepEqual([a.id,b.id],[UUID_A,UUID_B]);
+    await b.reply({contact:{first_name:'Fixture Unmistakable B'}});
+    await p.evaluate(()=>window.detailB);
+    await a.reply({contact:{first_name:'Fixture Unmistakable A'}});
+    await p.evaluate(()=>window.detailA);
+    await p.locator('#cdBody').getByText('Fixture Unmistakable B').waitFor({timeout:1000});
+    assert.deepEqual(await p.evaluate(()=>[CURRENT_CONTACT_ID,window._cdContact?.first_name]),[UUID_B,'Fixture Unmistakable B']);
+    assert.deepEqual(writes,[]);
+  });
+  test(width+' contact detail cannot populate action context after Back or proof replacement',async t=>{
+    const {p,next,writes}=await fixture(t,width,'held-detail');
+    await p.evaluate(id=>{window.detailA=openContactDetail(id);},UUID_A);
+    const a=await next();
+    await p.evaluate(()=>back());
+    await a.reply({contact:{first_name:'Fixture Private After Back'}});
+    await p.evaluate(()=>window.detailA);
+    assert.ok(!await p.evaluate(()=>window._cdContact));
+    assert.equal(await p.locator('#cdBody').getByText('Fixture Private After Back').count(),0);
+    await p.evaluate(id=>{window.detailB=openContactDetail(id);},UUID_B);
+    const b=await next();
+    await p.evaluate(()=>{tg.initData='other-proof';});
+    await b.reply({contact:{first_name:'Fixture Private After Replacement'}});
+    await p.evaluate(()=>window.detailB);
+    assert.ok(!await p.evaluate(()=>window._cdContact));
+    assert.equal(await p.locator('#cdBody').getByText('Fixture Private After Replacement').count(),0);
+    assert.deepEqual(writes,[]);
+  });
+  test(width+' current contact loading cannot overwrite the shared versions screen',async t=>{
+    const {p,next}=await fixture(t,width,'held-detail');
+    await p.evaluate(id=>{window.detailA=openContactDetail(id);},UUID_A);
+    const a=await next();
+    await p.evaluate(id=>openContactVersions(id),UUID_B);
+    await p.locator('#cdBody').getByText('Нет версий').waitFor();
+    await a.reply({contact:{first_name:'Fixture Late Detail'}});
+    await p.evaluate(()=>window.detailA);
+    await p.locator('#cdBody').getByText('Нет версий').waitFor({timeout:1000});
+    assert.ok(!await p.evaluate(()=>window._cdContact));
+  });
+  test(width+' contact detail failure keeps actions hidden and retry uses the current id',async t=>{
+    const {p,next}=await fixture(t,width,'held-detail');
+    await p.evaluate(id=>{window.detailA=openContactDetail(id);},UUID_A);
+    const a=await next();
+    assert.equal(await p.locator('#cdActions').isVisible(),false);
+    await a.reply({error:'Fixture refusal'},400);
+    await p.evaluate(()=>window.detailA);
+    assert.ok(!await p.evaluate(()=>CURRENT_CONTACT_ID));
+    assert.equal(await p.locator('#cdActions').isVisible(),false);
+    await p.locator('#cdBody').getByRole('button',{name:/Повторить/}).click();
+    const b=await next();assert.equal(b.id,UUID_A);
+    await b.reply({contact:{first_name:'Fixture Retried'}});
+    await p.locator('#cdBody').getByText('Fixture Retried').waitFor({timeout:1000});
+    assert.equal(await p.locator('#cdActions').isVisible(),true);
+  });
+  test(width+' returning to a covered pending contact offers a retry for that contact',async t=>{
+    const {p,next}=await fixture(t,width,'held-detail');
+    await p.evaluate(id=>{window.detailA=openContactDetail(id);},UUID_A);
+    const a=await next();
+    await p.evaluate(()=>{push('s-contactstats');back();});
+    await a.reply({contact:{first_name:'Fixture Superseded Read'}});
+    await p.evaluate(()=>window.detailA);
+    await p.locator('#cdBody').getByRole('button',{name:/Повторить/}).click();
+    const b=await next();assert.equal(b.id,UUID_A);
+    await b.reply({contact:{first_name:'Fixture Resumed Read'}});
+    await p.locator('#cdBody').getByText('Fixture Resumed Read').waitFor({timeout:1000});
+  });
+  test(width+' accepted exclude reply after Back does not launch a new detail read',async t=>{
+    const {p,next,requests,writes,opened}=await fixture(t,width,'held-detail');
+    await p.evaluate(id=>{window.detailA=openContactDetail(id);},UUID_A);
+    const a=await next();await a.reply({contact:{first_name:'Fixture Exclude'}});
+    await p.evaluate(()=>window.detailA);
+    await p.evaluate(()=>{window.excluding=cdToggleExclude(true);});
+    const mutation=await next();
+    await p.evaluate(()=>back());
+    await mutation.reply();
+    await p.evaluate(()=>window.excluding);
+    assert.equal(await p.locator('#s-contactdetail.show').count(),0);
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(opened,[UUID_A]);
+    assert.deepEqual(writes,[{contact_ids:[UUID_A],excluded:true}]);
+  });
+  test(width+' contact detail same-proof renewal keeps correct current contact',async t=>{
+    const {p,next,authPaths}=await fixture(t,width,'held-detail');
+    await p.evaluate(id=>{window.detailA=openContactDetail(id);},UUID_A);
+    const a=await next();await a.reply({error:'Expired'},401);
+    const b=await next();assert.equal(b.id,UUID_A);assert.equal(b.auth,'Bearer offline-renewed');
+    assert.equal(authPaths.length,2);
+    await b.reply({contact:{first_name:'Fixture Renewed'}});
+    await p.evaluate(()=>window.detailA);
+    await p.locator('#cdBody').getByText('Fixture Renewed').waitFor({timeout:1000});
+  });
+
   test(width+' subscriber latest tap wins on the bot list',async t=>{
     const {p,next,writes,opened}=await fixture(t,width,'normal');
     await p.evaluate(()=>openBotSubs(101,'Fixture'));
