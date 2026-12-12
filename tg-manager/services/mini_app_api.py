@@ -5391,6 +5391,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         mode = "msg" if str(data.get("mode")) == "msg" else "peer"
         report_text = validate_string(data.get("report_text"), max_len=512) or ""
         msg_ids = [int(x) for x in (data.get("msg_ids") or []) if str(x).isdigit()][:50]
+        if mode == "msg" and not msg_ids:
+            return _err("Укажите ID сообщений для жалобы на сообщения", 400)
 
         acc_ids = await _alive_accounts(
             uid, [int(x) for x in (data.get("account_ids") or []) if str(x).isdigit()])

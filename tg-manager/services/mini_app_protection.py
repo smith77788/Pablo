@@ -1003,6 +1003,16 @@ def setup_routes(app: web.Application, pool) -> None:
         report_text = validate_string(data.get("report_text"), max_len=512) or ""
         mode = "msg" if str(data.get("mode")) == "msg" else "peer"
         msg_ids = [int(x) for x in (data.get("msg_ids") or []) if str(x).isdigit()][:50]
+        # Доказательства-ссылки на сообщения → messages.report теми же ID.
+        if not msg_ids:
+            import re as _re
+            for ref in ev_check.refs:
+                m = _re.search(r"t\.me/(?:s/)?(?:c/\d+|[A-Za-z][\w]{2,31})/(\d+)", ref)
+                if m:
+                    msg_ids.append(int(m.group(1)))
+            msg_ids = list(dict.fromkeys(msg_ids))[:50]
+            if msg_ids:
+                mode = "msg"
 
         in_app: dict | None = None
         email: dict | None = None

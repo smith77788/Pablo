@@ -3899,6 +3899,11 @@ textarea.ff-control{resize:vertical}
         <option value="personal">🔓 Личные данные</option>
         <option value="other">📋 Другое</option>
       </select>
+      <select id="mrMode" style="width:100%;background-color:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box;margin-bottom:8px">
+        <option value="peer">Профиль / канал целиком</option>
+        <option value="msg">Конкретные сообщения</option>
+      </select>
+      <input type="text" id="mrMsgIds" placeholder="ID сообщений: 12, 15 или 120-130 (для режима «сообщения»)" style="width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box;margin-bottom:8px">
       <input type="text" id="mrText" placeholder="Пояснение (необязательно)" style="width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box;margin-bottom:8px">
       <div style="font-size:12px;color:var(--hint);margin-bottom:8px">⚠️ Жалобы идут с ваших реальных аккаунтов — это риск ограничений. Решение о блокировке принимает Telegram.</div>
       <button class="btn btn-d" style="width:100%" onclick="submitMassReport()">🚨 Отправить жалобы</button>
@@ -36607,13 +36612,32 @@ async function submitMassReport() {
   const target = (document.getElementById('mrTarget')?.value || '').trim();
   const reason = document.getElementById('mrReason')?.value || 'spam';
   const reportText = (document.getElementById('mrText')?.value || '').trim();
+  const mode = document.getElementById('mrMode')?.value === 'msg' ? 'msg' : 'peer';
+  const rawIds = (document.getElementById('mrMsgIds')?.value || '').trim();
   if (!target) { errEl.textContent = 'Укажите цель жалобы'; return; }
+  const msgIds = [];
+  if (mode === 'msg') {
+    rawIds.split(/[\s,;]+/).forEach(part => {
+      if (!part) return;
+      const range = /^(\d+)\s*-\s*(\d+)$/.exec(part);
+      if (range) {
+        const lo = Number(range[1]), hi = Number(range[2]);
+        if (lo > 0 && hi >= lo && hi - lo < 50) {
+          for (let i = lo; i <= hi; i++) msgIds.push(i);
+        }
+      } else if (/^\d+$/.test(part) && Number(part) > 0) {
+        msgIds.push(Number(part));
+      }
+    });
+    if (!msgIds.length) { errEl.textContent = 'Укажите ID сообщений (12, 15 или 120-130)'; return; }
+  }
   const accIds = [...document.querySelectorAll('.mj-acc-cb:checked')].map(cb=>+cb.value);
   const scope = accIds.length ? `${accIds.length} ${plural(accIds.length,'выбранному аккаунту','выбранным аккаунтам','выбранным аккаунтам')}` : 'ВСЕХ ваших активных аккаунтов';
-  if (!await askConfirm(`Отправить жалобы на ${target} с ${scope}?\n\nЭто рискованная операция: жалобы идут с реальных аккаунтов и могут привести к ограничениям. Отменить отправленные жалобы нельзя.`)) return;
+  if (!await askConfirm(`Отправить жалобы на ${target} с ${scope}?\n\nРежим: ${mode==='msg' ? 'сообщения ('+msgIds.length+' шт.)' : 'профиль/канал'}\n\nЭто рискованная операция: жалобы идут с реальных аккаунтов и могут привести к ограничениям. Отменить отправленные жалобы нельзя. Решение о блокировке принимает Telegram.`)) return;
   try {
     const r = await api('/api/miniapp/mass_report', {method:'POST', body:JSON.stringify({
-      target, reason, report_text: reportText, account_ids: accIds,
+      target, reason, report_text: reportText, account_ids: accIds, mode,
+      msg_ids: mode === 'msg' ? msgIds : [],
     })});
     toast(`🚨 Жалобы запущены · ${r.accounts} акк. · операция #${r.op_id}`);
     if (r.op_id) pollOpResult(r.op_id, 'Массовая жалоба');

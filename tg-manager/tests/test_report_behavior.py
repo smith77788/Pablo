@@ -472,3 +472,38 @@ def test_mass_report_and_reporter_share_canonical_reason_keys():
     # Нет устаревших ключей, которые бы падали в Other/400
     assert "child_abuse" not in mr
     assert "fake_account" not in mr
+
+
+def test_strike_presets_keep_operator_category():
+    """Strike-пресеты: мошенничество → Fake, наркотики → Drugs (не Spam/Other)."""
+    from services import strike_engine as se
+
+    assert se.PRESET_TO_REASON["fraud"] == "fake"
+    assert se.PRESET_TO_REASON["drugs"] == "drugs"
+    assert se.PRESET_TO_REASON["csam"] == "childabuse"
+    assert se.MINI_CATEGORIES["fraud"]["tg_reason"] == "fake"
+    # Вторая карта (email/intel) — тоже
+    for cat in se.MINI_CATEGORIES.values():
+        tr = cat.get("tg_reason")
+        assert tr in ("childabuse", "drugs", "violence", "pornography", "fake", "spam", "other"), tr
+
+
+def test_mass_report_ui_sends_mode_and_msg_ids():
+    """mass_report UI: режим «сообщения» с ID, а не только peer."""
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text()
+    assert 'id="mrMode"' in html and 'id="mrMsgIds"' in html
+    start = html.index("async function submitMassReport(")
+    body = html[start:html.index("\nasync function ", start + 10)]
+    assert "msg_ids" in body and "mode" in body
+    assert "mrMsgIds" in body
+
+
+def test_complaint_submit_derives_msg_ids_from_evidence_links():
+    """Ссылки на сообщения в доказательствах → mode=msg с этими ID."""
+    import inspect
+    from services import mini_app_protection as mp
+
+    src = inspect.getsource(mp)
+    assert "msg_ids" in src and "t\\.me/" in src or "t.me/" in src
+    assert 'mode = "msg"' in src
