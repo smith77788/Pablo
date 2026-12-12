@@ -650,8 +650,35 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
     await asyncio.gather(*(run_acc(a, items) for a, items in by_acc.items()))
     if by_backup and not cancelled["v"]:
         backups = {int(a["id"]): a for a in await _accounts(pool, owner_id, list(by_backup), "post")}
+        if await _is_cancelled(pool, op_id):
+            return _tend_result(counters, cancelled=True)
         usable.update(backups)
-        blockers["executor_unavailable"] += sum(len(items) for a, items in by_backup.items() if a not in backups)
+        blocked = [(backup_id, r) for backup_id, items in by_backup.items()
+                   if backup_id not in backups for r in items]
+        if blocked:
+            blockers["executor_unavailable"] += len(blocked)
+            # A configured but unavailable backup left this same slot due on
+            # every scheduler pass. Apply the existing no-executor deferral,
+            # only to the unchanged slots and assignments we examined.
+            await pool.execute(
+                """UPDATE farm_resources AS r
+                      SET next_post_at=now()+interval '2 hours',
+                          last_error='Создатель и резервный администратор недоступны'
+                     FROM unnest($3::bigint[], $4::timestamptz[], $5::bigint[],
+                                 $6::bigint[], $7::bigint[], $8::text[])
+                          AS blocked(id, due_at, backup_id, creator_id, tg_id, kind)
+                    WHERE r.id=blocked.id AND r.owner_id=$1 AND r.next_post_at=blocked.due_at
+                      AND r.backup_acc_id=blocked.backup_id
+                      AND r.creator_acc_id IS NOT DISTINCT FROM blocked.creator_id
+                      AND r.tg_id IS NOT DISTINCT FROM blocked.tg_id AND r.kind=blocked.kind
+                      AND r.status IN ('warming','ready','reserved')
+                      AND EXISTS (SELECT 1 FROM operation_queue
+                                   WHERE id=$2 AND owner_id=$1 AND status='running')""",
+                owner_id, op_id, [r["id"] for _, r in blocked],
+                [r["next_post_at"] for _, r in blocked], [b for b, _ in blocked],
+                [r["creator_acc_id"] for _, r in blocked], [r["tg_id"] for _, r in blocked],
+                [r["kind"] for _, r in blocked],
+            )
         await asyncio.gather(*(run_acc(a, items) for a, items in by_backup.items() if a in backups))
     if cancelled["v"]:
         return _tend_result(counters, cancelled=True)
