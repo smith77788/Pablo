@@ -782,6 +782,10 @@ TEXTS: dict[str, list[str]] = {
 }
 
 # Маппинг пресетов на базовые причины
+# Алиасы ключей повода: assign_texts/пресеты после canon-маппинга.
+TEXTS.setdefault("fake", TEXTS["fraud"])
+TEXTS.setdefault("csam", TEXTS["childabuse"])
+
 PRESET_TO_REASON = {
     # Повод строго по нарушению: drugs → drugs (не other), fraud → fake (не spam).
     "drugs": "drugs",
