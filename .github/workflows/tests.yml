@@ -220,6 +220,14 @@ jobs:
           printf 'PLAYWRIGHT_BROWSERS_PATH=%s\nPLAYWRIGHT_JS=%s\nCHROME_BIN=%s\n' \
             "$PLAYWRIGHT_BROWSERS_PATH" "$PLAYWRIGHT_JS" "$CHROME_BIN" >> "$GITHUB_ENV"
 
+      - name: Install production Mini App gzip encoder
+        run: |
+          if ! ldconfig -p | grep -F 'libdeflate.so.0' >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libdeflate0
+          fi
+          python -c "from services.miniapp_gzip import using_native; assert using_native()"
+
       - name: Run tests
         # Схему по базе раскатывают сами тесты (все schema*.sql по возрастанию
         # версии) — отдельного шага миграций не нужно.

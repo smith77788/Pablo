@@ -280,3 +280,62 @@ def test_accepts_parses_the_header():
     assert not mb.accepts("br;q=0, gzip")
     assert not mb.accepts("xbr, gzip")
     assert not mb.accepts(None)
+
+
+@pytest.mark.asyncio
+async def test_full_page_and_all_screens_fit_existing_wire_budget(client):
+    """Budget the bytes actually offered to gzip clients, with version stamps."""
+    from services import miniapp_gzip
+
+    assert miniapp_gzip.using_native(), "production CI must install libdeflate0"
+    headers = {"Accept-Encoding": "gzip"}
+    total = 0
+    for path in ["/miniapp?full=1"] + ["/miniapp/" + rel for rel in _assets() if rel.endswith(".js")]:
+        response = await client.get(path, headers=headers)
+        assert response.status == 200 and response.headers["Content-Encoding"] == "gzip", path
+        assert "Accept-Encoding" in response.headers["Vary"], path
+        wire = await response.read()
+        if path.startswith("/miniapp?"):
+            expected = _served(INDEX)
+        else:
+            expected = _served(os.path.join(ROOT, "mini_app", path.removeprefix("/miniapp/")))
+        assert wire == miniapp_gzip.compress(expected, static_js=not path.startswith("/miniapp?")), path
+        total += len(wire)
+    assert total < 994_304, total
+
+
+def test_gzip_releases_native_state_and_preserves_embedded_nul_in_parallel():
+    from concurrent.futures import ThreadPoolExecutor
+    from services import miniapp_gzip
+
+    assert miniapp_gzip.using_native()
+    bodies = [b"", b"\x00", "Тест сжатия".encode(), bytes(range(256)) * 40] * 12
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        packed = list(pool.map(miniapp_gzip.compress, bodies))
+    assert [gzip.decompress(s) for s in packed] == bodies
+    assert packed == [miniapp_gzip.compress(body) for body in bodies]
+
+
+def test_gzip_unsupported_system_keeps_working(monkeypatch):
+    from services import miniapp_gzip
+
+    def fail_load(_):
+        raise OSError("fixture library absent")
+
+    monkeypatch.setattr(miniapp_gzip.ctypes, "CDLL", fail_load)
+    assert miniapp_gzip._load_native() is None
+    monkeypatch.setattr(miniapp_gzip, "_native", None)
+    data = b"test\x00fixture" * 600
+    assert not miniapp_gzip.using_native()
+    assert miniapp_gzip.compress(data) == gzip.compress(data, compresslevel=6, mtime=0)
+    assert gzip.decompress(miniapp_gzip.compress(data)) == data
+
+def test_dense_gzip_is_bounded_to_medium_external_scripts():
+    from services import miniapp_gzip
+
+    assert miniapp_gzip._level(24 * 1024, False) == 9
+    assert miniapp_gzip._level(120 * 1024, False) == 9
+    assert miniapp_gzip._level(24 * 1024 - 1, True) == 9
+    assert miniapp_gzip._level(24 * 1024, True) == 10
+    assert miniapp_gzip._level(120 * 1024, True) == 10
+    assert miniapp_gzip._level(120 * 1024 + 1, True) == 9
