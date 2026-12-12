@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/miniapp-image.yml"
+      - "tg-manager/mini_app/**"
       - "tg-manager/Dockerfile"
       - "tg-manager/.dockerignore"
       - "tg-manager/requirements.txt"

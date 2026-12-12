@@ -23035,7 +23035,7 @@ async function _loadComplaintHistory() {
           const ev = (r.evidence || []).slice(0, 4).map(x =>
             `<div class="row-val" style="padding-left:8px">🔗 ${esc(x)}</div>`).join('');
           const ch = r.channel === 'mtproto' ? '🤖 in-app' : '📧 почта';
-          return `<div class="row"><div class="row-name">${esc(r.ref_id||'')} · ${esc(r.target||'')} · ${esc(r.category||'')}</div>
+          return `<div class="row"><div class="row-name">${esc(r.ref_id||'')} · ${esc(r.target||'')} · ${esc(r.category_label||r.category||'')}</div>
             <div class="row-val">${ch} · ${stx}${api}${r.recipient?(' → '+esc(r.recipient)):''} · ${ago(r.created_at)}</div>
             ${ev}</div>`;
         }).join('')
