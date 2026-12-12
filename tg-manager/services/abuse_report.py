@@ -301,6 +301,16 @@ def _ref_id() -> str:
     return "AR-" + _secrets.token_hex(4).upper()
 
 
+def _with_label(payload: dict) -> dict:
+    """В каждом исходе — status_label из report_case (без утверждений о модерации)."""
+    from services import report_case as _rc
+    st = str(payload.get("status") or "")
+    key = _rc.SUBMITTED if st in ("sent", "submitted") else st
+    payload.setdefault("status_label", _rc.ui_status(key))
+    payload.setdefault("moderation_outcome", None)
+    return payload
+
+
 async def send_report(pool, owner_id: int, data: Any, *,
                       send_fn: Optional[SendFn] = None,
                       now: Optional[datetime] = None) -> dict:
@@ -312,7 +322,7 @@ async def send_report(pool, owner_id: int, data: Any, *,
     now = now or datetime.now(timezone.utc)
     clean, errors = validate_report(data)
     if errors:
-        return {"status": "invalid", "errors": errors}
+        return _with_label({"status": "invalid", "errors": errors})
 
     ref_id = _ref_id()
     raw_mailbox_id = data.get('mailbox_id')
@@ -321,7 +331,7 @@ async def send_report(pool, owner_id: int, data: Any, *,
         if mailbox_id is not None and not 0 < mailbox_id < 2**63:
             raise ValueError
     except (TypeError, ValueError, OverflowError):
-        return {'status': 'invalid', 'errors': ['Неверный почтовый ящик']}
+        return _with_label({'status': 'invalid', 'errors': ['Неверный почтовый ящик']})
     mailbox = await _primary_mailbox(pool, owner_id, mailbox_id)
     from services.report_channels import email_recipient
     recipients = [email_recipient(clean['category'], clean.get('recipient_key'))]
@@ -330,21 +340,21 @@ async def send_report(pool, owner_id: int, data: Any, *,
     # Дедуп: то же дело (цель + ссылки) уже уходило — не шлём второй раз молча.
     dup = await find_recent_duplicate(pool, owner_id, clean)
     if dup:
-        return {"status": "needs_review", "ref_id": dup.get("ref_id"),
+        return _with_label({"status": "needs_review", "ref_id": dup.get("ref_id"),
                 "recipients": recipients, "escalation": escalation,
                 "duplicate_of": dup,
                 "message": "Похожее обращение уже отправлялось "
                            f"({dup.get('ref_id')}, {dup.get('created_at')}). "
                            "Повторная отправка не увеличит шанс рассмотрения — "
-                           "откройте историю или уточните доказательства."}
+                           "откройте историю или уточните доказательства."})
 
     if not mailbox:
         await _store(pool, owner_id, clean, ref_id, status="no_mailbox",
                      recipient=", ".join(recipients), sent_at=None)
-        return {"status": "no_mailbox", "ref_id": ref_id, "recipients": recipients,
+        return _with_label({"status": "no_mailbox", "ref_id": ref_id, "recipients": recipients,
                 "escalation": escalation,
                 "message": "Почтовый ящик не подключён. Подключите свою почту "
-                           "(раздел почты), и жалоба уйдёт с неё."}
+                           "(раздел почты), и жалоба уйдёт с неё."})
 
     subject, body = compose_email(clean, ref_id=ref_id, now=now)
     if send_fn is None:
@@ -361,13 +371,12 @@ async def send_report(pool, owner_id: int, data: Any, *,
                  api_status=("accepted_by_api" if ok else "api_error"),
                  user_confirmed_at=(now if ok else None))
     from services import report_case as _rc
-    return {"status": status, "ref_id": ref_id, "recipients": recipients,
+    return _with_label({"status": status, "ref_id": ref_id, "recipients": recipients,
             "escalation": escalation, "error": (None if ok else err),
-            "status_label": _rc.ui_status(_rc.SUBMITTED if ok else _rc.SEND_FAILED),
             "note": "Запрос ушёл в Telegram/на abuse-адрес. Это НЕ подтверждение "
                     "рассмотрения и НЕ подтверждение удаления или блокировки — "
                     "решение за модерацией."
-                    if ok else "Не удалось отправить письмо с вашего ящика."}
+                    if ok else "Не удалось отправить письмо с вашего ящика."})
 
 
 async def send_report_multi(pool, owner_id: int, data: Any, mailbox_ids: list[int], *,
@@ -392,13 +401,13 @@ async def send_report_multi(pool, owner_id: int, data: Any, mailbox_ids: list[in
     # Дедуп, сохраняя порядок.
     ids = list(dict.fromkeys(ids))
     if not ids:
-        return {"status": "invalid", "errors": ["Не выбран ни один почтовый ящик"],
-                "requested": 0, "sent": 0, "failed": 0, "no_mailbox": 0, "results": []}
+        return _with_label({"status": "invalid", "errors": ["Не выбран ни один почтовый ящик"],
+                "requested": 0, "sent": 0, "failed": 0, "no_mailbox": 0, "results": []})
 
     clean, errors = validate_report(data)
     if errors:
-        return {"status": "invalid", "errors": errors, "requested": len(ids),
-                "sent": 0, "failed": 0, "no_mailbox": 0, "results": []}
+        return _with_label({"status": "invalid", "errors": errors, "requested": len(ids),
+                "sent": 0, "failed": 0, "no_mailbox": 0, "results": []})
 
     results: list[dict] = []
     sent = failed = no_mailbox = 0
@@ -416,12 +425,14 @@ async def send_report_multi(pool, owner_id: int, data: Any, mailbox_ids: list[in
         else:
             failed += 1
         results.append({"mailbox_id": mid, "status": status,
+                        "status_label": res.get("status_label"),
                         "ref_id": res.get("ref_id"), "error": res.get("error")})
-    return {"status": "sent" if sent else ("no_mailbox" if no_mailbox and not failed
-                                           else "send_failed"),
-            "requested": len(ids), "sent": sent, "failed": failed,
-            "no_mailbox": no_mailbox, "results": results,
-            "recipients": recipients, "escalation": escalation}
+    return _with_label({
+        "status": "sent" if sent else ("no_mailbox" if no_mailbox and not failed else "send_failed"),
+        "requested": len(ids), "sent": sent, "failed": failed,
+        "no_mailbox": no_mailbox, "results": results,
+        "recipients": recipients, "escalation": escalation,
+    })
 
 
 async def _store(pool, owner_id: int, clean: dict, ref_id: str, *, status: str,
@@ -479,12 +490,13 @@ async def find_recent_duplicate(pool, owner_id: int, clean: dict,
         return None
     if not row:
         return None
-    # FakePool/неполная запись: нет ref_id — не считаем дублем.
-    try:
-        return {"ref_id": row["ref_id"], "status": row["status"],
-                "created_at": row["created_at"].isoformat() if row["created_at"] else None}
-    except (KeyError, TypeError, AttributeError):
+    # Неполная запись/иная выборка — не считаем дублем (не KeyError).
+    ref = row["ref_id"] if "ref_id" in row.keys() else None
+    if not ref:
         return None
+    created = row["created_at"] if "created_at" in row.keys() else None
+    return {"ref_id": ref, "status": (row["status"] if "status" in row.keys() else None),
+            "created_at": created.isoformat() if created else None}
 
 
 async def history(pool, owner_id: int, limit: int = 30) -> list[dict]:
@@ -506,10 +518,10 @@ async def history(pool, owner_id: int, limit: int = 30) -> list[dict]:
             return []
     out = []
     for r in rows or []:
-        st = r["status"]
+        keys = r.keys()
+        st = r["status"] if "status" in keys else "unknown"
         # «sent» из старых записей = запрос ушёл, не «модерация одобрила».
         label_key = _rc.SUBMITTED if st == "sent" else st
-        keys = r.keys()
         evidence = []
         raw_ev = r["evidence"] if "evidence" in keys else None
         if isinstance(raw_ev, str):
@@ -520,17 +532,21 @@ async def history(pool, owner_id: int, limit: int = 30) -> list[dict]:
                 evidence = []
         elif isinstance(raw_ev, (list, tuple)):
             evidence = list(raw_ev)
+        created = r["created_at"] if "created_at" in keys else None
+        sent_at = r["sent_at"] if "sent_at" in keys else None
         out.append({
-            "ref_id": r["ref_id"], "target": r["target"], "category": r["category"],
+            "ref_id": r["ref_id"] if "ref_id" in keys else None,
+            "target": r["target"] if "target" in keys else "",
+            "category": r["category"] if "category" in keys else "",
             "status": st,
             "status_label": _rc.ui_status(label_key),
-            "recipient": r["recipient"],
+            "recipient": (r["recipient"] if "recipient" in keys else "") or "",
             "channel": r["channel"] if "channel" in keys else "email",
             "api_status": r["api_status"] if "api_status" in keys else None,
             "evidence": evidence,
             "context": (r["context"] if "context" in keys else "") or "",
-            "created_at": r["created_at"].isoformat() if r["created_at"] else None,
-            "sent_at": r["sent_at"].isoformat() if r["sent_at"] else None,
+            "created_at": created.isoformat() if created else None,
+            "sent_at": sent_at.isoformat() if sent_at else None,
             "moderation_outcome": None,
         })
     return out

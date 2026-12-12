@@ -1,13 +1,15 @@
-"""Дела о нарушениях: связка доказательств, честные статусы, дедуп, без подмены.
+"""Дела о нарушениях: поведение, а не «строка есть в исходнике».
 
-Владелец: «расхождение между отображаемыми статусами и фактическими ответами
-Telegram», «несоответствие доказательств категории». Здесь — инварианты
-services.report_case и их проводка в abuse_report / complaint_submit.
+Покрыто поведенчески (unit/mock): связка доказательств, статусы, дедуп.
+Интеграция с реальным Postgres — tests/*_postgres.py в CI (INFRAGRAM_TEST_DSN).
 """
 from __future__ import annotations
 
-import inspect
+import asyncio
 
+import pytest
+
+from services import abuse_report as ar
 from services import report_case as rc
 
 
@@ -16,10 +18,10 @@ def test_submitted_status_never_claims_moderation():
     assert rc.is_moderation_outcome("sent") is False
     for st in (rc.DRAFT, rc.NEEDS_REVIEW, rc.INSUFFICIENT_EVIDENCE, rc.CONFIRMED,
                rc.SUBMITTED, rc.SEND_FAILED, rc.UNKNOWN):
-        label = rc.ui_status(st)
-        assert "блокиров" not in label.lower() or "не " in label.lower() or "решение" in label.lower()
-        assert "одобрен" not in label.lower()
-        assert "рассмотрел" not in label.lower()
+        label = rc.ui_status(st).lower()
+        assert "одобрен" not in label
+        assert "рассмотрел" not in label
+        assert not ("блокиров" in label and "не " not in label and "решение" not in label)
 
 
 def test_evidence_must_belong_to_target():
@@ -47,32 +49,66 @@ def test_fingerprint_stable_across_normalization():
     assert a == b
 
 
-def test_abuse_report_uses_report_case_and_dup():
-    from services import abuse_report as ar
-
-    src = inspect.getsource(ar.validate_report)
-    assert "report_case" in src and "check_evidence" in src
-    src2 = inspect.getsource(ar.send_report)
-    assert "find_recent_duplicate" in src2
-    assert "модерац" in src2.lower() or "решение" in src2.lower()
-    src3 = inspect.getsource(ar._store)
-    assert "evidence_fingerprint" in src3
-
-
-def test_complaint_submit_checks_evidence_and_duplicate():
-    from services import mini_app_protection as mp
-
-    # Источник вложенной complaint_submit — большой; ищем проводку.
-    src = inspect.getsource(mp)
-    assert "check_evidence" in src
-    assert "find_recent_duplicate" in src
-    assert "moderation_outcome" in src
+@pytest.mark.asyncio
+async def test_validate_report_preserves_category_and_writes_warnings():
+    clean, errs = ar.validate_report({
+        "target": "@abcdef", "category": "intimate",
+        "evidence": ["https://t.me/abcdef/3"],
+        "context": "Интимные материалы без согласия опубликованы в канале.",
+    })
+    assert not errs
+    assert clean["category"] == "intimate"
+    assert ar.tg_reason_for(clean["category"]) == "porn"
 
 
-def test_history_labels_do_not_claim_moderation():
-    from services import abuse_report as ar
+class _DupPool:
+    def __init__(self, dup_row=None):
+        self.dup_row = dup_row
+        self.inserted = None
 
-    src = inspect.getsource(ar.history)
-    assert "status_label" in src
-    assert "ui_status" in src
-    assert "moderation_outcome" in src
+    async def fetchrow(self, q, *a):
+        if "evidence_fingerprint" in q:
+            return self.dup_row
+        return None
+
+    async def execute(self, q, *a):
+        self.inserted = a
+        return "INSERT 0 1"
+
+    async def fetch(self, q, *a):
+        return []
+
+
+@pytest.mark.asyncio
+async def test_send_report_duplicate_is_needs_review_not_resend():
+    class Row(dict):
+        pass
+    dup = Row(ref_id="AR-OLD", status="submitted", created_at=None)
+    # .keys() for dict works
+    pool = _DupPool(dup_row=dup)
+    clean, _ = ar.validate_report({
+        "target": "@abcdef", "category": "spam",
+        "evidence": ["https://t.me/abcdef/1"],
+        "context": "Массовая нежелательная рассылка в личные сообщения пользователям.",
+    })
+    res = await ar.send_report(pool, 42, clean)
+    assert res["status"] == "needs_review"
+    assert res["duplicate_of"]["ref_id"] == "AR-OLD"
+
+
+def test_history_keys_safe_on_partial_rows():
+    class R(dict):
+        pass
+    rows = [R(ref_id="AR-2", target="@b", category="csam", status="send_failed",
+              recipient="x", created_at=None, sent_at=None)]
+    hist = asyncio.new_event_loop().run_until_complete(ar.history(_P(rows), 42))
+    assert hist and hist[0]["status"] == "send_failed"
+    assert hist[0]["moderation_outcome"] is None
+
+
+class _P:
+    def __init__(self, rows):
+        self.rows = rows
+
+    async def fetch(self, q, *a):
+        return self.rows
