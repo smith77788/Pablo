@@ -18083,17 +18083,20 @@ function _opDetLiveHtml(o) {
   const rawDone = t ? (states ? (journalDone ? journalDone.n : 0) : null) : o.done_items;
   const knownDone = count(rawDone);
   const doneN = total > 0 && knownDone !== null ? Math.min(knownDone, total) : knownDone;
-  const hasRatio = total > 0 && doneN !== null;
+  // Queue work units and deduplicated journal entries need not be comparable.
+  const gap = states?.find(x => x.key === 'unlogged')?.n || 0;
+  const hasRatio = total > 0 && doneN !== null && !gap;
   const pct = hasRatio ? Math.min(99, Math.round(doneN / total * 100)) : 0;
   const now = _opNowLine(o);
   const timing = _opSnapshotTiming(o);
   let h = `<div class="lst" style="margin:12px 16px 0;padding:14px">
-    <div style="font-size:12px;color:var(--hint)">${t ? 'Выполнено' : 'Обработано'}</div>`;
+    <div style="font-size:12px;color:var(--hint)">${t ? 'По журналу завершено' : 'Обработано'}</div>`;
   if (doneN !== null) h += `<div style="font-size:24px;font-weight:700;line-height:1.2"><span data-op-read-count>${num(doneN)}</span>${hasRatio ?
     ` <span style="font-size:15px;font-weight:500;color:var(--hint)">из ${num(total)}</span>` : ''}</div>`;
   else h += '<div class="field-note">Счётчик не подтверждён.</div>';
   if (hasRatio) h += `<div class="prog" style="margin:8px 0 2px" aria-hidden="true"><div class="prog-fill"${t ? '' : ' data-op-bar="' + o.id + '"'} style="width:${pct}%"></div></div>
     <div class="field-note">${t ? 'По журналу целей' : 'По счётчику очереди'}, не доля исходного плана.</div>`;
+  else if (gap) h += `<div data-op-evidence-gap class="field-note">Счётчик очереди выше на ${num(gap)}. Журнал не подтверждает исход для этой разницы. Это не означает ни успеха, ни ошибки.</div>`;
   else if (!(total > 0)) h += '<div class="field-note">Объём не подтверждён.</div>';
   if (now) h += `<div id="opdetNow" style="font-size:13px;margin-top:8px;white-space:pre-line">${esc(now)}</div>`;
   if (timing.cancellation !== null) h += `<div data-op-cancellation class="field-note">Отметка об отмене: ${esc(new Date(timing.cancellation).toLocaleString('ru-RU'))}</div>`;
@@ -18115,8 +18118,10 @@ function _opDetLiveHtml(o) {
       const dot = {done:'🟢', failed:'🔴', needs_check:'🟣', running:'🔵', waiting:'⏳',
                    deferred:'🟠', skipped:'⚪', cancelled:'⚫', untouched:'⚫', other:'⚪',
                    unlogged:'⚪'}[x.key] || '';
-      const act = x.filter ? ` role="button" tabindex="0" onclick="opDetShowTargets('${escJs(x.filter)}')"` : '';
-      return `<span class="lf-chip"${act} title="${esc(x.label)}">${dot} ${esc(x.label)} ${_opLogNum(x.n)}</span>`;
+      const missing = x.key === 'unlogged';
+      const label = missing ? 'Нет подтверждения в журнале' : x.label;
+      const act = !missing && x.filter ? ` role="button" tabindex="0" onclick="opDetShowTargets('${escJs(x.filter)}')"` : '';
+      return `<span class="lf-chip"${act} title="${esc(label)}">${dot} ${esc(label)} ${_opLogNum(x.n)}</span>`;
     }).join('') + `</div>`;
   }
   return h;
