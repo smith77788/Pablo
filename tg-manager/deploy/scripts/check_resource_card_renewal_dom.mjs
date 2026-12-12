@@ -6,6 +6,7 @@ import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {test,before,after} from 'node:test';
+import {runInNewContext} from 'node:vm';
 import {LAUNCH,chromiumOf} from './_chrome.mjs';
 const root=fileURLToPath(new URL('../../',import.meta.url));
 let temp,browser;
@@ -206,3 +207,88 @@ for(const width of [320,390]) {
     assert.deepEqual(writes,[]);assert.deepEqual(requests,[]);
   });
 }
+
+for (const width of [320,390]) {
+  test(width+' account channel list retires rendered rows after proof replacement',{timeout:15000},async t=>{
+    const {p,next,writes,requests}=await fixture(t,width,'normal');
+    await p.evaluate(()=>{window.opening=openAccountChannels(22);});
+    const current=await next();
+    await current.reply({channels:[{channel_id_text:'551',title:'Private fixture channel',type:'channel'}],total:1});
+    await p.evaluate(()=>window.opening);
+    const list=p.locator('#acchanList');
+    const row=list.getByRole('button',{name:/Private fixture channel/});
+    assert.equal(await row.count(),1);
+    await p.evaluate(()=>{window.retiredChannelRow=document.querySelector('#acchanList [data-account-channel]');window.dispatchEvent(new Event('focus'));});
+    assert.equal(await row.count(),1,'same scope must preserve a visible list');
+    await p.evaluate(()=>{Telegram.WebApp.initData='different-proof';window.dispatchEvent(new Event('focus'));});
+    assert.equal(await row.count(),0,'older private rows must leave the DOM on a scope change');
+    assert.equal(await list.getByText(/Сеанс изменился/).count(),1);
+    await p.evaluate(()=>window.retiredChannelRow.click());
+    assert.deepEqual(requests,[]); assert.deepEqual(writes,[]);
+  });
+}
+
+for (const width of [320,390]) {
+  test(width+' account channel list refuses an obsolete toolbar confirmation',{timeout:15000},async t=>{
+    const {p,next,writes}=await fixture(t,width,'normal');
+    await p.evaluate(()=>{window.opening=openAccountChannels(22);});
+    await (await next()).reply({channels:[],total:0});
+    await p.evaluate(()=>window.opening);
+    await p.evaluate(()=>{askConfirm=()=>new Promise(resolve=>{window.resolveChannelConfirmation=resolve;});});
+    const scan=p.locator('#s-accchannels').getByRole('button',{name:/Скан ресурсов/});
+    await scan.click();
+    await p.waitForFunction(()=>typeof window.resolveChannelConfirmation==='function');
+    await p.evaluate(async()=>{
+      Telegram.WebApp.initData='other-fixture';
+      _editorAuth();
+      window.resolveChannelConfirmation(true);
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    });
+    assert.deepEqual(writes,[],'confirmation from a retired view cannot admit a request');
+    assert.equal(await scan.count(),0,'actions from a replaced account session must not be visible');
+  });
+}
+
+
+test('account channel list does not use an obsolete operation receipt',{timeout:5000},async()=>{
+  const actions=fs.readFileSync(path.join(root,'mini_app/screens/accounts_list.js'),'utf8');
+  const action=actions.slice(actions.indexOf('async function accAction'),actions.indexOf('async function checkAccount'));
+  const editorScope={}, messages=[], polls=[], apiCalls=[];
+  let active=true, complete, notifyEntry;
+  const entered=new Promise(resolve=>notifyEntry=resolve);
+  const scope={editorScope,editorActive:()=>active};
+  const accAction=runInNewContext(action+'\naccAction',{
+    askConfirm:async()=>true, _editorAuth:()=>editorScope,
+    api:(url,opts)=>{apiCalls.push([url,opts.editorScope]);return new Promise(resolve=>{complete=resolve;notifyEntry();});},
+    toast:value=>messages.push(value), pollOpResult:(...args)=>polls.push(args),
+  });
+  const pending=accAction(22,'scan','Synthetic confirmation',scope);
+  await entered;
+  assert.deepEqual(apiCalls,[['/api/miniapp/account/22/action/scan',editorScope]]);
+  active=false;
+  complete({op_id:771});
+  await pending;
+  assert.deepEqual(messages,[]); assert.deepEqual(polls,[]);
+});
+
+test('account channel list stops reading an operation after scope retirement',async()=>{
+  const html=fs.readFileSync(path.join(root,'mini_app/index.html'),'utf8');
+  const i=html.indexOf('async function pollOpResult(');
+  const source=html.slice(i,html.indexOf('// «Упавшая»',i));
+  const editorScope={}, messages=[], requests=[];
+  let active=true;
+  const scope={editorScope,editorActive:()=>active};
+  const poll=runInNewContext(source+'\npollOpResult',{
+    setTimeout:fn=>fn(), _editorAuth:()=>editorScope, toast:msg=>messages.push(msg),
+    api:async(url,opts)=>{
+      requests.push([url,opts.editorScope]);
+      active=false;
+      return {operation_id:'771',status:'done',lifecycle:'done',summary:'Older synthetic result'};
+    },
+  });
+  await poll('771','Synthetic',undefined,scope);
+  assert.deepEqual(requests,[['/api/miniapp/operation/771',editorScope]]);
+  assert.deepEqual(messages,[]);
+  await poll('771','Synthetic',undefined,scope);
+  assert.equal(requests.length,1);
+});
