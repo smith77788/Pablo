@@ -2719,6 +2719,15 @@ async def retry_blocker(pool: asyncpg.Pool, op_id: int, operation) -> dict | Non
     stop = retry_stop_blocker(evidence)
     if stop:
         return {"reason": stop}
+    status = evidence.get("status")
+    if not isinstance(status, str) or status not in op_status.TERMINAL:
+        # A failed journal row may be superseded while the source is still
+        # working. Do not inspect targets or admit any direct retry until
+        # the source has a recognized final outcome.
+        return {"reason": (
+            "Исходная операция ещё не завершена или её итог не подтверждён. "
+            "Дождитесь результата перед повтором."
+        )}
     if evidence.get("review_required"):
         return {"reason": PROJECT_PUBLISH_REVIEW_MESSAGE}
     if operation["op_type"] == "deploy_network":
