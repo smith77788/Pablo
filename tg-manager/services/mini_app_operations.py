@@ -1002,6 +1002,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Не удалось снять аккаунты с операции", 500)
         if not res.get("ok"):
             return _err(res.get("error") or "Не удалось снять аккаунты", 409)
+        if res.get("unchanged"):
+            return _json_resp({**res, "message": "Аккаунты уже сняты. Новый перезапуск не запрошен."})
         return _json_resp({**res, "message": (
             "Сняты все аккаунты операции — работать ей нечем, она остановлена."
             if res.get("cancelled") else

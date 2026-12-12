@@ -1842,6 +1842,8 @@ async def stop_accounts(
       * если сняты ВСЕ явно выбранные аккаунты операции — работать ей нечем, и
         это честная отмена всей операции, а не вечное «ждёт свободный флот».
 
+    Повторный запрос по уже снятым аккаунтам не прерывает новый проход,
+    но не отменяет восстановление незавершённой отмены всей операции.
     Рассылки ботом аккаунтов не используют — для них отказ с причиной.
     Возвращает {"ok", "status", "stopped", "restarting", "cancelled"} или
     {"ok": False, "error"}.
@@ -1881,21 +1883,24 @@ async def stop_accounts(
             if not isinstance(params, dict):
                 params = {}
             stopped = stopped_account_ids(params.get("stopped_account_ids"))
-            for v in want:
-                if v not in stopped:
-                    stopped.append(v)
+            added = [v for v in want if v not in stopped]
+            stopped.extend(added)
             chosen = stopped_account_ids(params.get("account_ids"))
             if not chosen and params.get("account_id") is not None:
                 chosen = stopped_account_ids([params.get("account_id")])
             all_gone = bool(chosen) and set(chosen) <= set(stopped)
-            restarting = (status == _ost.RUNNING and not all_gone)
-            patch = {"stopped_account_ids": stopped}
-            if restarting:
-                patch["restart_pass"] = True
-            await conn.execute(
-                "UPDATE operation_queue SET params = COALESCE(params, "
-                "'{}'::jsonb) || $2::jsonb WHERE id=$1",
-                op_id, json.dumps(patch))
+            if not added and not all_gone:
+                return {"ok": True, "status": status, "stopped": stopped,
+                        "unchanged": True, "restarting": False, "cancelled": False}
+            restarting = status == _ost.RUNNING and not all_gone
+            if added:
+                patch = {"stopped_account_ids": stopped}
+                if restarting:
+                    patch["restart_pass"] = True
+                await conn.execute(
+                    "UPDATE operation_queue SET params = COALESCE(params, "
+                    "'{}'::jsonb) || $2::jsonb WHERE id=$1",
+                    op_id, json.dumps(patch))
     if all_gone:
         # Работать нечем — это отмена всей операции, одной дверью.
         await cancel(pool, op_id, owner_id)
