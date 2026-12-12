@@ -2756,13 +2756,15 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         накапливаться в буфере компрессора. Мелочь тоже не трогаем: на коротком
         теле сжатие стоит дороже, чем экономит.
         """
+        from services.miniapp_brotli import accepts_coding
+
         response = await handler(request)
         try:
             if (isinstance(response, web.Response)
                     and isinstance(response.body, (bytes, bytearray))
                     and len(response.body) >= _COMPRESS_MIN_BYTES
                     and not response.headers.get("Content-Encoding")
-                    and "gzip" in request.headers.get("Accept-Encoding", "").lower()):
+                    and accepts_coding(",".join(request.headers.getall("Accept-Encoding", ())), "gzip")):
                 # ЯВНО gzip. `enable_compression()` без аргумента выбирает
                 # кодирование сам, и выбирает по порядку своего словаря —
                 # первым там стоит deflate. То есть условие выше пускало
@@ -12956,8 +12958,18 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # Сжатый мини-апп в памяти: {"key": (mtime, size), "body": bytes}.
     # Пересобирается сам, когда файл меняется (деплой) — ключ перестаёт совпадать.
     _MINIAPP_GZ: dict = {}
+    from services.miniapp_static_flight import StaticFlight as _StaticFlight
+    _STATIC_FLIGHT = _StaticFlight()
     from services.miniapp_lazy import LazyCache as _LazyCache
     _LAZY = _LazyCache()
+
+    def _same_static_version(path: str, key: tuple[int, int]) -> bool:
+        try:
+            current = os.stat(path)
+        except OSError:
+            return False
+        return (int(current.st_mtime), int(current.st_size)) == key
+
     if os.path.isdir(_static_dir):
         async def serve_index(request: web.Request) -> web.Response:
             """Отдать мини-апп сжатым, с ETag на повторное открытие.
@@ -12976,31 +12988,36 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             from services import miniapp_assets as _ma
             key = (int(st.st_mtime), int(st.st_size))
             from services import miniapp_minify as _mm
-            if _MINIAPP_GZ.get("key") != key or not _MINIAPP_GZ.get("html"):
-                def _read_and_minify() -> str:
+            _entry = _MINIAPP_GZ.get("entry")
+            if not _entry or _entry["key"] != key:
+                def _read_and_minify() -> dict:
                     with open(_index_path, "rb") as _f:
                         _raw = _f.read().decode("utf-8")
                     # Без комментариев и отступов: −25% сжатого размера на
                     # холодном старте (services/miniapp_minify.py).
-                    return _mm.safe(_mm.minify_html, _raw, "index.html")
+                    html = _mm.safe(_mm.minify_html, _raw, "index.html")
+                    return {"key": key, "html": html, "refs": _ma.asset_refs(html), "bodies": {}}
+
+                def _remember_page(entry: dict) -> None:
+                    if _same_static_version(_index_path, key):
+                        _MINIAPP_GZ["entry"] = entry
+
                 try:
                     # В ПОТОКЕ: минификация 2 МБ страницы — ~0,4 с чистого
                     # CPU, и на цикле событий она останавливала весь процесс
                     # (бот, операции, другие ответы) при первом открытии
                     # после каждой выкладки. Тест:
                     # tests/test_first_open_after_deploy_does_not_freeze.py.
-                    import asyncio as _aio_mini  # блок исполняют и стенды без asyncio
-                    _html = await _aio_mini.to_thread(_read_and_minify)
+                    _entry = await _STATIC_FLIGHT.run(
+                        ("html", key), _read_and_minify, publish=_remember_page)
                 except OSError:
                     return web.FileResponse(_index_path)
-                _MINIAPP_GZ.clear()
-                _MINIAPP_GZ.update(key=key, html=_html, refs=_ma.asset_refs(_html))
             # Версии файлов в ссылках: их ответы кэшируются навсегда, поэтому
             # ETag страницы обязан меняться вместе с ЛЮБЫМ из них — иначе
             # деплой, поменявший один скрипт экрана, получал бы 304 на старую
             # страницу со старыми ссылками (services/miniapp_assets.py).
             versions = {}
-            for _rel in _MINIAPP_GZ["refs"]:
+            for _rel in _entry["refs"]:
                 _full = _ma.resolve(_static_dir, _rel)
                 _tok = _ma.version_token(_full) if _full else None
                 if _tok:
@@ -13013,9 +13030,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # `?full=1` — полная всегда: ею страница лечит себя, если кусок
             # не загрузился.
             from services import miniapp_lazy as _ml
-            _page_html, _variant = _MINIAPP_GZ["html"], "full"
+            _page_html, _variant = _entry["html"], "full"
             if _ml.enabled() and request.query.get("full") != "1":
-                _sp = _LAZY.page(etag, _MINIAPP_GZ["html"], _static_dir,
+                _sp = _LAZY.page(etag, _entry["html"], _static_dir,
                                  lambda _t, _l: _mm.safe(_mm.strip_js, _t, _l))
                 if _sp is not None:
                     _page_html, _variant = _sp.html, "lazy"
@@ -13024,18 +13041,25 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Повторное открытие: браузер прислал тот же ETag — тело не гоним.
             if request.headers.get("If-None-Match") == etag:
                 return web.Response(status=304, headers={"ETag": etag,
-                                                         "Cache-Control": "no-cache"})
+                                                         "Cache-Control": "no-cache",
+                                                         "Vary": "Accept-Encoding"})
 
-            _bodies = _MINIAPP_GZ.setdefault("bodies", {})
-            if etag not in _bodies:
-                import gzip as _gzip
-                import asyncio as _aio_gz
-                _bodies[etag] = await _aio_gz.to_thread(
-                    _gzip.compress,
-                    _ma.stamp_versions(_page_html, versions).encode("utf-8"), 6)
-                while len(_bodies) > 4:
-                    del _bodies[next(iter(_bodies))]
-            _page_gz = _bodies[etag]
+            _bodies = _entry["bodies"]
+            _page_gz = _bodies.get(etag)
+            if _page_gz is None:
+                from services import miniapp_gzip as _mgz
+
+                def _stamp_and_gzip() -> bytes:
+                    return _mgz.compress(
+                        _ma.stamp_versions(_page_html, versions).encode("utf-8"))
+
+                def _remember_body(body: bytes) -> None:
+                    _bodies[etag] = body
+                    while len(_bodies) > 4:
+                        del _bodies[next(iter(_bodies))]
+
+                _page_gz = await _STATIC_FLIGHT.run(
+                    ("page-gzip", etag), _stamp_and_gzip, publish=_remember_body)
 
             headers = {
                 "ETag": etag,
@@ -13047,7 +13071,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Brotli на четверть легче gzip (services/miniapp_brotli.py). Пока
             # фоновое сжатие этой версии не готово — отдаём gzip, как раньше.
             from services import miniapp_brotli as _mb
-            if _mb.accepts(request.headers.get("Accept-Encoding")):
+            ae = ",".join(request.headers.getall("Accept-Encoding", ()))
+            if _mb.accepts(ae):
                 import gzip as _gz_br
                 _br = _mb.get_or_schedule(
                     "index.html#" + _variant, etag, lambda: _gz_br.decompress(_page_gz))
@@ -13055,7 +13080,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     headers["Content-Encoding"] = "br"
                     return web.Response(body=_br, headers=headers,
                                         content_type="text/html", charset="utf-8")
-            if "gzip" in (request.headers.get("Accept-Encoding") or ""):
+            if _mb.accepts_coding(ae, "gzip"):
                 headers["Content-Encoding"] = "gzip"
                 return web.Response(body=_page_gz, headers=headers,
                                     content_type="text/html", charset="utf-8")
@@ -13098,25 +13123,32 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             if request.headers.get("If-None-Match") == etag:
                 return web.Response(status=304, headers=headers)
             from services import miniapp_brotli as _mb
-            _accepts_br = _mb.accepts(request.headers.get("Accept-Encoding"))
-            if "gzip" not in (request.headers.get("Accept-Encoding") or "") and not _accepts_br:
+            ae = ",".join(request.headers.getall("Accept-Encoding", ()))
+            _accepts_br = _mb.accepts(ae)
+            _accepts_gzip = _mb.accepts_coding(ae, "gzip")
+            if not _accepts_gzip and not _accepts_br:
                 return web.FileResponse(full, headers=headers)
             hit = _ASSET_GZ.get(full)
             if not hit or hit[0] != key:
-                import gzip as _gzip
+                from services import miniapp_gzip as _mgz
                 from services import miniapp_minify as _mm
                 _fn = _mm.strip_js if full.endswith(".js") else _mm.strip_css
 
                 def _minify_and_gzip() -> bytes:
                     with open(full, "rb") as _f:
                         _src = _f.read().decode("utf-8")
-                    return _gzip.compress(
-                        _mm.safe(_fn, _src, os.path.basename(full)).encode("utf-8"), 6)
+                    return _mgz.compress(
+                        _mm.safe(_fn, _src, os.path.basename(full)).encode("utf-8"),
+                        static_js=full.endswith(".js"),
+                    )
                 # В потоке, как и страница: девяносто скриптов экранов при
                 # первом открытии после выкладки — ещё ~0,4 с CPU подряд.
-                import asyncio as _aio_asset
-                hit = (key, await _aio_asset.to_thread(_minify_and_gzip))
-                _ASSET_GZ[full] = hit
+                def _remember_asset(body: bytes) -> None:
+                    if _same_static_version(full, key):
+                        _ASSET_GZ[full] = (key, body)
+
+                hit = (key, await _STATIC_FLIGHT.run(
+                    ("asset", full, key), _minify_and_gzip, publish=_remember_asset))
             if _accepts_br:
                 import gzip as _gz_br
                 _br = _mb.get_or_schedule(full, key, lambda: _gz_br.decompress(hit[1]))
@@ -13124,7 +13156,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     headers["Content-Encoding"] = "br"
                     return web.Response(body=_br, headers=headers, content_type=ctype,
                                         charset="utf-8")
-            if "gzip" not in (request.headers.get("Accept-Encoding") or ""):
+            if not _accepts_gzip:
                 import gzip as _gz_plain
                 return web.Response(body=_gz_plain.decompress(hit[1]), headers=headers,
                                     content_type=ctype, charset="utf-8")
@@ -13157,14 +13189,14 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             headers = {"ETag": etag, "Cache-Control": _ma.IMMUTABLE, "Vary": "Accept-Encoding"}
             if request.headers.get("If-None-Match") == etag:
                 return web.Response(status=304, headers=headers)
-            ae = request.headers.get("Accept-Encoding")
+            ae = ",".join(request.headers.getall("Accept-Encoding", ()))
             if _mb.accepts(ae):
                 _br = _mb.get_or_schedule("lazy/" + h, h, lambda: _LAZY.chunks[h].encode("utf-8"))
                 if _br is not None:
                     headers["Content-Encoding"] = "br"
                     return web.Response(body=_br, headers=headers,
                                         content_type="application/javascript", charset="utf-8")
-            if "gzip" in (ae or ""):
+            if _mb.accepts_coding(ae, "gzip"):
                 headers["Content-Encoding"] = "gzip"
                 return web.Response(body=gz, headers=headers,
                                     content_type="application/javascript", charset="utf-8")

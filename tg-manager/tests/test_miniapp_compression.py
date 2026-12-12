@@ -280,3 +280,107 @@ def test_accepts_parses_the_header():
     assert not mb.accepts("br;q=0, gzip")
     assert not mb.accepts("xbr, gzip")
     assert not mb.accepts(None)
+
+
+@pytest.mark.asyncio
+async def test_full_page_and_all_screens_fit_existing_wire_budget(client):
+    """Budget the bytes actually offered to gzip clients, with version stamps."""
+    from services import miniapp_gzip
+
+    assert miniapp_gzip.using_native(), "production CI must install libdeflate0"
+    headers = {"Accept-Encoding": "gzip"}
+    total = 0
+    for path in ["/miniapp?full=1"] + ["/miniapp/" + rel for rel in _assets() if rel.endswith(".js")]:
+        response = await client.get(path, headers=headers)
+        assert response.status == 200 and response.headers["Content-Encoding"] == "gzip", path
+        assert "Accept-Encoding" in response.headers["Vary"], path
+        wire = await response.read()
+        if path.startswith("/miniapp?"):
+            expected = _served(INDEX)
+        else:
+            expected = _served(os.path.join(ROOT, "mini_app", path.removeprefix("/miniapp/")))
+        assert wire == miniapp_gzip.compress(expected, static_js=not path.startswith("/miniapp?")), path
+        total += len(wire)
+    assert total < 994_304, total
+
+
+def test_gzip_releases_native_state_and_preserves_embedded_nul_in_parallel():
+    from concurrent.futures import ThreadPoolExecutor
+    from services import miniapp_gzip
+
+    assert miniapp_gzip.using_native()
+    bodies = [b"", b"\x00", "Тест сжатия".encode(), bytes(range(256)) * 40] * 12
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        packed = list(pool.map(miniapp_gzip.compress, bodies))
+    assert [gzip.decompress(s) for s in packed] == bodies
+    assert packed == [miniapp_gzip.compress(body) for body in bodies]
+
+
+def test_gzip_unsupported_system_keeps_working(monkeypatch):
+    from services import miniapp_gzip
+
+    def fail_load(_):
+        raise OSError("fixture library absent")
+
+    monkeypatch.setattr(miniapp_gzip.ctypes, "CDLL", fail_load)
+    assert miniapp_gzip._load_native() is None
+    monkeypatch.setattr(miniapp_gzip, "_native", None)
+    data = b"test\x00fixture" * 600
+    assert not miniapp_gzip.using_native()
+    assert miniapp_gzip.compress(data) == gzip.compress(data, compresslevel=6, mtime=0)
+    assert gzip.decompress(miniapp_gzip.compress(data)) == data
+
+def test_dense_gzip_is_bounded_to_medium_external_scripts():
+    from services import miniapp_gzip
+
+    assert miniapp_gzip._level(24 * 1024, False) == 9
+    assert miniapp_gzip._level(120 * 1024, False) == 9
+    assert miniapp_gzip._level(24 * 1024 - 1, True) == 9
+    assert miniapp_gzip._level(24 * 1024, True) == 10
+    assert miniapp_gzip._level(120 * 1024, True) == 10
+    assert miniapp_gzip._level(120 * 1024 + 1, True) == 9
+
+@pytest.mark.parametrize("path", [
+    "/miniapp?full=1", "/miniapp/screens/accounts_list.js", "/miniapp/ui_kit.css",
+])
+@pytest.mark.parametrize("refusal", ["gzip;q=0", "xgzip", "gzip; q = 0.000"])
+async def test_miniapp_does_not_send_unaccepted_gzip(client, path, refusal):
+    r = await client.get(path, headers={"Accept-Encoding": refusal})
+    assert r.status == 200
+    assert r.headers.get("Content-Encoding") is None
+    assert not (await r.read()).startswith(b"\x1f\x8b")
+    assert r.headers.get("Vary") == "Accept-Encoding"
+
+
+async def test_miniapp_accepts_the_case_insensitive_gzip_token(client):
+    r = await client.get("/miniapp", headers={"Accept-Encoding": "GZIP;q=0.8"})
+    assert r.status == 200
+    assert r.headers.get("Content-Encoding") == "gzip"
+    assert gzip.decompress(await r.read()) == _served(INDEX)
+
+
+async def test_full_page_revalidation_keeps_encoding_variant_metadata(client):
+    r = await client.get("/miniapp?full=1", headers={"Accept-Encoding": "identity"})
+    r2 = await client.get("/miniapp?full=1", headers={
+        "Accept-Encoding": "identity", "If-None-Match": r.headers["ETag"],
+    })
+    assert r2.status == 304 and not await r2.read()
+    assert r2.headers.get("Vary") == "Accept-Encoding"
+
+
+async def test_static_identity_is_not_recompressed_by_real_middleware(monkeypatch):
+    from tests.test_api_compression import _compress_middleware
+
+    monkeypatch.setenv("MINIAPP_LAZY", "0")
+    app = _build_app()
+    app.middlewares.append(_compress_middleware())
+    async with TestClient(TestServer(app), auto_decompress=False) as client:
+        for field_lines in (
+            [("Accept-Encoding", "gzip;q=0")],
+            [("Accept-Encoding", "xgzip")],
+            [("Accept-Encoding", "gzip"), ("Accept-Encoding", "gzip;q=0")],
+        ):
+            response = await client.get("/miniapp?full=1", headers=field_lines)
+            assert response.status == 200
+            assert response.headers.get("Content-Encoding") is None
+            assert await response.read() == _served(INDEX)
