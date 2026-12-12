@@ -8490,17 +8490,23 @@ async def report_peer(
 ) -> bool:
     """Report a channel/user to Telegram moderators.
 
-    reason: 'spam' | 'violence' | 'pornography' | 'childabuse' | 'copyright' | 'other'
+    reason: 'spam' | 'violence' | 'porn' | 'childabuse' | 'csam' | 'other' | …
+    Цель — через общий services.report_target (t.me/ссылка/приватный инвайт).
+    Неизвестный повод НЕ подменяется на Spam — только Other.
     """
     from telethon.tl.functions.account import ReportPeerRequest
     from telethon.tl.types import (
-        InputReportReasonSpam,
-        InputReportReasonViolence,
-        InputReportReasonPornography,
         InputReportReasonChildAbuse,
         InputReportReasonCopyright,
+        InputReportReasonFake,
+        InputReportReasonIllegalDrugs,
         InputReportReasonOther,
+        InputReportReasonPersonalDetails,
+        InputReportReasonPornography,
+        InputReportReasonSpam,
+        InputReportReasonViolence,
     )
+    from services.report_target import ReportTargetUnresolvable, resolve_report_target
 
     reason_map = {
         "spam": InputReportReasonSpam(),
@@ -8508,19 +8514,27 @@ async def report_peer(
         "porn": InputReportReasonPornography(),
         "pornography": InputReportReasonPornography(),
         "childabuse": InputReportReasonChildAbuse(),
+        "csam": InputReportReasonChildAbuse(),
+        "drugs": InputReportReasonIllegalDrugs(),
+        "fake": InputReportReasonFake(),
+        "personal": InputReportReasonPersonalDetails(),
         "copyright": InputReportReasonCopyright(),
         "other": InputReportReasonOther(),
     }
-    tg_reason = reason_map.get(reason, InputReportReasonSpam())
+    # Незнакомый ключ → Other (честный общий повод), НЕ Spam.
+    tg_reason = reason_map.get(reason, InputReportReasonOther())
     client = _make_client(session_string, _acc)
     try:
         await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
-        entity = await asyncio.wait_for(client.get_entity(peer_username.lstrip("@")), timeout=_OP_TIMEOUT)
+        entity, _joined = await resolve_report_target(client, peer_username)
         await asyncio.wait_for(
             client(ReportPeerRequest(
                 peer=entity, reason=tg_reason, message=message)),
             timeout=_OP_TIMEOUT)
         return True
+    except ReportTargetUnresolvable as exc:
+        log.info("report_peer target=%s недоступна: %s", peer_username, exc.user_message)
+        return False
     except Exception as e:
         log.exception("report_peer error: %s", e)
         return False
@@ -8617,6 +8631,7 @@ async def report_peer_deep(
         "porn": InputReportReasonPornography(),
         "pornography": InputReportReasonPornography(),
         "childabuse": InputReportReasonChildAbuse(),
+        "csam": InputReportReasonChildAbuse(),
         "copyright": InputReportReasonCopyright(),
         "other": InputReportReasonOther(),
     }
@@ -8634,6 +8649,7 @@ async def report_peer_deep(
             log_exc_swallow(log, "Сбой в report_peer_deep")
     _report_bots: dict[str, str] = {
         "childabuse": "stopCA",
+        "csam": "stopCA",
         "drugs": "stopCA",
         "violence": "notoscam",
         "other": "notoscam",
@@ -8672,7 +8688,11 @@ async def report_peer_deep(
     client = timeboxed(client)
     try:
         await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
-        entity = await client.get_entity(peer_username.lstrip("@"))
+        # Единый резолв (t.me/инвайт/паблик) — см. services.report_target.
+        from services.report_target import resolve_report_target
+
+        entity, _joined = await resolve_report_target(
+            client, peer_username, timeout=_OP_TIMEOUT, full_entity=True)
         is_channel = isinstance(entity, Channel)
 
         # ── 1. ReportPeer — все причины по кругу ──────────────────────────
@@ -8721,7 +8741,13 @@ async def report_peer_deep(
                 await client(JoinChannelRequest(entity))
                 result["joined"] = True
                 # Обновляем entity после join — access hash обновляется в сессии
-                entity = await client.get_entity(peer_username.lstrip("@"))
+                from telethon.tl.types import InputChannel
+
+                try:
+                    entity = await client.get_entity(
+                        InputChannel(entity.id, getattr(entity, "access_hash", 0)))
+                except Exception:
+                    entity = await client.get_entity(entity)
                 await asyncio.sleep(random.uniform(2.0, 4.5))
             except Exception as e:
                 log.warning("report_peer_deep[3/join]: %s", e)
@@ -9053,6 +9079,7 @@ async def report_peer_deep_v2(  # noqa: C901
         "porn": InputReportReasonPornography(),
         "pornography": InputReportReasonPornography(),
         "childabuse": InputReportReasonChildAbuse(),
+        "csam": InputReportReasonChildAbuse(),
         "copyright": InputReportReasonCopyright(),
         "other": InputReportReasonOther(),
     }
@@ -9317,7 +9344,15 @@ async def report_peer_deep_v2(  # noqa: C901
                         str(_gcr_e)[:80],
                     )
                     try:
-                        entity = await _timed(client.get_entity(peer), 8.0)
+                        # Обновление после join — через InputChannel(id, access_hash),
+                        # а НЕ get_entity(peer): для приватного инвайта `peer` —
+                        # «+HASH», и get_entity его не резолвит.
+                        from telethon.tl.types import InputChannel as _IC
+
+                        entity = await _timed(
+                            client.get_entity(
+                                _IC(entity.id, getattr(entity, "access_hash", 0))),
+                            8.0)
                         log.info(
                             "rpv2[3/get_entity] acc=%s ah=%s",
                             acc_id,

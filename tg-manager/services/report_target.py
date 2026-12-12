@@ -181,6 +181,8 @@ _OPTION_HINTS: dict[str, tuple[str, ...]] = {
              "nudity", "обнаж"),
     "childabuse": ("child", "minor", "children", "дет", "несовершен", "csam",
                    "underage"),
+    "csam": ("child", "minor", "children", "дет", "несовершен", "csam",
+             "underage"),
     "copyright": ("copyright", "автор", "dmca", "intellectual"),
     "drugs": ("drug", "нарко", "substance", "наркотик", "narcotic"),
     "personal": ("personal", "private", "личн", "privacy", "персональн",
@@ -202,16 +204,23 @@ def _option_bytes(opt: Any) -> bytes | None:
 
 
 # Самая тяжёлая категория защищена: её опцию («Насилие над детьми» / CSAM) может
-# выбрать ТОЛЬКО жалоба childabuse. Иначе повод с общим словом («Child SEXUAL
-# abuse» ловится порно-подсказкой «sexual») молча уходил бы под детским поводом —
-# максимально тяжёлым обвинением. Это и есть подмена на тяжёлую причину.
+# выбрать ТОЛЬКО жалоба childabuse (включая алиас `csam`). Иначе повод с общим
+# словом («Child SEXUAL abuse» ловится порно-подсказкой «sexual») молча уходил бы
+# под детским поводом — максимально тяжёлым обвинением. Это и есть подмена на
+# тяжёлую причину.
 _PROTECTED_CATEGORIES: dict[str, tuple[str, ...]] = {
     "childabuse": _OPTION_HINTS["childabuse"],
 }
 
 
+def _normalize_reason(reason_key: str) -> str:
+    key = (reason_key or "").strip().lower()
+    return "childabuse" if key == "csam" else key
+
+
 def _protected_mismatch(text: str, reason_key: str) -> bool:
     """Текст опции принадлежит защищённой категории, а повод — другой."""
+    reason_key = _normalize_reason(reason_key)
     for cat, cat_hints in _PROTECTED_CATEGORIES.items():
         if reason_key != cat and any(h in text for h in cat_hints):
             return True
@@ -227,7 +236,7 @@ def select_report_option(options: list, reason_key: str) -> bytes | None:
     никакого перебора всех опций подряд: это и есть подмена причины. Опцию самой
     тяжёлой категории (детский контент) выбирает только профильный повод.
     """
-    reason_key = (reason_key or "").strip().lower()
+    reason_key = _normalize_reason(reason_key)
     hints = _OPTION_HINTS.get(reason_key, ())
     if hints:
         for opt in options:

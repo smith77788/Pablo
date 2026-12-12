@@ -67,13 +67,19 @@ def _get_reason(reason_key: str):
         "spam":       InputReportReasonSpam(),
         "violence":   InputReportReasonViolence(),
         "porn":       InputReportReasonPornography(),
+        "pornography": InputReportReasonPornography(),
         "childabuse": InputReportReasonChildAbuse(),
+        # `csam` — ключ категории abuse_report; сюда же, чтобы жалоба на
+        # детский контент не падала в общий фолбэк.
+        "csam":       InputReportReasonChildAbuse(),
         "drugs":      InputReportReasonIllegalDrugs(),
         "fake":       InputReportReasonFake(),
         "personal":   InputReportReasonPersonalDetails(),
         "other":      InputReportReasonOther(),
     }
-    return mapping.get(reason_key, InputReportReasonSpam())
+    # НЕЗНАКОМЫЙ ключ → Other, а НЕ Spam: подмена на более «удобную»/частую
+    # причину — именно то, что запрещено (повод обязан совпадать с нарушением).
+    return mapping.get(reason_key, InputReportReasonOther())
 
 
 def _is_transient(exc: BaseException) -> bool:
