@@ -23317,7 +23317,10 @@ async function exportOpsCSV() {
   exportCSV('/api/miniapp/operations/export' + (OPS_PROJECT_ID ? '?project_id='+OPS_PROJECT_ID : ''));
 }
 
+let subscriberFeedRevision=0, subscriberFeedLoad=0;
+const subscriberListScopes=new WeakMap();
 function nuSwitch(which) {
+  subscriberFeedRevision++;
   const onBots = which==='bots';
   document.getElementById('nuTabBots').classList.toggle('on', onBots);
   document.getElementById('nuTabPlat').classList.toggle('on', !onBots);
@@ -23332,12 +23335,33 @@ function nuSwitch(which) {
 let NU_ROWS = [], NU_OFFSET = 0, NU_DAYS = 0;
 // «Показать ещё» на ленте подписчиков: экран уже открыт, поэтому повторно
 // push() делать нельзя — иначе в стеке появится второй такой же экран.
-async function openSubscriberCard(botId, userId) {
+let subscriberOpen;
+async function openSubscriberCard(botId, userId, origin) {
+  const host=origin?.closest('#bsList,#newUsersList'), screen=host?.closest('.screen');
+  const scope=_editorAuth(), nav=STACK_REV, feed=subscriberFeedRevision;
+  const valid=id=>Number.isSafeInteger(id)&&id>0;
+  if(!host||!valid(botId)||!valid(userId)||!scope?.token||!scope.proof||scope.proof!==_deviceProof||
+     subscriberListScopes.get(host)!==scope) return;
+  const attached=()=>origin.isConnected&&host.contains(origin)&&screen?.classList.contains('show')&&
+    nav===STACK_REV&&subscriberListScopes.get(host)===scope&&_editorAuth()===scope&&scope.proof===_deviceProof&&
+    (host.id==='bsList'?Number(BS_BOT_ID)===botId:feed===subscriberFeedRevision&&document.getElementById('nuTabBots')?.classList.contains('on'));
+  if(!attached()) return;
+  const key=botId+':'+userId;
+  if(subscriberOpen?.key===key&&subscriberOpen.active()) return;
+  const ticket={key}, active=()=>subscriberOpen===ticket&&attached();
+  ticket.active=active; subscriberOpen=ticket;
   try {
-    const r = await api('/api/miniapp/bot_user/contact', {method:'POST',
-      body: JSON.stringify({bot_id: botId, user_id: userId})});
-    if (r && r.contact_id) openContactDetail(r.contact_id);
-  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось открыть карточку')); }
+    const r=await api('/api/miniapp/bot_user/contact',{method:'POST',editorScope:scope,editorActive:attached,
+      body:JSON.stringify({bot_id:botId,user_id:userId})});
+    if(!active()) return;
+    if(r?.ok===true&&typeof r.contact_id==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(r.contact_id))
+      openContactDetail(r.contact_id);
+    else toast('⚠️ Не удалось подтвердить карточку');
+  } catch(e) {
+    if(active()) toast('⚠️ '+errRu(e,'Не удалось открыть карточку'));
+  } finally {
+    if(subscriberOpen===ticket) subscriberOpen=null;
+  }
 }
 async function openNewUsersMore() { NU_OFFSET = NU_ROWS.length; await openNewUsers(true); }
 // days — окно периода (с плитки «Итоги»: 7/30). Без него — вся история, как при
@@ -23353,11 +23377,19 @@ async function openNewUsers(keep, days) {
       ? ('Люди, написавшие вашим ботам за ' + NU_DAYS + ' дней. Обновляется сам.')
       : 'Пользователи, написавшие вашим ботам. Список обновляется сам.';
   }
-  if (!keep) txt('newUsersList',_spinHtml);
+  const host=document.getElementById('newUsersList'), scope=_editorAuth(), nav=STACK_REV, load=++subscriberFeedLoad;
+  if (!keep) { subscriberListScopes.delete(host); txt('newUsersList',_spinHtml); }
+  const active=()=>nav===STACK_REV&&load===subscriberFeedLoad&&_editorAuth()===scope&&
+    scope?.token&&scope.proof&&scope.proof===_deviceProof&&document.getElementById('s-newusers')?.classList.contains('show');
+  if(!active()||(keep&&subscriberListScopes.get(host)!==scope)) {
+    if(!keep) txt('newUsersList',invalidResourceNotice('Сеанс изменился. Откройте список заново.'));
+    return;
+  }
   // Подписчики ботов
   try {
     const d = await api('/api/miniapp/new_users?limit=100&offset='+NU_OFFSET
-                        + (NU_DAYS > 0 ? '&days='+NU_DAYS : ''));
+                        + (NU_DAYS > 0 ? '&days='+NU_DAYS : ''),{editorScope:scope,editorActive:active});
+    if(!active()) return;
     const _page = listOf(d,'users');
     NU_ROWS = NU_OFFSET ? NU_ROWS.concat(_page) : _page;
     const us = NU_ROWS;
@@ -23367,7 +23399,7 @@ async function openNewUsers(keep, days) {
       const nm = u.first_name || (u.username?'@'+u.username:'Пользователь '+u.user_id);
       // Строка — дверь к человеку: карточка контакта (CRM, сделка, история).
       // Раньше подписчик был тупиком — нажать было нечего.
-      const tap = u.bot_id ? ` style="cursor:pointer" role="button" tabindex="0" onclick="openSubscriberCard(${Number(u.bot_id)},${Number(u.user_id)})"` : '';
+      const tap = u.bot_id ? ` style="cursor:pointer" role="button" tabindex="0" onclick="openSubscriberCard(${Number(u.bot_id)},${Number(u.user_id)},this)"` : '';
       // Один человек — одна строка; если он писал нескольким ботам, показываем
       // «через N ботов» вместо повтора его же в списке.
       const via = (u.bot_count && u.bot_count > 1)
@@ -23382,10 +23414,16 @@ async function openNewUsers(keep, days) {
         ${u.bot_id?'<div class="row-right"><span class="chev">›</span></div>':''}
       </div>`;
     }).join('') + moreBtn(us.length, nuTotal, 'openNewUsersMore()'));
-  } catch(e) { txt('newUsersList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('openNewUsers', keep, NU_DAYS)})); }
+    subscriberListScopes.set(host,scope);
+  } catch(e) {
+    if(!active()) return;
+    if(keep) { toast('⚠️ '+errRu(e,'Не удалось догрузить подписчиков')); return; }
+    txt('newUsersList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('openNewUsers', false, NU_DAYS)}));
+  }
   // Проверяем доступ к ленте платформы (только админ) — показываем вкладку, если есть
   try {
-    const p = await api('/api/miniapp/platform_users');
+    const p = await api('/api/miniapp/platform_users',{editorScope:scope,editorActive:active});
+    if(!active()) return;
     _platUsersCache = p;
     document.getElementById('nuTabPlat').style.display='';
   } catch(_) { /* не админ — вкладка скрыта */ }
