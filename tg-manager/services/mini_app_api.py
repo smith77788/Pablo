@@ -5357,7 +5357,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         return _json_resp({"ok": True, "op": kind, "total": int(total or 0), "sample": sample})
 
 
-    _REPORT_REASONS = {"spam", "violence", "porn", "drugs", "fake", "personal", "other"}
+    _REPORT_REASONS = {"spam", "violence", "porn", "childabuse", "drugs", "fake",
+                       "personal", "other", "csam", "child_abuse", "fake_account",
+                       "pornography"}
 
     async def mass_report_submit(request: web.Request) -> web.Response:
         """Массовая жалоба на цель (паритет с ботом).
@@ -5379,6 +5381,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if not target:
             return _err("Укажите цель жалобы (@username или ссылку)", 400)
         reason = str(data.get("reason") or "spam")
+        _alias = {"child_abuse": "childabuse", "csam": "childabuse",
+                  "fake_account": "fake", "pornography": "porn"}
+        reason = _alias.get(reason, reason)
         if reason not in _REPORT_REASONS:
             return _err(f"Недопустимая причина. Доступны: {', '.join(sorted(_REPORT_REASONS))}", 400)
         mode = "msg" if str(data.get("mode")) == "msg" else "peer"
