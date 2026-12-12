@@ -19237,11 +19237,13 @@ async def _exec_check_accounts_health(
     attempt_ended = False
     admission_unavailable = False
     probed = 0
+    confirmed_ok = 0
     confirmed_probe_journal_entries = 0
 
     async def _check_one(idx: int, acc: dict, current_account: bool) -> None:
         nonlocal errors, deactivated, reactivated, unchanged, superseded, save_unavailable
-        nonlocal spamblock_temp, spamblock_perm, attempt_ended, probed, confirmed_probe_journal_entries
+        nonlocal spamblock_temp, spamblock_perm, attempt_ended, probed
+        nonlocal confirmed_ok, confirmed_probe_journal_entries
         if not current_account:
             # No connection was made. Advance the settled-step counter and
             # record an explicit skip, but never persist a verdict for it.
@@ -19335,6 +19337,12 @@ async def _exec_check_accounts_health(
             # not a probe, and a missing acknowledgement is not confirmation.
             if written.outcome == "current" and not busy:
                 confirmed_probe_journal_entries += 1
+                # A successful check is a confirmed observation, not a claim
+                # that the account is healthy. Unknown/no-session results still
+                # belong in the journal but cannot inflate the success count.
+                if status in {"active", "spamblock", "frozen", "cooldown", "banned",
+                              "session_expired", "deactivated", "deleted"}:
+                    confirmed_ok += 1
             reactivated += written.reactivated
             deactivated += mode == "auth"
             unchanged += mode == "observe" or (mode == "weak" and not written.reactivated)
@@ -19393,7 +19401,7 @@ async def _exec_check_accounts_health(
 
     if attempt_ended:
         await _verdict_store.settle_deferred_intent(pool, op_id, owner_id, _WORKER_ID, claimed_at)
-        return {"status": "partial", "checked": probed, "ok": probed, "failed": 0,
+        return {"status": "partial", "checked": probed, "ok": confirmed_ok, "failed": 0,
                 "summary": "Попытка проверки перестала быть текущей",
                 "reason": "Попытка проверки перестала быть текущей"}
 
@@ -19405,7 +19413,7 @@ async def _exec_check_accounts_health(
         )
         if save_unavailable:
             summary += f"\nПодтверждение сохранения не получено: {save_unavailable}."
-        return {"status": "partial", "checked": probed, "ok": probed, "failed": 0,
+        return {"status": "partial", "checked": probed, "ok": confirmed_ok, "failed": 0,
                 "superseded": superseded,
                 "save_unavailable": save_unavailable, "status_counts": status_counts,
                 "confirmed_probe_journal_entries": confirmed_probe_journal_entries,
@@ -19460,9 +19468,10 @@ async def _exec_check_accounts_health(
             summary += "\nℹ️ Обновление истории здоровья не подтверждено."
 
     return {
-        "status": "partial" if superseded or save_unavailable or status_counts.get("session_busy") else "done",
+        "status": "partial" if (superseded or save_unavailable or status_counts.get("session_busy")
+                                or confirmed_ok + errors < probed) else "done",
         "checked": probed,
-        "ok": probed - errors - superseded if probed else probed,
+        "ok": confirmed_ok,
         "failed": errors,
         "superseded": superseded,
         "save_unavailable": save_unavailable,
