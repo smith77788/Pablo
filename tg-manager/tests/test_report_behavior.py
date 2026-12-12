@@ -486,3 +486,14 @@ def test_strike_presets_keep_operator_category():
     for cat in se.MINI_CATEGORIES.values():
         tr = cat.get("tg_reason")
         assert tr in ("childabuse", "drugs", "violence", "pornography", "fake", "spam", "other"), tr
+
+
+def test_mass_report_ui_sends_mode_and_msg_ids():
+    """mass_report UI: режим «сообщения» с ID, а не только peer."""
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text()
+    assert 'id="mrMode"' in html and 'id="mrMsgIds"' in html
+    start = html.index("async function submitMassReport(")
+    body = html[start:html.index("\nasync function ", start + 10)]
+    assert "msg_ids" in body and "mode" in body
+    assert "mrMsgIds" in body
