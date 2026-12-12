@@ -14,7 +14,12 @@ const errs=[]; p.on('pageerror',e=>errs.push(e.message));
 const fs = require('fs');
 await p.route('**/miniapp/**', async (route) => {
   const url = new URL(route.request().url());
-  const file = path.resolve(ROOT, url.pathname.replace(/^\/+/, ''));
+  let rel = url.pathname.replace(/^\/+/, '');
+  // Боевой сервер отдаёт /miniapp/* из каталога mini_app/ (с подчёркиванием).
+  if (rel === 'miniapp' || rel.startsWith('miniapp/')) {
+    rel = 'mini_app/' + rel.slice('miniapp/'.length);
+  }
+  const file = path.resolve(ROOT, rel);
   try {
     const body = fs.readFileSync(file);
     const type = file.endsWith('.js') ? 'text/javascript'

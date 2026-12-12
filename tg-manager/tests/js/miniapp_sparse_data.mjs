@@ -28,7 +28,11 @@ const page = await ctx.newPage();
 // Отдаём их с диска — как это делает боевой статик-сервер.
 await page.route('**/miniapp/**', async (route) => {
   const url = new URL(route.request().url());
-  const rel = url.pathname.replace(/^\/+/, '');
+  let rel = url.pathname.replace(/^\/+/, '');
+  // Боевой сервер отдаёт /miniapp/* из каталога mini_app/ (с подчёркиванием).
+  if (rel === 'miniapp' || rel.startsWith('miniapp/')) {
+    rel = 'mini_app/' + rel.slice('miniapp/'.length);
+  }
   const file = path.resolve(process.cwd(), rel);
   try {
     const body = fs.readFileSync(file);

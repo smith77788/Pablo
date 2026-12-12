@@ -7271,6 +7271,12 @@ async def _process_pending(pool: asyncpg.Pool, bot: Bot,
             _run_op_task_guarded(pool, bot, dict(row)), name=f"op:{op_id}")
         _active_op_tasks.add(_op_task)
         _op_task.add_done_callback(_active_op_tasks.discard)
+        # Слот реестра снимается по done, а не только в finally корутины:
+        # create_task, отменённый ДО первого шага, не запускает finally, и
+        # op_id остаётся в _active_op_ids навсегда — слот параллельности
+        # процесса теряется до перезапуска (available_slots = max - len).
+        _op_task.add_done_callback(
+            lambda _t, _oid=int(op_id): _active_op_ids.discard(_oid))
 
 
 # ── Таблица исполнителей операций ────────────────────────────────────────────

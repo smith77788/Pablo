@@ -51,6 +51,9 @@ async def test_periodic_monitor_probes_only_current_confirmed_account(monkeypatc
         asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool,
         asyncpg.create_pool(dsn, min_size=1, max_size=2) as other,
     ):
+        # Чужие аккаунты предыдущих тестов попадают в тот же SELECT монитора
+        # и добавляют лишние пробы: owned ждал ровно одну, «чистые» кейсы — ноль.
+        await pool.execute("DELETE FROM tg_accounts")
         proxy_id = await pool.fetchval(
             "INSERT INTO user_proxies(owner_id,proxy_url,is_active) "
             "VALUES($1,$2,TRUE) RETURNING id", owner, proxy_url,

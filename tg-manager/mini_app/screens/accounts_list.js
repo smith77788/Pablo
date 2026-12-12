@@ -597,9 +597,10 @@ async function openAccount(accId) {
   const active = () => visible() && session === _editorAuth();
   const id = typeof accId === 'string' && /^[1-9]\d{0,9}$/.test(accId) ? Number(accId) : accId;
   const valid = Number.isInteger(id) && id > 0 && id <= 2147483647;
-  // Риск бана — вместе с карточкой, а не после полного ответа: владелец
-  // приходит в карточку именно за этим.
-  if (valid) loadAccBanRisk(accId);
+  // Риск бана — только после того, как ответ карточки подтвердил аккаунт.
+  // Ранний запрос (сразу при open) уходил и для отклонённого/чужого id:
+  // балл риска — данные о конкретном аккаунте, их нельзя тянуть, пока
+  // владелец не подтверждён (см. check_resource_workspace_dom.mjs).
   const resourceMenu = prepareResourceCardMenu('acd-resource-menu', 'account', id);
   window._accDetail = null;
   const a = valid && CUR_ACCS.find(x=>x.id==id);

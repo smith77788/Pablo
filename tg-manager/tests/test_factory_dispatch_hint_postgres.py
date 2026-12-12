@@ -130,6 +130,10 @@ def test_fast_claim_never_overrides_queue_order_or_existing_gates(monkeypatch):
             monkeypatch.setattr(worker, "_run_op_task_guarded", observe)
             monkeypatch.setattr(worker, "_shutting_down", False)
             monkeypatch.setattr(worker, "_MAX_PARALLEL", 1)
+            # Слоты реестра: остаток прошлого теста при _MAX_PARALLEL=1
+            # даёт available_slots=0 и claim молча не берёт работу.
+            worker._active_op_ids.clear()
+            worker._active_op_tasks.clear()
             owner=68120100
 
             async def seed(kind="bulk_create_channels", params="{}", status="pending"):

@@ -128,6 +128,8 @@ async def test_health_revalidates_each_account_after_previous_probe(monkeypatch,
         from services import replica_guard as _rguard
         monkeypatch.setattr(_rguard, "_lease_held_by", None)
         monkeypatch.setattr(_rguard, "_local_lease_windows", {})
+        op_worker._active_op_ids.clear()
+        op_worker._active_op_tasks.clear()
 
         try:
             params = {"account_ids": ids, "check_spambot": False}

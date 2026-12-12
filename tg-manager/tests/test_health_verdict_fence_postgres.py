@@ -45,6 +45,8 @@ async def test_actual_health_worker_persists_only_current_verdict(monkeypatch, c
         from services import replica_guard as _rguard
         monkeypatch.setattr(_rguard, "_lease_held_by", None)
         monkeypatch.setattr(_rguard, "_local_lease_windows", {})
+        worker._active_op_ids.clear()
+        worker._active_op_tasks.clear()
 
         own, requester = 9717233, 9717233
         if case == "admin":

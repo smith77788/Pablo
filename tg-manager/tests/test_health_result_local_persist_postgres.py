@@ -56,6 +56,8 @@ async def test_account_health_saved_outcomes_without_redundant_read(monkeypatch)
         from services import replica_guard as _rguard
         monkeypatch.setattr(_rguard, "_lease_held_by", None)
         monkeypatch.setattr(_rguard, "_local_lease_windows", {})
+        worker._active_op_ids.clear()
+        worker._active_op_tasks.clear()
 
         ids = []
 

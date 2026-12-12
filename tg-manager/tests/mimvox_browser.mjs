@@ -33,7 +33,7 @@ try {
   const styles = [...source.matchAll(/<style[^>]*>[\s\S]*?<\/style>/gi)].map(m=>m[0]).join('');
   await page.setContent('<!doctype html><html><head>'+styles+'<style>'+fs.readFileSync('mini_app/ui_kit.css','utf8')+'</style></head><body><div id="app"><div id="content"><div id="s-more" class="screen show"></div></div></div></body></html>');
   await page.evaluate(() => {
-    window.STACK=[];window.CUR='more';window.tg={};window.closeAllModals=()=>{};
+    window.STACK=[];window.STACK_REV=0;window.CUR='more';window.tg={};window.closeAllModals=()=>{};
     window.showTabbar=()=>{};window._syncBackButton=()=>{}; window.TK='initial-token';
     window._reAuth=async()=>{window.TK='renewed-token';window.auths=(window.auths||0)+1};
     window.errRu=(e,fallback)=>/[а-яё]/i.test(e?.message||'')?e.message:fallback;

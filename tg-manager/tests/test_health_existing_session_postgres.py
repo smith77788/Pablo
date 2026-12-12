@@ -77,6 +77,8 @@ async def test_queue_records_busy_session_as_unchecked_without_reactivating(monk
         from services import replica_guard as _rguard
         monkeypatch.setattr(_rguard, "_lease_held_by", None)
         monkeypatch.setattr(_rguard, "_local_lease_windows", {})
+        worker._active_op_ids.clear()
+        worker._active_op_tasks.clear()
 
         task = None
         try:

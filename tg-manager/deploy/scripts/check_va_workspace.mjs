@@ -66,7 +66,12 @@ await page.addInitScript(() => {
 try {
   await page.goto('file:///' + root.replaceAll('\\','/'));
   // The real app asks an unpaired browser to enter its Telegram pairing code.
-  await page.evaluate(() => hidePairingOverlay());
+  // Гасим оверлей напрямую: hidePairingOverlay(owner) сверяет pairOwner,
+  // а здесь владельца у браузера ещё нет.
+  await page.evaluate(() => {
+    const ov = document.getElementById('pairOverlay');
+    if (ov) { ov.stopPair?.(); ov.style.display = 'none'; }
+  });
   await page.evaluate(() => openVaAdmin());
   await page.waitForSelector('#vaChannelSearch');
   await page.waitForFunction(() => window.vaSmokeListCalls.length > 0);
