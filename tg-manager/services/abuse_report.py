@@ -369,7 +369,7 @@ async def send_report(pool, owner_id: int, data: Any, *,
                  recipient=", ".join(recipients), sent_at=(now if ok else None),
                  error=(None if ok else err),
                  api_status=("accepted_by_api" if ok else "api_error"),
-                 user_confirmed_at=(now if ok else None))
+                 user_confirmed_at=(now if ok and data.get("user_confirmed") else None))
     from services import report_case as _rc
     return _with_label({"status": status, "ref_id": ref_id, "recipients": recipients,
             "escalation": escalation, "error": (None if ok else err),
