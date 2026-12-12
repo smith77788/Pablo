@@ -419,7 +419,6 @@ class _HistFilterPool:
 
 def test_history_accepts_server_side_q_and_status_filters():
     import inspect
-    from services import abuse_report as ar
 
     sig = inspect.signature(ar.history)
     assert "q" in sig.parameters and "status" in sig.parameters
