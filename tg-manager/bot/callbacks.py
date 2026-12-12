@@ -280,6 +280,10 @@ class BmCb(CallbackData, prefix="bm"):
     op_id: int = 0
 
 
+# Navigation-only origin for the notification screens; legacy page=0 is Home.
+NOTIFY_SETTINGS_ORIGIN = 1
+
+
 class CapCb(CallbackData, prefix="cap"):
     """Кнопка «остальное не поместилось» в срезанном списке выбора.
 

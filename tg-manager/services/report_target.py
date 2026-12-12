@@ -183,12 +183,16 @@ _OPTION_HINTS: dict[str, tuple[str, ...]] = {
                    "underage"),
     "csam": ("child", "minor", "children", "дет", "несовершен", "csam",
              "underage"),
+    "child_abuse": ("child", "minor", "children", "дет", "несовершен", "csam",
+                    "underage"),
     "copyright": ("copyright", "автор", "dmca", "intellectual"),
     "drugs": ("drug", "нарко", "substance", "наркотик", "narcotic"),
     "personal": ("personal", "private", "личн", "privacy", "персональн",
                  "данн"),
     "fake": ("fake", "scam", "fraud", "фейк", "мошен", "impersonat", "phish",
              "обман"),
+    "fake_account": ("fake", "scam", "fraud", "фейк", "мошен", "impersonat",
+                     "phish", "обман"),
     "other": _OTHER_HINTS,
     "weapons": ("weapon", "оружи", "arms", "firearm", "explosive"),
     "terrorism": ("terror", "extremi", "террор", "экстрем", "incit"),
@@ -215,7 +219,13 @@ _PROTECTED_CATEGORIES: dict[str, tuple[str, ...]] = {
 
 def _normalize_reason(reason_key: str) -> str:
     key = (reason_key or "").strip().lower()
-    return "childabuse" if key == "csam" else key
+    if key == "csam":
+        return "childabuse"
+    if key == "child_abuse":
+        return "childabuse"
+    if key == "fake_account":
+        return "fake"
+    return key
 
 
 def _protected_mismatch(text: str, reason_key: str) -> bool:

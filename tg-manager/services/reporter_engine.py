@@ -69,11 +69,12 @@ def _get_reason(reason_key: str):
         "porn":       InputReportReasonPornography(),
         "pornography": InputReportReasonPornography(),
         "childabuse": InputReportReasonChildAbuse(),
-        # `csam` — ключ категории abuse_report; сюда же, чтобы жалоба на
-        # детский контент не падала в общий фолбэк.
+        # Алиасы UI/легаси-ключей: иначе «Нарушения с детьми» уходила как Other.
+        "child_abuse": InputReportReasonChildAbuse(),
         "csam":       InputReportReasonChildAbuse(),
         "drugs":      InputReportReasonIllegalDrugs(),
         "fake":       InputReportReasonFake(),
+        "fake_account": InputReportReasonFake(),
         "personal":   InputReportReasonPersonalDetails(),
         "other":      InputReportReasonOther(),
     }
