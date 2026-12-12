@@ -1253,26 +1253,17 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         try:
-            res = await pool.execute(
-                # acct_wait_since=NULL — см. пояснение у паузы одной операции:
-                # время под паузой не идёт в предел ожидания свободного флота.
-                "UPDATE operation_queue SET status='paused', acct_wait_since=NULL "
-                "WHERE owner_id=$1 AND status='pending'", uid)
-            tail = str(res).rsplit(" ", 1)[-1]
-            paused = int(tail) if tail.isdigit() else 0
-            # Идущие доигрывают текущий проход — и дальше встают на паузу, а не
-            # начинаются заново. Без этой отметки «Пауза» отпускалась на
-            # первом же деплое или сбросе зависшей (см. schema_v249).
-            marked = 0
-            try:
-                _m = await pool.execute(
+            # Queue state and its durable stop intent must commit together.
+            async with pool.acquire() as conn, conn.transaction():
+                res = await conn.execute(
+                    "UPDATE operation_queue SET status='paused', acct_wait_since=NULL "
+                    "WHERE owner_id=$1 AND status='pending'", uid)
+                marker = await conn.execute(
                     "UPDATE operation_queue SET pause_requested=TRUE "
                     f"WHERE owner_id=$1 AND status IN {op_status.sql_in_flight_list()} "
                     "AND NOT pause_requested", uid)
-                _mt = str(_m).rsplit(" ", 1)[-1]
-                marked = int(_mt) if _mt.isdigit() else 0
-            except Exception as _me:
-                log.warning("pause_operations mark uid=%d: %s", uid, _me)
+                paused = int(res.rsplit(" ", 1)[-1])
+                marked = int(marker.rsplit(" ", 1)[-1])
             return _json_resp({"ok": True, "paused": paused,
                                "pause_requested": marked})
         except Exception as e:
@@ -1289,27 +1280,16 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         try:
-            res = await pool.execute(
-                "UPDATE operation_queue SET status='pending', acct_wait_since=NULL, "
-                "pause_requested=FALSE "
-                "WHERE owner_id=$1 AND status='paused'", uid)
-            tail = str(res).rsplit(" ", 1)[-1]
-            resumed = int(tail) if tail.isdigit() else 0
-            # Снять намерение и с тех, кто всё это время шёл: «Старт» значит
-            # «работаем дальше», иначе они встали бы на паузу на следующем
-            # тике поллера — уже после того, как владелец её отменил.
-            unmarked = 0
-            try:
-                _u = await pool.execute(
+            async with pool.acquire() as conn, conn.transaction():
+                res = await conn.execute(
+                    "UPDATE operation_queue SET status='pending', acct_wait_since=NULL, "
+                    "pause_requested=FALSE "
+                    "WHERE owner_id=$1 AND status='paused'", uid)
+                marker = await conn.execute(
                     "UPDATE operation_queue SET pause_requested=FALSE "
                     "WHERE owner_id=$1 AND pause_requested", uid)
-                _ut = str(_u).rsplit(" ", 1)[-1]
-                unmarked = int(_ut) if _ut.isdigit() else 0
-            except Exception as _ue:
-                log.warning("resume_operations unmark uid=%d: %s", uid, _ue)
-            # unmarked — сколько идущих операций перестали ждать паузы: без
-            # этого числа интерфейс говорил «нет приостановленных», хотя
-            # тормоз с идущих он только что снял.
+                resumed = int(res.rsplit(" ", 1)[-1])
+                unmarked = int(marker.rsplit(" ", 1)[-1])
             return _json_resp({"ok": True, "resumed": resumed,
                                "unmarked": unmarked})
         except Exception as e:

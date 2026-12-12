@@ -121,13 +121,14 @@ async def cancel(pool, op_id: int, owner_id: int) -> tuple[bool, str]:
 
 
 async def pause_all(pool, owner_id: int) -> tuple[bool, str]:
-    paused = _count(await pool.execute(
-        "UPDATE operation_queue SET status='paused', acct_wait_since=NULL "
-        "WHERE owner_id=$1 AND status='pending'", owner_id))
-    marked = _count(await pool.execute(
-        "UPDATE operation_queue SET pause_requested=TRUE "
-        f"WHERE owner_id=$1 AND status IN {op_status.sql_in_flight_list()} "
-        "AND NOT pause_requested", owner_id))
+    async with pool.acquire() as conn, conn.transaction():
+        paused = _count(await conn.execute(
+            "UPDATE operation_queue SET status='paused', acct_wait_since=NULL "
+            "WHERE owner_id=$1 AND status='pending'", owner_id))
+        marked = _count(await conn.execute(
+            "UPDATE operation_queue SET pause_requested=TRUE "
+            f"WHERE owner_id=$1 AND status IN {op_status.sql_in_flight_list()} "
+            "AND NOT pause_requested", owner_id))
     if not paused and not marked:
         return False, "Приостанавливать нечего: в очереди нет живых операций."
     parts = []
@@ -139,12 +140,13 @@ async def pause_all(pool, owner_id: int) -> tuple[bool, str]:
 
 
 async def resume_all(pool, owner_id: int) -> tuple[bool, str]:
-    resumed = _count(await pool.execute(
-        "UPDATE operation_queue SET status='pending', acct_wait_since=NULL, "
-        "pause_requested=FALSE WHERE owner_id=$1 AND status='paused'", owner_id))
-    unmarked = _count(await pool.execute(
-        "UPDATE operation_queue SET pause_requested=FALSE "
-        "WHERE owner_id=$1 AND pause_requested", owner_id))
+    async with pool.acquire() as conn, conn.transaction():
+        resumed = _count(await conn.execute(
+            "UPDATE operation_queue SET status='pending', acct_wait_since=NULL, "
+            "pause_requested=FALSE WHERE owner_id=$1 AND status='paused'", owner_id))
+        unmarked = _count(await conn.execute(
+            "UPDATE operation_queue SET pause_requested=FALSE "
+            "WHERE owner_id=$1 AND pause_requested", owner_id))
     if not resumed and not unmarked:
         return False, "Возобновлять нечего: приостановленных операций нет."
     parts = []
