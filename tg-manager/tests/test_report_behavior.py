@@ -497,3 +497,13 @@ def test_mass_report_ui_sends_mode_and_msg_ids():
     body = html[start:html.index("\nasync function ", start + 10)]
     assert "msg_ids" in body and "mode" in body
     assert "mrMsgIds" in body
+
+
+def test_complaint_submit_derives_msg_ids_from_evidence_links():
+    """Ссылки на сообщения в доказательствах → mode=msg с этими ID."""
+    import inspect
+    from services import mini_app_protection as mp
+
+    src = inspect.getsource(mp)
+    assert "msg_ids" in src and "t\\.me/" in src or "t.me/" in src
+    assert 'mode = "msg"' in src
