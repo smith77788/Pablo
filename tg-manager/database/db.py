@@ -1601,6 +1601,14 @@ BROADCAST_STOP_SOURCE_RETENTION_SQL = (
 )
 
 
+# A failed queue row can still be waiting for a durable outcome. Keep its
+# source (and the journal cascading from it) until the outcome is written.
+# Used in the same DELETE as each existing terminal/history scope.
+OPERATION_HISTORY_RECEIPT_RETENTION_SQL = (
+    " AND (oq.dead_letter_receipt_due_at IS NULL OR oq.result IS NOT NULL)"
+)
+
+
 async def cancel_operation_broadcast_rows(
     pool: asyncpg.Pool, op_id: int, owner_id: int,
 ) -> list[int]:
