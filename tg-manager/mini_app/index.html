@@ -24758,12 +24758,12 @@ function resumeContactDetail() {
 }
 function currentContactRefresh() {
   const id = CURRENT_CONTACT_ID, card = contactDetailRead;
-  const live = () => CURRENT_CONTACT_ID === id && contactDetailRead === card &&
+  const valid = () => CURRENT_CONTACT_ID === id && contactDetailRead === card &&
     card.scope === _editorAuth() && card.scope.proof === _deviceProof &&
     document.getElementById('cdBody').firstElementChild === card.content &&
-    document.getElementById('s-contactdetail').classList.contains('show') &&
-    document.getElementById('cdActions').style.display === 'flex';
-  return id && card && live() ? {id,live} : null;
+    STACK.includes('s-contactdetail') && document.getElementById('cdActions').style.display === 'flex';
+  const live = () => valid() && document.getElementById('s-contactdetail').classList.contains('show');
+  return id && card && live() ? {id,scope:card.scope,valid,live} : null;
 }
 
 async function cdToggleExclude(excluded) {

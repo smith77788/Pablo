@@ -67,6 +67,11 @@ async function fixture(t,width,variant) {
       }
       return r.fulfill({json:{subscribers:users,users,total:variant==='more-error'?3:users.length}});
     }
+    if(variant==='invite-history'&&route.endsWith('/invite_history')){
+      await new Promise(resolve=>requests.push({id:route.split('/').at(-2),auth:req.headers().authorization,
+        reply:async (json,status=200)=>{await r.fulfill({status,json});resolve();}}));
+      return;
+    }
     if(variant==='held-detail'&&route==='/api/miniapp/uch/bulk/exclude'){
       writes.push(req.postDataJSON());
       await new Promise(resolve=>requests.push({reply:async ()=>{
@@ -82,7 +87,8 @@ async function fixture(t,width,variant) {
           reply:async (json,status=200)=>{await r.fulfill({status,json});resolve();}}));
         return;
       }
-      return r.fulfill({json:{contact:{first_name:'Selected Fixture'}}});
+      return r.fulfill({json:{contact:{first_name:'Selected Fixture',
+        ...(variant==='invite-history'?{username:'synthetic_own_contact'}:{})}}});
     }
     if(route.startsWith('/api/')) {
       if(req.method()!=='GET' && !['/api/miniapp/url_ticket','/api/miniapp/organism/pending_open'].includes(route)) writes.push(route);
@@ -112,6 +118,65 @@ async function fixture(t,width,variant) {
 
 const UUID_A='11111111-1111-4111-8111-111111111111', UUID_B='22222222-2222-4222-8222-222222222222';
 for(const width of [320,390]){
+  test(width+' invite history retry preserves the exact UUID after a read failure',async t=>{
+    const {p,next,writes}=await fixture(t,width,'invite-history');
+    await p.evaluate(id=>openContactDetail(id),UUID_A);
+    const a=await next();assert.equal(a.id,UUID_A);
+    await a.reply({error:'Fixture history refusal'},400);
+    await p.locator('#cilBox').getByRole('button',{name:/Повторить/}).click();
+    const b=await next();assert.equal(b.id,UUID_A);
+    await b.reply({history:[{group_key:'Fixture Retried History'}]});
+    await p.locator('#cilBox').getByText('Fixture Retried History').waitFor();
+    assert.deepEqual(writes,[]);
+  });
+  test(width+' invite history paints only the newest read on the same card',async t=>{
+    const {p,next,writes}=await fixture(t,width,'invite-history');
+    await p.evaluate(id=>openContactDetail(id),UUID_A);
+    const a=await next();
+    await p.evaluate(id=>{window.historyReload=renderContactInviteLink(id);},UUID_A);
+    const b=await next();assert.equal(b.id,UUID_A);
+    await b.reply({history:[{group_key:'Fixture Current History'}]});
+    await p.evaluate(()=>window.historyReload);
+    await a.reply({history:[{group_key:'Fixture Outdated History'}]});
+    await p.waitForTimeout(150);
+    await p.locator('#cilBox').getByText('Fixture Current History').waitFor({timeout:1000});
+    assert.deepEqual(writes,[]);
+  });
+  test(width+' invite history never paints an outstanding read after proof changes',async t=>{
+    const {p,next,writes}=await fixture(t,width,'invite-history');
+    await p.evaluate(id=>openContactDetail(id),UUID_A);
+    const a=await next();
+    await p.evaluate(()=>{tg.initData='replacement-proof';});
+    await a.reply({history:[{group_key:'Fixture Old Scope History'}]});
+    await p.waitForTimeout(150);
+    assert.equal(await p.locator('#cilBox').getByText('Fixture Old Scope History').count(),0);
+    assert.deepEqual(writes,[]);
+  });
+
+  test(width+' invite history continues on the same proof when the card is covered',async t=>{
+    const {p,next,writes,authPaths}=await fixture(t,width,'invite-history');
+    await p.evaluate(id=>openContactDetail(id),UUID_A);
+    const a=await next();
+    await p.evaluate(()=>push('s-contactstats'));
+    await a.reply({error:'Expired'},401);
+    const b=await next();assert.equal(b.id,UUID_A);assert.equal(b.auth,'Bearer offline-renewed');
+    assert.equal(authPaths.length,2);
+    await b.reply({history:[{group_key:'Fixture Covered History'}]});
+    await p.waitForFunction(()=>document.getElementById('cilBox')?.textContent.includes('Fixture Covered History'));
+    await p.evaluate(()=>back());
+    await p.locator('#cilBox').getByText('Fixture Covered History').waitFor();
+    assert.deepEqual(writes,[]);
+  });
+  test(width+' invite history does not populate a card that was closed with Back',async t=>{
+    const {p,next,writes}=await fixture(t,width,'invite-history');
+    await p.evaluate(id=>openContactDetail(id),UUID_A);
+    const a=await next();
+    await p.evaluate(()=>back());
+    await a.reply({history:[{group_key:'Fixture Closed Card History'}]});
+    await p.waitForTimeout(150);
+    assert.equal(await p.locator('#cilBox').getByText('Fixture Closed Card History').count(),0);
+    assert.deepEqual(writes,[]);
+  });
   test(width+' contact detail latest response owns both body and action context',async t=>{
     const {p,next,writes}=await fixture(t,width,'held-detail');
     await p.evaluate(id=>{window.detailA=openContactDetail(id);},UUID_A);
