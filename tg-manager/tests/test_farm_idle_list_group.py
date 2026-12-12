@@ -48,9 +48,13 @@ async def test_farm_idle_marker_comes_from_exact_owned_receipt(migrated_local_ds
         ]
         await pool.execute("UPDATE operation_queue SET dead_letter_receipt_due_at=now() WHERE id=$1",
                            normal[8])
+        pruned = await add()
+        await pool.execute("UPDATE operation_queue SET journal_pruned=TRUE WHERE id=$1", pruned)
+        normal.append(pruned)
+
         await pool.execute(
             "INSERT INTO operation_log(op_id,step_num,target,status,message) "
-            "VALUES($1,1,'synthetic','error','test')", normal[-1],
+            "VALUES($1,1,'synthetic','error','test')", normal[-2],
         )
         app = web.Application()
         mini_app_operations.setup_routes(app, pool)
@@ -65,6 +69,41 @@ async def test_farm_idle_marker_comes_from_exact_owned_receipt(migrated_local_ds
             assert rows[quiet]["farm_no_action_receipt"] is True
             assert all(rows[i]["farm_no_action_receipt"] is False for i in normal)
             assert all("result" not in r and "params" not in r for r in rows.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["journal_pruned", "dead_letter_receipt_due_at"])
+async def test_farm_idle_marker_fails_closed_on_missing_schema(
+    migrated_local_dsn, monkeypatch, missing,
+):
+    owner, token = 993302, "1:fixture-farm-legacy-list"
+    monkeypatch.setattr(mini_app_api, "_bot_token", lambda: token)
+    zero = dict(status="done", ok=0, posts=0, bot_posts=0, joins=0, views=0, chat=0,
+                checked=0, backup=0, post_fail=0, lost=0, notify_owner=False)
+    conn = await asyncpg.connect(migrated_local_dsn)
+    try:
+        await conn.execute("CREATE TEMP TABLE operation_queue (LIKE operation_queue INCLUDING DEFAULTS)")
+        # Only the two constant identifiers in the test matrix are accepted.
+        assert missing in {"journal_pruned", "dead_letter_receipt_due_at"}
+        await conn.execute(f"ALTER TABLE operation_queue DROP COLUMN {missing}")
+        quiet = await conn.fetchval(
+            """INSERT INTO operation_queue(owner_id,op_type,status,params,result,done_items)
+               VALUES($1,'farm_tend','done','{"scheduled":true}'::jsonb,$2::jsonb,0) RETURNING id""",
+            owner, json.dumps(zero),
+        )
+        app = web.Application()
+        mini_app_operations.setup_routes(app, conn)
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.get("/api/miniapp/operations", headers={
+                "Authorization": "Bearer " + make_token(owner, token),
+            })
+            assert resp.status == 200
+            data = await resp.json()
+            assert data["total"] == 1
+            assert data["operations"][0]["id"] == quiet
+            assert data["operations"][0]["farm_no_action_receipt"] is False
+    finally:
+        await conn.close()
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="нет node")
