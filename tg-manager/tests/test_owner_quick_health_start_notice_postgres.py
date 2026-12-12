@@ -82,6 +82,11 @@ def test_signed_health_start_notice_does_not_delay_quick_result(monkeypatch, ful
     monkeypatch.setattr(operation_bus, "_enforce_immunity", noop)
     monkeypatch.setattr(account_manager, "check_account_status_full", probe)
     monkeypatch.setattr(account_manager, "_make_client", forbidden)
+    if hasattr(account_manager, "create_client"):
+        monkeypatch.setattr(account_manager, "create_client", forbidden)
+    # Фоновые циклы прошлых тестов не должны дёргать Telegram мимо probe.
+    worker._active_op_ids.clear()
+    worker._active_op_tasks.clear()
 
     async def run():
         monkeypatch.setattr(worker, "_active_lock", asyncio.Lock())

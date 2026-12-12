@@ -70,7 +70,9 @@ def test_no_tap_zone_is_too_small_and_nothing_overflows():
         "измеритель не доехал, и «находок нет» ничего не означает"
     )
     assert not res["errors"], f"сбои JS при обходе экранов: {res['errors']}"
-    assert res["over"] == 0, f"элементы вылезли за 360px: {res['worst'][:6]}"
+    assert res["over"] == 0, (
+        f"элементы вылезли за 360px: {(res.get('overflow') or res['worst'])[:6]}"
+    )
     assert res["taps"] == 0, (
         f"зоны нажатия ниже 30 пикселей (обойдено {res['ran']}): {res['worst'][:8]}"
     )
