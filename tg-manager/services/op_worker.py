@@ -27303,7 +27303,7 @@ async def _exec_mass_report(
     used_ids = {int(a["id"]) for a in accounts}
     _why_frag, _why_counts = await _diagnose_unused_accounts(
         pool, owner_id, account_ids, used_ids)
-    head = (f"✅ Отправлено: {ok_count}/{total}" if ok_count
+    head = (f"✅ Запросы ушли: {ok_count}/{total}" if ok_count
             else f"⚠️ Не отправлено ни одной жалобы: 0/{total}")
     # Напоминаем исходный размер выбора, если из него дошли не все.
     scope = (f" (выбрано {len(account_ids)})"
@@ -27313,6 +27313,8 @@ async def _exec_mass_report(
         f"{head}{scope}"
         + (f"\n⚠️ Ошибок: {fail_count}" if fail_count else "")
         + (f"\n{_why_frag}" if _why_frag else "")
+        + "\nЗапрос отправлен в Telegram — это не подтверждение рассмотрения "
+          "и не блокировка. Решение за модерацией."
     )
     return {"status": status, "ok": ok_count, "failed": fail_count,
             "busy": _busy_cnt, "skipped_quarantine": _skipped_quar,

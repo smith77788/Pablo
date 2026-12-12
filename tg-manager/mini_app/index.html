@@ -23170,7 +23170,10 @@ async function submitComplaintUnified() {
     if (email && email.sent) parts.push(`письма: отправлено ${email.sent}`);
     else if (email && email.error) parts.push('письма: ' + email.error);
     if (r && r.ok) {
-      toast('🚨 Жалоба поставлена. ' + (parts.join(' · ') || ''));
+      const warn = (r.evidence_warnings || []).join(' · ');
+      toast('🚨 Запросы отправлены. ' + (parts.join(' · ') || '')
+        + (warn ? '\n⚠️ ' + warn : '')
+        + '\nРешение о блокировке принимает Telegram.');
       invalidateComplaintDraft();
       const t = document.getElementById('cmpTarget'); if (t) t.value = '';
       _loadComplaintHistory();
