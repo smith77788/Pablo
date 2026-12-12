@@ -427,3 +427,34 @@ def test_history_accepts_server_side_q_and_status_filters():
         ar.history(pool, 42, limit=30, q="abc", status="submitted"))
     assert pool.sql and "ILIKE" in pool.sql and "owner_id=$1" in pool.sql
     assert any("abc" in str(x) for x in (pool.args or ()))
+
+
+def test_reporter_ui_reason_keys_map_to_childabuse_and_fake():
+    """UI «Репортинга»: child_abuse/fake_account обязаны давать профильный повод."""
+    from services.report_target import select_report_option
+
+    class _Opt:
+        def __init__(self, text, option):
+            self.text, self.option = text, option
+    opts = [_Opt("Child sexual abuse", b"csam"), _Opt("Other", b"o")]
+    assert select_report_option(opts, "child_abuse") == b"csam"
+    assert select_report_option(opts, "childabuse") == b"csam"
+    opts2 = [_Opt("Fake account", b"f1"), _Opt("Other", b"o")]
+    assert select_report_option(opts2, "fake_account") == b"f1"
+    assert select_report_option(opts2, "fake") == b"f1"
+    # Ключи из mapping, а не Other/Spam
+    import inspect
+    src = inspect.getsource(rep._get_reason)
+    assert '"child_abuse"' in src and "ChildAbuse" in src.split('"child_abuse"')[1][:80]
+    assert '"fake_account"' in src and "Fake" in src.split('"fake_account"')[1][:80]
+
+
+def test_reporter_html_uses_canonical_reason_keys():
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text()
+    start = html.index('id="reporterReason"')
+    block = html[start:start + 600]
+    assert 'value="childabuse"' in block
+    assert 'value="fake"' in block
+    assert "child_abuse" not in block
+    assert "fake_account" not in block
