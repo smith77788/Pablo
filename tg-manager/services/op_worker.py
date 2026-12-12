@@ -29786,6 +29786,27 @@ async def _exec_report_peer(
                 pool, owner_id, None, _used)
         except Exception:
             log_exc_swallow(log, f"report_peer diagnose op={op_id}")
+    summary = (f"🚩 Репорт {target}: ✅ {ok_count}/{len(accounts)} успешно"
+                    + (f" из {acc_count} запрошенных" if len(accounts) < acc_count else "")
+                    + (f" (из них {skip_count} отправили в прошлый раз)" if skip_count else "")
+                    + (f" ❌ {fail_count}" if fail_count else "")
+                    + (f"\n{_why_frag}" if _why_frag else "")
+                    + "\nЗапрос отправлен в Telegram — это не подтверждение "
+                      "рассмотрения и не блокировка.")
+    if ok_count:
+        try:
+            from services import abuse_report as _ar
+            from services import report_case as _rc
+            await _ar._store(
+                pool, owner_id,
+                {"target": target, "category": reason,
+                 "evidence": [target] if target else [], "context": ""},
+                f"RP-{op_id:08x}".upper()[-12:],
+                status=_rc.SUBMITTED, recipient="Telegram MTProto",
+                sent_at=None, channel="mtproto", api_status="queued",
+                op_id=int(op_id))
+        except Exception:
+            log.debug("report_peer case store failed op=%s", op_id, exc_info=True)
     return {
         "status": "done" if ok_count else "failed",
         "ok": ok_count,
@@ -29793,11 +29814,7 @@ async def _exec_report_peer(
         "total": len(accounts),
         # Пропущенные называем прямо: иначе повтор выглядит мгновенным успехом,
         # и непонятно, ушла жалоба заново или нет.
-        "summary": (f"🚩 Репорт {target}: ✅ {ok_count}/{len(accounts)} успешно"
-                    + (f" из {acc_count} запрошенных" if len(accounts) < acc_count else "")
-                    + (f" (из них {skip_count} отправили в прошлый раз)" if skip_count else "")
-                    + (f" ❌ {fail_count}" if fail_count else "")
-                    + (f"\n{_why_frag}" if _why_frag else "")),
+        "summary": summary,
     }
 
 
