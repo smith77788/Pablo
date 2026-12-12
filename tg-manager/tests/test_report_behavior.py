@@ -472,3 +472,17 @@ def test_mass_report_and_reporter_share_canonical_reason_keys():
     # Нет устаревших ключей, которые бы падали в Other/400
     assert "child_abuse" not in mr
     assert "fake_account" not in mr
+
+
+def test_strike_presets_keep_operator_category():
+    """Strike-пресеты: мошенничество → Fake, наркотики → Drugs (не Spam/Other)."""
+    from services import strike_engine as se
+
+    assert se.PRESET_TO_REASON["fraud"] == "fake"
+    assert se.PRESET_TO_REASON["drugs"] == "drugs"
+    assert se.PRESET_TO_REASON["csam"] == "childabuse"
+    assert se.MINI_CATEGORIES["fraud"]["tg_reason"] == "fake"
+    # Вторая карта (email/intel) — тоже
+    for cat in se.MINI_CATEGORIES.values():
+        tr = cat.get("tg_reason")
+        assert tr in ("childabuse", "drugs", "violence", "pornography", "fake", "spam", "other"), tr

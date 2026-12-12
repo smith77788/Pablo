@@ -783,9 +783,10 @@ TEXTS: dict[str, list[str]] = {
 
 # Маппинг пресетов на базовые причины
 PRESET_TO_REASON = {
-    "drugs": "other",
+    # Повод строго по нарушению: drugs → drugs (не other), fraud → fake (не spam).
+    "drugs": "drugs",
     "terrorism": "violence",
-    "fraud": "spam",
+    "fraud": "fake",
     "csam": "childabuse",
     "weapons": "violence",
     "darknet": "other",
@@ -1548,7 +1549,7 @@ def _reason_to_email_cat(reason: str, preset: str | None) -> dict:
             "report_msg_key": "weapons",
         },
         "fraud": {
-            "tg_reason": "spam",
+            "tg_reason": "fake",
             "severity": "MEDIUM",
             "ncmec": False,
             "email_subject": "Report: Fraud/Scam on Telegram",
@@ -3291,7 +3292,7 @@ MINI_CATEGORIES: dict[str, dict] = {
     },
     "fraud": {
         "label": "💸 Мошенничество",
-        "tg_reason": "spam",
+        "tg_reason": "fake",
         "severity": "MEDIUM",
         "ncmec": False,
         "email_subject": "Report: Fraud/Scam on Telegram",
