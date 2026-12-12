@@ -277,8 +277,7 @@ async def _prune_operation_log(pool: asyncpg.Pool) -> tuple[int, Exception | Non
                        AND lc.depth < {_chain_max}
                 )
                 SELECT q.id FROM operation_queue q
-                 WHERE q.journal_pruned = FALSE
-                   AND {_RECEIPT_SETTLED}
+                 WHERE {_RECEIPT_SETTLED}
                    AND q.status IN {op_status.sql_terminal_list()}
                    AND COALESCE(q.finished_at, q.created_at)
                        < NOW() - INTERVAL '{_OPERATION_LOG_RETENTION}'
@@ -293,10 +292,12 @@ async def _prune_operation_log(pool: asyncpg.Pool) -> tuple[int, Exception | Non
     if not ids:
         return 0, None
     try:
-        # Recheck the current row: recovery may have changed it after selection.
+        # A committed marker followed by a failed/interrupted deletion leaves a
+        # still-present journal. Include its next pass without clearing that
+        # marker (which would reopen repeats). Recheck the current queue row.
         ids = [r["id"] for r in await pool.fetch(
             f"""UPDATE operation_queue SET journal_pruned = TRUE
-                 WHERE id = ANY($1::bigint[]) AND journal_pruned = FALSE
+                 WHERE id = ANY($1::bigint[])
                    AND {_RECEIPT_SETTLED}
                    AND status IN {op_status.sql_terminal_list()}
                    AND COALESCE(finished_at, created_at)

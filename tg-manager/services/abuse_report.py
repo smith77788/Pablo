@@ -103,6 +103,28 @@ def tg_reason_for(category: str) -> str:
     """Повод in-app жалобы флотом по категории (ключ reporter_engine.REPORT_REASONS)."""
     return str(CATEGORIES.get(category, {}).get("tg_reason") or _DEFAULT_TG_REASON)
 
+
+# Обратный маппинг: tg_reason → категория журнала. Не «самая тяжёлая», а
+# точная: violence НЕ становится «terrorism», porn не становится «intimate».
+_TG_REASON_TO_CATEGORY: dict[str, str] = {
+    "childabuse": "csam",
+    "csam": "csam",
+    "child_abuse": "csam",
+    "fake": "scam",
+    "fake_account": "scam",
+    "drugs": "drugs",
+    "porn": "porn",
+    "pornography": "porn",
+    "personal": "privacy",
+    "spam": "spam",
+}
+
+
+def category_for_tg_reason(reason: str) -> str:
+    """Категория дела в журнале по ключу MTProto-повода (без подмены на тяжёлую)."""
+    key = str(reason or "").strip().lower()
+    return _TG_REASON_TO_CATEGORY.get(key, "other")
+
 _MAX_EVIDENCE = 30
 _MAX_CONTEXT = 4000
 _MIN_CONTEXT = 20
@@ -555,10 +577,13 @@ async def history(pool, owner_id: int, limit: int = 30, *,
             evidence = list(raw_ev)
         created = r["created_at"] if "created_at" in keys else None
         sent_at = r["sent_at"] if "sent_at" in keys else None
+        cat_key = r["category"] if "category" in keys else ""
+        cat_label = (CATEGORIES.get(cat_key) or {}).get("label") or cat_key
         out.append({
             "ref_id": r["ref_id"] if "ref_id" in keys else None,
             "target": r["target"] if "target" in keys else "",
-            "category": r["category"] if "category" in keys else "",
+            "category": cat_key,
+            "category_label": cat_label,
             "status": st,
             "status_label": _rc.ui_status(label_key),
             "recipient": (r["recipient"] if "recipient" in keys else "") or "",

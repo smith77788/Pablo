@@ -27324,7 +27324,7 @@ async def _exec_mass_report(
             from services import report_case as _rc
             await _ar._store(
                 pool, owner_id,
-                {"target": target, "category": reason,
+                {"target": target, "category": _ar.category_for_tg_reason(reason),
                  "evidence": [target] if target else [],
                  "context": report_text or ""},
                 f"MR-{op_id:08x}".upper()[-12:],
@@ -29799,7 +29799,7 @@ async def _exec_report_peer(
             from services import report_case as _rc
             await _ar._store(
                 pool, owner_id,
-                {"target": target, "category": reason,
+                {"target": target, "category": _ar.category_for_tg_reason(reason),
                  "evidence": [target] if target else [], "context": ""},
                 f"RP-{op_id:08x}".upper()[-12:],
                 status=_rc.SUBMITTED, recipient="Telegram MTProto",
