@@ -23142,20 +23142,37 @@ async function submitComplaintUnified() {
     errEl.textContent = 'Отметьте хотя бы один аккаунт флота или почтовый ящик';
     return;
   }
-  // Валидация совпадает с черновиком: цель и доказательства — ссылки/ID,
-  // не сам материал. Письмо без валидных ссылок бэкенд отклонит.
-  try {
-    makeComplaintDraft(target, evidence, categoryLabel, reportText || 'Описание нарушения в тексте письма.');
-  } catch(e) {
-    errEl.textContent = errRu(e, 'Проверьте цель и доказательства');
+  if (reportText.length < 20) {
+    errEl.textContent = 'Опишите, что проверить — минимум 20 символов';
+    return;
+  }
+  // Валидация как у backend (report_case.check_evidence): цель и ссылки/ID,
+  // не материал. ЧЕРНОВИК (makeComplaintDraft) строже — для ручной жалобы
+  // в Telegram; сюда пускаем и @цель без отдельной ссылки на пост.
+  const refs = evidence ? evidence.split(/\r?\n/).map(s => s.trim()).filter(Boolean) : [];
+  if (!refs.length && !parseComplaintReference(target)) {
+    errEl.textContent = 'Укажите @имя, t.me-ссылку или ID цели';
+    return;
+  }
+  // Peer без отдельных ссылок: доказательством считаем саму цель (как в
+  // черновике для сообщения). Email-вектор всё равно требует ссылки —
+  // backend отклонит письмо, in-app пойдёт.
+  const evidenceOut = refs.length ? refs : [target];
+  if (/data:|base64[,;]/i.test(refs.join(' ') + reportText)) {
+    errEl.textContent = 'Нельзя прикладывать сам материал — только ссылки и ID';
     return;
   }
   const who = [
     picks.account_ids.length ? `${picks.account_ids.length} акк.` : '',
     picks.mailbox_ids.length ? `${picks.mailbox_ids.length} ящ.` : '',
   ].filter(Boolean).join(' + ');
+  // Предпросмотр дела: что именно уйдёт. Подтверждение — отдельное действие.
+  const evPreview = evidenceOut.slice(0, 5).map(x => '• ' + x).join('\n')
+    + (evidenceOut.length > 5 ? `\n… ещё ${evidenceOut.length - 5}` : '');
   if (!await askConfirm(
-    `Отправить жалобу на ${target} [${categoryLabel}] с ${who}?\n\n`
+    `Жалоба на ${target}\nКатегория: ${categoryLabel}\nКто: ${who}\n\n`
+    + (evPreview ? `Доказательства:\n${evPreview}\n\n` : 'Доказательства: только цель (без ссылок на сообщения)\n\n')
+    + `Что проверить:\n${reportText.slice(0, 280)}${reportText.length > 280 ? '…' : ''}\n\n`
     + 'In-app жалобы пойдут с отмеченных аккаунтов, письма — с ваших ящиков. '
     + 'Отменить отправленное нельзя. Решение о блокировке принимает Telegram.')) return;
   const btn = document.getElementById('complaintSendBtn');
@@ -23165,7 +23182,7 @@ async function submitComplaintUnified() {
       method: 'POST',
       body: JSON.stringify({
         target, category, account_ids: picks.account_ids, mailbox_ids: picks.mailbox_ids,
-        report_text: reportText, evidence: evidence ? evidence.split(/\r?\n/).map(s=>s.trim()).filter(Boolean) : [],
+        report_text: reportText, evidence: evidenceOut,
         context: reportText,
       }),
     });
@@ -23188,6 +23205,7 @@ async function submitComplaintUnified() {
       errEl.textContent = parts.join(' · ') || 'Жалоба не отправлена';
     }
   } catch(e) {
+    // 409 — дубль уже уходил; это не сетевой сбой, а честный отказ.
     errEl.textContent = errRu(e, 'Не удалось отправить жалобу');
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = '🚨 Отправить жалобу'; }

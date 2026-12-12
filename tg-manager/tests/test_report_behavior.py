@@ -390,3 +390,17 @@ async def test_history_on_stored_rows_has_evidence_and_honest_labels():
     assert hist[0]["category"] == "csam"
     assert hist[0]["moderation_outcome"] is None
     assert "отправлен" not in hist[0]["status_label"].lower() or "не " in hist[0]["status_label"].lower()
+
+
+def test_complaint_unified_preview_and_peer_evidence_contract():
+    """UI единой отправки: peer без ссылок подставляет цель, preview до POST."""
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text()
+    start = html.index("async function submitComplaintUnified(")
+    body = html[start:html.index("\nfunction ", start + 10)]
+    assert "evidenceOut" in body
+    assert "askConfirm" in body
+    assert "Доказательства" in body
+    assert "/api/miniapp/complaint/submit" in body
+    # не тащит makeComplaintDraft как обязательную валидацию peer-пути
+    assert "makeComplaintDraft(target" not in body
