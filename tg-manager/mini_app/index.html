@@ -26625,9 +26625,12 @@ async function loadDashboardSeries() {
       ? `Последний замер: ${last.value} · дней с замерами: ${num(pts.length)}`
       : `Всего за период: ${num(Math.round(sum))} · дней с записями: ${num(pts.length)}`);
   } catch(e) {
-    if (box) { box.textContent = ''; box.style.display = 'none'; }
+    // Ошибку — в слот пустого состояния, а не во всю обёртку: обёртка держит
+    // canvas, и после её перезаписи «Повторить» находило null и график
+    // пропадал до перезапуска приложения.
+    if (cv) cv.style.display = 'none';
+    if (box) { box.style.display = 'block'; box.innerHTML = errHtml(errRu(e), 'loadDashboardSeries()'); }
     txt('dashSeriesSum', '');
-    txt('dashChartWrap', errHtml(errRu(e), 'loadDashboardSeries()'));
   }
 }
 
