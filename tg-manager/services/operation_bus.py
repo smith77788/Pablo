@@ -1768,10 +1768,15 @@ async def _savepoint_step(pool, step):
             pass
         log.warning("operation_bus: побочный шаг отмены не выполнен: %s", e)
         return None
+    # Шаг мог ПРОГЛОТИТЬ SQL-ошибку (log_exc_swallow) — транзакция уже
+    # aborted, RELEASE тогда падает. Откатываем savepoint и не топим отмену.
     try:
         await pool.execute("RELEASE SAVEPOINT op_cancel_optional")
     except Exception:
-        pass
+        try:
+            await pool.execute("ROLLBACK TO SAVEPOINT op_cancel_optional")
+        except Exception:
+            pass
     return result
 
 

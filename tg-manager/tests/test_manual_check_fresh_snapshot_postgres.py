@@ -47,6 +47,10 @@ async def test_manual_check_snapshots_only_fresh_owner_accounts(monkeypatch, cas
         from services import replica_guard as _rguard
         monkeypatch.setattr(_rguard, "_lease_held_by", None)
         monkeypatch.setattr(_rguard, "_local_lease_windows", {})
+        # Хвостовые задачи прошлых тестов держат claim на уже мёртвом пуле
+        # («pool is closing») и снимают op_id из реестра до нашего _process_pending.
+        for _t in list(op_worker._active_op_tasks):
+            _t.cancel()
         op_worker._active_op_ids.clear()
         op_worker._active_op_tasks.clear()
 

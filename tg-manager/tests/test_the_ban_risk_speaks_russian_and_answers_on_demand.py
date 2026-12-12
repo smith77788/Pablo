@@ -123,8 +123,11 @@ def test_a_failed_score_is_not_shown_as_calm():
 
 
 def test_the_card_loads_with_the_account():
-    head = SCREEN[SCREEN.index("async function openAccount("):][:900]
-    assert "loadAccBanRisk(accId)" in head, (
+    start = SCREEN.index("async function openAccount(")
+    body = SCREEN[start:SCREEN.index("\nasync function", start + 10)]
+    # Риск грузится в карточке, но НЕ до подтверждения ответа API
+    # (check_resource_workspace_dom: отклонённый id не должен дёргать ban_risk).
+    assert "loadAccBanRisk(accId" in body, (
         "риск бана не грузится в карточке аккаунта"
     )
     assert 'id="acdBanRisk"' in SCREEN, "карточке риска негде показаться"

@@ -268,6 +268,16 @@ def stand():
     except Exception as exc:
         pytest.skip(f"Postgres по INFRAGRAM_TEST_DSN недоступен: {str(exc)[:120]}")
 
+    # Цепь предохранителя уровня модуля/БД живёт 30 минут и переживает
+    # предыдущие тесты этого же владельца: операции уходили в pending
+    # («circuit breaker OPEN») вместо прогона. Гасим перед стендом.
+    _run(pool.execute("DELETE FROM op_circuit_breaker WHERE owner_id=$1", OWNER))
+    try:
+        from services import op_circuit_breaker as _ocb
+        _ocb._circuit_breaker_state.pop(OWNER, None)
+    except Exception:
+        pass
+
     s = _Stand(pool)
 
     # Подменяем ТОЛЬКО границу с Telegram; жизненный цикл исполняет реальный воркер.

@@ -621,7 +621,7 @@ async function openAccount(accId) {
         + '<div id="acdBanRisk" style="padding:0 16px 10px"></div>');
     window._accDetail = d.account;
     resourceMenu(d.account);
-    loadAccBanRisk(id, active, session);
+    loadAccBanRisk(accId, active, session);
   } catch(e) {
     if (!visible()) return;
     if (!active()) {

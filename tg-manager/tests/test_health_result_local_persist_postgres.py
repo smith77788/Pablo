@@ -56,6 +56,10 @@ async def test_account_health_saved_outcomes_without_redundant_read(monkeypatch)
         from services import replica_guard as _rguard
         monkeypatch.setattr(_rguard, "_lease_held_by", None)
         monkeypatch.setattr(_rguard, "_local_lease_windows", {})
+        # Хвостовые задачи прошлых тестов держат claim на уже мёртвом пуле
+        # («pool is closing») и снимают op_id из реестра до нашего _process_pending.
+        for _t in list(worker._active_op_tasks):
+            _t.cancel()
         worker._active_op_ids.clear()
         worker._active_op_tasks.clear()
 
