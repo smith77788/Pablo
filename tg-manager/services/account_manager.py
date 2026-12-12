@@ -9079,6 +9079,7 @@ async def report_peer_deep_v2(  # noqa: C901
         "porn": InputReportReasonPornography(),
         "pornography": InputReportReasonPornography(),
         "childabuse": InputReportReasonChildAbuse(),
+        "child_abuse": InputReportReasonChildAbuse(),
         "csam": InputReportReasonChildAbuse(),
         "copyright": InputReportReasonCopyright(),
         "other": InputReportReasonOther(),
@@ -9095,6 +9096,7 @@ async def report_peer_deep_v2(  # noqa: C901
             _rm[_rk] = getattr(_tlt, _tn)()
         except Exception as e:
             log.debug("rpv2: reason_map import %s: %s", _tn, e)
+    _rm["fake_account"] = _rm.get("fake")
 
     # Несколько ботов-получателей доказательств — по типу нарушения.
     # Пересылка в несколько независимых инстанций усиливает сигнал.
