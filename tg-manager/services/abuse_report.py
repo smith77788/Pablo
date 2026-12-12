@@ -577,10 +577,13 @@ async def history(pool, owner_id: int, limit: int = 30, *,
             evidence = list(raw_ev)
         created = r["created_at"] if "created_at" in keys else None
         sent_at = r["sent_at"] if "sent_at" in keys else None
+        cat_key = r["category"] if "category" in keys else ""
+        cat_label = (CATEGORIES.get(cat_key) or {}).get("label") or cat_key
         out.append({
             "ref_id": r["ref_id"] if "ref_id" in keys else None,
             "target": r["target"] if "target" in keys else "",
-            "category": r["category"] if "category" in keys else "",
+            "category": cat_key,
+            "category_label": cat_label,
             "status": st,
             "status_label": _rc.ui_status(label_key),
             "recipient": (r["recipient"] if "recipient" in keys else "") or "",
