@@ -493,7 +493,7 @@ async def history(pool, owner_id: int, limit: int = 30) -> list[dict]:
     try:
         rows = await pool.fetch(
             "SELECT ref_id, target, category, status, recipient, created_at, sent_at, "
-            "channel, api_status, user_confirmed_at "
+            "channel, api_status, user_confirmed_at, evidence, context "
             "FROM abuse_reports WHERE owner_id=$1 ORDER BY created_at DESC LIMIT $2",
             int(owner_id), max(1, min(int(limit), 100)))
     except Exception:
@@ -509,13 +509,26 @@ async def history(pool, owner_id: int, limit: int = 30) -> list[dict]:
         st = r["status"]
         # «sent» из старых записей = запрос ушёл, не «модерация одобрила».
         label_key = _rc.SUBMITTED if st == "sent" else st
+        keys = r.keys()
+        evidence = []
+        raw_ev = r["evidence"] if "evidence" in keys else None
+        if isinstance(raw_ev, str):
+            try:
+                import json as _json
+                evidence = list(_json.loads(raw_ev) or [])
+            except Exception:
+                evidence = []
+        elif isinstance(raw_ev, (list, tuple)):
+            evidence = list(raw_ev)
         out.append({
             "ref_id": r["ref_id"], "target": r["target"], "category": r["category"],
             "status": st,
             "status_label": _rc.ui_status(label_key),
             "recipient": r["recipient"],
-            "channel": r["channel"] if "channel" in r.keys() else "email",
-            "api_status": r["api_status"] if "api_status" in r.keys() else None,
+            "channel": r["channel"] if "channel" in keys else "email",
+            "api_status": r["api_status"] if "api_status" in keys else None,
+            "evidence": evidence,
+            "context": (r["context"] if "context" in keys else "") or "",
             "created_at": r["created_at"].isoformat() if r["created_at"] else None,
             "sent_at": r["sent_at"].isoformat() if r["sent_at"] else None,
             "moderation_outcome": None,
