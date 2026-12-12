@@ -83,6 +83,8 @@ async def test_queue_records_busy_session_as_unchecked_without_reactivating(monk
             _t.cancel()
         worker._active_op_ids.clear()
         worker._active_op_tasks.clear()
+        await pool.execute(
+            "DELETE FROM operation_queue WHERE status IN ('pending','running')")
 
         task = None
         try:

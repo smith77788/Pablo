@@ -62,6 +62,8 @@ async def test_account_health_saved_outcomes_without_redundant_read(monkeypatch)
             _t.cancel()
         worker._active_op_ids.clear()
         worker._active_op_tasks.clear()
+        await pool.execute(
+            "DELETE FROM operation_queue WHERE status IN ('pending','running')")
 
         ids = []
 

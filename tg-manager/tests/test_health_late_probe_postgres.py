@@ -134,6 +134,8 @@ async def test_health_revalidates_each_account_after_previous_probe(monkeypatch,
             _t.cancel()
         op_worker._active_op_ids.clear()
         op_worker._active_op_tasks.clear()
+        await pool.execute(
+            "DELETE FROM operation_queue WHERE status IN ('pending','running')")
 
         try:
             params = {"account_ids": ids, "check_spambot": False}

@@ -57,7 +57,11 @@ def test_signed_health_start_notice_does_not_delay_quick_result(monkeypatch, ful
         return None
 
     def forbidden(*_args, **_kwargs):
-        pytest.fail("No live Telegram client may be created by this test")
+        import traceback
+        pytest.fail(
+            "No live Telegram client may be created by this test\n"
+            + "".join(traceback.format_stack(limit=12))
+        )
 
     async def probe(_session, *, _acc, check_spambot):
         assert check_spambot is full

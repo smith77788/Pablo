@@ -51,6 +51,10 @@ async def test_actual_health_worker_persists_only_current_verdict(monkeypatch, c
             _t.cancel()
         worker._active_op_ids.clear()
         worker._active_op_tasks.clear()
+        # Хвостовые pending/running прошлых тестов шардa: slot_cap=1 берёт
+        # САМУЮ старую, и наша health-операция остаётся без задачи (task, = []).
+        await pool.execute(
+            "DELETE FROM operation_queue WHERE status IN ('pending','running')")
 
         own, requester = 9717233, 9717233
         if case == "admin":

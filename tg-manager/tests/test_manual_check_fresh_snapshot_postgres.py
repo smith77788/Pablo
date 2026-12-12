@@ -53,6 +53,8 @@ async def test_manual_check_snapshots_only_fresh_owner_accounts(monkeypatch, cas
             _t.cancel()
         op_worker._active_op_ids.clear()
         op_worker._active_op_tasks.clear()
+        await pool.execute(
+            "DELETE FROM operation_queue WHERE status IN ('pending','running')")
 
 
         async def account(tid, phone):
