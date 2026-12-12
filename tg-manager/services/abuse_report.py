@@ -499,21 +499,42 @@ async def find_recent_duplicate(pool, owner_id: int, clean: dict,
             "created_at": created.isoformat() if created else None}
 
 
-async def history(pool, owner_id: int, limit: int = 30) -> list[dict]:
-    """Последние обращения оператора (журнал, метаданные)."""
+async def history(pool, owner_id: int, limit: int = 30, *,
+                  q: str | None = None, status: str | None = None) -> list[dict]:
+    """Последние обращения оператора (журнал, метаданные).
+
+    q — подстрока по цели/ref_id/категории; status — фильтр (sent≈submitted).
+    """
     from services import report_case as _rc
+    lim = max(1, min(int(limit), 100))
+    filters = ["owner_id=$1"]
+    args: list = [int(owner_id)]
+    if status:
+        st = str(status).strip().lower()
+        if st == "submitted":
+            filters.append("status IN ($2, 'submitted')")
+            args.append("sent")
+        else:
+            filters.append(f"status=${len(args) + 1}")
+            args.append(st)
+    if q:
+        args.append(f"%{str(q).strip()}%")
+        filters.append(
+            f"(target ILIKE ${len(args)} OR ref_id ILIKE ${len(args)} "
+            f"OR category ILIKE ${len(args)})")
+    where = " AND ".join(filters)
+    sql_new = (
+        "SELECT ref_id, target, category, status, recipient, created_at, sent_at, "
+        "channel, api_status, user_confirmed_at, evidence, context "
+        f"FROM abuse_reports WHERE {where} ORDER BY created_at DESC LIMIT ${len(args) + 1}")
+    sql_old = (
+        "SELECT ref_id, target, category, status, recipient, created_at, sent_at "
+        f"FROM abuse_reports WHERE {where} ORDER BY created_at DESC LIMIT ${len(args) + 1}")
     try:
-        rows = await pool.fetch(
-            "SELECT ref_id, target, category, status, recipient, created_at, sent_at, "
-            "channel, api_status, user_confirmed_at, evidence, context "
-            "FROM abuse_reports WHERE owner_id=$1 ORDER BY created_at DESC LIMIT $2",
-            int(owner_id), max(1, min(int(limit), 100)))
+        rows = await pool.fetch(sql_new, *args, lim)
     except Exception:
         try:
-            rows = await pool.fetch(
-                "SELECT ref_id, target, category, status, recipient, created_at, sent_at "
-                "FROM abuse_reports WHERE owner_id=$1 ORDER BY created_at DESC LIMIT $2",
-                int(owner_id), max(1, min(int(limit), 100)))
+            rows = await pool.fetch(sql_old, *args, lim)
         except Exception:
             return []
     out = []

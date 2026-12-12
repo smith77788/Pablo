@@ -1143,21 +1143,23 @@ def setup_routes(app: web.Application, pool) -> None:
                                    "подтверждает только Telegram — здесь её нет."})
 
     async def complaint_history(request: web.Request) -> web.Response:
-        """История почтовых жалоб оператора (метаданные). In-app жалобы видны в
-        общей очереди операций."""
+        """История дел оператора (метаданные, in-app и email)."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
         try:
             from services import abuse_report
             lim = _list_limit(request, 30, 100)
-            rows = await abuse_report.history(pool, uid, limit=lim)
+            q = (request.rel_url.query.get("q") or "").strip() or None
+            status = (request.rel_url.query.get("status") or "").strip() or None
+            rows = await abuse_report.history(pool, uid, limit=lim, q=q, status=status)
             # Честный итог: список урезан потолком — говорим, сколько всего, чтобы
             # экран не выдал первые N за всю историю (храповик «потолок назван»).
             total = await _safe_count(
                 pool, "SELECT COUNT(*) FROM abuse_reports WHERE owner_id=$1", uid)
             return _json_resp({"ok": True, "email": rows, "total": int(total or 0),
-                               "has_more": int(total or 0) > len(rows)})
+                               "has_more": int(total or 0) > len(rows),
+                               "filtered": bool(q or status)})
         except Exception:
             log.exception("complaint_history uid=%d", uid)
             return _json_resp({"ok": True, "email": [], "total": 0, "has_more": False})
