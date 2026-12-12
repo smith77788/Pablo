@@ -59,6 +59,7 @@ def _valid_mini_app_url(url: str) -> str:
 _APP_URL = _valid_mini_app_url(_MINI_APP_URL)
 
 from bot.callbacks import (
+    NOTIFY_SETTINGS_ORIGIN,
     AccCb,
     AdIntelCb,
     AiCb,
@@ -448,7 +449,7 @@ def _settings_kb(plan: str = "free"):
     kb.button(text="💳 Подписка & Тариф", callback_data=SubCb(action="menu"))
     kb.button(text="👥 Рефералы", callback_data=RefCb(action="menu"))
     kb.button(text=f"{_lock(plan,'enterprise')}🤖 ИИ-ассистент", callback_data=AiCb(action="start"))
-    kb.button(text="🔔 Уведомления", callback_data=BmCb(action="notifications"))
+    kb.button(text="🔔 Уведомления", callback_data=BmCb(action="notifications", page=NOTIFY_SETTINGS_ORIGIN))
     kb.button(text="🤖 Команды бота", callback_data=BmCb(action="pick_bot_for", sub="cmd"))
     kb.button(text=f"{_lock(plan,'starter')}📄 Шаблоны", callback_data=AssetTplCb(action="menu"))
     kb.button(text=f"{_lock(plan,'enterprise')}🏢 Пространства", callback_data=WorkspaceCb(action="menu"))
@@ -3282,20 +3283,24 @@ async def _get_or_create_notif(
         return None
 
 
-def _notif_kb(row: asyncpg.Record) -> object:
+def _notif_kb(row: asyncpg.Record, *, origin: int = 0) -> object:
+    # Origin travels in this message's buttons, not per-user FSM. Buttons on
+    # old messages (and unrecognised values) return to the safe root menu.
+    origin = NOTIFY_SETTINGS_ORIGIN if origin == NOTIFY_SETTINGS_ORIGIN else 0
     kb = InlineKeyboardBuilder()
-    kb.button(text="📡 Куда приходят новые пользователи", callback_data=BmCb(action="notify_destinations"))
+    kb.button(text="📡 Куда приходят новые пользователи",
+              callback_data=BmCb(action="notify_destinations", page=origin))
     for field in _NOTIF_LABELS:
         icon = "✅" if _notif_on(row, field) else "❌"
         kb.button(
             text=f"{icon} {_notif_label(field)}",
-            callback_data=BmCb(action="notif_toggle", sub=field),
+            callback_data=BmCb(action="notif_toggle", sub=field, page=origin),
         )
     digest = _notif_on(row, "digest_only", False)
     kb.button(
         text=("🗞 Несрочное: одной сводкой в день" if digest
               else "🗞 Несрочное: сразу"),
-        callback_data=BmCb(action="notif_toggle", sub="digest_only"),
+        callback_data=BmCb(action="notif_toggle", sub="digest_only", page=origin),
     )
     q = _quiet_of(row)
     if q:
@@ -3303,14 +3308,15 @@ def _notif_kb(row: asyncpg.Record) -> object:
         kb.button(
             text=("🌙 Тихие часы: " + window_label(q["start"], q["end"])) if q["on"]
             else "🌙 Тихие часы: выкл",
-            callback_data=BmCb(action="notif_quiet", sub="toggle"),
+            callback_data=BmCb(action="notif_quiet", sub="toggle", page=origin),
         )
         if q["on"]:
             for a, b in ((22, 8), (23, 8), (0, 9)):
                 mark = "• " if (a, b) == (q["start"], q["end"]) else ""
                 kb.button(text=f"{mark}{a:02d}–{b:02d}",
-                          callback_data=BmCb(action="notif_quiet", sub=f"{a}-{b}"))
-    kb.button(text="◀️ Назад", callback_data=BmCb(action="settings"))
+                          callback_data=BmCb(action="notif_quiet", sub=f"{a}-{b}", page=origin))
+    back = "settings" if origin == NOTIFY_SETTINGS_ORIGIN else "main"
+    kb.button(text="◀️ Назад", callback_data=BmCb(action=back))
     n = len(_NOTIF_LABELS) + 2 + (1 if q else 0)
     kb.adjust(*([1] * n), *([3] if q and q["on"] else []), 1)
     return kb.as_markup()
@@ -3347,10 +3353,12 @@ def _notif_text(row: asyncpg.Record) -> str:
 
 
 @router.callback_query(BmCb.filter(F.action == "notifications"))
-async def cb_notifications(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
+async def cb_notifications(
+    callback: CallbackQuery, callback_data: BmCb, pool: asyncpg.Pool
+) -> None:
     await safe_answer(callback)
     row = await _get_or_create_notif(pool, callback.from_user.id)
-    await _edit(callback, _notif_text(row), _notif_kb(row))
+    await _edit(callback, _notif_text(row), _notif_kb(row, origin=callback_data.page))
 
 
 @router.callback_query(BmCb.filter(F.action == "notif_toggle"))
@@ -3374,7 +3382,8 @@ async def cb_notif_toggle(
     except Exception:
         log.warning("cb_notif_toggle: не удалось переключить %s", field, exc_info=True)
         await _edit(callback, "❌ Не удалось сохранить настройку. Попробуйте ещё раз.",
-                    _notif_kb(await _get_or_create_notif(pool, callback.from_user.id) or {}))
+                    _notif_kb(await _get_or_create_notif(pool, callback.from_user.id) or {},
+                              origin=callback_data.page))
         return
     try:
         row = await pool.fetchrow(
@@ -3385,9 +3394,9 @@ async def cb_notif_toggle(
         row = None
     if row is None:
         await _edit(callback, "❌ Не удалось прочитать настройки. Попробуйте ещё раз.",
-                    _notif_kb({}))
+                    _notif_kb({}, origin=callback_data.page))
         return
-    await _edit(callback, _notif_text(row), _notif_kb(row))
+    await _edit(callback, _notif_text(row), _notif_kb(row, origin=callback_data.page))
 
 
 @router.callback_query(BmCb.filter(F.action == "notif_quiet"))
@@ -3424,7 +3433,7 @@ async def cb_notif_quiet(
         await safe_answer(callback, "❌ Не получилось сохранить тихие часы", show_alert=True)
         return
     await safe_answer(callback)
-    await _edit(callback, _notif_text(row), _notif_kb(row))
+    await _edit(callback, _notif_text(row), _notif_kb(row, origin=callback_data.page))
 
 
 # ── Behavioral Dashboard ──────────────────────────────────────────────────
