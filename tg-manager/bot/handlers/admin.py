@@ -2888,6 +2888,7 @@ async def handle_admin_message(
                     "WITH d AS (DELETE FROM operation_queue oq "
                     "WHERE oq.status IN ('done','partial','failed','cancelled') "
                     "AND oq.finished_at < now() - INTERVAL '7 days'"
+                    + db.OPERATION_HISTORY_RECEIPT_RETENTION_SQL
                     + db.BROADCAST_STOP_SOURCE_RETENTION_SQL
                     + " RETURNING 1) SELECT COUNT(*) FROM d"
                 )
