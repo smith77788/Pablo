@@ -95,28 +95,59 @@ console.log(JSON.stringify({ checked: pairs.length, bad }));
 
 
 def _typescript() -> str | None:
-    if not shutil.which("node") or not shutil.which("npm"):
+    required = os.environ.get("INFRAGRAM_TEST_REQUIRE_TYPESCRIPT") == "1"
+
+    def unavailable():
+        if required:
+            pytest.fail("Required TypeScript parser unavailable; check INFRAGRAM_TEST_TYPESCRIPT")
         return None
-    try:
-        root = subprocess.run(["npm", "root", "-g"], capture_output=True, text=True,
-                              timeout=30).stdout.strip()
-    except Exception:
-        return None
-    p = os.path.join(root, "typescript")
-    if not os.path.isdir(p):
-        return None
-    # TypeScript 7 (tsgo) не отдаёт JS-API createSourceFile — прогон упал бы
-    # на MODULE_NOT_FOUND/undefined, а не на содержательной проверке.
+
+    if not shutil.which("node"):
+        return unavailable()
+    p = os.environ.get("INFRAGRAM_TEST_TYPESCRIPT")
+    if not p:
+        if not shutil.which("npm"):
+            return unavailable()
+        try:
+            root = subprocess.run(
+                ["npm", "root", "-g"], capture_output=True, text=True, timeout=30, check=True,
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return unavailable()
+        p = os.path.join(root, "typescript")
+    if not os.path.isabs(p) or not os.path.isdir(p):
+        return unavailable()
+    # TypeScript 7 (tsgo) does not expose the parser used by these checks.
     try:
         probe = subprocess.run(
-            ["node", "-e", f"const t=require({p!r}); process.exit(t.createSourceFile?0:1)"],
+            ["node", "-e", "const t=require(process.argv[1]); process.exit(typeof t.createSourceFile === 'function'?0:1)", p],
             capture_output=True, timeout=20,
         )
-        if probe.returncode != 0:
-            return None
-    except Exception:
-        return None
-    return p
+    except (OSError, subprocess.SubprocessError):
+        return unavailable()
+    return p if probe.returncode == 0 else unavailable()
+
+
+def test_typescript_required_in_ci_is_not_a_silent_skip(monkeypatch, tmp_path):
+    monkeypatch.setenv("INFRAGRAM_TEST_REQUIRE_TYPESCRIPT", "1")
+    monkeypatch.setenv("INFRAGRAM_TEST_TYPESCRIPT", str(tmp_path / "missing"))
+    monkeypatch.setattr(shutil, "which", lambda _binary: "/local/node")
+    with pytest.raises(pytest.fail.Exception, match="TypeScript"):
+        _typescript()
+
+
+def test_typescript_uses_explicit_package_without_global_npm(monkeypatch, tmp_path):
+    monkeypatch.setenv("INFRAGRAM_TEST_REQUIRE_TYPESCRIPT", "1")
+    monkeypatch.setenv("INFRAGRAM_TEST_TYPESCRIPT", str(tmp_path))
+    monkeypatch.setattr(shutil, "which", lambda binary: "/local/node" if binary == "node" else None)
+
+    def probe(args, **_options):
+        assert args[0] == "node"
+        assert args[-1] == str(tmp_path)
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(subprocess, "run", probe)
+    assert _typescript() == str(tmp_path)
 
 
 def test_syntax_tree_is_unchanged(tmp_path):

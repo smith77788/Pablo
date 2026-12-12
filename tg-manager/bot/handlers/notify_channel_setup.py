@@ -15,7 +15,7 @@ from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from services import bot_notify_routes as routes
 
-from bot.callbacks import BmCb
+from bot.callbacks import BmCb, NOTIFY_SETTINGS_ORIGIN
 from bot.utils.op_helpers import safe_answer, terminal_kb
 from bot.utils.owner_error import owner_error
 
@@ -33,9 +33,20 @@ def _private(message) -> bool:
     return bool(message and message.chat.type == "private")
 
 
-def _cancel_keyboard():
+def _route_action(action: str, *args, origin: int = 0) -> str:
+    # The optional last field is presentation only. Old workers ignore it
+    # while using the same action and resource argument on a rolling deploy.
+    scope = ("s",) if origin == NOTIFY_SETTINGS_ORIGIN else ()
+    return ":".join(("nroute", action, *(str(arg) for arg in args), *scope))
+
+
+def _notifications_back(origin: int) -> BmCb:
+    return BmCb(action="notifications", page=NOTIFY_SETTINGS_ORIGIN if origin == NOTIFY_SETTINGS_ORIGIN else 0)
+
+
+def _cancel_keyboard(origin: int = 0):
     kb = InlineKeyboardBuilder()
-    kb.button(text="✖️ Отмена", callback_data="nroute:cancel")
+    kb.button(text="✖️ Отмена", callback_data=_route_action("cancel", origin=origin))
     return kb.as_markup()
 
 
@@ -69,19 +80,19 @@ async def verify_destination(bot, reference, owner_id: int) -> tuple[int, str]:
     return int(chat.id), str(chat.title or chat.id)
 
 
-def _crm_button(kb):
+def _crm_button(kb, origin: int = 0):
     from bot.handlers.inline_workspace import app_button
 
     button = app_button("📇 Открыть CRM", "deals")
     if button is None:
         # Keep a real, owner-scoped native CRM entry when the Mini App URL is
         # not configured, rather than linking to an unusable or generic page.
-        kb.button(text="📇 Открыть CRM", callback_data="nroute:crm")
+        kb.button(text="📇 Открыть CRM", callback_data=_route_action("crm", origin=origin))
     else:
         kb.row(button)
 
 
-async def show_destinations(message, pool, owner_id: int):
+async def show_destinations(message, pool, owner_id: int, *, origin: int = 0):
     if not _private(message):
         return
     kb = InlineKeyboardBuilder()
@@ -111,11 +122,11 @@ async def show_destinations(message, pool, owner_id: int):
         status = "Маршрут включён" if enabled else "Маршрут на паузе"
         issue = " · была ошибка" if row.get("last_error") else ""
         lines.append(f"\n{html.escape(brief)} · {status}{issue}")
-        kb.button(text=f"🧪 Проверить: {title}"[:64], callback_data=f"nroute:test:{int(row['id'])}")
+        kb.button(text=f"🧪 Проверить: {title}"[:64], callback_data=_route_action("test", int(row["id"]), origin=origin))
     if items is not None:
-        kb.button(text="➕ Указать канал", callback_data="nroute:add")
-    _crm_button(kb)
-    kb.button(text="◀️ Уведомления", callback_data=BmCb(action="notifications"))
+        kb.button(text="➕ Указать канал", callback_data=_route_action("add", origin=origin))
+    _crm_button(kb, origin)
+    kb.button(text="◀️ Уведомления", callback_data=_notifications_back(origin))
     kb.adjust(1)
     await message.answer("\n".join(lines), parse_mode="HTML", reply_markup=kb.as_markup())
 
@@ -141,28 +152,28 @@ async def cmd_notify_channel(message: Message, pool, state: FSMContext):
 
 
 @router.callback_query(BmCb.filter(F.action == "notify_destinations"))
-async def cb_notify_destinations(callback: CallbackQuery, pool, state: FSMContext):
+async def cb_notify_destinations(callback: CallbackQuery, callback_data: BmCb, pool, state: FSMContext):
     await safe_answer(callback)
     if not _private(callback.message):
         return
     await state.clear()
-    await show_destinations(callback.message, pool, callback.from_user.id)
+    await show_destinations(callback.message, pool, callback.from_user.id, origin=callback_data.page)
 
 
-async def _scope_keyboard(pool, owner_id: int, page: int = 0):
+async def _scope_keyboard(pool, owner_id: int, page: int = 0, *, origin: int = 0):
     rows = await pool.fetch(
         "SELECT bot_id, username, first_name FROM managed_bots WHERE added_by=$1 AND is_active "
         "AND deleted_at IS NULL ORDER BY bot_id LIMIT $2 OFFSET $3", owner_id, _PAGE + 1, page * _PAGE)
     kb = InlineKeyboardBuilder()
-    kb.button(text="Все мои ресурсы, включая новые", callback_data="nroute:all")
+    kb.button(text="Все мои ресурсы, включая новые", callback_data=_route_action("all", origin=origin))
     for row in rows[:_PAGE]:
         title = ("@" + row["username"]) if row.get("username") else (row.get("first_name") or str(row["bot_id"]))
-        kb.button(text=str(title)[:64], callback_data=f"nroute:pick:{int(row['bot_id'])}")
+        kb.button(text=str(title)[:64], callback_data=_route_action("pick", int(row["bot_id"]), origin=origin))
     if page:
-        kb.button(text="◀️ Назад", callback_data=f"nroute:page:{page - 1}")
+        kb.button(text="◀️ Назад", callback_data=_route_action("page", page - 1, origin=origin))
     if len(rows) > _PAGE:
-        kb.button(text="Далее ▶️", callback_data=f"nroute:page:{page + 1}")
-    kb.button(text="✖️ Отмена", callback_data="nroute:cancel")
+        kb.button(text="Далее ▶️", callback_data=_route_action("page", page + 1, origin=origin))
+    kb.button(text="✖️ Отмена", callback_data=_route_action("cancel", origin=origin))
     kb.adjust(1)
     return kb.as_markup()
 
@@ -175,6 +186,8 @@ async def cb_notify_setup(callback: CallbackQuery, pool, state: FSMContext):
     uid = callback.from_user.id
     parts = (callback.data or "").split(":")
     action = parts[1] if len(parts) > 1 else ""
+    expected = 3 if action in ("test", "pick", "page") else 2
+    origin = NOTIFY_SETTINGS_ORIGIN if len(parts) == expected + 1 and parts[-1] == "s" else 0
     if action == "crm":
         # The callback can only be followed in private chat. CRM reads use
         # callback.from_user.id as the owner, not the destination/channel.
@@ -188,20 +201,22 @@ async def cb_notify_setup(callback: CallbackQuery, pool, state: FSMContext):
             # /menu. Отказ должен возвращать туда, откуда пришёл.
             await callback.message.answer(
                 "Не удалось открыть CRM. Откройте /notifychannel и повторите.",
-                reply_markup=terminal_kb(back=BmCb(action="notifications")))
+                reply_markup=terminal_kb(back=_notifications_back(origin)))
         return
     await safe_answer(callback)
     if action == "cancel":
         await state.clear()
-        await show_destinations(callback.message, pool, uid)
+        await show_destinations(callback.message, pool, uid, origin=origin)
         return
     if action == "add":
         await state.clear()
         await state.set_state(NotifyChannelSetup.channel)
+        if origin:
+            await state.update_data(notify_origin=origin)
         await callback.message.answer(
             "Добавьте этого бота администратором канала-приёмника с правом публикации. "
             "Затем перешлите сюда сообщение канала или отправьте его @имя / ID -100…\n"
-            "Вы тоже должны быть администратором этого канала.", reply_markup=_cancel_keyboard())
+            "Вы тоже должны быть администратором этого канала.", reply_markup=_cancel_keyboard(origin))
         return
     try:
         if action == "test":
@@ -214,7 +229,7 @@ async def cb_notify_setup(callback: CallbackQuery, pool, state: FSMContext):
             await asyncio.wait_for(callback.bot.send_message(chat_id, "🔔 Проверка канала уведомлений Infragram. Канал доступен."), timeout=15)
             await callback.message.answer(
                 "✅ Проверочное сообщение отправлено в выбранный канал.",
-                reply_markup=terminal_kb(back=BmCb(action="notifications")))
+                reply_markup=terminal_kb(back=_notifications_back(origin)))
             return
         if await state.get_state() != NotifyChannelSetup.scope.state:
             raise ValueError("Настройка устарела. Откройте /notifychannel заново.")
@@ -222,7 +237,7 @@ async def cb_notify_setup(callback: CallbackQuery, pool, state: FSMContext):
             page = int(parts[2])
             if not 0 <= page <= 1000:
                 raise ValueError("Неверная страница")
-            await callback.message.answer("Выберите ресурсы:", reply_markup=await _scope_keyboard(pool, uid, page))
+            await callback.message.answer("Выберите ресурсы:", reply_markup=await _scope_keyboard(pool, uid, page, origin=origin))
             return
         if action not in ("all", "pick"):
             raise ValueError("Неизвестное действие")
@@ -252,7 +267,7 @@ async def cb_notify_setup(callback: CallbackQuery, pool, state: FSMContext):
             f"Ресурсы: {html.escape(resource_label)}\n"
             "Личные уведомления не отключены. Настроить ещё: /notifychannel",
             parse_mode="HTML",
-            reply_markup=terminal_kb(back=BmCb(action="notifications")))
+            reply_markup=terminal_kb(back=_notifications_back(origin)))
     except (ValueError, KeyError, IndexError) as exc:
         # Текст исключения — наружу только через дверь owner_error: она чистит
         # секреты и переводит английскую фразу, а KeyError/IndexError — это
@@ -260,28 +275,32 @@ async def cb_notify_setup(callback: CallbackQuery, pool, state: FSMContext):
         await callback.message.answer(
             owner_error(exc) if isinstance(exc, ValueError)
             else "Настройка устарела. Повторите /notifychannel.",
-            reply_markup=terminal_kb(back=BmCb(action="notifications")))
+            reply_markup=terminal_kb(back=_notifications_back(origin)))
     except Exception:
         log.exception("notify_channel_setup: action failed owner=%s action=%s", uid, action)
         await callback.message.answer(
             "Не удалось проверить права или сохранить настройку. "
             "Проверьте права бота и повторите /notifychannel.",
-            reply_markup=terminal_kb(back=BmCb(action="notifications")))
+            reply_markup=terminal_kb(back=_notifications_back(origin)))
 
 
 @router.message(NotifyChannelSetup.channel)
 async def msg_notify_destination(message: Message, pool, state: FSMContext):
     if not _private(message):
         return
+    origin = 0
     try:
+        data = await state.get_data()
+        if data.get("notify_origin") == NOTIFY_SETTINGS_ORIGIN:
+            origin = NOTIFY_SETTINGS_ORIGIN
         chat_id, title = await verify_destination(message.bot, channel_reference(message), message.from_user.id)
-        keyboard = await _scope_keyboard(pool, message.from_user.id)
+        keyboard = await _scope_keyboard(pool, message.from_user.id, origin=origin)
         await state.update_data(notify_chat_id=chat_id)
         await state.set_state(NotifyChannelSetup.scope)
         await message.answer(f"Канал: {html.escape(title)}\nВыберите, о каких ресурсах получать события:",
                              parse_mode="HTML", reply_markup=keyboard)
     except ValueError as exc:
-        await message.answer(owner_error(exc), reply_markup=_cancel_keyboard())
+        await message.answer(owner_error(exc), reply_markup=_cancel_keyboard(origin))
     except Exception:
         log.exception("notify_channel_setup: destination check failed owner=%s", message.from_user.id)
-        await message.answer("Не удалось проверить канал. Добавьте бота администратором и повторите ввод.", reply_markup=_cancel_keyboard())
+        await message.answer("Не удалось проверить канал. Добавьте бота администратором и повторите ввод.", reply_markup=_cancel_keyboard(origin))
