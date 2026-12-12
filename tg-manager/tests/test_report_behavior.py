@@ -507,3 +507,21 @@ def test_complaint_submit_derives_msg_ids_from_evidence_links():
     src = inspect.getsource(mp)
     assert "msg_ids" in src and "t\\.me/" in src or "t.me/" in src
     assert 'mode = "msg"' in src
+
+
+def test_case_category_is_abuse_category_not_tg_reason():
+    """Журнал дел: category — категория abuse (scam), не ключ MTProto (fake)."""
+    from services import abuse_report as ar
+
+    assert ar.category_for_tg_reason("fake") == "scam"
+    assert ar.category_for_tg_reason("childabuse") == "csam"
+    assert ar.category_for_tg_reason("drugs") == "drugs"
+    assert ar.category_for_tg_reason("porn") == "porn"
+    assert ar.category_for_tg_reason("personal") == "privacy"
+    assert ar.category_for_tg_reason("spam") == "spam"
+    # Не поднимаем до более тяжёлой категории
+    assert ar.category_for_tg_reason("violence") == "other"
+    assert ar.category_for_tg_reason("other") == "other"
+    # Обратимость: категория → повод → категория для точных пар
+    for cat in ("scam", "csam", "drugs", "spam", "privacy", "other"):
+        assert ar.category_for_tg_reason(ar.tg_reason_for(cat)) in (cat, "porn")
