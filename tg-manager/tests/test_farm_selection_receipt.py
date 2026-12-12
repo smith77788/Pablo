@@ -1,5 +1,6 @@
 """Bounded reporting only: all pools and Telegram interactions are synthetic."""
 import asyncio
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
 import pytest
@@ -77,17 +78,23 @@ def test_tend_saves_observed_skip_without_pretending_to_send(monkeypatch, reason
     from services import op_worker
 
     events = []
+    due_at = datetime(2026, 12, 12, 8, tzinfo=timezone.utc)
     class Pool:
         async def fetch(self, sql, *args):
             assert args[0] == 5
             if "kind IN ('channel','group')" in sql:
                 return [{"id": 9, "creator_acc_id": 7, "profile_id": None,
-                         "backup_acc_id": 8 if reason == "backup_ineligible" else None}]
+                         "backup_acc_id": 8 if reason == "backup_ineligible" else None,
+                         "next_post_at": due_at, "tg_id": -100123, "kind": "channel"}]
             assert "b.kind='bot'" in sql
             return []
 
         async def execute(self, sql, *args):
-            if "ANY($1::bigint[])" in sql:
+            if "FROM unnest($3::bigint[]" in sql:
+                assert reason == "backup_ineligible"
+                assert args == (5, 88, [9], [due_at], [8], [7], [-100123], ["channel"])
+                events.append("backup defer")
+            elif "ANY($1::bigint[])" in sql:
                 # lease_denied: аренда занята другой операцией. Сдвигаем срок
                 # вперёд (без last_error, пачкой), иначе ресурс остаётся
                 # просроченным и планировщик каждые 15 минут плодит пустую
@@ -113,6 +120,7 @@ def test_tend_saves_observed_skip_without_pretending_to_send(monkeypatch, reason
     assert result["status"] == "done" and result["ok"] == 0
     assert result["post_fail"] == 0 and result["notify_owner"] is False
     expected_events = {"creator_ineligible": ["original defer"],
+                       "backup_ineligible": ["backup defer"],
                        "lease_denied": ["lease defer"]}.get(reason, [])
     assert events == expected_events
     assert post.await_count == int(reason in {"notext","dup"})
