@@ -452,8 +452,10 @@ def test_reporter_ui_reason_keys_map_to_childabuse_and_fake():
 def test_reporter_html_uses_canonical_reason_keys():
     from pathlib import Path
     html = (Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text()
+    # Границы — сам <select>, а не окно фиксированной длины: сдвиг вёрстки
+    # не должен молча превращать «ключа нет» в правду.
     start = html.index('id="reporterReason"')
-    block = html[start:start + 600]
+    block = html[start:html.index("</select>", start)]
     assert 'value="childabuse"' in block
     assert 'value="fake"' in block
     assert "child_abuse" not in block
@@ -511,8 +513,6 @@ def test_complaint_submit_derives_msg_ids_from_evidence_links():
 
 def test_case_category_is_abuse_category_not_tg_reason():
     """Журнал дел: category — категория abuse (scam), не ключ MTProto (fake)."""
-    from services import abuse_report as ar
-
     assert ar.category_for_tg_reason("fake") == "scam"
     assert ar.category_for_tg_reason("childabuse") == "csam"
     assert ar.category_for_tg_reason("drugs") == "drugs"
