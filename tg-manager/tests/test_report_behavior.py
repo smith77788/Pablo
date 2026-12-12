@@ -458,3 +458,17 @@ def test_reporter_html_uses_canonical_reason_keys():
     assert 'value="fake"' in block
     assert "child_abuse" not in block
     assert "fake_account" not in block
+
+
+def test_mass_report_and_reporter_share_canonical_reason_keys():
+    """Один набор ключей причины на массовой жалобе и репортинге."""
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text()
+    mr = html[html.index('id="mrReason"'):html.index('id="mrReason"') + 800]
+    assert 'value="childabuse"' in mr
+    assert 'value="fake"' in mr
+    for key in ("spam", "violence", "porn", "drugs", "personal", "other"):
+        assert f'value="{key}"' in mr
+    # Нет устаревших ключей, которые бы падали в Other/400
+    assert "child_abuse" not in mr
+    assert "fake_account" not in mr
