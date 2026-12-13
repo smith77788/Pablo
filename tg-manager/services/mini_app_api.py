@@ -4289,22 +4289,51 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             prem_suffix = " (только Premium)" if premium_only else ""
             label = f"Подписчики/участники: {target} × {len(account_ids)} акк.{prem_suffix}"
         else:  # bot_starts
-            from services.boost_engine import parse_channel_ref
-            bot_username = parse_channel_ref((body.get("bot_username") or "").strip()).lstrip("@")
+            from services.boost_engine import parse_bot_username
+            bot_username = parse_bot_username(body.get("bot_username") or "")
             payload = (body.get("payload") or "").strip() or None
             premium_only = bool(body.get("premium_only"))
             if not bot_username:
-                return _err("Укажите @username бота", 400)
+                return _err("Укажите ссылку на бота или @username", 400)
+            try:
+                starts_per_min = int(body.get("starts_per_min") or 3)
+            except (TypeError, ValueError):
+                starts_per_min = 3
+            if starts_per_min not in (1, 2, 3, 5):
+                return _err("Ритм: 1, 2, 3 или 5 /start в минуту", 400)
+            try:
+                starts_per_account = int(body.get("starts_per_account") or 5)
+            except (TypeError, ValueError):
+                starts_per_account = 5
+            if not 1 <= starts_per_account <= 200:
+                return _err("Число /start на аккаунт: 1–200", 400)
+            # Явный выбор аккаунтов сильнее «N лучших».
+            picked = [int(x) for x in (body.get("account_ids") or []) if str(x).isdigit()]
+            if picked:
+                picked = list(dict.fromkeys(picked))[:200]
+                rows = await _safe_fetch(pool,
+                    "SELECT id FROM tg_accounts "
+                    "WHERE owner_id=$1 AND is_active=TRUE AND session_str IS NOT NULL "
+                    "AND id = ANY($2::bigint[]) "
+                    "AND (cooldown_until IS NULL OR cooldown_until < NOW()) "
+                    "ORDER BY trust_score DESC NULLS LAST",
+                    uid, picked)
+                account_ids = [r["id"] for r in (rows or [])]
+                if not account_ids:
+                    return _err("Выбранные аккаунты недоступны (неактивны / кулдаун)", 400)
             op_type = "boost_bot_starts"
             params = {
                 "bot_username": bot_username,
                 "payload": payload,
                 "account_ids": account_ids,
                 "premium_only": premium_only,
+                "starts_per_min": starts_per_min,
+                "starts_per_account": starts_per_account,
             }
-            total = len(account_ids)
+            total = len(account_ids) * starts_per_account
             prem_suffix = " (только Premium)" if premium_only else ""
-            label = f"Старты в боте: @{bot_username} × {len(account_ids)} акк.{prem_suffix}"
+            label = (f"Старты в боте: @{bot_username} × {len(account_ids)} акк."
+                     f" × {starts_per_account} /start @ {starts_per_min}/мин{prem_suffix}")
 
         # «Растянуть по времени» — для просмотров и реакций: их исполнители
         # делят окно на паузы между аккаунтами. Значение — из списка экрана.
@@ -11798,7 +11827,12 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             body = await request.json()
         except Exception:
             body = {}
-        action_id = (body.get("id") or "").strip()
+        # Ключ подсказки — строка. Число или список в id раньше роняли ручку
+        # в 500 на .strip(): кривое тело — ошибка клиента, а не сервера.
+        raw_id = body.get("id") if isinstance(body, dict) else None
+        if raw_id is not None and not isinstance(raw_id, str):
+            return _err("Неверный идентификатор подсказки", 400)
+        action_id = (raw_id or "").strip()
         try:
             result = await _apply_next_action(pool, uid, action_id)
             if result.get("error"):
