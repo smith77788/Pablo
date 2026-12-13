@@ -749,7 +749,8 @@ async def upload_to_s3(payload: bytes, filename: str) -> Optional[str]:
     url, headers = s3_sign_put(cfg, key, payload, datetime.now(timezone.utc))
     timeout = aiohttp.ClientTimeout(total=_SEND_TIMEOUT_S)
     async with aiohttp.ClientSession(timeout=timeout) as http:
-        async with http.put(url, data=payload, headers=headers) as r:
+        # The signature covers this endpoint. Never forward the archive on a redirect.
+        async with http.put(url, data=payload, headers=headers, allow_redirects=False) as r:
             if r.status >= 300:
                 # Provider error bodies can include private request details.
                 raise _BackupS3Rejected(r.status)
