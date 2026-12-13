@@ -81,6 +81,17 @@ try {
       const summary = page.locator('#summaryWrap');
       await summary.getByText(scenario === 'error' ? 'Не удалось загрузить итоги'
         : scenario === 'empty' ? 'Пока нечего проверять' : 'Проверьте очередь',{exact:true}).waitFor();
+      if (frequent) {
+        const cold = await page.evaluate(() => window.__lzQuiet(() => ({
+          chunks: (window.__lzTrace || []).filter(value => value.startsWith('@')),
+          dormant: ['s-accdetail','s-contactedit','s-stars','mo-starsexp'].map(
+            id => !!document.querySelector('#' + id + '[data-lz]')),
+        })));
+        console.log(JSON.stringify({width, coldMarkup: cold.chunks.length, dormant: cold.dormant}));
+        assert.ok(!cold.chunks.some(value => value.includes('home-primary')),
+          'deduplicating Home shortcuts must not hydrate other screens');
+        assert.deepEqual(cold.dormant, [true,true,true,true]);
+      }
       const home = page.locator('#s-home');
       const quick = home.locator('.qa-grid').first();
       const initial = await quick.boundingBox();
@@ -141,6 +152,11 @@ try {
           assert.equal(await usage.getByRole('button').count(),4);
           const sample=await usage.getByRole('button').evaluateAll(es=>es.map(el=>Math.round(el.getBoundingClientRect().top)));
           assert.equal(new Set(sample).size,1,'four shortcuts must fit one row');
+          // Auth schedules one recovery probe independently of shortcut changes.
+          const recovery = '/api/miniapp/organism/pending_open';
+          if (!requests.includes(recovery)) {
+            await page.waitForResponse(r => new URL(r.url()).pathname === recovery);
+          }
           const apiBefore=requests.length;
           await page.evaluate(()=>uxNavPin('Конкуренты','🗂','openCompetitors();'));
           assert.equal(await normal.count(),0);
@@ -149,7 +165,7 @@ try {
           await page.evaluate(()=>uxNavPin('Конкуренты','🗂','openCompetitors();'));
           assert.equal(await normal.count(),1);
           assert.equal(await usage.getByRole('button',{name:'Поиск'}).count(),0);
-          assert.equal(requests.length,apiBefore,'pin/repaint should not start a network request');
+          assert.equal(requests.length,apiBefore,'pin/repaint should not start a network request: ' + requests.slice(apiBefore).join(', '));
           await normal.focus();
           await normal.press('Enter');
           await page.locator('#s-competitors.show').waitFor();

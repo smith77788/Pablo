@@ -14040,12 +14040,14 @@ function replayAction(onclick) {
 // Один и тот же вызов с завершающей точкой с запятой занимает только одно место;
 // разные аргументы (например, общий и проектный журнал) не смешиваем.
 function renderFrequent() {
+  const home = document.getElementById('s-home');
   const wrap = document.getElementById('freqWrap');
   const list = document.getElementById('freqList');
-  if (!wrap || !list) return;
+  if (!home || !wrap || !list) return;
   const key = value => value.trim().replace(/;+$/, '').trim();
-  const shown = new Set(Array.from(document.querySelectorAll(
-    '#s-home :is(.home-primary,#homeResume,#homePinned) [onclick]'),
+  // Scope to the mounted Home: a document scan hydrates unrelated lazy screens.
+  const shown = new Set(Array.from(home.querySelectorAll(
+    ':scope :is(.home-primary,#homeResume,#homePinned) [onclick]'),
     node => key(node.getAttribute('onclick'))));
   const ranked = Object.entries(_freqLoad())
     .map(([onclick, e]) => ({ ...e, onclick }))
