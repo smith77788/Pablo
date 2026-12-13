@@ -563,6 +563,16 @@ async function exportAccountsJson() {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка экспорта')); }
 }
 
+// Выгрузка флота таблицей (CSV). Это НЕ дубль выгрузки JSON: там учётная
+// карточка (кластер, прогрев, есть ли прокси), а здесь рабочие факты —
+// доверие, состояние, кулдаун и когда аккаунт использовали в последний раз.
+// Ручка жила в продукте без единой двери: её путь оказался началом пути
+// `/api/miniapp/accounts/export_json`, и сторож достижимости считал её
+// вызванной (мерка исправлена в tests/test_every_route_has_a_door.py).
+async function exportAccountsCsv() {
+  await openTicketLink('/api/miniapp/accounts/export', '⬇️ Таблица флота готова');
+}
+
 // ── Account Detail ─────────────────────────────────────
 let _accCardSequence = 0;
 async function openAccount(accId) {

@@ -43,6 +43,7 @@
 from __future__ import annotations
 
 import pathlib
+import re
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -140,11 +141,21 @@ def _assembled_from_prefix(path: str, front: str) -> bool:
     return glued and named
 
 
+# ПОДСТРОКА — НЕ ВЫЗОВ. Префикс ручки искался обычным `in`, а путь одной ручки
+# бывает началом пути другой: `/api/miniapp/sales/order` — это начало живого
+# `/api/miniapp/sales/orders`. Поэтому правка заказа (PATCH .../order/{oid}) всю
+# жизнь считалась достижимой, хотя её не звал ни один экран: бот принимал
+# заказы, а владелец мог только смотреть. Требуем, чтобы сразу за префиксом шёл
+# разделитель, а не продолжение слова.
+def _prefix_called(prefix: str, front: str) -> bool:
+    return re.search(re.escape(prefix) + r"(?![A-Za-z0-9_-])", front) is not None
+
+
 def _doorless(front: str | None = None) -> list[str]:
     front = _front_source() if front is None else front
     out = []
     for p in _miniapp_paths():
-        if p.split("{")[0].rstrip("/") not in front:
+        if not _prefix_called(p.split("{")[0].rstrip("/"), front):
             if _assembled_from_prefix(p, front):
                 continue
             out.append(p)
@@ -229,8 +240,6 @@ def test_no_path_is_assembled_from_the_prefix():
     Путь, собранный из префикса и переменной, был бы дверью, которой мерка не
     видит, — и тогда живая ручка попала бы в опись долга.
     """
-    import re
-
     front = _front_source()
     bad = re.findall(r"""['"`]/api/miniapp/?['"`]\s*\+|`/api/miniapp/\$\{""", front)
     assert not bad, (
