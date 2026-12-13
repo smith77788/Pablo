@@ -201,6 +201,67 @@ async def test_multi_mailbox_still_blocks_an_actual_repeat():
     assert seen == [] and res["sent"] == 0
 
 
+@pytest.mark.asyncio
+async def test_multi_mailbox_sends_after_in_app_journal_in_the_same_request():
+    """Аккаунты + ящики в одном запросе: письма не дублируют in-app журнал.
+
+    in-app ветка кладёт abuse_reports с тем же evidence_fingerprint. Без
+    `check_duplicate=False` send_report_multi считал письма повтором только
+    что созданного in-app дела и не отправлял ни одного.
+    """
+    sent: list[str] = []
+
+    async def fake_mailbox(_pool, _owner, mailbox_id=None):
+        return {"id": int(mailbox_id), "email": f"m{mailbox_id}@example.com",
+                "smtp_host": "smtp", "smtp_port": 465, "smtp_pass": "",
+                "auth_type": "oauth", "oauth_provider": "gmail",
+                "oauth_refresh_token": "", "oauth_access_token": "",
+                "oauth_expires_at": None}
+
+    async def fake_send(mb, rcpts, subj, body):
+        sent.append(mb["email"])
+        return True, ""
+
+    async def fake_store(*a, **k):
+        return None
+
+    async def dup_after_in_app(_pool, _owner, clean, **k):
+        # Журнал in-app уже лежит — fingerprint совпадает.
+        return {"ref_id": "AR-INAPP", "status": "submitted",
+                "created_at": "2026-01-01T00:00:00"}
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(ar, "_primary_mailbox", fake_mailbox)
+    monkeypatch.setattr(ar, "_store", fake_store)
+    monkeypatch.setattr(ar, "find_recent_duplicate", dup_after_in_app)
+    try:
+        res = await ar.send_report_multi(
+            FakePool(), 42, _ok_data(), [11, 22], send_fn=fake_send,
+            check_duplicate=False)
+    finally:
+        monkeypatch.undo()
+    assert res["status"] == "sent" and res["sent"] == 2
+    assert sent == ["m11@example.com", "m22@example.com"]
+
+
+def test_complaint_submit_skips_duplicate_recheck_for_mailboxes():
+    """Ручка жалобы обязана слать письма без повторного дедупа (in-app уже лёг)."""
+    import ast
+    from pathlib import Path
+    src = Path(ar.__file__).with_name("mini_app_protection.py").read_text("utf-8")
+    tree = ast.parse(src)
+    calls = [n for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "send_report_multi"]
+    assert calls, "send_report_multi не найден в mini_app_protection"
+    for call in calls:
+        keys = {kw.arg for kw in call.keywords}
+        assert "check_duplicate" in keys, (
+            "complaint_submit зовёт send_report_multi без check_duplicate=False — "
+            "письма после in-app снова станут «дублем»")
+        assert any(kw.arg == "check_duplicate" and getattr(kw.value, "value", None) is False
+                   for kw in call.keywords), "check_duplicate должен быть False"
+
+
 def test_migration_registered():
     import os
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
