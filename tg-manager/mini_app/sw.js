@@ -27,11 +27,16 @@ self.addEventListener('install', function (e) {
 
 self.addEventListener('activate', function (e) {
   e.waitUntil(
-    caches.keys().then(function (keys) {
+    Promise.resolve().then(function () {
+      return caches.keys();
+    }).catch(function () { return []; }).then(function (keys) {
+      // If storage is unavailable, the network-only worker can still take over.
+      // An undeleted slot is never read by this worker.
       return Promise.all(keys.filter(function (key) {
         return LEGACY_SHELL_CACHE.test(key);
       }).map(function (key) {
-        return caches.delete(key);
+        return Promise.resolve().then(function () { return caches.delete(key); })
+          .catch(function () { return false; });
       }));
     }).then(function () { return self.clients.claim(); })
   );

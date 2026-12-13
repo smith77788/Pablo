@@ -72,6 +72,42 @@ async function dispatch(event, request) {
     assert.equal(claims, 1);
     break;
   }
+  case 'cleanup-enumeration-error': {
+    caches.keys = async () => { throw Error('storage unavailable'); };
+    await dispatch('activate');
+    assert.equal(claims, 1);
+    assert.deepEqual(mutations, []);
+    break;
+  }
+  case 'cleanup-delete-error': {
+    for (const key of ['infragram-shell-v4', 'infragram-shell-v5', 'workspace-static']) {
+      await caches.open(key);
+    }
+    const originalDelete = caches.delete;
+    let attemptedDelete, releaseDelete;
+    const deleteStarted = new Promise(resolve => { attemptedDelete = resolve; });
+    const deleteGate = new Promise(resolve => { releaseDelete = resolve; });
+    caches.delete = async key => {
+      if (key.endsWith('v4')) throw Error('one cache cannot be removed');
+      attemptedDelete();
+      await deleteGate;
+      return originalDelete(key);
+    };
+    const activation = dispatch('activate');
+    // Keep the old candidate's rejection observable without an unhandled-rejection race.
+    activation.catch(() => {});
+    try {
+      await deleteStarted;
+      assert.equal(claims, 0, 'activation did not await the healthy cleanup');
+    } finally {
+      releaseDelete();
+    }
+    await activation;
+    assert.equal(claims, 1);
+    assert.deepEqual(await caches.keys(), ['infragram-shell-v4', 'workspace-static']);
+    assert.deepEqual(mutations, []);
+    break;
+  }
   case 'pass-through': {
     for (const request of [req('screens/settings.js', 'same-origin'), req('ui_kit.css', 'same-origin'),
                           req('/api/fixture'), req('api/fixture'), req('/outside'), req('elsewhere'),
@@ -118,7 +154,7 @@ async function dispatch(event, request) {
 """
 
 
-@pytest.mark.parametrize("scenario", ("cleanup", "pass-through", "online", "offline"))
+@pytest.mark.parametrize("scenario", ("cleanup", "cleanup-enumeration-error", "cleanup-delete-error", "pass-through", "online", "offline"))
 def test_offline_worker_is_a_standalone_recovery_page(scenario):
     if not shutil.which("node"):
         pytest.skip("нужен node")
