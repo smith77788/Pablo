@@ -48,7 +48,7 @@ function inTelegram() { return true; }
 
 
 def test_my_choice_beats_the_client_theme():
-    out = _run(_STAND + _fn("savedScheme") + _fn("scheme") + r"""
+    out = _run(_STAND + _fn("savedScheme") + _fn("savedSkin") + _fn("scheme") + r"""
 const auto = scheme();                 // клиент светлый — берём светлую
 _LS[THEME_KEY] = 'dark';
 const mine = scheme();
@@ -68,7 +68,7 @@ var localStorage = { getItem() { throw new Error('заблокировано'); 
 var tg = { colorScheme: 'dark' };
 var mq = { matches: false };
 function inTelegram() { return true; }
-""" + _fn("savedScheme") + _fn("scheme") + r"""
+""" + _fn("savedScheme") + _fn("savedSkin") + _fn("scheme") + r"""
 console.log(JSON.stringify({scheme: scheme()}));
 """)
     assert out == {"scheme": "dark"}
@@ -84,3 +84,88 @@ def test_the_switch_is_on_the_settings_screen():
     for v in ("'auto'", "'light'", "'dark'"):
         assert v in HTML
     assert "Авто" in HTML and "Светлая" in HTML and "Тёмная" in HTML
+
+
+# ── Тема «EVA» (пульт NERV, по мотивам EVA-UI) ─────────────────────────────
+
+CSS_EVA = (ROOT / "mini_app" / "theme_eva.css").read_text(encoding="utf-8")
+
+
+def test_eva_is_a_dark_skin_on_top_of_the_owner_choice():
+    """EVA всегда тёмная и сильнее клиента; мусор в хранилище — не EVA."""
+    out = _run(_STAND + _fn("savedScheme") + _fn("savedSkin") + _fn("scheme") + r"""
+_LS[THEME_KEY] = 'eva';
+const eva = {scheme: scheme(), skin: savedSkin()};
+_LS[THEME_KEY] = 'EVA';
+const junk = {scheme: scheme(), skin: savedSkin()};
+_LS[THEME_KEY] = 'dark';
+const dark = {scheme: scheme(), skin: savedSkin()};
+console.log(JSON.stringify({eva, junk, dark}));
+""")
+    assert out == {"eva": {"scheme": "dark", "skin": "eva"},
+                   "junk": {"scheme": "light", "skin": ""},
+                   "dark": {"scheme": "dark", "skin": ""}}
+
+
+def test_eva_survives_a_broken_storage():
+    out = _run("""
+var THEME_KEY = 'infragram_theme';
+var localStorage = { getItem() { throw new Error('заблокировано'); } };
+""" + _fn("savedSkin") + r"""
+console.log(JSON.stringify({skin: savedSkin()}));
+""")
+    assert out == {"skin": ""}
+
+
+def test_eva_is_offered_in_settings_and_wired_end_to_end():
+    assert "{ value: 'eva', label: '⚠️ Ева' }" in HTML
+    assert "mode === 'eva'" in HTML.split("window.__setTheme = function")[1][:400]
+    assert "savedSkin() || savedScheme()" in HTML
+    # Атрибут ставится и снимается — иначе выключенная EVA оставалась бы до перезапуска.
+    assert "root.setAttribute('data-skin', skin)" in HTML and "root.removeAttribute('data-skin')" in HTML
+    assert '<link rel="stylesheet" href="theme_eva.css">' in HTML
+    # Стили EVA подключены ПОСЛЕ основных, иначе базовая палитра их перекроет.
+    assert HTML.index('href="theme_eva.css"') > HTML.index('href="ui_kit.css"')
+
+
+def test_eva_css_only_acts_under_the_skin_attribute():
+    """Без выбора EVA приложение выглядит как раньше: каждое правило под data-skin."""
+    body = re.sub(r"/\*[\s\S]*?\*/", "", CSS_EVA)
+    body = re.sub(r"@font-face\{[^}]*\}", "", body)
+    body = re.sub(r"@media[^{]*\{", "", body)
+    sels = [s.strip() for s in re.findall(r"([^{}]+)\{", body)]
+    assert sels, "в theme_eva.css не найдено правил"
+    for sel in sels:
+        for part in sel.split(","):
+            assert 'data-skin="eva"' in part, f"правило вне темы EVA: {part!r}"
+
+
+def test_eva_fonts_are_ours_and_exist():
+    """CSP пускает шрифты только со своего адреса — файлы обязаны лежать рядом."""
+    urls = re.findall(r"url\(([^)]+)\)", CSS_EVA)
+    assert urls
+    for u in urls:
+        assert not u.startswith(("http", "//")), u
+        assert (ROOT / "mini_app" / u).is_file(), u
+    # Кириллица обязана быть у основного шрифта — интерфейс по-русски.
+    assert "roboto-condensed-cyrillic" in CSS_EVA and "oswald-cyrillic" in CSS_EVA
+
+
+def _lum(h):
+    c = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    c = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in c]
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+
+def _contrast(a, b):
+    x, y = _lum(a), _lum(b)
+    return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+
+
+def test_eva_palette_is_readable():
+    v = dict(re.findall(r"--([a-z0-9-]+):(#[0-9a-f]{6})", CSS_EVA))
+    for name, need in (("text", 7), ("hint", 4.5), ("accent", 4.5), ("red", 4.5),
+                       ("green", 4.5), ("blue", 4.5)):
+        for bg in ("bg", "bg2", "bg3"):
+            assert _contrast(v[name], v[bg]) >= need, (name, bg, _contrast(v[name], v[bg]))
+    assert _contrast(v["btn-text"], v["btn-solid"]) >= 4.5
