@@ -54,13 +54,21 @@ def test_err_html_still_escapes():
     """Текст ошибки экранируется — паритет с empty().
 
     errHtml больше не вставляет текст сам: он собирает кнопку запасного выхода
-    и отдаёт msg в общий errorBlockHtml(), а тот кладёт его через esc(). Проверка
-    идёт по реальному пути: errHtml обязан звать errorBlockHtml, а тот —
-    экранировать msg. Так исчезновение esc в любом из двух звеньев всё равно
-    краснит тест, а не зеленеет на переехавшей реализации.
+    и отдаёт УЖЕ экранированный msg в общий errorBlockHtml(), который кладёт его
+    в innerHTML как есть (повторный esc удваивал бы сущности). Значит esc обязан
+    стоять у КАЖДОГО вызова errorBlockHtml, а не внутри него. Проверка идёт по
+    реальному пути: errHtml экранирует msg перед делегированием, и ни один вызов
+    errorBlockHtml(...) не передаёт сырой текст.
     """
-    assert "errorBlockHtml(msg" in _fn_source("errHtml")
-    assert "${esc(msg)}" in _fn_source("errorBlockHtml")
+    err = _fn_source("errHtml")
+    assert "errorBlockHtml(" in err and "esc(msg)" in err, (
+        "errHtml не экранирует msg перед передачей в errorBlockHtml")
+    # Все вызовы errorBlockHtml(...) обязаны экранировать первый аргумент — иначе
+    # сырой текст уедет в innerHTML, ведь сам errorBlockHtml больше не зовёт esc.
+    html = _html()
+    for m in re.finditer(r"(?<!function )errorBlockHtml\(([^,]+),", html):
+        arg = m.group(1).strip()
+        assert "esc(" in arg, f"errorBlockHtml получает неэкранированный текст: {arg}"
 
 
 def _empty_call_args(src: str) -> list[str]:

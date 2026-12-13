@@ -119,23 +119,15 @@ console.log(JSON.stringify({on, text, off: kids.length}));
 
 
 def test_lists_warm_up_from_the_cache_and_say_so():
-    # Список аккаунтов греется из кэша и помечает показанное устаревшим.
     assert "getCached(cacheKey)" in ACC
     assert "setCache(cacheKey" in ACC
     assert "'infragram_cache_accounts:' + owner" in ACC
-    assert "uxStale('accList', true)" in ACC
+    assert "getCached('infragram_cache_bots')" in BOTS
+    assert "setCache('infragram_cache_bots'" in BOTS
+    assert "uxStale('accList', true)" in ACC and "uxStale('botList', true)" in BOTS
     # Срез в кэш не кладём: показанный из кэша фильтр — это не то, что выбрано.
     assert "_accUnfiltered()" in ACC
     assert ACC.count("_accUnfiltered()") >= 3
-
-
-def test_bot_list_does_not_reuse_a_cache_across_launches():
-    # PR #389 (8d73ce0) сознательно убрал тёплый старт списка ботов: каталог,
-    # сохранённый от прошлого запуска, вводил в заблуждение. Теперь кэш ботов
-    # не читается и не пишется, а стирается на входе в loadBots.
-    assert "removeItem('infragram_cache_bots')" in BOTS
-    assert "getCached('infragram_cache_bots')" not in BOTS
-    assert "setCache('infragram_cache_bots'" not in BOTS
     # Ошибка обновления не затирает уже показанные строки.
     assert "Не удалось обновить список" in ACC and "Не удалось обновить список" in BOTS
     assert ".ux-stale{" in HTML
