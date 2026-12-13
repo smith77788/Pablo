@@ -38,6 +38,17 @@ def test_mutating_handlers_read_json_without_can_read_body_gate():
     )
 
 
+def test_shape_middleware_is_not_gated_on_can_read_body():
+    """Слой формы тела тоже не должен зависеть от лживого флага."""
+    src = (ROOT / "services" / "mini_app_api.py").read_text("utf-8")
+    mw = src.split("async def json_object_body_middleware", 1)[1]
+    mw = mw.split("app.middlewares.append", 1)[0]
+    assert not re.search(r"(and|if)\s+request\.can_read_body", mw), (
+        "json_object_body_middleware снова режет проверку тела по can_read_body"
+    )
+    assert "await request.read()" in mw
+
+
 def test_launch_reads_confirmation_from_body():
     """Запуск плана обязан видеть подтверждения из тела, а не только из query."""
     src = (ROOT / "services" / "mini_app_presence.py").read_text("utf-8")

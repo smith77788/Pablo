@@ -3026,8 +3026,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 return _err(bad, 400)
         if (request.method in ("POST", "PUT", "PATCH", "DELETE")
                 and request.path.startswith("/api/miniapp/")
-                and request.content_type == "application/json"
-                and request.can_read_body):
+                and request.content_type == "application/json"):
+            # can_read_body не участвует: при False живое тело есть, и слой
+            # обязан его проверить (объект / int64 / NUL), а не пропустить.
             raw = await request.read()  # aiohttp кэширует тело: ручка прочтёт его снова
             if raw.strip():
                 try:
