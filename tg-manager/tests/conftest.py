@@ -331,6 +331,11 @@ def _clear_op_worker_claims() -> None:
         _ow._accounts_in_use.clear()
         _ow._operation_account_locks.clear()
         _ow._claim_ledger.clear()
+        # Кэш `_is_cancelled` (op_id → «отменена?», TTL 5с) — процессный.
+        # Тест, зовущий исполнителя с op_id=1, после соседа, который кэшировал
+        # для этой же единицы «отменена», получал `status=cancelled` вместо
+        # работы: CI краснел раз в несколько прогонов (`contacts_device_sync`).
+        _ow._cancel_cache.clear()
     except Exception:
         pass
 
