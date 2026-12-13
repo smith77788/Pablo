@@ -11377,6 +11377,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_ton_wallet.setup_routes(app, pool)
     mini_app_agent_bridge.setup_routes(app, pool)
     mini_app_bots.setup_routes(app, pool)
+    from services import mini_app_loadtest
+    mini_app_loadtest.setup_routes(app, pool)
     from services import mini_app_bot_settings
     mini_app_bot_settings.setup_routes(app, pool)
     from services import mini_app_owner_telegram

@@ -155,6 +155,7 @@ function buildBotDetail(d) {
       {ico:'⌨️',lbl:'Команды',        requiresActive:true, fn:`openBotCommands(${bid})`},
       {ico:'🔗',lbl:'Вебхук',        requiresActive:true, fn:`openBotWebhook(${bid},'${bnJs}')`},
       {ico:'☁️',lbl:'Экспорт в Telegram Serverless', fn:`openBotServerless(${bid})`},
+      {ico:'⚡',lbl:'Нагрузочный тест', fn:`openBotLoadtest(${bid},'${bnJs}')`},
       {ico:'🌍',lbl:'Мультигео',      requiresActive:true, fn:`openMultigeo()`},
       {ico:'📝',lbl:'Заметка',        fn:`openBotNote(${bid})`},
       {ico:'🏷',lbl:'Доп. username',  fn:`openBotExtraUsername(${bid})`},
