@@ -32,4 +32,10 @@ def test_op_worker_and_op_helpers_do_not_import_aiogram_at_module_level():
     for rel in ("services/op_worker.py", "bot/utils/op_helpers.py"):
         src = (ROOT / rel).read_text("utf-8")
         assert "TYPE_CHECKING" in src
-        assert "from __future__ import annotations" in src
+        # op_worker без `from __future__ import annotations`: dataclass +
+        # строковые аннотации = AttributeError в _is_type (replica-тесты CI).
+        if rel.endswith("op_worker.py"):
+            assert not any(
+                line.strip() == "from __future__ import annotations"
+                for line in src.splitlines()[:40]
+            ), "op_worker не должен включать future annotations (dataclass _is_type)"
