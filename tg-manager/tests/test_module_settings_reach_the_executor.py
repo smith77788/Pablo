@@ -59,7 +59,7 @@ class _Pool:
         return "OK"
 
 
-def _post(monkeypatch, path, body, *, ai_image=True):
+def _post(monkeypatch, path, body, *, ai_image=True, raw_json=False):
     from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer
     from services import mini_app_api, operation_bus, va_image
@@ -80,7 +80,10 @@ def _post(monkeypatch, path, body, *, ai_image=True):
         client = TestClient(TestServer(app))
         await client.start_server()
         try:
-            r = await client.post(path, json=body)
+            if raw_json:
+                r = await client.post(path, data=body, headers={"Content-Type": "application/json"})
+            else:
+                r = await client.post(path, json=body)
             return r.status, await r.json(), submitted
         finally:
             await client.close()
@@ -225,12 +228,27 @@ def test_boost_executors_use_the_spread(fn):
 
 def test_quick_account_check_skips_spambot(monkeypatch):
     status, body, sub = _post(monkeypatch, "/api/miniapp/accounts/check", {"spambot": False})
-    assert status == 200 and sub[0][1]["check_spambot"] is False
+    assert status == 200 and body["spambot"] is False
+    assert sub[0][1]["check_spambot"] is False
 
 
 def test_account_check_without_a_choice_stays_full(monkeypatch):
     _, _, sub = _post(monkeypatch, "/api/miniapp/accounts/check", {})
     assert sub[0][1]["check_spambot"] is True
+
+
+@pytest.mark.parametrize("raw", ["{", '{"spambot":"false"}', '{"spambot":null}', '{"spambot":0}'])
+def test_invalid_account_check_mode_does_not_submit(monkeypatch, raw):
+    status, _, submitted = _post(monkeypatch, "/api/miniapp/accounts/check", raw, raw_json=True)
+    assert status == 400
+    assert submitted == []
+
+
+@pytest.mark.parametrize("raw", ["", "{}", '{"spambot":true}'])
+def test_full_account_check_preserves_empty_and_explicit_requests(monkeypatch, raw):
+    status, body, submitted = _post(monkeypatch, "/api/miniapp/accounts/check", raw, raw_json=True)
+    assert status == 200 and body["spambot"] is True
+    assert submitted[0][1]["check_spambot"] is True
 
 
 def test_account_check_screen_offers_the_choice():

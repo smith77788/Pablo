@@ -694,6 +694,17 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        # Middleware кэширует тело до ручки, поэтому can_read_body больше
+        # не может отличить пустой запрос от уже прочитанного JSON.
+        try:
+            body = await request.json() if await request.read() else {}
+        except ValueError:
+            return _err("Неверный формат запроса: ожидался объект JSON", 400)
+        if not isinstance(body, dict):
+            return _err("Неверный формат запроса: ожидался объект JSON", 400)
+        spambot = body.get("spambot", True)
+        if not isinstance(spambot, bool):
+            return _err("Выберите быструю или полную проверку", 400)
         # «Проверить все» = ВСЕ аккаунты в области видимости, включая неактивные:
         # смысл проверки — в т.ч. вернуть в строй ошибочно отключённые (об этом и
         # предупреждение в UI). Фильтр is_active здесь выбирал только активные
@@ -709,17 +720,8 @@ def setup_routes(app: web.Application, pool) -> None:
         ids = [int(r["id"]) for r in (rows or [])]
         if not ids:
             return _err("Нет аккаунтов для проверки", 400)
-        # Быстрая проверка (без диалога с @SpamBot): сессия жива, аккаунт не
-        # удалён и не заморожен. Полная ещё спрашивает @SpamBot про спамблок —
-        # это дольше и само по себе действие аккаунта. Исполнитель умел обе,
-        # экран всегда запускал полную. По умолчанию — полная, как было.
         try:
-            _body = await request.json() if request.can_read_body else {}
-        except Exception:
-            _body = {}
-        _spambot = not (isinstance(_body, dict) and _body.get("spambot") is False)
-        try:
-            _params = {"account_ids": ids, "check_spambot": _spambot}
+            _params = {"account_ids": ids, "check_spambot": spambot}
             if admin:
                 # Проверка подключается к Telegram сессией аккаунта, поэтому
                 # исполнитель по умолчанию чужие id отбрасывает. Право на
@@ -729,10 +731,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 pool, uid, "check_accounts_health", _params,
                 total_items=len(ids),
                 label=(f"Проверка · аккаунтов: {len(ids)}"
-                       + ("" if _spambot else " · быстрая")),
+                       + ("" if spambot else " · быстрая")),
             )
             return _json_resp({"ok": True, "op_id": op_id, "count": len(ids),
-                               "spambot": _spambot})
+                               "spambot": spambot})
         except PermissionError as exc:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
