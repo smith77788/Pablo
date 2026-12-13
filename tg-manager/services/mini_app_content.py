@@ -400,6 +400,36 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("narrative_campaign_pause uid=%d cid=%d", uid, cid)
             return _err(_INTERNAL_ERROR, 500)
 
+    async def narrative_campaign_cancel(request: web.Request) -> web.Response:
+        """Отменить кампанию и снять с очереди все неотправленные посты.
+
+        Отмена была ТОЛЬКО в боте (`bot/handlers/narrative_hub.py`). В
+        приложении кампанию можно было создать, приостановить и возобновить —
+        но не завершить: единственным способом остановить её навсегда
+        оставалась вечная пауза. Владелец работает в мини-аппе, значит
+        умение, доступное лишь в боте, для него почти не существует.
+
+        Действие НЕОБРАТИМО (статус 'cancelled' обратно не поднимается), и
+        подтверждение берёт экран: ручка — последняя дверь, а не первая.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            cid = int(request.match_info["campaign_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор кампании", 400)
+        try:
+            from services import narrative_engine
+            ok = await narrative_engine.cancel_campaign(pool, cid, uid)
+            if not ok:
+                return _err("Кампанию нельзя отменить (не найдена или уже "
+                            "завершена)", 404)
+            return _json_resp({"ok": True, "status": "cancelled"})
+        except Exception:
+            log.exception("narrative_campaign_cancel uid=%d cid=%d", uid, cid)
+            return _err(_INTERNAL_ERROR, 500)
+
     async def narrative_campaign_resume(request: web.Request) -> web.Response:
         """Возобновить приостановленную нарратив-кампанию."""
         uid = _get_uid(request)
@@ -1114,6 +1144,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/narrative/{campaign_id}", narrative_campaign_detail)
     app.router.add_post("/api/miniapp/narrative/{campaign_id}/pause", narrative_campaign_pause)
     app.router.add_post("/api/miniapp/narrative/{campaign_id}/resume", narrative_campaign_resume)
+    app.router.add_post("/api/miniapp/narrative/{campaign_id}/cancel", narrative_campaign_cancel)
     app.router.add_post("/api/miniapp/spintax/generate", spintax_generate)
     app.router.add_post("/api/miniapp/spintax/expand", spintax_expand)
     app.router.add_get("/api/miniapp/self_promo", self_promo_list)

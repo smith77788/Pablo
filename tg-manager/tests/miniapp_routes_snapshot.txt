@@ -1273,6 +1273,7 @@ POST /api/miniapp/mp/register
 POST /api/miniapp/mp/service/{sid}/toggle
 POST /api/miniapp/my_data/delete
 POST /api/miniapp/narrative
+POST /api/miniapp/narrative/{campaign_id}/cancel
 POST /api/miniapp/narrative/{campaign_id}/pause
 POST /api/miniapp/narrative/{campaign_id}/resume
 POST /api/miniapp/network/instance
