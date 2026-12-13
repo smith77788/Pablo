@@ -1556,7 +1556,31 @@ async def open_order_for_dialog(pool, owner_id: int, bot_id: int,
     return await create_order(pool, owner_id, bot_id, persona_id, customer_chat_id, **kw)
 
 
+# Состояния заказа и их русские подписи — ОДИН список, и он на сервере.
+# Экран заказов держал свою копию в JS, то есть незнакомое состояние он печатал
+# машинным словом («handoff»), а бот и мини-апп могли разойтись в названиях.
+ORDER_STATUSES: dict[str, str] = {
+    "new": "🆕 новый",
+    "confirmed": "✅ подтверждён",
+    "handoff": "🆘 передан оператору",
+    "cancelled": "❌ отменён",
+    "done": "📦 выполнен",
+}
+
+
+def order_status_ru(status: str | None) -> str:
+    """Русская подпись состояния. Незнакомое не придумываем, а называем как есть."""
+    key = str(status or "")
+    return ORDER_STATUSES.get(key, f"⚪ {key}" if key else "⚪ без состояния")
+
+
 async def update_order(pool, order_id: int, owner_id: int, **fields) -> dict | None:
+    # Состояние — закрытый список: в колонке нет ни CHECK, ни enum (schema_v204),
+    # поэтому непроверенная строка легла бы в базу и выпала из всего, что о
+    # состояниях знает — из чипов фильтра, из сигнала покупки, из сводки.
+    st = fields.get("status")
+    if st is not None and str(st) not in ORDER_STATUSES:
+        raise ValueError("unknown order status")
     sets, args = [], []
     for k, v in fields.items():
         if v is None:

@@ -1176,10 +1176,50 @@ async function spChatSend() {
 // Потолок стоял в значении по умолчанию движка (`list_orders(..., limit=100)`),
 // а не в тексте ручки, поэтому в запросе его было не видно.
 let SP_ORD_ROWS = [], SP_ORD_OFFSET = 0, SP_ORD_TOTAL = 0;
+// Подписи состояний приходят С СЕРВЕРА (bot_sales_persona.ORDER_STATUSES):
+// своя копия словаря печатала машинное слово всему, чего в ней не было.
+let SP_ORD_STATUSES = {}, SP_ORD_FILTER = '';
 
 async function spOrdersMore() {
   SP_ORD_OFFSET = SP_ORD_ROWS.length;
   await spOrders(null, true);
+}
+
+// Срез по состоянию. Открытых заказов бывает десяток среди сотен выполненных,
+// и без него «что ещё не отгружено» приходилось искать прокруткой.
+async function spOrdFilter(st) {
+  SP_ORD_FILTER = st || '';
+  await spOrders(null);
+}
+
+// Перевести заказ в другое состояние. Список закрытый и приходит с сервера,
+// поэтому экран не может предложить то, чего база не примет.
+async function spOrdSetStatus(oid) {
+  const opts = Object.keys(SP_ORD_STATUSES).map(k => ({value: k, label: SP_ORD_STATUSES[k]}));
+  if (!opts.length) { toast('⚠️ Список состояний не загрузился — обновите экран'); return; }
+  const pick = await askChoice('Новое состояние заказа #' + oid, opts);
+  if (!pick) return;
+  try {
+    await api('/api/miniapp/sales/order/' + oid, {
+      method: 'PATCH', body: JSON.stringify({status: pick})});
+    toast('✅ ' + (SP_ORD_STATUSES[pick] || pick));
+    SP_ORD_OFFSET = 0;
+    await spOrders(null);
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось сменить состояние')); }
+}
+
+// Заметка владельца к заказу: куда везти, что обещали, чем закончился звонок.
+async function spOrdNote(oid) {
+  const cur = (SP_ORD_ROWS.find(o => String(o.id) === String(oid)) || {}).note || '';
+  const txtv = await askPrompt('Заметка к заказу #' + oid, cur);
+  if (txtv === null) return;
+  try {
+    await api('/api/miniapp/sales/order/' + oid, {
+      method: 'PATCH', body: JSON.stringify({note: txtv})});
+    toast('✅ Заметка сохранена');
+    SP_ORD_OFFSET = 0;
+    await spOrders(null);
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось сохранить заметку')); }
 }
 
 async function spOrders(pid, keep) {
@@ -1191,21 +1231,31 @@ async function spOrders(pid, keep) {
   const body = document.getElementById('s-salesorders-body');
   if (!keep) body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/sales/orders?limit=100&offset=' + SP_ORD_OFFSET);
+    const d = await api('/api/miniapp/sales/orders?limit=100&offset=' + SP_ORD_OFFSET
+      + (SP_ORD_FILTER ? '&status=' + encodeURIComponent(SP_ORD_FILTER) : ''));
+    SP_ORD_STATUSES = (d && d.statuses) || SP_ORD_STATUSES;
     const _page = listOf(d, 'orders');
     SP_ORD_ROWS = SP_ORD_OFFSET ? SP_ORD_ROWS.concat(_page) : _page;
     SP_ORD_TOTAL = totalOf(d, SP_ORD_ROWS);
     const orders = SP_ORD_ROWS;
+    // Чипы состояний строятся ДО проверки на пустоту: пустой срез — это ответ
+    // «в этом состоянии заказов нет», и выйти из него должно быть чем.
+    const chips = '<div class="seg" style="margin-bottom:8px">'
+      + ['', ...Object.keys(SP_ORD_STATUSES)].map(k =>
+          '<div class="seg-i' + (SP_ORD_FILTER === k ? ' on' : '') + '"'
+          + ' onclick="spOrdFilter(\'' + escJs(k) + '\')" role="button" tabindex="0">'
+          + esc(k ? SP_ORD_STATUSES[k] : 'Все') + '</div>').join('')
+      + '</div>';
     if (!orders.length) {
-      body.innerHTML = '<div style="text-align:center;color:var(--hint);padding:30px">Заказов пока нет</div>';
+      body.innerHTML = chips + '<div style="text-align:center;color:var(--hint);padding:30px">'
+        + (SP_ORD_FILTER ? 'В этом состоянии заказов нет' : 'Заказов пока нет') + '</div>';
       return;
     }
-    const st = { new: '🆕 новый', confirmed: '✅ подтверждён', handoff: '🆘 оператору',
-                 cancelled: '❌ отменён', done: '📦 выполнен' };
     _spOrdersCache = orders;
     // Итог в заголовке — чтобы число было видно ДО прокрутки; «показано N из M»
     // говорит сама кнопка «Показать ещё» внизу списка.
-    body.innerHTML = '<div style="color:var(--hint);font-size:12px;margin-bottom:6px">Заказов: '
+    body.innerHTML = chips
+      + '<div style="color:var(--hint);font-size:12px;margin-bottom:6px">Заказов: '
       + num(SP_ORD_TOTAL) + '</div>' +
       '<button class="btn btn-s" style="width:100%;margin-bottom:10px" ' +
       'onclick="spExportOrdersCsv()">⬇️ Экспорт CSV</button>' +
@@ -1222,10 +1272,19 @@ async function spOrders(pid, keep) {
         ? '<div class="row-val">🛒 ' + esc(items.map(it =>
             (it.name || '') + (it.qty > 1 ? ' ×' + it.qty : '')).join(', ')) + '</div>'
         : '';
+      const noteLine = o.note
+        ? '<div class="row-val" style="white-space:normal;color:var(--hint)">📝 ' + esc(o.note) + '</div>'
+        : '';
       return '<div class="row"><div class="row-body">' +
         '<div class="row-name">#' + o.id + ' · ' + who + '</div>' +
-        '<div class="row-val">' + (st[o.status] || esc(o.status)) + ' · ' + total + phone + '</div>' +
-        itemsLine +
+        '<div class="row-val">' + esc(o.status_ru || o.status || '') + ' · ' + total + phone + '</div>' +
+        itemsLine + noteLine +
+        '<div style="display:flex;gap:6px;margin-top:6px">' +
+          '<button class="btn btn-s" style="flex:1;padding:5px 8px;font-size:12px;min-width:0"'
+          + ' onclick="spOrdSetStatus(' + Number(o.id) + ')">🔄 Состояние</button>' +
+          '<button class="btn btn-s" style="flex:1;padding:5px 8px;font-size:12px;min-width:0"'
+          + ' onclick="spOrdNote(' + Number(o.id) + ')">📝 Заметка</button>' +
+        '</div>' +
         '</div></div>';
     }).join('') + moreBtn(orders.length, SP_ORD_TOTAL, 'spOrdersMore()');
   } catch (e) {

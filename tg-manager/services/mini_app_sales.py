@@ -27,6 +27,7 @@ def setup_routes(app: web.Application, pool) -> None:
         _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
         int_field, log,
     )
+    from services.security import validate_string
 
     async def _sp_owned(uid, pid):
         p = await _bsp.get_persona(pool, pid)
@@ -408,10 +409,17 @@ def setup_routes(app: web.Application, pool) -> None:
         _st = q.get("status") or None
         lim = _list_limit(request, 100, 500)
         off = _list_offset(request)
+        if _st is not None and _st not in _bsp.ORDER_STATUSES:
+            return _err("Неизвестное состояние заказа", 400)
         orders = await _bsp.list_orders(pool, uid, bot_id=bid, status=_st,
                                         limit=lim, offset=off)
         total = await _bsp.count_orders(pool, uid, bot_id=bid, status=_st)
+        # Подпись состояния — С СЕРВЕРА: своя копия словаря на экране печатала
+        # машинное слово всему, чего в ней не было.
+        for o in orders:
+            o["status_ru"] = _bsp.order_status_ru(o.get("status"))
         return _json_resp({"orders": orders, "total": total,
+                           "statuses": _bsp.ORDER_STATUSES,
                            "page": {"limit": lim, "offset": off,
                                     "has_more": off + len(orders) < total}})
 
@@ -424,9 +432,27 @@ def setup_routes(app: web.Application, pool) -> None:
             d = await request.json()
         except Exception:
             return _err("Неверный запрос", 400)
-        r = await _bsp.update_order(pool, oid, uid, **d)
+        # Экран правит ровно две вещи: состояние заказа и заметку к нему.
+        # Остальные поля (сумма, состав, скидка) — это то, о чём договорился
+        # бот с покупателем; правка их отсюда сделала бы заказ и переписку
+        # разными документами. Раньше тело запроса уходило в движок целиком,
+        # то есть дверь принимала любое поле его белого списка и обещала
+        # больше, чем экран умеет показать.
+        fields: dict = {}
+        if "status" in d:
+            st = validate_string(d.get("status"), max_len=32)
+            if st not in _bsp.ORDER_STATUSES:
+                return _err("Неизвестное состояние заказа", 400)
+            fields["status"] = st
+        if "note" in d:
+            fields["note"] = validate_string(d.get("note"), max_len=500,
+                                             required=False) or ""
+        if not fields:
+            return _err("Нечего менять: передайте состояние или заметку", 400)
+        r = await _bsp.update_order(pool, oid, uid, **fields)
         if not r:
-            return _err("Не найдено", 404)
+            return _err("Заказ не найден", 404)
+        r["status_ru"] = _bsp.order_status_ru(r.get("status"))
         return _json_resp({"ok": True, "order": r})
 
     # ── Качество ответов ИИ: журнал, оценка владельца, сводка и расход ──────
