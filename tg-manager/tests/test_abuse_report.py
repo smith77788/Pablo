@@ -77,6 +77,62 @@ def test_legal_letter_goes_to_abuse_and_eu_dsa_representative():
     assert letters and letters[0][0] == ["abuse@telegram.org", "dsa.telegram@edsr.eu"]
 
 
+@pytest.mark.asyncio
+async def test_card_is_fetched_when_the_client_does_not_send_it():
+    """Mini App не шлёт card — письмо обязано само подтянуть карточку t.me."""
+    fetched = {"username": "baduser", "display_name": "Bad", "avatar": b"\xff\xd8",
+               "fetched": True}
+    calls = []
+
+    async def fake_fetch(url):
+        calls.append(url)
+        return dict(fetched)
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr("services.tg_card.fetch_tg_card", fake_fetch)
+    try:
+        card = await ar._ensure_card("@baduser", None)
+        assert card["fetched"] and card["avatar"] == b"\xff\xd8"
+        again = await ar._ensure_card("@baduser", card)
+        assert again == card
+    finally:
+        monkeypatch.undo()
+    assert calls == ["https://t.me/baduser"]
+
+
+@pytest.mark.asyncio
+async def test_multi_mailbox_fetches_the_card_once(monkeypatch):
+    calls = []
+
+    async def fake_fetch(url):
+        calls.append(url)
+        return {"username": "baduser", "fetched": True, "avatar": None}
+
+    async def fake_mailbox(_pool, _owner, mailbox_id=None):
+        return {"id": int(mailbox_id), "email": f"m{mailbox_id}@e.c",
+                "smtp_host": "s", "smtp_port": 465, "smtp_pass": "",
+                "auth_type": "oauth", "oauth_provider": "gmail",
+                "oauth_refresh_token": "", "oauth_access_token": "",
+                "oauth_expires_at": None}
+
+    async def fake_send(mb, rcpts, subj, body):
+        return True, ""
+
+    async def fake_store(*a, **k):
+        return None
+
+    async def no_dup(*a, **k):
+        return None
+
+    monkeypatch.setattr("services.tg_card.fetch_tg_card", fake_fetch)
+    monkeypatch.setattr(ar, "_primary_mailbox", fake_mailbox)
+    monkeypatch.setattr(ar, "_store", fake_store)
+    monkeypatch.setattr(ar, "find_recent_duplicate", no_dup)
+    res = await ar.send_report_multi(FakePool(), 42, _ok_data(), [1, 2], send_fn=fake_send)
+    assert res["sent"] == 2
+    assert len(calls) == 1, f"карточку тянули {len(calls)} раз вместо одного"
+
+
 def test_compose_csam_mentions_authorities():
     clean, _ = ar.validate_report(_ok_data(category="csam"))
     _, body = ar.compose_email(clean, ref_id="AR-X")
