@@ -229,7 +229,7 @@ async def run_loadtest(token: str, *, max_rps: float = 50,
 
 
 def setup_routes(app: web.Application, pool) -> None:
-    from services.mini_app_api import _err, _get_uid, _user_can_use_bot, _safe_fetchrow
+    from services.mini_app_api import _err, _get_uid, _safe_fetchrow
     from services.security import validate_integer
     from services.token_vault import decrypt_token
 
@@ -241,11 +241,17 @@ def setup_routes(app: web.Application, pool) -> None:
             bot_id = int(request.match_info["bot_id"])
         except (KeyError, ValueError):
             return _err("Неверный идентификатор бота", 400)
-        if not await _user_can_use_bot(pool, uid, bot_id):
-            return _err("Бот не найден или нет доступа", 404)
+        # Нагрузочный тест поднимает трафик токеном бота — это МУТАЦИЯ.
+        # Видимость (_user_can_use_bot: своё + экосистема + пространство)
+        # сюда не годится: viewer рабочего пространства бота видит, но
+        # гонять нагрузку его токеном не должен. Как create_deeplink и
+        # прочие мутации — строго по added_by.
         row = await _safe_fetchrow(pool,
-            "SELECT token FROM managed_bots WHERE bot_id=$1 AND deleted_at IS NULL", bot_id)
-        if not row or not row["token"]:
+            "SELECT token FROM managed_bots WHERE bot_id=$1 AND added_by=$2 AND deleted_at IS NULL",
+            bot_id, uid)
+        if not row:
+            return _err("Бот не найден", 404)
+        if not row["token"]:
             return _err("У бота нет сохранённого токена", 400)
         token = decrypt_token(row["token"])
 

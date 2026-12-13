@@ -1019,6 +1019,11 @@ def _has_nul(value, _depth: int = 0) -> bool:
 # Поля строки запроса со свободным текстом: длинная цепочка цифр в поиске —
 # законный запрос, а не число-id.
 _FREE_TEXT_QUERY_KEYS = frozenset(("q", "query", "search", "text", "term"))
+# `channel` — идентификатор ресурса: его читает только _editorial_key, и она
+# сама отвечает 404 на id вне int64 («канал не найден»), не дотянув до базы.
+# Отсекать такое здесь как 400 — убивать законный путь «не найден» (слой
+# строки запроса стоял ПЕРЕД ручкой, и её 404 никогда не наступал).
+_ID_QUERY_KEYS = frozenset(("channel",))
 _DIGITS_RE = re.compile(r"-?\d{19,}")
 
 
@@ -1027,11 +1032,13 @@ def query_shape_error(query) -> str | None:
 
     Пробой GET-ручек (13.12.2026): `%00` в любом параметре ронял в 500 двадцать
     ручек, число больше bigint в id/limit — ещё десять. Ручки читают
-    параметры кто как, поэтому проверка — одна, слоем."""
+    параметры кто как, поэтому проверка — одна, слоем. Числа-id в `_ID_QUERY_KEYS`
+    сюда не входят: ручка отвечает на них 404, и 400 здесь ломал бы этот ответ."""
     for key, val in query.items():
         if "\x00" in key or "\x00" in val:
             return "Недопустимый символ в запросе"
-        if (key not in _FREE_TEXT_QUERY_KEYS and _DIGITS_RE.fullmatch(val.strip())
+        if (key not in _FREE_TEXT_QUERY_KEYS and key not in _ID_QUERY_KEYS
+                and _DIGITS_RE.fullmatch(val.strip())
                 and not (-_INT64_MAX - 1 <= int(val) <= _INT64_MAX)):
             return "Слишком большое число в запросе"
     return None
