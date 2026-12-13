@@ -120,3 +120,20 @@ def test_query_shape_rules():
     assert q(MultiDict(id=str(-(2**63)))) is None
     assert q(MultiDict(q="1" * 30)) is None  # поиск по длинной цепочке цифр — законен
     assert q(MultiDict(limit="abc", days="")) is None  # разбор слов — дело ручки
+
+
+def test_oversized_chunked_json_refused_before_handler(monkeypatch):
+    async def send(client):
+        async def chunks():
+            yield b'{"id":"'
+            for _ in range(5):
+                yield b"x" * (256 * 1024)
+            yield b'"}'
+
+        return await client.post(PATH, data=chunks(),
+                                 headers={"Content-Type": "application/json"})
+
+    status, data, seen = _run(monkeypatch, send)
+    assert status == 413
+    assert data == {"error": "Размер JSON-запроса превышает допустимый предел"}
+    assert seen == []
