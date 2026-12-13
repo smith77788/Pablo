@@ -70,6 +70,13 @@ def test_compose_email_has_links_not_material():
     assert "not attached" in body.lower()  # явно сказано: материал не приложен
 
 
+def test_legal_letter_goes_to_abuse_and_eu_dsa_representative():
+    clean, _ = ar.validate_report(_ok_data())
+    letters = ar.compose_legal_letters(clean, None, ref_id="AR-X",
+                                       sender_email="me@example.com")
+    assert letters and letters[0][0] == ["abuse@telegram.org", "dsa.telegram@edsr.eu"]
+
+
 def test_compose_csam_mentions_authorities():
     clean, _ = ar.validate_report(_ok_data(category="csam"))
     _, body = ar.compose_email(clean, ref_id="AR-X")
@@ -104,7 +111,8 @@ async def test_send_sent_is_not_a_block_confirmation():
     assert res["status"] == "sent"
     assert res["status"] not in ("blocked", "removed", "banned")
     assert "не подтверждение удаления" in res["note"].lower()
-    assert calls["to"] == ["abuse@telegram.org"]  # одно письмо, один адрес-деск
+    # Одно письмо — abuse@ и представитель ЕС по DSA (Art. 16).
+    assert calls["to"] == ["abuse@telegram.org", "dsa.telegram@edsr.eu"]
 
 
 @pytest.mark.asyncio
@@ -260,6 +268,64 @@ def test_complaint_submit_skips_duplicate_recheck_for_mailboxes():
             "письма после in-app снова станут «дублем»")
         assert any(kw.arg == "check_duplicate" and getattr(kw.value, "value", None) is False
                    for kw in call.keywords), "check_duplicate должен быть False"
+
+
+def test_image_subtype_detects_real_magic():
+    assert ar._image_subtype(b"\x89PNG\r\n\x1a\nxxxx") == "png"
+    assert ar._image_subtype(b"GIF89a") == "gif"
+    assert ar._image_subtype(b"\xff\xd8\xff\xd9") == "jpeg"
+
+
+def test_oauth_smtp_still_attaches_the_avatar():
+    """OAuth-ящик не должен терять вложение: раньше MIME с аватаром выбрасывался.
+
+    `_smtp_send_image_sync` собирал MIMEMultipart с картинкой, а ветка oauth
+    уходила в `_smtp_send_sync` с голым body — правообладатель получал письмо
+    без иллюстрации профиля.
+    """
+    import smtplib as _smtplib
+
+    sent: list[str] = []
+
+    class _FakeSMTP:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def starttls(self):
+            return None
+
+        def login(self, *a, **k):
+            raise AssertionError("oauth не должен уходить в login")
+
+        def docmd(self, *a, **k):
+            return 235, "ok"
+
+        def sendmail(self, from_addr, to_addr, raw):
+            sent.append(raw)
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(_smtplib, "SMTP", _FakeSMTP)
+    monkeypatch.setattr(_smtplib, "SMTP_SSL", _FakeSMTP)
+    try:
+        ok, err = ar._smtp_send_image_sync(
+            "smtp.example.com", 587, "me@example.com", "token",
+            "me@example.com", "brand@example.com",
+            "Subject", "Body", "oauth",
+            image=b"\xff\xd8\xff\xd9", filename="ava.jpg")
+    finally:
+        monkeypatch.undo()
+    assert ok and not err
+    assert sent, "письмо не ушло"
+    raw = sent[0]
+    assert "ava.jpg" in raw or "image/jpeg" in raw or "image/" in raw, (
+        f"аватар не приложен к oauth-письму:\n{raw[:400]}")
+    assert "Body" in raw or "Qm9keQ==" in raw  # plain или base64 «Body»
 
 
 def test_migration_registered():

@@ -388,7 +388,10 @@ def compose_legal_letters(
     ])
 
     letters: list[tuple[list[str], str, str]] = [(
-        ["abuse@telegram.org"],
+        # abuse@ — общая дверь Trust & Safety; dsa.telegram@edsr.eu —
+        # представитель ЕС по DSA (Article 16). Оба адреса из рабочего
+        # сценария оператора: одно письмо, два компетентных получателя.
+        ["abuse@telegram.org", "dsa.telegram@edsr.eu"],
         tg_subject,
         tg_body,
     )]
@@ -451,6 +454,22 @@ async def _send_mail_with_image(
         return False, str(e)[:160]
 
 
+def _image_subtype(image: bytes) -> str:
+    """MIME-подтип картинки по магии байтов.
+
+    `MIMEImage` без `_subtype` зовёт `imghdr` и на многих JPEG/PNG (и на всех
+    «обрубленных» байтах аватара) бросает `Could not guess image MIME subtype` —
+    вложение тихо не прикреплялось.
+    """
+    if image.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if image.startswith(b"GIF8"):
+        return "gif"
+    if image.startswith(b"RIFF") and image[8:12] == b"WEBP":
+        return "webp"
+    return "jpeg"
+
+
 def _smtp_send_image_sync(
     host, port, user, secret, from_addr, to_addr, subject, body, auth_type,
     image: bytes | None, filename: str,
@@ -467,17 +486,19 @@ def _smtp_send_image_sync(
     msg.attach(MIMEText(body, "plain", "utf-8"))
     if image:
         try:
-            img = MIMEImage(image)
+            img = MIMEImage(image, _subtype=_image_subtype(image))
             img.add_header("Content-Disposition", "attachment", filename=filename)
             msg.attach(img)
         except Exception:
+            # Иллюстрация: письмо без неё уходит, отказ SMTP — нет.
             pass
     port = int(port or 465)
-    if auth_type == "oauth":
-        from services.strike_engine import _smtp_send_sync
-        _smtp_send_sync(host, port, user, secret, from_addr, to_addr, subject, body,
-                        auth_type)
-        return True, ""
+    # ОДИН конверт на оба auth_type. Раньше oauth уходил в `_smtp_send_sync`
+    # с голым body: MIME с аватаром собирался и выбрасывался, и правообладатель
+    # получал письмо без иллюстрации профиля (та же болезнь, что и у password-
+    # ветки с mail.login вместо общего `_smtp_auth`).
+    from services.strike_engine import _smtp_auth
+    recipients = [to_addr] if isinstance(to_addr, str) else list(to_addr)
     if port == 465:
         srv = smtplib.SMTP_SSL(host, port)
     else:
@@ -487,10 +508,8 @@ def _smtp_send_image_sync(
         except Exception:
             pass
     with srv:
-        srv.login(user, secret)
-        srv.sendmail(from_addr,
-                     [to_addr] if isinstance(to_addr, str) else list(to_addr),
-                     msg.as_string())
+        _smtp_auth(srv, user, secret, auth_type)
+        srv.sendmail(from_addr, recipients, msg.as_string())
     return True, ""
 
 
