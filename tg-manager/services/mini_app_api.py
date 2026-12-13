@@ -2935,6 +2935,34 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
     app.middlewares.append(platform_ban_middleware)
 
+    # Тело изменяющего запроса Mini App — всегда JSON-ОБЪЕКТ: клиент ни в одной
+    # ручке не шлёт массив или голое значение. Пробой всех 656 изменяющих
+    # ручек на живой базе (12.12.2026): тело-список или null роняло около двухсот
+    # из них на `body.get(...)` — AttributeError, лог исключения и 500 вместо
+    # честного 400. Чинить в каждой — оставить класс открытым для следующей,
+    # поэтому проверка формы стоит слоем, самым внутренним (после проверок
+    # доступа). Битый JSON сюда не относится: его по-прежнему разбирает ручка,
+    # у многих для него свой текст.
+    @web.middleware
+    async def json_object_body_middleware(request: web.Request, handler):
+        if (request.method in ("POST", "PUT", "PATCH", "DELETE")
+                and request.path.startswith("/api/miniapp/")
+                and request.content_type == "application/json"
+                and request.can_read_body):
+            raw = await request.read()  # aiohttp кэширует тело: ручка прочтёт его снова
+            if raw.strip():
+                try:
+                    parsed = json.loads(raw)
+                except ValueError:
+                    parsed = {}
+                if not isinstance(parsed, dict):
+                    log.info("miniapp %s %s: тело не объект JSON (%s)",
+                             request.method, request.path, type(parsed).__name__)
+                    return _err("Неверный формат запроса: ожидался объект JSON", 400)
+        return await handler(request)
+
+    app.middlewares.append(json_object_body_middleware)
+
     async def _apply_inline_migrations(application: web.Application) -> None:
         await apply_inline_migrations(pool)
         # Одна база людей, шаг 2: старые «Клиенты» переезжают в «Контакты»
@@ -4287,22 +4315,51 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             prem_suffix = " (только Premium)" if premium_only else ""
             label = f"Подписчики/участники: {target} × {len(account_ids)} акк.{prem_suffix}"
         else:  # bot_starts
-            from services.boost_engine import parse_channel_ref
-            bot_username = parse_channel_ref((body.get("bot_username") or "").strip()).lstrip("@")
+            from services.boost_engine import parse_bot_username
+            bot_username = parse_bot_username(body.get("bot_username") or "")
             payload = (body.get("payload") or "").strip() or None
             premium_only = bool(body.get("premium_only"))
             if not bot_username:
-                return _err("Укажите @username бота", 400)
+                return _err("Укажите ссылку на бота или @username", 400)
+            try:
+                starts_per_min = int(body.get("starts_per_min") or 3)
+            except (TypeError, ValueError):
+                starts_per_min = 3
+            if starts_per_min not in (1, 2, 3, 5):
+                return _err("Ритм: 1, 2, 3 или 5 /start в минуту", 400)
+            try:
+                starts_per_account = int(body.get("starts_per_account") or 5)
+            except (TypeError, ValueError):
+                starts_per_account = 5
+            if not 1 <= starts_per_account <= 200:
+                return _err("Число /start на аккаунт: 1–200", 400)
+            # Явный выбор аккаунтов сильнее «N лучших».
+            picked = [int(x) for x in (body.get("account_ids") or []) if str(x).isdigit()]
+            if picked:
+                picked = list(dict.fromkeys(picked))[:200]
+                rows = await _safe_fetch(pool,
+                    "SELECT id FROM tg_accounts "
+                    "WHERE owner_id=$1 AND is_active=TRUE AND session_str IS NOT NULL "
+                    "AND id = ANY($2::bigint[]) "
+                    "AND (cooldown_until IS NULL OR cooldown_until < NOW()) "
+                    "ORDER BY trust_score DESC NULLS LAST",
+                    uid, picked)
+                account_ids = [r["id"] for r in (rows or [])]
+                if not account_ids:
+                    return _err("Выбранные аккаунты недоступны (неактивны / кулдаун)", 400)
             op_type = "boost_bot_starts"
             params = {
                 "bot_username": bot_username,
                 "payload": payload,
                 "account_ids": account_ids,
                 "premium_only": premium_only,
+                "starts_per_min": starts_per_min,
+                "starts_per_account": starts_per_account,
             }
-            total = len(account_ids)
+            total = len(account_ids) * starts_per_account
             prem_suffix = " (только Premium)" if premium_only else ""
-            label = f"Старты в боте: @{bot_username} × {len(account_ids)} акк.{prem_suffix}"
+            label = (f"Старты в боте: @{bot_username} × {len(account_ids)} акк."
+                     f" × {starts_per_account} /start @ {starts_per_min}/мин{prem_suffix}")
 
         # «Растянуть по времени» — для просмотров и реакций: их исполнители
         # делят окно на паузы между аккаунтами. Значение — из списка экрана.
@@ -11796,7 +11853,12 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             body = await request.json()
         except Exception:
             body = {}
-        action_id = (body.get("id") or "").strip()
+        # Ключ подсказки — строка. Число или список в id раньше роняли ручку
+        # в 500 на .strip(): кривое тело — ошибка клиента, а не сервера.
+        raw_id = body.get("id") if isinstance(body, dict) else None
+        if raw_id is not None and not isinstance(raw_id, str):
+            return _err("Неверный идентификатор подсказки", 400)
+        action_id = (raw_id or "").strip()
         try:
             result = await _apply_next_action(pool, uid, action_id)
             if result.get("error"):
