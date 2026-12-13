@@ -156,7 +156,20 @@ async function fgFlagRecent() {
   const minutes = parseInt((document.getElementById('fg_minutes') || {}).value || '10', 10) || 10;
   // window.confirm во встроенном браузере Telegram часто блокируется: диалог не
   // показывался, вызов возвращал false — и кнопка просто не срабатывала.
-  if (!await askConfirm('Пометить всех, кто присоединился за последние ' + minutes + ' мин, как накрученных?')) return;
+  // Сколько людей попадёт под пометку — С СЕРВЕРА и тем же условием, которым
+  // работает сама пометка: на окне в 10 минут под неё попадало и трое, и три
+  // тысячи, а подтверждение называло только минуты. Пометка исключает людей
+  // из рассылок и открывает кнопку «удалить безвозвратно».
+  let _fw = null;
+  try {
+    _fw = await api('/api/miniapp/flood/' + _fgBotId + '/recent?minutes=' + minutes);
+  } catch (e) { _fw = null; }
+  const _wn = _fw ? Number(_fw.would_flag || 0) : null;
+  if (_wn === 0) { toast('ℹ️ За последние ' + minutes + ' мин никто не присоединился'); return; }
+  if (!await askConfirm(_wn != null
+      ? ('Пометить накрученными ' + num(_wn) + ' ' + plural(_wn, 'подписчика', 'подписчиков', 'подписчиков')
+         + ', присоединившихся за последние ' + minutes + ' мин?\n\nОни перестанут получать рассылки, и их можно будет удалить одной кнопкой.')
+      : ('Пометить всех, кто присоединился за последние ' + minutes + ' мин, как накрученных?'))) return;
   try {
     const r = await api('/api/miniapp/flood/' + _fgBotId + '/flag-recent',
       { method: 'POST', body: JSON.stringify({ minutes: minutes }) });
@@ -185,7 +198,15 @@ async function fgPurge(hard) {
 }
 
 async function fgUnflag() {
-  if (!await askConfirm('Снять флаги «накрутка» со всех подписчиков этого бота?')) return;
+  // Снятие флагов называет своё число тем же счётчиком, которым подписана
+  // чистка: «со всех подписчиков» без числа читается как «со всей аудитории».
+  const _un = Number((_fgData && _fgData.suspect_count) || 0);
+  if (_fgData && _fgData.suspect_count != null && _un === 0) {
+    toast('ℹ️ Помеченных как накрутка нет — снимать нечего'); return;
+  }
+  if (!await askConfirm(_fgData && _fgData.suspect_count != null
+      ? ('Снять флаг «накрутка» с ' + num(_un) + ' ' + plural(_un, 'подписчика', 'подписчиков', 'подписчиков') + '?')
+      : 'Снять флаги «накрутка» со всех подписчиков этого бота?')) return;
   try {
     const r = await api('/api/miniapp/flood/' + _fgBotId + '/unflag', { method: 'POST', body: '{}' });
     toast('Снято флагов: ' + (r.unflagged || 0));

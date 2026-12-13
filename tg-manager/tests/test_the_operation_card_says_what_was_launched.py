@@ -62,7 +62,12 @@ _NOW = datetime.now(timezone.utc)
 
 class _Pool:
     async def fetchrow(self, sql, *a):
-        if "FROM operation_queue WHERE id=$1 AND owner_id=$2" in sql and "params AS _params" in sql:
+        # 13.12.2026: запрос карточки получил псевдоним таблицы
+        # (`FROM operation_queue q` + join журнала), и сверка по старому тексту
+        # перестала находить его ВООБЩЕ — стенд отдавал None, ручка честно
+        # отвечала 404, и три проверки краснели на здоровом коде. Сверяем по
+        # признакам запроса, а не по его дословному тексту.
+        if "FROM operation_queue" in sql and "params AS _params" in sql:
             return {"id": 5, "op_type": "mass_publish", "status": "done", "label": None,
                     "total_items": 10, "done_items": 10, "error_msg": None,
                     "created_at": _NOW - timedelta(minutes=30),
@@ -140,7 +145,13 @@ def test_history_export_speaks_russian():
 def test_card_screen_shows_what_was_launched():
     body = js_function("openOpDetail")
     assert "params_view" in body and "Параметры запуска" in body
-    assert "duration_s" in body and "started_at" in body
+    # 13.12.2026: время карточка считает сама (отмена пишет finished_at до
+    # завершения исполнителя, и серверный duration_s такую операцию
+    # подписывал бы неверно) — счёт переехал в `_opSnapshotTiming`, а
+    # проверка искала его в теле openOpDetail и перестала видеть живой код.
+    assert "_opSnapshotTiming(" in body, "карточка больше не считает время"
+    timing = js_function("_opSnapshotTiming")
+    assert "started_at" in timing and "finished_at" in timing
     assert "log.csv" in body and "status=error" in body
     assert "max-height:300px" not in body, "журнал снова в окошке с прокруткой"
     assert "a.fn === 'retryOp'" in body, "«Повторить» снова дублируется"

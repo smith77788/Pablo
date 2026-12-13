@@ -181,18 +181,32 @@ async def flag_user(pool, bot_id: int, user_id: int) -> None:
         "WHERE bot_id=$1 AND user_id=$2 AND suspect=FALSE", bot_id, user_id)
 
 
+# Условие «кого возьмёт волна» — ОДНО на пометку и на предпросмотр: иначе
+# подтверждение называет одно число, а помечается другое. Ручная пометка волны
+# — необратимое по смыслу действие над живыми людьми (их исключают из рассылок
+# и могут удалить), поэтому объём обязан быть виден ДО тапа.
+_RECENT_SQL = ("bot_id=$1 AND suspect=FALSE "
+               "AND first_seen > now() - ($2 || ' minutes')::interval")
+
+
 async def flag_recent(pool, bot_id: int, minutes: int) -> int:
     """Пометить подозрительными всех, кто присоединился за последние N минут
     («заблокировать волну» вручную). Возвращает число помеченных."""
     m = max(1, int(minutes))
     res = await pool.execute(
-        "UPDATE bot_users SET suspect=TRUE, flagged_at=now() "
-        "WHERE bot_id=$1 AND suspect=FALSE "
-        "AND first_seen > now() - ($2 || ' minutes')::interval", bot_id, str(m))
+        "UPDATE bot_users SET suspect=TRUE, flagged_at=now() WHERE " + _RECENT_SQL,
+        bot_id, str(m))
     try:
         return int(res.split()[-1])
     except (ValueError, IndexError):
         return 0
+
+
+async def count_recent(pool, bot_id: int, minutes: int) -> int:
+    """Скольких пометит `flag_recent` с тем же окном — тем же условием."""
+    m = max(1, int(minutes))
+    return int(await pool.fetchval(
+        "SELECT count(*) FROM bot_users WHERE " + _RECENT_SQL, bot_id, str(m)) or 0)
 
 
 async def suspect_count(pool, bot_id: int) -> int:

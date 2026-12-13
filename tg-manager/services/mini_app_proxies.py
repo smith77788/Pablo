@@ -212,6 +212,52 @@ def setup_routes(app: web.Application, pool) -> None:
             # Колонок могло не быть (лаг миграции) — тогда отдаём только total,
             # а фронт честно подпишет плитки «Показано», а не «Всего».
             log.warning("proxies uid=%d: агрегат недоступен: %s", uid, exc)
+        # Масштаб массовых действий экрана — отдельным запросом, потому что
+        # он считает НЕ прокси, а то, над чем операция реально работает.
+        # Раньше кнопка «Переселить с мёртвых» носила число МЁРТВЫХ ПРОКСИ, а
+        # переселяет она АККАУНТЫ, и только те, что сидят на прокси с
+        # подтверждённым стриком отказов: при одном мёртвом прокси с десятью
+        # аккаунтами кнопка обещала «1», при десяти мёртвых запасных без
+        # единого аккаунта — «10» и не делала ничего. Чистка мёртвых точно так
+        # же не трогает назначенные, а подпись называла всех мёртвых.
+        try:
+            from services.resource_selector import PROXY_DEAD_STREAK
+
+            scale = await pool.fetchrow(
+                """SELECT
+                     (SELECT COUNT(*) FROM user_proxies up
+                       WHERE up.owner_id=$1 AND up.is_alive IS FALSE
+                         AND NOT EXISTS (SELECT 1 FROM tg_accounts a
+                                         WHERE a.owner_id=$1 AND a.proxy_id=up.id)
+                     ) AS dead_free,
+                     (SELECT COUNT(*) FROM user_proxies up
+                       WHERE up.owner_id=$1 AND up.is_alive IS FALSE
+                         AND EXISTS (SELECT 1 FROM tg_accounts a
+                                     WHERE a.owner_id=$1 AND a.proxy_id=up.id)
+                     ) AS dead_assigned,
+                     (SELECT COUNT(*) FROM tg_accounts a
+                        JOIN user_proxies p ON p.id = a.proxy_id
+                       WHERE a.owner_id=$1 AND a.is_active
+                         AND p.is_alive IS FALSE
+                         AND COALESCE(p.consecutive_failures,0) >= $2
+                     ) AS evacuable,
+                     (SELECT COUNT(*) FROM tg_accounts a
+                       WHERE a.owner_id=$1 AND a.is_active
+                         AND NOT COALESCE(a.in_operation, FALSE)
+                     ) AS rotatable,
+                     (SELECT COUNT(*) FROM user_proxies up
+                       WHERE up.owner_id=$1 AND up.is_active
+                         AND up.is_alive IS NOT FALSE
+                     ) AS pool_live
+                """, uid, PROXY_DEAD_STREAK)
+            if scale:
+                counts.update({k: int(scale[k] or 0) for k in (
+                    "dead_free", "dead_assigned", "evacuable",
+                    "rotatable", "pool_live")})
+        except Exception as exc:
+            # Фронт без этих чисел падает на прежние подписи без числа —
+            # операция не блокируется отсутствием предпросмотра.
+            log.warning("proxies uid=%d: масштаб действий недоступен: %s", uid, exc)
         return _json_resp({
             "proxies": out,
             "total": total,

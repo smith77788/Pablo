@@ -110,7 +110,7 @@ def setup_routes(app: web.Application, pool) -> None:
         alive_accounts,
         bad_body_response,
     )
-    from services.security import validate_string
+    from services.security import validate_integer, validate_string
 
     async def report_channels_catalog(request: web.Request) -> web.Response:
         if not _get_uid(request):
@@ -911,6 +911,36 @@ def setup_routes(app: web.Application, pool) -> None:
         n = await _fg.flag_recent(pool, bot_id, int(d.get("minutes", 10) or 10))
         return _json_resp({"ok": True, "flagged": n})
 
+    async def fg_recent_preview(request):
+        """Скольких пометит «волна» с этим окном — ДО нажатия.
+
+        Пометка волны исключает живых людей из рассылок и открывает кнопку
+        «удалить безвозвратно», а подтверждение называло только минуты: на
+        окне в 10 минут под неё попадало и трое, и три тысячи, и узнать это
+        можно было только пометив. Считает то же условие (`_RECENT_SQL`),
+        которым работает сама пометка.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            bot_id = int(request.match_info["bot_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор", 400)
+        if not await _fg_owns(uid, bot_id):
+            return _err("Не найдено", 404)
+        try:
+            minutes = validate_integer(request.query.get("minutes", "10"),
+                                       min_val=1, max_val=1440) or 10
+        except (ValueError, TypeError):
+            minutes = 10
+        try:
+            n = await _fg.count_recent(pool, bot_id, minutes)
+        except Exception:
+            log.exception("fg_recent_preview uid=%s bot=%s", uid, bot_id)
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, "minutes": minutes, "would_flag": n})
+
     async def fg_purge(request):
         uid = _get_uid(request)
         if not uid:
@@ -1131,5 +1161,6 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/flood/{bot_id}", fg_get)
     app.router.add_patch("/api/miniapp/flood/{bot_id}", fg_set)
     app.router.add_post("/api/miniapp/flood/{bot_id}/flag-recent", fg_flag_recent)
+    app.router.add_get("/api/miniapp/flood/{bot_id}/recent", fg_recent_preview)
     app.router.add_post("/api/miniapp/flood/{bot_id}/purge", fg_purge)
     app.router.add_post("/api/miniapp/flood/{bot_id}/unflag", fg_unflag)

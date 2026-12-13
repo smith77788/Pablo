@@ -155,7 +155,13 @@ function _accListCacheKey() {
 async function _accLoadFirst() {
   const last = _accListState;
   const query = _accQuery(0), session = TK;
-  const same = last?.session === session && last.query === query;
+  // `last?.session === session && last.query === query` падало на ПЕРВОЙ
+  // загрузке, когда сессии ещё нет: при `last === null` и пустом `session`
+  // первое сравнение давало `undefined === undefined`, то есть правду, и
+  // второе читало `.query` у null. Экран аккаунтов оставался спиннером
+  // навсегда — вся вкладка «Аккаунты» не открывалась (поймано живым
+  // прогоном в Chromium 13.12.2026).
+  const same = !!last && last.session === session && last.query === query;
   const keep = same && last.ready;
   const state = {query,session,ready:keep,pending:true,firstFailed:false};
   _accListState = state;

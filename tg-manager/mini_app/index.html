@@ -18830,8 +18830,27 @@ async function retryOpTargets(id, errCnt) {
     loadOps();
   } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось поставить повтор').substring(0,120)); }
 }
+// Подтверждение массового повтора — ОДНА дверь на экран «Операции» и на
+// вкладку «Флот»: формулировка и предпросмотр числа обязаны совпадать, а
+// раньше это были две копии одного текста, расходившиеся при правке.
+async function confirmRetryAllFailed() {
+  // Кнопка говорит «все», а за нажатие ставится не больше потолка сервера:
+  // владелец соглашался на «все», получал двадцать пять и узнавал об остатке
+  // из ответа. Предпросмотр считает ТЕМ ЖЕ отбором, что и сам повтор.
+  let _rf = null;
+  try { _rf = await api('/api/miniapp/operations/retry_failed/preview'); } catch(e) { _rf = null; }
+  if (_rf && !_rf.candidates) { toast('↺ Недоведённых операций за неделю нет'); return false; }
+  const _rc = _rf ? Number(_rf.candidates||0) : null, _rcap = _rf ? Number(_rf.cap||0) : 0;
+  if (!await askConfirm((_rc!=null
+      ? `Перезапустить недоведённые операции за неделю: ${num(_rc)} ${plural(_rc,'операция','операции','операций')}?`
+      : 'Перезапустить все недоведённые операции за последнюю неделю?')
+    + (_rc!=null && _rcap && _rc > _rcap
+        ? `\nЗа одно нажатие поставим ${num(_rcap)}, остальные ${num(_rc-_rcap)} — следующим нажатием.` : '')
+    + '\nПовтор уважает дедуп: уже обработанные цели заново не берутся.')) return false;
+  return true;
+}
 async function retryAllFailed() {
-  if (!await askConfirm('Перезапустить все недоведённые операции за последнюю неделю?\nПовтор уважает дедуп: уже обработанные цели заново не берутся.')) return;
+  if (!await confirmRetryAllFailed()) return;
   try {
     const d = await api('/api/miniapp/operations/retry_failed', {method:'POST'});
     toast(d.retried ? ('↺ ' + (d.note||('Перезапущено: '+d.retried))) : (d.note||'Нечего перезапускать'));
@@ -19834,7 +19853,7 @@ async function loadTemplates(more) {
         <div class="li-right">${icon('Применить шаблон','📤',`useTplById(${id})`)}
         ${icon('Изменить шаблон','✏️',`openTplEdit(${id})`)}
         ${icon('Копия шаблона','⧉',`openTplEdit(${id},true)`)}
-        ${icon('Удалить шаблон','🗑',`deleteTpl(${id},this)`)}</div></div>`;
+        <button class="icon-btn sm danger" aria-label="Удалить шаблон" onclick="deleteTpl(${id},this)">🗑</button></div></div>`;
     }).join('')+moreBtn(items.length,tplTotal,'loadTemplates(1)'));
   } catch(e) {
     txt('tplList', errHtml(errRu(e),'loadTemplates()'));
@@ -20762,6 +20781,7 @@ async function loadProxies() {
     // агрегат недоступен (лаг миграции — сервер тогда отдаёт только total),
     // честно падаем на страницу.
     const _pc = (d && d.counts) || {};
+    PROXY_SCALE = _pc;
     const backupCount = _pc.backup != null ? Number(_pc.backup)
       : items.filter(p=>p.is_backup).length;
     // Переселение показываем, только когда есть куда и откуда: failover умеет
@@ -20773,7 +20793,7 @@ async function loadProxies() {
       : items.filter(p=>p.is_alive!==false).length;
     const failoverBar = `<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
         <button class="btn btn-p" style="flex:1 1 45%" onclick="runProxyFailover()">🛟 Failover (резерв: ${backupCount})</button>
-        ${(deadCount&&liveCount)?`<button class="btn btn-s" style="flex:1 1 45%" onclick="evacuateDeadProxies()">🚚 Переселить с мёртвых (${deadCount})</button>`:''}
+        ${((_pc.evacuable!=null?_pc.evacuable:(deadCount&&liveCount?1:0))&&liveCount)?`<button class="btn btn-s" style="flex:1 1 45%" onclick="evacuateDeadProxies()">🚚 Переселить с мёртвых (${num(_pc.evacuable!=null?_pc.evacuable:deadCount)} ${_pc.evacuable!=null?plural(_pc.evacuable,'аккаунт','аккаунта','аккаунтов'):'прокси'})</button>`:''}
       </div>`;
     txt('proxyList', failoverBar + items.map(p=>{
       const alive = p.is_alive===true?'🟢':p.is_alive===false?'🔴':'⚪';
@@ -20827,7 +20847,14 @@ async function toggleProxyBackup(id){
   }catch(e){ toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 async function runProxyFailover(){
-  if(!await askConfirm('Проверить все прокси и перевести аккаунты с мёртвым прокси на резервные?')) return;
+  // Failover умеет только прокси, помеченные резервными: без единого резерва
+  // он проверит парк и не переведёт никого. Отказ до тапа честнее отчёта «0».
+  const _fbk = Number(PROXY_SCALE.backup||0);
+  if (!_fbk) { toast('🛟 Нет резервных прокси — переводить не на что. Пометьте прокси резервным (🛟 в строке).'); return; }
+  const _fstr = Number(PROXY_SCALE.evacuable||0);
+  if(!await askConfirm(`Проверить все прокси (${num(PROXY_SCALE.total||0)}) и перевести аккаунты с мёртвым прокси на резервные?\n\nРезервных прокси: ${num(_fbk)}.`
+    + (_fstr?`\nСейчас на мёртвых прокси: ${num(_fstr)} ${plural(_fstr,'аккаунт','аккаунта','аккаунтов')}.`
+            :'\nСейчас аккаунтов на мёртвых прокси нет — проверка может их найти.'))) return;
   toast('🛟 Проверяю прокси…');
   try{
     const r=await api('/api/miniapp/proxy/failover',{method:'POST'});
@@ -20841,7 +20868,14 @@ async function runProxyFailover(){
   }catch(e){ toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 async function evacuateDeadProxies(){
-  if(!await askConfirm('Перевести аккаунты с мёртвых прокси на живые?\nАккаунт на мёртвом прокси не работает вообще, поэтому переезд лучше простоя — но если живых прокси мало, изоляция по IP станет неполной.')) return;
+  // Переселяются АККАУНТЫ, а не прокси, и только те, чей прокси сторож
+  // подтвердил мёртвым стриком отказов. Называем это число до запуска.
+  const _ev = PROXY_SCALE.evacuable;
+  if (_ev === 0) { toast('🚚 Аккаунтов на подтверждённо мёртвых прокси нет — переселять некого.'); return; }
+  if(!await askConfirm((_ev!=null?`Переселить ${num(_ev)} ${plural(_ev,'аккаунт','аккаунта','аккаунтов')} с мёртвых прокси на живые?`
+                                 :'Перевести аккаунты с мёртвых прокси на живые?')
+    + (_ev!=null?`\nЖивых прокси в пуле: ${num(PROXY_SCALE.pool_live||0)}.`:'')
+    + '\n\nАккаунт на мёртвом прокси не работает вообще, поэтому переезд лучше простоя — но если живых прокси мало, изоляция по IP станет неполной.')) return;
   toast('🚚 Переселяю…');
   try{
     const r=await api('/api/miniapp/proxy/evacuate',{method:'POST'});
@@ -21140,7 +21174,19 @@ async function exportProxies() {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 async function cleanupDeadProxies() {
-  if (!await askConfirm('Удалить подтверждённо мёртвые прокси? Назначенные аккаунтам и непроверенные НЕ трогаются. Сначала стоит «Проверить все».')) return;
+  // Удаляются только мёртвые И НЕ назначенные: подпись называла всех мёртвых,
+  // а у владельца, чьи мёртвые прокси все заняты аккаунтами, операция ничего
+  // не делала и объясняла это уже постфактум.
+  const _df = PROXY_SCALE.dead_free, _da = Number(PROXY_SCALE.dead_assigned||0);
+  if (_df === 0) {
+    toast(_da ? `🧹 Все мёртвые прокси (${num(_da)}) назначены аккаунтам — удалять нечего. Сначала «Переселить с мёртвых».`
+              : '🧹 Подтверждённо мёртвых прокси нет. Сначала стоит «Проверить все».');
+    return;
+  }
+  if (!await askConfirm((_df!=null?`Удалить ${num(_df)} подтверждённо ${plural(_df,'мёртвый прокси','мёртвых прокси','мёртвых прокси')}?`
+                                 :'Удалить подтверждённо мёртвые прокси?')
+    + (_da?`\nЕщё ${num(_da)} мёртвых назначены аккаунтам и НЕ трогаются.`:'\nНазначенные аккаунтам и непроверенные НЕ трогаются.')
+    + '\nСначала стоит «Проверить все».')) return;
   try {
     const r = await api('/api/miniapp/proxy/cleanup_dead', {method:'POST'});
     let msg = `🧹 Удалено: ${r.removed||0}`;
@@ -21174,7 +21220,17 @@ async function toggleProxyStats() {
   } catch(e) { box.innerHTML = errHtml(errRu(e),'toggleProxyStats()'); }
 }
 async function rotateProxies() {
-  if (!await askConfirm('Перемешать назначения прокси по всем активным аккаунтам?\n\nИзоляция (1 аккаунт = 1 прокси) сохраняется; занятые операцией аккаунты пропускаются, а прокси, которые не отвечают, в пул не берутся.')) return;
+  // Ротация имеет смысл только когда в пуле есть куда перемешивать: на одном
+  // живом прокси она честно вернёт «Ротировано: 0», и понять почему нельзя.
+  const _rn = PROXY_SCALE.rotatable, _rp = Number(PROXY_SCALE.pool_live||0);
+  if (_rn === 0) { toast('🔁 Свободных активных аккаунтов нет — все заняты операциями или выключены.'); return; }
+  if (PROXY_SCALE.pool_live != null && _rp < 2) {
+    toast('🔁 В пуле '+(_rp?'один живой прокси':'нет живых прокси')+' — перемешивать не между чем. Добавьте прокси или проверьте парк.');
+    return;
+  }
+  if (!await askConfirm((_rn!=null?`Перемешать назначения прокси у ${num(_rn)} ${plural(_rn,'аккаунта','аккаунтов','аккаунтов')} по ${num(_rp)} ${plural(_rp,'живому прокси','живым прокси','живым прокси')}?`
+                                 :'Перемешать назначения прокси по всем активным аккаунтам?')
+    + '\n\nИзоляция (1 аккаунт = 1 прокси) сохраняется; занятые операцией аккаунты пропускаются, а прокси, которые не отвечают, в пул не берутся.')) return;
   try {
     const r = await api('/api/miniapp/proxy/rotate', {method:'POST', body: JSON.stringify({})});
     let msg = `🔁 Ротировано: ${r.rotated}`;
@@ -21409,6 +21465,10 @@ async function submitProxyImport() {
 // называлась. Берём максимум, который отдаёт сервер, и если парк всё равно
 // больше — говорим об этом прямо в списке, а не молчим.
 const PROXY_PICK_LIMIT = 1000;
+// Масштаб массовых действий пула приходит С СЕРВЕРА (counts), потому что
+// считается он не по загруженной странице и не в прокси, а в том, над чем
+// операция работает: аккаунтах и неназначенных прокси.
+let PROXY_SCALE = {};
 function _proxyTruncOption(d, shown) {
   const total = (d && d.total != null) ? d.total : shown;
   if (total <= shown) return '';

@@ -1480,6 +1480,73 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("retry_operation op_id=%d uid=%d", op_id, uid)
             return _err("Не удалось повторить", 500)
 
+    # Потолок массового повтора — один и для отбора, и для предпросмотра:
+    # кнопка называется «перезапустить все», а за нажатие ставится не больше.
+    _RETRY_BULK_CAP = 25
+
+    async def _retry_failed_candidates(uid: int) -> list:
+        """Недоведённые операции владельца за неделю — ОДНА дверь.
+
+        Отбор и предпросмотр обязаны считать одно и то же: иначе
+        подтверждение называет одно число, а операция делает другое.
+        Исключение чтения наружу — вызывающий решает, чем отвечать.
+        """
+        from services import operation_retry as _oretry
+
+        # Подзапрос отдельной строкой — см. комментарий в retry_operation:
+        # склейка через `+` прячет owner_id от храповика скоупа.
+        _err_cnt = ("(SELECT COUNT(*) FROM operation_log ol "
+                    " WHERE ol.op_id=oq.id AND ol.status='error'"
+                    + _obus.REAL_TARGET_SQL + ") AS err_cnt")
+        rows = await pool.fetch(
+            f"""SELECT oq.id, oq.op_type, oq.label, oq.status,
+                      oq.done_items, oq.total_items,
+                      {_err_cnt}
+                 FROM operation_queue oq
+                WHERE oq.owner_id=$1
+                  -- 'cancelled' сюда НЕ входит: отменённое владелец гасил
+                  -- сам, и массовый повтор запускал его снова (см.
+                  -- operation_retry.pick_retryable). 'partial' — входит:
+                  -- это и есть недоведённая работа, а раньше её не брали.
+                  AND oq.status IN ('failed','partial','done')
+                  AND oq.created_at > now() - INTERVAL '7 days'
+                  AND (oq.dead_letter_receipt_due_at IS NULL OR oq.result IS NOT NULL)
+                  -- Уже перезапущенные из выборки исключаются, иначе каждое
+                  -- нажатие брало ОДНИ И ТЕ ЖЕ двадцать пять новейших: дедуп
+                  -- превращал их в ничто, остальные недоведённые не брались
+                  -- никогда, и «нажмите ещё раз» было бы неправдой.
+                  AND NOT EXISTS (
+                        SELECT 1 FROM operation_queue r
+                         WHERE r.owner_id=$1
+                           AND r.params->>'retry_of_op' = oq.id::text)
+                ORDER BY oq.created_at DESC, oq.id DESC
+                LIMIT 300""", uid)
+        return _oretry.pick_retryable([dict(r) for r in (rows or [])])
+
+    async def operations_retry_failed_preview(request: web.Request) -> web.Response:
+        """Сколько операций возьмёт массовый повтор — ТЕМ ЖЕ отбором.
+
+        Кнопка называлась «Перезапустить все недоведённые операции за неделю»,
+        а ставит за нажатие не больше `_RETRY_BULK_CAP`: владелец соглашался
+        на «все», получал двадцать пять и узнавал об остатке из ответа. Теперь
+        число и потолок видны ДО тапа, и считает их та же дверь, что и сам
+        повтор, — разойтись они не могут.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            candidates = await _retry_failed_candidates(uid)
+        except Exception:
+            log.warning("bulk retry preview: could not read candidates", exc_info=True)
+            return _err("Не удалось прочитать список операций", 503)
+        return _json_resp({
+            "ok": True,
+            "candidates": len(candidates),
+            "cap": _RETRY_BULK_CAP,
+            "left": max(0, len(candidates) - _RETRY_BULK_CAP),
+        })
+
     async def operations_retry_failed(request: web.Request) -> web.Response:
         """Перезапустить все недоведённые операции разом.
 
@@ -1490,38 +1557,8 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
-        from services import operation_retry as _oretry
-
-        # Подзапрос отдельной строкой — см. комментарий в retry_operation:
-        # склейка через `+` прячет owner_id от храповика скоупа.
-        _err_cnt = ("(SELECT COUNT(*) FROM operation_log ol "
-                    " WHERE ol.op_id=oq.id AND ol.status='error'"
-                    + _obus.REAL_TARGET_SQL + ") AS err_cnt")
         try:
-            rows = await pool.fetch(
-                f"""SELECT oq.id, oq.op_type, oq.label, oq.status,
-                          oq.done_items, oq.total_items,
-                          {_err_cnt}
-                     FROM operation_queue oq
-                    WHERE oq.owner_id=$1
-                      -- 'cancelled' сюда НЕ входит: отменённое владелец гасил
-                      -- сам, и массовый повтор запускал его снова (см.
-                      -- operation_retry.pick_retryable). 'partial' — входит:
-                      -- это и есть недоведённая работа, а раньше её не брали.
-                      AND oq.status IN ('failed','partial','done')
-                      AND oq.created_at > now() - INTERVAL '7 days'
-                      AND (oq.dead_letter_receipt_due_at IS NULL OR oq.result IS NOT NULL)
-                      -- Уже перезапущенные из выборки исключаются, иначе каждое
-                      -- нажатие брало ОДНИ И ТЕ ЖЕ двадцать пять новейших: дедуп
-                      -- превращал их в ничто, остальные недоведённые не брались
-                      -- никогда, и «нажмите ещё раз» было бы неправдой.
-                      AND NOT EXISTS (
-                            SELECT 1 FROM operation_queue r
-                             WHERE r.owner_id=$1
-                               AND r.params->>'retry_of_op' = oq.id::text)
-                    ORDER BY oq.created_at DESC, oq.id DESC
-                    LIMIT 300""", uid)
-            candidates = _oretry.pick_retryable([dict(r) for r in (rows or [])])
+            candidates = await _retry_failed_candidates(uid)
             if not candidates:
                 if await _obus.has_pending_dead_letter_receipt(pool, uid, 7 * 24):
                     return _err(_obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE, 409)
@@ -1536,7 +1573,7 @@ def setup_routes(app: web.Application, pool) -> None:
         dropped_schedules = 0
         review_required = 0
         receipts_pending = sources_busy = 0
-        chosen = candidates[:25]    # потолок: не заваливаем очередь одним нажатием
+        chosen = candidates[:_RETRY_BULK_CAP]  # потолок: не заваливаем очередь одним нажатием
         # Параметры всех выбранных операций — ОДНИМ запросом. Раньше здесь был
         # отдельный запрос на каждую: до 25 обращений к базе подряд, и владелец
         # ждал их все, прежде чем увидеть результат нажатия.
@@ -2039,6 +2076,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/operations/pause", pause_operations)
     app.router.add_post("/api/miniapp/operations/resume", resume_operations)
     app.router.add_post("/api/miniapp/operations/retry_failed", operations_retry_failed)
+    app.router.add_get("/api/miniapp/operations/retry_failed/preview",
+                       operations_retry_failed_preview)
     # Литеральный путь — ДО шаблонного /operations/{op_id}/cleanup ниже.
     app.router.add_get("/api/miniapp/operations/failures", operations_failures)
     app.router.add_get("/api/miniapp/operations/export", operation_export)

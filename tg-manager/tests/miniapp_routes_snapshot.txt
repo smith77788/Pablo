@@ -236,6 +236,7 @@ GET /api/miniapp/fleet/registry
 GET /api/miniapp/fleet/safety
 GET /api/miniapp/fleet/warnings
 GET /api/miniapp/flood/{bot_id}
+GET /api/miniapp/flood/{bot_id}/recent
 GET /api/miniapp/follows
 GET /api/miniapp/follows/changes
 GET /api/miniapp/funnel/{funnel_id}/people
@@ -359,6 +360,7 @@ GET /api/miniapp/operation_timing
 GET /api/miniapp/operations
 GET /api/miniapp/operations/export
 GET /api/miniapp/operations/failures
+GET /api/miniapp/operations/retry_failed/preview
 GET /api/miniapp/operations/{op_id}/cleanup
 GET /api/miniapp/organism/digest
 GET /api/miniapp/organism/pulse
@@ -689,6 +691,7 @@ HEAD /api/miniapp/fleet/registry
 HEAD /api/miniapp/fleet/safety
 HEAD /api/miniapp/fleet/warnings
 HEAD /api/miniapp/flood/{bot_id}
+HEAD /api/miniapp/flood/{bot_id}/recent
 HEAD /api/miniapp/follows
 HEAD /api/miniapp/follows/changes
 HEAD /api/miniapp/funnel/{funnel_id}/people
@@ -810,6 +813,7 @@ HEAD /api/miniapp/operation/{op_id}/log.csv
 HEAD /api/miniapp/operations
 HEAD /api/miniapp/operations/export
 HEAD /api/miniapp/operations/failures
+HEAD /api/miniapp/operations/retry_failed/preview
 HEAD /api/miniapp/operations/{op_id}/cleanup
 HEAD /api/miniapp/organism/digest
 HEAD /api/miniapp/organism/pulse
