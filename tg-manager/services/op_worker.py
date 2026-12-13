@@ -23111,37 +23111,37 @@ async def _exec_boost_bot_starts(
                 return
             acc_ok = 0
             try:
-                # Микро-сдвиг между аккаунтами: параллель, но не один и тот
-                # миллисекундный залп на Telegram.
+                # Микро-сдвиг между аккаунтами: параллель, но не залп.
                 if idx > 1:
-                    await asyncio.sleep(0.12 * idx)
-                for n in range(starts_per_account):
-                    if await _is_cancelled(pool, op_id):
-                        break
-                    res = await account_manager.send_bot_start(
-                        acc["session_str"], bot_username, payload, _acc=dict(acc)
-                    )
-                    if res.get("error"):
-                        async with _counts_lock:
-                            fail_count += 1
-                        await _record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
-                        await _journal_write(
-                            pool,
-                            "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) VALUES($1,$2,$3,'error',$4,$5)",
-                            op_id, (idx - 1) * starts_per_account + n + 1, f"{_acc_key}#{n+1}",
-                            (res.get("error") or "")[:200], int(acc["id"]),
-                        )
-                        if res.get("flood_wait") or res.get("banned") or res.get("proxy_error"):
-                            break
-                    else:
-                        acc_ok += 1
-                        async with _counts_lock:
-                            ok_count += 1
+                    await asyncio.sleep(min(0.05 * idx, 1.0))
+                # Одна сессия на аккаунт: N /start без connect на каждый.
+                # Интервал — ТОЛЬКО заданный ритм (без _governed_delay):
+                # губернатор ×10 превращал 0.5 мс в секунды «давления флота».
+                res = await account_manager.send_bot_start_rhythm(
+                    acc["session_str"], bot_username, payload,
+                    count=starts_per_account, gap_s=gap_ms / 1000.0,
+                    _acc=dict(acc),
+                )
+                n_ok = int(res.get("ok") or 0)
+                n_fail = int(res.get("failed") or 0)
+                acc_ok += n_ok
+                async with _counts_lock:
+                    ok_count += n_ok
+                    fail_count += n_fail
+                if n_ok:
                     await _safe_execute(
-                        pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-                    if n + 1 < starts_per_account and not await _is_cancelled(pool, op_id):
-                        # Ритм: интервал в миллисекундах между /start одного аккаунта.
-                        await asyncio.sleep(await _governed_delay(pool, owner_id, gap_ms / 1000.0))
+                        pool,
+                        "UPDATE operation_queue SET done_items=done_items+$2 WHERE id=$1",
+                        op_id, n_ok)
+                if res.get("error"):
+                    await _record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
+                    await _journal_write(
+                        pool,
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
+                        "VALUES($1,$2,$3,'error',$4,$5)",
+                        op_id, idx, f"{_acc_key}#err",
+                        (res.get("error") or "")[:200], int(acc["id"]),
+                    )
                 if acc_ok:
                     await _journal_done(
                         pool, op_id, idx, _acc_key, acc_id=acc["id"])

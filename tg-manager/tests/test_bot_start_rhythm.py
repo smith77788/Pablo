@@ -25,8 +25,9 @@ def test_boost_bot_starts_executor_uses_rhythm_and_multiple_starts():
     assert "starts_per_min" in src and "starts_per_account" in src
     assert "gap_ms" in src
     assert "60000.0 / starts_per_min" in src
-    # Не «один /start на аккаунт»
-    assert "for n in range(starts_per_account)" in src
+    # N /start одной сессией, не отдельный connect на каждый
+    assert "send_bot_start_rhythm" in src
+    assert "count=starts_per_account" in src
 
 
 def test_boost_api_rejects_bad_rate():
@@ -63,7 +64,6 @@ def test_rate_limit_is_120000_and_interval_is_milliseconds():
     src_w = inspect.getsource(op_worker._exec_boost_bot_starts)
     assert "gap_ms" in src_w
     assert "60000.0 / starts_per_min" in src_w
-    assert "gap_s" not in src_w
     # UI: max=120000, подсказка в мс
     from pathlib import Path
     html = Path(__file__).resolve().parents[1].joinpath("mini_app/index.html").read_text()
@@ -88,3 +88,34 @@ def test_short_bot_usernames_are_accepted():
     assert parse_bot_username("ab") == "ab"
     assert parse_bot_username("t.me/x1") == "x1"
     assert parse_bot_username("https://t.me/test1") == "test1"
+
+
+def test_send_bot_start_rhythm_one_connect_many_sends(monkeypatch):
+    """N /start — одно подключение, не connect на каждый."""
+    import asyncio
+    from services import account_manager as am
+
+    class FakeClient:
+        def __init__(self):
+            self.connects = 0
+            self.sends = 0
+        async def connect(self):
+            self.connects += 1
+        async def disconnect(self):
+            pass
+        async def get_entity(self, ref):
+            return 'ent'
+        async def send_message(self, ent, text):
+            self.sends += 1
+
+    fake = FakeClient()
+    monkeypatch.setattr(am, '_make_client', lambda *a, **k: fake)
+
+    async def _connect(c, _acc=None, where=None):
+        await c.connect()
+    monkeypatch.setattr(am, '_connect_and_track', _connect)
+
+    res = asyncio.new_event_loop().run_until_complete(
+        am.send_bot_start_rhythm('sess', 'mybot', None, count=5, gap_s=0))
+    assert res['ok'] == 5 and res.get('failed') in (0, None)
+    assert fake.connects == 1 and fake.sends == 5
