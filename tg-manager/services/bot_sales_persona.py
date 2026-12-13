@@ -1691,22 +1691,42 @@ async def persona_stats(pool, persona_id: int, owner_id: int) -> dict:
         persona_id, owner_id)
     o = await pool.fetchrow(
         """SELECT count(*) AS total,
-                  count(*) FILTER (WHERE status='confirmed') AS confirmed,
-                  COALESCE(SUM(total_cents) FILTER (WHERE status='confirmed'),0) AS revenue
+                  count(*) FILTER (WHERE status='confirmed') AS confirmed
            FROM bot_sales_orders WHERE persona_id=$1 AND owner_id=$2""",
         persona_id, owner_id)
+    # Выручка складывается ПО ВАЛЮТАМ: у каждого заказа своя (`currency`), и
+    # одно «итого» из рублей с долларами — красивое и неверное число. Тот же
+    # разрыв был у воронки сделок (`pipeline()` отдаёт `by_currency`).
+    cur = await pool.fetch(
+        """SELECT COALESCE(NULLIF(currency,''),'USD') AS currency,
+                  count(*) AS orders,
+                  COALESCE(SUM(total_cents),0) AS revenue
+           FROM bot_sales_orders
+          WHERE persona_id=$1 AND owner_id=$2 AND status='confirmed'
+          GROUP BY 1 ORDER BY 3 DESC""",
+        persona_id, owner_id)
+    by_currency = [{"currency": str(r["currency"]),
+                    "orders": int(r["orders"] or 0),
+                    "revenue_cents": int(r["revenue"] or 0),
+                    "avg_order_cents": (int(int(r["revenue"] or 0) / int(r["orders"]))
+                                        if int(r["orders"] or 0) else 0)}
+                   for r in cur]
     dialogs_total = int(d["total"] or 0)
     confirmed = int(o["confirmed"] or 0)
     conv = round(100.0 * confirmed / dialogs_total, 1) if dialogs_total else 0.0
-    avg = int(int(o["revenue"] or 0) / confirmed) if confirmed else 0
+    # Одно число отдаём ТОЛЬКО когда валюта одна. При нескольких — None: экран
+    # обязан показать разбивку, а не сумму, которой не существует.
+    one = by_currency[0] if len(by_currency) == 1 else None
     return {
         "dialogs_total": dialogs_total,
         "handoffs": int(d["handoffs"] or 0),
         "orders_total": int(o["total"] or 0),
         "orders_confirmed": confirmed,
-        "revenue_cents": int(o["revenue"] or 0),
+        "revenue_by_currency": by_currency,
+        "revenue_currency": one["currency"] if one else None,
+        "revenue_cents": one["revenue_cents"] if one else None,
         "conversion_pct": conv,
-        "avg_order_cents": avg,
+        "avg_order_cents": one["avg_order_cents"] if one else None,
     }
 
 

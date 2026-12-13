@@ -1038,21 +1038,37 @@ async function spStats(pid) {
   try {
     const r = await api('/api/miniapp/sales/persona/' + pid + '/stats');
     const s = r.stats || {};
-    const rev = ((s.revenue_cents || 0) / 100).toFixed(2);
-    const avg = ((s.avg_order_cents || 0) / 100).toFixed(2);
     if (!out) return;
+    // Выручка приходит РАЗБИВКОЙ по валютам: у каждого заказа своя, и одно
+    // «итого» из рублей с долларами — красивое и неверное число. Одно число
+    // сервер даёт только когда валюта одна, и тогда оно идёт с её кодом:
+    // голая «Выручка: 1250.00» не говорила даже, в чём она.
+    const byCur = s.revenue_by_currency || [];
+    const money = c => (Number(c || 0) / 100).toFixed(2);
     const cell = (label, val) =>
       '<div style="flex:1;min-width:90px;padding:8px;background:var(--bg2);border-radius:8px">' +
       '<div style="font-size:18px;font-weight:600">' + esc(String(val)) + '</div>' +
       '<div style="font-size:11px;color:var(--hint)">' + esc(label) + '</div></div>';
+    let moneyCells = '';
+    if (byCur.length === 1) {
+      moneyCells = cell('Выручка, ' + byCur[0].currency, money(byCur[0].revenue_cents))
+        + cell('Средний чек, ' + byCur[0].currency, money(byCur[0].avg_order_cents));
+    } else if (byCur.length > 1) {
+      moneyCells = byCur.map(c => cell('Выручка, ' + c.currency, money(c.revenue_cents))).join('');
+    } else {
+      moneyCells = cell('Выручка', '—');
+    }
     out.innerHTML = '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
       cell('Диалогов', s.dialogs_total || 0) +
       cell('Заказов', s.orders_confirmed || 0) +
       cell('Конверсия', (s.conversion_pct || 0) + '%') +
-      cell('Выручка', rev) +
-      cell('Средний чек', avg) +
+      moneyCells +
       cell('К оператору', s.handoffs || 0) +
-      '</div>';
+      '</div>'
+      + (byCur.length > 1
+          ? '<div style="font-size:11px;color:var(--hint);margin-top:6px">'
+            + 'Заказы в ' + byCur.length + ' валютах — одной суммы у них нет.</div>'
+          : '');
   } catch (e) {
     if (out) out.innerHTML = '<div style="color:var(--red)">' + esc(errRu(e)) + '</div>';
   }

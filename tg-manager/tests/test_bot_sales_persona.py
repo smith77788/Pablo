@@ -654,6 +654,10 @@ def test_stats_and_sandbox_postgres():
             assert stats["revenue_cents"] == 2000
             assert stats["conversion_pct"] == 100.0
             assert stats["avg_order_cents"] == 2000
+            assert stats["revenue_by_currency"] == [
+                {"currency": "USD", "orders": 1,
+                 "revenue_cents": 2000, "avg_order_cents": 2000}]
+            assert stats["revenue_currency"] == "USD"
 
             # песочница: тот же путь генерации, история с клиента, без записи в БД
             await bsp.add_faq(pool, pid, OWN, "Доставка?", "1-3 дня", keywords="доставка")

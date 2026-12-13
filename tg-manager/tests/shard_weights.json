@@ -459,7 +459,6 @@
 "test_entity_removal.py": 0.1,
 "test_entity_removal_postgres.py": 0.5,
 "test_entity_restriction_check.py": 2.5,
-"test_error_recovery_real_schema_postgres.py": 0.1,
 "test_error_report_answer_reaches_author.py": 0.2,
 "test_errors_the_owner_reads_are_not_python.py": 0.9,
 "test_errors_the_owner_reads_are_russian.py": 0.8,
