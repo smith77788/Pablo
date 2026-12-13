@@ -44,6 +44,7 @@ function screen(id, top) {
   return made[id] = {id, scrollTop: top || 0, classList: {
     _on: new Set(['screen']),
     add(c) { this._on.add(c); }, remove(c) { this._on.delete(c); },
+    toggle(c, on) { if (on) this._on.add(c); else this._on.delete(c); },
     contains(c) { return this._on.has(c); } }};
 }
 const document = { getElementById: id => made[id] || null };

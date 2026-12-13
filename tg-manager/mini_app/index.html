@@ -375,6 +375,10 @@ html,body{height:100%;overflow:hidden;font-family:-apple-system,BlinkMacSystemFo
 @keyframes fadeIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 .sb{padding-bottom:calc(var(--tab-h) + var(--safe-b) + 16px)}
 .sub-sb{padding-bottom:28px}
+/* Пока видна плавающая кнопка «наверх» (42px над таббаром), экрану нужен
+   запас снизу: иначе последняя строка списка лежит под ней. */
+.screen.ux-topspace .sb{padding-bottom:calc(var(--tab-h) + var(--safe-b) + 72px)}
+.screen.ux-topspace .sub-sb{padding-bottom:84px}
 /* Содержимое не должно начинаться вплотную к шапке: замер по всем экранам
    показал разброс от 0 до 40px. Восемь пикселей сверху телу экрана и
    вдвое меньший верхний отступ у первого заголовка раздела выравнивают ритм. */
@@ -1729,7 +1733,11 @@ textarea.ff-control{resize:vertical}
         <!-- Recent activity -->
         <div class="sec-row" style="margin-top:8px">
           <div class="sec"><span class="ld" style="margin-right:5px"></span>Последние события</div>
-          <span class="sec-btn" onclick="goTab('more')">Все →</span>
+          <!-- Лента событий — это последние ДЕСЯТЬ ОПЕРАЦИЙ владельца (сервер
+               берёт их из operation_queue). Значит «Все →» обязано вести в
+               журнал операций, а не на вкладку «Все функции»: та открывала
+               каталог разделов, и владелец искал свой журнал руками. -->
+          <span class="sec-btn" onclick="openOps()">Все →</span>
         </div>
         <div class="lst" id="actList"><div class="spin-wrap"><div class="spin"></div></div></div>
       </div>
