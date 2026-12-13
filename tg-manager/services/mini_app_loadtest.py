@@ -256,8 +256,15 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 pass
 
-        max_rps = min(float(body.get("max_rps", 50)), 50)
-        step_dur = min(float(body.get("step_duration", 15)), 30)
+        def _num(key, default):
+            raw = body.get(key, default)
+            try:
+                return float(raw)
+            except (TypeError, ValueError):
+                raise web.HTTPBadRequest(text=f"Поле {key} должно быть числом")
+
+        max_rps = min(_num("max_rps", 50), 50)
+        step_dur = min(_num("step_duration", 15), 30)
         chat_id = body.get("chat_id")
         if chat_id is not None:
             chat_id = int(chat_id)

@@ -820,10 +820,7 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 .mbg{position:fixed;inset:0;background:var(--overlay-modal);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);z-index:200;display:none;align-items:flex-end}
 .mbg.show{display:flex;animation:mbin .25s var(--ease)}
 /* Главное действие, которое дублирует системная MainButton (screens/main_button.js). */
-/* НЕ прячем свою кнопку: если MainButton клик не ловит (старый клиент, стаб,
-   cur=null до первого sync), владелец получал «тихое падение» — ни тоста, ни
-   ошибки. Своя кнопка остаётся нажимаемой всегда. */
-.mb-mirrored{opacity:.85}
+.mb-mirrored{display:none !important}
 /* Массовое управление ресурсами (screens/fleet_tools.js). */
 .fx-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 8px;padding:0 16px}
 .fx-sort{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--hint);flex:1 1 180px;min-width:0}
@@ -23495,40 +23492,35 @@ async function submitBoost() {
   };
   try {
     if (errEl) errEl.textContent = '';
-    const accEl = document.getElementById('boostAccCount');
-    const acc_count = parseInt(accEl && accEl.value, 10) || 0;
+    const acc_count = parseInt(document.getElementById('boostAccCount').value)||0;
     const payload = { type: BOOST_TYPE, acc_count };
-    const _v = (id) => {
-      const el = document.getElementById(id);
-      return el ? String(el.value || '').trim() : '';
-    };
     if (BOOST_TYPE === 'views') {
-      payload.channel = _v('boostChannel');
-      payload.msg_ids = _v('boostMsgIds');
+      payload.channel = document.getElementById('boostChannel').value.trim();
+      payload.msg_ids = document.getElementById('boostMsgIds').value.trim();
       if (!payload.channel || !payload.msg_ids) return _fail('Укажите канал и ID сообщений');
     } else if (BOOST_TYPE === 'reactions') {
-      payload.channel = _v('boostChannel');
-      payload.msg_id = parseInt(_v('boostMsgId'), 10) || 0;
-      const _em = _v('boostEmojiMode');
-      if (_em === 'one') payload.emoji = _v('boostEmoji') || '👍';
+      payload.channel = document.getElementById('boostChannel').value.trim();
+      payload.msg_id = parseInt(document.getElementById('boostMsgId').value)||0;
+      const _em = document.getElementById('boostEmojiMode').value;
+      if (_em === 'one') payload.emoji = document.getElementById('boostEmoji').value.trim() || '👍';
       else if (_em === 'set') {
         payload.emojis = [...BOOST_EMOJI_PICK];
         if (!payload.emojis.length) return _fail('Отметьте хотя бы одну реакцию');
       }
       if (!payload.channel || !payload.msg_id) return _fail('Укажите канал и ID сообщения');
     } else if (BOOST_TYPE === 'stories') {
-      payload.target = _v('boostTarget');
+      payload.target = document.getElementById('boostTarget').value.trim();
       if (!payload.target) return _fail('Укажите цель');
     } else if (BOOST_TYPE === 'subscribers') {
-      payload.target = _v('boostSubTarget');
-      payload.premium_only = _v('boostPremiumOnly') === '1';
+      payload.target = document.getElementById('boostSubTarget').value.trim();
+      payload.premium_only = document.getElementById('boostPremiumOnly').value==='1';
       if (!payload.target) return _fail('Укажите канал/группу');
     } else if (BOOST_TYPE === 'bot_starts') {
-      payload.bot_username = _v('boostBotUsername');
-      payload.payload = _v('boostPayload');
-      payload.premium_only = _v('boostPremiumOnly') === '1';
-      payload.starts_per_min = parseInt(_v('boostRate'), 10) || 3;
-      payload.starts_per_account = parseInt(_v('boostStartsPerAcc'), 10) || 5;
+      payload.bot_username = document.getElementById('boostBotUsername').value.trim();
+      payload.payload = document.getElementById('boostPayload').value.trim();
+      payload.premium_only = document.getElementById('boostPremiumOnly').value==='1';
+      payload.starts_per_min = parseInt(document.getElementById('boostRate').value)||3;
+      payload.starts_per_account = parseInt(document.getElementById('boostStartsPerAcc').value)||5;
       if (!(payload.starts_per_min >= 1 && payload.starts_per_min <= 120000))
         return _fail('Ритм: любое число от 1 до 120000 в минуту');
       if (payload.starts_per_account < 1 || payload.starts_per_account > 120000)
@@ -23540,7 +23532,7 @@ async function submitBoost() {
       return _fail('Выберите тип накрутки');
     }
     if (BOOST_TYPE === 'views' || BOOST_TYPE === 'reactions') {
-      const _sp = parseInt(_v('boostSpread'), 10) || 0;
+      const _sp = parseInt(document.getElementById('boostSpread').value)||0;
       if (_sp > 0) payload.spread_minutes = _sp;
     }
     const _bLbl = { views: 'Накрутить просмотры', reactions: 'Поставить реакции',
@@ -23554,16 +23546,15 @@ async function submitBoost() {
     const _bExtra = BOOST_TYPE === 'bot_starts'
       ? `\nРитм: ${payload.starts_per_min}/мин · стартов с аккаунта: ${payload.starts_per_account}`
       : '';
-    const confirmed = await askConfirm(
+    if (!await askConfirm(
       `${_bLbl}${_bTgt ? ' для «' + _bTgt + '»' : ''} ${_bScale}?${_bExtra}\n\n`
-      + 'Действия выполнят живые аккаунты — это тратит их доверие и добавляет риск бана.');
-    if (!confirmed) return;
+      + 'Действия выполнят живые аккаунты — это тратит их доверие и добавляет риск бана.')) return;
     const btn = document.getElementById('boostBtn');
     if (btn) { btn.disabled = true; btn.textContent = 'Запускаю…'; }
     try {
-      const r = await api('/api/miniapp/boost', { method: 'POST', body: JSON.stringify(payload) });
+      const r = await api('/api/miniapp/boost',{method:'POST',body:JSON.stringify(payload)});
       toast(`🚀 Поставлено в очередь (#${r && r.op_id}) · ${r && r.accounts} акк.`);
-      try { saveFormPrefs('boostLast', { snap: _boostSnapshot() }); } catch (_) {}
+      try { saveFormPrefs('boostLast', {snap: _boostSnapshot()}); } catch (_) {}
       openBoost();
     } catch (e) {
       _fail(errRu(e, 'Ошибка'));

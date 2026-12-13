@@ -112,8 +112,8 @@ function _ltEvent(ev) {
                      (ev.rate_limited_429 ? `  429: ${ev.rate_limited_429}` : '') +
                      (ev.error_pct > 0 ? `  ошибок ${ev.error_pct.toFixed(1)}%` : '');
       el.style.opacity = '1';
-      el.innerHTML = `<div class="row-ico">${ico}</div>
-        <div class="row-body"><div class="row-name">${ev.target_rps}/с</div>
+      el.innerHTML = `<div class="row-ico">${esc(ico)}</div>
+        <div class="row-body"><div class="row-name">${esc(String(ev.target_rps))}/с</div>
         <div class="row-val">${esc(detail)}</div></div>`;
     }
   } else if (ev.event === 'done') {

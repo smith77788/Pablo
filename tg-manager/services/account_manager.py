@@ -6305,9 +6305,55 @@ async def send_bot_start(
     Returns {"ok": True} on success or {"error": ..., ...} matching the same
     shape used by join_channel (proxy_error/flood_wait/banned flags).
     """
-    res = await send_bot_start_rhythm(
-        session_string, bot_username, payload, count=1, gap_s=0.0, _acc=_acc)
-    return res.get("error") and res or {"ok": True}
+    if not session_string:
+        return {"error": "session_str отсутствует — сессия недоступна"}
+    target = (bot_username or "").strip().lstrip("@")
+    if not target:
+        return {"error": "Не указан бот"}
+
+    client = _make_client(session_string, _acc)
+    try:
+        await _connect_and_track(client, _acc, "bot_start")
+        entity = await asyncio.wait_for(client.get_entity(target), timeout=_OP_TIMEOUT)
+        text = f"/start {payload}" if payload else "/start"
+        await asyncio.wait_for(client.send_message(entity, text), timeout=_OP_TIMEOUT)
+        return {"ok": True}
+    except asyncio.TimeoutError:
+        _record_proxy_fail(_acc, "bot_start")
+        return {
+            "error": "Timeout при подключении — прокси недоступен",
+            "proxy_error": True,
+        }
+    except (OSError, ConnectionError) as e:
+        _busy = _busy_session_result(e)
+        if _busy is not None:
+            return _busy
+        _record_proxy_fail(_acc, "bot_start")
+        return {"error": f"Ошибка сети (прокси?): {e}", "proxy_error": True}
+    except Exception as e:
+        from telethon.errors import (
+            FloodWaitError,
+            UserDeactivatedBanError,
+            UsernameNotOccupiedError,
+            UsernameInvalidError,
+        )
+
+        if isinstance(e, FloodWaitError):
+            return {
+                "error": f"FloodWait {e.seconds}с — подождите перед запуском бота",
+                "flood_wait": e.seconds,
+            }
+        if isinstance(e, UserDeactivatedBanError):
+            return {"error": f"Аккаунт заблокирован: {e}", "banned": True}
+        if isinstance(e, (UsernameNotOccupiedError, UsernameInvalidError)):
+            return {"error": "Бот не найден — проверьте username"}
+        log.exception("send_bot_start error: %s", e)
+        return {"error": str(e)[:200]}
+    finally:
+        try:
+            await safe_disconnect(client)
+        except Exception:
+            log_exc_swallow(log, "Сбой в send_bot_start")
 
 
 async def send_bot_start_rhythm(
@@ -6347,17 +6393,23 @@ async def send_bot_start_rhythm(
     ok = 0
     failed = 0
     last_err = None
+    # В burst не держим 45 с: Telethon на одном сокете валился от залпа
+    # из 64 долгих RPC — 2 /start и зависание до таймаута.
+    burst_timeout = min(_OP_TIMEOUT, 2.0)
+    entity = None
 
     async def _one_send() -> str | dict:
         try:
-            await asyncio.wait_for(client.send_message(entity, text), timeout=_OP_TIMEOUT)
+            await asyncio.wait_for(client.send_message(entity, text), timeout=burst_timeout)
             return "ok"
+        except asyncio.TimeoutError:
+            return {"error": f"send /start > {burst_timeout:.0f}s — соединение не отвечает"}
         except FloodWaitError as fw:
             return {"flood_wait": int(getattr(fw, "seconds", 0) or 0),
                     "error": f"FloodWait {fw.seconds}с"}
         except UserDeactivatedBanError as e:
             return {"banned": True, "error": f"Аккаунт заблокирован: {e}"}
-        except (asyncio.TimeoutError, OSError, ConnectionError) as e:
+        except (OSError, ConnectionError) as e:
             return {"proxy_error": True, "error": f"Ошибка сети: {e}"}
         except Exception as e:
             return {"error": str(e)[:200]}
@@ -6365,10 +6417,9 @@ async def send_bot_start_rhythm(
     try:
         await _connect_and_track(client, _acc, "bot_start")
         entity = await asyncio.wait_for(client.get_entity(target), timeout=_OP_TIMEOUT)
-        # Burst, если ритм «мгновенный» (интервал ≤ 5 мс): шлём параллельными
-        # пачками на ОДНОМ подключении, без sleep и без очереди между send.
+        # Burst: параллельные send небольшими пачками. Без sleep между ними.
         if gap_s <= 0.005:
-            burst = 64
+            burst = 8
             pending = count
             while pending > 0 and not last_err:
                 n = min(burst, pending)
@@ -6378,9 +6429,13 @@ async def send_bot_start_rhythm(
                         ok += 1
                     else:
                         failed += 1
-                        if isinstance(out, dict):
+                        if isinstance(out, dict) and not last_err:
                             last_err = out
-                            break
+                # Flood/ban — стоп аккаунта; таймаут считаем ошибкой и идём дальше
+                # до исчерпания лимита, но не висим 45 с на каждой пачке.
+                if last_err and (last_err.get("flood_wait") is not None
+                                 or last_err.get("banned") or last_err.get("proxy_error")):
+                    break
                 pending -= n
         else:
             for n in range(count):

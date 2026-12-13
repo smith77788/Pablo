@@ -23053,14 +23053,13 @@ async def _exec_boost_bot_starts(
         return {"status": "failed", "summary": await _no_accounts_summary(
             pool, owner_id, "bot_start", account_ids)}
 
-    # Захват БЕЗ длинного ожидания фона (не 45 с): тест своего бота должен
-    # стартовать сразу, а не стоять в очереди claim.
+    # Захват с коротким ожиданием фона (не 45 с): тест своего бота стартует
+    # сразу. Полный requeue при полной занятости — ниже, это не «очередь claim».
     claimed_ids = await try_claim_accounts(
         [int(a["id"]) for a in accounts], bg_wait_s=1.0)
     if not claimed_ids:
-        # Не requeue (это очередь) — сразу честный отказ: нагрузка не пошла.
-        return {"status": "failed",
-                "summary": "⏳ Аккаунты заняты другой операцией — освободите их и запустите снова"}
+        return {"status": "requeue",
+                "summary": "⏳ Все аккаунты заняты другой операцией — попробуйте позже"}
     _busy = len(accounts) - len(claimed_ids)
     accounts = [a for a in accounts if int(a["id"]) in set(claimed_ids)]
 
@@ -23100,27 +23099,36 @@ async def _exec_boost_bot_starts(
         banned_count = 0
         total = len(accounts) * starts_per_account
         _counts_lock = asyncio.Lock()
-
-        async def _run_one_account(idx: int, acc: dict) -> None:
-            """Один аккаунт ведёт СВОЙ ритм /start; аккаунты идут параллельно."""
-            nonlocal ok_count, fail_count, flood_count, banned_count
+        _work: list[tuple[int, dict, str]] = []
+        for idx, acc in enumerate(accounts, 1):
             _acc_key = f"acc#{acc['id']}"
             if _acc_key in _already_done:
-                async with _counts_lock:
-                    ok_count += starts_per_account
+                ok_count += 1
                 await _safe_execute(
                     pool,
-                    "UPDATE operation_queue SET done_items=done_items+$2 WHERE id=$1",
-                    op_id, starts_per_account)
-                return
+                    "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1",
+                    op_id)
+                if starts_per_account > 1:
+                    await _safe_execute(
+                        pool,
+                        "UPDATE operation_queue SET done_items=done_items+$2 WHERE id=$1",
+                        op_id, starts_per_account - 1)
+                continue
+            _work.append((idx, acc, _acc_key))
+
+        async def _run_one_account(idx: int, acc: dict, _acc_key: str) -> None:
+            """Один аккаунт ведёт СВОЙ ритм /start; аккаунты идут параллельно."""
+            nonlocal ok_count, fail_count, flood_count, banned_count
             acc_ok = 0
             try:
-                # Мгновенный ритм (интервал ≤ 5 мс): без сдвига, все сразу.
-                if gap_ms > 5 and idx > 1:
-                    await asyncio.sleep(min(0.02 * idx, 0.4))
+                # Залп: все аккаунты стартуют сразу (без сдвига по idx).
+                # Пауза — только заданный ритм /start, без губернатора в burst.
+                gap_s = await _governed_delay(pool, owner_id, gap_ms / 1000.0)
+                if gap_ms <= 5:
+                    gap_s = min(gap_s, 0.005)
                 res = await account_manager.send_bot_start_rhythm(
                     acc["session_str"], bot_username, payload,
-                    count=starts_per_account, gap_s=gap_ms / 1000.0,
+                    count=starts_per_account, gap_s=gap_s,
                     _acc=dict(acc),
                 )
                 n_ok = int(res.get("ok") or 0)
@@ -23140,11 +23148,14 @@ async def _exec_boost_bot_starts(
                         op_id, n_ok)
                 if res.get("error"):
                     await _record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
+                    if res.get("flood_wait"):
+                        await _note_flood_penalty(
+                            pool, acc["id"], res.get("flood_wait"), "bot_start", op_id)
                     await _journal_write(
                         pool,
                         "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
                         "VALUES($1,$2,$3,'error',$4,$5)",
-                        op_id, idx, f"{_acc_key}#err",
+                        op_id, idx, _acc_key,
                         (res.get("error") or "")[:200], int(acc["id"]),
                     )
                 if acc_ok:
@@ -23158,7 +23169,7 @@ async def _exec_boost_bot_starts(
         # Параллельно всеми аккаунтами (не по очереди): каждый держит свой
         # интервал 60/rate, счётчики под замком.
         await asyncio.gather(*(
-            _run_one_account(i, a) for i, a in enumerate(accounts, 1)
+            _run_one_account(i, a, k) for i, a, k in _work
         ))
 
         summary = (
