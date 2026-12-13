@@ -53,7 +53,9 @@ try {
 const homeDetailPanelState = new WeakMap();
 function refreshOpenHomePanels() {
   const panels = [
-    ['homeProjectsFold', () => Promise.all([loadHomeProjects(), vaultPromoHome()])],
+    // Полоса Хранилища отсюда ушла вместе со своим контейнером: он больше не
+    // внутри этой секции, и грузить его дважды незачем (см. loadHome).
+    ['homeProjectsFold', () => loadHomeProjects()],
     ['homeMetricsFold', () => loadHomeMetrics()],
     ['homeHealthFold', () => loadOrganismPulse()],
   ];

@@ -4032,7 +4032,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err("Аккаунт не ответил за 40с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("global_search uid=%d q=%r", uid, query)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            # Поиск исполняет живой аккаунт, поэтому сюда прилетает сырой текст
+            # telethon («The key is not registered in the system»). Владелец
+            # английского не читает, а разбор этих форм в продукте уже есть.
+            from services.mini_app_accounts import _console_error_ru
+            return _err(_console_error_ru(exc), 400)
 
     async def find_contact(request: web.Request) -> web.Response:
         """Поиск потерянного контакта по имени профиля + началу @username.

@@ -599,7 +599,10 @@ def setup_routes(app: web.Application, pool) -> None:
         content = str(data.get("content", "")).strip()
         cta_text = str(data.get("cta_text", "")).strip() or None
         cta_url = str(data.get("cta_url", "")).strip() or None
-        add_referral = bool(data.get("add_referral", False))
+        # Умолчание TRUE — как в схеме (`DEFAULT TRUE`) и как пишет бот.
+        # Прежний `False` означал, что шаблон из мини-аппа записывался с
+        # выключенным флагом, которого экран даже не спрашивал.
+        add_referral = bool(data.get("add_referral", True))
         if not title or not content:
             return _err("Укажите заголовок и текст", 400)
         if style not in ("direct", "native"):

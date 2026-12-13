@@ -461,6 +461,12 @@ def setup_routes(app: web.Application, pool) -> None:
         # запрос, и «показать ещё» у бота с тысячами подписчиков означало
         # двадцать нажатий.
         limit = _list_limit(request, 50, 500)
+        # Поиск по имени / @нику / числовому id. У бота бывают десятки тысяч
+        # подписчиков, и найти одного человека можно было только прокруткой:
+        # срез по тегу есть, а поиска не было вовсе. Условие — ОДНО и то же в
+        # выборке и в счётчике, иначе «найдено N» разойдётся со списком.
+        needle = (request.query.get("q") or "").strip()[:64]
+        bare = needle.lstrip("@").strip()
         # Срез — условием в ОДНОМ запросе, а не вторым запросом с JOIN: во-первых
         # тег может стоять на человеке дважды и строка бы удвоилась, во-вторых
         # ручку с двумя выборками на один ключ перестаёт разбирать сторож
@@ -477,15 +483,20 @@ def setup_routes(app: web.Application, pool) -> None:
                  AND ($2 = '' OR EXISTS (SELECT 1 FROM user_tags ut
                                           WHERE ut.bot_id=bu.bot_id
                                             AND ut.user_id=bu.user_id AND ut.tag=$2))
+                 AND ($5 = '' OR bu.username ILIKE '%' || $5 || '%'
+                              OR bu.first_name ILIKE '%' || $5 || '%'
+                              OR bu.user_id::text = $5)
                ORDER BY bu.last_seen DESC NULLS LAST, bu.user_id
-               LIMIT $4 OFFSET $3""", bot_id, tag, offset, limit)
+               LIMIT $4 OFFSET $3""", bot_id, tag, offset, limit, bare)
         total = await _safe_count(pool,
             "SELECT COUNT(*) FROM bot_users bu WHERE bu.bot_id=$1 "
             "AND ($2 = '' OR EXISTS (SELECT 1 FROM user_tags ut "
-            "WHERE ut.bot_id=bu.bot_id AND ut.user_id=bu.user_id AND ut.tag=$2))",
-            bot_id, tag)
+            "WHERE ut.bot_id=bu.bot_id AND ut.user_id=bu.user_id AND ut.tag=$2)) "
+            "AND ($3 = '' OR bu.username ILIKE '%' || $3 || '%' "
+            "OR bu.first_name ILIKE '%' || $3 || '%' OR bu.user_id::text = $3)",
+            bot_id, tag, bare)
         return _json_resp({"subscribers": rows, "total": total, "offset": offset,
-                           "tag": tag,
+                           "tag": tag, "q": needle,
                            "page": _page_meta(offset, limit, len(rows or []), total)})
 
     async def bot_deeplinks(request: web.Request) -> web.Response:

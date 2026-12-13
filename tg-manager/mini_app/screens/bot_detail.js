@@ -430,6 +430,8 @@ async function openBotSubs(botId, botName, tag = '') {
   BS_NAME = botName || '';
   txt('bs-name', esc(BS_TAG ? '#'+BS_TAG+' · '+botName : 'Подписчики · '+botName));
   txt('bs-cnt', '');
+  BS_Q = '';
+  { const si = document.getElementById('bsSearch'); if (si) si.value = ''; }
   txt('bsList', '<div class="spin-wrap"><div class="spin"></div></div>');
   const more = document.getElementById('bs-more');
   more.style.display='none';
@@ -439,22 +441,47 @@ async function openBotSubs(botId, botName, tag = '') {
   await loadBotSubs(false);
 }
 
+// Поиск по подписчикам. У бота бывают десятки тысяч подписчиков, и найти
+// одного человека можно было только прокруткой: срез по тегу был, поиска нет.
+// Отбор делает СЕРВЕР (иначе искали бы по загруженной странице, то есть среди
+// первых пятидесяти), поэтому ввод с паузой — чтобы не слать запрос на букву.
+var BS_Q = '', _bsSearchTimer = null;
+function bsSearchChanged() {
+  clearTimeout(_bsSearchTimer);
+  _bsSearchTimer = setTimeout(() => {
+    const el = document.getElementById('bsSearch');
+    const next = ((el && el.value) || '').trim().slice(0, 64);
+    if (next === BS_Q) return;
+    BS_Q = next;
+    BS_OFFSET = 0;
+    loadBotSubs(false);
+  }, 350);
+}
+
 async function loadBotSubs(append) {
   const screen = 's-botsubs', read = _botScreenReads.get(screen);
   if (!_botShowsRead(screen, read) || read.loading) return;
   const moreBtn = document.querySelector('#bs-more button');
-  const id = read.botId, offset = BS_OFFSET, tag = BS_TAG;
+  const id = read.botId, offset = BS_OFFSET, tag = BS_TAG, needle = BS_Q;
   read.loading = true;
   if (moreBtn) moreBtn.disabled = true;
   try {
     const d = await api('/api/miniapp/bot/'+id+'/subscribers?offset='+offset
-                       + (tag ? '&tag='+encodeURIComponent(tag) : ''));
+                       + (tag ? '&tag='+encodeURIComponent(tag) : '')
+                       + (needle ? '&q='+encodeURIComponent(needle) : ''));
     if (!_botShowsRead(screen, read)) return;
     const subs = d.subscribers||[];
     BS_TOTAL = d.total||0;
-    txt('bs-cnt', num(BS_TOTAL)+' '+plural(BS_TOTAL,'подписчик','подписчика','подписчиков'));
+    txt('bs-cnt', (needle ? 'найдено ' : '')
+        + num(BS_TOTAL)+' '+plural(BS_TOTAL,'подписчик','подписчика','подписчиков'));
     if (!subs.length && !append) {
-      txt('bsList', BS_TAG
+      // Причина пустого ответа у поиска, тега и пустой базы разная: «нет
+      // подписчиков» на опечатке в поиске — неверная причина, а она хуже
+      // отсутствия причины.
+      txt('bsList', needle
+        ? empty('🔍','Никого не нашлось','По запросу «'+esc(needle)+'» среди подписчиков совпадений нет',
+                {label:'Показать всех', fn:'bsSearchClear()'})
+        : BS_TAG
         ? empty('🏷','Никого с этим тегом','Тег #'+esc(BS_TAG)+' сейчас ни на кого не стоит',
                 {label:'Все подписчики',
                  fn:`openBotSubs(${BS_BOT_ID}, '${escJs(BS_NAME)}')`})
@@ -778,4 +805,14 @@ async function applyBotSeo(botId, btn) {
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = 'Применить'; }
   }
+}
+
+
+// Снять поиск по подписчикам одним нажатием из пустого состояния.
+function bsSearchClear() {
+  const el = document.getElementById('bsSearch');
+  if (el) el.value = '';
+  BS_Q = '';
+  BS_OFFSET = 0;
+  loadBotSubs(false);
 }

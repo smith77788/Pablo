@@ -462,7 +462,6 @@ html.tg-back .hdr > .back{display:none}
 .ux-resume{margin:10px 16px;padding:10px 14px;border-radius:12px;background:var(--bg2);border:1px solid var(--sep);font-size:13px;color:var(--text);cursor:pointer}
 .op-live{position:fixed;left:12px;right:12px;bottom:calc(var(--tab-h) + var(--safe-b) + 8px);z-index:400;display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:12px;background:var(--bg3);color:var(--text);font-size:12px;cursor:pointer;overflow:hidden;box-shadow:0 6px 20px rgba(0,0,0,.35)}
 .op-live-txt{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.op-live-pct{flex:0 0 auto;font-weight:700;color:var(--accent)}
 .op-live-fill{position:absolute;left:0;bottom:0;height:2px;background:var(--accent);transition:width .4s var(--ease)}
 .tab{position:relative}
 .tab-badge{position:absolute;top:2px;left:50%;margin-left:6px;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:var(--red,#f87171);color:#fff;font-size:10px;font-weight:700;line-height:16px;text-align:center;box-shadow:0 0 0 2px var(--bg,#111)}
@@ -1020,18 +1019,6 @@ input,select,textarea{font-family:inherit}
 select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%237a8ba1' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 12px center;background-size:12px 8px;padding-right:32px}
 .sel{width:100%;padding:10px;border-radius:var(--radius);border:1px solid var(--border-input);background:var(--bg3);color:var(--text);font-size:14px;-webkit-appearance:none;appearance:none}
 .sel:focus{border-color:var(--accent)}
-.err-txt{color:var(--red);font-size:13px;margin-top:6px}
-.err-txt-v{color:var(--red);font-size:13px;margin:6px 0}
-.note-txt{font-size:13px;color:var(--hint);margin-bottom:10px}
-.btn-mini{padding:5px 10px;font-size:12px;min-width:0}
-.btn-mini-s{padding:5px 8px;font-size:12px}
-.btn-act{flex:1;min-width:88px;font-size:13px;padding:10px 6px}
-.act-ico-bg{background:var(--bg-green-16)}
-.act-ico-blue{background:var(--bg-blue-16)}
-.act-ico-purple{background:var(--bg-purple-16)}
-.act-ico-yellow{background:var(--bg-yellow-16)}
-.act-ico-red{background:var(--bg-red-16)}
-.note-bg{background:var(--bg);border-radius:12px;padding:14px;min-height:60px}
 /* Один вид поля на всё приложение: var(--radius), рамка 1px --border-input,
    заливка --bg3. Раньше видов было пять (.field input, .inp, .sel, .input-bc,
    .inp-s) — разный радиус, разная толщина рамки и три разные заливки.
@@ -1102,7 +1089,6 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 .pava-orange{background:linear-gradient(135deg,#febb5b,#f68136)}
 .pava-purple{background:linear-gradient(135deg,#b694f9,#6c61df)}
 .pava-teal{background:linear-gradient(135deg,#53edd6,#28c9b7)}
-.pava-red{background:linear-gradient(135deg,#ff845e,#d45246)}
 .profile-name{font-size:20px;font-weight:700;letter-spacing:-.2px;margin-bottom:2px}
 .profile-sub{font-size:13px;color:var(--hint);margin-bottom:6px}
 .profile-badges{display:flex;gap:5px;flex-wrap:wrap;justify-content:center;margin-bottom:4px}
@@ -1114,7 +1100,7 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 .cap-body{flex:1;min-width:0}
 .cap-name{font-size:10px;font-weight:600;color:var(--hint);text-transform:uppercase;letter-spacing:.03em}
 .cap-val{font-size:12px;font-weight:600;margin-top:2px}
-.cap-yes{color:var(--green)}.cap-no{color:var(--hint)}.cap-prem{color:var(--orange)}
+.cap-yes{color:var(--green)}.cap-no{color:var(--hint)}
 
 /* ─── Trust meter ─────────────────────────────────────────── */
 .trust-bar{height:5px;border-radius:3px;background:var(--sep);overflow:hidden;margin-top:5px}
@@ -1144,7 +1130,7 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
    из-за этого плитки выглядели наполовину пустыми. :empty убирает слот
    ровно тогда, когда показывать нечего, и возвращает его, как только
    счётчик проставлен. */
-.mgmt-tile-val:empty,.qa-tile-val:empty,.dash-card-badge:empty,.kpi-chip-lbl:empty{display:none}
+.mgmt-tile-val:empty,.kpi-chip-lbl:empty{display:none}
 /* Оттенки иконок модулей */
 .ico-teal{color:var(--c-teal)}.ico-blue{color:var(--c-blue)}.ico-violet{color:var(--c-violet)}
 .ico-amber{color:var(--c-amber)}.ico-rose{color:var(--c-rose)}.ico-emerald{color:var(--c-emerald)}
@@ -1232,14 +1218,8 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 .bot-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:10px 16px 0}
 .bot-card{background:var(--bg2);border-radius:var(--radius-lg);padding:12px;cursor:pointer;transition:transform .2s var(--spring),box-shadow .2s var(--ease);position:relative;overflow:hidden;border:1px solid var(--border);box-shadow:var(--shadow)}
 .bot-card:active{transform:translateY(1px) scale(.975);box-shadow:var(--shadow-lg)}
-.bot-card-ava{width:42px;height:42px;border-radius:12px;display:flex;align-items:center;justify-content:center;font-size:15px;font-weight:700;color:var(--text);margin-bottom:8px;letter-spacing:-.2px}
 /* Имя бота обрывалось на первой же строке: «Очень длинное назв…» — по такой
    подписи боты не отличить друг от друга. Две строки, как в списках. */
-.bot-card-name{font-size:12px;font-weight:600;letter-spacing:-.1px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere;line-height:1.25;min-height:2.5em;margin-bottom:4px}
-.bot-card-subs{font-size:24px;font-weight:700;letter-spacing:-.5px;line-height:1;margin-bottom:2px}
-.bot-card-lbl{font-size:10px;color:var(--hint);margin-bottom:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bot-card-del{position:absolute;top:6px;right:6px;width:34px;height:34px;border-radius:8px;background:rgba(248,113,113,.1);display:flex;align-items:center;justify-content:center;font-size:11px;cursor:pointer;z-index:2;transition:transform .15s var(--spring)}
-.bot-card-del:active{opacity:.6;transform:scale(.85)}
 
 /* ─── Broadcast mini-table ───────────────────────────────── */
 .bc-table{margin:0 16px;border-radius:var(--radius);overflow:hidden;background:var(--bg2)}
@@ -1268,13 +1248,6 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 .ffstep-text{font-size:12px;line-height:1.4;color:var(--text)}
 
 /* ─── Home dashboard ─────────────────────────────────────── */
-.dash-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:10px 16px 0}
-.dash-card{background:var(--bg2);border-radius:var(--radius-lg);padding:12px;cursor:pointer;transition:transform .2s var(--spring),box-shadow .2s var(--ease);min-height:90px;position:relative;overflow:hidden;border:1px solid var(--border);box-shadow:var(--shadow)}
-.dash-card:active{transform:translateY(1px) scale(.975);box-shadow:var(--shadow-lg)}
-.dash-card-ico{font-size:18px;margin-bottom:5px}
-.dash-card-val{font-size:26px;font-weight:700;letter-spacing:-.5px;line-height:1}
-.dash-card-lbl{font-size:11px;color:var(--hint);margin-top:3px}
-.dash-card-badge{display:inline-flex;font-size:10px;font-weight:600;padding:2px 6px;border-radius:16px;margin-top:3px}
 
 /* ─── Account status KPI bar ─────────────────────────────── */
 .acc-kpi{display:flex;gap:6px;padding:8px 16px 4px;overflow-x:auto;scrollbar-width:none;-ms-overflow-style:none}
@@ -1335,7 +1308,6 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
 .acc-row{padding:9px 12px;display:flex;align-items:center;gap:9px;border-bottom:1px solid var(--sep);cursor:pointer}
 .acc-row:last-child{border-bottom:none}
 .acc-row:active{background:rgba(var(--fg-rgb),.03)}
-.acc-ava{width:36px;height:36px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:17px;flex-shrink:0}
 .acc-body{flex:1;min-width:0}
 /* Имя аккаунта обрывалось на первой строке — длинные имена у аккаунтов
    обычное дело, и по обрывку их не отличить. Две строки, как у ботов. */
@@ -1390,7 +1362,6 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
 .qa-tile-ico svg{width:23px;height:23px;display:block;position:relative;z-index:1;stroke-width:2}
 .qa-tile-ico>*:not(svg){position:relative;z-index:1}
 .qa-tile-lbl{font-size:10px;font-weight:600;color:var(--hint);line-height:1.2;max-width:100%;hyphens:auto;-webkit-hyphens:auto}
-.qa-tile-val{font-size:16px;font-weight:700;margin-top:1px}
 /* Copilot «Что делать дальше» */
 .copilot-card{display:flex;align-items:flex-start;gap:11px;background:var(--bg2);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:var(--radius-lg);padding:12px 12px 12px 13px;margin-bottom:8px;cursor:pointer;box-shadow:var(--shadow);transition:transform .12s,opacity .12s;position:relative}
 .copilot-card:active{transform:scale(.985);opacity:.85}
@@ -1684,12 +1655,15 @@ textarea.ff-control{resize:vertical}
       </div>
       <div class="freq-row" id="freqList"></div>
     </div>
+    <!-- Предложение подключить Хранилище — НА экране, а не внутри свёрнутой
+         секции: сложенный <details> означает, что «место на главной» видно
+         только тому, кто его раскроет, то есть предложения нет. -->
+    <div id="vaultPromo" style="display:none"></div>
     <details class="home-fold" id="homeProjectsFold">
       <summary><span class="home-fold-title">Проекты и другие разделы</span>
         <span class="home-fold-hint">Контакты, хранилище, рассылки и инструменты</span></summary>
       <div class="home-fold-body">
         <section id="homeProjects" hidden aria-label="Проекты"></section>
-        <div id="vaultPromo" style="display:none"></div>
         <div class="qa-grid" aria-label="Другие разделы">
         <button type="button" class="qa-tile" onclick="goTab('broadcasts')"><span class="qa-tile-ico" aria-hidden="true">📨</span><span class="qa-tile-lbl">Рассылки</span></button>
         <button type="button" class="qa-tile" onclick="openContacts()"><span class="qa-tile-ico" aria-hidden="true">📇</span><span class="qa-tile-lbl">Контакты</span></button>
@@ -2349,6 +2323,8 @@ textarea.ff-control{resize:vertical}
     <span class="vfilter" data-f="media_only" onclick="setVaultFilter('media_only')">📎 Медиа</span>
     <span class="vfilter" data-f="deleted_only" onclick="setVaultFilter('deleted_only')">🗑 Удалённые</span>
     <span class="vfilter" data-f="edited_only" onclick="setVaultFilter('edited_only')">✏️ Изменённые</span>
+    <span class="vfilter" data-f="in" onclick="setVaultFilter('in')">⬇️ Входящие</span>
+    <span class="vfilter" data-f="out" onclick="setVaultFilter('out')">⬆️ Исходящие</span>
   </div>
   <div id="vchatBody" style="flex:1;overflow-y:auto;padding:10px 12px;display:flex;flex-direction:column;gap:8px"></div>
   <!-- Быстрые ответы: шаблоны одним касанием (screens/quick_replies.js) -->
@@ -4402,6 +4378,10 @@ textarea.ff-control{resize:vertical}
       <label>Ссылка кнопки (CTA URL)</label>
       <input type="text" id="spCtaUrl" placeholder="https://t.me/MyBot" class="inp">
     </div>
+    <div class="field">
+      <label class="chk-row" style="cursor:pointer;display:block"><input type="checkbox" id="spAddRef" checked style="vertical-align:middle"> Добавлять реферальную ссылку</label>
+      <div class="hint" style="font-size:12px;color:var(--hint);margin-top:4px">Если своей ссылки у кнопки нет, подставится ваша реферальная — по ней считаются приглашённые.</div>
+    </div>
     <div class="field-err" id="spCreateErr"></div>
     <button class="btn btn-p" data-main id="spCreateBtn" onclick="submitSelfPromoCreate()" style="width:100%">📣 Создать шаблон</button>
   </div>
@@ -5473,6 +5453,8 @@ textarea.ff-control{resize:vertical}
     <div class="hdr-meta"><div class="hdr-user" id="bs-cnt"></div></div>
   </div>
   <div class="sub-sb">
+    <div style="padding:8px 16px 0"><input id="bsSearch" class="inp" maxlength="64"
+      placeholder="Имя, @ник или ID подписчика" oninput="bsSearchChanged()"></div>
     <div class="lst" id="bsList"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div id="bs-more" style="padding:12px 16px;display:none">
       <button class="btn btn-s" style="width:100%" onclick="loadMoreSubs()">Загрузить ещё</button>
@@ -12856,7 +12838,11 @@ async function loadHome() {
   loadOnboarding();
   if (typeof loadSummary === 'function') loadSummary();
   renderFrequent();
-  // Хранилище: функция была, звал её никто. Полоса сама решает, показываться.
+  // Полоса «подключите Хранилище» наполняется со старта, потому что её место
+  // теперь на самом экране. Раньше контейнер лежал внутри свёрнутой секции
+  // «Проекты и другие разделы»: предложение грузилось дважды (со старта и при
+  // раскрытии секции) и всё равно не показывалось никому, кто секцию не
+  // открывал, — то есть «место на главной» существовало только на словах.
   if (typeof vaultPromoHome === 'function') vaultPromoHome();
   if (typeof refreshOpenHomePanels === 'function') refreshOpenHomePanels();
 }
@@ -23590,6 +23576,8 @@ async function submitAiComment() {
 // <script src="screens/spintax.js"> перед закрывающим </body>) ───────────
 
 // ── SEO ──────────────────────────────────────────────────
+// Сколько каналов ждут применения описания — для подтверждения «Применить всё».
+let SEO_SUG_N = 0;
 async function openSeo() {
   push('s-seo');
   txt('seoKeywords','<div class="spin-wrap"><div class="spin"></div></div>');
@@ -23605,6 +23593,7 @@ async function openSeo() {
       </div>
     `).join('') : empty('🔍','Нет ключевых слов','Добавьте слово во вкладке «Позиции ботов»',{label:'🤖 К позициям ботов', fn:'openRanking()'}));
     const sug = d.suggestions||[];
+    SEO_SUG_N = sug.length;
     txt('seoSuggestions', sug.length ? sug.map(s=>`
       <div class="row">
         <div class="row-ico" style="background:var(--bg-purple-16)">✨</div>
@@ -23667,6 +23656,7 @@ async function openAbResults() {
     if (champ) {
       h += `<div style="margin-top:12px;padding:10px;background:var(--bg2);border-radius:10px">
         <div style="font-size:12px;color:var(--hint);line-height:1.5;margin-bottom:8px">Дослать текст «<b>${esc(champ)}</b>» получателям проигравших вариантов (они получили худшую копию). Победителей не трогаем.</div>
+        <label class="chk-row" style="font-size:12px;color:var(--hint);cursor:pointer;display:block;margin-bottom:8px"><input type="checkbox" id="abFollowupStrict" ${d.winner?'':'checked'} style="vertical-align:middle"> Только при статзначимом победителе</label>
         <button class="btn btn-p" id="abFollowupBtn" onclick="runAbFollowup(${d.batch})" style="width:100%">📨 Дослать победителем${d.winner?'':' (по лидеру)'}</button>
         <div id="abFollowupMsg" style="font-size:12px;margin-top:8px"></div>
       </div>`;
@@ -23688,7 +23678,14 @@ async function runAbFollowup(batch){
   if(btn){ btn.disabled=true; btn.textContent='⏳ Запускаю…'; }
   if(msg) msg.textContent='';
   try{
-    const r=await api('/api/miniapp/ab/followup',{method:'POST',body:JSON.stringify({batch})});
+    // Строгость — ОСОЗНАННЫЙ выбор владельца, а не умолчание сервера. Дослать
+    // «победителя» на двадцати отправках значит разослать живым людям текст,
+    // выигравший случайно: follow-up идёт тем же bulk_dm_adhoc, то есть это
+    // массовая ЛС. Без этой галочки ручка всегда работала по лидеру, хотя
+    // умеет требовать статзначимость (require_confident).
+    const strict = !!document.getElementById('abFollowupStrict')?.checked;
+    const r=await api('/api/miniapp/ab/followup',{method:'POST',
+      body:JSON.stringify({batch, require_confident: strict})});
     if(r&&r.ok){
       tg.HapticFeedback?.notificationOccurred?.('success');
       if(msg){ msg.style.color='var(--green)';
@@ -23771,7 +23768,13 @@ async function applySeo(chanId, btn) {
 }
 // Массовое применение SEO по всей сетке (в очередь — результат в боте/операциях)
 async function applySeoAll() {
-  if (!await askConfirm('Обновить SEO-описания всех каналов с готовыми предложениями? Названия и username не изменятся.')) return;
+  // «Всех каналов» без числа читается как «всей сетки»: предложений может быть
+  // три из двухсот каналов. И ноль предложений — это не повод подтверждать
+  // операцию, которая ничего не сделает.
+  if (!SEO_SUG_N) { toast('Готовых SEO-предложений нет — запустите SEO-анализ в боте'); return; }
+  if (!await askConfirm('Обновить описания у ' + num(SEO_SUG_N) + ' '
+      + plural(SEO_SUG_N, 'канала', 'каналов', 'каналов')
+      + ' с готовыми предложениями? Названия и username не изменятся.')) return;
   try {
     const r = await api('/api/miniapp/seo/apply_all', {method:'POST'});
     toast(`✅ Поставлено в очередь: ${r.count||0} каналов. Результат — в операциях/боте.`);
@@ -36015,7 +36018,7 @@ async function openGpDetail(planId, planName, more = false) {
         <button class="btn" onclick="gpBulkApply(${p.id},'avatar')">🖼 Аватары</button>
         <button class="btn" onclick="gpBulkApply(${p.id},'both')">🎨 Оформить всё</button>
       </div>
-      <div class="hint" style="padding:6px 16px 0">С учётом города и тематики каждого канала.</div>
+      <div class="hint" style="padding:6px 16px 0">С учётом города и тематики каждого канала. «📝 Описания» спросят ваш текст — в нём работает {{CITY_NAME}}.</div>
       ` : ''}
       ${va?.enabled && vaCoverage.eligible > vaCoverage.installed ? `<div style="padding:8px 16px"><button class="btn" onclick="gpRetryVa(${p.id})">Повторить подключение администратора</button></div>` : ''}
       <div class="sec" style="margin-top:8px">Цели (показаны ${num(targets.length)} из ${num(targetsTotal)})</div>
@@ -36111,9 +36114,25 @@ const GP_BULK_LABELS = { about:'описания', avatar:'аватары', both
 async function gpBulkApply(planId, action) {
   const label = GP_BULK_LABELS[action] || action;
   if (!await askConfirm(`Применить ${label} ко всем созданным объектам проекта?`)) return;
+  // Свой шаблон описания. Ручка принимала `about_template` с самого начала
+  // (исполнитель раскрывает в нём {{CITY_NAME}} и прочие плейсхолдеры по
+  // каждому объекту), но спросить его было негде: «📝 Описания» всегда
+  // ставили АВТОМАТИЧЕСКОЕ описание, и переписать сеть своими словами
+  // владелец не мог вовсе. Пустой ответ = прежнее поведение.
+  let about = '';
+  if (action === 'about' || action === 'both') {
+    const raw = await askPrompt('Своё описание (необязательно)', {
+      multiline: true,
+      placeholder: 'Например: Новости {{CITY_NAME}} — главное за день. Пусто — описание соберётся автоматически.',
+    });
+    if (raw === null) return;
+    about = String(raw).trim().slice(0, 500);
+  }
   try {
+    const body = {action};
+    if (about) body.about_template = about;
     const r = await api(`/api/miniapp/global_presence/${planId}/bulk_apply`,
-                        {method:'POST', body: JSON.stringify({action})});
+                        {method:'POST', body: JSON.stringify(body)});
     toast(`🧰 Операция #${r.op_id}: ${label} для ${r.targets} объектов`);
     openGpDetail(planId);
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
@@ -38719,6 +38738,7 @@ async function openSelfPromo() {
           <div class="row-name">${styleLabel[r.style]||esc(r.style||'')} · ${esc(r.title)}</div>
           <div class="row-val">${esc(cut ? full.slice(0,90)+'…' : full)}${cut?' <span style="color:var(--accent)">читать</span>':''}</div>
           ${r.cta_text?`<div class="row-val" style="color:var(--accent)">Кнопка: ${esc(r.cta_text)}</div>`:''}
+          ${r.add_referral?'<div class="row-val" style="color:var(--hint)">🔗 Реферальная ссылка добавляется</div>':''}
           <div class="row-val" style="color:var(--hint)">${r.use_count?('Разослан '+num(r.use_count)+' '+plural(r.use_count,'раз','раза','раз')):'Ещё ни разу не рассылался'} · ${r.is_active?'🟢 Включён':'🔴 Выключен'}${r.is_mine?' · ✏️ Мой':''}</div>
         </div>
         <div class="row-right" style="display:flex;flex-direction:column;gap:6px;align-items:flex-end">
@@ -38859,6 +38879,7 @@ function openSelfPromoCreateModal() {
   document.getElementById('spContent').value = '';
   document.getElementById('spCtaText').value = '';
   document.getElementById('spCtaUrl').value = '';
+  document.getElementById('spAddRef').checked = true;
   document.getElementById('spCreateErr').textContent = '';
   showModal('mo-self-promo');
 }
@@ -38875,7 +38896,13 @@ async function submitSelfPromoCreate() {
   if (!content) { errEl.textContent = 'Введите текст сообщения'; return; }
   btn.disabled = true; btn.textContent = 'Сохраняем...';
   try {
-    await api('/api/miniapp/self_promo/template', {method:'POST', body:JSON.stringify({style, title, content, cta_text, cta_url})});
+    // Реферальная ссылка — выбор владельца, а не умолчание исполнителя.
+    // Экран не слал этот флаг вовсе, поэтому мини-апп записывал шаблону
+    // `add_referral=false`, а исполнитель всё равно подставлял ссылку: столбец
+    // существовал, его уважал только бот, и выбор, сделанный в боте, в
+    // мини-аппе молча переворачивался.
+    const add_referral = !!document.getElementById('spAddRef')?.checked;
+    await api('/api/miniapp/self_promo/template', {method:'POST', body:JSON.stringify({style, title, content, cta_text, cta_url, add_referral})});
     toast('✅ Шаблон создан');
     closeModal('mo-self-promo');
     openSelfPromo();

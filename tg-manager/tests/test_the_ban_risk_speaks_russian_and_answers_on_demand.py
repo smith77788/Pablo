@@ -42,6 +42,21 @@ API = (ROOT / "services" / "mini_app_accounts.py").read_text(encoding="utf-8")
 SCREEN = (ROOT / "mini_app" / "screens" / "accounts_list.js").read_text(encoding="utf-8")
 
 
+def _js_body(src: str, name: str) -> str:
+    """Тело JS-функции по настоящим фигурным скобкам, а не по окну длины."""
+    i = src.index("function " + name + "(")
+    start = src.index("{", i)
+    depth = 0
+    for j in range(start, len(src)):
+        if src[j] == "{":
+            depth += 1
+        elif src[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start:j + 1]
+    raise AssertionError("не закрыта функция " + name)
+
+
 def _predict_src() -> str:
     body = ENGINE[ENGINE.index("async def predict_ban_risk("):]
     return body[:body.index("\nasync def predict_campaign_success(")]
@@ -123,8 +138,23 @@ def test_a_failed_score_is_not_shown_as_calm():
 
 
 def test_the_card_loads_with_the_account():
-    head = SCREEN[SCREEN.index("async function openAccount("):][:900]
-    assert "loadAccBanRisk(accId)" in head, (
-        "риск бана не грузится в карточке аккаунта"
-    )
+    """Карточка аккаунта обязана САМА спросить риск бана.
+
+    Мерка была окном в 900 символов от начала `openAccount` и искала точную
+    строку `loadAccBanRisk(accId)`. Вызов с тех пор получил ещё два аргумента
+    (`loadAccBanRisk(id, active, session)`) и уехал ниже окна, то есть сторож
+    покраснел на живом коде — классический случай «правится измеритель, а не
+    код». Теперь берём тело функции по настоящим границам и проверяем сам
+    вызов, а не его подпись.
+    """
+    body = _js_body(SCREEN, "openAccount")
+    assert "loadAccBanRisk(" in body, "риск бана не грузится в карточке аккаунта"
     assert 'id="acdBanRisk"' in SCREEN, "карточке риска негде показаться"
+
+
+def test_the_body_measurer_sees_a_healthy_example():
+    """Пробник границ: заведомо живой вызов внутри `openAccount` виден,
+    а вызов из соседней функции в тело не затекает."""
+    body = _js_body(SCREEN, "loadAccBanRisk")
+    assert "acdBanRisk" in body
+    assert "async function openAccount(" not in body

@@ -1066,6 +1066,10 @@ async function removeInviteOptout(target, el) {
 // Разметка строится при первом открытии по той же причине.
 // 0 — открыть, 1 — сводка и отчёт, 2 — загрузить базу, 3 — разослать ботом,
 // 4 — остаток в инвайт флотом.
+// Сколько человек достанет бот — из сводки, чтобы подтверждение рассылки
+// называло масштаб. null = сводки ещё не было.
+var _INV_CONSENT_VIA_BOT = null;
+
 async function invConsent(act) {
   const $ = id => document.getElementById(id);
   if (act === 0) {
@@ -1084,6 +1088,7 @@ async function invConsent(act) {
       box.innerHTML = errHtml(errRu(e, 'Сводка не посчиталась'), 'invConsent(1)');
       return;
     }
+    _INV_CONSENT_VIA_BOT = Number(d.via_bot) || 0;
     const f = d.fleet || {};
     box.innerHTML = '<div style="font-size:12px;line-height:1.6">' + esc(
       'В базе ' + num(d.total) + ': ботом ' + num(d.via_bot) + ', флотом ' + num(d.via_fleet)
@@ -1118,7 +1123,15 @@ async function invConsent(act) {
   } else if (act === 3) {
     const chat = ($('massInviteGroup').value || '').trim();
     if (!chat) { toast('❗ Укажите группу или канал в поле выше'); return; }
-    if (!await askConfirm('Разослать приглашение всем подписчикам ботов из базы согласий?')) return;
+    // Масштаб, а не только намерение: это ЛС живым людям, и «всем» без числа
+    // не даёт отличить двадцать человек от двадцати тысяч. Число берём из
+    // сводки (`via_bot` — ровно те, кого достанет бот), её ручка уже
+    // посчитала; нет сводки — честно говорим, что число неизвестно.
+    const _n = _INV_CONSENT_VIA_BOT;
+    const _scale = _n == null ? 'из базы согласий (число уточняется)'
+      : num(_n) + ' ' + plural(_n, 'человеку', 'людям', 'людям') + ' из базы согласий';
+    if (_n === 0) { toast('Ботом достать некого: в базе нет его подписчиков'); return; }
+    if (!await askConfirm('Разослать приглашение ' + _scale + '?\n\nСообщение уйдёт в личку от вашего бота.')) return;
     try {
       d = await api('/api/miniapp/invite/consent/campaign', {method: 'POST', body: JSON.stringify({
         chat, bot_id: $('invConsentBot').value, text: $('invConsentText').value})});

@@ -94,8 +94,16 @@ def classify_error(msg: str) -> tuple[str, str]:
     а не в endpoint, чтобы бот и мини-апп классифицировали одинаково.
     """
     s = (msg or "").lower()
+    # «not registered in the system» — ТОЧНЫЙ текст AuthKeyUnregisteredError у
+    # telethon, то есть самый частый отказ мёртвой сессии. Разбор искал
+    # «unregistered» одним словом и «key is invalid», и в эту ветку он не
+    # попадал: владелец получал английскую фразу вместо «нужна
+    # переавторизация», хотя это ровно тот случай, ради которого разбор и
+    # написан. Проверено подстановкой текста telethon 13.12.2026.
     if any(k in s for k in ("auth", "unauthorized", "unregistered", "session",
-                            "authkey", "key is invalid")):
+                            "authkey", "key is invalid",
+                            "not registered in the system", "key is not registered",
+                            "revoked")):
         return ("session_expired", "🔑 Сессия недействительна — нужна переавторизация.")
     # Сколько ждать — у Telegram это число есть всегда, и владельцу оно нужнее
     # слова «часто»: по нему видно, отдохнуть минуту или отложить на час.

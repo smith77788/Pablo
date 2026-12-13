@@ -43,6 +43,29 @@ MASS_CAP = 20000
 UNPOOLED = "__none__"
 
 
+def _console_error_ru(exc: BaseException) -> str:
+    """Отказ консоли аккаунта — по-русски, словами уже существующего разбора.
+
+    Семь обработчиков консоли отвечали владельцу `f"Ошибка: {str(exc)[:140]}"`,
+    то есть сырым текстом telethon: «The key is not registered in the system»,
+    «A wait of 45 seconds is required», «Could not find the input entity».
+    Владелец английского не читает, а главное — каждая из этих фраз означает
+    РАЗНОЕ действие: переавторизовать аккаунт, подождать, начать диалог из
+    общего чата. Разбор этих форм в продукте уже есть
+    (`account_console.classify_error`) и ровно эти случаи и называет; здесь он
+    просто не звался, хотя ошибки прилетают из той же консоли.
+
+    Фраза о неизвестной ошибке у разбора своя, и в ней остаётся хвост
+    исходного текста — он нужен в поддержке; владельцу он не мешает, потому
+    что остальное предложение русское.
+    """
+    try:
+        from services.account_console import classify_error
+        return classify_error(str(exc))[1]
+    except Exception:  # разбор — удобство, а не обязанность
+        return "⚠️ Ошибка аккаунта — проверьте сессию и прокси"
+
+
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты аккаунтов на приложении мини-аппа."""
     from services.mini_app_api import (
@@ -1119,7 +1142,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Аккаунт не ответил за 45с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("account_profile inline uid=%d acc=%d op=%s", uid, acc_id, op)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            return _err(_console_error_ru(exc), 400)
 
     async def account_login_code(request: web.Request) -> web.Response:
         """Получить последний код входа Telegram для аккаунта (инлайн, из чата 777000).
@@ -1581,7 +1604,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Публикация не завершилась за 180с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("account_post_story uid=%d acc=%d", uid, acc_id)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            return _err(_console_error_ru(exc), 400)
         if res.get("ok"):
             return _json_resp({"ok": True, "status": res.get("status"),
                                "label": f"✅ История опубликована ({res.get('period_hours', 24)}ч)"})
@@ -1646,7 +1669,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Аккаунт не ответил за 60с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("account_dialogs uid=%d acc=%d", uid, acc_id)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            return _err(_console_error_ru(exc), 400)
         if not res.get("ok"):
             return _err(res.get("error") or "Не удалось получить диалоги", 400)
         return _json_resp({"ok": True, "dialogs": res.get("dialogs", [])})
@@ -1678,7 +1701,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Аккаунт не ответил за 60с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("account_dialog_history uid=%d acc=%d", uid, acc_id)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            return _err(_console_error_ru(exc), 400)
         if not res.get("ok"):
             return _err(res.get("error") or "Не удалось получить историю", 400)
         return _json_resp({"ok": True, "peer_name": res.get("peer_name"),
@@ -1714,7 +1737,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Аккаунт не ответил за 60с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("account_dialog_send uid=%d acc=%d", uid, acc_id)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            return _err(_console_error_ru(exc), 400)
         if not res.get("ok"):
             return _err(res.get("error") or "Не удалось отправить", 400)
         return _json_resp({"ok": True, "message_id": res.get("message_id")})
@@ -1776,7 +1799,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Отправка файла не завершилась за 180с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("account_dialog_send_file uid=%d acc=%d", uid, acc_id)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            return _err(_console_error_ru(exc), 400)
         if not res.get("ok"):
             return _err(res.get("error") or "Не удалось отправить файл", 400)
         return _json_resp({"ok": True, "message_id": res.get("message_id")})
@@ -1802,7 +1825,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Аккаунт не ответил за 60с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("account_contacts uid=%d acc=%d", uid, acc_id)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            return _err(_console_error_ru(exc), 400)
         if not res.get("ok"):
             return _err(res.get("error") or "Не удалось получить контакты", 400)
         return _json_resp({"ok": True, "contacts": res.get("contacts", [])})
