@@ -29842,7 +29842,7 @@ function accPickerNote(r) {
   if (!r) return '';
   if (r.more) {
     return '⚠️ Показаны ' + r.accs.length + ' ' + plural(r.accs.length, 'аккаунт', 'аккаунта', 'аккаунтов')
-         + ' из ' + r.total + ' — это предел одного пикера. Остальные достанет поиск.';
+         + ' из ' + num(r.total) + ' — это предел одного пикера. Остальные достанет поиск.';
   }
   if (r.q) {
     return 'Найдено: ' + r.accs.length + ' ' + plural(r.accs.length, 'аккаунт', 'аккаунта', 'аккаунтов') + '.';
@@ -36915,7 +36915,12 @@ async function loadChannelRanks(offset=0,focus=false) {
     if(offset && !rows.length) return loadChannelRanks();
     txt('crList',rows.map(k=>channelRankRow(k)).join('') || '<p>Нет совпадений</p>');
     const btn=(label,n)=>`<button class="btn btn-s" onclick="loadChannelRanks(${n},true)">${label}</button>`;
-    txt('crPage',rows.length ? `${offset+1}–${offset+rows.length} из ${p.total}`
+    // «из ${p.total}» печатало «из undefined»: общий конверт страницы
+    // (`_page_meta`) НАМЕРЕННО не кладёт total, когда счёт по всей выборке
+    // дорог, и это законная форма ответа. Неизвестный итог не выдумываем и
+    // не превращаем в ноль — просто не обещаем его. Найдено рендером.
+    txt('crPage',rows.length ? `${offset+1}–${offset+rows.length}`
+      +(p && p.total!=null ? ` из ${num(p.total)}` : '')
       +(offset?btn('Назад',offset-60):'')+(p.has_more?btn('Дальше',offset+rows.length):''):'');
     if(focus) document.getElementById('crPage').focus();
   } catch(e) {
