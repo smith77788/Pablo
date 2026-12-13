@@ -135,7 +135,15 @@ function _shMonRender(mon) {
   kinds.forEach(function (k) {
     const it = m[k]; if (!it) return;
     const on = !!it.enabled;
-    const sub = on ? ('✅ Вкл · ' + _shMonFmtInterval(it.interval_min)) : 'Выкл';
+    // Когда ближайшая проверка — сервер отдавал это всегда (next_run_at), а
+    // экран печатал только интервал: «каждые 12 часов» не отвечает на вопрос
+    // «а сейчас-то когда?», особенно сразу после включения.
+    let when = '';
+    if (on && it.next_run_at) {
+      const left = (new Date(it.next_run_at) - Date.now()) / 1000;
+      when = ' · ' + (left <= 60 ? 'ближайшая вот-вот' : 'ближайшая через ' + humanDur(left));
+    }
+    const sub = on ? ('✅ Вкл · ' + _shMonFmtInterval(it.interval_min) + when) : 'Выкл';
     const btn = on
       ? '<button class="btn btn-s" onclick="shMonToggle(\'' + k + '\',false)" style="flex:0 0 auto;font-size:12px;padding:8px 12px">Выключить</button>'
       : '<button class="btn btn-p" onclick="shMonToggle(\'' + k + '\',true)" style="flex:0 0 auto;font-size:12px;padding:8px 12px">Включить</button>';
@@ -144,6 +152,11 @@ function _shMonRender(mon) {
         '<div style="flex:1 1 auto;min-width:0">' +
           '<div style="font-size:14px;font-weight:600">' + esc(it.label || k) + '</div>' +
           '<div style="font-size:12px;color:' + (on ? 'var(--green)' : 'var(--hint)') + '">' + sub + '</div>' +
+          // Из строки — в саму операцию: её id сервер отдавал, а открыть круг
+          // (посмотреть журнал, снять паузу) было нечем.
+          (on && it.op_id
+            ? '<button class="btn btn-s" style="padding:4px 8px;font-size:11px;margin-top:4px;min-width:0" onclick="openOpDetail(\'' + String(Number(it.op_id)) + '\')">Открыть круг</button>'
+            : '') +
         '</div>' + btn +
       '</div>';
   });
